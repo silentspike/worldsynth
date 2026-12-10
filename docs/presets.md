@@ -70,6 +70,9 @@ T=zig-out/bin/worldsynth-presets
 $T check --factory presets/factory          # every parameter, meta, loudness, peaks, DC, silence
 $T lint --factory presets/factory           # the file checks alone
 $T render PRESET --out take.wav             # 44.1 kHz, 32-bit float stereo, no sound card
+$T render PRESET --out take.wav --output-stage off --seed 3 --key 60 --tail 8
+                                            # as the plugin plays by default, oscillators standing anywhere, from C4, 8 s after the last key
+$T info                                     # how the tool was built: mode, CPU, commit
 $T compare PRESET --ref take.wav            # same samples / same sound / different
 $T new --name "Glass Choir" --category pad --tags airy,evolving --set osc1_engine=7 --out x.wsp
 $T index presets/factory --out presets/preset_index.json
@@ -79,6 +82,10 @@ $T analyse --write presets/factory          # meta.character (five axes, width, 
 $T analyse --json A.json REFERENCES/*.wav   # the character of recordings, measured as recorded
 $T measure take.wav                         # loudness and true peak of a WAV (BS.1770-4)
 ```
+
+`--output-stage off` is the plugin's way: the stage is then the preset's own parameter `output_stage`, off unless the
+preset turns it on. Notes begin at the start of a block of 128 samples here; a plugin splits its block at the event. The
+two are equal sample for sample when the host puts its notes on multiples of 128 and runs blocks of that length.
 
 The init presets and the gate:
 
@@ -93,6 +100,24 @@ the standalone and the plugin play, and the same preset gives the same samples
 on every run. The limits (`check.Limits`): true peak at most -1 dBTP,
 integrated loudness of the phrase between -26 and -10 LUFS, DC at most 0.01,
 the take rung out to -60 dBFS by its end (a warning).
+
+## Genomes
+
+The genetic engine (oscillator engine 15) plays a genome: 32 partial genes
+(a signed sine series, -1 to 1) and five control genes (tilt, odd/even,
+formant, peak, motion), the raw block `genome` of a layer (parameters 830 to
+866). The genome becomes four key frames and a table built beside the audio
+thread, as the user's wavetable is; a genome that changes under a note is
+blended in over 10 ms, so a genetic voice costs what a wavetable voice costs.
+Layers on the default genome share one table; a layer with a genome of its
+own has two of 20 MB, built one after the other.
+Each key frame peaks at 1.0, as the factory wavetable's frames do: the genes
+shape the spectrum, not the level (32 equal partials would otherwise peak
+twenty times higher than a saw and clip at the output).
+The genes are saved with a preset; the window's breeder does not vary them.
+
+The offline renderer builds the tables before the first block, so a take of
+a genetic preset plays its genome from the first sample.
 
 ## Release by measurement
 

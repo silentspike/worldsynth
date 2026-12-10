@@ -823,7 +823,9 @@ test "benchmark: engine.process, 16 voices with oscillator 2 synced to oscillato
         eng.param_state.set_param(.osc2_engine, wave); // 1 saw, 3 triangle
         eng.param_state.set_param(.osc2_level, 0.6);
         eng.param_state.set_param(.osc2_sync, 1.0);
-        eng.param_state.set_param(.osc2_detune, 700.0);
+        // Eleven semitones over the master.
+        eng.param_state.set_param(.osc2_octave, 1.0);
+        eng.param_state.set_param(.osc2_detune, -100.0);
         for (0..16) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(48 + i), 100 });
         const median_ns = bench_engine_process(eng);
         std.debug.print("\n  [#530] engine.process, 16 voices, oscillator 2 synced, {s}\n    median: {d}ns\n", .{ if (wave == 1.0) "saw" else "triangle", median_ns });
@@ -867,9 +869,30 @@ test "benchmark: engine.process 8 voices while the oscillator scopes capture (#5
     try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
 }
 
+test "benchmark: engine.process, 16 voices on a wavetable and on a genome" {
+    // The genetic oscillator reads its genome's table the wavetable's way:
+    // it is to cost what a wavetable voice costs.
+    const shared_wavetables = engine_zig.shared_wavetables;
+    for ([_]u8{ param.OSC_ENGINE_WAVETABLE, param.OSC_ENGINE_GENETIC }) |osc_engine| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.wt_factory = try shared_wavetables.factory();
+        for (&eng.parts) |*part| part.wt_engine = eng.wt_factory.?;
+        eng.param_state.set_param(.osc1_engine, @floatFromInt(osc_engine));
+        eng.param_state.set_param(.osc1_level, 0.6);
+        eng.param_state.set_param(.osc2_level, 0.0);
+        eng.param_state.set_param(.osc3_level, 0.0);
+        eng.param_state.set_param(.wt_frame_pos, 0.3);
+        for (0..16) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(48 + i), 100 });
+        const median_ns = bench_engine_process(eng);
+        std.debug.print("\n  engine.process, 16 voices, oscillator 1 {s}\n    median: {d}ns\n", .{ if (osc_engine == param.OSC_ENGINE_WAVETABLE) "wavetable" else "genetic", median_ns });
+    }
+}
+
 test "benchmark: the vocoder's cost per block, Classic 20 and 40 bands and Clear, and at rest in the chain (WP-451, AC-B1)" {
     const strict = builtin.mode == .ReleaseFast;
     const fx_vocoder = @import("../fx_vocoder.zig");
+    const dispersion = @import("../../dsp/utilities/dispersion.zig");
     var l: [BLOCK_SIZE]f32 = undefined;
     var r: [BLOCK_SIZE]f32 = undefined;
     var m: [BLOCK_SIZE]f32 = undefined;
@@ -893,7 +916,7 @@ test "benchmark: the vocoder's cost per block, Classic 20 and 40 bands and Clear
     defer std.testing.allocator.destroy(fx);
     for (cases, 0..) |c, k| {
         fx.* = .{};
-        fx.init(48000.0);
+        fx.init(48000.0, try dispersion.for_rate(48000.0));
         values[@intFromEnum(param.ParamID.fx_vocoder_mix)] = c.mix;
         values[@intFromEnum(param.ParamID.fx_vocoder_mode)] = if (c.clear) 1.0 else 0.0;
         values[@intFromEnum(param.ParamID.fx_vocoder_bands)] = c.bands;
@@ -999,5 +1022,92 @@ test "benchmark: engine.process, 16 voices through the phaser filter, its cutoff
         for (0..16) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(48 + i), 100 });
         const median_ns = bench_engine_process(eng);
         std.debug.print("\n  [#513] engine.process, 16 voices, phaser filter, cutoff {s}\n    median: {d}ns\n", .{ if (depth > 0.0) "moved by the LFO" else "at rest", median_ns });
+    }
+}
+
+/// 64 voices at the lowest notes there are, all three oscillators on the
+/// engine `kind`: the time of the block the notes begin in, and of a block
+/// while a vibrato of 50 cents moves every pitch.
+const LowestNotes = struct {
+    begin_median_ns: u64,
+    begin_p99_ns: u64,
+    begin_largest_ns: u64,
+    vibrato_median_ns: u64,
+    vibrato_p99_ns: u64,
+    vibrato_largest_ns: u64,
+    loudest: f32,
+
+    const strict = builtin.mode == .ReleaseFast;
+    const begins: usize = if (strict) 200 else 2;
+    const blocks: usize = if (strict) 8000 else 8;
+
+    fn measure(kind: f32) !LowestNotes {
+        const alloc = std.testing.allocator;
+        const times = try alloc.alloc(u64, blocks);
+        defer alloc.free(times);
+        const eng = try setup_bench_engine(0);
+        defer destroy_test_engine(eng);
+        for ([_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine }) |id| eng.param_state.set_param(id, kind);
+        for ([_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level }) |id| eng.param_state.set_param(id, 0.7);
+        for ([_]param.ParamID{ .osc1_octave, .osc2_octave, .osc3_octave }) |id| eng.param_state.set_param(id, -3.0);
+        eng.param_state.set_param(.env_release, 0.001);
+        eng.param_state.set_param(.lfo_rate, 6.0);
+        eng.param_state.set_param(.lfo_depth, 1.0);
+        const route = param.MOD_MATRIX_BASE;
+        for ([_]f64{ 0.0, 2.0, 0.0 }, 0..) |v, k| eng.param_state.set_param(@enumFromInt(route + k), v);
+        var left: [BLOCK_SIZE]f32 = undefined;
+        var right: [BLOCK_SIZE]f32 = undefined;
+        var got: LowestNotes = undefined;
+        got.loudest = 0.0;
+        for (times[0..begins]) |*t| {
+            for (0..64) |key| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(key), 100 });
+            var timer = try std.time.Timer.start();
+            eng.process(&left, &right, BLOCK_SIZE);
+            t.* = timer.read();
+            try std.testing.expectEqual(@as(usize, 64), eng.voice_manager.active_count());
+            for (0..64) |key| eng.handle_midi_event(&[_]u8{ 0x80, @intCast(key), 0 });
+            for (0..400) |_| if (eng.voice_manager.active_count() > 0) eng.process(&left, &right, BLOCK_SIZE);
+            try std.testing.expectEqual(@as(usize, 0), eng.voice_manager.active_count());
+        }
+        std.mem.sortUnstable(u64, times[0..begins], {}, std.sort.asc(u64));
+        got.begin_median_ns = times[begins / 2];
+        got.begin_p99_ns = times[begins * 99 / 100];
+        got.begin_largest_ns = times[begins - 1];
+        eng.param_state.set_param(@enumFromInt(route + 2), 0.25);
+        for (0..64) |key| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(key), 100 });
+        for (times) |*t| {
+            var timer = try std.time.Timer.start();
+            eng.process(&left, &right, BLOCK_SIZE);
+            t.* = timer.read();
+            for (left) |v| got.loudest = @max(got.loudest, @abs(v));
+        }
+        try std.testing.expectEqual(@as(usize, 64), eng.voice_manager.active_count());
+        std.mem.sortUnstable(u64, times, {}, std.sort.asc(u64));
+        got.vibrato_median_ns = times[blocks / 2];
+        got.vibrato_p99_ns = times[blocks * 99 / 100];
+        got.vibrato_largest_ns = times[blocks - 1];
+        return got;
+    }
+
+    fn print(got: LowestNotes, name: []const u8) void {
+        std.debug.print("\n[lowest notes] {s}: the block 64 notes begin in, {d} times: {d} us median, {d} us p99, {d} us the largest; with a vibrato, {d} blocks: {d} us median, {d} us p99, {d} us the largest; peak {d:.4}\n", .{
+            name,   begins,                       got.begin_median_ns / 1000, got.begin_p99_ns / 1000,       got.begin_largest_ns / 1000,
+            blocks, got.vibrato_median_ns / 1000, got.vibrato_p99_ns / 1000,  got.vibrato_largest_ns / 1000, got.loudest,
+        });
+    }
+};
+
+test "benchmark: 64 of the lowest notes on three formant oscillators, as they begin and under a vibrato" {
+    // The level of the formant oscillator is a sum over every overtone below
+    // half the rate: hundreds of them at these notes. 2.0 ms a block, and
+    // none longer than the 2.9 ms it lasts.
+    const got = try LowestNotes.measure(engine_zig.FORMANT_ENGINE_PARAM_VALUE);
+    got.print("formant");
+    if (LowestNotes.strict) {
+        try std.testing.expect(got.loudest > 0.01);
+        try std.testing.expect(got.begin_p99_ns < 2_000_000);
+        try std.testing.expect(got.vibrato_p99_ns < 2_000_000);
+        try std.testing.expect(got.begin_largest_ns < 2_900_000);
+        try std.testing.expect(got.vibrato_largest_ns < 2_900_000);
     }
 }

@@ -13,16 +13,15 @@
     'Physical', 'Phase Distortion', 'Formant', 'Sample',
     'Neural', 'Genetic',
   ] as const;
+  const NOT_WHOLE: Partial<Record<(typeof ENGINES)[number], { label: string; title: string }>> = {
+    Neural: { label: 'Neural (not connected)', title: 'Not connected yet: the neural engine has no model to play; it stays selectable' },
+    Genetic: { label: 'Genetic (editor not connected)', title: 'Plays the genome of the preset, or the default one. Its genes have no controls here yet' },
+  };
   // What an engine takes of the oscillator's shaping (engine.zig, the
   // branches of the voice loop): the engines that make their own sound go
   // past warps and unison; Phase Distortion takes unison but no warps; noise
   // no unison. Their controls were shown and did nothing (#539).
   const OWN_SOUND = new Set<string>(['FM', 'Granular', 'Spectral', 'Physical', 'Formant', 'Sample', 'Neural', 'Genetic']);
-  // Silent in the engine: Neural has no model to play, Genetic no voice of its own. They stay selectable and say so.
-  const NOT_CONNECTED: Readonly<Record<string, string>> = {
-    Neural: 'Not connected yet: the neural engine has no model to play; it stays selectable',
-    Genetic: 'Not connected yet: the genetic engine makes no sound; it stays selectable',
-  };
   function takesWarps(i: number): boolean {
     return !OWN_SOUND.has(oscEngines[i]) && oscEngines[i] !== 'Phase Distortion';
   }
@@ -347,7 +346,8 @@
             onchange={() => onEngineChange(i)}
           >
             {#each ENGINES as engine, e}
-              <option data-value={engine === 'Subtraktiv' ? Math.max(0, WAVEFORMS.indexOf(oscWaveforms[i] as typeof WAVEFORMS[number])) : ENGINE_PARAM_MAP[e]} value={engine} title={NOT_CONNECTED[engine]}>{NOT_CONNECTED[engine] ? `${engine} (not connected)` : engine}</option>
+              <!-- Engines that are not whole yet stay selectable and say what is missing. -->
+              <option data-value={engine === 'Subtraktiv' ? Math.max(0, WAVEFORMS.indexOf(oscWaveforms[i] as typeof WAVEFORMS[number])) : ENGINE_PARAM_MAP[e]} value={engine} title={NOT_WHOLE[engine]?.title}>{NOT_WHOLE[engine]?.label ?? engine}</option>
             {/each}
           </select>
           {#if oscEngines[i] === 'Sample'}

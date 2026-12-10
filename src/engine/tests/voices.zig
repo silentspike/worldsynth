@@ -2171,7 +2171,7 @@ test "the modulator: what the host routes in comes to the vocoders block by bloc
 /// The `reset` command as the WebSocket sends it (all notes and all sound
 /// off on every channel, System Reset, every layer's defaults), or with
 /// `chance_only` what loading a named preset sends.
-fn reset_like_ws(eng: *Engine, chance_only: bool) void {
+pub fn reset_like_ws(eng: *Engine, chance_only: bool) void {
     if (chance_only) {
         eng.handle_midi_event(&[_]u8{ engine_zig.MIDI_SYSTEM_RESET, engine_zig.CHANCE_ONLY, 0 });
         return;
