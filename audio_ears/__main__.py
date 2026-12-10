@@ -777,9 +777,10 @@ def main():
             print(f"  Gate E (Premium): {'PASS' if gate_e.passed else 'FAIL'} — {gate_e.summary}")
 
         # The pass through the UI: no gate reads it, so it is read here.
-        ui_path = ui_path_summary(all_results)
+        ui_path = ui_path_summary(all_results, adapter.ledger.unmeasured)
         if ui_path is not None:
-            print(f"  UI path:          {'FAIL' if ui_path['failed'] else 'PASS'} — {ui_path_line(ui_path)}")
+            state = "FAIL" if ui_path["failed"] else "NOT MEASURED" if ui_path["unmeasured"] else "PASS"
+            print(f"  UI path:          {state} — {ui_path_line(ui_path)}")
 
         controls = adapter.ledger.lines()
         for line in controls:
