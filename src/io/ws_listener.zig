@@ -432,56 +432,75 @@ pub fn pipeName(table: std.fs.Dir, fd: std.posix.fd_t, buf: *[64]u8) ?[]const u8
 pub fn listenersOn(address: []const u8, port: u16) ?usize {
     const ip = std.net.Ip4Address.parse(address, port) catch return null;
     const own: u32 = std.mem.readInt(u32, std.mem.asBytes(&ip.sa.addr)[0..4], .little);
-    var total: usize = 0;
+    var found: Found = .{};
     var read_any = false;
     for ([_]bool{ false, true }) |six| {
-        const n = listenersIn(if (six) "/proc/net/tcp6" else "/proc/net/tcp", six, own, port) orelse continue;
-        read_any = true;
-        total += n;
+        const file = std.fs.openFileAbsolute(if (six) "/proc/net/tcp6" else "/proc/net/tcp", .{}) catch continue;
+        defer file.close();
+        if (found.read(file, six, own, port)) read_any = true;
     }
-    return if (read_any) total else null;
+    return if (read_any) found.count else null;
 }
 
-/// The lines of a /proc/net/tcp(6) table whose local port is `port`,
-/// whose state is LISTEN (0A) and whose address meets `own` (above).
-fn listenersIn(path: []const u8, six: bool, own: u32, port: u16) ?usize {
-    const file = std.fs.openFileAbsolute(path, .{}) catch return null;
-    defer file.close();
-    var chunk: [8192]u8 = undefined;
-    var line: [512]u8 = undefined;
-    var len: usize = 0;
-    var count: usize = 0;
-    while (true) {
-        const got = file.read(&chunk) catch return null;
-        if (got == 0) break;
-        for (chunk[0..got]) |c| {
-            if (c != '\n') {
-                if (len < line.len) line[len] = c;
-                len += 1;
-                continue;
+/// The listeners of a port, each counted once, by the inode of its socket:
+/// the kernel makes the table while it is read, and where another socket
+/// begins or ends to listen meanwhile, a line can come a second time. A
+/// server alone on its port then took itself for two, and did not start.
+const Found = struct {
+    /// More than this many are not told apart from it: nobody asks for more
+    /// than whether there is a second one.
+    inodes: [8]u64 = undefined,
+    count: usize = 0,
+
+    fn add(self: *Found, inode: u64) void {
+        if (self.count == self.inodes.len) return;
+        if (std.mem.indexOfScalar(u64, self.inodes[0..self.count], inode) != null) return;
+        self.inodes[self.count] = inode;
+        self.count += 1;
+    }
+
+    /// The lines of a /proc/net/tcp(6) table whose local port is `port`,
+    /// whose state is LISTEN (0A) and whose address meets `own` (above).
+    /// False where it cannot be read to its end.
+    fn read(self: *Found, file: std.fs.File, six: bool, own: u32, port: u16) bool {
+        var chunk: [8192]u8 = undefined;
+        var line: [512]u8 = undefined;
+        var len: usize = 0;
+        while (true) {
+            const got = file.read(&chunk) catch return false;
+            if (got == 0) break;
+            for (chunk[0..got]) |c| {
+                if (c != '\n') {
+                    if (len < line.len) line[len] = c;
+                    len += 1;
+                    continue;
+                }
+                if (len <= line.len) if (listenerOf(line[0..len], six, own, port)) |inode| self.add(inode);
+                len = 0;
             }
-            if (len <= line.len and listensOn(line[0..len], six, own, port)) count += 1;
-            len = 0;
         }
+        if (len > 0 and len <= line.len) if (listenerOf(line[0..len], six, own, port)) |inode| self.add(inode);
+        return true;
     }
-    if (len > 0 and len <= line.len and listensOn(line[0..len], six, own, port)) count += 1;
-    return count;
-}
+};
 
-/// One line of /proc/net/tcp(6): "sl local rem st ...", local as
-/// HEXADDR:HEXPORT; the address in 32-bit words as the kernel holds
-/// them (127.0.0.1 is 0100007F on this machine, `own` read the same way).
-fn listensOn(line: []const u8, six: bool, own: u32, port: u16) bool {
+/// The inode of the socket of one line of /proc/net/tcp(6), where that
+/// socket listens on `port` for `own`: "sl local rem st queues timer
+/// retransmits uid timeout inode ...", local as HEXADDR:HEXPORT; the address
+/// in 32-bit words as the kernel holds them (127.0.0.1 is 0100007F on this
+/// machine, `own` read the same way).
+fn listenerOf(line: []const u8, six: bool, own: u32, port: u16) ?u64 {
     var it = std.mem.tokenizeScalar(u8, line, ' ');
-    _ = it.next() orelse return false; // sl
-    const local = it.next() orelse return false;
-    _ = it.next() orelse return false; // rem
-    const st = it.next() orelse return false;
-    if (!std.mem.eql(u8, st, "0A")) return false;
-    const colon = std.mem.lastIndexOfScalar(u8, local, ':') orelse return false;
-    const p = std.fmt.parseInt(u16, local[colon + 1 ..], 16) catch return false;
-    if (p != port) return false;
-    return meets(local[0..colon], six, own);
+    _ = it.next() orelse return null; // sl
+    const local = it.next() orelse return null;
+    _ = it.next() orelse return null; // rem
+    const st = it.next() orelse return null;
+    if (!std.mem.eql(u8, st, "0A")) return null;
+    const colon = std.mem.lastIndexOfScalar(u8, local, ':') orelse return null;
+    const p = std.fmt.parseInt(u16, local[colon + 1 ..], 16) catch return null;
+    if (p != port or !meets(local[0..colon], six, own)) return null;
+    for (0..5) |_| _ = it.next() orelse return null; // queues, timer, retransmits, uid, timeout
+    return std.fmt.parseInt(u64, it.next() orelse return null, 10) catch null;
 }
 
 /// Whether a listener's hex address (/proc/net/tcp or tcp6) takes
@@ -613,6 +632,29 @@ fn descriptors() !usize {
     var count: usize = 0;
     while (try it.next()) |_| count += 1;
     return count;
+}
+
+test "ws listener: a listener is counted once, however often the kernel's table names it" {
+    // A table as it was read while other sockets came and went: the line of
+    // 617727198 twice. Then one with another socket on the same port.
+    const line = " 0100007F:72B8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 ";
+    const rest = " 1 00000000d7f6ddce 100 0 0 10 0\n";
+    const head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+    const other = "   4: 0100007F:72B9 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 5" ++ rest;
+    const twice = head ++ "   2:" ++ line ++ "617727198" ++ rest ++ other ++ "   3:" ++ line ++ "617727198" ++ rest;
+    const two = head ++ "   2:" ++ line ++ "617727198" ++ rest ++ "   3:" ++ line ++ "617727199" ++ rest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const own = std.mem.readInt(u32, &.{ 127, 0, 0, 1 }, .little);
+    for ([_][]const u8{ twice, two }, [_]usize{ 1, 2 }) |table, count| {
+        try tmp.dir.writeFile(.{ .sub_path = "tcp", .data = table });
+        const file = try tmp.dir.openFile("tcp", .{});
+        defer file.close();
+        var found: Found = .{};
+        try std.testing.expect(found.read(file, false, own, 0x72B8));
+        try std.testing.expectEqual(count, found.count);
+    }
 }
 
 test "ws listener: a thread still ending a connection when the server has stopped finds its memory" {
