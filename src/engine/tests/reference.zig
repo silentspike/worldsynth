@@ -36,6 +36,8 @@ const Reference = struct {
     buses: OutputBuses = .{},
     peak: f32 = 0.0,
     finite: bool = true,
+    /// A value the engine does not take: the run is not what it says.
+    refused: bool = false,
 
     fn begin() !Reference {
         const eng = try create_test_engine();
@@ -45,6 +47,10 @@ const Reference = struct {
     }
 
     fn set(self: *Reference, id: param.ParamID, value: f64) void {
+        if (param.within_range(@intFromEnum(id), value) == null) {
+            std.debug.print("[reference] parameter {d} has no {d}\n", .{ @intFromEnum(id), value });
+            self.refused = true;
+        }
         self.eng.param_state.set_param(id, value);
     }
 
@@ -130,6 +136,8 @@ fn reference_oscillators(r: *Reference) void {
         .{ .osc1_warp1_amount, 0.4 }, .{ .osc1_warp2_amount, 0.6 }, .{ .osc2_warp1_amount, 0.5 }, .{ .osc2_warp2_amount, 0.3 },
         .{ .osc3_warp1_amount, 0.7 }, .{ .osc3_warp2_amount, 0.2 },
     });
+    // The last warp and the last tier more than once: a number past them is
+    // refused, and the run would hear the one before again.
     for (0..12) |v| {
         const f = struct {
             fn of(n: usize) f64 {
@@ -144,10 +152,10 @@ fn reference_oscillators(r: *Reference) void {
             .{ .osc2_uni_count, f(1 + 2 * @as(usize, @intFromBool(v % 4 == 2))) }, .{ .osc3_uni_count, f(1 + 4 * @as(usize, @intFromBool(v % 6 == 5))) }, .{ .osc1_uni_curve, f(v % 3) },
             .{ .osc1_uni_phase, f(v % 2) },                                        .{ .osc1_uni_blend, 0.1 * f(v % 10) },                                 .{ .noise_color, f(v % 3) },
             .{ .noise_stereo, f(v & 1) },                                          .{ .noise_keytrack, 0.08 * f(v) },                                     .{ .sub_shape, f(v % 3) },
-            .{ .sub_octave, f(v % 3) },                                            .{ .osc1_warp1_mode, f(v) },                                           .{ .osc1_warp2_mode, f((v + 5) % 12) },
-            .{ .osc2_warp1_mode, f((2 * v) % 12) },                                .{ .osc2_warp2_mode, f((v + 7) % 12) },                                .{ .osc3_warp1_mode, f((3 * v) % 12) },
-            .{ .osc3_warp2_mode, f((v + 2) % 12) },                                .{ .osc1_phase_mode, f(v % 3) },                                       .{ .osc2_phase_mode, f((v + 1) % 3) },
-            .{ .osc3_phase_mode, f((v + 2) % 3) },                                 .{ .quality_tier, f(v % 4) },                                          .{ .quality_mode, f(v % 3) },
+            .{ .sub_octave, f(v % 3) },                                            .{ .osc1_warp1_mode, @min(f(v), 9.0) },                                .{ .osc1_warp2_mode, @min(f((v + 5) % 12), 9.0) },
+            .{ .osc2_warp1_mode, @min(f((2 * v) % 12), 9.0) },                     .{ .osc2_warp2_mode, @min(f((v + 7) % 12), 9.0) },                     .{ .osc3_warp1_mode, @min(f((3 * v) % 12), 9.0) },
+            .{ .osc3_warp2_mode, @min(f((v + 2) % 12), 9.0) },                     .{ .osc1_phase_mode, f(v % 3) },                                       .{ .osc2_phase_mode, f((v + 1) % 3) },
+            .{ .osc3_phase_mode, f((v + 2) % 3) },                                 .{ .quality_tier, @min(f(v % 4), 2.0) },                               .{ .quality_mode, f(v % 3) },
         });
         r.on(45 + 2 * v, 100);
         r.on(52 + 3 * v, 80);
@@ -218,12 +226,13 @@ fn reference_modulation(r: *Reference) void {
     r.matrix(6, 14.0, 3.0, -0.5);
     r.matrix(7, 13.0, 0.0, -0.4);
     set_gesture(r.eng, &.{ .{ 0.0, 0.0, 1.0 }, .{ 0.5, 1.0, 0.2 }, .{ 1.0, 0.3, 0.8 } });
+    // The last wave and the last ratio more than once, as with the warps.
     for (0..10) |round| {
         const k: f64 = @floatFromInt(round);
         r.all(.{
-            .{ .lfo_waveform, k },                                                            .{ .lfo2_waveform, @as(f64, @floatFromInt((round + 4) % 10)) },
+            .{ .lfo_waveform, @min(k, 7.0) },                                                 .{ .lfo2_waveform, @min(@as(f64, @floatFromInt((round + 4) % 10)), 7.0) },
             .{ .lfo_sync, @as(f64, @floatFromInt(round & 1)) },                               .{ .lfo2_sync, @as(f64, @floatFromInt((round >> 1) & 1)) },
-            .{ .lfo_ratio, k },                                                               .{ .lfo2_ratio, 9.0 - k },
+            .{ .lfo_ratio, @min(k, 4.0) },                                                    .{ .lfo2_ratio, @min(9.0 - k, 4.0) },
             .{ .lfo_retrigger, @as(f64, @floatFromInt(round % 3 & 1)) },                      .{ .lfo2_retrigger, @as(f64, @floatFromInt(round & 1)) },
             .{ .lfo_polarity, @as(f64, @floatFromInt(round % 2)) },                           .{ .lfo2_polarity, @as(f64, @floatFromInt((round + 1) % 2)) },
             .{ .lfo_phase_offset, 0.1 * k },                                                  .{ .lfo2_phase_offset, 0.9 - 0.1 * k },
@@ -245,19 +254,20 @@ fn reference_modulation(r: *Reference) void {
     }
 }
 
-/// Arpeggiator and chord memory in each mode, switched under held keys.
+/// Arpeggiator and chord memory, switched under held keys: the first and the
+/// last mode, at the fastest rate (both go from 0 to 1).
 fn reference_arp_and_chords(r: *Reference) void {
     r.all(.{
-        .{ .arp_on, 1.0 },       .{ .arp_octaves, 2.0 },      .{ .arp_rate, 3.0 },         .{ .arp_gate, 0.5 },
+        .{ .arp_on, 1.0 },       .{ .arp_octaves, 2.0 },      .{ .arp_rate, 1.0 },         .{ .arp_gate, 0.5 },
         .{ .tempo, 140.0 },      .{ .chord_interval_1, 4.0 }, .{ .chord_interval_2, 7.0 }, .{ .chord_interval_3, 11.0 },
         .{ .env_release, 0.05 }, .{ .env_attack, 0.002 },
     });
     for (0..8) |round| {
         const k: f64 = @floatFromInt(round);
         r.all(.{
-            .{ .arp_mode, k },                                         .{ .arp_ratchet, @as(f64, @floatFromInt(1 + round % 3)) },
+            .{ .arp_mode, @min(k, 1.0) },                              .{ .arp_ratchet, @as(f64, @floatFromInt(1 + round % 3)) },
             .{ .arp_swing, 0.08 * k },                                 .{ .arp_probability, 1.0 - 0.07 * k },
-            .{ .arp_rate, @as(f64, @floatFromInt(1 + round % 5)) },    .{ .chord_on, @as(f64, @floatFromInt(round & 1)) },
+            .{ .arp_rate, 1.0 },                                       .{ .chord_on, @as(f64, @floatFromInt(round & 1)) },
             .{ .arp_octaves, @as(f64, @floatFromInt(1 + round % 3)) },
         });
         r.on(48 + round, 100);
@@ -298,7 +308,7 @@ fn reference_effects(r: *Reference) void {
             .{ .fx_distortion_tone, 0.1 * k },                                      .{ .fx_reverb_type, @as(f64, @floatFromInt(round % 4)) },
             .{ .fx_reverb_size, 0.2 + 0.1 * k },                                    .{ .fx_reverb_decay, 0.3 + 0.05 * k },
             .{ .fx_reverb_damp, 0.1 * k },                                          .{ .fx_delay_mode, @as(f64, @floatFromInt(round % 4)) },
-            .{ .fx_delay_sync, @as(f64, @floatFromInt(round & 1)) },                .{ .fx_delay_note_div, k },
+            .{ .fx_delay_sync, @as(f64, @floatFromInt(round & 1)) },                .{ .fx_delay_note_div, @min(k, 6.0) },
             .{ .fx_delay_character, @as(f64, @floatFromInt(round % 3)) },           .{ .fx_delay_width, 0.12 * k },
             .{ .fx_delay_ducking, 0.1 * k },                                        .{ .fx_delay_freeze, @as(f64, @floatFromInt(@intFromBool(round == 5))) },
             .{ .fx_delay_pitch, k - 3.0 },                                          .{ .fx_delay_pitch_int2, 2.0 * k - 5.0 },
@@ -560,7 +570,7 @@ fn reference_run(which: usize) !u64 {
         else => reference_rest(&r),
     }
     // A run that gave silence, or something that is no number, shows nothing.
-    try std.testing.expect(r.finite);
+    try std.testing.expect(r.finite and !r.refused);
     try std.testing.expect(r.peak > 0.01);
     return r.hasher.final();
 }
