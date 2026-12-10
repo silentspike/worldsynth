@@ -35,8 +35,8 @@ const halfband_eq = @import("../utilities/halfband_eq.zig");
 // (Q 0.3) and a matched-z shelf up to 9.6 dB; at twice the rate the bell is
 // within 0.03 dB and the shelf within 0.34 dB (model in #483, 2026-12-02).
 // No second-order design at the rate itself gets there: Vicanek's matched
-// magnitude misses by up to 14.6 dB above 15 kHz (worked out in the same
-// model), a biquad's magnitude has no slope at Nyquist.
+// magnitude misses by up to 14.6 dB above 15 kHz (the same model), a
+// biquad's magnitude has no slope at Nyquist.
 //
 // The latency is constant: flat, the EQ is a line of LATENCY samples, the
 // signal bit for bit; in use, the bands between the FIR filters, which come
@@ -175,7 +175,7 @@ const LINE: u32 = 128;
 comptime {
     if (PRIME + 1 > LINE or LATENCY >= LINE) @compileError("eq line too short");
 }
-const Moving = glide_mod.Line(CONTROL_PERIOD);
+const Moving = glide_mod.Line(f64, CONTROL_PERIOD);
 
 /// One of the two polynomials of a matched bell, from its squared
 /// magnitude: p(z) = first + middle z⁻¹ + last z⁻², scaled to p(1) = 1.
@@ -1084,7 +1084,8 @@ test "a frequency, a Q or a gain moved under a tone leaves no step" {
     //   only while the Q ran fast from 8 to 0.3, each step's coefficients
     //   on the design to six places. A second-order difference of the
     //   step: with the control every 4 samples (a counter-check in the
-    //   test's tree alone) 0.00022, a twenty-second (2026-12-02). Measured
+    //   test's tree alone) 0.00022, a twenty-second.
+    //   Measured
     //   0.0048 with the IIR half-bands of before, 0.0056 with the EQ's
     //   95-tap FIR. This part measures the nearness to the ideal
     //   path, not steps (those the coefficients' path catches at 1e-6): its

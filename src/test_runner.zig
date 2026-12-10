@@ -132,7 +132,9 @@ pub fn main() void {
         // One name per line on stdout: scripts/test-parallel.sh checks that
         // every test belongs to a shard.
         var buf: [4096]u8 = undefined;
-        var out = std.fs.File.stdout().writer(&buf);
+        // Streaming: a positional writer writes from offset 0 over what a
+        // redirected file already holds.
+        var out = std.fs.File.stdout().writerStreaming(&buf);
         for (test_fn_list) |t| out.interface.print("{s}\n", .{t.name}) catch return;
         out.interface.flush() catch return;
         return;

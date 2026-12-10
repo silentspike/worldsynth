@@ -1,6 +1,7 @@
 <script lang="ts">
   import { presetStore, filterPresets, type PresetEntry, type Bank } from '$lib/stores/presets.svelte';
   import { rank, similar, words } from '$lib/stores/presetSemantic';
+  import { isOlder } from '$lib/utils/presetAge';
 
   interface Props {
     onclose: () => void;
@@ -319,7 +320,7 @@
         >
           <span class="preset-name">{preset.name}</span>
           <span class="preset-category">
-            {#if preset.version < 2}<span class="older" title="An older file: upgrade it">v1</span>{/if}
+            {#if isOlder(preset, presetStore.format)}<span class="older" title="Written in an older format: UPGRADE rewrites it">v{preset.version}</span>{/if}
             {labelOf(preset.category)}
             <span class="bank-mark" title={preset.bank === 'factory' ? 'factory bank' : 'user bank'}>{preset.bank === 'factory' ? 'F' : 'U'}</span>
           </span>
