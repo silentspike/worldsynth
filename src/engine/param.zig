@@ -1420,7 +1420,7 @@ test "a second reader copies under the lock and never opens the audio thread's s
             while (readers.load(.acquire) < 2) std.Thread.yield() catch {};
             var i: u32 = 0;
             while (i < WRITES or audio_reads.load(.monotonic) < READS) : (i +%= 1) {
-                const v: f64 = @floatFromInt(i % 1000 + 1);
+                const v: f64 = @floatFromInt(i % 900 + 2); // both within their ranges
                 st.set_param_batch(&ids, &.{ v * 10.0, v / 1000.0 });
                 _ = written.fetchAdd(1, .release);
             }
@@ -1641,24 +1641,24 @@ test "multi-thread: writer + reader, no torn reads" {
 
     var writer_done = std.atomic.Value(bool).init(false);
 
-    // Writer thread: alternates filter_cutoff between 0.0 and 10000.0
+    // Writer thread: alternates filter_cutoff between 20.0 and 10000.0
     const writer = try std.Thread.spawn(.{}, struct {
         fn run(s: *ParamState, done: *std.atomic.Value(bool)) void {
             for (0..10_000) |i| {
-                const val: f64 = if (i % 2 == 0) 0.0 else 10000.0;
+                const val: f64 = if (i % 2 == 0) 20.0 else 10000.0;
                 s.set_param(.filter_cutoff, val);
             }
             done.store(true, .release);
         }
     }.run, .{ &state, &writer_done });
 
-    // Reader (main thread): check cutoff is always 0.0, 10000.0, or default 1000.0
+    // Reader (main thread): check cutoff is always 20.0, 10000.0, or default 1000.0
     var torn_read = false;
     var reads: usize = 0;
     while (!writer_done.load(.acquire) or reads < 1000) : (reads += 1) {
         const snap = state.read_snapshot();
         const cutoff = snap.values[@intFromEnum(ParamID.filter_cutoff)];
-        if (cutoff != 0.0 and cutoff != 10000.0 and cutoff != 1000.0) {
+        if (cutoff != 20.0 and cutoff != 10000.0 and cutoff != 1000.0) {
             torn_read = true;
             break;
         }
@@ -1710,7 +1710,7 @@ test "multi-thread: 1M stress test, slot isolation (AC-8)" {
     const writer = try std.Thread.spawn(.{}, struct {
         fn run(s: *ParamState, done: *std.atomic.Value(bool)) void {
             for (0..STRESS_ITERS) |i| {
-                const val: f64 = if (i % 2 == 0) 0.0 else 10000.0;
+                const val: f64 = if (i % 2 == 0) 20.0 else 10000.0;
                 s.set_param(.filter_cutoff, val);
             }
             done.store(true, .release);
@@ -1725,7 +1725,7 @@ test "multi-thread: 1M stress test, slot isolation (AC-8)" {
     while (!writer_done.load(.acquire) or reads < 100_000) : (reads += 1) {
         const snap = state.read_snapshot();
         const cutoff = snap.values[@intFromEnum(ParamID.filter_cutoff)];
-        if (cutoff != 0.0 and cutoff != 10000.0 and cutoff != 1000.0) {
+        if (cutoff != 20.0 and cutoff != 10000.0 and cutoff != 1000.0) {
             torn_read = true;
             break;
         }
@@ -1855,7 +1855,7 @@ test "batch multi-thread stress: writer + reader, no torn reads" {
         fn run(s: *ParamState, done: *std.atomic.Value(bool)) void {
             const ids = [_]ParamID{ .filter_cutoff, .filter_resonance };
             for (0..10_000) |i| {
-                const vals: [2]f64 = if (i % 2 == 0) .{ 0.0, 0.0 } else .{ 10000.0, 0.99 };
+                const vals: [2]f64 = if (i % 2 == 0) .{ 20.0, 0.0 } else .{ 10000.0, 0.99 };
                 s.set_param_batch(&ids, &vals);
             }
             done.store(true, .release);
@@ -1869,11 +1869,11 @@ test "batch multi-thread stress: writer + reader, no torn reads" {
         const snap = state.read_snapshot();
         const c = snap.values[@intFromEnum(ParamID.filter_cutoff)];
         const r = snap.values[@intFromEnum(ParamID.filter_resonance)];
-        // Valid pairs: init defaults, (0,0), (10000, 0.99)
+        // Valid pairs: init defaults, (20, 0), (10000, 0.99)
         const init_pair = (c == 1000.0 and r == 0.0);
-        const zero_pair = (c == 0.0 and r == 0.0);
+        const low_pair = (c == 20.0 and r == 0.0);
         const max_pair = (c == 10000.0 and r == 0.99);
-        if (!init_pair and !zero_pair and !max_pair) {
+        if (!init_pair and !low_pair and !max_pair) {
             torn = true;
             break;
         }
@@ -1918,6 +1918,14 @@ test "reset_to_defaults keeps working across repeated swaps" {
     }
 }
 
+/// A value within the range of parameter `id`, another for every `n`.
+fn another_value(id: usize, n: usize) f64 {
+    const low = @max(RANGES[id][0], -1000.0);
+    const high = @min(RANGES[id][1], 1000.0);
+    const along = @as(f64, @floatFromInt(n)) * 0.6180339887498949;
+    return low + (high - low) * (along - @floor(along));
+}
+
 test "every writer leaves the slot it publishes equal to all values written so far, though it brings up only what that slot is behind in (#537)" {
     var state: ParamState = undefined;
     state.init();
@@ -1933,20 +1941,20 @@ test "every writer leaves the slot it publishes equal to all values written so f
     var named: [12]ParamID = undefined;
     var values: [12]f64 = undefined;
     for (0..6000) |round| {
-        const base: f64 = @floatFromInt(round * 16 + 1);
+        const base = round * 1024;
         // Reads now and then, so the free slot is now one, now another.
         if (rnd.boolean()) _ = state.read_snapshot();
         switch (rnd.uintLessThan(u8, 7)) {
             0 => {
                 const id = rnd.uintLessThan(u16, PARAM_COUNT);
-                state.set_param(@enumFromInt(id), base);
-                model[id] = base;
+                model[id] = another_value(id, base);
+                state.set_param(@enumFromInt(id), model[id]);
             },
             1 => {
                 const n = 1 + rnd.uintLessThan(usize, ids.len);
                 for (0..n) |k| {
                     named[k] = @enumFromInt(rnd.uintLessThan(u16, PARAM_COUNT));
-                    values[k] = base + @as(f64, @floatFromInt(k));
+                    values[k] = another_value(@intFromEnum(named[k]), base + k);
                     model[@intFromEnum(named[k])] = values[k];
                 }
                 state.set_param_batch(named[0..n], values[0..n]);
@@ -1955,7 +1963,7 @@ test "every writer leaves the slot it publishes equal to all values written so f
                 const n = 1 + rnd.uintLessThan(usize, ids.len);
                 for (0..n) |k| {
                     ids[k] = rnd.uintLessThan(u16, PARAM_COUNT);
-                    values[k] = base + @as(f64, @floatFromInt(k));
+                    values[k] = another_value(ids[k], base + k);
                     model[ids[k]] = values[k];
                 }
                 try std.testing.expect(state.try_set_param_batch(ids[0..n], values[0..n]) != null);
@@ -1968,7 +1976,7 @@ test "every writer leaves the slot it publishes equal to all values written so f
                     const id = rnd.uintLessThan(usize, PARAM_COUNT);
                     mask[id / 64] |= @as(u64, 1) << @intCast(id % 64);
                 }
-                for (&mask_values, 0..) |*v, id| v.* = base + @as(f64, @floatFromInt(id));
+                for (&mask_values, 0..) |*v, id| v.* = another_value(id, base + id);
                 for (mask, 0..) |word, w| {
                     for (0..64) |b| {
                         if (word & (@as(u64, 1) << @intCast(b)) != 0) model[w * 64 + b] = mask_values[w * 64 + b];
@@ -1981,9 +1989,11 @@ test "every writer leaves the slot it publishes equal to all values written so f
                 model = defaults;
             },
             5 => if (rnd.uintLessThan(u8, 8) == 0) {
-                for (0..PARAM_COUNT) |id| from.set_param(@enumFromInt(@as(u16, @intCast(id))), base + 0.5);
+                for (&model, 0..) |*v, id| {
+                    v.* = another_value(id, base + id);
+                    from.set_param(@enumFromInt(@as(u16, @intCast(id))), v.*);
+                }
                 state.replace_with(&from);
-                model = [_]f64{base + 0.5} ** PARAM_COUNT;
             },
             else => {},
         }
