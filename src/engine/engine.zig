@@ -3140,8 +3140,9 @@ pub const Engine = struct {
     }
 
     /// `set_param_rt` for a parameter of a layer.
-    pub fn set_param_rt_of(self: *Engine, part: *Part, id: u16, value: f64) void {
+    pub fn set_param_rt_of(self: *Engine, part: *Part, id: u16, from_outside: f64) void {
         if (id >= param.PARAM_COUNT) return;
+        const value = param.within_range(id, from_outside) orelse return;
         // Marked once; a ramp of automation points leaves the newest value.
         const bit = @as(u64, 1) << @intCast(id % 64);
         if (part.rt_dirty[id / 64] & bit == 0) {
@@ -3160,7 +3161,8 @@ pub const Engine = struct {
 
     /// Hand the parameter events of the audio thread to the published state,
     /// where the UI and the host read them. Never waits: while another
-    /// thread is writing they stay queued for the next call.
+    /// thread is writing they stay queued for the next call. Handed on as
+    /// they are: each was held within its range as it came in.
     pub fn publish_params(self: *Engine) void {
         for (&self.parts) |*part| self.publish_params_of(part);
     }
@@ -7772,5 +7774,6 @@ comptime {
         _ = @import("tests/voices.zig");
         _ = @import("tests/tuning.zig");
         _ = @import("tests/input_pitch.zig");
+        _ = @import("tests/every_param.zig");
     }
 }
