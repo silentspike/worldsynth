@@ -9,7 +9,6 @@ const oscillator = @import("../dsp/oscillator.zig");
 const warp = @import("../dsp/warp.zig");
 const warp_edges = @import("../dsp/warp_edges.zig");
 const unison_edges = @import("../dsp/unison_edges.zig");
-const spectrum_mod = @import("../dsp/utilities/spectrum.zig");
 const cross_mod = @import("../dsp/cross_mod.zig");
 const unison_mod = @import("../dsp/unison.zig");
 const audio_in_mod = @import("audio_in.zig");
