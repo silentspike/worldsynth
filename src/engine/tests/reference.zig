@@ -549,7 +549,7 @@ const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modu
 /// "filters" anew for the blocker behind driven filters (driven_offset.zig):
 /// the run drives them. No other run changes.
 const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
-    0x7addc4fca068d96f, 0x477ce0d1b336e727, 0x5633bcfa69f0152e,                               0xdae3bb98b5769c79,
+    0xfd65955b82bb3c94, 0x477ce0d1b336e727, 0x5633bcfa69f0152e,                               0xdae3bb98b5769c79,
     0x32bab89cd7401ce5, 0x091ba82329392596, voices_reference_hash(voice.MAX_VOICES) orelse 0, 0x09c70db7a0d59a7a,
 };
 
