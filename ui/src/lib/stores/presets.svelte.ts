@@ -1,0 +1,243 @@
+// The presets (#540, #184, #202): the engine keeps them as files in two
+// banks, the user's and the factory's, lists them with what each is
+// (category, tags, author, description, the engines it plays), saves,
+// loads, deletes and upgrades them; this store holds what it said last and
+// filters the list for the browser.
+
+import { bridge } from '../bridge';
+
+export type Bank = 'user' | 'factory';
+
+export interface PresetEntry {
+  name: string;
+  bank: Bank;
+  /** What the engine loads it by: the user's name, the factory's path. */
+  ref: string;
+  /** Seconds since 1970. */
+  modified: number;
+  /** 1: an older file (upgrade it), 2: the current format. */
+  version: number;
+  category: string;
+  tags: string[];
+  author: string;
+  description: string;
+  engines: string[];
+  /** What it sounds like (#201): brightness, warmth, movement, richness,
+   * attack, each 0 to 1; null: not analysed. */
+  character: number[] | null;
+}
+
+export interface Category {
+  id: string;
+  label: string;
+}
+
+export interface Facet {
+  id: string;
+  label: string;
+  tags: string[];
+}
+
+export interface PresetMeta {
+  category: string;
+  tags: string[];
+  author: string;
+  description: string;
+}
+
+let current = $state<{ name: string; bank: Bank; ref: string }>({ name: 'Init', bank: 'user', ref: '' });
+let list = $state<PresetEntry[]>([]);
+let categories = $state<Category[]>([]);
+let facets = $state<Facet[]>([]);
+let more = $state(false);
+let folder = $state('');
+let factoryFolders = $state<string[]>([]);
+let dirty = $state(false);
+let lastError = $state('');
+let lastNote = $state('');
+let busy = $state(false);
+/** How long an answer of the engine is waited for. */
+const ANSWER_MS = 4000;
+let answerTimer: ReturnType<typeof setTimeout> | null = null;
+
+function waitForAnswer(): void {
+  lastError = '';
+  lastNote = '';
+  busy = true;
+  if (answerTimer) clearTimeout(answerTimer);
+  answerTimer = setTimeout(() => {
+    busy = false;
+    lastError = 'preset: the engine did not answer';
+  }, ANSWER_MS);
+}
+
+function answered(): void {
+  busy = false;
+  if (answerTimer) clearTimeout(answerTimer);
+  answerTimer = null;
+}
+
+function strings(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : [];
+}
+
+function text(v: unknown): string {
+  return typeof v === 'string' ? v : '';
+}
+
+function entryOf(p: Record<string, unknown>): PresetEntry {
+  const bank: Bank = p.bank === 'factory' ? 'factory' : 'user';
+  const name = text(p.name);
+  return {
+    name,
+    bank,
+    ref: text(p.ref) || name,
+    modified: Number(p.modified) || 0,
+    version: Number(p.version) || 1,
+    category: text(p.category),
+    tags: strings(p.tags),
+    author: text(p.author),
+    description: text(p.description),
+    engines: strings(p.engines),
+    character: Array.isArray(p.character) && p.character.length === 5 && p.character.every((v) => typeof v === 'number')
+      ? (p.character as number[])
+      : null,
+  };
+}
+
+export interface Filter {
+  query: string;
+  bank: Bank | 'all';
+  category: string;
+  tags: string[];
+}
+
+/** The presets of the list a filter lets through: the bank, the category,
+ * every tag chosen (of the tags or the engines), and every word of the
+ * query in the name, category, tags, engines, author or description. */
+export function filterPresets(entries: PresetEntry[], f: Filter): PresetEntry[] {
+  const words = f.query.trim().toLowerCase().split(/\s+/).filter((w) => w.length > 0);
+  return entries.filter((p) => {
+    if (f.bank !== 'all' && p.bank !== f.bank) return false;
+    if (f.category && p.category !== f.category) return false;
+    for (const t of f.tags) {
+      if (!p.tags.includes(t) && !p.engines.includes(t)) return false;
+    }
+    if (words.length === 0) return true;
+    const hay = [p.name, p.category, p.author, p.description, ...p.tags, ...p.engines].join(' ').toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
+}
+
+export const presetStore = {
+  /** The preset the sound came from (Init after INIT). */
+  get current() { return current; },
+  get list() { return list; },
+  get categories() { return categories; },
+  get facets() { return facets; },
+  /** The engine has more presets than it named. */
+  get more() { return more; },
+  /** Where the engine keeps the user's presets. */
+  get folder() { return folder; },
+  get factoryFolders() { return factoryFolders; },
+  /** The sound was changed since it was loaded or saved. */
+  get isDirty() { return dirty; },
+  get lastError() { return lastError; },
+  /** What the last command did beside its purpose (values clamped, files upgraded). */
+  get lastNote() { return lastNote; },
+  /** A command was sent and is not answered yet. */
+  get busy() { return busy; },
+  /** How many of the user's presets are of the older format. */
+  get olderCount() { return list.filter((p) => p.bank === 'user' && p.version < 2).length; },
+
+  requestList(): void {
+    bridge.sendCommand({ cmd: 'preset_list' });
+  },
+
+  load(entry: PresetEntry): void {
+    // Loading is one step of the history: the engine records it (#535).
+    waitForAnswer();
+    bridge.sendCommand({ cmd: 'preset_load', id_str: entry.ref, bank: entry.bank });
+  },
+
+  save(name: string, meta: PresetMeta): void {
+    waitForAnswer();
+    bridge.sendCommand({
+      cmd: 'preset_save',
+      id_str: name,
+      category: meta.category,
+      tags: meta.tags,
+      author: meta.author,
+      description: meta.description,
+    });
+  },
+
+  remove(name: string): void {
+    waitForAnswer();
+    bridge.sendCommand({ cmd: 'preset_delete', id_str: name });
+  },
+
+  upgrade(): void {
+    waitForAnswer();
+    bridge.sendCommand({ cmd: 'preset_upgrade' });
+  },
+
+  /** The init patch (the INIT button): the engine resets every layer. */
+  init(): void {
+    bridge.loadPreset(0);
+    current = { name: 'Init', bank: 'user', ref: '' };
+    dirty = false;
+  },
+
+  markDirty(): void {
+    dirty = true;
+  },
+
+  receiveList(msg: Record<string, unknown>): void {
+    const presets = Array.isArray(msg.presets) ? msg.presets : [];
+    list = presets
+      .filter((p): p is Record<string, unknown> => typeof (p as { name?: unknown })?.name === 'string')
+      .map(entryOf);
+    more = msg.more === true;
+    folder = text(msg.dir);
+    factoryFolders = strings(msg.factory_dirs);
+    const taxonomy = (msg.taxonomy ?? {}) as Record<string, unknown>;
+    if (Array.isArray(taxonomy.categories)) {
+      categories = (taxonomy.categories as Record<string, unknown>[]).map((c) => ({ id: text(c.id), label: text(c.label) }));
+    }
+    if (Array.isArray(taxonomy.facets)) {
+      facets = (taxonomy.facets as Record<string, unknown>[]).map((f) => ({ id: text(f.id), label: text(f.label), tags: strings(f.tags) }));
+    }
+  },
+
+  /** Every UI is told which preset sounds (`preset_current`). */
+  receiveCurrent(msg: Record<string, unknown>): void {
+    const bank: Bank = msg.bank === 'factory' ? 'factory' : 'user';
+    const name = text(msg.name);
+    const entry = list.find((p) => p.bank === bank && p.ref === name);
+    current = { name: entry?.name ?? name, bank, ref: name };
+    dirty = false;
+    const issues = Number(msg.issues) || 0;
+    if (issues > 0) lastNote = `${issues} values of the preset were not taken as they stand (outside their range or unknown to this build)`;
+  },
+
+  receiveDone(msg: Record<string, unknown>): void {
+    answered();
+    const action = text(msg.action);
+    const name = text(msg.name);
+    if (action === 'preset_saved') {
+      current = { name, bank: 'user', ref: name };
+      dirty = false;
+    } else if (action === 'preset_deleted' && current.bank === 'user' && name === current.ref) {
+      // The sound stays; it has no preset any more.
+      dirty = true;
+    } else if (action === 'preset_upgraded') {
+      lastNote = `${Number(msg.converted) || 0} older presets upgraded, the originals kept in .v1-backup`;
+    }
+  },
+
+  receiveError(message: string): void {
+    answered();
+    lastError = message;
+  },
+} as const;

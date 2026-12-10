@@ -1,0 +1,516 @@
+# =============================================================================
+# WorldSynth QA System v3 — Golden Patch Pack
+# =============================================================================
+# 10 Patches + 10 MIDI Patterns + 3 Macros + 3 Render Variants.
+# Each patch is designed to expose specific filter weaknesses.
+# =============================================================================
+
+version: "1.0"
+
+# ---------------------------------------------------------------------------
+# Global Defaults
+# ---------------------------------------------------------------------------
+global_defaults:
+  sample_rate: 48000
+  oversampling: 1x
+  target_rms_dbfs: -12.0
+  smoothing_ms:
+    cutoff: 1.5
+    resonance: 3.0
+    drive: 5.0
+    morph: 12.0
+    formant_morph: 12.0
+    filter_type_switch: 20.0  # crossfade!
+    comb_feedback: 4.0
+    phaser_mix: 6.0
+  health_invariants:
+    clip_peak_normal: 0.95
+    clip_peak_extreme: 0.99
+    allow_nan: false
+    allow_inf: false
+    max_dropouts: 0
+
+# ---------------------------------------------------------------------------
+# Macros (3)
+# ---------------------------------------------------------------------------
+macros:
+  motion:
+    id: motion
+    name: "Motion"
+    description: "LFO rate + depth modulation intensity"
+    targets:
+      - {param_id: 51, amount: 1.0}   # lfo_rate
+      - {param_id: 52, amount: 1.0}   # lfo_depth
+      # lfo_retrigger Sync: the LFO starts with each note, so every take hears
+      # the same part of the modulation (free, a take began wherever the LFO
+      # stood, and two runs of one engine drifted by up to 170 cents, #513).
+      - {param_id: 55, value: 1}
+
+  pressure:
+    id: pressure
+    name: "Pressure"
+    description: "Drive + resonance intensity"
+    targets:
+      - {param_id: 33, amount: 1.0}   # filter_drive
+      - {param_id: 32, amount: 0.5}   # filter_resonance
+
+  character:
+    id: character
+    name: "Character"
+    description: "Filter character — per-filter-type targets"
+    per_filter_targets:
+      SVF:      [{param_id: 33, amount: 0.3}]
+      Ladder:   [{param_id: 33, amount: 0.5}, {param_id: 32, amount: 0.3}]
+      Diode:    [{param_id: 33, amount: 0.7}]
+      K35:      [{param_id: 33, amount: 0.4}, {param_id: 32, amount: 0.2}]
+      SallenKey: [{param_id: 33, amount: 0.1}]
+      Comb:     [{param_id: 32, amount: 0.3}]
+      Formant:  [{param_id: 39, amount: 0.5}]  # morph
+      Phaser:   [{param_id: 33, amount: 0.3}]
+
+# ---------------------------------------------------------------------------
+# MIDI Patterns (10)
+# ---------------------------------------------------------------------------
+midi_patterns:
+
+  sustained_c3:
+    id: sustained_c3
+    bars: 4
+    notes:
+      - {bar: 1, beat: 1, note: 48, velocity: 100, length_beats: 16}
+
+  sustained_c4:
+    id: sustained_c4
+    bars: 4
+    notes:
+      - {bar: 1, beat: 1, note: 60, velocity: 100, length_beats: 16}
+
+  bass_line:
+    id: bass_line
+    bars: 4
+    notes:
+      - {bar: 1, beat: 1, note: 36, velocity: 110, length_beats: 1.5}
+      - {bar: 1, beat: 3, note: 36, velocity: 100, length_beats: 1.5}
+      - {bar: 2, beat: 1, note: 31, velocity: 110, length_beats: 1.5}
+      - {bar: 2, beat: 3, note: 36, velocity: 90, length_beats: 1.5}
+      - {bar: 3, beat: 1, note: 36, velocity: 110, length_beats: 1.5}
+      - {bar: 3, beat: 3, note: 38, velocity: 100, length_beats: 1.5, glide_to_next: true}
+      - {bar: 4, beat: 1, note: 36, velocity: 110, length_beats: 1.5}
+      - {bar: 4, beat: 3, note: 31, velocity: 90, length_beats: 1.5}
+
+  acid_sequence:
+    id: acid_sequence
+    bars: 2
+    notes:
+      - {bar: 1, beat: 1, note: 48, velocity: 127, length_beats: 0.5}
+      - {bar: 1, beat: 1.5, note: 48, velocity: 90, length_beats: 0.25}
+      - {bar: 1, beat: 2, note: 60, velocity: 110, length_beats: 0.75, glide_to_next: true}
+      - {bar: 1, beat: 3, note: 55, velocity: 100, length_beats: 0.5}
+      - {bar: 1, beat: 4, note: 48, velocity: 80, length_beats: 0.5}
+      - {bar: 2, beat: 1, note: 51, velocity: 127, length_beats: 0.5, glide_to_next: true}
+      - {bar: 2, beat: 2, note: 48, velocity: 100, length_beats: 1.0}
+      - {bar: 2, beat: 3.5, note: 60, velocity: 110, length_beats: 0.5}
+      - {bar: 2, beat: 4, note: 55, velocity: 90, length_beats: 1.0}
+
+  pluck_pattern:
+    id: pluck_pattern
+    bars: 2
+    notes:
+      - {bar: 1, beat: 1, note: 60, velocity: 100, length_beats: 0.25}
+      - {bar: 1, beat: 2, note: 64, velocity: 90, length_beats: 0.25}
+      - {bar: 1, beat: 3, note: 67, velocity: 85, length_beats: 0.25}
+      - {bar: 1, beat: 4, note: 72, velocity: 80, length_beats: 0.25}
+      - {bar: 2, beat: 1, note: 67, velocity: 95, length_beats: 0.25}
+      - {bar: 2, beat: 2, note: 64, velocity: 85, length_beats: 0.25}
+      - {bar: 2, beat: 3, note: 60, velocity: 90, length_beats: 0.5}
+
+  stab_pattern:
+    id: stab_pattern
+    bars: 2
+    notes:
+      - {bar: 1, beat: 1, note: 60, velocity: 110, length_beats: 0.5}
+      - {bar: 1, beat: 3, note: 60, velocity: 100, length_beats: 0.5}
+      - {bar: 2, beat: 1, note: 62, velocity: 110, length_beats: 0.5}
+      - {bar: 2, beat: 3, note: 60, velocity: 90, length_beats: 0.5}
+
+  chord_spread:
+    id: chord_spread
+    bars: 4
+    notes:
+      - {bar: 1, beat: 1, note: 48, velocity: 80, length_beats: 16}
+      - {bar: 1, beat: 1, note: 55, velocity: 80, length_beats: 16}
+      - {bar: 1, beat: 1, note: 60, velocity: 80, length_beats: 16}
+      - {bar: 1, beat: 1, note: 64, velocity: 80, length_beats: 16}
+
+  pad_sustained:
+    id: pad_sustained
+    bars: 8
+    notes:
+      - {bar: 1, beat: 1, note: 55, velocity: 70, length_beats: 32}
+      - {bar: 1, beat: 1, note: 60, velocity: 70, length_beats: 32}
+      - {bar: 1, beat: 1, note: 64, velocity: 70, length_beats: 32}
+
+  topology_single:
+    id: topology_single
+    bars: 2
+    notes:
+      - {bar: 1, beat: 1, note: 60, velocity: 100, length_beats: 8}
+
+  abuse_poly:
+    id: abuse_poly
+    bars: 4
+    notes:
+      # 16 voices stacked
+      - {bar: 1, beat: 1, note: 36, velocity: 100, length_beats: 16}
+      - {bar: 1, beat: 1, note: 40, velocity: 95, length_beats: 16}
+      - {bar: 1, beat: 1, note: 43, velocity: 90, length_beats: 16}
+      - {bar: 1, beat: 1, note: 48, velocity: 100, length_beats: 16}
+      - {bar: 1, beat: 1, note: 52, velocity: 95, length_beats: 16}
+      - {bar: 1, beat: 1, note: 55, velocity: 90, length_beats: 16}
+      - {bar: 1, beat: 1, note: 60, velocity: 100, length_beats: 16}
+      - {bar: 1, beat: 1, note: 64, velocity: 95, length_beats: 16}
+      - {bar: 1, beat: 1, note: 67, velocity: 90, length_beats: 16}
+      - {bar: 1, beat: 1, note: 72, velocity: 100, length_beats: 16}
+      - {bar: 1, beat: 1, note: 76, velocity: 95, length_beats: 16}
+      - {bar: 1, beat: 1, note: 79, velocity: 90, length_beats: 16}
+      - {bar: 1, beat: 1, note: 84, velocity: 100, length_beats: 16}
+      - {bar: 1, beat: 1, note: 88, velocity: 95, length_beats: 16}
+      - {bar: 1, beat: 1, note: 91, velocity: 90, length_beats: 16}
+      - {bar: 1, beat: 1, note: 96, velocity: 85, length_beats: 16}
+
+# ---------------------------------------------------------------------------
+# Render Variants (3)
+# ---------------------------------------------------------------------------
+render_variants:
+  dry:
+    id: dry
+    description: "No modulation, no drive, no character"
+    macro_states:
+      motion: 0.0
+      pressure: 0.0
+      character: 0.0
+
+  slow_mod:
+    id: slow_mod
+    description: "Gentle modulation and light character"
+    macro_states:
+      motion: 0.35
+      pressure: 0.15
+      character: 0.30
+
+  extreme_mod:
+    id: extreme_mod
+    description: "Heavy modulation, high drive, strong character"
+    macro_states:
+      motion: 0.75
+      pressure: 0.45
+      character: 0.60
+
+# ---------------------------------------------------------------------------
+# Patches (10)
+# ---------------------------------------------------------------------------
+patches:
+
+  - id: silky_pad
+    name: "Silky Pad"
+    category: pad
+    target_profile: pad_lush  # data/target_profiles.yaml (#535)
+    target_filters: [SVF, SallenKey, Phaser]
+    midi_pattern_id: pad_sustained
+    test_focus: [P1-Smoothness, 19-Stereo, 7-Morph]
+    warmup_ms: 300
+    analysis_window_start_ms: 500
+    analysis_window_end_ms: -200
+    synth:
+      voices: 4
+      oscillators:
+        - {id: 1, engine: 1, level: 0.7, detune: 0.15, octave: 0}  # saw
+        - {id: 2, engine: 1, level: 0.5, detune: -0.15, octave: 0}
+      sub: {level: 0.0}
+      noise: {level: 0.05}
+      amp_env: {attack: 0.4, decay: 0.8, sustain: 0.7, release: 0.6}
+      filter:
+        type: SVF
+        cutoff: 4000
+        resonance: 0.2
+        drive: 0.0
+        morph: 0.3  # between LP and BP
+      output: {trim_db: 0}
+    assertions:
+      tests: [P1-Smoothness, 19-Stereo]
+      expected:
+        P1-Smoothness: {min_score: 8}
+        19-Stereo: {min_score: 8}
+
+  - id: ladder_mono_bass
+    name: "Ladder Mono Bass"
+    category: bass
+    target_profile: bass_massive  # data/target_profiles.yaml (#535)
+    target_filters: [Ladder]
+    midi_pattern_id: bass_line
+    test_focus: [5-BassComp, P3-ResoBeauty, 18-GainMatch]
+    warmup_ms: 100
+    analysis_window_start_ms: 200
+    analysis_window_end_ms: -100
+    synth:
+      voices: 1
+      oscillators:
+        - {id: 1, engine: 1, level: 1.0, detune: 0, octave: -1}  # saw, octave down
+      sub: {level: 0.3}
+      noise: {level: 0.0}
+      amp_env: {attack: 0.01, decay: 0.3, sustain: 0.8, release: 0.1}
+      filter:
+        type: Ladder
+        cutoff: 800
+        resonance: 0.6
+        drive: 0.2
+      output: {trim_db: -1.0}
+    assertions:
+      tests: [5-BassComp]
+      expected:
+        5-BassComp: {min_score: 8}
+
+  - id: diode_acid_lead
+    name: "Diode Acid Lead"
+    category: lead
+    # The 303's own: its partials against Stinchcombe's ladder (#444);
+    # lead_fat asked a second harmonic of -12 dB, the
+    # 303 gives about -6.
+    target_profile: tb303_acid  # data/target_profiles.yaml
+    target_filters: [Diode]
+    midi_pattern_id: acid_sequence
+    # No drive: the 303 has no drive stage (chosen by
+    # listening among three versions at one loudness); the resonance peak
+    # falls among C3-C4's partials at 800 Hz.
+    test_focus: [20-CutMod, 25-Aliasing]
+    warmup_ms: 50
+    analysis_window_start_ms: 100
+    analysis_window_end_ms: -50
+    synth:
+      voices: 1
+      oscillators:
+        - {id: 1, engine: 1, level: 1.0, detune: 0, octave: 0}
+      sub: {level: 0.0}
+      noise: {level: 0.0}
+      amp_env: {attack: 0.01, decay: 0.2, sustain: 0.6, release: 0.05}
+      filter:
+        type: Diode
+        cutoff: 800
+        resonance: 0.85
+        drive: 0.0
+      output: {trim_db: -1.5}
+    assertions:
+      tests: [20-CutMod]
+      expected:
+        20-CutMod: {min_score: 8}
+
+  - id: comb_pluck
+    name: "Comb Pluck"
+    category: pluck
+    target_profile: pluck_clean  # data/target_profiles.yaml (#535)
+    target_filters: [Comb]
+    midi_pattern_id: pluck_pattern
+    test_focus: [10-CombPitch, 12-Stability, 14-CombChar]
+    warmup_ms: 50
+    analysis_window_start_ms: 100
+    analysis_window_end_ms: -50
+    synth:
+      voices: 4
+      oscillators:
+        - {id: 1, engine: 4, level: 0.8, detune: 0, octave: 0}  # noise exciter
+      sub: {level: 0.0}
+      noise: {level: 0.3}
+      amp_env: {attack: 0.001, decay: 0.5, sustain: 0.0, release: 0.3}
+      filter:
+        type: Comb
+        cutoff: 440
+        resonance: 0.75
+        drive: 0.1
+      output: {trim_db: -4.0}
+    assertions:
+      tests: [10-CombPitch]
+      expected:
+        10-CombPitch: {min_score: 8}
+
+  - id: vocal_stab
+    name: "Vocal Stab"
+    category: stab
+    target_filters: [Formant]
+    midi_pattern_id: stab_pattern
+    test_focus: [11-Formant, P8-VocalQual, 13-VowelMorph]
+    warmup_ms: 50
+    analysis_window_start_ms: 100
+    analysis_window_end_ms: -50
+    synth:
+      voices: 1
+      oscillators:
+        - {id: 1, engine: 1, level: 1.0, detune: 0, octave: 0}
+      sub: {level: 0.0}
+      noise: {level: 0.1}
+      amp_env: {attack: 0.01, decay: 0.4, sustain: 0.5, release: 0.15}
+      filter:
+        type: Formant
+        cutoff: 1000
+        resonance: 0.0
+        drive: 0.0
+        morph: 0.0  # vowel A
+      output: {trim_db: -2.0}
+    assertions:
+      tests: [P8-VocalQual, 11-Formant]
+      expected:
+        P8-VocalQual: {min_score: 8}
+
+  - id: k35_nasal_bass
+    name: "K35 Nasal Bass"
+    category: bass
+    target_profile: bass_massive  # data/target_profiles.yaml (#535)
+    target_filters: [K35]
+    midi_pattern_id: bass_line
+    test_focus: [P7-VoiceChar, 1-Dispatch]
+    warmup_ms: 100
+    analysis_window_start_ms: 200
+    analysis_window_end_ms: -100
+    synth:
+      voices: 1
+      oscillators:
+        - {id: 1, engine: 1, level: 1.0, detune: 0, octave: -1}
+      sub: {level: 0.2}
+      noise: {level: 0.0}
+      amp_env: {attack: 0.01, decay: 0.3, sustain: 0.8, release: 0.1}
+      filter:
+        type: K35
+        cutoff: 1500
+        resonance: 0.7
+        drive: 0.3
+      output: {trim_db: -0.5}
+    assertions:
+      tests: [P7-VoiceChar]
+      expected:
+        P7-VoiceChar: {min_score: 8}
+
+  - id: sallenkey_airy_chord
+    name: "SallenKey Airy Chord"
+    category: chord
+    target_filters: [SallenKey]
+    midi_pattern_id: chord_spread
+    test_focus: [P4-ChordStab, 16-Transient]
+    warmup_ms: 200
+    analysis_window_start_ms: 300
+    analysis_window_end_ms: -100
+    synth:
+      voices: 4
+      oscillators:
+        - {id: 1, engine: 1, level: 0.6, detune: 0.1, octave: 0}
+        - {id: 2, engine: 3, level: 0.4, detune: -0.1, octave: 0}  # triangle
+      sub: {level: 0.0}
+      noise: {level: 0.02}
+      amp_env: {attack: 0.2, decay: 0.5, sustain: 0.6, release: 0.4}
+      filter:
+        type: SallenKey
+        cutoff: 6000
+        resonance: 0.15
+        drive: 0.0
+      output: {trim_db: 0}
+    assertions:
+      tests: [P4-ChordStab]
+      expected:
+        P4-ChordStab: {min_score: 8}
+
+  - id: phaser_motion_pad
+    name: "Phaser Motion Pad"
+    category: pad
+    target_profile: pad_lush  # data/target_profiles.yaml (#535)
+    target_filters: [Phaser]
+    midi_pattern_id: pad_sustained
+    test_focus: [P1-Smoothness, 19-Stereo]
+    warmup_ms: 500
+    analysis_window_start_ms: 700
+    analysis_window_end_ms: -200
+    synth:
+      voices: 4
+      oscillators:
+        - {id: 1, engine: 1, level: 0.6, detune: 0.2, octave: 0}
+        - {id: 2, engine: 1, level: 0.4, detune: -0.2, octave: 1}
+      sub: {level: 0.0}
+      noise: {level: 0.03}
+      amp_env: {attack: 0.5, decay: 1.0, sustain: 0.8, release: 0.8}
+      filter:
+        type: Phaser
+        cutoff: 3000
+        resonance: 0.5
+        drive: 0.0
+      output: {trim_db: -0.5}
+    assertions:
+      tests: [19-Stereo]
+      expected:
+        19-Stereo: {min_score: 8}
+
+  - id: topology_shootout
+    name: "Topology Shootout"
+    category: diagnostic
+    target_filters: [SVF, Ladder, Diode, K35, SallenKey, Comb, Formant, Phaser]
+    midi_pattern_id: topology_single
+    test_focus: [1-Dispatch, 18-GainMatch, P6-TopoMorph]
+    warmup_ms: 200
+    analysis_window_start_ms: 300
+    analysis_window_end_ms: -100
+    synth:
+      voices: 1
+      oscillators:
+        - {id: 1, engine: 1, level: 1.0, detune: 0, octave: 0}
+      sub: {level: 0.0}
+      noise: {level: 0.0}
+      amp_env: {attack: 0.01, decay: 0.5, sustain: 0.8, release: 0.2}
+      filter:
+        type: SVF  # will be iterated over all types
+        cutoff: 2000
+        resonance: 0.5
+        drive: 0.0
+      output: {trim_db: 0}
+    assertions:
+      tests: [1-Dispatch, 18-GainMatch]
+      expected:
+        1-Dispatch: {min_score: 9}
+        18-GainMatch: {min_score: 8}
+
+  - id: abuse_automation
+    name: "Abuse Automation"
+    category: stress
+    target_filters: [SVF, Ladder, Diode]
+    midi_pattern_id: abuse_poly
+    test_focus: [S1-HighVoice, S2-Automation, 21-Performance]
+    warmup_ms: 200
+    analysis_window_start_ms: 300
+    analysis_window_end_ms: -100
+    synth:
+      voices: 16
+      oscillators:
+        - {id: 1, engine: 1, level: 0.8, detune: 0.1, octave: 0}
+      sub: {level: 0.1}
+      noise: {level: 0.0}
+      amp_env: {attack: 0.01, decay: 0.4, sustain: 0.7, release: 0.2}
+      filter:
+        type: SVF
+        cutoff: 3000
+        resonance: 0.3
+        drive: 0.1
+      output: {trim_db: -3.0}
+    assertions:
+      tests: [21-Performance]
+      expected:
+        21-Performance: {min_score: 8}
+
+# ---------------------------------------------------------------------------
+# Usage Order
+# ---------------------------------------------------------------------------
+usage_order:
+  - topology_shootout
+  - silky_pad
+  - sallenkey_airy_chord
+  - ladder_mono_bass
+  - diode_acid_lead
+  - k35_nasal_bass
+  - comb_pluck
+  - vocal_stab
+  - phaser_motion_pad
+  - abuse_automation

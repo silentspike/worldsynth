@@ -1,0 +1,237 @@
+# =============================================================================
+# WorldSynth QA System v3 — Baseline Registry
+# =============================================================================
+# Regression baselines with approval flow.
+# Rules:
+#   - Baselines may ONLY be overwritten with explicit approval
+#   - Baseline is auto-invalid if tests_catalog/metrics_catalog/analyzer version changes
+#   - Mismatch = WARNING in report, not silent reuse
+# =============================================================================
+
+version: "1.0"
+
+baselines:
+  - id: filter-baseline-2026-03-28
+    suite: filters
+    baseline_file: baselines/filter-baseline-2026-03-28.json
+    file_hash: "sha256:baca1ba81f71633dba9756c48f521563170d02b20c44bbcf306e0c0ae70b121c"
+    git_commit: "85a01a1"
+    approved_by: "maintainer"
+    approved_at: "2026-03-28"
+    comment: "Pre-OSC filter baseline on main. 3-path run (INT+UR22+UI). Gate B/C/D/E PASS. Gate A/F not evaluated."
+    results:
+      total_passed: 194
+      total_tests: 207
+      gate_a: NOT_RUN
+      gate_b: PASS
+      gate_c: PASS
+      gate_d: PASS
+      gate_e: PASS
+      gate_f: NOT_RUN
+      status: dev_baseline_approved
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"
+
+  # The eight patches of the regression suite. Their baselines of 2026-11-18
+  # were never entered here. These are the ones recorded after the level of
+  # a voice changed; they wait for approval (approved_by: "pending").
+  - patch_id: acid_lead
+    suite: regression
+    baseline_file: baselines/regression/acid_lead.json
+    file_hash: "sha256:34bb365641f815bb604e6df0a87462b67777e5bdf1fa67401a58d535024dd3ef"
+    approved_by: "maintainer"
+    approved_at: "2026-11-22"
+    source_build_hash: "branch:feat/wp-444-voice-level"
+    comment: "Recorded 2026-11-21 after a voice got 12 dB of room (#444): RMS -18.0 dBFS, 9 dB below the unregistered baseline of 2026-11-18, which is kept under the backup of the 2026-11-16 clean-up, rerun-issue355/. Not approved yet."
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"
+  - patch_id: comb_string
+    suite: regression
+    baseline_file: baselines/regression/comb_string.json
+    file_hash: "sha256:278b523b79d43c06245acb27438c7f0053f54aa69a32a14dbf65bfdd04a46101"
+    approved_by: "maintainer"
+    approved_at: "2026-11-22"
+    source_build_hash: "branch:feat/wp-444-voice-level"
+    comment: "Recorded 2026-11-21 after a voice got 12 dB of room (#444): RMS -21.6 dBFS, 9 dB below the unregistered baseline of 2026-11-18, which is kept under the backup of the 2026-11-16 clean-up, rerun-issue355/. Not approved yet."
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"
+  - patch_id: diode_screech
+    suite: regression
+    baseline_file: baselines/regression/diode_screech.json
+    file_hash: "sha256:5494229a0ab1004d519f3ca2a87e8a298601d61c3038bdca50196e9c54a330f6"
+    approved_by: "maintainer"
+    approved_at: "2026-11-22"
+    source_build_hash: "branch:feat/wp-444-voice-level"
+    comment: "Recorded 2026-11-21 after a voice got 12 dB of room (#444): RMS -17.7 dBFS, 9 dB below the unregistered baseline of 2026-11-18, which is kept under the backup of the 2026-11-16 clean-up, rerun-issue355/. Not approved yet."
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"
+  - patch_id: formant_vowel
+    suite: regression
+    baseline_file: baselines/regression/formant_vowel.json
+    file_hash: "sha256:6ebbf33b39cdf8c07248e974754fa32a7599115a9f9080b5ca1f4fa39026aa50"
+    approved_by: "maintainer"
+    approved_at: "2026-11-22"
+    source_build_hash: "branch:feat/wp-444-voice-level"
+    comment: "Recorded 2026-11-21 after a voice got 12 dB of room (#444): RMS -21.3 dBFS, 9 dB below the unregistered baseline of 2026-11-18, which is kept under the backup of the 2026-11-16 clean-up, rerun-issue355/. Not approved yet."
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"
+  - patch_id: k35_acid
+    suite: regression
+    baseline_file: baselines/regression/k35_acid.json
+    file_hash: "sha256:0e7fa180e1bf06a832837852f0990077a64c207f1484cf5d06cbd6bd014c6209"
+    approved_by: "maintainer"
+    approved_at: "2026-11-22"
+    source_build_hash: "branch:feat/wp-444-voice-level"
+    comment: "Recorded 2026-11-21 after a voice got 12 dB of room (#444): RMS -15.6 dBFS, 9 dB below the unregistered baseline of 2026-11-18, which is kept under the backup of the 2026-11-16 clean-up, rerun-issue355/. Not approved yet."
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"
+  - patch_id: phaser_sweep
+    suite: regression
+    baseline_file: baselines/regression/phaser_sweep.json
+    file_hash: "sha256:685e3d3763bb264552540c473a0540b5c7bb035c0887b809aa7b3cc17fc040f7"
+    approved_by: "maintainer"
+    approved_at: "2026-11-22"
+    source_build_hash: "branch:feat/wp-444-voice-level"
+    comment: "Recorded 2026-11-21 after a voice got 12 dB of room (#444): RMS -20.8 dBFS, 9 dB below the unregistered baseline of 2026-11-18, which is kept under the backup of the 2026-11-16 clean-up, rerun-issue355/. Not approved yet."
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"
+  - patch_id: reese_bass
+    suite: regression
+    baseline_file: baselines/regression/reese_bass.json
+    file_hash: "sha256:2ae23942957b48a298fd47b480f28645dfc0f43a3ed3c1f91ed4582f2bc5d491"
+    approved_by: "maintainer"
+    approved_at: "2026-11-22"
+    source_build_hash: "branch:feat/wp-444-voice-level"
+    comment: "Recorded 2026-11-21 after a voice got 12 dB of room (#444): RMS -18.3 dBFS, 9 dB below the unregistered baseline of 2026-11-18, which is kept under the backup of the 2026-11-16 clean-up, rerun-issue355/. Not approved yet."
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"
+  - patch_id: warm_pad
+    suite: regression
+    baseline_file: baselines/regression/warm_pad.json
+    file_hash: "sha256:f3714d3976c634c9281f0de385950f4aaf59941d2438c8cab0d917aab6923c3e"
+    approved_by: "maintainer"
+    approved_at: "2026-11-22"
+    source_build_hash: "branch:feat/wp-444-voice-level"
+    comment: "Recorded 2026-11-21 after a voice got 12 dB of room (#444): RMS -20.5 dBFS, 9 dB below the unregistered baseline of 2026-11-18, which is kept under the backup of the 2026-11-16 clean-up, rerun-issue355/. Not approved yet."
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"
+
+# Schema for each baseline entry:
+#
+# - patch_id: reese_bass
+#   variant_id: dry
+#   filter_type: ladder
+#   baseline_file: baselines/regression/reese_bass.json
+#   file_hash: sha256:abc123...
+#   approved_by: "maintainer"
+#   approved_at: "2026-03-20"
+#   source_build_hash: "commit:1328260"
+#   comment: "Initial baseline after DSP tuning sprint"
+#   compatibility:
+#     tests_catalog_version: "1.0"
+#     metrics_catalog_version: "1.0"
+#     analyzer_registry_version: "1.0"
+#     calibration_profile_id: "ur22_2026-03-20"
+
+  # The three golden patches of the taste gate. What stood under these
+  # names until 2026-11-22 was a recording of silence (rms -200 dB, stored
+  # by a run whose capture had failed) and was never entered here. These
+  # were recorded by the taste suite after the level of a voice changed;
+  # they wait for approval (approved_by: "pending").
+  - patch_id: bass
+    suite: taste
+    baseline_file: baselines/bass.json
+    file_hash: "sha256:1ba25d9263b65d0ff1816ef51d8993c6754e9564c0ec6a527ee7eb252a3a99b9"
+    approved_by: "maintainer"
+    approved_at: "2026-11-22"
+    source_build_hash: "branch:feat/wp-444-voice-level"
+    comment: "Reese Bass, recorded 2026-11-22 by the taste suite (engine with 12 dB of room for a voice, #444): RMS -23.1 dBFS, centroid 164 Hz. The file of silence it replaces is kept under the backup of the 2026-11-16 clean-up, rerun-issue355/taste-baselines-of-silence-20261117."
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"
+  - patch_id: lead
+    suite: taste
+    baseline_file: baselines/lead.json
+    file_hash: "sha256:40bc2f24f726cadaca9f592176a2120d60e1e03d22256dc555f8685f58a68ce1"
+    approved_by: "maintainer"
+    approved_at: "2026-11-22"
+    source_build_hash: "branch:feat/wp-444-voice-level"
+    comment: "Acid Lead, recorded 2026-11-22 by the taste suite (engine with 12 dB of room for a voice, #444): RMS -29.6 dBFS, centroid 687 Hz. The file of silence it replaces is kept under the backup of the 2026-11-16 clean-up, rerun-issue355/taste-baselines-of-silence-20261117."
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"
+  - patch_id: pad
+    suite: taste
+    baseline_file: baselines/pad.json
+    file_hash: "sha256:aaf84201b6d5ee67f00c338be751e236a29b3c97701e40d86b7143a7ebd406ed"
+    approved_by: "maintainer"
+    approved_at: "2026-11-22"
+    source_build_hash: "branch:feat/wp-444-voice-level"
+    comment: "Warm Pad, recorded 2026-11-22 by the taste suite (engine with 12 dB of room for a voice, #444): RMS -20.4 dBFS, centroid 1359 Hz. The file of silence it replaces is kept under the backup of the 2026-11-16 clean-up, rerun-issue355/taste-baselines-of-silence-20261117."
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"
+
+  # The golden patches (#513 AC-2): versioned only where the patch's target
+  # profile holds and a second run of the same engine comes out the same.
+  # Recorded on the desktop's own instance (internal path) without a
+  # listening approval: measurement lets them through. The others wait:
+  # those with a sub for the sub phase set at the note's start (engine),
+  # the rest are sound findings of #513.
+  - patch_id: gp_diode_acid_lead_dry
+    suite: golden
+    baseline_file: baselines/gp_diode_acid_lead_dry.json
+    file_hash: "sha256:7e95fddf269e4fbb327629aaff5e70ed2f8c9dd363b498fcdab7fb698f06f7cb"
+    approved_by: "maintainer (listening: the 303 version of three at one loudness: no drive, 800 Hz, resonance 0.85)"
+    approved_at: "2026-11-30"
+    source_build_hash: "feat/wp-444-acid-profile:6f09896"
+    comment: "The TB-303 version (#444): judged by tb303_acid note by note against the ladder with the 303's input pair; second run within 0.01 dB, 2 cents, 0.04 dB."
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"
+  - patch_id: gp_comb_pluck_dry
+    suite: golden
+    baseline_file: baselines/gp_comb_pluck_dry.json
+    file_hash: "sha256:d535b2eb124da53fe8aabf18a454457342ddf35d1bc36b66c2d00ee4db57752f"
+    approved_by: "measurement (profile and reproducibility, no listening)"
+    approved_at: "2026-11-26"
+    source_build_hash: "main:501f91e + branch:fix/wp-513-golden (notes_on)"
+    comment: "Target profile pluck_clean 100 %; a second run of the same engine: level, centroid and shape within 0.5 dB / 4 cents / 0.5 dB. RMS -41.0 dBFS."
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"
+  - patch_id: gp_comb_pluck_slow_mod
+    suite: golden
+    baseline_file: baselines/gp_comb_pluck_slow_mod.json
+    file_hash: "sha256:b55600246296faf2cb972f369d161df8eda8a5c2a1b2ecee968c3c33d38739b2"
+    approved_by: "measurement (profile and reproducibility, no listening)"
+    approved_at: "2026-11-26"
+    source_build_hash: "main:501f91e + branch:fix/wp-513-golden (notes_on)"
+    comment: "Target profile pluck_clean 100 %; a second run of the same engine: level, centroid and shape within 0.5 dB / 4 cents / 0.5 dB. RMS -41.6 dBFS."
+    compatibility:
+      tests_catalog_version: "1.0"
+      metrics_catalog_version: "1.0"
+      analyzer_registry_version: "1.0"

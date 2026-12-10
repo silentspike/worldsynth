@@ -1,0 +1,130 @@
+# Complete shard list for local test runs.
+# One substring filter per shard — each is executed via:
+#   zig test --test-filter <value>
+# Keep entries specific to avoid overlaps.
+#
+# scripts/test-parallel.sh refuses to run when a test of the binary matches
+# none of these (see "every test belongs to a shard" there). CI does not use
+# this list: it runs `zig-out/bin/test --skip-benchmarks`.
+
+# -- engine (wildcard covers all engine.* modules) --
+main.test_0
+engine.
+
+# -- io --
+io.jack.test
+io.pipewire.test
+io.onnx_runtime.test
+io.cuda.test
+io.tensorrt.test
+io.audio_backend.test
+io.alsa.test
+io.osc.test
+io.midi_learn.test
+io.midi.test
+io.cas.test
+io.flatbuf.test
+io.ctl_socket.test
+io.rt.test
+io.triple_buffer.test
+io.user_message.test
+io.preset_io.test
+io.ableton_link.test
+io.clap_plugin.test
+io.clap_ports.test
+io.clap_params.test
+io.clap_process.test
+io.clap_state.test
+io.clap_latency.test
+io.clap_multi_out.test
+io.clap_note_mod.test
+io.clap_gui.test
+
+# -- dsp core --
+dsp.voice.test
+dsp.drift.test
+dsp.oscillator.test
+dsp.osc_sine_noise.test
+dsp.filter.test
+dsp.formant_filter.test
+dsp.phaser_filter.test
+dsp.diode_filter.test
+dsp.ladder.test
+dsp.waveshaper.test
+dsp.arpeggiator.test
+dsp.sequencer.test
+dsp.chord_memory.test
+dsp.chaos.test
+dsp.comb_filter.test
+dsp.envelope.test
+dsp.env_follower.test
+dsp.lfo.test
+dsp.mod_matrix.test
+dsp.mseg.test
+dsp.pitch_follower.test
+dsp.sub_harmonics.test
+dsp.voice_manager.test
+
+# -- dsp engines --
+dsp.engines.engine_interface.test
+dsp.engines.formant_engine.test
+dsp.engines.neural.test
+dsp.engines.genetic.test
+dsp.engines.phase_distortion.test
+dsp.engines.physical.test
+dsp.engines.spectral.test
+dsp.engines.spectral_mask.test
+dsp.engines.wavetable.test
+
+# -- dsp effects --
+dsp.effects.chorus.test
+dsp.effects.delay.test
+dsp.effects.distortion.test
+dsp.effects.output_stage.test
+dsp.effects.eq.test
+dsp.effects.formant.test
+dsp.effects.fx_chain.test
+dsp.effects.reverb_fdn.test
+dsp.effects.stereo.test
+dsp.effects.phaser.test
+dsp.effects.vocoder.test
+
+# -- dsp utilities --
+dsp.utilities.dc_blocker.test
+dsp.utilities.glide.test
+dsp.utilities.halfband.test
+dsp.utilities.spectrum.test
+dsp.utilities.oversampling.test
+
+# -- platform --
+platform.barrier.test
+platform.midi_inbox.test
+platform.clap_thread_pool.test
+platform.cpu_features.test
+platform.hw_detect.test
+platform.logging.test
+platform.error_queue.test
+platform.ring_buffer.test
+platform.thread_pool.test
+
+# -- modules that were missing from this list until 2026-11 --
+main.test.
+dsp.blep.test
+dsp.cross_mod.test
+dsp.denormals.test
+dsp.k35_filter.test
+dsp.quality.test
+dsp.sallen_key_filter.test
+dsp.unison.test
+dsp.warp.test
+dsp.effects.reverb_conv.test
+dsp.engines.granular.test
+dsp.utilities.fast_math.test
+dsp.utilities.fractional_delay.test
+io.capture_writer.test
+io.io_uring.test
+io.rt_stats.test
+io.webkit_bridge.test
+io.ws_auth.test
+io.ws_server.test
+platform.zero_pages.test

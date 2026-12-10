@@ -1,0 +1,582 @@
+"""Helpers for merging internal/UI runs and attaching UR22 path scores."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+from audio_ears.core import ur22_align
+
+from .capture import (
+    SAMPLE_RATE, WAV_DIR, calibration_offsets_db, get_ur22_alignment, load_capture, load_ur22_segment,
+)
+from ..analyzers.objective import audio_health_check, detect_clicks
+
+
+# The loopback level is calibrated per session and per channel. Over four runs
+# of the advanced-engine suite the difference after calibration stayed within
+# 0.31 dB (median 0.07 dB); 1.5 dB leaves room for level-dependent converter
+# behaviour without accepting a wrong signal. The value used to be 25 dB,
+# which only said "some signal is there".
+UR22_LEVEL_TOLERANCE_DB = 1.5
+# The analog signal has to be the engine signal: normalised correlation at the
+# located position. Lowest value measured for audible captures: 0.984.
+UR22_MIN_CORR = 0.9
+# A bright capture (a comb or a noise patch with half of its energy above
+# 10 kHz) correlates with its own loopback recording at only 0.82 to 0.88:
+# the converter filters turn the phase of the top octaves, which no shift in
+# time undoes. Such a recording is still the capture if it is a linearly
+# filtered copy of it (coherence) and the loop passed it with a flat
+# response. Measured on those recordings: coherence 0.9995, response within
+# 0.6 dB from 100 Hz to 16 kHz.
+UR22_FLAT_RESPONSE_DB = 3.0
+# Below this engine level the loopback noise floor (about -90 dBFS) dominates
+# the correlation, so it is not judged.
+UR22_CORR_MIN_LEVEL_DB = -60.0
+UR22_SILENT_ENGINE_DB = -80.0
+# A capture on which the engine itself is silent (noise-floor tests, "no model
+# loaded") is verified as silence: the loopback has to stay near its own noise
+# floor. More than this above the calibrated floor means the analog output
+# carries something the engine did not produce.
+UR22_SILENCE_MARGIN_DB = 10.0
+# Fallback and upper bound for that limit; a noise-floor calibration that
+# caught a note tail must not make "silence" loud.
+UR22_SILENCE_FALLBACK_DB = -75.0
+
+
+def _silence_limit_db(calibration: dict) -> float:
+    floor = calibration.get("ur22_noise_floor_db")
+    if not isinstance(floor, (int, float)) or floor < -120.0 or floor > -40.0:
+        return UR22_SILENCE_FALLBACK_DB
+    return min(float(floor) + UR22_SILENCE_MARGIN_DB, UR22_SILENCE_FALLBACK_DB)
+# The UR22 stream lost at least this much while a capture ran: the analog
+# copy of that capture is damaged by the rig (USB/IP stall), not by the engine.
+UR22_STREAM_LOSS_MS = 2.0
+
+
+# The band the loop carries: what the converters cut above 20 kHz is no
+# foreign part.
+UR22_RESIDUAL_BAND_HZ = (20.0, 20000.0)
+
+
+def channel_residual(engine: np.ndarray, ur22: np.ndarray, sr: int) -> dict | None:
+    """What of one channel's copy is not the engine's channel, and its polarity.
+
+    `residual_db`: the power of the copy that the best linear path from the
+    engine channel does not explain (one minus the coherence, weighted with
+    the copy's spectrum, 20 Hz to 20 kHz), against the copy's whole. Weighted
+    with the engine's spectrum instead, a hum where the engine has nothing
+    counted for nothing (-31 dB for a hum 10 dB under the signal). A part 10 dB
+    under the signal that the engine did not make (hum, a stuck note) is
+    -10 dB here; the normalised correlation of 0.9 the comparison asked for
+    let it through at 0.953 (#538, A9). `polarity`: +1 if the copy is in
+    phase below 4 kHz, -1 if inverted. None for less than 0.35 s.
+    """
+    from scipy.signal import coherence, csd, welch
+
+    n = min(len(engine), len(ur22))
+    segment = 4096
+    if n < 4 * segment:
+        return None
+    e = np.asarray(engine[:n], dtype=np.float64)
+    u = np.asarray(ur22[:n], dtype=np.float64)
+    freqs, coh = coherence(e, u, fs=sr, nperseg=segment)
+    _, power = welch(e, fs=sr, nperseg=segment)
+    _, copy_power = welch(u, fs=sr, nperseg=segment)
+    band = (freqs >= UR22_RESIDUAL_BAND_HZ[0]) & (freqs <= UR22_RESIDUAL_BAND_HZ[1])
+    total = float(copy_power[band].sum())
+    if total <= 0.0 or float(power[band].sum()) <= 0.0:
+        return None
+    explained = float(np.sum(copy_power[band] * np.clip(coh[band], 0.0, 1.0)) / total)
+    _, cross = csd(e, u, fs=sr, nperseg=segment)
+    low = band & (freqs <= 4000.0) & (power > 1e-4 * power[band].max())
+    if np.any(low):
+        phase = np.real(cross[low]) / (np.abs(cross[low]) + 1e-30)
+        polarity = 1 if float(np.sum(power[low] * phase)) >= 0.0 else -1
+    else:
+        polarity = 1
+    return {"residual_db": float(10.0 * np.log10(max(1.0 - explained, 1e-12))), "polarity": polarity}
+
+
+# What of a channel's copy may be foreign: the worst of 624 channels of the
+# oscillator and filter suites on 2026-11-23 was -25.7 dB (pink noise, whose
+# lowest bands the loop does not carry), the median -69 dB. A part 20 dB
+# under the signal or louder (hum, a stuck note) is not the engine's.
+UR22_RESIDUAL_LIMIT_DB = -20.0
+# A quiet channel's own noise leaves the loop's floor against its level: this
+# much above that is still the loop.
+UR22_RESIDUAL_NOISE_MARGIN_DB = 6.0
+
+
+def residual_limit_db(ur22_level_db: float, calibration: dict) -> float:
+    """The residual a channel at this level may have."""
+    floor = calibration.get("ur22_noise_floor_db")
+    if isinstance(floor, (int, float)) and -140.0 < floor < -40.0:
+        return max(UR22_RESIDUAL_LIMIT_DB, float(floor) - ur22_level_db + UR22_RESIDUAL_NOISE_MARGIN_DB)
+    return UR22_RESIDUAL_LIMIT_DB
+
+
+def channel_faults(residuals: list[dict | None] | None, calibration: dict) -> list[str]:
+    """What is wrong with each channel's copy: a foreign part, an inverted channel."""
+    faults: list[str] = []
+    expected = -1 if calibration.get("ur22_polarity", 1) < 0 else 1
+    for channel, found in zip("LR", residuals or []):
+        if found is None:
+            continue
+        limit = residual_limit_db(found["ur22_level_db"], calibration)
+        if found["residual_db"] > limit:
+            faults.append(f"{channel} {found['residual_db']:.1f}dB not the engine's (limit {limit:.1f}dB)")
+        if found["polarity"] != expected:
+            faults.append(f"{channel} inverted")
+    return faults
+
+
+def channel_residuals(name: str, ur22_left, ur22_right, sr: int) -> list[dict | None] | None:
+    """`channel_residual` for L and R of a recording, both skipping 0.3 s
+    like the other comparisons; None for a channel the engine leaves silent."""
+    path = WAV_DIR / f"{name}.f32raw"
+    if not path.exists():
+        return None
+    engine_left, engine_right, _ = load_capture(path, sr)
+    skip = int(sr * 0.3)
+    out: list[dict | None] = []
+    for engine_ch, ur22_ch in ((engine_left, ur22_left), (engine_right, ur22_right)):
+        n = min(len(engine_ch), len(ur22_ch))
+        if n <= skip or _rms_db(np.asarray(engine_ch[skip:n], dtype=np.float64)) <= UR22_CORR_MIN_LEVEL_DB:
+            out.append(None)
+            continue
+        found = channel_residual(engine_ch[skip:n], ur22_ch[skip:n], sr)
+        if found is not None:
+            found["ur22_level_db"] = _rms_db(np.asarray(ur22_ch[skip:n], dtype=np.float64))
+        out.append(found)
+    return out
+
+
+def _channel_level_check(name: str, ur22_left, ur22_right, calibration: dict, sr: int):
+    """Largest per-channel level difference to the engine capture, or None.
+
+    Both signals skip their first 0.3 s, like the mono comparison.
+    """
+    offsets = calibration_offsets_db(calibration)
+    path = WAV_DIR / f"{name}.f32raw"
+    if offsets is None or not path.exists():
+        return None
+    engine_left, engine_right, _ = load_capture(path, sr)
+    skip = int(sr * 0.3)
+    n = min(len(engine_left), len(ur22_left))
+    if n <= skip:
+        skip = 0
+    if n < 1:
+        return None
+    diffs = ur22_align.channel_level_diffs(
+        (engine_left[skip:n], engine_right[skip:n]),
+        (ur22_left[skip:n], ur22_right[skip:n]),
+        offsets,
+    )
+    if not diffs:
+        return None
+    return max(diffs, key=lambda item: abs(item[1]))
+
+
+from audio_ears.analyzers.objective.spectrum import audible_rms_db  # noqa: E402
+
+
+def _rms_db(signal: np.ndarray) -> float:
+    return float(20 * np.log10(np.sqrt(np.mean(signal ** 2)) + 1e-30))
+
+
+def _steady_mono_from_capture(name: str, sr: int = SAMPLE_RATE) -> np.ndarray | None:
+    path = WAV_DIR / f"{name}.f32raw"
+    if not path.exists() or path.stat().st_size == 0:
+        return None
+    left, right, capture_sr = load_capture(path, sr)
+    skip = int(capture_sr * 0.3)
+    mono = ((left + right) * 0.5).astype(np.float32)
+    if skip < len(mono):
+        mono = mono[skip:]
+    return mono if len(mono) > 0 else None
+
+
+def linear_copy(engine: np.ndarray, ur22: np.ndarray, sr: int) -> tuple[float, float]:
+    """Whether `ur22` is `engine` passed through a linear path.
+
+    Returns (similarity, response spread in dB). The similarity is the root
+    of the coherence weighted with the spectrum of the capture: 1 for a
+    filtered copy whatever the phase of the filter, about 0.1 for unrelated
+    signals of this length. The spread is how far the response of the path
+    departs from its own level between 50 Hz and 16 kHz, where the capture
+    carries energy; a path that loses its highs is not a faithful copy even
+    though it is a coherent one.
+    """
+    from scipy.signal import coherence, csd, welch
+
+    n = min(len(engine), len(ur22))
+    if n < 16384:
+        return 0.0, 0.0
+    e = np.asarray(engine[:n], dtype=np.float64)
+    u = np.asarray(ur22[:n], dtype=np.float64)
+    segment = 2048
+    freqs, coh = coherence(e, u, fs=sr, nperseg=segment)
+    _, power = welch(e, fs=sr, nperseg=segment)
+    total = float(power.sum())
+    if total <= 0.0:
+        return 0.0, 0.0
+    similarity = float(np.sqrt(np.sum(power / total * coh)))
+    _, cross = csd(e, u, fs=sr, nperseg=segment)
+    carrying = (freqs >= 50.0) & (freqs <= 16000.0) & (power > 1e-4 * power.max())
+    if not np.any(carrying):
+        return similarity, 0.0
+    response_db = 20.0 * np.log10(np.abs(cross[carrying]) / power[carrying] + 1e-30)
+    weights = power[carrying] / power[carrying].sum()
+    level = float(np.sum(weights * response_db))
+    return similarity, float(np.max(np.abs(response_db - level)))
+
+
+def sounding_part(signal: np.ndarray, sr: int, frame_s: float = 0.010, below_db: float = -40.0) -> np.ndarray:
+    """The recording without its rests: the frames of 10 ms within 40 dB of the loudest frame.
+
+    A sound without rests comes back as it is.
+    """
+    signal = np.asarray(signal)
+    frame = max(1, int(frame_s * sr))
+    count = len(signal) // frame
+    if count < 2:
+        return signal
+    levels = np.sqrt(np.mean(signal[: count * frame].reshape(count, frame).astype(np.float64) ** 2, axis=1))
+    top = float(levels.max())
+    if top <= 0.0:
+        return signal
+    keep = levels >= top * 10.0 ** (below_db / 20.0)
+    if keep.all():
+        return signal
+    return signal[: count * frame].reshape(count, frame)[keep].reshape(-1)
+
+
+def dropouts_the_loopback_adds(engine: np.ndarray, ur22: np.ndarray, sr: int, loop_offset_db: float = 0.0) -> int:
+    """Windows of silence in the loopback recording beyond those of the engine capture.
+
+    A sound with rests in it has them in both recordings. The two are not cut
+    at the same sample, so a few windows more or less are the same rests.
+
+    `loop_offset_db`: the level of the loop against the capture (the session
+    calibration, about -6 dB). The two are compared at the level of the
+    capture: the check for silence has a fixed threshold, and a note that
+    rings out crosses it that much earlier in the quieter loop. Without it,
+    a layer switched off under a held note (suite layers, Off-Rings) had 11
+    windows "added by the loop" with nothing of the stream lost.
+    """
+    from ..analyzers.objective.health import check_dropout
+    at_capture_level = np.asarray(ur22, dtype=np.float64) * 10.0 ** (-loop_offset_db / 20.0)
+    in_loop = check_dropout(at_capture_level, sr)["dropout_count"]
+    in_engine = check_dropout(np.asarray(engine, dtype=np.float64), sr)["dropout_count"]
+    added = in_loop - in_engine
+    return int(added) if added > max(3, 0.15 * in_engine) else 0
+
+
+def _source_floor_score(result: dict) -> float | None:
+    """Return the strongest cap UR22 is allowed to claim against source paths."""
+    candidates: list[float] = []
+    internal_score = result.get("internal_score", result.get("objective_score"))
+    if internal_score is not None:
+        candidates.append(float(internal_score))
+    ui_score = result.get("ui_score")
+    if ui_score is not None:
+        candidates.append(float(ui_score))
+    if not candidates:
+        return None
+    return min(candidates)
+
+
+def merge_path_results(base_results: list[dict], ui_results: list[dict]) -> list[dict]:
+    """Merge UI rerun scores into the canonical internal result set."""
+    ui_by_name = {result.get("name"): result for result in ui_results}
+    for result in base_results:
+        result.setdefault("internal_score", result.get("objective_score"))
+        ui_result = ui_by_name.get(result.get("name"))
+        if not ui_result:
+            result.setdefault("ui_score", None)
+            continue
+        # A suite that plays all its paths in one call (filters,
+        # oscillators) says what the UI scored in `ui_score`; its
+        # `objective_score` is the internal path once more, and was taken
+        # for the UI's (audit 2026-11-25, K2). A suite that plays one path
+        # a call has only `objective_score`, and that is the UI's then.
+        if "ui_score" in ui_result:
+            result["ui_score"] = ui_result.get("ui_score")
+            ui_score = ui_result.get("ui_score")
+            result["ui_passed"] = ui_result.get("ui_passed", ui_score is not None and float(ui_score) >= UI_PASS_SCORE)
+            result["ui_detail"] = ui_result.get("ui_detail", "")
+        else:
+            result["ui_score"] = ui_result.get("objective_score")
+            result["ui_passed"] = ui_result.get("passed")
+            result["ui_detail"] = ui_result.get("detail", "")
+    return base_results
+
+
+# The target of every test, on this path too (it was 8, the functional pass).
+UI_PASS_SCORE = 9.0
+
+
+def ui_path_summary(results: list[dict]) -> dict | None:
+    """What the pass through the UI found, for the closing lines of a run.
+
+    A run with the UI plays every suite twice, on the engine alone and
+    through the UI, and the closing line counted the first pass only: a test
+    that failed through the UI left the run green (`1-ADSR` of `lfo_env`
+    did, for as long as the run was read by that line). None when no test
+    went through the UI.
+    """
+    through = [r for r in results
+               if isinstance(r, dict) and not r.get("informational") and r.get("ui_score") is not None]
+    if not through:
+        return None
+
+    def passed(result: dict) -> bool:
+        # The suites that score the UI themselves (filters, oscillators) give a score and no verdict.
+        if result.get("ui_passed") is not None:
+            return bool(result["ui_passed"])
+        return float(result["ui_score"]) >= UI_PASS_SCORE
+
+    failed = [r for r in through if not passed(r)]
+    return {
+        "count": len(through),
+        "passed": len(through) - len(failed),
+        "points": float(sum(float(r["ui_score"]) for r in through)),
+        "max": 10 * len(through),
+        "failed": [{"name": r.get("name"), "score": r.get("ui_score"), "detail": r.get("ui_detail", "")} for r in failed],
+    }
+
+
+def ui_path_line(summary: dict) -> str:
+    """The summary in a line, with the names of what failed."""
+    line = f"{summary['passed']}/{summary['count']} passed through the UI"
+    if summary["failed"]:
+        names = ", ".join(f"{f['name']} ({f['score']})" for f in summary["failed"][:8])
+        more = len(summary["failed"]) - 8
+        line += f"; failed: {names}" + (f" and {more} more" if more > 0 else "")
+    return line
+
+
+def score_ur22_recording(name: str, calibration: dict, sr: int = SAMPLE_RATE) -> dict | None:
+    """Score a single UR22 recording — full analysis, not just level check.
+
+    Runs the SAME quality checks on the UR22 signal as on the engine capture:
+    - RMS level plausibility
+    - Clipping / limiter engagement (peak >= 0.95)
+    - Click / transient detection
+    - Dropout detection
+    - NaN/Inf check
+    """
+    engine_signal = _steady_mono_from_capture(name, sr)
+    ur22_segment = load_ur22_segment(name, sr, calibration)
+    if engine_signal is None or ur22_segment is None:
+        return None
+
+    left, right, _ = ur22_segment
+    ur22_signal = ((left + right) * 0.5).astype(np.float32)
+    if len(ur22_signal) == 0:
+        return None
+    # The same stretch as the engine signal (_steady_mono_from_capture): its
+    # first 0.3 s skipped whenever there is more. This side skipped only
+    # above 0.5 s, so a recording of 0.3 to 0.5 s compared two different
+    # stretches; the appliance's copy of this file had it right (#514).
+    skip = int(sr * 0.3)
+    ur22_steady = ur22_signal[skip:] if skip < len(ur22_signal) else ur22_signal
+
+    engine_rms = _rms_db(engine_signal)
+    ur22_rms = _rms_db(ur22_steady)
+    level_offset = calibration.get("ur22_level_offset", calibration.get("gain_offset_db", -5.0))
+    expected_rms = engine_rms + level_offset
+    level_diff = abs(ur22_rms - expected_rms)
+    # Stereo loopback: judge each channel against its own calibrated offset.
+    channel_check = _channel_level_check(name, left, right, calibration, sr)
+    if channel_check is not None:
+        level_diff = abs(channel_check[1])
+    alignment = get_ur22_alignment(name)
+    mismatch = (
+        alignment is not None
+        and engine_rms > UR22_CORR_MIN_LEVEL_DB
+        and (not alignment.located or alignment.corr < UR22_MIN_CORR)
+    )
+    residuals = channel_residuals(name, left, right, sr) if alignment is not None and alignment.located else None
+    copy_similarity, response_spread_db = None, None
+    if mismatch and alignment.located:
+        copy_similarity, response_spread_db = linear_copy(engine_signal, ur22_steady, sr)
+        if copy_similarity >= UR22_MIN_CORR and response_spread_db <= UR22_FLAT_RESPONSE_DB:
+            mismatch = False
+    stream_lost_ms = alignment.stream_lost_ms if alignment is not None else 0.0
+    rig_fault = (
+        f" — the UR22 stream lost {stream_lost_ms:.0f} ms during this capture (rig fault, measure again)"
+        if stream_lost_ms >= UR22_STREAM_LOSS_MS else ""
+    )
+
+    # Health check on UR22 signal (clipping, dropout, NaN)
+    health = audio_health_check(ur22_steady, sr, f"UR22:{name}")
+    health_issues = health.get("issues", [])
+    # Only rests the loopback adds are dropouts: an arpeggio or a gated note
+    # has its rests in the engine capture too (an arpeggio of eighths was
+    # "DROPOUT 54 gaps" and its run invalid).
+    if health.get("dropout", {}).get("has_dropout") and dropouts_the_loopback_adds(engine_signal, ur22_steady, sr, level_offset) == 0:
+        health_issues = [issue for issue in health_issues if not issue.startswith("DROPOUT")]
+        sound = health.get("finite", {}).get("is_finite", True) and not health.get("clipping", {}).get("clipped", False)
+        health = {**health, "healthy": bool(sound), "issues": health_issues}
+
+    # Click detection on UR22
+    # Only clicks the loopback adds count: a signal with steep edges has the
+    # same "clicks" in the engine capture (393 in a hard-sync test that
+    # matched its capture with a correlation of 0.999).
+    # Both are judged where they sound. The detector measures a step against
+    # the median of the whole recording: with rests in it that median is zero
+    # in the engine capture (the layer is skipped) and the noise floor in the
+    # loopback, where every note then counted as clicks (220 more for an
+    # arpeggio with a short gate that matched its capture to 1.000).
+    clicks = detect_clicks(sounding_part(ur22_steady, sr), sr)
+    engine_clicks = detect_clicks(sounding_part(engine_signal, sr), sr).get("click_count", 0)
+    ur22_clicks = max(0, clicks.get("click_count", 0) - engine_clicks)
+
+    # Scoring: start at 10, deduct for issues
+    score = 10.0
+    issues = []
+
+    engine_silent = engine_rms <= UR22_SILENT_ENGINE_DB
+    silence_limit = _silence_limit_db(calibration)
+    # Silence is judged by what can be heard, as the noise floor it is
+    # compared with: the loop wanders below 20 Hz, the engine does not.
+    ur22_audible = audible_rms_db(ur22_steady, sr) if engine_silent else ur22_rms
+    if engine_silent and ur22_audible <= silence_limit:
+        pass  # silent like the engine
+    elif engine_silent:
+        score = 0.0
+        issues.append(f"{ur22_audible:.1f}dB above 20 Hz on the loopback while the engine is silent (limit {silence_limit:.1f}dB)")
+    elif ur22_rms < -80:
+        score = 0.0
+        issues.append(f"silent {ur22_rms:.1f}dB")
+    elif level_diff > UR22_LEVEL_TOLERANCE_DB:
+        score = min(score, 5.0)
+        issues.append(f"level off by {level_diff:.1f}dB ({ur22_rms:.1f}dB exp~{expected_rms:.1f}dB)")
+    elif mismatch:
+        score = min(score, 5.0)
+        issues.append(f"does not match the engine capture (corr {alignment.corr:.2f}){rig_fault}")
+    elif channel_faults(residuals, calibration):
+        score = min(score, 5.0)
+        issues.append(f"not the engine capture: {', '.join(channel_faults(residuals, calibration))}{rig_fault}")
+
+    if not health["healthy"] and not engine_silent:
+        score = min(score, 3.0)
+        issues.extend(health_issues)
+
+    if ur22_clicks > 20:
+        score = min(score, 5.0)
+        issues.append(f"{ur22_clicks} clicks more than the engine capture")
+    elif ur22_clicks > 5:
+        score = min(score, 7.0)
+        issues.append(f"{ur22_clicks} clicks more than the engine capture")
+
+    detail = f"{name}: {ur22_rms:.1f}dB"
+    if issues:
+        detail += f" | {', '.join(issues)}"
+    else:
+        detail += " ok"
+
+    return {
+        "name": name,
+        "engine_rms": engine_rms,
+        "ur22_rms": ur22_rms,
+        "level_diff_db": float(channel_check[1]) if channel_check is not None else float(ur22_rms - expected_rms),
+        "level_diff_channel": ("L", "R")[channel_check[0]] if channel_check is not None else "mono",
+        "align_located": bool(alignment.located) if alignment else None,
+        "align_corr": float(alignment.corr) if alignment else None,
+        "linear_copy": copy_similarity,
+        "response_spread_db": response_spread_db,
+        "channel_residual_db": [None if r is None else round(r["residual_db"], 1) for r in residuals] if residuals else None,
+        "channel_polarity": [None if r is None else r["polarity"] for r in residuals] if residuals else None,
+        "channel_ur22_level_db": [None if r is None else round(r["ur22_level_db"], 1) for r in residuals] if residuals else None,
+        "align_lag_ms": float(alignment.lag_frames() / sr * 1000.0) if alignment else None,
+        "align_clock": alignment.clock if alignment else None,
+        "ur22_stream_lost_ms": float(stream_lost_ms),
+        "ur22_clicks": ur22_clicks,
+        "ur22_peak": health.get("clipping", {}).get("peak", 0),
+        "ur22_healthy": health["healthy"],
+        "score": score,
+        "detail": detail,
+    }
+
+
+def attach_ur22_scores(
+    results: list[dict],
+    result_recording_map: dict[str, list[str]],
+    calibration: dict,
+    sr: int = SAMPLE_RATE,
+    capture_prefix: str = "",
+) -> list[dict]:
+    """Attach averaged UR22 verification to per-test results.
+
+    The raw UR22 verification is a presence/level check, not a full analog
+    re-analysis of the test metric. For the matrix we therefore cap the
+    displayed UR22 score to the score of the corresponding digital/UI path,
+    so analog verification can confirm but not outscore the source path.
+    """
+    for result in results:
+        capture_names = result_recording_map.get(result.get("name", ""), [])
+        if not capture_names:
+            continue
+        existing_score = result.get("ur22_score")
+        existing_detail = result.get("ur22_detail")
+        plain_names = capture_names
+        if capture_prefix:
+            capture_names = [
+                name if name.startswith(capture_prefix) else f"{capture_prefix}{name}"
+                for name in capture_names
+            ]
+        scored = [score_ur22_recording(name, calibration, sr) for name in capture_names]
+        scored = [entry for entry in scored if entry is not None]
+        if not scored and capture_prefix:
+            # Only the suites built on the two-phase runner record the UI path
+            # under prefixed names. The others (mix_context, colored_noise,
+            # quality_tiers) use the same names on both paths; without this
+            # their UI runs found no recording and Gate D counted 0 of N.
+            scored = [score_ur22_recording(name, calibration, sr) for name in plain_names]
+            scored = [entry for entry in scored if entry is not None]
+        if not scored:
+            if existing_score is None:
+                result["ur22_score"] = None
+                result["ur22_detail"] = "N/A"
+            continue
+
+        # What each comparison found, kept with the result: the summary held
+        # only the score, and no threshold could be set from data (#538, A9).
+        result["ur22_recordings"] = [
+            {key: entry.get(key) for key in ("name", "align_corr", "linear_copy", "response_spread_db",
+                                             "level_diff_db", "level_diff_channel", "engine_rms", "score",
+                                             "channel_residual_db", "channel_polarity", "channel_ur22_level_db")}
+            for entry in scored
+        ]
+        avg_verify_score = sum(entry["score"] for entry in scored) / len(scored)
+        good = sum(1 for entry in scored if entry["score"] >= 10)
+        reference_score = _source_floor_score(result)
+
+        display_score = avg_verify_score
+        if reference_score is not None:
+            display_score = min(avg_verify_score, float(reference_score))
+
+        result["ur22_verify_score"] = round(avg_verify_score, 1)
+        # The average hides a single bad recording inside a group (four at 10
+        # and one at 5 still average 9), so the worst one is reported as well.
+        judged = scored
+        if judged:
+            worst = min(judged, key=lambda entry: entry["score"])
+            result["ur22_verify_min"] = float(worst["score"])
+            result["ur22_verify_worst"] = worst.get("detail", "")
+        if reference_score is not None and display_score < avg_verify_score:
+            verify_detail = (
+                f"{good}/{len(scored)} ok | verify {avg_verify_score:.1f} | capped to source floor {display_score:.1f}"
+            )
+        else:
+            verify_detail = f"{good}/{len(scored)} ok | verify {avg_verify_score:.1f}"
+        result["ur22_verify_detail"] = verify_detail
+        if existing_score is not None:
+            result["ur22_detail"] = existing_detail or result.get("ur22_detail", "")
+            continue
+        result["ur22_score"] = round(display_score, 1)
+        result["ur22_detail"] = verify_detail
+    return results

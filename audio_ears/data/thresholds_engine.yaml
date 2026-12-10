@@ -1,0 +1,20 @@
+# Engine-interne Schwellwerte (f64 Float-Pfad)
+# STATUS: PROVISIONAL — finalisieren nach 20-50 Referenzläufen
+_meta:
+  status: provisional
+  baseline_runs_needed: 50
+  baseline_runs_collected: 0
+
+objective:
+  pitch_cents: 1.0          # ±1 Cent
+  thd_pct: 0.001            # < 0.001%
+  aliasing_db: -80          # < -80 dB
+  noise_floor_db: -120      # < -120 dBFS
+  jitter_us: 10             # < 10 µs
+  click_count: 0            # 0 Clicks
+  slope_tolerance_db: 3     # ±3 dB/oct
+  cutoff_error_pct: 10      # ±10%
+  dynamic_range_db: 130     # > 130 dB
+
+perceptual:
+  profile_match_pct: 80     # >= 80% Match gegen Zielprofil

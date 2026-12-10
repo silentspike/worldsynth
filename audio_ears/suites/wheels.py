@@ -1,0 +1,379 @@
+"""Pitch wheel, modulation wheel and a pitch that moves, on the running engine.
+
+  Bend-Up            the wheel at its top bends by its range, to the cent
+  Bend-Octave-Down   with a range of twelve semitones, the wheel at its bottom is an octave down
+  Bend-Glide         a wheel that jumps arrives as a glide: no period differs from the last by a step
+  Vibrato-Clean      a vibrato from the matrix leaves nothing at the block rate beside the tone
+  ModWheel-Level     the modulation wheel is a source of the matrix: routed to the level, it takes it down
+  Frame-By-Matrix    the matrix moves the frame position of the wavetable: a macro carries it to the saw
+  Sustain-Holds      with the pedal down a key let go sounds on; the pedal up lets it ring out
+  Controllers-Reset  reset all controllers (CC 121) lifts the pedal: a held note rings out
+
+Until WP-497 the engine threw MIDI pitch bend away, the wheels of the UI
+wrote into the phase modes of two oscillators, the pitch of a voice was set
+once per block (a vibrato carried sidebands 50 dB beside a partial at 2 kHz)
+and reached oscillator 1 only, and the frame position was no target.
+"""
+import json
+import threading
+import time
+
+import numpy as np
+
+from ..core.capture import record_raw, load_capture
+from ..core.transport import TransportAdapter
+from . import wt_morph
+
+_RECORDING_MAP: dict[str, list[str]] = {}
+
+SINE, WAVETABLE = 0, 7
+NOTE, HIGH_NOTE = 72, 96
+PARAM_BEND_RANGE, PARAM_FRAME, PARAM_MACRO_1 = 216, 173, 250
+MATRIX_SLOT_0 = 220  # source, target, amount
+SOURCE_LFO_1, SOURCE_MACRO_1, SOURCE_MOD_WHEEL = 0, 6, 14
+TARGET_PITCH, TARGET_LEVEL, TARGET_FRAME = 2, 3, 5
+RECORDINGS = {
+    "Bend-Up": "wheel_bend_up",
+    "Bend-Octave-Down": "wheel_bend_octave_down",
+    "Bend-Glide": "wheel_bend_glide",
+    "Vibrato-Clean": "wheel_vibrato",
+    "ModWheel-Level": "wheel_mod_level",
+    "Frame-By-Matrix": "wheel_frame_by_matrix",
+    "Sustain-Holds": "wheel_sustain_holds",
+    "Controllers-Reset": "wheel_controllers_reset",
+}
+CC_SUSTAIN, CC_RESET_ALL = 64, 121
+# The sustain tests: the key is let go at MOVE_AT_S, the pedal lifted (or
+# the controllers reset) LIFT_AFTER_S later; the release is short.
+LIFT_AFTER_S = 0.6
+SHORT_RELEASE_S = 0.05
+# Each recording: the note at rest, then the wheel (or control) moved at this time.
+MOVE_AT_S = 1.0
+RECORD_S = 2.2
+
+
+def get_result_recording_map() -> dict[str, list[str]]:
+    return dict(_RECORDING_MAP)
+
+
+def note_hz(note: int) -> float:
+    return 440.0 * 2.0 ** ((note - 69) / 12.0)
+
+
+# ── measurements ─────────────────────────────────────────────────────
+
+def crossings(signal: np.ndarray) -> np.ndarray:
+    """Upward zero crossings, each placed between two samples."""
+    signal = np.asarray(signal, dtype=np.float64)
+    at = np.nonzero((signal[:-1] <= 0.0) & (signal[1:] > 0.0))[0]
+    return at + (-signal[at]) / (signal[at + 1] - signal[at])
+
+
+def pitch_hz(signal: np.ndarray, sr: int, start_s: float, end_s: float) -> float:
+    marks = crossings(signal[int(start_s * sr): int(end_s * sr)])
+    if len(marks) < 3:
+        return 0.0
+    return float((len(marks) - 1) * sr / (marks[-1] - marks[0]))
+
+
+def cents(from_hz: float, to_hz: float) -> float:
+    if from_hz <= 0.0 or to_hz <= 0.0:
+        return float("nan")
+    return float(1200.0 * np.log2(to_hz / from_hz))
+
+
+def rms(signal: np.ndarray, sr: int, start_s: float, end_s: float) -> float:
+    piece = np.asarray(signal[int(start_s * sr): int(end_s * sr)], dtype=np.float64)
+    return float(np.sqrt(np.mean(piece ** 2))) if len(piece) else 0.0
+
+
+def band_limited(signal: np.ndarray, sr: int, hz: float) -> np.ndarray:
+    """The tone alone, a third of an octave either way: what is left of noise does not move its crossings."""
+    from scipy.signal import butter, sosfiltfilt
+    sos = butter(4, [hz * 2.0 ** (-1.0 / 3.0), hz * 2.0 ** (4.0 / 12.0)], btype="bandpass", fs=sr, output="sos")
+    return sosfiltfilt(sos, np.asarray(signal, dtype=np.float64))
+
+
+def block_rate_sidebands_db(signal: np.ndarray, sr: int, tone_hz: float, block_hz: float) -> float:
+    """Energy 100 Hz either side of tone + and - the block rate, against the tone and its own motion (150 Hz either side)."""
+    piece = np.asarray(signal, dtype=np.float64)
+    piece = piece[: sr] * np.hanning(min(len(piece), sr)) if len(piece) >= sr else piece * np.hanning(len(piece))
+    spectrum = np.abs(np.fft.rfft(piece)) ** 2
+    hz = np.fft.rfftfreq(len(piece), 1.0 / sr)
+
+    def band(centre: float, width: float) -> float:
+        return float(spectrum[(hz >= centre - width) & (hz <= centre + width)].sum())
+
+    tone = band(tone_hz, 150.0)
+    if tone <= 0.0:
+        return 0.0
+    return float(10.0 * np.log10(max(band(tone_hz - block_hz, 100.0) + band(tone_hz + block_hz, 100.0), 1e-30) / tone))
+
+
+def score_cents(off: float) -> int:
+    return 10 if off <= 1.0 else 9 if off <= 2.0 else 8 if off <= 4.0 else 5 if off <= 15.0 else 0
+
+
+def judge_one(name: str, signal: np.ndarray, sr: int, block_hz: float) -> dict:
+    result = {"name": name, "gate": "quality"}
+    settled = (MOVE_AT_S + 0.3, RECORD_S - 0.1)
+    at_rest = (0.2, MOVE_AT_S - 0.1)
+    if name in ("Bend-Up", "Bend-Octave-Down"):
+        expected = 200.0 if name == "Bend-Up" else -1200.0
+        tone = note_hz(NOTE)
+        rest = pitch_hz(band_limited(signal, sr, tone), sr, *at_rest)
+        bent_hz = tone * 2.0 ** (expected / 1200.0)
+        bent = pitch_hz(band_limited(signal, sr, bent_hz), sr, *settled)
+        moved = cents(rest, bent)
+        off = abs(moved - expected) if moved == moved else 1e9
+        score = score_cents(off)
+        return {**result, "objective_score": score, "passed": score >= 8, "bend_cents": moved,
+                "detail": f"the wheel bends by {moved:.2f} cents ({expected:.0f} asked), from {rest:.2f} Hz"}
+    if name == "Bend-Glide":
+        # The wheel jumps to its top at MOVE_AT_S: 200 cents. Every period against the one before it.
+        marks = crossings(signal[int((MOVE_AT_S - 0.2) * sr): int((MOVE_AT_S + 0.5) * sr)])
+        if len(marks) < 20:
+            return {**result, "objective_score": 0, "passed": False, "detail": "no tone"}
+        track = 1200.0 * np.log2((sr / np.diff(marks)) / note_hz(NOTE))
+        largest = float(np.abs(np.diff(track)).max())
+        arrived = float(np.median(track[-20:]))
+        # A jump lies inside one period and shows as two changes that add up
+        # to 200 cents: the larger is 100 at least. Gliding in 5 ms, a period
+        # of 1.9 ms sees at most 200 * (1 - exp(-1.9 / 5)) = 63 cents.
+        score = 0 if arrived < 190.0 else 10 if largest <= 70.0 else 9 if largest <= 80.0 else 8 if largest <= 90.0 else 4
+        return {**result, "objective_score": score, "passed": score >= 8, "largest_step_cents": largest,
+                "detail": f"a jump of the wheel by 200 cents arrives at {arrived:.1f} cents; no period differs from the one before by more than {largest:.1f} cents"}
+    if name == "Vibrato-Clean":
+        tone = note_hz(HIGH_NOTE)
+        piece = signal[int(0.3 * sr):]
+        beside = block_rate_sidebands_db(piece, sr, tone, block_hz)
+        windowed = np.asarray(piece[: sr], dtype=np.float64) * np.hanning(min(len(piece), sr))
+        spectrum = np.abs(np.fft.rfft(windowed)) ** 2
+        hz = np.fft.rfftfreq(len(windowed), 1.0 / sr)
+        still = float(spectrum[np.abs(hz - tone) <= 10.0].sum() / max(spectrum[np.abs(hz - tone) <= 150.0].sum(), 1e-30))
+        # That the pitch moves: less than half of the tone stays within 10 Hz of the note.
+        score = 0 if still >= 0.5 else 10 if beside <= -80.0 else 9 if beside <= -75.0 else 8 if beside <= -70.0 else 5 if beside <= -60.0 else 0
+        return {**result, "objective_score": score, "passed": score >= 8, "sidebands_db": beside,
+                "detail": f"vibrato of 6 Hz on {tone:.0f} Hz ({still:.2f} of the tone stays within 10 Hz): {beside:.1f} dB at the block rate ({block_hz:.1f} Hz) beside it"}
+    if name == "ModWheel-Level":
+        before, after = rms(signal, sr, *at_rest), rms(signal, sr, *settled)
+        ratio = after / before if before > 0.0 else 0.0
+        # With an amount of -0.8 the matrix takes the level of the voice from 1 to 0.2 with the wheel at its top.
+        off = abs(ratio - 0.2)
+        score = 10 if off <= 0.01 else 9 if off <= 0.02 else 8 if off <= 0.04 else 5 if off <= 0.1 else 0
+        return {**result, "objective_score": score, "passed": score >= 8, "level_ratio": ratio,
+                "detail": f"the wheel at its top takes the level to {ratio:.3f} of what it was (0.200 asked)"}
+    if name == "Frame-By-Matrix":
+        keys = wt_morph.key_frames()
+        tone = wt_morph.note_hz(wt_morph.NOTE)
+        sizes = wt_morph.partials_at(signal, sr, settled[0], settled[1], tone, wt_morph.PARTIALS)
+        level = float(np.sqrt(np.sum(sizes ** 2)))
+        if level <= 1e-6:
+            return {**result, "objective_score": 0, "passed": False, "detail": "no tone"}
+        saw = np.abs(keys[1][: wt_morph.PARTIALS + 1])
+        sine = np.abs(keys[0][: wt_morph.PARTIALS + 1])
+        off_saw = float(np.abs(sizes / level - saw / np.sqrt(np.sum(saw ** 2))).max())
+        off_sine = float(np.abs(sizes / level - sine / np.sqrt(np.sum(sine ** 2))).max())
+        score = wt_morph.spectrum_score(off_saw)
+        return {**result, "objective_score": score, "passed": score >= 8, "spectrum_off": off_saw,
+                "detail": f"a macro at a third, routed to the frame position: the partials are {100 * off_saw:.1f} % of the level off the saw (and {100 * off_sine:.0f} % off the sine it started from)"}
+    if name == "Sustain-Holds":
+        return judge_sustain(result, signal, sr, "the pedal is lifted")
+    if name == "Controllers-Reset":
+        return judge_sustain(result, signal, sr, "reset all controllers")
+    return {**result, "objective_score": 0, "passed": False, "detail": "unknown test"}
+
+
+def judge_sustain(result: dict, signal: np.ndarray, sr: int, lifted_by: str) -> dict:
+    """The note while the key is down, after it is let go with the pedal down, after the pedal is lifted."""
+    down = rms(signal, sr, 0.2, MOVE_AT_S - 0.1)
+    if down <= 1e-6:
+        return {**result, "objective_score": 0, "passed": False, "detail": "no tone"}
+    held = rms(signal, sr, MOVE_AT_S + 0.2, MOVE_AT_S + LIFT_AFTER_S - 0.1) / down
+    gone = rms(signal, sr, MOVE_AT_S + LIFT_AFTER_S + 0.3, RECORD_S - 0.1) / down
+    off = abs(held - 1.0)
+    if held < 0.5:
+        score, why = 0, "the note ended with the key: the pedal did not hold it"
+    elif gone > 0.1:
+        score, why = 0, f"the note sounds on after {lifted_by}"
+    else:
+        score = 10 if off <= 0.02 and gone <= 0.003 else 9 if off <= 0.05 and gone <= 0.01 else 8 if off <= 0.1 and gone <= 0.03 else 5
+        why = f"held at {held:.3f} of its level with the key up; {20 * np.log10(max(gone, 1e-9)):.1f} dB after {lifted_by}"
+    return {**result, "objective_score": score, "passed": score >= 8, "held_ratio": held, "after_ratio": gone, "detail": why}
+
+
+def judge(load, block_hz: float) -> list[dict]:
+    results = []
+    for name, recording in RECORDINGS.items():
+        loaded = load(recording)
+        if loaded is None:
+            results.append({"name": name, "gate": "quality", "objective_score": 0, "passed": False, "detail": "no recording"})
+            continue
+        left, right, sr = loaded
+        results.append(judge_one(name, 0.5 * (np.asarray(left, dtype=np.float64) + np.asarray(right, dtype=np.float64)), sr, block_hz))
+    return results
+
+
+_BLOCK_HZ = {"value": 375.0}
+
+
+def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
+    """Judge the loopback recordings by the same measurements as the captures; the lower score stands."""
+    from ..core.capture import load_ur22_segment
+
+    def load(name: str):
+        return load_ur22_segment(name, calibration=calibration)
+
+    by_name = {result.get("name"): result for result in results}
+    for judged in judge(load, _BLOCK_HZ["value"]):
+        result = by_name.get(judged["name"])
+        if result is None:
+            continue
+        verify = result.get("ur22_verify_score")
+        score = float(judged["objective_score"])
+        if verify is not None:
+            score = min(score, float(verify))
+        result["ur22_score"] = round(score, 1)
+        result["ur22_detail"] = judged["detail"]
+        result["ur22_semantic"] = True
+
+
+def run_wheels_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]:
+    """Run the tests of the wheels and of the moving pitch."""
+    fixture = adapter.fixture
+    ws_send = adapter.ws_send
+    _RECORDING_MAP.clear()
+    _RECORDING_MAP.update({name: [recording] for name, recording in RECORDINGS.items()})
+    captures: dict[str, tuple] = {}
+
+    def sp(param_id, value):
+        adapter.set_param(param_id, value)
+
+    def wheel(command: str, value: float):
+        ws_send(json.dumps({"cmd": command, "val": value}))
+
+    def control(number: int, value: int):
+        ws_send(json.dumps({"cmd": "control_change", "cc": number, "val": value}))
+
+    def let_go_then(after):
+        """The key up at MOVE_AT_S (the pedal still down), then `after` LIFT_AFTER_S later."""
+        def move():
+            adapter.note_off(NOTE)
+            time.sleep(LIFT_AFTER_S)
+            after()
+        return move
+
+    def slot(source: int, target: int, amount: float):
+        sp(MATRIX_SLOT_0, source)
+        sp(MATRIX_SLOT_0 + 1, target)
+        sp(MATRIX_SLOT_0 + 2, amount)
+
+    def record(name: str, note: int, move) -> None:
+        """Hold a note, record, and call `move` MOVE_AT_S into the recording."""
+        adapter.note_on(note, 100)
+        time.sleep(0.3)
+        box: dict = {}
+        recorder = threading.Thread(target=lambda: box.update(path=record_raw(ws_send, RECORDINGS[name], RECORD_S)))
+        started = time.time()
+        recorder.start()
+        time.sleep(max(0.0, started + MOVE_AT_S - time.time()))
+        move()
+        recorder.join()
+        adapter.note_off(note)
+        time.sleep(0.3)
+        captures[RECORDINGS[name]] = load_capture(box["path"])
+
+    def plain_sine():
+        adapter.reset()
+        sp(fixture.get("osc_engine", 10), SINE)
+        sp(fixture.get("osc_level", 13), 1.0)
+        sp(28, 1.0)  # filter_bypass
+        sp(fixture.get("env_attack", 40), 0.005)
+        sp(fixture.get("env_sustain", 42), 1.0)
+        sp(fixture.get("master_volume", 5), 0.5)
+        wheel("pitch_bend", 0.0)
+        wheel("mod_wheel", 0.0)
+        time.sleep(0.1)
+
+    total = len(RECORDINGS)
+    print(f"\n  [1/{total}] Bend-Up...")
+    plain_sine()
+    sp(PARAM_BEND_RANGE, 2.0)
+    record("Bend-Up", NOTE, lambda: wheel("pitch_bend", 1.0))
+    wheel("pitch_bend", 0.0)
+
+    print(f"\n  [2/{total}] Bend-Octave-Down...")
+    sp(PARAM_BEND_RANGE, 12.0)
+    time.sleep(0.1)
+    record("Bend-Octave-Down", NOTE, lambda: wheel("pitch_bend", -1.0))
+    wheel("pitch_bend", 0.0)
+    sp(PARAM_BEND_RANGE, 2.0)
+
+    print(f"\n  [3/{total}] Bend-Glide...")
+    time.sleep(0.1)
+    record("Bend-Glide", NOTE, lambda: wheel("pitch_bend", 1.0))
+    wheel("pitch_bend", 0.0)
+
+    print(f"\n  [4/{total}] Vibrato-Clean...")
+    plain_sine()
+    sp(51, 6.0)  # lfo_rate
+    sp(52, 1.0)  # lfo_depth
+    slot(SOURCE_LFO_1, TARGET_PITCH, 0.25)
+    time.sleep(0.1)
+    record("Vibrato-Clean", HIGH_NOTE, lambda: None)
+    slot(0, 0, 0.0)
+    sp(52, 0.0)
+
+    print(f"\n  [5/{total}] ModWheel-Level...")
+    plain_sine()
+    slot(SOURCE_MOD_WHEEL, TARGET_LEVEL, -0.8)
+    time.sleep(0.1)
+    record("ModWheel-Level", NOTE, lambda: wheel("mod_wheel", 1.0))
+    wheel("mod_wheel", 0.0)
+    slot(0, 0, 0.0)
+
+    print(f"\n  [6/{total}] Frame-By-Matrix...")
+    adapter.reset()
+    sp(fixture.get("osc_engine", 10), WAVETABLE)
+    sp(fixture.get("osc_level", 13), 1.0)
+    sp(28, 1.0)
+    sp(fixture.get("env_attack", 40), 0.005)
+    sp(fixture.get("env_sustain", 42), 1.0)
+    sp(fixture.get("master_volume", 5), 0.5)
+    sp(PARAM_FRAME, 0.0)
+    sp(PARAM_MACRO_1, 0.0)
+    slot(SOURCE_MACRO_1, TARGET_FRAME, 1.0)
+    time.sleep(0.1)
+    record("Frame-By-Matrix", wt_morph.NOTE, lambda: sp(PARAM_MACRO_1, 1.0 / 3.0))
+    sp(PARAM_MACRO_1, 0.0)
+    slot(0, 0, 0.0)
+
+    print(f"\n  [7/{total}] Sustain-Holds...")
+    plain_sine()
+    sp(fixture.get("env_release", 43), SHORT_RELEASE_S)
+    control(CC_SUSTAIN, 127)
+    time.sleep(0.05)
+    record("Sustain-Holds", NOTE, let_go_then(lambda: control(CC_SUSTAIN, 0)))
+    control(CC_SUSTAIN, 0)
+
+    print(f"\n  [8/{total}] Controllers-Reset...")
+    plain_sine()
+    sp(fixture.get("env_release", 43), SHORT_RELEASE_S)
+    control(CC_SUSTAIN, 127)
+    time.sleep(0.05)
+    record("Controllers-Reset", NOTE, let_go_then(lambda: control(CC_RESET_ALL, 0)))
+    control(CC_SUSTAIN, 0)
+    adapter.reset()
+
+    # The block rate of the running engine: its period at the capture rate.
+    first = next(iter(captures.values()))
+    sr = first[2]
+    period = int(fixture.get("engine_period", 128))
+    _BLOCK_HZ["value"] = sr / period
+
+    results = judge(lambda recording: captures.get(recording), _BLOCK_HZ["value"])
+    for result in results:
+        print(f"    {result['name']:<18} {result['objective_score']:>4}  {result['detail']}")
+    passed = sum(1 for result in results if result["passed"])
+    print(f"\n  ═══ WHEELS: {passed}/{len(results)} passed ═══")
+    return results

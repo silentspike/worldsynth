@@ -1,0 +1,84 @@
+# =============================================================================
+# WorldSynth QA System v3 — Listening Manifest (Gate F)
+# =============================================================================
+# Defines blind A/B and MUSHRA listening test structure.
+# Schicht 5 — Human Evaluation.
+# =============================================================================
+
+version: "1.0"
+
+listening:
+  patch_subset:
+    - silky_pad
+    - ladder_mono_bass
+    - diode_acid_lead
+    - comb_pluck
+    - vocal_stab
+
+  variant_subset:
+    - dry
+    - slow_mod
+
+  comparison_pairs:
+    - candidate: current
+      reference: baseline
+      type: blind_ab
+      description: "Blind A/B — current build vs approved baseline"
+
+    - candidate: current
+      reference: previous_release
+      type: mushra
+      description: "MUSHRA — multi-stimulus with hidden reference and anchor"
+
+  normalization: loudness_matched_lufs
+  randomization_seed: 42
+
+  output_naming: "listening_{pair_id}_{random_label}.wav"
+  evaluation_form: "quality_results/listening/eval_form.html"
+
+  # ── OSC Listening Patches (WP-178 Gate F) ──────────────────
+  osc_patches:
+    - id: osc_listen_clean_saw
+      name: "Clean Saw"
+      description: "OSC1=Saw, Filter open, no FX — Basis-Tonqualität"
+      params:
+        osc_engine: 1       # Saw
+        osc_level: 1.0
+        osc2_level: 0.0
+        osc3_level: 0.0
+        master_volume: 0.8
+      notes: [60]
+      duration_s: 4
+
+    - id: osc_listen_supersaw
+      name: "Supersaw Lead"
+      description: "OSC1=Saw + OSC2=Saw, Detune 50ct — Unison-Fettigkeit"
+      params:
+        osc_engine: 1       # Saw
+        osc_level: 0.7
+        osc2_engine: 1      # Saw
+        osc2_level: 0.7
+        osc2_detune: 50
+        osc3_level: 0.0
+        master_volume: 0.8
+      notes: [60, 67]
+      duration_s: 4
+
+    - id: osc_listen_sync_lead
+      name: "Sync Lead"
+      description: "OSC1=Saw, OSC2=Saw, Sync=on, Detune=1200ct — Sync-Musikalität"
+      params:
+        osc_engine: 1       # Saw
+        osc_level: 0.8
+        osc2_engine: 1      # Saw
+        osc2_level: 0.8
+        osc2_sync: 1
+        osc2_detune: 1200
+        osc3_level: 0.0
+        master_volume: 0.8
+      notes: [60]
+      duration_s: 4
+
+  # Minimum evaluators for statistical significance
+  min_evaluators: 3
+  required_agreement_percent: 66

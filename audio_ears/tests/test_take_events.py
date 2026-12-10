@@ -1,0 +1,106 @@
+"""Where a take's notes landed, against the check's plan (2026-12-02).
+
+The events file is the engine's (feat/wp-538-lag-frames): its example from the engine's test is used
+as it is, and once with its note_on acknowledged 50 ms late.
+"""
+import json
+
+import pytest
+
+from audio_ears.core import capture, checks, take_events
+from audio_ears.core.take_events import Planned, TakeTimingError, check_take
+
+SR = 48000
+# The engine's example: note_on at frame 50, note_off at frame 1155.
+EXAMPLE = {"run_id": "with_record", "sample_rate": SR, "lag_frames": 128, "dropped": 0,
+           "events": [{"kind": "note_on", "note": 64, "velocity": 90, "frame": 50},
+                      {"kind": "note_off", "note": 64, "velocity": 0, "frame": 1155}]}
+PLAN = [Planned("note_on", 64, 50 / SR), Planned("note_off", 64, 1155 / SR)]
+
+
+def late(events: dict, seconds: float) -> dict:
+    moved = json.loads(json.dumps(events))
+    moved["events"][0]["frame"] += int(seconds * SR)
+    return moved
+
+
+def test_notes_where_they_were_planned_pass_and_say_how_close():
+    line = check_take("1-EchoTime", "delay_echo", PLAN, EXAMPLE)
+    assert "2 note event(s) within 0.0 ms" in line and "lag 2.7 ms" in line
+
+
+def test_a_note_acknowledged_50_ms_late_stops_the_run_with_test_plan_and_place():
+    with pytest.raises(TakeTimingError) as error:
+        check_take("1-EchoTime", "delay_echo", PLAN, late(EXAMPLE, 0.050))
+    text = str(error.value)
+    assert "1-EchoTime" in text and "delay_echo" in text
+    assert "note_on 64 planned at 0.001 s, came at 0.051 s (+50.0 ms)" in text
+
+
+def test_within_the_window_is_no_error():
+    check_take("t", "take", PLAN, late(EXAMPLE, 0.015))
+
+
+def test_a_planned_note_the_engine_did_not_play_is_an_error():
+    with pytest.raises(TakeTimingError, match="note_on 67 planned at 0.500 s, not played"):
+        check_take("t", "take", PLAN + [Planned("note_on", 67, 0.5)], EXAMPLE)
+
+
+def test_dropped_events_are_an_error():
+    dropped = dict(EXAMPLE, dropped=3)
+    with pytest.raises(TakeTimingError, match="dropped 3"):
+        check_take("t", "take", PLAN, dropped)
+
+
+def test_an_engine_without_the_file_is_unchecked_not_an_error():
+    assert "timing unchecked" in check_take("t", "take", PLAN, None)
+    assert "lag 0.0 ms" in check_take("t", "take", [], dict(EXAMPLE, lag_frames=None, events=[]))
+
+
+class FakeAdapter:
+    fixture = None
+
+    def __init__(self):
+        self.sent = []
+
+    def note_on(self, note, velocity):
+        self.sent.append(("on", note))
+
+    def note_off(self, note):
+        self.sent.append(("off", note))
+
+    def ws_send(self, text):
+        pass
+
+
+def test_rig_record_checks_the_notes_it_played_against_the_engine(monkeypatch):
+    # The check waits 0.2 s for its note; the engine says it landed at 0.2 s, then 50 ms late.
+    monkeypatch.setattr(capture, "record_raw", lambda send, name, seconds: f"/nowhere/{name}")
+    monkeypatch.setattr(capture, "get_run_id", lambda name: "run_x")
+    rig = checks.Rig(FakeAdapter())
+    rig.test = "2-Onset"
+    monkeypatch.setattr(rig, "settle", lambda seconds=0.05: None)
+
+    def play(started):
+        rig.at(started, 0.2)
+        rig.note_on(60)
+
+    on_time = {"sample_rate": SR, "lag_frames": 128, "dropped": 0,
+               "events": [{"kind": "note_on", "note": 60, "velocity": 100, "frame": int(0.2 * SR)}]}
+    monkeypatch.setattr(take_events, "fetch", lambda run_id, local_dir, name: on_time)
+    rig.record("onset_take", 0.5, play)
+
+    monkeypatch.setattr(take_events, "fetch", lambda run_id, local_dir, name: late(on_time, 0.050))
+    with pytest.raises(TakeTimingError) as error:
+        rig.record("onset_take", 0.5, play)
+    assert "2-Onset, take onset_take" in str(error.value)
+    assert "planned at 0.200 s, came at 0.250 s" in str(error.value)
+    # A note played outside a take is planned nowhere.
+    rig.note_on(61)
+    assert rig._planned is None
+
+
+def test_a_take_without_a_run_id_asks_nobody(tmp_path, monkeypatch):
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no copy without a run id"))
+    assert take_events.fetch("", tmp_path, "stand_in") is None

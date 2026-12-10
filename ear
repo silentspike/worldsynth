@@ -1,0 +1,82 @@
+#!/bin/bash
+# ear — WorldSynth Audio Test Runner
+# Runs LOCALLY on the laptop. Connects to engine via WebSocket.
+# UR22 arecord is started remotely via SSH (only arecord, not the tests).
+#
+# Usage:
+#   ./ear test comb_pitch              # single test, all 3 paths
+#   ./ear test comb_pitch --path internal   # internal only
+#   ./ear suite filters                # full suite, all 3 paths
+#   ./ear list                         # show all tests
+#   ./ear calibrate                    # UR22 calibration tool
+
+set -euo pipefail
+
+LOCAL_DIR="$(cd "$(dirname "$0")" && pwd)"
+RESULTS_DIR="$LOCAL_DIR/quality_results"
+
+case "${1:-help}" in
+    test)
+        shift
+        PATH_FLAG=""
+        TESTS=""
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --path) PATH_FLAG="--path $2"; shift 2 ;;
+                *) TESTS="$TESTS $1"; shift ;;
+            esac
+        done
+        TESTS="${TESTS## }"
+        cd "$LOCAL_DIR" && python3 -m audio_ears --test "$TESTS" $PATH_FLAG
+        ;;
+    suite)
+        shift
+        SUITE="${1:-filters}"
+        shift 2>/dev/null || true
+        PATH_FLAG=""
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --path) PATH_FLAG="--path $2"; shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        cd "$LOCAL_DIR" && python3 -m audio_ears --suite "$SUITE" $PATH_FLAG
+        ;;
+    list)
+        cd "$LOCAL_DIR" && python3 -m audio_ears --list-tests
+        ;;
+    calibrate)
+        python3 "$LOCAL_DIR/audio_ears/ur22_calibrate.py"
+        ;;
+    report)
+        REPORT=$(ls -t "$RESULTS_DIR"/*_report.html 2>/dev/null | head -1)
+        if [ -z "$REPORT" ]; then
+            echo "No report found. Run ./ear suite filters first."
+            exit 1
+        fi
+        echo "Report: $REPORT"
+        echo "Starting test runner on port 8891..."
+        python3 "$LOCAL_DIR/audio_ears/test_runner_server.py" &
+        RUNNER_PID=$!
+        sleep 0.5
+        firefox "$REPORT" 2>/dev/null &
+        echo "Press Enter to stop test runner..."
+        read
+        kill $RUNNER_PID 2>/dev/null
+        echo "Runner stopped."
+        ;;
+    help|*)
+        echo "ear — WorldSynth Audio Test Runner"
+        echo ""
+        echo "  ./ear test comb_pitch                   single test, all 3 paths"
+        echo "  ./ear test comb_pitch --path internal   internal only"
+        echo "  ./ear test comb_pitch --path ur22       UR22 only"
+        echo "  ./ear test comb_pitch --path ui         UI only"
+        echo "  ./ear test 1-Dispatch                   group test (8 recordings)"
+        echo "  ./ear suite filters                     full suite, all 3 paths"
+        echo "  ./ear list                              show all tests"
+        echo "  ./ear calibrate                         UR22 calibration"
+        echo ""
+        echo "Runs locally. Engine on appliance via WS. UR22 arecord via SSH."
+        ;;
+esac

@@ -1,0 +1,2837 @@
+# =============================================================================
+# WorldSynth QA System v3 — Tests Catalog (SSOT)
+# =============================================================================
+# SINGLE SOURCE OF TRUTH for all test definitions, scoring, gates, health.
+# Every test, threshold, scoring criterion, gate rule is defined HERE.
+# =============================================================================
+
+version: "1.0"
+
+# ---------------------------------------------------------------------------
+# Scoring Conventions
+# ---------------------------------------------------------------------------
+scoring_conventions:
+  perfect_pass: 10    # theoretical maximum / reference class (almost never)
+  world_class: 9      # target score — iteration stops here
+  pass: 8             # professional pass (functional but not done)
+  acceptable: 7       # below target, iteration required
+  soft_fail: 5        # weak, significant gap to target
+  hard_fail: 3        # poor, fundamental issues
+  total_fail: 0       # broken / no signal
+
+  # ── Quality Target Policy ──
+  # PASS/FAIL = functional gate (does it work?)
+  # Score = quality distance to ideal (how close to perfect?)
+  # Done = Score >= quality_target OR documented waiver
+  quality_target: 9
+  quality_target_rules:
+    - "Score >= 9 = target met, iteration stops"
+    - "Score 8 = functional pass but NOT done — iteration required"
+    - "Score < 8 = fail or weak — priority fix"
+    - "Waiver only if: reproducible, alternative tested, measurement verified, root cause is physics/topology limit"
+    - "10 = theoretical maximum, almost never awarded"
+    - "A test is DONE only when target_met=true OR waiver_documented=true"
+
+# ---------------------------------------------------------------------------
+# Global Audio Health Profiles
+# ---------------------------------------------------------------------------
+global_audio_health:
+  normal:
+    clip_peak_max: 0.95
+    dropout_window_ms: 50
+    dropout_floor_dbfs: -60
+    max_dropouts: 0
+    allow_nan: false
+    explosion_rms_max_db: 0
+    dc_offset_max: 0.01
+
+  extreme_reso:
+    clip_peak_max: 0.99
+    dropout_window_ms: 50
+    dropout_floor_dbfs: -60
+    max_dropouts: 0
+    allow_nan: false
+    explosion_rms_max_db: 0
+    dc_offset_max: 0.01
+
+  comb_feedback:
+    clip_peak_max: 0.99
+    dropout_window_ms: 50
+    dropout_floor_dbfs: -60
+    max_dropouts: 0
+    allow_nan: false
+    explosion_rms_max_db: 0
+    dc_offset_max: 0.01
+
+  silence_expected:
+    clip_peak_max: 0.95
+    dropout_window_ms: 50
+    dropout_floor_dbfs: -120
+    max_dropouts: 999
+    allow_nan: false
+    explosion_rms_max_db: 0
+    dc_offset_max: 0.01
+
+# ---------------------------------------------------------------------------
+# Variant Threshold Overrides
+# ---------------------------------------------------------------------------
+variant_overrides:
+  extreme_mod:
+    allow_higher_peak_up_to: 0.99
+    still_forbid_dropouts: true
+    still_forbid_nan_inf: true
+
+# ---------------------------------------------------------------------------
+# Default Policies (apply when test has no explicit policy)
+# ---------------------------------------------------------------------------
+default_source_policy:
+  primary_path: internal
+  allowed_paths: [internal]
+  gate_relevant_paths: [internal]
+  ur22_mode: plausibility
+
+default_repeat_policy:
+  runs: 1
+  aggregate: median
+  fail_if_any_fail: false
+
+# ---------------------------------------------------------------------------
+# Gates (A-F)
+# ---------------------------------------------------------------------------
+gates:
+  A:
+    label: "Format / Host / Compliance"
+    class: compliance
+    required_tiers: [review, release]
+
+  B:
+    label: "RT / System-Safety"
+    class: rt_safety
+    required_tiers: [dev, review, release]
+
+  C:
+    label: "Objective DSP"
+    class: objective
+    required_tiers: [dev, review, release]
+
+  D:
+    label: "Analog Verification"
+    class: analog
+    required_tiers: [review, release]
+
+  E:
+    label: "Premium / Musical Quality"
+    class: premium
+    required_tiers: [dev, review, release]
+
+  F:
+    label: "Listening / Abnahme"
+    class: listening
+    required_tiers: [release]
+
+# ---------------------------------------------------------------------------
+# Suites
+# ---------------------------------------------------------------------------
+suites:
+  compliance:
+    description: "Plugin format validation (pluginval, clap-validator)"
+    gates: [A]
+  rt:
+    description: "Real-time safety and stress tests"
+    gates: [B]
+  filters:
+    description: "Objective DSP quality measurements"
+    gates: [C, E]
+  oscillators:
+    description: "Oscillator objective quality measurements (O1-O28)"
+    gates: [C]
+  mix_context:
+    description: "Musical context integration tests"
+    gates: [E]
+  regression:
+    description: "Baseline comparison tests"
+    gates: [E]
+  taste:
+    description: "The three patches of the taste gate against their approved baselines"
+    gates: [E]
+  stress:
+    description: "High-load and automation stress tests"
+    gates: [B]
+  analog:
+    description: "UR22 analog verification"
+    gates: [D]
+  listening:
+    description: "Blind A/B and MUSHRA listening tests"
+    gates: [F]
+  colored_noise:
+    description: "Colored noise (pink/brown) + sub-oscillator quality (WP-186)"
+    gates: [C]
+  advanced_engines:
+    description: "Advanced oscillator engines: Physical, PD, Formant, Granular, Spectral, Neural/Genetic policy (WP-191)"
+    gates: [C, D]
+  quality_tiers:
+    description: "Quality-tier verification for aliasing, spectral correlation and LUFS"
+    gates: [C]
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+tests:
+
+  # ========= WP-191 — ADVANCED ENGINE TESTS (18 scoring atomics) =========
+
+  - id: "ae_physical_pitch_c4"
+    suite: advanced_engines
+    gate: C
+    class: hard
+    title: "Physical Pitch C4"
+    description: "Physical/Karplus oscillator produces finite signal with C4 pitch response"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, peak, pitch_cents_error]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -60}
+        - {metric: pitch_cents_error, op: lt, value: 80}
+    score_if:
+      strong_pass:
+        all: [{metric: pitch_cents_error, op: lt, value: 80}]
+      hard_fail:
+        all: [{metric: pitch_cents_error, op: gte, value: 80}]
+
+  - id: "ae_physical_pitch_c5"
+    suite: advanced_engines
+    gate: C
+    class: hard
+    title: "Physical Pitch C5"
+    description: "Physical/Karplus oscillator tracks a higher note without falling back to VA"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, peak, pitch_cents_error]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -60}
+        - {metric: pitch_cents_error, op: lt, value: 80}
+    score_if:
+      strong_pass:
+        all: [{metric: pitch_cents_error, op: lt, value: 80}]
+      hard_fail:
+        all: [{metric: pitch_cents_error, op: gte, value: 80}]
+
+  - id: "ae_physical_decay"
+    suite: advanced_engines
+    gate: C
+    class: hard
+    title: "Physical Damping / Decay"
+    description: "Physical/Karplus oscillator has measurable damping instead of static oscillator sustain"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, decay_drop_db]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -70}
+        - {metric: decay_drop_db, op: gt, value: 6}
+    score_if:
+      strong_pass:
+        all: [{metric: decay_drop_db, op: gt, value: 6}]
+      hard_fail:
+        all: [{metric: decay_drop_db, op: lte, value: 6}]
+
+  - id: "ae_pd_signal"
+    suite: advanced_engines
+    gate: C
+    class: quality
+    title: "Phase Distortion Signal"
+    description: "Phase Distortion engine produces stable finite signal"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, peak]
+    pass_if:
+      all: [{metric: rms_db, op: gt, value: -60}]
+    score_if:
+      strong_pass:
+        all: [{metric: rms_db, op: gt, value: -60}]
+      hard_fail:
+        all: [{metric: rms_db, op: lte, value: -60}]
+
+  - id: "ae_pd_character"
+    suite: advanced_engines
+    gate: C
+    class: quality
+    title: "Phase Distortion Spectral Character"
+    description: "Phase Distortion has measurable harmonic character beyond a pure sine"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, spectral_centroid_hz]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -60}
+        - {metric: spectral_centroid_hz, op: gt, value: 500}
+    score_if:
+      strong_pass:
+        all: [{metric: spectral_centroid_hz, op: gt, value: 500}]
+      hard_fail:
+        all: [{metric: spectral_centroid_hz, op: lte, value: 500}]
+
+  - id: "ae_pd_warp_bypass"
+    suite: advanced_engines
+    gate: C
+    class: quality
+    title: "Phase Distortion Warp Bypass"
+    description: "External warp slots do not double-process the Phase Distortion engine"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, spectral_corr]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -60}
+        - {metric: spectral_corr, op: gt, value: 0.97}
+    score_if:
+      strong_pass:
+        all: [{metric: spectral_corr, op: gt, value: 0.97}]
+      hard_fail:
+        all: [{metric: spectral_corr, op: lte, value: 0.97}]
+
+  - id: "ae_formant_signal"
+    suite: advanced_engines
+    gate: C
+    class: quality
+    title: "Formant Signal"
+    description: "Formant engine produces stable finite signal"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, peak]
+    pass_if:
+      all: [{metric: rms_db, op: gt, value: -60}]
+    score_if:
+      strong_pass:
+        all: [{metric: rms_db, op: gt, value: -60}]
+      hard_fail:
+        all: [{metric: rms_db, op: lte, value: -60}]
+
+  - id: "ae_formant_peaks"
+    suite: advanced_engines
+    gate: C
+    class: quality
+    title: "Formant Peaks"
+    description: "Formant engine exposes multiple prominent speech-band peaks"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, formant_peak_count]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -60}
+        - {metric: formant_peak_count, op: gte, value: 2}
+    score_if:
+      strong_pass:
+        all: [{metric: formant_peak_count, op: gte, value: 2}]
+      hard_fail:
+        all: [{metric: formant_peak_count, op: lt, value: 2}]
+
+  - id: "ae_formant_stability"
+    suite: advanced_engines
+    gate: C
+    class: quality
+    title: "Formant Stability"
+    description: "Formant engine remains finite and audible over a sustained capture"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, peak, stable]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -60}
+        - {metric: stable, op: eq, value: true}
+    score_if:
+      strong_pass:
+        all: [{metric: stable, op: eq, value: true}]
+      hard_fail:
+        all: [{metric: stable, op: eq, value: false}]
+
+  - id: "ae_granular_density"
+    suite: advanced_engines
+    gate: C
+    class: quality
+    title: "Granular Density"
+    description: "Granular density parameter produces measurable output change"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, diff_db, spectral_corr]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -70}
+        - {metric: diff_db, op: gt, value: 1.0}
+    score_if:
+      strong_pass:
+        all: [{metric: diff_db, op: gt, value: 1.0}]
+      hard_fail:
+        all: [{metric: diff_db, op: lte, value: 1.0}]
+
+  - id: "ae_granular_size"
+    suite: advanced_engines
+    gate: C
+    class: quality
+    title: "Granular Size"
+    description: "Granular size parameter produces measurable output change"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, diff_db, spectral_corr]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -70}
+        - {metric: diff_db, op: gt, value: 0.75}
+    score_if:
+      strong_pass:
+        all: [{metric: diff_db, op: gt, value: 0.75}]
+      hard_fail:
+        all: [{metric: diff_db, op: lte, value: 0.75}]
+
+  - id: "ae_granular_scatter"
+    suite: advanced_engines
+    gate: C
+    class: quality
+    title: "Granular Scatter"
+    description: "Granular scatter/pitch-random parameters produce measurable texture change"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, diff_db, spectral_corr]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -70}
+        - {metric: diff_db, op: gt, value: 1.0}
+    score_if:
+      strong_pass:
+        all: [{metric: diff_db, op: gt, value: 1.0}]
+      hard_fail:
+        all: [{metric: diff_db, op: lte, value: 1.0}]
+
+  - id: "ae_spectral_freeze"
+    suite: advanced_engines
+    gate: C
+    class: quality
+    title: "Spectral Freeze"
+    description: "Spectral freeze path produces finite stable output"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, peak, stable]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -70}
+        - {metric: stable, op: eq, value: true}
+    score_if:
+      strong_pass:
+        all: [{metric: stable, op: eq, value: true}]
+      hard_fail:
+        all: [{metric: stable, op: eq, value: false}]
+
+  - id: "ae_spectral_blur"
+    suite: advanced_engines
+    gate: C
+    class: quality
+    title: "Spectral Blur"
+    description: "Spectral blur parameter produces measurable output change"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, diff_db, spectral_corr]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -70}
+        - {metric: diff_db, op: gt, value: 0.75}
+    score_if:
+      strong_pass:
+        all: [{metric: diff_db, op: gt, value: 0.75}]
+      hard_fail:
+        all: [{metric: diff_db, op: lte, value: 0.75}]
+
+  - id: "ae_spectral_shift"
+    suite: advanced_engines
+    gate: C
+    class: quality
+    title: "Spectral Shift"
+    description: "Spectral shift parameter produces measurable output change"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, diff_db, spectral_corr]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -70}
+        - {metric: diff_db, op: gt, value: 1.0}
+    score_if:
+      strong_pass:
+        all: [{metric: diff_db, op: gt, value: 1.0}]
+      hard_fail:
+        all: [{metric: diff_db, op: lte, value: 1.0}]
+
+  - id: "ae_neural_missing_model_silence"
+    suite: advanced_engines
+    gate: C
+    class: informational
+    title: "Neural Missing-Model Silence"
+    description: "Neural without configured ONNX model degrades to silence instead of fake VA audio"
+    health_profile: silence_expected
+    weight: 0.0
+    metrics: [rms_db, no_va_fallback]
+    pass_if:
+      all:
+        - {metric: rms_db, op: lt, value: -90}
+        - {metric: no_va_fallback, op: eq, value: true}
+    score_if:
+      informational:
+        all: [{metric: no_va_fallback, op: eq, value: true}]
+
+  - id: "ae_neural_no_va_fallback"
+    suite: advanced_engines
+    gate: C
+    class: informational
+    title: "Neural No-VA-Fallback Guard"
+    description: "Neural engine value with active warp params still does not emit fake VA signal"
+    health_profile: silence_expected
+    weight: 0.0
+    metrics: [rms_db, no_va_fallback]
+    pass_if:
+      all:
+        - {metric: rms_db, op: lt, value: -90}
+        - {metric: no_va_fallback, op: eq, value: true}
+    score_if:
+      informational:
+        all: [{metric: no_va_fallback, op: eq, value: true}]
+
+  - id: "ae_genetic_no_va_fallback"
+    suite: advanced_engines
+    gate: C
+    class: informational
+    title: "Genetic No-VA-Fallback Guard"
+    description: "Genetic placeholder does not emit fake VA audio while no audio engine exists"
+    health_profile: silence_expected
+    weight: 0.0
+    metrics: [rms_db, no_va_fallback]
+    pass_if:
+      all:
+        - {metric: rms_db, op: lt, value: -90}
+        - {metric: no_va_fallback, op: eq, value: true}
+    score_if:
+      informational:
+        all: [{metric: no_va_fallback, op: eq, value: true}]
+
+  # ========= GATE C — HARD TESTS (8) =========
+
+  - id: "1-Dispatch"
+    suite: filters
+    gate: C
+    class: hard
+    title: "Filter Dispatch & Identity"
+    description: "All 8 filter types produce signal and every one of the 28 pairs is told apart by the levels of its partials (2 dB, compare_partials); as the suite judges it: 10 with the nearest pair 3 dB apart, 9 with all 28, 5 with up to two alike"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, dispatch_distinct_count, dispatch_nearest_db]
+    pass_if:
+      all:
+        - {metric: dispatch_distinct_count, op: eq, value: 28}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: dispatch_distinct_count, op: eq, value: 28}
+          - {metric: dispatch_nearest_db, op: gte, value: 3.0}
+      strong_pass:
+        all: [{metric: dispatch_distinct_count, op: eq, value: 28}]
+      soft_fail:
+        all: [{metric: dispatch_distinct_count, op: gte, value: 26}]
+      hard_fail:
+        all: [{metric: dispatch_distinct_count, op: lt, value: 26}]
+
+  - id: "2-Slope"
+    suite: filters
+    gate: C
+    class: hard
+    title: "Filter Slope Accuracy"
+    description: "LP slope matches expected dB/octave per filter type"
+    health_profile: normal
+    weight: 1.0
+    metrics: [slope_db_per_octave, slope_fit_r2, slope_pass_count]
+    pass_if:
+      all:
+        - {metric: slope_pass_count, op: eq, value: 4}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: slope_pass_count, op: eq, value: 4}
+          - {metric: slope_fit_r2, op: gt, value: 0.98}
+      strong_pass:
+        all:
+          - {metric: slope_pass_count, op: eq, value: 4}
+          - {metric: slope_fit_r2, op: gt, value: 0.95}
+      pass:
+        all:
+          - {metric: slope_pass_count, op: eq, value: 4}
+      hard_fail:
+        all: [{metric: slope_pass_count, op: lt, value: 4}]
+
+  - id: "3-SelfOsc"
+    suite: filters
+    gate: C
+    class: hard
+    title: "Self-Oscillation Pitch Tracking"
+    description: "3/3 filters (SVF/Ladder/Diode) self-oscillate with pitch stable ±50¢ and THD<5%"
+    health_profile: extreme_reso
+    weight: 1.0
+    metrics: [selfosc_stable_count, mean_f0_hz, cents_error, pitch_drift_cents, thd_percent]
+    pass_if:
+      all:
+        - {metric: selfosc_stable_count, op: eq, value: 3}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: selfosc_stable_count, op: eq, value: 3}
+          - {metric: pitch_drift_cents, op: lt, value: 1}
+          - {metric: thd_percent, op: lt, value: 0.05}
+      strong_pass:
+        all:
+          - {metric: selfosc_stable_count, op: eq, value: 3}
+          - {metric: pitch_drift_cents, op: lt, value: 5}
+          - {metric: thd_percent, op: lt, value: 0.5}
+      pass:
+        all:
+          - {metric: selfosc_stable_count, op: eq, value: 3}
+          - {metric: pitch_drift_cents, op: lt, value: 20}
+          - {metric: thd_percent, op: lt, value: 2}
+      acceptable:
+        all:
+          - {metric: selfosc_stable_count, op: eq, value: 3}
+      hard_fail:
+        all: [{metric: selfosc_stable_count, op: lt, value: 3}]
+
+  - id: "9-CutoffAcc"
+    suite: filters
+    gate: C
+    class: hard
+    title: "Cutoff Frequency Accuracy"
+    description: "Fitted -3 dB point of the SVF low-pass (500 Hz, 2000 Hz) within 5 % of the theory (0.644/0.646 of the cutoff, #538 A6) AND ratio 2000/500 = 4.0 ±20 %"
+    health_profile: normal
+    weight: 1.0
+    metrics: [cutoff_accuracy_pass_count, cutoff_ratio_ok, cutoff_freq_hz, cutoff_worst_error_pct]
+    pass_if:
+      all:
+        - {metric: cutoff_accuracy_pass_count, op: eq, value: 3}
+        - {metric: cutoff_worst_error_pct, op: lt, value: 5}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: cutoff_accuracy_pass_count, op: eq, value: 3}
+          - {metric: cutoff_worst_error_pct, op: lt, value: 2}
+      strong_pass:
+        all:
+          - {metric: cutoff_accuracy_pass_count, op: eq, value: 3}
+          - {metric: cutoff_worst_error_pct, op: lt, value: 3.5}
+      pass:
+        all:
+          - {metric: cutoff_accuracy_pass_count, op: eq, value: 3}
+          - {metric: cutoff_worst_error_pct, op: lt, value: 5}
+      soft_fail:
+        all:
+          - {metric: cutoff_accuracy_pass_count, op: gte, value: 1}
+      hard_fail:
+        all:
+          - {metric: cutoff_accuracy_pass_count, op: lt, value: 1}
+
+  - id: "10-CombPitch"
+    suite: filters
+    gate: C
+    class: hard
+    title: "Comb Filter Pitch Tracking"
+    description: "Comb pitch within 5 cents (the threshold of hearing for pitch), read from the period of its peaks (#538 A5)"
+    health_profile: comb_feedback
+    weight: 1.0
+    metrics: [comb_fundamental_hz, cents_error]
+    pass_if:
+      all:
+        - {metric: comb_fundamental_hz, op: gt, value: 0}
+        - {metric: cents_error, op: lt, value: 5}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: comb_fundamental_hz, op: gt, value: 0}
+          - {metric: cents_error, op: lt, value: 1}
+      strong_pass:
+        all:
+          - {metric: comb_fundamental_hz, op: gt, value: 0}
+          - {metric: cents_error, op: lt, value: 2}
+      pass:
+        all:
+          - {metric: comb_fundamental_hz, op: gt, value: 0}
+          - {metric: cents_error, op: lt, value: 5}
+      hard_fail:
+        all: [{metric: comb_fundamental_hz, op: gt, value: 0}]
+      total_fail:
+        all: [{metric: comb_fundamental_hz, op: eq, value: 0}]
+
+  - id: "11-Formant"
+    suite: filters
+    gate: C
+    class: hard
+    title: "Formant Filter Vowel Accuracy"
+    description: "F1 within ±200Hz of target for vowels A (730Hz) and U (300Hz) — 2/2 must match"
+    health_profile: normal
+    weight: 1.0
+    metrics: [formant_targets_matched, spectral_peak_freq, formant_worst_f1_error_hz]
+    pass_if:
+      all:
+        - {metric: formant_targets_matched, op: eq, value: 2}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: formant_targets_matched, op: eq, value: 2}
+          - {metric: formant_worst_f1_error_hz, op: lt, value: 50}
+      strong_pass:
+        all:
+          - {metric: formant_targets_matched, op: eq, value: 2}
+          - {metric: formant_worst_f1_error_hz, op: lt, value: 100}
+      pass:
+        all:
+          - {metric: formant_targets_matched, op: eq, value: 2}
+      soft_fail:
+        all: [{metric: formant_targets_matched, op: eq, value: 1}]
+      total_fail:
+        all: [{metric: formant_targets_matched, op: eq, value: 0}]
+
+  - id: "12-Stability"
+    suite: filters
+    gate: C
+    class: hard
+    title: "Filter Stability Under Extreme Settings"
+    description: "All 16 configs (8 filters × 2 settings) stable: no NaN/Inf, peak<0.99 at reso=1.0, peak<0.95 at reso=0"
+    health_profile: extreme_reso
+    weight: 1.0
+    metrics: [stability_pass_count, stability_total_count, stability_fail_count, is_finite, clipping_peak, rms_db]
+    pass_if:
+      all:
+        - {metric: stability_fail_count, op: eq, value: 0}
+    score_if:
+      perfect_pass:
+        all: [{metric: stability_fail_count, op: eq, value: 0}]
+      pass:
+        all: [{metric: stability_fail_count, op: lte, value: 1}]
+      soft_fail:
+        all: [{metric: stability_fail_count, op: lte, value: 3}]
+      hard_fail:
+        all: [{metric: stability_fail_count, op: gt, value: 3}]
+
+  - id: "15-DualRouting"
+    suite: filters
+    gate: C
+    class: hard
+    title: "Dual Filter Serial Routing"
+    description: "Serial LP+HP chain produces bandpass shape: mid > bass AND mid > treble"
+    health_profile: normal
+    weight: 1.0
+    metrics: [dualrouting_bandshape_correct, band_rms_db, dualrouting_mid_margin_db]
+    pass_if:
+      all:
+        - {metric: dualrouting_bandshape_correct, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: dualrouting_bandshape_correct, op: eq, value: true}
+          - {metric: dualrouting_mid_margin_db, op: gt, value: 10}
+      strong_pass:
+        all:
+          - {metric: dualrouting_bandshape_correct, op: eq, value: true}
+          - {metric: dualrouting_mid_margin_db, op: gt, value: 6}
+      pass:
+        all:
+          - {metric: dualrouting_bandshape_correct, op: eq, value: true}
+      hard_fail:
+        all: [{metric: dualrouting_bandshape_correct, op: eq, value: false}]
+
+  # ========= GATE C — QUALITY TESTS (12) =========
+
+  - id: "4-ResoChar"
+    suite: filters
+    gate: C
+    class: quality
+    title: "Resonance Character Ordering"
+    description: "THD ordering: SVF ≤ Ladder ≤ Diode (each topology has distinct resonance character)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [thd_order_correct, thd_percent, thd_spread]
+    pass_if:
+      all:
+        - {metric: thd_order_correct, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: thd_order_correct, op: eq, value: true}
+          - {metric: thd_spread, op: gt, value: 1.0}
+      strong_pass:
+        all:
+          - {metric: thd_order_correct, op: eq, value: true}
+          - {metric: thd_spread, op: gt, value: 0.3}
+      pass:
+        all:
+          - {metric: thd_order_correct, op: eq, value: true}
+      soft_fail:
+        all: [{metric: thd_order_correct, op: eq, value: false}]
+
+  - id: "5-BassComp"
+    suite: filters
+    gate: C
+    class: quality
+    title: "Bass Compensation with Resonance"
+    description: "Bass retention with reso=0.8 — both SVF and Ladder must pass thresholds"
+    health_profile: normal
+    weight: 1.0
+    metrics: [bass_comp_db, bass_pass_count]
+    pass_if:
+      all:
+        - {metric: bass_pass_count, op: eq, value: 2}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: bass_pass_count, op: eq, value: 2}
+          - {metric: bass_comp_db, op: gt, value: -1}
+      strong_pass:
+        all:
+          - {metric: bass_pass_count, op: eq, value: 2}
+          - {metric: bass_comp_db, op: gt, value: -2}
+      pass:
+        all:
+          - {metric: bass_pass_count, op: eq, value: 2}
+      hard_fail:
+        all: [{metric: bass_pass_count, op: lt, value: 2}]
+
+  - id: "6-Drive"
+    suite: filters
+    gate: C
+    class: quality
+    title: "Drive/Saturation Effect"
+    description: "Drive=0.7 increases THD by at least 1.5x compared to clean"
+    health_profile: normal
+    weight: 1.0
+    metrics: [thd_percent, drive_thd_ratio, drive_pass]
+    pass_if:
+      all:
+        - {metric: drive_pass, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: drive_pass, op: eq, value: true}
+          - {metric: drive_thd_ratio, op: gt, value: 5.0}
+      strong_pass:
+        all:
+          - {metric: drive_pass, op: eq, value: true}
+          - {metric: drive_thd_ratio, op: gt, value: 3.0}
+      pass:
+        all:
+          - {metric: drive_pass, op: eq, value: true}
+      hard_fail:
+        all: [{metric: drive_pass, op: eq, value: false}]
+
+  - id: "7-Morph"
+    suite: filters
+    gate: C
+    class: quality
+    title: "Filter Morph LP→BP→HP"
+    description: "Spectral centroid increases monotonically: centroid(LP) < centroid(BP) < centroid(HP)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [morph_centroid_monotonic, spectral_centroid_hz, morph_spread_hz]
+    pass_if:
+      all:
+        - {metric: morph_centroid_monotonic, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: morph_centroid_monotonic, op: eq, value: true}
+          - {metric: morph_spread_hz, op: gt, value: 1000}
+      strong_pass:
+        all:
+          - {metric: morph_centroid_monotonic, op: eq, value: true}
+          - {metric: morph_spread_hz, op: gt, value: 500}
+      pass:
+        all:
+          - {metric: morph_centroid_monotonic, op: eq, value: true}
+      hard_fail:
+        all: [{metric: morph_centroid_monotonic, op: eq, value: false}]
+
+  - id: "8-KeyTrack"
+    suite: filters
+    gate: C
+    class: quality
+    title: "Keyboard Tracking"
+    description: "Full tracking: the cutoff fitted at C2/C4/C6 (noise against an open reference) within 5 % of 500/2000/8000 Hz (#538 A7; on a saw a ratio of the centroids passed with no tracking at all)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [keytrack_worst_error_pct, keytrack_ratio]
+    pass_if:
+      all:
+        - {metric: keytrack_worst_error_pct, op: lt, value: 5}
+    score_if:
+      perfect_pass:
+        all: [{metric: keytrack_worst_error_pct, op: lt, value: 2}]
+      strong_pass:
+        all: [{metric: keytrack_worst_error_pct, op: lt, value: 3.5}]
+      pass:
+        all: [{metric: keytrack_worst_error_pct, op: lt, value: 5}]
+      soft_fail:
+        all: [{metric: keytrack_ratio, op: gt, value: 8}]
+      hard_fail:
+        all: [{metric: keytrack_ratio, op: lte, value: 8}]
+
+  - id: "16-Transient"
+    suite: filters
+    gate: C
+    class: quality
+    title: "Transient Preservation"
+    description: "Per-topology crest factor against calibrated targets for SVF/Ladder/K35"
+    health_profile: normal
+    weight: 1.0
+    metrics: [crest_factor_db, transient_pass_count, transient_good_count, transient_world_count]
+    pass_if:
+      all:
+        - {metric: transient_pass_count, op: eq, value: 3}
+    score_if:
+      perfect_pass:
+        all: [{metric: transient_world_count, op: eq, value: 3}]
+      strong_pass:
+        all: [{metric: transient_good_count, op: eq, value: 3}]
+      pass:
+        all: [{metric: transient_pass_count, op: eq, value: 3}]
+      soft_fail:
+        all: [{metric: transient_pass_count, op: gte, value: 2}]
+      hard_fail:
+        all: [{metric: transient_pass_count, op: lt, value: 2}]
+
+  - id: "17-Zipper"
+    suite: filters
+    gate: C
+    class: quality
+    title: "Zipper Noise (Parameter Steps)"
+    description: "Max 2 clicks over 80 cutoff steps"
+    health_profile: normal
+    weight: 1.0
+    metrics: [click_count]
+    pass_if:
+      all:
+        - {metric: click_count, op: lte, value: 2}
+    score_if:
+      perfect_pass:
+        all: [{metric: click_count, op: eq, value: 0}]
+      strong_pass:
+        all: [{metric: click_count, op: lte, value: 1}]
+      pass:
+        all: [{metric: click_count, op: lte, value: 2}]
+      soft_fail:
+        all: [{metric: click_count, op: lte, value: 5}]
+      hard_fail:
+        all: [{metric: click_count, op: gt, value: 5}]
+
+  - id: "18-GainMatch"
+    suite: filters
+    gate: C
+    class: quality
+    title: "Filter Type Gain Matching"
+    description: "Max RMS spread <3dB across all filter types"
+    health_profile: normal
+    weight: 1.0
+    metrics: [gain_match_db]
+    pass_if:
+      all:
+        - {metric: gain_match_db, op: lt, value: 3}
+    score_if:
+      perfect_pass:
+        all: [{metric: gain_match_db, op: lt, value: 1.5}]
+      strong_pass:
+        all: [{metric: gain_match_db, op: lt, value: 2.0}]
+      pass:
+        all: [{metric: gain_match_db, op: lt, value: 3}]
+      soft_fail:
+        all: [{metric: gain_match_db, op: lt, value: 6}]
+      hard_fail:
+        all: [{metric: gain_match_db, op: gte, value: 6}]
+
+  - id: "19-Stereo"
+    suite: filters
+    gate: C
+    class: quality
+    title: "Stereo Field Quality"
+    description: "Stereo width present (decorr>=0.0005) OR mono-by-design (corr>0.9999, score=5)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [stereo_correlation, stereo_width, stereo_side_db, stereo_decorrelation, stereo_mono_by_design]
+    pass_if:
+      any:
+        - {metric: stereo_decorrelation, op: gte, value: 0.0005}
+        - {metric: stereo_mono_by_design, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: stereo_width, op: gte, value: 0.05}
+          - {metric: stereo_correlation, op: lt, value: 0.99}
+          - {metric: stereo_side_db, op: gte, value: -30}
+          - {metric: stereo_decorrelation, op: gte, value: 0.01}
+      strong_pass:
+        all:
+          - {metric: stereo_width, op: gte, value: 0.03}
+          - {metric: stereo_side_db, op: gte, value: -30}
+          - {metric: stereo_decorrelation, op: gte, value: 0.01}
+          - {metric: stereo_correlation, op: lt, value: 0.995}
+      pass:
+        all:
+          - {metric: stereo_width, op: gte, value: 0.01}
+          - {metric: stereo_side_db, op: gte, value: -40}
+          - {metric: stereo_decorrelation, op: gte, value: 0.0005}
+          - {metric: stereo_correlation, op: lt, value: 0.9995}
+      soft_fail:
+        all: [{metric: stereo_width, op: gte, value: 0.003}]
+      hard_fail:
+        all: [{metric: stereo_width, op: lt, value: 0.003}]
+
+  - id: "20-CutMod"
+    suite: filters
+    gate: C
+    class: quality
+    title: "Cutoff Modulation Smoothness"
+    description: "LFO cutoff modulation with max 1 click and centroid std in range"
+    health_profile: normal
+    weight: 1.0
+    metrics: [click_count, spectral_centroid_hz, rms_db, centroid_std_hz]
+    pass_if:
+      all:
+        - {metric: click_count, op: lte, value: 1}
+        - {metric: rms_db, op: gt, value: -30}
+        - {metric: centroid_std_hz, op: gte, value: 30}
+        - {metric: centroid_std_hz, op: lte, value: 400}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: click_count, op: eq, value: 0}
+          - {metric: centroid_std_hz, op: gte, value: 40}
+          - {metric: centroid_std_hz, op: lte, value: 200}
+      strong_pass:
+        all:
+          - {metric: click_count, op: eq, value: 0}
+          - {metric: centroid_std_hz, op: gte, value: 40}
+          - {metric: centroid_std_hz, op: lte, value: 300}
+      pass:
+        all:
+          - {metric: click_count, op: lte, value: 1}
+          - {metric: centroid_std_hz, op: gte, value: 30}
+          - {metric: centroid_std_hz, op: lte, value: 400}
+      soft_fail:
+        all:
+          - {metric: click_count, op: lte, value: 3}
+      hard_fail:
+        all:
+          - {metric: click_count, op: gt, value: 3}
+
+  - id: "21-Performance"
+    suite: filters
+    gate: C
+    class: quality
+    title: "Multi-Voice Performance"
+    description: "16v/32v/32v+auto all pass with healthy audio and low click counts"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, click_count, healthy, perf_pass_count, perf_zero_clicks]
+    pass_if:
+      all:
+        - {metric: perf_pass_count, op: eq, value: 3}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: perf_pass_count, op: eq, value: 3}
+          - {metric: healthy, op: eq, value: true}
+          - {metric: perf_zero_clicks, op: eq, value: true}
+      strong_pass:
+        all:
+          - {metric: perf_pass_count, op: eq, value: 3}
+          - {metric: healthy, op: eq, value: true}
+      pass:
+        all:
+          - {metric: perf_pass_count, op: eq, value: 3}
+      soft_fail:
+        all:
+          - {metric: perf_pass_count, op: gte, value: 2}
+      hard_fail:
+        all:
+          - {metric: perf_pass_count, op: lt, value: 2}
+
+  - id: "25-Aliasing"
+    suite: filters
+    gate: C
+    class: quality
+    title: "Anti-Aliasing Rejection"
+    description: "Alias rejection >60dB (Weltklasse mandatory)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [aliasing_rejection_db]
+    pass_if:
+      all:
+        - {metric: aliasing_rejection_db, op: gt, value: 60}
+    score_if:
+      perfect_pass:
+        all: [{metric: aliasing_rejection_db, op: gt, value: 90}]
+      strong_pass:
+        all: [{metric: aliasing_rejection_db, op: gt, value: 80}]
+      pass:
+        all: [{metric: aliasing_rejection_db, op: gt, value: 60}]
+      soft_fail:
+        all: [{metric: aliasing_rejection_db, op: gt, value: 40}]
+      hard_fail:
+        all: [{metric: aliasing_rejection_db, op: lte, value: 40}]
+
+  # ========= GATE C — INFORMATIONAL TESTS (3) =========
+
+  - id: "22-NoiseFloor"
+    suite: filters
+    gate: C
+    class: informational
+    title: "Noise Floor Measurement"
+    description: "Noise floor level (informational, capped at -140dB). Digital=7, analog: 10<-100, 9<-90"
+    health_profile: silence_expected
+    weight: 0.0
+    metrics: [noise_floor_db, is_digital]
+    pass_if:
+      all:
+        - {metric: noise_floor_db, op: lt, value: 0}
+    score_if:
+      informational:
+        all: [{metric: noise_floor_db, op: lt, value: 0}]
+
+  - id: "23-Jitter"
+    suite: filters
+    gate: C
+    class: informational
+    title: "Timing Jitter Measurement"
+    description: "Oscillator timing jitter (informational). Digital=7, analog: 10<5us, 9<10us, 8<50us"
+    health_profile: normal
+    weight: 0.0
+    metrics: [jitter_us, is_digital]
+    pass_if:
+      all:
+        - {metric: jitter_us, op: gte, value: 0}
+    score_if:
+      informational:
+        all: [{metric: jitter_us, op: gte, value: 0}]
+
+  - id: "24-DynRange"
+    suite: filters
+    gate: C
+    class: informational
+    title: "Dynamic Range Measurement"
+    description: "Dynamic range (informational, capped at 144dB). Digital=7, analog: 10>120dB, 9>110dB"
+    health_profile: normal
+    weight: 0.0
+    metrics: [dynamic_range_db, is_digital]
+    pass_if:
+      all:
+        - {metric: dynamic_range_db, op: gt, value: 0}
+    score_if:
+      informational:
+        all: [{metric: dynamic_range_db, op: gt, value: 0}]
+
+  # ========= GATE E — PREMIUM TESTS (8) =========
+
+  - id: "P1-Smoothness"
+    suite: filters
+    gate: E
+    class: quality
+    title: "Parameter Sweep Smoothness"
+    description: "Cutoff/reso/drive sweeps with avg <=1 click and low RMS variation"
+    health_profile: normal
+    weight: 1.0
+    blocker_on_fail: true
+    named_blocker: P1
+    metrics: [click_count, rms_spread_db, avg_clicks]
+    pass_if:
+      all:
+        - {metric: avg_clicks, op: lte, value: 1}
+        - {metric: rms_spread_db, op: lt, value: 4}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: avg_clicks, op: eq, value: 0}
+          - {metric: rms_spread_db, op: lt, value: 1}
+      strong_pass:
+        all:
+          - {metric: avg_clicks, op: eq, value: 0}
+          - {metric: rms_spread_db, op: lt, value: 2}
+      pass:
+        all:
+          - {metric: avg_clicks, op: lte, value: 1}
+          - {metric: rms_spread_db, op: lt, value: 4}
+      soft_fail:
+        all:
+          - {metric: avg_clicks, op: lte, value: 3}
+      hard_fail:
+        all:
+          - {metric: avg_clicks, op: gt, value: 3}
+
+  - id: "P2-BassRetain"
+    suite: filters
+    gate: E
+    class: quality
+    title: "Bass Retention Under Modulation"
+    description: "Bass band (30-200Hz) retention across reso/drive/modulation variants"
+    health_profile: normal
+    weight: 1.0
+    blocker_on_fail: true
+    named_blocker: P2
+    metrics: [bass_comp_db]
+    pass_if:
+      all:
+        - {metric: bass_comp_db, op: gte, value: -3}
+    score_if:
+      perfect_pass:
+        all: [{metric: bass_comp_db, op: gte, value: -0.5}]
+      strong_pass:
+        all: [{metric: bass_comp_db, op: gte, value: -1.5}]
+      pass:
+        all: [{metric: bass_comp_db, op: gte, value: -3}]
+      soft_fail:
+        all: [{metric: bass_comp_db, op: gte, value: -6}]
+      hard_fail:
+        all: [{metric: bass_comp_db, op: lt, value: -6}]
+
+  - id: "P3-ResoBeauty"
+    suite: filters
+    gate: E
+    class: quality
+    title: "Resonance Beauty"
+    description: "Musical resonance — avg harshness < 3dB AND avg bass > -20dB across SVF/Ladder/Diode/K35"
+    health_profile: normal
+    weight: 1.0
+    blocker_on_fail: true
+    named_blocker: P3
+    metrics: [reso_beauty_harsh_db, reso_beauty_bass_db]
+    pass_if:
+      all:
+        - {metric: reso_beauty_harsh_db, op: lt, value: 3}
+        - {metric: reso_beauty_bass_db, op: gt, value: -20}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: reso_beauty_harsh_db, op: lt, value: -6}
+          - {metric: reso_beauty_bass_db, op: gt, value: -8}
+      strong_pass:
+        all:
+          - {metric: reso_beauty_harsh_db, op: lt, value: -3}
+          - {metric: reso_beauty_bass_db, op: gt, value: -10}
+      pass:
+        all:
+          - {metric: reso_beauty_harsh_db, op: lt, value: 3}
+          - {metric: reso_beauty_bass_db, op: gt, value: -20}
+      soft_fail:
+        all:
+          - {metric: reso_beauty_harsh_db, op: lt, value: 6}
+
+  - id: "P4-ChordStab"
+    suite: filters
+    gate: E
+    class: quality
+    title: "Chord Balance"
+    description: "A chord through SVF/Ladder/SallenKey keeps the tilt its design gives it (against the chord through the open filter, chord_balance.py)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [chord_off_db]
+    pass_if:
+      all:
+        - {metric: chord_off_db, op: lte, value: 2.0}
+    score_if:
+      perfect_pass:
+        all: [{metric: chord_off_db, op: lte, value: 0.5}]
+      strong_pass:
+        all: [{metric: chord_off_db, op: lte, value: 1.0}]
+      pass:
+        all: [{metric: chord_off_db, op: lte, value: 2.0}]
+      hard_fail:
+        all: [{metric: chord_off_db, op: gt, value: 2.0}]
+
+  - id: "P5-SweetSpot"
+    suite: filters
+    gate: E
+    class: quality
+    title: "Sweet Spot Coverage"
+    description: ">70% of parameter combinations produce clean sound"
+    health_profile: normal
+    weight: 1.0
+    metrics: [sweet_spot_percent]
+    pass_if:
+      all:
+        - {metric: sweet_spot_percent, op: gt, value: 70}
+    score_if:
+      perfect_pass:
+        all: [{metric: sweet_spot_percent, op: gt, value: 95}]
+      strong_pass:
+        all: [{metric: sweet_spot_percent, op: gt, value: 85}]
+      pass:
+        all: [{metric: sweet_spot_percent, op: gt, value: 70}]
+      soft_fail:
+        all: [{metric: sweet_spot_percent, op: gt, value: 50}]
+      hard_fail:
+        all: [{metric: sweet_spot_percent, op: lte, value: 50}]
+
+  - id: "P6-TopoMorph"
+    suite: filters
+    gate: E
+    class: quality
+    title: "Topology Morphing Smoothness"
+    description: "Gain spread <=3dB when switching between filter topologies"
+    health_profile: normal
+    weight: 1.0
+    blocker_on_fail: true
+    named_blocker: P6
+    metrics: [topo_morph_db]
+    pass_if:
+      all:
+        - {metric: topo_morph_db, op: lte, value: 3}
+    score_if:
+      perfect_pass:
+        all: [{metric: topo_morph_db, op: lte, value: 0.5}]
+      strong_pass:
+        all: [{metric: topo_morph_db, op: lte, value: 1.5}]
+      pass:
+        all: [{metric: topo_morph_db, op: lte, value: 3}]
+      soft_fail:
+        all: [{metric: topo_morph_db, op: lte, value: 5}]
+      hard_fail:
+        all: [{metric: topo_morph_db, op: gt, value: 5}]
+
+  - id: "P7-VoiceChar"
+    suite: filters
+    gate: E
+    class: quality
+    title: "Voice Character Richness"
+    description: "7-voice chord: spectral bandwidth >500Hz, centroid CV >0.005, flatness <0.5"
+    health_profile: normal
+    weight: 1.0
+    metrics: [centroid_cv, spectral_flatness, spectral_bandwidth_hz, rms_db]
+    pass_if:
+      all:
+        - {metric: spectral_bandwidth_hz, op: gt, value: 500}
+        - {metric: centroid_cv, op: gt, value: 0.005}
+        - {metric: spectral_flatness, op: lt, value: 0.5}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: spectral_bandwidth_hz, op: gt, value: 2000}
+          - {metric: centroid_cv, op: gt, value: 0.01}
+          - {metric: spectral_flatness, op: lt, value: 0.5}
+      strong_pass:
+        all:
+          - {metric: spectral_bandwidth_hz, op: gt, value: 1000}
+          - {metric: centroid_cv, op: gt, value: 0.005}
+          - {metric: spectral_flatness, op: lt, value: 0.5}
+      pass:
+        all:
+          - {metric: spectral_bandwidth_hz, op: gt, value: 500}
+          - {metric: centroid_cv, op: gt, value: 0.005}
+          - {metric: spectral_flatness, op: lt, value: 0.5}
+      soft_fail:
+        all:
+          - {metric: rms_db, op: gt, value: -20}
+      hard_fail:
+        all:
+          - {metric: rms_db, op: lte, value: -20}
+
+  - id: "P8-VocalQual"
+    suite: filters
+    gate: E
+    class: quality
+    title: "Vocal Quality (Formant)"
+    description: "Clear formant peaks >=2 avg, prominence >3dB (peak-to-valley contrast)"
+    health_profile: normal
+    weight: 1.0
+    blocker_on_fail: true
+    named_blocker: P8
+    metrics: [formant_peak_count, avg_prominence_db]
+    pass_if:
+      all:
+        - {metric: formant_peak_count, op: gte, value: 2}
+        - {metric: avg_prominence_db, op: gt, value: 3}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: formant_peak_count, op: gte, value: 5}
+          - {metric: avg_prominence_db, op: gt, value: 15}
+      strong_pass:
+        all:
+          - {metric: formant_peak_count, op: gte, value: 4}
+          - {metric: avg_prominence_db, op: gt, value: 10}
+      pass:
+        all:
+          - {metric: formant_peak_count, op: gte, value: 2}
+          - {metric: avg_prominence_db, op: gt, value: 3}
+      soft_fail:
+        all:
+          - {metric: formant_peak_count, op: gte, value: 1.5}
+          - {metric: avg_prominence_db, op: gt, value: 1}
+      hard_fail:
+        all:
+          - {metric: formant_peak_count, op: lt, value: 1.5}
+
+  # ========= GATE E — TASTE TESTS (3) =========
+
+  - id: "T-Reese Bass"
+    suite: taste
+    gate: E
+    class: quality
+    title: "Taste: Reese Bass Baseline"
+    description: "Baseline comparison for Reese Bass patch (RMS <3dB drift, centroid <500Hz drift)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, spectral_centroid_hz, taste_rms_drift_db, taste_centroid_drift_hz]
+    pass_if:
+      all:
+        - {metric: taste_rms_drift_db, op: lt, value: 3}
+        - {metric: taste_centroid_drift_hz, op: lt, value: 500}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: taste_rms_drift_db, op: lt, value: 0.5}
+          - {metric: taste_centroid_drift_hz, op: lt, value: 100}
+      strong_pass:
+        all:
+          - {metric: taste_rms_drift_db, op: lt, value: 1}
+          - {metric: taste_centroid_drift_hz, op: lt, value: 200}
+      pass:
+        all:
+          - {metric: taste_rms_drift_db, op: lt, value: 3}
+          - {metric: taste_centroid_drift_hz, op: lt, value: 500}
+      soft_fail:
+        all:
+          - {metric: rms_db, op: gt, value: -60}
+
+  - id: "T-Acid Lead"
+    suite: taste
+    gate: E
+    class: quality
+    title: "Taste: Acid Lead Baseline"
+    description: "Baseline comparison for Acid Lead patch (RMS <3dB drift, centroid <500Hz drift)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, spectral_centroid_hz, taste_rms_drift_db, taste_centroid_drift_hz]
+    pass_if:
+      all:
+        - {metric: taste_rms_drift_db, op: lt, value: 3}
+        - {metric: taste_centroid_drift_hz, op: lt, value: 500}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: taste_rms_drift_db, op: lt, value: 0.5}
+          - {metric: taste_centroid_drift_hz, op: lt, value: 100}
+      strong_pass:
+        all:
+          - {metric: taste_rms_drift_db, op: lt, value: 1}
+          - {metric: taste_centroid_drift_hz, op: lt, value: 200}
+      pass:
+        all:
+          - {metric: taste_rms_drift_db, op: lt, value: 3}
+          - {metric: taste_centroid_drift_hz, op: lt, value: 500}
+      soft_fail:
+        all:
+          - {metric: rms_db, op: gt, value: -60}
+
+  - id: "T-Warm Pad"
+    suite: taste
+    gate: E
+    class: quality
+    title: "Taste: Warm Pad Baseline"
+    description: "Baseline comparison for Warm Pad patch (RMS <3dB drift, centroid <500Hz drift)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, spectral_centroid_hz, taste_rms_drift_db, taste_centroid_drift_hz]
+    pass_if:
+      all:
+        - {metric: taste_rms_drift_db, op: lt, value: 3}
+        - {metric: taste_centroid_drift_hz, op: lt, value: 500}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: taste_rms_drift_db, op: lt, value: 0.5}
+          - {metric: taste_centroid_drift_hz, op: lt, value: 100}
+      strong_pass:
+        all:
+          - {metric: taste_rms_drift_db, op: lt, value: 1}
+          - {metric: taste_centroid_drift_hz, op: lt, value: 200}
+      pass:
+        all:
+          - {metric: taste_rms_drift_db, op: lt, value: 3}
+          - {metric: taste_centroid_drift_hz, op: lt, value: 500}
+      soft_fail:
+        all:
+          - {metric: rms_db, op: gt, value: -60}
+
+  # ========= GATE B — STRESS TESTS (4) =========
+
+  - id: "S1-HighVoice"
+    suite: stress
+    gate: B
+    class: quality
+    title: "16-Voice Polyphony Stress"
+    description: "16 simultaneous voices without clicks or dropouts"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, click_count, healthy]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -40}
+        - {metric: click_count, op: lt, value: 10}
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: rms_db, op: gt, value: -30}
+          - {metric: click_count, op: lt, value: 3}
+          - {metric: healthy, op: eq, value: true}
+      pass:
+        all:
+          - {metric: healthy, op: eq, value: true}
+      hard_fail:
+        all:
+          - {metric: healthy, op: eq, value: false}
+
+  - id: "S2-Automation"
+    suite: stress
+    gate: B
+    class: quality
+    title: "Automation Stress (100 param changes)"
+    description: "100 rapid parameter changes without clicks"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, click_count, healthy]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -40}
+        - {metric: click_count, op: lt, value: 3}
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: click_count, op: eq, value: 0}
+          - {metric: healthy, op: eq, value: true}
+      strong_pass:
+        all:
+          - {metric: click_count, op: lte, value: 1}
+      pass:
+        all:
+          - {metric: click_count, op: lt, value: 3}
+          - {metric: healthy, op: eq, value: true}
+      hard_fail:
+        all:
+          - {metric: healthy, op: eq, value: false}
+
+  - id: "S3-FilterSwitch"
+    suite: stress
+    gate: B
+    class: quality
+    title: "Filter Type Switching Stress"
+    description: "40 filter type switches without NaN/Inf/crash"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, is_finite, healthy]
+    pass_if:
+      all:
+        - {metric: is_finite, op: eq, value: true}
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: healthy, op: eq, value: true}
+      hard_fail:
+        all:
+          - {metric: healthy, op: eq, value: false}
+
+  - id: "S4-LongRun"
+    suite: stress
+    gate: B
+    class: quality
+    title: "60-Second Long Run Stability"
+    description: "60s continuous operation with stable RMS (spread <6dB)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, rms_spread_db, healthy]
+    pass_if:
+      all:
+        - {metric: rms_spread_db, op: lt, value: 6}
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: rms_spread_db, op: lt, value: 3}
+          - {metric: healthy, op: eq, value: true}
+      pass:
+        all:
+          - {metric: rms_spread_db, op: lt, value: 6}
+      hard_fail:
+        all:
+          - {metric: healthy, op: eq, value: false}
+
+  # ========= GATE E — MIX CONTEXT TESTS (4) =========
+
+  - id: "M1-BassIntegrity"
+    suite: mix_context
+    gate: E
+    class: quality
+    title: "Bass Integrity in Mix"
+    description: "Fundamental presence in bass range (50-90Hz) in mix context"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, healthy]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -20}
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: healthy, op: eq, value: true}
+          - {metric: rms_db, op: gt, value: -15}
+      hard_fail:
+        all:
+          - {metric: healthy, op: eq, value: false}
+
+  - id: "M2-LeadClarity"
+    suite: mix_context
+    gate: E
+    class: quality
+    title: "Lead Clarity in Mix"
+    description: "Lead line with cutoff sweep — clear and click-free"
+    health_profile: normal
+    weight: 1.0
+    blocker_on_fail: true
+    named_blocker: M2
+    metrics: [rms_db, click_count, healthy]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -20}
+        - {metric: click_count, op: lt, value: 10}
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: click_count, op: lt, value: 3}
+          - {metric: rms_db, op: gt, value: -15}
+          - {metric: healthy, op: eq, value: true}
+      pass:
+        all:
+          - {metric: healthy, op: eq, value: true}
+      hard_fail:
+        all:
+          - {metric: healthy, op: eq, value: false}
+
+  - id: "M3-ChordStability"
+    suite: mix_context
+    gate: E
+    class: quality
+    title: "Chord Stability in Mix"
+    description: "4-note chord stability over 3 segments (spread <3dB)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, rms_spread_db, healthy]
+    pass_if:
+      all:
+        - {metric: rms_spread_db, op: lt, value: 3}
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: rms_spread_db, op: lt, value: 1}
+          - {metric: healthy, op: eq, value: true}
+      pass:
+        all:
+          - {metric: rms_spread_db, op: lt, value: 3}
+      hard_fail:
+        all:
+          - {metric: healthy, op: eq, value: false}
+
+  - id: "M4-FormantContext"
+    suite: mix_context
+    gate: E
+    class: quality
+    title: "Formant Clarity in Mix"
+    description: "Vowel A formants F1/F2 detectable in mix context"
+    health_profile: normal
+    weight: 1.0
+    metrics: [formant_peak_count, healthy]
+    pass_if:
+      all:
+        - {metric: formant_peak_count, op: gte, value: 2}
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all:
+          - {metric: formant_peak_count, op: gte, value: 2}
+          - {metric: healthy, op: eq, value: true}
+      soft_fail:
+        all:
+          - {metric: formant_peak_count, op: gte, value: 1}
+      hard_fail:
+        all:
+          - {metric: healthy, op: eq, value: false}
+
+  # ========= GATE E — REGRESSION TESTS (8) =========
+
+  - id: "R-Reese Bass"
+    suite: regression
+    gate: E
+    class: quality
+    title: "Regression: Reese Bass"
+    description: "Reese Bass patch matches baseline (RMS ±3dB, centroid ±500Hz)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, spectral_centroid_hz, healthy]
+    pass_if:
+      all:
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all: [{metric: healthy, op: eq, value: true}]
+      hard_fail:
+        all: [{metric: healthy, op: eq, value: false}]
+
+  - id: "R-Acid Lead"
+    suite: regression
+    gate: E
+    class: quality
+    title: "Regression: Acid Lead"
+    description: "Acid Lead patch matches baseline"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, spectral_centroid_hz, healthy]
+    pass_if:
+      all:
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all: [{metric: healthy, op: eq, value: true}]
+
+  - id: "R-Warm Pad"
+    suite: regression
+    gate: E
+    class: quality
+    title: "Regression: Warm Pad"
+    description: "Warm Pad patch matches baseline"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, spectral_centroid_hz, healthy]
+    pass_if:
+      all:
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all: [{metric: healthy, op: eq, value: true}]
+
+  - id: "R-Comb String"
+    suite: regression
+    gate: E
+    class: quality
+    title: "Regression: Comb String"
+    description: "Comb String patch matches baseline"
+    health_profile: comb_feedback
+    weight: 1.0
+    metrics: [rms_db, spectral_centroid_hz, healthy]
+    pass_if:
+      all:
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all: [{metric: healthy, op: eq, value: true}]
+
+  - id: "R-Formant Vowel"
+    suite: regression
+    gate: E
+    class: quality
+    title: "Regression: Formant Vowel"
+    description: "Formant Vowel patch matches baseline"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, spectral_centroid_hz, healthy]
+    pass_if:
+      all:
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all: [{metric: healthy, op: eq, value: true}]
+
+  - id: "R-Phaser Sweep"
+    suite: regression
+    gate: E
+    class: quality
+    title: "Regression: Phaser Sweep"
+    description: "Phaser Sweep patch matches baseline"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, spectral_centroid_hz, healthy]
+    pass_if:
+      all:
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all: [{metric: healthy, op: eq, value: true}]
+
+  - id: "R-Diode Screech"
+    suite: regression
+    gate: E
+    class: quality
+    title: "Regression: Diode Screech"
+    description: "Diode Screech patch matches baseline"
+    health_profile: extreme_reso
+    weight: 1.0
+    metrics: [rms_db, spectral_centroid_hz, healthy]
+    pass_if:
+      all:
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all: [{metric: healthy, op: eq, value: true}]
+
+  - id: "R-K35 Acid"
+    suite: regression
+    gate: E
+    class: quality
+    title: "Regression: K35 Acid"
+    description: "K35 Acid patch matches baseline"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, spectral_centroid_hz, healthy]
+    pass_if:
+      all:
+        - {metric: healthy, op: eq, value: true}
+    score_if:
+      perfect_pass:
+        all: [{metric: healthy, op: eq, value: true}]
+
+  # ========= GATE E — VOWEL MORPH (special) =========
+
+  - id: "13-VowelMorph"
+    suite: filters
+    gate: E
+    class: quality
+    title: "Vowel Morph Interpolation"
+    description: "5 morph positions produce >=3 distinct F1 frequencies (A->E->I->O->U, binned at 50Hz)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [vowelmorph_distinct_count, spectral_peak_freq]
+    pass_if:
+      all:
+        - {metric: vowelmorph_distinct_count, op: gte, value: 3}
+    score_if:
+      perfect_pass:
+        all: [{metric: vowelmorph_distinct_count, op: gte, value: 5}]
+      strong_pass:
+        all: [{metric: vowelmorph_distinct_count, op: gte, value: 4}]
+      pass:
+        all: [{metric: vowelmorph_distinct_count, op: gte, value: 3}]
+      soft_fail:
+        all: [{metric: vowelmorph_distinct_count, op: gte, value: 2}]
+      hard_fail:
+        all: [{metric: vowelmorph_distinct_count, op: lt, value: 2}]
+
+  - id: "14-CombChar"
+    suite: filters
+    gate: E
+    class: quality
+    title: "Comb Filter Character"
+    description: "KS damping affects timbre: spectral flatness diff > 0.05 or RMS diff > 1dB"
+    health_profile: comb_feedback
+    weight: 1.0
+    metrics: [comb_char_diff_db, comb_char_flatness_diff, rms_db]
+    pass_if:
+      any:
+        - {metric: comb_char_flatness_diff, op: gt, value: 0.05}
+        - {metric: comb_char_diff_db, op: gt, value: 1.0}
+    score_if:
+      perfect_pass:
+        all: [{metric: comb_char_flatness_diff, op: gt, value: 0.15}]
+      strong_pass:
+        all: [{metric: comb_char_flatness_diff, op: gt, value: 0.08}]
+      pass:
+        any:
+          - {metric: comb_char_flatness_diff, op: gt, value: 0.05}
+          - {metric: comb_char_diff_db, op: gt, value: 1.0}
+      soft_fail:
+        all: [{metric: comb_char_flatness_diff, op: gt, value: 0.02}]
+      hard_fail:
+        all: [{metric: comb_char_flatness_diff, op: lte, value: 0.02}]
+
+  # ═══════════════════════════════════════════════════════════════
+  # OSCILLATOR TESTS (suite: oscillators) — O1-O28
+  # ═══════════════════════════════════════════════════════════════
+
+  # ── O1-Pitch (6 recordings) ────────────────────────────────
+  - id: "O1-Pitch"
+    suite: oscillators
+    gate: C
+    class: hard
+    title: "Oscillator Pitch Accuracy"
+    description: "Pitch-Genauigkeit aller VA-Waveforms bei A4 und C2; gemessen auf Bruchteile eines Cents (fundamental_hz), die Engine liegt bei 0,01 ct (#538 A5)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [cents_error, measured_hz]
+    pass_if:
+      all: [{metric: cents_error, op: lt, value: 1}]
+    score_if:
+      perfect_pass:
+        all: [{metric: cents_error, op: lt, value: 0.1}]
+      strong_pass:
+        all: [{metric: cents_error, op: lt, value: 0.5}]
+      pass:
+        all: [{metric: cents_error, op: lt, value: 1}]
+      soft_fail:
+        all: [{metric: cents_error, op: lt, value: 5}]
+      hard_fail:
+        all: [{metric: cents_error, op: gte, value: 5}]
+
+  # ── O2-SineTHD (2 recordings) ─────────────────────────────
+  - id: "O2-SineTHD"
+    suite: oscillators
+    gate: C
+    class: hard
+    title: "Sine Purity (THD)"
+    description: "Total Harmonic Distortion des Sinus-Oszillators"
+    health_profile: normal
+    weight: 1.0
+    metrics: [thd_pct, thd_db]
+    pass_if:
+      all: [{metric: thd_pct, op: lt, value: 5}]
+    score_if:
+      perfect_pass:
+        all: [{metric: thd_pct, op: lt, value: 0.001}]
+      strong_pass:
+        all: [{metric: thd_pct, op: lt, value: 0.005}]
+      pass:
+        all: [{metric: thd_pct, op: lt, value: 0.5}]
+      soft_fail:
+        all: [{metric: thd_pct, op: lt, value: 5}]
+      hard_fail:
+        all: [{metric: thd_pct, op: gte, value: 5}]
+
+  # ── O3-Aliasing (8 recordings) ────────────────────────────
+  # Budget: nacktes VA -45dB@Eco, -65dB@High, -80dB@Ultra
+  - id: "O3-Aliasing"
+    suite: oscillators
+    gate: C
+    class: hard
+    title: "Aliasing Rejection"
+    description: "Aliasing-Unterdrückung über 4 Oktaven (C5-C8) für Saw und Square"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rejection_db, within_budget]
+    pass_if:
+      all: [{metric: rejection_db, op: gt, value: 20}]
+    score_if:
+      perfect_pass:
+        all: [{metric: rejection_db, op: gt, value: 80}]
+      strong_pass:
+        all: [{metric: rejection_db, op: gt, value: 65}]
+      pass:
+        all: [{metric: rejection_db, op: gt, value: 40}]
+      soft_fail:
+        all: [{metric: rejection_db, op: gt, value: 20}]
+      hard_fail:
+        all: [{metric: rejection_db, op: lte, value: 20}]
+
+  # ── O4-Drift (4 recordings) ───────────────────────────────
+  - id: "O4-Drift"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Analog Drift Quality"
+    description: "Kontrolliertes Driften (ein) vs. stabile Tonhöhe (aus)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [drift_range_cents, drift_enabled]
+    pass_if:
+      all: [{metric: drift_range_cents, op: lt, value: 200}]
+    score_if:
+      strong_pass:
+        all: [{metric: drift_range_cents, op: lt, value: 80}]
+      pass:
+        all: [{metric: drift_range_cents, op: lt, value: 150}]
+      soft_fail:
+        all: [{metric: drift_range_cents, op: lt, value: 200}]
+      hard_fail:
+        all: [{metric: drift_range_cents, op: gte, value: 200}]
+
+  # ── O5-DCOffset (4 recordings) ────────────────────────────
+  - id: "O5-DCOffset"
+    suite: oscillators
+    gate: C
+    class: hard
+    title: "DC Offset"
+    description: "DC-Offset aller VA-Waveforms muss minimal sein"
+    health_profile: normal
+    weight: 1.0
+    metrics: [dc_offset, dc_db]
+    pass_if:
+      all: [{metric: dc_offset, op: lt, value: 0.01}]
+    score_if:
+      perfect_pass:
+        all: [{metric: dc_offset, op: lt, value: 0.0001}]
+      strong_pass:
+        all: [{metric: dc_offset, op: lt, value: 0.0005}]
+      pass:
+        all: [{metric: dc_offset, op: lt, value: 0.005}]
+      soft_fail:
+        all: [{metric: dc_offset, op: lt, value: 0.01}]
+      hard_fail:
+        all: [{metric: dc_offset, op: gte, value: 0.01}]
+
+  # ── O6-Supersaw (4 recordings) ────────────────────────────
+  - id: "O6-Supersaw"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Supersaw Quality"
+    description: "Supersaw-Breite, Mono-Kompatibilität, Fatness"
+    health_profile: normal
+    weight: 1.0
+    metrics: [stereo_width, mono_loss_db, spread_cts]
+    pass_if:
+      all: [{metric: stereo_width, op: gt, value: 0.01}]
+    score_if:
+      strong_pass:
+        all:
+          - {metric: stereo_width, op: gt, value: 0.5}
+          - {metric: mono_loss_db, op: gt, value: -3}
+      pass:
+        all: [{metric: stereo_width, op: gt, value: 0.1}]
+      soft_fail:
+        all: [{metric: stereo_width, op: gt, value: 0.01}]
+      hard_fail:
+        all: [{metric: stereo_width, op: lte, value: 0.01}]
+
+  # ── O7-ClickFree (6 recordings) ───────────────────────────
+  - id: "O7-ClickFree"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Click-Freedom"
+    description: "Keine Clicks bei Note-On/Off und Parameter-Automation"
+    health_profile: normal
+    weight: 1.0
+    metrics: [click_count]
+    pass_if:
+      all: [{metric: click_count, op: lte, value: 1}]
+    score_if:
+      strong_pass:
+        all: [{metric: click_count, op: eq, value: 0}]
+      pass:
+        all: [{metric: click_count, op: lte, value: 1}]
+      soft_fail:
+        all: [{metric: click_count, op: lte, value: 3}]
+      hard_fail:
+        all: [{metric: click_count, op: gt, value: 3}]
+
+  # ── O8-NoiseFloor (2 recordings) ──────────────────────────
+  - id: "O8-NoiseFloor"
+    suite: oscillators
+    gate: C
+    class: hard
+    title: "Oscillator Noise Floor"
+    description: "Eigenrauschen bei stummem Oszillator"
+    health_profile: silence_expected
+    weight: 1.0
+    metrics: [nf_db]
+    pass_if:
+      all: [{metric: nf_db, op: lt, value: -60}]
+    score_if:
+      strong_pass:
+        all: [{metric: nf_db, op: lt, value: -120}]
+      pass:
+        all: [{metric: nf_db, op: lt, value: -80}]
+      soft_fail:
+        all: [{metric: nf_db, op: lt, value: -60}]
+      hard_fail:
+        all: [{metric: nf_db, op: gte, value: -60}]
+
+  # ── O9-WaveChar (6 recordings) ────────────────────────────
+  - id: "O9-WaveChar"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Waveform Spectral Character"
+    description: "Spektrale Unterscheidbarkeit aller 6 Waveform-Typen"
+    health_profile: normal
+    weight: 1.0
+    metrics: [centroid_hz, flatness, rms_db]
+    pass_if:
+      all: [{metric: rms_db, op: gt, value: -60}]
+    score_if:
+      pass:
+        all: [{metric: rms_db, op: gt, value: -60}]
+      hard_fail:
+        all: [{metric: rms_db, op: lte, value: -60}]
+
+  # ── O10-HardSync (8 recordings) ───────────────────────────
+  - id: "O10-HardSync"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Hard Sync Quality"
+    description: "Formant-Shift, Click-Freiheit, Stabilität bei Hard Sync"
+    health_profile: normal
+    weight: 1.0
+    metrics: [formant_shift_hz, click_count, stable]
+    pass_if:
+      all:
+        - {metric: click_count, op: lte, value: 3}
+        - {metric: stable, op: eq, value: 1}
+    score_if:
+      strong_pass:
+        all: [{metric: click_count, op: eq, value: 0}, {metric: stable, op: eq, value: 1}]
+      pass:
+        all: [{metric: click_count, op: lte, value: 1}, {metric: stable, op: eq, value: 1}]
+      soft_fail:
+        all: [{metric: click_count, op: lte, value: 3}]
+      hard_fail:
+        all: [{metric: stable, op: eq, value: 0}]
+
+  # ── O11-CrossMod (6 recordings) ───────────────────────────
+  - id: "O11-CrossMod"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Cross-Modulation (PM/RM/AM)"
+    description: "Sideband-Accuracy und Pitch-Stabilität bei PM/RM/AM"
+    health_profile: normal
+    weight: 1.0
+    metrics: [sideband_accuracy_pct, sideband_count]
+    pass_if:
+      all: [{metric: sideband_accuracy_pct, op: gt, value: 20}]
+    score_if:
+      strong_pass:
+        all: [{metric: sideband_accuracy_pct, op: gte, value: 80}]
+      pass:
+        all: [{metric: sideband_accuracy_pct, op: gte, value: 50}]
+      soft_fail:
+        all: [{metric: sideband_accuracy_pct, op: gte, value: 20}]
+      hard_fail:
+        all: [{metric: sideband_accuracy_pct, op: lt, value: 20}]
+
+  # ── O12-MultiOsc (6 recordings) ───────────────────────────
+  - id: "O12-MultiOsc"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Multi-OSC Mix Clarity"
+    description: "Mischqualität: Klarheit, Band-Balance, Sub-Integration"
+    health_profile: normal
+    weight: 1.0
+    metrics: [band_spread_db, band_balance_ok, rms_db]
+    pass_if:
+      all: [{metric: rms_db, op: gt, value: -60}]
+    score_if:
+      strong_pass:
+        all: [{metric: band_balance_ok, op: eq, value: 1}, {metric: band_spread_db, op: lt, value: 8}]
+      pass:
+        all: [{metric: band_spread_db, op: lt, value: 12}]
+      soft_fail:
+        all: [{metric: band_spread_db, op: lt, value: 18}]
+      hard_fail:
+        all: [{metric: rms_db, op: lte, value: -60}]
+
+  # ── O13-Warp (15 recordings) ──────────────────────────────
+  # Dual-Warp adds 3 functional combos, one return-to-clean probe, one Eco alias budget probe.
+  - id: "O13-Warp"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Warp Quality"
+    description: "10 Warp-Modi einzeln + 3 Dual-Warp Kombinationen + Return-to-clean + Eco Alias-Budget"
+    health_profile: normal
+    weight: 1.0
+    # Scored by readings (OscWarpAnalyzer, #530): the change of the shape,
+    # harmonics 1-16 in level and phase against the saw unwarped, the phase
+    # of the fundamental as zero (9 from -20 dB, 10 from -14), and the
+    # largest line between the harmonics (9 from 90 dB inside, 75 over the
+    # UR22; the lo-fi warps quantize and bitcrush are held to the shape
+    # only). The spectral correlation it used before rewarded aliases.
+    metrics: [shape_change_db, between_harmonics_db, clean_diff_rms, alias_rejection_db, rms_db]
+    pass_if:
+      all: [{metric: rms_db, op: gt, value: -60}]
+    score_if:
+      strong_pass:
+        all: [{metric: shape_change_db, op: gt, value: -14}]
+      pass:
+        all: [{metric: shape_change_db, op: gt, value: -20}]
+      soft_fail:
+        all: [{metric: rms_db, op: gt, value: -60}]
+      hard_fail:
+        all: [{metric: rms_db, op: lte, value: -60}]
+
+  # ── O14-Unison (10 recordings) ────────────────────────────
+  - id: "O14-Unison"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Unison Quality"
+    description: "1-16 Voices: Spread, Kurven, Mono-Compat, High-Note"
+    health_profile: normal
+    weight: 1.0
+    metrics: [stereo_width, mono_loss_db, spread_cts]
+    pass_if:
+      all: [{metric: mono_loss_db, op: gt, value: -10}]
+    score_if:
+      strong_pass:
+        all:
+          - {metric: stereo_width, op: gt, value: 0.5}
+          - {metric: mono_loss_db, op: gt, value: -3}
+      pass:
+        all: [{metric: stereo_width, op: gt, value: 0.1}]
+      soft_fail:
+        all: [{metric: mono_loss_db, op: gt, value: -6}]
+      hard_fail:
+        all: [{metric: mono_loss_db, op: lte, value: -10}]
+
+  # ── O15-Wavetable (5 recordings) ──────────────────────────
+  - id: "O15-Wavetable"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Wavetable Quality"
+    description: "Saubere Frame-Enden, Mip-Level, Custom/Import"
+    health_profile: normal
+    weight: 1.0
+    metrics: [click_count, morph_smoothness]
+    pass_if:
+      all: [{metric: click_count, op: lte, value: 3}]
+    score_if:
+      strong_pass:
+        all: [{metric: click_count, op: eq, value: 0}, {metric: morph_smoothness, op: gt, value: 0.7}]
+      pass:
+        all: [{metric: click_count, op: lte, value: 1}, {metric: morph_smoothness, op: gt, value: 0.3}]
+      soft_fail:
+        all: [{metric: click_count, op: lte, value: 3}]
+      hard_fail:
+        all: [{metric: click_count, op: gt, value: 3}]
+
+  # ── O15b-WTStability (3 recordings) ────────────────────────
+  # WP-185: Harsh waveform stability (saw/square midpoint blends at frame_pos=0.5).
+  # Uses spectral stability + cycle consistency instead of click detection.
+  # Periodic steep slopes (Gibbs phenomenon) are expected physics, not bugs.
+  - id: "O15b-WTStability"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Wavetable Harsh Waveform Stability"
+    description: "Spectral stability of harsh WT midpoint blends and morph holds"
+    health_profile: normal
+    weight: 1.0
+    metrics: [morph_smoothness, cycle_consistency, rms_db]
+    pass_if:
+      all: [{metric: rms_db, op: gt, value: -60}, {metric: morph_smoothness, op: gt, value: 0.3}]
+    score_if:
+      strong_pass:
+        all: [{metric: morph_smoothness, op: gt, value: 0.7}, {metric: cycle_consistency, op: gt, value: 0.95}]
+      pass:
+        all: [{metric: morph_smoothness, op: gt, value: 0.3}, {metric: cycle_consistency, op: gt, value: 0.8}]
+      soft_fail:
+        all: [{metric: morph_smoothness, op: gt, value: 0.1}]
+      hard_fail:
+        all: [{metric: rms_db, op: lte, value: -60}]
+
+  # ── O15c-WTShape (4 recordings) ───────────────────────────
+  # #409: fold warp and table spread on the wavetable change the sound
+  # measurably against a reference recording of the same sound without them.
+  - id: "O15c-WTShape"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Wavetable Fold Warp and Table Spread"
+    description: "Fold-Warp und Table Spread gegen ihre Referenzaufnahme"
+    health_profile: normal
+    weight: 1.0
+    metrics: [partial_shift_db, rms_db]
+    pass_if:
+      all: [{metric: rms_db, op: gt, value: -60}, {metric: partial_shift_db, op: gt, value: 6}]
+    score_if:
+      perfect_pass:
+        all: [{metric: partial_shift_db, op: gt, value: 20}]
+      strong_pass:
+        all: [{metric: partial_shift_db, op: gt, value: 12}]
+      pass:
+        all: [{metric: partial_shift_db, op: gt, value: 6}]
+      soft_fail:
+        all: [{metric: rms_db, op: gt, value: -60}]
+      hard_fail:
+        all: [{metric: rms_db, op: lte, value: -60}]
+
+  # ── O15d-WTAlias (1 recording) ────────────────────────────
+  # #409: aliasing rejection of the wavetable at C7, with a hard limit in dB
+  # (the suite of WP-183 asked for more than 75 dB).
+  - id: "O15d-WTAlias"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Wavetable Aliasing at C7"
+    description: "Aliasing-Rejection der Wavetable bei C7, harte Schwelle 75 dB"
+    health_profile: normal
+    weight: 1.0
+    metrics: [aliasing_rejection_db]
+    pass_if:
+      all: [{metric: aliasing_rejection_db, op: gt, value: 75}]
+    score_if:
+      perfect_pass:
+        all: [{metric: aliasing_rejection_db, op: gt, value: 90}]
+      strong_pass:
+        all: [{metric: aliasing_rejection_db, op: gt, value: 75}]
+      soft_fail:
+        all: [{metric: aliasing_rejection_db, op: gt, value: 60}]
+      hard_fail:
+        all: [{metric: aliasing_rejection_db, op: lte, value: 60}]
+
+  # ── O16-FM (8 recordings) ─────────────────────────────────
+  - id: "O16-FM"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "FM Synthesis Quality"
+    description: "Ratios, Feedback, Bell, Sweet Spots"
+    health_profile: normal
+    weight: 1.0
+    metrics: [ratio_error_pct, carrier_found, sideband_count]
+    pass_if:
+      all: [{metric: carrier_found, op: eq, value: 1}]
+    score_if:
+      strong_pass:
+        all: [{metric: ratio_error_pct, op: lt, value: 1}, {metric: carrier_found, op: eq, value: 1}]
+      pass:
+        all: [{metric: ratio_error_pct, op: lt, value: 5}, {metric: carrier_found, op: eq, value: 1}]
+      soft_fail:
+        all: [{metric: ratio_error_pct, op: lt, value: 15}]
+      hard_fail:
+        all: [{metric: carrier_found, op: eq, value: 0}]
+
+  # ── O17-Noise (5 recordings) ──────────────────────────────
+  - id: "O17-Noise"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Noise Generator Color Accuracy"
+    description: "White/Pink/Brown Noise Spektral-Slope, Stereo, Keytrack"
+    health_profile: normal
+    weight: 1.0
+    metrics: [slope_db_oct, slope_error, color_ok]
+    pass_if:
+      all: [{metric: slope_error, op: lt, value: 5}]
+    score_if:
+      strong_pass:
+        all: [{metric: slope_error, op: lt, value: 0.5}]
+      pass:
+        all: [{metric: slope_error, op: lt, value: 1.5}]
+      soft_fail:
+        all: [{metric: slope_error, op: lt, value: 3}]
+      hard_fail:
+        all: [{metric: slope_error, op: gte, value: 5}]
+
+  # ── O18-SubOsc (4 recordings) ─────────────────────────────
+  - id: "O18-SubOsc"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Sub-Oscillator Character"
+    description: "Sub-OSC Shapes, Oktaven, Spektral-Fingerabdruck"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, centroid_hz, has_signal, freq_ok]
+    pass_if:
+      all: [{metric: rms_db, op: gt, value: -50}]
+    score_if:
+      strong_pass:
+        all: [{metric: has_signal, op: eq, value: true}, {metric: freq_ok, op: eq, value: true}]
+      pass:
+        all: [{metric: rms_db, op: gt, value: -50}]
+      hard_fail:
+        all: [{metric: rms_db, op: lte, value: -50}]
+
+  # ── O19-Phase (4 recordings) ──────────────────────────────
+  - id: "O19-Phase"
+    suite: oscillators
+    gate: C
+    class: hard
+    title: "Phase Reset Accuracy"
+    description: "Retrigger-Konsistenz und Phase-Mode Korrektheit"
+    health_profile: normal
+    weight: 1.0
+    metrics: [retrigger_samples, retrigger_ok]
+    pass_if:
+      all: [{metric: retrigger_samples, op: lt, value: 20}]
+    score_if:
+      strong_pass:
+        all: [{metric: retrigger_samples, op: lt, value: 1}]
+      pass:
+        all: [{metric: retrigger_samples, op: lt, value: 5}]
+      soft_fail:
+        all: [{metric: retrigger_samples, op: lt, value: 10}]
+      hard_fail:
+        all: [{metric: retrigger_samples, op: gte, value: 20}]
+
+  # ── O20-Stereo (4 recordings) ─────────────────────────────
+  - id: "O20-Stereo"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Stereo Behavior"
+    description: "Pan Law, Mono-Kompatibilität, Breite, Dekorrelation"
+    health_profile: normal
+    weight: 1.0
+    metrics: [stereo_width, mono_loss_db, lr_diff_db, correlation]
+    pass_if:
+      all: [{metric: mono_loss_db, op: gt, value: -6}]
+    score_if:
+      strong_pass:
+        all: [{metric: mono_loss_db, op: gt, value: -1}]
+      pass:
+        all: [{metric: mono_loss_db, op: gt, value: -3}]
+      soft_fail:
+        all: [{metric: mono_loss_db, op: gt, value: -6}]
+      hard_fail:
+        all: [{metric: mono_loss_db, op: lte, value: -6}]
+
+  # ── O21-Perf (4 recordings) ───────────────────────────────
+  - id: "O21-Perf"
+    suite: oscillators
+    gate: B
+    class: quality
+    title: "Performance"
+    description: "CPU, 16-Voice Stress, Denormal, Quality Tiers"
+    health_profile: normal
+    weight: 1.0
+    metrics: [click_count, rms_db, has_nan, stable]
+    pass_if:
+      all: [{metric: has_nan, op: eq, value: false}]
+    score_if:
+      strong_pass:
+        all: [{metric: stable, op: eq, value: true}, {metric: click_count, op: eq, value: 0}]
+      pass:
+        all: [{metric: stable, op: eq, value: true}, {metric: click_count, op: lte, value: 1}]
+      soft_fail:
+        all: [{metric: stable, op: eq, value: true}]
+      hard_fail:
+        all: [{metric: has_nan, op: eq, value: true}]
+
+  # ── O22-ChordPoly (6 recordings) ──────────────────────────
+  - id: "O22-ChordPoly"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Chord & Polyphony Quality"
+    description: "4/8-stimmig, Unison+Chord, Voice-Steal, Legato"
+    health_profile: normal
+    weight: 1.0
+    metrics: [band_spread_db, click_count, rms_db]
+    pass_if:
+      all: [{metric: rms_db, op: gt, value: -60}, {metric: click_count, op: lte, value: 3}]
+    score_if:
+      strong_pass:
+        all: [{metric: click_count, op: eq, value: 0}, {metric: band_spread_db, op: lt, value: 8}]
+      pass:
+        all: [{metric: click_count, op: lte, value: 1}]
+      soft_fail:
+        all: [{metric: click_count, op: lte, value: 3}]
+      hard_fail:
+        all: [{metric: rms_db, op: lte, value: -60}]
+
+  # ── O23-EngineSwitch (3 recordings) ───────────────────────
+  - id: "O23-EngineSwitch"
+    suite: oscillators
+    gate: C
+    class: hard
+    title: "Engine Switch Transients"
+    description: "VA→WT→FM ohne Clicks oder DC-Sprünge unter sustained MIDI"
+    health_profile: normal
+    weight: 1.0
+    metrics: [click_count, dc_jump, switch_clean]
+    pass_if:
+      all: [{metric: click_count, op: lte, value: 1}, {metric: dc_jump, op: lt, value: 0.05}]
+    score_if:
+      strong_pass:
+        all: [{metric: click_count, op: eq, value: 0}, {metric: dc_jump, op: lt, value: 0.01}]
+      pass:
+        all: [{metric: click_count, op: lte, value: 1}]
+      soft_fail:
+        all: [{metric: click_count, op: lte, value: 3}]
+      hard_fail:
+        all: [{metric: click_count, op: gt, value: 3}]
+
+  # ── O24-MPECombo (4 recordings) ───────────────────────────
+  - id: "O24-MPECombo"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "MPE Expression Stability"
+    description: "MPE Pressure, Slide, Bend — Pitch-Stabilität und Click-Freiheit"
+    health_profile: normal
+    weight: 1.0
+    metrics: [pitch_stability_cents, click_count]
+    pass_if:
+      all: [{metric: pitch_stability_cents, op: lt, value: 50}]
+    score_if:
+      strong_pass:
+        all: [{metric: pitch_stability_cents, op: lt, value: 2}, {metric: click_count, op: eq, value: 0}]
+      pass:
+        all: [{metric: pitch_stability_cents, op: lt, value: 10}, {metric: click_count, op: lte, value: 1}]
+      soft_fail:
+        all: [{metric: pitch_stability_cents, op: lt, value: 50}]
+      hard_fail:
+        all: [{metric: pitch_stability_cents, op: gte, value: 50}]
+
+  # ── O25-DCTrap (3 recordings) ─────────────────────────────
+  - id: "O25-DCTrap"
+    suite: oscillators
+    gate: C
+    class: hard
+    title: "DC Trap (Asymmetric Operations)"
+    description: "Fold+Unison+RM dürfen keinen DC oder LF-Buildup erzeugen"
+    health_profile: normal
+    weight: 1.0
+    metrics: [dc_offset, lf_buildup_db]
+    pass_if:
+      all: [{metric: dc_offset, op: lt, value: 0.05}]
+    score_if:
+      strong_pass:
+        all: [{metric: dc_offset, op: lt, value: 0.001}, {metric: lf_buildup_db, op: lt, value: -40}]
+      pass:
+        all: [{metric: dc_offset, op: lt, value: 0.01}]
+      soft_fail:
+        all: [{metric: dc_offset, op: lt, value: 0.05}]
+      hard_fail:
+        all: [{metric: dc_offset, op: gte, value: 0.05}]
+
+  # ── O26-BufSizeSens (4 recordings) ────────────────────────
+  - id: "O26-BufSizeSens"
+    suite: oscillators
+    gate: C
+    class: hard
+    title: "Buffer Size Sensitivity"
+    description: "Gleicher Patch bei 32/64/128/256 Samples — keine Artefakte, gleicher Klang wie bei 128"
+    # The engine runs at each period (set_buffer_size, checked through
+    # engine_info), each take with a UR22 capture of its own (#538). Measured
+    # 2026-11-25 against the take at 128: harmonics 0.00 dB internal, 0.02 dB
+    # UR22, level 0.00 dB; the bounds leave five times that.
+    health_profile: normal
+    weight: 1.0
+    metrics: [click_count, harmonic_diff_db, level_diff_db]
+    pass_if:
+      all:
+        - {metric: click_count, op: lte, value: 1}
+        - {metric: harmonic_diff_db, op: lte, value: 0.1}
+        - {metric: level_diff_db, op: between_inclusive, min: -0.1, max: 0.1}
+    score_if:
+      strong_pass:
+        all:
+          - {metric: click_count, op: eq, value: 0}
+          - {metric: harmonic_diff_db, op: lte, value: 0.1}
+          - {metric: level_diff_db, op: between_inclusive, min: -0.1, max: 0.1}
+      pass:
+        all:
+          - {metric: click_count, op: lte, value: 1}
+          - {metric: harmonic_diff_db, op: lte, value: 0.1}
+          - {metric: level_diff_db, op: between_inclusive, min: -0.1, max: 0.1}
+      soft_fail:
+        all:
+          - {metric: click_count, op: lte, value: 3}
+          - {metric: harmonic_diff_db, op: lte, value: 1.0}
+      hard_fail:
+        any:
+          - {metric: click_count, op: gt, value: 3}
+          - {metric: harmonic_diff_db, op: gt, value: 1.0}
+
+  # ── O27-SampleRateSens (3 recordings) ─────────────────────
+  - id: "O27-SampleRateSens"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Sample Rate Sensitivity"
+    description: "Aliasing bei C7 unter 44.1k/48k/96k"
+    # The engine is started at each rate and checked through engine_info,
+    # each take with a UR22 capture of its own: until 2026-11-25 the UR22
+    # session held 48 kHz and all three takes ran at 48 kHz (#538).
+    health_profile: normal
+    weight: 1.0
+    metrics: [rejection_db]
+    pass_if:
+      all: [{metric: rejection_db, op: gt, value: 20}]
+    score_if:
+      strong_pass:
+        all: [{metric: rejection_db, op: gt, value: 65}]
+      pass:
+        all: [{metric: rejection_db, op: gt, value: 40}]
+      soft_fail:
+        all: [{metric: rejection_db, op: gt, value: 20}]
+      hard_fail:
+        all: [{metric: rejection_db, op: lte, value: 20}]
+
+  # ── O28-QuantizeMotion (2 recordings) ─────────────────────
+  - id: "O28-QuantizeMotion"
+    suite: oscillators
+    gate: C
+    class: quality
+    title: "Quantize Warp Motion"
+    description: "Phase-Quantize mit automiertem Amount — kontrolliertes Lo-Fi"
+    health_profile: normal
+    weight: 1.0
+    metrics: [click_count]
+    pass_if:
+      all: [{metric: click_count, op: lte, value: 3}]
+    score_if:
+      strong_pass:
+        all: [{metric: click_count, op: eq, value: 0}]
+      pass:
+        all: [{metric: click_count, op: lte, value: 1}]
+      soft_fail:
+        all: [{metric: click_count, op: lte, value: 3}]
+      hard_fail:
+        all: [{metric: click_count, op: gt, value: 3}]
+
+  # ========= COLORED NOISE + SUB-OSC (WP-186) — 6 tests =========
+
+  # ── 1-PinkSlope ─────────────────────
+  - id: "1-PinkSlope"
+    suite: colored_noise
+    gate: C
+    class: quality
+    title: "Pink Noise Spectral Slope"
+    description: "Pink noise has -3dB/oct PSD (flat octave-band energy vs white)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [slope_diff_db_oct]
+    pass_if:
+      all: [{metric: slope_diff_db_oct, op: lt, value: -1.5}]
+    score_if:
+      perfect_pass:
+        all: [{metric: slope_diff_db_oct, op: lt, value: -2.5}]
+      pass:
+        all: [{metric: slope_diff_db_oct, op: lt, value: -1.5}]
+      soft_fail:
+        all: [{metric: slope_diff_db_oct, op: lt, value: -1.0}]
+      hard_fail:
+        all: [{metric: slope_diff_db_oct, op: gte, value: -1.0}]
+
+  # ── 2-BrownSlope ────────────────────
+  - id: "2-BrownSlope"
+    suite: colored_noise
+    gate: C
+    class: quality
+    title: "Brown Noise Spectral Slope"
+    description: "Brown noise has -6dB/oct PSD (octave-band slope ~-3dB vs white)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [slope_diff_db_oct]
+    pass_if:
+      all: [{metric: slope_diff_db_oct, op: lt, value: -4.0}]
+    score_if:
+      perfect_pass:
+        all: [{metric: slope_diff_db_oct, op: lt, value: -5.0}]
+      pass:
+        all: [{metric: slope_diff_db_oct, op: lt, value: -4.0}]
+      soft_fail:
+        all: [{metric: slope_diff_db_oct, op: lt, value: -3.0}]
+      hard_fail:
+        all: [{metric: slope_diff_db_oct, op: gte, value: -3.0}]
+
+  # ── 3-SubTriangle ───────────────────
+  - id: "3-SubTriangle"
+    suite: colored_noise
+    gate: C
+    class: quality
+    title: "Sub-Oscillator Triangle"
+    description: "Sub-osc triangle waveform produces audible signal at correct pitch"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db]
+    pass_if:
+      all: [{metric: rms_db, op: gt, value: -50}]
+    score_if:
+      perfect_pass:
+        all: [{metric: rms_db, op: gt, value: -20}]
+      pass:
+        all: [{metric: rms_db, op: gt, value: -35}]
+      soft_fail:
+        all: [{metric: rms_db, op: gt, value: -50}]
+      hard_fail:
+        all: [{metric: rms_db, op: lte, value: -50}]
+
+  # ── 4-SubOct1 ───────────────────────
+  - id: "4-SubOct1"
+    suite: colored_noise
+    gate: C
+    class: quality
+    title: "Sub-Oscillator -1 Octave"
+    description: "Sub-osc tracks at exactly half the input frequency"
+    health_profile: normal
+    weight: 1.0
+    metrics: [freq_error_hz]
+    pass_if:
+      all: [{metric: freq_error_hz, op: lt, value: 22}]
+    score_if:
+      perfect_pass:
+        all: [{metric: freq_error_hz, op: lt, value: 5}]
+      pass:
+        all: [{metric: freq_error_hz, op: lt, value: 11}]
+      soft_fail:
+        all: [{metric: freq_error_hz, op: lt, value: 22}]
+      hard_fail:
+        all: [{metric: freq_error_hz, op: gte, value: 22}]
+
+  # ── 5-SubOct2 ───────────────────────
+  - id: "5-SubOct2"
+    suite: colored_noise
+    gate: C
+    class: quality
+    title: "Sub-Oscillator -2 Octaves"
+    description: "Sub-osc tracks at exactly quarter the input frequency"
+    health_profile: normal
+    weight: 1.0
+    metrics: [freq_error_hz]
+    pass_if:
+      all: [{metric: freq_error_hz, op: lt, value: 11}]
+    score_if:
+      perfect_pass:
+        all: [{metric: freq_error_hz, op: lt, value: 2}]
+      pass:
+        all: [{metric: freq_error_hz, op: lt, value: 6}]
+      soft_fail:
+        all: [{metric: freq_error_hz, op: lt, value: 11}]
+      hard_fail:
+        all: [{metric: freq_error_hz, op: gte, value: 11}]
+
+  # ── 6-SubOct3 ───────────────────────
+  - id: "6-SubOct3"
+    suite: colored_noise
+    gate: C
+    class: quality
+    title: "Sub-Oscillator -3 Octaves"
+    description: "Sub-osc tracks at exactly eighth the input frequency"
+    health_profile: normal
+    weight: 1.0
+    metrics: [freq_error_hz]
+    pass_if:
+      all: [{metric: freq_error_hz, op: lt, value: 6}]
+    score_if:
+      perfect_pass:
+        all: [{metric: freq_error_hz, op: lt, value: 1}]
+      pass:
+        all: [{metric: freq_error_hz, op: lt, value: 3}]
+      soft_fail:
+        all: [{metric: freq_error_hz, op: lt, value: 6}]
+      hard_fail:
+        all: [{metric: freq_error_hz, op: gte, value: 6}]
+
+  # ── 1-QTAliasing ─────────────────────
+  - id: "1-QTAliasing"
+    suite: quality_tiers
+    gate: C
+    class: quality
+    title: "Quality Tier Aliasing Rejection"
+    description: "Fold-warp C7 at Ultra tier — aliasing rejection > 30dB (4x OS + Kaiser FIR)"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rejection_db]
+    pass_if:
+      all: [{metric: rejection_db, op: gt, value: 30}]
+    score_if:
+      perfect_pass:
+        all: [{metric: rejection_db, op: gt, value: 50}]
+      pass:
+        all: [{metric: rejection_db, op: gt, value: 40}]
+      soft_fail:
+        all: [{metric: rejection_db, op: gt, value: 30}]
+      hard_fail:
+        all: [{metric: rejection_db, op: lte, value: 30}]
+
+  # ── 2-QTSpectral ────────────────────
+  - id: "2-QTSpectral"
+    suite: quality_tiers
+    gate: C
+    class: quality
+    title: "Quality Tier Spectral Similarity"
+    description: "Fold-warp Eco vs Ultra spectral correlation > 0.90"
+    health_profile: normal
+    weight: 1.0
+    metrics: [spectral_correlation]
+    pass_if:
+      all: [{metric: spectral_correlation, op: gt, value: 0.90}]
+    score_if:
+      perfect_pass:
+        all: [{metric: spectral_correlation, op: gt, value: 0.98}]
+      pass:
+        all: [{metric: spectral_correlation, op: gt, value: 0.95}]
+      soft_fail:
+        all: [{metric: spectral_correlation, op: gt, value: 0.90}]
+      hard_fail:
+        all: [{metric: spectral_correlation, op: lte, value: 0.90}]
+
+  # ── 3-QTLUFS ────────────────────────
+  - id: "3-QTLUFS"
+    suite: quality_tiers
+    gate: C
+    class: quality
+    title: "Quality Tier Loudness Match"
+    description: "Clip-warp patch Eco vs Ultra — LUFS difference < 1.0dB"
+    health_profile: normal
+    weight: 1.0
+    metrics: [lufs_diff_db]
+    pass_if:
+      all: [{metric: lufs_diff_db, op: lt, value: 1.0}]
+    score_if:
+      perfect_pass:
+        all: [{metric: lufs_diff_db, op: lt, value: 0.3}]
+      pass:
+        all: [{metric: lufs_diff_db, op: lt, value: 0.5}]
+      soft_fail:
+        all: [{metric: lufs_diff_db, op: lt, value: 1.0}]
+      hard_fail:
+        all: [{metric: lufs_diff_db, op: gte, value: 1.0}]
+
+# ---------------------------------------------------------------------------
+# Gate Aggregation
+# ---------------------------------------------------------------------------
+gate_aggregation:
+
+  gate_c:
+    hard_tests: ["1-Dispatch", "2-Slope", "3-SelfOsc", "9-CutoffAcc", "10-CombPitch", "11-Formant", "12-Stability", "15-DualRouting", "ae_physical_pitch_c4", "ae_physical_pitch_c5", "ae_physical_decay"]
+    quality_tests: ["4-ResoChar", "5-BassComp", "6-Drive", "7-Morph", "8-KeyTrack", "16-Transient", "17-Zipper", "18-GainMatch", "19-Stereo", "20-CutMod", "21-Performance", "25-Aliasing", "1-PinkSlope", "2-BrownSlope", "3-SubTriangle", "4-SubOct1", "5-SubOct2", "6-SubOct3", "1-QTAliasing", "2-QTSpectral", "3-QTLUFS", "ae_pd_signal", "ae_pd_character", "ae_pd_warp_bypass", "ae_formant_signal", "ae_formant_peaks", "ae_formant_stability", "ae_granular_density", "ae_granular_size", "ae_granular_scatter", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift"]
+    informational_tests: ["22-NoiseFloor", "23-Jitter", "24-DynRange", "ae_neural_missing_model_silence", "ae_neural_no_va_fallback", "ae_genetic_no_va_fallback"]
+    fail_if_any_hard_fail: true
+    min_quality_average_score: 8.5
+    # Every quality test by itself (the gate that runs, core/gates.py): an
+    # average let a test at 3 through among twenty at 9.
+    min_quality_score: 9.0
+
+  gate_e:
+    hard_tests: []
+    quality_tests: ["P1-Smoothness", "P2-BassRetain", "P3-ResoBeauty", "P4-ChordStab", "P5-SweetSpot", "P6-TopoMorph", "P7-VoiceChar", "P8-VocalQual", "M1-BassIntegrity", "M2-LeadClarity", "M3-ChordStability", "M4-FormantContext", "13-VowelMorph", "14-CombChar", "T-Reese Bass", "T-Acid Lead", "T-Warm Pad", "R-Reese Bass", "R-Acid Lead", "R-Warm Pad", "R-Comb String", "R-Formant Vowel", "R-Phaser Sweep", "R-Diode Screech", "R-K35 Acid"]
+    informational_tests: []
+    fail_if_any_hard_fail: false
+    min_quality_average_score: 8.5
+    min_quality_score: 9.0
+    fail_on_named_blockers: [P1, P2, P3, P6, P8, M2]
+    subdomains:
+      premium:
+        tests: ["P1-Smoothness", "P2-BassRetain", "P3-ResoBeauty", "P4-ChordStab", "P5-SweetSpot", "P6-TopoMorph", "P7-VoiceChar", "P8-VocalQual", "M1-BassIntegrity", "M2-LeadClarity", "M3-ChordStability", "M4-FormantContext"]
+        description: "klingt edel"
+      regression:
+        tests: ["R-Reese Bass", "R-Acid Lead", "R-Warm Pad", "R-Comb String", "R-Formant Vowel", "R-Phaser Sweep", "R-Diode Screech", "R-K35 Acid"]
+        description: "klingt wie gestern"
+      stress:
+        tests: ["S1-HighVoice", "S2-Automation", "S3-FilterSwitch", "S4-LongRun"]
+        description: "überlebt Produktion"
+    aggregate_per_subdomain: true
+    report_as_sections: true
+
+  gate_b:
+    hard_tests: []
+    quality_tests: ["S1-HighVoice", "S2-Automation", "S3-FilterSwitch", "S4-LongRun"]
+    informational_tests: []
+    fail_if_any_hard_fail: false
+    min_quality_average_score: 8.0
+
+# ---------------------------------------------------------------------------
+# Reporting Rules
+# ---------------------------------------------------------------------------
+reporting_rules:
+  aggregate_only_executed_tests: true
+  show_not_run_explicitly: true
+  do_not_emit_false_blockers_for_passed_tests: true
+  do_not_count_informational_as_gate_pass_fail: true

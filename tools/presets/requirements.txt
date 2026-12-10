@@ -1,0 +1,8 @@
+# What the preset tools need (tools/presets/bank_gate.py: numpy), for Python
+# 3.13 on Linux x86_64 (another Python takes another wheel: its checksum
+# differs). The same version and wheel checksum as requirements-test.txt (its
+# rules apply): install with
+#   pip install --require-hashes --only-binary=:all: -r tools/presets/requirements.txt
+
+numpy==2.3.5 \
+    --hash=sha256:11e06aa0af8c0f05104d56450d6093ee639e15f24ecf62d417329d06e522e017

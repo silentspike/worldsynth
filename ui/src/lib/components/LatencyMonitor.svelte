@@ -1,0 +1,74 @@
+<script lang="ts">
+  import { meteringStore } from '$lib/stores/params.svelte';
+
+  let audioMs = $derived(meteringStore.audioLatencyMs);
+  let wsMs = $derived(meteringStore.wsRttMs);
+  // MIDI-to-sound estimate: USB (~1ms) + poll (0.5ms) + network one-way + audio buffer
+  let midiMs = $derived(1.5 + wsMs / 2 + audioMs);
+  let totalMs = $derived(audioMs + wsMs);
+
+  let audioColor = $derived(audioMs > 20 ? '#ff4444' : audioMs > 10 ? '#ffaa00' : '#44cc44');
+  let wsColor = $derived(wsMs > 50 ? '#ff4444' : wsMs > 20 ? '#ffaa00' : '#44cc44');
+  let midiColor = $derived(midiMs > 25 ? '#ff4444' : midiMs > 12 ? '#ffaa00' : '#44cc44');
+</script>
+
+<div class="latency-monitor" aria-label="Latency Monitor">
+  <span class="lat-row" title="Audio-Puffer-Latenz (Buffer / Samplerate)">
+    <span class="lat-label">Audio</span>
+    <span class="lat-value" style:color={audioColor}>{audioMs.toFixed(1)}ms</span>
+  </span>
+  <span class="lat-row" title="Netzwerk Round-Trip (UI ↔ Engine)">
+    <span class="lat-label">Netzwerk</span>
+    <span class="lat-value" style:color={wsColor}>{wsMs.toFixed(1)}ms</span>
+  </span>
+  <span class="lat-row" title="MIDI-Taste bis Audio-Ausgabe (geschätzt)">
+    <span class="lat-label">MIDI</span>
+    <span class="lat-value" style:color={midiColor}>{midiMs.toFixed(1)}ms</span>
+  </span>
+  <span class="lat-row" title="Gesamtlatenz (Audio + Netzwerk)">
+    <span class="lat-label">Gesamt</span>
+    <span class="lat-value lat-total">{totalMs.toFixed(1)}ms</span>
+  </span>
+</div>
+
+<style>
+/* ══ LATENCYMONITOR ════════════════════════════════════════
+ * WAS: Audio/WS/MIDI Latenz-Anzeige
+ * STIL: .latency-monitor, .lat-row
+ * FIXIERT: Höhe 13px
+ * BODY: Latenz-Werte in ms
+ * ══════════════════════════════════════════════════════════ */
+  .latency-monitor {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .lat-row {
+    display: flex;
+    align-items: baseline;
+    gap: 3px;
+  }
+
+  .lat-label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.625rem;
+    font-weight: 600;
+    color: var(--text-dim);
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+  }
+
+  .lat-value {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.625rem;
+    font-weight: 700;
+    min-width: 30px;
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .lat-total {
+    color: var(--text-secondary);
+  }
+</style>

@@ -1,0 +1,235 @@
+//! Presets through a real engine (#184): an older file, its version-2
+//! form and a save of that sound play the same notes to the same samples,
+//! and every one of those takes sounds (two silent takes are always equal).
+
+const std = @import("std");
+const param = @import("../engine/param.zig");
+const engine_zig = @import("../engine/engine.zig");
+const support = @import("../engine/tests/support.zig");
+const flatbuf = @import("../io/flatbuf.zig");
+const clap_state = @import("../io/clap_state.zig");
+const preset_library = @import("../io/preset_library.zig");
+const format = @import("format.zig");
+const convert = @import("convert.zig");
+const render = @import("render.zig");
+const check = @import("check.zig");
+
+const Engine = engine_zig.Engine;
+const BLOCK_SIZE = engine_zig.BLOCK_SIZE;
+const testing = std.testing;
+
+fn writeTail(ctx: *anyopaque, out: []u8) usize {
+    const eng: *Engine = @ptrCast(@alignCast(ctx));
+    const shapes = eng.mod_shapes.write_section(out);
+    return shapes + eng.seq_patterns.write_section(out[shapes..]);
+}
+
+fn readTail(ctx: *anyopaque, bytes: []const u8) void {
+    const eng: *Engine = @ptrCast(@alignCast(ctx));
+    const shapes = eng.mod_shapes.read_section(bytes);
+    _ = eng.seq_patterns.read_section(bytes[@min(shapes, bytes.len)..]);
+}
+
+fn hostOf(eng: *Engine) preset_library.Host {
+    return .{
+        .states = eng.layer_states(),
+        .managers = eng.layer_scene_managers(),
+        .ctx = eng,
+        .tail = .{ .ctx = eng, .write = writeTail, .read = readTail },
+    };
+}
+
+const FRAMES = 44100 / 2;
+
+/// A chord struck, held for most of the take and let go: what a preset sounds like.
+fn play(eng: *Engine, out: []f32) void {
+    var left: [BLOCK_SIZE]f32 = undefined;
+    var right: [BLOCK_SIZE]f32 = undefined;
+    // Two blocks for the parameters to be taken.
+    for (0..2) |_| eng.process(&left, &right, BLOCK_SIZE);
+    for ([_]u8{ 48, 55, 64 }) |key| eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+    var at: usize = 0;
+    var released = false;
+    while (at < out.len) : (at += BLOCK_SIZE) {
+        if (!released and at >= out.len * 3 / 4) {
+            for ([_]u8{ 48, 55, 64 }) |key| eng.handle_midi_event(&[_]u8{ 0x80, key, 0 });
+            released = true;
+        }
+        eng.process(&left, &right, BLOCK_SIZE);
+        const n = @min(BLOCK_SIZE, out.len - at);
+        for (0..n) |i| out[at + i] = 0.5 * (left[i] + right[i]);
+    }
+}
+
+/// The bytes into a fresh engine through a library, then the take.
+fn takeOf(tmp: *testing.TmpDir, bytes: []const u8, out: []f32) !void {
+    const eng = try support.create_test_engine();
+    defer support.destroy_test_engine(eng);
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &path_buf);
+    const library = try preset_library.PresetLibrary.init(testing.allocator, hostOf(eng), dir);
+    defer library.deinit();
+    try library.apply(bytes);
+    try testing.expectEqual(@as(usize, 0), library.last_report.count);
+    play(eng, out);
+}
+
+fn rmsDb(samples: []const f32) f64 {
+    const rms = support.rms_of(samples);
+    return 20.0 * std.math.log10(@max(rms, 1e-12));
+}
+
+/// A take is a sound: well above silence, no sample that is no number.
+fn expectSound(samples: []const f32) !void {
+    for (samples) |s| try testing.expect(std.math.isFinite(s));
+    const db = rmsDb(samples);
+    if (db < -40.0) {
+        std.debug.print("take at {d:.1} dB RMS: silent\n", .{db});
+        return error.TestUnexpectedResult;
+    }
+}
+
+/// A sound of the engine as the bytes of a CLAP state, set up on `eng`.
+fn stateOf(eng: *Engine, out: *[clap_state.STATE_SIZE]u8) []const u8 {
+    const h = hostOf(eng);
+    return clap_state.encode_state(h.states, h.managers, h.tail, out).?;
+}
+
+test "presets: an older .wsp (a state), its upgrade and a save of the upgrade play the same samples, and each sounds (#184)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // The sound: FM on oscillator 1, a filter that moves, a second layer on.
+    const maker = try support.create_test_engine();
+    defer support.destroy_test_engine(maker);
+    maker.param_state.set_param(.osc1_engine, param.OSC_ENGINE_FM);
+    maker.param_state.set_param(.filter_cutoff, 2400);
+    maker.param_state.set_param(.filter_resonance, 0.3);
+    maker.param_state.set_param(.env_attack, 0.005);
+    maker.param_state.set_param(.env_release, 0.2);
+    const b = maker.layer_state(1);
+    b.set_param(.layer_on, 1);
+    b.set_param(.osc1_engine, 2); // square
+    b.set_param(.osc1_octave, -1);
+    var state_buf: [clap_state.STATE_SIZE]u8 = undefined;
+    const old = stateOf(maker, &state_buf);
+
+    const upgraded = (try convert.upgradeBytes(testing.allocator, old, .{ .name = "Old FM" })).?;
+    defer testing.allocator.free(upgraded);
+    try testing.expect(format.looksLikeJson(upgraded));
+
+    const take_old = try testing.allocator.alloc(f32, FRAMES);
+    defer testing.allocator.free(take_old);
+    const take_new = try testing.allocator.alloc(f32, FRAMES);
+    defer testing.allocator.free(take_new);
+    try takeOf(&tmp, old, take_old);
+    try takeOf(&tmp, upgraded, take_new);
+    try expectSound(take_old);
+    try expectSound(take_new);
+    try testing.expectEqualSlices(f32, take_old, take_new);
+
+    // Load the upgrade, save it through the library, load that: the same samples.
+    const eng = try support.create_test_engine();
+    defer support.destroy_test_engine(eng);
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &path_buf);
+    const library = try preset_library.PresetLibrary.init(testing.allocator, hostOf(eng), dir);
+    defer library.deinit();
+    try library.apply(upgraded);
+    try library.saveWith("Resaved", .{ .category = "bass" });
+    const resaved = try tmp.dir.readFileAlloc(testing.allocator, "Resaved.wsp", preset_library.FILE_MAX);
+    defer testing.allocator.free(resaved);
+    const take_resaved = try testing.allocator.alloc(f32, FRAMES);
+    defer testing.allocator.free(take_resaved);
+    try takeOf(&tmp, resaved, take_resaved);
+    try expectSound(take_resaved);
+    try testing.expectEqualSlices(f32, take_old, take_resaved);
+    std.debug.print("\n[#184] old .wsp, upgrade, resave: same samples at {d:.1} dB RMS\n", .{rmsDb(take_old)});
+}
+
+test "presets: an older .fb (the FlatBuffers part alone) upgrades to the same sound, and it sounds (#184)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // An .fb as the init presets of WP-142 are: the preset part, nothing after it.
+    var preset = flatbuf.PresetSchema.init();
+    preset.layers[0].engine_type = 1; // saw
+    preset.layers[0].volume = 0.8;
+    preset.layers[0].filter_type = 0;
+    preset.layers[0].filter_params[0] = 3000;
+    preset.layers[0].filter_params[1] = 0.2;
+    preset.layers[0].amp_envelope = .{ .attack_s = 0.01, .decay_s = 0.3, .sustain = 0.6, .release_s = 0.2 };
+    var fb_buf: [flatbuf.SERIALIZED_SIZE]u8 = undefined;
+    const fb = try flatbuf.serialize(&preset, &fb_buf);
+
+    const upgraded = (try convert.upgradeBytes(testing.allocator, fb, .{ .name = "Init Saw", .category = "init" })).?;
+    defer testing.allocator.free(upgraded);
+    var report = format.Report{};
+    const doc = try format.parse(testing.allocator, upgraded, &report);
+    defer doc.deinit();
+    try testing.expectEqual(@as(f64, 3000), doc.layers[0].values[@intFromEnum(param.ParamID.filter_cutoff)]);
+    try testing.expectApproxEqAbs(@as(f64, 0.8), doc.layers[0].values[@intFromEnum(param.ParamID.osc1_level)], 1e-6);
+
+    const take_old = try testing.allocator.alloc(f32, FRAMES);
+    defer testing.allocator.free(take_old);
+    const take_new = try testing.allocator.alloc(f32, FRAMES);
+    defer testing.allocator.free(take_new);
+    try takeOf(&tmp, fb, take_old);
+    try takeOf(&tmp, upgraded, take_new);
+    try expectSound(take_old);
+    try expectSound(take_new);
+    try testing.expectEqualSlices(f32, take_old, take_new);
+    std.debug.print("\n[#184] old .fb and its upgrade: same samples at {d:.1} dB RMS\n", .{rmsDb(take_old)});
+}
+
+test "presets: two different presets play different samples (the comparison above can fail)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const maker = try support.create_test_engine();
+    defer support.destroy_test_engine(maker);
+    var buf_a: [clap_state.STATE_SIZE]u8 = undefined;
+    const a = stateOf(maker, &buf_a);
+    var a_copy: [clap_state.STATE_SIZE]u8 = undefined;
+    @memcpy(a_copy[0..a.len], a);
+    maker.param_state.set_param(.filter_cutoff, 600);
+    var buf_b: [clap_state.STATE_SIZE]u8 = undefined;
+    const b = stateOf(maker, &buf_b);
+    const take_a = try testing.allocator.alloc(f32, FRAMES);
+    defer testing.allocator.free(take_a);
+    const take_b = try testing.allocator.alloc(f32, FRAMES);
+    defer testing.allocator.free(take_b);
+    try takeOf(&tmp, a_copy[0..a.len], take_a);
+    try takeOf(&tmp, b, take_b);
+    try expectSound(take_a);
+    try expectSound(take_b);
+    try testing.expect(!std.mem.eql(f32, take_a, take_b));
+}
+
+test "presets: the offline renderer plays a preset the same twice, it sounds, and its check passes the defaults' saw (#189)" {
+    // The defaults as a version-2 preset.
+    var layers: [param.LAYER_COUNT][param.PARAM_COUNT]f64 = undefined;
+    for (&layers, 0..) |*l, i| l.* = param.ParamSnapshot.init_defaults_of(i).values;
+    var src = format.Source{ .layers = undefined, .scenes = .{.{null} ** format.SCENES} ** param.LAYER_COUNT, .tail = &.{}, .meta = .{ .name = "Init" } };
+    for (&src.layers, &layers) |*to, *l| to.* = l;
+    const text = try format.writeAlloc(testing.allocator, &src);
+    defer testing.allocator.free(text);
+    var report = format.Report{};
+    const doc = try format.parse(testing.allocator, text, &report);
+    defer doc.deinit();
+
+    var first = try render.render(testing.allocator, doc, render.scoreOf(.chord));
+    defer first.deinit(testing.allocator);
+    var second = try render.render(testing.allocator, doc, render.scoreOf(.chord));
+    defer second.deinit(testing.allocator);
+    try expectSound(first.left);
+    try expectSound(second.left);
+    try testing.expectEqualSlices(f32, first.left, second.left);
+    try testing.expectEqualSlices(f32, first.right, second.right);
+    try testing.expectEqual(@as(u64, 0), first.sanitized);
+
+    const a = try check.analyse(testing.allocator, first.left, first.right, first.rate, first.sanitized);
+    var verdict = check.Verdict{};
+    check.judgeTake(&a, .{}, &verdict);
+    std.debug.print("\n[#189] defaults, chord: {d:.1} LUFS, {d:.2} dBTP, tail {d:.1} dBFS, {d} findings\n", .{ a.loudness.integrated, a.loudness.true_peak, a.tail_db, verdict.count });
+    for (verdict.list()) |f| std.debug.print("  {s} {s}: {s}\n", .{ @tagName(f.severity), f.code, f.text() });
+    try testing.expect(std.math.isFinite(a.loudness.integrated));
+}

@@ -1,0 +1,1002 @@
+# =============================================================================
+# WorldSynth QA System v3 — Metrics Catalog (SSOT)
+# =============================================================================
+# This file is the SINGLE SOURCE OF TRUTH for all metrics in the QA system.
+# Every metric used in tests_catalog.yaml pass_if/score_if MUST be defined here.
+#
+# Rules:
+#   - metrics_catalog.yaml = SSOT (WHAT is computed, with which parameters)
+#   - analyzer_registry.py = Implementation (HOW it is computed, Python code)
+#   - Truth lives in YAML. Python only implements what YAML defines.
+#   - If an analyzer changes → all affected tests + baselines must be re-evaluated.
+#
+# Allowed units: dB, Hz, cents, boolean, ratio, count, ms, samples, percent
+# =============================================================================
+
+version: "1.0"
+
+metrics:
+
+  # ---------------------------------------------------------------------------
+  # SPECTRUM ANALYSIS (analyzer: spectrum)
+  # ---------------------------------------------------------------------------
+
+  rms_db:
+    analyzer: spectrum_v1
+    function: rms_db
+    preprocessing:
+      channel_mode: mono_sum
+      normalize: false
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  spectral_centroid_hz:
+    analyzer: spectrum_v1
+    function: measure_spectral_centroid
+    preprocessing:
+      channel_mode: mono_sum
+      window: hann
+      normalize: false
+    value_domain:
+      type: float
+      unit: Hz
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  spectral_flatness:
+    analyzer: spectrum_v1
+    function: measure_spectral_flatness
+    preprocessing:
+      channel_mode: mono_sum
+      window: hann
+    value_domain:
+      type: float
+      unit: ratio
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  spectral_peak_freq:
+    analyzer: spectrum_v1
+    function: find_spectral_peaks
+    preprocessing:
+      channel_mode: mono_sum
+      window: hann
+      fft_size: 8192
+    value_domain:
+      type: float
+      unit: Hz
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  spectral_peak_magnitude:
+    analyzer: spectrum_v1
+    function: find_spectral_peaks
+    preprocessing:
+      channel_mode: mono_sum
+      window: hann
+      fft_size: 8192
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  spectra_correlation:
+    analyzer: spectrum_v1
+    function: compare_spectra
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: ratio
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  band_rms_db:
+    analyzer: spectrum_v1
+    function: measure_band_rms
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  spectral_bandwidth_hz:
+    analyzer: spectrum_v1
+    function: measure_spectral_centroid  # bandwidth derived from centroid computation
+    preprocessing:
+      channel_mode: mono_sum
+      window: hann
+    value_domain:
+      type: float
+      unit: Hz
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  # ---------------------------------------------------------------------------
+  # DISTORTION ANALYSIS (analyzer: distortion)
+  # ---------------------------------------------------------------------------
+
+  thd_percent:
+    analyzer: distortion_v1
+    function: measure_thd
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: percent
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  thd_db:
+    analyzer: distortion_v1
+    function: measure_thd
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  snr_db:
+    analyzer: distortion_v1
+    function: measure_thd
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  aliasing_rejection_db:
+    analyzer: distortion_v1
+    function: measure_aliasing
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  alias_count:
+    analyzer: distortion_v1
+    function: measure_aliasing
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: integer
+      unit: count
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  # ---------------------------------------------------------------------------
+  # PITCH ANALYSIS (analyzer: pitch)
+  # ---------------------------------------------------------------------------
+
+  mean_f0_hz:
+    analyzer: pitch_v1
+    function: pitch_track
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: Hz
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  cents_error:
+    analyzer: pitch_v1
+    function: pitch_track
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: cents
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  pitch_drift_cents:
+    analyzer: pitch_v1
+    function: pitch_track
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: cents
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  comb_fundamental_hz:
+    analyzer: pitch_v1
+    function: measure_comb_fundamental
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: Hz
+      allow_negative: false
+      allow_null: true
+      only_finite: true
+
+  # ---------------------------------------------------------------------------
+  # DYNAMICS ANALYSIS (analyzer: dynamics)
+  # ---------------------------------------------------------------------------
+
+  noise_floor_db:
+    analyzer: dynamics_v1
+    function: measure_noise_floor
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+    diagnostic_limits:
+      min_reported: -140  # below = f64 artifact
+
+  dynamic_range_db:
+    analyzer: dynamics_v1
+    function: measure_dynamic_range
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+    diagnostic_limits:
+      max_reported: 144  # above = f64 artifact
+
+  crest_factor_db:
+    analyzer: dynamics_v1
+    function: measure_crest_factor
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  peak_linear:
+    analyzer: dynamics_v1
+    function: measure_crest_factor
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: ratio
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  # ---------------------------------------------------------------------------
+  # TIMING ANALYSIS (analyzer: timing)
+  # ---------------------------------------------------------------------------
+
+  jitter_us:
+    analyzer: timing_v1
+    function: measure_jitter
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: ms  # stored as microseconds but conceptually timing
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  slope_db_per_octave:
+    analyzer: timing_v1
+    function: measure_slope
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  slope_fit_r2:
+    analyzer: timing_v1
+    function: measure_slope
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: ratio
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  cutoff_freq_hz:
+    analyzer: timing_v1
+    function: measure_cutoff_freq
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: Hz
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  # ---------------------------------------------------------------------------
+  # TRANSIENT ANALYSIS (analyzer: transient)
+  # ---------------------------------------------------------------------------
+
+  click_count:
+    analyzer: transient_v1
+    function: detect_clicks
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: integer
+      unit: count
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  has_clicks:
+    analyzer: transient_v1
+    function: detect_clicks
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: boolean
+      unit: boolean
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  # ---------------------------------------------------------------------------
+  # DECAY ANALYSIS (analyzer: decay)
+  # ---------------------------------------------------------------------------
+
+  t60_seconds:
+    analyzer: decay_v1
+    function: measure_t60
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: ms  # seconds converted to ms for consistency
+      allow_negative: false
+      allow_null: true
+      only_finite: true
+
+  feedback_stable:
+    analyzer: decay_v1
+    function: check_feedback_stability
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: boolean
+      unit: boolean
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  growth_db:
+    analyzer: decay_v1
+    function: check_feedback_stability
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  # ---------------------------------------------------------------------------
+  # STEREO ANALYSIS (analyzer: stereo)
+  # ---------------------------------------------------------------------------
+
+  stereo_correlation:
+    analyzer: stereo_v1
+    function: np.corrcoef  # direct numpy correlation
+    preprocessing:
+      channel_mode: stereo  # needs L+R separately
+    value_domain:
+      type: float
+      unit: ratio
+      allow_negative: true  # -1 to +1
+      allow_null: false
+      only_finite: true
+
+  stereo_width:
+    analyzer: stereo_v1
+    function: side_rms_over_mid_rms
+    preprocessing:
+      channel_mode: stereo
+    value_domain:
+      type: float
+      unit: ratio
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  stereo_side_db:
+    analyzer: stereo_v1
+    function: side_rms_over_mid_rms
+    preprocessing:
+      channel_mode: stereo
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  stereo_decorrelation:
+    analyzer: stereo_v1
+    function: decorrelation
+    preprocessing:
+      channel_mode: stereo
+    value_domain:
+      type: float
+      unit: ratio
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  stereo_coherence:
+    analyzer: stereo_v1
+    function: measure_stereo_coherence
+    preprocessing:
+      channel_mode: stereo
+    value_domain:
+      type: float
+      unit: ratio
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  # ---------------------------------------------------------------------------
+  # HEALTH CHECKS (analyzer: health)
+  # ---------------------------------------------------------------------------
+
+  clipping_peak:
+    analyzer: health_v1
+    function: check_clipping
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: ratio
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  clip_count:
+    analyzer: health_v1
+    function: check_clipping
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: integer
+      unit: count
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  is_clipped:
+    analyzer: health_v1
+    function: check_clipping
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: boolean
+      unit: boolean
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  dropout_count:
+    analyzer: health_v1
+    function: check_dropout
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: integer
+      unit: count
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  has_dropout:
+    analyzer: health_v1
+    function: check_dropout
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: boolean
+      unit: boolean
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  is_finite:
+    analyzer: health_v1
+    function: check_finite
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: boolean
+      unit: boolean
+      allow_negative: false
+      allow_null: false
+      only_finite: true  # meta: this metric checks finiteness
+
+  healthy:
+    analyzer: health_v1
+    function: audio_health_check
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: boolean
+      unit: boolean
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  # ---------------------------------------------------------------------------
+  # COMPOSITE / DERIVED METRICS (used in test scoring)
+  # ---------------------------------------------------------------------------
+
+  dispatch_nearest_db:
+    analyzer: composite_v1
+    function: dispatch_analysis
+    description: "How far apart the nearest two filter types are, the levels of their partials (dB rms, compare_partials)"
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  dispatch_distinct_count:
+    analyzer: composite_v1
+    function: dispatch_analysis
+    description: "Number of the 28 pairs of filter types told apart by the levels of their partials"
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: integer
+      unit: count
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  gain_match_db:
+    analyzer: composite_v1
+    function: gain_match_analysis
+    description: "Max RMS difference between filter types (dB)"
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  bass_comp_db:
+    analyzer: composite_v1
+    function: bass_comp_analysis
+    description: "Bass level retention with resonance (dB, negative = loss)"
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  sweet_spot_percent:
+    analyzer: composite_v1
+    function: sweet_spot_analysis
+    description: "Percentage of parameter combinations without harsh artifacts"
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: percent
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  avg_prominence_db:
+    analyzer: spectrum_v1
+    function: find_spectral_peaks
+    description: "Average prominence of spectral peaks above RMS floor"
+    preprocessing:
+      channel_mode: mono_sum
+      fft_size: 8192
+      hop_size: 1024
+      peak_detection:
+        min_distance_hz: 80
+        prominence_db_min: 0
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  formant_peak_count:
+    analyzer: spectrum_v1
+    function: find_spectral_peaks
+    description: "Number of prominent formant peaks detected"
+    preprocessing:
+      channel_mode: mono_sum
+      fft_size: 8192
+    value_domain:
+      type: integer
+      unit: count
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  rms_spread_db:
+    analyzer: composite_v1
+    function: rms_segmented
+    description: "RMS variation across signal segments"
+    preprocessing:
+      channel_mode: mono_sum
+      segments: 4
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  centroid_cv:
+    analyzer: composite_v1
+    function: centroid_coefficient_of_variation
+    description: "Coefficient of variation of spectral centroid across filter types"
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: ratio
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  topo_morph_db:
+    analyzer: composite_v1
+    function: topo_morph_analysis
+    description: "Max RMS difference when morphing between topologies"
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  # ---------------------------------------------------------------------------
+  # DERIVED / COMPOSITE METRICS — computed from multi-value Python logic
+  # Complex checks (ordering, counting, ratio comparisons) produce a single
+  # boolean or count result that pass_if/score_if can reference directly.
+  # ---------------------------------------------------------------------------
+
+  thd_order_correct:
+    analyzer: composite_v1
+    function: reso_char_analysis
+    description: "True if THD ordering matches expected: SVF ≤ Ladder ≤ Diode"
+    value_domain:
+      type: boolean
+      unit: boolean
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  selfosc_stable_count:
+    analyzer: composite_v1
+    function: selfosc_analysis
+    description: "Number of filter types (SVF/Ladder/Diode) with stable self-oscillation (pitch ±50¢)"
+    value_domain:
+      type: integer
+      unit: count
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  cutoff_worst_error_pct:
+    analyzer: composite_v1
+    function: cutoff_accuracy_analysis
+    description: "Largest error of the fitted -3 dB points against the theory, in percent (#538 A6)"
+    value_domain:
+      type: float
+      unit: percent
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  cutoff_accuracy_pass_count:
+    analyzer: composite_v1
+    function: cutoff_accuracy_analysis
+    description: "Number of cutoff checks passed (two fitted -3 dB points within 5 % of the theory, and the ratio): out of 3"
+    value_domain:
+      type: integer
+      unit: count
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  cutoff_ratio_ok:
+    analyzer: composite_v1
+    function: cutoff_accuracy_analysis
+    description: "True if fc(2000)/fc(500) ratio is within ±20% of expected 4.0"
+    value_domain:
+      type: boolean
+      unit: boolean
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  formant_targets_matched:
+    analyzer: composite_v1
+    function: formant_analysis
+    description: "Number of vowels with F1 within ±200Hz of target (out of 2: A=730Hz, U=300Hz)"
+    value_domain:
+      type: integer
+      unit: count
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  stability_pass_count:
+    analyzer: composite_v1
+    function: stability_analysis
+    description: "Number of stable filter configs (no NaN/Inf/clip) out of total tested"
+    value_domain:
+      type: integer
+      unit: count
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  stability_total_count:
+    analyzer: composite_v1
+    function: stability_analysis
+    description: "Total number of filter stability configs tested"
+    value_domain:
+      type: integer
+      unit: count
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  morph_centroid_monotonic:
+    analyzer: composite_v1
+    function: morph_analysis
+    description: "True if centroid(LP) < centroid(BP) < centroid(HP)"
+    value_domain:
+      type: boolean
+      unit: boolean
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  keytrack_ratio:
+    analyzer: composite_v1
+    function: keytrack_analysis
+    description: "Fitted cutoff at C6 over the one at C2 (16 at full tracking, #538 A7)"
+    value_domain:
+      type: float
+      unit: ratio
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  keytrack_worst_error_pct:
+    analyzer: composite_v1
+    function: keytrack_analysis
+    description: "Largest error of the fitted cutoffs at C2/C4/C6 against 500/2000/8000 Hz, in percent"
+    value_domain:
+      type: float
+      unit: percent
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  vowelmorph_distinct_count:
+    analyzer: composite_v1
+    function: vowelmorph_analysis
+    description: "Number of distinct F1 frequencies across 5 morph positions (binned at 50Hz)"
+    value_domain:
+      type: integer
+      unit: count
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  dualrouting_bandshape_correct:
+    analyzer: composite_v1
+    function: dualrouting_analysis
+    description: "True if mid_rms > bass_rms AND mid_rms > treble_rms (bandpass shape)"
+    value_domain:
+      type: boolean
+      unit: boolean
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  stereo_mono_by_design:
+    analyzer: composite_v1
+    function: stereo_analysis
+    description: "True if correlation > 0.9999 (mono engine, not a stereo defect)"
+    value_domain:
+      type: boolean
+      unit: boolean
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  harmonic_diff_db:
+    analyzer: composite_v1
+    function: osc_bufsize_analysis
+    description: "Largest level difference of a harmonic (within 60 dB of the strongest) against the take at 128 frames, O26 (dB)"
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  level_diff_db:
+    analyzer: composite_v1
+    function: osc_bufsize_analysis
+    description: "RMS level against the take at 128 frames, O26 (dB)"
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  comb_char_diff_db:
+    analyzer: composite_v1
+    function: comb_char_analysis
+    description: "RMS difference between low and high damping Comb settings (dB)"
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  reso_beauty_harsh_db:
+    analyzer: composite_v1
+    function: reso_beauty_analysis
+    description: "Average harshness ratio across filter types (dB, lower = better)"
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  reso_beauty_bass_db:
+    analyzer: composite_v1
+    function: reso_beauty_analysis
+    description: "Average bass retention across filter types (dB)"
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  chord_off_db:
+    analyzer: composite_v1
+    function: chord_stability_analysis
+    description: "How far the tilt a filter gives a chord is from its design's, worst type (dB, chord_balance.py)"
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  # ---------------------------------------------------------------------------
+  # UR22 PATH METRICS (analyzer: ur22_path)
+  # ---------------------------------------------------------------------------
+
+  ur22_rms_db:
+    analyzer: ur22_path_v1
+    function: score_ur22_recording
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  ur22_click_count:
+    analyzer: ur22_path_v1
+    function: score_ur22_recording
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: integer
+      unit: count
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  ur22_peak:
+    analyzer: ur22_path_v1
+    function: score_ur22_recording
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: ratio
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  ur22_healthy:
+    analyzer: ur22_path_v1
+    function: score_ur22_recording
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: boolean
+      unit: boolean
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  ur22_score:
+    analyzer: ur22_path_v1
+    function: score_ur22_recording
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: ratio  # 0-10 score
+      allow_negative: false
+      allow_null: true
+      only_finite: true

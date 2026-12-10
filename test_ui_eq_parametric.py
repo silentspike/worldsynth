@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""The parametric master EQ in the UI (#483): each band's frequency, gain, Q and the shelves.
+
+End-to-end: needs the engine and one UI window with the
+test harness. Held:
+
+1. A band's point: the arrow keys move its frequency sideways (a twelfth of
+   an octave) and its gain up and down (0.5 dB), + and the wheel its Q (a
+   twelfth of an octave a step); a drag sideways moves only its frequency,
+   a drag up only its gain. What the engine holds is read back (662 + band,
+   88 + band, 670 + band).
+2. The shelf switches set 678 and 679 and say so; the band's readout names
+   its shape, frequency, gain and Q.
+3. The curve is what the engine plays: a saw on A1 through the master EQ
+   against the same note through the flat EQ, at each of its harmonics up to
+   12 kHz, in two takes so that each kind keeps its own limit: two bells (a
+   narrow cut, a wide boost) at most 0.1 dB from eq.ts (the core follows the
+   analog bell to 0.03 dB, the method reads to 0.011 dB), the two shelves at
+   most 0.5 dB (the core follows them to 0.34 dB). One limit for both would
+   let a bell 0.4 dB off pass. Noise would scatter by up to 0.9 dB in the
+   low thirds of an octave alone, hence the harmonics.
+   Counter-proof: WORLDSYNTH_EQ_TS names an eq.ts with a wrong curve (say
+   the bells' Q halved); against it this test must fail.
+
+Run: WORLDSYNTH_WS_HOST=127.0.0.1 WORLDSYNTH_WS_PORT=9190 python3 -m unittest test_ui_eq_parametric -v
+"""
+import json
+import os
+import pathlib
+import subprocess
+import time
+import unittest
+
+import numpy as np
+
+from audio_ears.core.capture import record_and_load
+from audio_ears.core.ws import engine_param_values, ws_connect, ws_send_text
+from ui_bundle import node
+from ui_test import UITestClient
+
+HERE = pathlib.Path(__file__).resolve().parent
+GAIN, FREQ, Q, LOW_SHELF, HIGH_SHELF = 88, 662, 670, 678, 679  # engine.ts: eq_band_0_gain/_freq/_q, eq_low_shelf, eq_high_shelf
+DESIGN = 680  # engine.ts: eq_design, 0 Classic (the eight gains only), 1 Analog (parametric)
+DEFAULT_FREQS = [60, 170, 310, 600, 1000, 3000, 6000, 12000]
+DEFAULT_Q = 1 / 0.71
+# The curve the UI draws; a counter-proof names a wrong one here.
+EQ_TS = os.environ.get("WORLDSYNTH_EQ_TS") or str(HERE / "ui/src/lib/utils/eq.ts")
+OSC1_ENGINE, SAW = 10, 1
+FILTER_CUTOFF, FILTER_RESO = 31, 32
+
+
+def curve_db(bands, freqs):
+    """eq.ts's level in dB at `freqs` for `bands`: what the curve draws (data through stdin)."""
+    js = (
+        "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{"
+        "const {bands, freqs} = JSON.parse(d);"
+        "import('" + EQ_TS + "').then(({eqResponseDb}) =>"
+        " console.log(JSON.stringify(freqs.map(f => eqResponseDb(f, bands)))));});"
+    )
+    data = json.dumps({"bands": bands, "freqs": [float(f) for f in freqs]})
+    out = subprocess.run([node(), "--input-type=module", "-e", js], input=data, capture_output=True, text=True, check=True, timeout=60)
+    return np.array(json.loads(out.stdout))
+
+
+def measured_f0(sig, sr, nominal):
+    """The fundamental of a take: near `nominal` on the spectrum, refined on its 16th harmonic (parabolic peak)."""
+    spec = np.abs(np.fft.rfft(sig * np.hanning(len(sig))))
+    df = sr / len(sig)
+
+    def peak(centre, half):
+        lo, hi = int((centre - half) / df), int((centre + half) / df) + 1
+        i = lo + int(np.argmax(spec[lo:hi]))
+        a, b, c = np.log(spec[i - 1:i + 2] + 1e-30)
+        return (i + 0.5 * (a - c) / (a - 2 * b + c)) * df
+
+    f0 = peak(nominal, nominal * 0.05)
+    return peak(16 * f0, f0 / 4) / 16
+
+
+def harmonic_db(sig, sr, nominal, count):
+    """The level in dB of harmonics 1..count of a take, each the highest bin within a quarter of f0 of k f0 (flat-top window)."""
+    from scipy.signal.windows import flattop
+    f0 = measured_f0(sig, sr, nominal)
+    # Flat-top: a harmonic between two bins reads its level to 0.01 dB (Hann
+    # loses up to 1.4 dB there, and differently in two takes a few cents apart).
+    spec = np.abs(np.fft.rfft(sig * flattop(len(sig))))
+    bins = np.fft.rfftfreq(len(sig), 1.0 / sr)
+    out = []
+    for k in range(1, count + 1):
+        band = (bins > k * f0 - f0 / 4) & (bins < k * f0 + f0 / 4)
+        out.append(20 * np.log10(spec[band].max() + 1e-12))
+    return np.array(out), f0
+
+
+class ParametricEq(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client = UITestClient()
+        cls.sock = ws_connect()
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            ws_send_text(cls.sock, json.dumps({"cmd": "reset"}))
+            cls.sock.close()
+        finally:
+            cls.client.close()
+
+    def setUp(self):
+        ws_send_text(self.sock, json.dumps({"cmd": "reset"}))
+        time.sleep(0.6)
+        # Frequency, Q and the shelves act in Analog; the tests of them set it (the default is Classic).
+        self.engine(DESIGN, 1)
+        time.sleep(0.3)
+
+    def engine(self, pid, val):
+        ws_send_text(self.sock, json.dumps({"cmd": "set_param", "id": pid, "val": val}))
+
+    def held(self, *ids):
+        return engine_param_values(list(ids))
+
+    def test_keys_and_wheel_move_frequency_gain_and_q(self):
+        h = "handle-eq-band-3"
+        for _ in range(12):
+            self.client.key("ArrowRight", testid=h)
+        for _ in range(6):
+            self.client.key("ArrowUp", testid=h)
+        for _ in range(12):
+            self.client.key("+", testid=h)
+        time.sleep(0.4)
+        v = self.held(FREQ + 2, GAIN + 2, Q + 2)
+        self.assertAlmostEqual(v[FREQ + 2], 620, delta=1.0, msg=f"an octave up from 310 Hz: {v}")
+        self.assertAlmostEqual(v[GAIN + 2], 3.0, delta=0.01, msg=str(v))
+        self.assertAlmostEqual(v[Q + 2], 2 * DEFAULT_Q, delta=0.01, msg=str(v))
+        self.client.wheel(h, delta_y=-100, count=12)
+        time.sleep(0.4)
+        self.assertAlmostEqual(self.held(Q + 2)[Q + 2], 4 * DEFAULT_Q, delta=0.02, msg="twelve notches up double the Q")
+        text = (self.client.control_state(["label-eq-band"])["label-eq-band"] or {}).get("text", "")
+        self.assertIn("Band 3 (bell)", text)
+        self.assertIn("620 Hz", text)
+        self.assertIn("+3.0 dB", text)
+
+    def test_a_drag_moves_only_what_it_goes_along(self):
+        h = "handle-eq-band-5"
+        self.client.draw([[0.5, 0.5], [2.0, 0.5], [4.0, 0.5]], testid=h)
+        time.sleep(0.4)
+        v = self.held(FREQ + 4, GAIN + 4)
+        self.assertGreater(v[FREQ + 4], 1000 * 1.05, f"sideways: a higher frequency {v}")
+        self.assertEqual(v[GAIN + 4], 0.0, f"sideways leaves the gain: {v}")
+        f_after = v[FREQ + 4]
+        self.client.draw([[0.5, 0.5], [0.5, -1.0], [0.5, -3.0]], testid=h)
+        time.sleep(0.4)
+        v = self.held(FREQ + 4, GAIN + 4)
+        self.assertGreater(v[GAIN + 4], 0.5, f"upwards: more gain {v}")
+        self.assertAlmostEqual(v[FREQ + 4], f_after, delta=0.05, msg=f"upwards leaves the frequency: {v}")
+
+    def test_the_design_switch_sends_classic_and_analog(self):
+        self.client.click(testid="btn-eq-design-classic")
+        time.sleep(0.3)
+        self.assertEqual(self.held(DESIGN)[DESIGN], 0.0)
+        state = self.client.control_state(["btn-eq-design-classic", "btn-eq-design-analog"])
+        self.assertEqual((True, False), (state["btn-eq-design-classic"]["on"], state["btn-eq-design-analog"]["on"]), state)
+        self.client.click(testid="btn-eq-design-analog")
+        time.sleep(0.3)
+        self.assertEqual(self.held(DESIGN)[DESIGN], 1.0)
+
+    def test_in_classic_frequency_q_and_shelves_are_seen_and_do_nothing(self):
+        # The engine's Classic plays the eight bells at fixed places: the editor shows those and
+        # leaves the parametric settings as they are, for Analog.
+        self.engine(FREQ, 1000.0)
+        self.engine(DESIGN, 0)
+        time.sleep(0.4)
+        h = "handle-eq-band-1"
+        for _ in range(12):
+            self.client.key("ArrowRight", testid=h)
+            self.client.key("+", testid=h)
+        self.client.key("ArrowUp", testid=h)
+        self.client.click(testid="btn-eq-low-shelf")
+        time.sleep(0.4)
+        v = self.held(FREQ, Q, LOW_SHELF, GAIN)
+        self.assertEqual(1000.0, v[FREQ], f"Classic leaves the frequency: {v}")
+        self.assertAlmostEqual(DEFAULT_Q, v[Q], delta=1e-3, msg=f"Classic leaves the Q: {v}")
+        self.assertEqual(0.0, v[LOW_SHELF], f"Classic leaves the shelf: {v}")
+        self.assertEqual(0.5, v[GAIN], f"the gain acts in Classic as well: {v}")
+        text = (self.client.control_state(["label-eq-band"])["label-eq-band"] or {}).get("text", "")
+        self.assertIn("Band 1 (bell): 60 Hz", text, "the band where Classic plays it, not at its stored 1000 Hz")
+        self.client.assert_state("element_exists", True, selector='[data-testid="btn-eq-low-shelf"][aria-disabled="true"]')
+        self.client.screenshot("wp483-eq-classic")
+
+    def test_the_shelf_switches(self):
+        for testid, pid in (("btn-eq-low-shelf", LOW_SHELF), ("btn-eq-high-shelf", HIGH_SHELF)):
+            self.client.click(testid=testid)
+            time.sleep(0.3)
+            self.assertEqual(self.held(pid)[pid], 1.0, testid)
+            self.assertTrue((self.client.control_state([testid])[testid] or {}).get("on"), f"{testid} shows it is on")
+        self.client.key("ArrowUp", testid="handle-eq-band-1")
+        time.sleep(0.3)
+        text = (self.client.control_state(["label-eq-band"])["label-eq-band"] or {}).get("text", "")
+        self.assertIn("Band 1 (low shelf)", text)
+        self.client.screenshot("wp483-eq-parametric")
+        self.client.click(testid="btn-eq-low-shelf")
+        time.sleep(0.3)
+        self.assertEqual(self.held(LOW_SHELF)[LOW_SHELF], 0.0)
+
+    def take(self, name, note):
+        send = lambda t: ws_send_text(self.sock, t)
+        ws_send_text(self.sock, json.dumps({"cmd": "note_on", "id": note, "val": 100}))
+        time.sleep(0.5)
+        sig, sr = record_and_load(send, name, 2.0)
+        ws_send_text(self.sock, json.dumps({"cmd": "note_off", "id": note, "val": 0}))
+        time.sleep(0.4)
+        mono = sig.mean(axis=1) if sig.ndim == 2 else sig
+        self.assertGreater(20 * np.log10(np.sqrt(np.mean(mono ** 2)) + 1e-12), -60, f"{name}: not silent")
+        return mono, sr
+
+    def curve_against_engine(self, name, setting, shelves):
+        """The shaped take against the flat one at each harmonic of A1, less eq.ts's curve:
+        (harmonics, recorded dB, curve dB, shared offset). setting: (band, freq, gain, Q)."""
+        # A saw on A1 (55 Hz): a harmonic every 55 Hz up to 12 kHz, the same in
+        # both takes, so at each harmonic the shaped take against the flat one
+        # is the EQ's gain there, without the scatter of noise. The filter is
+        # left open; what follows the EQ divides out.
+        for pid, val in ((OSC1_ENGINE, SAW), (FILTER_CUTOFF, 20000), (FILTER_RESO, 0.0)):
+            self.engine(pid, val)
+        for b in range(8):
+            self.engine(GAIN + b, 0.0)
+        self.engine(LOW_SHELF, 0)
+        self.engine(HIGH_SHELF, 0)
+        time.sleep(0.4)
+        flat, sr = self.take(f"wp483-eq-{name}-flat", 33)
+        for b, f, g, q in setting:
+            self.engine(FREQ + b, f)
+            self.engine(GAIN + b, g)
+            self.engine(Q + b, q)
+        self.engine(LOW_SHELF, 1 if shelves else 0)
+        self.engine(HIGH_SHELF, 1 if shelves else 0)
+        time.sleep(0.6)
+        shaped, sr = self.take(f"wp483-eq-{name}-shaped", 33)
+        bands = [{"freq": f, "gainDb": g, "q": q,
+                  "shape": ("lowShelf" if b == 0 else "highShelf" if b == 7 else "bell") if shelves else "bell"}
+                 for b, f, g, q in setting]
+        f0 = 55.0
+        count = int(12000 / f0)
+        shaped_db, f0_shaped = harmonic_db(shaped, sr, f0, count)
+        flat_db, f0_flat = harmonic_db(flat, sr, f0, count)
+        rec = shaped_db - flat_db
+        harmonics = np.arange(1, count + 1) * f0_shaped
+        want = curve_db(bands, harmonics)
+        off = float(np.median(rec - want))
+        err = np.abs(rec - want - off)
+        print(f"{name}: f0 {f0_flat:.3f} Hz flat, {f0_shaped:.3f} Hz shaped; curve against engine at {count} harmonics:"
+              f" worst {err.max():.3f} dB at {harmonics[err.argmax()]:.0f} Hz, shared offset {off:.3f} dB")
+        return harmonics, rec, want, off, err
+
+    def check_curve(self, name, setting, shelves, limit_db):
+        harmonics, rec, want, off, err = self.curve_against_engine(name, setting, shelves)
+        self.assertLessEqual(abs(off), 0.5, f"{name}: the EQ adds no level of its own outside its bands")
+        i = int(err.argmax())
+        self.assertLessEqual(err[i], limit_db,
+                             f"{name} at {harmonics[i]:.0f} Hz: recorded {rec[i] - off:.3f}, curve {want[i]:.3f} dB (limit {limit_db} dB)")
+
+    def test_the_bells_are_what_the_engine_plays(self):
+        # Two bells, the shelves off: a narrow cut and a wide boost, each with its own Q.
+        self.check_curve("bells", [(3, 900, -6.0, 4.0), (5, 3000, 5.0, 0.7)], shelves=False, limit_db=0.1)
+
+    def test_the_shelves_are_what_the_engine_plays(self):
+        self.check_curve("shelves", [(0, 120, 6.0, DEFAULT_Q), (7, 6000, 4.0, 1.0)], shelves=True, limit_db=0.5)
+
+
+if __name__ == "__main__":
+    unittest.main()

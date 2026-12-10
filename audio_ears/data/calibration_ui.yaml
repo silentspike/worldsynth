@@ -1,0 +1,35 @@
+# =============================================================================
+# WorldSynth QA System v3 — UI/Network Calibration
+# =============================================================================
+# Event latency/jitter, network timing. NO analog gain topics.
+# This calibration measures transport layer reliability, not audio quality.
+# =============================================================================
+
+version: "1.0"
+
+transport:
+  type: websocket
+  # The engine's address is WORLDSYNTH_WS_HOST or the appliance of private/site.env (audio_ears/core/ws.py).
+  host: "127.0.0.1"
+  port: 9090
+  batching: false
+  clock_source: system
+  timestamp_source: ws_receive
+
+event_calibration:
+  # Measured by sending 100 defined param-events + 100 note-on/off events
+  param_events_count: 100
+  note_events_count: 100
+  event_latency_ms: null       # filled by calibration run
+  event_jitter_ms: null        # filled by calibration run
+  dropped_events: null         # filled by calibration run
+  out_of_order_events: null    # filled by calibration run
+
+thresholds:
+  max_event_latency_ms: 50.0   # above = UI path unreliable
+  max_event_jitter_ms: 10.0    # above = UI path unstable
+  max_dropped_events: 0        # any dropped = UI path broken
+  max_out_of_order: 0          # any OOO = transport issue
+
+# NOTE: This file has NO gain-related fields.
+# Gain calibration is in calibration_ur22.yaml (analog path only).

@@ -1,0 +1,122 @@
+# =============================================================================
+# WorldSynth QA System v3 — UR22 Analog Calibration
+# =============================================================================
+# L/R separate calibration for Steinberg UR22 loopback.
+# 6 calibration blocks (K1-K6). L/R channels ALWAYS separate.
+# =============================================================================
+
+version: "1.0"
+
+# ---------------------------------------------------------------------------
+# Validity check — calibration is auto-STALE if any of these change
+# ---------------------------------------------------------------------------
+valid_if:
+  sample_rate: 48000
+  ur22_device: "Steinberg UR22"
+
+invalidate_on_change:
+  - sample_rate
+  - device_id
+  - input_knob_position_l
+  - input_knob_position_r
+  - output_knob_position
+  - os_driver_version
+  - buffer_size
+
+# ---------------------------------------------------------------------------
+# Physical setup (documented for reproducibility)
+# ---------------------------------------------------------------------------
+knob_positions:
+  output_knob: "12h"          # 12 o'clock position
+  input_l_knob: "10h15"       # slightly below center
+  input_r_knob: "10h40"       # slightly below center (NOT identical to L!)
+
+# ---------------------------------------------------------------------------
+# K1. Silence (3-5s digital silence)
+# ---------------------------------------------------------------------------
+k1_silence:
+  duration_s: 5.0
+  noise_floor_l_dbfs: null     # filled by calibration run
+  noise_floor_r_dbfs: null
+  dc_offset_l: null
+  dc_offset_r: null
+  spurious_peaks: null         # list of {freq_hz, level_dbfs}
+
+# ---------------------------------------------------------------------------
+# K2. Gain per channel (1kHz Sine @ -18dBFS RMS, 3s)
+# ---------------------------------------------------------------------------
+k2_gain:
+  stimulus_freq_hz: 1000
+  stimulus_rms_dbfs: -18.0
+  duration_s: 3.0
+  # Measured per channel:
+  rms_l_dbfs: null
+  rms_r_dbfs: null
+  peak_l: null
+  peak_r: null
+  # Computed:
+  gain_offset_l_db: null       # correction = stimulus_rms - measured_rms_l
+  gain_offset_r_db: null
+  lr_delta_db: null            # abs(offset_l - offset_r)
+  # CRITICAL: L/R SEPARATE calibration, never blind average!
+  # Correction BEFORE every analysis: corrected_l = measured_l - offset_l
+
+# ---------------------------------------------------------------------------
+# K3. Headroom/Clip (1kHz Sine in steps: -30, -24, -18, -12, -9, -6 dBFS)
+# ---------------------------------------------------------------------------
+k3_headroom:
+  stimulus_freq_hz: 1000
+  levels_dbfs: [-30, -24, -18, -12, -9, -6]
+  # Per level per channel: {level, peak_l, peak_r, rms_l, rms_r, clipped_l, clipped_r}
+  measurements: null           # filled by calibration run
+  # Computed:
+  analog_clip_onset_l_dbfs: null  # lowest level where peak_l >= 0.99
+  analog_clip_onset_r_dbfs: null
+  peak_headroom_l_db: null     # headroom above -18dBFS before clip
+  peak_headroom_r_db: null
+
+# ---------------------------------------------------------------------------
+# K4. Latency (Impulse/Click/Dirac)
+# ---------------------------------------------------------------------------
+k4_latency:
+  stimulus: "dirac"
+  latency_samples_l: null
+  latency_samples_r: null
+  latency_ms: null             # average of L/R
+  lr_latency_delta_samples: null
+
+# ---------------------------------------------------------------------------
+# K5. Frequency Response (Log Sweep 20Hz-20kHz or Pink Noise) — optional
+# ---------------------------------------------------------------------------
+k5_frequency_response:
+  enabled: false               # optional but recommended for high-end
+  stimulus: "log_sweep"        # or "pink_noise"
+  freq_range_hz: [20, 20000]
+  response_l: null             # {freq_hz: level_db} pairs
+  response_r: null
+  channel_mismatch_db: null    # max |response_l - response_r| across freq
+
+# ---------------------------------------------------------------------------
+# K6. Crosstalk/Polarity (send only L, then only R)
+# ---------------------------------------------------------------------------
+k6_crosstalk:
+  crosstalk_lr_db: null        # signal on R when only L is sent
+  crosstalk_rl_db: null        # signal on L when only R is sent
+  polarity_ok: null            # true if both channels have same polarity
+
+# ---------------------------------------------------------------------------
+# Calibration schedule
+# ---------------------------------------------------------------------------
+# | Occasion           | Blocks              |
+# |---------------------|---------------------|
+# | Every dev run       | K1 + K2 + K4        |
+# | Review/release run  | K1 + K2 + K3 + K4 + K6 |
+# | Hardware change     | K1-K6 complete       |
+
+# ---------------------------------------------------------------------------
+# Snapshot (filled after calibration, included in every report)
+# ---------------------------------------------------------------------------
+snapshot:
+  calibrated_at: null          # ISO timestamp
+  calibration_blocks: []       # e.g. ["K1", "K2", "K4"]
+  stale: false                 # set to true if invalidation conditions changed

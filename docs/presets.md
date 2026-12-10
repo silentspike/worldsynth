@@ -1,0 +1,96 @@
+# Presets
+
+How WorldSynth keeps, checks and ships its sounds.
+The authoritative descriptions live in the code; this page points to them.
+
+| Topic | Source of truth |
+|---|---|
+| File format, version 2, migration rules | `src/presets/format.zig` (header comment) |
+| Older files (CLAP state `.wsp`, `.fb`) and their upgrade | `src/presets/convert.zig` |
+| Categories, tags, engine families, factory naming scheme | `src/presets/taxonomy.zig` |
+| User and factory banks, save, load, list, upgrade | `src/io/preset_library.zig` |
+| Loudness (ITU-R BS.1770-4) and true peak | `src/presets/loudness.zig` |
+| Checks, limits, comparison with a reference | `src/presets/check.zig` |
+| Offline rendering, phrases per category | `src/presets/render.zig` |
+| Character of a sound (brightness, warmth, movement, richness, attack; width and modulation rate for the gate) | `src/presets/character.zig` |
+| Semantic search and "similar" in the browser | `ui/src/lib/stores/presetSemantic.ts` |
+| The tool | `src/presets_main.zig` (`worldsynth-presets help`) |
+| Release gate of a bank: target per category, duplicates, coverage | `tools/presets/bank_gate.py`; tests `test_bank_gate.py` |
+
+## Layout
+
+```
+presets/
+  factory/            the factory bank, installed to share/worldsynth/presets/factory
+    init/             init-<engine>.wsp, one starting point per engine
+    subtractive/ fm/ wavetable/ granular/ spectral/ physical/
+    phase-distortion/ formant/ sample/ neural/ genetic/
+                      <code>-<category>-<name>-<nnn>.wsp, e.g. wt-pad-glass-choir-001.wsp
+  legacy/             the WP-142 .fb init presets, kept as fixtures of the upgrade
+```
+
+User presets live in `$XDG_DATA_HOME/worldsynth/presets` (else
+`~/.local/share/worldsynth/presets`). `upgrade` rewrites older files there as
+version 2 and keeps each original in `.v1-backup/`.
+
+## The tool
+
+```sh
+zig build presets-tool -Doptimize=ReleaseFast --search-prefix "$HOME/worldsynth-sysroot"
+T=zig-out/bin/worldsynth-presets
+$T check --factory presets/factory          # every parameter, meta, loudness, peaks, DC, silence
+$T lint --factory presets/factory           # the file checks alone
+$T render PRESET --out take.wav             # 44.1 kHz, 32-bit float stereo, no sound card
+$T compare PRESET --ref take.wav            # same samples / same sound / different
+$T new --name "Glass Choir" --category pad --tags airy,evolving --set osc1_engine=7 --out x.wsp
+$T index presets/factory --out presets/preset_index.json
+$T audition presets/factory --out "$TMPDIR/audition"   # index.html to listen through a bank
+$T spec                                     # every parameter with its range, for generators
+$T analyse --write presets/factory          # meta.character (five axes, width, mod_rate_hz) on one held note C3, tags proposed
+$T analyse --json A.json REFERENCES/*.wav   # the character of recordings, measured as recorded
+$T measure take.wav                         # loudness and true peak of a WAV (BS.1770-4)
+```
+
+The init presets and the gate:
+
+```sh
+python3 -I tools/presets/make_init.py --tool $T                 # the init presets anew from the build's defaults
+python3 -I tools/presets/bank_gate.py profile --tool $T --audio REFERENCES --categories categories.json --out presets/category_profiles.json
+python3 -I tools/presets/bank_gate.py gate --tool $T --bank presets/factory --profiles presets/category_profiles.json --report GATE.json
+```
+
+Every take comes from a fresh engine of the build, so a check measures what
+the standalone and the plugin play, and the same preset gives the same samples
+on every run. The limits (`check.Limits`): true peak at most -1 dBTP,
+integrated loudness of the phrase between -26 and -10 LUFS, DC at most 0.01,
+the take rung out to -60 dBFS by its end (a warning).
+
+## Release by measurement
+
+A factory preset is let through by measurement, not by ear. `bank_gate.py
+gate` passes a preset when `check --factory` passes it, its character lies
+within the target of its category, no other preset of the bank sounds the
+same, and no preset of another family measures exactly alike (the fingerprint
+of an engine that plays nothing of its own). The target of a category is
+measured, not chosen: the 10th to 90th percentile of each axis over the
+reference audio of that category (`bank_gate.py profile`, written to
+`presets/category_profiles.json`), widened by 0.1; a category with fewer than
+five references has no target and says so.
+
+Beside the five stored axes the gate holds a preset to two more
+measurements of the same held note (`character.zig`, in `analyse --json`
+and beside the axes in `meta.character`; the radar and the search use the
+five):
+
+| Measurement | What it is | Known values (tests) |
+|---|---|---|
+| `width` | the smaller over the larger eigenvalue of the covariance of left and right: how much of the sound is not one source; `correlation` beside it | mono, hard panned, one side inverted: 0; independent channels: 0.99; correlation 0.5: 0.33, 0.9: 0.053 |
+| `mod_rate` | the rate of the periodic part of the movement (level or centroid): the sine that, fitted with a parabola by least squares, explains at least 40 % of the curve's movement, from two cycles in the note to 20 Hz; on a log scale 0.25 Hz (0) to 20 Hz (1), `mod_rate_hz` and `mod_source` (`level`, `centroid`, `none`) beside it | tremolo 0.8, 3, 7, 15 Hz and a filter wobble of 3 Hz within 3 %; a decay, a closing filter, a steady tone, a random level: none |
+
+The width has a target per category like the five axes. The rate is held only
+where it means something: when the preset modulates periodically and at least
+five references of its category do; whether a sound moves at all is the
+movement axis. Profiles written before the width still gate the five. With
+`--quotas FILE` the bank as a whole fails when a family or the bank has fewer
+presets than the file asks; `--partial` reports that without failing, for a
+bank still being made.

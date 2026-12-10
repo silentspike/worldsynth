@@ -1,0 +1,830 @@
+//! What a preset sounds like, in five numbers (#201): brightness, warmth,
+//! movement, richness and attack, each 0 to 1, measured on one held note
+//! (render.Phrase.held, the same for every category, so they compare). The browser draws them as the
+//! radar, the semantic search (#316) compares them, and the tool proposes
+//! tags from them.
+//!
+//! Each axis is one measurement with fixed anchors, so a number means the
+//! same for every preset of every build:
+//!
+//!   brightness  spectral centroid of the held sound, on a log scale from
+//!               150 Hz (0) to 6 kHz (1)
+//!   warmth      energy below 500 Hz (and half of 500 Hz to 2 kHz) against
+//!               2 to 10 kHz: 0 dB difference is 0, 50 dB is 1 (at 30 dB
+//!               every dark bass of the first measurements stood at 1)
+//!   movement    how much the sound strays from its trend after the attack:
+//!               the spread of the centroid around its line (half an octave
+//!               is 1) or of the level (6 dB is 1), whichever is larger; a
+//!               decay or a filter closing steadily is not movement
+//!   richness    spectral entropy of the held sound between 30 Hz and
+//!               16 kHz, normalised (one partial near 0, white noise 1)
+//!   attack      time from the onset to 3 dB below the loudest moment, on a
+//!               log scale from 5 ms (1, sharp) to 2 s (0, slow)
+//!
+//! Also kept: the centroid in Hz, the attack in ms and the spectral flatness
+//! (geometric over arithmetic mean of the power: tonal near 0, noise near 1),
+//! from which the tag `noisy` is proposed.
+//!
+//! Two more measurements for the bank gate (#202), not axes of the stored
+//! character (the radar and the search keep their five):
+//!
+//!   width       how much of the sound is not one source: the smaller over
+//!               the larger eigenvalue of the covariance of left and right
+//!               over the held sound. One source anywhere in the panorama
+//!               (mono, panned, or one side inverted) is 0, left and right
+//!               independent at equal level 1, a correlation r between
+//!               equal channels (1 - r) / (1 + r). `correlation` is kept
+//!               beside it: -1 tells an inverted side from a wide sound.
+//!   mod_rate    the rate of the periodic part of the movement, on the curve
+//!               of the level (40 ms Hann windows every 10 ms) and of the
+//!               centroid (the frames): the rate whose sine, fitted together
+//!               with a parabola by least squares, explains most of what the
+//!               curve does beside the parabola, searched from two cycles in
+//!               the held sound (at least 0.25 Hz) to 20 Hz. It counts when
+//!               that sine explains at least MOD_SHARE of it and the curve
+//!               strays from its parabola at least a tenth of the movement scale
+//!               (0.6 dB or 0.05 octave); of level and centroid the one that
+//!               strays more. On a log scale from 0.25 Hz (0) to 20 Hz (1);
+//!               0 with `mod_rate_hz` 0 when nothing moves periodically
+//!               (a decay, a sweep once, noise). The spectrum is the power of both
+//! channels from the frames within 20 dB of the loudest (a decay into
+//! silence or a reverb tail is not what a sound is). Not for the
+//! audio thread: it allocates (offline analysis).
+
+const std = @import("std");
+const check = @import("check.zig");
+const taxonomy = @import("taxonomy.zig");
+const format = @import("format.zig");
+
+/// The axes in the order of `Meta.character` (format.zig).
+pub const AXES = format.CHARACTER_AXES;
+
+pub const ModSource = enum { none, level, centroid };
+
+pub const Character = struct {
+    brightness: f64,
+    warmth: f64,
+    movement: f64,
+    richness: f64,
+    attack: f64,
+    centroid_hz: f64,
+    attack_ms: f64,
+    flatness: f64,
+    width: f64 = 0,
+    correlation: f64 = 1,
+    mod_rate: f64 = 0,
+    mod_rate_hz: f64 = 0,
+    mod_source: ModSource = .none,
+
+    pub fn axes(self: *const Character) [AXES.len]f64 {
+        return .{ self.brightness, self.warmth, self.movement, self.richness, self.attack };
+    }
+};
+
+pub const Error = error{ Silent, OutOfMemory };
+
+const FRAME = 2048;
+const HOP = 1024;
+/// The level is followed in 2 ms windows (the attack's resolution).
+const ENV_MS = 2.0;
+/// The modulation rate is searched up to this rate, and from two cycles in
+/// the held sound but not below MOD_LO_HZ; the axis spans MOD_LO_HZ to MOD_HI_HZ.
+const MOD_LO_HZ = 0.25;
+const MOD_HI_HZ = 20.0;
+/// The share of a curve's movement (beside its parabola) the best sine must
+/// explain: a pure sine explains 1, a curve of noise a few hundredths.
+const MOD_SHARE = 0.4;
+/// The spread (in the units of the movement scale) a curve needs before its
+/// rate counts: a tenth of 6 dB or of half an octave.
+const MOD_MIN_SPREAD = 0.1;
+
+fn clamp01(x: f64) f64 {
+    if (!std.math.isFinite(x)) return 0;
+    return std.math.clamp(x, 0.0, 1.0);
+}
+
+fn db(power: f64) f64 {
+    return 10.0 * std.math.log10(@max(power, 1e-30));
+}
+
+/// The character of a take. `release_frame` is where the last note was let
+/// go (the held sound is measured before it, or its decay when it falls
+/// silent earlier); the take's length when unknown.
+pub fn measure(allocator: std.mem.Allocator, left: []const f32, right: []const f32, rate: u32, release_frame: usize) Error!Character {
+    const n = left.len;
+
+    // The level of both channels (their power, so a wide sound is not
+    // measured thinner than it is) in 2 ms windows: onset, loudest, attack.
+    const win: usize = @max(1, @as(usize, @intFromFloat(@as(f64, @floatFromInt(rate)) * ENV_MS / 1000.0)));
+    const windows = n / win;
+    if (windows < 8) return error.Silent;
+    const env = try allocator.alloc(f64, windows);
+    defer allocator.free(env);
+    const smooth = try allocator.alloc(f64, windows);
+    defer allocator.free(smooth);
+    var peak: f64 = -300;
+    for (env, 0..) |*e, w| {
+        var p: f64 = 0;
+        for (left[w * win ..][0..win], right[w * win ..][0..win]) |l, r| p += 0.5 * (@as(f64, l) * l + @as(f64, r) * r);
+        e.* = db(p / @as(f64, @floatFromInt(win)));
+        peak = @max(peak, e.*);
+    }
+    if (peak < -90) return error.Silent;
+    var onset: usize = 0;
+    while (onset < windows and env[onset] < peak - 40) onset += 1;
+    // A 2 ms window holds a quarter period of 130 Hz: the level of a window
+    // is the largest of the five around it (centred, so the attack's end
+    // is not moved earlier).
+    for (smooth, 0..) |*sm, w| {
+        var top: f64 = env[w];
+        for (env[w -| 2..@min(windows, w + 3)]) |e| top = @max(top, e);
+        sm.* = top;
+    }
+    var reached = onset;
+    while (reached < windows and smooth[reached] < peak - 3) reached += 1;
+    // In steps of the windows; a tone at full level within its first window: 1 ms.
+    const attack_ms = @max(1.0, @as(f64, @floatFromInt(reached - onset)) * ENV_MS);
+
+    // The frames after the attack (50 ms on) up to the release, or to the
+    // end where the note is too short for three of them.
+    const release = @min(release_frame, n);
+    const from = @min(n, (reached + 25) * win);
+    var to = release;
+    if (to < from + FRAME + 2 * HOP) to = n;
+    if (to < from + FRAME) return error.Silent;
+    const count = (to - from - FRAME) / HOP + 1;
+
+    // First the level of each frame (Hann-weighted power), to keep only
+    // the sound: the spectrum from frames within 20 dB of the loudest, the
+    // movement from those within 30 dB (a decay into silence or a reverb
+    // tail is not what a sound is).
+    const frame_db = try allocator.alloc(f64, count);
+    defer allocator.free(frame_db);
+    var loudest: f64 = -300;
+    for (frame_db, 0..) |*fd, k| {
+        const at = from + k * HOP;
+        var p: f64 = 0;
+        for (0..FRAME) |i| {
+            const w = hann(i);
+            p += w * w * 0.5 * (@as(f64, left[at + i]) * left[at + i] + @as(f64, right[at + i]) * right[at + i]);
+        }
+        fd.* = db(p);
+        loudest = @max(loudest, fd.*);
+    }
+
+    const re = try allocator.alloc(f64, FRAME);
+    defer allocator.free(re);
+    const im = try allocator.alloc(f64, FRAME);
+    defer allocator.free(im);
+    const power = try allocator.alloc(f64, FRAME / 2 + 1);
+    defer allocator.free(power);
+    const mean = try allocator.alloc(f64, FRAME / 2 + 1);
+    defer allocator.free(mean);
+    @memset(mean, 0);
+    var centroids: std.ArrayList(f64) = .empty;
+    defer centroids.deinit(allocator);
+    var levels: std.ArrayList(f64) = .empty;
+    defer levels.deinit(allocator);
+
+    const bin_hz = @as(f64, @floatFromInt(rate)) / FRAME;
+    // From the first bin above 20 Hz: the fundamental of C1 (32.7 Hz) is in.
+    const lo_bin: usize = @max(1, @as(usize, @intFromFloat(@ceil(20.0 / bin_hz))));
+    const hi_bin: usize = @min(FRAME / 2, @as(usize, @intFromFloat(16000.0 / bin_hz)));
+    var spectral_frames: usize = 0;
+    // The centroid of every frame in time order, for the modulation rate
+    // (NaN where a frame is too quiet; filled from its neighbour below).
+    const centroid_curve = try allocator.alloc(f64, count);
+    defer allocator.free(centroid_curve);
+    @memset(centroid_curve, std.math.nan(f64));
+    // The covariance of left and right over the held sound (the width),
+    // over the first hop of each frame so no sample counts twice.
+    var cov_ll: f64 = 0;
+    var cov_rr: f64 = 0;
+    var cov_lr: f64 = 0;
+    for (frame_db, 0..) |fd, k| {
+        if (fd < loudest - 30) continue;
+        const at = from + k * HOP;
+        @memset(power, 0);
+        for ([_][]const f32{ left, right }) |channel| {
+            for (0..FRAME) |i| {
+                re[i] = channel[at + i] * hann(i);
+                im[i] = 0;
+            }
+            check.fft(re, im);
+            for (lo_bin..hi_bin) |b| power[b] += 0.5 * (re[b] * re[b] + im[b] * im[b]);
+        }
+        var sum: f64 = 0;
+        var weighted: f64 = 0;
+        for (lo_bin..hi_bin) |b| {
+            sum += power[b];
+            weighted += power[b] * @as(f64, @floatFromInt(b)) * bin_hz;
+        }
+        if (!(sum > 0)) continue;
+        try levels.append(allocator, db(sum));
+        try centroids.append(allocator, std.math.log2(@max(weighted / sum, 1.0)));
+        centroid_curve[k] = std.math.log2(@max(weighted / sum, 1.0));
+        if (fd >= loudest - 20) {
+            for (lo_bin..hi_bin) |b| mean[b] += power[b];
+            spectral_frames += 1;
+            for (left[at..][0..HOP], right[at..][0..HOP]) |l, r| {
+                cov_ll += @as(f64, l) * l;
+                cov_rr += @as(f64, r) * r;
+                cov_lr += @as(f64, l) * r;
+            }
+        }
+    }
+    if (spectral_frames == 0) return error.Silent;
+
+    // Brightness, warmth, richness, flatness of the mean spectrum.
+    var total: f64 = 0;
+    var weighted: f64 = 0;
+    var low: f64 = 0;
+    var mid_band: f64 = 0;
+    var high: f64 = 0;
+    var log_sum: f64 = 0;
+    const bins = hi_bin - lo_bin;
+    for (lo_bin..hi_bin) |b| {
+        const p = mean[b];
+        const f = @as(f64, @floatFromInt(b)) * bin_hz;
+        total += p;
+        weighted += p * f;
+        if (f < 500) low += p else if (f < 2000) mid_band += p else if (f < 10000) high += p;
+        log_sum += @log(@max(p, 1e-30));
+    }
+    if (!(total > 0)) return error.Silent;
+    const centroid = weighted / total;
+    var entropy: f64 = 0;
+    for (lo_bin..hi_bin) |b| {
+        const q = mean[b] / total;
+        if (q > 0) entropy -= q * @log(q);
+    }
+    const arith = total / @as(f64, @floatFromInt(bins));
+    const flatness = @exp(log_sum / @as(f64, @floatFromInt(bins))) / arith;
+
+    // Movement: how far the centroid and the level stray from their trend
+    // (a decay or a filter closing steadily is not movement; a wobble is).
+    var movement: f64 = 0;
+    if (centroids.items.len >= 3) {
+        const spread_oct = detrendedSpread(centroids.items);
+        const spread_db = detrendedSpread(levels.items);
+        movement = @max(spread_oct / 0.5, spread_db / 6.0);
+    }
+
+    // Width: the smaller over the larger eigenvalue of the covariance.
+    var width: f64 = 0;
+    var correlation: f64 = 1;
+    {
+        const half_trace = 0.5 * (cov_ll + cov_rr);
+        const disc = @sqrt(0.25 * (cov_ll - cov_rr) * (cov_ll - cov_rr) + cov_lr * cov_lr);
+        if (half_trace + disc > 0) width = @max(0.0, half_trace - disc) / (half_trace + disc);
+        if (cov_ll > 0 and cov_rr > 0) correlation = cov_lr / @sqrt(cov_ll * cov_rr) else correlation = 0;
+    }
+
+    // The modulation rate: of the level curve and of the centroid curve.
+    var mod = Periodic{};
+    var mod_source: ModSource = .none;
+    {
+        // The level: 40 ms Hann windows every 10 ms over the held sound,
+        // only as long as it stays within 30 dB of its loudest.
+        const lw: usize = @max(16, @as(usize, @intFromFloat(@as(f64, @floatFromInt(rate)) * 0.040)));
+        const lh: usize = @max(4, @as(usize, @intFromFloat(@as(f64, @floatFromInt(rate)) * 0.010)));
+        const lcount = if (to - from >= lw) (to - from - lw) / lh + 1 else 0;
+        const level_curve = try allocator.alloc(f64, lcount);
+        defer allocator.free(level_curve);
+        var level_top: f64 = -300;
+        for (level_curve, 0..) |*lc, k| {
+            const at = from + k * lh;
+            var p: f64 = 0;
+            for (0..lw) |i| {
+                const w = 0.5 - 0.5 * @cos(2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(lw)));
+                p += w * w * 0.5 * (@as(f64, left[at + i]) * left[at + i] + @as(f64, right[at + i]) * right[at + i]);
+            }
+            lc.* = db(p);
+            level_top = @max(level_top, lc.*);
+        }
+        var level_len: usize = lcount;
+        while (level_len > 0 and level_curve[level_len - 1] < level_top - 30) level_len -= 1;
+        const frame_rate_level = @as(f64, @floatFromInt(rate)) / @as(f64, @floatFromInt(lh));
+        const by_level = try periodic(allocator, level_curve[0..level_len], frame_rate_level, 6.0);
+
+        // The centroid: the frames, a quiet one taking its neighbour's value.
+        var first_valid: ?f64 = null;
+        for (centroid_curve) |c| {
+            if (!std.math.isNan(c)) {
+                first_valid = c;
+                break;
+            }
+        }
+        var by_centroid = Periodic{};
+        if (first_valid) |fv| {
+            var last = fv;
+            var centroid_len: usize = 0;
+            for (centroid_curve, 0..) |*c, k| {
+                if (std.math.isNan(c.*)) c.* = last else {
+                    last = c.*;
+                    centroid_len = k + 1;
+                }
+            }
+            const frame_rate_centroid = @as(f64, @floatFromInt(rate)) / HOP;
+            by_centroid = try periodic(allocator, centroid_curve[0..centroid_len], frame_rate_centroid, 0.5);
+        }
+        if (by_level.counts() and (!by_centroid.counts() or by_level.spread >= by_centroid.spread)) {
+            mod = by_level;
+            mod_source = .level;
+        } else if (by_centroid.counts()) {
+            mod = by_centroid;
+            mod_source = .centroid;
+        }
+    }
+
+    return .{
+        .width = clamp01(width),
+        .correlation = std.math.clamp(correlation, -1.0, 1.0),
+        .mod_rate = if (mod_source == .none) 0 else clamp01(std.math.log2(mod.hz / MOD_LO_HZ) / std.math.log2(MOD_HI_HZ / MOD_LO_HZ)),
+        .mod_rate_hz = if (mod_source == .none) 0 else mod.hz,
+        .mod_source = mod_source,
+        .brightness = clamp01(std.math.log2(@max(centroid, 1.0) / 150.0) / std.math.log2(6000.0 / 150.0)),
+        .warmth = clamp01((db(low + 0.5 * mid_band) - db(high)) / 50.0),
+        .movement = clamp01(movement),
+        .richness = clamp01(entropy / @log(@as(f64, @floatFromInt(bins)))),
+        .attack = clamp01(1.0 - std.math.log10(attack_ms / 5.0) / std.math.log10(2000.0 / 5.0)),
+        .centroid_hz = centroid,
+        .attack_ms = attack_ms,
+        .flatness = clamp01(flatness),
+    };
+}
+
+fn hann(i: usize) f64 {
+    return 0.5 - 0.5 * @cos(2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / FRAME);
+}
+
+/// The periodic part of a curve: the rate of its periodogram peak, the
+/// share of the curve's variance at it, and how far the curve strays from
+/// its quadratic trend in units of `scale` (6 dB or half an octave).
+const Periodic = struct {
+    hz: f64 = 0,
+    share: f64 = 0,
+    spread: f64 = 0,
+
+    fn counts(self: Periodic) bool {
+        return self.hz > 0 and self.share >= MOD_SHARE and self.spread >= MOD_MIN_SPREAD;
+    }
+};
+
+fn periodic(allocator: std.mem.Allocator, ys: []const f64, frame_rate: f64, scale: f64) !Periodic {
+    const n = ys.len;
+    if (n < 8) return .{};
+    const duration = @as(f64, @floatFromInt(n)) / frame_rate;
+    const lo = @max(MOD_LO_HZ, 2.0 / duration);
+    const hi = @min(MOD_HI_HZ, 0.45 * frame_rate);
+    if (!(hi > lo)) return .{};
+    // The residual from the least-squares parabola (a decay, a swell, a
+    // filter closing on a curve are trends, not modulation).
+    const r = try allocator.alloc(f64, n);
+    defer allocator.free(r);
+    quadraticResidual(ys, r);
+    var rss: f64 = 0;
+    for (r) |v| rss += v * v;
+    if (!(rss > 1e-24)) return .{};
+    // At each rate, parabola and sine fitted together by least squares:
+    // the share is the part of the residual the sine explains (a pure sine
+    // on any trend: 1), with no bias from a window or from the trend taken
+    // away first. A step of a tenth of the resolution 1 / duration, the
+    // peak refined by a parabola through its neighbours.
+    const step = @max(0.002, 0.1 / duration);
+    const steps: usize = @intFromFloat(@floor((hi - lo) / step) + 1);
+    var best: f64 = -1;
+    var best_k: usize = 0;
+    var shares: [3]f64 = .{ 0, 0, 0 };
+    var prev: f64 = 0;
+    for (0..steps) |k| {
+        const f = lo + @as(f64, @floatFromInt(k)) * step;
+        const sh = explained(r, frame_rate, f) / rss;
+        if (sh > best) {
+            best = sh;
+            best_k = k;
+            shares = .{ prev, sh, -1 };
+        } else if (k == best_k + 1) shares[2] = sh;
+        prev = sh;
+    }
+    var hz = lo + @as(f64, @floatFromInt(best_k)) * step;
+    if (best_k > 0 and shares[2] >= 0) {
+        const den = shares[0] - 2 * shares[1] + shares[2];
+        if (den < 0) hz += step * 0.5 * (shares[0] - shares[2]) / den;
+    }
+    return .{
+        .hz = hz,
+        .share = @max(best, explained(r, frame_rate, hz) / rss),
+        .spread = @sqrt(rss / @as(f64, @floatFromInt(n))) / scale,
+    };
+}
+
+/// How much of the residual `r` a sine of `f` Hz explains beside a
+/// parabola: r'r minus the residual sum of squares of the joint fit of
+/// [1, x, x^2, sin, cos] (x from -1 to 1 over the curve).
+fn explained(r: []const f64, frame_rate: f64, f: f64) f64 {
+    const n = r.len;
+    const half = 0.5 * @as(f64, @floatFromInt(n - 1));
+    var g = [_][6]f64{[_]f64{0} ** 6} ** 5; // the normal equations, r in column 5
+    const w = 2.0 * std.math.pi * f / frame_rate;
+    for (r, 0..) |y, i| {
+        const x = (@as(f64, @floatFromInt(i)) - half) / half;
+        const a = w * @as(f64, @floatFromInt(i));
+        const b = [5]f64{ 1, x, x * x, @sin(a), @cos(a) };
+        for (0..5) |row| {
+            for (0..5) |col| g[row][col] += b[row] * b[col];
+            g[row][5] += b[row] * y;
+        }
+    }
+    // Gaussian elimination with partial pivoting; the fitted part is beta'B'r.
+    const rhs = [5]f64{ g[0][5], g[1][5], g[2][5], g[3][5], g[4][5] };
+    for (0..5) |col| {
+        var pivot = col;
+        for (col + 1..5) |row| {
+            if (@abs(g[row][col]) > @abs(g[pivot][col])) pivot = row;
+        }
+        if (@abs(g[pivot][col]) < 1e-12) return 0;
+        const tmp = g[col];
+        g[col] = g[pivot];
+        g[pivot] = tmp;
+        for (col + 1..5) |row| {
+            const m = g[row][col] / g[col][col];
+            for (col..6) |c| g[row][c] -= m * g[col][c];
+        }
+    }
+    var beta = [_]f64{0} ** 5;
+    var row: usize = 5;
+    while (row > 0) {
+        row -= 1;
+        var v = g[row][5];
+        for (row + 1..5) |c| v -= g[row][c] * beta[c];
+        beta[row] = v / g[row][row];
+    }
+    var fitted: f64 = 0;
+    for (beta, rhs) |b, t| fitted += b * t;
+    return @max(0.0, fitted);
+}
+
+/// The residual of `ys` from its least-squares parabola, into `out`.
+fn quadraticResidual(ys: []const f64, out: []f64) void {
+    // On x in [-1, 1] for a well-conditioned system.
+    const n = ys.len;
+    const half = 0.5 * @as(f64, @floatFromInt(n - 1));
+    var s = [_]f64{0} ** 5;
+    var t = [_]f64{0} ** 3;
+    for (ys, 0..) |y, i| {
+        const x = if (half > 0) (@as(f64, @floatFromInt(i)) - half) / half else 0;
+        var xp: f64 = 1;
+        for (0..5) |p| {
+            s[p] += xp;
+            if (p < 3) t[p] += xp * y;
+            xp *= x;
+        }
+    }
+    // Normal equations [[s0 s1 s2] [s1 s2 s3] [s2 s3 s4]] c = t, by Cramer.
+    const m = [3][3]f64{ .{ s[0], s[1], s[2] }, .{ s[1], s[2], s[3] }, .{ s[2], s[3], s[4] } };
+    const d = det3(m);
+    var c = [_]f64{ 0, 0, 0 };
+    if (d != 0) {
+        for (0..3) |col| {
+            var mc = m;
+            for (0..3) |row| mc[row][col] = t[row];
+            c[col] = det3(mc) / d;
+        }
+    } else c[0] = t[0] / @as(f64, @floatFromInt(n));
+    for (ys, out, 0..) |y, *o, i| {
+        const x = if (half > 0) (@as(f64, @floatFromInt(i)) - half) / half else 0;
+        o.* = y - (c[0] + c[1] * x + c[2] * x * x);
+    }
+}
+
+fn det3(m: [3][3]f64) f64 {
+    return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+        m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+        m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+}
+
+/// The spread of the values around their least-squares line.
+fn detrendedSpread(ys: []const f64) f64 {
+    const n: f64 = @floatFromInt(ys.len);
+    var sx: f64 = 0;
+    var sy: f64 = 0;
+    var sxx: f64 = 0;
+    var sxy: f64 = 0;
+    for (ys, 0..) |y, i| {
+        const x: f64 = @floatFromInt(i);
+        sx += x;
+        sy += y;
+        sxx += x * x;
+        sxy += x * y;
+    }
+    const denom = n * sxx - sx * sx;
+    const slope = if (denom != 0) (n * sxy - sx * sy) / denom else 0;
+    const offset = (sy - slope * sx) / n;
+    var v: f64 = 0;
+    for (ys, 0..) |y, i| {
+        const r = y - (offset + slope * @as(f64, @floatFromInt(i)));
+        v += r * r;
+    }
+    return @sqrt(v / n);
+}
+
+/// Tags of the vocabulary the character speaks for (#201), at most `out.len`.
+pub fn suggestTags(c: *const Character, out: [][]const u8) []const []const u8 {
+    var n: usize = 0;
+    const Rule = struct { tag: []const u8, holds: bool };
+    const rules = [_]Rule{
+        .{ .tag = "bright", .holds = c.brightness > 0.7 },
+        .{ .tag = "dark", .holds = c.brightness < 0.25 },
+        .{ .tag = "warm", .holds = c.warmth > 0.6 and c.brightness < 0.6 },
+        .{ .tag = "thin", .holds = c.warmth < 0.15 and c.flatness < 0.5 },
+        .{ .tag = "noisy", .holds = c.flatness > 0.5 },
+        .{ .tag = "evolving", .holds = c.movement > 0.5 },
+        .{ .tag = "static", .holds = c.movement < 0.1 },
+        .{ .tag = "percussive", .holds = c.attack > 0.85 },
+        .{ .tag = "swell", .holds = c.attack < 0.3 },
+        .{ .tag = "wide", .holds = c.width > 0.5 },
+        .{ .tag = "pulsing", .holds = c.mod_source == .level and c.mod_rate_hz >= 1.0 },
+        .{ .tag = "wobble", .holds = c.mod_source == .centroid },
+    };
+    for (rules) |r| {
+        if (!r.holds or n == out.len) continue;
+        std.debug.assert(taxonomy.facetOf(r.tag) != null);
+        out[n] = r.tag;
+        n += 1;
+    }
+    return out[0..n];
+}
+
+// ── Tests ────────────────────────────────────────────────────────────
+
+const testing = std.testing;
+const RATE: u32 = 44100;
+
+fn render(comptime f: fn (t: f64, i: usize) f64, seconds: f64) ![]f32 {
+    const n: usize = @intFromFloat(seconds * RATE);
+    const out = try testing.allocator.alloc(f32, n);
+    for (out, 0..) |*v, i| v.* = @floatCast(f(@as(f64, @floatFromInt(i)) / RATE, i));
+    return out;
+}
+
+fn sine220(t: f64, _: usize) f64 {
+    return 0.3 * @sin(2 * std.math.pi * 220 * t);
+}
+
+fn saw220(t: f64, _: usize) f64 {
+    // Band-limited: the partials below 18 kHz, 1/k each.
+    var v: f64 = 0;
+    var k: f64 = 1;
+    while (k * 220 < 18000) : (k += 1) v += @sin(2 * std.math.pi * 220 * k * t) / k;
+    return 0.15 * v;
+}
+
+var noise_state = std.Random.DefaultPrng.init(42);
+fn noise(_: f64, _: usize) f64 {
+    return 0.2 * (noise_state.random().float(f64) * 2 - 1);
+}
+
+fn swellSine(t: f64, _: usize) f64 {
+    return @min(t / 1.2, 1.0) * 0.3 * @sin(2 * std.math.pi * 220 * t);
+}
+
+var sweep_phase: f64 = 0;
+fn sweptSine(t: f64, _: usize) f64 {
+    // The pitch swings between 220 Hz and 880 Hz once in two seconds; the
+    // phase is the running sum of the frequency (render calls in order).
+    const f = 220.0 * std.math.pow(f64, 2.0, 1.0 + @sin(std.math.pi * t));
+    sweep_phase += f / RATE;
+    return 0.3 * @sin(2 * std.math.pi * sweep_phase);
+}
+
+fn measureOf(x: []const f32) !Character {
+    return measure(testing.allocator, x, x, RATE, x.len);
+}
+
+test "character: a sine is dark, warm, poor and static; a saw brighter and richer; noise bright, cold and flat (#201)" {
+    const s = try render(sine220, 2);
+    defer testing.allocator.free(s);
+    const w = try render(saw220, 2);
+    defer testing.allocator.free(w);
+    const z = try render(noise, 2);
+    defer testing.allocator.free(z);
+    const cs = try measureOf(s);
+    const cw = try measureOf(w);
+    const cz = try measureOf(z);
+    std.debug.print("\n[#201] sine  b {d:.2} w {d:.2} m {d:.2} r {d:.2} a {d:.2} c {d:.0} Hz f {d:.3}\n", .{ cs.brightness, cs.warmth, cs.movement, cs.richness, cs.attack, cs.centroid_hz, cs.flatness });
+    std.debug.print("[#201] saw   b {d:.2} w {d:.2} m {d:.2} r {d:.2} a {d:.2} c {d:.0} Hz f {d:.3}\n", .{ cw.brightness, cw.warmth, cw.movement, cw.richness, cw.attack, cw.centroid_hz, cw.flatness });
+    std.debug.print("[#201] noise b {d:.2} w {d:.2} m {d:.2} r {d:.2} a {d:.2} c {d:.0} Hz f {d:.3}\n", .{ cz.brightness, cz.warmth, cz.movement, cz.richness, cz.attack, cz.centroid_hz, cz.flatness });
+    try testing.expectApproxEqAbs(@as(f64, 220), cs.centroid_hz, 10);
+    try testing.expect(cs.brightness < 0.25);
+    try testing.expect(cs.warmth > 0.9);
+    try testing.expect(cs.movement < 0.1);
+    try testing.expect(cs.flatness < 0.1);
+    try testing.expect(cw.brightness > cs.brightness + 0.2);
+    try testing.expect(cw.richness > cs.richness + 0.1);
+    try testing.expect(cz.brightness > 0.75);
+    try testing.expect(cz.warmth < 0.05);
+    try testing.expect(cz.flatness > 0.5);
+    try testing.expect(cz.richness > cw.richness);
+    // A tone that begins at once: a sharp attack.
+    try testing.expect(cs.attack > 0.9);
+
+    var tags_buf: [12][]const u8 = undefined;
+    const sine_tags = suggestTags(&cs, &tags_buf);
+    try testing.expect(contains(sine_tags, "dark") and contains(sine_tags, "warm") and contains(sine_tags, "static"));
+    const noise_tags = suggestTags(&cz, &tags_buf);
+    try testing.expect(contains(noise_tags, "bright") and contains(noise_tags, "noisy"));
+}
+
+fn contains(list: []const []const u8, tag: []const u8) bool {
+    for (list) |t| {
+        if (std.mem.eql(u8, t, tag)) return true;
+    }
+    return false;
+}
+
+fn pluck220(t: f64, _: usize) f64 {
+    // Struck and let ring away, no sustain: decays 60 dB in a second.
+    return 0.4 * @exp(-6.9 * t) * @sin(2 * std.math.pi * 220 * t);
+}
+
+fn tremolo220(t: f64, _: usize) f64 {
+    // A level wobbling 12 dB at 4 Hz.
+    const g = std.math.pow(f64, 10.0, (-6.0 + 6.0 * @sin(2 * std.math.pi * 4 * t)) / 20.0);
+    return 0.3 * g * @sin(2 * std.math.pi * 220 * t);
+}
+
+test "character: a pluck that decays to nothing is measured, and its decay is not movement; a tremolo is (#201)" {
+    const p = try render(pluck220, 2);
+    defer testing.allocator.free(p);
+    // As a take: the key let go at 1.5 s, long after the sound is gone.
+    const cp = try measure(testing.allocator, p, p, RATE, RATE * 3 / 2);
+    try testing.expectApproxEqAbs(@as(f64, 220), cp.centroid_hz, 15);
+    try testing.expect(cp.movement < 0.15);
+    try testing.expect(cp.attack > 0.9);
+    var tags_buf: [12][]const u8 = undefined;
+    try testing.expect(!contains(suggestTags(&cp, &tags_buf), "evolving"));
+    const w = try render(tremolo220, 3);
+    defer testing.allocator.free(w);
+    const cw = try measureOf(w);
+    std.debug.print("\n[#201] pluck movement {d:.2}, tremolo movement {d:.2}\n", .{ cp.movement, cw.movement });
+    try testing.expect(cw.movement > 0.5);
+}
+
+test "character: a swell has a slow attack; a sweep moves; silence has no character (#201)" {
+    const s = try render(swellSine, 3);
+    defer testing.allocator.free(s);
+    const cs = try measureOf(s);
+    // A linear ramp over 1.2 s is 3 dB below its end at 0.707 of it (0.85 s),
+    // counted from the onset at -40 dB (0.012 s).
+    try testing.expect(cs.attack_ms > 780 and cs.attack_ms < 900);
+    try testing.expect(cs.attack < 0.3);
+    var tags_buf: [12][]const u8 = undefined;
+    try testing.expect(contains(suggestTags(&cs, &tags_buf), "swell"));
+
+    const m = try render(sweptSine, 4);
+    defer testing.allocator.free(m);
+    const cm = try measureOf(m);
+    std.debug.print("\n[#201] sweep movement {d:.2}\n", .{cm.movement});
+    try testing.expect(cm.movement > 0.5);
+
+    const z = try testing.allocator.alloc(f32, RATE);
+    defer testing.allocator.free(z);
+    @memset(z, 0);
+    try testing.expectError(error.Silent, measureOf(z));
+}
+
+// ── Width and modulation rate (#202, the bank gate) ─────────────────
+
+var stereo_a = std.Random.DefaultPrng.init(7);
+var stereo_b = std.Random.DefaultPrng.init(8);
+
+fn stereoNoise(left: []f32, right: []f32, r: f64) void {
+    // Left a, right r * a + sqrt(1 - r^2) * b: equal level, correlation r.
+    for (left, right) |*l, *rt| {
+        const a = stereo_a.random().floatNorm(f64) * 0.1;
+        const b = stereo_b.random().floatNorm(f64) * 0.1;
+        l.* = @floatCast(a);
+        rt.* = @floatCast(r * a + @sqrt(1 - r * r) * b);
+    }
+}
+
+test "character: width is 0 for one source anywhere in the panorama, 1 for independent channels, (1 - r) / (1 + r) between (#202)" {
+    const n = RATE * 5 / 2;
+    const l = try testing.allocator.alloc(f32, n);
+    defer testing.allocator.free(l);
+    const r = try testing.allocator.alloc(f32, n);
+    defer testing.allocator.free(r);
+    const w = try render(saw220, 2.5);
+    defer testing.allocator.free(w);
+
+    const mono = try measure(testing.allocator, w, w, RATE, n);
+    @memset(r, 0);
+    const panned = try measure(testing.allocator, w, r, RATE, n);
+    for (r, w) |*x, y| x.* = -0.5 * y;
+    const inverted = try measure(testing.allocator, w, r, RATE, n);
+    stereoNoise(l, r, 0);
+    const independent = try measure(testing.allocator, l, r, RATE, n);
+    stereoNoise(l, r, 0.5);
+    const half = try measure(testing.allocator, l, r, RATE, n);
+    stereoNoise(l, r, 0.9);
+    const close = try measure(testing.allocator, l, r, RATE, n);
+    std.debug.print("\n[#202] width: mono {d:.4} (r {d:.3}), panned hard {d:.4}, one side inverted {d:.4} (r {d:.3}), independent {d:.3} (r {d:.3}), r 0.5 {d:.3}, r 0.9 {d:.3}\n", .{ mono.width, mono.correlation, panned.width, inverted.width, inverted.correlation, independent.width, independent.correlation, half.width, close.width });
+    try testing.expect(mono.width < 0.001 and mono.correlation > 0.999);
+    try testing.expect(panned.width < 0.001);
+    try testing.expect(inverted.width < 0.001 and inverted.correlation < -0.999);
+    try testing.expect(independent.width > 0.97);
+    try testing.expectApproxEqAbs(@as(f64, 1.0 / 3.0), half.width, 0.02);
+    try testing.expectApproxEqAbs(@as(f64, 0.1 / 1.9), close.width, 0.01);
+    var tags_buf: [12][]const u8 = undefined;
+    try testing.expect(contains(suggestTags(&independent, &tags_buf), "wide"));
+    try testing.expect(!contains(suggestTags(&mono, &tags_buf), "wide"));
+}
+
+var tremolo_hz: f64 = 0;
+fn tremoloAt(t: f64, _: usize) f64 {
+    // 220 Hz, its level wobbling 6 dB either way at tremolo_hz.
+    const g = std.math.pow(f64, 10.0, (-6.0 + 6.0 * @sin(2 * std.math.pi * tremolo_hz * t)) / 20.0);
+    return 0.3 * g * @sin(2 * std.math.pi * 220 * t);
+}
+
+var cutoff_curve: *const fn (t: f64) f64 = undefined;
+fn filteredSaw(t: f64, _: usize) f64 {
+    // A saw of 220 Hz through a one-pole low-pass whose cutoff follows
+    // cutoff_curve: partial k is weighted 1 / sqrt(1 + (k f / fc)^2).
+    const fc = cutoff_curve(t);
+    var v: f64 = 0;
+    var k: f64 = 1;
+    while (k * 220 < 12000) : (k += 1) {
+        const x = k * 220 / fc;
+        v += @sin(2 * std.math.pi * 220 * k * t) / k / @sqrt(1 + x * x);
+    }
+    return 0.2 * v;
+}
+
+fn wobble3(t: f64) f64 {
+    return 600.0 * std.math.pow(f64, 2.0, 1.5 + 1.5 * @sin(2 * std.math.pi * 3 * t));
+}
+
+fn closing(t: f64) f64 {
+    return 150.0 + 8000.0 * @exp(-t / 0.7);
+}
+
+var random_level_state = std.Random.DefaultPrng.init(99);
+var random_level: f64 = 0;
+fn randomLevel(t: f64, _: usize) f64 {
+    // The level follows noise low-passed at about 10 Hz: it moves, not periodically.
+    const target = random_level_state.random().floatNorm(f64) * 200.0;
+    random_level += (target - random_level) * (2 * std.math.pi * 10.0 / @as(f64, RATE));
+    const g = std.math.pow(f64, 10.0, std.math.clamp(random_level, -12.0, 12.0) / 20.0);
+    return 0.1 * g * @sin(2 * std.math.pi * 220 * t);
+}
+
+test "character: the rate of a tremolo and of a filter wobble is measured within 3 %; a decay, a closing filter, a steady tone and a random level have none (#202)" {
+    for ([_]f64{ 0.8, 3.0, 7.0, 15.0 }) |hz| {
+        tremolo_hz = hz;
+        const x = try render(tremoloAt, 3);
+        defer testing.allocator.free(x);
+        const c = try measureOf(x);
+        std.debug.print("\n[#202] tremolo {d:.1} Hz: measured {d:.3} Hz ({s}), axis {d:.3}", .{ hz, c.mod_rate_hz, @tagName(c.mod_source), c.mod_rate });
+        try testing.expectEqual(ModSource.level, c.mod_source);
+        try testing.expectApproxEqRel(hz, c.mod_rate_hz, 0.03);
+        try testing.expectApproxEqAbs(std.math.log2(hz / MOD_LO_HZ) / std.math.log2(MOD_HI_HZ / MOD_LO_HZ), c.mod_rate, 0.01);
+    }
+    {
+        cutoff_curve = wobble3;
+        const x = try render(filteredSaw, 3);
+        defer testing.allocator.free(x);
+        const c = try measureOf(x);
+        std.debug.print("\n[#202] filter wobble 3 Hz: measured {d:.3} Hz ({s}), movement {d:.2}", .{ c.mod_rate_hz, @tagName(c.mod_source), c.movement });
+        try testing.expectEqual(ModSource.centroid, c.mod_source);
+        try testing.expectApproxEqRel(@as(f64, 3.0), c.mod_rate_hz, 0.03);
+        var tags_buf: [12][]const u8 = undefined;
+        try testing.expect(contains(suggestTags(&c, &tags_buf), "wobble"));
+    }
+    {
+        cutoff_curve = closing;
+        const x = try render(filteredSaw, 3);
+        defer testing.allocator.free(x);
+        const c = try measureOf(x);
+        std.debug.print("\n[#202] filter closing: {d:.3} Hz ({s}), movement {d:.2}", .{ c.mod_rate_hz, @tagName(c.mod_source), c.movement });
+        try testing.expectEqual(ModSource.none, c.mod_source);
+        try testing.expectEqual(@as(f64, 0), c.mod_rate);
+    }
+    {
+        const x = try render(saw220, 3);
+        defer testing.allocator.free(x);
+        const c = try measureOf(x);
+        const p = try render(pluck220, 2);
+        defer testing.allocator.free(p);
+        const cp = try measure(testing.allocator, p, p, RATE, RATE * 3 / 2);
+        const z = try render(randomLevel, 3);
+        defer testing.allocator.free(z);
+        const cz = try measureOf(z);
+        std.debug.print("\n[#202] steady saw {s}, pluck {s}, random level {s} (movement {d:.2})\n", .{ @tagName(c.mod_source), @tagName(cp.mod_source), @tagName(cz.mod_source), cz.movement });
+        try testing.expectEqual(ModSource.none, c.mod_source);
+        try testing.expectEqual(ModSource.none, cp.mod_source);
+        try testing.expect(cz.movement > 0.3);
+        try testing.expectEqual(ModSource.none, cz.mod_source);
+    }
+}

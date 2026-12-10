@@ -1,0 +1,165 @@
+//! A preset played without a sound card (#189): a fresh engine takes the
+//! preset whole and plays a phrase fit for its category, block by block,
+//! as fast as the machine runs. Each take starts from a new engine, so the
+//! same preset and phrase give the same samples on every run (the check
+//! and the comparison with a reference rely on it).
+//!
+//! The scenes morph as the standalone's workers would make them: once a
+//! block, on this thread. Not for the audio thread: it allocates an engine.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const param = @import("../engine/param.zig");
+const engine_zig = @import("../engine/engine.zig");
+const format = @import("format.zig");
+const error_queue_mod = @import("../platform/error_queue.zig");
+const taxonomy = @import("taxonomy.zig");
+
+const Engine = engine_zig.Engine;
+pub const BLOCK = engine_zig.BLOCK_SIZE;
+pub const RATE: u32 = 44100;
+
+pub const Phrase = enum {
+    /// One note, C3.
+    note,
+    /// A held four-note chord, then its release.
+    chord,
+    /// Four notes from C2 down to G1, short and long.
+    bass,
+    /// A line from C4, notes joined.
+    lead,
+    /// Eight short notes up and down, a broken chord.
+    arp,
+    /// One key struck three times.
+    hit,
+    /// A chord held five seconds, four to ring out.
+    long,
+    /// One note C3 held 2.5 s: what the character of every preset is
+    /// measured on (#201), the same for every category so they compare.
+    held,
+
+    pub fn forCategory(category: []const u8) Phrase {
+        const map = [_]struct { []const u8, Phrase }{
+            .{ "bass", .bass }, .{ "lead", .lead },    .{ "brass", .lead },   .{ "vocal", .lead },
+            .{ "pad", .long },  .{ "strings", .long }, .{ "texture", .long }, .{ "ambient", .long },
+            .{ "fx", .long },   .{ "chord", .chord },  .{ "organ", .chord },  .{ "keys", .arp },
+            .{ "pluck", .arp }, .{ "bell", .arp },     .{ "arp", .arp },      .{ "percussion", .hit },
+        };
+        for (map) |m| {
+            if (std.mem.eql(u8, m[0], category)) return m[1];
+        }
+        return .note;
+    }
+};
+
+pub const Note = struct { key: u7, on_s: f64, off_s: f64 };
+
+pub const Score = struct {
+    notes: []const Note,
+    /// Seconds of the whole take: the notes and their ringing out.
+    length_s: f64,
+};
+
+pub fn scoreOf(phrase: Phrase) Score {
+    return switch (phrase) {
+        .note => .{ .notes = &.{.{ .key = 48, .on_s = 0.1, .off_s = 1.6 }}, .length_s = 3.5 },
+        .chord => .{ .notes = &.{
+            .{ .key = 48, .on_s = 0.1, .off_s = 2.6 }, .{ .key = 52, .on_s = 0.1, .off_s = 2.6 },
+            .{ .key = 55, .on_s = 0.1, .off_s = 2.6 }, .{ .key = 59, .on_s = 0.1, .off_s = 2.6 },
+        }, .length_s = 5.0 },
+        .bass => .{ .notes = &.{
+            .{ .key = 36, .on_s = 0.1, .off_s = 0.55 }, .{ .key = 36, .on_s = 0.6, .off_s = 0.85 },
+            .{ .key = 43, .on_s = 0.9, .off_s = 1.35 }, .{ .key = 31, .on_s = 1.4, .off_s = 2.4 },
+        }, .length_s = 4.0 },
+        .lead => .{ .notes = &.{
+            .{ .key = 60, .on_s = 0.1, .off_s = 0.62 }, .{ .key = 62, .on_s = 0.6, .off_s = 1.12 },
+            .{ .key = 64, .on_s = 1.1, .off_s = 1.62 }, .{ .key = 67, .on_s = 1.6, .off_s = 2.6 },
+        }, .length_s = 4.5 },
+        .arp => .{ .notes = &.{
+            .{ .key = 48, .on_s = 0.100, .off_s = 0.200 }, .{ .key = 52, .on_s = 0.225, .off_s = 0.325 },
+            .{ .key = 55, .on_s = 0.350, .off_s = 0.450 }, .{ .key = 60, .on_s = 0.475, .off_s = 0.575 },
+            .{ .key = 64, .on_s = 0.600, .off_s = 0.700 }, .{ .key = 67, .on_s = 0.725, .off_s = 0.825 },
+            .{ .key = 72, .on_s = 0.850, .off_s = 0.950 }, .{ .key = 67, .on_s = 0.975, .off_s = 1.075 },
+        }, .length_s = 3.5 },
+        .hit => .{ .notes = &.{
+            .{ .key = 48, .on_s = 0.1, .off_s = 0.2 }, .{ .key = 48, .on_s = 0.6, .off_s = 0.7 },
+            .{ .key = 48, .on_s = 1.1, .off_s = 1.2 },
+        }, .length_s = 2.5 },
+        .held => .{ .notes = &.{.{ .key = 48, .on_s = 0.1, .off_s = 2.6 }}, .length_s = 4.0 },
+        .long => .{ .notes = &.{
+            .{ .key = 48, .on_s = 0.1, .off_s = 5.0 }, .{ .key = 55, .on_s = 0.1, .off_s = 5.0 },
+            .{ .key = 60, .on_s = 0.1, .off_s = 5.0 }, .{ .key = 64, .on_s = 0.1, .off_s = 5.0 },
+        }, .length_s = 9.0 },
+    };
+}
+
+pub const VELOCITY: u7 = 100;
+
+pub const Take = struct {
+    left: []f32,
+    right: []f32,
+    rate: u32 = RATE,
+    /// The frame the last note was let go at.
+    release_frame: usize,
+    /// Samples the engine found to be no number and set to zero.
+    sanitized: u64 = 0,
+
+    pub fn deinit(self: *Take, allocator: std.mem.Allocator) void {
+        allocator.free(self.left);
+        allocator.free(self.right);
+    }
+};
+
+/// The engine's tail (MSEG shapes, sequencer patterns) from the preset.
+fn readTail(eng: *Engine, bytes: []const u8) void {
+    const shapes = eng.mod_shapes.read_section(bytes);
+    _ = eng.seq_patterns.read_section(bytes[@min(shapes, bytes.len)..]);
+}
+
+fn frameOf(seconds: f64) usize {
+    return @intFromFloat(@round(seconds * @as(f64, RATE)));
+}
+
+/// The preset played: a new engine (from `allocator` in tests, pages
+/// otherwise), the score, the take.
+pub fn render(allocator: std.mem.Allocator, doc: *const format.Document, score: Score) !Take {
+    const eng = try Engine.create(allocator, @floatFromInt(RATE));
+    defer eng.destroy(allocator);
+    // What the engine sets to zero because it is no number, it says here.
+    var errors = error_queue_mod.ErrorQueue{};
+    eng.error_queue = &errors;
+    format.apply(doc, eng.layer_states(), eng.layer_scene_managers());
+    readTail(eng, doc.tail);
+
+    const frames = std.mem.alignForward(usize, frameOf(score.length_s), BLOCK);
+    var take = Take{
+        .left = try allocator.alloc(f32, frames),
+        .right = undefined,
+        .release_frame = 0,
+    };
+    errdefer allocator.free(take.left);
+    take.right = try allocator.alloc(f32, frames);
+    for (score.notes) |n| take.release_frame = @max(take.release_frame, frameOf(n.off_s));
+
+    const block_ms = 1000.0 * @as(f64, BLOCK) / @as(f64, RATE);
+    var at: usize = 0;
+    while (at < frames) : (at += BLOCK) {
+        // Note events fall on the block they start in.
+        for (score.notes) |n| {
+            const off = frameOf(n.off_s);
+            if (off >= at and off < at + BLOCK) eng.handle_midi_event(&[_]u8{ 0x80, n.key, 0 });
+        }
+        for (score.notes) |n| {
+            const on = frameOf(n.on_s);
+            if (on >= at and on < at + BLOCK) eng.handle_midi_event(&[_]u8{ 0x90, n.key, VELOCITY });
+        }
+        for (0..param.LAYER_COUNT) |layer| _ = eng.scenes_of(layer).tick_once(eng.layer_state(layer), block_ms);
+        const left = take.left[at..][0..BLOCK];
+        const right = take.right[at..][0..BLOCK];
+        eng.process(left, right, BLOCK);
+        while (errors.pop()) |entry| {
+            if (entry.code == .nan_detected) take.sanitized += entry.detail;
+        }
+    }
+    return take;
+}

@@ -1,0 +1,92 @@
+# =============================================================================
+# WorldSynth QA System v3 — Golden Patch Manifest
+# =============================================================================
+# Execution Plan: which Patch × Variant × Path combinations to execute.
+# =============================================================================
+
+version: "1.0"
+
+# ---------------------------------------------------------------------------
+# Path Policy
+# ---------------------------------------------------------------------------
+path_policy:
+  internal:
+    role: primary_semantic
+    description: "Digital engine capture — primary scoring source"
+  ui:
+    role: end_to_end_semantic
+    description: "Full UI round-trip — tests transport + rendering"
+  ur22:
+    role: analog_plausibility
+    description: "Analog loopback — confirms real audio output"
+
+# ---------------------------------------------------------------------------
+# File Naming Convention
+# ---------------------------------------------------------------------------
+file_naming:
+  pattern: "{patch_id}__{variant_id}__{path_id}__{render_role}"
+  optional_suffixes:
+    - "__{target_id}"     # filter type when iterating
+    - "__{take_index}"    # for repeat_policy runs > 1
+  extension: ".f32raw"
+  # NOTE: filter_type is NOT enforced in name — some patches have multiple
+  # target types or are topology-agnostic
+
+# ---------------------------------------------------------------------------
+# Engine Defaults (Known-Good state for HARD_RESET)
+# ---------------------------------------------------------------------------
+engine_defaults:
+  master_volume: 0.8        # param_id: 5
+  osc1_engine: 1            # saw (param_id: 10)
+  osc1_level: 1.0           # param_id: 13
+  osc1_detune: 0.0          # param_id: 11
+  osc1_octave: 0            # param_id: 12
+  osc2_level: 0.0           # param_id: 18
+  osc3_level: 0.0           # param_id: 23
+  osc3_engine: 1            # saw again after a patch's noise (param_id: 20)
+  sub_level: 0.0            # param_id: 27
+  sub_shape: 0              # param_id: 26
+  sub_octave: 0             # -1 octave (param_id: 194)
+  filter_type: 0            # SVF (param_id: 30)
+  filter_cutoff: 20000      # param_id: 31
+  filter_resonance: 0.0     # param_id: 32
+  filter_drive: 0.0         # param_id: 33
+  filter_morph: 0.0         # param_id: 39
+  filter_keytrack: 0.0      # param_id: 48
+  filter2_cutoff: 20000     # param_id: 45
+  filter2_resonance: 0.0    # param_id: 46
+  env_attack: 0.01          # param_id: 40
+  env_decay: 0.3            # param_id: 41
+  env_sustain: 1.0          # param_id: 42
+  env_release: 0.1          # param_id: 43
+  lfo_rate: 0.0             # param_id: 51
+  lfo_depth: 0.0            # param_id: 52
+  # FX all bypassed
+  fx_reverb_mix: 0.0        # param_id: 61
+  fx_delay_mix: 0.0         # param_id: 65
+  fx_distortion_mix: 0.0    # param_id: 72
+
+# ---------------------------------------------------------------------------
+# Pass Policy
+# ---------------------------------------------------------------------------
+pass_policy:
+  per_patch:
+    description: "All required tests of the patch must PASS"
+    rule: all_assertions_pass
+  per_gate:
+    description: "Gate aggregation follows tests_catalog rules"
+    rule: catalog_gate_aggregation
+
+# ---------------------------------------------------------------------------
+# Gates Activation (per Run Profile — defined in run_profiles.yaml)
+# ---------------------------------------------------------------------------
+gates_activation:
+  dev:
+    active_gates: [B, C, E]
+    required_gates: [C]
+  review:
+    active_gates: [A, B, C, D, E]
+    required_gates: [A, B, C, D, E]
+  release:
+    active_gates: [A, B, C, D, E, F]
+    required_gates: [A, B, C, D, E, F]

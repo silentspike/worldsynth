@@ -1,0 +1,1504 @@
+"""Oscillator test suite v2 — strict two-phase: capture first, analyze second.
+
+Phase 1 (CAPTURE): Only setup + play + record. Zero analysis. Engine under RT load.
+Phase 2 (ANALYZE): Engine idle. Load files, run all FFT/scipy/librosa. Low priority.
+
+Filter is always OPEN (cutoff=20kHz, reso=0) for all OSC tests.
+MIDI Panic between engine switches.
+"""
+import json
+import subprocess
+import time
+import numpy as np
+from pathlib import Path
+from datetime import datetime
+from ..core.capture import record_and_load, load_capture, SAMPLE_RATE, WAV_DIR
+from ..core import engine_status
+from ..core.transport import TransportAdapter
+from .osc_test_registry import WT_SHAPE_REFERENCES
+from .osc_analyzers import is_clipped, is_finite
+
+
+# ── Progress ──
+_PROGRESS_LOG = WAV_DIR.parent / "progress.log"
+_progress_state = {"cap_idx": 0, "ana_idx": 0, "total": 0}
+
+
+
+def failure_result(rec_name: str, group: str, detail: str) -> dict:
+    """A recording that is missing or holds NaN: the worst a test can find,
+    a hard failure. Marked gate "C" it was read by no gate (#538 A2)."""
+    return {
+        "name": rec_name, "group": group,
+        "objective_score": 0, "passed": False,
+        "detail": detail,
+        "suite": "oscillators", "gate": "hard",
+    }
+
+def _plog(line: str):
+    print(line, flush=True)
+    with open(_PROGRESS_LOG, "a") as f:
+        f.write(line + "\n")
+        f.flush()
+
+
+def _sr_meta_path(name: str) -> Path:
+    return WAV_DIR / f"{name}.sr"
+
+
+def _write_capture_sr(name: str, sample_rate: int) -> None:
+    _sr_meta_path(name).write_text(str(int(sample_rate)))
+
+
+def _read_capture_sr(name: str) -> int:
+    try:
+        return int(_sr_meta_path(name).read_text().strip())
+    except Exception:
+        return SAMPLE_RATE
+
+
+def _why_no_engine_restart() -> str | None:
+    """Why the suite may not restart the engine it measures; None if it may.
+
+    The restart ends every `worldsynth` of its machine (pkill -x) and starts
+    the appliance's engine again. On a development desktop that would end the
+    engines and windows of every instance (#536): only the appliance's own
+    engine is restarted.
+    """
+    import os
+    from ..core.site import APPLIANCE_ENGINE_HOST
+    from ..core.ws import WS_HOST
+    if os.environ.get("WORLDSYNTH_INSTANCE", "").strip():
+        return "the engine of an instance is not restarted by the suite"
+    if WS_HOST != APPLIANCE_ENGINE_HOST:
+        return f"only the appliance's engine is restarted, not the one at {WS_HOST}"
+    return None
+
+
+def _restart_remote_engine(adapter: TransportAdapter, sample_rate: int = SAMPLE_RATE) -> int:
+    """Restart the appliance engine with an explicit sample-rate override."""
+    from ..core.ws import start_drain, ws_connect, ws_send_text
+
+    refused = _why_no_engine_restart()
+    if refused:
+        raise RuntimeError(refused)
+
+    target_sr = int(sample_rate or SAMPLE_RATE)
+    log_path = f"/tmp/worldsynth-o27-{target_sr}.log"
+    # The xrun counters start at zero again after the restart; keep what the
+    # engine counted so far, otherwise Gate B cannot judge this run.
+    engine_status.note_restart()
+    # The engine that runs, started again: not the one at the standard path,
+    # which a test run overwrites with a debug build (#547).
+    remote_cmd = (
+        'exe=$(readlink /proc/$(pgrep -x worldsynth | head -1)/exe 2>/dev/null); exe="${exe% (deleted)}"; '
+        '[ -x "$exe" ] || exe=/tmp/worldsynth/synth/zig-out/bin/worldsynth; '
+        "pkill -x worldsynth; sleep 2; "
+        f'nohup "$exe" --headless --ws-port 9090 '
+        f"--capture --device UR22 --midi UR22 --sample-rate {target_sr} "
+        f"> {log_path} 2>&1 &"
+    )
+    from ..core.site import appliance_command
+    subprocess.run(
+        appliance_command(remote_cmd),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    deadline = time.time() + 15.0
+    while time.time() < deadline:
+        ws_state = subprocess.run(
+            appliance_command('ss -tlnp | grep 9090'),
+            capture_output=True,
+            text=True,
+        )
+        if ws_state.returncode == 0:
+            break
+        time.sleep(0.5)
+    else:
+        raise RuntimeError(f"engine WS did not come back after sample-rate switch to {target_sr}Hz")
+
+    old_ws = getattr(adapter, "_ws_sock", None)
+    if old_ws is not None:
+        try:
+            old_ws.close()
+        except Exception:
+            pass
+
+    last_exc = None
+    while time.time() < deadline:
+        try:
+            ws = ws_connect()
+            start_drain(ws)  # send-only connection, see start_drain
+            adapter._ws_sock = ws
+
+            def _send(text: str, _adapter=adapter) -> None:
+                ws_send_text(_adapter._ws_sock, text)
+
+            adapter.ws_send = _send
+            break
+        except Exception as exc:
+            last_exc = exc
+            time.sleep(0.5)
+    else:
+        raise RuntimeError(
+            f"engine reconnect after sample-rate switch to {target_sr}Hz failed: {last_exc}"
+        )
+
+    # The UI test client still holds its connection to the engine that was
+    # stopped; the first UI command after the restart ended in a broken pipe.
+    ui_client = getattr(adapter, "client", None)
+    if ui_client is not None:
+        ui_client.reconnect()
+
+    try:
+        backend_info = subprocess.run(
+            appliance_command(f"grep 'Backend:' {log_path} | tail -1"),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        info = backend_info.stdout.strip()
+        if info:
+            _plog(f"    Engine: {info}")
+    except Exception:
+        pass
+
+    # The rate the device runs at, not the one asked for: with a capture on
+    # the same clock the UR22 kept 48 kHz, and every O27 take ran at 48 kHz
+    # while it was analysed as 44.1 or 96 kHz (#538).
+    from ..core.engine_info import engine_info
+    rate, _ = _engine_runs_at(engine_info())
+    if rate != target_sr:
+        raise RuntimeError(f"engine runs at {rate} Hz after the restart for {target_sr} Hz "
+                           "(a stream on the same clock holds the rate)")
+    return rate
+
+
+# ── MIDI Note → Frequency ──
+def _note_to_freq(note: int | list[int]) -> float:
+    """Convert MIDI note to frequency in Hz. For chords, return first note's freq."""
+    n = note[0] if isinstance(note, list) else note
+    return 440.0 * (2.0 ** ((n - 69) / 12.0))
+
+
+# ── Load recording from disk ──
+def _load(name: str, stereo: bool = False) -> tuple[np.ndarray, int]:
+    """Load an f32raw recording from WAV_DIR.
+    If stereo=True, returns shape (N, 2) array. Otherwise mono (N,)."""
+    path = WAV_DIR / f"{name}.f32raw"
+    sample_rate = _read_capture_sr(name)
+    if not path.exists():
+        raw_path = WAV_DIR / f"{name}.raw"
+        if raw_path.exists():
+            left, right, _ = load_capture(raw_path, sample_rate)
+            if stereo:
+                n = min(len(left), len(right))
+                return np.column_stack([left[:n], right[:n]]).astype(np.float32), sample_rate
+            return ((left + right) * 0.5).astype(np.float32), sample_rate
+        return np.zeros(1, dtype=np.float32), sample_rate
+    raw = np.fromfile(path, dtype=np.float32)
+    if len(raw) > 100:
+        left = raw[0::2]
+        right = raw[1::2]
+        if stereo:
+            n = min(len(left), len(right))
+            return np.column_stack([left[:n], right[:n]]), sample_rate
+        mono = ((left + right) * 0.5).astype(np.float32)
+        return mono, sample_rate
+    return raw, sample_rate
+
+
+def _rms_db(signal: np.ndarray) -> float:
+    r = float(np.sqrt(np.mean(np.square(signal)) + 1e-30))
+    return 20 * np.log10(r) if r > 1e-20 else -200.0
+
+
+# ══════════════════════════════════════════════════════════════
+# RESULT RECORDING MAP (for HTML report + UR22/UI scoring)
+# ══════════════════════════════════════════════════════════════
+
+def get_result_recording_map() -> dict[str, list[str]]:
+    """Map group names to their recording names."""
+    from .osc_test_registry import get_result_recording_map as _get
+    return _get()
+
+
+# ══════════════════════════════════════════════════════════════
+# TEST FILTER EXPANSION
+# ══════════════════════════════════════════════════════════════
+
+def expand_test_filter(test_filter: set[str]) -> set[str]:
+    """Expand group IDs like 'O1-Pitch' to individual recording names."""
+    from .test_names import recordings_of
+    return recordings_of("oscillators", test_filter)
+
+
+# ══════════════════════════════════════════════════════════════
+# CONTEXT BUILDING (per-group analyzer context)
+# ══════════════════════════════════════════════════════════════
+
+# Settings of the engine at run time, not parameters: osc_setup leaves them
+# to the capture loop. Sent as parameters they went to ids 900 and 48000,
+# and nothing changed (O26 ran every take at 128 frames until 2026-11-25).
+RUNTIME_SETTINGS = ("sample_rate", "buffer_size")
+
+# Set while the take runs, by the take: sent with the setup as well, the
+# engine of O23 was switched before the note began, and the take held one
+# engine from its first sample to its last (audit 2026-11-25, K1).
+SET_DURING_THE_TAKE = ("engine_switch_to",)
+
+# The engine's period outside O26.
+ENGINE_PERIOD = 128
+
+
+def _reference_of(rec_name: str, group: str) -> str | None:
+    """The take a recording is compared with, if any (same path)."""
+    if group == "O13-Warp" and rec_name != "osc_warp_none":
+        return "osc_warp_none"
+    if rec_name == "osc_noise_keytrack":
+        return "osc_noise_white"
+    if group == "O26-BufSizeSens" and rec_name != f"osc_bufsz_{ENGINE_PERIOD}":
+        return f"osc_bufsz_{ENGINE_PERIOD}"
+    return WT_SHAPE_REFERENCES.get(rec_name)
+
+
+def _engine_runs_at(info: dict | None) -> tuple[int, int]:
+    """(rate, period in frames) the engine reports; engines before #538 report no period."""
+    if not info or "period_frames" not in info:
+        raise RuntimeError(f"engine_info names no period_frames (an engine before #538?): {info}")
+    return int(info.get("sample_rate", 0)), int(info["period_frames"])
+
+
+def _set_engine_period(adapter: TransportAdapter, frames: int) -> int:
+    """The engine's period to `frames`, checked against what it runs at (engine_info).
+
+    The device may keep its period: on the UR22 a running capture holds it
+    for the playback (#538), and the engine reported the request as done.
+    """
+    from ..core.engine_info import engine_info
+    adapter.ws_send(json.dumps({"cmd": "set_buffer_size", "val": int(frames)}))
+    deadline = time.time() + 5.0
+    info = None
+    while time.time() < deadline:
+        time.sleep(0.2)
+        info = engine_info()
+        if info and _engine_runs_at(info)[1] == int(frames):
+            return int(frames)
+    raise RuntimeError(f"engine period did not become {frames} frames: engine_info {info}")
+
+
+def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
+    """Build analyzer context dict for a recording based on its group."""
+    from .osc_test_registry import RECORDINGS
+    spec = RECORDINGS.get(rec_name)
+    if spec is None:
+        return {}
+
+    group = spec.group
+    ctx = {}
+
+    if group == "O1-Pitch":
+        ctx["expected_hz"] = _note_to_freq(spec.note)
+    elif group == "O2-SineTHD":
+        ctx["expected_freq"] = _note_to_freq(spec.note)
+    elif group == "O3-Aliasing":
+        ctx["expected_freq"] = _note_to_freq(spec.note)
+        ctx["budget_db"] = 65  # High tier default
+    elif group == "O4-Drift":
+        extra = spec.extra_setup or {}
+        ctx["drift_enabled"] = extra.get("drift_amount", 0) > 0
+        ctx["expected_hz"] = _note_to_freq(spec.note)
+    elif group == "O5-DCOffset":
+        pass  # no context needed
+    elif group == "O6-Supersaw":
+        extra = spec.extra_setup or {}
+        ctx["expected_spread_cts"] = 50
+        ctx["voice_count"] = int(extra.get("osc1_uni_count", 8))
+        ctx["requested_spread"] = float(extra.get("osc1_uni_spread", 0.8))
+    elif group == "O7-ClickFree":
+        ctx["allow_periodic_spikes"] = True
+        if "sweep" not in rec_name:
+            ctx["expected_freq"] = _note_to_freq(spec.note)
+        if "noteon" in rec_name:
+            ctx["analysis_windows_s"] = ((0.0, 0.35),)
+        elif "noteoff" in rec_name:
+            event_t = max(0.35, float(spec.dur) * 0.5)
+            ctx["analysis_windows_s"] = ((max(0.0, event_t - 0.18), min(float(spec.dur), event_t + 0.22)),)
+    elif group == "O8-NoiseFloor":
+        pass  # no context needed
+    elif group == "O9-WaveChar":
+        ctx["expected_freq"] = _note_to_freq(spec.note)
+        ctx["wave"] = rec_name.removeprefix("osc_char_")
+    elif group == "O10-HardSync":
+        ctx["master_freq"] = _note_to_freq(spec.note)
+    elif group == "O23-EngineSwitch":
+        ctx["expected_hz"] = _note_to_freq(spec.note)
+    elif group == "O11-CrossMod":
+        ctx["carrier_freq"] = _note_to_freq(spec.note)
+        extra = spec.extra_setup or {}
+        detune = extra.get("osc2_detune", 0)
+        ctx["mod_freq"] = ctx["carrier_freq"] * (2 ** (detune / 1200)) if detune else ctx["carrier_freq"]
+        xmod = extra.get("osc2_xmod_mode", 0)
+        ctx["mod_type"] = {0: "none", 1: "PM", 2: "RM", 3: "AM"}.get(xmod, "none")
+    elif group == "O12-MultiOsc":
+        # A healthy single saw already shows ~12-13dB bass↔treble spread over
+        # these coarse bands. Sub-inclusive mixes need more headroom than the
+        # old flat 12dB target, otherwise valid mixes are scored down by design.
+        if rec_name in {"osc_mix_sub", "osc_mix_all"}:
+            ctx["band_spread_target_db"] = 19.0
+        else:
+            ctx["band_spread_target_db"] = 13.5
+    elif group == "O13-Warp":
+        # Load bypass recording as reference for spectral diff comparison
+        ctx["warp_variant"] = rec_name.removeprefix("osc_warp_")
+        ctx["expected_freq"] = _note_to_freq(spec.note)
+        if rec_name == "osc_warp_dual_return_clean":
+            ctx["return_to_clean"] = True
+        if rec_name == "osc_warp_dual_alias_eco":
+            ctx["alias_budget_db"] = 25.0
+        if rec_name != "osc_warp_none":
+            if ref_signal is not None and len(ref_signal) > 100:
+                ctx["ref_signal"] = ref_signal
+            else:
+                ref_mono, _ = _load("osc_warp_none")
+                if len(ref_mono) > 100:
+                    ctx["ref_signal"] = ref_mono
+    elif group == "O15c-WTShape":
+        # Each test against its own reference recording (the sound without the fold, without the spread).
+        ctx["expected_freq"] = _note_to_freq(spec.note)
+        reference = WT_SHAPE_REFERENCES.get(rec_name)
+        if reference is not None:
+            if ref_signal is not None and len(ref_signal) > 100:
+                ctx["ref_signal"] = ref_signal
+            else:
+                ref_mono, _ = _load(reference)
+                if len(ref_mono) > 100:
+                    ctx["ref_signal"] = ref_mono
+    elif group == "O15d-WTAlias":
+        ctx["expected_freq"] = _note_to_freq(spec.note)
+    elif group == "O14-Unison":
+        extra = spec.extra_setup or {}
+        ctx["expected_spread_cts"] = extra.get("osc1_uni_detune", 50)
+        ctx["voice_count"] = int(extra.get("osc1_uni_count", 1))
+        ctx["requested_spread"] = float(extra.get("osc1_uni_spread", 1.0))
+        # 1 voice or spread=0 → expect mono (width=0 is correct, not a failure)
+        count = extra.get("osc1_uni_count", 1)
+        spread = extra.get("osc1_uni_spread", 1.0)
+        ctx["expect_mono"] = (count <= 1) or (spread == 0.0)
+    elif group == "O16-FM":
+        extra = spec.extra_setup or {}
+        ctx["carrier_freq"] = _note_to_freq(spec.note)
+        ctx["mod_ratio"] = extra.get("fm_ratio_1", 1.0)
+    elif group == "O17-Noise":
+        extra = spec.extra_setup or {}
+        color = extra.get("noise_color", 0)
+        ctx["expected_slope"] = {0: 0, 1: -3, 2: -6}.get(color, 0)
+        ctx["expect_decorrelated"] = bool(extra.get("noise_stereo"))
+        if extra.get("noise_keytrack"):
+            # The corner the noise is filtered at, against the same noise
+            # without keytrack (#540: 16 times the note at the full amount).
+            ctx["keytrack_corner_hz"] = 16.0 * float(extra["noise_keytrack"]) * _note_to_freq(spec.note)
+            reference = _reference_of(rec_name, group)
+            if ref_signal is not None and len(ref_signal) > 100:
+                ctx["ref_signal"] = ref_signal
+            elif reference is not None:
+                ref_mono, _ = _load(reference)
+                if len(ref_mono) > 100:
+                    ctx["ref_signal"] = ref_mono
+    elif group == "O18-SubOsc":
+        extra = spec.extra_setup or {}
+        octave_val = extra.get("sub_octave", 0)
+        div = {0: 2, 1: 4, 2: 8}.get(octave_val, 2)
+        ctx["expected_sub_freq"] = _note_to_freq(spec.note) / div
+    elif group == "O19-Phase":
+        if rec_name == "osc_phase_retrigger":
+            ctx["compare_two_takes"] = True
+            ctx["skip_health_check"] = True
+            ctx["retrigger_windows_s"] = ((0.08, 0.28), (0.45, 0.65))
+    elif group == "O20-Stereo":
+        ctx["test_type"] = rec_name.removeprefix("osc_stereo_")
+    elif group == "O21-Perf":
+        ctx["perf_rec_name"] = rec_name
+        ctx["allow_periodic_spikes"] = True
+        ctx["expected_freq"] = _note_to_freq(spec.note)
+        if rec_name == "osc_perf_denormal":
+            ctx["denormal_check"] = True
+    elif group == "O23-EngineSwitch":
+        ctx["switch_time_s"] = float(spec.dur) * 0.5
+    elif group == "O24-MPECombo":
+        ctx["expected_hz"] = _note_to_freq(spec.note)
+        ctx["ignore_onset_only"] = True
+        ctx["allow_periodic_spikes"] = True
+        ctx["expected_freq"] = _note_to_freq(spec.note)
+    elif group == "O26-BufSizeSens":
+        ctx["allow_periodic_spikes"] = True
+        ctx["expected_freq"] = _note_to_freq(spec.note)
+        reference = _reference_of(rec_name, group)
+        if reference is not None:
+            if ref_signal is not None and len(ref_signal) > 100:
+                ctx["ref_signal"] = ref_signal
+            else:
+                ref_mono, _ = _load(reference)
+                if len(ref_mono) > 100:
+                    ctx["ref_signal"] = ref_mono
+    elif group == "O27-SampleRateSens":
+        ctx["expected_freq"] = _note_to_freq(spec.note)
+    elif group == "O28-QuantizeMotion":
+        ctx["ignore_onset_only"] = True
+        ctx["allow_periodic_spikes"] = True
+        ctx["expected_freq"] = _note_to_freq(spec.note)
+    elif group == "O22-ChordPoly":
+        ctx["ignore_onset_only"] = True
+        ctx["allow_periodic_spikes"] = True
+        ctx["band_spread_target_db"] = 13.0
+        # Dense chord/unison patches need a slightly later sustain window so
+        # the balance metric measures the settled spectrum, not the attack bloom.
+        ctx["steady_skip_pct"] = 0.4
+    elif group == "O29-MotionPWM":
+        ctx["ignore_onset_only"] = True
+        ctx["allow_periodic_spikes"] = True
+        ctx["expected_freq"] = _note_to_freq(spec.note)
+        ctx["motion_kind"] = "pwm"
+    elif group == "O30-MotionWarp":
+        ctx["ignore_onset_only"] = True
+        ctx["allow_periodic_spikes"] = True
+        ctx["expected_freq"] = _note_to_freq(spec.note)
+        ctx["motion_kind"] = "warp"
+
+    return ctx
+
+
+# ══════════════════════════════════════════════════════════════
+# PHASE 1: CAPTURE
+# ══════════════════════════════════════════════════════════════
+
+def _needs_runtime_setting(spec) -> bool:
+    """A recording at a rate or period of its own (O26, O27)."""
+    return any(key in (spec.extra_setup or {}) for key in RUNTIME_SETTINGS)
+
+
+def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
+                 test_filter: set | None = None, name_prefix: str = "",
+                 runtime_takes: bool | None = None) -> list[dict]:
+    """Record all OSC test signals. Returns list of capture metadata.
+    NO analysis — only param setup, note_on/off, record.
+
+    `runtime_takes`: None records everything; False leaves out the
+    recordings at a rate or period of their own (the UR22 session holds the
+    device's rate and period, #538); True records only those, each with a
+    UR22 take of its own.
+    """
+    from contextlib import nullcontext
+    from .osc_test_registry import RECORDINGS, AGGREGATES
+    from ..core.ur22 import Ur22Take
+
+    from ..core.engine_info import engine_info
+    active_sample_rate, active_period = _engine_runs_at(engine_info())
+    if (active_sample_rate, active_period) != (SAMPLE_RATE, ENGINE_PERIOD):
+        raise RuntimeError(f"engine runs at {active_sample_rate} Hz / {active_period} frames, "
+                           f"not {SAMPLE_RATE} Hz / {ENGINE_PERIOD} frames")
+    captures = []
+    adapter.internal_mode = not use_ui
+
+    if test_filter is not None:
+        needed = expand_test_filter(test_filter)
+    else:
+        needed = set(RECORDINGS.keys())
+    if runtime_takes is not None:
+        needed = {n for n in needed if n in RECORDINGS and _needs_runtime_setting(RECORDINGS[n]) == runtime_takes}
+
+    def osc_setup(spec):
+        """Full-state reset: filter OPEN + OSC params from spec."""
+        prev_internal_mode = adapter.internal_mode
+        # UI reruns should validate note routing through the TestHarness, but patch
+        # programming itself must stay deterministic. Static UI knob mappings can
+        # drift and silently sabotage a run with unrelated control moves.
+        adapter.internal_mode = True
+        try:
+            adapter.silence()
+            time.sleep(0.1)
+            adapter.reset()
+            time.sleep(0.2)
+            # OSC from setup dict
+            setup = spec.setup
+            adapter.set_param("osc_engine", setup.get("osc", 1))
+            adapter.set_param("osc2_engine", 0)
+            adapter.set_param("osc3_engine", 0)
+            adapter.set_param("osc_level", 1.0)
+            adapter.set_param("osc1_detune", 0.0)
+            adapter.set_param("osc1_octave", 0.0)
+            adapter.set_param("osc2_level", 0.0)
+            adapter.set_param("osc3_level", 0.0)
+            adapter.set_param("osc1_pan", 0.0)
+            adapter.set_param("osc2_pan", 0.0)
+            adapter.set_param("osc3_pan", 0.0)
+            adapter.set_param("osc2_detune", 0.0)
+            adapter.set_param("osc3_detune", 0.0)
+            adapter.set_param("osc2_octave", 0.0)
+            adapter.set_param("osc3_octave", 0.0)
+            adapter.set_param("osc1_phase_mode", 0)
+            adapter.set_param("osc2_phase_mode", 0)
+            adapter.set_param("osc3_phase_mode", 0)
+            adapter.set_param("osc2_sync", 0)
+            adapter.set_param("osc3_sync", 0)
+            adapter.set_param("osc2_ring", 0)
+            adapter.set_param("osc3_ring", 0)
+            adapter.set_param("osc2_xmod_mode", 0)
+            adapter.set_param("osc2_xmod_amount", 0.0)
+            adapter.set_param("osc2_xmod_source", 0)
+            adapter.set_param("osc3_xmod_mode", 0)
+            adapter.set_param("osc3_xmod_amount", 0.0)
+            adapter.set_param("osc3_xmod_source", 0)
+            adapter.set_param("osc1_warp1_mode", 0)
+            adapter.set_param("osc1_warp1_amount", 0.0)
+            adapter.set_param("osc2_warp1_mode", 0)
+            adapter.set_param("osc2_warp1_amount", 0.0)
+            adapter.set_param("osc3_warp1_mode", 0)
+            adapter.set_param("osc3_warp1_amount", 0.0)
+            adapter.set_param("osc1_warp2_mode", 0)
+            adapter.set_param("osc1_warp2_amount", 0.0)
+            adapter.set_param("osc2_warp2_mode", 0)
+            adapter.set_param("osc2_warp2_amount", 0.0)
+            adapter.set_param("osc3_warp2_mode", 0)
+            adapter.set_param("osc3_warp2_amount", 0.0)
+            adapter.set_param("wt_frame_pos", 0.0)
+            adapter.set_param("wt_table_spread", 0.0)
+            adapter.set_param("fm_ratio_1", 1.0)
+            adapter.set_param("fm_ratio_2", 1.0)
+            adapter.set_param("fm_ratio_3", 1.0)
+            adapter.set_param("fm_level_1", 0.0)
+            adapter.set_param("fm_level_2", 0.0)
+            adapter.set_param("fm_level_3", 0.0)
+            adapter.set_param("fm_feedback", 0.0)
+            for row in range(3):
+                for col in range(3):
+                    adapter.set_param(f"fm_matrix_{row}{col}", 0.0)
+            # Sub must default to OFF. Otherwise stale sub settings leak into
+            # core oscillator tests and dominate pitch/THD at subharmonic ratios.
+            adapter.set_param("sub_level", 0.0)
+            adapter.set_param("sub_shape", 0)
+            adapter.set_param("sub_octave", 0)
+            # Noise feature params must be neutral unless a recording explicitly
+            # enables them. Otherwise O17/O20 inherit stale stereo/color state.
+            adapter.set_param("noise_color", 0)
+            adapter.set_param("noise_stereo", 0.0)
+            adapter.set_param("noise_keytrack", 0.0)
+            adapter.set_param("drift_amount", 0.0)
+            adapter.set_param("quality_tier", 0)
+            # Master
+            adapter.set_param("master_volume", 0.8)
+            adapter.set_param("master_pan", 0.0)
+            # Test groups run in sequence. Reset feature-state here so O10 sync/xmod/FM
+            # does not leak into later recordings like O11 or O15.
+            adapter.set_param("engine_switch_to", setup.get("osc", 1))
+            # Filter out of the way for OSC tests: bypassed (ParamID 28,
+            # 1 = the filters of every voice are out of the signal). The
+            # cutoff is opened as well, for an engine that does not know the
+            # switch: after a reset it is back at 1 kHz, and the whole suite
+            # once measured through a 12 dB/oct lowpass that way.
+            adapter.set_param(28, 1.0)
+            adapter.set_param("filter_type", 0)
+            adapter.set_param("filter_cutoff", 20000)
+            adapter.set_param("filter_resonance", 0.0)
+            adapter.set_param("filter_drive", 0.0)
+            # FX stay off through their mix parameters, which the reset puts at 0.
+            adapter.fx_bypass()
+            # Envelope
+            adapter.set_param("env_attack", 0.005)
+            adapter.set_param("env_decay", 0.1)
+            adapter.set_param("env_sustain", 1.0)
+            adapter.set_param("env_release", 0.05)
+            # Default back to a mono single-voice OSC path unless a test overrides it.
+            adapter.set_param("osc1_uni_count", 1)
+            adapter.set_param("osc1_uni_detune", 0.0)
+            adapter.set_param("osc1_uni_spread", 0.0)
+            adapter.set_param("osc1_uni_curve", 1)
+            adapter.set_param("osc1_uni_phase", 0.0)
+            adapter.set_param("osc1_uni_blend", 1.0)
+            adapter.set_param("osc2_uni_count", 1)
+            adapter.set_param("osc2_uni_detune", 0.0)
+            adapter.set_param("osc2_uni_spread", 0.0)
+            adapter.set_param("osc2_uni_curve", 1)
+            adapter.set_param("osc2_uni_phase", 0.0)
+            adapter.set_param("osc2_uni_blend", 1.0)
+            adapter.set_param("osc3_uni_count", 1)
+            adapter.set_param("osc3_uni_detune", 0.0)
+            adapter.set_param("osc3_uni_spread", 0.0)
+            adapter.set_param("osc3_uni_curve", 1)
+            adapter.set_param("osc3_uni_phase", 0.0)
+            adapter.set_param("osc3_uni_blend", 1.0)
+            # LFO off
+            adapter.set_param(51, 0.0)  # rate
+            adapter.set_param(52, 0.0)  # depth
+            # Extra setup (unison, warp, xmod, drift, etc.)
+            if spec.extra_setup:
+                for k, v in spec.extra_setup.items():
+                    if k in RUNTIME_SETTINGS or k in SET_DURING_THE_TAKE:
+                        continue
+                    adapter.set_param(k, v)
+            time.sleep(0.2)
+        finally:
+            adapter.internal_mode = prev_internal_mode
+
+    def rec_motion(name, param_name, start_val, end_val, note=60, dur=3.0, steps=60):
+        """Play note + sweep parameter during recording."""
+        adapter.note_on(note, 100)
+        time.sleep(0.3)
+        file_name = f"{name_prefix}{name}"
+        # Start recording in background thread
+        import threading
+        rec_thread = threading.Thread(
+            target=record_and_load,
+            args=(adapter.ws_send, file_name, dur))
+        rec_thread.start()
+        # Sweep param over duration
+        sweep_interval = dur / steps
+        for i in range(steps + 1):
+            t = i / steps
+            val = start_val + (end_val - start_val) * t
+            adapter.set_param(param_name, val)
+            time.sleep(sweep_interval)
+        rec_thread.join()
+        adapter.note_off(note)
+        time.sleep(0.2)
+        _write_capture_sr(file_name, active_sample_rate)
+
+    def rec(name, note=60, dur=1.5, sync_note_on: bool = False):
+        """Play note(s), record, stop."""
+        file_name = f"{name_prefix}{name}"
+
+        if sync_note_on:
+            # Phase retrigger checks need note-on at a stable position inside the file.
+            # Starting capture first avoids transport-start jitter between takes.
+            import threading
+            rec_thread = threading.Thread(
+                target=record_and_load,
+                args=(adapter.ws_send, file_name, dur))
+            rec_thread.start()
+            time.sleep(0.1)
+            if isinstance(note, list):
+                adapter.note_on_many(note, 100)
+            else:
+                adapter.note_on(note, 100)
+            rec_thread.join()
+        else:
+            if isinstance(note, list):
+                adapter.note_on_many(note, 100)
+            else:
+                adapter.note_on(note, 100)
+            time.sleep(0.8)
+            record_and_load(adapter.ws_send, file_name, dur)
+
+        if isinstance(note, list):
+            adapter.note_off_many(note)
+        else:
+            adapter.note_off(note)
+        time.sleep(0.3)
+        _write_capture_sr(file_name, active_sample_rate)
+        captures.append({"name": name, "file_name": file_name, "sr": active_sample_rate})
+
+    def rec_retrigger(name, note=60, dur=1.5):
+        """Record two fixed-phase note-ons in one file for retrigger comparison."""
+        import threading
+
+        file_name = f"{name_prefix}{name}"
+        rec_thread = threading.Thread(
+            target=record_and_load,
+            args=(adapter.ws_send, file_name, dur))
+        rec_thread.start()
+
+        pre_roll = 0.1
+        note_len = 0.25
+        gap = 0.15
+
+        time.sleep(pre_roll)
+        adapter.note_on(note, 100)
+        time.sleep(note_len)
+        adapter.note_off(note)
+        time.sleep(gap)
+        adapter.note_on(note, 100)
+        time.sleep(note_len)
+        adapter.note_off(note)
+
+        rec_thread.join()
+        time.sleep(0.3)
+        _write_capture_sr(file_name, active_sample_rate)
+        captures.append({"name": name, "file_name": file_name, "sr": active_sample_rate})
+
+    def rec_click(spec):
+        """Capture the actual O7 event instead of a steady-state hold."""
+        import threading
+
+        file_name = f"{name_prefix}{spec.name}"
+        note = spec.note[0] if isinstance(spec.note, list) else spec.note
+
+        if "noteon" in spec.name:
+            rec_thread = threading.Thread(
+                target=record_and_load,
+                args=(adapter.ws_send, file_name, spec.dur))
+            rec_thread.start()
+            time.sleep(0.1)
+            adapter.note_on(note, 100)
+            rec_thread.join()
+            adapter.note_off(note)
+        elif "noteoff" in spec.name:
+            adapter.note_on(note, 100)
+            time.sleep(0.35)
+            rec_thread = threading.Thread(
+                target=record_and_load,
+                args=(adapter.ws_send, file_name, spec.dur))
+            rec_thread.start()
+            time.sleep(spec.dur * 0.5)
+            adapter.note_off(note)
+            rec_thread.join()
+        else:
+            adapter.note_on(note, 100)
+            time.sleep(0.1)
+            rec_thread = threading.Thread(
+                target=record_and_load,
+                args=(adapter.ws_send, file_name, spec.dur))
+            rec_thread.start()
+            steps = 48
+            sweep_interval = spec.dur / max(1, steps)
+            for i in range(steps + 1):
+                t = i / steps
+                adapter.set_param("osc1_detune", 600.0 * t)
+                time.sleep(sweep_interval)
+            rec_thread.join()
+            adapter.note_off(note)
+
+        time.sleep(0.3)
+        _write_capture_sr(file_name, active_sample_rate)
+        captures.append({"name": spec.name, "file_name": file_name, "sr": active_sample_rate})
+
+    def rec_engine_switch(spec):
+        """Record a sustained note and switch osc1 engine mid-take.
+
+        O23 measures the transient of the runtime engine change itself, not the
+        note-on attack. Start the note before recording, let it settle, then
+        switch to the target engine halfway through the take.
+        """
+        import threading
+
+        switch_to = (spec.extra_setup or {}).get("engine_switch_to")
+        if switch_to is None:
+            rec(spec.name, note=spec.note, dur=spec.dur)
+            return
+
+        file_name = f"{name_prefix}{spec.name}"
+        settle_s = 0.35
+        switch_time_s = spec.dur * 0.5
+        tail_s = max(0.0, spec.dur - switch_time_s)
+
+        if isinstance(spec.note, list):
+            adapter.note_on_many(spec.note, 100)
+        else:
+            adapter.note_on(spec.note, 100)
+        time.sleep(settle_s)
+
+        rec_thread = threading.Thread(
+            target=record_and_load,
+            args=(adapter.ws_send, file_name, spec.dur))
+        rec_thread.start()
+
+        time.sleep(switch_time_s)
+        adapter.set_param("engine_switch_to", switch_to)
+        time.sleep(tail_s)
+
+        rec_thread.join()
+        if isinstance(spec.note, list):
+            adapter.note_off_many(spec.note)
+        else:
+            adapter.note_off(spec.note)
+        time.sleep(0.3)
+        _write_capture_sr(file_name, active_sample_rate)
+        captures.append({"name": spec.name, "file_name": file_name, "sr": active_sample_rate})
+
+    # Progress
+    total_count = len(needed)
+    total_dur = sum(RECORDINGS[n].expected_dur_s for n in needed if n in RECORDINGS)
+    path_label = "UI" if use_ui else "Internal"
+    print(f"\n  ═══ OSC CAPTURE ({path_label}) — {total_count} recordings ~{total_dur:.0f}s ═══")
+
+    with open(_PROGRESS_LOG, "a") as f:
+        f.write(f"═══ OSC {datetime.now().strftime('%H:%M:%S')} {total_count} recordings ~{total_dur:.0f}s ═══\n")
+
+    cap_idx = [0]
+    def record_one(sp, rn):
+        """Play and record one recording the way its group needs."""
+        # Motion-Tests: sweep warp amount 0→1 during recording
+        if rn.startswith("osc_motion_"):
+            param = "osc1_warp1_amount"
+            rec_motion(sp.name, param, 0.0, 1.0, note=sp.note, dur=sp.dur)
+        elif rn == "osc_quantize_sweep":
+            rec_motion(sp.name, "osc1_warp1_amount", 0.0, 1.0, note=sp.note, dur=sp.dur)
+        elif rn == "osc_perf_denormal":
+            # Denormal: play, release, wait, then record silence
+            note = sp.note[0] if isinstance(sp.note, list) else sp.note
+            adapter.note_on(note, 100)
+            time.sleep(0.5)
+            adapter.note_off(note)
+            time.sleep(1.0)
+            file_name = f"{name_prefix}{sp.name}"
+            record_and_load(adapter.ws_send, file_name, sp.dur)
+            _write_capture_sr(file_name, active_sample_rate)
+            captures.append({"name": sp.name, "file_name": file_name, "sr": active_sample_rate})
+        elif rn == "osc_phase_retrigger":
+            rec_retrigger(sp.name, note=sp.note, dur=sp.dur)
+        elif sp.group == "O7-ClickFree":
+            rec_click(sp)
+        elif sp.group == "O23-EngineSwitch":
+            rec_engine_switch(sp)
+        else:
+            rec(sp.name, note=sp.note, dur=sp.dur, sync_note_on=(sp.group == "O19-Phase"))
+
+    prev_group = [None]
+
+    # Process recordings in group order
+    seen_groups = []
+    for spec in RECORDINGS.values():
+        if spec.group not in seen_groups:
+            seen_groups.append(spec.group)
+
+    for group in seen_groups:
+        agg = AGGREGATES.get(group)
+        if not agg:
+            continue
+        group_recs = [n for n in agg.recordings if n in needed]
+        if not group_recs:
+            continue
+
+        # MIDI Panic between groups (engine switch safety)
+        if prev_group[0] is not None and prev_group[0] != group:
+            adapter.silence()
+            time.sleep(0.2)
+        prev_group[0] = group
+
+        for rn in group_recs:
+            sp = RECORDINGS[rn]
+            cap_idx[0] += 1
+            if sp.not_built is not None:
+                _plog(f"  CAP {cap_idx[0]}/{total_count} {rn} not run: {sp.not_built[0]}")
+                continue
+            _plog(f"  CAP {cap_idx[0]}/{total_count} {rn} ~{sp.expected_dur_s:.0f}s")
+            target_sr = int((sp.extra_setup or {}).get("sample_rate", SAMPLE_RATE))
+            if target_sr != active_sample_rate and _why_no_engine_restart():
+                _plog(f"    {rn} not run at {target_sr} Hz: {_why_no_engine_restart()}")
+                continue
+            if target_sr != active_sample_rate:
+                _plog(f"    Restart engine @ {target_sr}Hz")
+                active_sample_rate = _restart_remote_engine(adapter, target_sr)
+                active_period = _engine_runs_at(engine_info())[1]
+                time.sleep(1.0 if use_ui else 0.3)
+            target_period = int((sp.extra_setup or {}).get("buffer_size", ENGINE_PERIOD))
+            if target_period != active_period:
+                _plog(f"    Engine period → {target_period} frames")
+                active_period = _set_engine_period(adapter, target_period)
+                time.sleep(0.3)
+            osc_setup(sp)
+            # The take starts once the engine runs at the recording's rate
+            # and period; the UR22's capture takes both over (#538).
+            take = Ur22Take(f"{name_prefix}{sp.name}", active_sample_rate, WAV_DIR) if runtime_takes else None
+            with take if take is not None else nullcontext():
+                record_one(sp, rn)
+            if take is not None:
+                setup = take.setup
+                _plog(f"    UR22 take: {setup.get('rate')} Hz, period {setup.get('period_size')}, "
+                      f"buffer {setup.get('buffer_size')}, {take.overruns} overrun(s)")
+                if setup.get("period_size") != active_period:
+                    raise RuntimeError(f"UR22 take {sp.name} ran with a period of {setup.get('period_size')}, "
+                                       f"the engine with {active_period}")
+
+            # O21-Perf: measure CPU timing via separate WS connection
+            if sp.group == "O21-Perf" and rn != "osc_perf_denormal":
+                cpu_file = WAV_DIR / f"{rn}_cpu.json"
+                # A failed reading leaves no figure of an earlier run behind.
+                cpu_file.unlink(missing_ok=True)
+                try:
+                    from ..core.ws import ws_connect as _ws_c, read_cpu_timing
+                    import json as _json
+                    _ws_cpu = _ws_c()
+                    try:
+                        cpu = read_cpu_timing(_ws_cpu, n_frames=10, timeout=1.5)
+                    finally:
+                        _ws_cpu.close()
+                    with open(cpu_file, "w") as _f:
+                        _json.dump(cpu, _f)
+                    _plog(f"    CPU load={cpu.get('cpu_load_avg', 0):.1%} (latency {cpu.get('latency_ms_avg', 0):.2f} ms)")
+                except Exception as _e:
+                    _plog(f"    CPU timing failed: {_e}")
+
+    if active_sample_rate != SAMPLE_RATE:
+        _plog(f"  RESTORE engine @ {SAMPLE_RATE}Hz")
+        active_sample_rate = _restart_remote_engine(adapter, SAMPLE_RATE)
+        active_period = _engine_runs_at(engine_info())[1]
+    if active_period != ENGINE_PERIOD:
+        _plog(f"  RESTORE engine period {ENGINE_PERIOD} frames")
+        _set_engine_period(adapter, ENGINE_PERIOD)
+        time.sleep(1.0 if use_ui else 0.3)
+
+    return captures
+
+
+# ══════════════════════════════════════════════════════════════
+# PHASE 2a: ANALYZE INTERNAL
+# ══════════════════════════════════════════════════════════════
+
+def _analyze_all(captures: list[dict], calibration: dict,
+                 test_filter: set | None = None) -> list[dict]:
+    """Analyze all OSC recordings. Engine must be idle."""
+    from ..analyzers.objective import audio_health_check
+    from ..core.reading import TARGET, not_built
+    from .osc_analyzers import analyze_osc_recording
+    from .osc_test_registry import RECORDINGS, AGGREGATES
+
+    results = []
+    if test_filter is not None:
+        needed = expand_test_filter(test_filter)
+    else:
+        needed = set(RECORDINGS.keys())
+
+    ana_idx = [0]
+    total = len(needed)
+
+    for rec_name in sorted(needed):
+        if rec_name not in RECORDINGS:
+            continue
+        spec = RECORDINGS[rec_name]
+        ana_idx[0] += 1
+        _plog(f"  ANA {ana_idx[0]}/{total} {rec_name}")
+        if spec.not_built is not None:
+            agg = AGGREGATES.get(spec.group)
+            results.append({**not_built(rec_name, agg.gate if agg else "quality", *spec.not_built),
+                            "group": spec.group, "suite": "oscillators"})
+            continue
+
+        # Load recording (stereo for unison/stereo/noise-stereo analysis)
+        use_stereo = (
+            spec.group in ("O6-Supersaw", "O14-Unison", "O20-Stereo")
+            or rec_name in ("osc_noise_stereo", "osc_phase_retrigger")
+        )
+        mono, s = _load(rec_name, stereo=use_stereo)
+        if (mono.ndim == 1 and len(mono) < 100) or (mono.ndim == 2 and mono.shape[0] < 100):
+            results.append(failure_result(rec_name, spec.group, "no recording found"))
+            continue
+
+        ctx = _build_context(rec_name)
+
+        # Health check (needs mono)
+        health_signal = mono[:, 0] if mono.ndim == 2 else mono
+        if ctx.get("skip_health_check"):
+            health = {"is_finite": True, "clipped": False}
+        else:
+            health = audio_health_check(health_signal, s, rec_name)
+        # (Both findings were read where the health check does not keep
+        # them: a recording with NaN or with clipping was never marked.)
+        if not is_finite(health):
+            results.append(failure_result(rec_name, spec.group, f"HEALTH FAIL: {health.get('issues', [])}"))
+            continue
+
+        # Analyze with context
+        m = analyze_osc_recording(rec_name, mono, s, spec.group, **ctx)
+
+        score = m.get("score", 0)
+        detail = m.get("detail", "")
+
+        # Health penalty
+        if is_clipped(health):
+            score = min(score, 5)
+            detail += " [CLIP]"
+
+        # Gate from AGGREGATES
+        agg = AGGREGATES.get(spec.group)
+        is_baseline = spec.role == "baseline"
+        gate = "digital" if is_baseline else (agg.gate if agg else "quality")
+
+        results.append({
+            "name": rec_name,
+            "group": spec.group,
+            "objective_score": score,
+            # The target of every test is 9; 8, the functional pass, was enough here.
+            "passed": True if is_baseline else score >= TARGET,
+            "informational": is_baseline,
+            "detail": detail,
+            "suite": "oscillators",
+            "gate": gate,
+            **{k: v for k, v in m.items() if k not in ("score", "detail")},
+        })
+
+    return results
+
+
+# ══════════════════════════════════════════════════════════════
+# PHASE 2b: UR22 SCORING
+# ══════════════════════════════════════════════════════════════
+
+def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
+    """Analyze UR22 analog recordings with the SAME analyzers as Internal."""
+    from ..core.calibrate import recalibrate_ur22
+    from ..core.capture import calibration_offsets_db, load_ur22_segment
+    from .osc_analyzers import analyze_osc_recording
+    from .osc_test_registry import RECORDINGS
+
+    # The loopback is stereo and its two inputs have different gains (about
+    # 3 dB apart). Stereo analyses need both channels at the level the engine
+    # sent them; fed with the mono mix they reported "width=0.00, corr=1.000"
+    # for every unison, supersaw and stereo test.
+    try:
+        recalibrate_ur22(calibration)
+    except Exception:
+        pass
+    offsets = calibration_offsets_db(calibration)
+    gain_l = 10.0 ** (-offsets[0] / 20.0) if offsets else 1.0
+    gain_r = 10.0 ** (-offsets[1] / 20.0) if offsets else 1.0
+
+    recording_map = get_result_recording_map()
+    all_recording_names = set()
+    for recs in recording_map.values():
+        all_recording_names.update(recs)
+    ur22_scored = 0
+
+    for r in results:
+        rec_name = r.get("name", "")
+        # For atomic results, the recording IS the result
+        recordings = [rec_name] if rec_name in RECORDINGS else []
+        if not recordings or r.get("not_run"):
+            r["ur22_score"] = None
+            r["ur22_detail"] = "not run" if r.get("not_run") else "no recording"
+            continue
+
+        ur22_scores = []
+        ur22_details = []
+        for rn in recordings:
+            seg = load_ur22_segment(rn, SAMPLE_RATE, calibration)
+            if seg is None:
+                continue
+            left, right, seg_sr = seg
+            # At the level the engine sent, like the stereo signal below. The
+            # mono mix went in 5.9 dB below it, and an analyzer that counts
+            # lines above a level found 3 of 5 sidebands of osc_xmod_pm_oct
+            # on the loopback where it found 5 in the engine's capture of the
+            # same spectrum (#470).
+            mono = ((left * gain_l + right * gain_r) * 0.5).astype(np.float32)
+            if len(mono) < 100:
+                continue
+
+            group = RECORDINGS[rn].group if rn in RECORDINGS else ""
+            # Same choice as the internal analysis (see _analyze_recordings).
+            use_stereo = (
+                group in ("O6-Supersaw", "O14-Unison", "O20-Stereo")
+                or rn in ("osc_noise_stereo", "osc_phase_retrigger")
+            )
+            signal = np.stack([left * gain_l, right * gain_r], axis=1).astype(np.float32) if use_stereo else mono
+            ctx = _build_context(rn)
+            # An analyzer with a limit for each path takes the loop's here.
+            ctx["path"] = "ur22"
+            ur22_reference = _reference_of(rn, group)
+            if ur22_reference is not None:
+                ref_seg = load_ur22_segment(ur22_reference, SAMPLE_RATE, calibration)
+                if ref_seg is not None:
+                    ref_l, ref_r, _ = ref_seg
+                    ref_mono = ((ref_l * gain_l + ref_r * gain_r) * 0.5).astype(np.float32)
+                    if len(ref_mono) > 100:
+                        ctx["ref_signal"] = ref_mono
+            # A take of its own runs at the recording's rate (O27, #538).
+            m = analyze_osc_recording(rn, signal, seg_sr, group, **ctx)
+            ur22_scores.append(m["score"])
+            ur22_details.append(m["detail"])
+
+        if ur22_scores:
+            r["ur22_score"] = ur22_scores[0] if len(ur22_scores) == 1 else round(float(np.min(ur22_scores)), 1)
+            r["ur22_detail"] = ur22_details[0] if len(ur22_details) == 1 else f"avg={np.mean(ur22_scores):.1f}"
+            ur22_scored += 1
+        else:
+            r["ur22_score"] = None
+            r["ur22_detail"] = "no UR22 segments"
+
+    print(f"  UR22 scoring: {ur22_scored}/{len(results)} OSC tests with analog data")
+
+
+# ══════════════════════════════════════════════════════════════
+# PHASE 2c: UI SCORING
+# ══════════════════════════════════════════════════════════════
+
+def _add_ui_scores(results: list[dict], calibration: dict,
+                   test_filter: set | None = None) -> None:
+    """Analyze UI recordings (ui_*.f32raw) with same analyzers as Internal."""
+    from .osc_analyzers import analyze_osc_recording
+    from .osc_test_registry import RECORDINGS
+
+    ui_scored = 0
+    for r in results:
+        rec_name = r.get("name", "")
+        ui_path = WAV_DIR / f"ui_{rec_name}.f32raw"
+        if not ui_path.exists():
+            r["ui_score"] = None
+            r["ui_detail"] = "no UI recording"
+            continue
+
+        raw = np.fromfile(ui_path, dtype=np.float32)
+        if len(raw) < 200:
+            r["ui_score"] = None
+            r["ui_detail"] = "UI recording too short"
+            continue
+
+        left = raw[0::2]
+        right = raw[1::2]
+        mono = ((left + right) * 0.5).astype(np.float32)
+
+        group = RECORDINGS[rec_name].group if rec_name in RECORDINGS else ""
+        ctx = _build_context(rec_name)
+        ui_reference = _reference_of(rec_name, group)
+        if ui_reference is not None:
+            ref_mono, _ = _load(f"ui_{ui_reference}")
+            if len(ref_mono) > 100:
+                ctx["ref_signal"] = ref_mono
+        m = analyze_osc_recording(rec_name, mono, SAMPLE_RATE, group, **ctx)
+
+        r["ui_score"] = m["score"]
+        r["ui_detail"] = m["detail"]
+        ui_scored += 1
+
+    print(f"  UI scoring: {ui_scored}/{len(results)} OSC tests with UI data")
+
+
+# ══════════════════════════════════════════════════════════════
+# AGGREGATE ATOMIC → GROUP-LEVEL RESULTS
+# ══════════════════════════════════════════════════════════════
+
+def _aggregate_to_groups(atomic_results: list[dict], aggregates: dict) -> list[dict]:
+    """Aggregate per-recording atomic results into group-level results.
+
+    HTML report_html_v2 matches result['name'] against tests_catalog.yaml IDs.
+    Catalog has group IDs like 'O1-Pitch', not atomic names like 'osc_pitch_saw_A4'.
+    This function creates ONE result per group with aggregated scores.
+    """
+    from collections import defaultdict
+
+    # Group atomic results by their 'group' field
+    by_group = defaultdict(list)
+    for r in atomic_results:
+        g = r.get("group")
+        if g:
+            by_group[g].append(r)
+
+    group_results = []
+    for group_name, atomics in by_group.items():
+        agg = aggregates.get(group_name)
+        if not agg:
+            continue
+
+        # Exclude baseline recordings from group scoring (they are references, not features)
+        from .osc_test_registry import RECORDINGS as _RECS
+        scoring_atomics = [r for r in atomics if _RECS.get(r["name"], None) is None or _RECS[r["name"]].role != "baseline"]
+        if not scoring_atomics:
+            scoring_atomics = atomics  # fallback if all are baselines
+        # What the engine does not do yet decides nothing, in its group
+        # either; a group of nothing else is itself not run.
+        waiting = [r for r in scoring_atomics if r.get("not_run")]
+        scoring_atomics = [r for r in scoring_atomics if not r.get("not_run")]
+        if waiting and not scoring_atomics:
+            group_results.append({
+                "name": group_name, "gate": agg.gate, "suite": "oscillators", "informational": True,
+                "not_run": waiting[0]["not_run"], "objective_score": 0.0, "passed": False,
+                "detail": f"NOT RUN: {waiting[0]['not_run']}", "ur22_score": None, "ui_score": None,
+            })
+            continue
+
+        int_scores = [r["objective_score"] for r in scoring_atomics if "objective_score" in r]
+        ur22_scores = [r["ur22_score"] for r in scoring_atomics if r.get("ur22_score") is not None]
+        ui_scores = [r["ui_score"] for r in scoring_atomics if r.get("ui_score") is not None]
+        closest_pair = None
+        if group_name == "O9-WaveChar" and len(scoring_atomics) >= 2:
+            closest_score = float("inf")
+            nearest = {r["name"]: float("inf") for r in scoring_atomics}
+            for i, a in enumerate(scoring_atomics):
+                for b in scoring_atomics[i + 1:]:
+                    log_cent = abs(np.log2(max(a.get("centroid_hz", 1.0), 1.0) / max(b.get("centroid_hz", 1.0), 1.0)))
+                    log_flat = abs(np.log10(max(a.get("flatness", 1e-12), 1e-12) / max(b.get("flatness", 1e-12), 1e-12)))
+                    odd_even = abs(float(a.get("odd_even_db", 0.0)) - float(b.get("odd_even_db", 0.0))) / 20.0
+                    h2_h1 = abs(float(a.get("h2_h1_db", 0.0)) - float(b.get("h2_h1_db", 0.0))) / 12.0
+                    h3_h1 = abs(float(a.get("h3_h1_db", 0.0)) - float(b.get("h3_h1_db", 0.0))) / 10.0
+                    pair_score = max(log_cent / 0.35, log_flat / 0.25, odd_even, h2_h1, h3_h1)
+                    nearest[a["name"]] = min(nearest[a["name"]], float(pair_score))
+                    nearest[b["name"]] = min(nearest[b["name"]], float(pair_score))
+                    if pair_score < closest_score:
+                        closest_score = float(pair_score)
+                        closest_pair = (a["name"], b["name"], pair_score)
+
+            from ..core.reading import TARGET
+
+            def distinct_score(d: float) -> int:
+                return 9 if d >= 1.0 else 8 if d >= 0.7 else 5
+
+            # A wave without a series of its own (phase distortion) is judged
+            # by how far it lies from the nearest other wave.
+            for r in scoring_atomics:
+                if r.get("char_score", 0) is None:
+                    d = nearest[r["name"]]
+                    r["objective_score"] = distinct_score(d)
+                    r["internal_score"] = r["objective_score"]
+                    r["passed"] = r["objective_score"] >= TARGET
+                    r["detail"] = f"{r.get('detail', '')} | nearest other wave d={d:.2f} (9 from 1.0)"
+            int_scores = [r["objective_score"] for r in scoring_atomics if "objective_score" in r]
+            # The group: its waves apart from one another, and each as its series has it.
+            group_score = min(distinct_score(closest_score), round(float(np.min(int_scores)), 1))
+        else:
+            # The group is as good as its worst take. Not rounded to a whole
+            # number: 8.6 is no 9.
+            group_score = round(float(np.min(int_scores)), 1) if int_scores else 0
+        all_passed = all(r.get("passed", False) for r in scoring_atomics)
+
+        # Build detail string: list each atomic score
+        detail_parts = []
+        for r in atomics:
+            s = r.get("objective_score", 0)
+            status = "OK" if r.get("passed") else "FAIL"
+            detail_parts.append(f"{r['name']}={s}")
+        detail = f"{len(atomics)} tests: " + ", ".join(detail_parts)
+        if group_name == "O9-WaveChar" and closest_pair is not None:
+            detail += f" | closest={closest_pair[0]}~{closest_pair[1]} d={closest_pair[2]:.2f}"
+
+        gr = {
+            "name": group_name,
+            "objective_score": group_score,
+            "passed": all_passed,
+            "detail": detail,
+            "suite": "oscillators",
+            "gate": agg.gate,
+            "quality_target": 9,
+            "target_met": group_score >= 9,
+            "iteration_required": group_score < 9,
+        }
+
+        # Internal score = same as objective for group
+        gr["internal_score"] = group_score
+        gr["internal_detail"] = detail
+
+        # UR22 aggregated
+        if ur22_scores:
+            gr["ur22_score"] = round(float(np.min(ur22_scores)), 1)
+            ur22_parts = [f"{r['name']}={r.get('ur22_score', '?')}" for r in atomics if r.get("ur22_score") is not None]
+            gr["ur22_detail"] = ", ".join(ur22_parts)
+        else:
+            gr["ur22_score"] = None
+            gr["ur22_detail"] = "no UR22 data"
+
+        # UI aggregated
+        if ui_scores:
+            gr["ui_score"] = round(float(np.min(ui_scores)), 1)
+            ui_parts = [f"{r['name']}={r.get('ui_score', '?')}" for r in atomics if r.get("ui_score") is not None]
+            gr["ui_detail"] = ", ".join(ui_parts)
+        else:
+            gr["ui_score"] = None
+            gr["ui_detail"] = "no UI data"
+
+        group_results.append(gr)
+
+    return group_results
+
+
+# ══════════════════════════════════════════════════════════════
+# MAIN ENTRY POINT
+# ══════════════════════════════════════════════════════════════
+
+def run_oscillator_suite(adapter: TransportAdapter, calibration: dict,
+                         use_ui: bool = False, test_filter: set | None = None) -> list[dict]:
+    """3-path OSC suite: INT capture, UR22 parallel, then UI capture separate.
+
+    Phase 1a: Internal capture + UR22 parallel
+    Phase 1b: UI capture (if use_ui=True)
+    Phase 2a: Internal analysis → INT scores
+    Phase 2b: UR22 analysis → ur22_score
+    Phase 2c: UI analysis → ui_score
+    """
+    from .osc_test_registry import AGGREGATES
+
+    # ── PREFLIGHT: All 3 paths must be ready ──
+    # Memory rule: "IMMER 3 Pfade" — tests must NEVER start if any path is down
+    preflight_ok = True
+    preflight_errors = []
+
+    # 1. Engine WS reachable? (the one measured: WORLDSYNTH_WS_HOST/PORT)
+    from ..core.ws import WS_HOST as _ws_host, WS_PORT as _ws_port
+    try:
+        import socket as _sock
+        _s = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+        _s.settimeout(3)
+        _s.connect((_ws_host, _ws_port))
+        _s.close()
+    except Exception as e:
+        preflight_errors.append(f"Engine WS {_ws_host}:{_ws_port} not reachable: {e}")
+        preflight_ok = False
+
+    # 2. UR22 device available? Only for a run with a UR22 session: one of
+    # the internal path alone has none (--path internal, #536).
+    # Run locally only when the suite itself runs on the appliance.
+    # Otherwise ask the appliance over SSH, same deployment model as core.ur22.
+    from ..core.ur22 import get_ur22_start_time as _ur22_started
+    try:
+        if _ur22_started() is None:
+            raise LookupError("no UR22 session")
+        import subprocess as _sp2
+        from pathlib import Path as _Path
+        from ..core.site import appliance_command as _appliance_command
+        _arecord_cmd = _appliance_command("arecord -l")
+        _arecord = _sp2.run(
+            _arecord_cmd,
+            capture_output=True, text=True, timeout=5)
+        if _arecord.returncode != 0 or "UR22" not in _arecord.stdout:
+            preflight_errors.append("UR22 device not found on appliance (arecord -l)")
+            preflight_ok = False
+    except LookupError:
+        print("  UR22: no session in this run, the internal path only")
+    except Exception as e:
+        preflight_errors.append(f"UR22 check failed: {e}")
+        preflight_ok = False
+
+    # 3. UI client available? (only if use_ui=True)
+    if use_ui:
+        if adapter.client is None:
+            preflight_errors.append("UI client not connected (TestHarness not responding)")
+            preflight_ok = False
+
+    if not preflight_ok:
+        print(f"\n  ╔══════════════════════════════════════════════════════════╗")
+        print(f"  ║  PREFLIGHT FAILED — OSC tests will NOT start            ║")
+        print(f"  ╚══════════════════════════════════════════════════════════╝")
+        for err in preflight_errors:
+            print(f"  !! {err}")
+        print(f"\n  All 3 paths (INT + UR22 + UI) must be ready before tests start.")
+        print(f"  Fix the issues above and try again.")
+        raise RuntimeError(f"OSC preflight failed: {'; '.join(preflight_errors)}")
+
+    # ── Disk space check ──
+    try:
+        import subprocess as _sp
+        from ..core.site import appliance_command as _appliance_command
+        from ..core.site import ears_dir as _ears_dir
+        _df = _sp.run(_appliance_command(f"df --output=avail {_ears_dir()}/ | tail -1"),
+                      capture_output=True, text=True, timeout=5)
+        _avail_kb = int(_df.stdout.strip()) if _df.returncode == 0 else 999999999
+        _avail_gb = _avail_kb / (1024 * 1024)
+        if _avail_gb < 1.0:
+            raise RuntimeError(f"Appliance disk too full: {_avail_gb:.1f}GB free")
+        print(f"  Appliance disk: {_avail_gb:.1f}GB free")
+    except RuntimeError:
+        raise
+    except Exception:
+        pass
+
+    # ── Phase 1a: INT Capture + UR22 parallel ──
+    # The UR22 session holds the device's rate and period for the playback
+    # too (#538): the recordings at a rate or period of their own follow
+    # after it, each with a UR22 take of its own.
+    from ..core.ur22 import get_ur22_start_time
+    ur22_session_on = get_ur22_start_time() is not None
+    print(f"\n  ═══ PHASE 1a: OSC CAPTURE (Internal + UR22 parallel) ═══")
+    captures = _capture_all(adapter, use_ui=False, test_filter=test_filter,
+                            runtime_takes=False if ur22_session_on else None)
+
+    # UR22 stop + SCP
+    try:
+        from ..core.ur22 import ur22_capture_stop
+        if ur22_session_on:
+            ur22_capture_stop()
+            from ..core.calibrate import recalibrate_ur22
+            recalibrate_ur22(calibration)
+    except Exception as e:
+        print(f"  UR22 stop: {e}")
+
+    if ur22_session_on:
+        print(f"\n  ═══ PHASE 1a': OSC CAPTURE at other rates and periods (Internal + a UR22 take each) ═══")
+        captures += _capture_all(adapter, use_ui=False, test_filter=test_filter, runtime_takes=True)
+
+    # ── Engine Reset ──
+    adapter.silence()
+    time.sleep(0.5)
+    try:
+        adapter.set_param("osc_engine", 1)
+        adapter.set_param("osc_level", 0.0)
+        adapter.set_param("osc2_level", 0.0)
+        adapter.set_param("osc3_level", 0.0)
+        adapter.set_param("filter_type", 0)
+        adapter.set_param("filter_cutoff", 5000)
+        adapter.set_param("filter_resonance", 0)
+        adapter.set_param("master_volume", 0.8)
+    except Exception as e:
+        print(f"  Engine reset: {e}")
+    time.sleep(2.0)
+    print(f"  Engine reset between phases: OK")
+
+    # ── Phase 1b: UI Capture ──
+    ui_captures = []
+    if use_ui and adapter.client is not None:
+        print(f"\n  ═══ PHASE 1b: OSC CAPTURE (UI — separate run) ═══")
+        ui_captures = _capture_all(adapter, use_ui=True, test_filter=test_filter, name_prefix="ui_")
+
+    # Ensure idle
+    adapter.silence()
+    time.sleep(1.0)
+    print(f"\n  Engine idle. Starting OSC analysis...\n")
+
+    # ── Phase 2a: Analyze INT ──
+    results = _analyze_all(captures, calibration, test_filter=test_filter)
+
+    # Set internal_detail
+    for r in results:
+        if isinstance(r, dict):
+            r.setdefault("internal_score", r.get("objective_score"))
+            r.setdefault("internal_detail", r.get("detail", ""))
+
+    # ── Phase 2b: UR22 ──
+    try:
+        from ..core.ur22 import get_ur22_start_time
+        if get_ur22_start_time() is not None:
+            _add_ur22_scores(results, calibration)
+    except Exception as e:
+        import traceback
+        print(f"  UR22 scoring: {e}")
+        traceback.print_exc()
+
+    # ── Phase 2c: UI ──
+    if ui_captures:
+        _add_ui_scores(results, calibration, test_filter=test_filter)
+
+    # ── Aggregate atomic results → group-level results ──
+    # HTML report matches against catalog group IDs (O1-Pitch, O2-SineTHD, etc.)
+    # Atomic results (osc_pitch_saw_A4) stay for the bottom detail section.
+    group_results = _aggregate_to_groups(results, AGGREGATES)
+    results = results + group_results
+
+    # ── Gate Summary (on group-level results only) ──
+    hard = [r for r in group_results if r.get("gate") == "hard"]
+    quality = [r for r in group_results if r.get("gate") == "quality"]
+
+    h_pass = sum(1 for r in hard if r.get("passed"))
+    q_scores = [r["objective_score"] for r in quality if "objective_score" in r]
+    q_avg = float(np.mean(q_scores)) if q_scores else 0
+
+    print(f"\n  ╔══════════════════════════════════════════════════════════╗")
+    print(f"  ║  OSC HARD GATE:    {'PASS' if h_pass==len(hard) else 'FAIL':4s}  ({h_pass}/{len(hard)})                       ║")
+    print(f"  ║  OSC QUALITY GATE: {'PASS' if q_avg>=8.5 else 'FAIL':4s}  ({q_avg:.1f}/10, min 8.5)              ║")
+    print(f"  ╚══════════════════════════════════════════════════════════╝")
+
+    for r in group_results:
+        bar = "█" * int(r.get("objective_score", 0)) + "░" * (10 - int(r.get("objective_score", 0)))
+        gate = r.get("gate", "?")[0].upper()
+        status = "PASS" if r.get("passed") else "FAIL"
+        print(f"    [{gate}] {r['name']:30s} {bar} {r.get('objective_score', 0):.1f}/10 {status}")
+
+    # Restore engine
+    try:
+        adapter.set_param("osc_engine", 1)
+        adapter.set_param("osc_level", 1.0)
+        adapter.set_param("master_volume", 0.8)
+        adapter.set_param("filter_type", 0)
+        adapter.set_param("filter_cutoff", 5000)
+        adapter.set_param("filter_resonance", 0)
+    except Exception:
+        pass
+
+    return results

@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""A CLAP host of a few lines that opens the plugin's window and turns a knob in it (#524).
+
+Before Bitwig: what a host does with the window, on a machine with an X
+server (XWayland on the development desktop: DISPLAY=:0 and its XAUTHORITY).
+
+  scripts/clap-gui-probe.py zig-out/lib/worldsynth.clap
+
+1. load the plugin, init, activate (48 kHz), start processing; a thread
+   calls process() every 5 ms and keeps every event the plugin sends out
+2. a window of its own as the host's, gui.create / set_parent / show
+3. the plugin's window must be in it when set_parent and show return (as
+   Bitwig checks), the UI must hang in that one (XQueryTree) and get the size set
+4. through the window's test harness (the token of the instance is read
+   from the window's environment, as only its user can): a knob dragged
+   with the pointer, and the host must see GESTURE_BEGIN, the values,
+   GESTURE_END for that parameter
+5. gui.set_size: the window must follow; gui.destroy: it must end
+
+Prints one line a check and ends with 1 if one fails.
+"""
+import ctypes as C
+import json
+import os
+import pathlib
+import sys
+import threading
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+# ── CLAP structures (clap 1.2) ──────────────────────────────────────
+class Version(C.Structure):
+    _fields_ = [("major", C.c_uint32), ("minor", C.c_uint32), ("revision", C.c_uint32)]
+
+class Host(C.Structure):
+    pass
+
+HOST_FN = C.CFUNCTYPE(None, C.POINTER(Host))
+HOST_EXT = C.CFUNCTYPE(C.c_void_p, C.POINTER(Host), C.c_char_p)
+Host._fields_ = [("clap_version", Version), ("host_data", C.c_void_p), ("name", C.c_char_p), ("vendor", C.c_char_p),
+                 ("url", C.c_char_p), ("version", C.c_char_p), ("get_extension", HOST_EXT),
+                 ("request_restart", HOST_FN), ("request_process", HOST_FN), ("request_callback", HOST_FN)]
+
+class HostParams(C.Structure):
+    _fields_ = [("rescan", C.CFUNCTYPE(None, C.POINTER(Host), C.c_uint32)),
+                ("clear", C.CFUNCTYPE(None, C.POINTER(Host), C.c_uint32, C.c_uint32)),
+                ("request_flush", HOST_FN)]
+
+class Entry(C.Structure):
+    _fields_ = [("clap_version", Version), ("init", C.CFUNCTYPE(C.c_bool, C.c_char_p)),
+                ("deinit", C.CFUNCTYPE(None)), ("get_factory", C.CFUNCTYPE(C.c_void_p, C.c_char_p))]
+
+class Descriptor(C.Structure):
+    _fields_ = [("clap_version", Version), ("id", C.c_char_p), ("name", C.c_char_p), ("vendor", C.c_char_p),
+                ("url", C.c_char_p), ("manual_url", C.c_char_p), ("support_url", C.c_char_p),
+                ("version", C.c_char_p), ("description", C.c_char_p), ("features", C.POINTER(C.c_char_p))]
+
+class Plugin(C.Structure):
+    pass
+
+P = C.POINTER(Plugin)
+Plugin._fields_ = [("desc", C.POINTER(Descriptor)), ("plugin_data", C.c_void_p),
+                   ("init", C.CFUNCTYPE(C.c_bool, P)), ("destroy", C.CFUNCTYPE(None, P)),
+                   ("activate", C.CFUNCTYPE(C.c_bool, P, C.c_double, C.c_uint32, C.c_uint32)),
+                   ("deactivate", C.CFUNCTYPE(None, P)), ("start_processing", C.CFUNCTYPE(C.c_bool, P)),
+                   ("stop_processing", C.CFUNCTYPE(None, P)), ("reset", C.CFUNCTYPE(None, P)),
+                   ("process", C.CFUNCTYPE(C.c_int32, P, C.c_void_p)),
+                   ("get_extension", C.CFUNCTYPE(C.c_void_p, P, C.c_char_p)), ("on_main_thread", C.CFUNCTYPE(None, P))]
+
+class Factory(C.Structure):
+    pass
+
+Factory._fields_ = [("get_plugin_count", C.CFUNCTYPE(C.c_uint32, C.POINTER(Factory))),
+                    ("get_plugin_descriptor", C.CFUNCTYPE(C.POINTER(Descriptor), C.POINTER(Factory), C.c_uint32)),
+                    ("create_plugin", C.CFUNCTYPE(P, C.POINTER(Factory), C.POINTER(Host), C.c_char_p))]
+
+class Window(C.Structure):
+    _fields_ = [("api", C.c_char_p), ("handle", C.c_uint64)]
+
+class Gui(C.Structure):
+    _fields_ = [("is_api_supported", C.CFUNCTYPE(C.c_bool, P, C.c_char_p, C.c_bool)),
+                ("get_preferred_api", C.c_void_p),
+                ("create", C.CFUNCTYPE(C.c_bool, P, C.c_char_p, C.c_bool)),
+                ("destroy", C.CFUNCTYPE(None, P)),
+                ("set_scale", C.CFUNCTYPE(C.c_bool, P, C.c_double)),
+                ("get_size", C.CFUNCTYPE(C.c_bool, P, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32))),
+                ("can_resize", C.c_void_p), ("get_resize_hints", C.c_void_p), ("adjust_size", C.c_void_p),
+                ("set_size", C.CFUNCTYPE(C.c_bool, P, C.c_uint32, C.c_uint32)),
+                ("set_parent", C.CFUNCTYPE(C.c_bool, P, C.POINTER(Window))),
+                ("set_transient", C.c_void_p), ("suggest_title", C.c_void_p),
+                ("show", C.CFUNCTYPE(C.c_bool, P)), ("hide", C.CFUNCTYPE(C.c_bool, P))]
+
+class Header(C.Structure):
+    _fields_ = [("size", C.c_uint32), ("time", C.c_uint32), ("space_id", C.c_uint16), ("type", C.c_uint16), ("flags", C.c_uint32)]
+
+class ParamValue(C.Structure):
+    _fields_ = [("header", Header), ("param_id", C.c_uint32), ("cookie", C.c_void_p), ("note_id", C.c_int32),
+                ("port_index", C.c_int16), ("channel", C.c_int16), ("key", C.c_int16), ("value", C.c_double)]
+
+class Gesture(C.Structure):
+    _fields_ = [("header", Header), ("param_id", C.c_uint32)]
+
+class InEvents(C.Structure):
+    pass
+
+InEvents._fields_ = [("ctx", C.c_void_p), ("size", C.CFUNCTYPE(C.c_uint32, C.POINTER(InEvents))),
+                     ("get", C.CFUNCTYPE(C.c_void_p, C.POINTER(InEvents), C.c_uint32))]
+
+class OutEvents(C.Structure):
+    pass
+
+OutEvents._fields_ = [("ctx", C.c_void_p), ("try_push", C.CFUNCTYPE(C.c_bool, C.POINTER(OutEvents), C.POINTER(Header)))]
+
+class AudioBuffer(C.Structure):
+    _fields_ = [("data32", C.POINTER(C.POINTER(C.c_float))), ("data64", C.c_void_p), ("channel_count", C.c_uint32),
+                ("latency", C.c_uint32), ("constant_mask", C.c_uint64)]
+
+class Process(C.Structure):
+    _fields_ = [("steady_time", C.c_int64), ("frames_count", C.c_uint32), ("transport", C.c_void_p),
+                ("audio_inputs", C.c_void_p), ("audio_outputs", C.POINTER(AudioBuffer)),
+                ("audio_inputs_count", C.c_uint32), ("audio_outputs_count", C.c_uint32),
+                ("in_events", C.POINTER(InEvents)), ("out_events", C.POINTER(OutEvents))]
+
+GESTURE_BEGIN, GESTURE_END, PARAM_VALUE = 7, 8, 5
+
+# ── Xlib ────────────────────────────────────────────────────────────
+X = C.CDLL("libX11.so.6")
+X.XOpenDisplay.restype = C.c_void_p
+X.XOpenDisplay.argtypes = [C.c_char_p]
+X.XDefaultRootWindow.restype = C.c_ulong
+X.XDefaultRootWindow.argtypes = [C.c_void_p]
+X.XCreateSimpleWindow.restype = C.c_ulong
+X.XCreateSimpleWindow.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.c_int, C.c_uint, C.c_uint, C.c_uint, C.c_ulong, C.c_ulong]
+X.XMapWindow.argtypes = [C.c_void_p, C.c_ulong]
+X.XFlush.argtypes = [C.c_void_p]
+X.XQueryTree.argtypes = [C.c_void_p, C.c_ulong, C.POINTER(C.c_ulong), C.POINTER(C.c_ulong), C.POINTER(C.POINTER(C.c_ulong)), C.POINTER(C.c_uint)]
+X.XFree.argtypes = [C.c_void_p]
+
+class XWindowAttributes(C.Structure):
+    _fields_ = [("x", C.c_int), ("y", C.c_int), ("width", C.c_int), ("height", C.c_int), ("rest", C.c_byte * 256)]
+
+X.XGetWindowAttributes.argtypes = [C.c_void_p, C.c_ulong, C.POINTER(XWindowAttributes)]
+
+
+def children(dpy, win):
+    root, parent, kids, n = C.c_ulong(), C.c_ulong(), C.POINTER(C.c_ulong)(), C.c_uint()
+    X.XQueryTree(dpy, win, C.byref(root), C.byref(parent), C.byref(kids), C.byref(n))
+    out = [kids[i] for i in range(n.value)]
+    if n.value:
+        X.XFree(kids)
+    return out
+
+
+def size_of(dpy, win):
+    attrs = XWindowAttributes()
+    X.XGetWindowAttributes(dpy, win, C.byref(attrs))
+    return attrs.width, attrs.height
+
+
+failures = []
+
+
+def window_pids(container):
+    """The window's programs hung into `container`, from /proc (not pgrep -f)."""
+    want = ["--x11-parent", str(container)]
+    pids = []
+    for d in pathlib.Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            args = d.joinpath("cmdline").read_bytes().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        if any(args[i:i + 2] == want for i in range(len(args) - 1)):
+            pids.append(d.name)
+    return pids
+
+
+def check(name, ok, detail=""):
+    print(f"{'PASS' if ok else 'FAIL'}  {name}{(': ' + detail) if detail else ''}", flush=True)
+    if not ok:
+        failures.append(name)
+
+
+def until(cond, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        value = cond()
+        if value:
+            return value
+        time.sleep(0.1)
+    return cond()
+
+
+def main():
+    path = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "zig-out/lib/worldsynth.clap").resolve()
+    lib = C.CDLL(str(path))
+    entry = Entry.in_dll(lib, "clap_entry")
+    check("entry init", entry.init(str(path).encode()))
+    factory = C.cast(entry.get_factory(b"clap.plugin-factory"), C.POINTER(Factory))
+    desc = factory.contents.get_plugin_descriptor(factory, 0)
+
+    flushes = [0]
+    params = HostParams(C.CFUNCTYPE(None, C.POINTER(Host), C.c_uint32)(lambda h, f: None),
+                        C.CFUNCTYPE(None, C.POINTER(Host), C.c_uint32, C.c_uint32)(lambda h, i, f: None),
+                        HOST_FN(lambda h: flushes.__setitem__(0, flushes[0] + 1)))
+
+    def host_ext(_h, name):
+        return C.cast(C.pointer(params), C.c_void_p).value if name == b"clap.params" else None
+
+    keep = [HOST_EXT(host_ext), HOST_FN(lambda h: None), HOST_FN(lambda h: None), HOST_FN(lambda h: None)]
+    host = Host(Version(1, 2, 7), None, b"clap-gui-probe", b"worldsynth", b"", b"1", *keep)
+    plugin = factory.contents.create_plugin(factory, C.byref(host), desc.contents.id)
+    check("create and init", bool(plugin) and plugin.contents.init(plugin))
+    check("activate", plugin.contents.activate(plugin, 48000.0, 32, 1024))
+    check("start processing", plugin.contents.start_processing(plugin))
+
+    # The audio thread of this host: process() every 5 ms, every event kept.
+    events = []
+    lock = threading.Lock()
+
+    def push(_list, header):
+        h = header.contents
+        if h.type in (GESTURE_BEGIN, GESTURE_END):
+            pid = C.cast(header, C.POINTER(Gesture)).contents.param_id
+            value = None
+        elif h.type == PARAM_VALUE:
+            pv = C.cast(header, C.POINTER(ParamValue)).contents
+            pid, value = pv.param_id, pv.value
+        else:
+            return True
+        with lock:
+            events.append((h.type, pid, value))
+        return True
+
+    push_fn = OutEvents._fields_[1][1](push)
+    out = OutEvents(None, push_fn)
+    # One value of the host at a time (automation): set host_value[0] to (id, value).
+    host_value = [None]
+    host_event = ParamValue(Header(C.sizeof(ParamValue), 0, 0, PARAM_VALUE, 0), 0, None, -1, -1, -1, -1, 0.0)
+
+    def in_size(_l):
+        return 1 if host_value[0] is not None else 0
+
+    def in_get(_l, _i):
+        pid, value = host_value[0]
+        host_event.param_id, host_event.value = pid, value
+        host_value[0] = None
+        return C.cast(C.pointer(host_event), C.c_void_p).value
+
+    in_size_fn, in_get_fn = InEvents._fields_[1][1](in_size), InEvents._fields_[2][1](in_get)
+    in_events = InEvents(None, in_size_fn, in_get_fn)
+    frames = 256
+    left, right = (C.c_float * frames)(), (C.c_float * frames)()
+    chans = (C.POINTER(C.c_float) * 2)(C.cast(left, C.POINTER(C.c_float)), C.cast(right, C.POINTER(C.c_float)))
+    audio = AudioBuffer(chans, None, 2, 0, 0)
+    proc = Process(0, frames, None, None, C.pointer(audio), 0, 1, C.pointer(in_events), C.pointer(out))
+    running = [True]
+
+    def audio_thread():
+        while running[0]:
+            plugin.contents.process(plugin, C.cast(C.pointer(proc), C.c_void_p))
+            proc.steady_time += frames
+            time.sleep(0.005)
+
+    t = threading.Thread(target=audio_thread, daemon=True)
+    t.start()
+
+    dpy = X.XOpenDisplay(None)
+    check("X display", bool(dpy), os.environ.get("DISPLAY", "?"))
+    parent = X.XCreateSimpleWindow(dpy, X.XDefaultRootWindow(dpy), 0, 0, 1600, 1000, 0, 0, 0)
+    X.XMapWindow(dpy, parent)
+    X.XFlush(dpy)
+
+    gui = C.cast(plugin.contents.get_extension(plugin, b"clap.gui"), C.POINTER(Gui)).contents
+    check("gui x11 supported", gui.is_api_supported(plugin, b"x11", False))
+    check("gui create", gui.create(plugin, b"x11", False))
+    w, h = C.c_uint32(), C.c_uint32()
+    gui.get_size(plugin, C.byref(w), C.byref(h))
+    check("gui size", (w.value, h.value) == (1600, 1000), f"{w.value}x{h.value}")
+    started = time.monotonic()
+    check("gui set_parent", gui.set_parent(plugin, C.byref(Window(b"x11", parent))))
+    # What Bitwig checks, and when: a window of the plugin in the host's,
+    # right when set_parent and show return (not seconds later, when the
+    # window's program is up; Bitwig threw 3 of 18 openings away for that).
+    at_parent = children(dpy, parent)
+    check("the plugin's window is in the host's when set_parent returns", len(at_parent) == 1,
+          f"{at_parent} after {1000 * (time.monotonic() - started):.0f} ms")
+    check("gui show", gui.show(plugin))
+    at_show = children(dpy, parent)
+    check("and when show returns", len(at_show) == 1, f"{at_show}")
+    container = at_show[0] if at_show else None
+    if container:
+        check("the plugin's window at the size asked for", size_of(dpy, container) == (1600, 1000), f"{size_of(dpy, container)}")
+
+    # The window's program hangs into the plugin's window, when it is up.
+    child_win = until(lambda: (children(dpy, container) or [None])[0], 20) if container else None
+    check("the UI hangs in the plugin's window", child_win is not None,
+          f"child {child_win} after {time.monotonic() - started:.1f} s")
+    if child_win:
+        check("at the size the plugin was asked for", until(lambda: size_of(dpy, child_win) == (1600, 1000), 10), f"{size_of(dpy, child_win)}")
+
+    # The window's program and its token (only its user can read its environment).
+    pids = window_pids(container)
+    check("the window's program runs", len(pids) == 1, " ".join(pids))
+    env = dict(kv.split("=", 1) for kv in pathlib.Path(f"/proc/{pids[0]}/environ").read_bytes().decode().split("\0") if "=" in kv) if pids else {}
+    cmdline = pathlib.Path(f"/proc/{pids[0]}/cmdline").read_bytes().decode().split("\0") if pids else []
+    url = cmdline[cmdline.index("--ws-url") + 1] if "--ws-url" in cmdline else ""
+    check("the token is not on the command line", env.get("WORLDSYNTH_WS_TOKEN", "x") not in " ".join(cmdline))
+    port = int(url.rsplit(":", 1)[1]) if url else 0
+    os.environ.update({"WORLDSYNTH_WS_HOST": "127.0.0.1", "WORLDSYNTH_WS_PORT": str(port), "WORLDSYNTH_WS_TOKEN": env.get("WORLDSYNTH_WS_TOKEN", "")})
+
+    # The load in the window (#524): the metering frame of the instance's
+    # server carries the frames of the last block and the longest block,
+    # as the standalone's does; with 0 frames the window said "unknown".
+    import struct
+    from audio_ears.core.ws import ws_connect
+    runtime_at = 4160 + 3 * 128 * 4  # ws_server.zig METERING_RUNTIME_AT
+    words, cpu = None, None
+
+    def binary_frame(sock, deadline):
+        """The next binary frame (opcode 2) of the server; text frames are passed over."""
+        def exactly(n):
+            buf = b""
+            while len(buf) < n:
+                chunk = sock.recv(n - len(buf))
+                if not chunk:
+                    raise OSError("closed")
+                buf += chunk
+            return buf
+        while time.monotonic() < deadline:
+            head = exactly(2)
+            length = head[1] & 0x7F
+            if length == 126:
+                length = struct.unpack(">H", exactly(2))[0]
+            elif length == 127:
+                length = struct.unpack(">Q", exactly(8))[0]
+            data = exactly(length)
+            if head[0] & 0x0F == 2:
+                return data
+        return None
+
+    try:
+        sock = ws_connect()
+        sock.settimeout(2.0)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and words is None:
+            data = binary_frame(sock, deadline)
+            if data and len(data) >= runtime_at + 32:
+                words = struct.unpack_from("<8I", data, runtime_at)
+                cpu = struct.unpack_from("<f", data, 4112)[0]
+        sock.close()
+    except Exception as err:
+        print(f"   metering: {err}", flush=True)
+    check("the window's metering frame names the host's block (#524)", bool(words) and words[0] == frames and words[1] == 48000,
+          f"frames {words[0]}, rate {words[1]}" if words else "no metering frame")
+    check("and the longest block, from which the window reckons the load", bool(words) and words[3] > 0 and words[3] >= words[2],
+          f"last {words[2]} ns, longest {words[3]} ns" if words else "")
+    check("and the load it shows is a figure, not 0", cpu is not None and cpu > 0, f"cpu {cpu:.4f}" if cpu is not None else "")
+
+    from ui_test import UITestClient
+    client = None
+    for _ in range(40):
+        try:
+            client = UITestClient()
+            client.control_state(["knob-filter-cutoff"])
+            break
+        except Exception:
+            client = None
+            time.sleep(0.5)
+    check("the window's UI answers through the instance's server", client is not None, url)
+    if client:
+        with lock:
+            events.clear()
+        client.drag("knob-filter-cutoff", "btn-header-init", capture=True)
+        time.sleep(0.5)
+        with lock:
+            seen = list(events)
+        cutoff = 31  # layer A's filter_cutoff, as the host knows it
+        mine = [e for e in seen if e[1] == cutoff]
+        kinds = [e[0] for e in mine]
+        check("a drag: GESTURE_BEGIN, values, GESTURE_END (#524 AC-2)",
+              len(kinds) >= 3 and kinds[0] == GESTURE_BEGIN and kinds[-1] == GESTURE_END and PARAM_VALUE in kinds,
+              " ".join({GESTURE_BEGIN: "begin", GESTURE_END: "end", PARAM_VALUE: "value"}[k] for k in kinds))
+        values = [e[2] for e in mine if e[0] == PARAM_VALUE]
+        check("the value the host is told is the knob's", bool(values), f"{values[-1]:.1f} Hz" if values else "")
+        # The host automates: the window shows it (#442 AC-3).
+        host_value[0] = (cutoff, 1234.5)
+        shown = until(lambda: abs((client.control_state(["knob-filter-cutoff"]).get("knob-filter-cutoff") or {}).get("value", 0) - 1234.5) < 1, 5)
+        state = client.control_state(["knob-filter-cutoff"]).get("knob-filter-cutoff")
+        check("a value the host sets shows at the window's knob (#442 AC-3)", bool(shown), f"{state}")
+        client.close()
+
+    check("gui set_size", gui.set_size(plugin, 1280, 800))
+    if container:
+        check("the plugin's window takes the size at once", size_of(dpy, container) == (1280, 800), f"{size_of(dpy, container)}")
+    if child_win:
+        check("the window follows the size", until(lambda: size_of(dpy, child_win) == (1280, 800), 10), f"{size_of(dpy, child_win)}")
+    gui.hide(plugin)
+    gui.destroy(plugin)
+    ended = until(lambda: not window_pids(container), 5)
+    check("gui destroy ends the window's program", ended)
+    check("and takes the plugin's window out of the host's", until(lambda: not children(dpy, parent), 5), f"{children(dpy, parent)}")
+
+    running[0] = False
+    t.join()
+    plugin.contents.stop_processing(plugin)
+    plugin.contents.deactivate(plugin)
+    plugin.contents.destroy(plugin)
+    entry.deinit()
+    print(f"\n{len(failures)} failed" if failures else "\nall passed", flush=True)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

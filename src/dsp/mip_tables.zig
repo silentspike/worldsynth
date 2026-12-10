@@ -1,0 +1,365 @@
+//! The band-limited tables of the basic oscillator's saw, square and
+//! triangle (#530).
+//!
+//! The tables they replace (wavetables.bin, one level an octave, 2048
+//! samples each, every harmonic tapered by a Lanczos sigma) lost the highs:
+//! the level for a pitch was the first whose harmonics all lay below half
+//! the sample rate at the top of its octave, so at the bottom of an octave
+//! the highest harmonic stood at a quarter of the sample rate (11 kHz at
+//! 44.1 kHz); the sigma took 4 dB off the harmonic halfway up a level and
+//! all of the last, so the one level of the top octave was silent (from a
+//! quarter of the sample rate on, a saw played nothing); and the highs
+//! jumped by some 5 dB at every octave. Read by a four-point Catmull-Rom
+//! interpolation, a table with its harmonics up to its own half rate left
+//! lines of its interpolation 50 to 76 dB under the tone (a model in
+//! numpy over the keyboard, 2026-11-26, a model not in the repository).
+//!
+//! Here a level every quarter of an octave, each with every harmonic below
+//! half the sample rate at the top of its range and no taper: at the bottom
+//! of a range the highest harmonic lies at 0.42 of the sample rate (18.5 kHz
+//! at 44.1 kHz, 20.2 kHz at 48 kHz), a step to the next level takes off
+//! harmonics above that only. Each table is at least four times longer than
+//! twice its harmonics and holds its slope beside its value: a cubic Hermite
+//! between two samples with their exact slopes leaves its lines 91 dB under
+//! the tone at the most (the floor of the model's window), with one read of
+//! four neighbouring floats.
+//!
+//! The richest level has 1023 harmonics: the full band to 20 kHz from 19.6 Hz
+//! up. The tables are worked out once, by an inverse FFT in f64, by the first
+//! engine (init); before that they read silence.
+
+const std = @import("std");
+
+pub const Wave = enum(u2) { saw, square, triangle };
+const WAVES = 3;
+
+/// Levels a octave.
+pub const PER_OCTAVE = 4;
+/// The harmonics of the richest level, and one: the 1024th lies at half the
+/// sample rate at the top of its range and is left out.
+pub const MOST_HARMONICS = 1024;
+/// Octaves from the richest level down to one harmonic.
+const OCTAVES = std.math.log2_int(usize, MOST_HARMONICS);
+/// Levels with harmonics, the richest first; one more, silent, above half
+/// the sample rate.
+pub const SOUNDING = OCTAVES * PER_OCTAVE + 1;
+pub const LEVELS = SOUNDING + 1;
+/// A table at least this many times as long as twice its harmonics.
+const OVERSAMPLE = 4;
+const SHORTEST = 64;
+
+/// The increment up to which level 0 plays: its highest harmonic at half
+/// the sample rate.
+const INC_RICHEST: f64 = 0.5 / @as(f64, MOST_HARMONICS);
+
+pub const Level = struct {
+    harmonics: u32,
+    /// Samples of the table; pairs of value and slope, one more at the end
+    /// that is the first again.
+    len: u32,
+    len_f: f32,
+    /// Where its pairs start, in floats.
+    offset: u32,
+};
+
+pub const LEVEL_OF: [LEVELS]Level = blk: {
+    var levels: [LEVELS]Level = undefined;
+    var offset: u32 = 0;
+    for (0..LEVELS) |n| {
+        const harmonics: u32 = if (n >= SOUNDING) 0 else harmonics_at(n);
+        const wanted = 2 * OVERSAMPLE * @as(u32, @max(harmonics, 1));
+        // Typed: @max with a constant narrows the type to what fits the values.
+        const len: u32 = @max(SHORTEST, std.math.ceilPowerOfTwoAssert(u32, wanted));
+        levels[n] = .{ .harmonics = harmonics, .len = len, .len_f = @floatFromInt(len), .offset = offset };
+        offset += 2 * (len + 1);
+    }
+    break :blk levels;
+};
+
+/// The harmonics of level n: every one below half the sample rate at the
+/// top of its range, INC_RICHEST 2^(n / PER_OCTAVE), the largest H with
+/// H top < 1/2 (at a whole octave the one exactly at half the rate is left
+/// out). The last level keeps its fundamental, which reaches half the rate
+/// at the top of its range.
+fn harmonics_at(comptime n: usize) u32 {
+    @setEvalBranchQuota(10_000);
+    const top: f64 = INC_RICHEST * std.math.pow(f64, 2.0, @as(f64, @floatFromInt(n)) / PER_OCTAVE);
+    return @max(1, @as(u32, @intFromFloat(@ceil(0.5 / top))) - 1);
+}
+
+const FLOATS = LEVEL_OF[LEVELS - 1].offset + 2 * (LEVEL_OF[LEVELS - 1].len + 1);
+
+/// The pairs of every level of every wave. Zero until init.
+var storage: [WAVES][FLOATS]f32 align(64) = .{.{0.0} ** FLOATS} ** WAVES;
+var once = std.once(fill);
+
+/// Works the tables out, once in the process; any thread, any number of
+/// times (std.once).
+pub fn init() void {
+    once.call();
+}
+
+/// The level for an increment of the phase a sample: the richest whose
+/// harmonics all stay below half the sample rate, the silent one above it.
+pub inline fn level_of(inc: f32) usize {
+    const x = inc * @as(f32, @floatCast(1.0 / INC_RICHEST));
+    if (!(x > 1.0)) return 0;
+    const n: usize = @intFromFloat(@ceil(@as(f32, PER_OCTAVE) * @log2(x)));
+    return @min(n, LEVELS - 1);
+}
+
+inline fn hermite(q: @Vector(4, f32), t: f32) f32 {
+    // y1, its slope, y2, its slope; the slopes per sample of the table.
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const h01 = 3.0 * t2 - 2.0 * t3;
+    const h10 = t3 - 2.0 * t2 + t;
+    const h11 = t3 - t2;
+    return q[0] + h01 * (q[2] - q[0]) + h10 * q[1] + h11 * q[3];
+}
+
+/// The wave at `phase` in [0, 1), read from `level`.
+pub inline fn read(wave: Wave, level: usize, phase: f32) f32 {
+    const lv = LEVEL_OF[level];
+    const x = phase * lv.len_f;
+    const i: u32 = @min(@as(u32, @intFromFloat(x)), lv.len - 1);
+    const t = x - @as(f32, @floatFromInt(i));
+    const at = lv.offset + 2 * i;
+    const q: @Vector(4, f32) = storage[@intFromEnum(wave)][at..][0..4].*;
+    return hermite(q, t);
+}
+
+/// read for a vector of phases, each lane at its own level: lane by lane
+/// what read gives.
+pub inline fn read_v(comptime N: comptime_int, wave: Wave, levels: *const [N]usize, phase: @Vector(N, f32)) @Vector(N, f32) {
+    const V = @Vector(N, f32);
+    const table = &storage[@intFromEnum(wave)];
+    var y1: [N]f32 = undefined;
+    var d1: [N]f32 = undefined;
+    var y2: [N]f32 = undefined;
+    var d2: [N]f32 = undefined;
+    var frac: [N]f32 = undefined;
+    inline for (0..N) |l| {
+        const lv = LEVEL_OF[levels[l]];
+        const x = phase[l] * lv.len_f;
+        const i: u32 = @min(@as(u32, @intFromFloat(x)), lv.len - 1);
+        frac[l] = x - @as(f32, @floatFromInt(i));
+        const q: @Vector(4, f32) = table[lv.offset + 2 * i ..][0..4].*;
+        y1[l] = q[0];
+        d1[l] = q[1];
+        y2[l] = q[2];
+        d2[l] = q[3];
+    }
+    const t: V = frac;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const a: V = y1;
+    const h01 = @as(V, @splat(3.0)) * t2 - @as(V, @splat(2.0)) * t3;
+    const h10 = t3 - @as(V, @splat(2.0)) * t2 + t;
+    const h11 = t3 - t2;
+    return a + h01 * (@as(V, y2) - a) + h10 * @as(V, d1) + h11 * @as(V, d2);
+}
+
+// ── Working the tables out ──────────────────────────────────────────────
+
+const LONGEST = LEVEL_OF[0].len;
+var spectrum: [LONGEST]Complex = undefined;
+const Complex = std.math.Complex(f64);
+
+/// The amplitude of the sine of harmonic k: saw 2p - 1, square +1 on the
+/// first half, triangle 0 at 0 and 1 at a quarter (as the naive waves,
+/// oscillator.sync_value).
+pub fn amplitude(wave: Wave, k: usize) f64 {
+    const kf: f64 = @floatFromInt(k);
+    return switch (wave) {
+        .saw => -2.0 / (std.math.pi * kf),
+        .square => if (k % 2 == 1) 4.0 / (std.math.pi * kf) else 0.0,
+        .triangle => if (k % 2 == 1)
+            (if ((k / 2) % 2 == 0) @as(f64, 1.0) else -1.0) * 8.0 / (std.math.pi * std.math.pi * kf * kf)
+        else
+            0.0,
+    };
+}
+
+fn fill() void {
+    for (0..WAVES) |w| {
+        const wave: Wave = @enumFromInt(w);
+        for (LEVEL_OF) |lv| {
+            const pairs = storage[w][lv.offset..][0 .. 2 * (lv.len + 1)];
+            if (lv.harmonics == 0) {
+                @memset(pairs, 0.0);
+                continue;
+            }
+            const n = lv.len;
+            // sum_k a_k sin(2 pi k i / n): the imaginary part of sum_k a_k
+            // e^(2 pi i k i / n); its slope per sample, sum_k a_k (2 pi k / n)
+            // cos(...): the real part of the same with a_k (2 pi k / n).
+            for (0..2) |part| {
+                const s = spectrum[0..n];
+                @memset(s, Complex.init(0.0, 0.0));
+                for (1..lv.harmonics + 1) |k| {
+                    const a = amplitude(wave, k);
+                    s[k] = Complex.init(if (part == 0) a else a * 2.0 * std.math.pi * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(n)), 0.0);
+                }
+                inverse_fft(s);
+                for (0..n) |i| pairs[2 * i + part] = @floatCast(if (part == 0) s[i].im else s[i].re);
+            }
+            pairs[2 * n] = pairs[0];
+            pairs[2 * n + 1] = pairs[1];
+        }
+    }
+}
+
+/// x[i] = sum_k X[k] e^(2 pi i k i / n), in place, n a power of two.
+fn inverse_fft(x: []Complex) void {
+    const n = x.len;
+    // Bit reversal.
+    var j: usize = 0;
+    for (1..n) |i| {
+        var bit = n >> 1;
+        while (j & bit != 0) : (bit >>= 1) j ^= bit;
+        j |= bit;
+        if (i < j) std.mem.swap(Complex, &x[i], &x[j]);
+    }
+    var len: usize = 2;
+    while (len <= n) : (len <<= 1) {
+        const angle = 2.0 * std.math.pi / @as(f64, @floatFromInt(len));
+        var start: usize = 0;
+        while (start < n) : (start += len) {
+            for (0..len / 2) |k| {
+                const a = angle * @as(f64, @floatFromInt(k));
+                const w = Complex.init(@cos(a), @sin(a));
+                const u = x[start + k];
+                const v = x[start + k + len / 2].mul(w);
+                x[start + k] = u.add(v);
+                x[start + k + len / 2] = u.sub(v);
+            }
+        }
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// TESTS
+// ══════════════════════════════════════════════════════════════════════
+
+const spectrum_mod = @import("utilities/spectrum.zig");
+
+/// A tone of `line` periods in SPECTRUM samples, its phase exact at every
+/// sample: every partial and every line of the reading lies on a line of
+/// the spectrum, no window needed.
+const SPECTRUM: usize = 1 << 14;
+
+const Reading = struct {
+    /// The largest line that is no partial, below 20 kHz, under the strongest partial.
+    other_db: f64,
+    /// The largest deviation of a partial below `highest_hz` from the Fourier series.
+    partial_db: f64,
+    /// The highest partial present.
+    top_hz: f64,
+};
+
+fn reading(wave: Wave, line: usize, rate: f64, highest_hz: f64, re: []f64, im: []f64) Reading {
+    const inc: f32 = @as(f32, @floatFromInt(line)) / @as(f32, @floatFromInt(SPECTRUM));
+    const level = level_of(inc);
+    for (0..SPECTRUM) |n| {
+        const phase: f32 = @as(f32, @floatFromInt((n * line) % SPECTRUM)) / @as(f32, @floatFromInt(SPECTRUM));
+        re[n] = read(wave, level, phase);
+        im[n] = 0.0;
+    }
+    spectrum_mod.transform(re, im);
+    const bin_hz = rate / @as(f64, @floatFromInt(SPECTRUM));
+    const band: usize = @intFromFloat(@min(20_000.0, rate / 2.0) / bin_hz);
+    var strongest: f64 = 0.0;
+    var other: f64 = 0.0;
+    var partial_db: f64 = 0.0;
+    var top_hz: f64 = 0.0;
+    const half: f64 = @floatFromInt(SPECTRUM / 2);
+    for (1..band + 1) |b| {
+        const power = re[b] * re[b] + im[b] * im[b];
+        if (b % line == 0) {
+            strongest = @max(strongest, power);
+            const k = b / line;
+            const ideal = @abs(amplitude(wave, k));
+            const got = @sqrt(power) / half;
+            const hz = @as(f64, @floatFromInt(b)) * bin_hz;
+            if (ideal > 0.0 and got > 0.5 * ideal) top_hz = hz;
+            if (ideal > 0.0 and hz <= highest_hz) partial_db = @max(partial_db, @abs(20.0 * @log10(got / ideal)));
+        } else {
+            other = @max(other, power);
+        }
+    }
+    return .{ .other_db = 10.0 * @log10(other / strongest + 1e-30), .partial_db = partial_db, .top_hz = top_hz };
+}
+
+test "mip tables: a saw, a square and a triangle over the keyboard at 44.1 and 48 kHz have every partial to 20 kHz, or 0.42 of the rate, within 0.05 dB of their series, and no other line 90 dB under the strongest (#530)" {
+    init();
+    const allocator = std.testing.allocator;
+    const re = try allocator.alloc(f64, SPECTRUM);
+    defer allocator.free(re);
+    const im = try allocator.alloc(f64, SPECTRUM);
+    defer allocator.free(im);
+    var worst_other: f64 = -400.0;
+    var worst_partial: f64 = 0.0;
+    var lowest_top: f64 = 1e9;
+    for ([_]f64{ 44_100.0, 48_000.0 }) |rate| {
+        // Every partial to 20 kHz where the levels reach; at the bottom of a
+        // level's range the highest lies at 0.5 2^(-1/4) of the rate.
+        const highest_hz = @min(20_000.0, 0.5 * std.math.pow(f64, 2.0, -0.25) * rate);
+        var key: usize = 21;
+        while (key <= 120) : (key += 2) {
+            const hz = 440.0 * std.math.pow(f64, 2.0, (@as(f64, @floatFromInt(key)) - 69.0) / 12.0);
+            // An odd line next to the key.
+            const line = @as(usize, @intFromFloat(@round(hz * @as(f64, @floatFromInt(SPECTRUM)) / rate / 2.0))) * 2 + 1;
+            for ([_]Wave{ .saw, .square, .triangle }) |wave| {
+                const r = reading(wave, line, rate, highest_hz, re, im);
+                worst_other = @max(worst_other, r.other_db);
+                worst_partial = @max(worst_partial, r.partial_db);
+                // A tone whose second partial is below the band's top has the partials to it.
+                const f = @as(f64, @floatFromInt(line)) * rate / @as(f64, @floatFromInt(SPECTRUM));
+                const step: f64 = if (wave == .saw) 1.0 else 2.0;
+                if ((1.0 + step) * f < highest_hz) lowest_top = @min(lowest_top, r.top_hz + step * f - highest_hz);
+            }
+        }
+    }
+    std.debug.print("\n[#530] mip tables over the keyboard: other lines at most {d:.1} dB, partials within {d:.4} dB, highest partial short of the band by at most {d:.0} Hz\n", .{ worst_other, worst_partial, -@min(lowest_top, 0.0) });
+    try std.testing.expect(worst_other < -90.0);
+    try std.testing.expect(worst_partial < 0.05);
+    // The next partial after the highest one present lies beyond the band.
+    try std.testing.expect(lowest_top > 0.0);
+}
+
+test "mip tables: every level has every harmonic below half the sample rate at the top of its range, and the next above it (#530)" {
+    for (0..SOUNDING) |n| {
+        const lv = LEVEL_OF[n];
+        const top = INC_RICHEST * std.math.pow(f64, 2.0, @as(f64, @floatFromInt(n)) / PER_OCTAVE);
+        const h: f64 = @floatFromInt(lv.harmonics);
+        // Below half the rate, but the last level's fundamental at the very top.
+        try std.testing.expect(h * top < 0.5 or (n == SOUNDING - 1 and lv.harmonics == 1));
+        try std.testing.expect((h + 1.0) * top >= 0.5);
+        // At least four times as long as twice its harmonics.
+        try std.testing.expect(lv.len >= 2 * OVERSAMPLE * lv.harmonics);
+        // level_of puts the top of the range on this level, a hair above it on the next.
+        try std.testing.expect(level_of(@floatCast(top * (1.0 - 1e-5))) <= n);
+        try std.testing.expect(level_of(@floatCast(top * (1.0 + 1e-4))) == n + 1);
+    }
+    try std.testing.expectEqual(@as(u32, MOST_HARMONICS - 1), LEVEL_OF[0].harmonics);
+    try std.testing.expectEqual(@as(u32, 1), LEVEL_OF[SOUNDING - 1].harmonics);
+}
+
+test "mip tables: read gives the series at a table's samples and its slope there (#530)" {
+    init();
+    var worst: f64 = 0.0;
+    for ([_]Wave{ .saw, .square, .triangle }) |wave| {
+        for ([_]usize{ 0, 7, 20, 33, SOUNDING - 1 }) |n| {
+            const lv = LEVEL_OF[n];
+            var i: u32 = 0;
+            while (i < lv.len) : (i += lv.len / 16) {
+                const phase = @as(f32, @floatFromInt(i)) / lv.len_f;
+                var sum: f64 = 0.0;
+                for (1..lv.harmonics + 1) |k| sum += amplitude(wave, k) * @sin(2.0 * std.math.pi * @as(f64, @floatFromInt(k)) * @as(f64, phase));
+                worst = @max(worst, @abs(sum - read(wave, n, phase)));
+            }
+        }
+    }
+    try std.testing.expect(worst < 2e-6);
+}

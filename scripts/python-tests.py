@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""The Python tests that need no engine, and proof that they ran.
+
+  scripts/python-tests.py                    run them all
+  scripts/python-tests.py --write-counts     and note how many each file has
+  scripts/python-tests.py --without librosa  where a package cannot be had:
+                                             the tests that need it are named
+                                             as not run, the rest must pass
+
+Until WP-508 no Python test ran anywhere by itself. Two had failed
+unnoticed, one passed or failed by the load of the machine, and thirteen
+scripts named `test_*.py` opened a connection to the engine when imported.
+
+What ends this run with an error, besides a failed test:
+  - a file named `test_*.py` that holds no test (a script under a test's name),
+  - a skipped test (a test that did not run is not a test that passed),
+  - a file with fewer tests than scripts/python-tests.counts says (something
+    was not collected), or a file that list does not know,
+  - a package missing that was not named with --without.
+"""
+import argparse
+import importlib.util
+import pathlib
+import sys
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# Test files that are run by hand, and why.
+BY_HAND = {
+    "test_ui_engine_state.py": "needs the running UI and the engine",
+    "test_ui_keyboard_expression.py": "needs the running UI and the engine",
+    "test_ui_sample.py": "needs the running UI and the engine",
+    "test_ui_mod_shapes.py": "needs the running UI and the engine",
+    "test_ui_eq_parametric.py": "needs the running UI and the engine",
+    "test_ui_knob_steps.py": "needs the running UI and the engine",
+    "test_ui_keyboard_fields.py": "needs the running UI and the engine",
+    "test_ui_randomizer.py": "needs the running UI and the engine",
+    "test_ui_osc_controls.py": "needs the running UI and the engine",
+    "test_ui_fm.py": "needs the running UI and the engine",
+    "test_ui_lfo.py": "needs the running UI and the engine",
+    "test_ui_mod_routes.py": "needs the running UI and the engine",
+    "test_ui_spectrum_frame.py": "needs the engine",
+    "test_ui_full_state.py": "needs the running UI and the engine",
+    "test_ui_a22.py": "needs the running UI and the engine",
+    "test_ui_labels.py": "needs the running UI and the engine",
+}
+
+# Tests that need a package an environment may lack (the CI has them all:
+# requirements-test.txt). Named with --without, they are listed as not run.
+NEEDS = {
+    "librosa": (
+        "test_scene_morph_switch.py::SquareNotSine::test_the_centroid_of_short_frames_wanders_on_a_steady_sine",
+        "test_sub_osc_analyzer.py::SubOscAnalyzer::test_detuned_sub_is_not_accepted",
+        "test_sub_osc_analyzer.py::SubOscAnalyzer::test_missing_sub_is_not_accepted",
+        "test_sub_osc_analyzer.py::SubOscAnalyzer::test_silence_has_no_signal",
+        "test_sub_osc_analyzer.py::SubOscAnalyzer::test_square_sub_below_a_saw_is_found_on_its_frequency",
+        "test_sub_osc_analyzer.py::SubOscAnalyzer::test_sub_an_octave_too_high_is_not_accepted",
+    ),
+}
+
+# How many tests each file has, one line a file: a run that collects fewer
+# has lost tests. One line a file, and not one number for all, so that two
+# branches that add tests do not both change the same line.
+COUNTS = ROOT / "scripts" / "python-tests.counts"
+
+
+def read_counts() -> dict[str, int]:
+    counts = {}
+    for line in COUNTS.read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            number, name = line.split(None, 1)
+            counts[name.strip()] = int(number)
+    return counts
+
+
+class Tally:
+    """Counts what was collected and what became of it."""
+
+    def __init__(self):
+        self.collected: dict[str, int] = {}
+        self.passed = 0
+        self.failed: list[str] = []
+        self.skipped: list[str] = []
+
+    def pytest_collection_finish(self, session):
+        for item in session.items:
+            name = item.nodeid.split("::")[0]
+            self.collected[name] = self.collected.get(name, 0) + 1
+
+    def pytest_runtest_logreport(self, report):
+        if report.skipped:
+            self.skipped.append(report.nodeid)
+        elif report.failed:
+            if report.nodeid not in self.failed:
+                self.failed.append(report.nodeid)
+        elif report.when == "call":
+            self.passed += 1
+
+
+def test_files() -> list[str]:
+    here = sorted(path.name for path in ROOT.glob("test_*.py") if path.name not in BY_HAND)
+    below = sorted(str(path.relative_to(ROOT)) for path in (ROOT / "audio_ears" / "tests").glob("test_*.py"))
+    # The preset pipeline's tools (#185-#189): no engine, no network.
+    tools = sorted(str(path.relative_to(ROOT)) for path in (ROOT / "tools" / "presets").glob("test_*.py"))
+    return here + below + tools
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--without", action="append", default=[], metavar="PACKAGE",
+                        help="a package this environment does not have (its tests are named as not run)")
+    parser.add_argument("--write-counts", action="store_true",
+                        help="write the number of tests of each file to scripts/python-tests.counts")
+    parser.add_argument("pytest_args", nargs="*", help="passed on to pytest (after --)")
+    args = parser.parse_args()
+
+    unknown = [name for name in args.without if name not in NEEDS]
+    if unknown:
+        print(f"python tests: --without {', '.join(unknown)}: no test is known to need it (known: {', '.join(NEEDS)})")
+        return 2
+    there = {name: importlib.util.find_spec(name) is not None for name in NEEDS}
+    unexpected = [name for name, found in there.items() if not found and name not in args.without]
+    if unexpected:
+        print(f"python tests: {', '.join(unexpected)} is not installed. Install it, or name it with --without "
+              f"to run without the tests that need it.")
+        return 2
+    here_after_all = [name for name in args.without if there[name]]
+    if here_after_all:
+        print(f"python tests: --without {', '.join(here_after_all)}, but it is installed: its tests can run. "
+              f"Take the option away.")
+        return 2
+
+    not_run = [test for name in args.without for test in NEEDS[name]]
+    files = test_files()
+    tally = Tally()
+    command = ["-q", "-p", "no:cacheprovider", "--rootdir", str(ROOT), *args.pytest_args]
+    command += [f"--deselect={test}" for test in not_run]
+    code = pytest.main(command + [str(ROOT / name) for name in files], plugins=[tally])
+
+    problems = []
+    if code != 0:
+        problems.append(f"pytest ended with {int(code)}")
+    empty = [name for name in files
+             if tally.collected.get(name, 0) == 0 and not any(test.startswith(name + "::") for test in not_run)]
+    if empty:
+        problems.append("no test in: " + ", ".join(empty) + " (a script under a test's name? it belongs to tools/)")
+    if tally.skipped:
+        problems.append(f"{len(tally.skipped)} skipped: " + ", ".join(tally.skipped[:5]))
+    # What a file has: what was collected of it and what was left out by name.
+    has = {name: tally.collected.get(name, 0) + sum(1 for test in not_run if test.startswith(name + "::")) for name in files}
+    if args.write_counts:
+        if args.pytest_args:
+            print("python tests: --write-counts counts every test; not with arguments for pytest")
+            return 2
+        COUNTS.write_text("# Tests in each file (scripts/python-tests.py --write-counts).\n"
+                          + "".join(f"{has[name]:4d} {name}\n" for name in files))
+    expected = read_counts()
+    unknown_files = [name for name in files if name not in expected]
+    if unknown_files:
+        problems.append("not in scripts/python-tests.counts: " + ", ".join(unknown_files) + " (run with --write-counts)")
+    if not args.pytest_args:
+        fewer = [f"{name} ({has[name]} of {expected[name]})" for name in files if name in expected and has[name] < expected[name]]
+        if fewer:
+            problems.append("fewer tests than counted: " + ", ".join(fewer))
+        gone = [name for name in expected if name not in files]
+        if gone:
+            problems.append("counted, but not there: " + ", ".join(gone))
+
+    ran = sum(1 for name in files if tally.collected.get(name, 0))
+    print(f"\npython tests: {tally.passed} passed, {len(tally.failed)} failed, {len(tally.skipped)} skipped "
+          f"in {ran} files" + (f" ({len(files) - ran} more with all of their tests not run)" if ran < len(files) else ""))
+    for name in args.without:
+        print(f"  NOT RUN, {name} is not installed ({len(NEEDS[name])}):")
+        for test in NEEDS[name]:
+            print(f"    {test}")
+    for name, why in BY_HAND.items():
+        print(f"  by hand: {name} ({why})")
+    for problem in problems:
+        print(f"  ERROR: {problem}")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

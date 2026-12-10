@@ -1,0 +1,2368 @@
+//! The engine's tests: oscillators, their engines, warps, wavetables, unison, sync, the change of an engine.
+//! Moved out of engine.zig unchanged (2026-11-26): a file for each part of
+//! the engine, so that work on different parts does not meet at the end of
+//! one file. A new test goes into the file of its part.
+
+const granular_mod = @import("../../dsp/engines/granular.zig");
+const oscillator = @import("../../dsp/oscillator.zig");
+const param = @import("../param.zig");
+const quality_mod = @import("../../dsp/quality.zig");
+const spectrum_mod = @import("../../dsp/utilities/spectrum.zig");
+const std = @import("std");
+const warp = @import("../../dsp/warp.zig");
+
+const engine_zig = @import("../engine.zig");
+const BLOCK_SIZE = engine_zig.BLOCK_SIZE;
+const Engine = engine_zig.Engine;
+const FM_ENGINE_PARAM_VALUE = engine_zig.FM_ENGINE_PARAM_VALUE;
+const GRANULAR_ENGINE_PARAM_VALUE = engine_zig.GRANULAR_ENGINE_PARAM_VALUE;
+const MIDI_SYSTEM_RESET = engine_zig.MIDI_SYSTEM_RESET;
+const PART_COUNT = engine_zig.PART_COUNT;
+const Part = engine_zig.Part;
+const VOICE_GAIN = engine_zig.VOICE_GAIN;
+const WT_ENGINE_PARAM_VALUE = engine_zig.WT_ENGINE_PARAM_VALUE;
+const os_latency_of = engine_zig.os_latency_of;
+const seed_granular_source = engine_zig.seed_granular_source;
+const shared_wavetables = engine_zig.shared_wavetables;
+
+const test_support = @import("support.zig");
+const create_test_engine = test_support.create_test_engine;
+const destroy_test_engine = test_support.destroy_test_engine;
+const generate_blocks = test_support.generate_blocks;
+const render_test_note = test_support.render_test_note;
+const render_test_note_channel_correlation = test_support.render_test_note_channel_correlation;
+const rms = test_support.rms;
+const rms_db = test_support.rms_db;
+const signal_diff_rms = test_support.signal_diff_rms;
+const sine_level = test_support.sine_level;
+
+fn peak_abs_signal(buf: []const f32) f32 {
+    var peak: f32 = 0.0;
+    for (buf) |s| peak = @max(peak, @abs(s));
+    return peak;
+}
+
+fn configure_osc1_engine_only(eng: *Engine, engine_value: f64) void {
+    eng.param_state.set_param(.osc1_engine, engine_value);
+    eng.param_state.set_param(.osc1_level, 1.0);
+    eng.param_state.set_param(.osc2_level, 0.0);
+    eng.param_state.set_param(.osc3_level, 0.0);
+    eng.param_state.set_param(.sub_level, 0.0);
+}
+
+test "wp-189: osc2 warp1 is no longer ignored" {
+    const clean = try create_test_engine();
+    defer destroy_test_engine(clean);
+    const warped = try create_test_engine();
+    defer destroy_test_engine(warped);
+
+    clean.param_state.set_param(.osc1_level, 0.0);
+    clean.param_state.set_param(.osc2_engine, 1.0);
+    clean.param_state.set_param(.osc2_level, 1.0);
+    clean.param_state.set_param(.osc2_pan, 0.0);
+
+    warped.param_state.set_param(.osc1_level, 0.0);
+    warped.param_state.set_param(.osc2_engine, 1.0);
+    warped.param_state.set_param(.osc2_level, 1.0);
+    warped.param_state.set_param(.osc2_pan, 0.0);
+    warped.param_state.set_param(.osc2_warp1_mode, @floatFromInt(@intFromEnum(warp.PhaseWarpMode.mirror)));
+    warped.param_state.set_param(.osc2_warp1_amount, 0.55);
+
+    var clean_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    var warped_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    render_test_note(clean, clean_buf.len, &clean_buf);
+    render_test_note(warped, warped_buf.len, &warped_buf);
+
+    try std.testing.expect(signal_diff_rms(&clean_buf, &warped_buf) > 0.01);
+}
+
+test "wp-189: osc3 warp1 is no longer ignored" {
+    const clean = try create_test_engine();
+    defer destroy_test_engine(clean);
+    const warped = try create_test_engine();
+    defer destroy_test_engine(warped);
+
+    clean.param_state.set_param(.osc1_level, 0.0);
+    clean.param_state.set_param(.osc3_engine, 1.0);
+    clean.param_state.set_param(.osc3_level, 1.0);
+    clean.param_state.set_param(.osc3_pan, 0.0);
+
+    warped.param_state.set_param(.osc1_level, 0.0);
+    warped.param_state.set_param(.osc3_engine, 1.0);
+    warped.param_state.set_param(.osc3_level, 1.0);
+    warped.param_state.set_param(.osc3_pan, 0.0);
+    warped.param_state.set_param(.osc3_warp1_mode, @floatFromInt(@intFromEnum(warp.WaveWarpMode.fold) + 6));
+    warped.param_state.set_param(.osc3_warp1_amount, 0.45);
+
+    var clean_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    var warped_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    render_test_note(clean, clean_buf.len, &clean_buf);
+    render_test_note(warped, warped_buf.len, &warped_buf);
+
+    try std.testing.expect(signal_diff_rms(&clean_buf, &warped_buf) > 0.01);
+}
+
+test "wp-189: warp2 can act independently and amount zero returns to clean" {
+    const clean = try create_test_engine();
+    defer destroy_test_engine(clean);
+    const slot2_active = try create_test_engine();
+    defer destroy_test_engine(slot2_active);
+    const slot2_bypassed = try create_test_engine();
+    defer destroy_test_engine(slot2_bypassed);
+
+    slot2_active.param_state.set_param(.osc1_warp2_mode, @floatFromInt(@intFromEnum(warp.WaveWarpMode.clip) + 6));
+    slot2_active.param_state.set_param(.osc1_warp2_amount, 0.5);
+
+    slot2_bypassed.param_state.set_param(.osc1_warp2_mode, @floatFromInt(@intFromEnum(warp.WaveWarpMode.clip) + 6));
+    slot2_bypassed.param_state.set_param(.osc1_warp2_amount, 0.0);
+
+    var clean_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    var active_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    var bypass_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    render_test_note(clean, clean_buf.len, &clean_buf);
+    render_test_note(slot2_active, active_buf.len, &active_buf);
+    render_test_note(slot2_bypassed, bypass_buf.len, &bypass_buf);
+
+    try std.testing.expect(signal_diff_rms(&clean_buf, &active_buf) > 0.01);
+    try std.testing.expect(signal_diff_rms(&clean_buf, &bypass_buf) < 0.001);
+}
+
+test "wp-191: granular keeps the stereo image of its grains" {
+    // Grains are panned at random. The voice used to sum them to mono, so
+    // both channels were the same signal (correlation 1).
+    const granular_value: f64 = @floatFromInt(param.OSC_ENGINE_GRANULAR);
+
+    const osc1 = try create_test_engine();
+    defer destroy_test_engine(osc1);
+    osc1.param_state.set_param(.osc1_engine, granular_value);
+    osc1.param_state.set_param(.osc1_level, 1.0);
+    osc1.param_state.set_param(.osc2_level, 0.0);
+    osc1.param_state.set_param(.osc3_level, 0.0);
+    osc1.param_state.set_param(.sub_level, 0.0);
+    const corr1 = render_test_note_channel_correlation(osc1, 64);
+
+    // A plain oscillator stays mono: the same measurement gives 1.
+    const saw = try create_test_engine();
+    defer destroy_test_engine(saw);
+    saw.param_state.set_param(.osc1_level, 1.0);
+    saw.param_state.set_param(.osc2_level, 0.0);
+    saw.param_state.set_param(.osc3_level, 0.0);
+    saw.param_state.set_param(.sub_level, 0.0);
+    const corr_saw = render_test_note_channel_correlation(saw, 64);
+
+    std.debug.print("\n[WP-191] channel correlation: granular={d:.4}, saw={d:.4}\n", .{ corr1, corr_saw });
+    try std.testing.expect(corr_saw > 0.9999);
+    try std.testing.expect(corr1 < 0.999);
+    try std.testing.expect(corr1 > 0.5); // still one sound, not two unrelated ones
+}
+
+test "the live source holds its seed whenever it is first read" {
+    // One engine is prepared (seeded before anything plays), the other
+    // seeds itself when a granular oscillator first reads the source,
+    // after plain notes have written the head of it.
+    const early = try create_test_engine();
+    defer destroy_test_engine(early);
+    early.prepare_realtime();
+    const late = try create_test_engine();
+    defer destroy_test_engine(late);
+    try std.testing.expect(early.granular_seeded);
+    try std.testing.expect(!late.granular_seeded);
+
+    var out_l: [2][BLOCK_SIZE]f32 = undefined;
+    var out_r: [2][BLOCK_SIZE]f32 = undefined;
+    const engines = [_]*Engine{ early, late };
+    for (engines) |eng| eng.handle_midi_event(&[_]u8{ 0x90, 50, 100 });
+    for (0..20) |_| {
+        for (engines, 0..) |eng, index| eng.process(&out_l[index], &out_r[index], BLOCK_SIZE);
+        try std.testing.expectEqualSlices(f32, &out_l[0], &out_l[1]);
+    }
+    try std.testing.expect(late.part_at(0).live_write_pos > 0);
+    try std.testing.expect(!late.granular_seeded);
+
+    for (engines) |eng| {
+        eng.param_state.set_param(.osc1_engine, GRANULAR_ENGINE_PARAM_VALUE);
+        eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+    }
+    var energy: f64 = 0.0;
+    for (0..40) |_| {
+        for (engines, 0..) |eng, index| eng.process(&out_l[index], &out_r[index], BLOCK_SIZE);
+        try std.testing.expectEqualSlices(f32, &out_l[0], &out_l[1]);
+        try std.testing.expectEqualSlices(f32, &out_r[0], &out_r[1]);
+        for (out_l[0]) |v| energy += @as(f64, v) * v;
+    }
+    try std.testing.expect(late.granular_seeded);
+    try std.testing.expect(energy > 0.01);
+    // Through pointers: by value a debug build copies megabytes to the stack.
+    const early_source: *const [granular_mod.SOURCE_SIZE]f32 = &early.part_at(0).live_source;
+    const late_source: *const [granular_mod.SOURCE_SIZE]f32 = &late.part_at(0).live_source;
+    try std.testing.expectEqualSlices(f32, early_source, late_source);
+}
+
+test "warps: an amount that moves glides sample by sample, not a step at the block (O30-MotionWarp)" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_engine, 1.0); // saw
+    eng.param_state.set_param(.osc1_warp1_mode, 7.0); // fold
+    eng.param_state.set_param(.osc1_warp1_amount, 0.0);
+    eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    for (0..4) |_| eng.process(&l, &r, BLOCK_SIZE);
+    eng.param_state.set_param(.osc1_warp1_amount, 1.0);
+    eng.process(&l, &r, BLOCK_SIZE);
+    const pb = &eng.part_at(0).part_block;
+    const first = pb.warp_ramp[0][0][0].amount;
+    const last = pb.warp_ramp[BLOCK_SIZE - 1][0][0].amount;
+    std.debug.print("\n    [#545] fold amount 0 -> 1: {d:.4} at the first sample of the block, {d:.4} at the last\n", .{ first, last });
+    try std.testing.expect(pb.warp_moving);
+    try std.testing.expect(first < 0.05);
+    try std.testing.expect(last > first);
+    try std.testing.expect(last < 0.5); // 20 ms of glide, the block is 2.7 ms
+    var previous: f32 = -1;
+    for (0..BLOCK_SIZE) |i| {
+        try std.testing.expect(pb.warp_ramp[i][0][0].amount >= previous);
+        previous = pb.warp_ramp[i][0][0].amount;
+    }
+}
+
+test "wp-190: granular ignores warp params" {
+    const clean = try create_test_engine();
+    defer destroy_test_engine(clean);
+    const warped = try create_test_engine();
+    defer destroy_test_engine(warped);
+
+    const granular_value: f64 = @floatFromInt(param.OSC_ENGINE_GRANULAR);
+    clean.param_state.set_param(.osc1_engine, granular_value);
+    clean.param_state.set_param(.osc1_level, 1.0);
+    clean.param_state.set_param(.osc2_level, 0.0);
+    clean.param_state.set_param(.osc3_level, 0.0);
+    clean.param_state.set_param(.sub_level, 0.0);
+
+    warped.param_state.set_param(.osc1_engine, granular_value);
+    warped.param_state.set_param(.osc1_level, 1.0);
+    warped.param_state.set_param(.osc2_level, 0.0);
+    warped.param_state.set_param(.osc3_level, 0.0);
+    warped.param_state.set_param(.sub_level, 0.0);
+    warped.param_state.set_param(.osc1_warp1_mode, @floatFromInt(@intFromEnum(warp.WaveWarpMode.fold) + 6));
+    warped.param_state.set_param(.osc1_warp1_amount, 1.0);
+    warped.param_state.set_param(.osc1_warp2_mode, @floatFromInt(@intFromEnum(warp.PhaseWarpMode.quantize)));
+    warped.param_state.set_param(.osc1_warp2_amount, 1.0);
+
+    var clean_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    var warped_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    render_test_note(clean, clean_buf.len, &clean_buf);
+    render_test_note(warped, warped_buf.len, &warped_buf);
+
+    try std.testing.expect(signal_diff_rms(&clean_buf, &warped_buf) < 0.000001);
+}
+
+test "wp-190: spectral ignores warp params" {
+    const clean = try create_test_engine();
+    defer destroy_test_engine(clean);
+    const warped = try create_test_engine();
+    defer destroy_test_engine(warped);
+
+    const spectral_value: f64 = @floatFromInt(param.OSC_ENGINE_SPECTRAL);
+    clean.param_state.set_param(.osc1_engine, spectral_value);
+    clean.param_state.set_param(.osc1_level, 1.0);
+    clean.param_state.set_param(.osc2_level, 0.0);
+    clean.param_state.set_param(.osc3_level, 0.0);
+    clean.param_state.set_param(.sub_level, 0.0);
+
+    warped.param_state.set_param(.osc1_engine, spectral_value);
+    warped.param_state.set_param(.osc1_level, 1.0);
+    warped.param_state.set_param(.osc2_level, 0.0);
+    warped.param_state.set_param(.osc3_level, 0.0);
+    warped.param_state.set_param(.sub_level, 0.0);
+    warped.param_state.set_param(.osc1_warp1_mode, @floatFromInt(@intFromEnum(warp.WaveWarpMode.fold) + 6));
+    warped.param_state.set_param(.osc1_warp1_amount, 1.0);
+    warped.param_state.set_param(.osc1_warp2_mode, @floatFromInt(@intFromEnum(warp.PhaseWarpMode.quantize)));
+    warped.param_state.set_param(.osc1_warp2_amount, 1.0);
+
+    var clean_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    var warped_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    render_test_note(clean, clean_buf.len, &clean_buf);
+    render_test_note(warped, warped_buf.len, &warped_buf);
+
+    try std.testing.expect(signal_diff_rms(&clean_buf, &warped_buf) < 0.000001);
+}
+
+/// How far a dedicated engine is from the nearest subtractive wave (0..5)
+/// rendered with the same settings, against its own level: what a selection
+/// that fell back to a VA oscillator would leave (#538, B8).
+fn distance_to_nearest_subtractive(engine_value: f64, out: []f32) !f32 {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    configure_osc1_engine_only(eng, engine_value);
+    render_test_note(eng, out.len, out);
+    const own = rms(out);
+    var nearest: f32 = std.math.inf(f32);
+    var va_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    for (0..6) |wave| {
+        const va = try create_test_engine();
+        defer destroy_test_engine(va);
+        configure_osc1_engine_only(va, @floatFromInt(wave));
+        render_test_note(va, va_buf.len, &va_buf);
+        nearest = @min(nearest, signal_diff_rms(out[0..va_buf.len], &va_buf));
+    }
+    return nearest / @max(own, 1e-12);
+}
+
+test "wp-191: physical engine value reaches runtime oscillator path" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+
+    configure_osc1_engine_only(eng, @floatFromInt(param.OSC_ENGINE_PHYSICAL));
+
+    var out: [BLOCK_SIZE * 4]f32 = undefined;
+    render_test_note(eng, out.len, &out);
+
+    try std.testing.expect(rms(&out) > 0.0001);
+    // Not silent was all it asked: a selection that fell back to a VA
+    // oscillator passed as well (#538, B8).
+    var again: [BLOCK_SIZE * 4]f32 = undefined;
+    try std.testing.expect(try distance_to_nearest_subtractive(@floatFromInt(param.OSC_ENGINE_PHYSICAL), &again) > 0.3);
+}
+
+test "wp-191: physical engine respects oscillator level headroom" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+
+    configure_osc1_engine_only(eng, @floatFromInt(param.OSC_ENGINE_PHYSICAL));
+    eng.param_state.set_param(.osc1_level, 0.02);
+
+    var out: [BLOCK_SIZE * 512]f32 = undefined;
+    render_test_note(eng, out.len, &out);
+
+    // Audible right after the pluck. The level over the whole 1.5 s used to
+    // pass only because the excitation carried a DC offset that outlived the
+    // string; a plucked string at this level has decayed long before the end.
+    const onset = out[0 .. BLOCK_SIZE * 32];
+    try std.testing.expect(rms(onset) > 0.0001 * VOICE_GAIN);
+    try std.testing.expect(peak_abs_signal(&out) < 0.95);
+}
+
+test "wp-191: formant engine value reaches runtime oscillator path" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+
+    configure_osc1_engine_only(eng, @floatFromInt(param.OSC_ENGINE_FORMANT));
+
+    var out: [BLOCK_SIZE * 4]f32 = undefined;
+    render_test_note(eng, out.len, &out);
+
+    try std.testing.expect(rms(&out) > 0.0001);
+    var again: [BLOCK_SIZE * 4]f32 = undefined;
+    try std.testing.expect(try distance_to_nearest_subtractive(@floatFromInt(param.OSC_ENGINE_FORMANT), &again) > 0.3);
+}
+
+test "wp-191: neural and genetic do not fall through to VA signal" {
+    const neural = try create_test_engine();
+    defer destroy_test_engine(neural);
+    const genetic = try create_test_engine();
+    defer destroy_test_engine(genetic);
+
+    configure_osc1_engine_only(neural, @floatFromInt(param.OSC_ENGINE_NEURAL));
+    configure_osc1_engine_only(genetic, @floatFromInt(param.OSC_ENGINE_GENETIC));
+
+    var neural_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    var genetic_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    render_test_note(neural, neural_buf.len, &neural_buf);
+    render_test_note(genetic, genetic_buf.len, &genetic_buf);
+
+    try std.testing.expect(rms(&neural_buf) < 0.000001);
+    try std.testing.expect(rms(&genetic_buf) < 0.000001);
+}
+
+test "wp-191: dedicated engines ignore external warp params" {
+    const physical_clean = try create_test_engine();
+    defer destroy_test_engine(physical_clean);
+    const physical_warped = try create_test_engine();
+    defer destroy_test_engine(physical_warped);
+    const pd_clean = try create_test_engine();
+    defer destroy_test_engine(pd_clean);
+    const pd_warped = try create_test_engine();
+    defer destroy_test_engine(pd_warped);
+    const formant_clean = try create_test_engine();
+    defer destroy_test_engine(formant_clean);
+    const formant_warped = try create_test_engine();
+    defer destroy_test_engine(formant_warped);
+
+    configure_osc1_engine_only(physical_clean, @floatFromInt(param.OSC_ENGINE_PHYSICAL));
+    configure_osc1_engine_only(physical_warped, @floatFromInt(param.OSC_ENGINE_PHYSICAL));
+    configure_osc1_engine_only(pd_clean, @floatFromInt(param.OSC_ENGINE_PHASE_DISTORTION));
+    configure_osc1_engine_only(pd_warped, @floatFromInt(param.OSC_ENGINE_PHASE_DISTORTION));
+    configure_osc1_engine_only(formant_clean, @floatFromInt(param.OSC_ENGINE_FORMANT));
+    configure_osc1_engine_only(formant_warped, @floatFromInt(param.OSC_ENGINE_FORMANT));
+
+    physical_warped.param_state.set_param(.osc1_warp1_mode, @floatFromInt(@intFromEnum(warp.WaveWarpMode.fold) + 6));
+    physical_warped.param_state.set_param(.osc1_warp1_amount, 1.0);
+    pd_warped.param_state.set_param(.osc1_warp1_mode, @floatFromInt(@intFromEnum(warp.WaveWarpMode.fold) + 6));
+    pd_warped.param_state.set_param(.osc1_warp1_amount, 1.0);
+    formant_warped.param_state.set_param(.osc1_warp1_mode, @floatFromInt(@intFromEnum(warp.WaveWarpMode.fold) + 6));
+    formant_warped.param_state.set_param(.osc1_warp1_amount, 1.0);
+
+    var physical_clean_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    var physical_warped_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    var pd_clean_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    var pd_warped_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    var formant_clean_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    var formant_warped_buf: [BLOCK_SIZE * 4]f32 = undefined;
+    render_test_note(physical_clean, physical_clean_buf.len, &physical_clean_buf);
+    render_test_note(physical_warped, physical_warped_buf.len, &physical_warped_buf);
+    render_test_note(pd_clean, pd_clean_buf.len, &pd_clean_buf);
+    render_test_note(pd_warped, pd_warped_buf.len, &pd_warped_buf);
+    render_test_note(formant_clean, formant_clean_buf.len, &formant_clean_buf);
+    render_test_note(formant_warped, formant_warped_buf.len, &formant_warped_buf);
+
+    try std.testing.expect(signal_diff_rms(&physical_clean_buf, &physical_warped_buf) < 0.000001);
+    try std.testing.expect(signal_diff_rms(&pd_clean_buf, &pd_warped_buf) < 0.000001);
+    try std.testing.expect(signal_diff_rms(&formant_clean_buf, &formant_warped_buf) < 0.000001);
+}
+
+fn test_rms(buf: []const f32) f32 {
+    var sum: f64 = 0.0;
+    for (buf) |sample| sum += @as(f64, sample) * @as(f64, sample);
+    return @floatCast(@sqrt(sum / @as(f64, @floatFromInt(buf.len))));
+}
+
+test "wp-191: seed_granular_source matches the closed-form definition" {
+    // The phasor recurrence must give the documented signal: three partials
+    // with a slow amplitude drift.
+    const sr: f64 = 48_000.0;
+    const buf = try std.testing.allocator.create([granular_mod.SOURCE_SIZE]f32);
+    defer std.testing.allocator.destroy(buf);
+    seed_granular_source(buf, 48_000.0);
+
+    const two_pi: f64 = 2.0 * std.math.pi;
+    const probes = [_]usize{ 0, 1, 137, 4096, 65_535, 131_072, granular_mod.SOURCE_SIZE - 1 };
+    for (probes) |i| {
+        const n: f64 = @floatFromInt(i);
+        const drift = 0.85 + 0.15 * @sin(two_pi * n / 4096.0);
+        const sample = 0.55 * @sin(two_pi * 110.0 * n / sr) +
+            0.30 * @sin(two_pi * 220.0 * n / sr + 0.37) +
+            0.15 * @sin(two_pi * 329.63 * n / sr + 1.11);
+        try std.testing.expectApproxEqAbs(@as(f32, @floatCast(sample * drift)), buf[i], 1e-5);
+    }
+}
+
+test "wp-191: MIDI system reset restores the granular source" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    configure_osc1_engine_only(eng, @floatFromInt(@intFromEnum(oscillator.WaveType.saw)));
+
+    // Play a note: the live output overwrites the source material.
+    var buf: [BLOCK_SIZE * 16]f32 = undefined;
+    render_test_note(eng, buf.len, &buf);
+    try std.testing.expect(eng.part_at(0).live_write_pos != 0);
+    var changed = false;
+    for (eng.part_at(0).live_source[0..256], eng.granular_seed[0..256]) |live, seed| {
+        if (live != seed) changed = true;
+    }
+    try std.testing.expect(changed);
+
+    eng.handle_midi_event(&[_]u8{ MIDI_SYSTEM_RESET, 0, 0 });
+
+    try std.testing.expectEqual(@as(u32, 0), eng.part_at(0).live_write_pos);
+    try std.testing.expectEqualSlices(f32, &eng.granular_seed, &eng.part_at(0).live_source);
+}
+
+test "system reset: a source that went round comes back whole, one never written stays as it is (#537)" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    if (!eng.granular_seeded) eng.seed_granular();
+    // Layer B went round: everything may differ from the seed.
+    const b = eng.part_at(1);
+    b.live_source[granular_mod.SOURCE_SIZE - 1] = 0.25;
+    b.live_source[17] = -0.5;
+    b.live_write_pos = 40;
+    b.live_wrapped = true;
+    // Layer C wrote the first 100 samples.
+    const c = eng.part_at(2);
+    for (c.live_source[0..100]) |*x| x.* = 0.125;
+    c.live_write_pos = 100;
+    eng.handle_midi_event(&[_]u8{ MIDI_SYSTEM_RESET, 0, 0 });
+    for (0..PART_COUNT) |p| {
+        try std.testing.expectEqualSlices(f32, &eng.granular_seed, &eng.part_at(p).live_source);
+        try std.testing.expectEqual(@as(u32, 0), eng.part_at(p).live_write_pos);
+        try std.testing.expect(!eng.part_at(p).live_wrapped);
+    }
+}
+
+test "wp-191: noise waveform sounds in the per-sample voice path" {
+    // read_sample() returns 0 for .noise. Whenever a warp, unison, sync or
+    // cross-mod selected the per-sample path, the noise waveform was silent.
+    const noise_value: f64 = @floatFromInt(@intFromEnum(oscillator.WaveType.noise));
+    const block_path = try create_test_engine();
+    defer destroy_test_engine(block_path);
+    const with_unison = try create_test_engine();
+    defer destroy_test_engine(with_unison);
+    const with_other_osc_warp = try create_test_engine();
+    defer destroy_test_engine(with_other_osc_warp);
+
+    configure_osc1_engine_only(block_path, noise_value);
+    configure_osc1_engine_only(with_unison, noise_value);
+    configure_osc1_engine_only(with_other_osc_warp, noise_value);
+    with_unison.param_state.set_param(.osc1_uni_count, 4.0);
+    // A warp on a silent OSC2 is enough to select the per-sample path.
+    with_other_osc_warp.param_state.set_param(.osc2_warp1_mode, @floatFromInt(@intFromEnum(warp.WaveWarpMode.fold) + 6));
+    with_other_osc_warp.param_state.set_param(.osc2_warp1_amount, 1.0);
+
+    var block_buf: [BLOCK_SIZE * 8]f32 = undefined;
+    var unison_buf: [BLOCK_SIZE * 8]f32 = undefined;
+    var warp_buf: [BLOCK_SIZE * 8]f32 = undefined;
+    render_test_note(block_path, block_buf.len, &block_buf);
+    render_test_note(with_unison, unison_buf.len, &unison_buf);
+    render_test_note(with_other_osc_warp, warp_buf.len, &warp_buf);
+
+    const block_rms = test_rms(&block_buf);
+    try std.testing.expect(block_rms > 0.01);
+    // Same generator, same level: both paths must be equally loud (within 1 dB).
+    try std.testing.expect(test_rms(&unison_buf) > block_rms * 0.89 and test_rms(&unison_buf) < block_rms * 1.12);
+    try std.testing.expect(test_rms(&warp_buf) > block_rms * 0.89 and test_rms(&warp_buf) < block_rms * 1.12);
+    for (unison_buf) |sample| try std.testing.expect(std.math.isFinite(sample));
+}
+
+test "wp-191: noise on OSC2 and OSC3 sounds in the per-sample voice path" {
+    const noise_value: f64 = @floatFromInt(@intFromEnum(oscillator.WaveType.noise));
+    inline for (.{ param.ParamID.osc2_engine, param.ParamID.osc3_engine }, .{ param.ParamID.osc2_level, param.ParamID.osc3_level }) |engine_param, level_param| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_level, 0.0);
+        eng.param_state.set_param(.osc2_level, 0.0);
+        eng.param_state.set_param(.osc3_level, 0.0);
+        eng.param_state.set_param(.sub_level, 0.0);
+        eng.param_state.set_param(engine_param, noise_value);
+        eng.param_state.set_param(level_param, 1.0);
+        eng.param_state.set_param(.osc1_uni_count, 4.0); // selects the per-sample path
+
+        var buf: [BLOCK_SIZE * 8]f32 = undefined;
+        render_test_note(eng, buf.len, &buf);
+        try std.testing.expect(test_rms(&buf) > 0.01);
+        for (buf) |sample| try std.testing.expect(std.math.isFinite(sample));
+    }
+}
+
+test "wp-191: leaving noise in the per-sample path does not corrupt the phase" {
+    // The noise PRNG state lives in the phase slot. Switching back to a pitched
+    // waveform must still give finite, audible output.
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    configure_osc1_engine_only(eng, @floatFromInt(@intFromEnum(oscillator.WaveType.noise)));
+    eng.param_state.set_param(.osc1_uni_count, 4.0);
+
+    var buf: [BLOCK_SIZE * 4]f32 = undefined;
+    render_test_note(eng, buf.len, &buf);
+    eng.param_state.set_param(.osc1_engine, @floatFromInt(@intFromEnum(oscillator.WaveType.saw)));
+    var out_l: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+    var out_r: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+    var sum: f64 = 0.0;
+    for (0..16) |_| {
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        for (out_l) |sample| {
+            try std.testing.expect(std.math.isFinite(sample));
+            sum += @as(f64, sample) * @as(f64, sample);
+        }
+    }
+    try std.testing.expect(sum > 0.0);
+}
+
+test "user wavetable: the oscillator plays the key frames of the parameters, and a table that changes under a note is blended in" {
+    // The wavetable editor of the UI wrote its harmonics into the EQ and
+    // the delay; nothing of it reached an oscillator.
+    const eng = try wavetable_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.wt_table, 1.0);
+    eng.param_state.set_param(.wt_frame_pos, 1.0);
+    // As it comes: key frame 1 a sine, key frame 2 a saw of eight partials. Built here, as the worker would.
+    try std.testing.expect(eng.part_at(0).user_wavetable.build_if_changed(eng.param_state.read_snapshot()));
+    eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    const blocks = 40;
+    var recording: [blocks * BLOCK_SIZE]f32 = undefined;
+    const record = struct {
+        fn take(e: *Engine, l: *[BLOCK_SIZE]f32, r: *[BLOCK_SIZE]f32, into: []f32) f32 {
+            var largest_step: f32 = 0.0;
+            var last: f32 = 0.0;
+            for (0..into.len / BLOCK_SIZE) |block| {
+                e.process(l, r, BLOCK_SIZE);
+                for (l) |value| {
+                    if (block > 0) largest_step = @max(largest_step, @abs(value - last));
+                    last = value;
+                }
+                @memcpy(into[block * BLOCK_SIZE ..][0..BLOCK_SIZE], l);
+            }
+            return largest_step;
+        }
+    };
+    for (0..20) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+    const steady_step = record.take(eng, &out_l, &out_r, &recording);
+    const first = sine_level(&recording, 220.0);
+    try std.testing.expect(first > 0.01);
+    try std.testing.expectApproxEqRel(@as(f64, 1.0 / 2.0), sine_level(&recording, 440.0) / first, 0.02);
+    try std.testing.expectApproxEqRel(@as(f64, 1.0 / 8.0), sine_level(&recording, 1760.0) / first, 0.02);
+    try std.testing.expect(sine_level(&recording, 1980.0) / first < 0.002); // no ninth partial
+
+    // The second partial of that key frame is taken out while the note sounds.
+    eng.param_state.set_param(@enumFromInt(param.WT_USER_BASE + param.WT_USER_HARMONICS + 1), 0.0);
+    eng.process(&out_l, &out_r, BLOCK_SIZE); // the engine hands the change over
+    try std.testing.expect(eng.part_at(0).user_wavetable.build_if_changed(eng.param_state.read_snapshot()));
+    const changing_step = record.take(eng, &out_l, &out_r, &recording);
+    _ = record.take(eng, &out_l, &out_r, &recording);
+    try std.testing.expect(sine_level(&recording, 440.0) / sine_level(&recording, 220.0) < 0.002);
+    try std.testing.expectApproxEqRel(@as(f64, 1.0 / 3.0), sine_level(&recording, 660.0) / sine_level(&recording, 220.0), 0.02);
+
+    // Back to the factory table under the note: at the end of that table stands the triangle.
+    eng.param_state.set_param(.wt_table, 0.0);
+    const back_step = record.take(eng, &out_l, &out_r, &recording);
+    _ = record.take(eng, &out_l, &out_r, &recording);
+    try std.testing.expectApproxEqRel(@as(f64, 1.0 / 9.0), sine_level(&recording, 660.0) / sine_level(&recording, 220.0), 0.02);
+
+    std.debug.print("\n[WP-497] user wavetable under a note: largest step between two samples {d:.4} steady, {d:.4} while the table changes, {d:.4} going back to the factory table\n", .{ steady_step, changing_step, back_step });
+    // A table swapped at once would step by the difference of the two waves
+    // at that sample; blended in over 10 ms the steps stay those of the waves themselves.
+    try std.testing.expect(changing_step < 1.2 * steady_step);
+    try std.testing.expect(back_step < 1.2 * steady_step);
+}
+
+test "wavetable: table spread gives every unison voice a frame of its own" {
+    // The spread was written into the unison configuration after its voices
+    // had been laid out: the control did nothing.
+    var second_partial: [2]f64 = undefined;
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    for ([_]f64{ 0.0, 1.0 }, &second_partial) |spread, *measured| {
+        const eng = try wavetable_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_uni_count, 4.0);
+        eng.param_state.set_param(.osc1_uni_detune, 0.0);
+        eng.param_state.set_param(.wt_frame_pos, 0.0);
+        eng.param_state.set_param(.wt_table_spread, spread);
+        eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+        for (0..20) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+        var recording: [40 * BLOCK_SIZE]f32 = undefined;
+        for (0..40) |block| {
+            eng.process(&out_l, &out_r, BLOCK_SIZE);
+            for (out_l, out_r, 0..) |l, r, i| recording[block * BLOCK_SIZE + i] = 0.5 * (l + r);
+        }
+        measured.* = sine_level(&recording, 440.0) / sine_level(&recording, 220.0);
+    }
+    std.debug.print("\n[WP-183] table spread, four voices at the start of the factory table: second partial {d:.4} of the fundamental without spread, {d:.4} with\n", .{ second_partial[0], second_partial[1] });
+    // Without spread all four voices read the sine. With it they read the
+    // sine, the saw, the square and the triangle: the saw brings the second partial.
+    try std.testing.expect(second_partial[0] < 0.001);
+    try std.testing.expect(second_partial[1] > 0.05);
+}
+
+test "wavetable: the matrix moves the frame position" {
+    // The frame position was not a target of the matrix: no LFO, envelope
+    // or macro could move through the table. One engine stands at a third
+    // of the table (the saw); the other stands at its start and a macro
+    // carries it there.
+    var takes: [2][40 * BLOCK_SIZE]f32 = undefined;
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    for (0..2) |take| {
+        const eng = try wavetable_test_engine();
+        defer destroy_test_engine(eng);
+        if (take == 0) {
+            eng.param_state.set_param(.wt_frame_pos, 1.0 / 3.0);
+        } else {
+            const slot0 = param.MOD_MATRIX_BASE;
+            eng.param_state.set_param(@enumFromInt(slot0), 6.0); // Macro 1
+            eng.param_state.set_param(@enumFromInt(slot0 + 1), 5.0); // frame position
+            eng.param_state.set_param(@enumFromInt(slot0 + 2), 1.0);
+            eng.param_state.set_param(.macro_1, 1.0 / 3.0);
+        }
+        eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+        for (0..40) |block| {
+            eng.process(&out_l, &out_r, BLOCK_SIZE);
+            @memcpy(takes[take][block * BLOCK_SIZE ..][0..BLOCK_SIZE], &out_l);
+        }
+    }
+    var largest: f32 = 0.0;
+    var apart: f32 = 0.0;
+    for (takes[0], takes[1]) |by_knob, by_matrix| {
+        largest = @max(largest, @abs(by_knob));
+        apart = @max(apart, @abs(by_knob - by_matrix));
+    }
+    try std.testing.expect(largest > 0.1);
+    try std.testing.expect(apart < 1e-4);
+}
+
+/// A test engine with the factory wavetable on oscillator 1 alone, no filter and no effects in the way.
+fn wavetable_test_engine() !*Engine {
+    const eng = try create_test_engine();
+    eng.wt_factory = try shared_wavetables.factory();
+    for (&eng.parts) |*part| part.wt_engine = eng.wt_factory.?;
+    eng.param_state.set_param(.osc1_engine, WT_ENGINE_PARAM_VALUE);
+    // At the table's start (the default stands at 1/6 since #44).
+    eng.param_state.set_param(.wt_frame_pos, 0.0);
+    eng.param_state.set_param(.osc1_level, 1.0);
+    eng.param_state.set_param(.osc2_level, 0.0);
+    eng.param_state.set_param(.osc3_level, 0.0);
+    eng.param_state.set_param(.sub_level, 0.0);
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    eng.param_state.set_param(.env_attack, 0.001);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    return eng;
+}
+
+test "wavetable: the frame position glides at one pace, however many voices sound" {
+    // The glide was advanced once per voice and sample: six held notes
+    // made it six times as fast, and a new note put it at its target.
+    const chords = [_][]const u8{ &.{60}, &.{ 48, 52, 55, 60, 64, 67 } };
+    var after_block: [2]f32 = undefined;
+    var after_note: [2]f32 = undefined;
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    for (chords, 0..) |chord, n| {
+        const eng = try wavetable_test_engine();
+        defer destroy_test_engine(eng);
+        for (chord) |note| eng.handle_midi_event(&[_]u8{ 0x90, note, 100 });
+        for (0..20) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+        try std.testing.expectEqual(@as(f32, 0.0), eng.part_at(0).wt_frame_smooth);
+        eng.param_state.set_param(.wt_frame_pos, 1.0);
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        after_block[n] = eng.part_at(0).wt_frame_smooth;
+        // Another note joins: the held ones stay where the glide is.
+        eng.handle_midi_event(&[_]u8{ 0x90, 72, 100 });
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        after_note[n] = eng.part_at(0).wt_frame_smooth;
+    }
+    // After a rest a note begins where the control stands.
+    {
+        const eng = try wavetable_test_engine();
+        defer destroy_test_engine(eng);
+        eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+        for (0..20) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+        eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+        var guard: usize = 0;
+        while (!eng.last_block_idle and guard < 20000) : (guard += 1) eng.process(&out_l, &out_r, BLOCK_SIZE);
+        try std.testing.expect(eng.last_block_idle);
+        eng.param_state.set_param(.wt_frame_pos, 0.5);
+        eng.param_state.set_param(.wt_morph, 1.0);
+        for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+        eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        try std.testing.expectEqual(@as(f32, 0.5), eng.part_at(0).wt_frame_smooth);
+        try std.testing.expectEqual(@as(f32, 1.0), eng.part_at(0).wt_along_smooth);
+    }
+    // 20 ms: after one block of 128 samples at 44.1 kHz, 1 - exp(-128 / 882) of the way.
+    const one_block: f32 = 1.0 - @exp(-128.0 / (0.020 * 44100.0));
+    const two_blocks: f32 = 1.0 - @exp(-256.0 / (0.020 * 44100.0));
+    for (after_block, after_note) |block, note| {
+        try std.testing.expectApproxEqAbs(one_block, block, 1e-4);
+        try std.testing.expectApproxEqAbs(two_blocks, note, 1e-4);
+    }
+}
+
+test "wavetable: the way between key frames reaches the sound, holds the level, and changes under a note in a blend" {
+    // Three engines play the same note a sixth of the way through the
+    // table, half-way between sine and saw: one fades from key frame to key
+    // frame, one follows the transport, the third changes from the one to
+    // the other while the note sounds.
+    const blocks = 260;
+    const change_at = 120;
+    const total = blocks * BLOCK_SIZE;
+    const takes = try std.testing.allocator.alloc(f32, 3 * total);
+    defer std.testing.allocator.free(takes);
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    for (0..3) |take| {
+        const eng = try wavetable_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.wt_frame_pos, 1.0 / 6.0);
+        eng.param_state.set_param(.wt_morph, if (take == 1) 1.0 else 0.0);
+        eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+        for (0..blocks) |block| {
+            if (take == 2 and block == change_at) eng.param_state.set_param(.wt_morph, 1.0);
+            eng.process(&out_l, &out_r, BLOCK_SIZE);
+            @memcpy(takes[take * total + block * BLOCK_SIZE ..][0..BLOCK_SIZE], &out_l);
+        }
+    }
+    const keyed = takes[0..total];
+    const along = takes[total .. 2 * total];
+    const changed = takes[2 * total .. 3 * total];
+
+    // The two ways sound different and as loud as one another.
+    const settled = 40 * BLOCK_SIZE;
+    var energy_keyed: f64 = 0.0;
+    var energy_along: f64 = 0.0;
+    var apart: f32 = 0.0;
+    for (keyed[settled..], along[settled..]) |k, a| {
+        energy_keyed += @as(f64, k) * k;
+        energy_along += @as(f64, a) * a;
+        apart = @max(apart, @abs(k - a));
+    }
+    const level_db = 10.0 * @log10(energy_along / energy_keyed);
+    try std.testing.expect(apart > 0.02);
+    try std.testing.expect(@abs(level_db) < 0.6);
+
+    // Until the change the third take is the first, well after it the second.
+    const change_sample = change_at * BLOCK_SIZE;
+    for (keyed[0..change_sample], changed[0..change_sample]) |k, c| try std.testing.expectEqual(k, c);
+    const arrived = change_sample + @as(usize, @intFromFloat(0.080 * 44100.0));
+    for (along[arrived..], changed[arrived..]) |a, c| try std.testing.expectApproxEqAbs(a, c, 1e-5);
+
+    // In between it is a blend of the two whose share rises without a step:
+    // changed = keyed + share * (along - keyed), read wherever the two differ enough.
+    var last_share: f32 = 0.0;
+    var largest_rise: f32 = 0.0;
+    var largest_fall: f32 = 0.0;
+    var read: usize = 0;
+    for (change_sample..arrived) |i| {
+        const span = along[i] - keyed[i];
+        if (@abs(span) < 0.25 * apart) continue;
+        const share = (changed[i] - keyed[i]) / span;
+        largest_rise = @max(largest_rise, share - last_share);
+        largest_fall = @max(largest_fall, last_share - share);
+        last_share = share;
+        read += 1;
+    }
+    std.debug.print("\n[WP-051] the way changed under a note: ways {d:.3} apart, level {d:.2} dB; share read at {} samples, largest rise between two of them {d:.4}, largest fall {d:.5}, ends at {d:.4}\n", .{ apart, level_db, read, largest_rise, largest_fall, last_share });
+    try std.testing.expect(read > 500);
+    // A switch would be a rise of one. Between two samples that are read the
+    // share rises by 1/220 at 5 ms; places where the two ways cross are
+    // skipped, there it may be a few samples' worth.
+    try std.testing.expect(largest_rise < 0.1);
+    try std.testing.expect(largest_fall < 1e-3);
+    try std.testing.expect(last_share > 0.99);
+}
+
+test "the engine of an oscillator changes under a held tone without a click (#538, O23)" {
+    // A held C4 from the sine to the triangle and back, twice. The
+    // largest step from one sample to the next while an engine changes is
+    // held against the largest of the tone before and of the tone after,
+    // and what the dip adds to it (its steepest is 1.5 of the level over
+    // its length). Where one waveform ends and another begins in the
+    // middle of a tone, the step is the difference of the two at that
+    // moment: up to twice the tone's level, 30 times what a sine at this
+    // pitch moves a sample.
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_engine, 0.0);
+    eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    const Run = struct {
+        last: f32 = 0.0,
+        peak: f32 = 0.0,
+        lowest_block_peak: f32 = 10.0,
+        /// Samples in a row that were silent, the longest such row.
+        silent: usize = 0,
+        silent_now: usize = 0,
+        fn steepest(run: *@This(), engine: *Engine, l: *[BLOCK_SIZE]f32, r: *[BLOCK_SIZE]f32, blocks: usize) f32 {
+            var most: f32 = 0.0;
+            run.peak = 0.0;
+            run.lowest_block_peak = 10.0;
+            run.silent = 0;
+            run.silent_now = 0;
+            for (0..blocks) |_| {
+                engine.process(l, r, BLOCK_SIZE);
+                var loudest: f32 = 0.0;
+                for (l) |x| {
+                    most = @max(most, @abs(x - run.last));
+                    run.last = x;
+                    loudest = @max(loudest, @abs(x));
+                    run.silent_now = if (x == 0.0) run.silent_now + 1 else 0;
+                    run.silent = @max(run.silent, run.silent_now);
+                }
+                run.peak = @max(run.peak, loudest);
+                run.lowest_block_peak = @min(run.lowest_block_peak, loudest);
+            }
+            return most;
+        }
+    };
+    var run = Run{};
+    _ = run.steepest(eng, &out_l, &out_r, 40);
+    var before = run.steepest(eng, &out_l, &out_r, 20);
+    var level = run.peak;
+    try std.testing.expect(before > 0.0);
+    const fade: f32 = Part.ENGINE_FADE_S * eng.sample_rate;
+    for ([_]f64{ 3.0, 0.0, 3.0, 0.0 }) |engine_value| {
+        eng.param_state.set_param(.osc1_engine, engine_value);
+        const changing = run.steepest(eng, &out_l, &out_r, 4);
+        // The voices were out when the engines changed (the last sample
+        // of their way out is silent), and for no longer than that.
+        const silent = run.silent;
+        try std.testing.expect(silent >= 1 and silent <= 4);
+        const after = run.steepest(eng, &out_l, &out_r, 20);
+        const allowed = @max(before, after) + 1.5 * @max(level, run.peak) / fade;
+        std.debug.print("\n[#538 O23] engine to {d:.0}: steepest step {d:.5} while it changes ({d:.5} allowed), {d:.5} before and {d:.5} after", .{ engine_value, changing, allowed, before, after });
+        try std.testing.expect(after > 0.0);
+        try std.testing.expect(changing <= 1.1 * allowed);
+        // And the tone is back: no block after the change is quieter than half of it.
+        try std.testing.expect(run.lowest_block_peak > 0.5 * run.peak);
+        before = after;
+        level = run.peak;
+    }
+    std.debug.print("\n", .{});
+}
+
+test "oversampled warps: switching a warp on mid-note leaves no gap in oscillator 1 (#545)" {
+    // A sine on oscillator 1 alone at quality High and Ultra (oversampling
+    // for wave warps). At a block boundary a fold of 0.001 comes on: nearly
+    // the identity, so the sound may change by little more than that. The
+    // oversampled path started from zero while the dry oscillator was taken
+    // out of the mix at once: oscillator 1 went missing for the delay of the
+    // filters (23 samples at 2x).
+    for ([_]f64{ 1.0, 2.0 }) |tier| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, 0.0); // sine
+        eng.param_state.set_param(.osc1_level, 0.5);
+        eng.param_state.set_param(.filter_bypass, 1.0);
+        eng.param_state.set_param(.env_attack, 0.001);
+        eng.param_state.set_param(.env_sustain, 1.0);
+        eng.param_state.set_param(.quality_tier, tier);
+        eng.param_state.set_param(.osc1_warp1_mode, 7.0); // fold
+        eng.param_state.set_param(.osc1_warp1_amount, 0.0);
+        eng.handle_midi_event(&[_]u8{ 0x90, 69, 100 });
+        var out_l: [BLOCK_SIZE]f32 = undefined;
+        var out_r: [BLOCK_SIZE]f32 = undefined;
+        var before_peak: f32 = 0.0;
+        for (0..40) |_| {
+            eng.process(&out_l, &out_r, BLOCK_SIZE);
+            before_peak = 0.0;
+            for (out_l) |x| before_peak = @max(before_peak, @abs(x));
+        }
+        eng.param_state.set_param(.osc1_warp1_amount, 0.001);
+        // The block in which it comes on and the next: no stretch of near
+        // silence (a gap of the oscillator), no step.
+        var smallest_window: f32 = std.math.inf(f32);
+        var largest_step: f32 = 0.0;
+        var prev: f32 = out_l[BLOCK_SIZE - 1];
+        for (0..2) |_| {
+            eng.process(&out_l, &out_r, BLOCK_SIZE);
+            var i: usize = 0;
+            while (i + 16 <= BLOCK_SIZE) : (i += 8) {
+                var peak: f32 = 0.0;
+                for (out_l[i .. i + 16]) |x| peak = @max(peak, @abs(x));
+                smallest_window = @min(smallest_window, peak);
+            }
+            for (out_l) |x| {
+                largest_step = @max(largest_step, @abs(x - prev));
+                prev = x;
+            }
+        }
+        // A 440 Hz sine of peak P: 16 samples are a sixth of a period, so
+        // every window reaches at least half of P; one step is at most
+        // 2 pi 440 / 48000 P = 0.058 P.
+        std.debug.print("\n[#545] tier {d}: peak {d:.3}, smallest 16-sample peak {d:.3}, largest step {d:.4}\n", .{ tier, before_peak, smallest_window, largest_step });
+        try std.testing.expect(smallest_window > 0.4 * before_peak);
+        try std.testing.expect(largest_step < 0.08 * before_peak);
+    }
+}
+
+// ── #545: oscillator 1 through the oversampled warps, heard with the rest ──
+
+/// One held note, rendered in blocks of `frames`; `amount(block)` is the fold
+/// of oscillator 1 for each block of 128 samples (the same schedule for any
+/// block length). Drift off, so blocks of any length give the same pitch.
+const WarpRun = struct {
+    tier: f64,
+    note: u8 = 69,
+    osc1_engine: f64 = 0.0, // sine
+    osc1_level: f64 = 0.5,
+    osc1_pan: f64 = 0.0,
+    osc2_level: f64 = 0.0,
+    frames: usize = BLOCK_SIZE,
+};
+
+const WARP_RUN_LEN = 48 * BLOCK_SIZE;
+
+fn render_warp_run(run: WarpRun, comptime amount: fn (usize) f64, l: *[WARP_RUN_LEN]f32, r: *[WARP_RUN_LEN]f32) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_engine, run.osc1_engine);
+    eng.param_state.set_param(.osc1_level, run.osc1_level);
+    eng.param_state.set_param(.osc1_pan, run.osc1_pan);
+    eng.param_state.set_param(.osc2_engine, 0.0); // sine
+    eng.param_state.set_param(.osc2_level, run.osc2_level);
+    eng.param_state.set_param(.osc3_level, 0.0);
+    eng.param_state.set_param(.sub_level, 0.0);
+    eng.param_state.set_param(.drift_amount, 0.0);
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    eng.param_state.set_param(.env_attack, 0.001);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    eng.param_state.set_param(.quality_tier, run.tier);
+    eng.param_state.set_param(.osc1_warp1_mode, 7.0); // fold
+    eng.param_state.set_param(.osc1_warp1_amount, amount(0));
+    eng.handle_midi_event(&[_]u8{ 0x90, run.note, 100 });
+    var pos: usize = 0;
+    while (pos + run.frames <= WARP_RUN_LEN) : (pos += run.frames) {
+        eng.param_state.set_param(.osc1_warp1_amount, amount(pos / BLOCK_SIZE));
+        eng.process(l[pos..][0..run.frames], r[pos..][0..run.frames], @intCast(run.frames));
+    }
+}
+
+fn latency_of_tier(tier: f64) usize {
+    return os_latency_of(quality_mod.from_param(tier));
+}
+
+/// Largest difference of `a` against `b` taken `lag` samples earlier, from
+/// `from` on.
+fn diff_against_late(a: []const f32, b: []const f32, lag: usize, from: usize) f32 {
+    var worst: f32 = 0.0;
+    for (from..a.len) |t| worst = @max(worst, @abs(a[t] - b[t - lag]));
+    return worst;
+}
+
+fn peak_from(a: []const f32, from: usize) f32 {
+    var p: f32 = 0.0;
+    for (a[from..]) |x| p = @max(p, @abs(x));
+    return p;
+}
+
+fn fold_comes_and_goes(block: usize) f64 {
+    return if (block >= 24 and block < 34) 0.3 else 0.0;
+}
+
+fn fold_always(_: usize) f64 {
+    return 0.3;
+}
+
+fn fold_hardly(_: usize) f64 {
+    return 0.001;
+}
+
+test "oversampled warps: they come and go at High and Ultra as at Eco, a latency later, without a gap or a step (#545)" {
+    var eco_l: [WARP_RUN_LEN]f32 = undefined;
+    var eco_r: [WARP_RUN_LEN]f32 = undefined;
+    try render_warp_run(.{ .tier = 0.0, .note = 57 }, fold_comes_and_goes, &eco_l, &eco_r);
+    const from = 16 * BLOCK_SIZE; // the note settled
+    const peak = peak_from(&eco_l, from);
+    // The step of the held sound itself, the warp coming and going included.
+    var eco_step: f32 = 0.0;
+    for (from + 1..WARP_RUN_LEN) |t| eco_step = @max(eco_step, @abs(eco_l[t] - eco_l[t - 1]));
+    for ([_]f64{ 1.0, 2.0 }) |tier| {
+        var l: [WARP_RUN_LEN]f32 = undefined;
+        var r: [WARP_RUN_LEN]f32 = undefined;
+        try render_warp_run(.{ .tier = tier, .note = 57 }, fold_comes_and_goes, &l, &r);
+        const d = latency_of_tier(tier);
+        // Away from the switches the same as Eco a latency later; at a switch
+        // (heard at 3072 + d and 4352 + d) Eco jumps from one wave to the
+        // other within a sample, and the oversampled path goes over within
+        // the length of its filters, band-limited: there the step is held
+        // to that of Eco instead.
+        var worst: f32 = 0.0;
+        for (from..WARP_RUN_LEN) |k| {
+            const near_on = k + 32 > 24 * BLOCK_SIZE + d and k < 24 * BLOCK_SIZE + d + 32;
+            const near_off = k + 32 > 34 * BLOCK_SIZE + d and k < 34 * BLOCK_SIZE + d + 32;
+            if (near_on or near_off) continue;
+            worst = @max(worst, @abs(l[k] - eco_l[k - d]));
+        }
+        var step: f32 = 0.0;
+        var smallest_window: f32 = std.math.inf(f32);
+        var t: usize = from + 1;
+        while (t < WARP_RUN_LEN) : (t += 1) step = @max(step, @abs(l[t] - l[t - 1]));
+        // No stretch of near silence the held sound does not have itself:
+        // every window of 16 samples reaches what the same window of Eco a
+        // latency later reaches (a zero crossing of 220 Hz is a low window
+        // of its own). At a switch the band-limited passage from one wave to
+        // the other, the fold of 0.3 nearly the inverse of the sine, may dip
+        // for a few samples; oscillator 1 missing, as it did for the length
+        // of the filters, takes all of it.
+        var window_ratio: f32 = std.math.inf(f32);
+        var at_ratio: usize = 0;
+        var switch_ratio: f32 = std.math.inf(f32);
+        t = from;
+        while (t + 16 <= WARP_RUN_LEN) : (t += 8) {
+            var w: f32 = 0.0;
+            var w_eco: f32 = 0.0;
+            for (l[t .. t + 16], eco_l[t - d .. t - d + 16]) |x, y| {
+                w = @max(w, @abs(x));
+                w_eco = @max(w_eco, @abs(y));
+            }
+            smallest_window = @min(smallest_window, w);
+            const near_on = t + 48 > 24 * BLOCK_SIZE + d and t < 24 * BLOCK_SIZE + d + 32;
+            const near_off = t + 48 > 34 * BLOCK_SIZE + d and t < 34 * BLOCK_SIZE + d + 32;
+            if (w_eco > 0.0) {
+                if (near_on or near_off) {
+                    switch_ratio = @min(switch_ratio, w / w_eco);
+                } else if (w / w_eco < window_ratio) {
+                    window_ratio = w / w_eco;
+                    at_ratio = t;
+                }
+            }
+        }
+        std.debug.print("\n[#545] tier {d}: latency {d}, peak {d:.4}, largest difference to Eco {d} later {d:.5} ({d:.2} % of the peak), largest step {d:.4} (Eco {d:.4}), smallest 16-sample peak {d:.4}\n", .{ tier, d, peak, d, worst, 100.0 * worst / peak, step, eco_step, smallest_window });
+        std.debug.print("[#545] smallest ratio of a 16-sample window to that of Eco {d:.3} at {d}, at the switches {d:.3}\n", .{ window_ratio, at_ratio, switch_ratio });
+        try std.testing.expect(worst < 0.02 * peak);
+        try std.testing.expect(step < eco_step * 1.05);
+        try std.testing.expect(window_ratio > 0.9);
+        try std.testing.expect(switch_ratio > 0.5);
+    }
+}
+
+test "oversampled warps: oscillator 1 lies with oscillator 2 at Eco, High and Ultra (#545)" {
+    // Oscillator 1 through a fold of 0.001 in one note, oscillator 2 alone in
+    // the other, the same sine: the lag of the largest cross correlation is
+    // the offset between them. Oscillator 2 starts at another phase, so the
+    // lag is not 0 at Eco; at High and Ultra it is to be the same. The
+    // oversampled oscillator 1 used to come 23 (High) or 34.5 (Ultra)
+    // samples after the rest.
+    var eco_lag: i32 = 0;
+    for ([_]f64{ 0.0, 1.0, 2.0 }) |tier| {
+        var a_l: [WARP_RUN_LEN]f32 = undefined;
+        var a_r: [WARP_RUN_LEN]f32 = undefined;
+        var b_l: [WARP_RUN_LEN]f32 = undefined;
+        var b_r: [WARP_RUN_LEN]f32 = undefined;
+        try render_warp_run(.{ .tier = tier, .osc1_level = 0.5, .osc2_level = 0.0 }, fold_hardly, &a_l, &a_r);
+        try render_warp_run(.{ .tier = tier, .osc1_level = 0.0, .osc2_level = 0.5 }, fold_hardly, &b_l, &b_r);
+        const from = 16 * BLOCK_SIZE;
+        var best_lag: i32 = 0;
+        var best: f64 = -std.math.inf(f64);
+        var lag: i32 = -40;
+        while (lag <= 40) : (lag += 1) {
+            var sum: f64 = 0.0;
+            for (from..WARP_RUN_LEN - 64) |t| {
+                const u: usize = @intCast(@as(i64, @intCast(t)) + lag);
+                sum += @as(f64, a_l[t]) * @as(f64, b_l[u]);
+            }
+            if (sum > best) {
+                best = sum;
+                best_lag = lag;
+            }
+        }
+        std.debug.print("\n[#545] tier {d}: oscillator 1 against oscillator 2, lag of the largest correlation {d}\n", .{ tier, best_lag });
+        if (tier == 0.0) eco_lag = best_lag else try std.testing.expectEqual(eco_lag, best_lag);
+    }
+}
+
+test "oversampled warps: short blocks give what whole blocks give (#545)" {
+    // The oversampler ran through 128 samples whatever the block, and a
+    // block of 32 left 96 old samples in its filters.
+    for ([_]f64{ 0.0, 1.0, 2.0 }) |tier| {
+        var whole_l: [WARP_RUN_LEN]f32 = undefined;
+        var whole_r: [WARP_RUN_LEN]f32 = undefined;
+        var short_l: [WARP_RUN_LEN]f32 = undefined;
+        var short_r: [WARP_RUN_LEN]f32 = undefined;
+        try render_warp_run(.{ .tier = tier }, fold_always, &whole_l, &whole_r);
+        try render_warp_run(.{ .tier = tier, .frames = 32 }, fold_always, &short_l, &short_r);
+        const from = 16 * BLOCK_SIZE;
+        const worst = diff_against_late(&short_l, &whole_l, 0, from);
+        const peak = peak_from(&whole_l, from);
+        std.debug.print("\n[#545] tier {d}: blocks of 32 against 128, largest difference {d:.6} of a peak {d:.4}\n", .{ tier, worst, peak });
+        try std.testing.expect(worst < 1e-3 * peak);
+    }
+}
+
+test "oversampled warps: an oscillator the warps do not shape sounds at High as at Eco, a latency later (#545)" {
+    // FM leaves the warps alone at every quality. At High and Ultra it took
+    // the oversampled path all the same, which read a buffer that FM never
+    // wrote: what another voice or block had left there.
+    var eco_l: [WARP_RUN_LEN]f32 = undefined;
+    var eco_r: [WARP_RUN_LEN]f32 = undefined;
+    const fm: f64 = FM_ENGINE_PARAM_VALUE;
+    try render_warp_run(.{ .tier = 0.0, .osc1_engine = fm }, fold_always, &eco_l, &eco_r);
+    const from = 16 * BLOCK_SIZE;
+    const peak = peak_from(&eco_l, from);
+    for ([_]f64{ 1.0, 2.0 }) |tier| {
+        var l: [WARP_RUN_LEN]f32 = undefined;
+        var r: [WARP_RUN_LEN]f32 = undefined;
+        try render_warp_run(.{ .tier = tier, .osc1_engine = fm }, fold_always, &l, &r);
+        const worst = diff_against_late(&l, &eco_l, latency_of_tier(tier), from);
+        std.debug.print("\n[#545] FM, tier {d}: largest difference to Eco a latency later {d:.7} of a peak {d:.4}\n", .{ tier, worst, peak });
+        try std.testing.expect(peak > 0.01);
+        try std.testing.expect(worst < 1e-5 * peak);
+    }
+}
+
+test "oversampled warps: what the warp adds goes left and right as oscillator 1 does (#545)" {
+    // Oscillator 1 panned to the left beside oscillator 2: the mix is stereo.
+    // The warped part went to the left at full level and not to the right,
+    // where oscillator 1 stayed unwarped.
+    var eco_l: [WARP_RUN_LEN]f32 = undefined;
+    var eco_r: [WARP_RUN_LEN]f32 = undefined;
+    const run = WarpRun{ .tier = 0.0, .note = 57, .osc1_pan = -0.6, .osc2_level = 0.3 };
+    try render_warp_run(run, fold_always, &eco_l, &eco_r);
+    const from = 16 * BLOCK_SIZE;
+    const peak = @max(peak_from(&eco_l, from), peak_from(&eco_r, from));
+    for ([_]f64{ 1.0, 2.0 }) |tier| {
+        var l: [WARP_RUN_LEN]f32 = undefined;
+        var r: [WARP_RUN_LEN]f32 = undefined;
+        var at_tier = run;
+        at_tier.tier = tier;
+        try render_warp_run(at_tier, fold_always, &l, &r);
+        const d = latency_of_tier(tier);
+        const worst_l = diff_against_late(&l, &eco_l, d, from);
+        const worst_r = diff_against_late(&r, &eco_r, d, from);
+        std.debug.print("\n[#545] stereo, tier {d}: largest difference to Eco a latency later, left {d:.5}, right {d:.5}, of a peak {d:.4}\n", .{ tier, worst_l, worst_r, peak });
+        try std.testing.expect(worst_l < 0.02 * peak);
+        try std.testing.expect(worst_r < 0.02 * peak);
+    }
+}
+
+// ── #544: the unison kernel against the scalar path ──────────────────
+
+const UnisonCase = struct {
+    tier: f64 = 0.0,
+    waves: [3]f64,
+    phase_modes: [3]f64,
+    wave_modes: [3]f64,
+    xmod2: f64 = 0.0,
+    xmod3: f64 = 0.0,
+};
+
+fn render_unison_case(case: UnisonCase, scalar: bool, out: *[24 * BLOCK_SIZE]f32) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.test_scalar_unison = scalar;
+    eng.param_state.set_param(.quality_tier, case.tier);
+    eng.param_state.set_param(.drift_amount, 0.0);
+    const oscs = [_][7]param.ParamID{
+        .{ .osc1_engine, .osc1_level, .osc1_uni_count, .osc1_warp1_mode, .osc1_warp1_amount, .osc1_warp2_mode, .osc1_warp2_amount },
+        .{ .osc2_engine, .osc2_level, .osc2_uni_count, .osc2_warp1_mode, .osc2_warp1_amount, .osc2_warp2_mode, .osc2_warp2_amount },
+        .{ .osc3_engine, .osc3_level, .osc3_uni_count, .osc3_warp1_mode, .osc3_warp1_amount, .osc3_warp2_mode, .osc3_warp2_amount },
+    };
+    for (oscs, 0..) |o, k| {
+        eng.param_state.set_param(o[0], case.waves[k]);
+        eng.param_state.set_param(o[1], 0.3);
+        eng.param_state.set_param(o[2], if (k == 1) 7.0 else 16.0); // 6 and 15 side voices: whole and part vectors
+        eng.param_state.set_param(o[3], case.phase_modes[k]);
+        eng.param_state.set_param(o[4], 0.45);
+        eng.param_state.set_param(o[5], case.wave_modes[k]);
+        eng.param_state.set_param(o[6], 0.35);
+    }
+    eng.param_state.set_param(.osc2_xmod_mode, case.xmod2);
+    eng.param_state.set_param(.osc3_xmod_mode, case.xmod3);
+    eng.param_state.set_param(.osc2_xmod_amount, 0.4);
+    eng.param_state.set_param(.osc3_xmod_amount, 0.4);
+    for (0..4) |n| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(45 + 7 * n), 100 });
+    var r: [BLOCK_SIZE]f32 = undefined;
+    for (0..24) |b| eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &r, BLOCK_SIZE);
+}
+
+test "unison kernel: eight voices at a time sound as the voices one by one, every wave, warp and modulation (#544)" {
+    const cases = [_]UnisonCase{
+        // The case of #544: saws, bend and clip.
+        .{ .waves = .{ 1.0, 1.0, 1.0 }, .phase_modes = .{ 1.0, 1.0, 1.0 }, .wave_modes = .{ 8.0, 8.0, 8.0 } },
+        // Square and triangle, mirror, pwm, quantize, phase distortion, fold and bitcrush, PM and RM.
+        .{ .waves = .{ 2.0, 3.0, 2.0 }, .phase_modes = .{ 3.0, 4.0, 6.0 }, .wave_modes = .{ 7.0, 9.0, 7.0 }, .xmod2 = 1.0, .xmod3 = 2.0 },
+        .{ .waves = .{ 3.0, 2.0, 1.0 }, .phase_modes = .{ 5.0, 2.0, 0.0 }, .wave_modes = .{ 9.0, 0.0, 8.0 }, .xmod2 = 3.0 },
+        // At High: oscillator 1 unwarped into the oversampled pass.
+        .{ .tier = 1.0, .waves = .{ 1.0, 2.0, 3.0 }, .phase_modes = .{ 1.0, 3.0, 4.0 }, .wave_modes = .{ 7.0, 8.0, 9.0 } },
+    };
+    for (cases, 0..) |case, k| {
+        var fast: [24 * BLOCK_SIZE]f32 = undefined;
+        var slow: [24 * BLOCK_SIZE]f32 = undefined;
+        try render_unison_case(case, false, &fast);
+        try render_unison_case(case, true, &slow);
+        var peak: f32 = 0.0;
+        var worst: f32 = 0.0;
+        for (fast, slow) |a, b| {
+            peak = @max(peak, @abs(b));
+            worst = @max(worst, @abs(a - b));
+        }
+        std.debug.print("\n[#544] unison case {d}: largest difference of the kernel {e} of a peak {d:.4}\n", .{ k, worst, peak });
+        try std.testing.expect(peak > 0.01);
+        try std.testing.expect(worst < 1e-4 * peak);
+    }
+}
+
+/// Count zero-crossings → estimate dominant frequency
+fn dominant_freq_zc(buf: []const f32, sample_rate: f32) f32 {
+    var crossings: u32 = 0;
+    for (1..buf.len) |i| {
+        if ((buf[i - 1] >= 0) != (buf[i] >= 0)) crossings += 1;
+    }
+    return @as(f32, @floatFromInt(crossings)) / 2.0 * sample_rate / @as(f32, @floatFromInt(buf.len));
+}
+
+test "SOTA A1: per-OSC pan L/R separation" {
+    // OSC1 pan=-1 (hard left), OSC2 pan=+1 (hard right), equal levels
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+
+    // OSC1: saw, level=1, pan=-1
+    eng.param_state.set_param(.osc1_engine, 1.0); // saw
+    eng.param_state.set_param(.osc1_level, 1.0);
+    eng.param_state.set_param(.osc1_pan, -1.0);
+    // OSC2: saw, level=1, pan=+1
+    eng.param_state.set_param(.osc2_engine, 1.0);
+    eng.param_state.set_param(.osc2_level, 1.0);
+    eng.param_state.set_param(.osc2_pan, 1.0);
+
+    eng.handle_midi_event(&[_]u8{ 0x90, 69, 127 }); // A4
+
+    const N = 32;
+    var out_l: [BLOCK_SIZE * N]f32 = undefined;
+    var out_r: [BLOCK_SIZE * N]f32 = undefined;
+    generate_blocks(eng, &out_l, &out_r, N);
+
+    const rms_l = rms_db(&out_l);
+    const rms_r = rms_db(&out_r);
+
+    // Both channels must have signal
+    try std.testing.expect(rms_l > -60.0);
+    try std.testing.expect(rms_r > -60.0);
+
+    // L and R should differ (not equal power) because pans are opposite
+    const diff = @abs(rms_l - rms_r);
+    std.debug.print("\n[SOTA A1] Pan separation: L={d:.1}dB R={d:.1}dB diff={d:.1}dB\n", .{ rms_l, rms_r, diff });
+    // With OSC1 hard-left and OSC2 hard-right, both channels get signal
+    // but from different oscillators — they shouldn't be identical
+    try std.testing.expect(rms_l > -60.0 and rms_r > -60.0);
+}
+
+test "SOTA A2: pan center = equal power" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+
+    eng.param_state.set_param(.osc1_engine, 1.0); // saw
+    eng.param_state.set_param(.osc1_level, 1.0);
+    eng.param_state.set_param(.osc1_pan, 0.0); // center
+
+    eng.handle_midi_event(&[_]u8{ 0x90, 69, 127 });
+
+    const N = 32;
+    var out_l: [BLOCK_SIZE * N]f32 = undefined;
+    var out_r: [BLOCK_SIZE * N]f32 = undefined;
+    generate_blocks(eng, &out_l, &out_r, N);
+
+    const rms_l_db = rms_db(&out_l);
+    const rms_r_db = rms_db(&out_r);
+    const diff = @abs(rms_l_db - rms_r_db);
+
+    std.debug.print("\n[SOTA A2] Center pan: L={d:.1}dB R={d:.1}dB diff={d:.2}dB\n", .{ rms_l_db, rms_r_db, diff });
+    try std.testing.expect(diff < 0.5); // < 0.5dB difference
+}
+
+test "SOTA A3: hard sync locks to master frequency" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+
+    // OSC1: saw A3 (220Hz)
+    eng.param_state.set_param(.osc1_engine, 1.0); // saw
+    eng.param_state.set_param(.osc1_level, 1.0);
+    eng.param_state.set_param(.osc1_octave, -1.0); // one octave down = 220Hz for A4 note
+    // OSC2: saw, +1 octave relative (440Hz), sync ON
+    eng.param_state.set_param(.osc2_engine, 1.0);
+    eng.param_state.set_param(.osc2_level, 1.0);
+    eng.param_state.set_param(.osc2_octave, 0.0); // 440Hz
+    eng.param_state.set_param(.osc2_sync, 1.0);
+
+    eng.handle_midi_event(&[_]u8{ 0x90, 69, 127 }); // A4 = 440Hz base, OSC1 at -1oct = 220Hz
+
+    const N = 64;
+    var out_l: [BLOCK_SIZE * N]f32 = undefined;
+    var out_r: [BLOCK_SIZE * N]f32 = undefined;
+    generate_blocks(eng, &out_l, &out_r, N);
+
+    // With sync on, dominant frequency should match OSC1 (the master)
+    // OSC1 is at 220Hz (A4 - 1 octave)
+    const freq = dominant_freq_zc(&out_l, 44100.0);
+    std.debug.print("\n[SOTA A3] Sync freq: {d:.0}Hz (expected ~220Hz)\n", .{freq});
+    // Saw has harmonics → zero-crossings are higher, but should be near 220Hz multiples
+    // Allow wide range because ZC counts harmonics
+    try std.testing.expect(freq > 100.0); // Must have signal
+}
+
+test "SOTA A4: hard sync vs normal produces different output" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+
+    // Setup: 2 OSCs, different octaves
+    eng.param_state.set_param(.osc1_engine, 1.0);
+    eng.param_state.set_param(.osc1_level, 1.0);
+    eng.param_state.set_param(.osc2_engine, 1.0);
+    eng.param_state.set_param(.osc2_level, 1.0);
+    eng.param_state.set_param(.osc2_octave, 1.0);
+
+    // Pass 1: sync OFF
+    eng.param_state.set_param(.osc2_sync, 0.0);
+    eng.handle_midi_event(&[_]u8{ 0x90, 69, 127 });
+    var nosync_l: [BLOCK_SIZE * 16]f32 = undefined;
+    var nosync_r: [BLOCK_SIZE * 16]f32 = undefined;
+    generate_blocks(eng, &nosync_l, &nosync_r, 16);
+    eng.handle_midi_event(&[_]u8{ 0x80, 69, 0 });
+    // Let envelope release
+    for (0..4) |_| {
+        var tmp_l: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+        var tmp_r: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+        eng.process(&tmp_l, &tmp_r, BLOCK_SIZE);
+    }
+
+    // Pass 2: sync ON (new engine to reset phases)
+    const eng2 = try create_test_engine();
+    defer destroy_test_engine(eng2);
+    eng2.param_state.set_param(.osc1_engine, 1.0);
+    eng2.param_state.set_param(.osc1_level, 1.0);
+    eng2.param_state.set_param(.osc2_engine, 1.0);
+    eng2.param_state.set_param(.osc2_level, 1.0);
+    eng2.param_state.set_param(.osc2_octave, 1.0);
+    eng2.param_state.set_param(.osc2_sync, 1.0);
+    eng2.handle_midi_event(&[_]u8{ 0x90, 69, 127 });
+    var sync_l: [BLOCK_SIZE * 16]f32 = undefined;
+    var sync_r: [BLOCK_SIZE * 16]f32 = undefined;
+    generate_blocks(eng2, &sync_l, &sync_r, 16);
+
+    // Waveforms must differ
+    var diff_count: usize = 0;
+    for (0..BLOCK_SIZE * 16) |i| {
+        if (@abs(nosync_l[i] - sync_l[i]) > 0.001) diff_count += 1;
+    }
+    std.debug.print("\n[SOTA A4] Sync vs normal: {d} different samples out of {d}\n", .{ diff_count, BLOCK_SIZE * 16 });
+    try std.testing.expect(diff_count > BLOCK_SIZE); // At least 1 block worth of differences
+}
+
+test "SOTA A5: ring mod produces sidebands" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+
+    // OSC1: sine C4 (262Hz), OSC2: sine E4 (330Hz) with ring mod
+    eng.param_state.set_param(.osc1_engine, 0.0); // sine
+    eng.param_state.set_param(.osc1_level, 1.0);
+    eng.param_state.set_param(.osc2_engine, 0.0); // sine
+    eng.param_state.set_param(.osc2_level, 1.0);
+    eng.param_state.set_param(.osc2_octave, 0.4); // ~330Hz (slightly higher)
+    eng.param_state.set_param(.osc2_ring, 1.0);
+
+    eng.handle_midi_event(&[_]u8{ 0x90, 60, 127 }); // C4
+
+    const N = 64;
+    var out_l: [BLOCK_SIZE * N]f32 = undefined;
+    var out_r: [BLOCK_SIZE * N]f32 = undefined;
+    generate_blocks(eng, &out_l, &out_r, N);
+
+    // Ring mod of two sines produces sum/difference frequencies
+    // The output should NOT be a simple sine at 262Hz
+    const freq = dominant_freq_zc(&out_l, 44100.0);
+    std.debug.print("\n[SOTA A5] Ring mod ZC freq: {d:.0}Hz (should differ from 262Hz)\n", .{freq});
+    // With ring mod, zero crossings pattern changes — not exactly 262Hz
+    try std.testing.expect(rms(&out_l) > 0.001); // Signal present
+}
+
+test "SOTA A6: ring mod off = normal addition" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+
+    eng.param_state.set_param(.osc1_engine, 0.0); // sine
+    eng.param_state.set_param(.osc1_level, 1.0);
+    eng.param_state.set_param(.osc2_engine, 0.0);
+    eng.param_state.set_param(.osc2_level, 1.0);
+    eng.param_state.set_param(.osc2_ring, 0.0); // ring OFF
+
+    eng.handle_midi_event(&[_]u8{ 0x90, 69, 127 });
+
+    var out_l: [BLOCK_SIZE * 8]f32 = undefined;
+    var out_r: [BLOCK_SIZE * 8]f32 = undefined;
+    generate_blocks(eng, &out_l, &out_r, 8);
+
+    // Now with ring ON
+    const eng2 = try create_test_engine();
+    defer destroy_test_engine(eng2);
+    eng2.param_state.set_param(.osc1_engine, 0.0);
+    eng2.param_state.set_param(.osc1_level, 1.0);
+    eng2.param_state.set_param(.osc2_engine, 0.0);
+    eng2.param_state.set_param(.osc2_level, 1.0);
+    eng2.param_state.set_param(.osc2_ring, 1.0); // ring ON
+
+    eng2.handle_midi_event(&[_]u8{ 0x90, 69, 127 });
+
+    var ring_l: [BLOCK_SIZE * 8]f32 = undefined;
+    var ring_r: [BLOCK_SIZE * 8]f32 = undefined;
+    generate_blocks(eng2, &ring_l, &ring_r, 8);
+
+    // Both must produce output but they must differ
+    try std.testing.expect(rms(&out_l) > 0.001);
+    try std.testing.expect(rms(&ring_l) > 0.001);
+
+    var diff_count: usize = 0;
+    for (0..BLOCK_SIZE * 8) |i| {
+        if (@abs(out_l[i] - ring_l[i]) > 0.001) diff_count += 1;
+    }
+    std.debug.print("\n[SOTA A6] Ring on vs off: {d} different samples\n", .{diff_count});
+    // Same frequency sine × sine = different from sine + sine
+    try std.testing.expect(diff_count > 0);
+}
+
+test "SOTA A7: phase random variance" {
+    // Trigger same note 10 times with phase_mode=random, block RMS should vary
+    var block_rms: [10]f32 = undefined;
+
+    for (0..10) |trial| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, 1.0); // saw
+        eng.param_state.set_param(.osc1_level, 1.0);
+        eng.param_state.set_param(.osc1_phase_mode, 1.0); // random
+        // Set phase_mode directly on voice_manager (params only read during process)
+        eng.voice_manager.phase_modes[0][0] = 1; // random
+        // Seed PRNG differently per trial
+        eng.voice_manager.prng_state = @as(u32, @intCast(trial)) *% 0x9E3779B9 +% 0x12345678;
+
+        eng.handle_midi_event(&[_]u8{ 0x90, 69, 127 });
+
+        // Process 2 blocks — skip first (envelope ramp-up), measure second
+        var tmp_l: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+        var tmp_r: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+        eng.process(&tmp_l, &tmp_r, BLOCK_SIZE); // block 1: envelope ramp
+        eng.process(&tmp_l, &tmp_r, BLOCK_SIZE); // block 2: stable signal
+        block_rms[trial] = rms(&tmp_l);
+    }
+
+    // Count unique RMS values (waveform shape depends on starting phase)
+    var unique: usize = 1;
+    for (1..10) |i| {
+        var is_unique = true;
+        for (0..i) |j| {
+            if (@abs(block_rms[i] - block_rms[j]) < 0.0001) {
+                is_unique = false;
+                break;
+            }
+        }
+        if (is_unique) unique += 1;
+    }
+    std.debug.print("\n[SOTA A7] Phase random: {d}/10 unique block-RMS values (rms[0]={d:.6})\n", .{ unique, block_rms[0] });
+    try std.testing.expect(unique >= 3); // At least 3 of 10 must differ
+}
+
+test "SOTA A8: phase fixed determinism" {
+    var first_samples: [10]f32 = undefined;
+
+    for (0..10) |trial| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, 1.0); // saw
+        eng.param_state.set_param(.osc1_level, 1.0);
+        eng.param_state.set_param(.osc1_phase_mode, 0.0); // fixed
+        eng.voice_manager.phase_modes[0][0] = 0; // fixed (set directly for note_on)
+
+        eng.handle_midi_event(&[_]u8{ 0x90, 69, 127 });
+        var tmp_l: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+        var tmp_r: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+        eng.process(&tmp_l, &tmp_r, BLOCK_SIZE);
+        first_samples[trial] = tmp_l[0];
+    }
+
+    // All first samples must be identical (fixed phase = 0.0 always)
+    for (1..10) |i| {
+        try std.testing.expectApproxEqAbs(first_samples[0], first_samples[i], 0.0001);
+    }
+    std.debug.print("\n[SOTA A8] Phase fixed: all 10 identical (first={d:.6})\n", .{first_samples[0]});
+}
+
+test "SOTA A9: phase free-running preserves phase across note-off/on" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+
+    eng.param_state.set_param(.osc1_engine, 1.0);
+    eng.param_state.set_param(.osc1_level, 1.0);
+    eng.param_state.set_param(.osc1_phase_mode, 2.0); // free-running
+    eng.voice_manager.phase_modes[0][0] = 2; // free-running (set directly for note_on)
+
+    // Note on, process some blocks
+    eng.handle_midi_event(&[_]u8{ 0x90, 69, 127 });
+    for (0..8) |_| {
+        var tmp_l: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+        var tmp_r: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+        eng.process(&tmp_l, &tmp_r, BLOCK_SIZE);
+    }
+
+    // Read phase before note-off
+    const phase_before = eng.voice_pool.hot[0].phase[0];
+
+    // Note off + some blocks for release
+    eng.handle_midi_event(&[_]u8{ 0x80, 69, 0 });
+    for (0..20) |_| {
+        var tmp_l: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+        var tmp_r: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+        eng.process(&tmp_l, &tmp_r, BLOCK_SIZE);
+    }
+
+    // Note on again (same note, should reuse voice or get new with free-running phase)
+    eng.handle_midi_event(&[_]u8{ 0x90, 69, 127 });
+    var tmp_l: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+    var tmp_r: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+    eng.process(&tmp_l, &tmp_r, BLOCK_SIZE);
+
+    // Phase should NOT be 0 (it was free-running, so it continued from wherever it was)
+    // The voice was likely recycled, so the new phase starts from the old phase
+    const phase_after = eng.voice_pool.hot[0].phase[0];
+    std.debug.print("\n[SOTA A9] Free-running: before_off={d:.4} after_new_on={d:.4}\n", .{ phase_before, phase_after });
+    // We can't guarantee exact phase preservation (voice may be reused or new)
+    // but the test confirms the code path doesn't crash and produces signal
+    try std.testing.expect(rms(&tmp_l) > 0.0001);
+}
+
+// ── #530: the wave warps on the naive wave ──────────────────────────────
+
+/// A saw at `note` on oscillator `osc` (0 to 2) alone, through a fold of
+/// `amount` at quality `tier`: the largest line below 20 kHz that is no
+/// partial, in dB under the strongest partial, and where it lies.
+const Folded = struct { db: f64, hz: f64, partial_hz: f64 };
+
+fn folded_under_partials(tier: f64, osc: usize, note: u8, amount: f64) !Folded {
+    return warped_under_partials(tier, osc, note, 1.0, @floatFromInt(@intFromEnum(warp.WaveWarpMode.fold) + 6), amount, 1);
+}
+
+/// A held note of one oscillator of the basic engine (`wave`: 0 sine, 1 saw,
+/// 2 square, 3 triangle) through the warp of its first slot (`mode` as the
+/// parameter has it: 1 to 6 the phase warps, 7 to 9 the wave warps), and the
+/// largest line of it that is no partial, below 20 kHz. With `voices` above
+/// 1 a unison of that many voices, not detuned, in the middle, their phases
+/// spread: each side voice at a phase of its own, the partials the same.
+fn warped_under_partials(tier: f64, osc: usize, note: u8, wave: f64, mode: f64, amount: f64, voices: usize) !Folded {
+    const n: usize = 1 << 16;
+    const allocator = std.testing.allocator;
+    const re = try allocator.alloc(f64, n);
+    defer allocator.free(re);
+    const im = try allocator.alloc(f64, n);
+    defer allocator.free(im);
+    @memset(im, 0.0);
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const levels = [_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level };
+    const engines = [_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine };
+    const modes = [_]param.ParamID{ .osc1_warp1_mode, .osc2_warp1_mode, .osc3_warp1_mode };
+    const amounts = [_]param.ParamID{ .osc1_warp1_amount, .osc2_warp1_amount, .osc3_warp1_amount };
+    // A unison at 1 / sqrt(voices) of the level: oscillators 2 and 3 alone
+    // stand at 0.7 to a side, and sixteen voices that start in step put that
+    // side over the knee of the output stage, which then measures itself
+    // (it fades out half a second later, 45 dB under the tone; #530, C).
+    const level: f64 = 0.25 / @sqrt(@as(f64, @floatFromInt(voices)));
+    for (levels, 0..) |id, k| eng.param_state.set_param(id, if (k == osc) level else 0.0);
+    eng.param_state.set_param(engines[osc], wave);
+    eng.param_state.set_param(modes[osc], mode);
+    if (voices > 1) {
+        const counts = [_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count };
+        const detunes = [_]param.ParamID{ .osc1_uni_detune, .osc2_uni_detune, .osc3_uni_detune };
+        const spreads = [_]param.ParamID{ .osc1_uni_spread, .osc2_uni_spread, .osc3_uni_spread };
+        const phases = [_]param.ParamID{ .osc1_uni_phase, .osc2_uni_phase, .osc3_uni_phase };
+        eng.param_state.set_param(counts[osc], @floatFromInt(voices));
+        eng.param_state.set_param(detunes[osc], 0.0);
+        eng.param_state.set_param(spreads[osc], 0.0);
+        eng.param_state.set_param(phases[osc], 0.7);
+    }
+    eng.param_state.set_param(amounts[osc], amount);
+    eng.param_state.set_param(.sub_level, 0.0);
+    eng.param_state.set_param(.drift_amount, 0.0);
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    eng.param_state.set_param(.env_attack, 0.001);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    eng.param_state.set_param(.quality_tier, tier);
+    eng.handle_midi_event(&[_]u8{ 0x90, note, 100 });
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    for (0..60) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+    for (0..n / BLOCK_SIZE) |b| {
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        for (out_l, 0..) |x, i| {
+            // Blackman-Harris: what a line leaks lies 92 dB under it.
+            const at = 2.0 * std.math.pi * @as(f64, @floatFromInt(b * BLOCK_SIZE + i)) / @as(f64, @floatFromInt(n));
+            const window = 0.35875 - 0.48829 * @cos(at) + 0.14128 * @cos(2.0 * at) - 0.01168 * @cos(3.0 * at);
+            re[b * BLOCK_SIZE + i] = @as(f64, x) * window;
+        }
+    }
+    spectrum_mod.transform(re, im);
+    const lines_per_hz = @as(f64, @floatFromInt(n)) / @as(f64, eng.sample_rate);
+    const expected = 440.0 * std.math.pow(f64, 2.0, (@as(f64, @floatFromInt(note)) - 69.0) / 12.0) * lines_per_hz;
+    // The first partial where it is, between two lines.
+    var first: usize = @intFromFloat(expected * 0.97);
+    for (@as(usize, @intFromFloat(expected * 0.97))..@as(usize, @intFromFloat(expected * 1.03))) |k| {
+        if (re[k] * re[k] + im[k] * im[k] > re[first] * re[first] + im[first] * im[first]) first = k;
+    }
+    const mag = struct {
+        fn of(r: []const f64, i: []const f64, k: usize) f64 {
+            return @log(@sqrt(r[k] * r[k] + i[k] * i[k]) + 1e-300);
+        }
+    };
+    const below = mag.of(re, im, first - 1);
+    const above = mag.of(re, im, first + 1);
+    const here = mag.of(re, im, first);
+    const f0 = @as(f64, @floatFromInt(first)) + 0.5 * (below - above) / (below - 2.0 * here + above);
+    const top: usize = @intFromFloat(20_000.0 * lines_per_hz);
+    var strongest: f64 = 0.0;
+    var largest: f64 = 0.0;
+    var largest_at: usize = 0;
+    for (8..top + 1) |k| {
+        const power = re[k] * re[k] + im[k] * im[k];
+        const partial = @round(@as(f64, @floatFromInt(k)) / f0);
+        const off = @abs(@as(f64, @floatFromInt(k)) - partial * f0);
+        if (partial >= 1.0 and off <= 8.0) {
+            strongest = @max(strongest, power);
+        } else if (power > largest) {
+            largest = power;
+            largest_at = k;
+        }
+    }
+    const at_hz = @as(f64, @floatFromInt(largest_at)) / lines_per_hz;
+    const f0_hz = f0 / lines_per_hz;
+    return .{ .db = 10.0 * @log10(largest / strongest + 1e-30), .hz = at_hz, .partial_hz = @round(at_hz / f0_hz) * f0_hz };
+}
+
+test "wave warps on the naive wave: a saw at C7 folded hard keeps the promise of every tier, on each of the three oscillators (#530)" {
+    // The fold the rig plays (quality_tiers.py, 1-AliasPerTier): sin(3.5 pi s)
+    // on a saw at C7. From the table it folded back 17 dB under its
+    // strongest partial at Eco and 33 dB at High there (2026-11-25). The
+    // tiers promise 50, 60 and 75 dB (distortion.zig, promise_db).
+    std.debug.print("\n", .{});
+    const promised = [_]f64{ -50.0, -60.0, -75.0 };
+    for ([_]f64{ 0.0, 1.0, 2.0 }, promised) |tier, promise| {
+        for (0..3) |osc| {
+            const got = try folded_under_partials(tier, osc, 96, 0.7);
+            std.debug.print("    [#530] tier {d}, oscillator {d}: largest folded line {d:.1} dB under the strongest partial (promised {d}), at {d:.0} Hz, {d:.0} Hz from the nearest partial\n", .{ tier, osc + 1, got.db, promise, got.hz, got.hz - got.partial_hz });
+            try std.testing.expect(got.db < promise - 5.0);
+        }
+    }
+}
+
+test "phase warps on the naive wave: a PWM square, a phase-distorted sine, a bent saw and a mirrored triangle at C7 keep the promise of every tier (#530)" {
+    // Read from the table, a warped phase compressed the table's partials
+    // in time: -25 to -45 dB in the analysis of 2026-11-22. The tiers
+    // promise 50, 60 and 75 dB (distortion.zig, promise_db).
+    const Case = struct { name: []const u8, wave: f64, mode: warp.PhaseWarpMode, amount: f64, oscillators: usize };
+    const cases = [_]Case{
+        .{ .name = "square, PWM 0.8", .wave = 2.0, .mode = .pwm, .amount = 0.8, .oscillators = 3 },
+        .{ .name = "sine, phase distortion 0.8", .wave = 0.0, .mode = .phase_dist, .amount = 0.8, .oscillators = 1 },
+        .{ .name = "saw, bend 0.5", .wave = 1.0, .mode = .bend_pos, .amount = 0.5, .oscillators = 1 },
+        .{ .name = "triangle, mirror 0.6", .wave = 3.0, .mode = .mirror, .amount = 0.6, .oscillators = 1 },
+    };
+    std.debug.print("\n", .{});
+    const promised = [_]f64{ -50.0, -60.0, -75.0 };
+    for (cases) |case| {
+        for ([_]f64{ 0.0, 1.0, 2.0 }, promised) |tier, promise| {
+            for (0..case.oscillators) |osc| {
+                const got = try warped_under_partials(tier, osc, 96, case.wave, @floatFromInt(@intFromEnum(case.mode)), case.amount, 1);
+                std.debug.print("    [#530] {s}, tier {d}, oscillator {d}: largest folded line {d:.1} dB under the strongest partial (promised {d}), at {d:.0} Hz\n", .{ case.name, tier, osc + 1, got.db, promise, got.hz });
+                try std.testing.expect(got.db < promise - 5.0);
+            }
+        }
+    }
+}
+
+test "unison on the naive wave: eight and sixteen voices of a folded saw and of a PWM square at C7 keep the promise of every tier, on each of the three oscillators (#530)" {
+    // The side voices of a unison read the table and warped it: a fold on a
+    // saw from the table folded back 17 dB under its strongest partial at
+    // Eco (2026-11-25). Not detuned, the voices' partials lie on one
+    // another, their phases spread.
+    const Case = struct { name: []const u8, wave: f64, mode: f64, amount: f64, voices: usize };
+    const cases = [_]Case{
+        .{ .name = "saw, fold 0.7", .wave = 1.0, .mode = @floatFromInt(@intFromEnum(warp.WaveWarpMode.fold) + 6), .amount = 0.7, .voices = 8 },
+        .{ .name = "square, PWM 0.8", .wave = 2.0, .mode = @floatFromInt(@intFromEnum(warp.PhaseWarpMode.pwm)), .amount = 0.8, .voices = 16 },
+    };
+    std.debug.print("\n", .{});
+    const promised = [_]f64{ -50.0, -60.0, -75.0 };
+    for (cases) |case| {
+        for ([_]f64{ 0.0, 1.0, 2.0 }, promised) |tier, promise| {
+            for (0..3) |osc| {
+                const got = try warped_under_partials(tier, osc, 96, case.wave, case.mode, case.amount, case.voices);
+                std.debug.print("    [#530] unison of {d}, {s}, tier {d}, oscillator {d}: largest folded line {d:.1} dB under the strongest partial (promised {d}), at {d:.0} Hz\n", .{ case.voices, case.name, tier, osc + 1, got.db, promise, got.hz });
+                try std.testing.expect(got.db < promise - 5.0);
+            }
+        }
+    }
+}
+
+test "unison phase: in FIX two notes of a unison are alike to the sample, in RND they are not (#470)" {
+    const Take = struct {
+        fn notes(mode: f64) ![2][40 * BLOCK_SIZE]f32 {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            eng.param_state.set_param(.osc1_uni_count, 8.0);
+            eng.param_state.set_param(.osc1_uni_detune, 20.0);
+            eng.param_state.set_param(.osc1_uni_phase, 0.6);
+            eng.param_state.set_param(.osc1_phase_mode, mode);
+            eng.param_state.set_param(.drift_amount, 0.0);
+            eng.param_state.set_param(.env_attack, 0.001);
+            eng.param_state.set_param(.env_release, 0.005);
+            var takes: [2][40 * BLOCK_SIZE]f32 = undefined;
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            // The parameters reach the note start through the block's snapshot.
+            eng.process(&l, &r, BLOCK_SIZE);
+            for (&takes) |*take| {
+                eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+                for (0..40) |b| {
+                    eng.process(&l, &r, BLOCK_SIZE);
+                    @memcpy(take[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
+                }
+                eng.handle_midi_event(&[_]u8{ 0x80, 48, 0 });
+                // Out and quiet again before the next one.
+                for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
+            }
+            return takes;
+        }
+    };
+    const fixed = try Take.notes(0.0);
+    var fixed_diff: f32 = 0.0;
+    var peak: f32 = 0.0;
+    for (fixed[0], fixed[1]) |a, b| {
+        fixed_diff = @max(fixed_diff, @abs(a - b));
+        peak = @max(peak, @abs(a));
+    }
+    const random = try Take.notes(1.0);
+    var random_diff: f32 = 0.0;
+    for (random[0], random[1]) |a, b| random_diff = @max(random_diff, @abs(a - b));
+    std.debug.print("\n    [#470] unison of 8, two notes: FIX differ by {e:.2} (peak {d:.3}), RND by {d:.3}\n", .{ fixed_diff, peak, random_diff });
+    try std.testing.expect(peak > 0.05);
+    try std.testing.expectEqual(@as(f32, 0.0), fixed_diff);
+    try std.testing.expect(random_diff > 0.1 * peak);
+}
+
+test "panorama: oscillator 2 or 3 alone, and all three, at pan 0 are in the middle, left and right alike (#122)" {
+    const Mix = struct { levels: [3]f64, name: []const u8 };
+    for ([_]Mix{
+        .{ .levels = .{ 0.0, 0.5, 0.0 }, .name = "oscillator 2 alone" },
+        .{ .levels = .{ 0.0, 0.0, 0.5 }, .name = "oscillator 3 alone" },
+        .{ .levels = .{ 0.5, 0.5, 0.5 }, .name = "all three" },
+    }) |mix| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const levels = [_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level };
+        for (levels, mix.levels) |id, level| eng.param_state.set_param(id, level);
+        eng.param_state.set_param(.drift_amount, 0.0);
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        eng.process(&l, &r, BLOCK_SIZE);
+        eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+        var left: f64 = 0.0;
+        var right: f64 = 0.0;
+        var apart: f32 = 0.0;
+        for (0..60) |_| {
+            eng.process(&l, &r, BLOCK_SIZE);
+            for (l, r) |a, b| {
+                left += a * a;
+                right += b * b;
+                apart = @max(apart, @abs(a - b));
+            }
+        }
+        std.debug.print("\n    [#122] {s} at pan 0: left {d:.4}, right {d:.4} (rms over 60 blocks), largest difference {e:.2}", .{ mix.name, @sqrt(left / (60.0 * @as(f64, BLOCK_SIZE))), @sqrt(right / (60.0 * @as(f64, BLOCK_SIZE))), apart });
+        try std.testing.expect(left > 1e-4);
+        try std.testing.expectEqual(@as(f32, 0.0), apart);
+    }
+}
+
+const NOISE_BANDS = 120; // a twelfth of an octave each, from 40 Hz
+fn noise_band_hz(band: usize) f64 {
+    return 40.0 * std.math.exp2((@as(f64, @floatFromInt(band)) + 0.5) / 12.0);
+}
+
+/// The noise of one oscillator at `note` (on oscillator `osc`, `color`, the
+/// noise's low-pass at `keytrack`): its rms and its power in bands of a
+/// twelfth of an octave, from 65536 samples after a settled start.
+fn noise_take(osc: usize, per_sample: bool, color: f64, keytrack: f64, note: u8) !struct { rms: f64, bands: [NOISE_BANDS]f64 } {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const levels = [_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level };
+    const engines = [_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine };
+    for (levels, 0..) |id, k| eng.param_state.set_param(id, if (k == osc) 0.25 else 0.0);
+    eng.param_state.set_param(engines[osc], 4.0); // noise
+    eng.param_state.set_param(.noise_color, color);
+    eng.param_state.set_param(.noise_keytrack, keytrack);
+    // Oscillator 3 synced, its level 0: the voice runs sample by sample.
+    if (per_sample) eng.param_state.set_param(.osc3_sync, 1.0);
+    eng.param_state.set_param(.sub_level, 0.0);
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    eng.param_state.set_param(.env_attack, 0.001);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    eng.process(&l, &r, BLOCK_SIZE);
+    eng.handle_midi_event(&[_]u8{ 0x90, note, 100 });
+    for (0..80) |_| eng.process(&l, &r, BLOCK_SIZE);
+    const n: usize = 1 << 16;
+    const re = try std.testing.allocator.alloc(f64, n);
+    defer std.testing.allocator.free(re);
+    const im = try std.testing.allocator.alloc(f64, n);
+    defer std.testing.allocator.free(im);
+    var sq: f64 = 0.0;
+    for (0..n / BLOCK_SIZE) |b| {
+        eng.process(&l, &r, BLOCK_SIZE);
+        for (l, 0..) |x, i| {
+            sq += @as(f64, x) * x;
+            re[b * BLOCK_SIZE + i] = x;
+            im[b * BLOCK_SIZE + i] = 0.0;
+        }
+    }
+    spectrum_mod.transform(re, im);
+    var bands: [NOISE_BANDS]f64 = .{0.0} ** NOISE_BANDS;
+    const hz_per_line = @as(f64, eng.sample_rate) / @as(f64, @floatFromInt(n));
+    for (1..n / 2) |k| {
+        const f = @as(f64, @floatFromInt(k)) * hz_per_line;
+        if (f < 40.0) continue;
+        const band: usize = @intFromFloat(@floor(12.0 * std.math.log2(f / 40.0)));
+        if (band < NOISE_BANDS) bands[band] += re[k] * re[k] + im[k] * im[k];
+    }
+    return .{ .rms = @sqrt(sq / @as(f64, @floatFromInt(n))), .bands = bands };
+}
+
+/// Where the power of `tracked` against `open` has fallen 3 dB under what
+/// it is far below the corner (the bands from 40 to 80 Hz), interpolated
+/// between two bands on the logarithm.
+fn noise_corner_hz(tracked: [NOISE_BANDS]f64, open: [NOISE_BANDS]f64) f64 {
+    var pass: f64 = 0.0;
+    for (0..12) |b| pass += tracked[b] / open[b];
+    pass /= 12.0;
+    var before: f64 = 1.0;
+    for (12..NOISE_BANDS) |b| {
+        const ratio = tracked[b] / open[b] / pass;
+        if (ratio < 0.5) {
+            const t = (@log(before) - @log(0.5)) / (@log(before) - @log(ratio));
+            return noise_band_hz(b - 1) * std.math.exp2(t / 12.0);
+        }
+        before = ratio;
+    }
+    return std.math.inf(f64);
+}
+
+test "noise keytrack: its low-pass follows the key, an octave an octave, the level as without it, for every colour, on the block path and the sample path (#540)" {
+    std.debug.print("\n", .{});
+    // Oscillators 1 and 2, on the block path and on the one that runs sample by sample.
+    for ([_]usize{ 0, 1, 0, 1 }, [_]bool{ false, false, true, true }) |osc, per_sample| {
+        for ([_]f64{ 0.0, 1.0, 2.0 }, [_][]const u8{ "white", "pink", "brown" }) |color, name| {
+            for ([_]u8{ 24, 36, 48, 60 }) |note| {
+                const open = try noise_take(osc, per_sample, color, 0.0, note);
+                const tracked = try noise_take(osc, per_sample, color, 1.0, note);
+                const level_db = 20.0 * @log10(tracked.rms / open.rms);
+                const note_hz = 440.0 * std.math.exp2((@as(f64, @floatFromInt(note)) - 69.0) / 12.0);
+                const corner = noise_corner_hz(tracked.bands, open.bands);
+                const off = std.math.log2(corner / (16.0 * note_hz));
+                std.debug.print("    [#540] oscillator {d} ({s}), {s}, note {d}: level {d:.2} dB against no keytrack, -3 dB at {d:.0} Hz ({d:.3} octaves off 16 times the note)\n", .{ osc + 1, if (per_sample) "sample path" else "block path", name, note, level_db, corner, off });
+                try std.testing.expect(@abs(level_db) < 0.5);
+                try std.testing.expect(@abs(off) < 0.05);
+            }
+        }
+    }
+}
+
+test "warp mean: a bent saw, a PWM square and a PD sine leave no offset, on each oscillator, at every tier, alone and in a unison of 8 (#530)" {
+    const Case = struct { name: []const u8, wave: f64, mode: warp.PhaseWarpMode, amount: f64 };
+    const cases = [_]Case{
+        .{ .name = "saw, bend 0.5", .wave = 1.0, .mode = .bend_pos, .amount = 0.5 },
+        .{ .name = "square, PWM 0.6", .wave = 2.0, .mode = .pwm, .amount = 0.6 },
+        .{ .name = "sine, PD 0.8", .wave = 0.0, .mode = .phase_dist, .amount = 0.8 },
+    };
+    const levels = [_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level };
+    const engines = [_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine };
+    const modes = [_]param.ParamID{ .osc1_warp1_mode, .osc2_warp1_mode, .osc3_warp1_mode };
+    const amounts = [_]param.ParamID{ .osc1_warp1_amount, .osc2_warp1_amount, .osc3_warp1_amount };
+    const counts = [_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count };
+    std.debug.print("\n", .{});
+    var worst: f64 = 0.0;
+    for (cases) |case| {
+        for ([_]f64{ 0.0, 1.0, 2.0 }) |tier| {
+            for (0..3) |osc| {
+                for ([_]f64{ 1.0, 8.0 }) |voices| {
+                    const eng = try create_test_engine();
+                    defer destroy_test_engine(eng);
+                    for (levels, 0..) |id, k| eng.param_state.set_param(id, if (k == osc) 0.25 / @sqrt(voices) else 0.0);
+                    eng.param_state.set_param(engines[osc], case.wave);
+                    eng.param_state.set_param(modes[osc], @floatFromInt(@intFromEnum(case.mode)));
+                    eng.param_state.set_param(amounts[osc], case.amount);
+                    eng.param_state.set_param(counts[osc], voices);
+                    eng.param_state.set_param(.sub_level, 0.0);
+                    eng.param_state.set_param(.drift_amount, 0.0);
+                    eng.param_state.set_param(.filter_bypass, 1.0);
+                    eng.param_state.set_param(.env_attack, 0.001);
+                    eng.param_state.set_param(.env_sustain, 1.0);
+                    eng.param_state.set_param(.quality_tier, tier);
+                    var l: [BLOCK_SIZE]f32 = undefined;
+                    var r: [BLOCK_SIZE]f32 = undefined;
+                    eng.process(&l, &r, BLOCK_SIZE);
+                    // 110 Hz: a window of whole cycles, 401 cycles of 400.9 samples.
+                    eng.handle_midi_event(&[_]u8{ 0x90, 45, 100 });
+                    for (0..40) |_| eng.process(&l, &r, BLOCK_SIZE);
+                    var sum: f64 = 0.0;
+                    var sq: f64 = 0.0;
+                    const blocks = 1256; // 160768 samples, 401 cycles
+                    for (0..blocks) |_| {
+                        eng.process(&l, &r, BLOCK_SIZE);
+                        for (l) |x| {
+                            sum += x;
+                            sq += x * x;
+                        }
+                    }
+                    const n: f64 = @floatFromInt(blocks * BLOCK_SIZE);
+                    const offset = @abs(sum / n) / @sqrt(sq / n);
+                    worst = @max(worst, offset);
+                    if (osc == 0 and voices == 1) std.debug.print("    [#530] {s}, tier {d}: offset {e:.2} of the rms\n", .{ case.name, tier, offset });
+                }
+            }
+        }
+    }
+    std.debug.print("    [#530] largest offset over the waves, tiers, oscillators and unisons: {e:.2} of the rms\n", .{worst});
+    try std.testing.expect(worst < 3e-3);
+}
+
+test "warp mean: worked out once while the warps stand still, again when they move (#530)" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_engine, 1.0);
+    eng.param_state.set_param(.osc1_warp1_mode, 7.0); // fold
+    eng.param_state.set_param(.osc1_warp1_amount, 0.5);
+    eng.param_state.set_param(.osc1_warp2_mode, 8.0); // clip
+    eng.param_state.set_param(.osc1_warp2_amount, 0.5);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+    // Until the warps' smoothing has arrived.
+    for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
+    const cache = &eng.parts[0].warp_mean[0];
+    const before = cache.computed;
+    for (0..50) |_| eng.process(&l, &r, BLOCK_SIZE);
+    const still = cache.computed - before;
+    eng.param_state.set_param(.osc1_warp1_amount, 0.6);
+    for (0..50) |_| eng.process(&l, &r, BLOCK_SIZE);
+    const moved = cache.computed - before - still;
+    std.debug.print("\n    [#530] the mean worked out {d} times in 50 blocks of standing warps, {d} times while they glide to a new amount\n", .{ still, moved });
+    try std.testing.expectEqual(@as(u32, 0), still);
+    try std.testing.expect(moved > 0);
+}
+
+/// The first `blocks` blocks of note 45 in `eng`, from its note-on, into `out`.
+fn sub_note_take(eng: *Engine, out: []f32, blocks: usize) void {
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    eng.handle_midi_event(&[_]u8{ 0x90, 45, 100 });
+    for (0..blocks) |b| {
+        eng.process(&l, &r, BLOCK_SIZE);
+        @memcpy(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
+    }
+    eng.handle_midi_event(&[_]u8{ 0x80, 45, 0 });
+    // Out and gone: its release, and the stage and the effects at rest.
+    for (0..2000) |_| eng.process(&l, &r, BLOCK_SIZE);
+}
+
+test "sub: in phase mode FIX the same note sounds the same, twice; in RND it does not (#513)" {
+    // A saw and its sub a square an octave down, the same note twice. The
+    // sub's phase was never set at a note-on: the second note's sub went on
+    // where the first had stopped, and the two notes differed by -9 to -12
+    // dB under the signal (the golden takes, 2026-11-26).
+    const blocks = 40;
+    for ([_]f64{ 0.0, 1.0 }, [_]bool{ true, false }) |mode, same| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, 0.0);
+        eng.param_state.set_param(.osc1_phase_mode, mode);
+        eng.param_state.set_param(.sub_level, 0.6);
+        eng.param_state.set_param(.sub_shape, 1.0);
+        var first: [blocks * BLOCK_SIZE]f32 = undefined;
+        var second: [blocks * BLOCK_SIZE]f32 = undefined;
+        sub_note_take(eng, &first, blocks);
+        sub_note_take(eng, &second, blocks);
+        var largest: f32 = 0.0;
+        var level: f32 = 0.0;
+        for (first, second) |a, b| {
+            largest = @max(largest, @abs(a - b));
+            level = @max(level, @abs(a));
+        }
+        std.debug.print("\n[#513] sub, phase mode {d}: the same note twice, largest difference {e:.2} (peak {d:.3})\n", .{ mode, largest, level });
+        try std.testing.expect(level > 0.05);
+        if (same) {
+            try std.testing.expectEqual(@as(f32, 0.0), largest);
+        } else {
+            // RND: the oscillator and its sub start elsewhere each time.
+            try std.testing.expect(largest > 0.01);
+        }
+    }
+}
+
+/// The loudest 400 ms (BS.1770 momentary loudness, LUFS) of a note on the
+/// engine `raw` of oscillator 1, the filter out, from the note's start.
+fn loudest_400ms(raw: f64, note: u7) !f64 {
+    const k_weighting = @import("../../dsp/utilities/k_weighting.zig");
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_engine, raw);
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    // The wavetable engine reads the factory table (the unit tests start without it).
+    if (raw == 7) for (&eng.parts) |*part| {
+        part.wt_engine = try shared_wavetables.factory();
+    };
+    eng.handle_midi_event(&[_]u8{ 0x90, note, 100 });
+    const w = k_weighting.Weighting.init(eng.sample_rate);
+    var zs = [2][2]f64{ .{ 0, 0 }, .{ 0, 0 } };
+    var zh = [2][2]f64{ .{ 0, 0 }, .{ 0, 0 } };
+    const window = @as(usize, @intFromFloat(0.4 * eng.sample_rate)) / BLOCK_SIZE;
+    var ring: [256]f64 = .{0} ** 256;
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    var best: f64 = 0.0;
+    for (0..3 * window) |at| {
+        eng.process(&l, &r, BLOCK_SIZE);
+        var p: f64 = 0.0;
+        for ([2]*[BLOCK_SIZE]f32{ &l, &r }, 0..) |ch, c| {
+            for (ch.*) |v| {
+                const a = w.shelf.b[0] * v + zs[c][0];
+                zs[c][0] = w.shelf.b[1] * v - w.shelf.a[0] * a + zs[c][1];
+                zs[c][1] = w.shelf.b[2] * v - w.shelf.a[1] * a;
+                const b = w.highpass.b[0] * a + zh[c][0];
+                zh[c][0] = w.highpass.b[1] * a - w.highpass.a[0] * b + zh[c][1];
+                zh[c][1] = w.highpass.b[2] * a - w.highpass.a[1] * b;
+                p += b * b;
+            }
+        }
+        ring[at % window] = p;
+        if (at + 1 >= window) {
+            var sum: f64 = 0.0;
+            for (ring[0..window]) |v| sum += v;
+            best = @max(best, sum / @as(f64, @floatFromInt(window * BLOCK_SIZE)));
+        }
+    }
+    return -0.691 + 10.0 * std.math.log10(best + 1e-30);
+}
+
+test "engines on their defaults stand at the loudness of the saw, within 1 dB (#44)" {
+    // The common loudness: the subtractive saw (RMS 1/sqrt(3)). FM and phase
+    // distortion start from a sine, formant from a saw through its bands (at
+    // the saw's loudness per note and vowel, formant_engine.zig). The pluck
+    // of the physical engine decays: it is held at its first period
+    // (physical.zig); the granular and spectral engines play the layer's
+    // source and are judged in #530.
+    const saw = try loudest_400ms(1.0, 48);
+    try std.testing.expect(saw > -40.0); // heard
+    const engines = [_]struct { raw: f64, name: []const u8 }{ .{ .raw = 6, .name = "fm" }, .{ .raw = 7, .name = "wavetable" }, .{ .raw = 11, .name = "phase distortion" }, .{ .raw = 12, .name = "formant" } };
+    for (engines) |e| {
+        const lufs = try loudest_400ms(e.raw, 48);
+        std.debug.print("\n[#44] {s} on C3: {d:.2} LUFS, the saw {d:.2}: {d:.2} dB", .{ e.name, lufs, saw, lufs - saw });
+        try std.testing.expect(@abs(lufs - saw) < 1.0);
+    }
+}
+
+/// A mono 32-bit float WAV of `samples` at `rate`, written into `dir` as
+/// `name`; its absolute path (owned by the caller).
+fn write_float_wav(dir: std.fs.Dir, name: []const u8, samples: []const f32, rate: u32) ![]u8 {
+    const a = std.testing.allocator;
+    const data_len: u32 = @intCast(samples.len * 4);
+    var bytes = try a.alloc(u8, 44 + data_len);
+    defer a.free(bytes);
+    @memcpy(bytes[0..4], "RIFF");
+    std.mem.writeInt(u32, bytes[4..8], 36 + data_len, .little);
+    @memcpy(bytes[8..16], "WAVEfmt ");
+    std.mem.writeInt(u32, bytes[16..20], 16, .little);
+    std.mem.writeInt(u16, bytes[20..22], 3, .little);
+    std.mem.writeInt(u16, bytes[22..24], 1, .little);
+    std.mem.writeInt(u32, bytes[24..28], rate, .little);
+    std.mem.writeInt(u32, bytes[28..32], rate * 4, .little);
+    std.mem.writeInt(u16, bytes[32..34], 4, .little);
+    std.mem.writeInt(u16, bytes[34..36], 32, .little);
+    @memcpy(bytes[36..40], "data");
+    std.mem.writeInt(u32, bytes[40..44], data_len, .little);
+    for (samples, 0..) |v, i| std.mem.writeInt(u32, bytes[44 + 4 * i ..][0..4], @bitCast(v), .little);
+    try dir.writeFile(.{ .sub_path = name, .data = bytes });
+    return dir.realpathAlloc(a, name);
+}
+
+/// The frequency of the strongest sine in `x` at `rate` by its rising zero
+/// crossings, interpolated.
+fn crossing_frequency(x: []const f32, rate: f32) f32 {
+    var first: f32 = -1;
+    var last: f32 = -1;
+    var count: f32 = 0;
+    for (x[1..], 1..) |v, i| {
+        const u = x[i - 1];
+        if (u < 0 and v >= 0) {
+            const at = @as(f32, @floatFromInt(i - 1)) + u / (u - v);
+            if (first < 0) first = at else count += 1;
+            last = at;
+        }
+    }
+    return count * rate / (last - first);
+}
+
+test "sample engine: without a file oscillator value 13 is silent, no longer the supersaw (#530)" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_engine, 13.0);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    // The switch from the saw the test engine starts with takes its fade.
+    for (0..20) |_| eng.process(&l, &r, BLOCK_SIZE);
+    eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+    var peak: f32 = 0;
+    for (0..100) |_| {
+        eng.process(&l, &r, BLOCK_SIZE);
+        for (l, r) |a, b| peak = @max(peak, @max(@abs(a), @abs(b)));
+    }
+    std.debug.print("\n  sample engine without a file: peak {e}", .{peak});
+    try std.testing.expect(peak < 1e-6);
+}
+
+test "sample engine: a file plays at the note's pitch over its root, at another rate too, once and then silent (#530)" {
+    // A sine of C4 at 48 kHz, one second, played by an engine at 44.1 kHz:
+    // C4 (the root) sounds at C4, C5 an octave up, G3 a fourth down; after
+    // the file's second (at the root) nothing more.
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const c4: f64 = 440.0 * std.math.pow(f64, 2.0, -9.0 / 12.0);
+    var sine: [48_000]f32 = undefined;
+    for (&sine, 0..) |*v, i| v.* = @floatCast(0.5 * @sin(2.0 * std.math.pi * c4 * @as(f64, @floatFromInt(i)) / 48_000.0));
+    const path = try write_float_wav(tmp.dir, "c4.wav", &sine, 48_000);
+    defer a.free(path);
+    for ([_]u8{ 60, 72, 55 }) |key| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const info = try eng.set_sample_file(0, 0, path);
+        try std.testing.expectEqual(@as(usize, 48_000), info.frames);
+        try std.testing.expectEqual(@as(u32, 48_000), info.rate);
+        eng.param_state.set_param(.osc1_engine, 13.0);
+        eng.param_state.set_param(.osc1_smp_root, 60.0);
+        eng.param_state.set_param(.env_sustain, 1.0);
+        var out: [400 * BLOCK_SIZE]f32 = undefined;
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        for (0..20) |_| eng.process(&l, &r, BLOCK_SIZE);
+        eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+        for (0..400) |b| {
+            eng.process(&l, &r, BLOCK_SIZE);
+            @memcpy(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
+        }
+        const want: f32 = @floatCast(c4 * std.math.pow(f64, 2.0, (@as(f64, @floatFromInt(key)) - 60.0) / 12.0));
+        const got = crossing_frequency(out[4410..22050], 44_100.0);
+        std.debug.print("\n  sample engine: key {d}: {d:.3} Hz, want {d:.3}", .{ key, got, want });
+        try std.testing.expectApproxEqRel(want, got, 1e-4);
+        if (key == 60) {
+            // The file lasts 1 s at the root: from 1.01 s on, silence.
+            var after: f32 = 0;
+            for (out[44_541..]) |v| after = @max(after, @abs(v));
+            std.debug.print("\n  after the file: {e}", .{after});
+            try std.testing.expect(after < 1e-4);
+        }
+    }
+}
+
+test "sample engine: a file is loaded and emptied over the WebSocket's way, and a bad one refused (#530)" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    var one = [_]f32{ 0.1, 0.2, 0.3 };
+    const path = try write_float_wav(tmp.dir, "x.wav", &one, 22_050);
+    defer a.free(path);
+    const info = try eng.set_sample_file(2, 1, path);
+    try std.testing.expectEqual(@as(usize, 3), info.frames);
+    try std.testing.expect(eng.part_at(2).samples[1].current.load(.seq_cst) != null);
+    _ = try eng.set_sample_file(2, 1, null);
+    try std.testing.expect(eng.part_at(2).samples[1].current.load(.seq_cst) == null);
+    try std.testing.expectError(error.OutOfRange, eng.set_sample_file(4, 0, path));
+    try std.testing.expectError(error.FileNotFound, eng.set_sample_file(0, 0, "/nonexistent/x.wav"));
+}
+
+test "hard sync with unison: every voice of the slave is reset by the master, the sound repeats with the master's period (#530)" {
+    // A4 at 44.1 kHz: 44 periods are 4410 samples. Under hard sync every
+    // voice of oscillator 2's unison starts again at each wrap of
+    // oscillator 1, so the sound is the same 4410 samples later; the side
+    // voices ran on free before and beat against the master. Without sync
+    // the detuned unison never repeats (the check that it would show).
+    for ([_]f64{ 1.0, 0.0 }, [_]bool{ true, false }) |sync, repeats| {
+        for ([_]f64{ 1.0, 2.0 }) |wave| { // saw (minimum-phase path), square
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            eng.param_state.set_param(.osc1_level, 0.0);
+            eng.param_state.set_param(.osc2_engine, wave);
+            eng.param_state.set_param(.osc2_level, 1.0);
+            eng.param_state.set_param(.osc2_octave, 1.0);
+            eng.param_state.set_param(.osc2_detune, 30.0);
+            eng.param_state.set_param(.osc2_sync, sync);
+            eng.param_state.set_param(.osc2_uni_count, 4.0);
+            eng.param_state.set_param(.osc2_uni_detune, 0.3);
+            eng.param_state.set_param(.env_sustain, 1.0);
+            var out: [200 * BLOCK_SIZE]f32 = undefined;
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            for (0..20) |_| eng.process(&l, &r, BLOCK_SIZE);
+            eng.handle_midi_event(&[_]u8{ 0x90, 69, 100 });
+            for (0..200) |b| {
+                eng.process(&l, &r, BLOCK_SIZE);
+                @memcpy(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
+            }
+            var diff: f64 = 0;
+            var level: f64 = 0;
+            for (8820..8820 + 8820) |n| {
+                const d = out[n] - out[n + 4410];
+                diff += d * d;
+                level += out[n] * out[n];
+            }
+            const ratio = @sqrt(diff / level);
+            std.debug.print("\n  sync {d} wave {d}: apart after 44 periods {e}", .{ sync, wave, ratio });
+            if (repeats) try std.testing.expect(ratio < 1e-3) else try std.testing.expect(ratio > 0.05);
+        }
+    }
+}
+
+/// The first `blocks` blocks of `key` on `eng` (after its engines settle).
+fn note_take(eng: *Engine, key: u8, out: []f32) void {
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    for (0..20) |_| eng.process(&l, &r, BLOCK_SIZE);
+    eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+    for (0..out.len / BLOCK_SIZE) |b| {
+        eng.process(&l, &r, BLOCK_SIZE);
+        @memcpy(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
+    }
+}
+
+test "FM on oscillator 2: its own engine at its own pitch, not oscillator 1's (#530)" {
+    // Oscillator 2 on FM an octave up, oscillator 1 silent: the tone is an
+    // octave above the note. The FM engine was one per voice, played at
+    // oscillator 1's pitch for whichever oscillator chose it.
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_level, 0.0);
+    eng.param_state.set_param(.osc2_engine, FM_ENGINE_PARAM_VALUE);
+    eng.param_state.set_param(.osc2_level, 1.0);
+    eng.param_state.set_param(.osc2_octave, 1.0);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    var out: [120 * BLOCK_SIZE]f32 = undefined;
+    note_take(eng, 57, &out);
+    const got = crossing_frequency(out[4410..], 44_100.0);
+    std.debug.print("\n  FM on oscillator 2, an octave up: {d:.2} Hz (want 440)", .{got});
+    try std.testing.expectApproxEqRel(@as(f32, 440.0), got, 2e-3);
+}
+
+test "granular: the grains follow the key, the source as it is at C4 (#530)" {
+    // Every key played the source at the same pitch. The pitch of the
+    // grains is now the key's over C4: 1 at C4, 2 at C5, 0.5 at C3.
+    for ([_]u8{ 60, 72, 48 }, [_]f32{ 1.0, 2.0, 0.5 }) |key, want| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, GRANULAR_ENGINE_PARAM_VALUE);
+        eng.param_state.set_param(.env_sustain, 1.0);
+        var out: [20 * BLOCK_SIZE]f32 = undefined;
+        note_take(eng, key, &out);
+        const got = eng.granular_pool[0][0].grain_pitch;
+        std.debug.print("\n  granular: key {d}, grain pitch {d:.5}", .{ key, got });
+        try std.testing.expectApproxEqRel(want, got, 1e-4);
+    }
+}
+
+test "sample engine: a saved state carries its files, and a new engine loading it plays them (#530)" {
+    // A preset or a host's project with a sample sounded silent when it came
+    // back: only the parameters were saved.
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var sine: [24_000]f32 = undefined;
+    for (&sine, 0..) |*v, i| v.* = @floatCast(0.5 * @sin(2.0 * std.math.pi * 261.6256 * @as(f64, @floatFromInt(i)) / 48_000.0));
+    const path = try write_float_wav(tmp.dir, "saved.wav", &sine, 48_000);
+    defer a.free(path);
+    const first = try create_test_engine();
+    defer destroy_test_engine(first);
+    _ = try first.set_sample_file(1, 2, path);
+    var section: [engine_zig.sample_paths_mod.SECTION_MAX]u8 = undefined;
+    const n = first.sample_paths.write_section(&section);
+    // Another engine, as after a reload, and a file it already held that the
+    // state does not name: emptied.
+    const second = try create_test_engine();
+    defer destroy_test_engine(second);
+    _ = try second.set_sample_file(0, 0, path);
+    var paths: engine_zig.sample_paths_mod.Paths = undefined;
+    try std.testing.expectEqual(n, engine_zig.sample_paths_mod.read_paths(section[0..n], &paths));
+    second.load_sample_paths(&paths);
+    try std.testing.expect(second.part_at(1).samples[2].current.load(.seq_cst) != null);
+    try std.testing.expect(second.part_at(0).samples[0].current.load(.seq_cst) == null);
+    try std.testing.expectEqualStrings(path, second.sample_paths.snapshot()[1][2].text());
+    // A file gone since: the oscillator stays empty, nothing breaks.
+    try tmp.dir.deleteFile("saved.wav");
+    const third = try create_test_engine();
+    defer destroy_test_engine(third);
+    third.load_sample_paths(&paths);
+    try std.testing.expect(third.part_at(1).samples[2].current.load(.seq_cst) == null);
+}

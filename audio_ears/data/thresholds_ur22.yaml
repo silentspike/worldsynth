@@ -1,0 +1,20 @@
+# UR22 Schwellwerte (externer Wandler/Analogpfad)
+# STATUS: PROVISIONAL — finalisieren nach 20-50 Referenzläufen
+_meta:
+  status: provisional
+  baseline_runs_needed: 50
+  baseline_runs_collected: 0
+
+objective:
+  pitch_cents: 2.0          # ±2 Cent (Wandler-Jitter)
+  thd_pct: 0.01             # < 0.01% (DA-Verzerrung)
+  aliasing_db: -60          # < -60 dB (Analog-Rauschen maskiert)
+  noise_floor_db: -90       # < -90 dBFS (Wandler-Limit)
+  jitter_us: 50             # < 50 µs (Analog-Jitter)
+  click_count: 0            # 0 Clicks
+  slope_tolerance_db: 5     # ±5 dB/oct (Wandler-Ungenauigkeit)
+  cutoff_error_pct: 15      # ±15%
+  dynamic_range_db: 90      # > 90 dB (ADC-Limit)
+
+perceptual:
+  profile_match_pct: 70     # >= 70% (Analogpfad toleranter)

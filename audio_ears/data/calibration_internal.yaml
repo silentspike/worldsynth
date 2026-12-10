@@ -1,0 +1,30 @@
+# =============================================================================
+# WorldSynth QA System v3 — Internal (Digital) Calibration
+# =============================================================================
+# Analyzer floors/caps and digital reference values.
+# This path is purely digital — no analog considerations.
+# =============================================================================
+
+version: "1.0"
+
+reference:
+  sample_rate: 48000
+  target_rms_dbfs: -12.0
+  bit_depth: 32  # f32 rendering
+
+diagnostic_limits:
+  # Values beyond these limits are f64 precision artifacts, not real measurements
+  noise_floor_dbfs_min_reported: -140   # anything below = f64 artifact
+  dynamic_range_db_max_reported: 144    # anything above = f64 artifact
+  # Capping rules: best_nf = max(best_nf, -140), best_dr = min(best_dr, 144)
+
+analyzer_floors:
+  # Minimum detectable values per analyzer (below = noise/artifact)
+  rms_db_floor: -140.0
+  spectral_centroid_floor_hz: 20.0
+  pitch_floor_hz: 20.0
+
+analyzer_caps:
+  # Maximum meaningful values per analyzer (above = artifact)
+  dynamic_range_cap_db: 144.0
+  snr_cap_db: 144.0

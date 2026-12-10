@@ -1,0 +1,356 @@
+# WorldSynth Param-Mapping — synth-spezifisch, NICHT im Core
+worldsynth:
+  sample_rate: 48000
+  # OSC 1 (paramBase=10)
+  osc_engine: 10
+  osc_level: 13
+  osc_detune: 11
+  osc_octave: 12
+  osc1_engine: 10
+  osc1_waveform: 10
+  osc1_detune: 11
+  osc1_octave: 12
+  osc1_level: 13
+  osc1_pan: 14
+  # OSC 2 (paramBase=15)
+  osc2_engine: 15
+  osc2_waveform: 15
+  osc2_detune: 16
+  osc2_octave: 17
+  osc2_level: 18
+  osc2_pan: 19
+  # OSC 3 (paramBase=20)
+  osc3_engine: 20
+  osc3_waveform: 20
+  osc3_detune: 21
+  osc3_octave: 22
+  osc3_level: 23
+  osc3_pan: 24
+  # Sub Oscillator
+  sub_shape: 26
+  sub_level: 27
+  sub_octave: 194          # WP-186: eigene ParamID (0=-1oct, 1=-2oct, 2=-3oct)
+  # Phase modes
+  phase_mode: 7            # osc1_phase_mode
+  osc1_phase_mode: 7
+  osc2_phase_mode: 8
+  osc3_phase_mode: 9
+  # Sync / Ring
+  osc2_sync: 34
+  osc3_sync: 35
+  osc2_ring: 36
+  osc3_ring: 37
+  # Warp Slot 1 (WP-177, ParamIDs 140-145)
+  osc1_warp1_mode: 140
+  osc1_warp1_amount: 141
+  osc2_warp1_mode: 142
+  osc2_warp1_amount: 143
+  osc3_warp1_mode: 144
+  osc3_warp1_amount: 145
+  # Warp Slot 2 (WP-189, ParamIDs registriert; DSP-Dispatch folgt in P2)
+  osc1_warp2_mode: 196
+  osc1_warp2_amount: 197
+  osc2_warp2_mode: 198
+  osc2_warp2_amount: 199
+  osc3_warp2_mode: 200
+  osc3_warp2_amount: 201
+  # Granular + Spectral Activation (WP-190, ParamIDs 202-208)
+  gran_density: 202
+  gran_size: 203
+  gran_scatter: 204
+  gran_pitch_rand: 205
+  spec_freeze: 206
+  spec_blur: 207
+  spec_shift: 208
+  live_source_capture_enable: 209
+  # Morph Scenes (WP-193, ParamIDs 210-212)
+  scene_morph_x: 210
+  scene_morph_y: 211
+  scene_morph_enable: 212
+  # Cross-Mod (WP-179, ParamIDs 146-151)
+  osc2_xmod_mode: 146
+  osc2_xmod_amount: 147
+  osc2_xmod_source: 148
+  osc3_xmod_mode: 149
+  osc3_xmod_amount: 150
+  osc3_xmod_source: 151
+  # Unison (WP-182, ParamIDs 155-172)
+  osc1_uni_count: 155
+  osc1_uni_detune: 156
+  osc1_uni_spread: 157
+  osc1_uni_curve: 158
+  osc1_uni_phase: 159
+  osc1_uni_blend: 160
+  osc2_uni_count: 161
+  osc2_uni_detune: 162
+  osc2_uni_spread: 163
+  osc2_uni_curve: 164
+  osc2_uni_phase: 165
+  osc2_uni_blend: 166
+  osc3_uni_count: 167
+  osc3_uni_detune: 168
+  osc3_uni_spread: 169
+  osc3_uni_curve: 170
+  osc3_uni_phase: 171
+  osc3_uni_blend: 172
+  # Wavetable Engine (WP-183, ParamIDs 173-174)
+  wt_frame_pos: 173
+  wt_table_spread: 174
+  # FM Engine (WP-184, ParamIDs 175-190)
+  fm_ratio_1: 175
+  fm_ratio_2: 176
+  fm_ratio_3: 177
+  fm_level_1: 178
+  fm_level_2: 179
+  fm_level_3: 180
+  fm_matrix_00: 181
+  fm_matrix_01: 182
+  fm_matrix_02: 183
+  fm_matrix_10: 184
+  fm_matrix_11: 185
+  fm_matrix_12: 186
+  fm_matrix_20: 187
+  fm_matrix_21: 188
+  fm_matrix_22: 189
+  fm_feedback: 190
+  # Noise / Sub-Osc Upgrade (WP-186, ParamIDs 191-194)
+  noise_color: 191
+  noise_stereo: 192
+  noise_keytrack: 193
+  # Drift
+  drift_amount: 152
+  # Quality
+  quality_mode: 100
+  quality_tier: 195
+  # Engine switch (alias fuer osc1_engine — Test wechselt Engine mid-note)
+  engine_switch_to: 10
+  # Runtime settings (keine ParamIDs — werden via WS-Command gesetzt)
+  # buffer_size: no parameter. The period is the engine's at run time (WS
+  # set_buffer_size, checked through engine_info); it stood here as 900, and
+  # set_param 900 changed nothing (O26, until 2026-11-25).
+  sample_rate: 48000       # fixture constant, kein Param
+  # Filter
+  filter_bypass: 28
+  filter_type: 30
+  filter_cutoff: 31
+  filter_resonance: 32
+  filter_drive: 33
+  filter_sub_mode: 38
+  filter_morph: 39
+  filter_keytrack: 48
+  filter_routing: 49
+  filter2_type: 44
+  filter2_cutoff: 45
+  filter2_resonance: 46
+  filter2_drive: 47
+  # Envelope
+  env_attack: 40
+  env_decay: 41
+  env_sustain: 42
+  env_release: 43
+  # Master
+  master_volume: 5
+  master_pan: 6
+  # FX
+  fx_reverb_mix: 61
+  fx_reverb_size: 62
+  fx_delay_mix: 65
+  fx_chorus_mix: 68
+  fx_chorus_rate: 69
+  fx_chorus_depth: 70
+  fx_distortion_drive: 71
+  fx_distortion_mix: 72
+  fx_bypass_params: [61, 65, 72, 88, 89, 90, 91, 92, 93, 94, 95]
+  note_default: 60
+
+  # Waveform enum (subtractive waveforms, raw values 0-5 on osc*_engine)
+  wave_sine: 0
+  wave_saw: 1
+  wave_square: 2
+  wave_triangle: 3
+  wave_noise: 4
+  wave_supersaw: 5
+  # Specialized engines (raw values >= 6)
+  engine_fm: 6
+  engine_wavetable: 7
+  engine_granular: 8
+  engine_spectral: 9
+  engine_physical: 10
+  engine_phase_distortion: 11
+  engine_formant: 12
+  engine_sample: 13
+  engine_neural: 14
+  engine_genetic: 15
+
+  # Filter-Typen
+  filter_svf: 0
+  filter_ladder: 1
+  filter_comb: 2
+  filter_formant: 3
+  filter_phaser: 4
+  filter_diode: 5
+  filter_k35: 6
+  filter_sallenkey: 7
+
+  # UI Select mappings
+  ui_selects:
+    30:
+      testid: "select-filter-1-type"
+      values: ["SVF", "Ladder", "Comb", "Formant", "Phaser", "Diode", "K35", "SallenKey"]
+    10:
+      testid: "select-osc-1-engine"
+      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural", "Genetic"]
+    15:
+      testid: "select-osc-2-engine"
+      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural", "Genetic"]
+    20:
+      testid: "select-osc-3-engine"
+      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural", "Genetic"]
+    195:
+      testid: "select-quality-tier"
+      values: ["Eco", "High", "Ultra"]
+    215:
+      testid: "select-wt-morph"
+      values: ["Fade", "Travel"]
+    82:
+      testid: "select-fx-distortion-mode"
+      values: ["TUBE", "TAPE", "FUZZ", "FOLD", "CRUSH", "RECT", "DIODE", "CLIP"]
+    140:
+      testid: "select-osc-1-warp-1"
+      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+    142:
+      testid: "select-osc-2-warp-1"
+      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+    144:
+      testid: "select-osc-3-warp-1"
+      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+    196:
+      testid: "select-osc-1-warp-2"
+      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+    198:
+      testid: "select-osc-2-warp-2"
+      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+    200:
+      testid: "select-osc-3-warp-2"
+      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+
+  ui_waveform_selects:
+    10:
+      testid: "select-osc-1-waveform"
+      values: ["Sine", "Saw", "Square", "Triangle", "Noise", "Supersaw"]
+    15:
+      testid: "select-osc-2-waveform"
+      values: ["Sine", "Saw", "Square", "Triangle", "Noise", "Supersaw"]
+    20:
+      testid: "select-osc-3-waveform"
+      values: ["Sine", "Saw", "Square", "Triangle", "Noise", "Supersaw"]
+
+  # Points that are dragged, not turned: the eight of the EQ. A point moves
+  # by 148/(24*12) of its own height for a dB (the plot is 148 units high
+  # for 24 dB, the point 12), upwards for more; within 0.15 dB of 0 the UI
+  # puts it on 0.
+  ui_points:
+    88: {testid: "handle-eq-band-1", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    89: {testid: "handle-eq-band-2", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    90: {testid: "handle-eq-band-3", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    91: {testid: "handle-eq-band-4", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    92: {testid: "handle-eq-band-5", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    93: {testid: "handle-eq-band-6", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    94: {testid: "handle-eq-band-7", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    95: {testid: "handle-eq-band-8", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+
+  # The steps of the step LFO (raw 300 to 315): a cell is pressed at the
+  # height of its value, from 1 at its top to 0 at its bottom (#527).
+  ui_step_cells:
+    300: "cell-step-0"
+    301: "cell-step-1"
+    302: "cell-step-2"
+    303: "cell-step-3"
+    304: "cell-step-4"
+    305: "cell-step-5"
+    306: "cell-step-6"
+    307: "cell-step-7"
+    308: "cell-step-8"
+    309: "cell-step-9"
+    310: "cell-step-10"
+    311: "cell-step-11"
+    312: "cell-step-12"
+    313: "cell-step-13"
+    314: "cell-step-14"
+    315: "cell-step-15"
+
+  # Static param_id -> testid mapping
+  ui_knobs:
+    80: "knob-formant-vowel"
+    81: "knob-formant-mix"
+    213: "knob-formant-voice"
+    214: "knob-formant-sharp"
+    13: "knob-osc-1-level"
+    11: "knob-osc-1-detune"
+    12: "knob-osc-1-octave"
+    14: "knob-osc-1-pan"
+    18: "knob-osc-2-level"
+    16: "knob-osc-2-detune"
+    17: "knob-osc-2-octave"
+    19: "knob-osc-2-pan"
+    23: "knob-osc-3-level"
+    21: "knob-osc-3-detune"
+    22: "knob-osc-3-octave"
+    24: "knob-osc-3-pan"
+    31: "knob-filter-cutoff"
+    32: "knob-filter-reso"
+    33: "knob-filter-drive"
+    39: "knob-filter-morph"
+    40: "knob-env-attack"
+    41: "knob-env-decay"
+    42: "knob-env-sustain"
+    43: "knob-env-release"
+    71: "knob-distortion-drive"
+    72: "knob-distortion-mix"
+    73: "knob-distortion-tone"
+    68: "knob-chorus-mix"
+    69: "knob-chorus-rate"
+    70: "knob-chorus-depth"
+    5: "slider-volume"
+    6: "slider-pan"
+    141: "knob-osc-1-warp-1-amt"
+    143: "knob-osc-2-warp-1-amt"
+    145: "knob-osc-3-warp-1-amt"
+    197: "knob-osc-1-warp-2-amt"
+    199: "knob-osc-2-warp-2-amt"
+    201: "knob-osc-3-warp-2-amt"
+    173: "knob-wt-frame"
+    174: "knob-wt-spread"
+    175: "knob-fm-ratio-1"
+    176: "knob-fm-ratio-2"
+    177: "knob-fm-ratio-3"
+    178: "knob-fm-level-1"
+    179: "knob-fm-level-2"
+    180: "knob-fm-level-3"
+    190: "knob-fm-feedback"
+    202: "knob-gran-density"
+    203: "knob-gran-size"
+    204: "knob-gran-scatter"
+    205: "knob-gran-pitch-rand"
+    206: "knob-spectral-freeze"
+    207: "knob-spectral-blur"
+    208: "knob-spectral-shift"
+
+  # Clean defaults for reset
+  silence_setup:
+    - [13, 0.0]
+    - [18, 0.0]
+    - [23, 0.0]
+
+  sine_ref_setup:
+    - [10, 0]
+    - [13, 1.0]
+    - [18, 0.0]
+    - [23, 0.0]
+    - [30, 0]
+    - [31, 20000]
+    - [32, 0.0]
+    - [33, 0.0]
+    - [61, 0.0]
+    - [65, 0.0]
+    - [72, 0.0]

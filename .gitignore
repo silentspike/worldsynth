@@ -1,0 +1,80 @@
+# Zig
+zig-cache/
+zig-out/
+.zig-cache/
+.zig-global-cache/
+
+# Node/UI
+ui/node_modules/
+ui/dist/
+ui/.vite/
+.playwright-cli/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Local files
+.vscode/
+.idea/
+.claude/
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
+*.key
+*.pem
+
+# Build artifacts
+*.o
+*.so
+*.dylib
+*.dll
+*.clap
+
+# CLAP SDK build
+clap-sdk/build/
+
+# Worktrees (local only, not tracked)
+.worktrees/
+
+# Audio-Ears generated working outputs. Persist reviewable evidence under
+# quality_results/archive/... or quality_results/baselines/... instead.
+quality_results/wav/
+quality_results/*.html
+quality_results/*.json
+quality_results/*.log
+tools/ur22_meter/levels.json*
+
+# No audio among the presets: a preset is its .wsp.
+presets/**/*.wav
+presets/**/*.wt
+
+# Not in this repository: recordings and reference files of the measuring
+# suites, notes and settings of a development machine, pictures taken as
+# evidence (they belong to a pull request's text, not to the tree).
+# scripts/check-public-content.py refuses a file that is tracked all the same.
+quality_results/
+/private/
+/plan/
+/docs/plan-*.md
+/PROGRESS.md
+/RECOVERY-MANIFEST.md
+/.zig-*.toml
+.mcp.json
+.vite/
+CLAUDE.md
+CLAUDE.md.*
+docs/screenshots/
+/ui-1600-check*.png
+/appliance/
+/llm-*
+*.wav
+*.f32raw

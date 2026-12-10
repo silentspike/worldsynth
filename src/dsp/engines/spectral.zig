@@ -1,0 +1,1080 @@
+const std = @import("std");
+const builtin = @import("builtin");
+
+// -- Spectral Engine FFT (WP-057) ---------------------------------------------
+// Allocation-free spectral processor with in-place radix-2 FFT/IFFT.
+// Includes Freeze / Blur / Shift operators on magnitude+phase bins.
+
+pub const FFT_SIZE: usize = 2048;
+pub const HALF_SIZE: usize = FFT_SIZE / 2;
+pub const BLOCK_SIZE: usize = 128;
+pub const DEFAULT_SAMPLE_RATE: f32 = 44_100.0;
+
+const FFT_1024: usize = 1024;
+const FFT_4096: usize = 4096;
+
+fn isPowerOfTwo(comptime n: usize) bool {
+    return n != 0 and (n & (n - 1)) == 0;
+}
+
+fn bitReverseIndex(value: usize, bits: usize) usize {
+    var src = value;
+    var reversed: usize = 0;
+    for (0..bits) |_| {
+        reversed = (reversed << 1) | (src & 1);
+        src >>= 1;
+    }
+    return reversed;
+}
+
+fn fillBitReverseTable(comptime N: usize, table: *[N]u16) void {
+    comptime {
+        if (!isPowerOfTwo(N)) {
+            @compileError("FFT size must be a power of 2");
+        }
+        if (N > std.math.maxInt(u16)) {
+            @compileError("bit-reverse table type too small");
+        }
+    }
+
+    const bits: usize = @ctz(@as(usize, N));
+    for (0..N) |i| {
+        table[i] = @intCast(bitReverseIndex(i, bits));
+    }
+}
+
+fn fillTwiddleTables(comptime N: usize, re: *[N / 2]f32, im: *[N / 2]f32) void {
+    comptime {
+        if (!isPowerOfTwo(N)) {
+            @compileError("FFT size must be a power of 2");
+        }
+    }
+
+    for (0..N / 2) |k| {
+        const angle = (2.0 * std.math.pi * @as(f64, @floatFromInt(k))) / @as(f64, @floatFromInt(N));
+        re[k] = @floatCast(@cos(angle));
+        im[k] = @floatCast(-@sin(angle)); // Forward FFT twiddle: e^(-j*angle)
+    }
+}
+
+fn fillHannWindow(comptime N: usize, win: *[N]f32) void {
+    for (0..N) |i| {
+        const phase = (2.0 * std.math.pi * @as(f64, @floatFromInt(i))) / @as(f64, @floatFromInt(N - 1));
+        win[i] = @floatCast(0.5 - 0.5 * @cos(phase));
+    }
+}
+
+fn fftInPlace(
+    comptime N: usize,
+    re: *[N]f32,
+    im: *[N]f32,
+    bitrev: *const [N]u16,
+    tw_re: *const [N / 2]f32,
+    tw_im: *const [N / 2]f32,
+    inverse: bool,
+) void {
+    // Bit-reversal permutation.
+    for (0..N) |i| {
+        const j: usize = bitrev[i];
+        if (j > i) {
+            const tmp_re = re[i];
+            const tmp_im = im[i];
+            re[i] = re[j];
+            im[i] = im[j];
+            re[j] = tmp_re;
+            im[j] = tmp_im;
+        }
+    }
+
+    // Radix-2 decimation-in-time butterfly stages.
+    var len: usize = 2;
+    while (len <= N) : (len <<= 1) {
+        const half = len >> 1;
+        const tw_stride = N / len;
+        var base: usize = 0;
+        while (base < N) : (base += len) {
+            for (0..half) |j| {
+                const tw_idx = j * tw_stride;
+                const wr = tw_re[tw_idx];
+                const wi = if (inverse) -tw_im[tw_idx] else tw_im[tw_idx];
+
+                const even = base + j;
+                const odd = even + half;
+
+                const odd_re = re[odd];
+                const odd_im = im[odd];
+                const tr = wr * odd_re - wi * odd_im;
+                const ti = wr * odd_im + wi * odd_re;
+
+                const even_re = re[even];
+                const even_im = im[even];
+                re[odd] = even_re - tr;
+                im[odd] = even_im - ti;
+                re[even] = even_re + tr;
+                im[even] = even_im + ti;
+            }
+        }
+    }
+
+    if (inverse) {
+        const inv_n = 1.0 / @as(f32, @floatFromInt(N));
+        for (0..N) |i| {
+            re[i] *= inv_n;
+            im[i] *= inv_n;
+        }
+    }
+}
+
+fn sanitizeSampleRate(sample_rate: f32) f32 {
+    if (!std.math.isFinite(sample_rate) or sample_rate < 1_000.0) {
+        return DEFAULT_SAMPLE_RATE;
+    }
+    return sample_rate;
+}
+
+fn clamp01(v: f32) f32 {
+    if (!std.math.isFinite(v)) return 0.0;
+    return std.math.clamp(v, 0.0, 1.0);
+}
+
+pub const SpectralEngine = struct {
+    const Self = @This();
+
+    sample_rate: f32,
+    bitrev: [FFT_SIZE]u16,
+    twiddle_re: [HALF_SIZE]f32,
+    twiddle_im: [HALF_SIZE]f32,
+    fft_buffer_re: [FFT_SIZE]f32,
+    fft_buffer_im: [FFT_SIZE]f32,
+    magnitude: [HALF_SIZE]f32,
+    phase: [HALF_SIZE]f32,
+    frozen_magnitude: [HALF_SIZE]f32,
+    frozen_phase: [HALF_SIZE]f32,
+    frozen: bool,
+
+    pub fn init(sample_rate: f32) Self {
+        var self = Self{
+            .sample_rate = sanitizeSampleRate(sample_rate),
+            .bitrev = undefined,
+            .twiddle_re = undefined,
+            .twiddle_im = undefined,
+            .fft_buffer_re = .{0.0} ** FFT_SIZE,
+            .fft_buffer_im = .{0.0} ** FFT_SIZE,
+            .magnitude = .{0.0} ** HALF_SIZE,
+            .phase = .{0.0} ** HALF_SIZE,
+            .frozen_magnitude = .{0.0} ** HALF_SIZE,
+            .frozen_phase = .{0.0} ** HALF_SIZE,
+            .frozen = false,
+        };
+
+        fillBitReverseTable(FFT_SIZE, &self.bitrev);
+        fillTwiddleTables(FFT_SIZE, &self.twiddle_re, &self.twiddle_im);
+        return self;
+    }
+
+    pub fn reset(self: *Self) void {
+        self.fft_buffer_re = .{0.0} ** FFT_SIZE;
+        self.fft_buffer_im = .{0.0} ** FFT_SIZE;
+        self.magnitude = .{0.0} ** HALF_SIZE;
+        self.phase = .{0.0} ** HALF_SIZE;
+        self.frozen_magnitude = .{0.0} ** HALF_SIZE;
+        self.frozen_phase = .{0.0} ** HALF_SIZE;
+        self.frozen = false;
+    }
+
+    pub fn fft(self: *Self, input: *const [FFT_SIZE]f32) void {
+        for (0..FFT_SIZE) |i| {
+            self.fft_buffer_re[i] = input[i];
+            self.fft_buffer_im[i] = 0.0;
+        }
+
+        fftInPlace(
+            FFT_SIZE,
+            &self.fft_buffer_re,
+            &self.fft_buffer_im,
+            &self.bitrev,
+            &self.twiddle_re,
+            &self.twiddle_im,
+            false,
+        );
+        self.capturePolarFromComplex();
+    }
+
+    pub fn ifft(self: *Self, output: *[FFT_SIZE]f32) void {
+        fftInPlace(
+            FFT_SIZE,
+            &self.fft_buffer_re,
+            &self.fft_buffer_im,
+            &self.bitrev,
+            &self.twiddle_re,
+            &self.twiddle_im,
+            true,
+        );
+        for (0..FFT_SIZE) |i| {
+            output[i] = self.fft_buffer_re[i];
+        }
+    }
+
+    fn capturePolarFromComplex(self: *Self) void {
+        for (0..HALF_SIZE) |k| {
+            const real = self.fft_buffer_re[k];
+            const imag = self.fft_buffer_im[k];
+            self.magnitude[k] = @sqrt(real * real + imag * imag);
+            self.phase[k] = std.math.atan2(imag, real);
+        }
+    }
+
+    fn rebuildComplexFromPolar(
+        self: *Self,
+        mag: *const [HALF_SIZE]f32,
+        ph: *const [HALF_SIZE]f32,
+    ) void {
+        @memset(self.fft_buffer_re[0..], 0.0);
+        @memset(self.fft_buffer_im[0..], 0.0);
+
+        // DC bin (real-only).
+        self.fft_buffer_re[0] = mag[0] * @cos(ph[0]);
+        self.fft_buffer_im[0] = 0.0;
+
+        // Positive frequencies and mirrored negative frequencies.
+        for (1..HALF_SIZE) |k| {
+            const real = mag[k] * @cos(ph[k]);
+            const imag = mag[k] * @sin(ph[k]);
+            self.fft_buffer_re[k] = real;
+            self.fft_buffer_im[k] = imag;
+
+            const mirror = FFT_SIZE - k;
+            self.fft_buffer_re[mirror] = real;
+            self.fft_buffer_im[mirror] = -imag;
+        }
+
+        // Nyquist (real-only) is not tracked in HALF_SIZE arrays.
+        self.fft_buffer_re[HALF_SIZE] = 0.0;
+        self.fft_buffer_im[HALF_SIZE] = 0.0;
+    }
+
+    pub fn freeze(self: *Self) void {
+        self.frozen = true;
+        self.frozen_magnitude = self.magnitude;
+        self.frozen_phase = self.phase;
+    }
+
+    pub fn unfreeze(self: *Self) void {
+        self.frozen = false;
+    }
+
+    pub fn blur(self: *Self, amount: f32) void {
+        const clamped = clamp01(amount);
+        const radius: usize = @intFromFloat(@round(clamped * 16.0));
+        if (radius == 0) return;
+
+        var blurred = self.magnitude;
+        for (0..HALF_SIZE) |k| {
+            const start = if (k > radius) k - radius else 0;
+            const stop = @min(HALF_SIZE - 1, k + radius);
+            var sum: f32 = 0.0;
+            var count: usize = 0;
+            var idx = start;
+            while (idx <= stop) : (idx += 1) {
+                sum += self.magnitude[idx];
+                count += 1;
+            }
+            blurred[k] = sum / @as(f32, @floatFromInt(count));
+        }
+
+        self.magnitude = blurred;
+        if (self.frozen) self.frozen_magnitude = self.magnitude;
+    }
+
+    pub fn shift(self: *Self, semitones: f32) void {
+        if (!std.math.isFinite(semitones)) return;
+        const ratio = std.math.pow(f32, 2.0, semitones / 12.0);
+        if (!std.math.isFinite(ratio) or ratio <= 0.0) return;
+
+        var shifted_mag: [HALF_SIZE]f32 = .{0.0} ** HALF_SIZE;
+        var shifted_phase: [HALF_SIZE]f32 = .{0.0} ** HALF_SIZE;
+
+        shifted_mag[0] = self.magnitude[0];
+        shifted_phase[0] = self.phase[0];
+
+        for (1..HALF_SIZE) |k| {
+            const dst_f = @as(f32, @floatFromInt(k)) * ratio;
+            const dst_i: i32 = @intFromFloat(@round(dst_f));
+            if (dst_i <= 0 or dst_i >= HALF_SIZE) continue;
+
+            const dst: usize = @intCast(dst_i);
+            if (self.magnitude[k] > shifted_mag[dst]) {
+                shifted_mag[dst] = self.magnitude[k];
+                shifted_phase[dst] = self.phase[k];
+            }
+        }
+
+        self.magnitude = shifted_mag;
+        self.phase = shifted_phase;
+        if (self.frozen) {
+            self.frozen_magnitude = self.magnitude;
+            self.frozen_phase = self.phase;
+        }
+    }
+
+    pub fn process_block(self: *Self, input: *const [FFT_SIZE]f32, output: *[FFT_SIZE]f32) void {
+        if (self.frozen) {
+            self.rebuildComplexFromPolar(&self.frozen_magnitude, &self.frozen_phase);
+        } else {
+            self.fft(input);
+            self.rebuildComplexFromPolar(&self.magnitude, &self.phase);
+        }
+        self.ifft(output);
+    }
+
+    /// Runtime helper for WP-190: render one FFT frame with explicit
+    /// freeze/blur/shift control, while keeping the original frozen snapshot
+    /// stable across successive blocks.
+    pub fn render_frame(
+        self: *Self,
+        input: *const [FFT_SIZE]f32,
+        output: *[FFT_SIZE]f32,
+        freeze_enabled: bool,
+        blur_amount: f32,
+        shift_semitones: f32,
+    ) void {
+        if (freeze_enabled) {
+            if (!self.frozen) {
+                self.fft(input);
+                self.freeze();
+            }
+            self.magnitude = self.frozen_magnitude;
+            self.phase = self.frozen_phase;
+        } else {
+            if (self.frozen) self.unfreeze();
+            self.fft(input);
+        }
+
+        const frozen_state = self.frozen;
+        self.frozen = false;
+        self.blur(blur_amount);
+        self.shift(shift_semitones);
+        self.frozen = frozen_state;
+
+        self.rebuildComplexFromPolar(&self.magnitude, &self.phase);
+        self.ifft(output);
+    }
+};
+
+fn benchIterations(debug_iters: u64, safe_iters: u64, release_iters: u64) u64 {
+    return switch (builtin.mode) {
+        .Debug => debug_iters,
+        .ReleaseSafe => safe_iters,
+        .ReleaseFast, .ReleaseSmall => release_iters,
+    };
+}
+
+fn benchBudgetNs(debug_budget: u64, safe_budget: u64, release_budget: u64) u64 {
+    return switch (builtin.mode) {
+        .Debug => debug_budget,
+        .ReleaseSafe => safe_budget,
+        .ReleaseFast, .ReleaseSmall => release_budget,
+    };
+}
+
+fn genSine(comptime N: usize, freq: f32, sample_rate: f32) [N]f32 {
+    var out: [N]f32 = undefined;
+    var phase: f32 = 0.0;
+    for (0..N) |i| {
+        out[i] = @sin(2.0 * std.math.pi * phase);
+        phase += freq / sample_rate;
+        if (phase >= 1.0) phase -= 1.0;
+    }
+    return out;
+}
+
+fn benchForwardFftNs(comptime N: usize, iterations: u64) u64 {
+    const input = genSine(N, 440.0, 44_100.0);
+    var bitrev: [N]u16 = undefined;
+    var tw_re: [N / 2]f32 = undefined;
+    var tw_im: [N / 2]f32 = undefined;
+    var re = input;
+    var im: [N]f32 = .{0.0} ** N;
+
+    fillBitReverseTable(N, &bitrev);
+    fillTwiddleTables(N, &tw_re, &tw_im);
+
+    for (0..128) |_| {
+        fftInPlace(N, &re, &im, &bitrev, &tw_re, &tw_im, false);
+    }
+
+    const inv_n = 1.0 / @as(f32, @floatFromInt(N));
+    var timer = std.time.Timer.start() catch unreachable;
+    for (0..iterations) |i| {
+        fftInPlace(N, &re, &im, &bitrev, &tw_re, &tw_im, false);
+        if ((i & 63) == 63) {
+            for (0..N) |idx| {
+                re[idx] *= inv_n;
+                im[idx] *= inv_n;
+            }
+        }
+        std.mem.doNotOptimizeAway(&re);
+        std.mem.doNotOptimizeAway(&im);
+    }
+
+    return timer.read() / iterations;
+}
+
+fn overlapAdd1024Step(
+    frame: *[FFT_1024]f32,
+    overlap: *[FFT_1024]f32,
+    phase: *f32,
+    hann: *const [FFT_1024]f32,
+    bitrev: *const [FFT_1024]u16,
+    tw_re: *const [FFT_1024 / 2]f32,
+    tw_im: *const [FFT_1024 / 2]f32,
+) [BLOCK_SIZE]f32 {
+    var block: [BLOCK_SIZE]f32 = undefined;
+    for (&block) |*s| {
+        s.* = @sin(2.0 * std.math.pi * phase.*) * 0.5;
+        phase.* += 220.0 / 44_100.0;
+        if (phase.* >= 1.0) phase.* -= 1.0;
+    }
+
+    std.mem.copyForwards(f32, frame[0 .. FFT_1024 - BLOCK_SIZE], frame[BLOCK_SIZE..FFT_1024]);
+    @memcpy(frame[FFT_1024 - BLOCK_SIZE .. FFT_1024], block[0..]);
+
+    var re: [FFT_1024]f32 = undefined;
+    var im: [FFT_1024]f32 = .{0.0} ** FFT_1024;
+    for (0..FFT_1024) |i| {
+        re[i] = frame[i] * hann[i];
+    }
+
+    fftInPlace(FFT_1024, &re, &im, bitrev, tw_re, tw_im, false);
+
+    // Minimal spectral operation (freeze-like pass-through: keep bins as-is).
+    fftInPlace(FFT_1024, &re, &im, bitrev, tw_re, tw_im, true);
+
+    for (0..FFT_1024) |i| {
+        overlap[i] += re[i] * hann[i];
+    }
+
+    var out: [BLOCK_SIZE]f32 = undefined;
+    @memcpy(out[0..], overlap[0..BLOCK_SIZE]);
+    std.mem.copyForwards(f32, overlap[0 .. FFT_1024 - BLOCK_SIZE], overlap[BLOCK_SIZE..FFT_1024]);
+    @memset(overlap[FFT_1024 - BLOCK_SIZE .. FFT_1024], 0.0);
+    return out;
+}
+
+fn benchOverlapAddNs(iterations: u64) u64 {
+    var frame: [FFT_1024]f32 = .{0.0} ** FFT_1024;
+    var overlap: [FFT_1024]f32 = .{0.0} ** FFT_1024;
+    var hann: [FFT_1024]f32 = undefined;
+    var bitrev: [FFT_1024]u16 = undefined;
+    var tw_re: [FFT_1024 / 2]f32 = undefined;
+    var tw_im: [FFT_1024 / 2]f32 = undefined;
+    var phase: f32 = 0.0;
+
+    fillHannWindow(FFT_1024, &hann);
+    fillBitReverseTable(FFT_1024, &bitrev);
+    fillTwiddleTables(FFT_1024, &tw_re, &tw_im);
+
+    for (0..64) |_| {
+        _ = overlapAdd1024Step(&frame, &overlap, &phase, &hann, &bitrev, &tw_re, &tw_im);
+    }
+
+    var timer = std.time.Timer.start() catch unreachable;
+    for (0..iterations) |_| {
+        var out = overlapAdd1024Step(&frame, &overlap, &phase, &hann, &bitrev, &tw_re, &tw_im);
+        std.mem.doNotOptimizeAway(&out);
+    }
+    return timer.read() / iterations;
+}
+
+fn benchSpectralFreezeNs(iterations: u64) u64 {
+    var engine = SpectralEngine.init(44_100.0);
+    const base = genSine(FFT_SIZE, 440.0, 44_100.0);
+    var output: [FFT_SIZE]f32 = undefined;
+
+    engine.process_block(&base, &output);
+    engine.freeze();
+
+    var input = genSine(FFT_SIZE, 880.0, 44_100.0);
+    for (0..64) |_| {
+        engine.process_block(&input, &output);
+    }
+
+    var timer = std.time.Timer.start() catch unreachable;
+    for (0..iterations) |_| {
+        engine.process_block(&input, &output);
+        std.mem.doNotOptimizeAway(&output);
+    }
+
+    return timer.read() / iterations;
+}
+
+// -- Tests --------------------------------------------------------------------
+
+test "AC-1: 440Hz sine peak appears near expected FFT bin" {
+    var engine = SpectralEngine.init(44_100.0);
+    const input = genSine(FFT_SIZE, 440.0, 44_100.0);
+    engine.fft(&input);
+
+    var max_bin: usize = 0;
+    var max_mag: f32 = 0.0;
+    for (0..HALF_SIZE) |k| {
+        if (engine.magnitude[k] > max_mag) {
+            max_mag = engine.magnitude[k];
+            max_bin = k;
+        }
+    }
+
+    const expected_bin = @as(f32, 440.0 * @as(f32, @floatFromInt(FFT_SIZE)) / 44_100.0);
+    const expected_rounded: i32 = @intFromFloat(@round(expected_bin));
+    const observed: i32 = @intCast(max_bin);
+    const diff = @abs(observed - expected_rounded);
+
+    std.debug.print("\n[AC-1] expected_bin~{d:.2}, observed_bin={}, diff={}\n", .{
+        expected_bin,
+        max_bin,
+        diff,
+    });
+
+    try std.testing.expect(diff <= 1);
+}
+
+test "AC-2: freeze keeps spectral output constant across different inputs" {
+    var engine = SpectralEngine.init(44_100.0);
+
+    const input_a = genSine(FFT_SIZE, 330.0, 44_100.0);
+    const input_b = genSine(FFT_SIZE, 987.0, 44_100.0);
+    var input_c = genSine(FFT_SIZE, 1234.0, 44_100.0);
+    for (0..FFT_SIZE) |i| {
+        input_c[i] += 0.15 * @sin(0.07 * @as(f32, @floatFromInt(i)));
+    }
+
+    var out_a: [FFT_SIZE]f32 = undefined;
+    var out_b: [FFT_SIZE]f32 = undefined;
+    var out_c: [FFT_SIZE]f32 = undefined;
+
+    engine.process_block(&input_a, &out_a);
+    engine.freeze();
+    engine.process_block(&input_b, &out_b);
+    engine.process_block(&input_c, &out_c);
+
+    var max_diff: f32 = 0.0;
+    for (0..FFT_SIZE) |i| {
+        const d = @abs(out_b[i] - out_c[i]);
+        if (d > max_diff) max_diff = d;
+    }
+
+    std.debug.print("\n[AC-2] freeze max abs diff between frozen blocks: {d:.8}\n", .{max_diff});
+    try std.testing.expect(max_diff < 1e-5);
+}
+
+test "AC-N1: FFT->IFFT roundtrip error is below 1e-5" {
+    var engine = SpectralEngine.init(48_000.0);
+
+    var input: [FFT_SIZE]f32 = undefined;
+    for (0..FFT_SIZE) |i| {
+        const t = @as(f32, @floatFromInt(i)) / 48_000.0;
+        input[i] = 0.55 * @sin(std.math.tau * 220.0 * t) +
+            0.27 * @sin(std.math.tau * 659.255 * t) +
+            0.13 * @sin(std.math.tau * 1760.0 * t);
+    }
+
+    var output: [FFT_SIZE]f32 = undefined;
+    engine.fft(&input);
+    engine.ifft(&output);
+
+    var max_err: f32 = 0.0;
+    for (0..FFT_SIZE) |i| {
+        const err = @abs(output[i] - input[i]);
+        if (err > max_err) max_err = err;
+    }
+
+    std.debug.print("\n[AC-N1] roundtrip max_err={d:.8}\n", .{max_err});
+    try std.testing.expect(max_err < 1e-5);
+}
+
+test "blur smooths neighboring magnitudes and shift moves peaks up" {
+    var engine = SpectralEngine.init(44_100.0);
+    const input = genSine(FFT_SIZE, 220.0, 44_100.0);
+    engine.fft(&input);
+
+    const before = engine.magnitude[10];
+    engine.blur(0.5);
+    const after = engine.magnitude[10];
+    try std.testing.expect(after != before);
+
+    var peak_before: usize = 0;
+    var peak_mag_before: f32 = 0.0;
+    for (0..HALF_SIZE) |k| {
+        if (engine.magnitude[k] > peak_mag_before) {
+            peak_mag_before = engine.magnitude[k];
+            peak_before = k;
+        }
+    }
+
+    engine.shift(12.0);
+
+    var peak_after: usize = 0;
+    var peak_mag_after: f32 = 0.0;
+    for (0..HALF_SIZE) |k| {
+        if (engine.magnitude[k] > peak_mag_after) {
+            peak_mag_after = engine.magnitude[k];
+            peak_after = k;
+        }
+    }
+
+    try std.testing.expect(peak_after > peak_before);
+}
+
+test "benchmark: FFT 1024 forward under threshold" {
+    const iters = benchIterations(2_000, 8_000, 40_000);
+    const ns = benchForwardFftNs(FFT_1024, iters);
+    const budget = benchBudgetNs(
+        180_000, // debug
+        25_000, // release-safe
+        75_000, // release-fast/small (max(remote 5931, local 37046) × 2x headroom)
+    );
+
+    std.debug.print("\n[WP-057] fft1024: {}ns (budget: {}ns, mode={s})\n", .{
+        ns,
+        budget,
+        @tagName(builtin.mode),
+    });
+    try std.testing.expect(ns < budget);
+}
+
+test "benchmark: FFT 2048 forward under threshold" {
+    const iters = benchIterations(1_200, 5_000, 25_000);
+    const ns = benchForwardFftNs(FFT_SIZE, iters);
+    const budget = benchBudgetNs(
+        320_000, // debug
+        50_000, // release-safe
+        170_000, // release-fast/small (max(remote 12640, local 84164) × 2x headroom)
+    );
+
+    std.debug.print("\n[WP-057] fft2048: {}ns (budget: {}ns, mode={s})\n", .{
+        ns,
+        budget,
+        @tagName(builtin.mode),
+    });
+    try std.testing.expect(ns < budget);
+}
+
+test "benchmark: FFT 4096 forward under threshold" {
+    const iters = benchIterations(600, 2_500, 12_000);
+    const ns = benchForwardFftNs(FFT_4096, iters);
+    const budget = benchBudgetNs(
+        650_000, // debug
+        95_000, // release-safe
+        350_000, // release-fast/small (max(remote 28943, local 173478) × 2x headroom)
+    );
+
+    std.debug.print("\n[WP-057] fft4096: {}ns (budget: {}ns, mode={s})\n", .{
+        ns,
+        budget,
+        @tagName(builtin.mode),
+    });
+    try std.testing.expect(ns < budget);
+}
+
+test "benchmark: overlap-add pipeline 128->1024 under threshold" {
+    const iters = benchIterations(900, 4_000, 20_000);
+    const ns = benchOverlapAddNs(iters);
+    const budget = benchBudgetNs(
+        500_000, // debug
+        60_000, // release-safe
+        180_000, // release-fast/small (max(remote 12785, local 87694) × 2x headroom)
+    );
+
+    std.debug.print("\n[WP-057] overlap-add 128->1024: {}ns/block (budget: {}ns, mode={s})\n", .{
+        ns,
+        budget,
+        @tagName(builtin.mode),
+    });
+    try std.testing.expect(ns < budget);
+}
+
+test "AC-B1 benchmark: spectral freeze under threshold" {
+    const iters = benchIterations(700, 3_000, 14_000);
+    const ns = benchSpectralFreezeNs(iters);
+    const budget = benchBudgetNs(
+        1_300_000, // debug
+        140_000, // release-safe
+        200_000, // release-fast/small (max(remote 16086, local 98107) × 2x headroom)
+    );
+
+    std.debug.print("\n[WP-057] spectral freeze: {}ns/block (budget: {}ns, mode={s})\n", .{
+        ns,
+        budget,
+        @tagName(builtin.mode),
+    });
+    try std.testing.expect(ns < budget);
+}
+
+// -- Phase vocoder (#530) ---------------------------------------------------
+//
+// The spectral oscillator heard its frames one after the other: each 2048
+// samples a new inverse FFT, unwindowed, played back to back, so every frame
+// boundary was a jump (a click 21 times a second), and a frozen frame was
+// the same 46 ms repeated, a buzz. Here the source is analysed every HOP
+// samples through a Hann window, each bin's true frequency is taken from the
+// advance of its phase over the hop, and the output is resynthesised with
+// phases that run on at those frequencies, windowed again and overlapped
+// four times. Frozen, the magnitudes and frequencies stand and the phases go
+// on: a held sound, not a loop. Shifted, each bin moves to its frequency
+// times the ratio and runs at that frequency.
+
+pub const HOP: usize = FFT_SIZE / 4;
+/// The periodic Hann window squared, overlapped at HOP, sums to 1.5.
+const OLA_GAIN: f32 = 1.0 / 1.5;
+/// Bins that run free add up incoherently over the four overlaps: their
+/// power is the sum of the fourth powers of the window (4 · 35/128) against
+/// the square of the sum of its squares (1.5²) for a coherent partial. Their
+/// magnitudes are raised by the root of the ratio, and the wash keeps the
+/// level of what it smears.
+const FREE_GAIN: f32 = 1.0 / @sqrt((4.0 * 35.0 / 128.0) / (1.5 * 1.5));
+
+fn wrap_pi(x: f32) f32 {
+    return x - std.math.tau * @round(x / std.math.tau);
+}
+
+pub const PhaseVocoder = struct {
+    const Self = @This();
+
+    fft: SpectralEngine,
+    window: [FFT_SIZE]f32,
+    /// The analysis phase of each bin in the frame before.
+    last_phase: [HALF_SIZE]f32,
+    /// The phase of each bin as it is played.
+    play_phase: [HALF_SIZE]f32,
+    /// What a frozen frame holds: magnitudes and frequencies (radians a hop).
+    held_mag: [HALF_SIZE]f32,
+    held_freq: [HALF_SIZE]f32,
+    held_phase: [HALF_SIZE]f32,
+    /// The magnitudes as blur hears them: smoothed over the frames.
+    blur_mag: [HALF_SIZE]f32,
+    /// The phases of the bins the blur sets free, each at its own centre.
+    free_phase: [HALF_SIZE]f32,
+    frozen: bool,
+    /// Has analysed a frame (the first knows no phase before it).
+    primed: bool,
+    /// The overlap-add of the frames, and the samples of it that are ready.
+    ola: [FFT_SIZE]f32,
+    ready: [HOP]f32,
+    ready_at: usize,
+
+    pub fn init(sample_rate: f32) Self {
+        var self: Self = undefined;
+        self.fft = SpectralEngine.init(sample_rate);
+        for (&self.window, 0..) |*w, i| {
+            // Periodic: the windows overlap to a constant sum.
+            const x = std.math.tau * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(FFT_SIZE));
+            w.* = @floatCast(0.5 - 0.5 * @cos(x));
+        }
+        self.reset();
+        return self;
+    }
+
+    pub fn reset(self: *Self) void {
+        self.fft.reset();
+        self.last_phase = .{0.0} ** HALF_SIZE;
+        self.play_phase = .{0.0} ** HALF_SIZE;
+        self.held_mag = .{0.0} ** HALF_SIZE;
+        self.held_freq = .{0.0} ** HALF_SIZE;
+        self.held_phase = .{0.0} ** HALF_SIZE;
+        self.blur_mag = .{0.0} ** HALF_SIZE;
+        self.free_phase = .{0.0} ** HALF_SIZE;
+        self.frozen = false;
+        self.primed = false;
+        self.ola = .{0.0} ** FFT_SIZE;
+        self.ready = .{0.0} ** HOP;
+        self.ready_at = HOP;
+    }
+
+    /// `out.len` samples, a frame analysed from `source` (the newest
+    /// FFT_SIZE samples, asked for by `fill(ctx, frame)`) whenever the ready
+    /// ones run out.
+    pub fn render(
+        self: *Self,
+        ctx: anytype,
+        comptime fill: fn (@TypeOf(ctx), *[FFT_SIZE]f32) void,
+        freeze_on: bool,
+        blur_amount: f32,
+        shift_semitones: f32,
+        out: []f32,
+    ) void {
+        var done: usize = 0;
+        while (done < out.len) {
+            if (self.ready_at == HOP) {
+                var source: [FFT_SIZE]f32 = undefined;
+                fill(ctx, &source);
+                self.next_frame(&source, freeze_on, blur_amount, shift_semitones);
+            }
+            const n = @min(out.len - done, HOP - self.ready_at);
+            @memcpy(out[done..][0..n], self.ready[self.ready_at..][0..n]);
+            self.ready_at += n;
+            done += n;
+        }
+    }
+
+    fn next_frame(self: *Self, source: *const [FFT_SIZE]f32, freeze_on: bool, blur_amount: f32, shift_semitones: f32) void {
+        const expected_step: f32 = std.math.tau * @as(f32, @floatFromInt(HOP)) / @as(f32, @floatFromInt(FFT_SIZE));
+        // Analysis, unless frozen: the held frame stands.
+        var mag: [HALF_SIZE]f32 = undefined;
+        var freq: [HALF_SIZE]f32 = undefined;
+        var phase: [HALF_SIZE]f32 = undefined;
+        const first = !self.primed;
+        if (!(freeze_on and self.frozen)) {
+            var windowed: [FFT_SIZE]f32 = undefined;
+            for (&windowed, source, self.window) |*w, x, win| w.* = x * win;
+            self.fft.fft(&windowed);
+            for (0..HALF_SIZE) |k| {
+                const expected = expected_step * @as(f32, @floatFromInt(k));
+                const ph = self.fft.phase[k];
+                freq[k] = if (self.primed) expected + wrap_pi(ph - self.last_phase[k] - expected) else expected;
+                self.last_phase[k] = ph;
+                mag[k] = self.fft.magnitude[k];
+                phase[k] = ph;
+            }
+            self.primed = true;
+            // A frame is held once its frequencies are known: the first
+            // knows only its bins' centres.
+            if (freeze_on and !first) {
+                self.held_mag = mag;
+                self.held_freq = freq;
+                self.held_phase = phase;
+                self.frozen = true;
+            } else self.frozen = false;
+        }
+        if (self.frozen) {
+            mag = self.held_mag;
+            freq = self.held_freq;
+            phase = self.held_phase;
+        }
+        // Blur smears the sound in frequency and in time: the magnitudes
+        // are averaged over neighbouring bins and smoothed over the frames,
+        // and the bins between the peaks lose their lock to them (below):
+        // a wash, not the same partials with a wider window.
+        const blur = clamp01(blur_amount);
+        var energy_before: f32 = 0.0;
+        if (blur > 0.0) {
+            for (mag) |m| energy_before += m * m;
+        }
+        blur_bins(&mag, blur);
+        if (blur > 0.0) {
+            const keep = 0.9 * blur;
+            var energy_after: f32 = 0.0;
+            for (&self.blur_mag, &mag) |*held, *m| {
+                held.* = keep * held.* + (1.0 - keep) * m.*;
+                m.* = held.*;
+                energy_after += m.* * m.*;
+            }
+            // The spread bins no longer add up coherently: the wash keeps
+            // the frame's energy, not its sum of magnitudes (blur 0.9 fell
+            // 20 dB and the voice went quiet).
+            if (energy_after > 1e-20) {
+                const gain = @sqrt(energy_before / energy_after);
+                for (&mag) |*m| m.* *= gain;
+            }
+        } else self.blur_mag = mag;
+        const ratio = std.math.pow(f32, 2.0, std.math.clamp(shift_semitones, -60.0, 60.0) / 12.0);
+        const top: f32 = @as(f32, @floatFromInt(HALF_SIZE)) - 0.5;
+
+        // The peaks of the spectrum and, for every bin, the peak it belongs
+        // to (the nearest local maximum, split at the lowest bin between).
+        var owner: [HALF_SIZE]u16 = undefined;
+        {
+            var last_peak: usize = 0;
+            var k: usize = 1;
+            owner[0] = 0;
+            while (k < HALF_SIZE) : (k += 1) {
+                const is_peak = mag[k] > mag[k - 1] and (k + 1 == HALF_SIZE or mag[k] >= mag[k + 1]);
+                if (is_peak) {
+                    // Between the last peak and this one, the lowest bin splits.
+                    var low = last_peak;
+                    var b = last_peak;
+                    while (b < k) : (b += 1) {
+                        if (mag[b] < mag[low]) low = b;
+                    }
+                    b = low;
+                    while (b < k) : (b += 1) owner[b] = @intCast(k);
+                    last_peak = k;
+                }
+                owner[k] = @intCast(last_peak);
+            }
+        }
+
+        // Synthesis. Each peak with the bins it owns moves as a whole to the
+        // bin nearest its frequency times the ratio (the lobe keeps its
+        // shape: scaling every bin's index spread a lobe over every other
+        // bin, Laroche and Dolson's peak shifting). A peak's phase runs on
+        // at its frequency times the ratio from the phase it had where it
+        // lands; the bins around it keep their phase against it as analysed
+        // (identity phase locking), so a partial stays one partial.
+        var out_mag: [HALF_SIZE]f32 = .{0.0} ** HALF_SIZE;
+        var out_phase: [HALF_SIZE]f32 = .{0.0} ** HALF_SIZE;
+        var strongest: [HALF_SIZE]f32 = .{0.0} ** HALF_SIZE;
+        var free_bins: [HALF_SIZE]bool = .{false} ** HALF_SIZE;
+        var peak_phase: [HALF_SIZE]f32 = undefined;
+        var peak_move: [HALF_SIZE]isize = undefined;
+        for (1..HALF_SIZE) |k| {
+            if (owner[k] != k) continue;
+            const dst_f = @as(f32, @floatFromInt(k)) * ratio;
+            if (dst_f >= top) {
+                peak_move[k] = std.math.maxInt(isize);
+                continue;
+            }
+            const dst: usize = @intFromFloat(@round(dst_f));
+            peak_move[k] = @as(isize, @intCast(dst)) - @as(isize, @intCast(k));
+            peak_phase[k] = if (first) phase[k] else wrap_pi(self.play_phase[dst] + freq[k] * ratio);
+        }
+        for (1..HALF_SIZE) |k| {
+            const p = owner[k];
+            if (p == 0 or peak_move[p] == std.math.maxInt(isize)) continue;
+            const dst_i = @as(isize, @intCast(k)) + peak_move[p];
+            if (dst_i <= 0 or dst_i >= HALF_SIZE) continue;
+            const dst: usize = @intCast(dst_i);
+            out_mag[dst] += mag[k];
+            if (mag[k] > strongest[dst]) {
+                strongest[dst] = mag[k];
+                out_phase[dst] = wrap_pi(peak_phase[p] + (phase[k] - phase[p]));
+            }
+            // The main lobe of a Hann window is two bins either side: it
+            // stays locked, what the blur spread beyond it runs free.
+            if (blur > 0.0 and (k > p + 2 or k + 2 < p)) free_bins[dst] = true;
+        }
+        // Under blur the bins between the peaks run free, each at its own
+        // centre frequency: their phases no longer add up to the partial.
+        for (0..HALF_SIZE) |k| {
+            self.free_phase[k] = wrap_pi(self.free_phase[k] + expected_step * @as(f32, @floatFromInt(k)) + 0.5 * @as(f32, @floatFromInt(k * k % 7)));
+            if (free_bins[k]) {
+                out_phase[k] = self.free_phase[k];
+                out_mag[k] *= FREE_GAIN;
+            }
+        }
+        self.play_phase = out_phase;
+        self.fft.rebuildComplexFromPolar(&out_mag, &out_phase);
+        var y: [FFT_SIZE]f32 = undefined;
+        self.fft.ifft(&y);
+        for (&self.ola, y, self.window) |*o, v, win| o.* += v * win * OLA_GAIN;
+        @memcpy(&self.ready, self.ola[0..HOP]);
+        std.mem.copyForwards(f32, self.ola[0 .. FFT_SIZE - HOP], self.ola[HOP..]);
+        @memset(self.ola[FFT_SIZE - HOP ..], 0.0);
+        self.ready_at = 0;
+    }
+};
+
+fn blur_bins(mag: *[HALF_SIZE]f32, amount: f32) void {
+    const radius: usize = @intFromFloat(@round(clamp01(amount) * 16.0));
+    if (radius == 0) return;
+    // A running sum over 2·radius + 1 bins (fewer at the ends).
+    var prefix: [HALF_SIZE + 1]f32 = undefined;
+    prefix[0] = 0.0;
+    for (mag, 0..) |m, k| prefix[k + 1] = prefix[k] + m;
+    for (mag, 0..) |*m, k| {
+        const lo = k -| radius;
+        // usize: @min with the constant narrows to u10, and hi + 1 overflowed.
+        const hi: usize = @min(HALF_SIZE - 1, k + radius);
+        m.* = (prefix[hi + 1] - prefix[lo]) / @as(f32, @floatFromInt(hi + 1 - lo));
+    }
+}
+
+const PvTestSource = struct {
+    freq: f64,
+    at: usize = 0,
+    fn fill(self: *PvTestSource, frame: *[FFT_SIZE]f32) void {
+        // The newest FFT_SIZE samples of a sine that advances a hop each call.
+        self.at += HOP;
+        for (frame, 0..) |*v, i| {
+            const t: f64 = @floatFromInt(self.at + i);
+            v.* = @floatCast(0.5 * @sin(std.math.tau * self.freq * t));
+        }
+    }
+};
+
+/// Level (dB re the fit) of what in `x` is not a sine at `f` (cycles a sample).
+fn pv_residue_db(x: []const f32, f: f64) f64 {
+    var ss: f64 = 0;
+    var sc: f64 = 0;
+    var cc: f64 = 0;
+    var xs: f64 = 0;
+    var xc: f64 = 0;
+    for (x, 0..) |v, i| {
+        const t: f64 = @floatFromInt(i);
+        const s = @sin(std.math.tau * f * t);
+        const c = @cos(std.math.tau * f * t);
+        ss += s * s;
+        sc += s * c;
+        cc += c * c;
+        xs += v * s;
+        xc += v * c;
+    }
+    const det = ss * cc - sc * sc;
+    const a = (xs * cc - xc * sc) / det;
+    const b = (xc * ss - xs * sc) / det;
+    var rest: f64 = 0;
+    var sig: f64 = 0;
+    for (x, 0..) |v, i| {
+        const t: f64 = @floatFromInt(i);
+        const fit = a * @sin(std.math.tau * f * t) + b * @cos(std.math.tau * f * t);
+        rest += (v - fit) * (v - fit);
+        sig += fit * fit;
+    }
+    return 10.0 * std.math.log10(rest / sig);
+}
+
+test "phase vocoder: a sine comes through at its level, held without a click when frozen, an octave up when shifted (#530)" {
+    // A sine between two bins, through the vocoder: as it is (after the
+    // overlaps have filled), frozen (the held frame runs on as the sine,
+    // not as a 46 ms loop with a jump), and twelve semitones up.
+    const f: f64 = 440.3 / 48_000.0;
+    var pv: PhaseVocoder = undefined;
+    pv = PhaseVocoder.init(48_000.0);
+    var out: [16 * FFT_SIZE]f32 = undefined;
+    for ([_]struct { freeze: bool, shift: f32, want: f64 }{
+        .{ .freeze = false, .shift = 0.0, .want = f },
+        .{ .freeze = true, .shift = 0.0, .want = f },
+        .{ .freeze = false, .shift = 12.0, .want = 2.0 * f },
+    }) |case| {
+        pv.reset();
+        var src = PvTestSource{ .freq = f };
+        pv.render(&src, PvTestSource.fill, case.freeze, 0.0, case.shift, &out);
+        const tail = out[4 * FFT_SIZE ..];
+        var peak: f32 = 0;
+        for (tail) |v| peak = @max(peak, @abs(v));
+        const db = pv_residue_db(tail, case.want);
+        std.debug.print("\n  phase vocoder freeze {} shift {d}: peak {d:.4}, residue {d:.1} dB", .{ case.freeze, case.shift, peak, db });
+        try std.testing.expect(db < -50.0);
+        try std.testing.expect(@abs(peak - 0.5) < 0.05);
+    }
+}
+
+test "phase vocoder: blur smears a sine into a wash around it, without blur it stays the sine (#530)" {
+    // Blur averaged the magnitudes and the locked phases put the partial
+    // back together: the sound barely changed (advanced_engines
+    // ae_spectral_blur under 0.75 dB). Now the bins around the peak run
+    // free: much of the power is no longer the sine.
+    const f: f64 = 440.3 / 48_000.0;
+    var pv: PhaseVocoder = undefined;
+    pv = PhaseVocoder.init(48_000.0);
+    var out: [16 * FFT_SIZE]f32 = undefined;
+    var residues: [3]f64 = undefined;
+    var levels: [3]f64 = undefined;
+    for ([_]f32{ 0.0, 0.2, 0.9 }, &residues, &levels) |blur, *res, *level| {
+        pv.reset();
+        var src = PvTestSource{ .freq = f };
+        pv.render(&src, PvTestSource.fill, false, blur, 0.0, &out);
+        res.* = pv_residue_db(out[4 * FFT_SIZE ..], f);
+        var e: f64 = 0;
+        for (out[4 * FFT_SIZE ..]) |v| e += @as(f64, v) * v;
+        level.* = 10.0 * @log10(e / @as(f64, @floatFromInt(out.len - 4 * FFT_SIZE)));
+    }
+    std.debug.print("\n  phase vocoder blur: residue {d:.1} dB without, {d:.1} dB at 0.2, {d:.1} dB at 0.9; level {d:.1} / {d:.1} / {d:.1} dB", .{ residues[0], residues[1], residues[2], levels[0], levels[1], levels[2] });
+    // The wash keeps the level of what it smears (it fell 20 dB at 0.9
+    // before the bins that run free were compensated).
+    for (levels[1..]) |level| try std.testing.expect(@abs(level - levels[0]) < 3.0);
+    try std.testing.expect(residues[0] < -50.0);
+    // More blur, more wash.
+    try std.testing.expect(residues[1] > residues[0] + 20.0);
+    try std.testing.expect(residues[2] > residues[1]);
+    try std.testing.expect(residues[2] > -12.0);
+}

@@ -1,0 +1,395 @@
+# Runs on GitHub's hosted runners only.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  # ── Gate: Changes Detection + File Existence ────────────────────
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      zig: ${{ steps.first.outputs.push == 'true' || steps.filter.outputs.zig }}
+      ui: ${{ steps.first.outputs.push == 'true' || steps.filter.outputs.ui }}
+      python: ${{ steps.first.outputs.push == 'true' || steps.filter.outputs.python }}
+      ci: ${{ steps.first.outputs.push == 'true' || steps.filter.outputs.ci }}
+      has_zig: ${{ steps.exists.outputs.has_zig }}
+      has_ui: ${{ steps.exists.outputs.has_ui }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # The first push of a branch has nothing before it to compare with:
+      # everything counts as changed, and every job runs.
+      - name: First push
+        id: first
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ -z "${BEFORE//0/}" ]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "push=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
+        id: filter
+        if: steps.first.outputs.push != 'true'
+        with:
+          filters: |
+            zig:
+              - 'src/**'
+              - 'presets/**'
+              - 'build.zig'
+              - 'build.zig.zon'
+              - 'scripts/clap-load-check.py'
+            ui:
+              - 'ui/**'
+            python:
+              - '**/*.py'
+              - 'audio_ears/**'
+              - 'audio_ears_appliance/**'
+              - 'scripts/**'
+              - 'tools/**'
+              - 'requirements-test.txt'
+            ci:
+              - '.github/**'
+
+      - name: Check file existence
+        id: exists
+        run: |
+          echo "has_zig=$( [ -f build.zig ] && echo true || echo false )" >> "$GITHUB_OUTPUT"
+          echo "has_ui=$( [ -f ui/package.json ] && echo true || echo false )" >> "$GITHUB_OUTPUT"
+
+  # ── PR Gate: Lint (always runs) ──────────────────────────────────
+  lint:
+    runs-on: ubuntu-latest
+    needs: [changes]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check for hidden Unicode/Bidi characters (CVE-2021-42574)
+        run: |
+          if grep -rP '[\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]' \
+            --include='*.zig' --include='*.ts' --include='*.js' --include='*.svelte' \
+            --include='*.yml' --include='*.yaml' --include='*.json' .; then
+            echo "::error::Hidden Unicode/Bidi characters found!"
+            exit 1
+          fi
+
+      # The UI addresses engine parameters by the names of src/engine/param.zig
+      # (ui/src/lib/params/engine.ts is generated from it). Runs on every
+      # change: a number that drifts wrote the pitch wheel into an oscillator's
+      # phase mode and a wavetable editor into the EQ.
+      - name: UI parameters in step with the engine
+        run: python3 scripts/gen-ui-params.py --check
+
+      # A part of the engine is megabytes; `engine.parts[i].field` copies all
+      # of it onto the stack in a debug build (WP-499).
+      - name: No part read by value
+        run: python3 scripts/check-part-copies.py
+
+      - name: Check Zig formatting
+        if: (needs.changes.outputs.zig == 'true' || needs.changes.outputs.ci == 'true') && needs.changes.outputs.has_zig == 'true'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.15.2
+          use-cache: false
+
+      - name: Run zig fmt --check
+        if: (needs.changes.outputs.zig == 'true' || needs.changes.outputs.ci == 'true') && needs.changes.outputs.has_zig == 'true'
+        run: |
+          if [ -d src/ ]; then
+            find src/ -name '*.zig' -print0 | xargs -r -0 zig fmt --check 2>&1 || {
+              echo "::error::Zig formatting check failed. Run 'zig fmt' locally."
+              exit 1
+            }
+          else
+            echo "::notice::src/ directory not found, skipping zig fmt check"
+          fi
+
+  # ── PR Gate: Zig Build + Test ────────────────────────────────────
+  build-zig:
+    runs-on: ubuntu-latest
+    if: >-
+      needs.changes.outputs.has_zig == 'true' &&
+      (needs.changes.outputs.zig == 'true' ||
+      needs.changes.outputs.ci == 'true')
+    needs: [changes]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.15.2
+          use-cache: false
+
+      # No cache for the Zig build. The compiler's cache names its inputs by
+      # absolute path, and a cache restored from another runner instance of
+      # this machine named the sources in that instance's workspace: they
+      # were still there, unchanged, so the build was "cached" in 0 s and the
+      # job tested the binary of another commit (1393 tests instead of 1399,
+      # and green). The checkout cleans the workspace, so every run builds
+      # from nothing; that takes two minutes.
+
+      # The system libraries the build links (build.zig): ALSA, JACK, PipeWire,
+      # GTK 3, WebKitGTK 4.1, Cairo, X11. CUDA, TensorRT and ONNX stay off.
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libjack-jackd2-dev libpipewire-0.3-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libcairo2-dev libx11-dev
+
+      - name: Build
+        run: |
+          touch .ci-build-started
+          # The binaries are built for x86-64-v3 (#546); the test binaries
+          # below for this runner (-Dcpu=native), as they run here.
+          zig build
+          # The start guard: on a CPU without x86-64-v3 the standalone says
+          # what it lacks and ends, instead of dying of SIGILL.
+          if grep -qw avx2 /proc/cpuinfo && grep -qw fma /proc/cpuinfo && grep -qw bmi2 /proc/cpuinfo; then
+            echo "::notice::runner has x86-64-v3: the guard has nothing to stop here"
+          else
+            set +e
+            out=$(./zig-out/bin/worldsynth --help 2>&1); rc=$?
+            set -e
+            echo "$out" | head -3
+            if [ "$rc" -ne 1 ] || ! echo "$out" | grep -q "needs an x86-64-v3 CPU"; then
+              echo "::error::the start guard did not stop the standalone on a CPU without x86-64-v3 (rc $rc)"
+              exit 1
+            fi
+          fi
+          # The tests are built with optimization and with the safety checks
+          # left in (bounds, overflow, unreachable). In a debug build four
+          # tests that run delay and reverb over hundreds of thousands of
+          # samples took most of twenty minutes; compiling takes longer this
+          # way and the run a fraction of that.
+          zig build compile-tests -Doptimize=ReleaseSafe -Dcpu=native
+          # The test binary has to come out of this build. One taken from a
+          # cache keeps the date of the build it came from.
+          if [ ! zig-out/bin/test -nt .ci-build-started ]; then
+            echo "::error::zig-out/bin/test is older than this build: a cached binary of another commit"
+            exit 1
+          fi
+
+      - name: Test (every functional test)
+        timeout-minutes: 60
+        run: |
+          # The test binary built above runs every test that is not a
+          # benchmark, in parallel. Tests with a timing budget do not run in
+          # CI at all: a shared runner measures itself, not the code. They
+          # are measured on the target hardware (scripts/bench-appliance.sh).
+          ./zig-out/bin/test --skip-benchmarks
+          echo "tests in the binary: $(./zig-out/bin/test --list-tests | wc -l)"
+
+      # The reference runs compare their numbers only in a debug build (with
+      # optimisation the compiler orders the arithmetic of the DSP as it sees
+      # fit). The tests above are ReleaseSafe, where the comparison is not
+      # made: a change of the sound went green (#538, B2). A debug binary of
+      # that one test, and proof that it ran.
+      - name: Reference runs (debug, sample for sample)
+        timeout-minutes: 30
+        run: |
+          zig build compile-tests -Doptimize=Debug -Dcpu=native -Dtest-filter="eight runs through the engine"
+          # Filtered again when run: the summary then counts that one test
+          # ("1 passed; 0 skipped; 0 failed; N filtered out"); unfiltered the
+          # runner says only "All N tests passed."
+          ./zig-out/bin/test --test-filter="eight runs through the engine" 2>&1 | tee reference.log
+          grep -q "1 passed; 0 skipped; 0 failed" reference.log
+
+      # Compiled without a time limit and without leave to fail: until WP-499
+      # a test that did not compile went by as one that timed out.
+      - name: Compile WebKit UserMessage IPC tests
+        run: zig build compile-user-message -Dcpu=native
+
+      # Without leave to fail: compiled apart, the tests run in about 5 s
+      # (WP-499), and the sandbox of WebKit is switched off below. A test
+      # that fails or hangs fails the job.
+      - name: Test WebKit UserMessage IPC
+        timeout-minutes: 2
+        run: |
+          eval $(dbus-launch --sh-syntax) || true
+          set +e
+          # The binary itself, so that its output shows which test holds it
+          # up when it does not end.
+          timeout --signal=TERM 90s xvfb-run --auto-servernum ./zig-out/bin/user-message-test > user-message-test.log 2>&1
+          rc=$?
+          tail -60 user-message-test.log
+          if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+            echo "::error::WebKit IPC tests did not end within 90 s"
+          fi
+          exit "$rc"
+        env:
+          WEBKIT_DISABLE_COMPOSITING_MODE: 1
+          WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: 1
+          GDK_BACKEND: x11
+
+      # What ships, built as it ships (ReleaseFast, for x86-64-v3): every
+      # instruction of the standalone and the plugin within x86-64-v3, so
+      # that no CPU of that level dies of SIGILL on a build of ours (#546).
+      # The self-test first: the check finds what it looks for. (This step
+      # replaces one that only noted the plugin was never built here.)
+      - name: Instruction set of the shipped binaries
+        run: |
+          scripts/check-isa.sh --self-test
+          zig build shipped -Doptimize=ReleaseFast
+          ls -lh zig-out/bin/worldsynth zig-out/lib/worldsynth.clap
+          scripts/check-isa.sh zig-out/bin/worldsynth zig-out/lib/worldsynth.clap
+
+      # The shipped plugin loaded as a host loads it: where the CPU has
+      # x86-64-v3 it must load, where not (a hosted runner can lack AVX2)
+      # clap_entry.init must say no and name the reason, instead of
+      # the host dying of SIGILL (#546).
+      - name: The shipped plugin on this CPU
+        run: python3 scripts/clap-load-check.py zig-out/lib/worldsynth.clap --expect cpu
+
+  # ── PR Gate: UI Build + TypeCheck ────────────────────────────────
+  build-ui:
+    runs-on: ubuntu-latest
+    if: >-
+      needs.changes.outputs.has_ui == 'true' &&
+      (needs.changes.outputs.ui == 'true' ||
+      needs.changes.outputs.ci == 'true')
+    needs: [changes]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+
+      # A place of its own for each job: two jobs that set pnpm up at the
+      # same time in the runner's home (build-ui and test-python do) take
+      # it apart under each other.
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 10
+          dest: ${{ runner.temp }}/setup-pnpm
+
+      - name: Install dependencies
+        run: cd ui && pnpm install --frozen-lockfile
+
+      - name: Build
+        run: cd ui && pnpm run build
+
+      - name: Type check
+        run: cd ui && pnpm run check
+
+      - name: Security audit
+        run: cd ui && pnpm audit --prod
+
+  # ── PR Gate: Python tests (Audio Ears, UI test client) ───────────
+  # Every Python test that needs no engine. One of them runs the UI's own
+  # gesture code against the engine's arithmetic, so a change of the UI
+  # runs them as well; so does a change of the engine, whose sources they
+  # read.
+  test-python:
+    runs-on: ubuntu-latest
+    if: >-
+      needs.changes.outputs.python == 'true' ||
+      needs.changes.outputs.zig == 'true' ||
+      needs.changes.outputs.ui == 'true' ||
+      needs.changes.outputs.ci == 'true'
+    needs: [changes]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # requirements-test.txt holds the wheels of Python 3.13; the runner's own
+      # python3 is another version, and --only-binary/--require-hashes take none of them.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+
+      # A place of its own for each job: two jobs that set pnpm up at the
+      # same time in the runner's home (build-ui and test-python do) take
+      # it apart under each other.
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 10
+          dest: ${{ runner.temp }}/setup-pnpm
+
+      - name: Install UI dependencies (test_gesture_corners runs the UI's code)
+        run: cd ui && pnpm install --frozen-lockfile
+
+      # The environment is kept beside the runner and named after the list
+      # of packages: it is built once for each state of that list.
+      - name: Python environment
+        run: |
+          set -euo pipefail
+          key=$(sha256sum requirements-test.txt | cut -c1-16)
+          venv="${RUNNER_TOOL_CACHE:-$HOME/.cache}/worldsynth-python-tests-$key"
+          if [ ! -f "$venv/.complete" ]; then
+            rm -rf "$venv"
+            python3 -m venv "$venv"
+            "$venv/bin/pip" install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-test.txt
+            touch "$venv/.complete"
+          fi
+          "$venv/bin/python" --version
+          echo "WS_TEST_PYTHON=$venv/bin/python" >> "$GITHUB_ENV"
+
+      - name: Test (every Python test that needs no engine)
+        run: |
+          "$WS_TEST_PYTHON" scripts/python-tests.py
+
+  # ── PR Gate: Security ────────────────────────────────────────────
+  # On every change: a key can stand in a text or a script as well, and a
+  # skipped job counts as passed.
+  security:
+    runs-on: ubuntu-latest
+    env:
+      # v8.30.1; the digest is the image index's in Docker Hub's registry
+      GITLEAKS: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # "No leaks found" says nothing unless the scanner reads the commits:
+      # a made-up key in a commit without a parent has to be found.
+      - name: The scanner finds a planted key
+        run: |
+          planted="$RUNNER_TEMP/planted"
+          git init -q "$planted"
+          python3 -c "import secrets, string; print('token = \"ghp' + '_' + ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(36)) + '\"')" > "$planted/planted.txt"
+          git -C "$planted" add planted.txt
+          git -C "$planted" -c user.name=ci -c user.email=ci@example.invalid commit -q -m planted
+          docker run --rm -v "$planted:/repo" "$GITLEAKS" detect --source /repo --no-color --verbose --redact > "$RUNNER_TEMP/planted.log" 2>&1 && found=0 || found=$?
+          cat "$RUNNER_TEMP/planted.log"
+          if [ "$found" != 1 ] || ! grep -qE 'leaks found: [1-9]' "$RUNNER_TEMP/planted.log"; then
+            echo "::error::gitleaks did not find the planted key (exit $found)"
+            exit 1
+          fi
+
+      - name: Scan for secrets (gitleaks)
+        run: |
+          set -o pipefail
+          docker run --rm -v "$PWD:/repo" "$GITLEAKS" detect --source /repo --no-color --verbose --redact 2>&1 | tee "$RUNNER_TEMP/gitleaks.log"
+          if ! grep -qE '(^|[^0-9])[1-9][0-9]* commits scanned' "$RUNNER_TEMP/gitleaks.log"; then
+            echo "::error::gitleaks read no commit"
+            exit 1
+          fi

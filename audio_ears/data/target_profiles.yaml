@@ -1,0 +1,46 @@
+# Perceptual Target Profiles — heuristic, not absolute quality proof
+# Werte sind Constraints: ">= -3" bedeutet Rohwert muss >= -3 sein
+# Pegel, Verhältnisse und der Crest-Faktor in dB (metrics_catalog.yaml: crest_factor_db);
+# der Anschlag ab dem Einsatz der ersten Note, Grundton und Harmonische je Note (core/profiles.py).
+
+tb303_acid:
+  _description: "TB-303 acid: each note as Stinchcombe's diode ladder with the 303's input pair gives it (core/tb303_model.py)"
+  # The values come from the model for the patch's own cutoff, resonance and
+  # notes (data/tb303_reference.yaml), not from this file: fundamental against
+  # the strongest partial, harmonics 2 and 3 against the fundamental, each
+  # note alone. Tolerance 1.5 dB: about the smallest change of one partial's
+  # level that is heard, 1 dB (Zwicker & Fastl, Psychoacoustics, level
+  # discrimination 0.5 to 1 dB), with 0.4 dB between the engine's level at
+  # the input pair (a 0.5) and the circuit's (0.527) and 0.1 dB between the
+  # engine's solver and the model's (verify report #444).
+  _model: tb303
+  per_note_partials: "model ± 1.5"
+
+lead_fat:
+  _description: "Fetter Lead-Sound: starker Grundton, präsente Harmonische, klarer Attack"
+  fundamental_db_rel: ">= -3"
+  harmonic_2_db_rel: ">= -12"
+  harmonic_3_db_rel: ">= -18"
+  low_mid_density_db: ">= -6"
+  harsh_ratio_db: "<= 3"
+  attack_sustain_ratio: ">= 2"
+  crest_factor_db: ">= 6"
+
+pad_lush:
+  _description: "Lush Pad: breites Stereo, weiche Höhen, dichter Tail"
+  overall_coherence: "<= 0.7"
+  harsh_ratio_db: "<= 0"
+  low_mid_density_db: ">= -8"
+
+bass_massive:
+  _description: "Massiver Bass: Energie unten, definierter Oberbass, Punch"
+  fundamental_db_rel: ">= -2"
+  low_mid_density_db: ">= -3"
+  crest_factor_db: ">= 8"
+  harsh_ratio_db: "<= 2"
+
+pluck_clean:
+  _description: "Sauberer Pluck: schneller Attack, minimale Verzerrung"
+  attack_sustain_ratio: ">= 6"
+  crest_factor_db: ">= 10"
+  harsh_ratio_db: "<= 1"

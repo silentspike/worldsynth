@@ -1,0 +1,134 @@
+# =============================================================================
+# WorldSynth QA System v3 — Run Profiles
+# =============================================================================
+# 5 profiles from smoke to release. Each defines scope, paths, and gates.
+# =============================================================================
+
+version: "1.0"
+
+profiles:
+
+  - id: smoke_quick
+    tier: dev
+    description: "Quick smoke test — 5 patches, dry only, internal only"
+    evaluation_mode: dev
+    analog_mode: "off"
+    ui_mode: "off"
+    release_evaluable: false
+    execute_suites: [filters]
+    execute_paths:
+      internal: true
+      ui: false
+      ur22: false
+    execute_patches:
+      - topology_shootout
+      - ladder_mono_bass
+      - diode_acid_lead
+      - comb_pluck
+      - vocal_stab
+    execute_variants: [dry]
+    required_gates: [C]
+
+  - id: dev_filters_only
+    tier: dev
+    description: "Dev filter suite — all patches, all variants, internal + UR22"
+    evaluation_mode: dev
+    analog_mode: plausibility
+    ui_mode: "off"
+    release_evaluable: false
+    execute_suites: [filters]
+    execute_paths:
+      internal: true
+      ui: false
+      ur22: true
+    execute_patches:
+      - topology_shootout
+      - silky_pad
+      - sallenkey_airy_chord
+      - ladder_mono_bass
+      - diode_acid_lead
+      - k35_nasal_bass
+      - comb_pluck
+      - vocal_stab
+      - phaser_motion_pad
+      - abuse_automation
+    execute_variants: [dry, slow_mod, extreme_mod]
+    required_gates: [C, E]
+
+  - id: dev_full
+    tier: dev
+    description: "Full dev run — filters + mix + regression + stress"
+    evaluation_mode: dev
+    analog_mode: plausibility
+    ui_mode: "off"
+    release_evaluable: false
+    execute_suites: [filters, mix_context, regression, stress]
+    execute_paths:
+      internal: true
+      ui: false
+      ur22: true
+    execute_patches:
+      - topology_shootout
+      - silky_pad
+      - sallenkey_airy_chord
+      - ladder_mono_bass
+      - diode_acid_lead
+      - k35_nasal_bass
+      - comb_pluck
+      - vocal_stab
+      - phaser_motion_pad
+      - abuse_automation
+    execute_variants: [dry, slow_mod, extreme_mod]
+    required_gates: [B, C, E]
+
+  - id: review_multi_path
+    tier: review
+    description: "Review run — all suites, all 3 paths"
+    evaluation_mode: review
+    analog_mode: plausibility
+    ui_mode: advisory
+    release_evaluable: false
+    execute_suites: [compliance, rt, filters, mix_context, regression, stress, analog]
+    execute_paths:
+      internal: true
+      ui: true
+      ur22: true
+    execute_patches:
+      - topology_shootout
+      - silky_pad
+      - sallenkey_airy_chord
+      - ladder_mono_bass
+      - diode_acid_lead
+      - k35_nasal_bass
+      - comb_pluck
+      - vocal_stab
+      - phaser_motion_pad
+      - abuse_automation
+    execute_variants: [dry, slow_mod, extreme_mod]
+    required_gates: [A, B, C, D, E]
+
+  - id: release_full
+    tier: release
+    description: "Full release run — everything, all gates mandatory"
+    evaluation_mode: release
+    analog_mode: semantic
+    ui_mode: required
+    release_evaluable: true
+    execute_suites: [compliance, rt, filters, mix_context, regression, stress, analog, listening]
+    execute_paths:
+      internal: true
+      ui: true
+      ur22: true
+    execute_patches:
+      - topology_shootout
+      - silky_pad
+      - sallenkey_airy_chord
+      - ladder_mono_bass
+      - diode_acid_lead
+      - k35_nasal_bass
+      - comb_pluck
+      - vocal_stab
+      - phaser_motion_pad
+      - abuse_automation
+    execute_variants: [dry, slow_mod, extreme_mod]
+    required_gates: [A, B, C, D, E, F]

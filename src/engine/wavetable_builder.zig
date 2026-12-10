@@ -1,0 +1,255 @@
+const std = @import("std");
+const rt = @import("../io/rt.zig");
+const param = @import("param.zig");
+const optimal_transport = @import("optimal_transport.zig");
+const wavetable = @import("../dsp/engines/wavetable.zig");
+
+// ── The user's own wavetable (WP-497) ───────────────────────────────
+// The key frames of the user's wavetable are parameters (param.WT_USER_BASE:
+// a sine series for each key frame). This builds the table from them: the
+// key frames laid on one another and the frames of their transport between
+// (optimal_transport.fill_wavetable), 45 ms of work that does not belong in
+// the audio thread. The audio thread hands the key frames to a worker thread
+// when they have changed (`ask`: a copy behind a sequence count, no lock);
+// the worker builds, and the audio thread takes the finished table at the
+// start of a block and blends from the one it was reading.
+//
+// Two tables take turns. The worker writes only into the one the audio
+// thread does not read: the audio thread says which table it reads and
+// which it still blends from.
+//
+// (The worker does not read the parameter snapshot itself: `read_snapshot`
+// keeps one slot from being overwritten, and that slot belongs to the audio
+// thread.)
+
+pub const KEYS = param.WT_USER_KEYS;
+pub const HARMONICS = param.WT_USER_HARMONICS;
+
+/// What a table is built from: how many key frames, and their sine series.
+pub const Source = struct {
+    count: u8 = 0,
+    harmonics: [KEYS][HARMONICS]f32 = [_][HARMONICS]f32{[_]f32{0.0} ** HARMONICS} ** KEYS,
+
+    pub fn from(snap: *const param.ParamSnapshot) Source {
+        var source: Source = .{};
+        const count = snap.values[@intFromEnum(param.ParamID.wt_user_keys)];
+        source.count = if (count == count) @intFromFloat(std.math.clamp(@round(count), 1.0, @as(f64, KEYS))) else 1;
+        for (0..KEYS) |key| {
+            for (0..HARMONICS) |n| {
+                const value = snap.values[param.WT_USER_BASE + key * HARMONICS + n];
+                source.harmonics[key][n] = if (value == value) @floatCast(std.math.clamp(value, -1.0, 1.0)) else 0.0;
+            }
+        }
+        return source;
+    }
+
+    fn equals(self: *const Source, other: *const Source) bool {
+        if (self.count != other.count) return false;
+        // Key frames that are not in use do not make a new table.
+        for (0..self.count) |key| {
+            if (!std.mem.eql(f32, &self.harmonics[key], &other.harmonics[key])) return false;
+        }
+        return true;
+    }
+};
+
+pub const UserWavetable = struct {
+    const Self = @This();
+
+    tables: [2]?*wavetable.WavetableEngine = .{ null, null },
+    /// Which of the two was built last.
+    latest: u8 = 1,
+    built: bool = false,
+    built_from: Source = .{},
+    /// The table to read, for the audio thread. Null until one is built.
+    published: std.atomic.Value(?*const wavetable.WavetableEngine) = std.atomic.Value(?*const wavetable.WavetableEngine).init(null),
+    /// Written by the audio thread: the table it reads, the one it still
+    /// blends away from (or null), and a count of its blocks.
+    reading: std.atomic.Value(?*const wavetable.WavetableEngine) = std.atomic.Value(?*const wavetable.WavetableEngine).init(null),
+    reading_before: std.atomic.Value(?*const wavetable.WavetableEngine) = std.atomic.Value(?*const wavetable.WavetableEngine).init(null),
+    blocks: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// What the audio thread last asked for; odd while it is being written.
+    request: Source = .{},
+    request_seq: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+
+    worker_thread: ?std.Thread = null,
+    worker_stop: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+
+    /// The audio thread hands over the key frames it wants a table of. No
+    /// lock and no system call: a copy between two steps of a count.
+    pub fn ask(self: *Self, source: *const Source) void {
+        _ = self.request_seq.fetchAdd(1, .acq_rel);
+        self.request = source.*;
+        _ = self.request_seq.fetchAdd(1, .release);
+    }
+
+    /// What was asked for last, if it could be read whole.
+    fn asked(self: *Self) ?Source {
+        const before = self.request_seq.load(.acquire);
+        if (before == 0 or before % 2 == 1) return null;
+        const copy = self.request;
+        // A read that writes, with release: the copy above cannot move past
+        // it, as it could past a plain acquire load, and a torn copy would
+        // pass for whole (#537).
+        if (self.request_seq.fetchAdd(0, .acq_rel) != before) return null;
+        return copy;
+    }
+
+    /// Build a table if the key frames are not the ones the last was built
+    /// from, and publish it. Not for the audio thread. Returns whether it built.
+    pub fn build_if_changed(self: *Self, snap: *const param.ParamSnapshot) bool {
+        const source = Source.from(snap);
+        return self.build(&source);
+    }
+
+    fn build(self: *Self, wanted: *const Source) bool {
+        const source = wanted.*;
+        if (self.built and source.equals(&self.built_from)) return false;
+        const index: u8 = 1 - self.latest;
+        if (self.tables[index] == null) {
+            // Pages from the system: zero, and resident only where frames are written.
+            const table = std.heap.page_allocator.create(wavetable.WavetableEngine) catch return false;
+            table.init();
+            self.tables[index] = table;
+        }
+        const table = self.tables[index].?;
+        var keys: [KEYS]optimal_transport.Partials = undefined;
+        for (0..source.count) |key| {
+            var series = [_]f32{0.0} ** optimal_transport.HALF;
+            @memcpy(series[1 .. HARMONICS + 1], &source.harmonics[key]);
+            keys[key] = optimal_transport.Partials.of_sine_series(&series);
+        }
+        optimal_transport.fill_wavetable(table, keys[0..source.count]);
+        self.latest = index;
+        self.built_from = source;
+        self.built = true;
+        self.published.store(table, .release);
+        return true;
+    }
+
+    /// Whether the table that would be written next is free: the audio
+    /// thread neither reads it nor blends away from it. (It can only start
+    /// to read the table published last, which is the other one.) With no
+    /// audio thread running nothing reads either.
+    fn spare_is_free(self: *Self) bool {
+        const spare: *const wavetable.WavetableEngine = self.tables[1 - self.latest] orelse return true;
+        if (self.reading.load(.acquire) != spare and self.reading_before.load(.acquire) != spare) return true;
+        const before = self.blocks.load(.acquire);
+        std.Thread.sleep(60 * std.time.ns_per_ms);
+        return self.blocks.load(.acquire) == before;
+    }
+
+    pub fn start_worker(self: *Self) !void {
+        if (self.worker_thread != null) return error.AlreadyRunning;
+        self.worker_stop.store(false, .release);
+        self.worker_thread = try std.Thread.spawn(.{ .stack_size = rt.WORKER_STACK_SIZE }, worker_loop, .{self});
+    }
+
+    /// Stop the worker and give the tables back. The audio thread must not run any more.
+    pub fn stop_worker(self: *Self) void {
+        if (self.worker_thread) |thread| {
+            self.worker_stop.store(true, .release);
+            thread.join();
+            self.worker_thread = null;
+        }
+        self.published.store(null, .release);
+        for (&self.tables) |*slot| {
+            if (slot.*) |table| std.heap.page_allocator.destroy(table);
+            slot.* = null;
+        }
+        self.built = false;
+    }
+
+    fn worker_loop(self: *Self) void {
+        while (!self.worker_stop.load(.acquire)) {
+            std.Thread.sleep(10 * std.time.ns_per_ms);
+            const source = self.asked() orelse continue;
+            if (self.built and source.equals(&self.built_from)) continue;
+            if (!self.spare_is_free()) continue;
+            _ = self.build(&source);
+        }
+    }
+};
+
+// ── Tests ────────────────────────────────────────────────────────────
+
+fn level_of_partial(table: *const wavetable.WavetableEngine, position: f32, partial: usize) f64 {
+    var re: f64 = 0.0;
+    var im: f64 = 0.0;
+    const n = wavetable.FRAME_SIZE;
+    for (0..n) |i| {
+        const phase = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(n));
+        const value: f64 = table.lookup_sample(phase, 1e-5, position, 1.0);
+        const angle = 2.0 * std.math.pi * @as(f64, @floatFromInt(partial * i)) / @as(f64, @floatFromInt(n));
+        re += value * @cos(angle);
+        im += value * @sin(angle);
+    }
+    return 2.0 * @sqrt(re * re + im * im) / @as(f64, @floatFromInt(n));
+}
+
+test "user wavetable: the key frames are what the parameters say, and the way between them is their transport" {
+    var state: param.ParamState = undefined;
+    state.init();
+    var user: UserWavetable = .{};
+    defer user.stop_worker();
+    // Key frame 1: the fundamental alone. Key frame 2: the fourth partial alone.
+    state.set_param(.wt_user_keys, 2.0);
+    for (0..KEYS * HARMONICS) |i| state.set_param(@enumFromInt(param.WT_USER_BASE + i), 0.0);
+    state.set_param(@enumFromInt(param.WT_USER_BASE), 0.8);
+    state.set_param(@enumFromInt(param.WT_USER_BASE + HARMONICS + 3), 0.4);
+
+    try std.testing.expect(user.build_if_changed(state.read_snapshot()));
+    const table = user.published.load(.acquire).?;
+    try std.testing.expectEqual(@as(u32, optimal_transport.STEPS + 1), table.frame_count);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.8), level_of_partial(table, 0.0, 1), 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.0), level_of_partial(table, 0.0, 4), 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.4), level_of_partial(table, 1.0, 4), 1e-3);
+    // Half-way between the first and the fourth partial is the second, at the level between.
+    try std.testing.expectApproxEqAbs(@as(f64, 0.6), level_of_partial(table, 0.5, 2), 2e-3);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.0), level_of_partial(table, 0.5, 1), 2e-3);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.0), level_of_partial(table, 0.5, 4), 2e-3);
+
+    // Nothing changed: nothing is built. A key frame that is not in use changes nothing either.
+    try std.testing.expect(!user.build_if_changed(state.read_snapshot()));
+    state.set_param(@enumFromInt(param.WT_USER_BASE + 2 * HARMONICS + 5), 0.3);
+    try std.testing.expect(!user.build_if_changed(state.read_snapshot()));
+
+    // A change builds into the other table and leaves the first as it was.
+    state.set_param(@enumFromInt(param.WT_USER_BASE + HARMONICS + 3), 0.2);
+    try std.testing.expect(user.build_if_changed(state.read_snapshot()));
+    const second = user.published.load(.acquire).?;
+    try std.testing.expect(second != table);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.2), level_of_partial(second, 1.0, 4), 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.4), level_of_partial(table, 1.0, 4), 1e-3);
+
+    // One key frame alone is a table of one frame.
+    state.set_param(.wt_user_keys, 1.0);
+    try std.testing.expect(user.build_if_changed(state.read_snapshot()));
+    try std.testing.expectEqual(@as(u32, 1), user.published.load(.acquire).?.frame_count);
+}
+
+test "user wavetable: the worker builds what the parameters say and stops when told" {
+    var state: param.ParamState = undefined;
+    state.init();
+    var user: UserWavetable = .{};
+    try user.start_worker();
+    defer user.stop_worker();
+    // Nothing is built before the audio thread asks.
+    std.Thread.sleep(40 * std.time.ns_per_ms);
+    try std.testing.expect(user.published.load(.acquire) == null);
+    user.ask(&Source.from(state.read_snapshot()));
+    var waited: usize = 0;
+    while (user.published.load(.acquire) == null and waited < 2000) : (waited += 1) std.Thread.sleep(5 * std.time.ns_per_ms);
+    const first = user.published.load(.acquire) orelse return error.TestUnexpectedResult;
+    // As it comes: a sine and a saw of eight partials.
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), level_of_partial(first, 0.0, 1), 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5), level_of_partial(first, 1.0, 2), 1e-3);
+    // No audio thread runs here: after a change the worker builds the other table.
+    state.set_param(@enumFromInt(param.WT_USER_BASE), 0.5);
+    user.ask(&Source.from(state.read_snapshot()));
+    waited = 0;
+    while (user.published.load(.acquire) == first and waited < 2000) : (waited += 1) std.Thread.sleep(5 * std.time.ns_per_ms);
+    const second = user.published.load(.acquire).?;
+    try std.testing.expect(second != first);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5), level_of_partial(second, 0.0, 1), 1e-3);
+}

@@ -1,0 +1,25 @@
+# What the TB-303 ladder with its input pair gives a saw on each note of
+# a golden patch (core/tb303_model.py, partials_rel_driven): fundamental
+# against the strongest partial, harmonics 2 and 3 against the
+# fundamental, dB. Written by: python -m audio_ears.core.tb303_model PATCH_ID
+diode_acid_lead:
+  cutoff_hz: 800.0
+  notes:
+    48:
+    - -0.531
+    - -5.272
+    - -7.338
+    51:
+    - -2.019
+    - -4.925
+    - -6.198
+    55:
+    - -2.489
+    - -4.16
+    - -3.289
+    60:
+    - -3.331
+    - -2.201
+    - 3.331
+  pair_level_a: 0.5266
+  resonance: 0.85

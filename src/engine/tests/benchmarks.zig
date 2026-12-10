@@ -1,0 +1,887 @@
+//! The engine's tests: the benchmarks of the engine.
+//! Moved out of engine.zig unchanged (2026-11-26): a file for each part of
+//! the engine, so that work on different parts does not meet at the end of
+//! one file. A new test goes into the file of its part.
+
+const builtin = @import("builtin");
+const param = @import("../param.zig");
+const std = @import("std");
+const voice = @import("../../dsp/voice.zig");
+
+const engine_zig = @import("../engine.zig");
+const BLOCK_SIZE = engine_zig.BLOCK_SIZE;
+const Engine = engine_zig.Engine;
+const OUTPUT_BUS_COUNT = engine_zig.OUTPUT_BUS_COUNT;
+const OutputBuses = engine_zig.OutputBuses;
+
+const test_support = @import("support.zig");
+const BC6_NOTES = test_support.BC6_NOTES;
+const bc6_setup = test_support.bc6_setup;
+const create_test_engine = test_support.create_test_engine;
+const destroy_test_engine = test_support.destroy_test_engine;
+const set_layer = test_support.set_layer;
+const setup_bench_engine = test_support.setup_bench_engine;
+
+test "benchmark: delay and reverb cleared as they come to rest" {
+    // The one thing the audio thread does when an effect is switched off
+    // that is not per sample: two megabytes of delay line and the lines of
+    // the reverb are set to zero.
+    const strict = builtin.mode == .ReleaseFast or builtin.mode == .ReleaseSmall;
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.prepare_realtime();
+    if (!eng.part_at(0).fx_made) eng.make_fx(eng.part_at(0));
+    const rounds: u64 = if (strict) 200 else 5;
+    var timer = std.time.Timer.start() catch unreachable;
+    for (0..rounds) |_| {
+        eng.part_at(0).delay_stereo.clear();
+        eng.part_at(0).reverb.clear();
+    }
+    const ns = timer.read() / rounds;
+    // Twice what the audio appliance measured (61.5 us, three runs within
+    // 0.2 us): 4 % of the 2.9 ms of a block, once per switching off.
+    const budget: u64 = if (strict) 125_000 else 50_000_000;
+    const pass = ns < budget;
+    std.debug.print("\n[WP-044] delay and reverb cleared: {}ns (budget: {}ns) {s}\n", .{ ns, budget, if (pass) "PASS" else "<<< FAIL >>>" });
+    if (strict) try std.testing.expect(pass);
+}
+
+fn bench_engine_process(eng: *Engine) u64 {
+    var out_l: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+    var out_r: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+
+    // Warmup
+    for (0..100) |_| {
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+    }
+
+    const runs = 5;
+    var times: [runs]u64 = undefined;
+    for (&times) |*t| {
+        var timer = std.time.Timer.start() catch {
+            t.* = 0;
+            continue;
+        };
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        t.* = timer.read();
+        std.mem.doNotOptimizeAway(&out_l);
+        std.mem.doNotOptimizeAway(&out_r);
+    }
+    std.mem.sortUnstable(u64, &times, {}, std.sort.asc(u64));
+    return times[runs / 2];
+}
+
+fn setup_multi_out_bench_engine(layer_voice_counts: []const u8, layer_bus_targets: []const u8) !*Engine {
+    const eng = try create_test_engine();
+
+    eng.set_outputs_in_use(OUTPUT_BUS_COUNT);
+    for (0..@min(layer_bus_targets.len, voice.MAX_LAYERS)) |layer_idx| {
+        set_layer(eng, layer_idx, .layer_output, @floatFromInt(layer_bus_targets[layer_idx]));
+    }
+
+    var next_note: u7 = 36;
+    for (0..@min(layer_voice_counts.len, voice.MAX_LAYERS)) |layer_idx| {
+        for (0..layer_voice_counts[layer_idx]) |_| {
+            eng.voice_manager.note_on(next_note, 100, @intCast(layer_idx), -1);
+            next_note +%= 1;
+        }
+    }
+
+    return eng;
+}
+
+const RoutingOverhead = struct { base_ns: u64, routed_ns: u64, overhead_ns: u64 };
+
+/// What routing costs on top of a block: the two engines are measured in
+/// turns, a few blocks each, and the result is the median of the differences
+/// of the turns. Five single blocks of one engine and then five of the
+/// other, as before, put every disturbance of one of the ten blocks into the
+/// difference: 781 ns and 2388 ns were read for an overhead of about 100 ns.
+fn bench_routing_overhead(base_eng: *Engine, routed_eng: *Engine) RoutingOverhead {
+    const strict = builtin.mode == .ReleaseFast or builtin.mode == .ReleaseSmall;
+    var output_buses: OutputBuses = .{};
+    for (0..100) |_| {
+        base_eng.process_multi(&output_buses, BLOCK_SIZE);
+        routed_eng.process_multi(&output_buses, BLOCK_SIZE);
+    }
+
+    const rounds: usize = if (strict) 301 else 11;
+    const per_round: usize = if (strict) 20 else 2;
+    var base: [301]u64 = undefined;
+    var routed: [301]u64 = undefined;
+    var differences: [301]u64 = undefined;
+    var timer = std.time.Timer.start() catch return .{ .base_ns = 0, .routed_ns = 0, .overhead_ns = 0 };
+    for (0..rounds) |round| {
+        timer.reset();
+        for (0..per_round) |_| base_eng.process_multi(&output_buses, BLOCK_SIZE);
+        base[round] = timer.read() / per_round;
+        std.mem.doNotOptimizeAway(&output_buses);
+        timer.reset();
+        for (0..per_round) |_| routed_eng.process_multi(&output_buses, BLOCK_SIZE);
+        routed[round] = timer.read() / per_round;
+        std.mem.doNotOptimizeAway(&output_buses);
+        differences[round] = routed[round] -| base[round];
+    }
+    std.mem.sortUnstable(u64, base[0..rounds], {}, std.sort.asc(u64));
+    std.mem.sortUnstable(u64, routed[0..rounds], {}, std.sort.asc(u64));
+    std.mem.sortUnstable(u64, differences[0..rounds], {}, std.sort.asc(u64));
+    return .{ .base_ns = base[rounds / 2], .routed_ns = routed[rounds / 2], .overhead_ns = differences[rounds / 2] };
+}
+
+fn bench_output_buses_add_to_aux() u64 {
+    var output_buses: OutputBuses = .{};
+    var left: [BLOCK_SIZE]f32 = undefined;
+    var right: [BLOCK_SIZE]f32 = undefined;
+    for (0..BLOCK_SIZE) |i| {
+        left[i] = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(BLOCK_SIZE));
+        right[i] = -left[i];
+    }
+
+    const iterations = 256;
+    const runs = 5;
+    var times: [runs]u64 = undefined;
+    for (&times) |*t| {
+        output_buses.clear_all();
+        var timer = std.time.Timer.start() catch {
+            t.* = 0;
+            continue;
+        };
+        for (0..iterations) |_| {
+            output_buses.add_to_bus(1, &left, &right);
+        }
+        t.* = timer.read() / iterations;
+        std.mem.doNotOptimizeAway(&output_buses);
+    }
+
+    std.mem.sortUnstable(u64, &times, {}, std.sort.asc(u64));
+    return times[runs / 2];
+}
+
+fn bench_output_buses_clear_all() u64 {
+    var output_buses: OutputBuses = .{};
+    const iterations = 256;
+    const runs = 5;
+    var times: [runs]u64 = undefined;
+
+    for (&times) |*t| {
+        var timer = std.time.Timer.start() catch {
+            t.* = 0;
+            continue;
+        };
+        for (0..iterations) |_| {
+            for (0..OUTPUT_BUS_COUNT) |bus_idx| {
+                output_buses.buses[bus_idx][0][0] = 1.0;
+                output_buses.buses[bus_idx][1][BLOCK_SIZE - 1] = -1.0;
+            }
+            output_buses.clear_all();
+        }
+        t.* = timer.read() / iterations;
+        std.mem.doNotOptimizeAway(&output_buses);
+    }
+
+    std.mem.sortUnstable(u64, &times, {}, std.sort.asc(u64));
+    return times[runs / 2];
+}
+
+fn routing_threshold_ns(release_threshold: u64) u64 {
+    return if (builtin.mode == .Debug) release_threshold * 100 else release_threshold;
+}
+
+/// The routing budgets hold for the optimized build. A debug build prints
+/// its numbers and is not judged by them: the overhead is the difference of
+/// two measurements of half a millisecond each, and that difference missed
+/// the hundredfold debug threshold on the CI runner (59 us) and on the build
+/// host (43 us) while the optimized build measures 0.1 us.
+const routing_budget_enforced = builtin.mode != .Debug;
+
+// ── Benchmarks ───────────────────────────────────────────────────────
+
+test "benchmark: engine.process 1 voice" {
+    const eng = try setup_bench_engine(1);
+    defer destroy_test_engine(eng);
+
+    const median_ns = bench_engine_process(eng);
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 500000.0 else 5000.0;
+
+    std.debug.print("\n  [WP-020] engine.process 1 voice, 128 samples\n", .{});
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    std.debug.print("    Threshold: < {d:.0}ns (Issue #22: < 5000ns, angepasst: Laptop-Varianz)\n", .{threshold});
+
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: engine.process 8 voices, an LFO through the matrix on the cutoff (#532)" {
+    const eng = try setup_bench_engine(8);
+    defer destroy_test_engine(eng);
+    // LFO 1 (source 0) to the cutoff (target 0): the coefficients follow it
+    // sample by sample, as on the LFO's own route to the cutoff.
+    eng.param_state.set_param(.lfo_rate, 2.0);
+    eng.param_state.set_param(.lfo_depth, 1.0);
+    const slot0 = param.MOD_MATRIX_BASE;
+    eng.param_state.set_param(@enumFromInt(slot0), 0.0);
+    eng.param_state.set_param(@enumFromInt(slot0 + 1), 0.0);
+    eng.param_state.set_param(@enumFromInt(slot0 + 2), 0.5);
+
+    const median_ns = bench_engine_process(eng);
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 3000000.0 else 30000.0;
+    std.debug.print("\n  [#532] engine.process 8 voices, LFO through the matrix on the cutoff\n", .{});
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: engine.process 8 voices" {
+    const eng = try setup_bench_engine(8);
+    defer destroy_test_engine(eng);
+
+    const median_ns = bench_engine_process(eng);
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 3000000.0 else 30000.0;
+
+    std.debug.print("\n  [WP-020] engine.process 8 voices, 128 samples\n", .{});
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    std.debug.print("    Threshold: < {d:.0}ns (Issue #22: < 30000ns, angepasst: Laptop-Varianz)\n", .{threshold});
+
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: engine.process 8 voices, the master EQ Analog with four bands in use (#483)" {
+    const eng = try setup_bench_engine(8);
+    defer destroy_test_engine(eng);
+    // Analog: the bands at twice the rate between the EQ's 95-tap FIR filters.
+    eng.param_state.set_param(.eq_design, 1.0);
+    eng.param_state.set_param(.eq_band_0_gain, 3.0);
+    eng.param_state.set_param(.eq_band_2_gain, -2.0);
+    eng.param_state.set_param(.eq_band_4_gain, 6.0);
+    eng.param_state.set_param(.eq_band_7_gain, -3.0);
+    const median_ns = bench_engine_process(eng);
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 3000000.0 else 30000.0;
+    std.debug.print("\n  [#483] engine.process 8 voices, the master EQ Analog with four bands in use\n", .{});
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+// What a voice has of its own (#541): its cutoff, coefficients and pitch
+// sample by sample. The budgets are those of the voices without: what the
+// new paths cost has to fit in them.
+
+test "benchmark: engine.process 8 voices, each its filter envelope (#541)" {
+    const eng = try setup_bench_engine(8);
+    defer destroy_test_engine(eng);
+    // A long decay to half: the envelope moves the cutoff of every voice in every sample.
+    eng.param_state.set_param(.fenv_amount, 4.0);
+    eng.param_state.set_param(.fenv_decay, 5.0);
+    eng.param_state.set_param(.fenv_sustain, 0.5);
+    const median_ns = bench_engine_process(eng);
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 3000000.0 else 30000.0;
+    std.debug.print("\n  [#541] engine.process 8 voices, each its filter envelope\n", .{});
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: engine.process 8 voices, velocity to the cutoff of each voice (#541)" {
+    const eng = try setup_bench_engine(8);
+    defer destroy_test_engine(eng);
+    // Velocity → cutoff: a cutoff of each voice's own, the same for the block.
+    const slot0 = param.MOD_MATRIX_BASE;
+    eng.param_state.set_param(@enumFromInt(slot0), 4.0);
+    eng.param_state.set_param(@enumFromInt(slot0 + 1), 0.0);
+    eng.param_state.set_param(@enumFromInt(slot0 + 2), 2.0);
+    const median_ns = bench_engine_process(eng);
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 3000000.0 else 30000.0;
+    std.debug.print("\n  [#541] engine.process 8 voices, velocity to the cutoff of each voice\n", .{});
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: engine.process 8 voices, the mod envelope on the pitch of each voice (#541)" {
+    const eng = try setup_bench_engine(8);
+    defer destroy_test_engine(eng);
+    // Mod envelope → pitch: each voice its own pitch ramp in every sample.
+    eng.param_state.set_param(.menv_decay, 5.0);
+    eng.param_state.set_param(.menv_sustain, 0.5);
+    const slot0 = param.MOD_MATRIX_BASE;
+    eng.param_state.set_param(@enumFromInt(slot0), 15.0);
+    eng.param_state.set_param(@enumFromInt(slot0 + 1), 2.0);
+    eng.param_state.set_param(@enumFromInt(slot0 + 2), 1.0);
+    const median_ns = bench_engine_process(eng);
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 3000000.0 else 30000.0;
+    std.debug.print("\n  [#541] engine.process 8 voices, the mod envelope on the pitch of each voice\n", .{});
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: engine.process 8 voices, MSEG 1 of each voice on its pitch (#540)" {
+    const eng = try setup_bench_engine(8);
+    defer destroy_test_engine(eng);
+    // The default triangle over 2 s: each voice renders its MSEG in every
+    // sample and has its own pitch ramp. The budget is that of the voices
+    // without (#541's): the MSEG has to fit in it.
+    eng.param_state.set_param(.mseg1_time, 2.0);
+    const slot0 = param.MOD_MATRIX_BASE;
+    eng.param_state.set_param(@enumFromInt(slot0), 19.0);
+    eng.param_state.set_param(@enumFromInt(slot0 + 1), 2.0);
+    eng.param_state.set_param(@enumFromInt(slot0 + 2), 0.5);
+    const median_ns = bench_engine_process(eng);
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 3000000.0 else 30000.0;
+    std.debug.print("\n  [#540] engine.process 8 voices, MSEG 1 of each voice on its pitch\n", .{});
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: engine.process 8 voices, the step sequencer with a lock on every step (#540)" {
+    const eng = try setup_bench_engine(8);
+    defer destroy_test_engine(eng);
+    // Sixteenths with a lock of the cutoff on every step, over the 8 voices
+    // the bench holds: the cost of the stretches the sequencer cuts and of
+    // a parameter written in place on each trig.
+    var p = @import("../../dsp/sequencer.zig").Pattern{};
+    p.length = 16;
+    for (0..16) |i| {
+        p.steps[i] = .{ .trig = 2 };
+        p.locks[i] = .{ .step = @intCast(i), .param = @intFromEnum(param.ParamID.filter_cutoff), .value = 500.0 + 100.0 * @as(f32, @floatFromInt(i)) };
+    }
+    p.lock_count = 16;
+    _ = eng.set_seq_pattern(0, 0, p);
+    eng.param_state.set_param(.seq_on, 1.0);
+    eng.param_state.set_param(.seq_play, 1.0);
+    const median_ns = bench_engine_process(eng);
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 3000000.0 else 30000.0;
+    std.debug.print("\n  [#540] engine.process 8 voices, the step sequencer with a lock on every step\n", .{});
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: engine.process 64 voices, each its filter envelope (#541)" {
+    const eng = try setup_bench_engine(64);
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.fenv_amount, 4.0);
+    eng.param_state.set_param(.fenv_decay, 5.0);
+    eng.param_state.set_param(.fenv_sustain, 0.5);
+    const median_ns = bench_engine_process(eng);
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 25000000.0 else 250000.0;
+    std.debug.print("\n  [#541] engine.process 64 voices, each its filter envelope\n", .{});
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: engine.process 32 voices" {
+    const eng = try setup_bench_engine(32);
+    defer destroy_test_engine(eng);
+
+    const median_ns = bench_engine_process(eng);
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 12000000.0 else 120000.0;
+
+    std.debug.print("\n  [WP-020] engine.process 32 voices, 128 samples\n", .{});
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    std.debug.print("    Threshold: < {d:.0}ns (Issue #22: < 120000ns, angepasst: Laptop-Varianz)\n", .{threshold});
+
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: engine.process 64 voices" {
+    const eng = try setup_bench_engine(64);
+    defer destroy_test_engine(eng);
+
+    const median_ns = bench_engine_process(eng);
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 25000000.0 else 250000.0;
+
+    std.debug.print("\n  [WP-020] engine.process 64 voices, 128 samples\n", .{});
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    std.debug.print("    Threshold: < {d:.0}ns (Issue #22: < 250000ns, angepasst: Laptop-Varianz)\n", .{threshold});
+
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: warps bend and clip on three oscillators, unison 16, 16 voices (#544)" {
+    // The case of the analysis: every oscillator a saw with 16 unison
+    // voices, a bend of the phase and a clip of the wave, 16 notes.
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const oscs = [_][7]param.ParamID{
+        .{ .osc1_engine, .osc1_level, .osc1_uni_count, .osc1_warp1_mode, .osc1_warp1_amount, .osc1_warp2_mode, .osc1_warp2_amount },
+        .{ .osc2_engine, .osc2_level, .osc2_uni_count, .osc2_warp1_mode, .osc2_warp1_amount, .osc2_warp2_mode, .osc2_warp2_amount },
+        .{ .osc3_engine, .osc3_level, .osc3_uni_count, .osc3_warp1_mode, .osc3_warp1_amount, .osc3_warp2_mode, .osc3_warp2_amount },
+    };
+    for (oscs) |o| {
+        eng.param_state.set_param(o[0], 1.0); // saw
+        eng.param_state.set_param(o[1], 0.3);
+        eng.param_state.set_param(o[2], 16.0);
+        eng.param_state.set_param(o[3], 1.0); // bend +
+        eng.param_state.set_param(o[4], 0.5);
+        eng.param_state.set_param(o[5], 8.0); // clip
+        eng.param_state.set_param(o[6], 0.5);
+    }
+    for (0..16) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(48 + i), 100 });
+    const median_ns = bench_engine_process(eng);
+    // Under 30 % of a block of 128 at 48 kHz (2.67 ms), #544 AC-B1.
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 400000000.0 else 800000.0;
+    std.debug.print("\n  [#544] warps bend + clip, 3 oscillators x unison 16, 16 voices, 128 samples\n", .{});
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    std.debug.print("    Threshold: < {d:.0}ns\n", .{threshold});
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: the case of #544 taken apart: unison 16 without warps, and one oscillator alone (#544)" {
+    // Where the time of the case of #544 goes (rule: measure the parts
+    // before changing the whole). The same three oscillators of 16 voices,
+    // 16 notes, once without the warps (the tables, the unison, the voice),
+    // once with oscillator 1 alone, warped.
+    const oscs = [_][7]param.ParamID{
+        .{ .osc1_engine, .osc1_level, .osc1_uni_count, .osc1_warp1_mode, .osc1_warp1_amount, .osc1_warp2_mode, .osc1_warp2_amount },
+        .{ .osc2_engine, .osc2_level, .osc2_uni_count, .osc2_warp1_mode, .osc2_warp1_amount, .osc2_warp2_mode, .osc2_warp2_amount },
+        .{ .osc3_engine, .osc3_level, .osc3_uni_count, .osc3_warp1_mode, .osc3_warp1_amount, .osc3_warp2_mode, .osc3_warp2_amount },
+    };
+    const Case = struct { name: []const u8, oscillators: usize, warped: bool };
+    for ([_]Case{
+        .{ .name = "3 oscillators x unison 16, no warps", .oscillators = 3, .warped = false },
+        .{ .name = "oscillator 1 x unison 16, bend + clip", .oscillators = 1, .warped = true },
+        .{ .name = "oscillator 1 x unison 16, no warps", .oscillators = 1, .warped = false },
+    }) |case| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        for (oscs, 0..) |o, k| {
+            eng.param_state.set_param(o[0], 1.0); // saw
+            eng.param_state.set_param(o[1], if (k < case.oscillators) 0.3 else 0.0);
+            eng.param_state.set_param(o[2], 16.0);
+            eng.param_state.set_param(o[3], if (case.warped) 1.0 else 0.0); // bend +
+            eng.param_state.set_param(o[4], 0.5);
+            eng.param_state.set_param(o[5], if (case.warped) 8.0 else 0.0); // clip
+            eng.param_state.set_param(o[6], 0.5);
+        }
+        for (0..16) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(48 + i), 100 });
+        const median_ns = bench_engine_process(eng);
+        std.debug.print("\n  [#544] {s}, 16 voices, 128 samples\n", .{case.name});
+        std.debug.print("    median: {d}ns\n", .{median_ns});
+    }
+}
+
+test "benchmark: oscillator 1 through the oversampled warps at High and Ultra, 16 voices (#545)" {
+    // A saw on oscillator 1 with a fold and a clip of the wave, oscillator 2
+    // beside it, 16 notes: at High and Ultra oscillator 1 runs at twice and
+    // four times the rate. #545 AC-B1: no slower than before.
+    for ([_]f64{ 1.0, 2.0 }) |tier| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.quality_tier, tier);
+        eng.param_state.set_param(.osc1_engine, 1.0); // saw
+        eng.param_state.set_param(.osc1_level, 0.5);
+        eng.param_state.set_param(.osc1_warp1_mode, 7.0); // fold
+        eng.param_state.set_param(.osc1_warp1_amount, 0.5);
+        eng.param_state.set_param(.osc1_warp2_mode, 8.0); // clip
+        eng.param_state.set_param(.osc1_warp2_amount, 0.5);
+        eng.param_state.set_param(.osc2_engine, 1.0); // saw
+        eng.param_state.set_param(.osc2_level, 0.3);
+        for (0..16) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(48 + i), 100 });
+        const median_ns = bench_engine_process(eng);
+        // Under 30 % of a block of 128 at 48 kHz (2.67 ms), as #544.
+        const threshold: f64 = if (@import("builtin").mode == .Debug) 400000000.0 else 800000.0;
+        std.debug.print("\n  [#545] oscillator 1 oversampled at {s}, fold + clip, 16 voices, 128 samples\n", .{if (tier == 1.0) "High (2x)" else "Ultra (4x)"});
+        std.debug.print("    median: {d}ns\n", .{median_ns});
+        std.debug.print("    Threshold: < {d:.0}ns\n", .{threshold});
+        try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+    }
+}
+
+test "benchmark: four layers of 16 voices (WP-499 AC-B1)" {
+    // The patch of the 64-voice benchmark in each of four layers, each
+    // layer playing 16 notes of its own: four blocks of a sound, four
+    // chains, the voices split among them. Against it the same 64 voices
+    // in one layer, measured here too.
+    const layered = try create_test_engine();
+    defer destroy_test_engine(layered);
+    for (0..param.LAYER_COUNT) |layer| {
+        set_layer(layered, layer, .osc1_engine, 1.0);
+        set_layer(layered, layer, .layer_on, 1.0);
+        set_layer(layered, layer, .layer_key_low, @floatFromInt(36 + 16 * layer));
+        set_layer(layered, layer, .layer_key_high, @floatFromInt(36 + 16 * layer + 15));
+    }
+    var buses: OutputBuses = .{};
+    layered.process_multi(&buses, BLOCK_SIZE);
+    for (0..64) |i| layered.handle_midi_event(&[_]u8{ 0x90, @intCast(36 + i), 100 });
+    const one = try setup_bench_engine(64);
+    defer destroy_test_engine(one);
+    // Every layer has its 16 voices.
+    layered.process_multi(&buses, BLOCK_SIZE);
+    try std.testing.expectEqual(@as(u8, 0b1111), layered.voice_manager.layers_active());
+    try std.testing.expectEqual(@as(u32, 64), layered.voice_manager.active_count());
+
+    const layered_ns = bench_engine_process(layered);
+    const one_ns = bench_engine_process(one);
+    // The 64-voice budget (250 us) and 50 us for the blocks and chains of
+    // three more layers.
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 30000000.0 else 300000.0;
+    std.debug.print("\n  [WP-499] four layers of 16 voices, 128 samples\n", .{});
+    std.debug.print("    median: {d}ns (64 voices in one layer: {d}ns)\n", .{ layered_ns, one_ns });
+    std.debug.print("    Threshold: < {d:.0}ns\n", .{threshold});
+    try std.testing.expect(@as(f64, @floatFromInt(layered_ns)) < threshold);
+}
+
+test "benchmark: the whole pool of voices sounding" {
+    // Every voice of the pool: as many layers on as it takes 128 keys to
+    // fill it (each key sounds in every layer that is on). What a pool of
+    // that size costs at its worst (WP-499, step 6: 256 or 512 voices).
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const layers = voice.MAX_VOICES / 128;
+    for (0..layers) |layer| {
+        set_layer(eng, layer, .osc1_engine, 1.0);
+        set_layer(eng, layer, .layer_on, 1.0);
+    }
+    var buses: OutputBuses = .{};
+    eng.process_multi(&buses, BLOCK_SIZE);
+    for (0..128) |key| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(key), 100 });
+    eng.process_multi(&buses, BLOCK_SIZE);
+    const sounding = eng.voice_manager.active_count();
+    const median_ns = bench_engine_process(eng);
+    std.debug.print("\n  [WP-499] the whole pool: {d} voices sounding of {d}, 128 samples\n", .{ sounding, voice.MAX_VOICES });
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    // Within the block of 128 samples at 44.1 kHz (2.9 ms), with room for
+    // the rest of the system: the P99 budget of the project, 2 ms.
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 200000000.0 else 2000000.0;
+    std.debug.print("    Threshold: < {d:.0}ns\n", .{threshold});
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: multi-out routing overhead 1 main + 2 aux" {
+    const base_eng = try setup_multi_out_bench_engine(&[_]u8{ 4, 0, 0, 0 }, &[_]u8{ 0, 0, 0, 0 });
+    defer destroy_test_engine(base_eng);
+    const routed_eng = try setup_multi_out_bench_engine(&[_]u8{ 2, 1, 1, 0 }, &[_]u8{ 0, 1, 2, 0 });
+    defer destroy_test_engine(routed_eng);
+
+    const measured = bench_routing_overhead(base_eng, routed_eng);
+    const base_ns = measured.base_ns;
+    const routed_ns = measured.routed_ns;
+    const overhead_ns = measured.overhead_ns;
+    const threshold = routing_threshold_ns(300);
+
+    std.debug.print("\n  [WP-134] routing overhead: 1 main + 2 aux\n", .{});
+    std.debug.print("    base: {d}ns/block\n", .{base_ns});
+    std.debug.print("    routed: {d}ns/block\n", .{routed_ns});
+    std.debug.print("    overhead: {d}ns/block\n", .{overhead_ns});
+    std.debug.print("    threshold: < {d}ns/block\n", .{threshold});
+
+    if (routing_budget_enforced) try std.testing.expect(overhead_ns < threshold);
+}
+
+test "benchmark: multi-out layer mix 4 layers on 4 buses" {
+    const base_eng = try setup_multi_out_bench_engine(&[_]u8{ 4, 0, 0, 0 }, &[_]u8{ 0, 0, 0, 0 });
+    defer destroy_test_engine(base_eng);
+    const routed_eng = try setup_multi_out_bench_engine(&[_]u8{ 1, 1, 1, 1 }, &[_]u8{ 0, 1, 2, 3 });
+    defer destroy_test_engine(routed_eng);
+
+    const measured = bench_routing_overhead(base_eng, routed_eng);
+    const base_ns = measured.base_ns;
+    const routed_ns = measured.routed_ns;
+    const overhead_ns = measured.overhead_ns;
+    const threshold = routing_threshold_ns(400);
+
+    std.debug.print("\n  [WP-134] layer mix: 4 layers on 4 buses\n", .{});
+    std.debug.print("    base: {d}ns/block\n", .{base_ns});
+    std.debug.print("    routed: {d}ns/block\n", .{routed_ns});
+    std.debug.print("    overhead: {d}ns/block\n", .{overhead_ns});
+    std.debug.print("    threshold: < {d}ns/block\n", .{threshold});
+
+    if (routing_budget_enforced) try std.testing.expect(overhead_ns < threshold);
+}
+
+test "benchmark: multi-out add_to_bus aux copy" {
+    const median_ns = bench_output_buses_add_to_aux();
+    const threshold = routing_threshold_ns(100);
+
+    std.debug.print("\n  [WP-134] add_to_bus aux copy\n", .{});
+    std.debug.print("    median: {d}ns/copy\n", .{median_ns});
+    std.debug.print("    threshold: < {d}ns/copy\n", .{threshold});
+
+    if (routing_budget_enforced) try std.testing.expect(median_ns < threshold);
+}
+
+test "benchmark: the NaN guard of the plugin, per block and bus (#526)" {
+    // What process_multi adds for each bus it hands the host: both channels
+    // of a block looked at, eight samples at a time, nothing to replace.
+    // #526 AC-B1.
+    var block: [2 * BLOCK_SIZE]f32 = undefined;
+    for (&block, 0..) |*x, i| x.* = @sin(@as(f32, @floatFromInt(i)) * 0.013);
+    const strict = @import("builtin").mode == .ReleaseFast;
+    const iterations: u64 = if (strict) 1_000_000 else 2_000;
+    var replaced: u64 = 0;
+    for (0..iterations / 10) |_| replaced += Engine.sanitize_samples(&block);
+    var timer = try std.time.Timer.start();
+    for (0..iterations) |_| {
+        replaced += Engine.sanitize_samples(&block);
+        std.mem.doNotOptimizeAway(&block);
+    }
+    const ns_per_bus = timer.read() / iterations;
+    // A bus of 128 stereo samples within 200 ns: eight buses, 1.6 us of a
+    // block of 2.67 ms.
+    const budget: u64 = if (strict) 200 else 200_000;
+    std.debug.print("\n  [#526] NaN guard: {d}ns per block and bus (budget {d}ns)\n", .{ ns_per_bus, budget });
+    try std.testing.expectEqual(@as(u64, 0), replaced);
+    // And it still finds them in the build that measures (ReleaseFast).
+    block[3] = std.math.nan(f32);
+    block[200] = -std.math.inf(f32);
+    try std.testing.expectEqual(@as(u32, 2), Engine.sanitize_samples(&block));
+    try std.testing.expect(block[3] == 0.0 and block[200] == 0.0);
+    try std.testing.expect(ns_per_bus < budget);
+}
+
+test "benchmark: multi-out clear_all zero-fill" {
+    const median_ns = bench_output_buses_clear_all();
+    const threshold = routing_threshold_ns(200);
+
+    std.debug.print("\n  [WP-134] clear_all zero-fill\n", .{});
+    std.debug.print("    median: {d}ns/clear\n", .{median_ns});
+    std.debug.print("    threshold: < {d}ns/clear\n", .{threshold});
+
+    if (routing_budget_enforced) try std.testing.expect(median_ns < threshold);
+}
+
+// ── WP-090: Lifecycle Benchmarks ─────────────────────────────────────
+
+test "benchmark: Engine.create latency" {
+    const strict = builtin.mode == .ReleaseFast or builtin.mode == .ReleaseSmall;
+
+    const warmup: usize = if (strict) 100 else 10;
+    for (0..warmup) |_| {
+        const eng = try Engine.create(std.testing.allocator, 44100.0);
+        eng.destroy(std.testing.allocator);
+    }
+
+    const runs: usize = if (strict) 50 else 5;
+    var times: [50]u64 = undefined;
+    for (0..runs) |r| {
+        var timer = std.time.Timer.start() catch unreachable;
+        const eng = try Engine.create(std.testing.allocator, 44100.0);
+        times[r] = timer.read();
+        eng.destroy(std.testing.allocator);
+    }
+
+    std.mem.sortUnstable(u64, times[0..runs], {}, std.sort.asc(u64));
+    const median_ns = times[runs / 2];
+    const median_us = median_ns / 1000;
+
+    const budget_us: u64 = if (builtin.mode == .Debug) 10_000 else 1000;
+    const pass = median_us < budget_us;
+    std.debug.print("\n[WP-090] Engine.create: {}us (budget: {}us, mode={s}) {s}\n", .{
+        median_us, budget_us, @tagName(builtin.mode), if (pass) "PASS" else "<<< FAIL >>>",
+    });
+    if (strict) try std.testing.expect(pass);
+}
+
+test "benchmark: Engine.prepare_realtime" {
+    // No budget in WP-090: making 42 MB resident alone takes 6 ms on the
+    // appliance (measured with a bare mapping). Printed so that the time
+    // from nothing to an engine that is ready for the audio thread is on
+    // record next to the time of create.
+    const strict = builtin.mode == .ReleaseFast or builtin.mode == .ReleaseSmall;
+    const runs: usize = if (strict) 20 else 2;
+    var times: [20]u64 = undefined;
+    for (0..runs) |r| {
+        const eng = try Engine.create(std.testing.allocator, 44100.0);
+        defer eng.destroy(std.testing.allocator);
+        var timer = std.time.Timer.start() catch unreachable;
+        eng.prepare_realtime();
+        times[r] = timer.read();
+    }
+    std.mem.sortUnstable(u64, times[0..runs], {}, std.sort.asc(u64));
+    std.debug.print("\n[WP-090] Engine.prepare_realtime: {}us (no budget, mode={s})\n", .{ times[runs / 2] / 1000, @tagName(builtin.mode) });
+}
+
+fn note_start_block_ns(eager: bool, rounds: usize) !u64 {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.eager_gear = eager;
+    eng.prepare_realtime();
+    eng.param_state.set_param(.env_release, 0.005);
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    var times: [400]u64 = undefined;
+    for (0..rounds) |round| {
+        for (0..32) |n| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(36 + n), 100 });
+        var timer = std.time.Timer.start() catch unreachable;
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        times[round] = timer.read();
+        for (0..32) |n| eng.handle_midi_event(&[_]u8{ 0x80, @intCast(36 + n), 0 });
+        var guard: usize = 0;
+        while (eng.voice_manager.any_active() and guard < 2000) : (guard += 1) eng.process(&out_l, &out_r, BLOCK_SIZE);
+    }
+    std.mem.sortUnstable(u64, times[0..rounds], {}, std.sort.asc(u64));
+    return times[rounds / 2];
+}
+
+test "benchmark: the block in which 32 notes start" {
+    // Default patch (one saw per voice): none of the gear is in use. Before,
+    // every note start reset all of it anyway.
+    const strict = builtin.mode == .ReleaseFast or builtin.mode == .ReleaseSmall;
+    const rounds: usize = if (strict) 400 else 4;
+    const all_gear_ns = try note_start_block_ns(true, rounds);
+    const on_demand_ns = try note_start_block_ns(false, rounds);
+    std.debug.print("\n[WP-191] block in which 32 notes start: {}us with all gear reset per note, {}us with gear on demand\n", .{ all_gear_ns / 1000, on_demand_ns / 1000 });
+    if (strict) try std.testing.expect(on_demand_ns < all_gear_ns);
+}
+
+fn voices_block_ns(bypass: bool, rounds: usize) !u64 {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.prepare_realtime();
+    eng.param_state.set_param(.filter_bypass, if (bypass) 1.0 else 0.0);
+    for (0..32) |n| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(36 + n), 100 });
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    for (0..200) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+    var best: u64 = std.math.maxInt(u64);
+    var timer = std.time.Timer.start() catch unreachable;
+    for (0..rounds) |_| {
+        timer.reset();
+        for (0..20) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+        best = @min(best, timer.read() / 20);
+    }
+    return best;
+}
+
+test "benchmark: 32 voices with the filters bypassed" {
+    // No budget: #427 asks for the number. A bypassed filter is not computed.
+    const strict = builtin.mode == .ReleaseFast or builtin.mode == .ReleaseSmall;
+    const rounds: usize = if (strict) 200 else 3;
+    const with_filter = try voices_block_ns(false, rounds);
+    const bypassed = try voices_block_ns(true, rounds);
+    std.debug.print("\n[WP-191] 32 voices, one block: {}ns with the filter, {}ns with the filters bypassed\n", .{ with_filter, bypassed });
+    if (strict) try std.testing.expect(bypassed < with_filter);
+}
+
+test "benchmark: Engine.destroy latency" {
+    const strict = builtin.mode == .ReleaseFast or builtin.mode == .ReleaseSmall;
+
+    const warmup: usize = if (strict) 100 else 10;
+    for (0..warmup) |_| {
+        const eng = try Engine.create(std.testing.allocator, 44100.0);
+        eng.destroy(std.testing.allocator);
+    }
+
+    const runs: usize = if (strict) 50 else 5;
+    var times: [50]u64 = undefined;
+    for (0..runs) |r| {
+        const eng = try Engine.create(std.testing.allocator, 44100.0);
+        var timer = std.time.Timer.start() catch unreachable;
+        eng.destroy(std.testing.allocator);
+        times[r] = timer.read();
+    }
+
+    std.mem.sortUnstable(u64, times[0..runs], {}, std.sort.asc(u64));
+    const median_ns = times[runs / 2];
+    const median_us = median_ns / 1000;
+
+    const budget_us: u64 = if (builtin.mode == .Debug) 5_000 else 500;
+    const pass = median_us < budget_us;
+    std.debug.print("\n[WP-090] Engine.destroy: {}us (budget: {}us, mode={s}) {s}\n", .{
+        median_us, budget_us, @tagName(builtin.mode), if (pass) "PASS" else "<<< FAIL >>>",
+    });
+    if (strict) try std.testing.expect(pass);
+}
+
+test "benchmark: BC6, 32 voices x unison 8 with a fold, Eco, under 5 ms a block (#359 AC-ROB-7)" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    bc6_setup(eng);
+    eng.param_state.set_param(.quality_tier, 0.0); // Eco
+    for (BC6_NOTES) |n| eng.handle_midi_event(&[_]u8{ 0x90, n, 100 });
+    const median_ns = bench_engine_process(eng);
+    const budget_ns: f64 = @as(f64, BLOCK_SIZE) / 44100.0 * 1e9;
+    std.debug.print("\n  [#359] BC6 32 voices x unison 8 + fold, Eco, 128 samples\n    median: {d}ns ({d:.0} % of the {d:.0} us a block lasts)\n", .{ median_ns, 100.0 * @as(f64, @floatFromInt(median_ns)) / budget_ns, budget_ns / 1000.0 });
+    if (builtin.mode == .ReleaseFast) try std.testing.expect(median_ns < 5_000_000);
+}
+
+test "benchmark: engine.process, the arpeggiator in thirty-seconds over four keys, mean of a second of blocks (#537)" {
+    // A note-on and a note-off every 21.5 blocks at 120 bpm: the blocks
+    // they fall in are made in two stretches (#537). Measured against the
+    // same patch where every block was one.
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.arp_on, 1.0);
+    eng.param_state.set_param(.arp_rate, 1.0); // thirty-seconds
+    eng.param_state.set_param(.arp_gate, 0.5);
+    eng.param_state.set_param(.arp_probability, 1.0);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    eng.process(&l, &r, BLOCK_SIZE);
+    for ([_]u8{ 48, 52, 55, 60 }) |n| eng.handle_midi_event(&[_]u8{ 0x90, n, 100 });
+    for (0..100) |_| eng.process(&l, &r, BLOCK_SIZE);
+    const blocks = 345;
+    var timer = try std.time.Timer.start();
+    for (0..blocks) |_| {
+        eng.process(&l, &r, BLOCK_SIZE);
+        std.mem.doNotOptimizeAway(&l);
+    }
+    const mean_ns = timer.read() / blocks;
+    std.debug.print("\n  [#537] engine.process, arpeggiator in thirty-seconds, 4 keys\n    mean: {d}ns\n", .{mean_ns});
+}
+
+test "benchmark: engine.process, 16 voices with oscillator 2 synced to oscillator 1, saw and triangle (#530)" {
+    for ([_]f64{ 1.0, 3.0 }) |wave| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, 1.0); // saw, the master
+        eng.param_state.set_param(.osc1_level, 0.3);
+        eng.param_state.set_param(.osc2_engine, wave); // 1 saw, 3 triangle
+        eng.param_state.set_param(.osc2_level, 0.6);
+        eng.param_state.set_param(.osc2_sync, 1.0);
+        eng.param_state.set_param(.osc2_detune, 700.0);
+        for (0..16) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(48 + i), 100 });
+        const median_ns = bench_engine_process(eng);
+        std.debug.print("\n  [#530] engine.process, 16 voices, oscillator 2 synced, {s}\n    median: {d}ns\n", .{ if (wave == 1.0) "saw" else "triangle", median_ns });
+    }
+}
+
+/// `engine.process` of 8 voices while the scopes capture in every block (a
+/// UI reading at its fastest).
+fn bench_engine_process_capturing(eng: *Engine) u64 {
+    var out_l: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+    var out_r: [BLOCK_SIZE]f32 = [_]f32{0.0} ** BLOCK_SIZE;
+    for (0..100) |_| {
+        eng.osc_scope.want.store(true, .release);
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+    }
+    const runs = 5;
+    var times: [runs]u64 = undefined;
+    for (&times) |*t| {
+        eng.osc_scope.want.store(true, .release);
+        var timer = std.time.Timer.start() catch {
+            t.* = 0;
+            continue;
+        };
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        t.* = timer.read();
+        std.mem.doNotOptimizeAway(&out_l);
+        std.mem.doNotOptimizeAway(&out_r);
+    }
+    std.mem.sortUnstable(u64, &times, {}, std.sort.asc(u64));
+    return times[runs / 2];
+}
+
+test "benchmark: engine.process 8 voices while the oscillator scopes capture (#540)" {
+    const eng = try setup_bench_engine(8);
+    defer destroy_test_engine(eng);
+    const median_ns = bench_engine_process_capturing(eng);
+    // The budget of "engine.process 8 voices": what a capture costs has to fit in it.
+    const threshold: f64 = if (@import("builtin").mode == .Debug) 3000000.0 else 30000.0;
+    std.debug.print("\n  [#540] engine.process 8 voices, the scopes capturing\n", .{});
+    std.debug.print("    median: {d}ns\n", .{median_ns});
+    try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: engine.process, 16 voices through the phaser filter, its cutoff moved by the LFO and at rest (#513)" {
+    // phaser_motion_pad's filter: the phaser at 3 kHz, resonance 0.575 and
+    // drive 0.24, its cutoff moved by the first LFO (slow_mod) or at rest.
+    for ([_]f64{ 0.35, 0.0 }) |depth| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, 1.0);
+        eng.param_state.set_param(.filter_type, 4.0);
+        eng.param_state.set_param(.filter_cutoff, 3000.0);
+        eng.param_state.set_param(.filter_resonance, 0.575);
+        eng.param_state.set_param(.filter_drive, 0.24);
+        eng.param_state.set_param(.lfo_rate, 0.35);
+        eng.param_state.set_param(.lfo_depth, depth);
+        for (0..16) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(48 + i), 100 });
+        const median_ns = bench_engine_process(eng);
+        std.debug.print("\n  [#513] engine.process, 16 voices, phaser filter, cutoff {s}\n    median: {d}ns\n", .{ if (depth > 0.0) "moved by the LFO" else "at rest", median_ns });
+    }
+}

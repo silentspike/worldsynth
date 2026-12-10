@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UR22-Pegel</title>
+<style>
+  /* Levels of the loopback: what the engine sends and what comes back on
+     the two inputs, against the line they should be on. No external
+     resources; system fonts only. */
+  :root {
+    color-scheme: dark;
+    --page: #0d0d0d;
+    --surface: #1a1a19;
+    --ink: #f0efec;
+    --ink-2: #c3c2b7;
+    --muted: #898781;
+    --grid: #2c2c2a;
+    --axis: #383835;
+    --in1: #3987e5;      /* categorical slot 1 */
+    --in2: #d95926;      /* categorical slot 2 */
+    --ideal: #c3c2b7;    /* reference, not a series */
+    --good: #0ca30c;
+    --warning: #fab219;
+    --critical: #d03b3b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px 24px 32px;
+    background: var(--page); color: var(--ink);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  h1 { font-size: 20px; font-weight: 600; margin: 0; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-bottom: 16px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px; border: 1px solid var(--axis); border-radius: 999px;
+    font-size: 13px; color: var(--ink-2); background: var(--surface);
+  }
+  .chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .chip.ok .dot { background: var(--good); }
+  .chip.bad .dot { background: var(--critical); }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 16px; }
+  .controls label { font-size: 13px; color: var(--ink-2); display: inline-flex; align-items: center; gap: 6px; }
+  button, select, input[type="text"], input[type="number"] {
+    font: inherit; font-size: 14px; color: var(--ink);
+    background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 6px 12px;
+  }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  button.on { border-color: var(--good); }
+  input[type="text"] { width: 230px; }
+  input[type="number"] { width: 80px; }
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+  @media (max-width: 1000px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .tile { background: var(--surface); border: 1px solid var(--grid); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+  .tile h2 { margin: 0 0 4px; font-size: 13px; font-weight: 500; color: var(--ink-2); display: flex; align-items: center; gap: 8px; }
+  .swatch { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+  .tile .big { font-size: 34px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .tile .unit { font-size: 16px; font-weight: 400; color: var(--ink-2); margin-left: 4px; }
+  .tile .sub { font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .state { margin-top: 6px; font-size: 13px; display: flex; align-items: center; gap: 6px; color: var(--ink); min-height: 20px; }
+  .state .mark { font-weight: 700; width: 16px; text-align: center; }
+  .state.good .mark { color: var(--good); }
+  .state.warning .mark { color: var(--warning); }
+  .state.critical .mark { color: var(--critical); }
+  .panel { background: var(--surface); border: 1px solid var(--grid); border-radius: 8px; padding: 12px 14px; margin-bottom: 16px; }
+  .panel h2 { margin: 0 0 2px; font-size: 15px; font-weight: 600; }
+  .panel p.note { margin: 0 0 8px; font-size: 13px; color: var(--ink-2); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--ink-2); margin-bottom: 6px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend .dash { width: 18px; height: 0; border-top: 2px dashed var(--ideal); }
+  .legend .band { width: 18px; height: 10px; background: rgba(195, 194, 183, 0.16); border-radius: 2px; }
+  #plot-wrap { position: relative; }
+  canvas { display: block; width: 100%; height: 340px; }
+  #tip {
+    position: absolute; pointer-events: none; display: none;
+    background: #0d0d0d; border: 1px solid var(--axis); border-radius: 6px;
+    padding: 6px 9px; font-size: 12.5px; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  table { border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 4px 14px 4px 0; }
+  th { color: var(--ink-2); font-weight: 500; }
+  th:first-child, td:first-child { text-align: left; }
+  ol { margin: 6px 0 0; padding-left: 20px; color: var(--ink-2); font-size: 14px; }
+  ol li { margin-bottom: 3px; }
+  code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 13px; color: var(--ink); }
+</style>
+</head>
+<body>
+<header>
+  <h1>UR22-Pegel</h1>
+  <span class="chip" id="chip-engine"><span class="dot"></span><span>Engine: nicht verbunden</span></span>
+  <span class="chip" id="chip-inputs"><span class="dot"></span><span>Eingänge: keine Daten</span></span>
+</header>
+
+<div class="controls">
+  <button id="tone" type="button">Messton starten</button>
+  <label>Ideallinie: Eingang gegenüber Ausgang
+    <select id="target-select">
+      <option value="-6">−6 dB (Reserve vor dem Übersteuern)</option>
+      <option value="0">0 dB (wie gesendet)</option>
+      <option value="custom">eigener Wert</option>
+    </select>
+    <input id="target-custom" type="number" step="0.5" value="-6" hidden>
+  </label>
+  <label>Engine <input id="ws-url" type="text" placeholder="ws://RECHNER:9090" spellcheck="false"></label>
+  <button id="connect" type="button">Verbinden</button>
+</div>
+
+<div class="tiles">
+  <div class="tile">
+    <h2><span class="swatch" style="background:var(--in1)"></span>Eingang 1 gegen die Ideallinie</h2>
+    <div class="big"><span id="dev1">–</span><span class="unit">dB</span></div>
+    <div class="sub" id="sub1">kein Messton</div>
+    <div class="state" id="state1"></div>
+  </div>
+  <div class="tile">
+    <h2><span class="swatch" style="background:var(--in2)"></span>Eingang 2 gegen die Ideallinie</h2>
+    <div class="big"><span id="dev2">–</span><span class="unit">dB</span></div>
+    <div class="sub" id="sub2">kein Messton</div>
+    <div class="state" id="state2"></div>
+  </div>
+  <div class="tile">
+    <h2>Eingang 2 gegen Eingang 1</h2>
+    <div class="big"><span id="balance">–</span><span class="unit">dB</span></div>
+    <div class="sub">gleich, wenn beide Gain-Regler passen</div>
+    <div class="state" id="state-balance"></div>
+  </div>
+  <div class="tile">
+    <h2>Ausgänge der Engine</h2>
+    <div class="big"><span id="out">–</span><span class="unit">dBFS</span></div>
+    <div class="sub" id="sub-out">links – · rechts –</div>
+    <div class="state" id="state-out"></div>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Pegel der beiden Eingänge, letzte 60 Sekunden</h2>
+  <p class="note">Spitzenpegel in dBFS. Beide Linien gehören auf die gestrichelte Ideallinie; das Band darum ist ±0,1 dB.</p>
+  <div class="legend">
+    <span><span class="swatch" style="background:var(--in1)"></span>Eingang 1</span>
+    <span><span class="swatch" style="background:var(--in2)"></span>Eingang 2</span>
+    <span><span class="dash"></span>Ideallinie</span>
+    <span><span class="band"></span>±0,1 dB</span>
+  </div>
+  <div id="plot-wrap">
+    <canvas id="plot" role="img" aria-label="Zeitverlauf der Eingangspegel mit Ideallinie"></canvas>
+    <div id="tip"></div>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Aktuelle Werte</h2>
+  <table>
+    <thead><tr><th></th><th>Ausgang (Spitze)</th><th>Eingang (Spitze)</th><th>Eingang (RMS)</th><th>Ideal</th><th>Abweichung</th></tr></thead>
+    <tbody>
+      <tr><td>Kanal 1 (links)</td><td id="t-out1">–</td><td id="t-in1">–</td><td id="t-rms1">–</td><td id="t-ideal1">–</td><td id="t-dev1">–</td></tr>
+      <tr><td>Kanal 2 (rechts)</td><td id="t-out2">–</td><td id="t-in2">–</td><td id="t-rms2">–</td><td id="t-ideal2">–</td><td id="t-dev2">–</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="panel">
+  <h2>So stellst du ein</h2>
+  <ol>
+    <li>Oben muss „Eingänge: Daten laufen" stehen. Wenn nicht, den Helfer starten: <code>python3 tools/ur22_meter/ur22_meter.py</code>. Läuft schon einer oder misst gerade eine Test-Suite, sagt er das und beendet sich.</li>
+    <li>„Messton starten": Die Engine spielt einen Sinus auf beiden Ausgängen. Das setzt die Engine auf INIT.</li>
+    <li>Zuerst die beiden Gain-Regler der Eingänge, bis „Eingang 2 gegen Eingang 1" bei 0,0 dB steht.</li>
+    <li>Dann den Ausgangsregler (Master), bis beide Linien auf der Ideallinie liegen.</li>
+    <li>„Messton beenden" und den Helfer mit Strg-C stoppen.</li>
+  </ol>
+</div>
+
+<script>
+(() => {
+  'use strict';
+  const TOLERANCE_DB = 0.1;
+  const HISTORY_S = 60;
+  const TONE_NOTE = 81;            // A5, 880 Hz
+  const FRAME_BYTES = 4136;        // what this page reads of a metering frame of the engine (it has grown at its end since)
+  const SILENT_DB = -90;           // below this there is no tone to judge
+
+  const el = (id) => document.getElementById(id);
+  const fmt = (db, digits = 2) => (db === null || !isFinite(db)) ? '–'
+    : (db > 0 ? '+' : db < 0 ? '−' : '') + Math.abs(db).toFixed(digits).replace('.', ',');
+  const fmtLevel = (db) => (db === null || !isFinite(db) || db <= -139) ? '–' : fmt(db, 2).replace('+', '');
+  const toDb = (linear) => linear > 1e-7 ? 20 * Math.log10(linear) : -140;
+
+  // ── state ──────────────────────────────────────────────────────────
+  let socket = null;
+  let toneOn = false;
+  let out = { db: [null, null], at: 0 };      // engine outputs, peak dBFS
+  let input = { peak: [null, null], rms: [null, null], clipped: [false, false], at: 0, error: null };
+  let lastSequence = -1;
+  const history = [];                          // {t, in: [a, b], ideal}
+  const smooth = { in: [null, null] };         // half a second of averaging for the big numbers
+
+  function target() {
+    const choice = el('target-select').value;
+    return choice === 'custom' ? Number(el('target-custom').value) || 0 : Number(choice);
+  }
+
+  // ── engine: outputs and the tone ───────────────────────────────────
+  // The engine lets in only who brings its token (#536): it comes with the
+  // address of this page (?token=, ur22_meter.py prints it) and is kept
+  // nowhere else; this directory is served to the network.
+  function withToken(url) {
+    const token = new URLSearchParams(location.search).get('token');
+    if (!token) return url;
+    try { const u = new URL(url); u.searchParams.set('token', token); return u.toString(); } catch (error) { return url; }
+  }
+
+  function connect() {
+    const url = el('ws-url').value.trim();
+    if (!url) return;
+    localStorage.setItem('ur22-meter-ws', url);
+    if (socket) socket.close();
+    try { socket = new WebSocket(withToken(url)); } catch (error) { setChip('chip-engine', false, 'Engine: Adresse ungültig'); return; }
+    socket.binaryType = 'arraybuffer';
+    socket.onopen = () => setChip('chip-engine', true, 'Engine: verbunden');
+    socket.onclose = () => { setChip('chip-engine', false, 'Engine: nicht verbunden'); toneOn = false; showTone(); };
+    socket.onerror = () => setChip('chip-engine', false, 'Engine: nicht erreichbar');
+    socket.onmessage = (event) => {
+      if (!(event.data instanceof ArrayBuffer) || event.data.byteLength < FRAME_BYTES) return;
+      const view = new DataView(event.data);
+      // level_l, level_r (one RMS for both), peak_l, peak_r
+      out = { db: [toDb(view.getFloat32(8, true)), toDb(view.getFloat32(12, true))], at: performance.now() };
+    };
+  }
+
+  function send(command) {
+    if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(command));
+  }
+
+  function toggleTone() {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    if (!toneOn) {
+      send({ cmd: 'reset' });
+      setTimeout(() => {
+        send({ cmd: 'set_param', id: 10, val: 0 });   // oscillator 1: sine
+        send({ cmd: 'set_param', id: 28, val: 1 });   // filters out of the signal
+        send({ cmd: 'note_on', id: TONE_NOTE, val: 100 });
+      }, 400);
+      toneOn = true;
+    } else {
+      send({ cmd: 'note_off', id: TONE_NOTE, val: 0 });
+      setTimeout(() => send({ cmd: 'reset' }), 300);
+      toneOn = false;
+    }
+    showTone();
+  }
+
+  function showTone() {
+    el('tone').textContent = toneOn ? 'Messton beenden' : 'Messton starten';
+    el('tone').classList.toggle('on', toneOn);
+  }
+
+  // ── inputs: the file the helper writes ─────────────────────────────
+  async function poll() {
+    try {
+      const response = await fetch('levels.json?' + Date.now(), { cache: 'no-store' });
+      if (!response.ok) throw new Error('keine Datei');
+      const reading = await response.json();
+      if (reading.error) {
+        input.error = reading.error;
+      } else if (reading.sequence !== lastSequence) {
+        lastSequence = reading.sequence;
+        input = { peak: reading.peak_db, rms: reading.rms_db, clipped: reading.clipped, at: performance.now(), error: null };
+        record();
+      }
+    } catch (error) {
+      input.error = 'Helfer läuft nicht';
+    }
+    if (input.error === 'the meter is not running') input.error = 'Helfer läuft nicht';
+    setTimeout(poll, 100);
+  }
+
+  function ideal() {
+    // What the inputs should read: what the engine sends, moved by the target.
+    const fresh = performance.now() - out.at < 1000;
+    if (!fresh || out.db[0] === null) return [null, null];
+    return out.db.map((db) => db > SILENT_DB ? db + target() : null);
+  }
+
+  function record() {
+    const now = performance.now() / 1000;
+    const line = ideal();
+    history.push({ t: now, in: input.peak.slice(), ideal: line.slice() });
+    while (history.length && history[0].t < now - HISTORY_S) history.shift();
+    for (const channel of [0, 1]) {
+      const value = input.peak[channel];
+      smooth.in[channel] = smooth.in[channel] === null || Math.abs(value - smooth.in[channel]) > 1
+        ? value : smooth.in[channel] + 0.2 * (value - smooth.in[channel]);
+    }
+  }
+
+  // ── readouts ───────────────────────────────────────────────────────
+  function setChip(id, ok, text) {
+    const chip = el(id);
+    chip.classList.toggle('ok', ok === true);
+    chip.classList.toggle('bad', ok === false);
+    chip.lastElementChild.textContent = text;
+  }
+
+  function setState(id, kind, mark, text) {
+    const state = el(id);
+    state.className = 'state' + (kind ? ' ' + kind : '');
+    state.innerHTML = text ? `<span class="mark">${mark}</span><span>${text}</span>` : '';
+  }
+
+  function refresh() {
+    const inputsFresh = performance.now() - input.at < 1000 && !input.error;
+    setChip('chip-inputs', inputsFresh ? true : false,
+      inputsFresh ? 'Eingänge: Daten laufen' : 'Eingänge: ' + (input.error || 'keine Daten'));
+    const line = ideal();
+    const names = ['Gain 1', 'Gain 2'];
+    const deviation = [null, null];
+    for (const channel of [0, 1]) {
+      const n = channel + 1;
+      const level = inputsFresh ? smooth.in[channel] : null;
+      const hasTone = level !== null && line[channel] !== null && level > SILENT_DB;
+      deviation[channel] = hasTone ? level - line[channel] : null;
+      el('dev' + n).textContent = fmt(deviation[channel]);
+      el('sub' + n).textContent = hasTone
+        ? `Pegel ${fmtLevel(level)} dBFS · Ideal ${fmtLevel(line[channel])} dBFS`
+        : (inputsFresh ? 'kein Messton' : 'keine Daten');
+      if (!hasTone) setState('state' + n, '', '', '');
+      else if (inputsFresh && input.clipped[channel]) setState('state' + n, 'critical', '✕', 'übersteuert: ' + names[channel] + ' zurück');
+      else if (Math.abs(deviation[channel]) <= TOLERANCE_DB) setState('state' + n, 'good', '✓', 'auf der Ideallinie');
+      else if (deviation[channel] > 0) setState('state' + n, 'warning', '▼', 'zu hoch: ' + names[channel] + ' oder Master zurück');
+      else setState('state' + n, 'warning', '▲', 'zu niedrig: ' + names[channel] + ' oder Master auf');
+      el('t-out' + n).textContent = fmtLevel(performance.now() - out.at < 1000 ? out.db[channel] : null);
+      el('t-in' + n).textContent = fmtLevel(inputsFresh ? input.peak[channel] : null);
+      el('t-rms' + n).textContent = fmtLevel(inputsFresh ? input.rms[channel] : null);
+      el('t-ideal' + n).textContent = fmtLevel(line[channel]);
+      el('t-dev' + n).textContent = fmt(deviation[channel]);
+    }
+    const bothTone = deviation[0] !== null && deviation[1] !== null;
+    const balance = bothTone ? smooth.in[1] - smooth.in[0] : null;
+    el('balance').textContent = fmt(balance);
+    if (!bothTone) setState('state-balance', '', '', '');
+    else if (Math.abs(balance) <= TOLERANCE_DB) setState('state-balance', 'good', '✓', 'beide Eingänge gleich');
+    else setState('state-balance', 'warning', '≠', balance > 0 ? 'Eingang 2 ist lauter' : 'Eingang 1 ist lauter');
+
+    const outFresh = performance.now() - out.at < 1000 && out.db[0] !== null;
+    const loudest = outFresh ? Math.max(out.db[0], out.db[1]) : null;
+    el('out').textContent = loudest !== null && loudest > SILENT_DB ? fmtLevel(loudest) : '–';
+    el('sub-out').textContent = outFresh
+      ? `links ${fmtLevel(out.db[0])} · rechts ${fmtLevel(out.db[1])}` : 'links – · rechts –';
+    if (!outFresh) setState('state-out', '', '', '');
+    else if (loudest <= SILENT_DB) setState('state-out', '', '·', 'still');
+    else if (Math.abs(out.db[0] - out.db[1]) > TOLERANCE_DB) setState('state-out', 'warning', '≠', 'links und rechts verschieden');
+    else setState('state-out', 'good', '✓', 'Messton auf beiden Kanälen');
+    draw();
+    requestAnimationFrame(refresh);
+  }
+
+  // ── plot ───────────────────────────────────────────────────────────
+  const canvas = el('plot');
+  const context = canvas.getContext('2d');
+  let hoverX = null;
+  let geometry = null;
+
+  function colour(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+  function draw() {
+    const ratio = window.devicePixelRatio || 1;
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
+      canvas.width = Math.round(width * ratio); canvas.height = Math.round(height * ratio);
+    }
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    const pad = { left: 62, right: 96, top: 12, bottom: 28 };
+    const plotW = width - pad.left - pad.right, plotH = height - pad.top - pad.bottom;
+    const now = performance.now() / 1000;
+    const line = ideal();
+    const centre = line[0] !== null ? (line[0] + (line[1] ?? line[0])) / 2 : null;
+
+    // One axis in dBFS, centred on the ideal line and as wide as the
+    // readings of the last ten seconds need: at least ±1 dB, so that 0.1 dB
+    // can be seen, at most ±12 dB. It closes in as the knobs get nearer.
+    // What lies further off (and the noise before the tone) is drawn at
+    // the edge.
+    let low, high;
+    const values = history.flatMap((point) => point.in).filter((value) => value !== null && value > SILENT_DB);
+    if (centre !== null) {
+      const recent = history.filter((point) => point.t > now - 10).flatMap((point) => point.in)
+        .filter((value) => value !== null && value > centre - 30);
+      const reach = Math.max(1, ...recent.map((value) => Math.abs(value - centre) * 1.15));
+      const span = Math.min(12, reach);
+      low = centre - span; high = centre + span;
+    } else if (values.length) {
+      low = Math.min(...values) - 3; high = Math.max(...values) + 3;
+    } else { low = -60; high = 0; }
+    const x = (t) => pad.left + plotW * (1 - (now - t) / HISTORY_S);
+    const y = (db) => pad.top + plotH * (1 - (db - low) / (high - low));
+    geometry = { pad, plotW, plotH, now, low, high, x, y };
+
+    // grid and axis labels
+    context.font = '12px system-ui, sans-serif';
+    context.textBaseline = 'middle';
+    const span = high - low;
+    const stepDb = span <= 3 ? 0.25 : span <= 6 ? 0.5 : span <= 12 ? 1 : span <= 30 ? 3 : span <= 60 ? 6 : 12;
+    context.strokeStyle = colour('--grid'); context.fillStyle = colour('--muted'); context.lineWidth = 1;
+    context.textAlign = 'right';
+    for (let db = Math.ceil(low / stepDb) * stepDb; db <= high + 1e-9; db += stepDb) {
+      const py = Math.round(y(db)) + 0.5;
+      context.beginPath(); context.moveTo(pad.left, py); context.lineTo(pad.left + plotW, py); context.stroke();
+      context.fillText(db.toFixed(stepDb < 0.5 ? 2 : stepDb < 1 ? 1 : 0).replace('.', ',').replace('-', '−'), pad.left - 8, py);
+    }
+    context.save(); context.translate(14, pad.top + plotH / 2); context.rotate(-Math.PI / 2);
+    context.textAlign = 'center'; context.fillText('dBFS', 0, 0); context.restore();
+    context.textAlign = 'center'; context.textBaseline = 'top';
+    for (let seconds = 0; seconds <= HISTORY_S; seconds += 10) {
+      const px = pad.left + plotW * (1 - seconds / HISTORY_S);
+      context.fillText(seconds === 0 ? 'jetzt' : `−${seconds} s`, px, pad.top + plotH + 8);
+    }
+    context.strokeStyle = colour('--axis');
+    context.beginPath(); context.moveTo(pad.left, pad.top + plotH + 0.5); context.lineTo(pad.left + plotW, pad.top + plotH + 0.5); context.stroke();
+
+    context.save();
+    context.beginPath(); context.rect(pad.left, pad.top, plotW, plotH); context.clip();
+    // ideal line with its band, over the time it was known
+    const known = history.filter((point) => point.ideal[0] !== null);
+    if (known.length > 1) {
+      context.fillStyle = 'rgba(195, 194, 183, 0.16)';
+      context.beginPath();
+      known.forEach((point, index) => { const px = x(point.t), py = y(point.ideal[0] + TOLERANCE_DB); index ? context.lineTo(px, py) : context.moveTo(px, py); });
+      for (let index = known.length - 1; index >= 0; index--) context.lineTo(x(known[index].t), y(known[index].ideal[0] - TOLERANCE_DB));
+      context.closePath(); context.fill();
+      context.strokeStyle = colour('--ideal'); context.lineWidth = 2; context.setLineDash([7, 5]);
+      context.beginPath();
+      known.forEach((point, index) => { const px = x(point.t), py = y(point.ideal[0]); index ? context.lineTo(px, py) : context.moveTo(px, py); });
+      context.stroke(); context.setLineDash([]);
+    }
+    // the two inputs
+    for (const channel of [0, 1]) {
+      context.strokeStyle = colour(channel ? '--in2' : '--in1'); context.lineWidth = 2; context.lineJoin = 'round';
+      context.beginPath();
+      let started = false;
+      for (const point of history) {
+        const value = point.in[channel];
+        if (value === null || value <= SILENT_DB) { started = false; continue; }
+        const px = x(point.t), py = y(Math.max(low, Math.min(high, value)));
+        started ? context.lineTo(px, py) : context.moveTo(px, py);
+        started = true;
+      }
+      context.stroke();
+    }
+    context.restore();
+
+    // direct labels at the right end, kept apart
+    const last = history[history.length - 1];
+    if (last) {
+      const labels = [];
+      for (const channel of [0, 1]) {
+        if (last.in[channel] !== null && last.in[channel] > SILENT_DB) {
+          labels.push({ text: 'Eingang ' + (channel + 1), py: y(Math.max(low, Math.min(high, last.in[channel]))), mark: colour(channel ? '--in2' : '--in1') });
+        }
+      }
+      if (last.ideal[0] !== null) labels.push({ text: 'Ideallinie', py: y(last.ideal[0]), mark: colour('--ideal') });
+      labels.sort((a, b) => a.py - b.py);
+      for (let index = 1; index < labels.length; index++) labels[index].py = Math.max(labels[index].py, labels[index - 1].py + 15);
+      context.textAlign = 'left'; context.textBaseline = 'middle'; context.font = '12.5px system-ui, sans-serif';
+      for (const label of labels) {
+        context.fillStyle = label.mark; context.fillRect(pad.left + plotW + 6, label.py - 1.5, 10, 3);
+        context.fillStyle = colour('--ink-2'); context.fillText(label.text, pad.left + plotW + 20, label.py);
+      }
+    }
+
+    // crosshair and tooltip
+    const tip = el('tip');
+    if (hoverX !== null && history.length && hoverX >= pad.left && hoverX <= pad.left + plotW) {
+      const t = now - (1 - (hoverX - pad.left) / plotW) * HISTORY_S;
+      let nearest = history[0];
+      for (const point of history) if (Math.abs(point.t - t) < Math.abs(nearest.t - t)) nearest = point;
+      const px = x(nearest.t);
+      context.strokeStyle = colour('--muted'); context.lineWidth = 1;
+      context.beginPath(); context.moveTo(Math.round(px) + 0.5, pad.top); context.lineTo(Math.round(px) + 0.5, pad.top + plotH); context.stroke();
+      for (const channel of [0, 1]) {
+        const value = nearest.in[channel];
+        if (value === null || value <= SILENT_DB) continue;
+        context.fillStyle = colour('--surface'); context.beginPath(); context.arc(px, y(value), 6, 0, 2 * Math.PI); context.fill();
+        context.fillStyle = colour(channel ? '--in2' : '--in1'); context.beginPath(); context.arc(px, y(value), 4, 0, 2 * Math.PI); context.fill();
+      }
+      const rows = [`vor ${(now - nearest.t).toFixed(1).replace('.', ',')} s`];
+      for (const channel of [0, 1]) {
+        const value = nearest.in[channel];
+        const off = value !== null && nearest.ideal[channel] !== null ? ` (${fmt(value - nearest.ideal[channel])} dB)` : '';
+        rows.push(`Eingang ${channel + 1}: ${fmtLevel(value)} dBFS${off}`);
+      }
+      if (nearest.ideal[0] !== null) rows.push(`Ideallinie: ${fmtLevel(nearest.ideal[0])} dBFS`);
+      tip.innerHTML = rows.join('<br>');
+      tip.style.display = 'block';
+      const tipLeft = px + 14 + tip.offsetWidth > width ? px - 14 - tip.offsetWidth : px + 14;
+      tip.style.left = tipLeft + 'px'; tip.style.top = (pad.top + 8) + 'px';
+    } else {
+      tip.style.display = 'none';
+    }
+  }
+
+  canvas.addEventListener('mousemove', (event) => { hoverX = event.clientX - canvas.getBoundingClientRect().left; });
+  canvas.addEventListener('mouseleave', () => { hoverX = null; });
+
+  // ── wiring ─────────────────────────────────────────────────────────
+  el('tone').addEventListener('click', toggleTone);
+  el('connect').addEventListener('click', connect);
+  el('ws-url').addEventListener('keydown', (event) => { if (event.key === 'Enter') connect(); });
+  el('target-select').addEventListener('change', () => { el('target-custom').hidden = el('target-select').value !== 'custom'; });
+  window.addEventListener('beforeunload', () => { if (toneOn) send({ cmd: 'note_off', id: TONE_NOTE, val: 0 }); });
+
+  const fromQuery = new URLSearchParams(location.search).get('ws');
+  el('ws-url').value = fromQuery || localStorage.getItem('ur22-meter-ws') || '';
+  if (el('ws-url').value) connect();
+  poll();
+  requestAnimationFrame(refresh);
+})();
+</script>
+</body>
+</html>

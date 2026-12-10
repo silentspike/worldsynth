@@ -1,0 +1,2 @@
+# Presets are JSON text (format version 2): compared as text.
+presets/**/*.wsp text eol=lf diff

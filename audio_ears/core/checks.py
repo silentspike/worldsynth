@@ -1,0 +1,246 @@
+"""A suite as a list of checks: each plays and records, then judges what it recorded.
+
+Playing and judging are apart, so the same judgement runs on the engine's
+capture and on the copy that came back through the UR22, and one check can
+be run again by itself (`--suite delay --test 1-EchoTime`). Every check
+starts from the engine's reset state: a suite inherited what the one before
+it had set (audit 2026-11-25, H13).
+
+A check of something the engine does not do yet is listed with its reason
+and judged by nothing (`not_built`).
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Callable
+
+import numpy as np
+
+from .reading import Reading, judge, not_built
+
+INTERNAL = "internal"
+UR22 = "ur22"
+
+
+class MissingTake(RuntimeError):
+    """A recording a check needs is not there."""
+
+
+class Takes:
+    """The recordings of a run, read from one path."""
+
+    def __init__(self, path: str, calibration: dict | None = None, sr: int | None = None):
+        from .capture import SAMPLE_RATE
+        self.path = path
+        self.calibration = calibration
+        self.sr = sr or SAMPLE_RATE
+        self.health_issues: list[str] = []
+
+    def stereo(self, name: str) -> tuple[np.ndarray, np.ndarray, int]:
+        from .capture import WAV_DIR, load_capture, load_ur22_segment
+        if self.path == UR22:
+            segment = load_ur22_segment(name, self.sr, calibration=self.calibration)
+            if segment is None:
+                raise MissingTake(f"no UR22 copy of '{name}'")
+            left, right, sr = segment
+            # The copy as it was judged, beside the recording: the session
+            # file of the UR22 and the calibration are gone after the chain,
+            # and a reading below its limit could not be looked into again
+            # (15-PolyGlide, 2026-11-26). Float32, a few MB a take.
+            keep = WAV_DIR / f"{name}.ur22copy.npz"
+            try:
+                np.savez(keep, left=np.asarray(left, dtype=np.float32), right=np.asarray(right, dtype=np.float32), sr=sr)
+            except OSError:
+                pass
+        else:
+            file = WAV_DIR / f"{name}.f32raw"
+            if not file.exists() or file.stat().st_size == 0:
+                raise MissingTake(f"recording '{name}' is missing or empty ({file})")
+            left, right, sr = load_capture(file)
+        left = np.asarray(left, dtype=np.float64)
+        right = np.asarray(right, dtype=np.float64)
+        self._health(name, (left + right) * 0.5, sr)
+        return left, right, sr
+
+    def mono(self, name: str) -> tuple[np.ndarray, int]:
+        left, right, sr = self.stereo(name)
+        return (left + right) * 0.5, sr
+
+    def limit(self, internal: float, ur22: float) -> float:
+        """A limit that differs by path: what the engine can do, and what the loop resolves."""
+        return ur22 if self.path == UR22 else internal
+
+    def _health(self, name: str, mono: np.ndarray, sr: int) -> None:
+        from ..analyzers.objective.health import check_clipping, check_finite
+        finite = check_finite(mono)
+        if not finite["is_finite"]:
+            self.health_issues.append(f"{name}: NaN={finite['nan_count']} Inf={finite['inf_count']}")
+        clip = check_clipping(mono.astype(np.float32), threshold=0.99)
+        if clip["clipped"]:
+            self.health_issues.append(f"{name}: clipped, peak {clip['peak']:.3f}")
+
+
+class Rig:
+    """What a check plays the engine with."""
+
+    def __init__(self, adapter):
+        self.adapter = adapter
+        self.fixture = adapter.fixture
+        # The check being played, for the error of a take whose notes landed wrong.
+        self.test = ""
+        # While a take records: the notes as the check plans them, at the offset it last waited for.
+        self._planned = None
+        self._waited_for: float | None = None
+        self._started = 0.0
+
+    def set(self, name_or_id, value) -> None:
+        self.adapter.set_param(name_or_id, value)
+
+    def settle(self, seconds: float = 0.05) -> None:
+        flush = getattr(self.adapter, "flush_ui", None)
+        if callable(flush):
+            flush()
+        time.sleep(seconds)
+
+    def note_on(self, note: int, velocity: int = 100) -> None:
+        self._plan("note_on", note)
+        self.adapter.note_on(note, velocity)
+
+    def note_off(self, note: int) -> None:
+        self._plan("note_off", note)
+        self.adapter.note_off(note)
+
+    def _plan(self, kind: str, note: int) -> None:
+        """A note played while a take records: where the check means it, the offset it waited for with
+        `at`, else the time since the take began."""
+        if self._planned is None:
+            return
+        from .take_events import Planned
+        at = self._waited_for if self._waited_for is not None else time.time() - self._started
+        self._planned.append(Planned(kind, int(note), float(at)))
+
+    def record(self, name: str, seconds: float, during: Callable[[float], None] | None = None) -> None:
+        """Record `seconds`; `during(started)` runs while the recording does (the time it began is passed)."""
+        from .capture import record_raw
+        self.settle()
+        box: dict = {}
+
+        def run():
+            try:
+                box["path"] = record_raw(self.adapter.ws_send, name, seconds)
+            except Exception as error:  # carried over to the caller's thread
+                box["error"] = error
+
+        thread = threading.Thread(target=run)
+        started = time.time()
+        self._planned, self._waited_for, self._started = [], None, started
+        thread.start()
+        try:
+            if during is not None:
+                during(started)
+        finally:
+            thread.join(timeout=seconds + 30)
+            planned, self._planned, self._waited_for = self._planned, None, None
+        if "error" in box:
+            raise box["error"]
+        if "path" not in box:
+            raise MissingTake(f"recording '{name}' did not come back")
+        # Where the notes landed in the take, from the engine (take_events.py): one more than
+        # 20 ms from its plan stops the run here, with the test, the take, plan and place.
+        from . import capture, take_events
+        events = take_events.fetch(capture.get_run_id(name), capture.WAV_DIR, name)
+        print(f"    {take_events.check_take(self.test or '?', name, planned, events)}", flush=True)
+
+    def at(self, started: float, offset_s: float) -> None:
+        """Wait until `offset_s` after `started`; notes played next are planned there."""
+        delay = started + offset_s - time.time()
+        if delay > 0:
+            time.sleep(delay)
+        self._waited_for = float(offset_s)
+
+
+@dataclass
+class Check:
+    name: str
+    gate: str
+    play: Callable[[Rig], None] | None = None
+    judge: Callable[[Takes], list[Reading]] | None = None
+    takes: tuple[str, ...] = ()
+    # (why, issue): the engine does not do this yet.
+    not_built: tuple[str, int | None] | None = None
+    # False for a check whose question the loop cannot answer (a noise floor
+    # below the converter's, a bit-exact comparison).
+    over_ur22: bool = True
+    about: str = ""
+    extra: dict = field(default_factory=dict)
+
+
+def _judged(check: Check, takes: Takes) -> dict:
+    readings = check.judge(takes)
+    return judge(check.name, check.gate, readings, health_issues=takes.health_issues)
+
+
+def run_checks(adapter, calibration: dict, checks: list[Check], *, test_filter: set[str] | None = None,
+               prepare: Callable[[Rig], None] | None = None) -> list[dict]:
+    """Run the checks (those named in `test_filter`, or all) and judge them on each path there is."""
+    known = {check.name for check in checks}
+    if test_filter:
+        unknown = sorted(set(test_filter) - known)
+        if unknown:
+            raise ValueError(f"no such test: {', '.join(unknown)} (there are: {', '.join(sorted(known))})")
+    chosen = [check for check in checks if not test_filter or check.name in test_filter]
+    rig = Rig(adapter)
+    results: list[dict] = []
+    played: list[tuple[Check, dict]] = []
+
+    for index, check in enumerate(chosen, 1):
+        print(f"\n  [{index}/{len(chosen)}] {check.name}" + (f": {check.about}" if check.about else ""), flush=True)
+        if check.not_built is not None:
+            why, issue = check.not_built
+            result = not_built(check.name, check.gate, why, issue)
+            print(f"    {result['detail']}")
+            results.append(result)
+            continue
+        adapter.reset()
+        rig.test = check.name
+        if prepare is not None:
+            prepare(rig)
+        try:
+            check.play(rig)
+        finally:
+            adapter.ws_send(json.dumps({"cmd": "midi_panic"}))
+        result = _judged(check, Takes(INTERNAL, calibration))
+        result["internal_score"] = result["objective_score"]
+        result["internal_detail"] = result["detail"]
+        print(f"    {result['objective_score']:g}  {result['detail']}", flush=True)
+        results.append(result)
+        played.append((check, result))
+
+    # The same judgement on the copies that came back through the UR22,
+    # after all of them are on disk.
+    from .ur22 import get_ur22_start_time
+    if played and get_ur22_start_time() is not None:
+        for check, result in played:
+            if not check.over_ur22:
+                continue
+            try:
+                analog = _judged(check, Takes(UR22, calibration))
+            except MissingTake as missing:
+                result["ur22_score"] = None
+                result["ur22_passed"] = False
+                result["ur22_detail"] = str(missing)
+                continue
+            result["ur22_score"] = analog["objective_score"]
+            result["ur22_passed"] = analog["passed"]
+            result["ur22_detail"] = analog["detail"]
+            result["ur22_readings"] = analog["readings"]
+            print(f"    UR22 {check.name}: {analog['objective_score']:g}  {analog['detail']}", flush=True)
+    return results
+
+
+def recording_map(checks: list[Check]) -> dict[str, list[str]]:
+    """Which recordings stand for which test (what the run compares with their UR22 copies)."""
+    return {check.name: list(check.takes) for check in checks if check.takes and check.not_built is None}
