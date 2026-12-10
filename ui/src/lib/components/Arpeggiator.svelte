@@ -74,6 +74,7 @@
       aria-label={playing ? 'Arpeggiator off' : 'Arpeggiator on'}
       aria-pressed={playing}
       data-testid="btn-arp-play"
+      data-param-id={ARP_ON_PARAM} data-value={1} data-off={0}
       onclick={togglePlay}
     >{playing ? '■' : '▶'}</button>
 
@@ -85,6 +86,7 @@
           role="radio"
           aria-checked={mode === i}
           data-testid="radio-arp-mode-{label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}"
+          data-param-id={ARP_MODE_PARAM} data-value={i / 3}
           onclick={() => setMode(i)}
         >{label}</button>
       {/each}
@@ -99,6 +101,7 @@
           role="radio"
           aria-checked={octaveRange === oct}
           data-testid="radio-arp-octave-{oct}"
+          data-param-id={ARP_OCTAVE_PARAM} data-value={oct / 3}
           onclick={() => setOctave(oct)}
         >{oct}</button>
       {/each}
