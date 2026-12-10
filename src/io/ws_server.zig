@@ -83,8 +83,18 @@ pub const ParamEchoes = struct {
     mutex: std.Thread.Mutex = .{},
     changed: [param_mod.LAYER_COUNT][param_mod.PARAM_WORDS]u64 = [_][param_mod.PARAM_WORDS]u64{[_]u64{0} ** param_mod.PARAM_WORDS} ** param_mod.LAYER_COUNT,
     value: [param_mod.LAYER_COUNT][param_mod.PARAM_COUNT]f64 = undefined,
-    from: [param_mod.LAYER_COUNT][param_mod.PARAM_COUNT]?*const anyopaque = undefined,
+    from: [param_mod.LAYER_COUNT][param_mod.PARAM_COUNT]?*const anyopaque = [_][param_mod.PARAM_COUNT]?*const anyopaque{[_]?*const anyopaque{null} ** param_mod.PARAM_COUNT} ** param_mod.LAYER_COUNT,
+    /// The calls of `take` so far, and the one each value was noted before.
+    period: u32 = CROSSING_PERIODS + 1,
+    noted: [param_mod.LAYER_COUNT][param_mod.PARAM_COUNT]u32 = [_][param_mod.PARAM_COUNT]u32{[_]u32{0} ** param_mod.PARAM_COUNT} ** param_mod.LAYER_COUNT,
+    /// Set by a client while another's value for it may still have been on
+    /// its way there: that one arrives after its own and stays in its window.
+    /// Said once more, to it too, as soon as the parameter stands still for a
+    /// period (at once, it would meet a hand that is still turning it).
+    crossed: [param_mod.LAYER_COUNT][param_mod.PARAM_WORDS]u64 = [_][param_mod.PARAM_WORDS]u64{[_]u64{0} ** param_mod.PARAM_WORDS} ** param_mod.LAYER_COUNT,
 
+    /// How long a value may be on its way to a window: a second of periods.
+    pub const CROSSING_PERIODS: u32 = 1000 / METERING_INTERVAL_MS;
     /// At most this many values a period; the rest go with the next.
     pub const MAX_TAKEN: usize = 256;
 
@@ -100,9 +110,18 @@ pub const ParamEchoes = struct {
         if (layer >= param_mod.LAYER_COUNT or id >= param_mod.PARAM_COUNT) return;
         self.mutex.lock();
         defer self.mutex.unlock();
-        self.changed[layer][id / 64] |= @as(u64, 1) << @intCast(id % 64);
+        self.put(layer, id, value, from);
+    }
+
+    /// `note`, under the lock.
+    fn put(self: *ParamEchoes, layer: usize, id: usize, value: f64, from: ?*const anyopaque) void {
+        const bit = @as(u64, 1) << @intCast(id % 64);
+        const others = self.from[layer][id] != from;
+        if (from != null and others and self.period -% self.noted[layer][id] <= CROSSING_PERIODS) self.crossed[layer][id / 64] |= bit;
+        self.changed[layer][id / 64] |= bit;
         self.value[layer][id] = value;
         self.from[layer][id] = from;
+        self.noted[layer][id] = self.period;
     }
 
     /// `from` has just set parameter `id` of `layer` in `state` to `value`.
@@ -115,9 +134,13 @@ pub const ParamEchoes = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
         const holds = state.latest_value(id);
-        self.changed[layer][id / 64] |= @as(u64, 1) << @intCast(id % 64);
-        self.value[layer][id] = holds;
-        self.from[layer][id] = if (holds == value) from else null;
+        self.put(layer, id, holds, if (holds == value) from else null);
+    }
+
+    /// What parameter `id` of `layer` in `state` holds now, as a value no
+    /// client set: to every client.
+    pub fn note_held(self: *ParamEchoes, state: *ParamState, layer: usize, id: usize) void {
+        self.note_set(state, layer, id, 0.0, null);
     }
 
     /// What was set since the last call (the last value and sender of each).
@@ -125,8 +148,15 @@ pub const ParamEchoes = struct {
         out.count = 0;
         self.mutex.lock();
         defer self.mutex.unlock();
-        for (&self.changed, 0..) |*words, layer| {
-            for (words, 0..) |*word, w| {
+        for (&self.changed, &self.crossed, 0..) |*words, *crossings, layer| {
+            for (words, crossings, 0..) |*word, *crossed, w| {
+                // Those that stood still since the last call, as values no client set.
+                var still = crossed.* & ~word.*;
+                crossed.* &= word.*;
+                while (still != 0) : (still &= still - 1) {
+                    const id = w * 64 + @ctz(still);
+                    self.put(layer, id, self.value[layer][id], null);
+                }
                 while (word.* != 0 and out.count < MAX_TAKEN) {
                     const id = w * 64 + @ctz(word.*);
                     word.* &= word.* - 1;
@@ -137,6 +167,7 @@ pub const ParamEchoes = struct {
                 }
             }
         }
+        self.period +%= 1;
     }
 
     /// The `param_values` for `client`: what others set. 0 when that is nothing.
@@ -581,7 +612,7 @@ pub const WsApp = struct {
         const self: *WsApp = @ptrCast(@alignCast(ctx));
         const state = self.stateOf(layer) orelse return;
         state.set_param(@enumFromInt(id), value);
-        self.echoes.note_set(state, layer, id, value, null);
+        self.echoes.note_held(state, layer, id);
     }
 
     fn undoSetObject(ctx: *anyopaque, kind: undo_mod.ObjectKind, layer: u8, idx: u8, bytes: []const u8) void {
@@ -1217,13 +1248,8 @@ pub const WsApp = struct {
     /// The parameters a scene holds, and the morph position, as they stand
     /// now in `state`, to every client (as values no client set).
     fn echoSceneValues(self: *WsApp, layer: usize, state: *ParamState) void {
-        var copy: param_mod.ParamSnapshot = undefined;
-        state.copy_latest(&copy);
         const scene_ids = scenes_mod.CONTINUOUS_IDS ++ scenes_mod.DISCRETE_IDS ++ [_]param_mod.ParamID{ .scene_morph_x, .scene_morph_y };
-        inline for (scene_ids) |id| {
-            const number = @intFromEnum(id);
-            self.echoes.note(layer, number, copy.values[number], null);
-        }
+        inline for (scene_ids) |id| self.echoes.note_held(state, layer, @intFromEnum(id));
     }
 
     /// Pusht ein scene_state-Event in die Queue. Wird bei save/recall
@@ -2339,8 +2365,6 @@ fn drainMidiMap(app: *WsApp) void {
         app.midi_map_sent_seq = seq;
         app.midi_learning_sent = learning;
     }
-    var snap: param_mod.ParamSnapshot = undefined;
-    var snap_layer: ?usize = null;
     for (map, 0..) |entry, cc| {
         const count = app.midi_learn.applied[cc].load(.acquire);
         if (count != app.midi_applied_seen[cc]) {
@@ -2353,14 +2377,8 @@ fn drainMidiMap(app: *WsApp) void {
         app.midi_echo_left[cc] -= 1;
         const mapping = entry orelse continue;
         const named = param_mod.numbered(mapping.param_id) orelse continue;
-        const layer: usize = named.layer;
-        if (snap_layer != layer) {
-            const state = app.stateOf(layer) orelse continue;
-            state.copy_latest(&snap);
-            snap_layer = layer;
-        }
-        const id = @intFromEnum(named.id);
-        app.echoes.note(layer, id, snap.values[id], null);
+        const state = app.stateOf(named.layer) orelse continue;
+        app.echoes.note_held(state, named.layer, @intFromEnum(named.id));
     }
 }
 
@@ -3605,6 +3623,40 @@ test "ws server: two clients that set one parameter at a time are both told the 
         for (clients, values) |client, value| {
             if (taken.from[0] == @as(?*const anyopaque, client)) try std.testing.expectEqual(holds, value);
         }
+    }
+}
+
+test "ws server: a client that sets a parameter while another's value is on its way to it is told the one that stays" {
+    const cutoff = @intFromEnum(param_mod.ParamID.filter_cutoff);
+    var echoes = ParamEchoes{};
+    var taken: ParamEchoes.Taken = .{};
+    var buf: [512]u8 = undefined;
+    var ids = [2]u8{ 0, 1 };
+    const a: *const u8 = &ids[0];
+    const b: *const u8 = &ids[1];
+    // A's value has left for B. B sets its own, and then A's arrives there.
+    echoes.note(0, cutoff, 500.0, a);
+    echoes.take(&taken);
+    try std.testing.expect(ParamEchoes.format_for(&taken, b, &buf) > 0);
+    for ([_]f64{ 800.0, 900.0 }) |value| {
+        // Not while it turns the control: its own value would come back late.
+        echoes.note(0, cutoff, value, b);
+        echoes.take(&taken);
+        try std.testing.expectEqual(@as(usize, 0), ParamEchoes.format_for(&taken, b, &buf));
+    }
+    // At rest for a period, and once.
+    echoes.take(&taken);
+    try std.testing.expectEqual(@as(usize, 1), taken.count);
+    try std.testing.expectEqual(@as(f64, 900.0), taken.value[0]);
+    try std.testing.expect(ParamEchoes.format_for(&taken, b, &buf) > 0);
+    echoes.take(&taken);
+    try std.testing.expectEqual(@as(usize, 0), taken.count);
+    // What was on its way has long arrived: nothing to say to the one that sets.
+    for (0..ParamEchoes.CROSSING_PERIODS) |_| echoes.take(&taken);
+    echoes.note(0, cutoff, 700.0, b);
+    for (0..2) |_| {
+        echoes.take(&taken);
+        try std.testing.expectEqual(@as(usize, 0), ParamEchoes.format_for(&taken, b, &buf));
     }
 }
 
