@@ -131,8 +131,12 @@ pub fn restore(eng: anytype, layer: usize, osc: usize, path: []const u8) void {
     const wanted: ?[]const u8 = if (path.len == 0) null else path;
     _ = eng.set_sample_file(layer, osc, wanted) catch |err| {
         std.debug.print("sample engine: {s} (layer {d}, oscillator {d}) not loaded: {s}\n", .{ path, layer, osc, @errorName(err) });
-        _ = eng.set_sample_file(layer, osc, null) catch {};
-        eng.sample_paths.miss(layer, osc, path);
+        if (err == error.OutOfRange) return;
+        // Silent and named in one step: a file loaded meanwhile comes before it or after it, whole.
+        eng.sample_paths.loading.lock();
+        defer eng.sample_paths.loading.unlock();
+        eng.part_at(layer).samples[osc].set(std.heap.page_allocator, null);
+        eng.sample_paths.set(layer, osc, path, .{ .missing = true });
     };
 }
 
