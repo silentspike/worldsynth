@@ -14,6 +14,9 @@
   let rateKhz = $derived(runtime && runtime.sampleRate > 0 ? runtime.sampleRate / 1000 : 48);
   let activeSize = $derived(runtime && runtime.blockFrames > 0 ? runtime.blockFrames : bufferSizeForLatency(audioMs));
 
+  // In a plugin the size is the host's. The row shows it and says so.
+  let fromHost = $derived(meteringStore.bufferFromHost);
+
   function setSize(frames: number): void {
     bridge.setBufferSize(frames);
   }
@@ -23,7 +26,7 @@
   }
 </script>
 
-<div class="buffer-selector" role="radiogroup" aria-label="Audio Buffer Size">
+<div class="buffer-selector" class:from-host={fromHost} role="radiogroup" aria-label="Audio Buffer Size" aria-disabled={fromHost}>
   <span class="buf-label">Buffer</span>
   {#each SIZES as size}
     <button
@@ -34,8 +37,11 @@
       class:active={activeSize === size}
       class:danger={size <= 64}
       class:extreme={size <= 32}
+      disabled={fromHost}
       onclick={() => setSize(size)}
-      title="{size} Frames je Periode, Ausgabepuffer {latencyLabel(size)} ms bei {rateKhz} kHz"
+      title={fromHost
+        ? 'The buffer size of the host. Set it there.'
+        : `${size} Frames je Periode, Ausgabepuffer ${latencyLabel(size)} ms bei ${rateKhz} kHz`}
     >
       {size}
     </button>
@@ -87,6 +93,15 @@
   .buf-btn:hover {
     background: rgba(255, 255, 255, 0.06);
     color: var(--text-secondary);
+  }
+
+  .buffer-selector.from-host .buf-btn {
+    cursor: default;
+  }
+
+  .buffer-selector.from-host .buf-btn:not(.active):hover {
+    background: transparent;
+    color: var(--text-dim);
   }
 
   .buf-btn.active {

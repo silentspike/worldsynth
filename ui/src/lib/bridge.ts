@@ -55,6 +55,7 @@ export interface MeteringData {
   recPhases?: number[];        // The same for each layer, A first (WP-499)
   tempo: number;               // The tempo in effect in the engine, beats a minute; 0 if the engine does not say
   tempoFromHost: boolean;      // The tempo is the host's: the tempo parameter does nothing
+  bufferFromHost: boolean;     // The buffer size is the host's: the engine refuses another one
   oscWaves?: Float32Array[];   // Two periods of each oscillator of the note played last, 128 values each (#540); absent from an engine that does not send them
   runtime?: RuntimeData;       // What the audio callback measured (#540); absent from an engine that does not send it
   grains?: Float32Array;       // The grains of the newest note (#540): position, octaves, pan, level for each; absent from an engine that does not send them
@@ -367,7 +368,9 @@ export class SynthBridge {
             : -1;
           const saysTempo = ev.data.byteLength >= 4148;
           const tempo = saysTempo ? new DataView(ev.data).getFloat32(4140, true) : 0;
-          const tempoFromHost = saysTempo && (new DataView(ev.data).getUint32(4144, true) & 1) !== 0;
+          const flags = saysTempo ? new DataView(ev.data).getUint32(4144, true) : 0;
+          const tempoFromHost = (flags & 1) !== 0;
+          const bufferFromHost = (flags & 2) !== 0;
           // Where the recorder of each layer stands (WP-499: B to D from offset 4148).
           const recPhases = [recPhase];
           for (let layer = 1; layer < 4; layer++) {
@@ -412,6 +415,7 @@ export class SynthBridge {
             recPhases,
             tempo,
             tempoFromHost,
+            bufferFromHost,
             oscWaves,
             runtime,
             grains,
@@ -462,6 +466,7 @@ export class SynthBridge {
             recPhase: -1,
             tempo: 0,
             tempoFromHost: false,
+            bufferFromHost: false,
           });
         } else if (msg.type === 'mod_positions') {
           modShapesStore.receivePositions(msg);

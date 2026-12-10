@@ -746,6 +746,8 @@ pub const WsApp = struct {
     pub const METERING_FRAME_SIZE: usize = METERING_GRAINS_AT + 4 + grain_scope_mod.MAX_GRAINS * @sizeOf(grain_scope_mod.Grain);
     /// Flags of a metering frame: the tempo is the host's (the tempo parameter does nothing).
     pub const METERING_TEMPO_FROM_HOST: u32 = 1;
+    /// Another flag: nothing here sets the buffer size: it is the host's (period_control).
+    pub const METERING_BUFFER_FROM_HOST: u32 = 2;
 
     /// A write to a client that has stopped reading gives up after this time.
     pub const CLIENT_SEND_TIMEOUT_MS: u32 = 500;
@@ -1797,7 +1799,8 @@ pub const WsApp = struct {
         // which does nothing while a host gives the tempo.)
         const tempo_said: f32 = if (self.tempo_shown) |tempo| @bitCast(tempo.load(.acquire)) else 0.0;
         const tempo: f32 = @abs(tempo_said);
-        const flags: u32 = if (tempo_said < 0.0) METERING_TEMPO_FROM_HOST else 0;
+        const flags: u32 = (if (tempo_said < 0.0) METERING_TEMPO_FROM_HOST else 0) |
+            (if (self.period_control == null) METERING_BUFFER_FROM_HOST else 0);
         @memcpy(out[pos..][0..4], std.mem.asBytes(&tempo));
         pos += 4;
         @memcpy(out[pos..][0..4], std.mem.asBytes(&flags));
@@ -2793,7 +2796,15 @@ test "buffer size: a command goes to what plays and says what it answered; witho
             return std.mem.indexOf(u8, out[0..a.processCommand(command, out)], "\"ok\":true") != null;
         }
     }.ok;
-    // In a plugin the buffer is the host's.
+    // In a plugin the buffer is the host's, and every frame says so to the window.
+    const from_host = struct {
+        fn flag(a: *WsApp) bool {
+            var frame: [WsApp.METERING_FRAME_SIZE]u8 = undefined;
+            _ = a.formatMeteringBinary(&frame);
+            return std.mem.readInt(u32, frame[4144..][0..4], .little) & WsApp.METERING_BUFFER_FROM_HOST != 0;
+        }
+    }.flag;
+    try std.testing.expect(from_host(&app));
     try std.testing.expect(!said(&app, &buf, "{\"cmd\":\"set_buffer_size\",\"val\":256}"));
     try std.testing.expect(!said(&app, &buf, "{\"cmd\":\"set_buffer_periods\",\"val\":2}"));
     const Server = struct {
@@ -2810,6 +2821,7 @@ test "buffer size: a command goes to what plays and says what it answered; witho
     };
     var server = Server{};
     app.period_control = .{ .ctx = &server, .ask = Server.ask, .ask_periods = Server.ask_periods };
+    try std.testing.expect(!from_host(&app));
     try std.testing.expect(said(&app, &buf, "{\"cmd\":\"set_buffer_size\",\"val\":256}"));
     try std.testing.expectEqual(@as(u32, 256), server.frames);
     // No size of a buffer: none of them reaches it, and none takes the engine down.
