@@ -1,13 +1,15 @@
 """On the UI path a value goes through its control and is read back from the engine."""
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
 
 from audio_ears.core import transport
-from audio_ears.core.arrivals import Arrivals, behind
-from audio_ears.core.transport import TransportAdapter, run_until_valid
+from audio_ears.core.arrivals import Arrivals, behind, caught_up
+from audio_ears.core.engine_defaults import engine_defaults
+from audio_ears.core.transport import REPEATS, TransportAdapter, run_until_valid
 from audio_ears.core.ui_ledger import UiLedger
 from audio_ears.tests.ui_desk import Desk
 
@@ -57,7 +59,8 @@ def quick(monkeypatch):
 def rig(page=None, values=None):
     desk = Desk(controls() if page is None else page,
                 {CUTOFF: 1000.0, RESO: 0.0, OSC: 1.0, SPAN: 1.0, BYPASS: 0.0, EQ: 0.0, CELL: 0.0, SUB: 0.0, **(values or {})})
-    adapter = TransportAdapter(desk.send, client=desk, fixture=FIXTURE, read_layer=desk.read, arrivals=desk, defaults=lambda: desk.defaults)
+    adapter = TransportAdapter(desk.send, client=desk, fixture=FIXTURE, read_layer=desk.read, arrivals=desk, defaults=lambda: desk.defaults,
+                               machine=desk.machine)
     adapter.build_param_map()
     adapter._ui_layer = 0
     return adapter, desk
@@ -295,7 +298,8 @@ def test_a_swapped_test_id_fails_without_the_map_being_built_first():
     # The table of the window knows the right knob; the one written by hand comes first and is wrong here.
     fixture = {**FIXTURE, "ui_knobs": {CUTOFF: "knob-reso"}, "ui_window": {CUTOFF: {"testid": "knob-cutoff", "kind": "knob"}}}
     desk = Desk(controls(), {CUTOFF: 1000.0, RESO: 0.0})
-    adapter = TransportAdapter(desk.send, client=desk, fixture=fixture, read_layer=desk.read, arrivals=desk, defaults=lambda: desk.defaults)
+    adapter = TransportAdapter(desk.send, client=desk, fixture=fixture, read_layer=desk.read, arrivals=desk, defaults=lambda: desk.defaults,
+                               machine=desk.machine)
     adapter._ui_layer = 0
     adapter.set_param("filter_cutoff", 0.5)
     adapter.flush_ui()
@@ -351,7 +355,6 @@ def test_a_parameter_the_table_has_not_is_an_error():
 
 
 def test_the_defaults_are_those_of_param_zig():
-    from audio_ears.core.engine_defaults import engine_defaults
     held = engine_defaults()
     assert held[31] == 1000.0 and held[1031] == 1000.0  # the cutoff of every layer
     assert held[5] == 1.0 and 1005 not in held  # the volume is the engine's, not a layer's
@@ -549,6 +552,14 @@ def test_a_course_to_and_fro_that_stays_at_one_end_is_found():
     assert behind(sent, [(0.01, 0.0)], None, same) == 0.3
 
 
+def test_a_late_course_lasts_until_the_engine_has_the_value():
+    sent = course(range(40))  # one each 50 ms, all of them 0.4 s late
+    assert caught_up(sent, [(at + 0.4, value) for at, value in sent], 0.0, same) == 0.4
+    assert caught_up(sent, [(2.0, 39.0)], 0.05, same) == 2.0  # only the last came
+    assert caught_up(sent, [(0.5, 39.0)], 0.05, same) is None  # a value before it was sent is another one's
+    assert caught_up(sent, [], 0.0, same) is None
+
+
 def led(adapter, desk, late_s=0.0):
     record(adapter, 60.0, "run_1")
     desk.late_s = late_s
@@ -578,13 +589,47 @@ def test_a_run_with_a_window_that_stood_still_is_repeated_once():
     assert len(runs) == 2 and adapter.ledger.errors == []
 
 
-def test_a_window_that_stands_still_in_both_runs_fails_the_take():
+def test_a_window_that_stands_still_in_every_run_is_not_measured_and_every_time_is_noted():
     adapter, desk = rig()
+    began = time.time()
     run_until_valid(adapter, lambda: led(adapter, desk, late_s=1.0))
+    ledger = adapter.ledger
+    assert ledger.errors == [] and list(ledger.unmeasured) == [("", "all")] and len(ledger.repeats) == REPEATS
+    assert [take for take, *_ in ledger.late] == ["run_1"] * (1 + REPEATS)
+    # By the clock of the window's machine, for who watched that one.
+    assert all(began + 1000.0 <= begin < end <= time.time() + 1001.0 for _take, begin, end, _what in ledger.late)
+    assert sum(line.startswith("WINDOW LATE run_1 ") for line in ledger.lines()) == 1 + REPEATS
+
+
+def test_a_window_that_was_late_while_its_machine_ran_has_failed():
+    adapter, desk = rig()
+    desk.machine.at_fault = False
+    runs = []
+    run_until_valid(adapter, lambda: led(adapter, desk, late_s=0.0 if runs or runs.append(1) else 1.0))
     (error,) = adapter.ledger.errors
-    assert "no measurement, in the repeated run either" in error
-    result = {"name": "Sweep", "ui_score": 10.0}
-    assert adapter.ledger.charge([result], {}, {"Sweep": "run_1"}.get) == 1 and result["ui_score"] == 0.0
+    assert error.startswith("run_1: ") and error.endswith("and its machine ran")
+    assert adapter.ledger.unjudged == 0
+
+
+def test_a_window_on_another_machine_is_judged_where_that_one_was_watched(monkeypatch):
+    monkeypatch.setenv("WORLDSYNTH_WINDOW_ELSEWHERE", "1")
+    adapter, desk = rig()
+    desk.machine.at_fault = False  # this machine's watch says nothing about the window's
+    runs = []
+    run_until_valid(adapter, lambda: led(adapter, desk, late_s=0.0 if runs or runs.append(1) else 1.0))
+    assert adapter.ledger.errors == [] and adapter.ledger.unjudged == 1
+    assert any("late 1 times on another machine" in line for line in adapter.ledger.lines())
+
+
+@pytest.mark.parametrize("from_s, for_s, spoils", [(-2.0, 1.0, False), (-0.5, 1.0, True), (0.5, 0.2, False), (0.5, 0.3, True)])
+def test_a_page_that_stood_still_in_a_take_spoils_it(from_s, for_s, spoils):
+    # A note played through the window comes late then, and nobody else would say so.
+    adapter, desk = rig()
+    now = time.time()
+    record(adapter, 60.0, "run_1")
+    desk.gaps = [(now + from_s, now + from_s + for_s)]
+    assert bool(adapter.spoilt()) == spoils == bool(adapter.ledger.late)
+    assert adapter.spoilt() == {}  # asked for once
 
 
 def test_a_lost_listener_is_no_proof():
@@ -845,7 +890,7 @@ def test_what_a_wrong_knob_moved_in_a_take_is_compared_before_it_is_thrown_away(
 
 @pytest.mark.parametrize("leave", ["reset", "internal"])
 def test_the_same_under_a_held_note_and_a_right_knob_passes(leave):
-    for wired, errors in ((SUB, 1), (RESO, 0)):
+    for wired, errors in ((SUB, 2), (RESO, 0)):  # wired wrongly: its own value is missing, and another one moved
         adapter, desk = rig(controls(knob_reso={"param": wired}))
         adapter.note_on(60)
         adapter.set_param(RESO, 0.5)
@@ -904,6 +949,153 @@ def test_a_second_parameter_a_knob_sets_shows_wherever_it_stood(stood):
     adapter.flush_ui()
     (error,) = adapter.ledger.errors
     assert "sub_level (34): moved from" in error and "by knob-reso" in error
+
+
+def moves_beside(desk, number, value=None):
+    """knob-reso sets `number` as well: to its own value, or always to `value`."""
+    set_one = desk._from_ui
+
+    def set_two(control, own):
+        set_one(control, own)
+        if control["param"] == RESO:
+            desk.engine[number] = float(own if value is None else value)
+    desk._from_ui = set_two
+
+
+@pytest.mark.parametrize("leave", ["flush", "reset", "internal"])
+@pytest.mark.parametrize("value", [None, 0.9])
+@pytest.mark.parametrize("sounding", ["take", "note"])
+def test_a_second_parameter_a_knob_moved_while_something_sounded_fails_the_take(leave, value, sounding):
+    adapter, desk = rig()
+    moves_beside(desk, SUB, value)
+    if sounding == "note":
+        adapter.note_on(60)
+        adapter.set_param(RESO, 0.4)
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(RESO, 0.5)
+    end_of_take(adapter)
+    adapter._held.clear()
+    if leave == "internal":
+        adapter.internal_mode = True
+    else:
+        adapter.flush_ui() if leave == "flush" else adapter.reset()
+    (error,) = adapter.ledger.errors
+    assert f"sub_level (34): moved from 0.0 to {value or 0.5:g} by knob-reso" in error
+    assert charged(adapter, "run_1") == ["run_1"]
+
+
+def test_of_two_knobs_moved_in_a_take_the_one_proved_alone_is_not_suspected():
+    adapter, desk = rig()
+    adapter.set_param("filter_cutoff", 500.0)
+    adapter.flush_ui()
+    moves_beside(desk, SUB, 0.9)
+    record(adapter, 60.0, "run_1")
+    adapter.set_param("filter_cutoff", 600.0)
+    adapter.set_param(RESO, 0.5)
+    end_of_take(adapter)
+    adapter.reset()
+    (error,) = adapter.ledger.errors
+    assert "by knob-reso while" in error
+
+
+def test_a_knob_of_layer_b_that_moves_layer_a_in_a_take_fails():
+    adapter, desk = rig(None, {1000 + number: value for number, value in rig()[1].engine.items()})
+    adapter.set_param(1000 + CUTOFF, 500.0)
+    adapter.flush_ui()
+    moves_beside(desk, SUB, 0.9)
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(1000 + RESO, 0.5)
+    end_of_take(adapter)
+    adapter.reset()
+    (error,) = adapter.ledger.errors
+    assert "sub_level (34): moved from 0.0 to 0.9 by knob-reso" in error
+
+
+@pytest.mark.parametrize("beside", ["direct", "moves", "scene"])
+def test_what_is_set_beside_a_knob_in_a_take_for_a_reason_is_no_second_parameter(beside):
+    adapter, desk = rig()
+    if beside == "moves":
+        moves_beside(desk, SUB)
+        adapter.fixture = {**FIXTURE, "ui_window": {RESO: {"testid": "knob-reso", "kind": "knob", "moves": [SUB]}}}
+        adapter.fixture["ui_knobs"] = {CUTOFF: "knob-cutoff"}
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(RESO, 0.5)
+    if beside == "direct":
+        adapter.set_param("sub_level", 0.7)  # the window has no control for it
+    elif beside == "scene":
+        adapter.ws_send(json.dumps({"cmd": "scene_recall", "val": 1}))
+        desk.engine[SUB] = 0.7
+    end_of_take(adapter)
+    adapter.reset()
+    assert adapter.ledger.errors == []
+    # Whether the knob moved a second one as well is not known after a scene, and that is said.
+    result = {"name": "run_1", "objective_score": 10}
+    adapter.ledger.charge([result], {}, {"run_1": "run_1"}.get)
+    assert ("may set parameters itself" in str(result.get("ui_not_proved"))) == (beside == "scene")
+
+
+@pytest.mark.parametrize("command", ["scene_save", "tuning_load", "mseg_set", "seq_set", "audio_in_file"])
+def test_a_command_that_sets_no_parameter_hides_no_second_one(command):
+    adapter, desk = rig()
+    moves_beside(desk, SUB, 0.9)
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(RESO, 0.5)
+    adapter.ws_send(json.dumps({"cmd": command}))
+    end_of_take(adapter)
+    adapter.flush_ui()
+    (error,) = adapter.ledger.errors
+    assert "sub_level (34): moved from 0.0 to 0.9 by knob-reso" in error
+    assert charged(adapter, "run_1") == ["run_1"]
+
+
+def test_a_second_parameter_of_a_layer_first_worked_in_the_take_is_found():
+    adapter, desk = rig(values={2031: 1000.0, 2032: 0.0, 2034: 0.0})
+    set_one = desk._from_ui
+
+    def set_two(control, own):
+        set_one(control, own)
+        if control["param"] == RESO:
+            desk.engine[2034] = 0.9
+    desk._from_ui = set_two
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(2032, 0.5)
+    end_of_take(adapter)
+    adapter.flush_ui()
+    (error,) = adapter.ledger.errors
+    assert "moved from 0.0 to 0.9 by knob-reso" in error
+    assert charged(adapter, "run_1") == ["run_1"]
+
+
+def test_the_layers_are_those_of_the_engine():
+    assert {param_id // transport.LAYER_STRIDE for param_id in engine_defaults()} == set(range(transport.LAYER_COUNT))
+
+
+def test_a_dead_knob_moved_to_what_the_engine_held_is_not_proved_for_its_take():
+    """It changed nothing, and neither would a right one have: the take is what it should be, its knob proved nothing."""
+    adapter, desk = rig(controls(knob_reso={"dead": True}), {RESO: 0.5})
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(RESO, 0.5)
+    end_of_take(adapter)
+    adapter.reset()
+    record(adapter, 60.0, "run_2")
+    results = [{"name": "run_1", "objective_score": 10}, {"name": "run_2", "objective_score": 10}]
+    assert adapter.ledger.charge(results, {}, {"run_1": "run_1", "run_2": "run_2"}.get) == 0
+    (not_proved,) = results[0]["ui_not_proved"]
+    assert "filter_resonance (32): knob-reso was moved while something sounded only" in not_proved and "ui_not_proved" not in results[1]
+    assert any("its control not proved" in line and "filter_resonance" in line for line in adapter.ledger.lines())
+
+
+def test_a_knob_moved_in_a_take_and_proved_later_is_proved_for_that_take():
+    adapter, desk = rig()
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(RESO, 0.5)
+    end_of_take(adapter)
+    adapter.reset()
+    adapter.set_param(RESO, 0.3)
+    adapter.flush_ui()
+    results = [{"name": "run_1", "objective_score": 10}]
+    adapter.ledger.charge(results, {}, {"run_1": "run_1"}.get)
+    assert adapter.ledger.errors == [] and "ui_not_proved" not in results[0]
 
 
 def test_a_knob_of_layer_b_that_sets_layer_a_too_fails():

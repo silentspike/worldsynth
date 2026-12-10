@@ -383,10 +383,10 @@ const STANDALONE_ONLY = [_][]const u8{ "set_inject_midi_at_ns", "set_inject_midi
 /// The fields of the standalone's server the plugin's window does without:
 /// the origins and the period of the standalone's own sockets and card, the
 /// input through the host's ports (audio_in), no device to fail
-/// (device_xruns), the MIDI map in the state (midi_map_path), and its own build
-/// (binary_written).
+/// (device_xruns), the MIDI map in the state (midi_map_path), its own build
+/// (binary_written), and the MIDI clock: the host's transport is it (clock).
 const STANDALONE_ONLY_FIELDS = [_][]const u8{
-    "allowed_origins", "audio_period_frames", "midi_map_path", "audio_in", "binary_written", "device_xruns",
+    "allowed_origins", "audio_period_frames", "midi_map_path", "audio_in", "binary_written", "device_xruns", "clock",
 };
 
 /// The fields `serve` sets, not `wire_engine`: this window's token, rate and

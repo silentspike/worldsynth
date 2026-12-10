@@ -80,8 +80,13 @@ class Window:
 
     def __init__(self, drawer_open):
         self.drawer_open = drawer_open
+        self.did = []
+
+    def init(self):
+        self.did.append("INIT")  # the sound, not the drawers
 
     def controls(self):
+        self.did.append("look")
         def entry(testid, params=(), kind="button", **more):
             return control(testid, list(params), kind, disabled=False, **more)
         inside = [entry("input-play-a", [380], "toggle", sets=[1], off=[0])] if self.drawer_open else []
@@ -100,6 +105,7 @@ def test_the_walk_is_the_same_with_a_drawer_left_open(made, monkeypatch, drawer_
     monkeypatch.setattr(made.time, "sleep", lambda seconds: None)
     window = Window(drawer_open)
     found = {entry["testid"]: entry["via"] for entry in made.walk(window, read=dict)}
+    assert window.did[:2] == ["INIT", "look"]  # what a sound left by a test before brings is no part of the window
     assert found["input-play-a"] == ["btn-header-input"]
     assert found["knob-cutoff"] == []
     assert not window.drawer_open

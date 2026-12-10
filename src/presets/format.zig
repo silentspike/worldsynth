@@ -91,6 +91,7 @@ pub const RAW_BLOCKS = [_]RawBlock{
     .{ .name = "lfo_draw", .base = param.LFO_DRAW_BASE, .count = param.LFO_DRAW_COUNT },
     .{ .name = "wt_user", .base = param.WT_USER_BASE, .count = param.WT_USER_KEYS * param.WT_USER_HARMONICS },
     .{ .name = "mod_rec", .base = param.MOD_REC_BASE, .count = 3 * param.MOD_REC_KNOTS },
+    .{ .name = "genome", .base = param.GENOME_BASE, .count = param.GENOME_COUNT },
 };
 comptime {
     // A raw block the engine adds without a name here would be lost in a preset.

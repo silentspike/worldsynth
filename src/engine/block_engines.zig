@@ -26,6 +26,8 @@ fn excite_physical_engine(engine: *physical_engine_mod.PhysicalEngine, amplitude
 /// (the string's delay line) takes it from the part's pitch ramp (#530).
 pub const PITCH_STEP: usize = 16;
 
+/// `out` holds the frames that are heard, up to a block of them: what is
+/// rendered beyond them would be missing from the next block.
 pub fn render_physical_block(
     engine: *physical_engine_mod.PhysicalEngine,
     frequency_hz: f32,
@@ -33,7 +35,7 @@ pub fn render_physical_block(
     note_started: bool,
     /// The color of the pluck's burst, phys_excite_color: 0 white, 1 1/k.
     color: f32,
-    out: *[BLOCK_SIZE]f32,
+    out: []f32,
 ) void {
     // The string's length before it is struck: the strike fills it.
     engine.set_frequency(if (pitch) |p| frequency_hz * p[@min(PITCH_STEP / 2, p.len - 1)] else frequency_hz);
@@ -53,9 +55,9 @@ pub fn render_physical_block(
     // every PITCH_STEP samples, at the middle of each step, instead of
     // jumping once a block (#530).
     var at: usize = 0;
-    while (at < BLOCK_SIZE) : (at += PITCH_STEP) {
+    while (at < out.len) : (at += PITCH_STEP) {
         engine.set_frequency(frequency_hz * ramp[@min(at + PITCH_STEP / 2, ramp.len - 1)]);
-        for (out[at..][0..PITCH_STEP]) |*v| v.* = engine.process_sample();
+        for (out[at..@min(at + PITCH_STEP, out.len)]) |*v| v.* = engine.process_sample();
     }
 }
 
@@ -63,12 +65,14 @@ pub fn render_formant_engine_block(
     engine: *formant_engine_mod.FormantEngine,
     frequency_hz: f32,
     pitch: ?[]const f32,
-    out: *[BLOCK_SIZE]f32,
+    note_started: bool,
+    out: []f32,
 ) void {
+    if (note_started) engine.start();
     engine.set_note(frequency_hz);
     engine.set_morph(.a, .e, 0.35);
     // Its exciter follows the part's pitch sample by sample (#530).
-    engine.process_block_ramp(out, pitch);
+    engine.process(out, pitch);
 }
 
 /// The spectral oscillator of a voice: the phase vocoder over the layer's
@@ -118,7 +122,7 @@ pub fn render_spectral_block(
     freeze_enabled: bool,
     blur_amount: f32,
     shift_semitones: f32,
-    out: *[BLOCK_SIZE]f32,
+    out: []f32,
 ) void {
     state.vocoder.render(&source, fill_live_source_frame, freeze_enabled, blur_amount, shift_semitones, out);
 }
