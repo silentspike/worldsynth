@@ -245,6 +245,7 @@
           aria-valuenow={band.gainDb}
           data-testid="handle-eq-band-{i + 1}"
           data-param-id="{GAIN_PARAM + i} {EQ_FREQ_PARAMS[i]} {EQ_Q_PARAMS[i]}" data-shown="{band.gainDb} {band.freq} {band.q}"
+          data-drag-unit={gainToY(1) - gainToY(0)}
           data-freq={band.freq}
           data-q={band.q}
           onpointerdown={(e) => onBandDown(i, e)}
