@@ -12,7 +12,8 @@ set -euo pipefail
 #   scripts/suites-on-appliance.sh start delay:4-CharactersDecay   one test of a suite again
 #                                                            (several: suite:TestA,TestB)
 #   scripts/suites-on-appliance.sh status                    what has finished, what is running
-#   scripts/suites-on-appliance.sh fetch DIR                 copy logs and summaries to DIR
+#   scripts/suites-on-appliance.sh fetch DIR [STALLS]        copy logs and summaries to DIR; STALLS: what watched the
+#                                                            window's machine (after --ui, see scripts/ui-lateness.py)
 #
 # With --ui each suite drives the UI instead (`audio_ears --via-ui --path
 # ui`). The UI window stays on the laptop, connected to the engine; the
@@ -39,13 +40,16 @@ case "${1:-}" in
     ssh -o BatchMode=yes "${HOST}" "mkdir -p ${ROOT}/synth ${ROOT}/bin && rm -rf ${ROOT}/out && mkdir -p ${ROOT}/out"
     # The Python side of the repository and the committed results; no
     # recordings, no build output, nothing of the UI or the engine source.
-    rsync -a --delete \
+    # What is a link out of the tree here (the baselines) arrives as files.
+    rsync -a --delete --copy-unsafe-links \
       --exclude=/.git/ --exclude=/zig-out/ --exclude=/.zig-cache/ --exclude=/zig-cache/ \
       --exclude=/ui/ --exclude=/src/ --exclude=/clap-sdk/ --exclude=/design/ --exclude=/designs/ \
       --exclude=/docs/ --exclude=/plan/ --exclude=/presets/ --exclude=/.claude/ --exclude=/.playwright-cli/ \
       --exclude=__pycache__/ --exclude='*.pyc' --exclude='*.png' --exclude='*.wav' --exclude='*.raw' \
       --exclude=/quality_results/wav/ --exclude=/quality_results/archive/ --exclude='/quality_results/*.html' \
       "${HERE}/" "${HOST}:${ROOT}/synth/"
+    # The table of the parameters: what the engine has to hold after INIT is read from it (audio_ears/core/engine_defaults.py).
+    (cd "${HERE}" && rsync -aR src/engine/param.zig "${HOST}:${ROOT}/synth/")
     ssh -o BatchMode=yes "${HOST}" "rsync -a --delete --exclude=/wav/ ${ROOT}/synth/quality_results/ ${ROOT}/quality_results.pristine/"
 
     # The suites reach the appliance through ssh in many places. On the
@@ -119,7 +123,8 @@ for entry in "$@"; do
     # Through the UI a suite records every test on all three paths and sets
     # the UI's controls for each: the filters took more than the 50 minutes
     # of the internal path (stopped at 137 of 177 on 2026-11-25).
-    timeout 10800 python3 -m audio_ears --suite "$s" ${only:+--groups "$only"} --via-ui --path ui < /dev/null > "$OUT/$tag-$MODE.log" 2>&1
+    # The window is not on this machine: whether it was late of itself is judged where its machine was watched (`fetch DIR STALLS`).
+    WORLDSYNTH_WINDOW_ELSEWHERE=1 timeout 10800 python3 -m audio_ears --suite "$s" ${only:+--groups "$only"} --via-ui --path ui < /dev/null > "$OUT/$tag-$MODE.log" 2>&1
   else
     timeout 3000 python3 -m audio_ears_appliance --suite "$s" ${only:+--groups "$only"} < /dev/null > "$OUT/$tag-$MODE.log" 2>&1
   fi
@@ -147,9 +152,13 @@ CHAIN
     mkdir -p "$2"
     rsync -a "${HOST}:${ROOT}/out/" "$2/"
     ls "$2" | wc -l
+    if grep -qas "WINDOW LATE" "$2"/*-ui.log; then
+      [[ -n "${3:-}" ]] || { echo "the window was late in a recording: give the stalls of its machine too (scripts/ui-lateness.py)" >&2; exit 2; }
+      python3 "${HERE}/scripts/ui-lateness.py" "$3" "$2"/*-ui.log
+    fi
     ;;
   *)
-    sed -n '4,16p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '4,17p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
