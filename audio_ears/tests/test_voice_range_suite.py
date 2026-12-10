@@ -595,6 +595,48 @@ def test_every_check_along_the_specification_holds_on_a_copy_through_the_loop():
         capture.load_ur22_segment = was
 
 
+def test_the_copy_through_the_loop_is_read_without_the_ringing_of_its_band_pass():
+    """15-PolyGlide read 14 cents off 2 ms after the strike through the loop, for an engine
+    right to 0.08 (the band-pass rang at the onset). Read with the correction from the
+    capture, the copy holds the capture's pitch; a loop that plays 0.2 % high still shows."""
+    from audio_ears.core.checks import UR22
+
+    shift = [1.0]
+
+    def loop_copy(name, sr=SR, calibration=None):
+        left, right, sr = capture.load_capture(capture.WAV_DIR / f"{name}.f32raw")
+        n = len(left)
+        at = np.arange(n) * shift[0]
+        noise = np.random.default_rng(1).standard_normal((2, n)) * 3e-5
+        gain = 10.0 ** (-0.5 / 20.0)
+        return (gain * np.interp(at, np.arange(n), left) + noise[0],
+                gain * np.interp(at, np.arange(n), right) + noise[1], sr)
+
+    name = "vr_polyglide_always"
+    course = lambda t: co.note_hz(72) * 2.0 ** (co.glide(t, 0.0, 7, vr.GLIDE_S, 0.0) / 12.0)
+    was = capture.load_ur22_segment
+    capture.load_ur22_segment = loop_copy
+    try:
+        with Recordings() as rec:
+            make_poly_glide(rec, None)
+            found = {}
+            for shift[0] in (1.0, 1.002):
+                takes = Takes(UR22, {})
+                mono, _ = takes.mono(name)
+                start = vr.capture_starts(takes, name)[1]
+                banded = co.pitch_against(*co.periods(mono, SR, (300.0, 1200.0)), SR, start, course, 0.002, 0.3)
+                read = co.pitch_against(*vr.periods(takes, name, mono, SR, 300.0, 1200.0), SR, start, course, 0.002, 0.3)
+                found[shift[0]] = (banded, read)
+    finally:
+        capture.load_ur22_segment = was
+    banded, read = found[1.0]
+    # Measured: through the band alone 2.05 cents, corrected 0.29.
+    assert abs(banded["worst_ct"]) > 1.5
+    assert abs(read["worst_ct"]) < 0.5
+    # The loop 0.2 % high (3.5 cents, and the glide 0.2 % early): the mean 6.4 cents off.
+    assert found[1.002][1]["mean_ct"] > 3.0
+
+
 class StandIn:
     """What run_checks needs of the adapter; it notes the controls set and the notes played."""
 

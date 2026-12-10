@@ -4,7 +4,8 @@ const builtin = @import("builtin");
 
 // ── LFO Audio-Rate (WP-037) ─────────────────────────────────────────
 // Preallocated pool of 32 LFOs with audio-rate capability (up to 20kHz).
-// Supports sine, saw, square, triangle, and sample-and-hold waveforms.
+// Supports sine, saw, square, triangle, sample-and-hold, its smooth
+// counterpart, steps and a drawn curve.
 // Phase accumulator uses f64 for sub-Hz precision. Zero heap allocation.
 
 pub const BLOCK_SIZE: u32 = 128;
@@ -16,8 +17,21 @@ pub const Waveform = enum(u3) {
     triangle,
     sample_and_hold,
     step_seq, // 16-step sequencer mode
-    custom, // user-drawn wavetable (256 points)
+    custom, // user-drawn wavetable (64 points)
+    /// Sample-and-hold's random values, the same ones in the same order, with
+    /// a smooth way from each to the next instead of a step (`smooth_at`).
+    smooth_random,
 };
+
+/// The waveform a parameter value stands for; what lies outside the list
+/// takes its nearest end.
+pub fn waveform_of(value: f64) Waveform {
+    const last: f64 = @typeInfo(Waveform).@"enum".fields.len - 1;
+    return @enumFromInt(@as(u3, @intFromFloat(@max(0.0, @min(last, value)))));
+}
+
+/// Under this the morph is off and the next waveform is not computed.
+const MORPH_FROM: f32 = 0.001;
 
 pub const SyncMode = enum(u1) { free, tempo_sync };
 pub const RetriggerMode = enum(u2) { free, sync, random };
@@ -47,6 +61,25 @@ inline fn u32_to_f32(val: u32) f32 {
 
 // ── LFO ─────────────────────────────────────────────────────────────
 
+/// Where the random values of the first LFO of the first layer start.
+const FIRST_SEED: u32 = 0x12345678;
+
+/// Where the random values of the LFO `idx` of the layer `layer` start: a
+/// place of its own for each, the same in every run, so that two LFOs at
+/// random move apart and a bounce comes out the same each time. The number
+/// goes through a mix that maps different ones to different ones (the
+/// finalizer of MurmurHash3): xorshift is linear, and from neighbouring seeds
+/// the first values come out close to each other.
+pub fn seed_of(layer: usize, idx: usize) u32 {
+    var h: u32 = @intCast(layer * MAX_LFOS + idx);
+    h ^= h >> 16;
+    h *%= 0x85EBCA6B;
+    h ^= h >> 13;
+    h *%= 0xC2B2AE35;
+    h ^= h >> 16;
+    return FIRST_SEED ^ h;
+}
+
 pub const MAX_STEPS: usize = 16;
 pub const CUSTOM_TABLE_SIZE: usize = 64;
 
@@ -66,7 +99,9 @@ pub const LFO = struct {
     fade_counter: u32 = 0, // current position in fade-in
     value: f32 = 0.0,
     sh_value: f32 = 0.0,
-    sh_state: u32 = 0x12345678,
+    sh_state: u32 = FIRST_SEED,
+    /// Where its random values start, at power-up and after a restart.
+    seed: u32 = FIRST_SEED,
     prev_phase: f64 = 0.0,
     active: bool = false,
 
@@ -88,21 +123,26 @@ pub const LFO = struct {
         self.fade_counter = start.fade_counter;
         self.value = start.value;
         self.sh_value = start.sh_value;
-        self.sh_state = start.sh_state;
+        self.sh_state = self.seed;
         self.step_prev_val = start.step_prev_val;
     }
 
-    /// Reset phase on note-on (for sync/random retrigger modes).
+    /// Reset phase on note-on (for sync/random retrigger modes). A random wave
+    /// draws as well: the note begins on a value of its own and goes on from
+    /// there. Drawn at the wrap only, notes that follow each other faster than
+    /// the LFO turns all had the same one, and the first of them 0.
     pub inline fn retrigger_note_on(self: *Self) void {
         switch (self.retrigger) {
             .sync => {
                 self.phase = @as(f64, self.phase_offset);
                 self.fade_counter = 0;
+                if (self.draws_random()) self.draw();
             },
             .random => {
                 self.sh_state = xorshift32(self.sh_state);
                 self.phase = @as(f64, @as(f32, @floatFromInt(self.sh_state & 0xFFFF)) / 65536.0);
                 self.fade_counter = 0;
+                if (self.draws_random()) self.draw();
             },
             .free => {},
         }
@@ -125,8 +165,40 @@ pub const LFO = struct {
             .saw => @as(f32, @floatCast(2.0 * ph - 1.0)),
             .square => if (ph < 0.5) @as(f32, 1.0) else @as(f32, -1.0),
             .triangle => @as(f32, @floatCast(4.0 * @abs(ph - 0.5) - 1.0)),
-            .sample_and_hold, .step_seq, .custom => 0.0, // handled separately (stateful)
+            // They need more than a phase: `process_sample` reads them itself.
+            .sample_and_hold, .step_seq, .custom, .smooth_random => 0.0,
         };
+    }
+
+    /// Whether a random value is drawn at each wrap: for the two random
+    /// waveforms, and for a square that morphs toward sample-and-hold. A
+    /// square without morph leaves the sequence alone, it also gives the
+    /// random retrigger its phases.
+    inline fn draws_random(self: *const Self) bool {
+        return switch (self.waveform) {
+            .sample_and_hold, .smooth_random => true,
+            .square => self.morph > MORPH_FROM,
+            else => false,
+        };
+    }
+
+    /// The next random value: what sample-and-hold holds until the next wrap.
+    inline fn draw(self: *Self) void {
+        self.sh_state = xorshift32(self.sh_state);
+        self.sh_value = u32_to_f32(self.sh_state);
+    }
+
+    /// The smooth random wave: from the value sample-and-hold holds in this
+    /// period to the one it draws at the wrap, which the seed already fixes,
+    /// so nothing more has to be stored. Weighted by 3p^2 - 2p^3: flat at
+    /// both ends, so that value and slope go through every wrap without a
+    /// step, and always between the two values, so never outside -1..1. Like
+    /// sample-and-hold it follows the phase itself: a phase offset counts
+    /// through the retrigger.
+    inline fn smooth_at(self: *const Self) f32 {
+        const p: f32 = @floatCast(self.phase);
+        const to = u32_to_f32(xorshift32(self.sh_state));
+        return self.sh_value + (to - self.sh_value) * (p * p * (3.0 - 2.0 * p));
     }
 
     pub inline fn process_sample(self: *Self, sample_rate: f32) f32 {
@@ -139,13 +211,12 @@ pub const LFO = struct {
         if (eff_phase >= 1.0) eff_phase -= 1.0;
 
         // Raw waveform value
+        if (self.phase < self.prev_phase and self.draws_random()) self.draw();
         var raw: f32 = undefined;
         if (self.waveform == .sample_and_hold) {
-            if (self.phase < self.prev_phase) {
-                self.sh_state = xorshift32(self.sh_state);
-                self.sh_value = u32_to_f32(self.sh_state);
-            }
             raw = self.sh_value;
+        } else if (self.waveform == .smooth_random) {
+            raw = self.smooth_at();
         } else if (self.waveform == .step_seq) {
             // Step sequencer: phase 0-1 maps to steps 0..step_count-1
             const count_f: f32 = @floatFromInt(@max(1, self.step_count));
@@ -173,8 +244,12 @@ pub const LFO = struct {
             raw = waveform_at(self.waveform, eff_phase);
         }
 
-        // Morph: blend with next waveform
-        if (self.morph > 0.001) {
+        // Morph: blend with the next waveform. Sine, triangle, saw, square
+        // and sample-and-hold follow each other; sample-and-hold, the steps
+        // and the drawn curve go to the sine. The smooth random wave goes to
+        // sample-and-hold, the same values in steps: its morph sets how
+        // hard they change.
+        if (self.morph > MORPH_FROM) {
             const next_wf: Waveform = switch (self.waveform) {
                 .sine => .triangle,
                 .triangle => .saw,
@@ -183,8 +258,14 @@ pub const LFO = struct {
                 .sample_and_hold => .sine,
                 .step_seq => .sine,
                 .custom => .sine,
+                .smooth_random => .sample_and_hold,
             };
-            const next_val = waveform_at(next_wf, eff_phase);
+            // Against the held value: a square that morphed toward
+            // sample-and-hold met a constant 0 and only became quieter.
+            const next_val = if (next_wf == .sample_and_hold)
+                self.sh_value
+            else
+                waveform_at(next_wf, eff_phase);
             raw = raw * (1.0 - self.morph) + next_val * self.morph;
         }
 
@@ -215,7 +296,7 @@ pub const LFO = struct {
     }
 
     /// Advance by `frames` samples without computing them, for a silent LFO.
-    /// Phase, fade-in position and the random sequence of sample-and-hold end
+    /// Phase, fade-in position and the sequence of random values end
     /// where process_n would leave them, so the LFO is in step when its depth
     /// is turned up.
     pub fn advance_silent(self: *Self, frames: usize, sample_rate: f32) void {
@@ -224,12 +305,10 @@ pub const LFO = struct {
         const wraps = @floor(total);
         self.prev_phase = self.phase;
         self.phase = total - wraps;
-        if (self.waveform == .sample_and_hold) {
-            var w: usize = @intFromFloat(@min(wraps, 1.0e6));
-            while (w > 0) : (w -= 1) {
-                self.sh_state = xorshift32(self.sh_state);
-                self.sh_value = u32_to_f32(self.sh_state);
-            }
+        if (self.draws_random()) {
+            // At most one a sample, as `step` draws them.
+            var w: usize = @intFromFloat(@min(wraps, @as(f64, @floatFromInt(frames))));
+            while (w > 0) : (w -= 1) self.draw();
         }
         if (self.fade_in_samples > 0 and self.fade_counter < self.fade_in_samples) {
             const left = self.fade_in_samples - self.fade_counter;
@@ -264,23 +343,36 @@ pub const LFOPool = struct {
     lfos: [MAX_LFOS]LFO,
     active_count: u32,
 
+    /// The pool of the first layer.
     pub fn init() Self {
-        return .{
+        return init_for(0);
+    }
+
+    /// The pool of a layer: each LFO with random values of its own.
+    pub fn init_for(layer: usize) Self {
+        var pool: Self = .{
             .lfos = [_]LFO{.{}} ** MAX_LFOS,
             .active_count = 0,
         };
+        for (&pool.lfos, 0..) |*lfo, idx| {
+            lfo.seed = seed_of(layer, idx);
+            lfo.sh_state = lfo.seed;
+        }
+        return pool;
     }
 
     /// Add an LFO to the pool. Returns slot index or null if full.
     pub fn add(self: *Self, rate: f32, waveform: Waveform, sync_mode: SyncMode) ?usize {
         for (&self.lfos, 0..) |*lfo, idx| {
             if (!lfo.active) {
+                const seed = lfo.seed;
                 lfo.* = .{
                     .rate = rate,
                     .waveform = waveform,
                     .sync_mode = sync_mode,
                     .active = true,
-                    .sh_state = 0x12345678 +% @as(u32, @intCast(idx)),
+                    .seed = seed,
+                    .sh_state = seed,
                 };
                 self.active_count += 1;
                 return idx;
@@ -873,13 +965,15 @@ test "LFO-A15: LFO pool configure and retrigger" {
 }
 
 test "advance_silent leaves the LFO where process_n would" {
-    inline for (.{ Waveform.sine, Waveform.sample_and_hold, Waveform.saw }) |wf| {
+    inline for (.{ Waveform.sine, Waveform.sample_and_hold, Waveform.saw, Waveform.smooth_random, Waveform.square }) |wf| {
         var rendered = LFO{};
         var skipped = LFO{};
         for ([_]*LFO{ &rendered, &skipped }) |l| {
             l.waveform = wf;
             l.rate = 7.3;
             l.depth = 0.0;
+            // The square morphs toward sample-and-hold and draws its values too.
+            if (wf == .square) l.morph = 0.5;
             l.set_fade_in(0.01, 48_000.0);
         }
         try std.testing.expect(skipped.is_silent());
@@ -892,6 +986,8 @@ test "advance_silent leaves the LFO where process_n would" {
         }
         try std.testing.expectApproxEqAbs(rendered.phase, skipped.phase, 1e-9);
         try std.testing.expectEqual(rendered.sh_state, skipped.sh_state);
+        try std.testing.expectEqual(rendered.sh_value, skipped.sh_value);
+        if (wf == .square) try std.testing.expect(rendered.sh_value != 0.0);
         try std.testing.expectEqual(rendered.fade_counter, skipped.fade_counter);
         // Depth turned up: both continue with the same values.
         rendered.depth = 1.0;
@@ -914,4 +1010,196 @@ test "LFO: unipolar runs from 0 to its depth, and is silent at depth 0 (#532)" {
         try std.testing.expectApproxEqAbs(depth, top, 1e-3);
         try std.testing.expectEqual(depth == 0.0, lfo.is_silent());
     }
+}
+
+test "smooth random: the values of sample-and-hold, in its order, reached at each wrap (WP-037)" {
+    // Same seed, same rate. Just after a wrap the smooth wave stands on the
+    // value sample-and-hold has just drawn, and before it, on the way
+    // there: at the middle of a period exactly between the two.
+    const sr: f32 = 1024.0;
+    var held = LFO{ .rate = 1.0, .waveform = .sample_and_hold, .active = true };
+    var smooth = LFO{ .rate = 1.0, .waveform = .smooth_random, .active = true };
+    var before: f32 = 0.0;
+    var middle: f32 = 0.0;
+    var loudest: f32 = 0.0;
+    for (1..64 * 1024 + 1) |n| {
+        const h = held.process_sample(sr);
+        const v = smooth.process_sample(sr);
+        switch (n % 1024) {
+            0 => {
+                try std.testing.expectEqual(h, v);
+                try std.testing.expectApproxEqAbs((before + h) * 0.5, middle, 1e-6);
+                before = h;
+                loudest = @max(loudest, @abs(v));
+            },
+            512 => middle = v,
+            else => {},
+        }
+    }
+    try std.testing.expect(loudest > 0.5);
+}
+
+test "smooth random: no step in its value or in its slope, never outside -1..1 (WP-037)" {
+    // From the curve: two values lie at most 2 apart, 3p^2 - 2p^3 climbs at
+    // most 1.5 and bends at most 6 a period. With h periods a sample that is
+    // 3 h from one sample to the next and 12 h^2 between two such steps,
+    // also across a wrap, where the curve is flat on both sides. Beside it
+    // the rounding in f32, u = half an ulp of 1 each time: the weight is off
+    // by at most 4.5 u (phase, square, bracket, product), the way between
+    // the two values by 1 u, its product by 1 u, all on a way of at most 2,
+    // and the sum by 1 u: 14 u a value, two of them in a step, four in the
+    // change of one.
+    const value_rounding: f64 = 14.0 * std.math.floatEps(f32) * 0.5;
+    for ([_]f32{ 0.5, 7.3, 100.0, 1000.0 }) |rate| for ([_]f32{ 44100.0, 48000.0, 96000.0 }) |sr| {
+        var lfo = LFO{ .rate = rate, .waveform = .smooth_random, .active = true };
+        const h = @as(f64, rate) / @as(f64, sr);
+        var last: f64 = lfo.process_sample(sr);
+        var last_step: f64 = 0.0;
+        var largest_step: f64 = 0.0;
+        var largest_bend: f64 = 0.0;
+        for (0..400_000) |_| {
+            const v: f64 = lfo.process_sample(sr);
+            try std.testing.expect(@abs(v) <= 1.0);
+            const now = v - last;
+            largest_step = @max(largest_step, @abs(now));
+            largest_bend = @max(largest_bend, @abs(now - last_step));
+            last = v;
+            last_step = now;
+        }
+        std.debug.print("[LFO] smooth random at {d} Hz, {d} Hz: largest step {d:.7} of {d:.7}, largest bend {d:.7} of {d:.7}\n", .{ rate, sr, largest_step, 3.0 * h + 2.0 * value_rounding, largest_bend, 12.0 * h * h + 4.0 * value_rounding });
+        // It moves at all: a value half the range away comes within any few periods.
+        try std.testing.expect(largest_step > 0.5 * h);
+        try std.testing.expect(largest_step <= 3.0 * h + 2.0 * value_rounding);
+        try std.testing.expect(largest_bend <= 12.0 * h * h + 4.0 * value_rounding);
+    };
+}
+
+test "smooth random: centred, and as wide as even random values with this curve between them are (WP-037)" {
+    // Even values in -1..1 have the variance 1/3. Between two independent
+    // ones, weighted 1 - s and s, the mean over a period of
+    // ((1 - s)^2 + s^2) / 3 with s = 3p^2 - 2p^3 is 26/105. Neighbouring
+    // periods share a value, so the variance of a mean over N periods is at
+    // most 3/N of one period's: 1/3 for the mean, 1/4 for the square, which
+    // lies in 0..1. The bounds are four standard deviations of that.
+    const periods: f64 = 100_000.0;
+    var lfo = LFO{ .rate = 1.0, .waveform = .smooth_random, .active = true };
+    var sum: f64 = 0.0;
+    var squares: f64 = 0.0;
+    const per_period = 32;
+    const n: usize = @as(usize, @intFromFloat(periods)) * per_period;
+    for (0..n) |_| {
+        const v: f64 = lfo.process_sample(per_period);
+        sum += v;
+        squares += v * v;
+    }
+    const count: f64 = @floatFromInt(n);
+    const mean = sum / count;
+    const power = squares / count;
+    std.debug.print("[LFO] smooth random over {d} periods: mean {d:.6}, power {d:.6} (26/105 = {d:.6})\n", .{ periods, mean, power, 26.0 / 105.0 });
+    try std.testing.expect(@abs(mean) < 4.0 * @sqrt(1.0 / periods));
+    try std.testing.expect(@abs(power - 26.0 / 105.0) < 4.0 * @sqrt(0.75 / periods));
+}
+
+test "smooth random: the same seed gives the same wave, restart too, another seed another one (WP-037)" {
+    var pool = LFOPool.init();
+    const a = pool.add(5.0, .smooth_random, .free).?;
+    const b = pool.add(5.0, .smooth_random, .free).?;
+    var again = LFO{ .rate = 5.0, .waveform = .smooth_random, .active = true, .sh_state = pool.lfos[a].sh_state };
+    var first: [4800]f32 = undefined;
+    var other: [4800]f32 = undefined;
+    var second: [4800]f32 = undefined;
+    pool.lfos[a].process_n(&first, 4800.0);
+    pool.lfos[b].process_n(&other, 4800.0);
+    // In periods of its own, as an audio device may ask for them.
+    var at: usize = 0;
+    while (at < second.len) {
+        const len = @min(37, second.len - at);
+        again.process_n(second[at..][0..len], 4800.0);
+        at += len;
+    }
+    try std.testing.expectEqualSlices(f32, &first, &second);
+    var apart: f32 = 0.0;
+    for (first, other) |x, y| apart = @max(apart, @abs(x - y));
+    try std.testing.expect(apart > 0.5);
+    // After a restart it starts at its own seed again.
+    pool.lfos[b].restart();
+    pool.lfos[b].process_n(&second, 4800.0);
+    try std.testing.expectEqualSlices(f32, &other, &second);
+    again.restart();
+    again.process_n(&second, 4800.0);
+    try std.testing.expectEqualSlices(f32, &first, &second);
+}
+
+test "morph toward sample-and-hold meets the held value, from the square and from smooth random (WP-037)" {
+    // At the end of the morph the wave is sample-and-hold, bit for bit. The
+    // square's met a constant 0.
+    const sr: f32 = 4800.0;
+    for ([_]Waveform{ .square, .smooth_random }) |wf| {
+        var held = LFO{ .rate = 10.0, .waveform = .sample_and_hold, .active = true };
+        var plain = LFO{ .rate = 10.0, .waveform = wf, .active = true };
+        var half = LFO{ .rate = 10.0, .waveform = wf, .active = true, .morph = 0.5 };
+        var whole = LFO{ .rate = 10.0, .waveform = wf, .active = true, .morph = 1.0 };
+        var loudest: f32 = 0.0;
+        for (0..48000) |_| {
+            const h = held.process_sample(sr);
+            const p = plain.process_sample(sr);
+            try std.testing.expectEqual(h, whole.process_sample(sr));
+            try std.testing.expectEqual(p * 0.5 + h * 0.5, half.process_sample(sr));
+            loudest = @max(loudest, @abs(h));
+        }
+        try std.testing.expect(loudest > 0.5);
+    }
+}
+
+test "morph toward sample-and-hold: turning it makes no step beyond the waves' own (WP-037)" {
+    // The morph goes from 0 to 1 and back in 4800 samples each. Two waves in
+    // -1..1 lie at most 2 apart, so a turn of m moves the mix by at most
+    // 2 m, beside what the two waves do themselves in that sample. Where the
+    // morph sets in, at 0.001, the mix moves by at most twice that.
+    const sr: f32 = 48000.0;
+    const turn: f32 = 1.0 / 4800.0;
+    for ([_]Waveform{ .square, .smooth_random }) |wf| {
+        var lfo = LFO{ .rate = 3.0, .waveform = wf, .active = true };
+        var plain = LFO{ .rate = 3.0, .waveform = wf, .active = true };
+        var last = lfo.process_sample(sr);
+        var last_plain = plain.process_sample(sr);
+        var last_held = lfo.sh_value;
+        var moved: f32 = 0.0;
+        for (1..96000) |n| {
+            const place = n % 9600;
+            lfo.morph = turn * @as(f32, @floatFromInt(if (place < 4800) place else 9600 - place));
+            const v = lfo.process_sample(sr);
+            const p = plain.process_sample(sr);
+            const own = @max(@abs(p - last_plain), @abs(lfo.sh_value - last_held));
+            const sets_in: f32 = if (lfo.morph <= MORPH_FROM + turn) 2.0 * (MORPH_FROM + turn) else 0.0;
+            try std.testing.expect(@abs(v - last) <= own + 2.0 * turn + sets_in + 1e-6);
+            moved = @max(moved, @abs(v - p));
+            last = v;
+            last_plain = p;
+            last_held = lfo.sh_value;
+        }
+        try std.testing.expect(moved > 0.5);
+    }
+}
+
+test "a waveform's number: every one its own, beyond the list the nearest end (WP-037)" {
+    for (0..8) |k| try std.testing.expectEqual(@as(Waveform, @enumFromInt(k)), waveform_of(@floatFromInt(k)));
+    try std.testing.expectEqual(Waveform.smooth_random, waveform_of(7.0));
+    try std.testing.expectEqual(Waveform.sample_and_hold, waveform_of(4.0));
+    try std.testing.expectEqual(Waveform.smooth_random, waveform_of(12.0));
+    try std.testing.expectEqual(Waveform.sine, waveform_of(-3.0));
+}
+
+test "a square without morph leaves the random values alone: the random retrigger keeps its phases (WP-037)" {
+    // The sequence is also what the random retrigger takes its phases from.
+    // Two squares with the same seed, one of which has run through 100
+    // periods, start the next note at the same phase.
+    var ran = LFO{ .rate = 10.0, .waveform = .square, .active = true, .retrigger = .random };
+    var fresh = ran;
+    for (0..48000) |_| _ = ran.process_sample(4800.0);
+    ran.advance_silent(4800, 4800.0);
+    ran.retrigger_note_on();
+    fresh.retrigger_note_on();
+    try std.testing.expectEqual(fresh.phase, ran.phase);
+    try std.testing.expect(fresh.phase != 0.0);
 }
