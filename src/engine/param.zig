@@ -624,7 +624,7 @@ pub fn is_choice(id: ParamID) bool {
     return switch (id) {
         // Whole, and yet more or less of something.
         .osc1_octave, .osc2_octave, .osc3_octave, .sub_octave => false,
-        .osc1_uni_count, .osc2_uni_count, .osc3_uni_count => false,
+        .osc1_uni_count, .osc2_uni_count, .osc3_uni_count, .voice_limit => false,
         .chord_interval_1, .chord_interval_2, .chord_interval_3, .chord_interval_4, .chord_interval_5 => false,
         .layer_key_low, .layer_key_high, .layer_vel_low, .layer_vel_high => false,
         .osc1_smp_root, .osc2_smp_root, .osc3_smp_root, .tuning_root, .tuning_ref_note => false,

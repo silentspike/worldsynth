@@ -225,3 +225,40 @@ test "voice limit: set at rest it is there for the first note" {
     run(eng, 1);
     try std.testing.expectEqual(@as(u8, 5), eng.voice_manager.note_limit[0]);
 }
+
+test "voice limit: a value beyond its range is held at 128, and a lowered limit clears what is too many at the next note" {
+    var out: [128]u8 = undefined;
+    const eng = try limited_engine(300.0);
+    defer destroy_test_engine(eng);
+    try std.testing.expectEqual(@as(u8, 128), eng.voice_manager.note_limit[0]);
+    for (0..100) |i| strike(eng, 0, @intCast(20 + i));
+    run(eng, 4);
+    try std.testing.expectEqual(@as(usize, 100), keys_of(eng, 0, &out).len);
+    set(eng, .voice_limit, 3.0);
+    run(eng, 4);
+    // Nothing is cut under the hands: the next note makes the room.
+    try std.testing.expectEqual(@as(usize, 100), keys_of(eng, 0, &out).len);
+    strike(eng, 0, 125);
+    try std.testing.expectEqualSlices(u8, &.{ 20, 119, 125 }, keys_of(eng, 0, &out));
+}
+
+test "voice limit: what rang in POLY rings out under a mono layer's note, whatever the limit" {
+    var out: [128]u8 = undefined;
+    const eng = try limited_engine(1.0);
+    defer destroy_test_engine(eng);
+    set(eng, .env_release, 8.0);
+    run(eng, 1);
+    strike(eng, 0, 60);
+    run(eng, 8);
+    let_go(eng, 0, 60);
+    run(eng, 8);
+    set(eng, .voice_mode, 1.0);
+    run(eng, 1);
+    strike(eng, 0, 67);
+    run(eng, 8);
+    try std.testing.expectEqualSlices(u8, &.{ 60, 67 }, keys_of(eng, 0, &out));
+    // And the mono voice goes on with the next key: one note more is none.
+    strike(eng, 0, 71);
+    run(eng, 8);
+    try std.testing.expectEqualSlices(u8, &.{ 60, 71 }, keys_of(eng, 0, &out));
+}

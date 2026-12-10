@@ -3126,6 +3126,7 @@ pub const Engine = struct {
             @intFromEnum(param.ParamID.osc2_uni_count),
             @intFromEnum(param.ParamID.osc3_uni_count),
             @intFromEnum(param.ParamID.voice_limit),
+            @intFromEnum(param.ParamID.voice_mode), // the limit is for POLY
             => REST_NOTE_START,
             // What was set in a layer while it was off reached nothing: a
             // block passes over a layer that does not run.
@@ -3340,7 +3341,9 @@ pub const Engine = struct {
         const sub_octave: u8 = @intFromFloat(std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.sub_octave)])), 0.0, 2.0));
         self.voice_manager.sub_divs[part.index] = @as(f32, @floatFromInt(@as(u32, 2) << @intCast(sub_octave)));
         const limit: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.voice_limit)]);
-        self.voice_manager.note_limit[part.index] = if (limit == limit) @intFromFloat(std.math.clamp(@round(limit), 0.0, 128.0)) else 0;
+        // A mono or legato layer has one voice: the limit is for POLY, and what rang there rings out.
+        const poly = mono_mod.mode_of(snap.values[@intFromEnum(param.ParamID.voice_mode)]) == .poly;
+        self.voice_manager.note_limit[part.index] = if (poly and limit == limit) @intFromFloat(std.math.clamp(@round(limit), 0.0, 128.0)) else 0;
         // Where the side voices of a unison start, by the same mode (#470).
         const phases = [_]param.ParamID{ .osc1_uni_phase, .osc2_uni_phase, .osc3_uni_phase };
         const counts = [_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count };

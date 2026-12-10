@@ -292,61 +292,72 @@ pub const VoiceManager = struct {
     /// come within the layer's limit: one, or more after the limit was
     /// lowered. Notes that fade already do not count. Returns how many.
     fn make_room(self: *VoiceManager, note: u7, layer: u2) u32 {
-        var told: u32 = 0;
-        while (true) {
-            var sounding: u32 = 0;
-            const at = self.next_to_go(note, layer, &sounding) orelse return told;
-            if (sounding < self.note_limit[layer]) return told;
-            const loc = voice.VoicePool.voice_loc(at);
-            self.pool.hot[loc.chunk].env_stage[loc.slot] = .choke;
-            told += 1;
+        // Those of the layer that sound, once: with a limit that was lowered
+        // under many notes each that goes is looked for among these alone.
+        var list: [voice.MAX_VOICES]voice.VoiceIndex = undefined;
+        var sounding: usize = 0;
+        for (&self.pool.hot, &self.pool.cold, 0..) |*hot, *cold, ci| {
+            for (0..voice.CHUNK_SIZE) |si| {
+                if (!hot.active[si] or cold.layer[si] != layer or hot.env_stage[si] == .choke) continue;
+                list[sounding] = @intCast(ci * voice.CHUNK_SIZE + si);
+                sounding += 1;
+            }
         }
+        var told: u32 = 0;
+        while (sounding >= self.note_limit[layer] and sounding > 0) : (told += 1) {
+            const which = self.next_to_go(note, list[0..sounding]);
+            const loc = voice.VoicePool.voice_loc(list[which]);
+            self.pool.hot[loc.chunk].env_stage[loc.slot] = .choke;
+            sounding -= 1;
+            // In order, as they were: of two that are equal the first goes.
+            std.mem.copyForwards(voice.VoiceIndex, list[which..sounding], list[which + 1 .. sounding + 1]);
+        }
+        return told;
     }
 
-    /// Which note of `layer` gives way to `note`, and how many of the layer sound:
+    /// Which of the notes in `list` gives way to `note`, its place there:
     /// a note let go before one that is held, the quietest of them (envelope
     /// times velocity: the least is missed); else the oldest that is held,
     /// but not the lowest of all, the new one among them, while there is
     /// another: the bass carries the chord. A note struck and let go between
     /// two blocks counts as held until it has sounded: it has no level yet,
     /// and would be the quietest before anyone heard it.
-    fn next_to_go(self: *const VoiceManager, note: u7, layer: u2, sounding: *u32) ?voice.VoiceIndex {
-        var quietest: ?voice.VoiceIndex = null;
+    fn next_to_go(self: *const VoiceManager, note: u7, list: []const voice.VoiceIndex) usize {
+        var quietest: ?usize = null;
         var level: f32 = 0.0;
-        var oldest: ?voice.VoiceIndex = null;
+        var oldest: ?usize = null;
         var oldest_age: u32 = 0;
-        var lowest: ?voice.VoiceIndex = null;
+        var lowest: ?usize = null;
         var lowest_note: u8 = note;
-        for (&self.pool.hot, &self.pool.cold, 0..) |*hot, *cold, ci| {
-            for (0..voice.CHUNK_SIZE) |si| {
-                if (!hot.active[si] or cold.layer[si] != layer or hot.env_stage[si] == .choke) continue;
-                sounding.* += 1;
-                var at: voice.VoiceIndex = @intCast(ci * voice.CHUNK_SIZE + si);
-                const unheard = if (self.heard) |h| h[at] != cold.age[si] else false;
-                if (hot.env_stage[si] == .release and !unheard) {
-                    const own = hot.env_value[si] * hot.amplitude[si];
-                    if (quietest == null or own < level) {
-                        quietest = at;
-                        level = own;
-                    }
-                    continue;
+        for (list, 0..) |v, i| {
+            const loc = voice.VoicePool.voice_loc(v);
+            const hot = &self.pool.hot[loc.chunk];
+            const cold = &self.pool.cold[loc.chunk];
+            const unheard = if (self.heard) |h| h[v] != cold.age[loc.slot] else false;
+            if (hot.env_stage[loc.slot] == .release and !unheard) {
+                const own = hot.env_value[loc.slot] * hot.amplitude[loc.slot];
+                if (quietest == null or own < level) {
+                    quietest = i;
+                    level = own;
                 }
-                if (cold.note[si] < lowest_note) {
-                    // It is the bass; the one that was competes with the rest.
-                    lowest_note = cold.note[si];
-                    const before = lowest;
-                    lowest = at;
-                    at = before orelse continue;
-                }
-                const loc = voice.VoicePool.voice_loc(at);
-                const age = self.pool.cold[loc.chunk].age[loc.slot];
-                if (oldest == null or age > oldest_age) {
-                    oldest = at;
-                    oldest_age = age;
-                }
+                continue;
+            }
+            var at = i;
+            if (cold.note[loc.slot] < lowest_note) {
+                // It is the bass; the one that was competes with the rest.
+                lowest_note = cold.note[loc.slot];
+                const before = lowest;
+                lowest = i;
+                at = before orelse continue;
+            }
+            const other = voice.VoicePool.voice_loc(list[at]);
+            const age = self.pool.cold[other.chunk].age[other.slot];
+            if (oldest == null or age > oldest_age) {
+                oldest = at;
+                oldest_age = age;
             }
         }
-        return quietest orelse oldest orelse lowest;
+        return quietest orelse oldest orelse lowest orelse 0;
     }
 
     /// A mono voice goes on with another note (engine/mono.zig): the same
