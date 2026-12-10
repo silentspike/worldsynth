@@ -1433,21 +1433,22 @@ pub const WsApp = struct {
         return writePresetOk(buf, "preset_deleted", name);
     }
 
-    /// `sample_file`: a file loaded or emptied is a step of the history
-    ///; every client hears of it from the pusher.
+    /// `sample_file`: a file loaded or emptied is a step of the history;
+    /// every client hears of it from the pusher.
     fn handleSampleFile(self: *WsApp, cmd: WsCommand, buf: []u8, from: ?*const anyopaque) usize {
         const l = self.sample_loader orelse return ws_samples.command(null, null, null, null, buf);
         const layer: usize = cmd.layer orelse 0;
         const osc: usize = cmd.osc orelse 0;
         self.files_loading.lock();
         defer self.files_loading.unlock();
-        const version = l.paths.version.load(.acquire);
         const before = l.paths.path_of(layer, osc);
         const len = ws_samples.command(l, cmd.layer, cmd.osc, cmd.path, buf);
-        if (l.paths.version.load(.acquire) == version) return len;
-        const after = l.paths.path_of(layer, osc);
-        if (!std.mem.eql(u8, before.text(), after.text()))
-            self.history.object(from, .sample, @intCast(layer), @intCast(osc), before.text(), after.text(), nowMs());
+        // What the command did, not what stands there by now: the host may
+        // have given the project another state meanwhile.
+        if (!std.mem.startsWith(u8, buf[0..len], "{\"ok\":true")) return len;
+        const after = ws_samples.wanted(cmd.path) orelse "";
+        if (!std.mem.eql(u8, before.text(), after))
+            self.history.object(from, .sample, @intCast(layer), @intCast(osc), before.text(), after, nowMs());
         return len;
     }
 

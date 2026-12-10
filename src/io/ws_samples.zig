@@ -93,12 +93,18 @@ pub const Pusher = struct {
     }
 };
 
+/// The file a `sample_file` names; null empties the oscillator.
+pub fn wanted(path: ?[]const u8) ?[]const u8 {
+    const p = path orelse return null;
+    return if (std.mem.eql(u8, p, "off")) null else p;
+}
+
 /// `sample_file`: the reply in `buf`.
 pub fn command(loader: ?Loader, layer_asked: ?u32, osc_asked: ?u32, path_asked: ?[]const u8, buf: []u8) usize {
     const l = loader orelse return write_error(buf, "sample_file: this engine has no sample engine");
     const layer: usize = layer_asked orelse 0;
     const osc: usize = osc_asked orelse return write_error(buf, "sample_file requires 'osc' (0 to 2)");
-    const path: ?[]const u8 = if (path_asked) |p| (if (std.mem.eql(u8, p, "off")) null else p) else null;
+    const path = wanted(path_asked);
     // Longer than a state keeps: it would sound now and be gone after a save.
     if (path) |p| if (p.len > sample_paths.PATH_MAX) return write_error(buf, "sample_file: the path is longer than 1024 bytes");
     const info = l.load(l.ctx, layer, osc, path) catch |err| return write_error(buf, switch (err) {
