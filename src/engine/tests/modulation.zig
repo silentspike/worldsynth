@@ -990,7 +990,7 @@ test "LFO random: a rate beyond its range plays as the end of the range, soundin
         for ([_]bool{ false, true }) |sounding| {
             eng.handle_midi_event(&[_]u8{ if (sounding) 0x90 else 0x80, 60, 100 });
             for (0..20) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
-            for (eng.parts[0].lfo_pool.lfos[0..2]) |*lfo| {
+            for (eng.part_at(0).lfo_pool.lfos[0..2]) |*lfo| {
                 try std.testing.expectApproxEqRel(@as(f32, @floatCast(case[1])), lfo.rate, 1e-6);
                 try std.testing.expect(lfo.phase >= 0.0 and lfo.phase < 1.0);
             }
