@@ -294,6 +294,10 @@ jobs:
       - name: Type check
         run: cd ui && pnpm run check
 
+      # Pure functions of the UI, by Node's own runner.
+      - name: Unit tests
+        run: cd ui && pnpm run test
+
       - name: Security audit
         run: cd ui && pnpm audit --prod
 
