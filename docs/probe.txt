@@ -1,0 +1,5 @@
+invented address: 10.99.88.77
+invented home: /home/janeprobe
+invented mail: jane.probe@mail.nosuchtld
+invented token: ghp_PROBEnotatoken000000000000000000000000
+invented key: -----BEGIN PROBE PRIVATE KEY-----
