@@ -3147,7 +3147,8 @@ pub const Engine = struct {
 
     /// Hand the parameter events of the audio thread to the published state,
     /// where the UI and the host read them. Never waits: while another
-    /// thread is writing they stay queued for the next call.
+    /// thread is writing they stay queued for the next call. Handed on as
+    /// they are: each was held within its range as it came in.
     pub fn publish_params(self: *Engine) void {
         for (&self.parts) |*part| self.publish_params_of(part);
     }

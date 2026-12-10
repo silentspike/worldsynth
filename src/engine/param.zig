@@ -1264,7 +1264,8 @@ pub const ParamState = struct {
 
     /// Every value of `from`'s latest snapshot, in one version: a reader sees
     /// the values before or after, never some of each (loading a state,
-    /// #537). Not for the audio thread.
+    /// #537). Not for the audio thread. Copied as they are: `from` took each
+    /// through `set_param`, which holds it within its range.
     pub fn replace_with(self: *ParamState, from: *ParamState) void {
         var taken: ParamSnapshot = undefined;
         from.copy_latest(&taken);
