@@ -120,6 +120,21 @@ fn frameOf(seconds: f64) usize {
     return @intFromFloat(@round(seconds * @as(f64, RATE)));
 }
 
+/// The tables of each layer built from its parameters before the first
+/// block: the user's wavetable and the genome. The engine's workers
+/// build them beside the audio thread, and a take runs faster than time:
+/// its first notes played the table that stood before, as far as the
+/// worker had come. A take is the same every time.
+fn buildTables(eng: *Engine) void {
+    var snap: param.ParamSnapshot = undefined;
+    for (0..param.LAYER_COUNT) |layer| {
+        eng.layer_state(layer).copy_latest(&snap);
+        const part = eng.part_at(layer);
+        _ = part.user_wavetable.build_if_changed(&snap);
+        _ = part.genome.buildNow(&snap);
+    }
+}
+
 /// The preset played: a new engine (from `allocator` in tests, pages
 /// otherwise), the score, the take.
 pub fn render(allocator: std.mem.Allocator, doc: *const format.Document, score: Score) !Take {
@@ -130,6 +145,7 @@ pub fn render(allocator: std.mem.Allocator, doc: *const format.Document, score: 
     eng.error_queue = &errors;
     format.apply(doc, eng.layer_states(), eng.layer_scene_managers());
     readTail(eng, doc.tail);
+    buildTables(eng);
 
     const frames = std.mem.alignForward(usize, frameOf(score.length_s), BLOCK);
     var take = Take{

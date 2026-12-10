@@ -59,6 +59,7 @@ const zero_pages = @import("../platform/zero_pages.zig");
 const wavetable_mod = @import("../dsp/engines/wavetable.zig");
 const optimal_transport = @import("optimal_transport.zig");
 const wavetable_builder = @import("wavetable_builder.zig");
+const genome_mod = @import("genome.zig");
 const fm_mod = @import("../dsp/engines/fm_engine.zig");
 pub const sample_paths_mod = @import("sample_paths.zig");
 const sample_slots = @import("sample_slots.zig");
@@ -1278,6 +1279,8 @@ pub const Part = struct {
     /// The user's wavetable: built off the audio thread from the key frames
     /// in the parameters, taken here at the start of a block.
     user_wavetable: wavetable_builder.UserWavetable = .{},
+    /// The genome of the genetic oscillator: its builder and tables.
+    genome: genome_mod.Genome = .{},
     /// The key frames last handed to the builder, and the version of the
     /// parameters they were read from.
     wt_user_asked: wavetable_builder.Source = .{},
@@ -1722,11 +1725,16 @@ pub const Engine = struct {
         self.init_state(sample_rate);
         self.wt_factory = try shared_wavetables.factory();
         for (&self.parts) |*part| part.wt_engine = self.wt_factory.?;
+        const genome_default = try genome_mod.shared.defaultTable();
+        for (&self.parts) |*part| part.genome.init(genome_default);
         if (builtin.is_test) {
             self.leak_canary = try allocator.create(u8);
         } else {
             // Without the worker the factory table stays the only one.
-            for (&self.parts) |*part| part.user_wavetable.start_worker() catch {};
+            for (&self.parts) |*part| {
+                part.user_wavetable.start_worker() catch {};
+                part.genome.wavetable.start_worker() catch {};
+            }
         }
         return self;
     }
@@ -2472,7 +2480,10 @@ pub const Engine = struct {
         // WP-193: Scene-Worker MUSS vor Engine-Destroy gestoppt werden.
         // Andernfalls dangling pointer auf engine.param_state im Worker-Thread.
         self.stop_scene_workers();
-        for (&self.parts) |*each| each.user_wavetable.stop_worker();
+        for (&self.parts) |*each| {
+            each.user_wavetable.stop_worker();
+            each.genome.wavetable.stop_worker();
+        }
         if (builtin.is_test) {
             if (self.leak_canary) |canary| allocator.destroy(canary);
         }
@@ -3361,22 +3372,14 @@ pub const Engine = struct {
         const user = part.user_wavetable.published.load(.acquire);
         const wants_user = snap.values[@intFromEnum(param.ParamID.wt_table)] >= 0.5;
         const wanted: *const wavetable_mod.WavetableEngine = if (wants_user and user != null) user.? else (self.wt_factory orelse part.wt_engine);
-        if (wanted != part.wt_engine) {
-            if (part.had_voice) {
-                part.wt_before = part.wt_engine;
-                part.wt_swap = 0.0;
-            } else {
-                part.wt_swap = 1.0;
-            }
-            part.wt_engine = wanted;
-        } else if (!part.had_voice) {
-            // Nothing sounds: nothing is being blended.
-            part.wt_swap = 1.0;
-        }
+        // The genome's table too: both share the one blend.
+        part.genome.ask(snap);
+        genome_mod.choose(&part.wt_engine, &part.wt_before, &part.genome.now, &part.genome.before, wanted, part.genome.wanted(), part.had_voice, &part.wt_swap);
         // For the builder: what is read here, so that it writes elsewhere.
         part.user_wavetable.reading.store(part.wt_engine, .release);
         part.user_wavetable.reading_before.store(if (part.wt_swap < 1.0) part.wt_before else null, .release);
         _ = part.user_wavetable.blocks.fetchAdd(1, .monotonic);
+        part.genome.reading(part.wt_swap);
     }
 
     /// Take the chord from its parameters. Switched off, the notes it added
@@ -4374,7 +4377,8 @@ pub const Engine = struct {
         // OSC 1 parameters (aligned with UI paramBase(0) = 10)
         const wave_val: f32 = engines[0];
         const osc1_is_fm: bool = matches_engine_value(wave_val, FM_ENGINE_PARAM_VALUE);
-        const osc1_is_wt: bool = matches_engine_value(wave_val, WT_ENGINE_PARAM_VALUE);
+        // The genetic oscillator reads its genome's table the wavetable's way.
+        const osc1_is_wt: bool = matches_engine_value(wave_val, WT_ENGINE_PARAM_VALUE) or matches_engine_value(wave_val, GENETIC_ENGINE_PARAM_VALUE);
         const osc1_is_granular: bool = matches_engine_value(wave_val, GRANULAR_ENGINE_PARAM_VALUE);
         const osc1_is_spectral: bool = matches_engine_value(wave_val, SPECTRAL_ENGINE_PARAM_VALUE);
         const osc1_is_physical: bool = matches_engine_value(wave_val, PHYSICAL_ENGINE_PARAM_VALUE);
@@ -4406,7 +4410,8 @@ pub const Engine = struct {
         // OSC 2 parameters (aligned with UI paramBase(1) = 15)
         const osc2_wave_val: f32 = engines[1];
         const osc2_is_fm: bool = matches_engine_value(osc2_wave_val, FM_ENGINE_PARAM_VALUE);
-        const osc2_is_wt: bool = matches_engine_value(osc2_wave_val, WT_ENGINE_PARAM_VALUE);
+        // The genetic oscillator reads its genome's table the wavetable's way.
+        const osc2_is_wt: bool = matches_engine_value(osc2_wave_val, WT_ENGINE_PARAM_VALUE) or matches_engine_value(osc2_wave_val, GENETIC_ENGINE_PARAM_VALUE);
         const osc2_is_granular: bool = matches_engine_value(osc2_wave_val, GRANULAR_ENGINE_PARAM_VALUE);
         const osc2_is_spectral: bool = matches_engine_value(osc2_wave_val, SPECTRAL_ENGINE_PARAM_VALUE);
         const osc2_is_physical: bool = matches_engine_value(osc2_wave_val, PHYSICAL_ENGINE_PARAM_VALUE);
@@ -4427,7 +4432,8 @@ pub const Engine = struct {
         // OSC 3 parameters (aligned with UI paramBase(2) = 20)
         const osc3_wave_val: f32 = engines[2];
         const osc3_is_fm: bool = matches_engine_value(osc3_wave_val, FM_ENGINE_PARAM_VALUE);
-        const osc3_is_wt: bool = matches_engine_value(osc3_wave_val, WT_ENGINE_PARAM_VALUE);
+        // The genetic oscillator reads its genome's table the wavetable's way.
+        const osc3_is_wt: bool = matches_engine_value(osc3_wave_val, WT_ENGINE_PARAM_VALUE) or matches_engine_value(osc3_wave_val, GENETIC_ENGINE_PARAM_VALUE);
         const osc3_is_granular: bool = matches_engine_value(osc3_wave_val, GRANULAR_ENGINE_PARAM_VALUE);
         const osc3_is_spectral: bool = matches_engine_value(osc3_wave_val, SPECTRAL_ENGINE_PARAM_VALUE);
         const osc3_is_physical: bool = matches_engine_value(osc3_wave_val, PHYSICAL_ENGINE_PARAM_VALUE);
@@ -4635,9 +4641,9 @@ pub const Engine = struct {
         // glide (see WARP_AMOUNT_PARAMS).
         const warp_mode_params = WARP_MODE_PARAMS;
         const warp_bypass = [voice.OSC_COUNT]bool{
-            osc1_is_granular or osc1_is_spectral or osc1_is_physical or osc1_is_sample or osc1_is_pd or osc1_is_formant_engine or osc1_is_neural or osc1_is_genetic,
-            osc2_is_granular or osc2_is_spectral or osc2_is_physical or osc2_is_sample or osc2_is_pd or osc2_is_formant_engine or osc2_is_neural or osc2_is_genetic,
-            osc3_is_granular or osc3_is_spectral or osc3_is_physical or osc3_is_sample or osc3_is_pd or osc3_is_formant_engine or osc3_is_neural or osc3_is_genetic,
+            osc1_is_granular or osc1_is_spectral or osc1_is_physical or osc1_is_sample or osc1_is_pd or osc1_is_formant_engine or osc1_is_neural,
+            osc2_is_granular or osc2_is_spectral or osc2_is_physical or osc2_is_sample or osc2_is_pd or osc2_is_formant_engine or osc2_is_neural,
+            osc3_is_granular or osc3_is_spectral or osc3_is_physical or osc3_is_sample or osc3_is_pd or osc3_is_formant_engine or osc3_is_neural,
         };
         var block_warp_slots: [voice.OSC_COUNT][voice.WARP_SLOT_COUNT]voice.WarpSlotState = undefined;
         var any_warp = false;
@@ -4956,6 +4962,18 @@ pub const Engine = struct {
         const osc3_is_formant_engine = pb.osc3_is_formant_engine;
         const osc3_is_neural = pb.osc3_is_neural;
         const osc3_is_genetic = pb.osc3_is_genetic;
+        // The table each oscillator reads, chosen once a block: a
+        // genetic one its genome's, the others the wavetable's.
+        const wt_now = [voice.OSC_COUNT]*const wavetable_mod.WavetableEngine{
+            if (osc1_is_genetic) part.genome.now else part.wt_engine,
+            if (osc2_is_genetic) part.genome.now else part.wt_engine,
+            if (osc3_is_genetic) part.genome.now else part.wt_engine,
+        };
+        const wt_was = [voice.OSC_COUNT]?*const wavetable_mod.WavetableEngine{
+            if (osc1_is_genetic) part.genome.before else part.wt_before,
+            if (osc2_is_genetic) part.genome.before else part.wt_before,
+            if (osc3_is_genetic) part.genome.before else part.wt_before,
+        };
         const osc3_is_dedicated_engine = pb.osc3_is_dedicated_engine;
         const osc3_wave = pb.osc3_wave;
         const osc3_level = pb.osc3_level;
@@ -5182,7 +5200,7 @@ pub const Engine = struct {
                     osc1_is_sample or osc2_is_sample or osc3_is_sample or // #530: the sample engine reads its block per voice
                     any_formant_engine or // WP-191: Formant engine has oscillator/filter state
                     any_neural or // WP-191: Neural uses explicit silence/model policy, not VA fallback
-                    any_genetic or // WP-191: Genetic is not an audio oscillator on current main
+                    any_genetic or // the genome's table, read the wavetable's way (also any_wt)
                     any_pd or // Phase Distortion is rendered from warped phase in the voice loop
                     any_fm or // WP-184: FM needs per-sample for operator feedback
                     any_warp;
@@ -5248,7 +5266,7 @@ pub const Engine = struct {
                     // at any rate), so they never take the oversampled path.
                     const osc1_takes_os = !(osc1_is_fm or osc1_is_granular or osc1_is_spectral or
                         osc1_is_physical or osc1_is_sample or osc1_is_formant_engine or osc1_is_neural or
-                        osc1_is_genetic or osc1_is_noise);
+                        osc1_is_noise);
                     // Ring and cross modulation hear oscillator 1 warped, as at Eco,
                     // also while the mix takes it unwarped for the oversampled pass.
                     const osc1_modulates = osc2_ring or osc3_ring or any_xmod;
@@ -5267,9 +5285,9 @@ pub const Engine = struct {
                     }
 
                     // WP-184: No unison for FM (3 ops × 16 subvoices too expensive)
-                    const uni1_n = if (osc1_is_fm or osc1_is_granular or osc1_is_spectral or osc1_is_physical or osc1_is_sample or osc1_is_formant_engine or osc1_is_neural or osc1_is_genetic) @as(usize, 1) else uni1.voice_count();
-                    const uni2_n = if (osc2_is_fm or osc2_is_granular or osc2_is_spectral or osc2_is_physical or osc2_is_sample or osc2_is_formant_engine or osc2_is_neural or osc2_is_genetic) @as(usize, 1) else uni2.voice_count();
-                    const uni3_n = if (osc3_is_fm or osc3_is_granular or osc3_is_spectral or osc3_is_physical or osc3_is_sample or osc3_is_formant_engine or osc3_is_neural or osc3_is_genetic) @as(usize, 1) else uni3.voice_count();
+                    const uni1_n = if (osc1_is_fm or osc1_is_granular or osc1_is_spectral or osc1_is_physical or osc1_is_sample or osc1_is_formant_engine or osc1_is_neural) @as(usize, 1) else uni1.voice_count();
+                    const uni2_n = if (osc2_is_fm or osc2_is_granular or osc2_is_spectral or osc2_is_physical or osc2_is_sample or osc2_is_formant_engine or osc2_is_neural) @as(usize, 1) else uni2.voice_count();
+                    const uni3_n = if (osc3_is_fm or osc3_is_granular or osc3_is_spectral or osc3_is_physical or osc3_is_sample or osc3_is_formant_engine or osc3_is_neural) @as(usize, 1) else uni3.voice_count();
 
                     // #530: a warped saw, square, triangle or sine of the basic
                     // oscillator (fold, clip, bend, PWM, mirror, phase
@@ -5305,9 +5323,9 @@ pub const Engine = struct {
                     const edge_ramp = if (pb.warp_moving) &pb.warp_ramp else null;
                     const edge_ahead = if (pb.warp_moving) &pb.warp_ahead else null;
                     const osc2_basic = !(osc2_is_fm or osc2_is_granular or osc2_is_spectral or osc2_is_physical or osc2_is_sample or
-                        osc2_is_formant_engine or osc2_is_neural or osc2_is_genetic or osc2_is_noise) and osc2_level > 0.001;
+                        osc2_is_formant_engine or osc2_is_neural or osc2_is_noise) and osc2_level > 0.001;
                     const osc3_basic = !(osc3_is_fm or osc3_is_granular or osc3_is_spectral or osc3_is_physical or osc3_is_sample or
-                        osc3_is_formant_engine or osc3_is_neural or osc3_is_genetic or osc3_is_noise) and osc3_level > 0.001;
+                        osc3_is_formant_engine or osc3_is_neural or osc3_is_noise) and osc3_level > 0.001;
                     const edge_block1 = warp_edges.WarpEdges.Block{
                         .wave = wave,
                         .slots = osc1_warp_slots,
@@ -5512,9 +5530,10 @@ pub const Engine = struct {
                                 s1 = formant_engine_buf1[i];
                                 osc1_l = s1 * osc1_level * osc1_pan_l;
                                 osc1_r = s1 * osc1_level * osc1_pan_r;
-                            } else if (osc1_is_neural or osc1_is_genetic) {
-                                // Neural without a real model and Genetic on current main must not
-                                // fall through to VA and create fake Audio-Ears signal evidence.
+                            } else if (osc1_is_neural) {
+                                // Neural without a real model must not fall through to VA and
+                                // create fake Audio-Ears signal evidence. Genetic reads
+                                // its genome's table the wavetable's way.
                                 s1 = 0.0;
                                 osc1_l = 0.0;
                                 osc1_r = 0.0;
@@ -5538,10 +5557,10 @@ pub const Engine = struct {
                                         mip1,
                                         wp1,
                                         effective_phase_inc,
-                                        part.wt_engine,
+                                        wt_now[0],
                                         wt_frame_pos,
                                         wt_along,
-                                        part.wt_before,
+                                        wt_was[0],
                                         wt_swap,
                                     );
                                     // #545: on the oversampled path the mix takes oscillator 1
@@ -5582,10 +5601,10 @@ pub const Engine = struct {
                                         mip1,
                                         wp0,
                                         effective_phase_inc,
-                                        part.wt_engine,
+                                        wt_now[0],
                                         wt_frame_pos,
                                         wt_along,
-                                        part.wt_before,
+                                        wt_was[0],
                                         wt_swap,
                                     );
                                     s1_center = if (needs_os) center_raw else apply_wave_warp_slots(osc1_warp_slots, center_raw);
@@ -5625,10 +5644,10 @@ pub const Engine = struct {
                                             ub1.mip[u],
                                             wp,
                                             sub_inc,
-                                            part.wt_engine,
+                                            wt_now[0],
                                             subvoice_frame,
                                             wt_along,
-                                            part.wt_before,
+                                            wt_was[0],
                                             wt_swap,
                                         );
                                         var sub_s = if (needs_os) sub_raw else apply_wave_warp_slots(osc1_warp_slots, sub_raw);
@@ -5700,7 +5719,7 @@ pub const Engine = struct {
                                 s2 = sample_buf[1][i];
                             } else if (osc2_is_formant_engine and osc2_level > 0.001) {
                                 s2 = formant_engine_buf2[i];
-                            } else if ((osc2_is_neural or osc2_is_genetic) and osc2_level > 0.001) {
+                            } else if (osc2_is_neural and osc2_level > 0.001) {
                                 s2 = 0.0;
                             } else if (osc2_is_noise and osc2_level > 0.001) {
                                 s2 = apply_wave_warp_slots(osc2_warp_slots, noise_buf2[i]);
@@ -5721,10 +5740,10 @@ pub const Engine = struct {
                                         mip2,
                                         apply_phase_warp_slots(osc2_warp_slots, p2),
                                         osc2_phase_inc,
-                                        part.wt_engine,
+                                        wt_now[1],
                                         wt_frame_pos,
                                         wt_along,
-                                        part.wt_before,
+                                        wt_was[1],
                                         wt_swap,
                                     );
                                     const pre_warped = apply_wave_warp_slots(osc2_warp_slots, pre_val);
@@ -5737,10 +5756,10 @@ pub const Engine = struct {
                                         mip2,
                                         apply_phase_warp_slots(osc2_warp_slots, p2),
                                         osc2_phase_inc,
-                                        part.wt_engine,
+                                        wt_now[1],
                                         wt_frame_pos,
                                         wt_along,
-                                        part.wt_before,
+                                        wt_was[1],
                                         wt_swap,
                                     );
                                     const post_warped = apply_wave_warp_slots(osc2_warp_slots, post_val);
@@ -5768,10 +5787,10 @@ pub const Engine = struct {
                                         mip2,
                                         apply_phase_warp_slots(osc2_warp_slots, osc2_lookup),
                                         osc2_phase_inc,
-                                        part.wt_engine,
+                                        wt_now[1],
                                         wt_frame_pos,
                                         wt_along,
-                                        part.wt_before,
+                                        wt_was[1],
                                         wt_swap,
                                     );
                                     s2_center += cold.blep_state2[si].read();
@@ -5831,10 +5850,10 @@ pub const Engine = struct {
                                             }
                                             if (osc2_sync and wrapped) {
                                                 const frame_u = std.math.clamp(wt_frame_pos + uv.table_offset, 0.0, 1.0);
-                                                const pre = apply_wave_warp_slots(osc2_warp_slots, read_voice_sample(osc2_is_wt, osc2_is_pd, osc2_wave, ub2.mip[u], apply_phase_warp_slots(osc2_warp_slots, sub_p), sub_inc, part.wt_engine, frame_u, wt_along, part.wt_before, wt_swap));
+                                                const pre = apply_wave_warp_slots(osc2_warp_slots, read_voice_sample(osc2_is_wt, osc2_is_pd, osc2_wave, ub2.mip[u], apply_phase_warp_slots(osc2_warp_slots, sub_p), sub_inc, wt_now[1], frame_u, wt_along, wt_was[1], wt_swap));
                                                 const reset = unison_sync.table_reset(if (osc1_is_wt) @as(f32, @floatCast(cold.wt_phase1[si])) else p1, effective_phase_inc, sub_inc);
                                                 sub_p = reset.phase;
-                                                const post = apply_wave_warp_slots(osc2_warp_slots, read_voice_sample(osc2_is_wt, osc2_is_pd, osc2_wave, ub2.mip[u], apply_phase_warp_slots(osc2_warp_slots, sub_p), sub_inc, part.wt_engine, frame_u, wt_along, part.wt_before, wt_swap));
+                                                const post = apply_wave_warp_slots(osc2_warp_slots, read_voice_sample(osc2_is_wt, osc2_is_pd, osc2_wave, ub2.mip[u], apply_phase_warp_slots(osc2_warp_slots, sub_p), sub_inc, wt_now[1], frame_u, wt_along, wt_was[1], wt_swap));
                                                 unison_sync.table_step(&self.side_blep[voice_idx][0], reset.frac, pre, post, uv.gain);
                                             }
                                             const sub_lookup = if (xmod2_mode == .pm) blk2: {
@@ -5849,10 +5868,10 @@ pub const Engine = struct {
                                                 ub2.mip[u],
                                                 apply_phase_warp_slots(osc2_warp_slots, sub_lookup),
                                                 sub_inc,
-                                                part.wt_engine,
+                                                wt_now[1],
                                                 subvoice_frame,
                                                 wt_along,
-                                                part.wt_before,
+                                                wt_was[1],
                                                 wt_swap,
                                             );
                                             sub_s = apply_wave_warp_slots(osc2_warp_slots, sub_s);
@@ -5891,7 +5910,7 @@ pub const Engine = struct {
                                 s3 = sample_buf[2][i];
                             } else if (osc3_is_formant_engine and osc3_level > 0.001) {
                                 s3 = formant_engine_buf3[i];
-                            } else if ((osc3_is_neural or osc3_is_genetic) and osc3_level > 0.001) {
+                            } else if (osc3_is_neural and osc3_level > 0.001) {
                                 s3 = 0.0;
                             } else if (osc3_is_noise and osc3_level > 0.001) {
                                 s3 = apply_wave_warp_slots(osc3_warp_slots, noise_buf3[i]);
@@ -5911,10 +5930,10 @@ pub const Engine = struct {
                                         mip3,
                                         apply_phase_warp_slots(osc3_warp_slots, p3),
                                         osc3_phase_inc,
-                                        part.wt_engine,
+                                        wt_now[2],
                                         wt_frame_pos,
                                         wt_along,
-                                        part.wt_before,
+                                        wt_was[2],
                                         wt_swap,
                                     );
                                     const pre3_warped = apply_wave_warp_slots(osc3_warp_slots, pre3);
@@ -5927,10 +5946,10 @@ pub const Engine = struct {
                                         mip3,
                                         apply_phase_warp_slots(osc3_warp_slots, p3),
                                         osc3_phase_inc,
-                                        part.wt_engine,
+                                        wt_now[2],
                                         wt_frame_pos,
                                         wt_along,
-                                        part.wt_before,
+                                        wt_was[2],
                                         wt_swap,
                                     );
                                     const post3_warped = apply_wave_warp_slots(osc3_warp_slots, post3);
@@ -5958,10 +5977,10 @@ pub const Engine = struct {
                                         mip3,
                                         apply_phase_warp_slots(osc3_warp_slots, osc3_lookup),
                                         osc3_phase_inc,
-                                        part.wt_engine,
+                                        wt_now[2],
                                         wt_frame_pos,
                                         wt_along,
-                                        part.wt_before,
+                                        wt_was[2],
                                         wt_swap,
                                     );
                                     s3_center += cold.blep_state3[si].read();
@@ -6018,10 +6037,10 @@ pub const Engine = struct {
                                             }
                                             if (osc3_sync and wrapped) {
                                                 const frame_u = std.math.clamp(wt_frame_pos + uv.table_offset, 0.0, 1.0);
-                                                const pre = apply_wave_warp_slots(osc3_warp_slots, read_voice_sample(osc3_is_wt, osc3_is_pd, osc3_wave, ub3.mip[u], apply_phase_warp_slots(osc3_warp_slots, sub_p), sub_inc, part.wt_engine, frame_u, wt_along, part.wt_before, wt_swap));
+                                                const pre = apply_wave_warp_slots(osc3_warp_slots, read_voice_sample(osc3_is_wt, osc3_is_pd, osc3_wave, ub3.mip[u], apply_phase_warp_slots(osc3_warp_slots, sub_p), sub_inc, wt_now[2], frame_u, wt_along, wt_was[2], wt_swap));
                                                 const reset = unison_sync.table_reset(if (osc1_is_wt) @as(f32, @floatCast(cold.wt_phase1[si])) else p1, effective_phase_inc, sub_inc);
                                                 sub_p = reset.phase;
-                                                const post = apply_wave_warp_slots(osc3_warp_slots, read_voice_sample(osc3_is_wt, osc3_is_pd, osc3_wave, ub3.mip[u], apply_phase_warp_slots(osc3_warp_slots, sub_p), sub_inc, part.wt_engine, frame_u, wt_along, part.wt_before, wt_swap));
+                                                const post = apply_wave_warp_slots(osc3_warp_slots, read_voice_sample(osc3_is_wt, osc3_is_pd, osc3_wave, ub3.mip[u], apply_phase_warp_slots(osc3_warp_slots, sub_p), sub_inc, wt_now[2], frame_u, wt_along, wt_was[2], wt_swap));
                                                 unison_sync.table_step(&self.side_blep[voice_idx][1], reset.frac, pre, post, uv.gain);
                                             }
                                             const sub_lookup = if (xmod3_mode == .pm) blk3: {
@@ -6036,10 +6055,10 @@ pub const Engine = struct {
                                                 ub3.mip[u],
                                                 apply_phase_warp_slots(osc3_warp_slots, sub_lookup),
                                                 sub_inc,
-                                                part.wt_engine,
+                                                wt_now[2],
                                                 subvoice_frame,
                                                 wt_along,
-                                                part.wt_before,
+                                                wt_was[2],
                                                 wt_swap,
                                             );
                                             sub_s = apply_wave_warp_slots(osc3_warp_slots, sub_s);
