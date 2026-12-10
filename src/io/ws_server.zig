@@ -902,12 +902,12 @@ pub const WsApp = struct {
     pub fn removeClient(self: *WsApp, conn: *Conn) void {
         self.mutex.lock();
         defer self.mutex.unlock();
+        // What it had open in the history is a step, also when a send that failed has taken it off the list before.
+        self.history.forget(conn);
         for (&self.clients) |*slot| {
             if (slot.conn == conn) {
                 slot.leave();
                 _ = self.client_count.fetchSub(1, .release);
-                // What it had open in the history is a step (#535).
-                self.history.forget(conn);
                 log.info("client disconnected ({d} remaining)", .{self.client_count.load(.acquire)});
                 return;
             }
@@ -3892,6 +3892,47 @@ test "undo and redo through the commands: a value, a gesture of two values, an M
     var msg: [1024]u8 = undefined;
     const n = undo_mod.format_status(app.history.status(), &msg);
     try std.testing.expect(std.mem.startsWith(u8, msg[0..n], "{\"type\":\"undo_state\",\"undo\":5,\"redo\":0,\"next_undo\":{\"kind\":\"init\",\"label\":\"INIT\""));
+}
+
+test "a client dropped for a send that failed leaves no gesture open in the history" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const state = try allocator.create(ParamState);
+    defer allocator.destroy(state);
+    state.* = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(0);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(state, &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    app.history = undo_mod.History.init(allocator);
+    defer app.history.deinit();
+
+    const pair = try TestPair.open();
+    var conn = testConn(pair.ours);
+    try std.testing.expect(app.addClient(&conn));
+    app.clientAnswered(&conn);
+    var buf: [RESP_BUF_SIZE]u8 = undefined;
+    _ = app.processCommandFrom(&conn, "{\"cmd\":\"undo_gesture\",\"val\":1}", &buf);
+    _ = app.processCommandFrom(&conn, "{\"cmd\":\"set_param\",\"id\":31,\"val\":500}", &buf);
+    // The window is gone: the next frame finds nobody and takes it off the list.
+    std.posix.close(pair.peer);
+    for (0..2) |_| WsApp.sendOrDrop(&app.client_count, &app.clients[0], .text, "x");
+    try std.testing.expect(app.clients[0].conn == null);
+    // Then the library's reader ends and says so.
+    app.removeClient(&conn);
+    std.posix.close(pair.ours);
+    try std.testing.expectEqual(@as(u32, 0), app.client_count.load(.acquire));
+    for (app.history.open) |open| try std.testing.expect(open == null);
+    try std.testing.expectEqual(@as(usize, 1), app.history.status().undo);
 }
 
 test "undo pressed with the mouse: the gesture its click opens is empty and no step; one undo takes exactly one step back (#535)" {
