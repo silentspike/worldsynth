@@ -162,9 +162,31 @@ jobs:
       # GTK 3, WebKitGTK 4.1, Cairo, X11. CUDA, TensorRT and ONNX stay off.
       - name: Install system libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libasound2-dev libjack-jackd2-dev libpipewire-0.3-dev \
-            libgtk-3-dev libwebkit2gtk-4.1-dev libcairo2-dev libx11-dev
+          # A runner can come up without its package sources. apt-get update
+          # may then only warn and return 0, so the installation decides
+          # whether to try again.
+          for try in 1 2 3; do
+            sudo apt-get update || true
+            if sudo apt-get install -y pkg-config libasound2-dev libjack-jackd2-dev libpipewire-0.3-dev \
+              libgtk-3-dev libwebkit2gtk-4.1-dev libcairo2-dev libx11-dev; then
+              exit 0
+            fi
+            [ "$try" = 3 ] || { echo "package sources not usable (attempt $try of 3), next attempt in 15 s"; sleep 15; }
+          done
+          echo "::error::The Ubuntu package sources were not usable in 3 attempts. Nothing was built or tested; re-run this job."
+          exit 1
+
+      # The dependency alone, before anything is compiled: a server that
+      # answers 504 once is asked again, and a build that fails is never
+      # tried twice. The hash in build.zig.zon is checked on every attempt.
+      - name: Fetch the Zig dependency
+        run: |
+          for try in 1 2 3; do
+            if zig build --fetch; then exit 0; fi
+            [ "$try" = 3 ] || { echo "dependency not fetched (attempt $try of 3), next attempt in 15 s"; sleep 15; }
+          done
+          echo "::error::The dependency in build.zig.zon could not be fetched in 3 attempts (reason above). Nothing was built or tested; re-run this job."
+          exit 1
 
       - name: Build
         run: |
