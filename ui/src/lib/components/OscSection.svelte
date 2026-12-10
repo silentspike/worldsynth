@@ -17,7 +17,9 @@
   // branches of the voice loop): the engines that make their own sound go
   // past warps and unison; Phase Distortion takes unison but no warps; noise
   // no unison. Their controls were shown and did nothing (#539).
-  const OWN_SOUND = new Set<string>(['FM', 'Granular', 'Spectral', 'Physical', 'Formant', 'Sample', 'Neural', 'Genetic']);
+  // Genetic reads its genome's table the wavetable's way (engine.zig
+  // osc*_is_wt): warps, unison and the WT controls act on it as on Wavetable.
+  const OWN_SOUND = new Set<string>(['FM', 'Granular', 'Spectral', 'Physical', 'Formant', 'Sample', 'Neural']);
   function takesWarps(i: number): boolean {
     return !OWN_SOUND.has(oscEngines[i]) && oscEngines[i] !== 'Phase Distortion';
   }
@@ -596,7 +598,7 @@
     {/each}
   </div>
 
-  {#if oscEngines.some(e => e === 'Wavetable')}
+  {#if oscEngines.some(e => e === 'Wavetable' || e === 'Genetic')}
     <div class="wt-section" role="group" aria-label="Wavetable Controls">
       <h3 class="osc-header" data-section="wt">WT</h3>
       <div class="wt-knobs">

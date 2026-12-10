@@ -33,6 +33,7 @@
   import MidiLearnPanel from '$lib/components/MidiLearnPanel.svelte';
   import Sequencer from '$lib/components/Sequencer.svelte';
   import WavetableEditor from '$lib/components/WavetableEditor.svelte';
+  import GenomeEditor from '$lib/components/GenomeEditor.svelte';
   import FmMatrix from '$lib/components/FmMatrix.svelte';
   import GrainCloud from '$lib/components/GrainCloud.svelte';
   import Arpeggiator from '$lib/components/Arpeggiator.svelte';
@@ -77,6 +78,7 @@
   import { paramStore } from '$lib/stores/params.svelte';
   import { onUserChange, onUserObjectChange } from '$lib/stores/changes';
   let hasWavetable = $state(false);
+  let hasGenetic = $state(false);
   let hasGranular = $state(false);
   let hasFm = $state(false);
 
@@ -471,6 +473,7 @@
             <OscSection onenginechange={(engines) => {
               hasNeural = engines.includes('Neural');
               hasWavetable = engines.includes('Wavetable');
+              hasGenetic = engines.includes('Genetic');
               hasGranular = engines.includes('Granular');
               hasFm = engines.includes('FM');
             }} />
@@ -489,6 +492,12 @@
             <!-- Its table is the layer's own: read again for another layer (WP-499). -->
             {#key sectionEpoch}
               <WavetableEditor />
+            {/key}
+          {/if}
+          {#if hasGenetic && !showNeural}
+            <!-- The genes are the layer's own: read again for another layer. -->
+            {#key sectionEpoch}
+              <GenomeEditor />
             {/key}
           {/if}
           {#if hasGranular && !showNeural}
