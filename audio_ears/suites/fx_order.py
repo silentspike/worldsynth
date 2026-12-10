@@ -11,7 +11,7 @@
 
 Until WP-497 the engine ran its effects in one fixed order; the cards of
 the UI could be moved, and nothing came of it. The order is one parameter
-(fx_order): the number of the order among the 5040 there are, counted as a
+(fx_order): the number of the order among the 40320 there are, counted as a
 dictionary would list them (`order_number`).
 
 The measure for the order: two notes one after the other, a major third
@@ -40,20 +40,23 @@ PARAM_REVERB_MIX, PARAM_REVERB_DECAY = 61, 63
 PARAM_DELAY_MIX, PARAM_DELAY_TIME_L, PARAM_DELAY_TIME_R = 65, 66, 84
 PARAM_FORMANT_MIX = 81
 # engine.FxKind
-DISTORTION, FORMANT, PHASER, CHORUS, DELAY, REVERB, WIDTH = range(7)
-FIXED = (DISTORTION, FORMANT, PHASER, CHORUS, DELAY, REVERB, WIDTH)
-REVERB_FIRST = (REVERB, FORMANT, PHASER, CHORUS, DELAY, DISTORTION, WIDTH)
-DELAY_FIRST = (DELAY, FORMANT, PHASER, CHORUS, DISTORTION, REVERB, WIDTH)
+VOCODER, DISTORTION, FORMANT, PHASER, CHORUS, DELAY, REVERB, WIDTH = range(8)
+# The vocoder (WP-451) is kind 0 and first in the default order: the numbers of
+# the orders of the seven before it (0 to 5039) name the same orders. It rests
+# at its mix of zero and stands first in every order here.
+FIXED = (VOCODER, DISTORTION, FORMANT, PHASER, CHORUS, DELAY, REVERB, WIDTH)
+REVERB_FIRST = (VOCODER, REVERB, FORMANT, PHASER, CHORUS, DELAY, DISTORTION, WIDTH)
+DELAY_FIRST = (VOCODER, DELAY, FORMANT, PHASER, CHORUS, DISTORTION, REVERB, WIDTH)
 # The formant in front of the distortion; the delay stays behind both. What
 # comes after the delay is linear in both orders, so that what the delay
 # gives back is in the output as it is: the output of a change is at most
 # the new sound and the echoes of the old one added. (With the distortion
 # behind the delay, the echoes of the old sound drive it harder for a
 # moment, and the wave is rightly steeper than either sound by itself.)
-FORMANT_FIRST = (FORMANT, DISTORTION, PHASER, CHORUS, DELAY, REVERB, WIDTH)
+FORMANT_FIRST = (VOCODER, FORMANT, DISTORTION, PHASER, CHORUS, DELAY, REVERB, WIDTH)
 
-FX_ORDERS = 5040
-NO_ORDER = 7000  # above the last order: no order
+FX_ORDERS = 40320  # engine.FX_ORDERS: 8!
+NO_ORDER = 50000  # above the last order: no order
 
 # The first note ends at MOVE_AT_S and the second starts PAUSE_S later (the
 # release of the first is 5 ms: a distortion in front of the room never has
@@ -89,10 +92,10 @@ def note_hz(note: int) -> float:
 
 
 def order_number(kinds) -> int:
-    """The number of an order of the seven effects, as the engine counts them (engine.fx_order_index)."""
+    """The number of an order of the eight effects, as the engine counts them (engine.fx_order_index)."""
     kinds = [int(kind) for kind in kinds]
     if sorted(kinds) != list(range(len(FIXED))):
-        raise ValueError(f"not an order of the seven effects: {kinds}")
+        raise ValueError(f"not an order of the eight effects: {kinds}")
     number, orders_of_the_rest = 0, FX_ORDERS
     for place, kind in enumerate(kinds):
         orders_of_the_rest //= len(kinds) - place

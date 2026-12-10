@@ -383,13 +383,6 @@ pub const Stage = struct {
         self.* = .{};
     }
 
-    /// Another shaper from the next sample on: the sample before has its
-    /// integral under the new one.
-    pub fn reshape(self: *Self, comptime mode: DistortionMode) void {
-        if (!has_integral(mode)) return;
-        inline for (0..2) |lane| self.integral_before[lane] = integral(mode, self.driven_before[lane]);
-    }
-
     inline fn limit(v: V2) V2 {
         return @min(splat(INPUT_LIMIT), @max(splat(-INPUT_LIMIT), v));
     }
@@ -495,7 +488,7 @@ pub const Stage = struct {
 // What the engine runs on its master bus.
 //
 //     out = x + through * (mixed - x)
-//     mixed = dry + mix * shaper_in * (wet - dry)
+//     mixed = dry + mix * (wet - dry)
 //
 // `dry` and `wet` come out of the stage a few samples late, the same few.
 // `wet` goes through a DC blocker (the uneven shapers give a sound a
@@ -510,10 +503,14 @@ pub const Stage = struct {
 // computed; from one sample to the next the same signal 4 samples late is
 // a jump. So the delayed path fades in over the signal as it is.
 //
-// `shaper_in` takes the wet signal out for the moment in which one shaper
-// is put in the place of another at the same rate. Another rate (another
-// quality tier, or a shaper that needs another) is another stage, which is
-// faded in over the old one while both run (`hand_over`).
+// Another shaper or another rate (another quality tier, or a shaper that
+// needs another) is another stage, which is faded in over the old one while
+// both run (`hand_over`). Another shaper at the same rate was put in place
+// with the wet signal taken out for the moment: under a held tone at drive
+// 0.5 the sound went dry and back, and the DC blocker started again at
+// 200 Hz on another constant part (an asymmetric shaper's): -42.6 dB
+// between the harmonics where a held shaper has -133.7 (fx_distortion,
+// Shaper-Switch).
 
 /// The drive control at 1 is a drive of e^3, about 20.
 pub const DRIVE_EXPONENT: f64 = 3.0;
@@ -557,7 +554,6 @@ pub const Distortion = struct {
     /// The share of the way the tone lowpass goes in a sample.
     bright: Moving = .{},
     through: Moving = .{},
-    shaper_in: Moving = .{},
     dc_in: V2 = splat(0.0),
     dc_out: V2 = splat(0.0),
     dc_hz: f64 = DC_HZ,
@@ -572,6 +568,24 @@ pub const Distortion = struct {
     next_running: Oversampling = .twice,
     handing: bool = false,
     handed: u32 = 0,
+    /// How long the stage that takes over runs unheard, and is faded in.
+    hand_warm: u32 = HAND_WARM,
+    hand_fade: u32 = HAND_FADE,
+    /// Its own DC blocker while it takes over (another shaper has another
+    /// constant part: one blocker behind the fade let the step through).
+    next_dc_in: V2 = splat(0.0),
+    next_dc_out: V2 = splat(0.0),
+    next_dc_hz: f64 = DC_HZ,
+
+    /// A new distortion on zeroed memory: only what does not start at zero
+    /// is written. The two stages are zeroes, and written whole they took a
+    /// page a layer that a new engine never needs.
+    pub fn init_on_zero(self: *Self) void {
+        const new: Self = comptime .{};
+        inline for (@typeInfo(Self).@"struct".fields) |field| {
+            if (field.type != Stage) @field(self, field.name) = @field(new, field.name);
+        }
+    }
 
     /// 0 to 1: a drive of 1 to e^3.
     pub fn set_drive(self: *Self, amount: f32) void {
@@ -620,7 +634,6 @@ pub const Distortion = struct {
         self.running = rate_for(self.mode, self.tier);
         self.gain.put(self.drive);
         self.bright.put(self.tone_share(sample_rate));
-        self.shaper_in.put(1.0);
         self.amount.put(if (quiet) self.mix else 0.0);
         self.through.put(if (quiet) 1.0 else 0.0);
         self.dc_in = splat(0.0);
@@ -636,6 +649,11 @@ pub const Distortion = struct {
     /// then faded in over this many.
     const HAND_WARM: u32 = 128;
     const HAND_FADE: u32 = 192;
+    /// Another shaper: the new stage runs unheard while its DC blocker comes
+    /// down from DC_START_HZ (DC_SETTLE_S), then is faded in over 10 ms (a
+    /// change of timbre; 4 ms spread the change over 250 Hz around each
+    /// harmonic).
+    const SHAPER_FADE_S: f64 = 0.010;
 
     /// One control step: where every control is heading, a change of the
     /// shaper once the wet signal is out, and a change of the rate.
@@ -653,30 +671,37 @@ pub const Distortion = struct {
         const alpha = glide_mod.alpha(f64, @as(f64, CONTROL_PERIOD), SMOOTH_S, sample_rate);
         const rate = rate_for(self.mode, self.tier);
         if (self.handing) {
-            if (self.handed >= HAND_WARM + HAND_FADE) {
+            if (self.handed >= self.hand_warm + self.hand_fade) {
                 self.stage = self.next;
                 self.running = self.next_running;
                 self.shaping = self.next_shaping;
+                self.dc_in = self.next_dc_in;
+                self.dc_out = self.next_dc_out;
+                self.dc_hz = self.next_dc_hz;
                 self.handing = false;
             }
-        } else if (rate != self.running) {
+        } else if (rate != self.running or self.mode != self.shaping) {
             self.next.reset();
             self.next_running = rate;
             self.next_shaping = self.mode;
             self.handing = true;
             self.handed = 0;
-        } else if (self.mode != self.shaping and self.shaper_in.is_at(0.0)) {
-            self.shaping = self.mode;
-            switch (self.shaping) {
-                inline else => |mode| self.stage.reshape(mode),
+            if (self.mode != self.shaping) {
+                self.hand_warm = @intFromFloat(@round(DC_SETTLE_S * sample_rate));
+                self.hand_fade = @intFromFloat(@round(SHAPER_FADE_S * sample_rate));
+                self.next_dc_in = splat(0.0);
+                self.next_dc_out = splat(0.0);
+                self.next_dc_hz = DC_START_HZ;
+            } else {
+                // The same shaper at another rate: the same constant part.
+                self.hand_warm = HAND_WARM;
+                self.hand_fade = HAND_FADE;
+                self.next_dc_in = self.dc_in;
+                self.next_dc_out = self.dc_out;
+                self.next_dc_hz = self.dc_hz;
             }
-            self.dc_hz = DC_START_HZ;
         }
-        // The wet signal goes out for a change of shaper at one rate; with
-        // another rate the new shaper comes with the new stage.
-        const shaper_stays = self.mode == self.shaping or self.handing or rate != self.running;
         self.through.aim(if (self.mix > 0.0) 1.0 else 0.0, alpha);
-        self.shaper_in.aim(if (shaper_stays) 1.0 else 0.0, alpha);
         self.amount.aim(self.mix, alpha);
         self.gain.aim(self.drive, alpha);
         self.bright.aim(self.tone_share(sample_rate), alpha);
@@ -688,6 +713,7 @@ pub const Distortion = struct {
     /// at 5 Hz the blocker would let it through for thirty milliseconds.
     pub fn input_changes(self: *Self) void {
         self.dc_hz = DC_START_HZ;
+        self.next_dc_hz = DC_START_HZ;
     }
 
     /// Go to rest at once. For when nothing reaches the effect any more:
@@ -747,7 +773,7 @@ pub const Distortion = struct {
             self.dc_in = out.wet;
             self.dc_out = blocked;
             self.toned += splat(self.bright.advance()) * (blocked - self.toned);
-            const wet_share = self.amount.advance() * self.shaper_in.advance();
+            const wet_share = self.amount.advance();
             const mixed = out.dry + splat(wet_share) * (self.toned - out.dry);
             const y = x + splat(self.through.advance()) * (mixed - x);
             l.* = @floatCast(y[0]);
@@ -763,7 +789,8 @@ pub const Distortion = struct {
     /// A stretch while another rate takes over: both stages on the same
     /// signal, the new one faded in over the old one once it has settled,
     /// and behind them what `run` does. Twice the work of `run`, for
-    /// HAND_WARM + HAND_FADE samples.
+    /// hand_warm + hand_fade samples (6.7 ms for another rate, 50 ms for
+    /// another shaper).
     fn hand_over(self: *Self, left: []f32, right: []f32, sample_rate: f64) void {
         std.debug.assert(left.len <= CONTROL_PERIOD);
         var drives: [CONTROL_PERIOD]f64 = undefined;
@@ -784,17 +811,23 @@ pub const Distortion = struct {
         const dc_fall = @exp(@log(DC_HZ / DC_START_HZ) / (DC_SETTLE_S * sample_rate));
         for (left, right, old[0..left.len], new[0..left.len], 0..) |*l, *r, was, will, i| {
             const at = self.handed + @as(u32, @intCast(i));
-            const t = if (at <= HAND_WARM) 0.0 else @min(1.0, @as(f64, @floatFromInt(at - HAND_WARM)) / @as(f64, HAND_FADE));
+            const t = if (at <= self.hand_warm) 0.0 else @min(1.0, @as(f64, @floatFromInt(at - self.hand_warm)) / @as(f64, @floatFromInt(self.hand_fade)));
             const share = splat(t * t * (3.0 - 2.0 * t));
-            const out = DryWet{ .dry = was.dry + share * (will.dry - was.dry), .wet = was.wet + share * (will.wet - was.wet) };
+            const dry = was.dry + share * (will.dry - was.dry);
             const x = V2{ l.*, r.* };
+            // Each stage through its own DC blocker, then the fade.
             if (self.dc_hz > DC_HZ) self.dc_hz = @max(DC_HZ, self.dc_hz * dc_fall);
-            const blocked = out.wet - self.dc_in + splat(1.0 - dc_turn * self.dc_hz) * self.dc_out;
-            self.dc_in = out.wet;
-            self.dc_out = blocked;
+            const old_blocked = was.wet - self.dc_in + splat(1.0 - dc_turn * self.dc_hz) * self.dc_out;
+            self.dc_in = was.wet;
+            self.dc_out = old_blocked;
+            if (self.next_dc_hz > DC_HZ) self.next_dc_hz = @max(DC_HZ, self.next_dc_hz * dc_fall);
+            const new_blocked = will.wet - self.next_dc_in + splat(1.0 - dc_turn * self.next_dc_hz) * self.next_dc_out;
+            self.next_dc_in = will.wet;
+            self.next_dc_out = new_blocked;
+            const blocked = old_blocked + share * (new_blocked - old_blocked);
             self.toned += splat(self.bright.advance()) * (blocked - self.toned);
-            const wet_share = self.amount.advance() * self.shaper_in.advance();
-            const mixed = out.dry + splat(wet_share) * (self.toned - out.dry);
+            const wet_share = self.amount.advance();
+            const mixed = dry + splat(wet_share) * (self.toned - dry);
             const y = x + splat(self.through.advance()) * (mixed - x);
             l.* = @floatCast(y[0]);
             r.* = @floatCast(y[1]);
@@ -804,6 +837,13 @@ pub const Distortion = struct {
 };
 
 // ── Tests ────────────────────────────────────────────────────────────
+
+test "distortion: new on zeroed memory is the distortion of its defaults" {
+    var on_zero: Distortion = undefined;
+    @memset(std.mem.asBytes(&on_zero), 0);
+    on_zero.init_on_zero();
+    try std.testing.expectEqualDeep(Distortion{}, on_zero);
+}
 
 test "tube: asymmetric — positive and negative shapes differ" {
     const pos = process_sample(0.5, 2.0, .tube);
@@ -1317,10 +1357,13 @@ test "effect: a shaper that needs another rate comes in over the one before with
     run.fx.set_mix(1.0);
     run.fx.set_quality(.high);
     _ = run.bend(80);
+    // The new stage runs unheard until its DC blocker has settled, and is
+    // then faded in: both lie in the window, and two blocks behind them.
+    const handover: usize = @intFromFloat(@ceil((DC_SETTLE_S + Distortion.SHAPER_FADE_S) * STAGE_RATE / BLOCK_SIZE));
     for ([_]DistortionMode{ .fold, .tube }) |mode| {
         const before = run.bend(8);
         run.fx.set_mode(mode);
-        const changing = run.bend(8);
+        const changing = run.bend(handover + 2);
         const after = run.bend(8);
         try std.testing.expect(!run.fx.handing and run.fx.shaping == mode and run.fx.running == rate_for(mode, .high));
         try std.testing.expect(changing <= @max(before, after) * 1.1);
@@ -1607,4 +1650,82 @@ test "benchmark: distortion effect, diode, ultra" {
 // The rectifier at sixteen times: 25 to 26 us on the appliance.
 test "benchmark: distortion effect, rectify, high" {
     try bench_effect(.rectify, .high, 52_000);
+}
+
+/// The energy further than 400 Hz from `f0` and from each of its harmonics
+/// (all of it under f0 / 2), from 20 Hz to 20 kHz, against all of it in that
+/// range, in dB, under a Nuttall window: the measure of the suite
+/// (`fx_mix.between_harmonics_db`). `x.len` is a power of two.
+fn between_harmonics_db(alloc: std.mem.Allocator, x: []const f32, f0: f64, rate: f64) !f64 {
+    const n = x.len;
+    const re = try alloc.alloc(f64, n);
+    defer alloc.free(re);
+    const im = try alloc.alloc(f64, n);
+    defer alloc.free(im);
+    for (x, 0..) |v, i| {
+        const turn = 2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n));
+        re[i] = v * (0.355768 - 0.487396 * @cos(turn) + 0.144232 * @cos(2.0 * turn) - 0.012604 * @cos(3.0 * turn));
+        im[i] = 0.0;
+    }
+    spectrum_mod.transform(re, im);
+    var away: f64 = 0.0;
+    var all: f64 = 0.0;
+    for (0..n / 2 + 1) |k| {
+        const f = @as(f64, @floatFromInt(k)) * rate / @as(f64, @floatFromInt(n));
+        if (f <= 20.0 or f > 20_000.0) continue;
+        const p = re[k] * re[k] + im[k] * im[k];
+        all += p;
+        const nearest = @round(f / f0) * f0;
+        if (@abs(f - nearest) > 400.0 or nearest < 0.5 * f0) away += p;
+    }
+    return 10.0 * std.math.log10(away / (all + 1e-30) + 1e-30);
+}
+
+test "effect: another shaper under a held tone at drive 0.5 brings no more between the harmonics than a held shaper (fx_distortion Shaper-Switch)" {
+    // Put in place with the wet signal taken out for a moment, the sound
+    // went dry and back, and the DC blocker started again on another
+    // constant part: -42.6 dB between the harmonics where a held shaper
+    // has -133.7 (the suite fx_distortion). As the suite plays it: B5, tape,
+    // then tube, diode and tape again a second apart; judged over 2.7 s
+    // that hold the three changes, against the worst of the three held.
+    const rate: f64 = 48000.0;
+    const f0: f64 = 987.77;
+    const total: usize = 4 * 48000;
+    const from: usize = 24000;
+    const len: usize = 131072;
+    const alloc = std.testing.allocator;
+    const out = try alloc.alloc(f32, total);
+    defer alloc.free(out);
+    const Case = struct { first: DistortionMode, switching: bool };
+    var steady: f64 = -400.0;
+    var moved: f64 = 0.0;
+    for ([_]Case{ .{ .first = .tape, .switching = false }, .{ .first = .tube, .switching = false }, .{ .first = .diode, .switching = false }, .{ .first = .tape, .switching = true } }) |c| {
+        var d = Distortion{};
+        d.set_drive(0.5);
+        d.set_mix(1.0);
+        d.set_tone(1.0);
+        d.set_mode(c.first);
+        var at: usize = 0;
+        while (at < total) : (at += 128) {
+            if (c.switching) {
+                if (at == 48000) d.set_mode(.tube);
+                if (at == 96000) d.set_mode(.diode);
+                if (at == 144000) d.set_mode(.tape);
+            }
+            var l: [128]f32 = undefined;
+            var r: [128]f32 = undefined;
+            for (&l, &r, 0..) |*a, *b, i| {
+                const t: f64 = @as(f64, @floatFromInt(at + i)) / rate;
+                a.* = @floatCast(0.5 * @sin(2.0 * std.math.pi * f0 * t));
+                b.* = a.*;
+            }
+            d.process(&l, &r, @floatCast(rate), false);
+            @memcpy(out[at..][0..128], &l);
+        }
+        const between = try between_harmonics_db(alloc, out[from..][0..len], f0, rate);
+        if (c.switching) moved = between else steady = @max(steady, between);
+    }
+    std.debug.print("\n[fx_distortion] shaper switch under 987.77 Hz at drive 0.5: between the harmonics {d:.1} dB, held {d:.1} dB at worst\n", .{ moved, steady });
+    // The suite's 10: no more than 3 dB over the held, or under -70 dB.
+    try std.testing.expect(moved <= @max(steady + 3.0, -70.0));
 }

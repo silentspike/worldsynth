@@ -232,7 +232,9 @@ export const presetStore = {
       // The sound stays; it has no preset any more.
       dirty = true;
     } else if (action === 'preset_upgraded') {
-      lastNote = `${Number(msg.converted) || 0} older presets upgraded, the originals kept in .v1-backup`;
+      const kept = Number(msg.kept) || 0;
+      lastNote = `${Number(msg.converted) || 0} older presets upgraded, the originals kept in .v1-backup`
+        + (kept > 0 ? `; ${kept} left as they are: they hold a value this version does not know` : '');
     }
   },
 
