@@ -68,6 +68,11 @@ pub const KeyStack = struct {
         return false;
     }
 
+    pub fn holds(self: *const KeyStack, key: u7) bool {
+        for (self.keys[0..self.count]) |h| if (h.key == key) return true;
+        return false;
+    }
+
     /// The key the priority names, null when none is held.
     pub fn pick(self: *const KeyStack, priority: Priority) ?Held {
         if (self.count == 0) return null;

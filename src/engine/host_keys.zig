@@ -80,6 +80,19 @@ pub fn holds(eng: *const Engine, key: u7, name: Name) bool {
     return eng.mpe_keys[key] == 0 and std.meta.eql(eng.host_book.plain[key], name);
 }
 
+/// Whether a key that is down can sound again by itself when its voices are
+/// gone: a mono layer comes back to it, the arpeggiator, the step sequencer
+/// or a chord plays from it. A poly layer does not: a note whose voice was
+/// taken stays silent until its key is struck anew.
+pub fn may_return(eng: *const Engine, key: u7) bool {
+    for (&eng.parts, &eng.mono) |*part, *mono| {
+        if (eng.key_layers[key] & (@as(u8, 1) << @intCast(part.index)) == 0) continue;
+        if (part.chord_started_count[key] > 0 or part.arp.holds(key) or part.seq.keys.holds(key)) return true;
+        if (mono.mode != .poly and mono.stack.holds(key)) return true;
+    }
+    return false;
+}
+
 /// A key struck or let go as one note, whatever its channel: by MIDI, or by
 /// a host that gives no channel. It takes the key from the notes that held it.
 pub fn plain_key(eng: *Engine, on: bool, key: u7, velocity: u7, name: Name) void {

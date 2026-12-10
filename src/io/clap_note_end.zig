@@ -8,8 +8,10 @@ const host_keys = @import("../engine/host_keys.zig");
 // A note lives on after its note-off, in its release. A host that
 // modulates each note by itself keeps a voice of its own for it, and can
 // let go of that voice only when the plugin says the note is over. This
-// keeps the host's notes by their address and says so, once for each,
-// when its key is up and the last voice that plays it is silent.
+// keeps the host's notes by their address and says so, once for each, when
+// the last voice that plays it is silent and the note cannot sound again by
+// itself: a held key whose voice was taken is over in a poly layer, and not
+// in a mono one, which comes back to it.
 //
 // The notes of a chord and of the arpeggiator have no address of their own:
 // the note of the key that started them ends when that key comes up.
@@ -27,8 +29,8 @@ pub const NoteEnds = struct {
     /// The host took no more events: it has to be called again.
     waiting: bool = false,
 
-    /// Between two callbacks each note here has a key down on its channel or
-    /// a voice that sounds. (It was a key for each note, whatever its
+    /// Between two callbacks each note here has a voice that sounds or a key
+    /// down on its channel. (It was a key for each note, whatever its
     /// channel: the notes past 768 were never over for the host.)
     pub const CAPACITY = 128 * host_keys.CHANNELS + voice.MAX_VOICES;
 
@@ -67,8 +69,9 @@ pub const NoteEnds = struct {
         var kept: usize = 0;
         for (0..self.count) |i| {
             const note = self.notes[i];
-            const held = host_keys.holds(engine, @intCast(note.key), .{ .id = note.note_id, .channel = note.channel });
-            if (!held and !sounds(engine, note)) {
+            const returns = host_keys.may_return(engine, @intCast(note.key)) and
+                host_keys.holds(engine, @intCast(note.key), .{ .id = note.note_id, .channel = note.channel });
+            if (!returns and !sounds(engine, note)) {
                 if (push(events, note, frames -| 1)) continue;
                 self.waiting = true;
             }
@@ -79,8 +82,7 @@ pub const NoteEnds = struct {
     }
 };
 
-/// Whether a voice plays the note, held or in its release. Asked only of
-/// those that are let go: the keys held cost nothing.
+/// Whether a voice plays the note, held or in its release.
 fn sounds(engine: *const engine_mod.Engine, note: Note) bool {
     for (&engine.voice_pool.hot, &engine.voice_pool.cold) |*hot, *cold| {
         for (0..voice.CHUNK_SIZE) |s| {

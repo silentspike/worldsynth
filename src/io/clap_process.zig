@@ -1382,14 +1382,23 @@ test "every key held on every channel is over for the host once, and so is each 
         }
     };
 
-    // All 2048 at once, held: none is over, though 512 at most sound.
+    // All 2048 at once, held: those whose voice was taken are over, one each,
+    // and those that sound are not.
     var all: Counted = .{};
     ctx.output_events = .{ .ctx = @ptrCast(&all), .try_push = Counted.push };
     const ALL = 128 * 16;
     for (notes[0..ALL], 0..) |*n, i| n.* = host_note(0, CLAP_EVENT_NOTE_ON, .{ .key = @intCast(i % 128), .channel = @intCast(i / 128), .note_id = @intCast(i) });
     Callback.run(synth, &ctx, headers[0..ALL]);
     for (0..10) |_| Callback.run(synth, &ctx, &.{});
-    try std.testing.expectEqual(@as(usize, 0), all.len);
+    const pool = &synth.engine.?.voice_pool;
+    var sounding: usize = 0;
+    for (&pool.hot, &pool.cold) |*hot, *cold| for (0..hot.active.len) |s| {
+        if (!hot.active[s]) continue;
+        sounding += 1;
+        try std.testing.expectEqual(@as(u8, 0), all.times[@intCast(cold.host_id[s])]);
+    };
+    try std.testing.expect(sounding > 100);
+    try std.testing.expectEqual(@as(usize, ALL) - sounding, all.len);
     for (notes[0..ALL]) |*n| n.header.type = CLAP_EVENT_NOTE_OFF;
     Callback.run(synth, &ctx, headers[0..ALL]);
     for (0..60) |_| Callback.run(synth, &ctx, &.{});
@@ -1406,6 +1415,36 @@ test "every key held on every channel is over for the host once, and so is each 
     for (0..60) |_| Callback.run(synth, &ctx, &.{});
     try std.testing.expect(std.mem.allEqual(u8, many.times[0..MOST], 1));
     try std.testing.expectEqual(@as(usize, MOST), many.len);
+}
+
+test "a held key that a mono layer comes back to is not over for the host while another key plays" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    const engine = synth.engine.?;
+    engine.param_state.set_param(.env_release, 0.01);
+    engine.param_state.set_param(.voice_mode, 1.0);
+    var ends: Ends = .{};
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    ctx.output_events = .{ .ctx = @ptrCast(&ends), .try_push = Ends.push };
+    run_notes(synth, &ctx, &.{}); // mono from here
+    const low = Address{ .key = 48, .channel = 0, .note_id = 1 };
+    const high = Address{ .key = 60, .channel = 0, .note_id = 2 };
+    run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_ON, low)});
+    run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_ON, high)});
+    for (0..40) |_| run_notes(synth, &ctx, &.{});
+    try std.testing.expectEqual(@as(u32, 1), engine.voice_manager.active_count());
+    try std.testing.expectEqual(@as(usize, 0), ends.len);
+    // The upper one let go: it is over, and the lower one sounds again.
+    run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, high)});
+    for (0..40) |_| run_notes(synth, &ctx, &.{});
+    try std.testing.expectEqual(@as(usize, 1), ends.len);
+    try std.testing.expectEqual(@as(i32, 2), ends.notes[0].note_id);
+    try std.testing.expectEqual(@as(u32, 1), (try state_of(engine, 48)).voices);
+    run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, low)});
+    for (0..40) |_| run_notes(synth, &ctx, &.{});
+    try std.testing.expectEqual(@as(usize, 2), ends.len);
+    try std.testing.expectEqual(@as(i32, 1), ends.notes[1].note_id);
 }
 
 test "a note struck again on its key, and one that plays nothing, are over for the host as well" {
