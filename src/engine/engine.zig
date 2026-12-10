@@ -6382,9 +6382,10 @@ pub const Engine = struct {
                 const voice_tracks = keytrack_amt > 0.0 or drift_cutoff != 0.0;
                 const keytrack_ratio = if (voice_tracks) blk: {
                     const note_f: f32 = self.tuning.keys.key_semis(@intCast(cold.note[si] & 0x7F));
-                    const note_ratio = std.math.exp2((note_f - 60.0) / 12.0); // C4=1.0
-                    const drift_ratio = if (drift_cutoff != 0.0) std.math.exp2(drift_cutoff / 12.0) else 1.0;
-                    break :blk (1.0 + keytrack_amt * (note_ratio - 1.0)) * drift_ratio;
+                    // So many octaves for an octave of the keys, from C4. (In
+                    // Hz, 1 + k (r - 1), half the tracking went up 3.1
+                    // octaves to C8 and down 0.8 to C1.)
+                    break :blk std.math.exp2((keytrack_amt * (note_f - 60.0) + drift_cutoff) / 12.0);
                 } else 1.0;
                 // A filter of the voice's own (#541): its cutoff, resonance and
                 // coefficients sample by sample, key tracking included.
