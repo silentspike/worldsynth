@@ -1196,8 +1196,8 @@ class OscMixAnalyzer(BaseAnalyzer):
 
 
 class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
-    """Chords by their notes, each as loud as the others, and by their balance; a take with a voice limit
-    by the notes that sound and how the others leave.
+    """Chords by their notes, each at the level it has to have, and by their balance; a take with a voice
+    limit by the notes that sound and how the others leave.
 
     The balance alone gave 8 or 9 points to a chord with any one of its notes missing."""
 
@@ -1210,7 +1210,8 @@ class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
         metrics = super().analyze(signal, sr, **ctx)
         if "chord" in ctx:
             from ..analyzers.chord_notes import read
-            metrics.update(read(signal, sr, ctx["chord"], ctx["held_s"], ctx["voice_cents"], ctx.get("engine_signal")))
+            metrics.update(read(signal, sr, ctx["chord"], ctx["held_s"], ctx["voice_cents"], ctx.get("engine_signal"),
+                                ctx.get("note_level")))
             metrics["detail"] = f"{metrics['notes_detail']}; {metrics['detail']}"
         return metrics
 
