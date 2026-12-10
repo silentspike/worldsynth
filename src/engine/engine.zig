@@ -28,6 +28,7 @@ const k35_mod = @import("../dsp/k35_filter.zig");
 const sk_mod = @import("../dsp/sallen_key_filter.zig");
 const envelope = @import("../dsp/envelope.zig");
 const eq_mod = @import("../dsp/effects/eq.zig");
+const dispersion_mod = @import("../dsp/utilities/dispersion.zig");
 const eq_classic_mod = @import("../dsp/effects/eq_classic.zig");
 const distortion = @import("../dsp/effects/distortion.zig");
 const output_stage_mod = @import("../dsp/effects/output_stage.zig");
@@ -1630,6 +1631,9 @@ pub const Engine = struct {
     formant_engine_pool: [voice.MAX_VOICES][voice.OSC_COUNT]formant_engine_mod.FormantEngine = undefined,
     /// The factory wavetable (`wt_engine` is the table in use: this one or the user's).
     wt_factory: ?*const wavetable_mod.WavetableEngine = null,
+    /// The vocoders' taps at the engine's rate, shared in the process: the
+    /// effects are set up at their first block, which cannot design them.
+    vocoder_taps: *const dispersion_mod.Taps = &dispersion_mod.NONE,
     /// Where the gesture stands, for the playhead of the UI: the bits of an
     /// f32, 0 to 1; -1 while nothing plays.
     rec_phase_shown: std.atomic.Value(u32) = std.atomic.Value(u32).init(@bitCast(@as(f32, -1.0))),
@@ -1747,7 +1751,7 @@ pub const Engine = struct {
         errdefer zero_pages.destroy(Engine, self);
         try self.create_regions();
         errdefer self.destroy_regions();
-        self.init_state(sample_rate);
+        try self.init_state(sample_rate);
         self.wt_factory = try shared_wavetables.factory();
         for (&self.parts) |*part| part.wt_engine = self.wt_factory.?;
         const genome_default = try genome_mod.shared.defaultTable();
@@ -1850,7 +1854,8 @@ pub const Engine = struct {
         return &self.parts[index];
     }
 
-    pub fn init_state(self: *Engine, sample_rate: f32) void {
+    pub fn init_state(self: *Engine, sample_rate: f32) !void {
+        self.vocoder_taps = try dispersion_mod.for_rate(sample_rate);
         // The band-limited tables of the oscillators, once in the process,
         // before any audio thread reads them (#530).
         oscillator.init_tables();
@@ -2049,7 +2054,7 @@ pub const Engine = struct {
     pub noinline fn make_fx(self: *Engine, part: *Part) void {
         part.reverb = reverb_fdn.FdnReverb.init();
         part.delay_stereo = delay_mod.StereoDelay.init(self.sample_rate);
-        part.vocoder.init(self.sample_rate);
+        part.vocoder.init(self.sample_rate, self.vocoder_taps);
         part.fx_made = true;
     }
 
@@ -3112,7 +3117,17 @@ pub const Engine = struct {
             @intFromEnum(param.ParamID.osc1_phase_mode),
             @intFromEnum(param.ParamID.osc2_phase_mode),
             @intFromEnum(param.ParamID.osc3_phase_mode),
+            @intFromEnum(param.ParamID.sub_octave),
+            @intFromEnum(param.ParamID.osc1_uni_phase),
+            @intFromEnum(param.ParamID.osc2_uni_phase),
+            @intFromEnum(param.ParamID.osc3_uni_phase),
+            @intFromEnum(param.ParamID.osc1_uni_count),
+            @intFromEnum(param.ParamID.osc2_uni_count),
+            @intFromEnum(param.ParamID.osc3_uni_count),
             => REST_NOTE_START,
+            // What was set in a layer while it was off reached nothing: a
+            // block passes over a layer that does not run.
+            @intFromEnum(param.ParamID.layer_on) => REST_ALL,
             else => 0,
         };
     }
@@ -3130,8 +3145,9 @@ pub const Engine = struct {
     }
 
     /// `set_param_rt` for a parameter of a layer.
-    pub fn set_param_rt_of(self: *Engine, part: *Part, id: u16, value: f64) void {
+    pub fn set_param_rt_of(self: *Engine, part: *Part, id: u16, from_outside: f64) void {
         if (id >= param.PARAM_COUNT) return;
+        const value = param.within_range(id, from_outside) orelse return;
         // Marked once; a ramp of automation points leaves the newest value.
         const bit = @as(u64, 1) << @intCast(id % 64);
         if (part.rt_dirty[id / 64] & bit == 0) {
@@ -3150,7 +3166,8 @@ pub const Engine = struct {
 
     /// Hand the parameter events of the audio thread to the published state,
     /// where the UI and the host read them. Never waits: while another
-    /// thread is writing they stay queued for the next call.
+    /// thread is writing they stay queued for the next call. Handed on as
+    /// they are: each was held within its range as it came in.
     pub fn publish_params(self: *Engine) void {
         for (&self.parts) |*part| self.publish_params_of(part);
     }
@@ -7762,5 +7779,6 @@ comptime {
         _ = @import("tests/voices.zig");
         _ = @import("tests/tuning.zig");
         _ = @import("tests/input_pitch.zig");
+        _ = @import("tests/every_param.zig");
     }
 }

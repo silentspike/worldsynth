@@ -1,10 +1,11 @@
 //! The genome of a genetic preset against what it sounds like.
 //!
-//! The layer is played alone as its genetic oscillator plays it: the other
-//! layers off, oscillators 2 and 3 and the sub silent, the filter bypassed,
-//! every effect dry, no warp, one unison voice, the matrix without amounts,
-//! the wavetable position at the first key frame. A held C3 is measured on
-//! its 32 partials (a Hann-windowed DFT at each, 0.6 to 1.4 s) and set
+//! The genome is played by itself: a layer at its defaults takes the genes
+//! and the genetic engine over from the preset and nothing else, with the
+//! filter bypassed and the wavetable position at the first key frame. What
+//! the preset does to the sound (envelope, pan, level, drift, effects, chords,
+//! a tuning) does not reach the measurement, nor does a parameter that comes
+//! to the engine later. A held C3 is measured on its 32 partials (a Hann-windowed DFT at each, 0.6 to 1.4 s) and set
 //! against the target: the first key frame `genome.keyFrames` makes of the
 //! genes. Both are taken relative to their loudest partial.
 //!
@@ -51,20 +52,21 @@ pub fn measure(allocator: std.mem.Allocator, doc: *const format.Document, layer:
     var target: [PARTIALS]f64 = undefined;
     for (&target, frames.harmonics[0]) |*t, h| t.* = @abs(@as(f64, h));
 
-    // The layer alone, as its oscillator plays.
+    // The genome alone, in a document that is otherwise at its defaults.
     const solo = try allocator.create(format.Document);
     defer allocator.destroy(solo);
     solo.* = doc.*;
     for (&solo.layers, 0..) |*l, i| {
-        if (i != layer) l.values[@intFromEnum(param.ParamID.layer_on)] = 0.0;
+        l.values = param.ParamSnapshot.init_defaults_of(i).values;
+        l.values[@intFromEnum(param.ParamID.layer_on)] = if (i == layer) 1.0 else 0.0;
+        l.scenes = .{null} ** format.SCENES;
     }
-    const v = &solo.layers[layer].values;
-    v[@intFromEnum(param.ParamID.layer_on)] = 1.0;
-    for (SILENT) |id| v[@intFromEnum(id)] = 0.0;
-    for (ONE) |id| v[@intFromEnum(id)] = 1.0;
-    for (0..param.MOD_MATRIX_SLOT_COUNT) |slot| v[param.MOD_MATRIX_BASE + slot * param.MOD_MATRIX_SLOT_STRIDE + 2] = 0.0;
-    for (&solo.layers) |*l| l.scenes = .{null} ** format.SCENES;
     solo.tail = &.{};
+    const v = &solo.layers[layer].values;
+    v[@intFromEnum(param.ParamID.osc1_engine)] = @floatFromInt(param.OSC_ENGINE_GENETIC);
+    v[@intFromEnum(param.ParamID.filter_bypass)] = 1.0;
+    v[@intFromEnum(param.ParamID.wt_frame_pos)] = 0.0;
+    @memcpy(v[param.GENOME_BASE..][0..param.GENOME_COUNT], values[param.GENOME_BASE..][0..param.GENOME_COUNT]);
 
     var take = try render.render(allocator, solo, render.scoreOf(.note));
     defer take.deinit(allocator);
@@ -128,17 +130,6 @@ fn levelAt(x: []const f32, hz: f64, rate: f64) f64 {
     return 2.0 * @sqrt(re * re + im * im) / weight;
 }
 
-/// What the layer plays besides its genetic oscillator, and what shapes it: silenced.
-const SILENT = [_]param.ParamID{
-    .osc2_level,        .osc3_level,        .sub_level,
-    .fx_reverb_mix,     .fx_distortion_mix, .fx_delay_mix,
-    .fx_chorus_mix,     .fx_phaser_mix,     .fx_formant_mix,
-    .osc1_warp1_amount, .osc1_warp2_amount, .wt_frame_pos,
-    .osc1_detune,       .osc1_octave,
-};
-/// Switched to one: the filter out of the way, a single unison voice.
-const ONE = [_]param.ParamID{ .filter_bypass, .osc1_uni_count };
-
 // ── Tests ────────────────────────────────────────────────────────────
 
 const testing = std.testing;
@@ -173,11 +164,18 @@ test "genome check: a genetic preset sounds its genome to a tenth of a dB, a pre
         defer doc.deinit();
         try testing.expectError(error.NotGenetic, measure(testing.allocator, doc, 0));
     }
-    // The default genome, with a filter, a reverb and a detune the check takes away.
+    // The default genome in a preset that changes the sound in every way there is.
     layers[0][@intFromEnum(param.ParamID.osc1_engine)] = @floatFromInt(param.OSC_ENGINE_GENETIC);
     layers[0][@intFromEnum(param.ParamID.filter_cutoff)] = 400.0;
     layers[0][@intFromEnum(param.ParamID.fx_reverb_mix)] = 0.5;
     layers[0][@intFromEnum(param.ParamID.osc1_detune)] = 30.0;
+    // Silent in the window that is measured, or on the side that is read.
+    layers[0][@intFromEnum(param.ParamID.env_sustain)] = 0.0;
+    layers[0][@intFromEnum(param.ParamID.osc1_pan)] = 1.0;
+    layers[0][@intFromEnum(param.ParamID.osc1_level)] = 0.0;
+    // Other notes, and partials that wander.
+    layers[0][@intFromEnum(param.ParamID.arp_on)] = 1.0;
+    layers[0][@intFromEnum(param.ParamID.drift_amount)] = 1.0;
     const text = try format.writeAlloc(testing.allocator, &src);
     defer testing.allocator.free(text);
     var report = format.Report{};
