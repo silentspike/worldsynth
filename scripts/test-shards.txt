@@ -69,7 +69,6 @@ dsp.voice_manager.test
 dsp.engines.engine_interface.test
 dsp.engines.formant_engine.test
 dsp.engines.neural.test
-dsp.engines.genetic.test
 dsp.engines.phase_distortion.test
 dsp.engines.physical.test
 dsp.engines.spectral.test

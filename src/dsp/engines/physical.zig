@@ -4,7 +4,7 @@ const tables_approx = @import("../../engine/tables_approx.zig");
 
 // -- Physical Modeling: Karplus-Strong (WP-059) -------------------------------
 // Plucked-string synthesis:
-// 1) excite(): fill delay line with deterministic noise burst
+// 1) excite(): fill delay line with a deterministic noise burst, white to 1/k (its color)
 // 2) process_sample(): averaged feedback loop with damping
 // No heap allocation in audio path.
 
@@ -13,10 +13,12 @@ pub const BLOCK_SIZE: usize = 128;
 /// How hard the engine plucks: the burst of noise at full scale, a RMS of
 /// 1/sqrt(3), the saw's (it was 0.18, 15 dB under).
 pub const PLUCK_AMPLITUDE: f32 = 1.0;
-/// The string's first period at the burst's RMS: the loop's two-point
-/// average passes half the power of white noise (|cos(w/2)|^2 averages to
-/// 1/2), so the first pass of the burst stood 3 dB under it. After it the
-/// string decays as the model has it, faster the higher the note.
+/// The string's first period at the burst's RMS, for a white burst: the
+/// loop's two-point average passes half the power of white noise
+/// (|cos(w/2)|^2 averages to 1/2), so the first pass of the burst stood
+/// 3 dB under it. A burst of another color has its own make-up
+/// (`KarplusStrong.level`, `excite_color`). After it the string decays as
+/// the model has it, faster the higher the note.
 pub const PLUCK_LEVEL: f32 = std.math.sqrt2;
 pub const MAX_DELAY: usize = 4096; // power-of-2 for fast mask wrap
 const DELAY_MASK: usize = MAX_DELAY - 1;
@@ -112,6 +114,9 @@ pub const KarplusStrong = struct {
     damping: f32,
     noise_state: u64,
     excited: bool,
+    /// The make-up the string's output is taken at for the burst of the
+    /// last excite: its first period at the burst's RMS.
+    level: f32 = PLUCK_LEVEL,
 
     pub fn init(sample_rate: f32) Self {
         return .{
@@ -165,7 +170,16 @@ pub const KarplusStrong = struct {
         return @floatCast(unit * 2.0 - 1.0);
     }
 
+    /// A white burst (`excite_color` at 0).
     pub fn excite(self: *Self, amplitude: f32) void {
+        self.excite_color(amplitude, 0.0);
+    }
+
+    /// Pluck the string: a burst of noise of `color` from 0, white (a
+    /// plectrum's hard edge, the burst of every build before
+    /// phys_excite_color), to 1, 1/k (a finger's soft one), at the RMS of
+    /// the saw for `amplitude` 1.
+    pub fn excite_color(self: *Self, amplitude: f32, color: f32) void {
         const amp = std.math.clamp(if (std.math.isFinite(amplitude)) amplitude else 0.0, 0.0, 1.0);
         if (amp <= 0.0) {
             self.reset();
@@ -185,10 +199,72 @@ pub const KarplusStrong = struct {
         }
         const mean = sum / @as(f32, @floatFromInt(self.delay_len));
         for (0..self.delay_len) |i| self.delay_line[i] -= mean;
+        self.level = PLUCK_LEVEL;
+        const c = std.math.clamp(if (std.math.isFinite(color)) color else 0.0, 0.0, 1.0);
+        if (c > 0.0) self.color_burst(amp, c);
         for (self.delay_len..MAX_DELAY) |i| self.delay_line[i] = 0.0;
         self.write_pos = self.delay_len & DELAY_MASK;
         self.tuning.reset();
         self.excited = true;
+    }
+
+    /// The white burst in the delay line to `color` (above 0), at the RMS
+    /// it had (amp/sqrt3), and the make-up of its first period.
+    ///
+    /// White, most of a burst's energy lay in partials the loop takes off
+    /// within a few periods and any filter above the string takes off at
+    /// once: under the init sound's lowpass at 1 kHz a note stood 14.5 dB
+    /// under the saw (in docs/models/physical_pluck.py 12.3 dB at C3 with
+    /// the white burst, 0.6 dB with 1/k). A one-pole integrator around the
+    /// loop tilts it: flat up to its corner, 1/k above. The corner is at
+    /// harmonic (n/2)^(1-color) - 1 of the loop of n samples: near half the
+    /// sample rate as the color leaves 0 (the white burst), at 0 at 1,
+    /// where the pole is 1 and the burst is its running sum, 1/k from the
+    /// fundamental on; evenly in octaves between. The pole's state at the
+    /// burst's start is the one the burst leaves at its end, so the loop
+    /// holds one period of the tilted noise without a seam.
+    fn color_burst(self: *Self, amp: f32, color: f32) void {
+        const n = self.delay_len;
+        const len_f: f64 = @floatFromInt(n);
+        const corner = std.math.pow(f64, len_f / 2.0, 1.0 - @as(f64, color)) - 1.0;
+        const pole = @exp(-2.0 * std.math.pi * corner / len_f);
+        // The state at the end of a pass from rest, S; around the loop the
+        // state at the start Y has Y = pole^n Y + S. At a pole of 1 the
+        // burst has no mean (removed in `excite_color`) and Y is free: 0,
+        // the mean is removed below.
+        var end: f64 = 0.0;
+        for (self.delay_line[0..n]) |x| end = x + pole * end;
+        const keep = 1.0 - std.math.pow(f64, pole, len_f);
+        var state: f64 = if (keep > 1e-12) end / keep else 0.0;
+        var sum: f64 = 0.0;
+        for (self.delay_line[0..n]) |*x| {
+            state = x.* + pole * state;
+            x.* = @floatCast(state);
+            sum += state;
+        }
+        const mean: f32 = @floatCast(sum / len_f);
+        var power: f64 = 0.0;
+        for (self.delay_line[0..n]) |*x| {
+            x.* -= mean;
+            power += @as(f64, x.*) * x.*;
+        }
+        if (power <= 0.0) return;
+        const g: f32 = @floatCast(@as(f64, amp) / @sqrt(3.0) / @sqrt(power / len_f));
+        for (self.delay_line[0..n]) |*x| x.* *= g;
+        // The first period is the burst through the loop's two-point
+        // average: the make-up of what that takes of this burst's power.
+        // White it took half (PLUCK_LEVEL), 1/k next to nothing.
+        var through: f64 = 0.0;
+        var whole: f64 = 0.0;
+        var before: f64 = self.delay_line[n - 1];
+        for (self.delay_line[0..n]) |x| {
+            const now: f64 = x;
+            const avg = 0.5 * (now + before);
+            through += avg * avg;
+            whole += now * now;
+            before = now;
+        }
+        if (through > 0.0) self.level = @floatCast(@sqrt(whole / through));
     }
 
     inline fn feedback_step(self: *Self) f32 {
@@ -208,7 +284,7 @@ pub const KarplusStrong = struct {
         return self.feedback_step();
     }
 
-    pub fn process_block(self: *Self, out: *[BLOCK_SIZE]f32) void {
+    pub fn process_block(self: *Self, out: []f32) void {
         if (!self.excited) {
             @memset(out, 0.0);
             return;
@@ -255,7 +331,7 @@ fn benchBudget(debug_budget: u64, safe_budget: u64, release_budget: u64) u64 {
     };
 }
 
-fn sawBlock(phase_ptr: *f32, phase_inc: f32, out: *[BLOCK_SIZE]f32) void {
+fn sawBlock(phase_ptr: *f32, phase_inc: f32, out: []f32) void {
     var phase = phase_ptr.*;
     for (out) |*s| {
         s.* = 2.0 * phase - 1.0;
@@ -360,7 +436,7 @@ pub const BowModel = struct {
         return v_s;
     }
 
-    pub fn process_block(self: *Self, out: *[BLOCK_SIZE]f32) void {
+    pub fn process_block(self: *Self, out: []f32) void {
         for (out) |*s| {
             s.* = self.process_sample();
         }
@@ -458,7 +534,7 @@ pub const BlowModel = struct {
         return delayed;
     }
 
-    pub fn process_block(self: *Self, out: *[BLOCK_SIZE]f32) void {
+    pub fn process_block(self: *Self, out: []f32) void {
         for (out) |*s| {
             s.* = self.process_sample();
         }
@@ -550,7 +626,7 @@ pub const StrikeModel = struct {
         return self.feedback_step();
     }
 
-    pub fn process_block(self: *Self, out: *[BLOCK_SIZE]f32) void {
+    pub fn process_block(self: *Self, out: []f32) void {
         if (!self.excited) {
             @memset(out, 0.0);
             return;
@@ -597,13 +673,22 @@ pub const PhysicalEngine = union(enum) {
         }
     }
 
+    /// The make-up of the string's output: the last burst's for the
+    /// plucked string, PLUCK_LEVEL for the others.
+    pub fn level(self: *const PhysicalEngine) f32 {
+        return switch (self.*) {
+            .karplus => |*model| model.level,
+            else => PLUCK_LEVEL,
+        };
+    }
+
     pub fn process_sample(self: *PhysicalEngine) f32 {
         switch (self.*) {
             inline else => |*model| return model.process_sample(),
         }
     }
 
-    pub fn process_block(self: *PhysicalEngine, out: *[BLOCK_SIZE]f32) void {
+    pub fn process_block(self: *PhysicalEngine, out: []f32) void {
         switch (self.*) {
             inline else => |*model| model.process_block(out),
         }
@@ -622,18 +707,28 @@ test "AC-N1: no excite produces silence" {
     }
 }
 
-test "AC-1: excite shows monotonic energy decay over 44100 samples" {
+test "AC-1: excite shows monotonic energy decay over 44100 samples, a white burst and one of 1/k" {
+    for ([_]f32{ 0.0, 1.0 }) |color| try ac1_decay(color);
+}
+
+fn ac1_decay(color: f32) !void {
     var ks = KarplusStrong.init(44_100.0);
     ks.set_delay_len(320);
     ks.set_damping(0.9955);
-    ks.excite(1.0);
+    ks.excite_color(1.0, color);
 
     var out: [44_100]f32 = undefined;
     for (&out) |*s| {
         s.* = ks.process_sample();
     }
 
-    const segment_len: usize = 2048;
+    // Whole periods of the loop (6 of 320 samples): the energy a period
+    // holds can only fall (the loop's gain is at most 1 at every
+    // frequency). Over 2048 samples, 6.4 periods, a window held a varying
+    // part of a period; with the burst's energy in its low partials (1/k,
+    // `excite`) it is not spread evenly along a period, and that part
+    // alone raised a window over the one before.
+    const segment_len: usize = 320 * 6;
     const segment_count: usize = out.len / segment_len;
     var prev_rms: f64 = 1e9;
     var first_rms: f64 = 0.0;
@@ -655,8 +750,17 @@ test "AC-1: excite shows monotonic energy decay over 44100 samples" {
         prev_rms = rms;
     }
 
-    std.debug.print("\n[AC-1] rms first={d:.6}, last={d:.6}\n", .{ first_rms, last_rms });
-    try std.testing.expect(last_rms < first_rms * 0.3);
+    // No partial of the loop dies out slower than its damping each pass
+    // (the two-point average passes at most 1, the tuning allpass 1): the
+    // loudness of the last window against the first is at most d to the
+    // passes between them, n + 0.5 samples a pass. A white burst falls far
+    // below it, its energy high; 1/k, its energy in the fundamental, near
+    // it. A white burst still falls under 0.3 of its start in a second.
+    const passes = @as(f64, @floatFromInt((segment_count - 1) * segment_len)) / (320.0 + 0.5);
+    const bound = std.math.pow(f64, 0.9955, passes);
+    std.debug.print("\n[AC-1] color {d:.0}: rms first={d:.6}, last={d:.6}, {d:.4} of the start, at most {d:.4} (the damping over {d:.1} passes)\n", .{ color, first_rms, last_rms, last_rms / first_rms, bound, passes });
+    try std.testing.expect(last_rms <= first_rms * bound);
+    if (color == 0.0) try std.testing.expect(last_rms < first_rms * 0.3);
 }
 
 test "wp-191: karplus excitation carries no DC into the loop" {
@@ -1121,22 +1225,82 @@ test "benchmark: strike_process_block 128 samples" {
     if (strict) try std.testing.expect(pass);
 }
 
-test "physical: the pluck's first period at the RMS of a saw (the engine's pluck and level), from C2 to C5" {
+test "physical: the pluck's first period at the RMS of a saw (the engine's pluck and level), from C2 to C5, a white burst to 1/k" {
     const sr: f32 = 48000.0;
-    for ([_]f32{ 65.41, 130.81, 261.63, 523.25 }) |hz| {
+    for ([_]f32{ 0.0, 0.25, 0.5, 0.75, 1.0 }) |color| for ([_]f32{ 65.41, 130.81, 261.63, 523.25 }) |hz| {
         var ks = KarplusStrong.init(sr);
         ks.set_frequency(hz);
         ks.set_damping(0.9975);
-        ks.excite(PLUCK_AMPLITUDE);
+        ks.excite_color(PLUCK_AMPLITUDE, color);
+        if (color == 0.0) try std.testing.expectEqual(PLUCK_LEVEL, ks.level);
         const period: usize = @intFromFloat(@round(sr / hz));
         var p: f64 = 0.0;
         for (0..period) |_| {
-            const v = ks.process_sample() * PLUCK_LEVEL;
+            const v = ks.process_sample() * ks.level;
             p += @as(f64, v) * v;
         }
         const rms = @sqrt(p / @as(f64, @floatFromInt(period)));
         const db = 20.0 * std.math.log10(rms * @sqrt(3.0));
-        std.debug.print("\n[#44] physical at {d:.0} Hz: first period {d:.2} dB against a saw's RMS", .{ hz, db });
+        std.debug.print("\n[physical] at {d:.0} Hz, color {d:.2}: first period {d:.2} dB against a saw's RMS, make-up {d:.4}\n", .{ hz, color, db, ks.level });
         try std.testing.expect(@abs(db) < 1.0);
+    };
+}
+
+test "physical: a white burst is the burst of before; the color tilts the burst evenly from white to 1/k, without a seam around the loop (WP-530)" {
+    const sr: f32 = 48000.0;
+    const hz: f32 = 130.81;
+    // Color 0 is `excite`, sample for sample.
+    var white = KarplusStrong.init(sr);
+    white.set_frequency(hz);
+    white.excite(PLUCK_AMPLITUDE);
+    var zero = KarplusStrong.init(sr);
+    zero.set_frequency(hz);
+    zero.excite_color(PLUCK_AMPLITUDE, 0.0);
+    try std.testing.expectEqualSlices(f32, &white.delay_line, &zero.delay_line);
+    // The slope of the burst's spectrum, power per octave of partials
+    // (octave bands from harmonic 2 to n/4), and its RMS: amp/sqrt3 at
+    // every color above 0 (the white burst is the one of before, as drawn,
+    // not set to it). 1/k is -6 dB an octave, white 0; the slope falls
+    // steadily with the color.
+    var slope_before: f64 = 1.0;
+    for ([_]f32{ 0.0, 0.25, 0.5, 0.75, 1.0 }) |color| {
+        var ks = KarplusStrong.init(sr);
+        ks.set_frequency(hz);
+        ks.excite_color(PLUCK_AMPLITUDE, color);
+        const n = ks.delay_len;
+        const line = ks.delay_line[0..n];
+        var power: f64 = 0.0;
+        for (line) |x| power += @as(f64, x) * x;
+        const rms = @sqrt(power / @as(f64, @floatFromInt(n)));
+        if (color > 0.0) try std.testing.expectApproxEqRel(1.0 / @sqrt(3.0), rms, 1e-4);
+        // Power of harmonic k by its DFT over the loop.
+        var bands: [8]f64 = .{0.0} ** 8;
+        var count: usize = 0;
+        var lo: usize = 2;
+        while (lo * 2 <= n / 4 and count < bands.len) : (lo *= 2) {
+            for (lo..lo * 2) |k| {
+                var re: f64 = 0.0;
+                var im: f64 = 0.0;
+                for (line, 0..) |x, i| {
+                    const w = 2.0 * std.math.pi * @as(f64, @floatFromInt(k * i)) / @as(f64, @floatFromInt(n));
+                    re += x * @cos(w);
+                    im -= x * @sin(w);
+                }
+                bands[count] += (re * re + im * im) / @as(f64, @floatFromInt(lo));
+            }
+            count += 1;
+        }
+        const slope = 10.0 * std.math.log10(bands[count - 1] / bands[0]) / @as(f64, @floatFromInt(count - 1));
+        // Around the loop: the step from the last sample to the first no
+        // larger than the largest step along the burst.
+        var largest: f32 = 0.0;
+        for (1..n) |i| largest = @max(largest, @abs(line[i] - line[i - 1]));
+        const seam = @abs(line[0] - line[n - 1]);
+        std.debug.print("\n[WP-530] pluck color {d:.2}: {d:.2} dB an octave of partials, RMS {d:.4}, seam {d:.4} of the largest step {d:.4}\n", .{ color, slope, rms, seam, largest });
+        try std.testing.expect(seam <= largest);
+        if (color == 0.0) try std.testing.expect(@abs(slope) < 1.0);
+        if (color == 1.0) try std.testing.expectApproxEqAbs(@as(f64, -6.02), slope, 1.0);
+        try std.testing.expect(slope < slope_before);
+        slope_before = slope;
     }
 }

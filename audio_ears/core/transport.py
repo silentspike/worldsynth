@@ -4,11 +4,30 @@ Suite code NEVER knows testid or param_id. It uses:
     adapter.set_param("filter_cutoff", 1000)
     adapter.note_on(60, 100)
 
-The adapter resolves to the correct transport (raw WS or UI fire_and_forget).
+The adapter resolves to the correct transport: raw WS on the internal path,
+the controls of the UI on the UI path.
+
+On the UI path a value goes to its control ALONE, and is then read back from
+the engine (`flush_ui`). Nothing with a control is sent past it, not even
+the exact value afterwards: it used to be sent straight before and after the
+control as well, and a control wired to the wrong parameter changed nothing
+in any suite. Where the steps of a control do not meet the value asked for,
+the test calculates with what the engine holds (`held`). What went through
+the controls, what has none and what a control did not set is counted in
+`ledger` (core/ui_ledger.py).
 """
+import itertools
 import json
 import math
+import os
+import threading
 import time
+from dataclasses import dataclass, field, replace
+
+from . import matrix
+from .arrivals import COURSE_GAP_S, Arrivals, behind, caught_up
+from .machine import Machine
+from .ui_ledger import UiLedger
 
 
 def fire_and_forget(client, action: str, **kwargs) -> None:
@@ -29,14 +48,86 @@ UI_SYNC_ATTEMPTS = 4
 
 # A parameter of layer B to D is layer * LAYER_STRIDE + its number (WP-499).
 LAYER_STRIDE = 1000
+LAYER_COUNT = 4
+
+# How long the engine may take to hold what a control sent, and the UI to show
+# what the engine holds. Both are a message away (a few ms); a busy machine
+# needs longer, and nothing is measured while this waits.
+READ_BACK_S = 2.0
+READ_AGAIN_S = 0.03
+UI_FOLLOWS_S = 2.0
+
+# The engine's numbers travel as JSON with 17 digits; this is the rounding on the way.
+READ_BACK_REL = 1e-6
+
+# What a command of a suite may do to every value at once: what was set before is gone.
+REPLACES_THE_SOUND = {"reset", "preset_load"}
+
+# These leave every parameter where it is: what a control moved beside its own is still told apart after them. Any other
+# command (a scene, a MIDI controller) may set parameters of its own accord.
+LEAVES_THE_PARAMETERS = {"scene_save", "preset_save", "tuning_load", "tuning_off", "mseg_set", "seq_set", "audio_in_file", "pitch_bend"}
+
+# What a suite asks or plays without changing what a control stands for: no
+# need to let the controls catch up first. Everything else (a preset, a scene,
+# a tuning) may read or replace values, so the waiting ones go first.
+PASSES_THE_CONTROLS = {"ping", "metering", "sync_params", "ui_test", "engine_info", "state", "note_off", "notes_off"}
 
 
-def _dedupe_ui_commands(commands: list[dict]) -> list[dict]:
-    """Keep only the last command per UI element; preserve first-seen order."""
-    latest: dict[tuple, dict] = {}
-    for command in commands:
-        latest[(command["action"], command.get("testid"))] = command
-    return list(latest.values())
+@dataclass
+class Control:
+    """The control of the UI a value goes to."""
+    kind: str  # "select", "toggle", "choice" (a row of buttons, one for each value), "knob", "point", "step"
+    testid: str
+    values: list = field(default_factory=list)  # select: the text of each value
+    spec: dict = field(default_factory=dict)    # point, and what is in a panel: its entry in the fixture
+    panel: str | None = None                    # what has to be open for it to be there
+    via: tuple[str, ...] = ()                   # the tabs or the button that show it, as the walk of the window found them
+
+
+@dataclass
+class Want:
+    """A value that waits for its control."""
+    param_id: int   # the engine's number, layer included
+    number: int     # the number within its layer
+    value: float
+    control: Control
+    takes: tuple[str, ...] = ()  # the recordings it was moved in, or that began while its move was not compared yet
+    moved: bool = False      # already set by its control, while something sounded; still to be read back
+
+
+@dataclass
+class Course:
+    """What was sent to one control during one recording."""
+    before: float | None  # what the engine held when it began
+    sent: list[tuple[float, float]] = field(default_factory=list)  # (time.monotonic(), value)
+
+# Rows of tabs: one of a row is open, and a click on it opens it whatever is open now.
+TABS = ("tab-", "radio-", "btn-mseg-tab-", "btn-header-keys", "btn-header-seq", "btn-header-arp", "btn-header-chord", "btn-header-voice",
+        "btn-header-osc-view", "btn-header-neural-view")
+
+
+def _choice(choices: dict, value: float) -> str | None:
+    """What stands for this value in a row or a list: 1/3 is written as 0.333333 in the table."""
+    return next((what for key, what in choices.items() if abs(float(key) - value) <= 1e-5), None)
+
+
+class NotSet(Exception):
+    """A control did not do what it was told; says why."""
+
+
+def _engine_layer(layer: int) -> dict[int, float]:
+    from .ws import engine_layer_values
+    return engine_layer_values(layer)
+
+
+def _engine_defaults() -> dict[int, float]:
+    from .engine_defaults import engine_defaults
+    return engine_defaults()
+
+
+def _engine_ranges() -> dict[int, tuple[float, float]]:
+    from .engine_defaults import engine_ranges
+    return engine_ranges()
 
 
 class TransportAdapter:
@@ -50,25 +141,168 @@ class TransportAdapter:
     otherwise via raw WS.
     """
 
-    def __init__(self, ws_send, client=None, fixture: dict = None):
+    def __init__(self, ws_send, client=None, fixture: dict = None, read_layer=None, arrivals=None, defaults=None, machine=None, ranges=None):
         """
         ws_send: callable that sends text over raw WS (only for record, ping, etc.)
         client: UITestClient (for ALL user-visible actions: knobs, notes, selects)
         fixture: dict from fixtures.yaml (logical name → param_id)
+        read_layer: layer → {number: value} as the engine holds them (tests give their own)
+        arrivals: hears what the engine is told during a recording (core/arrivals.py)
+        defaults: → {param_id: value}, what the engine has to hold after INIT (core/engine_defaults.py)
+        machine: says whether the machine ran during a recording (core/machine.py)
+        ranges: → {number: (min, max)}, what the engine takes of a parameter (core/engine_defaults.py)
         """
+        self.ledger = UiLedger()
+        self.ui_asked = False  # the run wants this pass through the UI, whatever a suite switches off
+        self._ask_layer = read_layer or _engine_layer
+        self._lock = threading.RLock()  # a recording is started from a thread of its own
+        self._held: set[int] = set()  # keys down
+        self._take_until = 0.0  # time.monotonic() at which the running recording ends
+        self._take_id: str | None = None
+        self._wants: dict[int, Want] = {}  # values that wait for their control
+        self._values: dict[int, float] = {}  # what the engine holds of what was set, as read back
+        self._arrivals = arrivals or Arrivals()
+        self._machine = machine or Machine()
+        self._watched: list[tuple[str, float, float]] = []  # (recording, its begin, its end)
+        # Set where the suites run on another machine than the window (scripts/suites-on-appliance.sh start --ui).
+        self._window_elsewhere = bool(os.environ.get("WORLDSYNTH_WINDOW_ELSEWHERE"))
+        self._courses: dict[tuple[str, int], Course] = {}  # (recording, param_id) → what was sent to its control in it
+        self._movers: dict[int, Want] = {}  # param_id → its last move while something sounded, until all of them are compared
+        self._stood: dict[int, float] = {}  # param_id → what the engine held before the first of them
+        self._defaults = defaults or _engine_defaults
+        self._ranges = ranges or _engine_ranges
+        self._opens: list[str] = []  # what to click open first
+        self._routes: dict[tuple[int, int], dict[int, float]] = {}  # (layer, slot of the matrix) → what is asked of it (core/matrix.py)
+        self._routes_proved: set[tuple[int, int, str | None]] = set()  # (layer, slot, cell) that brought its route
+        self._proved: set[tuple[int, str]] = set()  # (param_id, testid): brought a value the engine did not hold, and moved nothing else
+        self._shown: tuple[str, ...] = ()  # the tabs clicked last for a control behind them
+        self._names: dict[int, str] = {}
         self.ws_send = ws_send
         self.client = client
         self.fixture = fixture or {}
         self._param_map: dict[int, str] = {}  # param_id → testid
         self._param_map_built = False
         self._event_log: list[tuple] = []
-        self.internal_mode = False  # True = raw WS only, no UI interaction
-        self._ui_queue: list[dict] = []  # UI commands not yet applied by the UI
-        self._raw_shadow: dict[int, float] = {}  # raw values to re-assert after the UI caught up
-        self._point_values: dict[str, float] = {}  # where each dragged point of the UI stands
-        self.ui_command_errors: list[str] = []  # UI commands the TestHarness rejected
+        self._internal_mode = False
         self.ui_sync_retries = 0  # batches resent after a missing acknowledgement
         self._ui_layer: int | None = None  # the layer the UI shows (WP-499); None: not known
+
+    @property
+    def internal_mode(self) -> bool:
+        """True = raw WS only, no UI interaction. What waits for its control is set by it before the UI is left."""
+        return self._internal_mode
+
+    @internal_mode.setter
+    def internal_mode(self, on: bool) -> None:
+        if on and not self._internal_mode:
+            self.flush_ui()
+            self._compare_moved()
+            self._wants.clear()
+            self._routes.clear()
+            self._opens.clear()
+            self._movers.clear()
+        self._internal_mode = bool(on)
+
+    @property
+    def ui_command_errors(self) -> list[str]:
+        """What the controls did not set in this run."""
+        return self.ledger.errors
+
+    # ── what goes straight to the engine ─────────────────────────────
+
+    @property
+    def ws_send(self):
+        """Sends a command of a suite to the engine. The suites record, load and
+        set through it: the adapter reads along, to know when something is
+        played or recorded. On the UI path a `set_param` goes by its control
+        like any other value, and a command the UI was not asked for is counted."""
+        return self._send_watched
+
+    @ws_send.setter
+    def ws_send(self, send) -> None:
+        self._send = send
+
+    def _direct(self, param_id: int, value) -> None:
+        if self._stood:
+            self._stood.pop(self._own_id(*divmod(param_id, LAYER_STRIDE)), None)  # no control moved it
+        self._send(json.dumps({"cmd": "set_param", "id": param_id, "val": value}))
+
+    def _send_watched(self, text: str) -> None:
+        try:
+            message = json.loads(text)
+        except (TypeError, ValueError):
+            message = None
+        command = message.get("cmd") if isinstance(message, dict) else None
+        if command is None or command in PASSES_THE_CONTROLS:
+            if command in ("note_off", "notes_off"):
+                self._held -= {int(note) for note in message.get("notes", [message.get("id", -1)])}
+            self._send(text)
+            return
+        with self._lock:
+            if command == "set_param":
+                self.set_param(int(message["id"]), message["val"])
+                return
+            self.flush_ui()
+            if command == "record":
+                self._take_id = str(message.get("id_str") or "")
+                if self._ui_active():
+                    self._machine.start()
+                self._take_until = time.monotonic() + float(message.get("val") or 0.0)
+                if self._ui_active():
+                    self._watched.append((self._take_id, time.monotonic(), self._take_until))
+                    self._arrivals.start()
+                    if not self._movers:
+                        # Before the recording: in it nothing is waited for.
+                        self._stood = self._read_layers(range(LAYER_COUNT))
+                    self.ledger.take(self._take_id)
+                    for want in self._wants.values():  # moved under a note that is still held: nothing else waits here
+                        want.takes = (*want.takes, self._take_id)
+            elif command == "midi_panic":
+                self._held.clear()
+            else:
+                if command in ("note_on", "notes_on"):
+                    self._held |= {int(note) for note in message.get("notes", [message.get("id", -1)])}
+                elif command not in REPLACES_THE_SOUND | LEAVES_THE_PARAMETERS:
+                    self._stood = {}  # what a control moved beside its own is not told apart any more
+                if command in REPLACES_THE_SOUND:
+                    self._forget()
+                if self._ui_active():
+                    self.ledger.only_direct(f"command {command}", "sent by the suite itself")
+            self._send(text)
+
+    def _forget(self) -> None:
+        """Every value is replaced now: nothing waits, sounds or is known any more. Called before the engine is told."""
+        self._compare_moved()
+        self._held.clear()
+        self._take_until = 0.0
+        self._wants.clear()
+        self._routes.clear()
+        self._opens.clear()
+        self._values.clear()
+        self._courses.clear()
+        self._movers.clear()
+        self._stood = {}
+        self._arrivals.forget()
+        self.ledger.reset()
+
+    def _in_take(self) -> bool:
+        return time.monotonic() < self._take_until
+
+    def _live(self) -> bool:
+        """Something sounds or is recorded: a control tried now, and turned away first, would be heard."""
+        return bool(self._held) or self._in_take()
+
+    def name_of(self, param_id: int) -> str:
+        """The name a parameter has in the fixture, for what is reported of it."""
+        if not self._names:
+            for name, number in self.fixture.items():
+                # The fixture keeps other numbers as well (the values of selects).
+                if isinstance(number, int) and not isinstance(number, bool) and number >= 5 and not name.startswith(("engine_", "wave_")):
+                    self._names.setdefault(number, name)
+        layer, number = divmod(param_id, LAYER_STRIDE)
+        name = self._names.get(number)
+        text = f"{name} ({number})" if name else f"parameter {number}"
+        return f"{text} of layer {'ABCD'[layer]}" if layer else text
 
     def _ui_call(self, description: str, call):
         """Run an acknowledged UI call; resend when no acknowledgement arrives."""
@@ -84,6 +318,25 @@ class TransportAdapter:
                     f"resending (attempt {attempt + 1}/{UI_SYNC_ATTEMPTS})"
                 )
 
+    def _read_layer(self, layer: int) -> dict[int, float]:
+        """What the engine holds for a layer. A read changes nothing: without an answer it is asked again, and counted."""
+        for attempt in range(1, UI_SYNC_ATTEMPTS + 1):
+            try:
+                return self._ask_layer(layer)
+            except TimeoutError as e:
+                if attempt == UI_SYNC_ATTEMPTS:
+                    raise
+                self.ui_sync_retries += 1
+                print(f"  [ui-sync] WARN {e} — asking again (attempt {attempt + 1}/{UI_SYNC_ATTEMPTS})")
+        raise AssertionError("unreachable")
+
+    def _own_id(self, layer: int, number: int) -> int:
+        """Under which number a value read with a layer is kept: what the layers share is layer A's."""
+        return number if self._is_shared(layer, number) else layer * LAYER_STRIDE + number
+
+    def _read_layers(self, layers) -> dict[int, float]:
+        return {self._own_id(layer, number): value for layer in sorted(layers, reverse=True) for number, value in self._read_layer(layer).items()}
+
     def _ui_active(self) -> bool:
         return bool(self.client) and not self.internal_mode
 
@@ -94,124 +347,648 @@ class TransportAdapter:
         if not self._ui_active():
             return
         self.flush_ui()
-        tab = f"radio-layer-{'abcd'[layer]}"
-        self._ui_call(f"tab of layer {'ABCD'[layer]}", lambda: self.client.click(testid=tab))
-        self._ui_layer = layer
+        self._show(layer)
 
-    def _queue_ui(self, action: str, **kwargs) -> None:
-        self._ui_queue.append({"action": action, **kwargs})
+    def _show(self, layer: int) -> None:
+        tab = f"radio-layer-{'abcd'[layer]}"
+        self._ui_call(f"tab of layer {'ABCD'[layer]}", lambda: self.client.click(testid=tab, instant=True))
+        self._ui_layer = layer
 
     def open_ui(self, testid: str) -> None:
         """Click a control of the UI that only opens or shows something (a
         tab, a drawer). Without the UI nothing happens. Such clicks run first
-        and one at a time when the queue is flushed: what they open must be
-        in the page before the controls in it are set."""
-        if self._ui_active():
-            self._queue_ui("open", testid=testid)
+        and one at a time when the UI catches up: what they open must be in
+        the page before the controls in it are set."""
+        if self._ui_active() and testid not in self._opens:
+            self._opens.append(testid)
 
     def flush_ui(self) -> None:
-        """Barrier for UI mode: block until the UI applied every queued command.
+        """Let every waiting value go through its control, and read it back from the engine.
 
-        The TestHarness applies a command only after its cursor animation and
-        then sends the resulting parameter to the engine on its own connection.
-        Without waiting for the acknowledgement those UI-originated changes can
-        reach the engine after note_on, or after the recording has started,
-        depending on network latency. After the UI has caught up the raw values
-        are sent once more, so the engine state is the requested one no matter
-        what the UI pushed.
+        Nothing happens while something sounds or is recorded: the values set
+        meanwhile went by their controls already (`_move`), and are proved
+        when it is quiet. A control that does not set its parameter is
+        entered in `ledger` as failed, which is a failure of the tests
+        recorded next. Nothing is corrected past the control.
         """
-        queue, self._ui_queue = self._ui_queue, []
-        shadow, self._raw_shadow = self._raw_shadow, {}
-        if not queue and not shadow:
+        with self._lock:
+            if not self._ui_active() or self._live() or not (self._wants or self._routes or self._opens):
+                return
+            wants, self._wants = list(self._wants.values()), {}
+            routes, self._routes = self._routes, {}
+            opens, self._opens = self._opens, []
+            lost = self._look_at_moves(wants)
+            wants = [want for want in wants if want not in lost]
+            for testid in opens:
+                try:
+                    self._click(testid)
+                except NotSet as error:
+                    self.ledger.fail(f"open {testid}", f"open {testid}: {error}")
+            for layer in dict.fromkeys([*(want.param_id // LAYER_STRIDE for want in wants), *(layer for layer, _slot in routes)]):
+                if layer != (self._ui_layer or 0):
+                    self._show(layer)
+                if here := [want for want in wants if want.param_id // LAYER_STRIDE == layer]:
+                    self._through_controls(layer, here)
+                if slots := {slot: asked for (of, slot), asked in routes.items() if of == layer}:
+                    matrix.work(self, layer, slots)
+            self._arrivals.forget()
+
+    def held(self, name_or_id) -> float:
+        """What the engine holds of a parameter that was set: the value a test has to calculate with. On the UI
+        path a control with steps may leave it a little off what was asked for; else it is what was asked for."""
+        param_id = self._number_of(name_or_id)
+        self.flush_ui()
+        if param_id not in self._values:
+            layer, number = divmod(param_id, LAYER_STRIDE)
+            return self._read_layer(layer)[number]
+        return self._values[param_id]
+
+    def finish_ui(self) -> None:
+        """The last values of a suite go through their controls as well. A key
+        still down, or a recording that runs on, ends here: nothing is measured any more."""
+        with self._lock:
+            self._held.clear()
+            self._take_until = 0.0
+            self.flush_ui()
+
+    def spoilt(self) -> dict[str, str]:
+        """The recordings through the window since the last call that are no measurement, and why: this machine did
+        not run, or the window, here or on another machine, stood still or was behind on a course."""
+        watched, self._watched = self._watched, []
+        why = self.ledger.take_invalid()
+        if not watched:
+            return why
+        since = time.time() - time.monotonic()
+        gaps = [(due - since, came - since) for due, came in self._ui_call("the beat of the page", self.client.page_gaps)
+                if came - due > COURSE_GAP_S]
+        for take, start, end in watched:
+            for due, came in gaps:
+                if due < end and came > start:
+                    what = f"the window stood still for {came - due:.2f} s"
+                    self._window_late(take, due, came, what)
+                    why[take] = f"{take}: {what}"
+            if machine := self._machine.verdict(start, end):
+                why[take] = f"{take}: {machine}"
+        return why
+
+    def _window_late(self, take: str, begin: float, end: float, what: str) -> None:
+        """`begin`, `end`: time.monotonic(). Entered by the clock of the window's machine: whether that stood still
+        then, or the window alone, is for who watched it to say (scripts/ui-lateness.py). On this machine the watch says
+        so at once, and a window that was late while its machine ran has failed, whatever a later run brings."""
+        since = time.time() - time.monotonic()
+        self.ledger.window_late(take, self.client.page_clock(begin + since), self.client.page_clock(end + since), what,
+                                judged=not self._window_elsewhere)
+        if not self._window_elsewhere and not self._machine.excuses(begin, end):
+            self.ledger.fail("window", f"{take}: {what}, and its machine ran", takes=(take,))
+
+    # ── through the controls ─────────────────────────────────────────
+
+    def _click(self, testid: str) -> None:
+        try:
+            self._ui_call(f"click on {testid}", lambda: self.client.click(testid=testid, instant=True))
+        except TimeoutError:
+            raise
+        except Exception as error:  # the harness rejected it (not in the page)
+            raise NotSet(str(error)) from error
+
+    def _through_controls(self, layer: int, wants: list[Want]) -> None:
+        """Selects first (they decide which controls exist), then the switches (a time gives way to a note value with
+        SYNC on), then the rest; points and cells one by one."""
+        # A list that a switch brings comes after it. What a list brings is written as "its test id=the text".
+        brought = [want for want in wants if want.control.kind == "select" and "=" not in want.control.spec.get("with", "=")]
+        selects = [want for want in wants if want.control.kind == "select" and want not in brought]
+        linked = [want for want in wants if want.control.kind != "select" and want.control.spec.get("moves")]
+        if selects:
+            before = self._read_layer(layer)
+            self._leave_other_engines(layer, selects, before)
+            self._by_view(layer, selects)
+            self._bring_back(layer, wants, before)
+        if linked:
+            before = self._read_layer(layer)
+            self._by_view(layer, linked)
+            self._bring_back(layer, wants, before)
+            wants = [want for want in wants if want not in linked]
+        self._by_view(layer, [want for want in wants if want.control.kind in ("toggle", "choice")])
+        self._by_view(layer, brought)
+        self._by_view(layer, [want for want in wants if want.control.kind == "knob"])
+        self._by_view(layer, [want for want in wants if want.control.kind in ("point", "step")])
+
+    def _bring_back(self, layer: int, wants: list[Want], before: dict) -> None:
+        """A choice may bring values of its own, those it names (`moves`; `_try` fails one that brings others). What
+        was set before comes back, by its control."""
+        own = {want.number for want in wants}
+        for number, value in self._read_layer(layer).items():
+            param_id = layer * LAYER_STRIDE + number
+            if number in own or value == before.get(number) or param_id not in self._values:
+                continue
+            control = self._control_of(number, before[number])
+            if control is None:
+                self._direct(param_id, before[number])
+                self.ledger.only_direct(self.name_of(param_id), "brought back after a choice that moved it, no control")
+            else:
+                wants.append(Want(param_id, number, before[number], control))
+
+    def _by_view(self, layer: int, wants: list[Want]) -> None:
+        """Those that stand in the page first, then what each panel and each tab shows."""
+        views = dict.fromkeys((want.control.panel, want.control.via) for want in sorted(wants, key=lambda w: len(w.control.via)))
+        for panel, via in views:
+            here = [want for want in wants if (want.control.panel, want.control.via) == (panel, via)]
+            self._open_panel(panel)
+            try:
+                self._show_via(here[0])
+            except NotSet as error:
+                for want in here:
+                    self._failed(want, f"is behind {' > '.join(via)}: {error}")
+                continue
+            self._try(layer, here)
+
+    def _show_via(self, want: Want, instant: bool = False) -> None:
+        """Click what shows a control. A tab shows its side however often it is clicked; a button that opens a
+        drawer closes it again, so it is clicked only where the control is not there."""
+        via = want.control.via
+        if instant and self._shown == via:
             return
-        if self._ui_active() and queue:
-            # What opens a view first, one click at a time, each acknowledged
-            # by the UI: a drawer opened in the same batch as a button in it
-            # was not there yet when the button was clicked.
-            for command in _dedupe_ui_commands([c for c in queue if c["action"] == "open"]):
-                try:
-                    self._ui_call(f"open {command['testid']}", lambda command=command: self.client.click(testid=command["testid"]))
-                except Exception as error:
-                    if isinstance(error, TimeoutError):
-                        raise
-                    message = f"open {command['testid']}: {error}"
-                    self.ui_command_errors.append(message)
-                    print(f"  [ui-sync] WARN UI command rejected — {message}")
-            # Selects first: they decide which knobs exist in the DOM.
-            selects = _dedupe_ui_commands([c for c in queue if c["action"] == "select"])
-            others = _dedupe_ui_commands([c for c in queue if c["action"] not in ("open", "select", "point", "step")])
-            points = _dedupe_ui_commands([c for c in queue if c["action"] == "point"])
-            for batch in (selects, others):
-                if not batch:
-                    continue
-                result = self._ui_call(
-                    f"{len(batch)} UI commands",
-                    lambda batch=batch: self.client.run_batch(batch, timeout=UI_SYNC_ATTEMPT_TIMEOUT_S),
-                )
-                for error in result.get("errors", []):
-                    message = (
-                        f"{error.get('action')} {error.get('testid')}: {error.get('error')}"
-                    )
-                    self.ui_command_errors.append(message)
-                    print(f"  [ui-sync] WARN UI command rejected — {message}")
-            # Points are dragged one after the other: the UI follows one drag at a time.
-            for command in points:
-                drag = self._drag_of(command)
-                if drag is None:
-                    continue
-                try:
-                    self._ui_call(
-                        f"drag of {command['testid']}",
-                        lambda drag=drag: self.client.draw(drag["points"], testid=drag["testid"]),
-                    )
-                except Exception as error:  # the harness rejected it (element not found)
-                    if isinstance(error, TimeoutError):
-                        raise
-                    self._point_values.pop(command["testid"], None)
-                    message = f"draw {command['testid']}: {error}"
-                    self.ui_command_errors.append(message)
-                    print(f"  [ui-sync] WARN UI command rejected — {message}")
-            # Steps of the step LFO: each cell pressed at the height of its
-            # value (#527), after the clicks that opened their drawer.
-            for command in _dedupe_ui_commands([c for c in queue if c["action"] == "step"]):
-                y = min(0.999, max(0.001, 1.0 - float(command["value"])))
-                try:
-                    self._ui_call(
-                        f"step {command['testid']}",
-                        lambda command=command, y=y: self.client.draw([[0.5, y], [0.5, y]], testid=command["testid"]),
-                    )
-                except Exception as error:  # the harness rejected it (cell not shown)
-                    if isinstance(error, TimeoutError):
-                        raise
-                    message = f"step {command['testid']}: {error}"
-                    self.ui_command_errors.append(message)
-                    print(f"  [ui-sync] WARN UI command rejected — {message}")
-        for param_id, value in shadow.items():
-            self.ws_send(json.dumps({"cmd": "set_param", "id": param_id, "val": value}))
-        time.sleep(0.05)
+        for step in via:
+            if step.startswith(TABS):
+                if instant:
+                    fire_and_forget(self.client, "click", testid=step, instant=True)
+                else:
+                    self._click(step)
+            elif not instant and self._states([want]).get(want.control.testid) is None:
+                self._click(step)
+        if via:
+            self._shown = via
 
-    def _drag_of(self, command: dict) -> dict | None:
-        """The drag that takes a point of the UI from where it stands to `value`.
+    def _open_panel(self, panel: str | None) -> None:
+        if panel is not None:
+            from . import panels
+            panels.open(self, panel)
 
-        A point (those of the EQ) is not turned but dragged: pressed in its
-        middle and moved by so many of its own heights. The fixture says how
-        many for a unit of the value, and within which distance of its rest
-        the UI puts it on the rest itself.
+    def _compare_moved(self) -> None:
+        """What was set while something sounded is compared before it is thrown away: the engine is to lose it, or the
+        window to be left, and no `flush_ui` comes to it. Read only; nothing is turned away to prove its control."""
+        if not self._ui_active():
+            return
+        self._look_at_moves(list(self._wants.values()), last=True)
+        self._arrivals.forget()
+
+    def _look_at_moves(self, wants: list[Want], last: bool = False) -> list[Want]:
+        """Compare what was moved while something sounded, and what moved with it; those of `wants` whose control has failed."""
+        moved = [want for want in wants if want.moved]
+        lost = []
+        for layer in dict.fromkeys(want.param_id // LAYER_STRIDE for want in moved):
+            if layer != (self._ui_layer or 0):
+                self._show(layer)
+            lost += self._moved_lost(layer, [want for want in moved if want.param_id // LAYER_STRIDE == layer], last)
+        accused = self._moved_beside()
+        lost += [want for want in wants if want not in lost and (want.param_id, want.control.testid) in accused]
+        if last:
+            for want in moved:
+                if want not in lost and (want.param_id, want.control.testid) not in self._proved:
+                    self.ledger.unproved(self.name_of(want.param_id), f"{want.control.testid} was moved while something sounded only, never alone", want.takes)
+        self._movers.clear()
+        self._stood = {}
+        return lost
+
+    def _moved_beside(self) -> set[tuple[int, str]]:
+        """A parameter that nothing set, and that is not where it stood before the moves: one of the controls moved it
+        beside its own, and the recording was made with it. Which: (param_id, testid) of each that did not yet prove,
+        alone, that it moves nothing else."""
+        movers = list(self._movers.values())
+        if not movers:
+            return set()
+        if not self._stood:
+            for want in movers:
+                if (want.param_id, want.control.testid) not in self._proved:
+                    self.ledger.unproved(self.name_of(want.param_id), f"{want.control.testid} was moved while something sounded, and before "
+                                         "the engine was read a command came that may set parameters itself", want.takes)
+            return set()
+        mine = {self._own_id(want.param_id // LAYER_STRIDE, number) for want in movers for number in (want.number, *want.control.spec.get("moves", ()))}
+        strays = {param_id: value for param_id, value in self._read_layers({param_id // LAYER_STRIDE for param_id in self._stood}).items()
+                  if param_id not in mine and param_id in self._stood and value != self._stood[param_id]}
+        if not strays:
+            return set()
+        suspects = [want for want in movers if (want.param_id, want.control.testid) not in self._proved] or movers
+        used = " or ".join(want.control.testid for want in suspects)
+        takes = tuple(dict.fromkeys(take for want in suspects for take in want.takes))
+        for param_id, value in strays.items():
+            name = self.name_of(param_id)
+            self.ledger.fail(name if len(suspects) > 1 else self.name_of(suspects[0].param_id),
+                             f"{name}: moved from {self._stood[param_id]} to {value:g} by {used} while something sounded", takes=takes, moved=name)
+        return {(want.param_id, want.control.testid) for want in suspects}
+
+    def _moved_lost(self, layer: int, wants: list[Want], last: bool = False) -> list[Want]:
+        """Compare what was set while something sounded; what did not arrive has failed and is not tried again. A
+        control that is not in the page is left to be tried, or, if this is the `last` look at it, has failed."""
+        moved, lost = [want for want in wants if want.moved], []
+        for here, states in self._views(moved):
+            goals = [(want, *self._goal(want, state)) for want in here if (state := states.get(want.control.testid)) is not None]
+            held = self._read_until(layer, lambda now, goals=goals: all(self._near(now, want, goal, near) for want, goal, near in goals))
+            for want, goal, near in goals:
+                if not self._near(held, want, goal, near):
+                    self._failed(want, self._differs(goal, near, held.get(want.number)) + " after the move")
+                    lost.append(want)
+                else:
+                    self._courses_kept_up(want, states[want.control.testid])
+                    if last and (early := self._ends_early(want, float(want.value), goal, near)) is not None:
+                        self._failed(want, early)
+            if last:
+                for want in here:
+                    if states.get(want.control.testid) is None:
+                        self._failed(want, "was moved and is not in the page any more: what came of it cannot be compared")
+        return lost
+
+    def _views(self, wants: list[Want]):
+        """(those that stand side by side, what their controls show), panel by panel and tab by tab."""
+        for panel, via in dict.fromkeys((want.control.panel, want.control.via) for want in sorted(wants, key=lambda w: len(w.control.via))):
+            here = [want for want in wants if (want.control.panel, want.control.via) == (panel, via)]
+            self._open_panel(panel)
+            try:
+                self._show_via(here[0])
+            except NotSet:
+                yield here, {}
+                continue
+            yield here, self._states(here)
+
+    def _courses_kept_up(self, want: Want, state: dict) -> None:
+        """A control that stands right at the end was not led there if the window stood still on the way: such a
+        recording is no measurement."""
+        name = self.name_of(want.param_id)
+        for key in [key for key in self._courses if key[1] == want.param_id]:
+            course = self._courses.pop(key)
+            goals = {value: self._goal(replace(want, value=value), state) for _at, value in course.sent}
+            came = [entry for entry in self._arrivals.of(want.param_id) if entry[0] >= course.sent[0][0]]
+            self.ledger.course(name, len(course.sent), len(came))
+            if not self._arrivals.alive:
+                self.ledger.invalid(key[0], f"{name}: the connection that listens for its course was lost")
+                continue
+            near = lambda sent, holds: abs(goals[sent][0] - holds) <= goals[sent][1]  # noqa: E731
+            early = next((why for value, (goal, near) in goals.items()
+                          if value != want.value and (why := self._ends_early(want, value, goal, near))), None)
+            if early is not None:
+                self._failed(want, f"{early}, on its way")
+            late = behind(course.sent, came, course.before, near)
+            if late is not None:
+                what = (f"{name}: {late - course.sent[0][0]:.2f} s into its course the engine was "
+                        f"more than {COURSE_GAP_S} s behind {want.control.testid}")
+                self.ledger.invalid(key[0], what)
+                # It lasted until the engine had the value; one that never came, until now.
+                end = caught_up(course.sent, came, late, near)
+                self._window_late(key[0], late, time.monotonic() if end is None else end, what)
+
+    def _leave_other_engines(self, layer: int, selects: list[Want], held: dict) -> None:
+        """The waveforms are shown for the subtractive engine only: choose it first, as a player has to."""
+        engines = self.fixture.get("ui_selects", {})
+        waves = self.fixture.get("ui_waveform_selects", {})
+        there = [want for want in selects if want.number in waves and want.control.testid == waves[want.number]["testid"]]
+        batch = [{"action": "select", "testid": engines[want.number]["testid"], "value": engines[want.number]["values"][0]}
+                 for want in there if held.get(want.number, 0.0) >= len(want.control.values)]
+        if batch:
+            for command, error in self._batch(batch).items():
+                self.ledger.fail(f"select {command}", f"{command}: {error}")
+
+    def _batch(self, commands: list[dict]) -> dict[str, str]:
+        """Run commands in the UI at once; testid → why, for those it rejected."""
+        result = self._ui_call(
+            f"{len(commands)} UI commands",
+            lambda: self.client.run_batch(commands, timeout=UI_SYNC_ATTEMPT_TIMEOUT_S),
+        )
+        return {error.get("testid"): str(error.get("error")) for error in result.get("errors", [])}
+
+    def _states(self, wants: list[Want]) -> dict:
+        testids = list(dict.fromkeys(want.control.testid for want in wants))
+        return self._ui_call("the state of the controls", lambda: self.client.control_state(testids, reach=True))
+
+    @staticmethod
+    def _near(held: dict, want: Want, goal: float, near: float) -> bool:
+        return abs(held.get(want.number, math.nan) - goal) <= near
+
+    @staticmethod
+    def _differs(goal: float, near: float, held: float | None) -> str:
+        return (f"asked for {goal:g}, the engine holds {'nothing' if held is None else format(held, 'g')}"
+                + (f" (allowed {near:.3g} off)" if near > READ_BACK_REL * max(1.0, abs(goal)) else ""))
+
+    def _try(self, layer: int, wants: list[Want]) -> None:
+        """What is proved goes at once. Each control that is not goes alone: of two that are exchanged and asked
+        for the same value, each brings what the other was to bring, and what one moves of another's is put right
+        by the other before anyone reads it."""
+        runs = [(proved, list(run)) for proved, run in itertools.groupby(
+            wants, key=lambda want: (want.param_id, want.control.testid) in self._proved)]
+        for proved, run in runs:
+            for together in [run] if proved else [[want] for want in run]:
+                self._try_together(layer, together)
+
+    def _try_together(self, layer: int, wants: list[Want]) -> None:
+        """Set these values by their controls and compare what the engine holds then.
+
+        Where the engine holds the value already, the control would prove
+        nothing: it is turned to another value first, and has to bring that too.
+        Once in a run is enough for that: a control that brought two values is
+        wired, and where the engine holds the third already it is read back only.
+        Proved is a control for its parameter: one test id may serve two of them,
+        each behind a tab of its own (the cutoff of the two filters).
         """
-        spec = self.fixture.get("ui_points", {}).get(command["param_id"])
-        if spec is None:
+        states = self._states(wants)
+        before = self._read_layer(layer)
+        # A layer is read with what all share; what its control does to layer A stands only there.
+        beside_a = self._read_layer(0) if layer and any((want.param_id, want.control.testid) not in self._proved for want in wants) else None
+        shown: list[tuple[Want, float, float]] = []  # with what the engine should hold, and how near
+        for want in wants:
+            state = states.get(want.control.testid)
+            beside = want.control.spec.get("with")
+            if state is None or state.get("disabled"):
+                stands = self._near(before, want, float(want.value), READ_BACK_REL * max(1.0, abs(float(want.value))))
+                if stands and (state is not None or beside):
+                    # An amount whose kind is off: nothing to set, and nothing proved either.
+                    self._values[want.param_id] = before[want.number]
+                    self.ledger.stood(self.name_of(want.param_id), f"shown with {beside}" if state is None else "its control is disabled")
+                elif state is not None:
+                    self._failed(want, "is disabled")
+                else:
+                    self._failed(want, "is not in the page" + (f": it is shown with {beside}" if beside else ""))
+            else:
+                shown.append((want, *self._goal(want, state)))
+        away = []
+        for want, goal, near in list(shown):
+            if self._near(before, want, goal, near) and (want.param_id, want.control.testid) in self._proved:
+                self._holds(want, before[want.number], goal, near)
+                shown.remove((want, goal, near))
+            elif self._near(before, want, goal, near):
+                other = self._another(want, goal, near, states[want.control.testid])
+                if other is None:
+                    self._failed(want, "has no other value to prove it by")
+                else:
+                    away.append((want, other, near))
+        turned_back = self._operate(layer, away, before) if away else before
+        useless = [want for want, other, near in away if not self._near(turned_back, want, other, near)]
+        shown = [entry for entry in shown if entry[0] not in useless]
+        if not shown:
+            return
+        after = self._operate(layer, shown, turned_back)
+        mine = {want.number for want in wants}
+        # What a control moves beside its own parameter as a player expects it to, it says itself.
+        mine |= {number for want, _goal, _near in shown for number in want.control.spec.get("moves", ())}
+        # Also what moved only on the way to the other value: a second parameter that is turned to the same value and
+        # stood there already is back where it was.
+        others = {number: value for held in (turned_back, after) for number, value in held.items() if number not in mine and value != before.get(number)}
+        in_a = {} if beside_a is None else {
+            number: value for number, value in self._read_layer(0).items()
+            if value != beside_a.get(number) and number not in others and not (number in mine and self._is_shared(layer, number))}
+        for want, goal, near in shown:
+            if self._near(after, want, goal, near):
+                self._holds(want, after[want.number], goal, near)
+                if not others and not in_a:
+                    self._proved.add((want.param_id, want.control.testid))
+        if (others or in_a) and all(self._near(after, *entry) for entry in shown):
+            # Each did what it was asked to, and one of them something else as well.
+            used = ", ".join(want.control.testid for want, _goal, _near in shown)
+            for name, was, now in [*((self.name_of(layer * LAYER_STRIDE + number), before.get(number), value) for number, value in others.items()),
+                                   *((self.name_of(number) + " of layer A", beside_a.get(number), value) for number, value in in_a.items())]:
+                # It stands against the parameter that was moved until that is set again, and against the one whose
+                # control did it: that is wired wrongly, whatever is put right after it.
+                self.ledger.fail(name if len(shown) > 1 else self.name_of(shown[0][0].param_id),
+                                 f"{name}: moved from {was} to {now:g} by {used}", moved=name)
+
+    def _is_shared(self, layer: int, number: int) -> bool:
+        """One value for all layers (the volume): set from any of them it moves in layer A, where it is kept."""
+        return layer * LAYER_STRIDE + number not in self._defaults()
+
+    def _holds(self, want: Want, held: float, goal: float, near: float) -> None:
+        """The engine holds what the control of `want` stands for: `goal`, which is the value asked for or where the control ends."""
+        self._values[want.param_id] = held
+        self.ledger.through_ui(self.name_of(want.param_id))
+        if abs(held - float(want.value)) > READ_BACK_REL * max(1.0, abs(held)):
+            self.ledger.rounded(self.name_of(want.param_id), f"{want.value:g} asked for, {held:g} held")
+        if (early := self._ends_early(want, float(want.value), goal, near)) is not None:
+            self._failed(want, early)
+
+    def _operate(self, layer: int, targets: list[tuple[Want, float, float]], before: dict) -> dict:
+        """Bring the controls to these values and read the engine until it holds them. Enters what it does not."""
+        rejected = self._ui_follows(targets, before)
+        batch = [command | {"instant": True} for want, value, _near in targets
+                 if want.control.testid not in rejected and (command := self._command(want, value)) is not None]
+        if batch:
+            # A button of a row is clicked under its own name, the row stands for the parameter.
+            row = {command["testid"]: want.control.testid for want, value, _near in targets
+                   if (command := self._command(want, value)) is not None}
+            rejected |= {row.get(testid, testid): why for testid, why in self._batch(batch).items()}
+        for want, value, _near in targets:
+            if want.control.kind in ("point", "step") and want.control.testid not in rejected:
+                try:
+                    self._drag(want, value, before.get(want.number))
+                except NotSet as error:
+                    rejected[want.control.testid] = str(error)
+        after = self._read_until(layer, lambda held: all(
+            want.control.testid in rejected or self._near(held, want, value, near) for want, value, near in targets))
+        mine = {want.number for want, _value, _near in targets}
+        strange = [number for number, value in after.items() if number not in mine and value != before.get(number)]
+        for want, value, near in targets:
+            if want.control.testid in rejected:
+                self._failed(want, f"rejected it: {rejected[want.control.testid]}")
+            elif not self._near(after, want, value, near):
+                self._failed(want, self._differs(value, near, after.get(want.number))
+                             + (f"; it moved {', '.join(self.name_of(number) for number in strange[:3])}" if strange else ""))
+        return after
+
+    def _ui_follows(self, targets: list[tuple[Want, float, float]], held: dict) -> dict[str, str]:
+        """A switch is turned over and a point dragged from where the UI shows it: wait until that is what the
+        engine holds. testid → why, for those that never showed it."""
+        waiting = [(want, near) for want, _value, near in targets if want.control.kind in ("toggle", "point")]
+        deadline = time.monotonic() + UI_FOLLOWS_S
+        while waiting:
+            states = self._states([want for want, _near in waiting])
+            waiting = [(want, near) for want, near in waiting
+                       if not self._shows(want, held.get(want.number), near, states.get(want.control.testid))]
+            if time.monotonic() >= deadline:
+                break
+            if waiting:
+                time.sleep(0.03)
+        return {want.control.testid: f"it does not show the {held.get(want.number)} the engine holds" for want, _near in waiting}
+
+    def _failed(self, want: Want, why: str) -> None:
+        self.ledger.fail(self.name_of(want.param_id), f"{self.name_of(want.param_id)}: {want.control.testid} {why}", takes=want.takes)
+
+    def _goal(self, want: Want, state: dict) -> tuple[float, float]:
+        """What the engine should hold after the control, and how far off its steps may leave it."""
+        value = float(want.value)
+        rounding = READ_BACK_REL * max(1.0, abs(value))
+        kind, spec = want.control.kind, want.control.spec
+        if kind in ("select", "toggle", "choice"):
+            return value, rounding
+        if kind == "step":
+            # Pressed at a height of the cell: a pixel is its step.
+            return min(1.0, max(0.0, value)), 1.0 / max(1.0, float(state.get("height") or 1.0)) + rounding
+        if kind == "point":
+            rest = float(spec.get("rest", 0.0))
+            low, high = spec.get("range", (-math.inf, math.inf))
+            goal = min(float(high), max(float(low), value))
+            if abs(goal - value) > rounding:
+                self.ledger.beyond(self.name_of(want.param_id), f"{value:g}, the control ends at {goal:g}")
+            if abs(goal - rest) < float(spec.get("snap", 0.0)):
+                goal = rest
+            unit = abs(float(state.get("unit") or 0.0))  # pixels; one that does not say has no tolerance, and is not dragged
+            return goal, (1.0 / unit if unit else 0.0) + rounding
+        low, high = state.get("min"), state.get("max")
+        goal = max(value, float(low)) if low is not None else value
+        goal = min(goal, float(high)) if high is not None else goal
+        near = 0.5 * self._step(want, state) + rounding
+        if abs(goal - value) > near:
+            self.ledger.beyond(self.name_of(want.param_id), f"{value:g}, the control ends at {goal:g}")
+        return goal, near
+
+    def _ends_early(self, want: Want, value: float, goal: float, near: float) -> str | None:
+        """Why a control that stops at `goal` is one of its own making: the engine takes the value, and the fixture
+        has no reason for the window to end there. A value the engine does not take either is only named (`beyond`)."""
+        least, most = self._ranges().get(want.number, (math.inf, -math.inf))
+        if abs(goal - value) <= near or not least <= value <= most or want.number in (self.fixture.get("ui_ends_before_the_engine") or {}):
             return None
-        rest = float(spec.get("rest", 0.0))
-        low, high = spec.get("range", (-math.inf, math.inf))
-        value = min(float(high), max(float(low), float(command["value"])))
-        if abs(value - rest) < float(spec.get("snap", 0.0)):
-            value = rest
-        at = self._point_values.get(command["testid"], rest)
-        self._point_values[command["testid"]] = value
-        if value == at:
-            return None
-        travel = (value - at) * float(spec["heights_per_unit"])
-        return {"testid": command["testid"], "points": [[0.5, 0.5], [0.5, 0.5 + 0.5 * travel], [0.5, 0.5 + travel]]}
+        return f"ends at {goal:g}, {value:g} asked for; the engine takes {least:g} to {most:g}"
+
+    @staticmethod
+    def _step(want: Want, state: dict) -> float:
+        """The step of a control, as it says itself; else as the fixture says."""
+        step = state.get("step")
+        return float(want.control.spec.get("step", 0.0) if step is None else step)
+
+    @staticmethod
+    def _is_on(want: Want, value: float) -> bool:
+        """Whether a switch is on at this value: the power button of the filter is on where its bypass is 0."""
+        on, off = (float(want.control.spec.get(key, default)) for key, default in (("on", 1.0), ("off", 0.0)))
+        return abs(value - on) < abs(value - off)
+
+    @staticmethod
+    def _shows(want: Want, value: float | None, near: float, state: dict | None) -> bool:
+        if state is None or value is None:
+            return False
+        if want.control.kind == "toggle":
+            return state.get("on") == TransportAdapter._is_on(want, value)
+        now = state.get("value")
+        return now is None or abs(float(now) - value) <= near
+
+    @staticmethod
+    def _another(want: Want, goal: float, near: float, state: dict) -> float | None:
+        """A value the control can show that is clearly not the goal."""
+        if want.control.kind == "toggle":
+            return float(want.control.spec.get("off", 0.0) if TransportAdapter._is_on(want, goal) else want.control.spec.get("on", 1.0))
+        choices = want.control.spec.get("choices")
+        if choices:
+            there = [float(value) for value in choices if abs(float(value) - goal) > near]
+            return min(there, key=lambda value: (abs(value - goal), value)) if there else None
+        if want.control.kind == "select":
+            there = [index for index, text in enumerate(want.control.values) if text and index != int(goal)]
+            return float(min(there, key=lambda index: (abs(index - goal), index))) if there else None
+        if want.control.kind == "point":
+            low, high = (float(end) for end in want.control.spec.get("range", (-1.0, 1.0)))
+        elif want.control.kind == "step":
+            low, high = 0.0, 1.0
+        else:
+            low, high = float(state.get("min") or 0.0), float(state.get("max") or 1.0)
+        # A tenth of the way, or more where the control is coarser than that.
+        way = max(0.1 * (high - low), TransportAdapter._step(want, state), 4.0 * near)
+        return goal + way if goal + way <= high else goal - way if goal - way >= low else None
+
+    @staticmethod
+    def _command(want: Want, value: float) -> dict | None:
+        control = want.control
+        choices = control.spec.get("choices", {})
+        if control.kind == "choice":
+            button = _choice(choices, value)
+            return None if button is None else {"action": "click", "testid": button}
+        if control.kind == "select" and choices:
+            return {"action": "select", "testid": control.testid, "value": _choice(choices, value) or f"{value:g}"}
+        if control.kind == "select":
+            index = int(value)
+            text = control.values[index] if index < len(control.values) else str(index)
+            return {"action": "select", "testid": control.testid, "value": text}
+        if control.kind == "knob":
+            return {"action": "set_knob", "testid": control.testid, "value": value}
+        if control.kind == "toggle":
+            return {"action": "click", "testid": control.testid}
+        return None  # dragged or pressed one after the other: the UI follows one pointer at a time
+
+    def _drag(self, want: Want, goal: float, stands: float | None) -> None:
+        """A point is dragged from where it stands, as far as its drawing says a unit is; a cell of the step LFO
+        is pressed at the height of its value (#527)."""
+        if want.control.kind == "step":
+            y = min(0.999, max(0.001, 1.0 - goal))
+            points = [[0.5, y], [0.5, y]]
+        else:
+            start = float(want.control.spec.get("rest", 0.0) if stands is None else stands)
+            # Asked for before each drag: the harness counts in heights of the point, and one that was touched is drawn larger.
+            state = self._states([want]).get(want.control.testid) or {}
+            if not state.get("unit") or not state.get("height"):
+                raise NotSet("does not say how far it is dragged for a unit")
+            travel = (goal - start) * float(state["unit"]) / float(state["height"])
+            points = [[0.5, 0.5], [0.5, 0.5 + 0.5 * travel], [0.5, 0.5 + travel]]
+        try:
+            self._ui_call(f"drag of {want.control.testid}", lambda: self.client.draw(points, testid=want.control.testid))
+        except TimeoutError:
+            raise
+        except Exception as error:  # the harness rejected it (not in the page)
+            raise NotSet(str(error)) from error
+
+    def _move(self, want: Want) -> None:
+        """Set a value by its control while something sounds: without the way of the cursor, which takes half a
+        second, and without turning the control away first. In a recording nothing is waited for either, a move in
+        40 steps has 50 ms for each; under a held note the engine has the value when this returns. `flush_ui`
+        compares and proves the control when it is quiet."""
+        value, kind = float(want.value), want.control.kind
+        layer = want.param_id // LAYER_STRIDE
+        in_take = self._in_take()
+        if layer != (self._ui_layer or 0):
+            if in_take:
+                fire_and_forget(self.client, "click", testid=f"radio-layer-{'abcd'[layer]}", instant=True)
+                self._ui_layer = layer
+            else:
+                self._show(layer)
+        if not in_take:
+            self._open_panel(want.control.panel)
+        try:
+            self._show_via(want, instant=in_take)
+        except NotSet:
+            pass  # found when it is read back
+        if not (in_take or self._movers):
+            self._stood = self._read_layers(range(LAYER_COUNT))
+        self._movers[want.param_id] = want
+        known = self._values.get(want.param_id)
+        if in_take:
+            course = self._courses.setdefault((self._take_id or "", want.param_id), Course(known))
+            course.sent.append((time.monotonic(), value))
+        if known is None and not in_take:
+            known = self._read_layer(layer).get(want.number)
+        if kind in ("point", "step"):
+            try:
+                self._drag(want, value, known)
+            except NotSet:
+                pass  # found when it is read back
+        elif kind == "toggle" and known is not None and self._is_on(want, known) == self._is_on(want, value):
+            pass  # a click would turn it over
+        else:
+            command = {**self._command(want, value), "instant": True}
+            if in_take:
+                fire_and_forget(self.client, command.pop("action"), **command)
+            else:
+                self._batch([command])
+        want.moved = True
+        self._values[want.param_id] = value
+        if not in_take:
+            state = self._states([want]).get(want.control.testid)
+            if state is not None:
+                goal, near = self._goal(want, state)
+                self._values[want.param_id] = self._read_until(
+                    layer, lambda held: self._near(held, want, goal, near)).get(want.number, value)
+
+    def _read_until(self, layer: int, done) -> dict:
+        """What the engine holds, read until `done` says so or READ_BACK_S are over. Only the time the engine answers
+        in counts: an engine that stood still for seconds has not yet heard what the control sent."""
+        left = READ_BACK_S
+        while True:
+            asked = time.monotonic()
+            held = self._read_layer(layer)
+            if done(held) or left <= 0.0:
+                return held
+            time.sleep(READ_AGAIN_S)
+            left -= min(time.monotonic() - asked, 5 * READ_AGAIN_S)
 
     def build_param_map(self) -> None:
         """Build param_id → testid mapping from fixture config. No get_layout, no WS.
@@ -228,86 +1005,107 @@ class TransportAdapter:
         self._param_map_built = True
         print(f"  [param-map] {len(self._param_map)} static knob mappings from fixture")
 
+    def _control_of(self, number: int, value) -> Control | None:
+        """The control for a parameter and a value, and the tabs it is behind."""
+        control = self._named_control(number, value)
+        entry = self.fixture.get("ui_window", {}).get(number)
+        if control is not None and entry is not None and entry["testid"] == control.testid:
+            control.via = control.via or tuple(entry.get("via", ()))
+            control.spec = {key: entry[key] for key in ("with", "moves") if key in entry} | control.spec
+        return control
+
+    def _named_control(self, number: int, value) -> Control | None:
+        waves = self.fixture.get("ui_waveform_selects", {}).get(number)
+        if waves is not None and isinstance(value, (int, float)) and 0 <= float(value) < len(waves.get("values", [])):
+            return Control("select", waves["testid"], values=waves["values"])
+        select = self.fixture.get("ui_selects", {}).get(number)
+        if select is not None:
+            return Control("select", select["testid"], values=select.get("values", []))
+        cell = self.fixture.get("ui_step_cells", {}).get(number)
+        if cell is not None:
+            return Control("step", cell)
+        point = self.fixture.get("ui_points", {}).get(number)
+        if point is not None:
+            return Control("point", point["testid"], spec=point)
+        # Switches, and what is in a panel that has to be opened (core/panels.py).
+        entry = self.fixture.get("ui_panel", {}).get(number)
+        if entry is not None:
+            return Control(entry["kind"], entry["testid"], spec=entry, panel=entry.get("panel"))
+        self.build_param_map()
+        knob = self._param_map.get(number)
+        if knob:
+            return Control("knob", knob)
+        # Everything else the window has a control for (data/ui_controls.json, made by the walk of the window).
+        entry = self.fixture.get("ui_window", {}).get(number)
+        if entry is None or entry["kind"] in ("surface", "route"):
+            return None
+        testid = entry["testid"]
+        if entry["kind"] == "choice":
+            testid = _choice(entry["choices"], float(value))
+            if testid is None:
+                return None
+        return Control(entry["kind"], testid, spec=entry, via=tuple(entry.get("via", ())))
+
     def set_param(self, name_or_id, value) -> None:
-        """Set a synth parameter. UI-first: hand moves to knob, turns it.
+        """Set a synth parameter: on the UI path by its control, else straight to the engine.
 
-        1. Resolve logical name → param_id (via fixture)
-        2. Look up testid in param_map
-        3. Queue the UI command (visible cursor); flush_ui() waits for the UI
-        4. Always send raw WS as well; flush_ui() re-asserts it afterwards
+        The value waits until the UI catches up (`flush_ui`, before the next
+        note, recording or command); while something sounds or is recorded it
+        goes by its control at once (`_move`). A parameter without a control
+        goes straight to the engine, and is named at the end of the run.
         """
-        if isinstance(name_or_id, str):
-            param_id = self.fixture.get(name_or_id)
-            if param_id is None:
-                raise KeyError(f"Unknown param '{name_or_id}' — not in fixture")
-        else:
-            param_id = int(name_or_id)
-        # A parameter of layer B to D is layer * 1000 + its number in the
-        # layer (WP-499). The UI shows one layer: its tab is chosen first,
-        # and the control is the layer's own number.
-        layer, ui_id = divmod(param_id, LAYER_STRIDE)
-        if self._ui_active() and layer != (self._ui_layer if self._ui_layer is not None else -1):
-            self.show_layer(layer)
-
-        # Internal mode: raw WS only, no UI interaction
-        if self.internal_mode:
-            self.ws_send(json.dumps({"cmd": "set_param", "id": param_id, "val": value}))
-            time.sleep(0.02)
-        else:
-            # UI-first: route through TestHarness (visible cursor)
-            ui_waveforms = self.fixture.get("ui_waveform_selects", {})
-            # UI Selects (dropdowns): show cursor on dropdown, but ALSO send raw WS
-            ui_selects = self.fixture.get("ui_selects", {})
-            if (
-                ui_id in ui_waveforms
-                and self.client
-                and isinstance(value, (int, float))
-                and 0 <= float(value) <= 5
-            ):
-                sel = ui_waveforms[ui_id]
-                val_idx = int(value)
-                val_names = sel.get("values", [])
-                val_str = val_names[val_idx] if val_idx < len(val_names) else str(val_idx)
-                self._queue_ui("select", testid=sel["testid"], value=val_str)
-                self._raw_shadow[param_id] = value
-                self.ws_send(json.dumps({"cmd": "set_param", "id": param_id, "val": value}))
+        param_id = self._number_of(name_or_id)
+        with self._lock:
+            if not self._ui_active():
+                if self.ui_asked and self.client:
+                    self.ledger.only_direct(self.name_of(param_id), "the suite sets it without the UI")
+                self._direct(param_id, value)
+                self._values[param_id] = float(value)
                 time.sleep(0.02)
-            elif ui_id in ui_selects and self.client:
-                sel = ui_selects[ui_id]
-                tid = sel["testid"]
-                val_idx = int(value)
-                val_names = sel.get("values", [])
-                val_str = val_names[val_idx] if val_idx < len(val_names) else str(val_idx)
-                self._queue_ui("select", testid=tid, value=val_str)
-                self._raw_shadow[param_id] = value
-                # ALSO send raw WS to ensure engine gets it
-                self.ws_send(json.dumps({"cmd": "set_param", "id": param_id, "val": value}))
-                time.sleep(0.02)
-            elif ui_id in self.fixture.get("ui_step_cells", {}) and self.client:
-                # A step of the step LFO: its cell pressed at the height of the value (#527).
-                self._queue_ui("step", testid=self.fixture["ui_step_cells"][ui_id], value=float(value))
-                self._raw_shadow[param_id] = value
-                self.ws_send(json.dumps({"cmd": "set_param", "id": param_id, "val": value}))
-                time.sleep(0.02)
-            elif ui_id in self.fixture.get("ui_points", {}) and self.client:
-                # A point that is dragged: the drag is worked out when the
-                # queue is flushed, from where the point stands then.
-                point = self.fixture["ui_points"][ui_id]
-                self._queue_ui("point", testid=point["testid"], param_id=ui_id, value=float(value))
-                self._raw_shadow[param_id] = value
-                self.ws_send(json.dumps({"cmd": "set_param", "id": param_id, "val": value}))
-                time.sleep(0.02)
+            elif param_id % LAYER_STRIDE in matrix.NUMBERS:
+                slot, field_of = divmod(param_id % LAYER_STRIDE - matrix.BASE, matrix.STRIDE)
+                if self._live():
+                    # It takes two or three clicks: no move in time with a recording.
+                    self.ledger.fail(self.name_of(param_id), f"{self.name_of(param_id)}: a route of the matrix is not set "
+                                     "by hand while something sounds", takes=(self._take_id,) if self._in_take() else ())
+                    self._direct(param_id, value)
+                    self._values[param_id] = float(value)
+                else:
+                    self._routes.setdefault((param_id // LAYER_STRIDE, slot), {})[field_of] = float(value)
             else:
-                # Knobs: show cursor + ALSO raw WS to guarantee engine gets the value
-                tid = self._param_map.get(ui_id)
-                if tid and self.client:
-                    self._queue_ui("set_knob", testid=tid, value=value)
-                # ALWAYS send raw WS as well; flush_ui() re-asserts it after the UI caught up
-                self._raw_shadow[param_id] = value
-                self.ws_send(json.dumps({"cmd": "set_param", "id": param_id, "val": value}))
-                time.sleep(0.02)
-
+                control = self._control_of(param_id % LAYER_STRIDE, value)
+                earlier = self._wants.pop(param_id, None)
+                if control is None:
+                    entry = self.fixture.get("ui_window", {}).get(param_id % LAYER_STRIDE)
+                    without = self.fixture.get("ui_without_control", {}).get(param_id % LAYER_STRIDE)
+                    if entry is None and without is not None:
+                        self.ledger.only_direct(self.name_of(param_id), without)
+                    elif entry is None:
+                        # A control that names another parameter leaves its own without one.
+                        self.ledger.fail(self.name_of(param_id), f"{self.name_of(param_id)}: no control of the window says it sets "
+                                         "it, and it is not among those known to have none (ui_without_control)")
+                    else:
+                        # It could be set by hand: sent past its control it would count for nothing and pass.
+                        self.ledger.fail(self.name_of(param_id), f"{self.name_of(param_id)}: {entry['testid']} sets it in the "
+                                         f"window, but not to {value:g} in a way the suites know")
+                    self._direct(param_id, value)
+                    self._values[param_id] = float(value)
+                    time.sleep(0.02)
+                else:
+                    want = Want(param_id, param_id % LAYER_STRIDE, value, control,
+                                takes=tuple(dict.fromkeys([*(earlier.takes if earlier else ()), *([self._take_id] if self._in_take() else [])])))
+                    if self._live():
+                        self._move(want)
+                    self._wants[param_id] = want
         self._event_log.append((time.time(), "set_param", param_id, value))
+
+    def _number_of(self, name_or_id) -> int:
+        if not isinstance(name_or_id, str):
+            return int(name_or_id)
+        param_id = self.fixture.get(name_or_id)
+        if param_id is None:
+            raise KeyError(f"Unknown param '{name_or_id}' — not in fixture")
+        return param_id
 
     def set_params(self, **kwargs) -> None:
         """Set multiple params at once. Example: adapter.set_params(filter_cutoff=1000, filter_resonance=0.5)"""
@@ -336,15 +1134,19 @@ class TransportAdapter:
         again: the envelope of a note was 5 % off what it is on the engine
         alone.
         """
+        if velocity is None:
+            self._held.discard(int(note))
+        else:
+            self._held.add(int(note))
         if self.client and not self.internal_mode:
             if velocity is None:
                 fire_and_forget(self.client, action, note=int(note))
             else:
                 fire_and_forget(self.client, action, note=int(note), velocity=velocity)
         elif velocity is None:
-            self.ws_send(json.dumps({"cmd": action, "id": int(note)}))
+            self._send(json.dumps({"cmd": action, "id": int(note)}))
         else:
-            self.ws_send(json.dumps({"cmd": action, "id": int(note), "val": velocity}))
+            self._send(json.dumps({"cmd": action, "id": int(note), "val": velocity}))
 
     def note_on(self, note: int, velocity: int = 100) -> None:
         """Play a note (see _note). The UI has caught up with the controls before."""
@@ -398,33 +1200,47 @@ class TransportAdapter:
     def fx_bypass(self) -> None:
         """Bypass all FX (from fixture config)."""
         for pid in self.fixture.get("fx_bypass_params", []):
-            self.ws_send(json.dumps({"cmd": "set_param", "id": pid, "val": 0.0}))
+            self.set_param(pid, 0.0)
         time.sleep(0.02)
 
     def reset(self) -> None:
-        """Reset synth state.
-
-        In UI mode we also exercise the visible INIT path, but still send the
-        engine reset command to keep the synth state deterministic.
-        """
-        if self.client and not self.internal_mode:
+        """Reset synth state: on the UI path by its INIT button alone, which
+        asks the engine for the same as the `reset` command of the other path."""
+        if self._ui_active():
             self.init_preset()
-        self.ws_send(json.dumps({"cmd": "reset"}))
-        self._point_values.clear()  # the UI takes over the state of the engine: every point at rest
-        if self._ui_active() and self._ui_layer not in (None, 0):
-            self.show_layer(0)
+            if self._ui_layer not in (None, 0):
+                self._show(0)
+        else:
+            self._forget()
+            self._send(json.dumps({"cmd": "reset"}))
         self._event_log.append((time.time(), "reset", 0, 0))
         time.sleep(0.3)
 
     def init_preset(self) -> None:
-        """Click INIT button — resets ALL params to clean default. Full FX isolation."""
+        """Click INIT button — resets ALL params to clean default. Full FX isolation.
+
+        What waits for its control is dropped: INIT would take it back before
+        anything sounds. The engine has to hold the defaults of its table then,
+        in all layers; what it does not is entered as failed.
+        """
         if self.client:
-            # Wait for the acknowledgement: the UI sends loadPreset only after its
-            # cursor animation. Fired blindly, the preset load can arrive after
-            # the parameters that follow and wipe them.
-            self.flush_ui()
-            self._ui_call("INIT click", lambda: self.client.click(testid="btn-header-init"))
-            time.sleep(0.3)  # engine applies the preset (~100 params)
+            with self._lock:
+                self._forget()
+                # Until the engine holds the preset and the window shows it: fired
+                # blindly, the preset can arrive after the parameters that follow
+                # and wipe them, and the window shuts the tab that was opened next.
+                self._ui_call("INIT", self.client.init)
+                if self._ui_active():
+                    state = {layer * LAYER_STRIDE + number: value for layer in range(4) for number, value in self._read_layer(layer).items()}
+                    defaults = self._defaults()
+                    # A number the table has not: this engine was not built from this tree.
+                    # What the layers share is read with each of them, and stands in the table once.
+                    asked = {number: defaults.get(number, defaults.get(number % LAYER_STRIDE, math.nan)) for number in state}
+                    left = [number for number, value in state.items()
+                            if not abs(value - asked[number]) <= READ_BACK_REL * max(1.0, abs(value))]
+                    if left:
+                        self.ledger.fail("INIT", f"INIT: btn-header-init left {', '.join(f'{self.name_of(number)} at {state[number]:g}, not {asked[number]:g}' for number in left[:3])}"
+                                                 f"{f' and {len(left) - 3} more' if len(left) > 3 else ''}")
         self._event_log.append((time.time(), "init_preset", 0, 0))
 
     def silence(self) -> None:
@@ -437,13 +1253,13 @@ class TransportAdapter:
         self.ws_send(json.dumps({"cmd": "midi_panic"}))
         time.sleep(0.05)
         for param_id, value in self.fixture.get("silence_setup", []):
-            self.ws_send(json.dumps({"cmd": "set_param", "id": param_id, "val": value}))
+            self.set_param(param_id, value)
         time.sleep(0.05)
 
     def sine_ref(self) -> None:
         """Set up sine reference signal (from fixture config)."""
         for param_id, value in self.fixture.get("sine_ref_setup", []):
-            self.ws_send(json.dumps({"cmd": "set_param", "id": param_id, "val": value}))
+            self.set_param(param_id, value)
         time.sleep(0.05)
 
 
@@ -463,3 +1279,95 @@ def note_off_ui(client, note: int, delay: float = 0.02) -> None:
     """Stop note via UI with visible cursor."""
     fire_and_forget(client, "note_off", note=note)
     time.sleep(delay)
+
+
+# A suite with a recording that is no measurement runs again, this often at most.
+REPEATS = 3
+# What a test needs (path_scoring.py, UI_PASS_SCORE).
+PASS_SCORE = 9.0
+
+
+def is_red(result) -> bool:
+    """Whether a test failed, on any path. The suites that score a path themselves give a score and no verdict."""
+    if not isinstance(result, dict) or result.get("informational"):
+        return False
+    return any(not result[verdict] if result.get(verdict) is not None
+               else result.get(score) is not None and float(result[score]) < PASS_SCORE
+               for verdict, score in (("passed", "objective_score"), ("ui_passed", "ui_score")))
+
+
+def _by_name(results) -> dict:
+    """The tests of a run by their name, the second of a name apart from the first. A suite returns a list of them,
+    or {"tests": {name: test}}."""
+    if isinstance(results, dict):
+        return {(name, 0): test for name, test in results.get("tests", {}).items()}
+    tests, seen = {}, {}
+    for test in results or []:
+        name = str(test.get("name")) if isinstance(test, dict) else ""
+        seen[name] = seen.get(name, -1) + 1
+        tests[name, seen[name]] = test
+    return tests
+
+
+def _with_tests(results, tests: dict):
+    if not tests:
+        return results
+    if isinstance(results, dict):
+        return {**results, "tests": {name: test for (name, _nth), test in tests.items()}}
+    return list(tests.values())
+
+
+def run_until_valid(adapter: TransportAdapter, run, takes=None):
+    """`run()` a suite, and again while a recording in it is no measurement.
+
+    That is one during which the machine did not run (core/machine.py), or the window did not: up to REPEATS times
+    more. A test keeps its result from the first run in which all its recordings were good, so a long suite gets
+    through on a machine that is disturbed now and then; but one that fails on good recordings of a later run has failed. What is spoilt each time is entered as not measured:
+    neither passed nor failed. A window that is slow of itself would pass for a disturbed one here: every time it was
+    late is in the closing lines, and is judged by the stalls of its machine (scripts/ui-lateness.py).
+
+    `takes`: () -> (test -> its recordings, recording -> the id of its last take, to set that id); without it the run
+    counts as a whole. So it does with a spoilt recording that belongs to no test, but for a test that failed on good
+    recordings of its own: no later run makes that undone.
+    """
+    good: dict = {}  # test -> (its result, {recording: take})
+    last: dict = {}  # every test of any run -> its last result
+    why: dict = {}  # test -> what spoilt it last
+    for again in range(REPEATS + 1):
+        results = run()
+        adapter.finish_ui()
+        spoilt = adapter.spoilt()
+        tests = _by_name(results)
+        last.update(tests)
+        recordings, run_id_of, set_run_id = takes() if takes else ({}, lambda name: None, None)
+        used = {test: adapter.ledger.takes_of(test[0], recordings, run_id_of) for test in tests}
+        stray = set(spoilt) - {take for of in used.values() for take in of.values()}
+        for test, result in tests.items():
+            mine = set(used[test].values())
+            spoils = [take for take in spoilt if take in mine] or ([] if mine and is_red(result) else list(stray))
+            if test in good and (spoils or is_red(good[test][0]) or not is_red(result)):
+                continue
+            if spoils:
+                why[test] = spoilt[spoils[0]]
+            else:
+                good[test] = (result, used[test])
+        left = [test for test in last if test not in good]
+        if not spoilt or (last and not left):
+            break
+        for what in spoilt.values():
+            print(f"  [ui-path] INVALID {what}", flush=True)
+        if again == REPEATS:
+            break
+        adapter.ledger.repeated(len(spoilt), next(iter(spoilt.values())), [name for name, nth in left if is_red(last[name, nth])])
+        print(f"  [ui-path] {len(spoilt)} recordings are no measurement: the suite runs once more for {len(left)} tests",
+              flush=True)
+    for test in left:
+        adapter.ledger.not_measured([test[0]], why[test])
+    if spoilt and not last:
+        adapter.ledger.not_measured([], next(iter(spoilt.values())))
+    # What is judged later goes by the recordings the kept results were measured on.
+    for test, (_result, of) in good.items():
+        for recording, take in of.items():
+            if set_run_id is not None and used.get(test, {}).get(recording) != take:
+                set_run_id(recording, take)
+    return _with_tests(results, {test: good[test][0] if test in good else result for test, result in last.items()})

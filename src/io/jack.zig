@@ -1,4 +1,7 @@
 const std = @import("std");
+const midi_clock = @import("midi_clock.zig");
+const midi_timing = @import("midi_timing.zig");
+const rt_stats = @import("rt_stats.zig");
 
 // ── JACK Audio + MIDI Client (WP-009, WP-010) ───────────────────────
 // Hand-written JACK C-Bindings fuer Audio-Output (Stereo) + MIDI-Input.
@@ -284,6 +287,7 @@ pub const JackAudioClient = struct {
     /// Only: read/write audio buffers, parse MIDI, call DSP functions.
     fn processCallback(nframes: JackNframes, arg: ?*anyopaque) callconv(.c) c_int {
         const self: *JackAudioClient = @ptrCast(@alignCast(arg orelse return 0));
+        const begun_ns = rt_stats.nowNs();
 
         // ── MIDI input ──────────────────────────────────────────
         if (self.midi_fn) |midi_handler| {
@@ -293,6 +297,15 @@ pub const JackAudioClient = struct {
             while (i < event_count) : (i += 1) {
                 var raw_event: JackMidiEvent = undefined;
                 if (jack_midi_event_get(&raw_event, midi_buf, i) == 0) {
+                    // A clock byte at its frame of this cycle: the cycle
+                    // stands for the period that ends now, so frame `time`
+                    // lay (nframes - time) frames ago.
+                    if (raw_event.size >= 1 and raw_event.buffer[0] >= 0xF2) {
+                        const rate: f64 = @floatFromInt(@max(jack_get_sample_rate(self.client), 1));
+                        const ago: f64 = @as(f64, @floatFromInt(nframes -| raw_event.time)) * 1e9 / rate;
+                        const at = midi_timing.nowNs() - @as(i64, @intFromFloat(ago));
+                        for (raw_event.buffer[0..raw_event.size]) |byte| midi_clock.device.offer(byte, at);
+                    }
                     if (MidiEvent.parse(raw_event.time, raw_event.buffer[0..raw_event.size])) |midi_event| {
                         midi_handler(midi_event);
                     }
@@ -312,6 +325,9 @@ pub const JackAudioClient = struct {
                 out_r[i] = 0.0;
             }
         }
+        const rate = jack_get_sample_rate(self.client);
+        // The period's work in this callback, MIDI to output.
+        rt_stats.periodDone(rt_stats.nowNs() -| begun_ns, nframes, nframes, rate);
         return 0;
     }
 };

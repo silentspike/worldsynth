@@ -215,12 +215,12 @@ for note, note_name in [(NOTE_C2, "C2"), (NOTE_C4, "C4")]:
              extra={"osc1_uni_count": 8, "osc1_uni_detune": 50,
                     "osc1_uni_spread": spread},
              desc=f"Supersaw {spread_name} bei {note_name} (8 Voices, Detune=50ct)",
-             scoring="Width >0.5=9, Mono-Loss >-3dB")
+             scoring="Jede Stimme einzeln gegen das Unison-Gesetz: höchstens 1 dB in Pegel und Seite, ein Zehntel des Abstands zur Nachbarstimme in der Tonhöhe (10 Punkte: 0,5 dB, ein Zwanzigstel)")
 
 _agg("O6-Supersaw", "quality",
      [f"osc_supersaw_{n}_{s}" for n in ["C2", "C4"] for s in ["wide", "narrow"]],
-     desc="Supersaw-Qualität: Breite, Mono-Kompatibilität, Fatness",
-     method="Stereo-Width + Mono-Summe + Pitch-Spread messen")
+     desc="Supersaw: jede der acht Stimmen an ihrem Platz in Pegel, Tonhöhe und Panorama",
+     method="unison_voices: Linien der Stimmen an den höchsten trennbaren Teiltönen, links und rechts; Breite und Mono-Verlust nur als Anzeige")
 
 # ── O7-ClickFree (6) ────────────────────────────────────────
 for wave_idx, wave_name in [(WAVE_SAW, "saw"), (WAVE_SQUARE, "sq")]:
@@ -439,18 +439,17 @@ _reg("osc_voicesteal", "O22-ChordPoly",
 
 # ── O11-CrossMod (6) ────────────────────────────────────────
 _xmod_configs = [
-    ("pm_off", "none", 0, 0, "PM aus — Baseline"),
-    ("pm_5th", "pm", 1, 0.3, "PM Quinte — OSC2 moduliert OSC1 Phase"),
-    ("pm_oct", "pm", 1, 0.5, "PM Oktave — stärkere Phase Modulation"),
-    ("rm_off", "none", 0, 0, "RM aus — Baseline"),
-    ("rm_5th", "rm", 1, 0.5, "RM Quinte — Ring Modulation"),
-    ("am", "am", 1, 0.5, "AM — Amplitude Modulation, subtiler als RM"),
+    ("pm_off", "none", 0, "PM aus — Baseline"),
+    ("pm_5th", "pm", 0.3, "PM Quinte — OSC2 moduliert OSC1 Phase"),
+    ("pm_oct", "pm", 0.5, "PM Oktave — stärkere Phase Modulation"),
+    ("rm_off", "none", 0, "RM aus — Baseline"),
+    ("rm_5th", "rm", 0.5, "RM Quinte — Ring Modulation"),
+    ("am", "am", 0.5, "AM — Amplitude Modulation, subtiler als RM"),
 ]
-for suffix, mod_type, source, amount, desc in _xmod_configs:
+for suffix, mod_type, amount, desc in _xmod_configs:
     xmod_mode = {"none": 0, "pm": 1, "rm": 2, "am": 3}.get(mod_type, 0)
     extra = {"osc2_waveform": WAVE_SAW, "osc2_level": 1.0,
-             "osc2_xmod_mode": xmod_mode, "osc2_xmod_source": source,
-             "osc2_xmod_amount": amount}
+             "osc2_xmod_mode": xmod_mode, "osc2_xmod_amount": amount}
     if suffix in ("pm_5th", "rm_5th"):
         extra["osc2_detune"] = 700  # ~5th
     elif suffix == "pm_oct":
@@ -460,7 +459,7 @@ for suffix, mod_type, source, amount, desc in _xmod_configs:
          desc=desc, scoring="Sideband-Accuracy, Pitch-Stabilität")
 
 _agg("O11-CrossMod", "quality",
-     [f"osc_xmod_{s}" for s, _, _, _, _ in _xmod_configs],
+     [f"osc_xmod_{s}" for s, *_ in _xmod_configs],
      desc="Cross-Modulation (PM/RM/AM) Qualität und Sideband-Accuracy",
      method="find_spectral_peaks() für Sideband-Verifikation, PM pitch-stabil")
 
@@ -488,12 +487,12 @@ for suffix, count, detune, spread, curve, note, desc in _uni_configs:
          extra={"osc1_uni_count": count, "osc1_uni_detune": detune,
                 "osc1_uni_spread": spread, "osc1_uni_curve": curve},
          desc=desc,
-         scoring="Width, Mono-Loss, Headroom, Beating-Qualität")
+         scoring="Jede Stimme einzeln gegen das Unison-Gesetz: höchstens 1 dB in Pegel und Seite, ein Zehntel des Abstands zur Nachbarstimme in der Tonhöhe (10 Punkte: 0,5 dB, ein Zwanzigstel)")
 
 _agg("O14-Unison", "quality",
      [f"osc_uni_{s}" for s, *_ in _uni_configs],
-     desc="Unison-Qualität: 1-16 Voices, Spread, Kurven, Mono-Compat, High-Note",
-     method="Stereo-Width + Mono-Loss + Pitch-Spread + Crest-Faktor")
+     desc="Unison mit 1 bis 16 Stimmen: jede an ihrem Platz in Pegel, Tonhöhe und Panorama, drei Kurven, hohe Note",
+     method="unison_voices: Linien der Stimmen an den höchsten trennbaren Teiltönen, links und rechts; Breite und Mono-Verlust nur als Anzeige")
 
 
 # ══════════════════════════════════════════════════════════════
