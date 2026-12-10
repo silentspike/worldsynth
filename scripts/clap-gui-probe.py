@@ -391,6 +391,12 @@ def main():
         shown = until(lambda: abs((client.control_state(["knob-filter-cutoff"]).get("knob-filter-cutoff") or {}).get("value", 0) - 1234.5) < 1, 5)
         state = client.control_state(["knob-filter-cutoff"]).get("knob-filter-cutoff")
         check("a value the host sets shows at the window's knob (#442 AC-3)", bool(shown), f"{state}")
+        # The buffer is the host's: the row shows its size and takes no press.
+        row = {e["testid"]: e for e in client.controls() if (e["testid"] or "").startswith("btn-buffer-")}
+        on = [name for name, e in row.items() if e.get("pressed")]
+        check("the buffer row shows the host's block", on == [f"btn-buffer-{frames}"], f"{on} of {len(row)}")
+        check("and none of its buttons can be pressed", bool(row) and all(e["disabled"] for e in row.values()),
+              f"open: {[name for name, e in row.items() if not e['disabled']]}")
         client.close()
 
     check("gui set_size", gui.set_size(plugin, 1280, 800))
