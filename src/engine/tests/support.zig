@@ -18,7 +18,7 @@ pub fn create_test_engine() !*Engine {
     const eng = try zero_pages.create(Engine);
     errdefer zero_pages.destroy(Engine, eng);
     try eng.create_regions();
-    eng.init_state(44100.0);
+    try eng.init_state(44100.0);
     // The unit tests run without the factory wavetable.
     const empty_table = try shared_wavetables.empty();
     for (&eng.parts) |*part| part.wt_engine = empty_table;
