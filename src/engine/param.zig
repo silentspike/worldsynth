@@ -124,6 +124,15 @@ pub const ParamID = enum(u16) {
     fx_phaser_feedback = 154, // -1 to 1: above zero the peaks sharpen, below zero the notches narrow
     // FX: Formant (a vowel over the sound, five formants). At a mix of zero
     // it is out of the signal.
+    // FX: Vocoder (WP-451). At a mix of zero it is out of the signal; the
+    // modulator is the engine's audio input.
+    fx_vocoder_bands = 78, // 8 to 40 (Classic)
+    fx_vocoder_mix = 79, // 0 to 1
+    fx_vocoder_mode = 297, // 0 Classic (filter bank), 1 Clear (linear prediction)
+    fx_vocoder_formant = 298, // -12 to +12 semitones
+    fx_vocoder_response = 299, // 1 to 200 ms (Classic)
+    fx_vocoder_sibilance = 370, // 0 to 1 (300.. is the LFO's steps, raw; 352.. the sample engine)
+    fx_vocoder_flatten = 371, // 0 to 1
     fx_formant_vowel = 80, // 0 to 1: A, E at 0.25, I at 0.5, O at 0.75, U
     fx_formant_mix = 81, // 0 to 1: how far the formants stand out; in full 24 dB
     fx_formant_voice = 213, // -1 to 1: bass, tenor at 0, countertenor, alto, soprano
@@ -292,10 +301,11 @@ pub const ParamID = enum(u16) {
     // Mod recorder: 1 = every key struck starts the gesture again.
     rec_trigger = 128,
     // The order of the effects of the stereo master, as one number: the
-    // orders of the seven effects (engine.FxKind) counted as a dictionary
-    // would list them, 0 to 5039 (engine.FX_ORDERS). 0 is distortion,
-    // formant, phaser, chorus, delay, reverb, stereo width: the order they
-    // had while it was fixed.
+    // orders of the eight effects (engine.FxKind) counted as a dictionary
+    // would list them, 0 to 40319 (engine.FX_ORDERS). 0 is vocoder,
+    // distortion, formant, phaser, chorus, delay, reverb, stereo width. The
+    // vocoder (WP-451) has the smallest number: 0 to 5039 are the orders of
+    // the seven written before it, with the vocoder first.
     fx_order = 264,
     // The layer (WP-499; every layer has these, under its own number): on or
     // off (a layer switched off takes no new notes and lets what it plays
@@ -461,6 +471,12 @@ pub const ParamID = enum(u16) {
     tuning_root = 372,
     tuning_ref_note = 373,
     tuning_ref_hz = 374,
+    // The color of the physical string's pluck (WP-530, physical.zig
+    // `excite_color`): 0 a white burst (a plectrum, every build before),
+    // 1 a burst of 1/k (a finger), steplessly between. A state or preset
+    // without it was made with the white burst and loads it at 0
+    // (ADDED_LATER).
+    phys_excite_color = 379,
     // The audio input played by a layer (#535, engine/input_pitch.zig):
     // on, the layer plays one note that follows the pitch found in the
     // input; it sounds from the gate on (dBFS of the input's level).
@@ -627,7 +643,7 @@ pub fn spec(id: ParamID) Spec {
         .filter2_drive => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
         .filter_keytrack => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
         .filter_routing => .{ .min = 0.0, .max = 2.0, .default = 0.0, .whole = true },
-        .lfo_waveform => .{ .min = 0.0, .max = 6.0, .default = 0.0, .whole = true },
+        .lfo_waveform => .{ .min = 0.0, .max = 7.0, .default = 0.0, .whole = true },
         .lfo_rate => .{ .min = 0.01, .max = 20.0, .default = 1.0, .unit = "Hz" },
         .lfo_depth => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
         .lfo_sync => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
@@ -657,6 +673,13 @@ pub fn spec(id: ParamID) Spec {
         .fx_phaser_stages => .{ .min = 2.0, .max = 12.0, .default = 4.0 },
         .fx_formant_vowel => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
         .fx_formant_mix => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
+        .fx_vocoder_bands => .{ .min = 8.0, .max = 40.0, .default = 20.0, .whole = true },
+        .fx_vocoder_mix => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
+        .fx_vocoder_mode => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
+        .fx_vocoder_formant => .{ .min = -12.0, .max = 12.0, .default = 0.0, .unit = "st" },
+        .fx_vocoder_response => .{ .min = 1.0, .max = 200.0, .default = 10.0, .unit = "ms" },
+        .fx_vocoder_sibilance => .{ .min = 0.0, .max = 1.0, .default = 0.5 },
+        .fx_vocoder_flatten => .{ .min = 0.0, .max = 1.0, .default = 1.0 },
         .fx_distortion_mode => .{ .min = 0.0, .max = 7.0, .default = 0.0, .whole = true },
         .fx_reverb_type => .{ .min = 0.0, .max = 5.0, .default = 0.0, .whole = true },
         .fx_delay_time_r => .{ .min = 1.0, .max = 2700.0, .default = 375.0, .unit = "ms" },
@@ -724,9 +747,10 @@ pub fn spec(id: ParamID) Spec {
         .eq_low_shelf => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
         .eq_high_shelf => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
         .eq_design => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
+        .phys_excite_color => .{ .min = 0.0, .max = 1.0, .default = 1.0 },
         .rec_beats => .{ .min = 0.0, .max = 600.0, .default = 0.0, .whole = true },
         .rec_trigger => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
-        .lfo2_waveform => .{ .min = 0.0, .max = 6.0, .default = 0.0, .whole = true },
+        .lfo2_waveform => .{ .min = 0.0, .max = 7.0, .default = 0.0, .whole = true },
         .lfo2_rate => .{ .min = 0.01, .max = 20.0, .default = 1.0, .unit = "Hz" },
         .lfo2_depth => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
         .lfo2_sync => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
@@ -835,7 +859,7 @@ pub fn spec(id: ParamID) Spec {
         .chord_interval_3 => .{ .min = -24.0, .max = 24.0, .default = 0.0, .whole = true, .unit = "st" },
         .chord_interval_4 => .{ .min = -24.0, .max = 24.0, .default = 0.0, .whole = true, .unit = "st" },
         .chord_interval_5 => .{ .min = -24.0, .max = 24.0, .default = 0.0, .whole = true, .unit = "st" },
-        .fx_order => .{ .min = 0.0, .max = 5039.0, .default = 0.0, .whole = true },
+        .fx_order => .{ .min = 0.0, .max = 40319.0, .default = 0.0, .whole = true },
         .layer_on => .{ .min = 0.0, .max = 1.0, .default = 1.0, .whole = true },
         .layer_level => .{ .min = 0.0, .max = 2.0, .default = 1.0 },
         .layer_key_low => .{ .min = 0.0, .max = 127.0, .default = 0.0, .whole = true },
@@ -972,6 +996,19 @@ pub const MOD_REC_KNOTS: usize = 66;
 pub const WT_USER_BASE: usize = 700;
 pub const WT_USER_KEYS: usize = 4;
 pub const WT_USER_HARMONICS: usize = 32;
+
+/// A parameter added later whose default is not what a sound from before
+/// it played. A state or preset that does not hold it loads it at
+/// `value`, the sound of then: in a plugin state a whole state without its
+/// entry, a state without a whole state, a layer a build without layers
+/// left out (clap_state.zig); a preset file that names it in none of its
+/// layers (presets/format.zig). One of now holds every parameter.
+pub const AddedLater = struct { id: ParamID, value: f64 };
+pub const ADDED_LATER = [_]AddedLater{
+    // WP-530: the physical string's burst was white; new sounds pluck it
+    // at 1/k, the default 1.
+    .{ .id = .phys_excite_color, .value = 0.0 },
+};
 
 /// Parameters without a name in `ParamID` that are part of what the UI
 /// shows, as { first index, count }. They belong to the complete state the
@@ -1412,8 +1449,10 @@ test "every parameter has a spec: its default within its range, whole values who
     }
     // 232, the 24 of #541 (filter and mod envelope, velocity, voices, glide, MPE), the 28 of the MSEGs and the 8 of the sequencer (#540).
     // 292 + the 18 of the sample engine (#530) + the 3 of the tuning (#535) + the 2 of the input's pitch (#535).
-    // 315 + the 18 of the parametric master EQ (#483: frequency, Q and shape of its six bands) + its design (680).
-    try std.testing.expectEqual(@as(usize, 334), count);
+    // 315 + the 18 of the parametric master EQ (WP-483: frequency, Q and shape of its eight bands) + its design (680).
+    // + the physical string's pluck color (WP-530).
+    // + the 7 of the vocoder (WP-451).
+    try std.testing.expectEqual(@as(usize, 342), count);
 }
 
 test "a new sound is every parameter at its spec's default, in every layer (#539 A20)" {

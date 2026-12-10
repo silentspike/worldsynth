@@ -23,6 +23,21 @@ const clip_allocator = std.heap.page_allocator;
 
 pub const BLOCK_SIZE: usize = 128;
 
+/// +120 dBFS: no signal, a fault of who sends it. The vocoders square and
+/// sum what they hear and keep the sums; its square over a thousand samples
+/// still fits single precision by far.
+const LOUDEST: f32 = 1e6;
+
+/// Samples that are no number, infinite or beyond LOUDEST to silence. One of
+/// them stays in the filters and the sums of a vocoder for good: it would be
+/// silent until its mix goes to zero.
+pub fn only_sound(samples: []f32) void {
+    for (samples) |*x| {
+        // Not a number compares false as well.
+        x.* = if (@abs(x.*) <= LOUDEST) x.* else 0.0;
+    }
+}
+
 /// A decoded sound file, mono, at the rate it was recorded at.
 pub const Clip = struct {
     samples: []f32,
@@ -59,6 +74,7 @@ pub const AudioIn = struct {
                     self.position += 1;
                     if (self.position == c.samples.len) self.position = 0;
                 }
+                only_sound(self.block[0..frames]);
                 self.live = true;
                 return;
             }
@@ -69,6 +85,7 @@ pub const AudioIn = struct {
             } else {
                 @memcpy(self.block[0..frames], l[0..frames]);
             }
+            only_sound(self.block[0..frames]);
             self.live = true;
             return;
         }
@@ -281,6 +298,32 @@ test "audio in: a file comes before the live input, the live input before silenc
     in.take(null, null, BLOCK_SIZE);
     try testing.expect(!in.live);
     try testing.expectEqual(@as(f32, 0.0), in.block[0]);
+}
+
+test "audio in: what is no number, infinite or beyond +120 dBFS is silence, from the input and from a file" {
+    const a = testing.allocator;
+    var in = AudioIn{};
+    defer in.deinit(a);
+    const faults = [_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32), 1e30, -1e30 };
+    var live = [_]f32{0.4} ** BLOCK_SIZE;
+    @memcpy(live[10..][0..faults.len], &faults);
+    const good = [_]f32{0.4} ** BLOCK_SIZE;
+    const clip = try a.create(Clip);
+    clip.* = .{ .samples = try a.dupe(f32, &live), .rate = 48_000 };
+    for (0..3) |from| {
+        switch (from) {
+            0 => in.take(&live, null, BLOCK_SIZE),
+            1 => in.take(&good, &live, BLOCK_SIZE),
+            else => {
+                in.set_clip(a, clip);
+                in.take(null, null, BLOCK_SIZE);
+            },
+        }
+        for (in.block, 0..) |x, i| {
+            const fault = i >= 10 and i < 10 + faults.len;
+            try testing.expectEqual(@as(f32, if (fault) 0.0 else 0.4), x);
+        }
+    }
 }
 
 test "audio in: a replaced clip is freed once the audio thread plays another (no leak, no use after free)" {

@@ -150,7 +150,7 @@ pub const Locations = struct {
         if (pluginDir(&buf)) |dir| {
             // <prefix>/lib/clap/worldsynth.clap and <prefix>/lib/worldsynth.clap.
             var up: [std.fs.max_path_bytes]u8 = undefined;
-            if (std.fmt.bufPrint(&up, "{s}/..", .{dir})) |d| self.dirs.addBeside(d) else |_| {}
+            if (std.fmt.bufPrint(&up, "{s}/..", .{dir})) |d| self.dirs.addPrefix(d) else |_| {}
             self.dirs.addBeside(dir);
         }
         _ = self.dirs.findDefaults();

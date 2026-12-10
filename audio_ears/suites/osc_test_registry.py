@@ -215,12 +215,12 @@ for note, note_name in [(NOTE_C2, "C2"), (NOTE_C4, "C4")]:
              extra={"osc1_uni_count": 8, "osc1_uni_detune": 50,
                     "osc1_uni_spread": spread},
              desc=f"Supersaw {spread_name} bei {note_name} (8 Voices, Detune=50ct)",
-             scoring="Width >0.5=9, Mono-Loss >-3dB")
+             scoring="Jede Stimme einzeln gegen das Unison-Gesetz: höchstens 1 dB in Pegel und Seite, ein Zehntel des Abstands zur Nachbarstimme in der Tonhöhe (10 Punkte: 0,5 dB, ein Zwanzigstel)")
 
 _agg("O6-Supersaw", "quality",
      [f"osc_supersaw_{n}_{s}" for n in ["C2", "C4"] for s in ["wide", "narrow"]],
-     desc="Supersaw-Qualität: Breite, Mono-Kompatibilität, Fatness",
-     method="Stereo-Width + Mono-Summe + Pitch-Spread messen")
+     desc="Supersaw: jede der acht Stimmen an ihrem Platz in Pegel, Tonhöhe und Panorama",
+     method="unison_voices: Linien der Stimmen an den höchsten trennbaren Teiltönen, links und rechts; Breite und Mono-Verlust nur als Anzeige")
 
 # ── O7-ClickFree (6) ────────────────────────────────────────
 for wave_idx, wave_name in [(WAVE_SAW, "saw"), (WAVE_SQUARE, "sq")]:
@@ -488,12 +488,12 @@ for suffix, count, detune, spread, curve, note, desc in _uni_configs:
          extra={"osc1_uni_count": count, "osc1_uni_detune": detune,
                 "osc1_uni_spread": spread, "osc1_uni_curve": curve},
          desc=desc,
-         scoring="Width, Mono-Loss, Headroom, Beating-Qualität")
+         scoring="Jede Stimme einzeln gegen das Unison-Gesetz: höchstens 1 dB in Pegel und Seite, ein Zehntel des Abstands zur Nachbarstimme in der Tonhöhe (10 Punkte: 0,5 dB, ein Zwanzigstel)")
 
 _agg("O14-Unison", "quality",
      [f"osc_uni_{s}" for s, *_ in _uni_configs],
-     desc="Unison-Qualität: 1-16 Voices, Spread, Kurven, Mono-Compat, High-Note",
-     method="Stereo-Width + Mono-Loss + Pitch-Spread + Crest-Faktor")
+     desc="Unison mit 1 bis 16 Stimmen: jede an ihrem Platz in Pegel, Tonhöhe und Panorama, drei Kurven, hohe Note",
+     method="unison_voices: Linien der Stimmen an den höchsten trennbaren Teiltönen, links und rechts; Breite und Mono-Verlust nur als Anzeige")
 
 
 # ══════════════════════════════════════════════════════════════

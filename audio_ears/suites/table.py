@@ -48,6 +48,8 @@ SUITE_RUNNERS = {
     "mix_context": ("suites.mix_context", "run_mix_context_suite"),
     "colored_noise": ("suites.colored_noise", "run_colored_noise_suite"),
     "mod_shapes": ("suites.mod_shapes", "run_mod_shapes_suite"),
+    # The vocoder of the effect chain (WP-451): Classic and Clear, the modulator from a file.
+    "vocoder": ("suites.vocoder", "run_vocoder_suite"),
     "quality_tiers": ("suites.quality_tiers", "run_quality_tiers_suite"),
     "scene_morph": ("suites.scene_morph", "run_scene_morph_suite"),
     # What a voice has of its own (#541): filter and mod envelope, velocity,

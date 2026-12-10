@@ -262,7 +262,7 @@ def _capture_selfosc(adapter):
 
 def _capture_formant(adapter):
     for vowel, rv in [("A", 0.0), ("U", 1.0)]:
-        _setup(adapter, osc=4, ftype=3, cutoff=1000, reso=rv)
+        _setup(adapter, osc=4, ftype=3, cutoff=1000, morph=rv)
         _rec(adapter, f"formant_{vowel}")
     return ["formant_A", "formant_U"]
 
@@ -380,7 +380,7 @@ def _capture_dual(adapter):
 
 def _capture_vocalqual(adapter):
     for vowel, rv in [("A", 0.0), ("E", 0.25), ("I", 0.5), ("O", 0.75), ("U", 1.0)]:
-        _setup(adapter, osc=4, ftype=3, cutoff=1000, reso=rv)
+        _setup(adapter, osc=4, ftype=3, cutoff=1000, morph=rv)
         _rec(adapter, f"vocal_{vowel}")
     return [f"vocal_{v}" for v in ["A", "E", "I", "O", "U"]]
 

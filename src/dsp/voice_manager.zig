@@ -433,20 +433,26 @@ pub const VoiceManager = struct {
         // An engine at rest asks this for every block, also for the blocks
         // of a few samples between automation points. The flags of a chunk
         // are read as one word instead of byte by byte.
-        const Word = std.meta.Int(.unsigned, voice.CHUNK_SIZE * 8);
-        var any: Word = 0;
-        for (&self.pool.hot) |*chunk| {
-            any |= @as(*align(1) const Word, @ptrCast(&chunk.active)).*;
-        }
+        var any: Flags = 0;
+        for (&self.pool.hot) |*chunk| any |= flags_of(chunk);
         return any != 0;
+    }
+
+    /// The `active` flags of a chunk as one word: a byte a voice, 0 or 1.
+    const Flags = std.meta.Int(.unsigned, voice.CHUNK_SIZE * 8);
+
+    inline fn flags_of(chunk: anytype) Flags {
+        return @as(*align(1) const Flags, @ptrCast(&chunk.active)).*;
     }
 
     /// One bit for each layer that has a sounding voice.
     pub fn layers_active(self: *const VoiceManager) u8 {
         var layers: u8 = 0;
         for (&self.pool.hot, &self.pool.cold) |*hot, *cold| {
-            for (0..voice.CHUNK_SIZE) |s| {
-                if (hot.active[s]) layers |= @as(u8, 1) << @as(u3, @intCast(cold.layer[s]));
+            // Every block asks this, at rest too: a chunk without a voice is one look.
+            var left = flags_of(hot);
+            while (left != 0) : (left &= left - 1) {
+                layers |= @as(u8, 1) << @as(u3, @intCast(cold.layer[@ctz(left) / 8]));
             }
         }
         return layers;
@@ -455,9 +461,7 @@ pub const VoiceManager = struct {
     pub fn active_count(self: *const VoiceManager) u32 {
         var count: u32 = 0;
         for (&self.pool.hot) |*chunk| {
-            for (chunk.active) |a| {
-                if (a) count += 1;
-            }
+            count += @popCount(flags_of(chunk));
         }
         return count;
     }
@@ -907,4 +911,29 @@ test "a new note starts with the filters of both channels at rest" {
         }
     }
     try std.testing.expect(started >= 1);
+}
+
+test "layers_active and active_count give what a look at every slot gives, for each slot alone and for many (#442)" {
+    const pool = try std.testing.allocator.create(voice.VoicePool);
+    defer std.testing.allocator.destroy(pool);
+    pool.init();
+    const mgr = VoiceManager.init(pool, 44100.0);
+    const total = pool.hot.len * voice.CHUNK_SIZE;
+    var prng = std.Random.DefaultPrng.init(442);
+    const random = prng.random();
+    for (0..total + 200) |round| {
+        var layers: u8 = 0;
+        var count: u32 = 0;
+        for (&pool.hot, &pool.cold, 0..) |*hot, *cold, c| for (0..voice.CHUNK_SIZE) |slot| {
+            const on = if (round < total) c * voice.CHUNK_SIZE + slot == round else random.boolean();
+            cold.layer[slot] = @intCast(random.uintLessThan(usize, 4));
+            hot.active[slot] = on;
+            if (!on) continue;
+            layers |= @as(u8, 1) << @intCast(cold.layer[slot]);
+            count += 1;
+        };
+        try std.testing.expectEqual(layers, mgr.layers_active());
+        try std.testing.expectEqual(count, mgr.active_count());
+        try std.testing.expect(mgr.any_active() == (count > 0));
+    }
 }

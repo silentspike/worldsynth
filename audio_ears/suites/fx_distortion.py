@@ -325,8 +325,19 @@ def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
         result["ur22_semantic"] = True
 
 
-def run_fx_distortion_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]:
-    """Run the tests of the distortion."""
+def recordings_for(test_filter: set[str] | None) -> set[str] | None:
+    """The recordings the chosen tests need (None: all), or a ValueError naming the unknown ones."""
+    if not test_filter:
+        return None
+    unknown = sorted(set(test_filter) - set(RECORDINGS))
+    if unknown:
+        raise ValueError(f"fx_distortion has no test {', '.join(unknown)}; its tests: {', '.join(RECORDINGS)}")
+    return {name for test in test_filter for name in RECORDINGS[test]}
+
+
+def run_fx_distortion_suite(adapter: TransportAdapter, calibration: dict, test_filter: set[str] | None = None) -> list[dict]:
+    """Run the tests of the distortion; with `test_filter`, only those tests' recordings."""
+    needed = recordings_for(test_filter)
     fixture = adapter.fixture
     ws_send = adapter.ws_send
     _RECORDING_MAP.clear()
@@ -344,6 +355,8 @@ def run_fx_distortion_suite(adapter: TransportAdapter, calibration: dict) -> lis
 
     def record(name: str, note: int, duration_s: float = 3.0, during=None):
         """Hold `note` and record it in stereo. `during(t0)` runs meanwhile."""
+        if needed is not None and name not in needed:
+            return
         flush()
         adapter.note_on(note, 100)
         time.sleep(0.8)  # attack, and the effect has settled
@@ -428,8 +441,10 @@ def run_fx_distortion_suite(adapter: TransportAdapter, calibration: dict) -> lis
     flush()
 
     results = _judge(captures.get)
+    if test_filter:
+        results = [result for result in results if result["name"] in test_filter]
     for result in results:
         print(f"    {result['name']:<15} {result['objective_score']:>4.1f}  {result['detail']}")
     total = sum(r["objective_score"] for r in results)
-    print(f"\n  FX Distortion Suite: {total:.1f}/{len(RECORDINGS) * 10}")
+    print(f"\n  FX Distortion Suite: {total:.1f}/{len(test_filter or RECORDINGS) * 10}")
     return results

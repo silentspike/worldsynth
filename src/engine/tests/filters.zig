@@ -7,6 +7,8 @@ const filter = @import("../../dsp/filter.zig");
 const std = @import("std");
 const voice = @import("../../dsp/voice.zig");
 const filter_track = @import("../../dsp/filter_track.zig");
+const formant_mod = @import("../../dsp/formant_filter.zig");
+const param = @import("../param.zig");
 
 const engine_zig = @import("../engine.zig");
 const BLOCK_SIZE = engine_zig.BLOCK_SIZE;
@@ -888,4 +890,292 @@ test "filter drive: the same note twice through a driven, resonant filter is the
         try std.testing.expect(top > 0.01 and top_second > 0.01);
         try std.testing.expectEqual(@as(f32, 0.0), worst);
     }
+}
+
+test "filter: the LFO without a slot in the matrix moves the cutoff of a filter, but not the formants' place (WP-513)" {
+    // A state from before the formant filter's cutoff did something, with the
+    // LFO's depth up and no slot (or one onto the cutoff, whose amount the
+    // migration sets to 0), is to stand still as it did.
+    const render = struct {
+        fn run(filter_type: f64, depth: f64, out: *[48 * BLOCK_SIZE]f32) !void {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            eng.param_state.set_param(.osc1_engine, 1.0); // saw
+            eng.param_state.set_param(.filter_type, filter_type);
+            eng.param_state.set_param(.filter_cutoff, 1000.0);
+            eng.param_state.set_param(.lfo_rate, 8.0);
+            eng.param_state.set_param(.lfo_depth, depth);
+            eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+            var right: [BLOCK_SIZE]f32 = undefined;
+            for (0..48) |b| eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &right, BLOCK_SIZE);
+        }
+    }.run;
+    for ([_]f64{ 0.0, 3.0 }) |filter_type| {
+        var still: [48 * BLOCK_SIZE]f32 = undefined;
+        var moved: [48 * BLOCK_SIZE]f32 = undefined;
+        try render(filter_type, 0.0, &still);
+        try render(filter_type, 1.0, &moved);
+        var diff: f32 = 0.0;
+        var peak: [2]f32 = .{ 0.0, 0.0 };
+        for (still, moved) |x, y| {
+            diff = @max(diff, @abs(x - y));
+            peak = .{ @max(peak[0], @abs(x)), @max(peak[1], @abs(y)) };
+        }
+        std.debug.print("\n[WP-513] filter type {d}: the LFO without a slot changes the sound by {d:.6} (peaks {d:.3}, {d:.3})\n", .{ filter_type, diff, peak[0], peak[1] });
+        try std.testing.expect(peak[0] > 0.01 and peak[1] > 0.01);
+        if (filter_type == 3.0) try std.testing.expectEqual(@as(f32, 0.0), diff) else try std.testing.expect(diff > 0.01 * peak[0]);
+    }
+}
+
+test "filter: the formants moved by an LFO leave no sidebands at the block rate (WP-513)" {
+    // A sine near the place of A's formants through the formant filter, the
+    // LFO through the matrix onto the cutoff (the place) by an octave. What
+    // is set once a block and steps stands 39.5 dB under the sine, one block
+    // beside it.
+    var off: [2]f64 = undefined;
+    for (&off, [_]f64{ 0.0, 1.0 }) |*db, amount| {
+        const eng = try test_support.sine_test_engine(0);
+        defer destroy_test_engine(eng);
+        const ps = &eng.param_state;
+        ps.set_param(.filter_bypass, 0.0);
+        ps.set_param(.filter_type, 3.0);
+        ps.set_param(.filter_cutoff, 1000.0);
+        ps.set_param(.lfo_rate, 4.0);
+        ps.set_param(.lfo_depth, 1.0);
+        ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE), 0.0);
+        ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 1), 0.0);
+        ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), amount);
+        eng.handle_midi_event(&[_]u8{ 0x90, 84, 100 }); // 1046.5 Hz
+        var rec: [344 * BLOCK_SIZE]f32 = undefined;
+        var right: [BLOCK_SIZE]f32 = undefined;
+        for (0..40) |_| eng.process(rec[0..BLOCK_SIZE], &right, BLOCK_SIZE);
+        for (0..344) |b| eng.process(rec[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &right, BLOCK_SIZE);
+        var power: f64 = 0.0;
+        for (rec) |x| power += @as(f64, x) * x;
+        try std.testing.expect(@sqrt(power / @as(f64, rec.len)) > 0.01);
+        db.* = try test_support.block_rate_sidebands_db(&rec, 44100.0, 1046.5, 44100.0 / 128.0);
+    }
+    std.debug.print("[WP-513] the formants' place moved by an LFO of 4 Hz: {d:.1} dB at the block rate, {d:.1} at rest\n", .{ off[1], off[0] });
+    try std.testing.expect(off[1] < -70.0);
+}
+
+/// The formant filter written out on its own, in double precision and from
+/// the tables alone, every band solved anew for every sample: what the
+/// engine's is held to while its controls move.
+const FormantTruth = struct {
+    z1: [5]f64 = .{0.0} ** 5,
+    z2: [5]f64 = .{0.0} ** 5,
+
+    fn next(self: *FormantTruth, x: f64, morph: f64, cutoff: f64, reso: f64, rate: f64) f64 {
+        const old_k = [5]f64{ 0.03, 0.04, 0.06, 0.14, 0.2 };
+        const lo: usize = @min(3, @as(usize, @intFromFloat(morph * 4.0)));
+        const t = morph * 4.0 - @as(f64, @floatFromInt(lo));
+        const place = std.math.pow(f64, cutoff / 1000.0, 1.0 / 3.0);
+        var sum: f64 = 0.0;
+        var loudest: f64 = 1.0;
+        for (0..5) |b| {
+            const from: f64 = formant_mod.VOWEL_FORMANTS[lo][b];
+            const to: f64 = formant_mod.VOWEL_FORMANTS[lo + 1][b];
+            const sung = from * std.math.pow(f64, to / from, t);
+            const hz = @min(0.45 * rate, sung * place);
+            const wide = std.math.clamp(50.0 + 0.05 * sung, 50.0, 300.0) * place * std.math.pow(f64, 0.25, reso);
+            const k = std.math.clamp(wide / hz, 0.01, 2.0);
+            const g = @tan(std.math.pi * hz / rate);
+            // The integrators' trapezoid: v1 the band-pass, v2 the low-pass.
+            const v1 = (self.z1[b] + g * (x - self.z2[b])) / (1.0 + g * (g + k));
+            const v2 = self.z2[b] + g * v1;
+            self.z1[b] = 2.0 * v1 - self.z1[b];
+            self.z2[b] = 2.0 * v2 - self.z2[b];
+            const gain = @as(f64, formant_mod.VOWEL_GAINS[lo][b]) * (1.0 - t) + @as(f64, formant_mod.VOWEL_GAINS[lo + 1][b]) * t;
+            loudest = @max(loudest, gain);
+            sum += v1 * gain * @sqrt(k / old_k[b]) * (1.0 + (2.0 - k) * 0.15);
+        }
+        return sum * 0.7 / @sqrt(loudest);
+    }
+};
+
+test "filter: the formant filter with its vowel, place or width swept 20 times a second is the one worked out for every sample (WP-513)" {
+    const formant = formant_mod;
+    const blocks = 344;
+    const rate = 44100.0;
+    const alloc = std.testing.allocator;
+    const track = try alloc.create(formant.Track);
+    defer alloc.destroy(track);
+    const buf = try alloc.alloc([4][blocks * BLOCK_SIZE]f64, 1);
+    defer alloc.free(buf);
+    const tone = &buf[0][0];
+    const truth = &buf[0][1];
+    const beside = &buf[0][2];
+    const stepped = &buf[0][3];
+    for ([_][]const u8{ "vowel", "place", "width" }, 0..) |name, which| {
+        var exact: FormantTruth = .{};
+        var ours = formant.FormantFilter.init(rate);
+        var old = formant.FormantFilter.init(rate);
+        var power = [_]f64{0.0} ** 2;
+        for (0..blocks) |b| {
+            var in: [BLOCK_SIZE]f32 = undefined;
+            var out: [BLOCK_SIZE]f32 = undefined;
+            // All the way from end to end, as fast as the LFO goes.
+            var path: [3][BLOCK_SIZE]f32 = .{ [_]f32{0.12} ** BLOCK_SIZE, [_]f32{1000.0} ** BLOCK_SIZE, [_]f32{0.0} ** BLOCK_SIZE };
+            for (&in, 0..) |*x, i| {
+                const at = @as(f64, @floatFromInt(b * BLOCK_SIZE + i)) / rate;
+                x.* = @floatCast(0.3 * @sin(2.0 * std.math.pi * 1046.5 * at));
+                const lfo = @sin(2.0 * std.math.pi * 20.0 * at);
+                path[which][i] = @floatCast(if (which == 1) 1000.0 * std.math.exp2(2.0 * lfo) else 0.5 + 0.5 * lfo);
+            }
+            track.set(.{ .morph = &path[0], .cutoff = &path[1], .ratio = 1.0, .reso = &path[2] }, rate);
+            ours.run(&in, &out, 1.0, track);
+            // As it was: the controls at the block's end, for all of it.
+            old.set_shape(path[0][BLOCK_SIZE - 1], formant.place_ratio(path[1][BLOCK_SIZE - 1]), formant.width_ratio(path[2][BLOCK_SIZE - 1]));
+            for (in, out, 0..) |x, y, i| {
+                const n = b * BLOCK_SIZE + i;
+                const want = exact.next(x, path[0][i], path[1][i], path[2][i], rate);
+                const window = 0.5 - 0.5 * @cos(2.0 * std.math.pi * @as(f64, @floatFromInt(n)) / @as(f64, blocks * BLOCK_SIZE));
+                tone[n] = @as(f64, y) * window;
+                truth[n] = want * window;
+                beside[n] = (@as(f64, y) - want) * window;
+                stepped[n] = (@as(f64, old.process_sample(x)) - want) * window;
+                power[0] += @as(f64, y) * y;
+                power[1] += want * want;
+            }
+        }
+        const energy = struct {
+            fn all(x: []const f64) f64 {
+                var e: f64 = 0.0;
+                for (x) |v| e += v * v;
+                return e;
+            }
+            /// At the block rate and its multiples beside the sine.
+            fn grid(x: []const f64) f64 {
+                var e: f64 = 0.0;
+                for ([_]f64{ -2.0, -1.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0 }) |k| {
+                    const hz = 1046.5 + k * rate / 128.0;
+                    e += test_support.band_energy(x, rate, hz - 100.0, hz + 100.0);
+                }
+                return e;
+            }
+        };
+        const sounding = test_support.band_energy(truth, rate, 896.5, 1196.5);
+        const at_rate = 10.0 * @log10(energy.grid(beside) / sounding);
+        const was = 10.0 * @log10(energy.grid(stepped) / sounding);
+        const broad = 10.0 * @log10(energy.all(beside) / energy.all(truth));
+        std.debug.print("[WP-513] the {s} swept 20 times a second, off the filter worked out for every sample: {d:.1} dB at the block rate and its multiples, {d:.1} dB over all; set once a block {d:.1} dB\n", .{ name, at_rate, broad, was });
+        for (power) |p| try std.testing.expect(@sqrt(p / @as(f64, blocks * BLOCK_SIZE)) > 0.01);
+        try std.testing.expect(at_rate < -70.0);
+        try std.testing.expect(was > -70.0);
+    }
+}
+
+test "filter: each note of a chord has the vowel its own velocity sets, as it had in a state from before (WP-513)" {
+    // Velocity (source 4) onto the morph (target 6), where a state's slot
+    // onto the resonance goes. The vowel of a soft note is its own: with a
+    // loud one struck after it the two sound as the sum of each alone.
+    const render = struct {
+        fn run(notes: []const [2]u8, out: *[60 * BLOCK_SIZE]f32) !void {
+            const eng = try test_support.sine_test_engine(0);
+            defer destroy_test_engine(eng);
+            const ps = &eng.param_state;
+            ps.set_param(.osc1_engine, 1.0); // saw
+            ps.set_param(.filter_bypass, 0.0);
+            ps.set_param(.filter_type, 3.0);
+            ps.set_param(.filter_cutoff, 1000.0);
+            ps.set_param(.filter_morph, 0.5);
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE), 4.0);
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 1), 6.0);
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), 0.5);
+            for (notes) |n| eng.handle_midi_event(&[_]u8{ 0x90, n[0], n[1] });
+            var right: [60 * BLOCK_SIZE]f32 = undefined;
+            test_support.render_bus(eng, out, &right);
+        }
+    }.run;
+    var soft: [60 * BLOCK_SIZE]f32 = undefined;
+    var loud: [60 * BLOCK_SIZE]f32 = undefined;
+    var both: [60 * BLOCK_SIZE]f32 = undefined;
+    try render(&.{.{ 48, 20 }}, &soft);
+    try render(&.{.{ 55, 120 }}, &loud);
+    try render(&.{ .{ 48, 20 }, .{ 55, 120 } }, &both);
+    var sum: f64 = 0.0;
+    var quietest: f64 = 0.0;
+    var diff: f64 = 0.0;
+    for (soft, loud, both) |a, b, c| {
+        sum += @as(f64, a + b) * (a + b);
+        quietest += @as(f64, a) * a;
+        diff += @as(f64, c - a - b) * (c - a - b);
+    }
+    const off = 10.0 * @log10(diff / sum);
+    std.debug.print("[WP-513] a soft and a loud note together against the sum of each alone: {d:.1} dB; the soft one alone {d:.1} dBFS\n", .{ off, 10.0 * @log10(quietest / @as(f64, soft.len)) });
+    try std.testing.expect(@sqrt(quietest / @as(f64, soft.len)) > 0.001);
+    try std.testing.expect(off < -70.0);
+}
+
+test "filter: the formant filter's vowel follows the morph and the matrix's morph target alike; the cutoff moves its formants, the resonance does not change its vowel (WP-513)" {
+    // A saw at C3 under the formant filter, 24 blocks from the note.
+    const Case = struct { morph: f64, macro_to_morph: f64 = 0.0, cutoff: f64 = 1000.0, reso: f64 = 0.0 };
+    const render = struct {
+        fn run(c: Case, out: *[24 * BLOCK_SIZE]f32) !void {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            eng.param_state.set_param(.osc1_engine, 1.0); // saw
+            eng.param_state.set_param(.filter_type, 3.0);
+            eng.param_state.set_param(.filter_morph, c.morph);
+            eng.param_state.set_param(.filter_cutoff, c.cutoff);
+            eng.param_state.set_param(.filter_resonance, c.reso);
+            if (c.macro_to_morph != 0.0) {
+                // Macro 1 (source 6) at 1 onto the morph (target 6).
+                eng.param_state.set_param(.macro_1, 1.0);
+                eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE), 6.0);
+                eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 1), 6.0);
+                eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), c.macro_to_morph);
+            }
+            eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+            var right: [BLOCK_SIZE]f32 = undefined;
+            for (0..24) |b| eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &right, BLOCK_SIZE);
+        }
+    }.run;
+    var a: [24 * BLOCK_SIZE]f32 = undefined;
+    var b: [24 * BLOCK_SIZE]f32 = undefined;
+    // Morph 0.56 against morph 0.06 and the macro adding 0.5 through the
+    // matrix: the same vowel (a migrated state's resonance slots go there).
+    try render(.{ .morph = 0.56 }, &a);
+    try render(.{ .morph = 0.06, .macro_to_morph = 0.5 }, &b);
+    var diff: f32 = 0.0;
+    var peak: f32 = 0.0;
+    for (a[8 * BLOCK_SIZE ..], b[8 * BLOCK_SIZE ..]) |x, y| {
+        diff = @max(diff, @abs(x - y));
+        peak = @max(peak, @abs(x));
+    }
+    // The vowel A (F1 730 Hz) and I (F1 270, F2 2290): the morph changes the
+    // sound; the cutoff at 2 kHz moves A's F1 up by a third of an octave.
+    var vowel_a: [24 * BLOCK_SIZE]f32 = undefined;
+    var vowel_i: [24 * BLOCK_SIZE]f32 = undefined;
+    var a_high: [24 * BLOCK_SIZE]f32 = undefined;
+    var a_sharp: [24 * BLOCK_SIZE]f32 = undefined;
+    try render(.{ .morph = 0.0 }, &vowel_a);
+    try render(.{ .morph = 0.5 }, &vowel_i);
+    try render(.{ .morph = 0.0, .cutoff = 2000.0 }, &a_high);
+    try render(.{ .morph = 0.0, .reso = 1.0 }, &a_sharp);
+    const sr: f64 = 44100.0; // create_test_engine
+    const tail = 8 * BLOCK_SIZE;
+    // C3's partials near F1: 130.8 Hz apart; 785 (6th) near 730, 262 (2nd)
+    // near 270; with the cutoff at 2 kHz F1 sits at 730 * 1.26 = 920 (the
+    // 7th, 916 Hz).
+    const a6 = tone_power(vowel_a[tail..], 784.9, sr);
+    const a2 = tone_power(vowel_a[tail..], 261.6, sr);
+    const vi6 = tone_power(vowel_i[tail..], 784.9, sr);
+    const vi2 = tone_power(vowel_i[tail..], 261.6, sr);
+    const h7 = tone_power(a_high[tail..], 915.7, sr);
+    const h4 = tone_power(a_high[tail..], 523.3, sr);
+    const a7 = tone_power(vowel_a[tail..], 915.7, sr);
+    const a4 = tone_power(vowel_a[tail..], 523.3, sr);
+    const s6 = tone_power(a_sharp[tail..], 784.9, sr);
+    const s2 = tone_power(a_sharp[tail..], 261.6, sr);
+    std.debug.print("\n[WP-513] formant in the engine: morph 0.56 against 0.06 + matrix 0.5 differ by {e:.2} (peak {d:.3}); A 6th/2nd {d:.1} dB, I {d:.1} dB; 7th/4th A {d:.1} dB, cutoff 2 kHz {d:.1} dB; A sharp 6th/2nd {d:.1} dB\n", .{ diff, peak, 10.0 * std.math.log10(a6 / a2), 10.0 * std.math.log10(vi6 / vi2), 10.0 * std.math.log10(a7 / a4), 10.0 * std.math.log10(h7 / h4), 10.0 * std.math.log10(s6 / s2) });
+    try std.testing.expect(peak > 0.01);
+    try std.testing.expect(diff < 1e-4 * peak);
+    // A brings the 6th over the 2nd, I the 2nd over the 6th.
+    try std.testing.expect(a6 > 4.0 * a2 and vi2 > 4.0 * vi6);
+    // The cutoff moves F1 from the 6th to the 7th: the 7th gains on the 4th.
+    try std.testing.expect(h7 / h4 > 2.0 * (a7 / a4));
+    // Sharper, A stays A.
+    try std.testing.expect(s6 > 4.0 * s2);
 }
