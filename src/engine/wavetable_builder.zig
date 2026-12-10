@@ -83,6 +83,17 @@ pub const UserWavetable = struct {
         _ = self.request_seq.fetchAdd(1, .release);
     }
 
+    /// The audio thread, each block: the table it reads and the one it still
+    /// blends away from. That one is written first: the builder looks at
+    /// `reading` first, so once it sees the new table there it sees the old
+    /// one here. The other way round the old table stood in neither for a
+    /// moment, passed for free and was written while it was still heard.
+    pub fn reads(self: *Self, now: *const wavetable.WavetableEngine, before: ?*const wavetable.WavetableEngine) void {
+        self.reading_before.store(before, .release);
+        self.reading.store(now, .release);
+        _ = self.blocks.fetchAdd(1, .monotonic);
+    }
+
     /// What was asked for last, if it could be read whole.
     fn asked(self: *Self) ?Source {
         const before = self.request_seq.load(.acquire);
@@ -185,6 +196,43 @@ fn level_of_partial(table: *const wavetable.WavetableEngine, position: f32, part
         im += value * @sin(angle);
     }
     return 2.0 * @sqrt(re * re + im * im) / @as(f64, @floatFromInt(n));
+}
+
+test "user wavetable: the builder sees the table blended away from as soon as it sees the one that follows it" {
+    // Each table follows the one before it, so that a look which finds table n read must find n - 1
+    // (or a later one) beside it. No table is touched: their addresses are numbers here.
+    const at = struct {
+        fn table(n: usize) *const wavetable.WavetableEngine {
+            return @ptrFromInt(@alignOf(wavetable.WavetableEngine) * (n + 1));
+        }
+        fn number(t: *const wavetable.WavetableEngine) usize {
+            return @intFromPtr(t) / @alignOf(wavetable.WavetableEngine) - 1;
+        }
+        fn audio(user: *UserWavetable, stop: *std.atomic.Value(bool)) void {
+            var n: usize = 1;
+            while (!stop.load(.acquire)) : (n += 1) user.reads(table(n), table(n - 1));
+        }
+    };
+    var user: UserWavetable = .{};
+    var stop = std.atomic.Value(bool).init(false);
+    user.reads(at.table(0), null);
+    const thread = try std.Thread.spawn(.{}, at.audio, .{ &user, &stop });
+    var looks: usize = 0;
+    var late: usize = 0;
+    var moves: usize = 0;
+    var last: usize = 0;
+    // Until it has seen the table change that often: both threads ran side by side, however loaded the machine.
+    while (moves < 100_000) : (looks += 1) {
+        const now = at.number(user.reading.load(.acquire).?);
+        const before = user.reading_before.load(.acquire);
+        if (now > 0 and (before == null or at.number(before.?) + 1 < now)) late += 1;
+        if (now != last) moves += 1;
+        last = now;
+    }
+    stop.store(true, .release);
+    thread.join();
+    std.debug.print("\nbuilder's look: {d} looks, {d} of them at another table than the last, {d} without the table blended away from\n", .{ looks, moves, late });
+    try std.testing.expectEqual(@as(usize, 0), late);
 }
 
 test "user wavetable: the key frames are what the parameters say, and the way between them is their transport" {
