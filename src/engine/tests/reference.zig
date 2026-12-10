@@ -525,8 +525,10 @@ const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modu
 /// The filters anew: the SVF goes into its morph and its drive over the
 /// first hundredth of their value instead of at once, and the run turns both
 /// under the note. With the old threshold it is what it was.
+/// The filters anew: the run has a key tracking of 0.6, which moves the
+/// cutoff by 0.6 octaves an octave of the keys now.
 const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
-    0x7addc4fca068d96f, 0x477ce0d1b336e727, 0xd50e8f9f75870cfc,                               0xcee6a1557cbb3144,
+    0x86994da159dc8e1c, 0x477ce0d1b336e727, 0xd50e8f9f75870cfc,                               0xcee6a1557cbb3144,
     0x32bab89cd7401ce5, 0x091ba82329392596, voices_reference_hash(voice.MAX_VOICES) orelse 0, 0x09c70db7a0d59a7a,
 };
 

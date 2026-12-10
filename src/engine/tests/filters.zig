@@ -1214,7 +1214,8 @@ fn off_by(a: []const f32, b: []const f32) f64 {
 test "filter: the key tracking moves the cutoff k octaves an octave of the keys, in every filter" {
     // A key with tracking sounds as the same key without, the cutoff set so
     // many octaves away: nearer to it than that cutoff 3 cents off does.
-    // From 1000 Hz the cutoffs are 125 Hz to 16 kHz: none is held at an end.
+    // From 500 Hz the cutoffs are 62.5 Hz to 8 kHz: none is held at an end,
+    // not the comb's either, whose loop is 3 samples at least (14.7 kHz).
     var largest: f64 = 0.0;
     var least: f64 = 1.0;
     var held = true;
@@ -1223,11 +1224,11 @@ test "filter: the key tracking moves the cutoff k octaves an octave of the keys,
         const notes: []const u8 = if (envelope) &.{ 36, 96 } else &.{ 24, 36, 48, 60, 72, 84, 96, 108 };
         for (notes) |note| {
             const octaves = k * (@as(f64, @floatFromInt(note)) - 60.0) / 12.0;
-            const want = 1000.0 * std.math.exp2(octaves);
+            const want = 500.0 * std.math.exp2(octaves);
             var tracked: [10 * BLOCK_SIZE]f32 = undefined;
             var set: [10 * BLOCK_SIZE]f32 = undefined;
             var beside: [10 * BLOCK_SIZE]f32 = undefined;
-            try tracked_take(.{ .kind = kind, .cutoff = 1000.0, .keytrack = k, .note = note, .envelope = envelope }, &tracked);
+            try tracked_take(.{ .kind = kind, .cutoff = 500.0, .keytrack = k, .note = note, .envelope = envelope }, &tracked);
             try tracked_take(.{ .kind = kind, .cutoff = want, .keytrack = 0.0, .note = note, .envelope = envelope }, &set);
             try tracked_take(.{ .kind = kind, .cutoff = want * std.math.exp2(3.0 / 1200.0), .keytrack = 0.0, .note = note, .envelope = envelope }, &beside);
             const off = off_by(&set, &tracked);
