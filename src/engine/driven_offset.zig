@@ -12,8 +12,9 @@
 //! The distortion and the reverb have a blocker of their own for what they
 //! make and take in.
 //!
-//! It asks the two drive parameters whether a filter is driven. A modulation
-//! that drives a filter whose parameter is 0 has to be asked in `driven` too.
+//! It asks the two drive parameters whether a filter is driven, and the
+//! bypass whether one is in the signal at all. A modulation that drives a
+//! filter whose parameter is 0 has to be asked in `driven` too.
 
 const std = @import("std");
 const param = @import("param.zig");
@@ -59,13 +60,23 @@ pub const DrivenOffset = struct {
     }
 
     fn driven(snap: *const param.ParamSnapshot) bool {
+        // Bypassed, no filter is computed (the threshold is the engine's).
+        if (snap.values[@intFromEnum(param.ParamID.filter_bypass)] > 0.5) return false;
         return snap.values[@intFromEnum(param.ParamID.filter_drive)] > 0.0 or
             snap.values[@intFromEnum(param.ParamID.filter2_drive)] > 0.0;
     }
 };
 
-test "filter offset: the drive turned up under a note takes the offset out without a step, and it stays out when the drive goes" {
+test "filter offset: the drive turned up under a note takes the offset out without a step, and it stays out when the drive goes; so does the bypass of a driven filter" {
+    try turned_under_a_note(.filter_drive, 0.0, 0.4);
+    try turned_under_a_note(.filter_bypass, 1.0, 0.0);
+}
+
+/// `control` turned from `out` to `in` under a note and back again. The
+/// filter is driven with `in` alone.
+fn turned_under_a_note(control: param.ParamID, out: f64, in: f64) !void {
     var snap = param.ParamSnapshot.init_defaults();
+    snap.values[@intFromEnum(param.ParamID.filter_drive)] = 0.4;
     var offset: DrivenOffset = .{};
     // A tone on an offset of 0.25, 200 blocks each: not driven, driven, not driven again.
     var largest_step: f32 = 0.0;
@@ -75,7 +86,7 @@ test "filter offset: the drive turned up under a note takes the offset out witho
     var right: [128]f32 = undefined;
     for (0..600) |block| {
         const part = block / 200;
-        snap.values[@intFromEnum(param.ParamID.filter_drive)] = if (part == 1) 0.4 else 0.0;
+        snap.values[@intFromEnum(control)] = if (part == 1) in else out;
         for (&left, &right, 0..) |*l, *r, i| {
             const t: f32 = @floatFromInt((block * 128 + i) % 480);
             l.* = 0.25 + 0.2 * @sin(2.0 * std.math.pi * t / 480.0);
@@ -92,7 +103,7 @@ test "filter offset: the drive turned up under a note takes the offset out witho
             if (block % 200 >= 125) mean[part] += l / (75.0 * 128.0);
         }
     }
-    std.debug.print("\noffset of a tone on 0.25: not driven {d:.4}, driven {d:.6}, let go {d:.6}; largest step {d:.5}\n", .{ mean[0], mean[1], mean[2], largest_step });
+    std.debug.print("\n{s}, offset of a tone on 0.25: not driven {d:.4}, driven {d:.6}, let go {d:.6}; largest step {d:.5}\n", .{ @tagName(control), mean[0], mean[1], mean[2], largest_step });
     try std.testing.expectApproxEqAbs(0.25, mean[0], 1e-4);
     try std.testing.expect(@abs(mean[1]) < 1e-3 and @abs(mean[2]) < 1e-3);
     // The tone's own steepest step, 0.4 sin(pi / 480) = 0.002618, and that of the

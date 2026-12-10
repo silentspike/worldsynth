@@ -788,6 +788,44 @@ test "filter offset: a driven filter of any type leaves no offset under a note, 
     std.debug.print("\n", .{});
 }
 
+test "filter offset: the bypass of a driven filter, off and on again under a held note, makes no step" {
+    const N = 551; // 1.6 s
+    const S = struct {
+        var left: [3][BLOCK_SIZE * N]f32 = undefined;
+        var right: [BLOCK_SIZE * N]f32 = undefined;
+    };
+    const eng = try lopsided_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_drive, 0.8);
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    test_support.render_bus(eng, S.left[0][0 .. BLOCK_SIZE * 100], S.right[0 .. BLOCK_SIZE * 100]);
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    const layer = &eng.parts[0];
+    var switching: f32 = 0.0;
+    var steady: f32 = 0.0;
+    var last: f32 = 0.0;
+    for (&S.left, [_]f64{ 1.0, 0.0, 1.0 }, 0..) |*left, bypass, part| {
+        eng.param_state.set_param(.filter_bypass, bypass);
+        test_support.render_bus(eng, left, &S.right);
+        // It wakes when the filter comes in, and then stays while the note does.
+        try std.testing.expectEqual(part > 0, layer.driven_offset.awake);
+        for (left, 0..) |x, i| {
+            const step = @abs(x - last);
+            last = x;
+            // The bypass fades within 8 ms, three blocks.
+            if (part > 0 and i < 6 * BLOCK_SIZE) switching = @max(switching, step);
+            if (i >= 50 * BLOCK_SIZE) steady = @max(steady, step);
+        }
+        try std.testing.expect(test_support.rms_of(left) > 0.01);
+    }
+    var sum: f64 = 0.0;
+    for (S.left[1]) |x| sum += x;
+    const offset_db = 20.0 * @log10(@abs(sum / @as(f64, S.left[1].len)) + 1e-12);
+    std.debug.print("\nbypass under a note: steepest step {d:.5} while it switches, {d:.5} of the sound itself; offset of the driven part {d:.1} dBFS\n", .{ switching, steady, offset_db });
+    try std.testing.expect(switching <= steady * 1.05);
+    try std.testing.expect(offset_db < -50.0);
+}
+
 test "filter offset: behind the last voice its rest dies away before the engine rests" {
     const S = struct {
         var left: [BLOCK_SIZE * 400]f32 = undefined;
