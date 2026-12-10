@@ -521,15 +521,36 @@ const Pages = struct {
     }
 };
 
+/// The ports of these tests, one after the other from a place by chance.
+/// Below those the kernel gives out (from 32768): the tests beside these ask
+/// it for a port, close it and listen there a moment later, and of a thousand
+/// rounds that did the same one met such a port, which both then lost.
+const PORTS = struct {
+    const first: u16 = 20_000;
+    const count: u16 = 12_000;
+    var next = std.atomic.Value(u32).init(0);
+    var start = std.once(begin);
+
+    fn begin() void {
+        next.store(std.crypto.random.uintLessThan(u32, count), .monotonic);
+    }
+};
+
 /// A port nobody listens on.
 fn freePort() !u16 {
-    const probe = try std.posix.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, 0);
-    defer std.posix.close(probe);
-    var addr = std.net.Address.initIp4(.{ 127, 0, 0, 1 }, 0);
-    try std.posix.bind(probe, &addr.any, addr.getOsSockLen());
-    var len: std.posix.socklen_t = addr.getOsSockLen();
-    try std.posix.getsockname(probe, &addr.any, &len);
-    return addr.getPort();
+    PORTS.start.call();
+    for (0..PORTS.count) |_| {
+        const port: u16 = PORTS.first + @as(u16, @intCast(PORTS.next.fetchAdd(1, .monotonic) % PORTS.count));
+        const probe = try std.posix.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, 0);
+        defer std.posix.close(probe);
+        const addr = std.net.Address.initIp4(.{ 127, 0, 0, 1 }, port);
+        std.posix.bind(probe, &addr.any, addr.getOsSockLen()) catch |err| switch (err) {
+            error.AddressInUse => continue,
+            else => return err,
+        };
+        return port;
+    }
+    return error.NoFreePort;
 }
 
 fn ms(ns: u64) f64 {
