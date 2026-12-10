@@ -2181,17 +2181,17 @@ pub const Engine = struct {
             .svf => {
                 // SVF uses sample-accurate coeff trajectories to avoid 128-sample zipper steps.
                 for (in[0..frames], out[0..frames], 0..) |s_in, *s_out, i| {
-                    const coeffs = if (c.kt_once) c.kt_svf else if (c.keytrack_amt > 0.01)
+                    const coeffs = if (c.kt_once) c.kt_svf else if (c.keytrack_amt > 0.0)
                         filter.make_voice_coeffs(std.math.clamp(c.cutoff_buf[i] * c.keytrack_ratio, 20.0, 20000.0), c.reso_buf[i], self.sample_rate)
                     else
                         c.svf_coeffs_buf[i];
-                    s_out.* = filter.process_sample_at(s_in, &state[0], &state[1], coeffs, c.svf_sub_mode, c.drive_buf[i], c.morph_buf[i]);
+                    s_out.* = filter.process_sample_at(s_in, &state[0], &state[1], coeffs, c.svf_sub_mode, c.morph_buf[i]);
                 }
             },
             .ladder => {
                 const ladder_state: *[4]f64 = state[0..4];
                 for (in[0..frames], out[0..frames], 0..) |s_in, *s_out, i| {
-                    const coeffs = if (c.kt_once) c.kt_ladder else if (c.keytrack_amt > 0.01)
+                    const coeffs = if (c.kt_once) c.kt_ladder else if (c.keytrack_amt > 0.0)
                         ladder_mod.make_coeffs(std.math.clamp(c.cutoff_buf[i] * c.keytrack_ratio, 20.0, 20000.0), c.reso_buf[i], self.sample_rate)
                     else
                         c.ladder_coeffs_buf[i];
@@ -4286,9 +4286,9 @@ pub const Engine = struct {
         const svf_sub_mode: filter.Mode = @enumFromInt(svf_sub_val);
         // Key tracking: MIDI note → cutoff modulation (0=off, 1=full tracking, C4=pivot)
         const keytrack_amt: f32 = std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.filter_keytrack)])), 0.0, 1.0);
-        const need_svf_coeffs = (filt_algo == .svf or (filt_fade_len > 0 and filt_fade_from == .svf)) and keytrack_amt <= 0.01;
-        const need_ladder_coeffs = (filt_algo == .ladder or (filt_fade_len > 0 and filt_fade_from == .ladder)) and keytrack_amt <= 0.01;
-        const need_phaser_coeffs = (filt_algo == .phaser or (filt_fade_len > 0 and filt_fade_from == .phaser)) and keytrack_amt <= 0.01;
+        const need_svf_coeffs = (filt_algo == .svf or (filt_fade_len > 0 and filt_fade_from == .svf)) and keytrack_amt <= 0.0;
+        const need_ladder_coeffs = (filt_algo == .ladder or (filt_fade_len > 0 and filt_fade_from == .ladder)) and keytrack_amt <= 0.0;
+        const need_phaser_coeffs = (filt_algo == .phaser or (filt_fade_len > 0 and filt_fade_from == .phaser)) and keytrack_amt <= 0.0;
         const cutoff_buf = &pb.cutoff_buf;
         const reso_buf = &pb.reso_buf;
         const drive_buf = &pb.drive_buf;
@@ -6498,12 +6498,13 @@ pub const Engine = struct {
                 // as its pitch (up to 2 semitones; #530: it was worked out
                 // and never applied). A voice with either has its own cutoff.
                 const drift_cutoff = self.drift.cutoff_offset(@intCast(voice_idx), drift_intensity);
-                const voice_tracks = keytrack_amt > 0.01 or drift_cutoff != 0.0;
+                const voice_tracks = keytrack_amt > 0.0 or drift_cutoff != 0.0;
                 const keytrack_ratio = if (voice_tracks) blk: {
                     const note_f: f32 = self.tuning.keys.key_semis(@intCast(cold.note[si] & 0x7F));
-                    const note_ratio = std.math.exp2((note_f - 60.0) / 12.0); // C4=1.0
-                    const drift_ratio = if (drift_cutoff != 0.0) std.math.exp2(drift_cutoff / 12.0) else 1.0;
-                    break :blk (1.0 + keytrack_amt * (note_ratio - 1.0)) * drift_ratio;
+                    // So many octaves for an octave of the keys, from C4. (In
+                    // Hz, 1 + k (r - 1), half the tracking went up 3.1
+                    // octaves to C8 and down 0.8 to C1.)
+                    break :blk std.math.exp2((keytrack_amt * (note_f - 60.0) + drift_cutoff) / 12.0);
                 } else 1.0;
                 // A filter of the voice's own (#541): its cutoff, resonance and
                 // coefficients sample by sample, key tracking included.
@@ -6551,7 +6552,7 @@ pub const Engine = struct {
                         .morph_buf = morph_buf,
                         .svf_coeffs_buf = svf_coeffs_buf,
                         .ladder_coeffs_buf = ladder_coeffs_buf,
-                        .phaser_coeffs_buf = if (keytrack_amt <= 0.01) phaser_coeffs_buf else null,
+                        .phaser_coeffs_buf = if (keytrack_amt <= 0.0) phaser_coeffs_buf else null,
                         .svf_sub_mode = svf_sub_mode,
                         .params_moving = !pb.filter_params_static,
                         .voice_cutoff = voice_cutoff,
@@ -7643,9 +7644,29 @@ fn init_filter_smoothers(part: *Part, sample_rate: f32) void {
 pub const FilterRouting = enum(u2) { serial = 0, parallel = 1, split = 2 };
 
 /// Filter 2 (an SVF) over one channel, sample by sample with its smoothed
-/// coefficients and drive (#529). `in` and `out` may be the same buffer.
-fn run_filter2(in: []const f32, out: []f32, state: *[4]f64, coeffs: []const filter.SvfCoeffs, drive: []const f32, mode: filter.Mode) void {
-    for (in, out, coeffs, drive) |x, *y, c, d| y.* = filter.process_sample_driven(x, &state[0], &state[1], c, mode, d);
+/// coefficients, its drive in front of it as filter 1 has it
+/// (FilterDrive). It was a tanh with up to four times the gain in the loop,
+/// whose coefficients were solved for a gain of 1: it whistled by itself and
+/// stood up to an octave over its cutoff. `in` and `out` may be the
+/// same buffer.
+pub fn run_filter2(in: []const f32, out: []f32, state: *[4]f64, coeffs: []const filter.SvfCoeffs, drive: []const f32, mode: filter.Mode) void {
+    const last = drive[drive.len - 1];
+    if (drive[0] <= FilterDrive.REST and last <= FilterDrive.REST) {
+        for (in, out, coeffs) |x, *y, c| y.* = filter.process_sample(x, &state[0], &state[1], c, mode);
+        return;
+    }
+    const from = FilterDrive.at(drive[0], .svf);
+    const to = FilterDrive.at(last, .svf);
+    const per_frame = 1.0 / @as(f32, @floatFromInt(drive.len));
+    const gain_step = (to.gain - from.gain) * per_frame;
+    const back_step = (to.back - from.back) * per_frame;
+    var gain = from.gain;
+    var back = from.back;
+    for (in, out, coeffs) |x, *y, c| {
+        gain += gain_step;
+        back += back_step;
+        y.* = filter.process_sample(FilterDrive.into(x, gain), &state[0], &state[1], c, mode) * back;
+    }
 }
 
 /// The diode, K35 or Sallen-Key of one channel of a voice (#529): the cutoff
@@ -7655,10 +7676,9 @@ fn run_filter2(in: []const f32, out: []f32, state: *[4]f64, coeffs: []const filt
 /// moved in steps of a block.
 /// What filter 1 of a voice reads beside its signal, for run_filter_channel.
 /// The drive of the filter section. It reached two of the eight types (the
-/// SVF, where it bent the difference of input and output, which is next to
-/// nothing below the cutoff: 0.002 % of distortion at full drive; and the
-/// loop of the comb), and with ladder, diode, K35 and Sallen-Key the
-/// control did nothing at all (measured with the filter-core suite,
+/// SVF, inside its loop, see run_filter2; and the loop of the comb), and
+/// with ladder, diode, K35 and Sallen-Key the control did nothing at all
+/// (measured with the filter-core suite,
 /// 2026-11-25). Now, for every type: the sound goes into the filter hotter,
 /// by up to 18 dB at the top of the control, through a soft clip that keeps
 /// it within full scale; the filter's own saturation meets a hotter sound,
@@ -7668,8 +7688,10 @@ fn run_filter2(in: []const f32, out: []f32, state: *[4]f64, coeffs: []const filt
 /// at full level gain (the two ends of what an oscillator gives; at full
 /// drive they are 1.5 dB apart, so either stays within 0.75 dB).
 pub const FilterDrive = struct {
-    /// Up to here the control is at rest and the sound passes untouched.
-    pub const REST: f32 = 0.001;
+    /// Up to here the control is at rest and the sound passes untouched. The
+    /// clip changes a full sound by less than 90 dB under it there: the first
+    /// move of the knob is no step. (It was one of 61 dB at a thousandth.)
+    pub const REST: f32 = 1e-5;
     /// 2 to the power of this at the top of the control: 8, 18 dB.
     pub const TOP_LOG2: f32 = 3.0;
 
