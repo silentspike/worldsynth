@@ -105,6 +105,21 @@ pub const ParamEchoes = struct {
         self.from[layer][id] = from;
     }
 
+    /// `from` has just set parameter `id` of `layer` in `state` to `value`.
+    /// Commands come on several threads, and another may have set it since:
+    /// the clients are told what it holds now, not what this one set, and
+    /// `from` is told too. Whoever sets last notes after that, so the last
+    /// word the clients get is the value that stays. Null: no client set it.
+    pub fn note_set(self: *ParamEchoes, state: *ParamState, layer: usize, id: usize, value: f64, from: ?*const anyopaque) void {
+        if (layer >= param_mod.LAYER_COUNT or id >= param_mod.PARAM_COUNT) return;
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        const holds = state.latest_value(id);
+        self.changed[layer][id / 64] |= @as(u64, 1) << @intCast(id % 64);
+        self.value[layer][id] = holds;
+        self.from[layer][id] = if (holds == value) from else null;
+    }
+
     /// What was set since the last call (the last value and sender of each).
     pub fn take(self: *ParamEchoes, out: *Taken) void {
         out.count = 0;
@@ -566,7 +581,7 @@ pub const WsApp = struct {
         const self: *WsApp = @ptrCast(@alignCast(ctx));
         const state = self.stateOf(layer) orelse return;
         state.set_param(@enumFromInt(id), value);
-        self.echoes.note(layer, id, value, null);
+        self.echoes.note_set(state, layer, id, value, null);
     }
 
     fn undoSetObject(ctx: *anyopaque, kind: undo_mod.ObjectKind, layer: u8, idx: u8, bytes: []const u8) void {
@@ -1259,7 +1274,7 @@ pub const WsApp = struct {
         const val = param_mod.within_range(number, asked) orelse return writeError(buf, if (std.math.isNan(asked)) "val is not a number" else "val is none of the parameter's choices");
         const before = state.latest_value(number);
         state.set_param(id, val);
-        self.echoes.note(layer, number, val, if (val == asked) from else null);
+        self.echoes.note_set(state, layer, number, val, if (val == asked) from else null);
         self.history.param(from, @intCast(layer), number, before, val, nowMs());
         return writeOk(buf, "param_set");
     }
@@ -3541,6 +3556,56 @@ test "a client that stopped reading leaves the list and keeps its descriptor" {
     try std.testing.expect(drained > 0);
     var own: [16]u8 = undefined;
     try std.testing.expectEqual(@as(usize, 0), try std.posix.read(pair.ours, &own));
+}
+
+test "ws server: two clients that set one parameter at a time are both told the value that stays" {
+    const cutoff = @intFromEnum(param_mod.ParamID.filter_cutoff);
+    const state = try std.testing.allocator.create(ParamState);
+    defer std.testing.allocator.destroy(state);
+    state.* = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var echoes = ParamEchoes{};
+    var taken: ParamEchoes.Taken = .{};
+    var buf: [512]u8 = undefined;
+    var ids = [2]u8{ 0, 1 }; // two places, for two clients
+    const clients = [2]*const u8{ &ids[0], &ids[1] };
+
+    // The order that went wrong: a sets, b sets and notes, then a notes.
+    state.set_param(.filter_cutoff, 500.0);
+    state.set_param(.filter_cutoff, 900.0);
+    echoes.note_set(state, 0, cutoff, 900.0, clients[1]);
+    echoes.note_set(state, 0, cutoff, 500.0, clients[0]);
+    echoes.take(&taken);
+    try std.testing.expectEqual(@as(usize, 1), taken.count);
+    try std.testing.expectEqual(@as(f64, 900.0), taken.value[0]);
+    for (clients) |client| try std.testing.expect(ParamEchoes.format_for(&taken, client, &buf) > 0);
+
+    // The same on two threads: what each client knows at the end, its own
+    // last value or what it was told after it, is what the parameter holds.
+    const Client = struct {
+        fn run(app: *ParamEchoes, s: *ParamState, me: *const u8, value: f64, start: *std.Thread.ResetEvent) void {
+            start.wait();
+            s.set_param(.filter_cutoff, value);
+            app.note_set(s, 0, @intFromEnum(param_mod.ParamID.filter_cutoff), value, me);
+        }
+    };
+    for (0..300) |round| {
+        const first = 100.0 + @as(f64, @floatFromInt(round));
+        const values = [2]f64{ first, first + 5000.0 };
+        var start: std.Thread.ResetEvent = .{};
+        var threads: [2]std.Thread = undefined;
+        threads[0] = try std.Thread.spawn(.{}, Client.run, .{ &echoes, state, clients[0], values[0], &start });
+        threads[1] = try std.Thread.spawn(.{}, Client.run, .{ &echoes, state, clients[1], values[1], &start });
+        start.set();
+        for (threads) |t| t.join();
+        echoes.take(&taken);
+        const holds = state.latest_value(cutoff);
+        try std.testing.expectEqual(@as(usize, 1), taken.count);
+        try std.testing.expectEqual(holds, taken.value[0]);
+        for (clients, values) |client, value| {
+            if (taken.from[0] == @as(?*const anyopaque, client)) try std.testing.expectEqual(holds, value);
+        }
+    }
 }
 
 test "what one client sets reaches the others, not itself, once a period with the last value (#537)" {
