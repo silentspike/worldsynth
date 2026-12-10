@@ -5499,15 +5499,15 @@ pub const Engine = struct {
                     sample_slots.render(&self.sample_voices[voice_idx], &pb.samples, .{ osc1_is_sample, osc2_is_sample, osc3_is_sample }, .{ effective_phase_inc, osc2_phase_inc, osc3_phase_inc }, self.sample_rate, note_started, if (pitch_moving) pitch_ramp[0..frames] else null, &sample_buf, frames);
                     if (osc1_is_formant_engine) {
                         self.gear(voice_idx, Gear.formant_engine << 0);
-                        block_engines.render_formant_engine_block(&self.formant_engine_pool[voice_idx][0], effective_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, &formant_engine_buf1);
+                        block_engines.render_formant_engine_block(&self.formant_engine_pool[voice_idx][0], effective_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, formant_engine_buf1[0..frames]);
                     }
                     if (osc2_is_formant_engine) {
                         self.gear(voice_idx, Gear.formant_engine << 1);
-                        block_engines.render_formant_engine_block(&self.formant_engine_pool[voice_idx][1], osc2_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, &formant_engine_buf2);
+                        block_engines.render_formant_engine_block(&self.formant_engine_pool[voice_idx][1], osc2_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, formant_engine_buf2[0..frames]);
                     }
                     if (osc3_is_formant_engine) {
                         self.gear(voice_idx, Gear.formant_engine << 2);
-                        block_engines.render_formant_engine_block(&self.formant_engine_pool[voice_idx][2], osc3_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, &formant_engine_buf3);
+                        block_engines.render_formant_engine_block(&self.formant_engine_pool[voice_idx][2], osc3_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, formant_engine_buf3[0..frames]);
                     }
 
                     // The loop twice: with the scopes' stores for the voice

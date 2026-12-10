@@ -356,6 +356,34 @@ test "wp-191: formant engine value reaches runtime oscillator path" {
     try std.testing.expect(try distance_to_nearest_subtractive(@floatFromInt(param.OSC_ENGINE_FORMANT), &again) > 0.3);
 }
 
+test "formant: a vibrato leaves the formant oscillator as loud as it is without one" {
+    const frames = BLOCK_SIZE * 400;
+    const out = try std.testing.allocator.alloc(f32, frames);
+    defer std.testing.allocator.free(out);
+    const right = try std.testing.allocator.alloc(f32, frames);
+    defer std.testing.allocator.free(right);
+    var level: [2]f64 = undefined;
+    for (&level, [_]f64{ 0.0, 0.1 }) |*l, depth| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        configure_osc1_engine_only(eng, @floatFromInt(param.OSC_ENGINE_FORMANT));
+        // LFO 1 to the pitch, 20 cents either way: no formant is reached or
+        // left by that, the sound is the same one.
+        eng.param_state.set_param(.lfo_rate, 5.0);
+        eng.param_state.set_param(.lfo_depth, 1.0);
+        eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE), 0.0);
+        eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 1), 2.0);
+        eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), depth);
+        eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+        test_support.render_bus(eng, out, right);
+        l.* = 20.0 * std.math.log10(test_support.rms_of(out[BLOCK_SIZE * 40 ..]));
+    }
+    std.debug.print("\n[formant] C3 at {d:.2} dBFS, under a vibrato {d:.2} dBFS\n", .{ level[0], level[1] });
+    try std.testing.expect(level[0] > -60.0);
+    // Each is within 0.5 dB of the saw's loudness (formant_engine.zig).
+    try std.testing.expect(@abs(level[1] - level[0]) < 1.0);
+}
+
 test "wp-191: neural and genetic do not fall through to VA signal" {
     const neural = try create_test_engine();
     defer destroy_test_engine(neural);
