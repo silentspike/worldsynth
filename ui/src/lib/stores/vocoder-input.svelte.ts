@@ -5,6 +5,7 @@
 // changes), so that a window opened later shows it as well.
 
 import { bridge } from '../bridge';
+import { sameFile } from '../utils/file-name';
 
 let file = $state('');
 let playing = $state(false);
@@ -35,6 +36,8 @@ function answered(): void {
 
 export const vocoderInputStore = {
   get file(): string { return file; },
+  /** The file's path, as this window asked for it; none when another did (the engine says only the name). */
+  get path(): string { return file.includes('/') ? file : ''; },
   get playing(): boolean { return playing; },
   get busy(): boolean { return busy; },
   get lastError(): string { return lastError; },
@@ -68,8 +71,13 @@ export const vocoderInputStore = {
 
   /** What the engine plays to the vocoders: `file` is a name, or null for none. */
   receiveState(name: string | null): void {
+    // Nothing new (a window that connects again asks): the path asked for
+    // here stays, and so does a refusal nobody has read yet.
+    if (sameFile(playing ? file : '', name)) return;
     file = name ?? '';
     playing = name !== null && name !== '';
+    // Another window's file plays now: what was refused here is over.
+    lastError = '';
   },
 
   receiveError(message: string): void {
