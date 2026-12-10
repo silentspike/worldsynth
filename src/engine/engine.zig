@@ -2148,14 +2148,7 @@ pub const Engine = struct {
                         filter.make_voice_coeffs(std.math.clamp(c.cutoff_buf[i] * c.keytrack_ratio, 20.0, 20000.0), c.reso_buf[i], self.sample_rate)
                     else
                         c.svf_coeffs_buf[i];
-                    const morph = c.morph_buf[i];
-                    if (morph > 0.01) {
-                        s_out.* = filter.process_sample_morph(s_in, &state[0], &state[1], coeffs, @as(f64, morph));
-                    } else if (c.drive_buf[i] > 0.01) {
-                        s_out.* = filter.process_sample_driven(s_in, &state[0], &state[1], coeffs, c.svf_sub_mode, @as(f64, c.drive_buf[i]));
-                    } else {
-                        s_out.* = filter.process_sample(s_in, &state[0], &state[1], coeffs, c.svf_sub_mode);
-                    }
+                    s_out.* = filter.process_sample_at(s_in, &state[0], &state[1], coeffs, c.svf_sub_mode, c.drive_buf[i], c.morph_buf[i]);
                 }
             },
             .ladder => {
@@ -3108,7 +3101,17 @@ pub const Engine = struct {
             @intFromEnum(param.ParamID.osc1_phase_mode),
             @intFromEnum(param.ParamID.osc2_phase_mode),
             @intFromEnum(param.ParamID.osc3_phase_mode),
+            @intFromEnum(param.ParamID.sub_octave),
+            @intFromEnum(param.ParamID.osc1_uni_phase),
+            @intFromEnum(param.ParamID.osc2_uni_phase),
+            @intFromEnum(param.ParamID.osc3_uni_phase),
+            @intFromEnum(param.ParamID.osc1_uni_count),
+            @intFromEnum(param.ParamID.osc2_uni_count),
+            @intFromEnum(param.ParamID.osc3_uni_count),
             => REST_NOTE_START,
+            // What was set in a layer while it was off reached nothing: a
+            // block passes over a layer that does not run.
+            @intFromEnum(param.ParamID.layer_on) => REST_ALL,
             else => 0,
         };
     }
