@@ -408,6 +408,8 @@ pub const WsApp = struct {
 
     const ClientSlot = struct {
         conn: ?*Conn = null,
+        /// In the list, but the answer to its handshake is still to be written: no frame may go out before it.
+        unanswered: bool = false,
     };
 
     pub fn init(
@@ -814,6 +816,7 @@ pub const WsApp = struct {
     /// socket where the library expects it.
     fn sendOrDrop(client_count: *std.atomic.Value(u32), slot: *ClientSlot, kind: FrameKind, data: []const u8) void {
         const conn = slot.conn orelse return;
+        if (slot.unanswered) return;
         sendFrame(conn, kind, data) catch |err| {
             slot.conn = null;
             _ = client_count.fetchSub(1, .release);
@@ -836,7 +839,7 @@ pub const WsApp = struct {
         defer self.mutex.unlock();
         for (&self.clients) |*slot| {
             if (slot.conn == null) {
-                slot.conn = conn;
+                slot.* = .{ .conn = conn, .unanswered = true };
                 _ = self.client_count.fetchAdd(1, .release);
                 log.info("client connected ({d} total)", .{self.client_count.load(.acquire)});
                 return true;
@@ -844,6 +847,18 @@ pub const WsApp = struct {
         }
         log.warn("max clients reached ({d}), rejecting connection", .{MAX_CLIENTS});
         return false;
+    }
+
+    /// The answer to the handshake of `conn` is written: from now on it gets what goes to all.
+    ///
+    /// The list takes a client before that answer, because a full list has to refuse the handshake. A metering frame
+    /// sent in between arrived in front of the HTTP answer, and a browser gives such a connection up.
+    fn clientAnswered(self: *WsApp, conn: *Conn) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        for (&self.clients) |*slot| {
+            if (slot.conn == conn) slot.unanswered = false;
+        }
     }
 
     pub fn removeClient(self: *WsApp, conn: *Conn) void {
@@ -2018,6 +2033,11 @@ pub const WsHandler = struct {
         if (!app.addClient(conn)) return refuse(conn, "HTTP/1.1 503 Service Unavailable\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n");
         std.debug.print("WS: client {f} (origin {s})\n", .{ conn.address, origin orelse "none" });
         return .{ .conn = conn, .app = app };
+    }
+
+    /// Called by the library right after its answer to the handshake.
+    pub fn afterInit(self: *WsHandler) !void {
+        self.app.clientAnswered(self.conn);
     }
 
     /// Answer a refused handshake and let the library close without one.
@@ -3300,6 +3320,65 @@ test "a broadcast frame reaches the client as one WebSocket frame" {
     var header: [10]u8 = undefined;
     try std.testing.expectEqualSlices(u8, &.{ 0x82, 125 }, WsApp.frameHeader(&header, .binary, 125));
     try std.testing.expectEqualSlices(u8, &.{ 0x82, 127, 0, 0, 0, 0, 0, 1, 0, 0 }, WsApp.frameHeader(&header, .binary, 65536));
+}
+
+test "ws server: the answer to the handshake is the first thing a client gets, however much goes to all clients meanwhile" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(0);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    const token = [_]u8{'a'} ** ws_auth.TOKEN_LEN;
+    app.token = &token;
+    const probe = try std.posix.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, 0);
+    var addr = std.net.Address.initIp4(.{ 127, 0, 0, 1 }, 0);
+    try std.posix.bind(probe, &addr.any, addr.getOsSockLen());
+    var len: std.posix.socklen_t = addr.getOsSockLen();
+    try std.posix.getsockname(probe, &addr.any, &len);
+    std.posix.close(probe);
+    var server = try WsServer.initAt(std.testing.allocator, &app, "127.0.0.1", addr.getPort());
+    defer server.deinit();
+    try server.start();
+
+    var done = std.atomic.Value(bool).init(false);
+    const sender = try std.Thread.spawn(.{}, struct {
+        fn run(a: *WsApp, stop: *std.atomic.Value(bool)) void {
+            while (!stop.load(.acquire)) a.broadcastTextToAll("to all");
+        }
+    }.run, .{ &app, &done });
+    defer {
+        done.store(true, .release);
+        sender.join();
+    }
+    const asked = "GET /?token=" ++ token ++ " HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" ++
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" ++ // gitleaks:allow (the sample nonce of RFC 6455, no secret)
+        "Sec-WebSocket-Version: 13\r\n\r\n";
+    for (0..50) |_| {
+        const client = try std.net.tcpConnectToAddress(addr);
+        defer client.close();
+        try client.writeAll(asked);
+        // The end of the answer, and the frame behind it: it is in the list for good.
+        var got: [512]u8 = undefined;
+        var n: usize = 0;
+        while (std.mem.indexOf(u8, got[0..n], "to all") == null) {
+            const more = try client.read(got[n..]);
+            if (more == 0) return error.ConnectionClosed;
+            n += more;
+        }
+        try std.testing.expectStringStartsWith(got[0..n], "HTTP/1.1 101 ");
+        const end = std.mem.indexOf(u8, got[0..n], "\r\n\r\n").? + 4;
+        try std.testing.expectStringStartsWith(got[end..n], "\x81\x06to all"[0..@min(8, n - end)]);
+    }
 }
 
 test "a frame for a client never lands in a file" {
