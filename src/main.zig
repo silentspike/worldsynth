@@ -18,6 +18,7 @@ pub const engine = struct {
     pub const optimal_transport = @import("engine/optimal_transport.zig");
     pub const voice_freeze = @import("engine/voice_freeze.zig");
     pub const wavetable_builder = @import("engine/wavetable_builder.zig");
+    pub const driven_offset = @import("engine/driven_offset.zig");
     pub const genome = @import("engine/genome.zig");
     pub const mod_recorder = @import("engine/mod_recorder.zig");
     pub const osc_scope = @import("engine/osc_scope.zig");
@@ -2404,6 +2405,7 @@ test {
     _ = engine.optimal_transport;
     _ = engine.voice_freeze;
     _ = engine.wavetable_builder;
+    _ = engine.driven_offset;
     _ = engine.genome;
     _ = engine.mod_recorder;
     _ = engine.preset_migration;
@@ -2471,9 +2473,9 @@ test {
     _ = dsp.effects.vocoder_clear;
     _ = dsp.effects.fx_chain;
     _ = dsp.utilities.dc_blocker;
+    _ = dsp.utilities.dc_block;
     _ = dsp.utilities.k_weighting;
     _ = dsp.utilities.glide;
-    _ = dsp.utilities.dc_block;
     _ = dsp.utilities.halfband;
     _ = dsp.utilities.spectrum;
     _ = dsp.utilities.oversampling;
