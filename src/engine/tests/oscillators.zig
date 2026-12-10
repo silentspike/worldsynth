@@ -2612,46 +2612,64 @@ test "sample engine: a file is loaded and emptied over the WebSocket's way, and 
     try std.testing.expectError(error.FileNotFound, eng.set_sample_file(0, 0, "/nonexistent/x.wav"));
 }
 
-test "hard sync with unison: every voice of the slave is reset by the master, the sound repeats with the master's period (#530)" {
-    // A4 at 44.1 kHz: 44 periods are 4410 samples. Under hard sync every
-    // voice of oscillator 2's unison starts again at each wrap of
-    // oscillator 1, so the sound is the same 4410 samples later; the side
-    // voices ran on free before and beat against the master. Without sync
-    // the detuned unison never repeats (the check that it would show).
-    for ([_]f64{ 1.0, 0.0 }, [_]bool{ true, false }) |sync, repeats| {
-        for ([_]f64{ 1.0, 2.0 }) |wave| { // saw (minimum-phase path), square
-            const eng = try create_test_engine();
-            defer destroy_test_engine(eng);
-            eng.param_state.set_param(.osc1_level, 0.0);
-            eng.param_state.set_param(.osc2_engine, wave);
-            eng.param_state.set_param(.osc2_level, 1.0);
-            eng.param_state.set_param(.osc2_octave, 1.0);
-            eng.param_state.set_param(.osc2_detune, 30.0);
-            eng.param_state.set_param(.osc2_sync, sync);
-            eng.param_state.set_param(.osc2_uni_count, 4.0);
-            eng.param_state.set_param(.osc2_uni_detune, 0.3);
-            eng.param_state.set_param(.env_sustain, 1.0);
-            var out: [200 * BLOCK_SIZE]f32 = undefined;
-            var l: [BLOCK_SIZE]f32 = undefined;
-            var r: [BLOCK_SIZE]f32 = undefined;
-            for (0..20) |_| eng.process(&l, &r, BLOCK_SIZE);
-            eng.handle_midi_event(&[_]u8{ 0x90, 69, 100 });
-            for (0..200) |b| {
-                eng.process(&l, &r, BLOCK_SIZE);
-                @memcpy(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
-            }
-            var diff: f64 = 0;
-            var level: f64 = 0;
-            for (8820..8820 + 8820) |n| {
-                const d = out[n] - out[n + 4410];
-                diff += d * d;
-                level += out[n] * out[n];
-            }
-            const ratio = @sqrt(diff / level);
-            std.debug.print("\n  sync {d} wave {d}: apart after 44 periods {e}", .{ sync, wave, ratio });
-            if (repeats) try std.testing.expect(ratio < 1e-3) else try std.testing.expect(ratio > 0.05);
+test "hard sync with unison: every voice of the slave is reset by the master, the sound repeats with the master's period" {
+    // The master at 441 Hz, 100 samples a period. Under hard sync every
+    // voice of the slave's unison starts again at each wrap of oscillator 1,
+    // so the sound is the same ten periods later, on each of the ways a
+    // side voice is computed: with minimum-phase steps (saw, square), from
+    // the tables (triangle, and all of them under PM), and with what RM and
+    // AM make of it, whose modulator has the same period. Without sync the
+    // unison, 30 cents wide, never repeats (the check that it would show).
+    // Ten periods, not more: the master's phase is an f32 and goes off by
+    // some 5e-6 of a turn in each, which a modulated sound shows as well.
+    // From 0.6 s on: the high-passes at 5 Hz behind RM and AM (32 ms each)
+    // still settle at 0.2 s, and that is no repeating sound.
+    const Case = struct { osc: u8, wave: f64, xmod: f64 };
+    const cases = [_]Case{
+        .{ .osc = 2, .wave = 1.0, .xmod = 0.0 },
+        .{ .osc = 2, .wave = 2.0, .xmod = 0.0 },
+        .{ .osc = 2, .wave = 3.0, .xmod = 0.0 },
+        .{ .osc = 2, .wave = 1.0, .xmod = 1.0 },
+        .{ .osc = 2, .wave = 2.0, .xmod = 2.0 },
+        .{ .osc = 3, .wave = 1.0, .xmod = 3.0 },
+        .{ .osc = 3, .wave = 2.0, .xmod = 0.0 },
+        .{ .osc = 3, .wave = 3.0, .xmod = 1.0 },
+    };
+    const P = param.ParamID;
+    var held = true;
+    for (cases) |case| for ([_]bool{ true, false }) |sync| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const two = case.osc == 2;
+        const p = &eng.param_state;
+        p.set_param(.osc1_level, 0.0);
+        p.set_param(.osc1_detune, 1200.0 * std.math.log2(441.0 / 440.0));
+        p.set_param(if (two) P.osc2_engine else P.osc3_engine, case.wave);
+        p.set_param(if (two) P.osc2_level else P.osc3_level, 1.0);
+        p.set_param(if (two) P.osc2_octave else P.osc3_octave, 1.0);
+        p.set_param(if (two) P.osc2_detune else P.osc3_detune, 30.0);
+        p.set_param(if (two) P.osc2_sync else P.osc3_sync, if (sync) 1.0 else 0.0);
+        p.set_param(if (two) P.osc2_uni_count else P.osc3_uni_count, 5.0);
+        p.set_param(if (two) P.osc2_uni_detune else P.osc3_uni_detune, 30.0);
+        p.set_param(if (two) P.osc2_xmod_mode else P.osc3_xmod_mode, case.xmod);
+        p.set_param(if (two) P.osc2_xmod_amount else P.osc3_xmod_amount, 0.6);
+        p.set_param(.env_sustain, 1.0);
+        var out: [300 * BLOCK_SIZE]f32 = undefined;
+        note_take(eng, 69, &out);
+        var diff: f64 = 0;
+        var level: f64 = 0;
+        for (26460..26460 + 8820) |n| {
+            const d: f64 = out[n] - out[n + 1000];
+            diff += d * d;
+            level += @as(f64, out[n]) * out[n];
         }
-    }
+        const ratio = @sqrt(diff / level);
+        const loud = @sqrt(level / 8820.0);
+        const good = loud > 0.01 and if (sync) ratio < 1e-3 else ratio > 0.05;
+        held = held and good;
+        std.debug.print("\n  oscillator {d}, wave {d}, cross-mod {d}, sync {}: apart after ten periods {d:.6}, level {d:.3}: {s}\n", .{ case.osc, case.wave, case.xmod, sync, ratio, loud, if (good) "held" else "FAILED" });
+    };
+    try std.testing.expect(held);
 }
 
 /// The first `blocks` blocks of `key` on `eng` (after its engines settle).
