@@ -382,6 +382,15 @@ def _engine_build() -> dict:
     }
 
 
+def _engine_oversampling() -> str:
+    """How often the engine's nonlinear stages run by the quality layer A is set to (dsp/quality.zig)."""
+    try:
+        from audio_ears.core.ws import engine_layer_values
+        return {0: "1x", 1: "2x", 2: "4x"}.get(round(engine_layer_values(0)[195]), "unknown")
+    except Exception:
+        return "unknown"
+
+
 def _source_commit() -> tuple[str, str]:
     """The commit and state of the audio_ears source this run came from: asked
     of the tree the module lies in, not of the directory the run started in
@@ -424,9 +433,9 @@ def collect_run_metadata() -> dict:
     git_commit = engine["engine_commit"]
     source_commit, git_dirty = _source_commit()
 
-    # Buffer size / oversampling: read from engine config or metering if available
-    buffer_size = "N/A"  # TODO: read from engine WS or config file
-    oversampling = "1x"  # TODO: read from engine quality_mode param
+    # The engine's own block and quality; what it does not say stays unknown.
+    buffer_size = engine["period_frames"] or "unknown"
+    oversampling = _engine_oversampling()
 
     return {
         "git_commit": git_commit,

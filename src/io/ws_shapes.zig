@@ -177,14 +177,17 @@ pub fn format_seq_state(buf: []u8, layer: usize, idx: usize, p: *const sequencer
 }
 
 /// What the WebSocket's metering thread sent last: shapes go out when they
-/// differ from it, positions when they moved.
+/// changed since, positions when they moved. Counted, not compared: a window
+/// that changed a shape shows its own; set back before the next tick, the
+/// shape is the one sent last, and that window would go on showing (and at
+/// the next touch write) what is no more.
 pub const Pusher = struct {
-    sent: [mod_shapes.LAYERS][mod_shapes.COUNT]mseg.Shape = std.mem.zeroes([mod_shapes.LAYERS][mod_shapes.COUNT]mseg.Shape),
+    shapes_told: [mod_shapes.LAYERS][mod_shapes.COUNT]u32 = std.mem.zeroes([mod_shapes.LAYERS][mod_shapes.COUNT]u32),
     version: u32 = 0,
     phases: [mod_shapes.LAYERS][mod_shapes.COUNT]u32 = [_][mod_shapes.COUNT]u32{[_]u32{@bitCast(PHASE_NONE)} ** mod_shapes.COUNT} ** mod_shapes.LAYERS,
     steps: [mod_shapes.LAYERS]u32 = [_]u32{std.math.maxInt(u32)} ** mod_shapes.LAYERS,
     pattern_version: u32 = 0,
-    sent_patterns: seq_patterns.Patterns = std.mem.zeroes(seq_patterns.Patterns),
+    patterns_told: [seq_patterns.LAYERS][seq_patterns.PATTERNS]u32 = std.mem.zeroes([seq_patterns.LAYERS][seq_patterns.PATTERNS]u32),
 
     /// The patterns that changed since the last tick, to every UI.
     pub fn tick_patterns(self: *Pusher, store: *seq_patterns.PatternStore, ctx: anytype, comptime send: fn (@TypeOf(ctx), []const u8) void) void {
@@ -193,9 +196,7 @@ pub const Pusher = struct {
         self.pattern_version = version;
         var buf: [SEQ_STATE_MAX]u8 = undefined;
         for (0..seq_patterns.LAYERS) |l| for (0..seq_patterns.PATTERNS) |k| {
-            const now = store.get(l, k) orelse continue;
-            if (std.mem.eql(u8, std.mem.asBytes(&now), std.mem.asBytes(&self.sent_patterns[l][k]))) continue;
-            self.sent_patterns[l][k] = now;
+            const now = store.told_since(l, k, &self.patterns_told[l][k]) orelse continue;
             const len = format_seq_state(&buf, l, k, &now);
             if (len > 0) send(ctx, buf[0..len]);
         };
@@ -215,9 +216,7 @@ pub const Pusher = struct {
         if (version != self.version) {
             self.version = version;
             for (0..mod_shapes.LAYERS) |l| for (0..mod_shapes.COUNT) |k| {
-                const now = store.get(l, k) orelse continue;
-                if (mseg.Shape.eql(&now, &self.sent[l][k])) continue;
-                self.sent[l][k] = now;
+                const now = store.told_since(l, k, &self.shapes_told[l][k]) orelse continue;
                 const len = format_state(&buf, l, k, &now);
                 if (len > 0) send(ctx, buf[0..len]);
             };
@@ -323,6 +322,55 @@ test "ws shapes: the pusher sends a changed shape once, and positions that moved
     pusher.tick(&store, &shown, null, &sink, Sink.send);
     try testing.expectEqual(@as(usize, 2), sink.shapes);
     try testing.expectEqual(@as(usize, 1), sink.positions);
+}
+
+test "ws shapes: a shape or a pattern changed and set back between two ticks is sent, one set to what it is is not" {
+    const Sink = struct {
+        shapes: usize = 0,
+        patterns: usize = 0,
+        fn send(self: *@This(), msg: []const u8) void {
+            if (std.mem.indexOf(u8, msg, "mseg_state") != null) self.shapes += 1;
+            if (std.mem.indexOf(u8, msg, "seq_state") != null) self.patterns += 1;
+        }
+    };
+    var sink = Sink{};
+    var pusher = Pusher{};
+
+    const shapes = try testing.allocator.create(mod_shapes.ShapeStore);
+    defer testing.allocator.destroy(shapes);
+    shapes.* = std.mem.zeroes(mod_shapes.ShapeStore);
+    shapes.init();
+    var shown: [mod_shapes.LAYERS][mod_shapes.COUNT]std.atomic.Value(u32) = undefined;
+    for (&shown) |*row| for (row) |*a| {
+        a.* = std.atomic.Value(u32).init(@bitCast(PHASE_NONE));
+    };
+    var edited = mseg.DEFAULT;
+    edited.points[1].y = 0.5;
+    _ = shapes.set(0, 0, mseg.DEFAULT);
+    pusher.tick(shapes, &shown, null, &sink, Sink.send);
+    try testing.expectEqual(@as(usize, 1), sink.shapes);
+    _ = shapes.set(0, 0, edited); // one window's, which shows it from here on
+    _ = shapes.set(0, 0, mseg.DEFAULT); // another's, or an undo
+    pusher.tick(shapes, &shown, null, &sink, Sink.send);
+    try testing.expectEqual(@as(usize, 2), sink.shapes);
+    _ = shapes.set(0, 0, mseg.DEFAULT);
+    pusher.tick(shapes, &shown, null, &sink, Sink.send);
+    try testing.expectEqual(@as(usize, 2), sink.shapes);
+
+    const patterns = try testing.allocator.create(seq_patterns.PatternStore);
+    defer testing.allocator.destroy(patterns);
+    patterns.* = std.mem.zeroes(seq_patterns.PatternStore);
+    patterns.init();
+    const first = patterns.set(1, 3, .{ .length = 5 }).?;
+    pusher.tick_patterns(patterns, &sink, Sink.send);
+    try testing.expectEqual(@as(usize, 1), sink.patterns);
+    _ = patterns.set(1, 3, .{ .length = 9 });
+    _ = patterns.set(1, 3, first);
+    pusher.tick_patterns(patterns, &sink, Sink.send);
+    try testing.expectEqual(@as(usize, 2), sink.patterns);
+    _ = patterns.set(1, 3, first);
+    pusher.tick_patterns(patterns, &sink, Sink.send);
+    try testing.expectEqual(@as(usize, 2), sink.patterns);
 }
 
 test "ws shapes: seq_set parses to the pattern; its state formats back to the same" {

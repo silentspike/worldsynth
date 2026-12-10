@@ -238,6 +238,11 @@ def record_raw(ws_send: WsSender, name: str, duration_s: float) -> Path:
     return local_path
 
 
+def set_run_id(name: str, run_id: str) -> None:
+    """A result kept from an earlier run of a suite goes by the recording it was measured on."""
+    (WAV_DIR / f"{name}.run_id").write_text(run_id)
+
+
 def get_run_id(name: str) -> str:
     """Get the run_id for a recording name."""
     meta_path = WAV_DIR / f"{name}.run_id"
