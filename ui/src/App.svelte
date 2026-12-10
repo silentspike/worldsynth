@@ -27,6 +27,7 @@
   import VoiceFreeze from '$lib/components/VoiceFreeze.svelte';
   import CpuMonitor from '$lib/components/CpuMonitor.svelte';
   import StereoMeter from '$lib/components/StereoMeter.svelte';
+  import AliasMeter from '$lib/components/AliasMeter.svelte';
   import HeaderScopes from '$lib/components/HeaderScopes.svelte';
   import BufferSelector from '$lib/components/BufferSelector.svelte';
   import LatencyMonitor from '$lib/components/LatencyMonitor.svelte';
@@ -545,6 +546,7 @@
             {/key}
             <CpuMonitor />
             <StereoMeter />
+            <AliasMeter />
           </div>
           <Spectrum />
           <div class="buffer-strip">

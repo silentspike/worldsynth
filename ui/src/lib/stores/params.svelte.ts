@@ -147,6 +147,10 @@ export const meteringStore = {
   get fft() {
     return metering.fft;
   },
+  /** The notes that sound, a 128-bit mask (note n at bit n % 8 of byte n / 8). */
+  get activeNotes(): Uint8Array {
+    return metering.activeNotes;
+  },
   get waveform() {
     return metering.waveform;
   },

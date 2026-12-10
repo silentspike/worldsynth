@@ -49,6 +49,8 @@ SUITE_RUNNERS = {
     "colored_noise": ("suites.colored_noise", "run_colored_noise_suite"),
     "mod_shapes": ("suites.mod_shapes", "run_mod_shapes_suite"),
     "quality_tiers": ("suites.quality_tiers", "run_quality_tiers_suite"),
+    # The alias map the quality meter reads, against the engine.
+    "alias_map": ("suites.alias_map", "run_alias_map_suite"),
     "scene_morph": ("suites.scene_morph", "run_scene_morph_suite"),
     # What a voice has of its own (#541): filter and mod envelope, velocity,
     # mono, legato and glide, MPE (built from checks).
@@ -70,6 +72,7 @@ ALL_SUITES = (
     "output_stage", "eq", "formant", "arp", "wt_morph", "wheels", "chord", "recorder",
     "fx_order", "layers", "vocoder_formant", "macro_modmatrix", "performance", "stress",
     "regression", "mix_context", "colored_noise", "quality_tiers", "mod_shapes", "tuning", "input_pitch",
+    "alias_map",
 )
 
 

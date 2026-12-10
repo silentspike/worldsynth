@@ -1,0 +1,265 @@
+"""The map the quality meter reads its alias risk from, measured, and held against the engine.
+
+The quality meter says how much folds back of what plays. It does
+not guess: it looks up what was measured. What a tier changes is two stages
+(src/dsp/quality.zig): the wave warps of oscillator 1 (fold, clip,
+bitcrush) and the distortion effect. So each of them is measured here, on a
+saw from C2 to C8, at several amounts or drives, in each tier, and the
+plain saw beside them: all that lies between the harmonics below 20 kHz,
+under the harmonics (`between_harmonics`, as `quality_tiers` measures it).
+The UI ships these figures (ui/src/lib/data/alias-map.json) and takes, for
+the highest note that sounds, what each active stage folds back.
+
+One tone is measured. Two through a shaper mix into each other, and that is
+not in the map. A filter that takes the highs away before the distortion
+leaves less to fold back than the map says.
+
+  1-MapHolds  the map the UI ships against what the engine does now:
+              every cell within 6 dB, or both under -90 dB; and a
+              higher tier folds back no more than the one below (3 dB)
+  2-MapBetween  what the meter shows between the cells, for two notes and an
+              amount that are not in the map: the engine folds back at most
+              6 dB more than shown. (Too much is never shown either: each cell
+              holds both ways in 1, and between them it shows no more than the
+              loudest cell beside.)
+
+With ALIAS_MAP_WRITE=1 the run writes the map it measured over the one the
+UI ships; such a run is the making of the map, not a test of it, and 1
+says so. FM and the filter's drive run at 1x in every tier and are not in
+the map: the meter names them as not measured.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+from pathlib import Path
+
+from ..analyzers.objective.harmonics import between_harmonics
+from ..core.checks import Check, MissingTake, Rig, Takes, run_checks
+from ..core.reading import Reading, at_most
+from ..core.transport import TransportAdapter
+from .quality_tiers import TIER, TIERS, WARP_AMOUNT, WARP_MODE, _note_hz, hold, piece, prepare
+
+MAP_PATH = Path(__file__).resolve().parents[2] / "ui" / "src" / "lib" / "data" / "alias-map.json"
+DIST_DRIVE, DIST_MIX, DIST_TONE, DIST_MODE = 71, 72, 73, 82
+# How much folds back goes by where the last harmonic under 24 kHz lies, not by the pitch alone: closer together above C6.
+NOTES = (36, 60, 84, 90, 96, 102, 108)  # C2, C4, C6, F#6, C7, F#7, C8
+BETWEEN_NOTES = (93, 105)  # A6, A7: in the middle of two notes of the map
+TONE_S = 1.0
+FLOOR_DB = -90.0  # under this a cell is "nothing" and two of them agree
+
+# stage name, its parameter writes for an amount, the amounts measured
+WARPS = (("fold", 7), ("clip", 8), ("bitcrush", 9))
+# The fold is without a step at its seam at 0 and at 1 and loudest between: more amounts than a warp that only grows.
+WARP_AMOUNTS = {"fold": (0.25, 0.5, 0.7, 0.85, 1.0), "clip": (0.5, 1.0), "bitcrush": (0.5, 1.0)}
+SHAPERS = (("tube", 0), ("tape", 1), ("fuzz", 2), ("fold", 3), ("rectify", 5), ("diode", 6), ("clip", 7))
+DRIVES = (0.5, 0.9)
+BETWEEN_AMOUNTS = {"warp_fold": 0.6, "warp_clip": 0.75, "warp_bitcrush": 0.75}  # a shaper: the drive below
+BETWEEN_DRIVE = 0.7
+
+
+def stages() -> list[tuple[str, float, list[tuple[int, float]]]]:
+    """Every cell of the map but tier and note: (stage, amount, writes)."""
+    out: list[tuple[str, float, list[tuple[int, float]]]] = [("saw", 0.0, [])]
+    out += [_warp(name, mode, amount) for name, mode in WARPS for amount in WARP_AMOUNTS[name]]
+    out += [_shaper(name, mode, drive) for name, mode in SHAPERS for drive in DRIVES]
+    return out
+
+
+def between() -> list[tuple[str, float, list[tuple[int, float]]]]:
+    """Every stage once, at an amount that lies between two of the map."""
+    return ([_warp(name, mode, BETWEEN_AMOUNTS[f"warp_{name}"]) for name, mode in WARPS]
+            + [_shaper(name, mode, BETWEEN_DRIVE) for name, mode in SHAPERS])
+
+
+def _warp(name: str, mode: int, amount: float):
+    return f"warp_{name}", amount, [(WARP_MODE, mode), (WARP_AMOUNT, amount)]
+
+
+def _shaper(name: str, mode: int, drive: float):
+    # The tone open: the most a shaper can fold back; the map holds for every tone setting.
+    return f"dist_{name}", drive, [(DIST_MODE, mode), (DIST_DRIVE, drive), (DIST_MIX, 1.0), (DIST_TONE, 1.0)]
+
+
+def take_name(stage: str, amount: float, tier: str, note: int) -> str:
+    return f"am_{stage}_{int(round(amount * 100))}_{tier}_n{note}"
+
+
+ALL_TAKES = tuple(take_name(stage, amount, tier, note)
+                  for stage, amount, _ in stages() for tier in TIERS for note in NOTES)
+BETWEEN_TAKES = tuple(take_name(stage, amount, tier, note)
+                      for stage, amount, _ in between() for tier in TIERS for note in BETWEEN_NOTES)
+
+
+def _neutral(rig: Rig) -> None:
+    rig.set(WARP_MODE, 0)
+    rig.set(WARP_AMOUNT, 0.0)
+    rig.set(DIST_MIX, 0.0)
+
+
+def play_map(rig: Rig) -> None:
+    _play(rig, stages(), NOTES)
+
+
+def play_between(rig: Rig) -> None:
+    _play(rig, between(), BETWEEN_NOTES)
+
+
+def _play(rig: Rig, what, notes) -> None:
+    for stage, amount, writes in what:
+        _neutral(rig)
+        for pid, value in writes:
+            rig.set(pid, value)
+        for tier, (value, _promise) in TIERS.items():
+            rig.set(TIER, value)  # before the key: a note keeps the tier it starts with
+            rig.settle(0.1)
+            for note in notes:
+                hold(rig, take_name(stage, amount, tier, note), TONE_S, note)
+    _neutral(rig)
+
+
+def measure(takes: Takes, what=None, notes=NOTES) -> dict:
+    """The map as the UI reads it: {stage: {amount: {tier: {note: dB}}}}; None for a take not measured."""
+    cells: dict = {}
+    for stage, amount, _ in what or stages():
+        for tier in TIERS:
+            for note in notes:
+                try:
+                    mono, sr = takes.mono(take_name(stage, amount, tier, note))
+                    db = float(between_harmonics(piece(mono, sr, TONE_S), sr, _note_hz(note))["sum_db"])
+                except (ValueError, KeyError, FileNotFoundError, MissingTake):
+                    db = None
+                cells.setdefault(stage, {}).setdefault(f"{amount:g}", {}).setdefault(tier, {})[str(note)] = (
+                    None if db is None or not math.isfinite(db) else round(max(db, FLOOR_DB - 10.0), 1))
+    return cells
+
+
+def _shipped() -> dict | None:
+    try:
+        return json.loads(MAP_PATH.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def write_map(cells: dict, engine: dict | None = None) -> None:
+    MAP_PATH.parent.mkdir(parents=True, exist_ok=True)
+    doc = {"about": "Measured by audio_ears/suites/alias_map.py: all between the harmonics below 20 kHz, "
+                    "under the harmonics, in dB, of a saw at each note through each stage.",
+           "notes": list(NOTES), "tiers": list(TIERS), "engine": engine or {}, "map": cells}
+    MAP_PATH.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+
+
+def judge_map(takes: Takes) -> list[Reading]:
+    cells = measure(takes)
+    return _against_shipped(cells) + _tier_order(cells)
+
+
+def shown_db(cells: dict, stage: str, amount: float, tier: str, note: int) -> float | None:
+    """What the meter shows there (ui/src/lib/utils/aliasRisk.ts): the louder of the two notes beside it, and a line between two amounts."""
+    def at(row: dict) -> float | None:
+        notes = sorted(int(n) for n in row)
+        beside = {max((n for n in notes if n <= note), default=notes[0]), min((n for n in notes if n >= note), default=notes[-1])}
+        values = [row[str(n)] for n in beside]
+        return None if None in values else max(values)
+    points = [(0.0, at(cells["saw"]["0"][tier]))] + sorted((float(a), at(tiers[tier])) for a, tiers in cells[stage].items())
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        if amount <= x1:
+            return None if y0 is None or y1 is None else y0 + (y1 - y0) * (amount - x0) / (x1 - x0)
+    return points[-1][1]
+
+
+def judge_between(takes: Takes) -> list[Reading]:
+    where = "ui/src/lib/utils/aliasRisk.ts (stageDb), ui/src/lib/data/alias-map.json"
+    shipped = (_shipped() or {}).get("map")
+    if not shipped:
+        return [at_most("the UI ships a map", math.nan, nine=0.0, ten=-1.0, unit="", where=where, hint=f"{MAP_PATH} missing")]
+    return _between(measure(takes, between(), BETWEEN_NOTES), shipped, where)
+
+
+def _between(cells: dict, shipped: dict, where: str) -> list[Reading]:
+    worst, at, missing = -math.inf, "", 0
+    for stage, amounts in cells.items():
+        for amount, tiers in amounts.items():
+            for tier, notes in tiers.items():
+                for note, db in notes.items():
+                    shown = shown_db(shipped, stage, float(amount), tier, int(note))
+                    if db is None or shown is None:
+                        missing += 1
+                        continue
+                    # Under the floor it is nothing, whatever is shown.
+                    over = max(db, FLOOR_DB) - max(shown, FLOOR_DB)
+                    if over > worst:
+                        worst, at = over, f"{stage} {amount} {tier} note {note}: measured {db:.1f}, shown {shown:.1f}"
+    readings = [at_most("between the cells: the engine over what the meter shows, the worst", worst if math.isfinite(worst) else math.nan,
+                        nine=6.0, ten=3.0, unit="dB", where=where, hint=at or "no cell to compare")]
+    if missing:
+        readings.append(at_most("cells without a value", float(missing), nine=0.0, ten=-1.0, unit="", where=where,
+                                hint="a take that could not be measured, or a cell the map lacks"))
+    return readings
+
+
+def _against_shipped(cells: dict) -> list[Reading]:
+    where = "ui/src/lib/data/alias-map.json against the engine; src/dsp/quality.zig (what a tier oversamples)"
+    if os.environ.get("ALIAS_MAP_WRITE") == "1":
+        # Which engine measured it: build, commit and when it was built (engine_info).
+        from ..core.engine_info import engine_info
+        write_map(cells, engine_info())
+        return [at_most("the map was written by this run, not held against one", math.nan, nine=0.0, ten=-1.0,
+                        unit="", where=where, hint="run again without ALIAS_MAP_WRITE to test it")]
+    shipped = (_shipped() or {}).get("map")
+    if not shipped:
+        return [at_most("the UI ships a map", math.nan, nine=0.0, ten=-1.0, unit="", where=where,
+                        hint=f"{MAP_PATH} missing: make it with ALIAS_MAP_WRITE=1")]
+    worst, at = 0.0, ""
+    missing = 0
+    for stage, amounts in cells.items():
+        for amount, tiers in amounts.items():
+            for tier, notes in tiers.items():
+                for note, db in notes.items():
+                    ship = shipped.get(stage, {}).get(amount, {}).get(tier, {}).get(note)
+                    if db is None or ship is None:
+                        missing += 1
+                        continue
+                    if db < FLOOR_DB and ship < FLOOR_DB:
+                        continue
+                    if abs(db - ship) > worst:
+                        worst, at = abs(db - ship), f"{stage} {amount} {tier} note {note}: measured {db:.1f}, shipped {ship:.1f}"
+    readings = [at_most("the shipped map against the engine, the worst cell", worst, nine=6.0, ten=3.0, unit="dB",
+                        where=where, hint=at or "every cell agrees")]
+    if missing:
+        readings.append(at_most("cells without a value", float(missing), nine=0.0, ten=-1.0, unit="",
+                                where=where, hint="a take that could not be measured, or a cell the map lacks"))
+    return readings
+
+
+def _tier_order(cells: dict) -> list[Reading]:
+    worst, at = -math.inf, ""
+    order = list(TIERS)
+    for stage, amounts in cells.items():
+        for amount, tiers in amounts.items():
+            for note in map(str, NOTES):
+                for lower, upper in zip(order, order[1:]):
+                    lo, up = tiers.get(lower, {}).get(note), tiers.get(upper, {}).get(note)
+                    if lo is None or up is None or (lo < FLOOR_DB and up < FLOOR_DB):
+                        continue
+                    if up - lo > worst:
+                        worst, at = up - lo, f"{stage} {amount} note {note}: {upper} {up:.1f} dB against {lower} {lo:.1f} dB"
+    return [at_most("a higher tier against the one below, the worst", worst if math.isfinite(worst) else 0.0,
+                    nine=3.0, ten=0.0, unit="dB", where="src/dsp/quality.zig, src/engine/engine.zig (os_latency_of)",
+                    hint=at or "no cell to compare")]
+
+
+CHECKS = [
+    # Not over the UR22: the loop's own floor lies far above what is measured
+    # here, and a run that writes the map would write it from the loop.
+    Check("1-MapHolds", "quality", play_map, judge_map, ALL_TAKES, over_ur22=False,
+          about="the alias map of the quality meter against the engine, and the order of the tiers"),
+    Check("2-MapBetween", "quality", play_between, judge_between, BETWEEN_TAKES, over_ur22=False,
+          about="what the quality meter shows between the notes and amounts of its map, against the engine"),
+]
+
+
+def run_alias_map_suite(adapter: TransportAdapter, calibration: dict, test_filter: set[str] | None = None) -> list[dict]:
+    """Measure the map and hold the UI's against it (all checks, or those named in `test_filter`)."""
+    return run_checks(adapter, calibration, CHECKS, test_filter=test_filter, prepare=prepare)

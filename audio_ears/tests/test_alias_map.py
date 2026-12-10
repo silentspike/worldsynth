@@ -1,0 +1,134 @@
+"""The alias map of the quality meter: its cells, the comparison with the shipped map and the order of the tiers."""
+import json
+import math
+
+import pytest
+
+from audio_ears.core.reading import judge
+from audio_ears.suites import alias_map
+
+
+def full_map(value=-70.0, tiers_step=0.0):
+    out: dict = {}
+    for stage, amount, _ in alias_map.stages():
+        out.setdefault(stage, {})[f"{amount:g}"] = {tier: {str(note): value - i * tiers_step for note in alias_map.NOTES}
+                                                    for i, tier in enumerate(alias_map.TIERS)}
+    return out
+
+
+def test_every_cell_has_a_take_of_its_own():
+    assert len(alias_map.ALL_TAKES) == len(set(alias_map.ALL_TAKES))
+    # saw, 5 amounts of the fold, 2 of the other warps, 7 shapers x 2 drives; 3 tiers; 7 notes
+    assert len(alias_map.ALL_TAKES) == (1 + 5 + 2 * 2 + 7 * 2) * 3 * 7
+    # between: 3 warps and 7 shapers once; 3 tiers; 2 notes; none of them a cell of the map
+    assert len(alias_map.BETWEEN_TAKES) == (3 + 7) * 3 * 2 and not set(alias_map.BETWEEN_TAKES) & set(alias_map.ALL_TAKES)
+
+
+def test_a_map_that_agrees_scores_ten(monkeypatch, tmp_path):
+    cells = full_map(-70.0, 10.0)
+    monkeypatch.setattr(alias_map, "MAP_PATH", tmp_path / "alias-map.json")
+    alias_map.write_map(cells)
+    result = judge("1-MapHolds", "quality", alias_map._against_shipped(cells) + alias_map._tier_order(cells))
+    assert result["objective_score"] == 10, result["detail"]
+
+
+def test_a_cell_off_by_eight_db_fails_and_is_named(monkeypatch, tmp_path):
+    cells = full_map(-70.0, 10.0)
+    monkeypatch.setattr(alias_map, "MAP_PATH", tmp_path / "alias-map.json")
+    alias_map.write_map(cells)
+    moved = json.loads(json.dumps(cells))
+    moved["dist_fuzz"]["0.9"]["eco"]["108"] = -62.0 + 0.0  # shipped -70, measured -62
+    readings = alias_map._against_shipped(moved)
+    result = judge("1-MapHolds", "quality", readings)
+    assert result["objective_score"] < 9
+    assert "dist_fuzz 0.9 eco note 108" in readings[0].hint
+
+
+def test_a_higher_tier_that_folds_back_more_fails():
+    cells = full_map(-70.0, 10.0)
+    cells["warp_fold"]["1"]["ultra"]["96"] = -55.0  # high is -80 there
+    result = judge("1-MapHolds", "quality", alias_map._tier_order(cells))
+    assert result["objective_score"] < 9
+
+
+def test_without_a_shipped_map_nothing_passes(monkeypatch, tmp_path):
+    monkeypatch.setattr(alias_map, "MAP_PATH", tmp_path / "none.json")
+    readings = alias_map._against_shipped(full_map())
+    assert math.isnan(readings[0].measured)
+    assert judge("1-MapHolds", "quality", readings)["objective_score"] < 9
+
+
+def test_a_take_that_is_missing_is_a_cell_without_value_not_a_crash():
+    from audio_ears.core.checks import MissingTake
+
+    class NoTakes:
+        def mono(self, name):
+            raise MissingTake(name)
+
+    cells = alias_map.measure(NoTakes())
+    assert cells["saw"]["0"]["eco"]["60"] is None
+    assert not alias_map.CHECKS[0].over_ur22
+
+
+def test_the_map_names_its_engine(monkeypatch, tmp_path):
+    """The written map says which engine measured it."""
+    from audio_ears.core import engine_info as info
+    monkeypatch.setattr(alias_map, "MAP_PATH", tmp_path / "alias-map.json")
+    monkeypatch.setattr(info, "engine_info", lambda *a, **k: {"build": "ReleaseFast", "commit": "abc123", "built": 1})
+    monkeypatch.setenv("ALIAS_MAP_WRITE", "1")
+    alias_map._against_shipped(full_map(-70.0, 10.0))
+    written = json.loads((tmp_path / "alias-map.json").read_text())
+    assert written["engine"] == {"build": "ReleaseFast", "commit": "abc123", "built": 1}
+
+
+def between_map(value):
+    return {stage: {f"{amount:g}": {tier: {str(note): value for note in alias_map.BETWEEN_NOTES} for tier in alias_map.TIERS}}
+            for stage, amount, _ in alias_map.between()}
+
+
+def test_between_two_notes_the_meter_shows_the_louder_one_and_a_line_between_two_amounts():
+    cells = full_map(-70.0)
+    cells["warp_fold"]["0.5"]["eco"]["90"], cells["warp_fold"]["0.5"]["eco"]["96"] = -60.0, -50.0
+    cells["warp_fold"]["0.7"]["eco"]["90"], cells["warp_fold"]["0.7"]["eco"]["96"] = -40.0, -44.0
+    assert alias_map.shown_db(cells, "warp_fold", 0.5, "eco", 93) == -50.0
+    assert alias_map.shown_db(cells, "warp_fold", 0.5, "eco", 90) == -60.0
+    assert abs(alias_map.shown_db(cells, "warp_fold", 0.6, "eco", 93) - -45.0) < 1e-9
+    assert alias_map.shown_db(cells, "dist_tube", 1.0, "eco", 120) == -70.0  # outside: the nearest note, the last drive
+
+
+def test_the_engine_louder_than_shown_between_the_cells_fails_and_is_named():
+    shipped = full_map(-70.0)
+    assert judge("2-MapBetween", "quality", alias_map._between(between_map(-72.0), shipped, "x"))["objective_score"] == 10
+    louder = between_map(-72.0)
+    louder["warp_fold"]["0.6"]["high"]["105"] = -62.0
+    readings = alias_map._between(louder, shipped, "x")
+    assert judge("2-MapBetween", "quality", readings)["objective_score"] < 9
+    assert "warp_fold 0.6 high note 105" in readings[0].hint
+
+
+def test_a_cell_the_map_lacks_between_fails():
+    shipped = full_map(-70.0)
+    shipped["dist_tape"]["0.9"]["eco"]["108"] = None
+    readings = alias_map._between(between_map(-72.0), shipped, "x")
+    assert readings[-1].what == "cells without a value" and readings[-1].score < 9
+
+
+def test_a_map_that_shows_too_much_fails_as_well():
+    """Raised by 12 dB it never shows too little; the cells themselves are held both ways."""
+    measured, raised = full_map(-70.0), full_map(-58.0)
+    assert judge("2-MapBetween", "quality", alias_map._between(between_map(-72.0), raised, "x"))["objective_score"] == 10
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(alias_map, "_shipped", lambda: {"map": raised})
+        assert judge("1-MapHolds", "quality", alias_map._against_shipped(measured))["objective_score"] < 9
+        patch.setattr(alias_map, "_shipped", lambda: {"map": measured})
+        assert judge("1-MapHolds", "quality", alias_map._against_shipped(measured))["objective_score"] == 10
+
+
+def test_between_two_cells_the_meter_never_shows_more_than_the_loudest_beside_it():
+    cells = full_map(-70.0)
+    for i, (amount, note) in enumerate((a, n) for a in ("0.5", "0.7") for n in ("90", "96")):
+        cells["warp_fold"][amount]["eco"][note] = -60.0 + 5.0 * i
+    for amount in (0.5, 0.55, 0.6, 0.65, 0.7):
+        for note in range(90, 97):
+            beside = [cells["warp_fold"][a]["eco"][n] for a in ("0.5", "0.7") for n in ("90", "96")]
+            assert min(beside) <= alias_map.shown_db(cells, "warp_fold", amount, "eco", note) <= max(beside)
