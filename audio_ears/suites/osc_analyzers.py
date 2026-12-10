@@ -651,7 +651,12 @@ class OscSpectralCharAnalyzer(BaseAnalyzer):
 # ══════════════════════════════════════════════════════════════
 
 class OscUnisonAnalyzer(BaseAnalyzer):
-    """Analyze unison spread, stereo width, and mono compatibility."""
+    """Every voice of a unison on its own: level, pitch and side against the law of the unison.
+
+    The width and the loss in mono, by which these takes were scored, are told
+    and decide nothing: a stack of eight without one of its voices, on another
+    curve or at twice the detune kept its 9 points, and a narrow one as it has
+    to be could get 5, by the phases its voices started at (WP-470)."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
         steady = _steady(signal, sr)
@@ -683,37 +688,15 @@ class OscUnisonAnalyzer(BaseAnalyzer):
         stereo_rms = _rms_db(left) if np.std(left) > 1e-10 else -200
         mono_loss = mono_rms - stereo_rms
 
-        # Group scoring only uses width + mono loss.
-        # Avoid expensive pyin pitch-tracking here; it can dominate full-suite runtime.
-        drift = 0.0
-
-        return {"stereo_width": float(width), "mono_loss_db": float(mono_loss),
-                "spread_cts": float(drift), "correlation": float(corr),
-                "voice_count": int(ctx.get("voice_count", 1)),
-                "requested_spread": float(ctx.get("requested_spread", 0.0)),
-                "expect_mono": ctx.get("expect_mono", False),
-                "detail": f"width={width:.2f} mono_loss={mono_loss:.1f}dB spread={drift:.0f}¢"}
+        from ..analyzers.unison_voices import read
+        read_voices = read(signal, sr, ctx["voice_hz"], ctx["voices"], ctx["voice_gain"], relative=ctx.get("path") == "ur22")
+        return {**read_voices, "stereo_width": float(width), "mono_loss_db": float(mono_loss), "correlation": float(corr),
+                "detail": f"{read_voices['voices_detail']}; width={width:.2f} mono_loss={mono_loss:.1f}dB (told, not scored)"}
 
     def score(self, metrics: dict) -> int:
-        w = metrics.get("stereo_width", 0)
-        ml = metrics.get("mono_loss_db", -99)
-        # Tests with 1 voice or spread=0 expect mono — width=0 is correct
-        if metrics.get("expect_mono", False):
-            return 9 if w < 0.05 else 5  # mono correctness check
-        requested_spread = float(metrics.get("requested_spread", 0.0))
-        # Wide stacks should hit large stereo width; narrow stacks should not be
-        # forced to the same target, otherwise healthy "narrow" modes never score 9.
-        if requested_spread >= 0.7:
-            target_width = 0.45
-        elif requested_spread >= 0.35:
-            target_width = 0.25
-        else:
-            target_width = 0.15
-        if w >= target_width and ml > -3:
-            return 9
-        if w >= target_width * 0.6:
-            return 8
-        return 5  # no spread
+        if not metrics["voices_ok"]:
+            return 3
+        return 10 if metrics["voices_top"] else 9
 
 
 # Warps whose steps are what they are for: a quantized phase and a bitcrush

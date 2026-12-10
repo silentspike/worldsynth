@@ -63,12 +63,14 @@ pub fn render_formant_engine_block(
     engine: *formant_engine_mod.FormantEngine,
     frequency_hz: f32,
     pitch: ?[]const f32,
-    out: *[BLOCK_SIZE]f32,
+    note_started: bool,
+    out: []f32,
 ) void {
+    if (note_started) engine.start();
     engine.set_note(frequency_hz);
     engine.set_morph(.a, .e, 0.35);
     // Its exciter follows the part's pitch sample by sample (#530).
-    engine.process_block_ramp(out, pitch);
+    engine.process(out, pitch);
 }
 
 /// The spectral oscillator of a voice: the phase vocoder over the layer's
