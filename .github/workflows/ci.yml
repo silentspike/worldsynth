@@ -17,8 +17,12 @@ concurrency:
 
 jobs:
   # ── Gate: Changes Detection + File Existence ────────────────────
+  # Every job has a limit: GitHub's own is six hours, and a job that hangs
+  # looks like one that computes. Usual times: build-zig 9 minutes,
+  # test-python 7, the others under 1.
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       zig: ${{ steps.first.outputs.push == 'true' || steps.filter.outputs.zig }}
       ui: ${{ steps.first.outputs.push == 'true' || steps.filter.outputs.ui }}
@@ -27,9 +31,13 @@ jobs:
       has_zig: ${{ steps.exists.outputs.has_zig }}
       has_ui: ${{ steps.exists.outputs.has_ui }}
     steps:
+      # With the whole history: on a push the filter below compares with the
+      # commit main stood at before. A shallow checkout does not hold it, and
+      # this job has no credentials to fetch it.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       # The first push of a branch has nothing before it to compare with:
       # everything counts as changed, and every job runs.
@@ -76,6 +84,7 @@ jobs:
   # ── PR Gate: Lint (always runs) ──────────────────────────────────
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: [changes]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -125,6 +134,7 @@ jobs:
   # ── PR Gate: Zig Build + Test ────────────────────────────────────
   build-zig:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     if: >-
       needs.changes.outputs.has_zig == 'true' &&
       (needs.changes.outputs.zig == 'true' ||
@@ -263,6 +273,7 @@ jobs:
   # ── PR Gate: UI Build + TypeCheck ────────────────────────────────
   build-ui:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     if: >-
       needs.changes.outputs.has_ui == 'true' &&
       (needs.changes.outputs.ui == 'true' ||
@@ -304,6 +315,7 @@ jobs:
   # read.
   test-python:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     if: >-
       needs.changes.outputs.python == 'true' ||
       needs.changes.outputs.zig == 'true' ||
@@ -360,6 +372,7 @@ jobs:
   # skipped job counts as passed.
   security:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       # v8.30.1; the digest is the image index's in Docker Hub's registry
       GITLEAKS: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
