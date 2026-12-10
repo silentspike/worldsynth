@@ -927,8 +927,8 @@ test "benchmark: engine.process, 16 voices on a wavetable and on a genome" {
         eng.param_state.set_param(.osc3_level, 0.0);
         eng.param_state.set_param(.wt_frame_pos, 0.3);
         for (0..16) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(48 + i), 100 });
-        const median_ns = bench_engine_process(eng);
-        std.debug.print("\n  engine.process, 16 voices, oscillator 1 {s}\n    median: {d}ns\n", .{ if (osc_engine == param.OSC_ENGINE_WAVETABLE) "wavetable" else "genetic", median_ns });
+        const block = bench_engine_process(eng);
+        std.debug.print("\n  engine.process, 16 voices, oscillator 1 {s}\n    {f}\n", .{ if (osc_engine == param.OSC_ENGINE_WAVETABLE) "wavetable" else "genetic", block });
     }
 }
 
