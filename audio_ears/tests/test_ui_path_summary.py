@@ -1,6 +1,7 @@
 """The closing lines of a run count what the pass through the UI found."""
 from audio_ears.core.gates import GateID, GateResult, ReleaseDecision
 from audio_ears.core.path_scoring import merge_path_results, ui_path_line, ui_path_summary
+from audio_ears.core.ui_ledger import UiLedger
 
 
 def internal(name, score=10):
@@ -50,6 +51,21 @@ def test_what_is_informational_or_did_not_run_through_the_ui_is_left_out():
     assert summary["count"] == 1 and summary["passed"] == 0
 
 
+def test_what_was_not_measured_is_neither_passed_nor_failed():
+    # A trial on a disturbed machine said "5/6 passed through the UI" with five tests that had no good recording.
+    results = [internal("1-ADSR"), internal("2-Retrigger"), internal("6-Random")]
+    merge_path_results(results, [internal("1-ADSR"), internal("2-Retrigger"), internal("6-Random", 3)])
+    ledger = UiLedger()
+    ledger.not_measured(["1-ADSR", "6-Random"], "the host took 20 % of the processors' time")
+    summary = ui_path_summary(results, ledger.why_unmeasured)
+    assert (summary["passed"], summary["count"], summary["points"], summary["max"]) == (1, 1, 10.0, 10)
+    assert summary["failed"] == [] and summary["unmeasured"] == ["1-ADSR", "6-Random"]
+    assert ui_path_line(summary) == "1/1 passed through the UI; not measured: 2"
+    ledger.not_measured([], "the window stood still")
+    everything = ui_path_summary(results, ledger.why_unmeasured)
+    assert ui_path_line(everything) == "0/0 passed through the UI; not measured: 3"
+
+
 def test_a_failure_through_the_ui_blocks_the_release():
     decision = ReleaseDecision()
     decision.gates[GateID.B] = GateResult(gate=GateID.B, passed=True)
@@ -57,3 +73,18 @@ def test_a_failure_through_the_ui_blocks_the_release():
     decision.path_blockers.append("UI path: 3/4 passed through the UI; failed: 1-ADSR (0)")
     assert not decision.release_allowed
     assert decision.blockers == ["UI path: 3/4 passed through the UI; failed: 1-ADSR (0)"]
+
+
+def test_every_test_of_lfo_env_says_what_it_is_judged_on():
+    # A test without its recordings cannot keep its result when another's was spoilt: the suite then counts as a whole.
+    import re
+    from pathlib import Path
+
+    from audio_ears.__main__ import _judged_on
+    from audio_ears.suites import lfo_env
+    source = Path(lfo_env.__file__).read_text()
+    tests = set(re.findall(r'"name": "([^"]+)"', source)) | {lfo_env.STEP_NAME}
+    judged = _judged_on(lfo_env)
+    assert set(judged) == tests
+    assert all(f'"{name}"' in source.split("def run_lfo_env_suite")[1] or name == lfo_env.STEP_RECORDING
+               for names in judged.values() for name in names)
