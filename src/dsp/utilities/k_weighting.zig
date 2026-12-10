@@ -84,17 +84,17 @@ pub const Weighting = struct {
     pub inline fn power_of_tan(self: Weighting, comptime V: type, t: V) V {
         const one: V = @splat(1.0);
         const t2 = t * t;
-        const s = t2 * @as(V, @splat(1.0 / (self.shelf_k * self.shelf_k)));
-        const high = one - @as(V, @splat(SHELF_VH)) * s;
+        const s = t2 * @as(V, @splat(@floatCast(1.0 / (self.shelf_k * self.shelf_k))));
+        const high = one - @as(V, @splat(@floatCast(SHELF_VH))) * s;
         const shelf_under = one - s;
-        const shelf_power = (high * high + @as(V, @splat(SHELF_VB * SHELF_VB / (SHELF_Q * SHELF_Q))) * s) /
-            (shelf_under * shelf_under + @as(V, @splat(1.0 / (SHELF_Q * SHELF_Q))) * s);
-        const h = t2 * @as(V, @splat(1.0 / (self.highpass_k * self.highpass_k)));
+        const shelf_power = (high * high + @as(V, @splat(@floatCast(SHELF_VB * SHELF_VB / (SHELF_Q * SHELF_Q)))) * s) /
+            (shelf_under * shelf_under + @as(V, @splat(@floatCast(1.0 / (SHELF_Q * SHELF_Q)))) * s);
+        const h = t2 * @as(V, @splat(@floatCast(1.0 / (self.highpass_k * self.highpass_k))));
         const under = one - h;
         // BS.1770 leaves the high-pass its gain (its b are 1, -2, 1).
         const gain = 1.0 + self.highpass_k / HIGHPASS_Q + self.highpass_k * self.highpass_k;
-        const highpass_power = @as(V, @splat(gain * gain)) * h * h /
-            (under * under + @as(V, @splat(1.0 / (HIGHPASS_Q * HIGHPASS_Q))) * h);
+        const highpass_power = @as(V, @splat(@floatCast(gain * gain))) * h * h /
+            (under * under + @as(V, @splat(@floatCast(1.0 / (HIGHPASS_Q * HIGHPASS_Q)))) * h);
         return shelf_power * highpass_power;
     }
 };
