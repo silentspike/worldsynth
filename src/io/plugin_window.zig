@@ -386,7 +386,7 @@ const STANDALONE_ONLY = [_][]const u8{ "set_inject_midi_at_ns", "set_inject_midi
 /// standalone's origins and period.
 const STANDALONE_ONLY_FIELDS = [_][]const u8{
     "token",        "allowed_origins", "sample_rate", "audio_period_frames", "presets",      "midi_map_path",
-    "block_frames", "block_max_ns",    "audio_in",    "binary_written",      "device_xruns",
+    "block_frames", "block_max_ns",    "audio_in",    "binary_written",      "device_xruns", "clock",
 };
 
 fn ignoreMidi(_: *const [3]u8) void {}

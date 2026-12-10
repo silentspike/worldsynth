@@ -2,6 +2,7 @@ const std = @import("std");
 const jack_mod = @import("jack.zig");
 const rt = @import("rt.zig");
 const midi_timing = @import("midi_timing.zig");
+const midi_clock = @import("midi_clock.zig");
 const rt_stats = @import("rt_stats.zig");
 const alsa_capture = @import("alsa_capture.zig");
 
@@ -1178,7 +1179,11 @@ pub fn readRawMidi(rm: *snd_rawmidi_t, handler: MidiEventFn, running: *const std
         }
 
         const count: usize = @intCast(n);
+        // The clock's bytes take their time here, as they come: the parser
+        // drops them, and the Song Position Pointer's data with them.
+        const now = midi_timing.nowNs();
         for (buf[0..count]) |byte| {
+            midi_clock.device.offer(byte, now);
             const message = parser.feed(byte) orelse continue;
             if (jack_mod.MidiEvent.parse(0, message.bytes[0..message.len])) |event| {
                 handler(event);

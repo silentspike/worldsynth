@@ -21,6 +21,7 @@ import { sampleFilesStore } from './stores/sample-files.svelte';
 import { undoStore } from './stores/undo.svelte';
 import { midiMappingStore } from './stores/midi-mapping.svelte';
 import { inputPitchStore } from './stores/input-pitch.svelte';
+import { clockStore } from './stores/clock.svelte';
 import { modShapesStore } from './stores/mod-shapes.svelte';
 
 // ── Commands (UI → DSP) ────────────────────────────────────────────
@@ -340,6 +341,8 @@ export class SynthBridge {
       // And the shapes of the MSEGs and the sequencer's patterns: the engine
       // sends them only when they change (#29).
       modShapesStore.requestAll();
+      // And whether a MIDI clock comes in: sent only when that changes.
+      this.ws?.send(JSON.stringify({ cmd: 'clock_get' }));
       // Start ping/pong RTT measurement every 2 seconds
       this.wsPingTimer = setInterval(() => this.sendPing(), 2000);
     };
@@ -467,6 +470,8 @@ export class SynthBridge {
           modShapesStore.receivePattern(msg);
         } else if (msg.type === 'input_pitch') {
           inputPitchStore.receive(msg);
+        } else if (msg.type === 'clock_state') {
+          clockStore.receive(msg);
         } else if (msg.type === 'midi_map') {
           midiMappingStore.receive(msg);
         } else if (msg.type === 'preset_list') {
