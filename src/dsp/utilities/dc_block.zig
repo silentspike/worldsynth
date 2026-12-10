@@ -1,7 +1,7 @@
-//! The engine's one DC blocker: a one-pole high-pass,
-//! y = x - x_before + keep * y_before. The input, the sidebands of ring and
-//! AM modulation, a voice's mix, the distortion and the reverb run on it,
-//! each with its own corner and state.
+//! What takes a constant out of a signal: a one-pole high-pass,
+//! y = x - x_before + keep * y_before. The sidebands of ring and AM
+//! modulation, a voice's mix, the oversampled warp, the distortion and the
+//! reverb run on it, each with its own corner and state.
 
 const std = @import("std");
 
