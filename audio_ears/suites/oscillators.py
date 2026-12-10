@@ -480,6 +480,9 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
             extra = spec.extra_setup or {}
             ctx["chord"] = list(spec.note)
             ctx["held_s"] = spec.dur
+            # The fundamental of a saw of one voice at the suite's velocity (_mix_of) and the take's master.
+            from ..analyzers.unison_voices import VOICE_PEAK
+            ctx["note_level"] = VOICE_PEAK * 100.0 / 127.0 * extra.get("master_volume", 0.8) * 2.0 / np.pi
             ctx["voice_cents"] = _unison_cents(int(extra.get("osc1_uni_count", 1)), float(extra.get("osc1_uni_detune", 0.0)))
     elif group == "O29-MotionPWM":
         ctx["ignore_onset_only"] = True

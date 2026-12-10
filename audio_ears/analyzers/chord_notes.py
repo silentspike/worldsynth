@@ -1,4 +1,4 @@
-"""Whether every note of a held chord of saws sounds, as loud as the others, and no other note.
+"""Whether every note of a held chord of saws sounds, at the level it has to have, and nothing else.
 
 The notes of a chord share partials (C5 lies on every second one of C4), so
 the level at a note's frequency alone says little. They are read from the
@@ -10,13 +10,21 @@ nothing to read there, whatever the others put on its partials.
 A unison plays each note in several voices at known distances; they are
 solved for together, and the note's level is the root of their powers' sum.
 
-What is left at the end is searched at every other key for a note that should
-not sound. There an expected partial may be off its series by PARTIAL_DB (the
-engine's tables, src/dsp/mip_tables.zig): that share of the partials that lie
-on a key is its floor.
+The level of a note is known: one voice at the velocity and the master of the
+take. Held against that, a chord that is too soft as a whole or has lost a
+channel fails; and the loudest note is held against the softest, so that two
+groups of notes do not hide behind the middle between them.
+
+What is left at the end is searched for a line that should not be there, on
+the keys and between them. An expected partial may be off its series by
+PARTIAL_DB (the engine's tables, src/dsp/mip_tables.zig): that share of the
+partials that lie at a place is its floor.
 
 Over a loop, its response is read from the partials of the lowest note that
-no other note touches, against the engine's own take, and taken out.
+no other note touches, against the engine's own take, and taken out. The
+loop's gain and its hum are not the synth's: there the notes are held against
+each other alone, and the search is on the keys. The engine's own take answers
+the rest.
 """
 
 from __future__ import annotations
@@ -25,7 +33,7 @@ import numpy as np
 
 from .unison_voices import SKIP_S, _db
 
-KEPT_WITHIN_DB = 1.0    # a note of the chord: as loud as the others (one velocity, no key tracking)
+KEPT_WITHIN_DB = 1.0    # a note of the chord: against its level, and the loudest against the softest (one velocity, no key tracking)
 GONE_DB = -60.0         # a note that is not of the chord: out of hearing under those that are
 LEVEL_TOP_DB = 0.5      # the full score
 PARTIAL_DB = 0.05       # a partial against its series
@@ -78,9 +86,30 @@ def _loop_gain(win: _Window, take: np.ndarray, engine: np.ndarray, keys: list[in
     return lambda freq: float(np.interp(np.log(freq), np.log(at), gain))
 
 
+def _line_between(win: _Window, rest: np.ndarray, sr: int, keys: list[int], cents: tuple[float, ...],
+                  ref: float, slack: float) -> tuple[float, float] | None:
+    """The line of what is left that stands furthest above its floor, with its level against a note: (Hz, dB) or None."""
+    f = np.fft.rfftfreq(rest.size, 1.0 / sr)
+    found = 2.0 * np.abs(np.fft.rfft(rest * win.w)) / win.sum / ref
+    floor = np.full(f.size, 10.0 ** (GONE_DB / 20.0))
+    share = np.zeros(f.size)
+    low, high = hz(KEYS[0]), hz(KEYS[-1])
+    for key in keys:
+        for c in cents:
+            base = hz(key) * 2.0 ** (c / 1200.0)
+            m = np.arange(1, int(high / base) + 2)
+            for k in m:
+                share[(f > k * base - win.lobe_hz) & (f < k * base + win.lobe_hz)] += 1.0 / k
+    over = found / np.maximum(floor, slack * share)
+    over[(f < low) | (f > high)] = 0.0
+    at = int(np.argmax(over))
+    return (float(f[at]), _db(found[at])) if over[at] > 1.0 else None
+
+
 def read(signal: np.ndarray, sr: int, keys: list[int], held_s: float, cents: tuple[float, ...] = (0.0,),
-         engine: np.ndarray | None = None) -> dict:
-    """`held_s`: how long the chord is held. `cents`: the voices of each note. `engine`: the engine's take of a loop's."""
+         engine: np.ndarray | None = None, level: float | None = None) -> dict:
+    """`held_s`: how long the chord is held. `cents`: the voices of each note. `engine`: the engine's take of a loop's.
+    `level`: the fundamental each note has to have (the root of its voices' powers), without a loop."""
     def held(x):
         x = np.asarray(x, dtype=np.float64)
         x = x.mean(axis=1) if x.ndim > 1 else x
@@ -115,6 +144,10 @@ def read(signal: np.ndarray, sr: int, keys: list[int], held_s: float, cents: tup
     ref = float(np.median(list(levels.values())))
     off = {k: _db(a / ref) if ref > 0 else -240.0 for k, a in levels.items()}
     worst = max(off, key=lambda k: abs(off[k]))
+    apart = max(off.values()) - min(off.values())
+    whole = _db(ref / level) if level and engine is None else None
+    # The furthest of three: the loudest from the softest, and either of the two from where a note has to be.
+    furthest = max([apart] + ([abs(whole + o) for o in off.values()] if whole is not None else []))
 
     slack = 10.0 ** (PARTIAL_DB / 20.0) - 1.0
     others, loudest = [], (-240.0, None)
@@ -128,10 +161,15 @@ def read(signal: np.ndarray, sr: int, keys: list[int], held_s: float, cents: tup
         if found > max(GONE_DB, _db(slack * on_it)):
             others.append(key)
         loudest = max(loudest, (found, key), key=lambda a: a[0])
-    ok = abs(off[worst]) <= KEPT_WITHIN_DB and not others
+    between = _line_between(win, rest, sr, keys, cents, ref, slack) if engine is None and ref > 0 else None
+    ok = furthest <= KEPT_WITHIN_DB and not others and between is None
     return {
-        "notes_ok": ok, "notes_off_db": abs(off[worst]), "note_levels_db": off, "other_notes": others,
-        "notes_detail": (f"{len(keys)} notes, key {worst} off the others by {off[worst]:+.2f} dB (within {KEPT_WITHIN_DB:.0f}, "
-                         f"10 within {LEVEL_TOP_DB}), " + (f"keys {others} sound too" if others else
-                         f"no other note (key {loudest[1]} {loudest[0]:.0f} dB)")),
+        "notes_ok": ok, "notes_off_db": furthest, "notes_apart_db": apart, "note_levels_db": off, "chord_level_db": whole, "other_notes": others,
+        "line_between_hz": between[0] if between else None,
+        "notes_detail": (f"{len(keys)} notes {apart:.2f} dB apart, key {worst} off their middle by {off[worst]:+.2f} dB"
+                         + (f", the chord {whole:+.2f} dB from its level" if whole is not None else "")
+                         + f" (within {KEPT_WITHIN_DB:.0f}, 10 within {LEVEL_TOP_DB}), "
+                         + (f"keys {others} sound too" if others else
+                            f"a line at {between[0]:.1f} Hz that belongs to no note ({between[1]:.0f} dB)" if between else
+                            f"no other note (key {loudest[1]} {loudest[0]:.0f} dB)")),
     }

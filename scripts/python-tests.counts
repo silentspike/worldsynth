@@ -6,7 +6,7 @@
    4 audio_ears/tests/test_channel_residual.py
    5 audio_ears/tests/test_checks.py
    2 audio_ears/tests/test_chord_balance.py
-  14 audio_ears/tests/test_chord_notes.py
+  19 audio_ears/tests/test_chord_notes.py
    7 audio_ears/tests/test_compare_partials.py
    5 audio_ears/tests/test_cutoff_accuracy.py
    7 audio_ears/tests/test_echoes.py
