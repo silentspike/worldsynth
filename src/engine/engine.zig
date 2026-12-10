@@ -2195,7 +2195,7 @@ pub const Engine = struct {
                         filter.make_voice_coeffs(std.math.clamp(c.cutoff_buf[i] * c.keytrack_ratio, 20.0, 20000.0), c.reso_buf[i], self.sample_rate)
                     else
                         c.svf_coeffs_buf[i];
-                    s_out.* = filter.process_sample_at(s_in, &state[0], &state[1], coeffs, c.svf_sub_mode, c.drive_buf[i], c.morph_buf[i]);
+                    s_out.* = filter.process_sample_at(s_in, &state[0], &state[1], coeffs, c.svf_sub_mode, c.morph_buf[i]);
                 }
             },
             .ladder => {
@@ -7651,9 +7651,29 @@ fn init_filter_smoothers(part: *Part, sample_rate: f32) void {
 pub const FilterRouting = enum(u2) { serial = 0, parallel = 1, split = 2 };
 
 /// Filter 2 (an SVF) over one channel, sample by sample with its smoothed
-/// coefficients and drive (#529). `in` and `out` may be the same buffer.
-fn run_filter2(in: []const f32, out: []f32, state: *[4]f64, coeffs: []const filter.SvfCoeffs, drive: []const f32, mode: filter.Mode) void {
-    for (in, out, coeffs, drive) |x, *y, c, d| y.* = filter.process_sample_driven(x, &state[0], &state[1], c, mode, d);
+/// coefficients, its drive in front of it as filter 1 has it
+/// (FilterDrive). It was a tanh with up to four times the gain in the loop,
+/// whose coefficients were solved for a gain of 1: it whistled by itself and
+/// stood up to an octave over its cutoff. `in` and `out` may be the
+/// same buffer.
+pub fn run_filter2(in: []const f32, out: []f32, state: *[4]f64, coeffs: []const filter.SvfCoeffs, drive: []const f32, mode: filter.Mode) void {
+    const last = drive[drive.len - 1];
+    if (drive[0] <= FilterDrive.REST and last <= FilterDrive.REST) {
+        for (in, out, coeffs) |x, *y, c| y.* = filter.process_sample(x, &state[0], &state[1], c, mode);
+        return;
+    }
+    const from = FilterDrive.at(drive[0], .svf);
+    const to = FilterDrive.at(last, .svf);
+    const per_frame = 1.0 / @as(f32, @floatFromInt(drive.len));
+    const gain_step = (to.gain - from.gain) * per_frame;
+    const back_step = (to.back - from.back) * per_frame;
+    var gain = from.gain;
+    var back = from.back;
+    for (in, out, coeffs) |x, *y, c| {
+        gain += gain_step;
+        back += back_step;
+        y.* = filter.process_sample(FilterDrive.into(x, gain), &state[0], &state[1], c, mode) * back;
+    }
 }
 
 /// The diode, K35 or Sallen-Key of one channel of a voice (#529): the cutoff
@@ -7663,10 +7683,9 @@ fn run_filter2(in: []const f32, out: []f32, state: *[4]f64, coeffs: []const filt
 /// moved in steps of a block.
 /// What filter 1 of a voice reads beside its signal, for run_filter_channel.
 /// The drive of the filter section. It reached two of the eight types (the
-/// SVF, where it bent the difference of input and output, which is next to
-/// nothing below the cutoff: 0.002 % of distortion at full drive; and the
-/// loop of the comb), and with ladder, diode, K35 and Sallen-Key the
-/// control did nothing at all (measured with the filter-core suite,
+/// SVF, inside its loop, see run_filter2; and the loop of the comb), and
+/// with ladder, diode, K35 and Sallen-Key the control did nothing at all
+/// (measured with the filter-core suite,
 /// 2026-11-25). Now, for every type: the sound goes into the filter hotter,
 /// by up to 18 dB at the top of the control, through a soft clip that keeps
 /// it within full scale; the filter's own saturation meets a hotter sound,
@@ -7676,8 +7695,10 @@ fn run_filter2(in: []const f32, out: []f32, state: *[4]f64, coeffs: []const filt
 /// at full level gain (the two ends of what an oscillator gives; at full
 /// drive they are 1.5 dB apart, so either stays within 0.75 dB).
 pub const FilterDrive = struct {
-    /// Up to here the control is at rest and the sound passes untouched.
-    pub const REST: f32 = 0.001;
+    /// Up to here the control is at rest and the sound passes untouched. The
+    /// clip changes a full sound by less than 90 dB under it there: the first
+    /// move of the knob is no step. (It was one of 61 dB at a thousandth.)
+    pub const REST: f32 = 1e-5;
     /// 2 to the power of this at the top of the control: 8, 18 dB.
     pub const TOP_LOG2: f32 = 3.0;
 

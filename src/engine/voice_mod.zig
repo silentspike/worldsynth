@@ -26,7 +26,8 @@ const mseg = @import("../dsp/mseg.zig");
 //    appendix D), its slide (MPE controller 74, a host's brightness), its
 //    key and a random number of its own, as sources of the matrix;
 //  - its glide from the note before, and its own bend (an MPE channel's
-//    pitch bend, a host's tuning), its own volume and place (the host's);
+//    pitch bend, a host's tuning), its own vibrato, volume and place (the
+//    host's);
 //  - the routes of the matrix from these sources to cutoff, resonance,
 //    pitch, level and place.
 //
@@ -91,6 +92,11 @@ comptime {
 }
 /// Bend, volume and place: 14 bits or a host's double, quick.
 pub const BEND_TAU_S: f32 = 0.001;
+/// A host's vibrato: CLAP gives a depth of 0 to 1 and leaves the rest to the
+/// synth. The rate is in the middle of what singers and strings play (5 to
+/// 6 Hz), the full depth a semitone to either side.
+pub const VIBRATO_HZ: f32 = 5.5;
+pub const VIBRATO_OCT: f32 = 1.0 / 12.0;
 /// A mono voice that takes a new velocity gets there in this time.
 const AMP_GLIDE_S: f32 = 0.005;
 /// What a route of the pitch is in octaves for an amount of 1 (200 cents, as the part's).
@@ -210,6 +216,10 @@ pub const Voice = struct {
     slide: Expr = .{ .target = 0.5, .g = .{ .first = 0.5, .now = 0.5 } },
     volume: Expr = .{ .target = 1.0, .g = .{ .first = 1.0, .now = 1.0 } },
     pan: Expr = .{ .target = 0.5, .g = .{ .first = 0.5, .now = 0.5 } },
+    /// The depth of the vibrato, 0 to 1, and where it stands, in turns. It
+    /// begins at the pitch of the note, upwards.
+    vibrato: Expr = .{},
+    vibrato_turn: f32 = 0.0,
     /// A host's volume and expression, whose product is `volume`'s target.
     volume_raw: f32 = 1.0,
     expression_raw: f32 = 1.0,
@@ -235,7 +245,12 @@ pub const Voice = struct {
     /// Something of its own moves or stands off its rest.
     fn live(self: *const Voice) bool {
         return self.gliding or self.amp_pos < 1.0 or self.bend.target != 0.0 or !self.bend.at_rest() or
-            self.volume.target != 1.0 or !self.volume.at_rest() or self.pan.target != 0.5 or !self.pan.at_rest();
+            self.volume.target != 1.0 or !self.volume.at_rest() or self.pan.target != 0.5 or !self.pan.at_rest() or
+            self.vibrato_on();
+    }
+
+    fn vibrato_on(self: *const Voice) bool {
+        return self.vibrato.target != 0.0 or !self.vibrato.at_rest();
     }
 };
 
@@ -428,6 +443,7 @@ pub const VoiceMods = struct {
     press_buf: [BLOCK]f32 = undefined,
     slide_buf: [BLOCK]f32 = undefined,
     bend_buf: [BLOCK]f32 = undefined,
+    vibrato_buf: [BLOCK]f32 = undefined,
     vol_buf: [BLOCK]f32 = undefined,
     glide_buf: [BLOCK]f32 = undefined,
     cut_oct: [BLOCK]f32 = undefined,
@@ -874,6 +890,7 @@ pub const VoiceMods = struct {
         st.slide.put(st.slide.target);
         st.volume.put(st.volume.target);
         st.pan.put(st.pan.target);
+        st.vibrato.put(st.vibrato.target);
         self.live[v] = st.live();
         return amplitude_of(st.velocity, s.vel_amp);
     }
@@ -1014,7 +1031,7 @@ pub const VoiceMods = struct {
 
     // ── Expressions ─────────────────────────────────────────────────
 
-    pub const Expression = enum { volume, pan, tuning, pressure, brightness, expression };
+    pub const Expression = enum { volume, pan, tuning, vibrato, pressure, brightness, expression };
 
     /// A host's note expression held to its range (CLAP: volume 0..4, pan
     /// 0..1, tuning -120..120 semitones, the rest 0..1); null for something
@@ -1026,7 +1043,7 @@ pub const VoiceMods = struct {
         return switch (which) {
             .volume => std.math.clamp(v, 0.0, 4.0),
             .tuning => std.math.clamp(v, -120.0, 120.0),
-            .pan, .pressure, .brightness, .expression => std.math.clamp(v, 0.0, 1.0),
+            .pan, .vibrato, .pressure, .brightness, .expression => std.math.clamp(v, 0.0, 1.0),
         };
     }
 
@@ -1045,6 +1062,7 @@ pub const VoiceMods = struct {
             },
             .pan => st.pan.target = value,
             .tuning => st.bend.target = value,
+            .vibrato => st.vibrato.target = value,
             .pressure => st.pressure.target = value,
             .brightness => st.slide.target = value,
         }
@@ -1119,6 +1137,20 @@ pub const VoiceMods = struct {
             },
             else => 0.0,
         };
+    }
+
+    /// The vibrato of a voice over the next out.len samples, in octaves.
+    fn render_vibrato(self: *const VoiceMods, st: *Voice, out: []f32) void {
+        st.vibrato.run(self.alpha_pressure, self.tau_pressure, out);
+        const step = VIBRATO_HZ / self.sample_rate;
+        for (out, 1..) |*o, i| {
+            const turn = st.vibrato_turn + step * @as(f32, @floatFromInt(i));
+            o.* *= VIBRATO_OCT * fast_math.sin_pi(2.0 * turn);
+        }
+        const end = st.vibrato_turn + step * @as(f32, @floatFromInt(out.len));
+        // Let go and at rest: the next one begins at the pitch again. Here,
+        // as a voice with nothing else of its own has no later block to do it.
+        st.vibrato_turn = if (st.vibrato_on()) end - @floor(end) else 0.0;
     }
 
     // ── The block of a voice ────────────────────────────────────────
@@ -1281,10 +1313,12 @@ pub const VoiceMods = struct {
             if (inside < n) st.gliding = false;
         }
         const bend_now = st.bend.now();
-        const own_pitch = glide_on or bend_moving or bend_now != 0.0 or s.has_pitch;
+        const vibrato_on = st.vibrato_on();
+        if (vibrato_on) self.render_vibrato(st, self.vibrato_buf[0..n]);
+        const own_pitch = glide_on or bend_moving or bend_now != 0.0 or vibrato_on or s.has_pitch;
         var pitch_end: f32 = 0.0;
         if (own_pitch) {
-            const pitch_varies = glide_on or bend_moving or pitch_moves;
+            const pitch_varies = glide_on or bend_moving or vibrato_on or pitch_moves;
             const const_oct = pitch_const * PITCH_PER_AMOUNT + (if (bend_moving) 0.0 else bend_now / 12.0);
             if (pitch_varies) {
                 if (!pitch_moves) @memset(self.pitch_oct[0..n], 0.0);
@@ -1292,6 +1326,7 @@ pub const VoiceMods = struct {
                     var o = p.* * PITCH_PER_AMOUNT + const_oct;
                     if (glide_on) o += self.glide_buf[i];
                     if (bend_moving) o += self.bend_buf[i] / 12.0;
+                    if (vibrato_on) o += self.vibrato_buf[i];
                     p.* = o;
                 }
                 pitch_end = self.pitch_oct[n - 1];

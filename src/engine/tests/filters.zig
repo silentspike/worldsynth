@@ -46,6 +46,129 @@ fn render_comb_noise(cutoff: f64, morph: f64, out: []f32) !void {
     render_test_note(eng, out.len, out);
 }
 
+/// What the SVF of filter 1 or 2 plays by itself: a saw at C3 for half a
+/// second, then its oscillator's level at 0 while the note is held; the
+/// level in dBFS of the last half of two seconds, and the note's peak.
+/// `moves`: the cutoff swings two octaves up and down three times a second.
+fn svf_left_alone(second: bool, rate: f32, drive: f64, reso: f64, cutoff: f64, moves: bool) ![2]f64 {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    if (rate != 44100.0) {
+        try eng.init_state(rate);
+        const empty_table = try engine_zig.shared_wavetables.empty();
+        for (&eng.parts) |*part| part.wt_engine = empty_table;
+    }
+    const ps = &eng.param_state;
+    ps.set_param(.osc1_engine, 1.0);
+    ps.set_param(.osc1_level, 1.0);
+    ps.set_param(.env_sustain, 1.0);
+    if (second) {
+        ps.set_param(.filter_cutoff, 20000.0);
+        ps.set_param(.filter2_type, 1.0);
+        ps.set_param(.filter2_cutoff, cutoff);
+        ps.set_param(.filter2_resonance, reso);
+        ps.set_param(.filter2_drive, drive);
+    } else {
+        ps.set_param(.filter_type, 0.0);
+        ps.set_param(.filter_cutoff, cutoff);
+        ps.set_param(.filter_resonance, reso);
+        ps.set_param(.filter_drive, drive);
+    }
+    eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    const blocks: usize = @intFromFloat(2.0 * rate / BLOCK_SIZE);
+    var note: f64 = 0.0;
+    var tail: f64 = 0.0;
+    var count: usize = 0;
+    for (0..blocks) |b| {
+        if (b == blocks / 4) ps.set_param(.osc1_level, 0.0);
+        if (moves) {
+            const t = @as(f64, @floatFromInt(b * BLOCK_SIZE)) / rate;
+            const at = std.math.clamp(cutoff * std.math.exp2(2.0 * @sin(2.0 * std.math.pi * 3.0 * t)), 20.0, 20000.0);
+            if (second) ps.set_param(.filter2_cutoff, at) else ps.set_param(.filter_cutoff, at);
+        }
+        eng.process(&l, &r, BLOCK_SIZE);
+        for (l) |x| {
+            if (b < blocks / 4) note = @max(note, @abs(x));
+            if (b >= blocks * 3 / 4) {
+                tail += @as(f64, x) * x;
+                count += 1;
+            }
+        }
+    }
+    return .{ 10.0 * std.math.log10(tail / @as(f64, @floatFromInt(count)) + 1e-20), note };
+}
+
+test "filter: the SVF with drive is silent a second after its input, at every cutoff, at rest and swept" {
+    // Its drive was a gain of up to four inside a loop solved for a gain of
+    // one: both filters whistled for as long as the note was held, at -14
+    // dBFS and 11 kHz with the drive and the resonance up.
+    var loudest: f64 = -200.0;
+    var quietest_note: f64 = 1.0;
+    const cases = [_][3]f64{ .{ 0.5, 0.9, 3000.0 }, .{ 1.0, 0.0, 10000.0 }, .{ 1.0, 0.9, 12000.0 } };
+    for ([_]bool{ false, true }) |second| {
+        for ([_]f32{ 44100.0, 48000.0, 96000.0 }) |rate| for (cases) |c| {
+            const got = try svf_left_alone(second, rate, c[0], c[1], c[2], false);
+            loudest = @max(loudest, got[0]);
+            quietest_note = @min(quietest_note, got[1]);
+        };
+        for (0..10) |i| for ([_]bool{ false, true }) |moves| {
+            const cutoff = 20.0 * std.math.pow(f64, 1000.0, @as(f64, @floatFromInt(i)) / 9.0);
+            const got = try svf_left_alone(second, 44100.0, 1.0, 0.9, cutoff, moves);
+            loudest = @max(loudest, got[0]);
+            if (i > 2) quietest_note = @min(quietest_note, got[1]);
+        };
+    }
+    std.debug.print("\n[SVF] with drive a second after its input: {d:.1} dBFS at the loudest; the quietest note before it peaked at {d:.3}\n", .{ loudest, quietest_note });
+    try std.testing.expect(quietest_note > 0.01);
+    // Under the noise of 16 bits.
+    try std.testing.expect(loudest < -98.0);
+}
+
+test "filter 2: its drive leaves the cutoff and the resonance where they are, and the level" {
+    const rate: f32 = 48000.0;
+    const n = 24000;
+    const buf = try std.testing.allocator.alloc(f32, 3 * n);
+    defer std.testing.allocator.free(buf);
+    const in = buf[0..n];
+    const out = [2][]f32{ buf[n .. 2 * n], buf[2 * n ..] };
+    const coeffs = [_]filter.SvfCoeffs{filter.make_voice_coeffs(2000.0, 0.7, rate)} ** BLOCK_SIZE;
+    const run = struct {
+        fn f(x: []const f32, y: []f32, c: []const filter.SvfCoeffs, drive: f32) void {
+            const drives = [_]f32{drive} ** BLOCK_SIZE;
+            var state = [_]f64{0.0} ** 4;
+            var at: usize = 0;
+            while (at + BLOCK_SIZE <= x.len) : (at += BLOCK_SIZE) engine_zig.run_filter2(x[at..][0..BLOCK_SIZE], y[at..][0..BLOCK_SIZE], &state, c, &drives, .lp);
+        }
+    }.f;
+    // A sine at -60 dBFS, where the stage in front is straight: what the
+    // drive does to it is one number at every frequency.
+    var lowest: f64 = 1e9;
+    var highest: f64 = -1e9;
+    for ([_]f64{ 50.0, 100.0, 300.0, 800.0, 1500.0, 2000.0, 3000.0, 6000.0, 10000.0, 15000.0 }) |hz| {
+        for (in, 0..) |*x, i| x.* = @floatCast(1e-3 * @sin(2.0 * std.math.pi * hz * @as(f64, @floatFromInt(i)) / rate));
+        run(in, out[0], &coeffs, 0.0);
+        run(in, out[1], &coeffs, 1.0);
+        const db = 10.0 * std.math.log10(tone_power(out[1][n / 2 .. n - BLOCK_SIZE], hz, rate) / tone_power(out[0][n / 2 .. n - BLOCK_SIZE], hz, rate));
+        lowest = @min(lowest, db);
+        highest = @max(highest, db);
+    }
+    // And at full level: a saw and a sine, as FilterDrive balances them.
+    var level: [2]f64 = undefined;
+    for (&level, 0..) |*db, kind| {
+        for (in, 0..) |*x, i| {
+            const t = @mod(220.0 * @as(f64, @floatFromInt(i)) / rate, 1.0);
+            x.* = @floatCast(if (kind == 0) 2.0 * t - 1.0 else @sin(2.0 * std.math.pi * t));
+        }
+        run(in, out[0], &coeffs, 0.0);
+        run(in, out[1], &coeffs, 1.0);
+        db.* = rms_db(out[1][n / 2 .. n - BLOCK_SIZE]) - rms_db(out[0][n / 2 .. n - BLOCK_SIZE]);
+    }
+    std.debug.print("\n[SVF] filter 2 at full drive against none: at -60 dBFS {d:.3} to {d:.3} dB from 50 Hz to 15 kHz; at full level a saw {d:.2} dB, a sine {d:.2} dB\n", .{ lowest, highest, level[0], level[1] });
+    try std.testing.expect(highest - lowest <= 0.2);
+}
+
 test "filter bypass: no filter parameter reaches the output" {
     // Two engines with the filters bypassed and as different a filter as
     // they can have: what they play is the same to the last bit. A third
@@ -111,6 +234,16 @@ test "filter drive: at rest it is not there, at full scale it stays at full scal
     try std.testing.expectEqual(@as(f32, 1.0), rest.gain);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), rest.back, 1e-6);
     try std.testing.expectEqual(@as(f32, 0.37), FilterDrive.into(0.37, 1.0));
+    // Where it begins it changes a full sound by less than 90 dB under it:
+    // the knob's first move is no step.
+    const first = FilterDrive.at(FilterDrive.REST, .svf);
+    var apart: f32 = 0.0;
+    for (0..2001) |i| {
+        const x = @as(f32, @floatFromInt(i)) / 1000.0 - 1.0;
+        apart = @max(apart, @abs(FilterDrive.into(x, first.gain) * first.back - x));
+    }
+    std.debug.print("\n[filter drive] its first move: {d:.1} dB under a full sound\n", .{20.0 * @log10(apart)});
+    try std.testing.expect(apart < 3.162e-5);
 
     const drives = [_]f32{ 0.02, 0.25, 0.5, 0.75, 1.0 };
     for (drives) |drive| {

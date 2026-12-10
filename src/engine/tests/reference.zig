@@ -551,8 +551,9 @@ const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modu
 const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // filters
     // Anew: the run has a key tracking of 0.6, which moves the cutoff by 0.6
-    // octaves an octave of the keys now.
-    0x86994da159dc8e1c,
+    // octaves an octave of the keys now. And for the SVF's drive: it saturates
+    // what goes into the filter, not the state in its loop.
+    0x9db03292acae6951,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at
