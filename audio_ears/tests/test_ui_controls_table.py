@@ -80,8 +80,13 @@ class Window:
 
     def __init__(self, drawer_open):
         self.drawer_open = drawer_open
+        self.did = []
+
+    def init(self):
+        self.did.append("INIT")  # the sound, not the drawers
 
     def controls(self):
+        self.did.append("look")
         def entry(testid, params=(), kind="button", **more):
             return control(testid, list(params), kind, disabled=False, **more)
         inside = [entry("input-play-a", [380], "toggle", sets=[1], off=[0])] if self.drawer_open else []
@@ -100,9 +105,25 @@ def test_the_walk_is_the_same_with_a_drawer_left_open(made, monkeypatch, drawer_
     monkeypatch.setattr(made.time, "sleep", lambda seconds: None)
     window = Window(drawer_open)
     found = {entry["testid"]: entry["via"] for entry in made.walk(window, read=dict)}
+    assert window.did[:2] == ["INIT", "look"]  # what a sound left by a test before brings is no part of the window
     assert found["input-play-a"] == ["btn-header-input"]
     assert found["knob-cutoff"] == []
     assert not window.drawer_open
+
+
+def test_the_engine_is_asked_again_when_it_does_not_answer(made):
+    asked = []
+
+    def read(silent: int) -> dict:
+        asked.append(1)
+        if len(asked) <= silent:
+            raise TimeoutError("the engine did not answer")
+        return {1: 0.5}
+
+    assert made.engine_values(lambda: read(3)) == {1: 0.5} and len(asked) == 4
+    asked.clear()
+    with pytest.raises(TimeoutError):
+        made.engine_values(lambda: read(4))
 
 
 def test_every_parameter_has_a_control_or_a_reason_for_none():

@@ -159,6 +159,8 @@ class TransportAdapter:
         self._machine = machine or Machine()
         self._watched: list[tuple[str, float, float]] = []  # (recording, its begin, its end)
         self._courses: dict[tuple[str, int], Course] = {}  # (recording, param_id) → what was sent to its control in it
+        self._movers: dict[int, Want] = {}  # param_id → its last move while something sounded, until all of them are compared
+        self._stood: dict[int, float] = {}  # param_id → what the engine held before the first of them
         self._defaults = defaults or _engine_defaults
         self._ranges = ranges or _engine_ranges
         self._opens: list[str] = []  # what to click open first
@@ -190,6 +192,7 @@ class TransportAdapter:
             self._wants.clear()
             self._routes.clear()
             self._opens.clear()
+            self._movers.clear()
         self._internal_mode = bool(on)
 
     @property
@@ -212,6 +215,8 @@ class TransportAdapter:
         self._send = send
 
     def _direct(self, param_id: int, value) -> None:
+        if self._stood:
+            self._stood.pop(self._own_id(*divmod(param_id, LAYER_STRIDE)), None)  # no control moved it
         self._send(json.dumps({"cmd": "set_param", "id": param_id, "val": value}))
 
     def _send_watched(self, text: str) -> None:
@@ -238,6 +243,9 @@ class TransportAdapter:
                 if self._ui_active():
                     self._watched.append((self._take_id, time.monotonic(), self._take_until))
                     self._arrivals.start()
+                    if not self._movers:
+                        # Before the recording: in it nothing is waited for.
+                        self._stood = self._read_layers({0, self._ui_layer or 0, *(param_id // LAYER_STRIDE for param_id in self._values)})
                     self.ledger.take(self._take_id)
                     for want in self._wants.values():  # moved under a note that is still held: nothing else waits here
                         want.takes = (*want.takes, self._take_id)
@@ -246,6 +254,8 @@ class TransportAdapter:
             else:
                 if command in ("note_on", "notes_on"):
                     self._held |= {int(note) for note in message.get("notes", [message.get("id", -1)])}
+                elif command not in REPLACES_THE_SOUND:
+                    self._stood = {}  # a scene, say: it may set anything, and what a control moved beside it is not told apart
                 if command in REPLACES_THE_SOUND:
                     self._forget()
                 if self._ui_active():
@@ -262,6 +272,8 @@ class TransportAdapter:
         self._opens.clear()
         self._values.clear()
         self._courses.clear()
+        self._movers.clear()
+        self._stood = {}
         self._arrivals.forget()
         self.ledger.reset()
 
@@ -310,6 +322,13 @@ class TransportAdapter:
                 print(f"  [ui-sync] WARN {e} — asking again (attempt {attempt + 1}/{UI_SYNC_ATTEMPTS})")
         raise AssertionError("unreachable")
 
+    def _own_id(self, layer: int, number: int) -> int:
+        """Under which number a value read with a layer is kept: what the layers share is layer A's."""
+        return number if self._is_shared(layer, number) else layer * LAYER_STRIDE + number
+
+    def _read_layers(self, layers) -> dict[int, float]:
+        return {self._own_id(layer, number): value for layer in sorted(layers, reverse=True) for number, value in self._read_layer(layer).items()}
+
     def _ui_active(self) -> bool:
         return bool(self.client) and not self.internal_mode
 
@@ -350,6 +369,8 @@ class TransportAdapter:
             wants, self._wants = list(self._wants.values()), {}
             routes, self._routes = self._routes, {}
             opens, self._opens = self._opens, []
+            lost = self._look_at_moves(wants)
+            wants = [want for want in wants if want not in lost]
             for testid in opens:
                 try:
                     self._click(testid)
@@ -421,8 +442,6 @@ class TransportAdapter:
     def _through_controls(self, layer: int, wants: list[Want]) -> None:
         """Selects first (they decide which controls exist), then the switches (a time gives way to a note value with
         SYNC on), then the rest; points and cells one by one."""
-        lost = self._moved_lost(layer, wants)
-        wants = [want for want in wants if want not in lost]
         # A list that a switch brings comes after it. What a list brings is written as "its test id=the text".
         brought = [want for want in wants if want.control.kind == "select" and "=" not in want.control.spec.get("with", "=")]
         selects = [want for want in wants if want.control.kind == "select" and want not in brought]
@@ -498,12 +517,47 @@ class TransportAdapter:
         window to be left, and no `flush_ui` comes to it. Read only; nothing is turned away to prove its control."""
         if not self._ui_active():
             return
-        moved = [want for want in self._wants.values() if want.moved]
+        self._look_at_moves(list(self._wants.values()), last=True)
+        self._arrivals.forget()
+
+    def _look_at_moves(self, wants: list[Want], last: bool = False) -> list[Want]:
+        """Compare what was moved while something sounded, and what moved with it; those of `wants` whose control has failed."""
+        moved = [want for want in wants if want.moved]
+        lost = []
         for layer in dict.fromkeys(want.param_id // LAYER_STRIDE for want in moved):
             if layer != (self._ui_layer or 0):
                 self._show(layer)
-            self._moved_lost(layer, [want for want in moved if want.param_id // LAYER_STRIDE == layer], last=True)
-        self._arrivals.forget()
+            lost += self._moved_lost(layer, [want for want in moved if want.param_id // LAYER_STRIDE == layer], last)
+        accused = self._moved_beside()
+        lost += [want for want in wants if want not in lost and (want.param_id, want.control.testid) in accused]
+        if last:
+            for want in moved:
+                if want not in lost and (want.param_id, want.control.testid) not in self._proved:
+                    self.ledger.unproved(self.name_of(want.param_id), f"{want.control.testid} was moved while something sounded only, never alone", want.takes)
+        self._movers.clear()
+        self._stood = {}
+        return lost
+
+    def _moved_beside(self) -> set[tuple[int, str]]:
+        """A parameter that nothing set, and that is not where it stood before the moves: one of the controls moved it
+        beside its own, and the recording was made with it. Which: (param_id, testid) of each that did not yet prove,
+        alone, that it moves nothing else."""
+        movers = list(self._movers.values())
+        if not movers or not self._stood:
+            return set()
+        mine = {self._own_id(want.param_id // LAYER_STRIDE, number) for want in movers for number in (want.number, *want.control.spec.get("moves", ()))}
+        strays = {param_id: value for param_id, value in self._read_layers({param_id // LAYER_STRIDE for param_id in self._stood}).items()
+                  if param_id not in mine and param_id in self._stood and value != self._stood[param_id]}
+        if not strays:
+            return set()
+        suspects = [want for want in movers if (want.param_id, want.control.testid) not in self._proved] or movers
+        used = " or ".join(want.control.testid for want in suspects)
+        takes = tuple(dict.fromkeys(take for want in suspects for take in want.takes))
+        for param_id, value in strays.items():
+            name = self.name_of(param_id)
+            self.ledger.fail(name if len(suspects) > 1 else self.name_of(suspects[0].param_id),
+                             f"{name}: moved from {self._stood[param_id]} to {value:g} by {used} while something sounded", takes=takes, moved=name)
+        return {(want.param_id, want.control.testid) for want in suspects}
 
     def _moved_lost(self, layer: int, wants: list[Want], last: bool = False) -> list[Want]:
         """Compare what was set while something sounded; what did not arrive has failed and is not tried again. A
@@ -875,6 +929,9 @@ class TransportAdapter:
             self._show_via(want, instant=in_take)
         except NotSet:
             pass  # found when it is read back
+        if not (in_take or self._movers):
+            self._stood = self._read_layers({0, layer})
+        self._movers[want.param_id] = want
         known = self._values.get(want.param_id)
         if in_take:
             course = self._courses.setdefault((self._take_id or "", want.param_id), Course(known))

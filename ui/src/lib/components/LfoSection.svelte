@@ -6,19 +6,20 @@
   import { follow } from '$lib/stores/follow.svelte';
   import { LFO_STEP_RAW_BASE, MOD_MATRIX_RAW_BASE, MOD_MATRIX_SLOT_STRIDE } from '$lib/params/raw';
   import { DRAW_PARAMS, DRAW_SHAPES, drawStroke, drawTable, pointAt, setDrawTable } from '$lib/params/lfoDraw';
+  import { lfoWaveAt } from '$lib/params/lfoWave';
   import { layerStore, LAYER_COUNT, LAYER_STRIDE } from '$lib/stores/layer.svelte';
 
   const LFO_WAVES = ['Sine', 'Triangle', 'Saw', 'Square', 'S&H', 'Random', 'Step', 'Draw'] as const;
   // Value of each waveform in the engine (dsp/lfo.zig: sine, saw, square,
-  // triangle, sample_and_hold). The list above is the order on screen; its
-  // index used to be sent, which gave a saw for "Triangle", a square for
-  // "Saw" and a triangle for "Square". The engine has no separate random
-  // waveform, "Random" is its sample and hold.
+  // triangle, sample_and_hold, step, draw, smooth_random). The list above is
+  // the order on screen; its index used to be sent, which gave a saw for
+  // "Triangle", a square for "Saw" and a triangle for "Square". S&H holds
+  // each random value, Random glides from each to the next.
   // Step (5) and Draw (6) are waveforms like the others, chosen here: the
   // STEP and DRAW tabs only show their editors (#539: opening a tab switched
   // the waveform, and a waveform of 5 or 6 showed as 'Sine').
-  const LFO_WAVE_VALUES: Record<string, number> = { Sine: 0, Saw: 1, Square: 2, Triangle: 3, 'S&H': 4, Random: 4, Step: 5, Draw: 6 };
-  const LFO_WAVE_NAMES = ['Sine', 'Saw', 'Square', 'Triangle', 'S&H', 'Step', 'Draw'] as const;
+  const LFO_WAVE_VALUES: Record<string, number> = { Sine: 0, Saw: 1, Square: 2, Triangle: 3, 'S&H': 4, Step: 5, Draw: 6, Random: 7 };
+  const LFO_WAVE_NAMES = ['Sine', 'Saw', 'Square', 'Triangle', 'S&H', 'Step', 'Draw', 'Random'] as const;
   function lfoWaveValue(name: string): number {
     return LFO_WAVE_VALUES[name] ?? 0;
   }
@@ -58,7 +59,7 @@
   // as source, this destination as target and an amount: read from the
   // parameter store, so the dots show what the engine does.
   // With no slot in use the engine sends the LFO to the cutoff by itself:
-  // that is the first dot as well.
+  // the first dot shows that as a state of its own, until a route is written.
   const MATRIX_SLOTS = 8;
   let matrixEmpty = $derived(
     Array.from({ length: MATRIX_SLOTS }, (_, slot) =>
@@ -66,12 +67,13 @@
     ).every(Boolean),
   );
   let destActive = $derived(DESTINATIONS.map((_, i) => {
-    if (i === 0 && matrixEmpty) return true;
     const base = MOD_MATRIX_RAW_BASE + i * MOD_MATRIX_SLOT_STRIDE;
     return Math.round(paramStore.stored(base, -1)) === 0
       && Math.round(paramStore.stored(base + 1, -1)) === i
       && Math.abs(paramStore.stored(base + 2, 0)) > 0.001;
   }));
+  const destState = (i: number): 'on' | 'default' | 'off' =>
+    activeLfo !== 0 ? 'off' : destActive[i] ? 'on' : i === 0 && matrixEmpty ? 'default' : 'off';
   // The steps and their count are the engine's, of the layer shown (#527):
   // read from the parameter store, so a layer, a preset or a scene shows
   // what the LFO runs through, and sent on every change. They were copied
@@ -125,16 +127,13 @@
     }
     return -1;
   });
+  const CHAOS_ROUTE = [CHAOS_SOURCE, CUTOFF_TARGET, 2.0];
+  /** The first slot of the matrix without an amount is free; -1 when none is. */
+  let freeSlot = $derived(
+    Array.from({ length: MOD_MATRIX_SLOT_COUNT }, (_, slot) => Math.abs(paramStore.stored(slotParam(slot, 2), 0))).findIndex((amount) => amount <= 0.001));
+  let freeSlotParams = $derived(freeSlot < 0 ? [] : [0, 1, 2].map((field) => slotParam(freeSlot, field)));
   function routeChaosToCutoff(): void {
-    // The first slot without an amount is free.
-    for (let slot = 0; slot < MOD_MATRIX_SLOT_COUNT; slot++) {
-      if (Math.abs(paramStore.get(slotParam(slot, 2))) <= 0.001) {
-        paramStore.send(slotParam(slot, 0), CHAOS_SOURCE);
-        paramStore.send(slotParam(slot, 1), CUTOFF_TARGET);
-        paramStore.send(slotParam(slot, 2), 2.0);
-        return;
-      }
-    }
+    freeSlotParams.forEach((id, field) => paramStore.send(id, CHAOS_ROUTE[field]));
   }
   const readChaosType = () => Math.min(3, Math.max(0, Math.round(paramStore.stored(P.chaos_type, 0)))); // 0=Lorenz, 1=Roessler, 2=Henon, 3=RandomWalk
   let chaosType = $state(readChaosType());
@@ -391,37 +390,18 @@
   const PREVIEW_H = 80;
   const PREVIEW_STEPS = 120;
 
-  function baseWaveValue(t: number): number {
-    switch (waveform) {
-      case 'Sine':
-        return Math.sin(t * Math.PI * 2);
-      case 'Triangle':
-        return t < 0.25 ? t * 4 : t < 0.75 ? 2 - t * 4 : t * 4 - 4;
-      case 'Saw':
-        return 1 - t * 2;
-      case 'Square':
-        return t < 0.5 ? 1 : -1;
-      case 'S&H':
-        return Math.sin(Math.floor(t * 8) * 1.7 + 0.3) * 0.8 + Math.cos(Math.floor(t * 8) * 2.3) * 0.2;
-      case 'Random':
-        return Math.sin(Math.floor(t * 16) * 3.7 + 1.1) * 0.6 + Math.cos(Math.floor(t * 16) * 5.3) * 0.4;
-      default:
-        return 0;
-    }
-  }
-
   const wavePath = $derived.by(() => {
     const pts: string[] = [];
     for (let i = 0; i <= PREVIEW_STEPS; i++) {
       const t = i / PREVIEW_STEPS;
-      let y = baseWaveValue(t);
+      let y = lfoWaveAt(waveform, t);
 
       if (activeDrawer === 'step') {
         // The steps the LFO runs through (#527); it drew a staircase of a
         // sine whatever the steps were.
         y = stepValues[Math.min(stepCount - 1, Math.floor(t * stepCount))] * 2 - 1;
       } else if (activeDrawer === 'draw') {
-        y = baseWaveValue(t) * 0.65 + Math.sin(t * Math.PI * 4 + 0.4) * 0.2 + Math.sin(t * Math.PI * 1.5) * 0.15;
+        y = lfoWaveAt(waveform, t) * 0.65 + Math.sin(t * Math.PI * 4 + 0.4) * 0.2 + Math.sin(t * Math.PI * 1.5) * 0.15;
       } else if (activeDrawer === 'chaos') {
         y = Math.sin(Math.floor(t * 12) * 3.2 + 0.7) * 0.65 + Math.cos(Math.floor(t * 20) * 1.9) * 0.35;
       }
@@ -553,9 +533,12 @@
           <div class="lfo-bottom-row">
             <div class="dest-matrix" role="group" aria-label="LFO Destinations">
               {#each DESTINATIONS as dest, i}
-                <button class="dest-dot" class:active={destActive[i] && activeLfo === 0} aria-pressed={destActive[i] && activeLfo === 0}
+                <button class="dest-dot" class:active={destState(i) === 'on'} class:default={destState(i) === 'default'}
+                  aria-pressed={destState(i) === 'default' ? 'mixed' : destState(i) === 'on'}
                   disabled={activeLfo !== 0}
-                  title={activeLfo === 0 ? `LFO 1 to ${dest}` : 'These are the routes of LFO 1. LFO 2 is routed in the matrix (row LFO 2).'}
+                  title={destState(i) === 'default'
+                    ? `LFO 1 to ${dest} by itself, as long as the matrix is empty. Click to write the route, and it stays beside others.`
+                    : activeLfo === 0 ? `LFO 1 to ${dest}` : 'These are the routes of LFO 1. LFO 2 is routed in the matrix (row LFO 2).'}
                   data-testid="btn-lfo-dest-{dest.toLowerCase()}"
                   data-param-id="{slotParam(i, 0)} {slotParam(i, 1)} {slotParam(i, 2)}" data-value="0 {i} on" data-off="-1 {i} 0"
                   onclick={() => {
@@ -619,12 +602,12 @@
         <div class="drawer-content">
           <div class="draw-header">
             <h3 class="section-title" data-section="mod">DRAW LFO</h3>
-            <button class="mini-btn" data-testid="btn-draw-clear" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.clear.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.clear)}>Clear</button>
-            <button class="mini-btn" data-testid="btn-draw-sine" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.sine.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.sine)}>Sine</button>
-            <button class="mini-btn" data-testid="btn-draw-saw" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.saw.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.saw)}>Saw</button>
+            <button class="mini-btn" data-testid="btn-draw-clear" data-param-id={DRAW_PARAMS} data-moves={ids.waveform} data-value={DRAW_SHAPES.clear.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.clear)}>Clear</button>
+            <button class="mini-btn" data-testid="btn-draw-sine" data-param-id={DRAW_PARAMS} data-moves={ids.waveform} data-value={DRAW_SHAPES.sine.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.sine)}>Sine</button>
+            <button class="mini-btn" data-testid="btn-draw-saw" data-param-id={DRAW_PARAMS} data-moves={ids.waveform} data-value={DRAW_SHAPES.saw.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.saw)}>Saw</button>
           </div>
           <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="draw-canvas" data-testid="canvas-lfo-draw" data-param-id={DRAW_PARAMS} data-shown={drawPoints.join(' ')}
+          <div class="draw-canvas" data-testid="canvas-lfo-draw" data-param-id={DRAW_PARAMS} data-moves={ids.waveform} data-shown={drawPoints.join(' ')}
             onpointerdown={(e) => {
               drawing = true;
               useDrawWaveform();
@@ -667,7 +650,10 @@
             {#if chaosSlot >= 0}
               <Knob label="Chaos Amount" displayLabel="Amount" paramId={slotParam(chaosSlot, 2)} min={0} max={4} bind:value={chaosAmount} color="var(--color-mod)" defaultValue={2} />
             {:else}
-              <button class="mini-btn" data-testid="btn-chaos-route-cutoff" aria-label="Route chaos to the cutoff" onclick={routeChaosToCutoff}>→ CUTOFF</button>
+              <button class="mini-btn" data-testid="btn-chaos-route-cutoff" aria-label="Route chaos to the cutoff"
+                data-param-id={freeSlotParams.join(' ') || undefined} data-value={CHAOS_ROUTE.join(' ')} disabled={freeSlot < 0}
+                title={freeSlot < 0 ? 'The matrix is full' : 'Route chaos to the cutoff'}
+                onclick={routeChaosToCutoff}>→ CUTOFF</button>
             {/if}
           </div>
         </div>
@@ -966,6 +952,12 @@
     background: var(--color-mod);
     color: var(--bg-base);
     border-color: var(--color-mod);
+  }
+
+  /* On by itself, not by a route. */
+  .dest-dot.default {
+    color: var(--color-mod);
+    border: 1px dashed var(--color-mod);
   }
 
   .lfo-bus {

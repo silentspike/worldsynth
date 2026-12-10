@@ -17,7 +17,6 @@ comptime {
     _ = @import("engine/param.zig");
     _ = @import("engine/param_smooth.zig");
     _ = @import("engine/tables.zig");
-    _ = @import("engine/tables_adaa.zig");
     _ = @import("engine/engine.zig");
     _ = @import("dsp/quality.zig");
     _ = @import("dsp/utilities/oversampling.zig");

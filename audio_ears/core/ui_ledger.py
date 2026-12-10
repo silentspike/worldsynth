@@ -11,6 +11,7 @@ or what a command does: "tuning", "freeze"):
     ledger.through_ui("filter_cutoff")                  set by its control, read back from the engine
     ledger.only_direct("sub_level", "no control ...")   sent past the controls, and why
     ledger.stood("osc1_warp1_amount", "shown with ...")  held its value before, and its control is not shown: no evidence
+    ledger.unproved("filter_cutoff", "...", takes)        moved in these takes only: held its value, its control was not tried alone
     ledger.beyond("osc1_level", "1.2, the knob ends at 1")  the control cannot reach what the test asked for
     ledger.rounded("osc1_level", "0.333 asked for, 0.33 held")  the steps of the control leave it off
     ledger.fail("filter_cutoff", "knob-...: ...")       the control did not set it
@@ -45,6 +46,7 @@ class UiLedger:
         self._off: dict[str, str] = {}  # what is held off its value now
         self._past: dict[str, None] = {}  # what went past the controls since the last reset
         self._idle: dict[str, str] = {}  # what holds its value now without its control
+        self._unproved: dict[str, dict[str, str]] = {}  # recording → what its controls moved without being tried alone
         self._take_notes: dict[str, tuple[dict, dict, dict]] = {}
         self._courses: dict[str, list[tuple[int, int]]] = {}
         self._invalid: dict[str, str] = {}
@@ -68,6 +70,11 @@ class UiLedger:
     def stood(self, key: str, why: str) -> None:
         self._stood.setdefault(key, why)
         self._idle[key] = why
+
+    def unproved(self, key: str, why: str, takes: Iterable[str]) -> None:
+        self._stood.setdefault(key, why)
+        for take in takes:
+            self._unproved.setdefault(take, {})[key] = why
 
     def beyond(self, key: str, what: str) -> None:
         self._beyond[key] = what
@@ -159,6 +166,8 @@ class UiLedger:
                 off.update(notes[0])
                 past.update(notes[1])
                 idle.update(notes[2])
+                # Tried alone in another part of the run, it is proved for this one too.
+                idle.update({key: why for key, why in self._unproved.get(run_id, {}).items() if key not in self._through})
             if str(result.get("name")) in self.unmeasured:
                 result["ui_not_measured"] = self.unmeasured[str(result.get("name"))]
             if off:
@@ -190,7 +199,7 @@ class UiLedger:
         for key, why in self._stood.items():
             if key not in self._through and key not in self._failed:
                 by_choice.setdefault(why, []).append(key)
-        lines += [f"held its value before, its control not shown, not proved ({why}): {', '.join(sorted(keys))}"
+        lines += [f"held its value, its control not proved ({why}): {', '.join(sorted(keys))}"
                   for why, keys in by_choice.items()]
         lines += [f"held off its value by the steps of its control: {key} {what}" for key, what in sorted(self._rounded.items())]
         for key, courses in sorted(self._courses.items()):

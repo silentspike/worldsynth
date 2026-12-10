@@ -870,7 +870,7 @@ def test_what_a_wrong_knob_moved_in_a_take_is_compared_before_it_is_thrown_away(
 
 @pytest.mark.parametrize("leave", ["reset", "internal"])
 def test_the_same_under_a_held_note_and_a_right_knob_passes(leave):
-    for wired, errors in ((SUB, 1), (RESO, 0)):
+    for wired, errors in ((SUB, 2), (RESO, 0)):  # wired wrongly: its own value is missing, and another one moved
         adapter, desk = rig(controls(knob_reso={"param": wired}))
         adapter.note_on(60)
         adapter.set_param(RESO, 0.5)
@@ -929,6 +929,113 @@ def test_a_second_parameter_a_knob_sets_shows_wherever_it_stood(stood):
     adapter.flush_ui()
     (error,) = adapter.ledger.errors
     assert "sub_level (34): moved from" in error and "by knob-reso" in error
+
+
+def moves_beside(desk, number, value=None):
+    """knob-reso sets `number` as well: to its own value, or always to `value`."""
+    set_one = desk._from_ui
+
+    def set_two(control, own):
+        set_one(control, own)
+        if control["param"] == RESO:
+            desk.engine[number] = float(own if value is None else value)
+    desk._from_ui = set_two
+
+
+@pytest.mark.parametrize("leave", ["flush", "reset", "internal"])
+@pytest.mark.parametrize("value", [None, 0.9])
+@pytest.mark.parametrize("sounding", ["take", "note"])
+def test_a_second_parameter_a_knob_moved_while_something_sounded_fails_the_take(leave, value, sounding):
+    adapter, desk = rig()
+    moves_beside(desk, SUB, value)
+    if sounding == "note":
+        adapter.note_on(60)
+        adapter.set_param(RESO, 0.4)
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(RESO, 0.5)
+    end_of_take(adapter)
+    adapter._held.clear()
+    if leave == "internal":
+        adapter.internal_mode = True
+    else:
+        adapter.flush_ui() if leave == "flush" else adapter.reset()
+    (error,) = adapter.ledger.errors
+    assert f"sub_level (34): moved from 0.0 to {value or 0.5:g} by knob-reso" in error
+    assert charged(adapter, "run_1") == ["run_1"]
+
+
+def test_of_two_knobs_moved_in_a_take_the_one_proved_alone_is_not_suspected():
+    adapter, desk = rig()
+    adapter.set_param("filter_cutoff", 500.0)
+    adapter.flush_ui()
+    moves_beside(desk, SUB, 0.9)
+    record(adapter, 60.0, "run_1")
+    adapter.set_param("filter_cutoff", 600.0)
+    adapter.set_param(RESO, 0.5)
+    end_of_take(adapter)
+    adapter.reset()
+    (error,) = adapter.ledger.errors
+    assert "by knob-reso while" in error
+
+
+def test_a_knob_of_layer_b_that_moves_layer_a_in_a_take_fails():
+    adapter, desk = rig(None, {1000 + number: value for number, value in rig()[1].engine.items()})
+    adapter.set_param(1000 + CUTOFF, 500.0)
+    adapter.flush_ui()
+    moves_beside(desk, SUB, 0.9)
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(1000 + RESO, 0.5)
+    end_of_take(adapter)
+    adapter.reset()
+    (error,) = adapter.ledger.errors
+    assert "sub_level (34): moved from 0.0 to 0.9 by knob-reso" in error
+
+
+@pytest.mark.parametrize("beside", ["direct", "moves", "scene"])
+def test_what_is_set_beside_a_knob_in_a_take_for_a_reason_is_no_second_parameter(beside):
+    adapter, desk = rig()
+    if beside == "moves":
+        moves_beside(desk, SUB)
+        adapter.fixture = {**FIXTURE, "ui_window": {RESO: {"testid": "knob-reso", "kind": "knob", "moves": [SUB]}}}
+        adapter.fixture["ui_knobs"] = {CUTOFF: "knob-cutoff"}
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(RESO, 0.5)
+    if beside == "direct":
+        adapter.set_param("sub_level", 0.7)  # the window has no control for it
+    elif beside == "scene":
+        adapter.ws_send(json.dumps({"cmd": "scene_recall", "val": 1}))
+        desk.engine[SUB] = 0.7
+    end_of_take(adapter)
+    adapter.reset()
+    assert adapter.ledger.errors == []
+
+
+def test_a_dead_knob_moved_to_what_the_engine_held_is_not_proved_for_its_take():
+    """It changed nothing, and neither would a right one have: the take is what it should be, its knob proved nothing."""
+    adapter, desk = rig(controls(knob_reso={"dead": True}), {RESO: 0.5})
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(RESO, 0.5)
+    end_of_take(adapter)
+    adapter.reset()
+    record(adapter, 60.0, "run_2")
+    results = [{"name": "run_1", "objective_score": 10}, {"name": "run_2", "objective_score": 10}]
+    assert adapter.ledger.charge(results, {}, {"run_1": "run_1", "run_2": "run_2"}.get) == 0
+    (not_proved,) = results[0]["ui_not_proved"]
+    assert "filter_resonance (32): knob-reso was moved while something sounded only" in not_proved and "ui_not_proved" not in results[1]
+    assert any("its control not proved" in line and "filter_resonance" in line for line in adapter.ledger.lines())
+
+
+def test_a_knob_moved_in_a_take_and_proved_later_is_proved_for_that_take():
+    adapter, desk = rig()
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(RESO, 0.5)
+    end_of_take(adapter)
+    adapter.reset()
+    adapter.set_param(RESO, 0.3)
+    adapter.flush_ui()
+    results = [{"name": "run_1", "objective_score": 10}]
+    adapter.ledger.charge(results, {}, {"run_1": "run_1"}.get)
+    assert adapter.ledger.errors == [] and "ui_not_proved" not in results[0]
 
 
 def test_a_knob_of_layer_b_that_sets_layer_a_too_fails():

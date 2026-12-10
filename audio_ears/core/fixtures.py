@@ -22,8 +22,9 @@ def load_fixture(name: str = "worldsynth") -> dict[str, Any]:
     window = DATA_DIR / "ui_controls.json"
     if name == "worldsynth" and window.exists():
         fixture["ui_window"] = {int(number): entry for number, entry in json.loads(window.read_text()).items()}
-    if "ui_without_control" in fixture:
-        fixture["ui_without_control"] = _each_number(fixture["ui_without_control"])
+    for reasons in ("ui_without_control", "ui_ends_before_the_engine"):
+        if reasons in fixture:
+            fixture[reasons] = _each_number(fixture[reasons] or {})
     return fixture
 
 

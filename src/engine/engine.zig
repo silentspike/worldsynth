@@ -9,7 +9,6 @@ const oscillator = @import("../dsp/oscillator.zig");
 const warp = @import("../dsp/warp.zig");
 const warp_edges = @import("../dsp/warp_edges.zig");
 const unison_edges = @import("../dsp/unison_edges.zig");
-const spectrum_mod = @import("../dsp/utilities/spectrum.zig");
 const cross_mod = @import("../dsp/cross_mod.zig");
 const unison_mod = @import("../dsp/unison.zig");
 const audio_in_mod = @import("audio_in.zig");
@@ -48,6 +47,7 @@ const stereo_mod = @import("../dsp/effects/stereo.zig");
 const glide_mod = @import("../dsp/utilities/glide.zig");
 const fx_phaser_mod = @import("../dsp/effects/phaser.zig");
 const fx_formant_mod = @import("../dsp/effects/formant.zig");
+const fx_vocoder_mod = @import("fx_vocoder.zig");
 const lfo_mod = @import("../dsp/lfo.zig");
 const chaos_mod = @import("../dsp/chaos.zig");
 const env_follow_mod = @import("../dsp/env_follower.zig");
@@ -253,17 +253,20 @@ pub fn mixer_gain(levels: [4]f32) f32 {
 }
 
 /// The effects of the stereo master whose order can be set.
-pub const FxKind = enum(u8) { distortion = 0, formant = 1, phaser = 2, chorus = 3, delay = 4, reverb = 5, width = 6 };
-pub const FX_COUNT: usize = 7;
+/// The vocoder has the smallest number (WP-451): the orders 0..5039 of the
+/// count over eight are those with it first and the other seven as they
+/// were counted over seven, so every fx_order written before stays valid.
+pub const FxKind = enum(u8) { vocoder = 0, distortion = 1, formant = 2, phaser = 3, chorus = 4, delay = 5, reverb = 6, width = 7 };
+pub const FX_COUNT: usize = 8;
 /// The order they had while it was fixed.
-pub const FX_ORDER_DEFAULT = [FX_COUNT]FxKind{ .distortion, .formant, .phaser, .chorus, .delay, .reverb, .width };
-/// The orders seven effects can stand in. The parameter fx_order is the
+pub const FX_ORDER_DEFAULT = [FX_COUNT]FxKind{ .vocoder, .distortion, .formant, .phaser, .chorus, .delay, .reverb, .width };
+/// The orders eight effects can stand in. The parameter fx_order is the
 /// number of one of them, counted as a dictionary would list them: 0 is the
 /// order they had while it was fixed, 1 has the last two changed round,
-/// 5039 is the chain backwards. One number, so that an order is always
-/// whole: seven parameters that arrive one by one name no order on the way,
+/// 40319 is the chain backwards. One number, so that an order is always
+/// whole: eight parameters that arrive one by one name no order on the way,
 /// and what the engine plays and what its parameters say can come apart.
-pub const FX_ORDERS: usize = 5040;
+pub const FX_ORDERS: usize = 40320;
 /// How long each of the four fades of a change of the order takes: the
 /// bus out, what goes into the effects that remember out, and both back.
 const FX_SWITCH_FADE_S: f32 = 0.005;
@@ -284,7 +287,7 @@ fn block_peak(samples: []const f32) f32 {
 
 /// The order with the number `index` (see FX_ORDERS).
 pub fn fx_order_of(index: usize) [FX_COUNT]FxKind {
-    var left = [FX_COUNT]u8{ 0, 1, 2, 3, 4, 5, 6 };
+    var left = [FX_COUNT]u8{ 0, 1, 2, 3, 4, 5, 6, 7 };
     var order: [FX_COUNT]FxKind = undefined;
     var rest = index % FX_ORDERS;
     var orders_of_the_rest: usize = FX_ORDERS;
@@ -324,6 +327,9 @@ const MOD_SOURCE_MOD_WHEEL: usize = MOD_SOURCE_MACRO_FIRST + MOD_SOURCE_MACRO_CO
 const MOD_SOURCE_LAST: f32 = @floatFromInt(voice_mod_mod.SOURCE_LAST);
 /// Target of the matrix: the frame position of the wavetable.
 const MOD_TARGET_WT_FRAME: usize = 5;
+/// The filter's morph (the SVF's LP to HP, the comb's damping, the formant
+/// filter's vowel), 1 of a slot's amount the whole range (WP-513).
+const MOD_TARGET_MORPH: usize = 6;
 
 /// One bit per modulation source that an active matrix slot reads.
 fn mod_sources_in_use(snap: anytype) u16 {
@@ -983,6 +989,7 @@ const PartBlock = struct {
     gran_scatter_samples: f32,
     spec_freeze: bool,
     spec_blur: f32,
+    phys_color: f32,
     spec_shift: f32,
     osc1_is_fm: bool,
     osc1_is_wt: bool,
@@ -1107,6 +1114,16 @@ const PartBlock = struct {
 /// How many sounds the engine plays at once: one per layer (WP-499).
 pub const PART_COUNT: usize = param.LAYER_COUNT;
 
+/// The order of a layer's fields in memory. Zig sorts them by alignment
+/// alone and leaves those of one alignment in no order to count on: one
+/// more `bool` moved small fields that `create` writes in between the
+/// megabyte of the ring and the lines of the reverb and the delay, a page
+/// each, in every layer (496 to 520 kB of a new engine). So: the buffers
+/// nobody writes before a sound first, then what is written as a whole,
+/// then everything small, side by side.
+const BUFFER_ALIGN = 64;
+const WRITTEN_ALIGN = 32;
+
 /// What belongs to one sound and not to the engine: its effects, the state
 /// of its filters and modulators, its wavetable, arpeggiator, chord memory
 /// and recorder, and what its block is made with. The voices, the master
@@ -1117,7 +1134,7 @@ pub const Part = struct {
     /// The bus of the layer, for B to D: its voices, then its chain, its
     /// level and its place, before it joins the stereo master. Layer A
     /// works on the stereo master itself.
-    bus: [2][BLOCK_SIZE]f32 = undefined,
+    bus: [2][BLOCK_SIZE]f32 align(BUFFER_ALIGN) = undefined,
     /// A voice of the layer sounded on its bus this block.
     voice_on_bus: bool = false,
     /// The layer ran last block / is on (WP-499: see layers_running).
@@ -1142,7 +1159,7 @@ pub const Part = struct {
     /// from the layer itself (live_source_capture_enable): the layer behind
     /// its effects, at the level of the FX chain. One for each layer;
     /// it was one, of the stereo master.
-    live_source: [granular_mod.SOURCE_SIZE]f32 = undefined,
+    live_source: [granular_mod.SOURCE_SIZE]f32 align(BUFFER_ALIGN) = undefined,
     /// The file of the sample engine of each oscillator (#530), loaded off
     /// the audio thread (Engine.set_sample_file) and handed over here.
     samples: sample_slots.Slots = .{ .{}, .{}, .{} },
@@ -1156,7 +1173,7 @@ pub const Part = struct {
     /// The parameters as the audio thread sees them: the published state
     /// plus the parameter events of the host that arrived on the audio
     /// thread and are not published yet (see `set_param_rt_of`).
-    params_local: param.ParamSnapshot = undefined,
+    params_local: param.ParamSnapshot align(WRITTEN_ALIGN) = undefined,
     /// Version of the published state that `params_local` was copied from.
     params_seen: u64 = std.math.maxInt(u64),
     /// Parameters set on the audio thread (the host's automation, learned
@@ -1167,7 +1184,7 @@ pub const Part = struct {
     rt_dirty: [param.PARAM_WORDS]u64 = [_]u64{0} ** param.PARAM_WORDS,
     rt_dirty_count: usize = 0,
     /// What the block of the sound is made with (see PartBlock).
-    part_block: PartBlock,
+    part_block: PartBlock align(BUFFER_ALIGN),
     /// The order the effects run in, the order they are on their way to,
     /// and the fade around the change (see take_fx_order).
     fx_order: [FX_COUNT]FxKind = FX_ORDER_DEFAULT,
@@ -1182,21 +1199,23 @@ pub const Part = struct {
     level_mod_prev: f32 = 1.0,
     pan_mod_prev: f32 = 0.0,
     /// Chorus on the master bus. At rest (not called) while its mix is zero.
-    chorus: chorus_mod.Chorus = undefined,
+    chorus: chorus_mod.Chorus align(BUFFER_ALIGN) = undefined,
     chorus_resting: bool = true,
     /// No voice has sounded on the bus since power-up or a System Reset:
     /// the motion of the effects, the LFOs and the chaos stays at its start
     /// until one does (fx_motion.zig). At power-up as after a reset, so
     /// that the first take after either is the same.
     motion_waits: bool = true,
-    phaser: fx_phaser_mod.Phaser = undefined,
+    phaser: fx_phaser_mod.Phaser align(WRITTEN_ALIGN) = undefined,
     phaser_resting: bool = true,
-    formant: fx_formant_mod.Formant = undefined,
+    formant: fx_formant_mod.Formant align(WRITTEN_ALIGN) = undefined,
+    /// The vocoder of the chain (WP-451, fx_vocoder.zig).
+    vocoder: fx_vocoder_mod.VocoderFx align(BUFFER_ALIGN) = .{},
     formant_resting: bool = true,
     /// The distortion on the master bus: shapers above the sample rate,
     /// every control gliding. Out of the signal and not computed while its
     /// mix is zero.
-    fx_distortion: distortion.Distortion = .{},
+    fx_distortion: distortion.Distortion align(WRITTEN_ALIGN) = .{},
     /// Mix of delay and reverb on its way, and whether each is out of the
     /// signal. A delay or reverb at rest holds nothing: what it held is
     /// cleared when it comes to rest, so that switching it on again does
@@ -1214,10 +1233,10 @@ pub const Part = struct {
     adsr_applied: [4]f32 = .{0.0} ** 4,
     reverb_resting: bool = true,
     /// FDN Reverb (8ch, 6 types, diffusion, modulation, ER)
-    reverb: reverb_fdn.FdnReverb = reverb_fdn.FdnReverb.init(),
+    reverb: reverb_fdn.FdnReverb align(BUFFER_ALIGN) = reverb_fdn.FdnReverb.init(),
     reverb_last_type: f32 = -1.0, // Cache for type-change detection
     /// Stereo Delay (SOTA 2026 — 12 features, 22 params)
-    delay_stereo: delay_mod.StereoDelay = delay_mod.StereoDelay.init(48000.0),
+    delay_stereo: delay_mod.StereoDelay align(BUFFER_ALIGN) = delay_mod.StereoDelay.init(48000.0),
     /// The arpeggiator: with it on, the keys are held there and come out in
     /// its pattern (see run_arpeggiator).
     /// Chord memory: one key plays a chord. It stands before the
@@ -1228,19 +1247,19 @@ pub const Part = struct {
     /// share sounds until both keys are let go.
     chord_asked: [128]u8 = [_]u8{0} ** 128,
     /// For every key that is down, the notes it started.
-    chord_started: [128][chord_mod.MAX_CHORD_NOTES]u8 = [_][chord_mod.MAX_CHORD_NOTES]u8{[_]u8{0} ** chord_mod.MAX_CHORD_NOTES} ** 128,
+    chord_started: [128][chord_mod.MAX_CHORD_NOTES]u8 align(BUFFER_ALIGN) = [_][chord_mod.MAX_CHORD_NOTES]u8{[_]u8{0} ** chord_mod.MAX_CHORD_NOTES} ** 128,
     chord_started_count: [128]u8 = [_]u8{0} ** 128,
     arp: arp_mod.Arpeggiator = .{},
     arp_on: bool = false,
     arp_beat: f64 = 0.0,
     /// The layer's step sequencer (#540, step_seq.zig).
-    seq: step_seq.PartSeq = .{},
+    seq: step_seq.PartSeq align(BUFFER_ALIGN) = .{},
     /// Last note-on velocity (0-1, for ModMatrix source)
     last_velocity: f32 = 0.0,
     /// LFO Pool: 4 active LFOs for modulation (configured per block from params)
-    lfo_pool: lfo_mod.LFOPool = lfo_mod.LFOPool.init(),
+    lfo_pool: lfo_mod.LFOPool align(WRITTEN_ALIGN) = lfo_mod.LFOPool.init(),
     /// LFO output buffers (4 LFOs × 128 samples)
-    lfo_bufs: [4][BLOCK_SIZE]f32 = std.mem.zeroes([4][BLOCK_SIZE]f32),
+    lfo_bufs: [4][BLOCK_SIZE]f32 align(BUFFER_ALIGN) = std.mem.zeroes([4][BLOCK_SIZE]f32),
     /// LFO current values (last sample of each LFO, for per-sample modulation)
     lfo_values: [4]f32 = [_]f32{0.0} ** 4,
     /// Chaos oscillator (Lorenz/Roessler/Henon/RandomWalk as mod source)
@@ -1249,7 +1268,7 @@ pub const Part = struct {
     /// Bit per modulation source that a matrix slot reads (see mod_sources_in_use).
     mod_sources_used: u16 = 0,
     /// Modulation Matrix: routes LFO/Chaos/Env → Parameters
-    mod_matrix: mod_matrix_mod.ModMatrix = mod_matrix_mod.ModMatrix.init(),
+    mod_matrix: mod_matrix_mod.ModMatrix align(WRITTEN_ALIGN) = mod_matrix_mod.ModMatrix.init(),
     /// Sample-rate parameter smoothers for filter automation.
     /// These advance once per sample and their trajectories are shared across voices,
     /// so host automation and sweeps do not jump in 128-sample block steps.
@@ -1271,13 +1290,14 @@ pub const Part = struct {
     /// last block: the block goes from there to where they are now (#532).
     mod_cutoff_prev: f32 = 0.0,
     mod_reso_prev: f32 = 0.0,
+    mod_morph_prev: f32 = 0.0,
     /// The wavetable the oscillators read; one per process, shared (WP-183).
     wt_engine: *const wavetable_mod.WavetableEngine = undefined,
     /// Smoothed frame position for click-free morphing (WP-183)
     wt_frame_smooth: f32 = 0.0,
     /// The user's wavetable: built off the audio thread from the key frames
     /// in the parameters, taken here at the start of a block.
-    user_wavetable: wavetable_builder.UserWavetable = .{},
+    user_wavetable: wavetable_builder.UserWavetable align(BUFFER_ALIGN) = .{},
     /// The key frames last handed to the builder, and the version of the
     /// parameters they were read from.
     wt_user_asked: wavetable_builder.Source = .{},
@@ -1447,6 +1467,9 @@ pub const Engine = struct {
     /// The modulator input of the vocoders (#451): a file, the live input
     /// or silence, one mono buffer for the whole block (audio_in.zig).
     audio_in: audio_in_mod.AudioIn = .{},
+    /// Where in the block the stretch being worked out begins (the
+    /// vocoders read the modulator from there, WP-451).
+    stretch_pos: usize = 0,
     /// The pitch of that input: sources 23 and 24, a layer playing it (#535).
     input_pitch: input_pitch_mod.InputPitch = .{},
     /// What came in live for the next block, set by the host or the device
@@ -1573,6 +1596,8 @@ pub const Engine = struct {
     formant_pool: [voice.MAX_VOICES]formant_mod.FormantFilter = undefined,
     /// The right of a stereo voice through its own resonators (#529).
     formant_pool_r: [voice.MAX_VOICES]formant_mod.FormantFilter = undefined,
+    /// The formant filter of the voice being worked out, for its two channels.
+    formant_track: formant_mod.Track = .{},
     /// Preallocated FM engine pool (128 voices × ~104B each = ~13KB, WP-184).
     /// One FM engine for each oscillator of a voice: two oscillators on FM
     /// shared one, stepped it twice a sample and played it at oscillator
@@ -1935,8 +1960,10 @@ pub const Engine = struct {
         part.phaser = fx_phaser_mod.Phaser.init();
         part.phaser_resting = true;
         part.formant = fx_formant_mod.Formant.init();
+        // The vocoder is made with the delay and reverb (make_fx); until then
+        // it is zero pages, and so it rests (`awake`).
         part.formant_resting = true;
-        part.fx_distortion = .{};
+        part.fx_distortion.init_on_zero();
         part.dly_glide = .{};
         part.rev_glide = .{};
         part.dly_onset = .{};
@@ -1947,7 +1974,7 @@ pub const Engine = struct {
         // The motion waits for the first note, as after a System Reset.
         part.motion_waits = true;
         part.last_velocity = 0.0;
-        part.lfo_pool = lfo_mod.LFOPool.init();
+        part.lfo_pool = lfo_mod.LFOPool.init_for(index);
         part.lfo_bufs = std.mem.zeroes([4][BLOCK_SIZE]f32);
         part.lfo_values = [_]f32{0.0} ** 4;
         part.chaos_osc = chaos_mod.ChaosOsc.init(.lorenz);
@@ -1965,6 +1992,7 @@ pub const Engine = struct {
         part.mod_targets = [_]f32{0.0} ** 8;
         part.mod_cutoff_prev = 0.0;
         part.mod_reso_prev = 0.0;
+        part.mod_morph_prev = 0.0;
         part.filter_mix = 1.0;
         part.stereo_width = 1.0;
         init_filter_smoothers(part, sample_rate);
@@ -2013,6 +2041,7 @@ pub const Engine = struct {
     pub noinline fn make_fx(self: *Engine, part: *Part) void {
         part.reverb = reverb_fdn.FdnReverb.init();
         part.delay_stereo = delay_mod.StereoDelay.init(self.sample_rate);
+        part.vocoder.init(self.sample_rate);
         part.fx_made = true;
     }
 
@@ -2169,14 +2198,19 @@ pub const Engine = struct {
                 comb.process_block_tuned(in[0..frames], out[0..frames], comb_freq[0..frames], c.morph_buf[0..frames], c.filter_drive, self.sample_rate);
             },
             .formant => {
-                // Formant: resonance controls vowel morphing (0=A, 0.25=E, 0.5=I, 0.75=O, 1.0=U)
-                const vowel_morph = std.math.clamp(c.reso + c.morph_buf[frames - 1] * 0.15, 0.0, 1.0);
+                // Formant: the morph is the vowel (A 0, E 0.25, I 0.5, O 0.75,
+                // U 1), the cutoff where the formants stand (1 kHz as sung, a
+                // third of its octaves), the resonance their sharpness (WP-513;
+                // see formant_filter.zig).
                 const formant_exciter_gain: f32 = if (c.noise) 0.34 else 0.28;
                 if (left) self.gear(voice_idx, Gear.formant_filter);
-                formant.set_vowel_morph(vowel_morph);
-                for (in[0..frames], out[0..frames]) |s_in, *s_out| {
-                    s_out.* = formant.process_sample(s_in * formant_exciter_gain);
-                }
+                if (left) self.formant_track.set(.{
+                    .morph = c.morph_buf[0..frames],
+                    .cutoff = c.cutoff_buf[0..frames],
+                    .ratio = c.keytrack_ratio,
+                    .reso = c.reso_buf[0..frames],
+                }, self.sample_rate);
+                formant.run(in[0..frames], out[0..frames], formant_exciter_gain, &self.formant_track);
             },
             .phaser => {
                 // Phaser8: use the state's [0..15] as 8 stages × 2 state vars
@@ -2706,16 +2740,22 @@ pub const Engine = struct {
     }
 
     fn take_seq_patterns(self: *Engine) void {
-        for (&self.parts, 0..) |*part, layer| for (0..seq_patterns_mod.PATTERNS) |k| {
-            if (self.seq_patterns.take(layer, k)) |pattern| part.seq.patterns[k] = pattern.*;
-        };
+        var due = self.seq_patterns.take_due();
+        while (due != 0) : (due &= due - 1) {
+            const layer = @ctz(due) / seq_patterns_mod.PATTERNS;
+            const k = @ctz(due) % seq_patterns_mod.PATTERNS;
+            if (self.seq_patterns.take(layer, k)) |pattern| self.part_at(layer).seq.patterns[k] = pattern.*;
+        }
     }
 
     /// The shapes of the MSEGs set since the last stretch go to the voices (#540).
     fn take_mod_shapes(self: *Engine) void {
-        for (0..mod_shapes_mod.LAYERS) |layer| for (0..mod_shapes_mod.COUNT) |k| {
+        var due = self.mod_shapes.take_due();
+        while (due != 0) : (due &= due - 1) {
+            const layer = @ctz(due) / mod_shapes_mod.COUNT;
+            const k = @ctz(due) % mod_shapes_mod.COUNT;
             if (self.mod_shapes.take(layer, k)) |shape| self.voice_mod.set_shape(layer, k, shape);
-        };
+        }
     }
 
     /// Set the shape of MSEG `idx` of `layer` (the UI, a test); returns it as it plays.
@@ -3174,10 +3214,10 @@ pub const Engine = struct {
     /// LFOs and chaos as the parameters say (rate, shape, tempo sync, steps).
     fn configure_modulators(self: *Engine, part: *Part, snap: *const param.ParamSnapshot) void {
         // Read LFO params and configure pool
-        const lfo_wave_raw: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.lfo_waveform)]);
-        const lfo_wave_int: u3 = @intFromFloat(@max(0.0, @min(6.0, lfo_wave_raw)));
-        const lfo_waveform: lfo_mod.Waveform = @enumFromInt(lfo_wave_int);
-        const lfo_rate_raw: f32 = @max(0.01, @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.lfo_rate)])));
+        const lfo_waveform = lfo_mod.waveform_of(snap.values[@intFromEnum(param.ParamID.lfo_waveform)]);
+        // Held to its range: a state from elsewhere may hold any number, and
+        // past the sample rate the phase runs away.
+        const lfo_rate_raw: f32 = @floatCast(@min(20.0, @max(0.01, snap.values[@intFromEnum(param.ParamID.lfo_rate)])));
         const lfo_sync_raw: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.lfo_sync)]);
         const lfo_ratio_raw: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.lfo_ratio)]);
         // Tempo sync: if sync=1, rate = BPM-derived, ratio-adjusted
@@ -3223,8 +3263,8 @@ pub const Engine = struct {
         {
             const v = &snap.values;
             const P = param.ParamID;
-            const wave: lfo_mod.Waveform = @enumFromInt(@as(u3, @intFromFloat(std.math.clamp(@as(f32, @floatCast(v[@intFromEnum(P.lfo2_waveform)])), 0.0, 6.0))));
-            const rate_raw: f32 = @max(0.01, @as(f32, @floatCast(v[@intFromEnum(P.lfo2_rate)])));
+            const wave = lfo_mod.waveform_of(v[@intFromEnum(P.lfo2_waveform)]);
+            const rate_raw: f32 = @floatCast(@min(20.0, @max(0.01, v[@intFromEnum(P.lfo2_rate)])));
             const rate: f32 = if (v[@intFromEnum(P.lfo2_sync)] > 0.5) blk: {
                 const base_rate = self.bpm / 60.0;
                 const ratio_idx: usize = @intFromFloat(std.math.clamp(@as(f32, @floatCast(v[@intFromEnum(P.lfo2_ratio)])), 0.0, @as(f32, lfo_mod.poly_ratios.len)));
@@ -3487,6 +3527,7 @@ pub const Engine = struct {
     /// Whether an effect is in the signal (or still rings), so that where it stands can be heard.
     fn fx_heard(part: *const Part, kind: FxKind) bool {
         return switch (kind) {
+            .vocoder => part.vocoder.awake,
             .distortion => !part.fx_distortion.resting,
             .formant => !part.formant_resting,
             .phaser => !part.phaser_resting,
@@ -4085,13 +4126,18 @@ pub const Engine = struct {
             part.mod_matrix.process_block(&mod_sources, &part.mod_targets);
         }
 
-        // Default route: LFO→Cutoff when no matrix slots configured
+        // Default route: LFO→Cutoff when no matrix slots configured. Not for
+        // the formant filter: its cutoff is the place of its formants, and a
+        // sound from before that (when it moved nothing) with the LFO up and
+        // no slot would waver now. A slot moves it when it is asked for (WP-513).
         const lfo_v = part.lfo_values[0];
-        const use_default_lfo_cutoff = part.mod_matrix.active_count == 0 and @abs(lfo_v) > 0.001;
+        const formant_filter = @round(snap.values[@intFromEnum(param.ParamID.filter_type)]) == formant_mod.FILTER_TYPE_FORMANT;
+        const use_default_lfo_cutoff = part.mod_matrix.active_count == 0 and @abs(lfo_v) > 0.001 and !formant_filter;
 
         // Read mod target values for parameter application
         const mod_cutoff_amt = if (use_default_lfo_cutoff) @as(f32, 0.0) else part.mod_targets[0];
         const mod_reso_amt = part.mod_targets[1];
+        const mod_morph_amt = part.mod_targets[MOD_TARGET_MORPH];
         const mod_pitch_amt = part.mod_targets[2];
         const mod_level_amt = part.mod_targets[3];
         const mod_pan_amt = part.mod_targets[4];
@@ -4184,12 +4230,15 @@ pub const Engine = struct {
         if (part.rest_snap_pending or !part.had_voice) {
             part.mod_cutoff_prev = mod_cutoff_amt;
             part.mod_reso_prev = mod_reso_amt;
+            part.mod_morph_prev = mod_morph_amt;
         }
         const mod_cutoff_from = part.mod_cutoff_prev;
         const mod_reso_from = part.mod_reso_prev;
-        const mod_moving = mod_cutoff_from != mod_cutoff_amt or mod_reso_from != mod_reso_amt;
+        const mod_morph_from = part.mod_morph_prev;
+        const mod_moving = mod_cutoff_from != mod_cutoff_amt or mod_reso_from != mod_reso_amt or mod_morph_from != mod_morph_amt;
         part.mod_cutoff_prev = mod_cutoff_amt;
         part.mod_reso_prev = mod_reso_amt;
+        part.mod_morph_prev = mod_morph_amt;
         const per_frame: f32 = 1.0 / @as(f32, @floatFromInt(@max(frames, 1)));
         const smoothers_settled = part.cutoff_smoother.is_settled() and part.reso_smoother.is_settled() and
             part.drive_smoother.is_settled() and part.morph_smoother.is_settled();
@@ -4210,7 +4259,7 @@ pub const Engine = struct {
             _ = part.cutoff_smoother.next();
             const reso_base = part.reso_smoother.next();
             const drive_now = std.math.clamp(part.drive_smoother.next(), 0.0, 1.0);
-            const morph_now = std.math.clamp(part.morph_smoother.next(), 0.0, 1.0);
+            const morph_base = part.morph_smoother.next();
             var cutoff_now = std.math.exp2(ramp_first_oct);
             const cutoff_by = std.math.exp2(ramp_step_oct);
             var g_now = filter.prewarp(cutoff_now, self.sample_rate);
@@ -4222,7 +4271,7 @@ pub const Engine = struct {
                 cutoff_buf[i] = cutoff_now;
                 reso_buf[i] = reso;
                 drive_buf[i] = drive_now;
-                morph_buf[i] = morph_now;
+                morph_buf[i] = std.math.clamp(morph_base + mod_morph_from + (mod_morph_amt - mod_morph_from) * along, 0.0, 1.0);
                 if (need_svf_coeffs) svf_coeffs_buf[i] = filter.voice_coeffs_for(g_now, reso);
                 if (need_ladder_coeffs) ladder_coeffs_buf[i] = ladder_mod.coeffs_for(g_now, reso);
                 if (need_phaser_coeffs) phaser_coeffs_buf[i] = filter.coeffs_for(g_now, reso);
@@ -4245,7 +4294,7 @@ pub const Engine = struct {
             cutoff_buf[i] = cutoff;
             reso_buf[i] = reso;
             drive_buf[i] = std.math.clamp(part.drive_smoother.next(), 0.0, 1.0);
-            morph_buf[i] = std.math.clamp(part.morph_smoother.next(), 0.0, 1.0);
+            morph_buf[i] = std.math.clamp(part.morph_smoother.next() + mod_morph_from + (mod_morph_amt - mod_morph_from) * along, 0.0, 1.0);
             if (need_svf_coeffs) svf_coeffs_buf[i] = filter.make_voice_coeffs(cutoff, reso, self.sample_rate);
             if (need_ladder_coeffs) ladder_coeffs_buf[i] = ladder_mod.make_coeffs(cutoff, reso, self.sample_rate);
             if (need_phaser_coeffs) phaser_coeffs_buf[i] = filter.make_coeffs(cutoff, reso, self.sample_rate);
@@ -4358,6 +4407,7 @@ pub const Engine = struct {
         const spec_freeze: bool = @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.spec_freeze)])) > 0.5;
         const spec_blur: f32 = std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.spec_blur)])), 0.0, 1.0);
         const spec_shift: f32 = std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.spec_shift)])), -24.0, 24.0);
+        const phys_color: f32 = std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.phys_excite_color)])), 0.0, 1.0);
         const live_source_capture_enabled: bool = @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.live_source_capture_enable)])) > 0.5;
 
         // The engines of the oscillators: what the controls ask for is taken
@@ -4739,6 +4789,7 @@ pub const Engine = struct {
         pb.gran_scatter_samples = gran_scatter_samples;
         pb.spec_freeze = spec_freeze;
         pb.spec_blur = spec_blur;
+        pb.phys_color = phys_color;
         pb.spec_shift = spec_shift;
         pb.osc1_is_fm = osc1_is_fm;
         pb.osc1_is_wt = osc1_is_wt;
@@ -4914,6 +4965,7 @@ pub const Engine = struct {
         const gran_scatter_samples = pb.gran_scatter_samples;
         const spec_freeze = pb.spec_freeze;
         const spec_blur = pb.spec_blur;
+        const phys_color = pb.phys_color;
         const spec_shift = pb.spec_shift;
         const osc1_is_fm = pb.osc1_is_fm;
         const osc1_is_wt = pb.osc1_is_wt;
@@ -5024,6 +5076,7 @@ pub const Engine = struct {
             .frames = frames,
             .cutoff = cutoff_buf,
             .reso = reso_buf,
+            .morph = morph_buf,
             .part_static = pb.filter_params_static,
             .pitch_ramp = part_pitch_ramp,
             .pitch_moving = part_pitch_moving,
@@ -5430,15 +5483,15 @@ pub const Engine = struct {
                     }
                     if (osc1_is_physical) {
                         self.gear(voice_idx, Gear.physical << 0);
-                        block_engines.render_physical_block(&self.physical_pool[voice_idx][0], effective_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, &physical_buf1);
+                        block_engines.render_physical_block(&self.physical_pool[voice_idx][0], effective_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, phys_color, &physical_buf1);
                     }
                     if (osc2_is_physical) {
                         self.gear(voice_idx, Gear.physical << 1);
-                        block_engines.render_physical_block(&self.physical_pool[voice_idx][1], osc2_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, &physical_buf2);
+                        block_engines.render_physical_block(&self.physical_pool[voice_idx][1], osc2_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, phys_color, &physical_buf2);
                     }
                     if (osc3_is_physical) {
                         self.gear(voice_idx, Gear.physical << 2);
-                        block_engines.render_physical_block(&self.physical_pool[voice_idx][2], osc3_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, &physical_buf3);
+                        block_engines.render_physical_block(&self.physical_pool[voice_idx][2], osc3_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, phys_color, &physical_buf3);
                     }
                     // The sample engine (#530): the file at the oscillator's
                     // pitch, sample by sample where the pitch moves.
@@ -5446,15 +5499,15 @@ pub const Engine = struct {
                     sample_slots.render(&self.sample_voices[voice_idx], &pb.samples, .{ osc1_is_sample, osc2_is_sample, osc3_is_sample }, .{ effective_phase_inc, osc2_phase_inc, osc3_phase_inc }, self.sample_rate, note_started, if (pitch_moving) pitch_ramp[0..frames] else null, &sample_buf, frames);
                     if (osc1_is_formant_engine) {
                         self.gear(voice_idx, Gear.formant_engine << 0);
-                        block_engines.render_formant_engine_block(&self.formant_engine_pool[voice_idx][0], effective_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, &formant_engine_buf1);
+                        block_engines.render_formant_engine_block(&self.formant_engine_pool[voice_idx][0], effective_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, formant_engine_buf1[0..frames]);
                     }
                     if (osc2_is_formant_engine) {
                         self.gear(voice_idx, Gear.formant_engine << 1);
-                        block_engines.render_formant_engine_block(&self.formant_engine_pool[voice_idx][1], osc2_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, &formant_engine_buf2);
+                        block_engines.render_formant_engine_block(&self.formant_engine_pool[voice_idx][1], osc2_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, formant_engine_buf2[0..frames]);
                     }
                     if (osc3_is_formant_engine) {
                         self.gear(voice_idx, Gear.formant_engine << 2);
-                        block_engines.render_formant_engine_block(&self.formant_engine_pool[voice_idx][2], osc3_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, &formant_engine_buf3);
+                        block_engines.render_formant_engine_block(&self.formant_engine_pool[voice_idx][2], osc3_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, formant_engine_buf3[0..frames]);
                     }
 
                     // The loop twice: with the scopes' stores for the voice
@@ -6413,6 +6466,11 @@ pub const Engine = struct {
                         fctx.params_moving = !own.once;
                         fctx.reso = voice_reso;
                     }
+                    // Its own morph (a vowel for each note).
+                    if (own.morph) |m| {
+                        @branchHint(.unlikely);
+                        fctx.morph_buf = m;
+                    }
                     if (filt_fade_start) {
                         self.flt_fade_state[voice_idx] = cold.flt_state[si];
                         cold.flt_state[si] = .{0.0} ** 16;
@@ -6674,11 +6732,13 @@ pub const Engine = struct {
         self.audio_in.take(self.live_in[0], self.live_in[1], frames);
         self.live_in = .{ null, null };
         self.input_pitch.run(self, frames);
+        self.stretch_pos = 0;
         const first = self.render_stretch(output_buses, frames);
         if (first >= frames) return;
         var idle = self.last_block_idle;
         var pos = first;
         while (pos < frames) {
+            self.stretch_pos = pos;
             const len = self.render_stretch(&self.stretch_buses, frames - pos);
             idle = idle and self.last_block_idle;
             for (&output_buses.buses, &self.stretch_buses.buses) |*to, *from| {
@@ -6995,6 +7055,7 @@ pub const Engine = struct {
         var into_those_that_remember: [BLOCK_SIZE]f32 = undefined;
         var out_of_last: [BLOCK_SIZE]f32 = undefined;
         if (switching) self.fx_switch_curves(part, into_those_that_remember[0..frames], out_of_last[0..frames]);
+        var voc_mix: f32 = 0.0;
         var dist_mix: f32 = 0.0;
         var fmt_mix: f32 = 0.0;
         var pha_mix: f32 = 0.0;
@@ -7004,7 +7065,12 @@ pub const Engine = struct {
         var width_target: f32 = part.stereo_width;
         const voice_on_the_bus = part.voice_on_bus;
         for (part.fx_order) |effect| {
-            if (switching and (effect == .formant or effect == .chorus or effect == .delay or effect == .reverb)) {
+            // The vocoder takes the fade only while it is in the signal: at
+            // rest it passes the sound untouched, and a second fade there
+            // would fade what reaches the next one twice.
+            const remembers = effect == .formant or effect == .chorus or effect == .delay or effect == .reverb or
+                (effect == .vocoder and part.vocoder.awake);
+            if (switching and remembers) {
                 for (fx_left, fx_right, into_those_that_remember[0..frames]) |*l, *r, gain| {
                     l.* *= gain;
                     r.* *= gain;
@@ -7017,6 +7083,11 @@ pub const Engine = struct {
                 // stood first and only a voice could reach it.
                 .distortion => dist_mix = self.fx_run_distortion(part, snap, fx_left, fx_right, voice_on_the_bus or
                     @max(block_peak(fx_left), block_peak(fx_right)) > FX_NOTHING, quality_tier),
+                // The modulator's part of the block this stretch is (WP-451).
+                .vocoder => {
+                    part.vocoder.quiet_before = part.quiet_before;
+                    voc_mix = part.vocoder.run(&snap.values, fx_left, fx_right, if (self.modulator()) |m| m[self.stretch_pos..][0..fx_left.len] else null);
+                },
                 .formant => fmt_mix = self.fx_run_formant(part, snap, fx_left, fx_right),
                 .phaser => pha_mix = self.fx_run_phaser(part, snap, fx_left, fx_right),
                 .chorus => cho_mix = self.fx_run_chorus(part, snap, fx_left, fx_right),
@@ -7038,6 +7109,7 @@ pub const Engine = struct {
             cho_mix == 0.0 and part.chorus_resting and
             pha_mix == 0.0 and part.phaser_resting and
             fmt_mix == 0.0 and part.formant_resting and
+            voc_mix == 0.0 and !part.vocoder.awake and
             part.fx_switch == .none;
     }
 
@@ -7283,6 +7355,7 @@ pub const Engine = struct {
             part.chorus = chorus_mod.Chorus.init(.chorus);
             part.phaser = fx_phaser_mod.Phaser.init();
             part.formant = fx_formant_mod.Formant.init();
+            part.vocoder.halt();
             part.fx_distortion = .{};
             part.dly_glide = .{};
             part.rev_glide = .{};

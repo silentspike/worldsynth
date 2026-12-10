@@ -42,7 +42,18 @@ def unsaid(control: dict, before: dict[int, float], after: dict[int, float]) -> 
     return sorted(number for number, value in after.items() if number not in named and value != before.get(number, value))
 
 
-def walk(client, read=lambda: _engine_layer(0)) -> list[dict]:
+def engine_values(read=lambda: _engine_layer(0), tries: int = 4) -> dict[int, float]:
+    """What the engine holds. Reading changes nothing, so one that a busy machine left without an answer is asked again."""
+    for left in reversed(range(tries)):
+        try:
+            return read()
+        except (TimeoutError, OSError) as e:
+            if not left:
+                raise
+            print(f"the engine's values: {e}; once more", flush=True)
+
+
+def walk(client, read=engine_values) -> list[dict]:
     """Every control of the window once for each set of parameters it serves, with the click that shows it."""
     found: dict[tuple, dict] = {}
 

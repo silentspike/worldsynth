@@ -5,6 +5,7 @@
   3-Smoothness   an LFO that moves the cutoff leaves no steps in the sound
   4-RapidRetrig  notes struck in quick succession begin and end without a jump
   5-StepLFO      a step LFO on the cutoff sounds in its steps, in their order (#527)
+  6-Random       the smooth random wave goes from value to value, it does not step
 
 Three of these used to measure something else. The ADSR test took the
 spread of the samples of a saw for the steadiness of its sustain (it is
@@ -36,6 +37,24 @@ STEP_NOTE = 45  # A2, 110 Hz: harmonics far above the cutoff
 # Order: the rank correlation of the brightness of the steps with their values.
 STEP_PASS = {"eta2": 0.95, "rho": 0.97}
 STEP_TOP = {"eta2": 0.97, "rho": 0.99}
+
+# The smooth random wave of 6-Random: two new values a second on the cutoff,
+# eleven of them in the recording.
+RANDOM_WAVE = 7
+RANDOM_RATE_HZ = 2.0
+RANDOM_RECORD_S = 5.5
+RANDOM_RECORDING = "lfo_smooth_random"
+RANDOM_NAME = "6-Random"
+# The share of the variance of the brightness that a way on 3p^2 - 2p^3
+# between free values explains (`explained_by`). In a model of the saw under
+# a four-pole low pass it is over 99.9 % for this wave and at most 94 % for
+# the same values held in steps. A straight way reaches 99.5 %, so the three
+# shapes are also held against each other.
+RANDOM_PASS = 0.95
+RANDOM_TOP = 0.97
+# The full stroke of the LFO moves the brightness by 0.34 octaves there;
+# eleven even random values span less than this one time in 20,000.
+RANDOM_SWING_OCT = 0.1
 
 _RECORDING_MAP: dict[str, list[str]] = {}
 
@@ -276,6 +295,76 @@ def retrigger_judged(shapes: list[dict]) -> tuple[bool, str]:
     return ok, detail
 
 
+def explained_by(times: np.ndarray, track: np.ndarray, period_s: float, shape: str) -> tuple[float, np.ndarray]:
+    """The share of the variance of the brightness that one free value a
+    period explains, held through it ("hold", sample-and-hold) or reached
+    from the one before on 3p^2 - 2p^3 ("smooth") or straight ("linear"),
+    and those values. The phase of the LFO is not known: the best of 100
+    places is taken, for all shapes alike."""
+    spread = float(((track - track.mean()) ** 2).sum()) if track.size else 0.0
+    if spread <= 0.0:
+        return 0.0, np.zeros(0)
+    rows = np.arange(times.size)
+    best, values = -np.inf, np.zeros(0)
+    for phase in np.arange(0.0, period_s, period_s / 100):
+        pos = (times + phase) / period_s
+        k = np.floor(pos).astype(int)
+        p = pos - k
+        k -= k.min()
+        basis = np.zeros((times.size, int(k.max()) + 2))
+        if shape == "hold":
+            basis[rows, k] = 1.0
+        else:
+            w = p * p * (3.0 - 2.0 * p) if shape == "smooth" else p
+            basis[rows, k] += 1.0 - w
+            basis[rows, k + 1] += w
+        found = np.linalg.lstsq(basis, track, rcond=None)[0]
+        share = 1.0 - float(((track - basis @ found) ** 2).sum()) / spread
+        if share > best:
+            best, values = share, found
+    return best, values
+
+
+def explained_by_sine(times: np.ndarray, track: np.ndarray, up_to_hz: float) -> float:
+    """The share of the variance of the brightness that one sine explains,
+    its frequency (up to `up_to_hz`), phase and stroke free. A sine of half
+    the rate turns at the values and passes for a smooth way between them;
+    random values are no sine."""
+    spread = float(((track - track.mean()) ** 2).sum()) if track.size else 0.0
+    if spread <= 0.0:
+        return 0.0
+    # A tenth of the width of a line of this length.
+    step = 0.1 / float(times[-1] - times[0])
+    best = 0.0
+    for hz in np.arange(step, up_to_hz + step, step):
+        turn = 2.0 * np.pi * hz * times
+        basis = np.column_stack([np.ones(times.size), np.cos(turn), np.sin(turn)])
+        found = np.linalg.lstsq(basis, track, rcond=None)[0]
+        best = max(best, 1.0 - float(((track - basis @ found) ** 2).sum()) / spread)
+    return best
+
+
+def judge_random(signal: np.ndarray, sr: int, skip_s: float = 0.0) -> dict:
+    """6-Random on a recording: the brightness goes smoothly from one value
+    to the next; values held in steps or joined by lines, or a sine, explain it worse."""
+    x = np.asarray(signal, dtype=np.float64)[int(skip_s * sr):]
+    if x.size == 0 or float(np.abs(x).max()) < 1e-4:
+        return {"name": RANDOM_NAME, "gate": "quality", "objective_score": 0, "passed": False, "detail": "no sound"}
+    times, track = brightness_track(x, sr)
+    period = 1.0 / RANDOM_RATE_HZ
+    smooth, values = explained_by(times, track, period, "smooth")
+    held, _ = explained_by(times, track, period, "hold")
+    straight, _ = explained_by(times, track, period, "linear")
+    sine = explained_by_sine(times, track, 2.0 * RANDOM_RATE_HZ)
+    swing = float(track.max() - track.min()) if track.size else 0.0
+    ok = smooth >= RANDOM_PASS and smooth > max(held, straight, sine) and sine < RANDOM_PASS and swing >= RANDOM_SWING_OCT
+    return {"name": RANDOM_NAME, "gate": "quality", "objective_score": 10 if ok and smooth >= RANDOM_TOP else 9 if ok else 3,
+            "passed": ok,
+            "detail": f"smooth random at {RANDOM_RATE_HZ} Hz on the cutoff under a 110 Hz saw: a smooth way between "
+                      f"{len(values)} values explains {100 * smooth:.1f} % of the brightness (pass >= {100 * RANDOM_PASS:.0f} %), "
+                      f"held in steps {100 * held:.1f} %, joined by lines {100 * straight:.1f} %, a sine {100 * sine:.1f} %, brightness spans {swing:.2f} octaves"}
+
+
 def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]:
     """Run LFO/Envelope sub-tests."""
     fixture = adapter.fixture
@@ -313,7 +402,7 @@ def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict
 
     # ── 1: The envelope against what its controls describe ───────
     _RECORDING_MAP.clear()
-    print("\n  [1/5] Envelope against its controls...")
+    print("\n  [1/6] Envelope against its controls...")
     setup_basic(SINE)
     sp(28, 1.0)  # filter_bypass: the level alone
     attack, decay, sustain, release, held = 0.1, 0.2, 0.5, 0.3, 0.7
@@ -356,7 +445,7 @@ def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict
     # every time. With a sustain of 1.0 and the recordings started after the
     # note-ons, only two levels were compared, and an envelope that never
     # started again passed (#538, A13).
-    print("\n  [2/5] Retrigger: the envelope starts again...")
+    print("\n  [2/6] Retrigger: the envelope starts again...")
     setup_basic(SINE)
     sp(28, 1.0)  # filter_bypass: the level alone
     sp(fixture.get("env_attack", 40), 0.01)
@@ -389,7 +478,7 @@ def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict
     sp(fixture.get("env_release", 43), 0.3)
 
     # ── 3: An LFO that moves the cutoff leaves no steps ──────────
-    print("\n  [3/5] LFO on the cutoff under a held sine...")
+    print("\n  [3/6] LFO on the cutoff under a held sine...")
     setup_basic(SINE)
     sp(fixture.get("env_attack", 40), 0.01)
     sp(fixture.get("env_sustain", 42), 1.0)
@@ -415,7 +504,7 @@ def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict
                                f"at most {swept['worst']:.2f} times what the sine itself does"})
 
     # ── 4: Notes struck in quick succession begin and end without a jump ──
-    print("\n  [4/5] Rapid retrigger...")
+    print("\n  [4/6] Rapid retrigger...")
     setup_basic(SINE)
     sp(fixture.get("filter_cutoff", 31), 20000)
     sp(fixture.get("env_attack", 40), 0.001)
@@ -444,7 +533,7 @@ def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict
                                f"{100 * jump:.1f} % of the peak (a sine of this pitch alone: 3.4 %)"})
 
     # ── 5: A step LFO on the cutoff sounds in its steps (#527) ──
-    print(f"\n  [5/5] Step LFO on the cutoff, {len(STEP_LEVELS)} steps...")
+    print(f"\n  [5/6] Step LFO on the cutoff, {len(STEP_LEVELS)} steps...")
     _RECORDING_MAP[STEP_NAME] = [STEP_RECORDING]
     setup_basic(SAW)
     sp(fixture.get("env_attack", 40), 0.01)
@@ -469,6 +558,25 @@ def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict
     sp(52, 0.0)
     sp(50, 0)
     result = judge_steps(sig, sr, skip_s=0.0)
+    print(f"    {result['detail']} {'PASS' if result['passed'] else 'FAIL'}")
+    results.append(result)
+
+    # ── 6: The smooth random wave goes from value to value ──────
+    print(f"\n  [6/6] Smooth random LFO on the cutoff, {RANDOM_RATE_HZ} values a second...")
+    _RECORDING_MAP[RANDOM_NAME] = [RANDOM_RECORDING]
+    sp(50, RANDOM_WAVE)
+    sp(51, RANDOM_RATE_HZ)
+    sp(52, 1.0)
+    adapter.flush_ui()
+    # Its first period still starts at the value before the wave was chosen.
+    time.sleep(1.0 / RANDOM_RATE_HZ)
+    adapter.note_on(STEP_NOTE, 100)
+    time.sleep(0.3)
+    sig, sr = record_and_load(ws_send, RANDOM_RECORDING, RANDOM_RECORD_S)
+    adapter.note_off(STEP_NOTE)
+    sp(52, 0.0)
+    sp(50, 0)
+    result = judge_random(sig, sr)
     print(f"    {result['detail']} {'PASS' if result['passed'] else 'FAIL'}")
     results.append(result)
 
