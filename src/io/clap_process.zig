@@ -806,12 +806,25 @@ test "handle_event PARAM_VALUE: whatever a host sends, every parameter stays wit
         const s = param.spec(id);
         const number: u32 = @intFromEnum(id);
         const held = &engine.part_at(0).params_local.values[number];
-        // What is no number changes nothing.
+        // What is no number changes nothing, nor does a choice there is not.
+        const before = held.*;
         for ([_][2]f64{ .{ inf, s.max }, .{ std.math.nan(f64), s.max }, .{ -inf, s.min }, .{ std.math.nan(f64), s.min }, .{ 1e30, s.max }, .{ -1e30, s.min } }) |sent| {
             var event = make_param_event(0, number, sent[0]);
             handle_event(engine, &event.header);
-            try std.testing.expectEqual(sent[1], held.*);
+            try std.testing.expectEqual(if (param.is_choice(id)) before else sent[1], held.*);
         }
+    }
+    // A choice, an amount and a switch, each from a value of its own.
+    for ([_]struct { id: param.ParamID, from: f64, ask: f64, want: f64 }{
+        .{ .id = .layer_output, .from = 3.0, .ask = 99.0, .want = 3.0 },
+        .{ .id = .osc1_uni_count, .from = 5.0, .ask = 99.0, .want = 16.0 },
+        .{ .id = .layer_on, .from = 0.0, .ask = 127.0, .want = 1.0 },
+    }) |case| {
+        for ([_]f64{ case.from, case.ask }) |value| {
+            var event = make_param_event(0, @intFromEnum(case.id), value);
+            handle_event(engine, &event.header);
+        }
+        try std.testing.expectEqual(case.want, engine.part_at(0).params_local.values[@intFromEnum(case.id)]);
     }
 }
 

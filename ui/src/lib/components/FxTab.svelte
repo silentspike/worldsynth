@@ -193,7 +193,7 @@
   let delayDivision = $state(readDelayDivision());
   let distortionMode = $state(readDistortionMode());
   let vocoderMode = $state(readVocoderMode());
-  let vocoderFile = $state(vocoderInputStore.file);
+  let vocoderFile = $state(vocoderInputStore.path);
   let delayTimeL = $state(readDelayTimeL());
   let delayTimeR = $state(readDelayTimeR());
   follow(readReverbType, (v) => (reverbType = v));
@@ -364,6 +364,7 @@
                 aria-label="{slot.type} Bypass"
                 aria-pressed={!isBypassed(slot)}
                 data-testid="btn-fx-{slot.type.toLowerCase()}-bypass"
+                data-param-id={FX_MIX_PARAM[slot.type]} data-value="on" data-off={0}
                 onclick={() => toggleBypass(i)}
               >
                 {isBypassed(slot) ? 'OFF' : 'ON'}
@@ -394,10 +395,11 @@
                     class="fx-select"
                     aria-label="Reverb Type"
                     data-testid="select-fx-reverb-type"
+                    data-param-id={P.fx_reverb_type}
                     onchange={(e) => setReverbType(Number(e.currentTarget.value))}
                   >
                     {#each REVERB_TYPES as type}
-                      <option value={type.value} selected={reverbType === type.value}>{type.label}</option>
+                      <option data-value={type.value} value={type.value} selected={reverbType === type.value}>{type.label}</option>
                     {/each}
                   </select>
                 </div>
@@ -414,6 +416,7 @@
                         aria-label="Delay Mode {mode.label}"
                         aria-pressed={delayMode === mode.value}
                         data-testid="pill-fx-delay-mode-{mode.label.toLowerCase()}"
+                        data-param-id={P.fx_delay_mode} data-value={mode.value}
                         onclick={() => setDelayMode(mode.value)}
                       >{mode.label}</button>
                     {/each}
@@ -428,6 +431,7 @@
                       aria-label="Delay Link L/R"
                       aria-pressed={delayLink}
                       data-testid="pill-fx-delay-link"
+                      data-param-id={P.fx_delay_link} data-value={1} data-off={0} data-moves={P.fx_delay_time_r}
                       onclick={() => setDelayToggle('link')}
                     >LINK</button>
                     <button
@@ -436,6 +440,7 @@
                       aria-label="Delay Tempo Sync"
                       aria-pressed={delaySync}
                       data-testid="pill-fx-delay-sync"
+                      data-param-id={P.fx_delay_sync} data-value={1} data-off={0}
                       onclick={() => setDelayToggle('sync')}
                     >SYNC</button>
                   </div>
@@ -452,6 +457,7 @@
                         aria-label="Delay Character {character.label}"
                         aria-pressed={delayCharacter === character.value}
                         data-testid="pill-fx-delay-char-{character.label.toLowerCase()}"
+                        data-param-id={P.fx_delay_character} data-value={character.value}
                         onclick={() => setDelayCharacter(character.value)}
                       >{character.label}</button>
                     {/each}
@@ -466,6 +472,7 @@
                       aria-label="Delay Freeze"
                       aria-pressed={delayFreeze}
                       data-testid="pill-fx-delay-freeze"
+                      data-param-id={P.fx_delay_freeze} data-value={1} data-off={0}
                       onclick={() => setDelayToggle('freeze')}
                     >FRZ</button>
                     <button
@@ -474,6 +481,7 @@
                       aria-label="Delay Resonator"
                       aria-pressed={delayResonator}
                       data-testid="pill-fx-delay-resonator"
+                      data-param-id={P.fx_delay_resonator} data-value={1} data-off={0} data-moves={P.fx_delay_time_l}
                       onclick={() => setDelayToggle('resonator')}
                     >RES</button>
                   </div>
@@ -489,6 +497,7 @@
                           aria-label="Delay Division {division.label}"
                           aria-pressed={delayDivision === division.value}
                           data-testid="pill-fx-delay-div-{division.label}"
+                          data-param-id={P.fx_delay_note_div} data-value={division.value}
                           onclick={() => setDelayDivision(division.value)}
                         >{division.label}</button>
                       {/each}
@@ -547,10 +556,11 @@
                   class="fx-select"
                   aria-label="Vocoder Mode"
                   data-testid="select-fx-vocoder-mode"
+                  data-param-id={P.fx_vocoder_mode}
                   onchange={(e) => setVocoderMode(Number(e.currentTarget.value))}
                 >
                   {#each VOCODER_MODES as mode, index}
-                    <option value={index} selected={vocoderMode === index}>{mode}</option>
+                    <option data-value={index} value={index} selected={vocoderMode === index}>{mode}</option>
                   {/each}
                 </select>
                 <!-- What the vocoder hears: a WAV file the engine plays to it,
@@ -646,10 +656,11 @@
                     class="fx-select"
                     aria-label="Distortion Mode"
                     data-testid="select-fx-distortion-mode"
+                    data-param-id={P.fx_distortion_mode}
                     onchange={(e) => setDistortionMode(Number(e.currentTarget.value))}
                   >
                     {#each DISTORTION_MODES as mode, index}
-                      <option value={index} selected={distortionMode === index}>{mode}</option>
+                      <option data-value={index} value={index} selected={distortionMode === index}>{mode}</option>
                     {/each}
                   </select>
                 </div>

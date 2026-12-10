@@ -165,6 +165,9 @@ jobs:
           # A runner can come up without its package sources. apt-get update
           # may then only warn and return 0, so the installation decides
           # whether to try again.
+          # Some runners have no Ubuntu source at all, which no second attempt
+          # finds: they are given the official archive.
+          sudo python3 scripts/ubuntu-sources.py
           for try in 1 2 3; do
             sudo apt-get update || true
             if sudo apt-get install -y pkg-config libasound2-dev libjack-jackd2-dev libpipewire-0.3-dev \

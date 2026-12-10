@@ -453,6 +453,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="layout-overlay"
+    data-testid="surface-layout"
     bind:this={overlayEl}
     onpointerdown={handlePointerDown}
     onpointermove={handlePointerMove}
@@ -464,31 +465,31 @@
       <div class="layout-toolbar">
         <div class="toolbar-group">
           <label class="toolbar-label">X
-            <input type="number" class="toolbar-input" value={getToolbarValue('x')}
+            <input type="number" class="toolbar-input" data-testid="input-layout-x" value={getToolbarValue('x')}
               onchange={(e) => setToolbarPosition(e, 'x')} />
           </label>
           <label class="toolbar-label">Y
-            <input type="number" class="toolbar-input" value={getToolbarValue('y')}
+            <input type="number" class="toolbar-input" data-testid="input-layout-y" value={getToolbarValue('y')}
               onchange={(e) => setToolbarPosition(e, 'y')} />
           </label>
           <label class="toolbar-label">W
-            <input type="number" class="toolbar-input" value={getToolbarValue('w')}
+            <input type="number" class="toolbar-input" data-testid="input-layout-w" value={getToolbarValue('w')}
               onchange={(e) => setToolbarSize(e, 'w')} />
           </label>
           <label class="toolbar-label">H
-            <input type="number" class="toolbar-input" value={getToolbarValue('h')}
+            <input type="number" class="toolbar-input" data-testid="input-layout-h" value={getToolbarValue('h')}
               onchange={(e) => setToolbarSize(e, 'h')} />
           </label>
         </div>
 
         <div class="toolbar-colors">
-          <input type="color" class="color-dot" value={getColor('accent')} title="Akzentfarbe"
+          <input type="color" class="color-dot" data-testid="input-layout-color-accent" value={getColor('accent')} title="Akzentfarbe"
             onchange={(e) => setColor('accent', e)} />
-          <input type="color" class="color-dot" value={getColor('bg')} title="Hintergrundfarbe"
+          <input type="color" class="color-dot" data-testid="input-layout-color-bg" value={getColor('bg')} title="Hintergrundfarbe"
             onchange={(e) => setColor('bg', e)} />
-          <input type="color" class="color-dot" value={getColor('text')} title="Textfarbe"
+          <input type="color" class="color-dot" data-testid="input-layout-color-text" value={getColor('text')} title="Textfarbe"
             onchange={(e) => setColor('text', e)} />
-          <input type="color" class="color-dot" value={getColor('border')} title="Rahmenfarbe"
+          <input type="color" class="color-dot" data-testid="input-layout-color-border" value={getColor('border')} title="Rahmenfarbe"
             onchange={(e) => setColor('border', e)} />
         </div>
 
@@ -519,39 +520,39 @@
         left: {sr.rect.x}px; top: {sr.rect.y}px;
         width: {sr.rect.w}px; height: {sr.rect.h}px;
       ">
-        <div class="handle nw" onpointerdown={(e) => startResize('nw', sr.id, e)}></div>
-        <div class="handle ne" onpointerdown={(e) => startResize('ne', sr.id, e)}></div>
-        <div class="handle sw" onpointerdown={(e) => startResize('sw', sr.id, e)}></div>
-        <div class="handle se" onpointerdown={(e) => startResize('se', sr.id, e)}></div>
+        <div class="handle nw" data-testid="handle-layout-nw-{sr.id}" onpointerdown={(e) => startResize('nw', sr.id, e)}></div>
+        <div class="handle ne" data-testid="handle-layout-ne-{sr.id}" onpointerdown={(e) => startResize('ne', sr.id, e)}></div>
+        <div class="handle sw" data-testid="handle-layout-sw-{sr.id}" onpointerdown={(e) => startResize('sw', sr.id, e)}></div>
+        <div class="handle se" data-testid="handle-layout-se-{sr.id}" onpointerdown={(e) => startResize('se', sr.id, e)}></div>
       </div>
     {/each}
 
     <!-- Row drag handles -->
     {#each rowRects as row (row.id)}
-      <div class="row-handle" style="top: {row.y + row.h / 2 - 10}px"
+      <div class="row-handle" data-testid="handle-layout-row-{row.id}" style="top: {row.y + row.h / 2 - 10}px"
         onpointerdown={(e) => startRowReorder(row.id, e)}>≡</div>
     {/each}
 
     <!-- Row height dividers -->
     {#each rowRects.slice(0, -1) as row, i (row.id)}
-      <div class="row-divider" style="top: {row.y + row.h - 2}px"
+      <div class="row-divider" data-testid="handle-layout-height-{row.id}" style="top: {row.y + row.h - 2}px"
         onpointerdown={(e) => startRowHeight(row.id, e)}></div>
     {/each}
 
     <!-- Inline text editor -->
     {#if editingText}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="text-editor" style="left: {editingText.x}px; top: {editingText.y}px"
+      <div class="text-editor" data-testid="panel-layout-text" style="left: {editingText.x}px; top: {editingText.y}px"
         onpointerdown={(e) => e.stopPropagation()}>
-        <input type="text" class="text-input" bind:value={editingText.value}
+        <input type="text" class="text-input" data-testid="input-layout-text" bind:value={editingText.value}
           onblur={finishTextEdit}
           onkeydown={(e) => { if (e.key === 'Enter') finishTextEdit(); }} />
-        <select class="text-size" bind:value={editingText.fontSize}>
+        <select class="text-size" data-testid="select-layout-text-size" bind:value={editingText.fontSize}>
           {#each [10, 11, 12, 14, 16, 18, 20] as s}
             <option value={s}>{s}px</option>
           {/each}
         </select>
-        <button class="text-bold" class:active={editingText.bold}
+        <button class="text-bold" data-testid="btn-layout-text-bold" aria-label="Bold" aria-pressed={editingText.bold} class:active={editingText.bold}
           onclick={() => { if (editingText) editingText.bold = !editingText.bold; }}>B</button>
       </div>
     {/if}
