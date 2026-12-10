@@ -179,11 +179,12 @@ fn set_locks(eng: anytype, part: anytype, pattern: *const sequencer.Pattern, ste
     const values = &part.params_local.values;
     for (pattern.locks_of(step)) |lk| {
         if (!lockable(lk.param) or ps.lock_count >= MAX_ACTIVE_LOCKS) continue;
+        const value = param.within_range(lk.param, lk.value) orelse continue;
         const i = ps.lock_count;
         ps.lock_ids[i] = lk.param;
         ps.lock_base[i] = values[lk.param];
-        ps.lock_vals[i] = lk.value;
-        values[lk.param] = lk.value;
+        ps.lock_vals[i] = value;
+        values[lk.param] = value;
         ps.lock_count += 1;
         jumped(ps, lk.param);
     }

@@ -3,6 +3,7 @@ const rt = @import("../io/rt.zig");
 const param = @import("param.zig");
 const optimal_transport = @import("optimal_transport.zig");
 const wavetable = @import("../dsp/engines/wavetable.zig");
+const genome = @import("genome.zig");
 
 // ── The user's own wavetable (WP-497) ───────────────────────────────
 // The key frames of the user's wavetable are parameters (param.WT_USER_BASE:
@@ -53,6 +54,45 @@ pub const Source = struct {
     }
 };
 
+/// The peak of the factory wavetable's frames: a genome's key frames are
+/// held at it. The user's wavetable keeps the levels its preset gave its
+/// key frames.
+pub const FRAME_PEAK: f32 = 1.0;
+
+/// What the audio thread asks a table of: the user's key frames, or the
+/// genes of a genome. The genes go over as they are, so that the key frames
+/// (a logarithm, an exponential and a power for each of 128 partials) are
+/// worked out by the worker and not in the audio thread.
+pub const Request = union(enum) {
+    keys: Source,
+    genes: genome.Genes,
+
+    fn equals(self: *const Request, other: *const Request) bool {
+        if (std.meta.activeTag(self.*) != std.meta.activeTag(other.*)) return false;
+        return switch (self.*) {
+            .keys => |*keys| keys.equals(&other.keys),
+            .genes => |*genes| std.meta.eql(genes.*, other.genes),
+        };
+    }
+};
+
+/// Each key frame scaled so that its wave peaks at `peak` (a silent frame
+/// stays silent). Not for the audio thread: one inverse FFT a frame.
+pub fn normalizePeaks(keys: []optimal_transport.Partials, peak: f32) void {
+    var wave: [optimal_transport.FRAME_SIZE]f32 = undefined;
+    for (keys) |*key| {
+        key.frame(&wave);
+        var highest: f32 = 0.0;
+        for (wave) |x| highest = @max(highest, @abs(x));
+        if (!(highest > 0.0)) continue;
+        const scale = peak / highest;
+        for (&key.re, &key.im) |*re, *im| {
+            re.* *= scale;
+            im.* *= scale;
+        }
+    }
+}
+
 pub const UserWavetable = struct {
     const Self = @This();
 
@@ -60,7 +100,9 @@ pub const UserWavetable = struct {
     /// Which of the two was built last.
     latest: u8 = 1,
     built: bool = false,
-    built_from: Source = .{},
+    built_from: Request = .{ .keys = .{} },
+    /// The count of the request the published table answers.
+    built_for: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     /// The table to read, for the audio thread. Null until one is built.
     published: std.atomic.Value(?*const wavetable.WavetableEngine) = std.atomic.Value(?*const wavetable.WavetableEngine).init(null),
     /// Written by the audio thread: the table it reads, the one it still
@@ -69,7 +111,7 @@ pub const UserWavetable = struct {
     reading_before: std.atomic.Value(?*const wavetable.WavetableEngine) = std.atomic.Value(?*const wavetable.WavetableEngine).init(null),
     blocks: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     /// What the audio thread last asked for; odd while it is being written.
-    request: Source = .{},
+    request: Request = .{ .keys = .{} },
     request_seq: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
 
     worker_thread: ?std.Thread = null,
@@ -79,8 +121,15 @@ pub const UserWavetable = struct {
     /// lock and no system call: a copy between two steps of a count.
     pub fn ask(self: *Self, source: *const Source) void {
         _ = self.request_seq.fetchAdd(1, .acq_rel);
-        self.request = source.*;
+        self.request = .{ .keys = source.* };
         _ = self.request_seq.fetchAdd(1, .release);
+    }
+
+    /// As `ask`, for a table of a genome. Returns the count of the request.
+    pub fn askGenes(self: *Self, genes: *const genome.Genes) u32 {
+        _ = self.request_seq.fetchAdd(1, .acq_rel);
+        self.request = .{ .genes = genes.* };
+        return self.request_seq.fetchAdd(1, .release) +% 1;
     }
 
     /// The audio thread, each block: the table it reads and the one it still
@@ -94,8 +143,17 @@ pub const UserWavetable = struct {
         _ = self.blocks.fetchAdd(1, .monotonic);
     }
 
+    /// The published table, if it answers the request of count `since` or a
+    /// later one. The count is read first: the table published before it was
+    /// stored is then at least as new.
+    pub fn publishedSince(self: *const Self, since: u32) ?*const wavetable.WavetableEngine {
+        const age: i32 = @bitCast(self.built_for.load(.acquire) -% since);
+        if (age < 0) return null;
+        return self.published.load(.acquire);
+    }
+
     /// What was asked for last, if it could be read whole.
-    fn asked(self: *Self) ?Source {
+    fn asked(self: *Self) ?struct { Request, u32 } {
         const before = self.request_seq.load(.acquire);
         if (before == 0 or before % 2 == 1) return null;
         const copy = self.request;
@@ -103,19 +161,23 @@ pub const UserWavetable = struct {
         // it, as it could past a plain acquire load, and a torn copy would
         // pass for whole (#537).
         if (self.request_seq.fetchAdd(0, .acq_rel) != before) return null;
-        return copy;
+        return .{ copy, before };
     }
 
     /// Build a table if the key frames are not the ones the last was built
     /// from, and publish it. Not for the audio thread. Returns whether it built.
     pub fn build_if_changed(self: *Self, snap: *const param.ParamSnapshot) bool {
-        const source = Source.from(snap);
-        return self.build(&source);
+        return self.build(&.{ .keys = Source.from(snap) });
     }
 
-    fn build(self: *Self, wanted: *const Source) bool {
-        const source = wanted.*;
-        if (self.built and source.equals(&self.built_from)) return false;
+    /// Build the table of this request if the last was not built from the
+    /// same, and publish it. Not for the audio thread.
+    pub fn build(self: *Self, wanted: *const Request) bool {
+        if (self.built and wanted.equals(&self.built_from)) return false;
+        const source = switch (wanted.*) {
+            .keys => |keys| keys,
+            .genes => |*genes| genome.keyFrames(genes),
+        };
         const index: u8 = 1 - self.latest;
         if (self.tables[index] == null) {
             // Pages from the system: zero, and resident only where frames are written.
@@ -130,9 +192,12 @@ pub const UserWavetable = struct {
             @memcpy(series[1 .. HARMONICS + 1], &source.harmonics[key]);
             keys[key] = optimal_transport.Partials.of_sine_series(&series);
         }
+        // Partials that all stand loud make a wave twenty times higher than
+        // a saw, clipped at the output.
+        if (wanted.* == .genes) normalizePeaks(keys[0..source.count], FRAME_PEAK);
         optimal_transport.fill_wavetable(table, keys[0..source.count]);
         self.latest = index;
-        self.built_from = source;
+        self.built_from = wanted.*;
         self.built = true;
         self.published.store(table, .release);
         return true;
@@ -174,10 +239,12 @@ pub const UserWavetable = struct {
     fn worker_loop(self: *Self) void {
         while (!self.worker_stop.load(.acquire)) {
             std.Thread.sleep(10 * std.time.ns_per_ms);
-            const source = self.asked() orelse continue;
-            if (self.built and source.equals(&self.built_from)) continue;
-            if (!self.spare_is_free()) continue;
-            _ = self.build(&source);
+            const request, const count = self.asked() orelse continue;
+            if (!self.built or !request.equals(&self.built_from)) {
+                if (!self.spare_is_free()) continue;
+                if (!self.build(&request)) continue;
+            }
+            self.built_for.store(count, .release);
         }
     }
 };

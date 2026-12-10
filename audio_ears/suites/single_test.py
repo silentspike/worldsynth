@@ -53,10 +53,8 @@ def _setup(adapter, osc=0, ftype=0, cutoff=1000, reso=0.0, drive=0.0,
     adapter.set_param(37, 0.0)       # osc3_ring
     adapter.set_param(146, 0.0)      # osc2_xmod_mode
     adapter.set_param(147, 0.0)      # osc2_xmod_amount
-    adapter.set_param(148, 0.0)      # osc2_xmod_source
     adapter.set_param(149, 0.0)      # osc3_xmod_mode
     adapter.set_param(150, 0.0)      # osc3_xmod_amount
-    adapter.set_param(151, 0.0)      # osc3_xmod_source
     adapter.set_param(140, 0.0)      # osc1_warp1_mode
     adapter.set_param(141, 0.0)      # osc1_warp1_amount
     adapter.set_param(142, 0.0)      # osc2_warp1_mode
