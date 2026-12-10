@@ -22,6 +22,7 @@ const destroy_test_engine = test_support.destroy_test_engine;
 const generate_blocks = test_support.generate_blocks;
 const render_test_note = test_support.render_test_note;
 const render_bus = test_support.render_bus;
+const rms_of = test_support.rms_of;
 const rms_db = test_support.rms_db;
 const signal_diff_rms = test_support.signal_diff_rms;
 
@@ -1213,7 +1214,9 @@ fn off_by(a: []const f32, b: []const f32) f64 {
 test "filter: the key tracking moves the cutoff k octaves an octave of the keys, in every filter" {
     // A key with tracking sounds as the same key without, the cutoff set so
     // many octaves away: nearer to it than that cutoff 3 cents off does.
+    // From 1000 Hz the cutoffs are 125 Hz to 16 kHz: none is held at an end.
     var largest: f64 = 0.0;
+    var least: f64 = 1.0;
     var held = true;
     for (0..8) |kind| for ([_]bool{ false, true }) |envelope| for ([_]f64{ 0.25, 0.5, 0.75, 1.0 }) |k| {
         // C1 to C8; the voice's own filter at two of them.
@@ -1230,13 +1233,17 @@ test "filter: the key tracking moves the cutoff k octaves an octave of the keys,
             const off = off_by(&set, &tracked);
             const three_cents = off_by(&set, &beside);
             largest = @max(largest, off / three_cents);
-            if (!(three_cents > 0.0 and off < three_cents)) {
+            least = @min(least, three_cents);
+            // 3 cents are heard by the measure: over what single precision
+            // leaves of a sound (1e-5, 100 dB down), which is there itself.
+            const sounds = rms_of(&tracked) > 0.001 and rms_of(&set) > 0.001;
+            if (!(sounds and three_cents > 1e-5 and off < three_cents)) {
                 held = false;
                 std.debug.print("\n  filter {d}, envelope {}, tracking {d}, key {d}: {d:.6} off, 3 cents are {d:.6}\n", .{ kind, envelope, k, note, off, three_cents });
             }
         }
     };
-    std.debug.print("\n  key tracking: at most {d:.3} of what 3 cents make\n", .{largest});
+    std.debug.print("\n  key tracking: at most {d:.3} of what 3 cents make, and those at least {d:.6} of the sound\n", .{ largest, least });
     try std.testing.expect(held);
 }
 
