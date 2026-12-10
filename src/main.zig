@@ -6,9 +6,7 @@ pub const engine = struct {
     pub const handoff = @import("engine/handoff.zig");
     pub const sample_paths = @import("engine/sample_paths.zig");
     pub const state_tail = @import("engine/state_tail.zig");
-    pub const tables_adaa = @import("engine/tables_adaa.zig");
     pub const tables_approx = @import("engine/tables_approx.zig");
-    pub const tables_simd = @import("engine/tables_simd.zig");
     pub const param = @import("engine/param.zig");
     pub const param_smooth = @import("engine/param_smooth.zig");
     pub const undo = @import("engine/undo.zig");
@@ -24,8 +22,6 @@ pub const engine = struct {
     pub const osc_scope = @import("engine/osc_scope.zig");
     pub const grain_scope = @import("engine/grain_scope.zig");
     pub const preset_migration = @import("engine/preset_migration.zig");
-    pub const timbral = @import("engine/timbral.zig");
-    pub const timbral_embedding = @import("engine/timbral_embedding.zig");
     pub const scenes = @import("engine/scenes.zig");
     pub const morph_space = @import("engine/morph_space.zig");
     pub const randomize = @import("engine/randomize.zig");
@@ -66,7 +62,6 @@ pub const dsp = struct {
         pub const wavetable = @import("dsp/engines/wavetable.zig");
         pub const granular = @import("dsp/engines/granular.zig");
         pub const phase_distortion = @import("dsp/engines/phase_distortion.zig");
-        pub const genetic = @import("dsp/engines/genetic.zig");
         pub const engine_interface = @import("dsp/engines/engine_interface.zig");
     };
     pub const effects = struct {
@@ -2388,9 +2383,7 @@ pub fn main() void {
 
 test {
     _ = engine.tables;
-    _ = engine.tables_adaa;
     _ = engine.tables_approx;
-    _ = engine.tables_simd;
     _ = engine.param;
     _ = engine.param_smooth;
     _ = engine.undo;
@@ -2404,8 +2397,6 @@ test {
     _ = engine.wavetable_builder;
     _ = engine.mod_recorder;
     _ = engine.preset_migration;
-    _ = engine.timbral;
-    _ = engine.timbral_embedding;
     _ = engine.scenes;
     _ = engine.grain_scope;
     _ = engine.morph_space;
@@ -2453,7 +2444,6 @@ test {
     _ = dsp.engines.wavetable;
     _ = dsp.engines.granular;
     _ = dsp.engines.phase_distortion;
-    _ = dsp.engines.genetic;
     _ = dsp.engines.engine_interface;
     _ = dsp.effects.eq;
     _ = dsp.effects.reverb_fdn;
