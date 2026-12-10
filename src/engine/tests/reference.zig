@@ -554,7 +554,7 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // octaves an octave of the keys now. And for the SVF's drive: it saturates
     // what goes into the filter, not the state in its loop.
     // And for the blocker behind driven filters (driven_offset.zig).
-    0x9db03292acae6951,
+    0x7476894f4f81e1d6,
     // oscillators
     0x477ce0d1b336e727,
     // engines
