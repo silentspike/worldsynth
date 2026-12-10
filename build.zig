@@ -142,31 +142,10 @@ pub fn build(b: *std.Build) void {
 
     // ── Tests ──────────────────────────────────────────────────────
     // Full test module (all modules, needs system libs — slow build ~4min)
-    const test_mod = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    test_mod.addOptions("build_options", options);
-    addSha256Object(b, target, test_mod);
-    if (enable_jack or enable_pipewire or enable_alsa or enable_neural or enable_cuda or enable_tensorrt or enable_webkit) {
-        test_mod.link_libc = true;
-    }
-    if (enable_jack) test_mod.linkSystemLibrary("jack", .{});
-    if (enable_pipewire) test_mod.linkSystemLibrary("pipewire-0.3", .{});
-    if (enable_alsa) test_mod.linkSystemLibrary("asound", .{});
-    if (enable_webkit) {
-        test_mod.linkSystemLibrary("webkit2gtk-4.1", .{});
-        test_mod.linkSystemLibrary("glib-2.0", .{});
-        test_mod.linkSystemLibrary("gobject-2.0", .{});
-        test_mod.linkSystemLibrary("gio-2.0", .{});
-        // The plugin's own window in the host's (x11_embed.Container, #524).
-        test_mod.linkSystemLibrary("X11", .{});
-    }
-    if (enable_websocket) {
-        const ws_dep_test = b.dependency("websocket", .{ .target = target, .optimize = optimize });
-        test_mod.addImport("websocket", ws_dep_test.module("websocket"));
-    }
+    // The product's own module once more: a list of libraries of its own fell
+    // behind the product's, and the tests linked only where webkit2gtk's
+    // pkg-config file brought the missing ones along.
+    const test_mod = rootModule(b, target, optimize, options, flags);
 
     // Fast DSP-only test module: NO system libs, NO libc, NO LLVM.
     // Uses self-hosted x86_64 backend → compiles in ~15s instead of ~4min.
@@ -232,10 +211,7 @@ pub fn build(b: *std.Build) void {
     user_message_test_mod.addOptions("build_options", options);
     if (enable_webkit) {
         user_message_test_mod.link_libc = true;
-        user_message_test_mod.linkSystemLibrary("webkit2gtk-4.1", .{});
-        user_message_test_mod.linkSystemLibrary("glib-2.0", .{});
-        user_message_test_mod.linkSystemLibrary("gobject-2.0", .{});
-        user_message_test_mod.linkSystemLibrary("gio-2.0", .{});
+        linkWebkit(user_message_test_mod);
     }
 
     const user_message_tests = b.addTest(.{
@@ -397,26 +373,29 @@ fn rootModuleAt(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarge
     if (f.neural) {
         m.linkSystemLibrary("onnxruntime", .{});
     }
-    if (f.webkit) {
-        m.linkSystemLibrary("webkit2gtk-4.1", .{});
-        m.linkSystemLibrary("glib-2.0", .{});
-        m.linkSystemLibrary("gobject-2.0", .{});
-        m.linkSystemLibrary("gio-2.0", .{});
-        // src/io/gtk_window.zig calls these itself (extern "gtk-3",
-        // "cairo", "javascriptcoregtk-4.1"). Named here, the link does not
-        // depend on webkit2gtk's pkg-config file bringing them along: a
-        // machine with the runtime libraries only (no -dev packages, no .pc
-        // files) links as well.
-        m.linkSystemLibrary("gtk-3", .{});
-        m.linkSystemLibrary("cairo", .{});
-        m.linkSystemLibrary("javascriptcoregtk-4.1", .{});
-        // The plugin's window hangs into the host's X11 window (x11_embed.zig, #524).
-        m.linkSystemLibrary("gdk-3", .{});
-        m.linkSystemLibrary("X11", .{});
-    }
+    if (f.webkit) linkWebkit(m);
     if (f.websocket) {
         const ws_dep = b.dependency("websocket", .{ .target = target, .optimize = optimize });
         m.addImport("websocket", ws_dep.module("websocket"));
     }
     return m;
+}
+
+/// What the window of the standalone and that of the plugin need.
+fn linkWebkit(m: *std.Build.Module) void {
+    m.linkSystemLibrary("webkit2gtk-4.1", .{});
+    m.linkSystemLibrary("glib-2.0", .{});
+    m.linkSystemLibrary("gobject-2.0", .{});
+    m.linkSystemLibrary("gio-2.0", .{});
+    // src/io/gtk_window.zig calls these itself (extern "gtk-3",
+    // "cairo", "javascriptcoregtk-4.1"). Named here, the link does not
+    // depend on webkit2gtk's pkg-config file bringing them along: a
+    // machine with the runtime libraries only (no -dev packages, no .pc
+    // files) links as well.
+    m.linkSystemLibrary("gtk-3", .{});
+    m.linkSystemLibrary("cairo", .{});
+    m.linkSystemLibrary("javascriptcoregtk-4.1", .{});
+    // The plugin's window hangs into the host's X11 window (x11_embed.zig, #524).
+    m.linkSystemLibrary("gdk-3", .{});
+    m.linkSystemLibrary("X11", .{});
 }

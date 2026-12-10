@@ -165,6 +165,9 @@ jobs:
           # A runner can come up without its package sources. apt-get update
           # may then only warn and return 0, so the installation decides
           # whether to try again.
+          # Some runners have no Ubuntu source at all, which no second attempt
+          # finds: they are given the official archive.
+          sudo python3 scripts/ubuntu-sources.py
           for try in 1 2 3; do
             sudo apt-get update || true
             if sudo apt-get install -y pkg-config libasound2-dev libjack-jackd2-dev libpipewire-0.3-dev \
@@ -234,17 +237,30 @@ jobs:
       # The reference runs compare their numbers only in a debug build (with
       # optimisation the compiler orders the arithmetic of the DSP as it sees
       # fit). The tests above are ReleaseSafe, where the comparison is not
-      # made: a change of the sound went green (#538, B2). A debug binary of
-      # that one test, and proof that it ran.
+      # made: a change of the sound went green. That one test out of a
+      # debug binary, and proof that it ran. The binary is whole: the
+      # step after this one reads the audio thread's calls out of it.
       - name: Reference runs (debug, sample for sample)
         timeout-minutes: 30
         run: |
-          zig build compile-tests -Doptimize=Debug -Dcpu=native -Dtest-filter="eight runs through the engine"
-          # Filtered again when run: the summary then counts that one test
+          zig build compile-tests -Doptimize=Debug -Dcpu=native
+          # Filtered when run: the summary then counts that one test
           # ("1 passed; 0 skipped; 0 failed; N filtered out"); unfiltered the
           # runner says only "All N tests passed."
           ./zig-out/bin/test --test-filter="eight runs through the engine" 2>&1 | tee reference.log
           grep -q "1 passed; 0 skipped; 0 failed" reference.log
+
+      # No way from the audio thread to a lock, a system call, a spin loop or
+      # what is marked as off the audio thread. The program as well: the
+      # callbacks JACK, PipeWire and ALSA call are in no test. Into a folder
+      # of its own, the steps below use the binaries in zig-out. The self-test
+      # first: the check finds what it looks for.
+      - name: What the audio thread can reach
+        timeout-minutes: 15
+        run: |
+          python3 scripts/check-audio-thread.py --self-test
+          zig build -Doptimize=Debug -Dcpu=native --prefix zig-out-debug
+          python3 scripts/check-audio-thread.py zig-out/bin/test zig-out-debug/bin/worldsynth
 
       # Compiled without a time limit and without leave to fail: until WP-499
       # a test that did not compile went by as one that timed out.

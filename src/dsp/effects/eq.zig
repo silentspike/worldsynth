@@ -175,7 +175,7 @@ const LINE: u32 = 128;
 comptime {
     if (PRIME + 1 > LINE or LATENCY >= LINE) @compileError("eq line too short");
 }
-const Moving = glide_mod.Line(CONTROL_PERIOD);
+const Moving = glide_mod.Line(f64, CONTROL_PERIOD);
 
 /// One of the two polynomials of a matched bell, from its squared
 /// magnitude: p(z) = first + middle z⁻¹ + last z⁻², scaled to p(1) = 1.
