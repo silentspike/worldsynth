@@ -244,7 +244,7 @@
       <button class="preset-btn" data-testid="btn-header-presets" aria-label="Open preset browser" aria-pressed={showPresets} onclick={() => showPresets = !showPresets}>
         <span class="preset-label">PRESETS</span>
         <!-- The preset the sound came from; a dot when it was changed since (#540). -->
-        <span class="preset-active" data-testid="label-preset-current" data-test-text>{presetStore.current.name}{presetStore.isDirty ? ' \u2022' : ''}</span>
+        <span class="preset-active" data-testid="label-preset-current" data-test-text title={presetStore.current.name}><span class="preset-name">{presetStore.current.name}</span><span class="preset-dot">{presetStore.isDirty ? ' \u2022' : ''}</span></span>
       </button>
       <button class="view-btn" data-testid="btn-header-init" aria-label="Initialize preset" onclick={initPatch}>INIT</button>
       <button class="view-btn" data-testid="btn-header-undo" aria-label="Undo" aria-disabled={!undoStore.canUndo} title={undoStore.canUndo ? `Undo ${describeStep(undoStore.nextUndo)} (${undoStore.undoCount} steps, Ctrl+Z)` : 'Nothing to undo'} onclick={() => undoStore.undo()} disabled={!undoStore.canUndo}>&larr;</button>
@@ -732,20 +732,39 @@
     font-size: 0.625rem;
     font-weight: 700;
     letter-spacing: 0.1em;
-    padding: 3px 10px;
+    padding: 2px 10px;
+    line-height: 13px;
     cursor: pointer;
     transition: all 0.15s ease;
     display: flex;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    align-items: flex-start;
   }
 
   .preset-label {
     color: var(--text-dim);
   }
 
+  /* One line of one width under its label, whatever the name: the dot of a
+     changed preset broke it in two and moved the whole bar. A long name is
+     shortened, the dot behind it never. */
   .preset-active {
     color: var(--color-master);
+    display: flex;
+    width: 98px; /* 14 letters: what the bar has left at 1600 */
+    text-align: left;
+  }
+
+  .preset-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .preset-dot {
+    flex: none;
+    white-space: pre;
   }
 
   .preset-btn:hover {
@@ -993,7 +1012,7 @@
     align-items: center;
     gap: 4px;
     margin-left: auto;
-    min-width: 0;
+    flex-shrink: 0;
   }
 
   /* ══════════════════════════════════════════════════════════════════

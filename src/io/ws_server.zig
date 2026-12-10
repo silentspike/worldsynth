@@ -3210,6 +3210,7 @@ test "a window that connects while a file plays is told its name, and every wind
     defer first.close();
     var first_conn = testConn(first.ours);
     try std.testing.expect(app.addClient(&first_conn));
+    app.clientAnswered(&first_conn);
     const got = try allocator.alloc(u8, 1 << 18);
     defer allocator.free(got);
     const reply = try allocator.alloc(u8, RESP_BUF_SIZE);
@@ -3228,6 +3229,7 @@ test "a window that connects while a file plays is told its name, and every wind
     defer second.close();
     var second_conn = testConn(second.ours);
     try std.testing.expect(app.addClient(&second_conn));
+    app.clientAnswered(&second_conn);
     _ = app.processCommandFrom(&second_conn, "{\"cmd\":\"sync_params\"}", reply);
     const told = came(second.peer, got);
     try std.testing.expect(std.mem.indexOf(u8, told, playing) != null);
