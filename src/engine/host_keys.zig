@@ -165,7 +165,8 @@ fn choke_named(eng: *Engine, name: Name) void {
     for (&eng.voice_pool.hot, &eng.voice_pool.cold) |*hot, *cold| {
         for (0..voice.CHUNK_SIZE) |s| {
             if (!hot.active[s] or !cold.is_named(s, null, name.id, name.channel)) continue;
-            if (eng.parts[cold.layer[s]].chord_asked[cold.note[s] & 0x7F] == 0) hot.env_stage[s] = .choke;
+            const part = &eng.parts[cold.layer[s]];
+            if (part.chord_asked[cold.note[s] & 0x7F] == 0) hot.env_stage[s] = .choke;
         }
     }
 }
