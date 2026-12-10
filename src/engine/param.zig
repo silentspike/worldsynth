@@ -996,6 +996,13 @@ pub const MOD_REC_KNOTS: usize = 66;
 pub const WT_USER_BASE: usize = 700;
 pub const WT_USER_KEYS: usize = 4;
 pub const WT_USER_HARMONICS: usize = 32;
+/// The genome of the genetic oscillator (engine/genome.zig): 32
+/// partials (-1 to 1, a signed sine series as WT_USER's), then the control
+/// genes tilt, odd_even (-1 to 1), formant, peak (0 to 1) and motion (-1 to
+/// 1), at GENOME_BASE to GENOME_BASE + GENOME_COUNT - 1.
+pub const GENOME_BASE: usize = 830;
+pub const GENOME_PARTIALS: usize = 32;
+pub const GENOME_COUNT: usize = GENOME_PARTIALS + 5;
 
 /// A parameter added later whose default is not what a sound from before
 /// it played. A state or preset that does not hold it loads it at
@@ -1019,6 +1026,7 @@ pub const RAW_STATE_RANGES = [_][2]u16{
     .{ LFO_DRAW_BASE, LFO_DRAW_COUNT },
     .{ WT_USER_BASE, WT_USER_KEYS * WT_USER_HARMONICS },
     .{ MOD_REC_BASE, 3 * MOD_REC_KNOTS },
+    .{ GENOME_BASE, GENOME_COUNT },
 };
 
 // Canonical raw osc_engine values.
@@ -1061,6 +1069,12 @@ pub const ParamSnapshot = struct {
         // The user wavetable: key 0 a sine, key 1 a saw of eight harmonics.
         snap.values[WT_USER_BASE] = 1.0;
         for (0..8) |n| snap.values[WT_USER_BASE + WT_USER_HARMONICS + n] = 1.0 / @as(f64, @floatFromInt(n + 1));
+        // The genome: every partial at 1/n, slightly hollow, a hump
+        // of +9 dB near the sixth partial; no tilt, no motion.
+        for (0..GENOME_PARTIALS) |n| snap.values[GENOME_BASE + n] = 1.0 / @as(f64, @floatFromInt(n + 1));
+        snap.values[GENOME_BASE + GENOME_PARTIALS + 1] = -0.3;
+        snap.values[GENOME_BASE + GENOME_PARTIALS + 2] = 0.5;
+        snap.values[GENOME_BASE + GENOME_PARTIALS + 3] = 0.5;
         return snap;
     }
 };

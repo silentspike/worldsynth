@@ -101,6 +101,24 @@ on every run. The limits (`check.Limits`): true peak at most -1 dBTP,
 integrated loudness of the phrase between -26 and -10 LUFS, DC at most 0.01,
 the take rung out to -60 dBFS by its end (a warning).
 
+## Genomes
+
+The genetic engine (oscillator engine 15) plays a genome: 32 partial genes
+(a signed sine series, -1 to 1) and five control genes (tilt, odd/even,
+formant, peak, motion), the raw block `genome` of a layer (parameters 830 to
+866). The genome becomes four key frames and a table built beside the audio
+thread, as the user's wavetable is; a genome that changes under a note is
+blended in over 10 ms, so a genetic voice costs what a wavetable voice costs.
+Layers on the default genome share one table; a layer with a genome of its
+own has two of 20 MB, built one after the other.
+Each key frame peaks at 1.0, as the factory wavetable's frames do: the genes
+shape the spectrum, not the level (32 equal partials would otherwise peak
+twenty times higher than a saw and clip at the output).
+The genes are saved with a preset; the window's breeder does not vary them.
+
+The offline renderer builds the tables before the first block, so a take of
+a genetic preset plays its genome from the first sample.
+
 ## Release by measurement
 
 A factory preset is let through by measurement, not by ear. `bank_gate.py

@@ -296,6 +296,39 @@ test "presets: without the output stage a take is what the plugin hands its host
     try testing.expect(peaks[1] > 1.0);
 }
 
+test "presets: a genetic preset plays its genome from the first block of the take" {
+    // The take ran faster than time, and the engine's workers built the
+    // tables beside it: its first notes played the table that stood before
+    // (in a test, with no worker, all of it). The renderer builds them first.
+    var layers: [param.LAYER_COUNT][param.PARAM_COUNT]f64 = undefined;
+    for (&layers, 0..) |*l, i| l.* = param.ParamSnapshot.init_defaults_of(i).values;
+    layers[0][@intFromEnum(param.ParamID.osc1_engine)] = @floatFromInt(param.OSC_ENGINE_GENETIC);
+    // The genome a lone third partial; the default one leads with the fundamental.
+    for (0..param.GENOME_COUNT) |k| layers[0][param.GENOME_BASE + k] = 0.0;
+    layers[0][param.GENOME_BASE + 2] = 0.5;
+    layers[0][param.GENOME_BASE + param.GENOME_PARTIALS + 2] = 0.5;
+    var src = format.Source{ .layers = undefined, .scenes = .{.{null} ** format.SCENES} ** param.LAYER_COUNT, .tail = &.{}, .meta = .{ .name = "Third" } };
+    for (&src.layers, &layers) |*to, *l| to.* = l;
+    const text = try format.writeAlloc(testing.allocator, &src);
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, "\"genome\": [") != null);
+    var report = format.Report{};
+    const doc = try format.parse(testing.allocator, text, &report);
+    defer doc.deinit();
+    try testing.expectEqual(@as(usize, 0), report.count);
+
+    var take = try render.render(testing.allocator, doc, render.scoreOf(.note));
+    defer take.deinit(testing.allocator);
+    // The first 100 ms of the note (C3, on at 0.1 s).
+    const window = take.left[@intFromFloat(0.12 * 44100.0)..][0..4410];
+    const f0 = 440.0 * std.math.pow(f64, 2.0, (48.0 - 69.0) / 12.0);
+    const first = support.sine_level(window, f0);
+    const third = support.sine_level(window, 3.0 * f0);
+    std.debug.print("\ngenetic preset, first 100 ms: third partial {d:.4}, fundamental {d:.5}\n", .{ third, first });
+    try testing.expect(third > 0.005);
+    try testing.expect(first < 0.05 * third);
+}
+
 /// The frequency of a take from its rising zero crossings, each placed
 /// between its two samples (as tests/tuning.zig measures).
 fn measuredHz(samples: []const f32, rate: f64) f64 {
