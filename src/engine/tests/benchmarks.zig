@@ -823,7 +823,9 @@ test "benchmark: engine.process, 16 voices with oscillator 2 synced to oscillato
         eng.param_state.set_param(.osc2_engine, wave); // 1 saw, 3 triangle
         eng.param_state.set_param(.osc2_level, 0.6);
         eng.param_state.set_param(.osc2_sync, 1.0);
-        eng.param_state.set_param(.osc2_detune, 700.0);
+        // Eleven semitones over the master.
+        eng.param_state.set_param(.osc2_octave, 1.0);
+        eng.param_state.set_param(.osc2_detune, -100.0);
         for (0..16) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(48 + i), 100 });
         const median_ns = bench_engine_process(eng);
         std.debug.print("\n  [#530] engine.process, 16 voices, oscillator 2 synced, {s}\n    median: {d}ns\n", .{ if (wave == 1.0) "saw" else "triangle", median_ns });
@@ -865,6 +867,26 @@ test "benchmark: engine.process 8 voices while the oscillator scopes capture (#5
     std.debug.print("\n  [#540] engine.process 8 voices, the scopes capturing\n", .{});
     std.debug.print("    median: {d}ns\n", .{median_ns});
     try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
+}
+
+test "benchmark: engine.process, 16 voices on a wavetable and on a genome" {
+    // The genetic oscillator reads its genome's table the wavetable's way:
+    // it is to cost what a wavetable voice costs.
+    const shared_wavetables = engine_zig.shared_wavetables;
+    for ([_]u8{ param.OSC_ENGINE_WAVETABLE, param.OSC_ENGINE_GENETIC }) |osc_engine| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.wt_factory = try shared_wavetables.factory();
+        for (&eng.parts) |*part| part.wt_engine = eng.wt_factory.?;
+        eng.param_state.set_param(.osc1_engine, @floatFromInt(osc_engine));
+        eng.param_state.set_param(.osc1_level, 0.6);
+        eng.param_state.set_param(.osc2_level, 0.0);
+        eng.param_state.set_param(.osc3_level, 0.0);
+        eng.param_state.set_param(.wt_frame_pos, 0.3);
+        for (0..16) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(48 + i), 100 });
+        const median_ns = bench_engine_process(eng);
+        std.debug.print("\n  engine.process, 16 voices, oscillator 1 {s}\n    median: {d}ns\n", .{ if (osc_engine == param.OSC_ENGINE_WAVETABLE) "wavetable" else "genetic", median_ns });
+    }
 }
 
 test "benchmark: the vocoder's cost per block, Classic 20 and 40 bands and Clear, and at rest in the chain (WP-451, AC-B1)" {
