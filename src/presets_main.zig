@@ -978,6 +978,9 @@ fn writeCharacterItem(w: *std.Io.Writer, count: *usize, path: []const u8, c: ?*c
         for (fields) |fv| {
             if (std.math.isFinite(fv[1])) try w.print(",\"{s}\":{d:.5}", .{ fv[0], fv[1] }) else try w.print(",\"{s}\":null", .{fv[0]});
         }
+        // Null where the sound is held for under half a second: not a zero.
+        if (ch.movement_hold) |m| try w.print(",\"movement_hold\":{d:.5}", .{m}) else try w.writeAll(",\"movement_hold\":null");
+        try w.print(",\"hold_s\":{d:.3}", .{ch.hold_s});
         try w.print(",\"mod_source\":\"{s}\"", .{@tagName(ch.mod_source)});
         var tags_buf: [12][]const u8 = undefined;
         try w.writeAll(",\"tags\":[");
