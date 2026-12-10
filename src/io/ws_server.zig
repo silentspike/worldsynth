@@ -88,8 +88,9 @@ pub const ParamEchoes = struct {
     /// The calls of `take` so far, and the one each value was noted before.
     period: u32 = CROSSING_PERIODS + 1,
     noted: [param_mod.LAYER_COUNT][param_mod.PARAM_COUNT]u32 = [_][param_mod.PARAM_COUNT]u32{[_]u32{0} ** param_mod.PARAM_COUNT} ** param_mod.LAYER_COUNT,
-    /// Set by a client while another's value for it may still have been on
-    /// its way there: that one arrives after its own and stays in its window.
+    /// Set by a client while another value for it may still have been on its
+    /// way there (another client's, or one no client set: a scene, an undo, a
+    /// MIDI controller): that one arrives after its own and stays in its window.
     /// Said once more, to it too, as soon as the parameter stands still for a
     /// period (at once, it would meet a hand that is still turning it).
     crossed: [param_mod.LAYER_COUNT][param_mod.PARAM_WORDS]u64 = [_][param_mod.PARAM_WORDS]u64{[_]u64{0} ** param_mod.PARAM_WORDS} ** param_mod.LAYER_COUNT,
