@@ -66,14 +66,25 @@ pub const Accum = struct {
 /// 0.025.
 pub const INTERVALS = 10;
 
-/// The image over the last `INTERVALS` intervals. Older ones are gone, not faded: a sound that moves from the centre to
+/// The image over the last `INTERVALS` intervals that held samples. Older ones are gone, not faded: a sound that moves from the centre to
 /// one side reads as that after 0.5 s.
 pub const Image = struct {
     kept: [INTERVALS]Accum = [_]Accum{.{}} ** INTERVALS,
     next: usize = 0,
+    /// What was last read, and how many intervals since then brought no sample at all.
+    held: Reading = .{ .correlation = null, .width_db = null },
+    empty: usize = 0,
 
     /// Takes the newest interval in. One without an image is silence at once, and what came before it is forgotten.
+    /// One without a sample is no silence: a block of 4096 frames comes every 85 ms, so some intervals hold none. The
+    /// reading stands then, until as many in a row as it is taken over say that nothing plays any more.
     pub fn take(self: *Image, interval: Accum) Reading {
+        if (interval.n == 0) {
+            self.empty += 1;
+            if (self.empty >= INTERVALS) self.* = .{};
+            return self.held;
+        }
+        self.empty = 0;
         const alone = interval.reading();
         if (alone.correlation == null) {
             self.* = .{};
@@ -88,7 +99,8 @@ pub const Image = struct {
             sum.lr += one.lr;
             sum.n += one.n;
         }
-        return sum.reading();
+        self.held = sum.reading();
+        return self.held;
     }
 
     /// The newest interval in, and the reading into the two atomics the frame is made from.
@@ -228,6 +240,40 @@ test "a steady low note reads steadily" {
         try std.testing.expect(try unrest(Image, hz) < 0.02);
     }
     try std.testing.expect(alone > 0.1);
+}
+
+test "an interval without a sample keeps the reading; ten in a row are the end of it" {
+    var image: Image = .{};
+    var t: usize = 0;
+    // Blocks of 4096 frames at 48 kHz, asked every 50 ms: five of twelve intervals are empty. Then blocks of 8192.
+    for ([_]usize{ 4096, 8192 }) |block| {
+        var came: usize = 0;
+        var empties: usize = 0;
+        var low: f32 = 1.0;
+        var high: f32 = -1.0;
+        for (1..121) |round| {
+            var acc: Accum = .{};
+            while (came + block <= round * 2400) : (came += block) {
+                for (0..block) |_| {
+                    const ph = 2.0 * std.math.pi * @mod(440.0 * @as(f64, @floatFromInt(t)) / 48000.0, 1.0);
+                    acc.add(@floatCast(@sin(ph)), @floatCast(0.5 * @sin(ph) + 0.5 * @cos(ph)));
+                    t += 1;
+                }
+            }
+            if (acc.n == 0) empties += 1;
+            const got = image.take(acc);
+            if (came == 0) continue;
+            low = @min(low, got.correlation.?);
+            high = @max(high, got.correlation.?);
+        }
+        try std.testing.expect(empties > 30);
+        try std.testing.expectApproxEqAbs(@sqrt(0.5), low, 0.01);
+        try std.testing.expect(high - low < 0.01);
+    }
+    const nothing: Accum = .{};
+    for (1..INTERVALS) |_| try std.testing.expect(image.take(nothing).correlation != null);
+    try std.testing.expect(image.take(nothing).correlation == null);
+    try std.testing.expect(image.take(nothing).correlation == null);
 }
 
 test "after the last interval of another sound nothing of it is left" {
