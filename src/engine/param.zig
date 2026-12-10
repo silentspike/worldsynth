@@ -596,6 +596,33 @@ pub const Spec = struct {
     unread: bool = false,
 };
 
+/// What each parameter takes, by its number: the named ones their spec's
+/// range. The others are held within theirs where they are read, all but the
+/// amount of a route in the modulation matrix: the furthest a control takes
+/// it is 12 (the pitch, two octaves).
+const RANGES: [PARAM_COUNT][2]f64 = blk: {
+    @setEvalBranchQuota(400_000);
+    const most: f64 = std.math.floatMax(f32);
+    var ranges = [_][2]f64{.{ -most, most }} ** PARAM_COUNT;
+    for (0..MOD_MATRIX_SLOT_COUNT) |slot| ranges[MOD_MATRIX_BASE + slot * MOD_MATRIX_SLOT_STRIDE + 2] = .{ -12.0, 12.0 };
+    for (@typeInfo(ParamID).@"enum".fields) |field| {
+        const s = spec(@enumFromInt(field.value));
+        ranges[field.value] = .{ s.min, s.max };
+    }
+    break :blk ranges;
+};
+
+/// A value from outside (the window, a host, OSC, a lock of the sequencer)
+/// as parameter `id` takes it, within its range; null for what is no number,
+/// the parameter then keeps what it has. Every way into the parameters goes
+/// through here. A detune that was not a number stayed in the phase of the
+/// oscillator after the parameter was back at its default, and an infinite
+/// one was read behind the end of a table.
+pub fn within_range(id: usize, value: f64) ?f64 {
+    if (std.math.isNan(value)) return null;
+    return @max(RANGES[id][0], @min(RANGES[id][1], value));
+}
+
 /// The spec of a parameter. Every named parameter has one: the compiler
 /// refuses a parameter without (no `else`).
 pub fn spec(id: ParamID) Spec {
@@ -1115,6 +1142,7 @@ pub const ParamState = struct {
     /// Picks a free slot (not latest, not reading), brings it up to latest where it is behind,
     /// applies change, publishes with .release.
     pub fn set_param(self: *ParamState, id: ParamID, value: f64) void {
+        const held = within_range(@intFromEnum(id), value) orelse return;
         self.mutex.lock();
         defer self.mutex.unlock();
 
@@ -1129,7 +1157,7 @@ pub const ParamState = struct {
         const dst = free_slot(src, rdr);
 
         self.catch_up(dst, src);
-        self.snapshots[dst].values[@intFromEnum(id)] = value;
+        self.snapshots[dst].values[@intFromEnum(id)] = held;
         self.mark_written(dst, @intFromEnum(id));
         self.wrote(@intFromEnum(id));
         self.snapshots[dst].version = self.snapshots[src].version + 1;
@@ -1173,7 +1201,7 @@ pub const ParamState = struct {
 
         self.catch_up(dst, src);
         for (ids, values) |id, val| {
-            self.snapshots[dst].values[@intFromEnum(id)] = val;
+            self.snapshots[dst].values[@intFromEnum(id)] = within_range(@intFromEnum(id), val) orelse continue;
             self.mark_written(dst, @intFromEnum(id));
             self.wrote(@intFromEnum(id));
         }
@@ -1204,6 +1232,7 @@ pub const ParamState = struct {
             var bits = word;
             while (bits != 0) : (bits &= bits - 1) {
                 const id = w * 64 + @ctz(bits);
+                // (Held within the range where they came in: set_param_rt_of.)
                 self.snapshots[dst].values[id] = values[id];
             }
         }
@@ -1224,7 +1253,7 @@ pub const ParamState = struct {
 
         self.catch_up(dst, src);
         for (ids, values) |id, val| {
-            self.snapshots[dst].values[id] = val;
+            self.snapshots[dst].values[id] = within_range(id, val) orelse continue;
             self.mark_written(dst, id);
         }
         const version = self.snapshots[src].version + 1;
@@ -1986,4 +2015,33 @@ test "the number of a parameter of a layer, and what has no number (WP-499)" {
         for (a.values, b.values) |x, y| differing += @intFromBool(x != y);
         try std.testing.expectEqual(@as(usize, 1), differing);
     }
+}
+
+test "a value from outside: every way in holds it within the parameter's range, and what is no number changes nothing" {
+    var state: ParamState = undefined;
+    state.init();
+    for (std.enums.values(ParamID)) |id| {
+        const s = spec(id);
+        const at: u16 = @intFromEnum(id);
+        const before = s.min + (s.max - s.min) * 0.5;
+        for ([_]f64{ std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64), s.max + 1e9, s.min - 1e9, s.min, s.max }) |value| {
+            const want = if (std.math.isNan(value)) before else std.math.clamp(value, s.min, s.max);
+            state.set_param(id, before);
+            state.set_param(id, value);
+            try std.testing.expectEqual(want, state.latest_value(at));
+            state.set_param_batch(&.{id}, &.{before});
+            state.set_param_batch(&.{id}, &.{value});
+            try std.testing.expectEqual(want, state.latest_value(at));
+            state.set_param(id, before);
+            _ = state.try_set_param_batch(&.{at}, &.{value}) orelse return error.Held;
+            try std.testing.expectEqual(want, state.latest_value(at));
+        }
+    }
+    // Without a name: nothing that is no number, the amount of a route as far as a control takes it.
+    const amount: ParamID = @enumFromInt(MOD_MATRIX_BASE + 2);
+    state.set_param(amount, std.math.inf(f64));
+    try std.testing.expectEqual(@as(f64, 12.0), state.latest_value(MOD_MATRIX_BASE + 2));
+    state.set_param(@enumFromInt(LFO_STEP_BASE), 0.25);
+    state.set_param(@enumFromInt(LFO_STEP_BASE), std.math.nan(f64));
+    try std.testing.expectEqual(@as(f64, 0.25), state.latest_value(LFO_STEP_BASE));
 }

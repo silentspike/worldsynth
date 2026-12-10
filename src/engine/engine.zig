@@ -3126,8 +3126,9 @@ pub const Engine = struct {
     }
 
     /// `set_param_rt` for a parameter of a layer.
-    pub fn set_param_rt_of(self: *Engine, part: *Part, id: u16, value: f64) void {
+    pub fn set_param_rt_of(self: *Engine, part: *Part, id: u16, from_outside: f64) void {
         if (id >= param.PARAM_COUNT) return;
+        const value = param.within_range(id, from_outside) orelse return;
         // Marked once; a ramp of automation points leaves the newest value.
         const bit = @as(u64, 1) << @intCast(id % 64);
         if (part.rt_dirty[id / 64] & bit == 0) {
@@ -7752,5 +7753,6 @@ comptime {
         _ = @import("tests/voices.zig");
         _ = @import("tests/tuning.zig");
         _ = @import("tests/input_pitch.zig");
+        _ = @import("tests/every_param.zig");
     }
 }
