@@ -55,8 +55,8 @@ def get_result_recording_map() -> dict[str, list[str]]:
 
 def _reset_patch(adapter: TransportAdapter) -> None:
     """Reset to an isolated single-OSC patch for advanced-engine captures."""
-    # Keep the caller-selected transport. In --via-ui runs this intentionally
-    # exercises visible TestHarness selects/knobs before the raw WS guarantee.
+    # Keep the caller-selected transport: in --via-ui runs these values go
+    # through the controls of the UI and are read back from the engine.
     adapter.silence()
     time.sleep(0.1)
     adapter.reset()
@@ -90,7 +90,7 @@ def _reset_patch(adapter: TransportAdapter) -> None:
 
 def _apply_setup(adapter: TransportAdapter, setup: dict) -> None:
     # Same rule as _reset_patch: internal runs stay raw, --via-ui runs use
-    # TestHarness for mapped params while TransportAdapter still sends raw WS.
+    # the controls of the UI.
     for key, value in setup.items():
         adapter.set_param(key, value)
     adapter.flush_ui()
