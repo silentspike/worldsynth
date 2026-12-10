@@ -108,14 +108,11 @@ pub inline fn process_sample_with(input: f32, state: *[2]f64, c: SkCoeffs, mode:
         .hp => 1.0,
     };
 
-    const output = raw_output * comp;
-
-    // Soft clip at ±0.95 (prevents hard clipping at extreme reso + high cutoff)
-    if (@abs(output) > 0.95) {
-        const sign: f64 = if (output > 0) 1.0 else -1.0;
-        return @floatCast(sign * (0.95 + (@abs(output) - 0.95) * 0.1));
-    }
-    return @floatCast(output);
+    // Nothing holds the output back: the diode pair bounds the loop. A clip
+    // here, with a corner at 0.95 and a tenth of the slope above it, bent a
+    // full sine below the cutoff by 3 % at a resonance of 0.6 and by 8 % at
+    // the top, where the core itself leaves it under 0.1 %.
+    return @floatCast(raw_output * comp);
 }
 
 /// Process a block of samples.
@@ -354,5 +351,130 @@ test "sallen-key: the diode pair saturates and never folds back or jumps (#529)"
         try std.testing.expect(y - previous < 0.002);
         try std.testing.expect(@abs(y) < @sqrt(3.0));
         previous = y;
+    }
+}
+
+test "sallen_key: a full sine well below the cutoff stays clean at every resonance" {
+    // At the drive's rest a type's core is clean: under 1 % of distortion
+    // (FilterDrive.headroom). Three octaves below the cutoff it has nothing
+    // to bend, whatever the resonance: 500 Hz under 4 kHz, 100 under 1 kHz.
+    const sr: f32 = 48000.0;
+    const tau = 2.0 * std.math.pi;
+    inline for (.{ .{ 96, 4000.0 }, .{ 480, 1000.0 } }) |tone| for ([_]f32{ 0.0, 0.3, 0.6, 0.8, 1.0 }) |r| {
+        const PERIOD = tone[0];
+        var state = [_]f64{0} ** 2;
+        const c = make_coeffs(tone[1], r, sr);
+        var re: [20]f64 = @splat(0.0);
+        var im: [20]f64 = @splat(0.0);
+        var peak: f32 = 0.0;
+        for (0..200 * PERIOD) |i| {
+            const y = process_sample_with(@floatCast(@sin(tau * @as(f64, @floatFromInt(i % PERIOD)) / PERIOD)), &state, c, .lp);
+            if (i < 100 * PERIOD) continue;
+            peak = @max(peak, @abs(y));
+            for (&re, &im, 1..) |*a, *b, h| {
+                const turn = tau * @as(f64, @floatFromInt(i * h % PERIOD)) / PERIOD;
+                a.* += y * @cos(turn);
+                b.* += y * @sin(turn);
+            }
+        }
+        var others: f64 = 0.0;
+        for (re[1..], im[1..]) |a, b| others += a * a + b * b;
+        const share = @sqrt(others / (re[0] * re[0] + im[0] * im[0]));
+        std.debug.print("\n  sallen_key, a period of {d} samples, resonance {d:.1}: {d:.4} % of distortion, peak {d:.3}\n", .{ PERIOD, r, 100.0 * share, peak });
+        try std.testing.expect(peak > 0.9);
+        try std.testing.expect(share < 0.01);
+    };
+}
+
+test "sallen_key: no way the cutoff can go adds energy to the loop" {
+    // The loop holds E = s0^2 / 2 + F(s1 - input), F the integral of the
+    // diode pair's curve N. A sample with the input at rest changes it by
+    //   s0'^2 / 2 - s0^2 / 2 = 2 g v1 (N - (g + k) v1)
+    // and, the curve's slope being 1 at most, F by no more than
+    //   -2 g v1 N + (2 g v1)^2 / 2,
+    // together at most -2 g k v1^2. With k = 0.3 at least that is never more
+    // than nothing, whatever g, the cutoff, is in each sample: so nothing has
+    // to hold the output back. What is left is the rounding of f64, some
+    // 1e-16 of the energy in each of the few sums: 1e-12 of the energy a run
+    // starts with is far over that and far under anything that could add up.
+    // Every run starts with a state between a quarter and three times a full
+    // level; the cutoff is drawn from 20 Hz to 20 kHz.
+    var rng = std.Random.DefaultPrng.init(11);
+    const random = rng.random();
+    var most: f64 = -1.0;
+    for ([_]f32{ 0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.0 }) |r| {
+        const b = 3.0 * @as(f64, r);
+        const Energy = struct {
+            fn of(state: [2]f64, input: f64, bend: f64) f64 {
+                const x = state[1] - input;
+                const held = if (bend > 1e-6) 3.0 / (bend * bend) * (@sqrt(1.0 + bend * bend * x * x / 3.0) - 1.0) else 0.5 * x * x;
+                return 0.5 * state[0] * state[0] + held;
+            }
+        };
+        for ([_]f32{ 44100.0, 48000.0, 192000.0 }) |sr| for (0..400) |_| {
+            var state: [2]f64 = undefined;
+            for (&state) |*s| s.* = (0.25 + 2.75 * random.float(f64)) * @as(f64, if (random.boolean()) 1.0 else -1.0);
+            const in = 2.0 * random.float(f32) - 1.0;
+            const start = Energy.of(state, in, b);
+            try std.testing.expect(start > 0.03);
+            var before = start;
+            for (0..200) |_| {
+                const fc: f32 = @floatCast(20.0 * std.math.pow(f64, 1000.0, random.float(f64)));
+                _ = process_sample(in, &state, fc, r, sr, .lp);
+                const after = Energy.of(state, in, b);
+                most = @max(most, (after - before) / start);
+                before = after;
+            }
+        };
+    }
+    std.debug.print("\n  sallen_key, a cutoff drawn anew for each sample: the loop's energy grows by {d:.18} of its start at most\n", .{most});
+    try std.testing.expect(most < 1e-12);
+}
+
+test "sallen_key: a full square at full resonance peaks no higher under a thrown cutoff than under a held one, and dies away" {
+    // For this sound and this resonance: at a lower one a cutoff thrown about
+    // can peak some decibels over a held one (bounded all the same, by the
+    // test above). The held ones are tried a third of
+    // an octave apart, so the true highest may lie above the one found, by
+    // no more than from that one to its higher neighbor: that, about half a
+    // decibel, is the whole tolerance, and a finer grid makes it smaller. A
+    // second after the input ends the filter is silent.
+    const sr: f64 = 48000.0;
+    const Move = enum { held, slow, fast, thrown, at_random };
+    const Run = struct {
+        fn peak(move: Move, held: f32) !f32 {
+            var state = [_]f64{0} ** 2;
+            var rng = std.Random.DefaultPrng.init(7);
+            var fc = held;
+            var highest: f32 = 0.0;
+            for (0..3 * 48000) |i| {
+                const t = @as(f64, @floatFromInt(i)) / sr;
+                // Where between 20 Hz and 20 kHz, in octaves.
+                const place: f64 = switch (move) {
+                    .held => -1.0,
+                    .slow => 0.5 + 0.5 * @sin(2.0 * std.math.pi * 30.0 * t),
+                    .fast => 0.5 + 0.5 * @sin(2.0 * std.math.pi * 1000.0 * t),
+                    .thrown => if (i / 64 % 2 == 0) 0.0 else 1.0,
+                    .at_random => rng.random().float(f64),
+                };
+                if (place >= 0.0) fc = @floatCast(20.0 * std.math.pow(f64, 1000.0, place));
+                const in: f32 = if (i >= 2 * 48000) 0.0 else if (i * 110 / 24000 % 2 == 0) 1.0 else -1.0;
+                const y = process_sample(in, &state, fc, 1.0, 48000.0, .lp);
+                try std.testing.expect(std.math.isFinite(y));
+                if (i < 2 * 48000) highest = @max(highest, @abs(y));
+                if (i >= 3 * 48000 - 480) try std.testing.expect(@abs(y) < 1e-5);
+            }
+            return highest;
+        }
+    };
+    var held: [31]f32 = undefined;
+    for (&held, 0..) |*p, third| p.* = try Run.peak(.held, 20.0 * std.math.exp2(@as(f32, @floatFromInt(third)) / 3.0));
+    const top = std.mem.indexOfMax(f32, held[1..30]) + 1;
+    const limit = held[top] + (held[top] - @max(held[top - 1], held[top + 1]));
+    for ([_]Move{ .slow, .fast, .thrown, .at_random }) |move| {
+        const moved = try Run.peak(move, 1000.0);
+        std.debug.print("\n  sallen_key, cutoff {s}: peak {d:.3}, held at most {d:.3}, limit {d:.3}\n", .{ @tagName(move), moved, held[top], limit });
+        try std.testing.expect(moved > 0.1);
+        try std.testing.expect(moved < limit);
     }
 }
