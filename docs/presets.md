@@ -22,12 +22,20 @@ The authoritative descriptions live in the code; this page points to them.
 ```
 presets/
   factory/            the factory bank, installed to share/worldsynth/presets/factory
+                      (a release ships it as factory/ beside the program and the plugin)
     init/             init-<engine>.wsp, one starting point per engine
     subtractive/ fm/ wavetable/ granular/ spectral/ physical/
     phase-distortion/ formant/ sample/ neural/ genetic/
                       <code>-<category>-<name>-<nnn>.wsp, e.g. wt-pad-glass-choir-001.wsp
   legacy/             the WP-142 .fb init presets, kept as fixtures of the upgrade
 ```
+
+The program and the plugin find the factory bank in `factory/` beside
+themselves (an unpacked release; a folder of that name counts only with the
+`init/` of a bank in it), in `../share/worldsynth/presets/factory` of an installed
+program, in `$XDG_DATA_HOME/worldsynth/factory`, in
+`worldsynth/presets/factory` of `$XDG_DATA_DIRS` and in the folders of
+`$WORLDSYNTH_FACTORY_PRESETS`.
 
 User presets live in `$XDG_DATA_HOME/worldsynth/presets` (else
 `~/.local/share/worldsynth/presets`). `upgrade` rewrites older files there as
