@@ -554,7 +554,10 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // octaves an octave of the keys now.
     0x86994da159dc8e1c,
     // oscillators
-    0x477ce0d1b336e727,
+    // Anew: in five of the twelve sounds of the run oscillator 2 plays a
+    // unison of three or oscillator 3 one of five. Their voices stand at
+    // their own places and levels now; they were one signal, panned.
+    0xe8b1001ac4253569,
     // engines
     // Anew for the formant oscillator's level summed in f32, within 0.00003 dB
     // of the one in f64.
