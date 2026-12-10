@@ -1,6 +1,5 @@
 import { PARAM_REGISTRY, type ParamMeta } from '$lib/params/registry';
 import { P } from '$lib/params/engine';
-import { UNCONNECTED } from '$lib/params/unconnected';
 
 /**
  * What the breeder and the randomizer vary, and how (#510, #539): the
@@ -14,17 +13,18 @@ const LEFT_ALONE = new Set(['Master', 'Layer', 'Arp', 'Macros']);
 /** Oscillator engines that need what may not be there (a sample, a model): not chosen by chance. */
 const OSC_ENGINE_LAST_SAFE = 12;
 const OSC_ENGINES = new Set<number>([P.osc1_engine, P.osc2_engine, P.osc3_engine]);
-/** Controls the engine does not have yet (#451): nothing to send them to. */
-const NOT_IN_ENGINE = new Set<number>(Object.values(UNCONNECTED));
 /** A state of playing, not of the sound: a frozen delay holds what it has, the live input
  *  listens or not. */
 const STATES = new Set<number>([P.fx_delay_freeze, P.live_source_capture_enable]);
+/** The vocoder's mix: without an input to speak through it the wet sound is silent, and a layer
+ *  at a mix of 1 with it. Its other controls vary: they are heard once the mix is up. */
+const NEEDS_INPUT = new Set<number>([P.fx_vocoder_mix]);
 /** A control with this few steps is a choice or a switch: it moves a step at a time. */
 const MOST_CHOICES = 16;
 
 /** The controls of a layer's sound that may be varied. */
 export const SOUND_PARAMS: ParamMeta[] = PARAM_REGISTRY.filter(
-  (m) => m.perLayer && !LEFT_ALONE.has(m.group) && !NOT_IN_ENGINE.has(m.id) && !STATES.has(m.id) && m.max > m.min,
+  (m) => m.perLayer && !LEFT_ALONE.has(m.group) && !STATES.has(m.id) && !NEEDS_INPUT.has(m.id) && m.max > m.min,
 );
 
 /** How many steps a control has (Infinity: continuous). */

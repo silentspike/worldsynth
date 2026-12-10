@@ -64,36 +64,36 @@ pub fn TwoPole(comptime T: type) type {
 
 /// A control behind `TwoPole`, stepped every `period` samples and moved in
 /// a straight line in between: what an effect asks once a sample.
-pub fn Line(comptime period: u32) type {
+pub fn Line(comptime T: type, comptime period: u32) type {
     return struct {
         const Self = @This();
 
-        goal: TwoPole(f64) = .{},
-        now: f64 = 0.0,
-        step: f64 = 0.0,
+        goal: TwoPole(T) = .{},
+        now: T = 0.0,
+        step: T = 0.0,
 
         /// Be at `value` at once.
-        pub fn put(self: *Self, value: f64) void {
+        pub fn put(self: *Self, value: T) void {
             self.goal.put(value);
             self.now = value;
             self.step = 0.0;
         }
 
         /// One control step towards `target`; `a` is `alpha` for the period.
-        pub fn aim(self: *Self, target: f64, a: f64) void {
+        pub fn aim(self: *Self, target: T, a: T) void {
             const next = self.goal.step(target, a);
             // Arrived: on the value itself, so that zero is zero and one is one.
             if (self.goal.is_at(target) and @abs(target - self.now) <= ARRIVED) self.now = target;
-            self.step = (next - self.now) / @as(f64, @floatFromInt(period));
+            self.step = (next - self.now) / @as(T, @floatFromInt(period));
         }
 
         /// The value for the next sample.
-        pub inline fn advance(self: *Self) f64 {
+        pub inline fn advance(self: *Self) T {
             self.now += self.step;
             return self.now;
         }
 
-        pub fn is_at(self: *const Self, value: f64) bool {
+        pub fn is_at(self: *const Self, value: T) bool {
             return self.now == value and self.goal.is_at(value);
         }
     };
@@ -169,7 +169,7 @@ test "put is there at once, and a value at its target stays on it exactly" {
 
 test "a line arrives on its target exactly and moves by no more than its step in between" {
     const a = alpha(f64, 16.0, 0.004, 48_000.0);
-    var line = Line(16){};
+    var line = Line(f64, 16){};
     var before: f64 = 0.0;
     var largest: f64 = 0.0;
     var periods: usize = 0;
@@ -187,4 +187,52 @@ test "a line arrives on its target exactly and moves by no more than its step in
     try std.testing.expect(largest < 0.004);
     line.put(0.25);
     try std.testing.expect(line.is_at(0.25));
+}
+
+test "Line in f32 is bit for bit the mix glide the engine wrote out by hand" {
+    // The same glide with its lowpasses and its line written out by hand.
+    const Old = struct {
+        target: f32 = 0.0,
+        smooth: TwoPole(f32) = .{},
+        now: f32 = 0.0,
+        step: f32 = 0.0,
+        countdown: u32 = 0,
+        fn next(self: *@This(), a: f32) f32 {
+            if (self.countdown == 0) {
+                const goal = self.smooth.step(self.target, a);
+                if (self.smooth.is_at(self.target) and @abs(self.target - self.now) <= ARRIVED) self.now = self.target;
+                self.step = (goal - self.now) / @as(f32, 16);
+                self.countdown = 16;
+            }
+            self.countdown -= 1;
+            self.now += self.step;
+            return self.now;
+        }
+    };
+    var old = Old{};
+    var line = Line(f32, 16){};
+    var countdown: u32 = 0;
+    var target: f32 = 0.0;
+    const a = alpha(f32, 16.0, 0.004, 48_000.0);
+    var moved: usize = 0;
+    // Up, a jump down while on the way, a slow ramp, to zero and resting.
+    for (0..48_000) |i| {
+        if (i == 0) target = 1.0;
+        if (i == 700) target = 0.25;
+        if (i >= 5_000 and i < 20_000 and i % 97 == 0) target = @as(f32, @floatFromInt(i % 1000)) / 1000.0;
+        if (i == 30_000) target = 0.0;
+        old.target = target;
+        const want = old.next(a);
+        if (countdown == 0) {
+            line.aim(target, a);
+            countdown = 16;
+        }
+        countdown -= 1;
+        const got = line.advance();
+        try std.testing.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got)));
+        if (want != 0.0) moved += 1;
+    }
+    // It moved, and it came to rest on zero itself.
+    try std.testing.expect(moved > 20_000);
+    try std.testing.expect(line.is_at(0.0));
 }

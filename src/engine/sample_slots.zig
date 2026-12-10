@@ -95,6 +95,8 @@ pub const Loaded = struct { frames: usize, rate: u32 };
 pub fn load(slot: *Slot, paths: *sample_paths_mod.PathStore, layer: usize, osc: usize, path: ?[]const u8) audio_in_mod.LoadError!Loaded {
     const allocator = std.heap.page_allocator;
     const p = path orelse {
+        paths.loading.lock();
+        defer paths.loading.unlock();
         slot.set(allocator, null);
         paths.set(layer, osc, null, .{});
         return .{ .frames = 0, .rate = 0 };
@@ -105,9 +107,13 @@ pub fn load(slot: *Slot, paths: *sample_paths_mod.PathStore, layer: usize, osc: 
         error.OutOfMemory => return error.OutOfMemory,
         error.Empty => return error.Empty,
     };
+    // Read before it is handed over: the next load may free it from there on.
+    const loaded: Loaded = .{ .frames = sample.frames, .rate = clip.rate };
+    paths.loading.lock();
+    defer paths.loading.unlock();
     slot.set(allocator, sample);
-    paths.set(layer, osc, p, .{ .frames = sample.frames, .rate = clip.rate });
-    return .{ .frames = sample.frames, .rate = clip.rate };
+    paths.set(layer, osc, p, .{ .frames = loaded.frames, .rate = loaded.rate });
+    return loaded;
 }
 
 /// Off the audio thread: the files of a saved state into the sample engines
@@ -126,7 +132,7 @@ pub fn restore(eng: anytype, layer: usize, osc: usize, path: []const u8) void {
     _ = eng.set_sample_file(layer, osc, wanted) catch |err| {
         std.debug.print("sample engine: {s} (layer {d}, oscillator {d}) not loaded: {s}\n", .{ path, layer, osc, @errorName(err) });
         _ = eng.set_sample_file(layer, osc, null) catch {};
-        eng.sample_paths.set(layer, osc, path, .{ .missing = true });
+        eng.sample_paths.miss(layer, osc, path);
     };
 }
 

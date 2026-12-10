@@ -46,6 +46,10 @@ pub const Infos = [LAYERS][OSCS]Info;
 /// (io/ws_samples.zig), so a preset, a host's state, INIT and undo show as
 /// a file loaded by hand does (#644).
 pub const PathStore = struct {
+    /// Held while an engine's file and its path change together: a command,
+    /// a preset, an undo and the host load on threads of their own, and the
+    /// hand-over to the audio thread is made for one writer. Before `mutex`.
+    loading: std.Thread.Mutex = .{},
     mutex: std.Thread.Mutex = .{},
     paths: Paths = [_][OSCS]Path{[_]Path{.{}} ** OSCS} ** LAYERS,
     infos: Infos = [_][OSCS]Info{[_]Info{.{}} ** OSCS} ** LAYERS,
@@ -66,6 +70,14 @@ pub const PathStore = struct {
         p.len = new.len;
         self.infos[layer][osc] = known;
         _ = self.version.fetchAdd(1, .release);
+    }
+
+    /// The file at `path` could not be read: named as missing, unless
+    /// another was loaded meanwhile.
+    pub fn miss(self: *PathStore, layer: usize, osc: usize, path: []const u8) void {
+        self.loading.lock();
+        defer self.loading.unlock();
+        if (self.path_of(layer, osc).len == 0) self.set(layer, osc, path, .{ .missing = true });
     }
 
     pub fn write_section(self: *PathStore, out: []u8) usize {
