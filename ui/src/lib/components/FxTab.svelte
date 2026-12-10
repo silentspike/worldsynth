@@ -364,7 +364,7 @@
                 aria-label="{slot.type} Bypass"
                 aria-pressed={!isBypassed(slot)}
                 data-testid="btn-fx-{slot.type.toLowerCase()}-bypass"
-                data-param-id={FX_MIX_PARAM[slot.type] ?? UNCONNECTED.vocoder_mix} data-value="on" data-off={0}
+                data-param-id={FX_MIX_PARAM[slot.type]} data-value="on" data-off={0}
                 onclick={() => toggleBypass(i)}
               >
                 {isBypassed(slot) ? 'OFF' : 'ON'}
@@ -556,10 +556,11 @@
                   class="fx-select"
                   aria-label="Vocoder Mode"
                   data-testid="select-fx-vocoder-mode"
+                  data-param-id={P.fx_vocoder_mode}
                   onchange={(e) => setVocoderMode(Number(e.currentTarget.value))}
                 >
                   {#each VOCODER_MODES as mode, index}
-                    <option value={index} selected={vocoderMode === index}>{mode}</option>
+                    <option data-value={index} value={index} selected={vocoderMode === index}>{mode}</option>
                   {/each}
                 </select>
                 <!-- What the vocoder hears: a WAV file the engine plays to it,
