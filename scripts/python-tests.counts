@@ -10,6 +10,7 @@
    7 audio_ears/tests/test_compare_partials.py
    5 audio_ears/tests/test_cutoff_accuracy.py
    7 audio_ears/tests/test_echoes.py
+  24 audio_ears/tests/test_filter_sweeps.py
    8 audio_ears/tests/test_filters_ur22_same_analysis.py
    4 audio_ears/tests/test_fundamental_hz.py
    5 audio_ears/tests/test_gate_b_desktop.py
@@ -28,7 +29,7 @@
    3 audio_ears/tests/test_measure_thd.py
    4 audio_ears/tests/test_mod_shapes_suite.py
    8 audio_ears/tests/test_noise_and_tier_checks.py
-  53 audio_ears/tests/test_off_course.py
+  58 audio_ears/tests/test_off_course.py
    7 audio_ears/tests/test_one_core.py
    4 audio_ears/tests/test_osc_click_grid.py
    6 audio_ears/tests/test_osc_noise_color.py

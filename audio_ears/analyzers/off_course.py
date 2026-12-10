@@ -60,7 +60,7 @@ def off_course(signal: np.ndarray, sr: int, f0: float, beside: str = "", moved: 
                 "why": "a control moves under the note" if moved else "something else sounds beside the note"}
     x = np.asarray(signal, dtype=np.float64)
     peak = float(np.max(np.abs(x))) if len(x) else 0.0
-    if peak <= 0.0 or len(x) < 4 * HALF * sr / f0:
+    if not 0.0 < peak < np.inf or len(x) < 4 * HALF * sr / f0:  # silence, what is no number, too short
         return {"worst": float("inf"), "at_s": 0.0, "spike": float("inf"), "spike_at_s": 0.0, "why": ""}
     period = sr / own_pitch(x, sr, f0)
     size = len(x) + int((4 * HALF + 4) * period) + 1024
@@ -97,7 +97,7 @@ def off_stairs(signal: np.ndarray, sr: int, f0: float, stairs: float) -> dict:
     """
     x = np.asarray(signal, dtype=np.float64)
     peak = float(np.max(np.abs(x))) if len(x) else 0.0
-    if peak <= 0.0 or len(x) < 4 * HALF * sr / f0:
+    if not 0.0 < peak < np.inf or len(x) < 4 * HALF * sr / f0:  # silence, what is no number, too short
         return {"worst": float("inf"), "at_s": 0.0}
     count = int(np.ceil(stairs))
     turn = np.arange(len(x)) * own_pitch(x, sr, f0) / sr
@@ -118,7 +118,11 @@ def off_stairs(signal: np.ndarray, sr: int, f0: float, stairs: float) -> dict:
     # Where a period begins, there the samples of a stair are alike. A beginning some whole stairs off is wrong at the last,
     # shorter one alone: a quarter of a second in sixteenths of a stair tells them apart (quarters of a stair do not).
     start = min(np.arange(0.0, 1.0, 1.0 / (16 * stairs)), key=lambda s: apart(s, sr // 4))
-    start = min(start + np.arange(-2, 3) / (32.0 * stairs), key=lambda s: apart(s, len(x)))
+    step = 1.0 / (32 * stairs)
+    start = min(start + np.arange(-2, 3) * step, key=lambda s: apart(s, len(x)))
+    while step * sr / f0 > 0.25:  # a long stair: to a part of a sample, which is what an edge is allowed
+        step /= 2
+        start = min(start + np.arange(-1, 2) * step, key=lambda s: apart(s, len(x)))
     phase = (turn + start) % 1.0
     stair = stair_of(phase)
     height = heights(x, stair)

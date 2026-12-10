@@ -163,6 +163,24 @@ def test_a_step_and_a_spike_of_one_percent_are_found_on_stairs(by):
         assert off_stairs(y, SR, C4, STAIRS)["worst"] >= 0.0075
 
 
+@pytest.mark.parametrize("f0, count", [(65.4064, 4), (65.4064, 8), (32.7032, 30.2)])
+def test_long_stairs_are_clean_as_well(f0, count):
+    """184 samples a stair: their beginning is found to a part of a sample, not of a stair."""
+    phase = (f0 * np.arange(int(1.6 * SR)) / SR + 0.137) % 1.0
+    x = 0.4 * np.sin(2 * np.pi * np.floor(phase * count) / count + 0.3)
+    assert off_stairs(x, SR, f0 * 1.0002, count)["worst"] <= 0.0025
+    x[40021:] += 0.004
+    assert off_stairs(x, SR, f0, count)["worst"] > 0.008
+
+
+@pytest.mark.parametrize("wrong", [np.nan, np.inf])
+def test_a_take_that_holds_what_is_no_number_is_not_clean(wrong):
+    x = stairs()
+    x[40000] = wrong
+    assert off_stairs(x, SR, C4, STAIRS)["worst"] == float("inf")
+    assert off_course(x, SR, C4)["worst"] == off_course(x, SR, C4)["spike"] == float("inf")
+
+
 def test_nothing_is_not_a_clean_flight_of_stairs():
     assert off_stairs(np.zeros(SR), SR, C4, STAIRS)["worst"] == float("inf")
 
