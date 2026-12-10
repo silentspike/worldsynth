@@ -2,6 +2,7 @@ const std = @import("std");
 const clap_process = @import("clap_process.zig");
 const voice = @import("../dsp/voice.zig");
 const engine_mod = @import("../engine/engine.zig");
+const host_keys = @import("../engine/host_keys.zig");
 
 // ── The end of a host's note (CLAP NOTE_END) ────────────────────────
 // A note lives on after its note-off, in its release. A host that
@@ -61,7 +62,7 @@ pub const NoteEnds = struct {
             for (0..voice.CHUNK_SIZE) |s| {
                 if (!hot.active[s]) continue;
                 for (self.notes[0..self.count], 0..) |note, i| {
-                    if (note.key != cold.note[s] or note.note_id != cold.note_id[s] or note.channel != cold.host_channel[s]) continue;
+                    if (note.key != cold.note[s] or note.note_id != cold.host_id[s] or note.channel != cold.host_channel[s]) continue;
                     sounding.set(i);
                     break;
                 }
@@ -70,7 +71,7 @@ pub const NoteEnds = struct {
         var kept: usize = 0;
         for (0..self.count) |i| {
             const note = self.notes[i];
-            const held = engine.key_layers[note.key] != 0 and engine.key_note_id[note.key] == note.note_id and engine.key_channel[note.key] == note.channel;
+            const held = host_keys.holds(engine, @intCast(note.key), .{ .id = note.note_id, .channel = note.channel });
             if (!held and !sounding.isSet(i)) {
                 if (push(events, note, frames -| 1)) continue;
                 self.waiting = true;

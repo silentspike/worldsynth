@@ -76,6 +76,7 @@ const denormals = @import("../dsp/denormals.zig");
 const quality_mod = @import("../dsp/quality.zig");
 const voice_mod_mod = @import("voice_mod.zig");
 const mono_mod = @import("mono.zig");
+const host_keys = @import("host_keys.zig");
 const note_route = @import("note_route.zig");
 const mod_shapes_mod = @import("mod_shapes.zig");
 const microtuning = @import("microtuning.zig");
@@ -1444,10 +1445,11 @@ pub const Engine = struct {
     pending_slide: ?struct { from: u7, seconds: f32 } = null,
     /// MPE and the low bits of the velocity on the MIDI input (#541).
     mpe: mpe_mod.Mpe,
-    /// The member channels of MPE that hold each key: a key let go on one
-    /// channel stays held for the layers while another holds it.
+    /// The channels that hold each key by a note of their own (the members
+    /// of MPE, and a host's notes): a key let go on one channel stays held
+    /// for the layers while another holds it.
     mpe_keys: [128]u16,
-    /// The member channels whose note on a key the pedal holds.
+    /// The channels whose note on a key the pedal holds.
     mpe_sustained: [128]u16,
     /// The velocity of the key being dispatched to its full resolution, 0 to
     /// 1 (a host's, or MIDI's with controller 88); below zero: none.
@@ -1707,13 +1709,10 @@ pub const Engine = struct {
     /// What is left (in samples) of the block's length that a note let go
     /// before it sounded gets; 0 for every other voice.
     sound_left: [voice.MAX_VOICES]u16 = [_]u16{0} ** voice.MAX_VOICES,
-    /// The host's id of the note each key holds (-1: none), so that a choke
-    /// by id finds what the key started in the chord memory or the arpeggiator.
-    key_note_id: [128]i32 = [_]i32{-1} ** 128,
-    /// The channel of the host's note that holds each key (-1: not known).
-    key_channel: [128]i16 = [_]i16{-1} ** 128,
-    /// The channel of the host's note being dispatched (-1: none).
-    pending_host_channel: i16 = -1,
+    /// What a host calls the notes it holds (host_keys.zig), and the name
+    /// of the one being dispatched.
+    host_book: host_keys.Book,
+    pending_name: host_keys.Name = .{},
     /// The layers each key was struck in, one bit a layer (WP-499).
     key_layers: [128]u8 = [_]u8{0} ** 128,
     /// The sustain pedal (CC 64) is down; keys let go while it is are in
@@ -1876,12 +1875,11 @@ pub const Engine = struct {
         self.mpe = .{};
         self.velocity_fine = -1.0;
         self.pending_channel = voice_mod_mod.NO_CHANNEL;
-        self.pending_host_channel = -1;
+        self.pending_name = .{};
         self.choke_pos = [_]f32{0.0} ** voice.MAX_VOICES;
         self.note_age = [_]u32{vm.NO_NOTE_AGE} ** voice.MAX_VOICES;
         self.sound_left = [_]u16{0} ** voice.MAX_VOICES;
-        self.key_note_id = [_]i32{-1} ** 128;
-        self.key_channel = [_]i16{-1} ** 128;
+        self.host_book.clear();
         self.key_layers = [_]u8{0} ** 128;
         self.sustain_down = false;
         self.sustained = [_]bool{false} ** 128;
@@ -2612,13 +2610,7 @@ pub const Engine = struct {
             const velocity: u7 = @intCast(data[2] & 0x7F);
             if (status == 0x90 or status == 0x80) {
                 const on = status == 0x90 and velocity > 0;
-                const channel: i16 = data[0] & 0x0F;
-                self.midi_holds(on, key, channel);
-                self.pending_host_channel = if (on) channel else -1;
-                defer self.pending_host_channel = -1;
-                // MIDI has no names for its notes.
-                self.key_event(on, key, velocity, -1);
-                return;
+                return note_route.midi_key(self, on, @intCast(data[0] & 0x0F), key, velocity);
             }
             // `key` and `velocity` are a controller's number and value here.
             if (status == 0xB0 and key == 64) self.sustain_pedal(velocity >= 64);
@@ -2844,62 +2836,14 @@ pub const Engine = struct {
         part.recorder.key_struck = true;
     }
 
-    /// A key from a host that names its notes (CLAP note events). It takes
-    /// the way of every key: through the chord memory and the arpeggiator
-    /// when they are on, and with what a struck key sets off (the velocity
-    /// for the matrix, the LFOs that start with a note, the mod recorder).
-    /// These events went straight to the voices: in a host the chord memory
-    /// and the arpeggiator did nothing, and no LFO started with a note.
-    /// `note_id` is the host's name for the note; a note of a chord or of
-    /// the arpeggiator has none. `channel` is the one it plays on.
-    pub fn key_from_host(self: *Engine, on: bool, key: u7, velocity: u7, note_id: i32, channel: i16) void {
-        // The id the key is held with. A note-off that names another note
-        // of the key lets nothing go: a host that plays the same key twice
-        // in a row may send the note-off of the first note after the
-        // note-on of the second, and the key holds one note, the second.
-        // The same holds for a note-off on another channel.
-        if (on) {
-            self.key_note_id[key] = note_id;
-            self.key_channel[key] = channel;
-        } else {
-            if (note_id >= 0 and self.key_note_id[key] >= 0 and self.key_note_id[key] != note_id) return;
-            if (!self.key_on_channel(key, channel)) return;
-            self.key_note_id[key] = -1;
-            self.key_channel[key] = -1;
-        }
-        self.pending_host_channel = if (on) channel else -1;
-        defer self.pending_host_channel = -1;
-        // MIDI has no note-on with a velocity of nothing.
-        self.key_event(on, key, if (on) @max(@as(u7, 1), velocity) else 0, note_id);
-    }
-
-    /// A note-off that names no key (CLAP: -1 is any): every key held with
-    /// that id, on that channel. It was dropped, and the note hung.
-    pub fn keys_off_from_host(self: *Engine, note_id: i32, channel: i16) void {
-        for (0..128) |k| {
-            if (self.key_layers[k] == 0) continue;
-            if (note_id >= 0 and self.key_note_id[k] != note_id) continue;
-            if (channel >= 0 and self.key_channel[k] != channel) continue;
-            self.key_from_host(false, @intCast(k), 0, note_id, channel);
-        }
-    }
-
-    /// A key struck or let go by MIDI. A host may send its notes as MIDI
-    /// and end them by a CLAP event, or the other way round: what is known
-    /// of the key is that of the note that holds it, not of one before.
-    pub fn midi_holds(self: *Engine, on: bool, key: u7, channel: i16) void {
-        self.key_note_id[key] = -1;
-        self.key_channel[key] = if (on) channel else -1;
-    }
-
-    /// Whether a key is held on the channel a host names (below 0: any).
-    fn key_on_channel(self: *const Engine, key: u7, channel: i16) bool {
-        return channel < 0 or self.key_channel[key] < 0 or self.key_channel[key] == channel;
-    }
+    /// The keys of a host that names its notes (host_keys.zig).
+    pub const key_from_host = host_keys.key_from_host;
+    pub const keys_off_from_host = host_keys.keys_off_from_host;
+    pub const choke_from_host = host_keys.choke_from_host;
 
     /// Whether a key of the host goes through the chord memory or the
     /// arpeggiator of a layer (or went through one of them when it was pressed).
-    fn keys_go_through(part: *const Part, key: u7) bool {
+    pub fn keys_go_through(part: *const Part, key: u7) bool {
         return part.chord_on or part.arp_on or part.chord_started_count[key] > 0 or part.arp.holds(key);
     }
 
@@ -2944,8 +2888,7 @@ pub const Engine = struct {
             // (The arpeggiator kept its keys through "all notes off" and went on playing.)
             while (part.arp.note_count > 0) part.arp.note_off(part.arp.held_notes[0]);
         }
-        self.key_note_id = [_]i32{-1} ** 128;
-        self.key_channel = [_]i16{-1} ** 128;
+        self.host_book.clear();
         self.key_layers = [_]u8{0} ** 128;
         // Nothing is waiting for the pedal any more.
         self.sustained = [_]bool{false} ** 128;
@@ -2958,79 +2901,6 @@ pub const Engine = struct {
         for (&self.parts) |*part| part.seq.keys.clear();
         self.mpe_keys = [_]u16{0} ** 128;
         self.mpe_sustained = [_]u16{0} ** 128;
-    }
-
-    /// A note of the host is to end now, without its release (CLAP note
-    /// choke). A key, the id of a note and a channel name it, each that is
-    /// given; none: every note.
-    pub fn choke_from_host(self: *Engine, key: ?u7, note_id: i32, channel: i16) void {
-        if (key) |k| {
-            self.choke_key(k, note_id, channel);
-        } else if (note_id < 0 and channel < 0) {
-            // Every note. Not as a MIDI "all sound off": no controller was
-            // moved, and MIDI learn and the controller display would take
-            // it for one.
-            self.let_go_of_every_key();
-            self.voice_manager.choke(null, -1, -1);
-        } else {
-            // By its id or its channel: the voices that carry them, and the
-            // keys that were pressed with them, for what they started in the
-            // chord memory or the arpeggiator (their voices carry no id).
-            self.voice_manager.choke(null, note_id, channel);
-            for (0..128) |k| {
-                if (note_id >= 0 and self.key_note_id[k] != note_id) continue;
-                if (channel >= 0 and self.key_channel[k] != channel) continue;
-                self.choke_key(@intCast(k), note_id, channel);
-            }
-        }
-    }
-
-    fn choke_key(self: *Engine, key: u7, note_id: i32, channel: i16) void {
-        // The layers the key went through a chord memory or an arpeggiator in.
-        var through: u8 = 0;
-        for (&self.parts) |*part| {
-            if (keys_go_through(part, key)) through |= @as(u8, 1) << @intCast(part.index);
-        }
-        if (through == 0) {
-            // The voices of the key that carry the id (a voice of another
-            // note of the key is not let go either).
-            self.voice_manager.choke(key, note_id, channel);
-            if ((note_id < 0 or self.key_note_id[key] == note_id) and self.key_on_channel(key, channel)) {
-                self.key_note_id[key] = -1;
-                self.key_channel[key] = -1;
-            }
-            return;
-        }
-        // An id that is not the one the key is held with names another note
-        // (or none: a key the host does not hold has no note to choke).
-        if (note_id >= 0 and self.key_note_id[key] != note_id) return;
-        if (!self.key_on_channel(key, channel)) return;
-        // What the key started is let go first (its chord in the chord
-        // memory, the key in the arpeggiator), so that nothing goes on
-        // asking for it; then its voices end now.
-        var chord_notes: [PART_COUNT][chord_mod.MAX_CHORD_NOTES]u8 = undefined;
-        var chord_counts: [PART_COUNT]u8 = undefined;
-        for (&self.parts, 0..) |*part, p| {
-            chord_notes[p] = part.chord_started[key];
-            chord_counts[p] = part.chord_started_count[key];
-        }
-        self.key_from_host(false, key, 0, note_id, channel);
-        for (&self.parts, 0..) |*part, p| {
-            const layer: u2 = @intCast(part.index);
-            // A key that went straight to the voices in this layer: they end.
-            if (through & (@as(u8, 1) << layer) == 0) {
-                self.voice_manager.choke_in(key, note_id, channel, layer);
-                continue;
-            }
-            // The key's own note may be part of another chord that is still held.
-            if (part.chord_asked[key] == 0) self.voice_manager.choke_in(key, -1, -1, layer);
-            for (chord_notes[p][0..chord_counts[p]]) |note| {
-                if (part.chord_asked[note] == 0) self.voice_manager.choke_in(@intCast(note & 0x7F), -1, -1, layer);
-            }
-            if (part.arp.note_count == 0) {
-                if (part.arp.sounding) |note| self.voice_manager.choke_in(@intCast(note & 0x7F), -1, -1, layer);
-            }
-        }
     }
 
     /// What a note that starts sets off.

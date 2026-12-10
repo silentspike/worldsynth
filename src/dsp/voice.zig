@@ -200,7 +200,8 @@ pub const VoiceCold = struct {
     // where the fields it reads every sample lie.
     sync_blep2: [CHUNK_SIZE]blep.SyncBlep = [_]blep.SyncBlep{.{}} ** CHUNK_SIZE,
     sync_blep3: [CHUNK_SIZE]blep.SyncBlep = [_]blep.SyncBlep{.{}} ** CHUNK_SIZE,
-    /// The channel a host's note came on (-1: not known).
+    /// What a host calls the note: its id and its channel (-1: not known).
+    host_id: [CHUNK_SIZE]i32,
     host_channel: [CHUNK_SIZE]i16,
 
     /// Whether a host that gives `key` (null: any), `note_id` and `channel`
@@ -211,7 +212,7 @@ pub const VoiceCold = struct {
         if (key) |k| {
             if (self.note[s] != k) return false;
         }
-        return field_fits(note_id, self.note_id[s], key != null) and field_fits(channel, self.host_channel[s], key != null);
+        return field_fits(note_id, self.host_id[s], key != null) and field_fits(channel, self.host_channel[s], key != null);
     }
 
     fn field_fits(given: i32, own: i32, by_key: bool) bool {

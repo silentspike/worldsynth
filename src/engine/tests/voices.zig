@@ -1433,7 +1433,7 @@ test "voices: a choke of the host ends the note it names, by key, by id, or both
     // (a host may send it after the note-on of the next note of that key).
     eng.key_from_host(false, 48, 0, 77, 0);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
-    try std.testing.expectEqual(@as(i32, 11), eng.key_note_id[48]);
+    try std.testing.expectEqual(@as(i32, 11), eng.host_book.ids[48][0]);
     try std.testing.expectEqual(voice.EnvStage.sustain, eng.envelopes[shared].stage);
     eng.choke_from_host(null, 11, -1);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
@@ -1447,11 +1447,11 @@ test "voices: a choke of the host ends the note it names, by key, by id, or both
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 0), eng.voice_manager.active_count());
     try std.testing.expectEqual(cc_before, eng.voice_manager.last_cc_seq.load(.acquire));
-    for (eng.key_note_id) |id| try std.testing.expectEqual(@as(i32, -1), id);
+    for (eng.host_book.ids) |ids| for (ids) |id| try std.testing.expectEqual(@as(i32, -1), id);
     // "All notes off" by MIDI forgets the ids as well.
     eng.key_from_host(true, 50, 100, 9, 0);
     eng.handle_midi_event(&[_]u8{ 0xB0, 123, 0 });
-    try std.testing.expectEqual(@as(i32, -1), eng.key_note_id[50]);
+    try std.testing.expectEqual(@as(i32, -1), eng.host_book.ids[50][0]);
 }
 
 test "voices: when the pool is nearly full the oldest note fades out and makes room" {

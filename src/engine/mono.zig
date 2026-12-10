@@ -1,4 +1,5 @@
 const std = @import("std");
+const host_keys = @import("host_keys.zig");
 
 // ── Mono and legato: the keys a layer holds, and which one sounds (#541) ──
 // A layer in mono or legato plays one voice. The keys held are kept in the
@@ -40,8 +41,8 @@ pub const Held = struct {
     note_id: i32 = -1,
     /// The MPE member channel the key is held on (0xFF: none).
     channel: u8 = 0xFF,
-    /// The channel of a host's note (CLAP; -1: not known).
-    host_channel: i16 = -1,
+    /// What a host calls the note.
+    name: host_keys.Name = .{},
 };
 
 pub const KeyStack = struct {

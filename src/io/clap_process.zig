@@ -1163,12 +1163,21 @@ fn send_tuning(engine: *Engine, to: Address, semis: f64) void {
 const KeyState = struct { voices: u32 = 0, held: u32 = 0, tuning: f32 = 0.0 };
 
 fn state_of(engine: *const Engine, key: u8) !KeyState {
+    return state_with(engine, key, true);
+}
+
+/// `state_of` where the voices of the key are tuned each by itself.
+fn state_any(engine: *const Engine, key: u8) !KeyState {
+    return state_with(engine, key, false);
+}
+
+fn state_with(engine: *const Engine, key: u8, one_tuning: bool) !KeyState {
     var got = KeyState{};
     for (&engine.voice_pool.hot, &engine.voice_pool.cold, 0..) |*hot, *cold, c| {
         for (hot.active, 0..) |active, s| {
             if (!active or cold.note[s] != key) continue;
             const tuning = engine.voice_mod.voices[c * hot.active.len + s].bend.target;
-            if (got.voices > 0) try std.testing.expectEqual(got.tuning, tuning);
+            if (got.voices > 0 and one_tuning) try std.testing.expectEqual(got.tuning, tuning);
             got.tuning = tuning;
             got.voices += 1;
             if (hot.env_stage[s] != .release and hot.env_stage[s] != .choke) got.held += 1;
@@ -1407,6 +1416,96 @@ test "a host that mixes MIDI and note events: a key is the note that holds it no
     send_note(engine, CLAP_EVENT_NOTE_OFF, .{ .key = 62, .channel = 0 });
     for (0..3) |_| _ = ctx.run(synth);
     try std.testing.expectEqual(@as(u32, 0), (try state_of(engine, 62)).held);
+}
+
+test "one key held on two channels is two notes: each has its own expression, choke, note-off and end" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    const engine = synth.engine.?;
+    engine.param_state.set_param(.env_release, 0.01);
+    var ends: Ends = .{};
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    ctx.output_events = .{ .ctx = @ptrCast(&ends), .try_push = Ends.push };
+    const one = Address{ .key = 60, .channel = 0, .note_id = 1 };
+    const two = Address{ .key = 60, .channel = 5, .note_id = 2 };
+    const Voices = struct {
+        /// The tuning of the held voice of a note, null when it has none.
+        fn tuning(eng: *const Engine, of: Address) ?f32 {
+            for (&eng.voice_pool.hot, &eng.voice_pool.cold, 0..) |*hot, *cold, c| {
+                for (hot.active, 0..) |active, s| {
+                    if (!active or hot.env_stage[s] == .release or hot.env_stage[s] == .choke) continue;
+                    if (cold.host_id[s] == of.note_id and cold.host_channel[s] == of.channel)
+                        return eng.voice_mod.voices[c * hot.active.len + s].bend.target;
+                }
+            }
+            return null;
+        }
+    };
+    run_notes(synth, &ctx, &.{ host_note(0, CLAP_EVENT_NOTE_ON, one), host_note(3, CLAP_EVENT_NOTE_ON, two) });
+    for (0..10) |_| run_notes(synth, &ctx, &.{});
+    try std.testing.expectEqual(@as(u32, 2), (try state_any(engine, 60)).held);
+    send_tuning(engine, two, 3.0);
+    try std.testing.expectEqual(@as(?f32, 0.0), Voices.tuning(engine, one));
+    try std.testing.expectEqual(@as(?f32, 3.0), Voices.tuning(engine, two));
+    // The first lets go: the second sounds on, and the host hears of one end.
+    run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, one)});
+    for (0..40) |_| run_notes(synth, &ctx, &.{});
+    try std.testing.expectEqual(@as(?f32, null), Voices.tuning(engine, one));
+    try std.testing.expectEqual(@as(?f32, 3.0), Voices.tuning(engine, two));
+    try std.testing.expectEqual(@as(usize, 1), ends.len);
+    try std.testing.expectEqual(@as(i32, 1), ends.notes[0].note_id);
+    // Struck again beside the second, which is choked by its channel.
+    run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_ON, one)});
+    run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_CHOKE, .{ .key = 60, .channel = 5 })});
+    for (0..40) |_| run_notes(synth, &ctx, &.{});
+    try std.testing.expectEqual(@as(?f32, 0.0), Voices.tuning(engine, one));
+    try std.testing.expectEqual(@as(u32, 1), (try state_any(engine, 60)).voices);
+    try std.testing.expectEqual(@as(usize, 2), ends.len);
+    try std.testing.expectEqual(@as(i32, 2), ends.notes[1].note_id);
+    // The same channel again is the same note again, as it was.
+    run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_ON, .{ .key = 60, .channel = 0, .note_id = 3 })});
+    for (0..40) |_| run_notes(synth, &ctx, &.{});
+    try std.testing.expectEqual(@as(u32, 1), (try state_any(engine, 60)).voices);
+    run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, .{ .key = 60 })});
+    for (0..40) |_| run_notes(synth, &ctx, &.{});
+    try std.testing.expectEqual(@as(u32, 0), (try state_any(engine, 60)).voices);
+    try std.testing.expectEqual(@as(usize, 4), ends.len);
+    try std.testing.expectEqual(@as(u8, 0), engine.key_layers[60]);
+}
+
+test "one key held on two channels stays held for mono, the chord and the arpeggiator until the last lets go" {
+    const one = Address{ .key = 60, .channel = 0, .note_id = 1 };
+    const two = Address{ .key = 60, .channel = 5, .note_id = 2 };
+    const ParamID = param.ParamID;
+    for ([_]struct { id: ParamID, value: f64 }{
+        .{ .id = .voice_mode, .value = 1.0 },
+        .{ .id = .chord_on, .value = 1.0 },
+        .{ .id = .arp_on, .value = 1.0 },
+    }) |way| {
+        const synth = try create_test_synth();
+        defer destroy_test_synth(synth);
+        const engine = synth.engine.?;
+        engine.param_state.set_param(.env_release, 0.01);
+        engine.param_state.set_param(way.id, way.value);
+        engine.param_state.set_param(.chord_interval_1, 4.0);
+        var ctx: ProcessTestCtx = .{};
+        ctx.init(null);
+        for (0..3) |_| run_notes(synth, &ctx, &.{});
+        run_notes(synth, &ctx, &.{ host_note(0, CLAP_EVENT_NOTE_ON, one), host_note(3, CLAP_EVENT_NOTE_ON, two) });
+        for (0..10) |_| run_notes(synth, &ctx, &.{});
+        run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, two)});
+        // Two seconds: the arpeggiator plays more than one step of it.
+        var sounded: usize = 0;
+        for (0..690) |b| {
+            run_notes(synth, &ctx, &.{});
+            if (b >= 345 and engine.voice_manager.active_count() > 0) sounded += 1;
+        }
+        try std.testing.expect(sounded > 50);
+        run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, one)});
+        for (0..690) |_| run_notes(synth, &ctx, &.{});
+        try std.testing.expectEqual(@as(u32, 0), engine.voice_manager.active_count());
+    }
 }
 
 test "a host's expression by note id moves the note in every layer it plays in" {
