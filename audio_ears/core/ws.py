@@ -30,8 +30,8 @@ class Frame(NamedTuple):
     size: int  # bytes on the wire, header included
 
 
-def _take_frame(buf: bytearray) -> Frame | None:
-    """The first whole WebSocket frame of `buf`, taken out of it, or None."""
+def _span(buf: bytearray) -> tuple[int, int] | None:
+    """(where the payload of the first frame of `buf` begins, where it ends), or None while the frame is not whole."""
     if len(buf) < 2:
         return None
     length = buf[1] & 0x7F
@@ -46,13 +46,22 @@ def _take_frame(buf: bytearray) -> Frame | None:
         if len(buf) < at:
             return None
         length = struct.unpack_from(">Q", buf, 2)[0]
-    mask = b""
     if buf[1] & 0x80:
-        mask = bytes(buf[at:at + 4])
         at += 4
-    size = at + length
-    if len(buf) < size:
+    return (at, at + length) if len(buf) >= at + length else None
+
+
+def holds_a_frame(buf: bytearray) -> bool:
+    return _span(buf) is not None
+
+
+def take_frame(buf: bytearray) -> Frame | None:
+    """The first whole WebSocket frame of `buf`, taken out of it, or None."""
+    span = _span(buf)
+    if span is None:
         return None
+    at, size = span
+    mask = bytes(buf[at - 4:at]) if buf[1] & 0x80 else b""
     opcode = buf[0] & 0x0F
     data = bytes(buf[at:size])
     del buf[:size]
@@ -68,7 +77,7 @@ def _read_frame(s: socket.socket, wait: float) -> Frame | None:
     while True:
         with _READ_LOCK:
             buf = _PENDING.setdefault(s, bytearray())
-            frame = _take_frame(buf)
+            frame = take_frame(buf)
             if frame is not None:
                 return frame
             if select.select([s], [], [], 0)[0]:
@@ -334,3 +343,47 @@ def engine_param_values(ids: list[int], layer: int = 0, timeout: float = 4.0) ->
     finally:
         s.close()
     return found
+
+
+def engine_layer_values(layer: int = 0, timeout: float = 4.0) -> dict[int, float]:
+    """Everything the engine holds for `layer`, by the number within the layer,
+    as one answer to `sync_params`. What the layers share is layer A's."""
+    stride = 1000
+    whole: dict[int, dict[int, float]] = {}
+    came: dict[str, int] = {}
+    closed = ""
+    s = ws_connect()
+    try:
+        ws_send_text(s, json.dumps({"cmd": "sync_params"}))
+        deadline = time.monotonic() + timeout
+        while not {0, layer} <= set(whole):
+            try:
+                frame = _read_frame(s, max(0.0, deadline - time.monotonic()))
+            except OSError as e:
+                closed = f"; the connection ended: {e}"
+                break
+            if frame is None:
+                break
+            if frame.opcode != 1:
+                came["metering"] = came.get("metering", 0) + 1
+                if time.monotonic() > deadline:
+                    break
+                continue
+            try:
+                msg = json.loads(frame.data)
+            except ValueError:
+                came["unreadable"] = came.get("unreadable", 0) + 1
+                continue
+            kind = str(msg.get("type") or msg.get("cmd") or "other")
+            came[kind] = came.get(kind, 0) + 1
+            # Only the whole state: what others set in the meantime comes as a message of its own.
+            if msg.get("type") != "param_values" or not msg.get("full") or not msg.get("ids"):
+                continue
+            of = int(msg["ids"][0]) // stride
+            whole[of] = {int(pid) - of * stride: float(value) for pid, value in zip(msg["ids"], msg.get("values", []))}
+    finally:
+        s.close()
+    if layer not in whole:
+        raise TimeoutError(f"the engine did not answer with the values of layer {'ABCD'[layer]} within {timeout} s{closed}; "
+                           f"what came: {', '.join(f'{kind} {n}' for kind, n in came.items()) or 'nothing'}")
+    return {**whole.get(0, {}), **whole[layer]}
