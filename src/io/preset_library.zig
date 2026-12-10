@@ -1,12 +1,12 @@
 //! The presets of the standalone (#540, #184, #202): the user's own sounds
 //! and the factory bank, as files.
 //!
-//! A preset is a version-2 file of `presets/format.zig`: every parameter
+//! A preset is a file of `presets/format.zig`: every parameter
 //! of layers A to D by name, their scenes, the MSEG shapes and sequencer
 //! patterns, and what the sound is (name, category, tags, author,
 //! description). The files of #540 held the bytes of a CLAP state
 //! (`clap_state.encode_state`) and still load; `upgrade` rewrites them as
-//! version 2 and keeps each original in `.v1-backup/`.
+//! the current version and keeps each original in `.v1-backup/`.
 //!
 //! The user's presets live in `$XDG_DATA_HOME/worldsynth/presets` (else
 //! `~/.local/share/worldsynth/presets`), one `<name>.wsp` each. Factory
@@ -179,10 +179,13 @@ pub fn validMeta(m: MetaInput) bool {
 
 pub const UpgradeResult = struct {
     converted: usize = 0,
-    /// Already version 2.
+    /// Already of the current version.
     current: usize = 0,
     /// Holding no state, or not to be read (left as they are).
     unreadable: usize = 0,
+    /// Of an older version, with something this build does not know: left
+    /// as they are, writing them anew would lose it. They load all the same.
+    kept: usize = 0,
 };
 
 /// The folders of the factory bank, read only (the library's, and the
@@ -505,9 +508,31 @@ pub const PresetLibrary = struct {
         };
     }
 
-    /// Every older preset of the user's folder rewritten as version 2,
-    /// named and dated as its file; the original goes into `.v1-backup/`
-    /// (one there already is kept). A file that holds no state stays.
+    /// `bytes` into the folder of the originals under the file's name. An
+    /// original there already stays: another one goes beside it as
+    /// `NAME.wsp.2` and so on, the same bytes are kept once.
+    fn keepOriginal(self: *PresetLibrary, dir: std.fs.Dir, file_name: []const u8, bytes: []const u8) Error!void {
+        dir.makePath(BACKUP_DIR) catch return error.Io;
+        var backup = dir.openDir(BACKUP_DIR, .{}) catch return error.Io;
+        defer backup.close();
+        var buf: [NAME_MAX + EXTENSION.len + 8]u8 = undefined;
+        var name = file_name;
+        for (2..1000) |n| {
+            const there = backup.readFileAlloc(self.allocator, name, FILE_MAX) catch |err| switch (err) {
+                error.FileNotFound => return writeFileAtomic(backup, name, bytes),
+                else => return error.Io,
+            };
+            defer self.allocator.free(there);
+            if (std.mem.eql(u8, there, bytes)) return;
+            name = std.fmt.bufPrint(&buf, "{s}.{d}", .{ file_name, n }) catch return error.Io;
+        }
+        return error.Io;
+    }
+
+    /// Every older preset of the user's folder rewritten as the current
+    /// version, a state named and dated as its file; the original goes into
+    /// `.v1-backup/`. A file that holds no state stays, and so does one
+    /// with something this build does not know.
     pub fn upgrade(self: *PresetLibrary) Error!UpgradeResult {
         self.mutex.lock();
         defer self.mutex.unlock();
@@ -533,7 +558,22 @@ pub const PresetLibrary = struct {
             };
             defer self.allocator.free(bytes);
             if (format.looksLikeJson(bytes)) {
-                result.current += 1;
+                var report = format.Report{};
+                const older = convert.upgradeText(self.allocator, bytes, &report) catch {
+                    result.unreadable += 1;
+                    continue;
+                } orelse {
+                    result.current += 1;
+                    continue;
+                };
+                defer self.allocator.free(older.text);
+                if (report.count > 0) {
+                    result.kept += 1;
+                    continue;
+                }
+                try self.keepOriginal(dir, file_name, bytes);
+                try writeFileAtomic(dir, file_name, older.text);
+                result.converted += 1;
                 continue;
             }
             const stat = dir.statFile(file_name) catch {
@@ -547,10 +587,7 @@ pub const PresetLibrary = struct {
                 continue;
             };
             defer self.allocator.free(text);
-            dir.makePath(BACKUP_DIR) catch return error.Io;
-            var backup = dir.openDir(BACKUP_DIR, .{}) catch return error.Io;
-            defer backup.close();
-            if (backup.access(file_name, .{})) |_| {} else |_| try writeFileAtomic(backup, file_name, bytes);
+            try self.keepOriginal(dir, file_name, bytes);
             try writeFileAtomic(dir, file_name, text);
             result.converted += 1;
         }
@@ -826,10 +863,10 @@ test "presets: a saved sound comes back whole on every layer, with its scenes (#
     const scene = engine.managers[2].scenes[1].values;
     try library.save("Dark Pad");
 
-    // The file is a version-2 preset, readable as text.
+    // The file is a preset of today's version, readable as text.
     const text = try tmp.dir.readFileAlloc(testing.allocator, "Dark Pad.wsp", FILE_MAX);
     defer testing.allocator.free(text);
-    try testing.expect(std.mem.indexOf(u8, text, "\"worldsynth_preset\": 2") != null);
+    try testing.expect(std.mem.indexOf(u8, text, std.fmt.comptimePrint("\"worldsynth_preset\": {d}", .{format.VERSION})) != null);
     try testing.expect(std.mem.indexOf(u8, text, "\"filter_cutoff\": 1234.5") != null);
 
     // Everything else, then the preset again.
@@ -1051,7 +1088,46 @@ test "presets: a file that holds no state is refused and the engine keeps its so
     try testing.expectEqual(@as(f64, 777), engine.value(0, .filter_cutoff));
 }
 
-test "presets: an older file (a CLAP state) loads, and the upgrade rewrites it as version 2 with the same sound, keeping the original (#184)" {
+test "presets: a user's preset from before version 3 with the formant filter loads with the vowel it played, every time, and saved it is stepped no more (WP-513)" {
+    const P = param.ParamID;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const engine = try testing.allocator.create(TestEngine);
+    defer testing.allocator.destroy(engine);
+    const library = try testLibrary(&tmp, engine);
+    defer library.deinit();
+    const old =
+        \\{"worldsynth_preset": 2, "meta": {"name": "Ah", "category": "pad"},
+        \\ "layers": [{"params": {"filter_type": 3, "filter_resonance": 0.4, "filter_morph": 0.2, "filter_cutoff": 3000}}]}
+    ;
+    try tmp.dir.writeFile(.{ .sub_path = "Ah.wsp", .data = old });
+    // Loaded twice from the same file: the same sound, the file untouched.
+    for (0..2) |_| {
+        for (&engine.states, 0..) |*s, layer| s.init_of(layer);
+        try library.load("Ah");
+        try testing.expectApproxEqAbs(@as(f64, 0.43), engine.value(0, .filter_morph), 1e-6);
+        try testing.expectEqual(@as(f64, 0), engine.value(0, .filter_resonance));
+        try testing.expectEqual(@as(f64, 1000), engine.value(0, .filter_cutoff));
+        // Nothing for the UI to warn of: every value was taken.
+        try testing.expectEqual(@as(usize, 0), library.last_report.count);
+    }
+    const kept = try tmp.dir.readFileAlloc(testing.allocator, "Ah.wsp", FILE_MAX);
+    defer testing.allocator.free(kept);
+    try testing.expectEqualStrings(old, kept);
+    // A sharpness set now, saved over it and loaded: as it was set. A second
+    // step would take the resonance for a vowel again.
+    const morph = engine.value(0, P.filter_morph);
+    engine.set(0, .filter_resonance, 0.75);
+    engine.set(0, .filter_cutoff, 1400);
+    try library.save("Ah");
+    for (&engine.states, 0..) |*s, layer| s.init_of(layer);
+    try library.load("Ah");
+    try testing.expectEqual(morph, engine.value(0, .filter_morph));
+    try testing.expectEqual(@as(f64, 0.75), engine.value(0, .filter_resonance));
+    try testing.expectEqual(@as(f64, 1400), engine.value(0, .filter_cutoff));
+}
+
+test "presets: an older file (a CLAP state) loads, and the upgrade rewrites it as the current version with the same sound, keeping the original" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const engine = try testing.allocator.create(TestEngine);
@@ -1107,4 +1183,73 @@ test "presets: an older file (a CLAP state) loads, and the upgrade rewrites it a
     try testing.expect(engine.managers[0].saved[2]);
     // Layer A's scenes were kept in single precision by the old state.
     try testing.expectEqual(@as(f64, 0.5), engine.managers[0].scenes[2].values[1]);
+}
+
+test "presets: a file of format version 2 in the user's folder is written anew as today's, once, and the original is kept" {
+    // The bytes as the build before wrote them, the sound of
+    // formant-filter-v3.fb: not made by this build, which writes version 3.
+    const old = std.fs.cwd().readFileAlloc(testing.allocator, "presets/legacy/formant-filter-v2.wsp", FILE_MAX) catch |err| {
+        // Skipped only when run from elsewhere than the root of the
+        // repository: where its folder is, the file has to be in it.
+        std.fs.cwd().access("presets/legacy", .{}) catch return error.SkipZigTest;
+        return err;
+    };
+    defer testing.allocator.free(old);
+    try testing.expect(std.mem.indexOf(u8, old, "\"worldsynth_preset\": 2") != null);
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const engine = try testing.allocator.create(TestEngine);
+    defer testing.allocator.destroy(engine);
+    const library = try testLibrary(&tmp, engine);
+    defer library.deinit();
+    try tmp.dir.writeFile(.{ .sub_path = "Vowel.wsp", .data = old });
+    // An original of another file of this name is there already.
+    try tmp.dir.makePath(BACKUP_DIR);
+    try tmp.dir.writeFile(.{ .sub_path = BACKUP_DIR ++ "/Vowel.wsp", .data = "an earlier one" });
+    // One with a parameter this build does not know: writing it anew would
+    // lose it.
+    const unknown = "{\"worldsynth_preset\": 2, \"layers\": [{\"params\": {\"no_such_param\": 1}}]}";
+    try tmp.dir.writeFile(.{ .sub_path = "Unknown.wsp", .data = unknown });
+
+    // What it plays before it is written anew.
+    for (&engine.states, 0..) |*s, layer| s.init_of(layer);
+    try library.load("Vowel");
+    var before: [param.LAYER_COUNT]param.ParamSnapshot = undefined;
+    for (&engine.states, &before) |*s, *b| s.copy_latest(b);
+    try testing.expectApproxEqAbs(@as(f64, 0.6), engine.value(0, .filter_morph), 1e-6);
+    try testing.expectEqual(@as(f64, 0), engine.value(0, .filter_resonance));
+
+    const result = try library.upgrade();
+    try testing.expectEqual(UpgradeResult{ .converted = 1, .kept = 1 }, result);
+    const text = try tmp.dir.readFileAlloc(testing.allocator, "Vowel.wsp", FILE_MAX);
+    defer testing.allocator.free(text);
+    var report = format.Report{};
+    const doc = try format.parse(testing.allocator, text, &report);
+    defer doc.deinit();
+    try testing.expectEqual(format.VERSION, doc.version);
+    try testing.expectEqual(@as(usize, 0), report.count);
+    inline for (.{
+        .{ "/Vowel.wsp", "an earlier one" },
+        .{ "/Vowel.wsp.2", old },
+    }) |pair| {
+        const kept = try tmp.dir.readFileAlloc(testing.allocator, BACKUP_DIR ++ pair[0], FILE_MAX);
+        defer testing.allocator.free(kept);
+        try testing.expectEqualSlices(u8, pair[1], kept);
+    }
+    const left = try tmp.dir.readFileAlloc(testing.allocator, "Unknown.wsp", FILE_MAX);
+    defer testing.allocator.free(left);
+    try testing.expectEqualSlices(u8, unknown, left);
+
+    // Once: the second time it is current.
+    try testing.expectEqual(UpgradeResult{ .current = 1, .kept = 1 }, try library.upgrade());
+
+    // Written anew it loads to every value it had.
+    for (&engine.states, 0..) |*s, layer| s.init_of(layer);
+    try library.load("Vowel");
+    for (&engine.states, &before) |*s, *b| {
+        var now: param.ParamSnapshot = undefined;
+        s.copy_latest(&now);
+        try testing.expectEqualSlices(f64, &b.values, &now.values);
+    }
 }

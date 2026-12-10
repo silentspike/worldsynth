@@ -17,6 +17,8 @@
     scale?: 'linear' | 'log' | 'time';
     label: string;
     displayLabel?: string;
+    /** One sentence after the value in the title: what the knob does and in which unit. */
+    hint?: string;
     unit?: string;
     paramId: number;
     color?: string;
@@ -33,6 +35,7 @@
     scale = 'linear',
     label,
     displayLabel,
+    hint = '',
     unit = '',
     paramId,
     color = 'var(--color-osc)',
@@ -253,7 +256,7 @@
   onkeydown={onKeyDown}
   style:--knob-color={color}
 >
-  <div class="knob-visual" title="{visibleLabel}: {displayValue}{unit ? ` ${unit}` : ''}">
+  <div class="knob-visual" title="{visibleLabel}: {displayValue}{unit ? ` ${unit}` : ''}{hint ? `. ${hint}` : ''}">
     <svg class="knob-ring" viewBox="0 0 48 48" aria-hidden="true">
       <!-- Track (background arc) -->
       <circle
@@ -290,7 +293,7 @@
     </div>
   </div>
 
-  <span class="knob-label">{visibleLabel}</span>
+  <span class="knob-label" data-testid="knob-label-{slugify(label)}" data-test-text>{visibleLabel}</span>
 </div>
 
 <style>
