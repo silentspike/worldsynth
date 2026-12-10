@@ -154,9 +154,20 @@ pub fn choke_from_host(eng: *Engine, key: ?u7, note_id: i32, channel: i16) void 
     }
     // By its id or its channel: the voices that carry them, and the keys
     // that were pressed with them, for what they started in the chord
-    // memory or the arpeggiator (their voices have no name).
-    eng.voice_manager.choke(null, note_id, channel);
+    // memory (a note of two chords goes on for the other one) or in the
+    // arpeggiator (its voices have no name).
+    choke_named(eng, name);
     for (0..128) |k| choke_key(eng, @intCast(k), name, false);
+}
+
+/// The voices of that name end now, but those a held chord asks for.
+fn choke_named(eng: *Engine, name: Name) void {
+    for (&eng.voice_pool.hot, &eng.voice_pool.cold) |*hot, *cold| {
+        for (0..voice.CHUNK_SIZE) |s| {
+            if (!hot.active[s] or !cold.is_named(s, null, name.id, name.channel)) continue;
+            if (eng.parts[cold.layer[s]].chord_asked[cold.note[s] & 0x7F] == 0) hot.env_stage[s] = .choke;
+        }
+    }
 }
 
 fn choke_key(eng: *Engine, key: u7, name: Name, by_key: bool) void {

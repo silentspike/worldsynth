@@ -1395,9 +1395,8 @@ test "voices: a choke of the host ends the note it names, by key, by id, or both
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 0), eng.voice_manager.active_count());
 
-    // With the chord memory a key is its chord, and the voices of the chord
-    // carry no id: the id of the key ends all of them, and the chord memory
-    // asks for none of them any more.
+    // With the chord memory a key is its chord: the id of the key ends all
+    // the voices of it, and the chord memory asks for none of them any more.
     eng.param_state.set_param(.chord_on, 1.0);
     eng.param_state.set_param(.chord_interval_1, 4.0);
     eng.param_state.set_param(.chord_interval_2, 7.0);
@@ -1435,7 +1434,16 @@ test "voices: a choke of the host ends the note it names, by key, by id, or both
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(i32, 11), eng.host_book.ids[48][0]);
     try std.testing.expectEqual(voice.EnvStage.sustain, eng.envelopes[shared].stage);
+    // The same by the id alone, and of the key that struck the shared note.
+    eng.key_from_host(true, 55, 100, 13, 0);
+    for (0..10) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+    try std.testing.expectEqual(@as(u32, 5), eng.voice_manager.active_count());
     eng.choke_from_host(null, 11, -1);
+    for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+    try std.testing.expectEqual(@as(u32, 3), eng.voice_manager.active_count());
+    try std.testing.expectEqual(shared, voice_of(eng, 55, 0) orelse return error.TestUnexpectedResult);
+    try std.testing.expectEqual(voice.EnvStage.sustain, eng.envelopes[shared].stage);
+    eng.choke_from_host(null, 13, -1);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 0), eng.voice_manager.active_count());
 

@@ -2674,7 +2674,8 @@ pub const Engine = struct {
         if (on) key_was_struck(part);
         // With the chord memory on, a key is its chord. A key that was
         // pressed before it was switched on started no chord: its note-off
-        // goes on as it is. The notes of a chord carry no id of the host.
+        // goes on as it is. The notes of a chord carry the name the host gave
+        // the key: its note is over when the last of them is silent.
         if (on and part.chord_on and part.chord_started_count[key] == 0) {
             const notes = part.chord.apply(key);
             var started: u8 = 0;
