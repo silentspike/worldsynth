@@ -3431,9 +3431,7 @@ pub const Engine = struct {
             part.wt_swap = 1.0;
         }
         // For the builder: what is read here, so that it writes elsewhere.
-        part.user_wavetable.reading.store(part.wt_engine, .release);
-        part.user_wavetable.reading_before.store(if (part.wt_swap < 1.0) part.wt_before else null, .release);
-        _ = part.user_wavetable.blocks.fetchAdd(1, .monotonic);
+        part.user_wavetable.reads(part.wt_engine, if (part.wt_swap < 1.0) part.wt_before else null);
     }
 
     /// Take the chord from its parameters. Switched off, the notes it added
