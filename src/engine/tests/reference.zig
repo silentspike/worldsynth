@@ -556,7 +556,13 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the blocker behind driven filters (driven_offset.zig).
     0x7476894f4f81e1d6,
     // oscillators
-    0x477ce0d1b336e727,
+    // Anew: in five of the twelve sounds of the run oscillator 2 plays a
+    // unison of three or oscillator 3 one of five. Their voices stand at
+    // their own places and levels now; they were one signal, panned. And the
+    // blocker of a ring or amplitude modulated one goes on where it is when
+    // the count is turned under the notes; without that the run is
+    // 0xe8b1001ac4253569.
+    0x74bdfcacccf5301a,
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
@@ -566,7 +572,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // arp and chords
     0x32bab89cd7401ce5,
     // effects
-    0x091ba82329392596,
+    // Anew for the distortion: its first way up closes at half the sample
+    // rate, and its shapers are averaged with a triangle around each sample.
+    0x9b80844bc905ca97,
     // voices
     voices_reference_hash(voice.MAX_VOICES) orelse 0,
     // rest

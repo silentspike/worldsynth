@@ -471,8 +471,8 @@ const UnisonBlock = struct {
     /// Level, gain and equal-power pan of the voice, left and right.
     left: [voice.MAX_UNISON]f32 = undefined,
     right: [voice.MAX_UNISON]f32 = undefined,
-    /// Over all voices: oscillators 2 and 3 pan the sum of theirs, and the
-    /// oversampled warp of oscillator 1 goes as the voices do on average.
+    /// Over all voices: the oversampled warp of oscillator 1 goes left and
+    /// right as the voices do on average.
     sum_left: f32 = 0.0,
     sum_right: f32 = 0.0,
     sum_gain: f32 = 0.0,
@@ -496,6 +496,20 @@ const UnisonBlock = struct {
         return self;
     }
 };
+
+/// The DC blocker of a modulated oscillator 2 or 3 at the start of a block:
+/// its input and output before, as one signal or as two sides.
+inline fn change_sides(now: bool, sides: *bool, gains: [2]f32, left: [2]*f32, right: [2]*f32) void {
+    if (now == sides.*) return;
+    sides.* = now;
+    for (left, right) |l, r| {
+        if (now) {
+            l.*, r.* = dc_block.divided(l.*, gains);
+        } else {
+            l.* = dc_block.joined(.{ l.*, r.* }, gains);
+        }
+    }
+}
 
 /// Lanes of the unison kernel: eight voices in one AVX2 register (#544).
 const UNI_LANES = 8;
@@ -5382,8 +5396,8 @@ pub const Engine = struct {
 
                     // WP-184: No unison for FM (3 ops × 16 subvoices too expensive)
                     const uni1_n = if (osc1_is_fm or osc1_is_granular or osc1_is_spectral or osc1_is_physical or osc1_is_sample or osc1_is_formant_engine or osc1_is_neural) @as(usize, 1) else uni1.voice_count();
-                    const uni2_n = if (osc2_is_fm or osc2_is_granular or osc2_is_spectral or osc2_is_physical or osc2_is_sample or osc2_is_formant_engine or osc2_is_neural) @as(usize, 1) else uni2.voice_count();
-                    const uni3_n = if (osc3_is_fm or osc3_is_granular or osc3_is_spectral or osc3_is_physical or osc3_is_sample or osc3_is_formant_engine or osc3_is_neural) @as(usize, 1) else uni3.voice_count();
+                    const uni2_n = if (osc2_is_fm or osc2_is_granular or osc2_is_spectral or osc2_is_physical or osc2_is_sample or osc2_is_formant_engine or osc2_is_neural or osc2_is_noise) @as(usize, 1) else uni2.voice_count();
+                    const uni3_n = if (osc3_is_fm or osc3_is_granular or osc3_is_spectral or osc3_is_physical or osc3_is_sample or osc3_is_formant_engine or osc3_is_neural or osc3_is_noise) @as(usize, 1) else uni3.voice_count();
 
                     // #530: a warped saw, square, triangle or sine of the basic
                     // oscillator (fold, clip, bend, PWM, mirror, phase
@@ -5578,6 +5592,14 @@ pub const Engine = struct {
                     var xmod_dc_y2 = cold.xmod_dc_y2[si];
                     var xmod_dc_x3 = cold.xmod_dc_x3[si];
                     var xmod_dc_y3 = cold.xmod_dc_y3[si];
+                    // The right side of a unison on oscillator 2 or 3; the left one is in those above.
+                    var xmod_dc_x2_r = cold.xmod_dc_x2_r[si];
+                    var xmod_dc_y2_r = cold.xmod_dc_y2_r[si];
+                    var xmod_dc_x3_r = cold.xmod_dc_x3_r[si];
+                    var xmod_dc_y3_r = cold.xmod_dc_y3_r[si];
+                    // The count of the voices turned under the note.
+                    change_sides(uni2_n > 1, &cold.xmod_dc_sides[si][0], .{ osc2_level * osc2_pan_l, osc2_level * osc2_pan_r }, .{ &xmod_dc_x2, &xmod_dc_y2 }, .{ &xmod_dc_x2_r, &xmod_dc_y2_r });
+                    change_sides(uni3_n > 1, &cold.xmod_dc_sides[si][1], .{ osc3_level * osc3_pan_l, osc3_level * osc3_pan_r }, .{ &xmod_dc_x3, &xmod_dc_y3 }, .{ &xmod_dc_x3_r, &xmod_dc_y3_r });
                     var mix_dc_x_l = cold.mix_dc_x_l[si];
                     var mix_dc_y_l = cold.mix_dc_y_l[si];
                     var mix_dc_x_r = cold.mix_dc_x_r[si];
@@ -5808,6 +5830,9 @@ pub const Engine = struct {
 
                             // Step 4: OSC2 (with MinBLEP sync, cross-mod, unison)
                             var s2: f32 = 0.0;
+                            // Its unison left and right: every voice at its own place and level.
+                            var s2_l: f32 = 0.0;
+                            var s2_r: f32 = 0.0;
                             // Half the difference of the granular channels (see OSC1).
                             var gran2_side: f32 = 0.0;
                             if (osc2_is_fm and osc2_level > 0.001) {
@@ -5926,6 +5951,8 @@ pub const Engine = struct {
                                     // Unison: center voice with gain, plus side voices
                                     const uv0_2 = uni2.get_voice(0);
                                     s2 = s2_center * uv0_2.gain;
+                                    s2_l = s2_center * ub2.left[0];
+                                    s2_r = s2_center * ub2.right[0];
                                     if (fast2) {
                                         // #544: the side voices eight at a time.
                                         const cm2 = cross_mod.compute(xmod2_mode, cold.prev_osc1_out[si], xmod2_amount);
@@ -5935,6 +5962,8 @@ pub const Engine = struct {
                                         else
                                             sides2.step(osc2_wave, osc2_warp_slots, pitch_ramp[i], false, 0.0, ring2, false, if (sides2_edged) &self.unison_edge_out[1][i] else null, self.unison_edge_weight[1][i]);
                                         s2 += sums.gain;
+                                        s2_l += sums.left;
+                                        s2_r += sums.right;
                                     } else {
                                         for (1..uni2_n) |u| {
                                             const uv = uni2.get_voice(u);
@@ -5952,6 +5981,8 @@ pub const Engine = struct {
                                                     synced *= cross_mod.compute(xmod2_mode, cold.prev_osc1_out[si], xmod2_amount).sample_mod;
                                                 }
                                                 s2 += synced * uv.gain;
+                                                s2_l += synced * ub2.left[u];
+                                                s2_r += synced * ub2.right[u];
                                                 cold.uni_phases2[si][u] = unison_sync.naive_advance(osc2_wave, sub_p, step_inc, if (wrapped) master_since else null, side_sync);
                                                 continue;
                                             }
@@ -5961,7 +5992,7 @@ pub const Engine = struct {
                                                 const reset = unison_sync.table_reset(if (osc1_is_wt) @as(f32, @floatCast(cold.wt_phase1[si])) else p1, effective_phase_inc, sub_inc);
                                                 sub_p = reset.phase;
                                                 const post = apply_wave_warp_slots(osc2_warp_slots, read_voice_sample(osc2_is_wt, osc2_is_pd, osc2_wave, ub2.mip[u], apply_phase_warp_slots(osc2_warp_slots, sub_p), sub_inc, wt_now[1], frame_u, wt_along, wt_was[1], wt_swap));
-                                                unison_sync.table_step(&self.side_blep[voice_idx][0], reset.frac, pre, post, uv.gain);
+                                                unison_sync.table_step(&self.side_blep[voice_idx][0], reset.frac, pre, post, .{ uv.gain, ub2.left[u], ub2.right[u] });
                                             }
                                             const sub_lookup = if (xmod2_mode == .pm) blk2: {
                                                 const cm2 = cross_mod.compute(.pm, cold.prev_osc1_out[si], xmod2_amount);
@@ -5988,18 +6019,28 @@ pub const Engine = struct {
                                                 sub_s *= cm2.sample_mod;
                                             }
                                             s2 += sub_s * uv.gain;
+                                            s2_l += sub_s * ub2.left[u];
+                                            s2_r += sub_s * ub2.right[u];
                                             sub_p += sub_inc * pitch_ramp[i];
                                             if (sub_p >= 1.0) sub_p -= 1.0;
                                             cold.uni_phases2[si][u] = sub_p;
                                         }
                                         // The side voices' reset steps on the table path.
-                                        if (osc2_sync) s2 += self.side_blep[voice_idx][0].read();
+                                        if (osc2_sync) {
+                                            const steps = unison_sync.read_steps(&self.side_blep[voice_idx][0]);
+                                            s2 += steps[0];
+                                            s2_l += steps[1];
+                                            s2_r += steps[2];
+                                        }
                                     }
                                 }
                             }
 
                             // Step 5: OSC3 (with MinBLEP sync, cross-mod, unison)
                             var s3: f32 = 0.0;
+                            // Its unison left and right: every voice at its own place and level.
+                            var s3_l: f32 = 0.0;
+                            var s3_r: f32 = 0.0;
                             var gran3_side: f32 = 0.0;
                             if (osc3_is_fm and osc3_level > 0.001) {
                                 // WP-184: FM Engine for OSC3 — no warps, no unison, no sync
@@ -6113,6 +6154,8 @@ pub const Engine = struct {
                                 } else {
                                     const uv0_3 = uni3.get_voice(0);
                                     s3 = s3_center * uv0_3.gain;
+                                    s3_l = s3_center * ub3.left[0];
+                                    s3_r = s3_center * ub3.right[0];
                                     if (fast3) {
                                         // #544: the side voices eight at a time.
                                         const cm3 = cross_mod.compute(xmod3_mode, cold.prev_osc1_out[si], xmod3_amount);
@@ -6122,6 +6165,8 @@ pub const Engine = struct {
                                         else
                                             sides3.step(osc3_wave, osc3_warp_slots, pitch_ramp[i], false, 0.0, ring3, false, if (sides3_edged) &self.unison_edge_out[2][i] else null, self.unison_edge_weight[2][i]);
                                         s3 += sums.gain;
+                                        s3_l += sums.left;
+                                        s3_r += sums.right;
                                     } else {
                                         for (1..uni3_n) |u| {
                                             const uv = uni3.get_voice(u);
@@ -6139,6 +6184,8 @@ pub const Engine = struct {
                                                     synced *= cross_mod.compute(xmod3_mode, cold.prev_osc1_out[si], xmod3_amount).sample_mod;
                                                 }
                                                 s3 += synced * uv.gain;
+                                                s3_l += synced * ub3.left[u];
+                                                s3_r += synced * ub3.right[u];
                                                 cold.uni_phases3[si][u] = unison_sync.naive_advance(osc3_wave, sub_p, step_inc, if (wrapped) master_since else null, side_sync);
                                                 continue;
                                             }
@@ -6148,7 +6195,7 @@ pub const Engine = struct {
                                                 const reset = unison_sync.table_reset(if (osc1_is_wt) @as(f32, @floatCast(cold.wt_phase1[si])) else p1, effective_phase_inc, sub_inc);
                                                 sub_p = reset.phase;
                                                 const post = apply_wave_warp_slots(osc3_warp_slots, read_voice_sample(osc3_is_wt, osc3_is_pd, osc3_wave, ub3.mip[u], apply_phase_warp_slots(osc3_warp_slots, sub_p), sub_inc, wt_now[2], frame_u, wt_along, wt_was[2], wt_swap));
-                                                unison_sync.table_step(&self.side_blep[voice_idx][1], reset.frac, pre, post, uv.gain);
+                                                unison_sync.table_step(&self.side_blep[voice_idx][1], reset.frac, pre, post, .{ uv.gain, ub3.left[u], ub3.right[u] });
                                             }
                                             const sub_lookup = if (xmod3_mode == .pm) blk3: {
                                                 const cm3 = cross_mod.compute(.pm, cold.prev_osc1_out[si], xmod3_amount);
@@ -6175,12 +6222,19 @@ pub const Engine = struct {
                                                 sub_s *= cm3.sample_mod;
                                             }
                                             s3 += sub_s * uv.gain;
+                                            s3_l += sub_s * ub3.left[u];
+                                            s3_r += sub_s * ub3.right[u];
                                             sub_p += sub_inc * pitch_ramp[i];
                                             if (sub_p >= 1.0) sub_p -= 1.0;
                                             cold.uni_phases3[si][u] = sub_p;
                                         }
                                         // The side voices' reset steps on the table path.
-                                        if (osc3_sync) s3 += self.side_blep[voice_idx][1].read();
+                                        if (osc3_sync) {
+                                            const steps = unison_sync.read_steps(&self.side_blep[voice_idx][1]);
+                                            s3 += steps[0];
+                                            s3_l += steps[1];
+                                            s3_r += steps[2];
+                                        }
                                     }
                                 }
                             }
@@ -6196,15 +6250,22 @@ pub const Engine = struct {
                                 // OSC2 → L/R (subvoice-panned or mono-panned)
                                 var osc2_l: f32 = 0.0;
                                 var osc2_r: f32 = 0.0;
-                                var s2_sig = if (osc2_ring) mod1 * s2 else s2;
-                                if (osc2_ring or xmod2_mode == .rm or xmod2_mode == .am) {
-                                    const hp2 = dc_block.step(f32, s2_sig, &xmod_dc_x2, &xmod_dc_y2, rm_dc_r);
-                                    s2_sig = hp2;
-                                }
-                                if (uni2_n > 1 and osc2_level > 0.001) {
-                                    osc2_l = s2_sig * ub2.sum_left;
-                                    osc2_r = s2_sig * ub2.sum_right;
+                                if (uni2_n > 1) {
+                                    osc2_l = s2_l;
+                                    osc2_r = s2_r;
+                                    if (osc2_ring) {
+                                        osc2_l *= mod1;
+                                        osc2_r *= mod1;
+                                    }
+                                    if (osc2_ring or xmod2_mode == .rm or xmod2_mode == .am) {
+                                        osc2_l = dc_block.step(f32, osc2_l, &xmod_dc_x2, &xmod_dc_y2, rm_dc_r);
+                                        osc2_r = dc_block.step(f32, osc2_r, &xmod_dc_x2_r, &xmod_dc_y2_r, rm_dc_r);
+                                    }
                                 } else {
+                                    var s2_sig = if (osc2_ring) mod1 * s2 else s2;
+                                    if (osc2_ring or xmod2_mode == .rm or xmod2_mode == .am) {
+                                        s2_sig = dc_block.step(f32, s2_sig, &xmod_dc_x2, &xmod_dc_y2, rm_dc_r);
+                                    }
                                     // Ring modulation multiplies the mono sums; the image only exists without it.
                                     const side2 = if (osc2_ring) 0.0 else gran2_side;
                                     osc2_l = (s2_sig - side2) * osc2_level * osc2_pan_l;
@@ -6213,15 +6274,22 @@ pub const Engine = struct {
                                 // OSC3 → L/R
                                 var osc3_l: f32 = 0.0;
                                 var osc3_r: f32 = 0.0;
-                                var s3_sig = if (osc3_ring) mod1 * s3 else s3;
-                                if (osc3_ring or xmod3_mode == .rm or xmod3_mode == .am) {
-                                    const hp3 = dc_block.step(f32, s3_sig, &xmod_dc_x3, &xmod_dc_y3, rm_dc_r);
-                                    s3_sig = hp3;
-                                }
-                                if (uni3_n > 1 and osc3_level > 0.001) {
-                                    osc3_l = s3_sig * ub3.sum_left;
-                                    osc3_r = s3_sig * ub3.sum_right;
+                                if (uni3_n > 1) {
+                                    osc3_l = s3_l;
+                                    osc3_r = s3_r;
+                                    if (osc3_ring) {
+                                        osc3_l *= mod1;
+                                        osc3_r *= mod1;
+                                    }
+                                    if (osc3_ring or xmod3_mode == .rm or xmod3_mode == .am) {
+                                        osc3_l = dc_block.step(f32, osc3_l, &xmod_dc_x3, &xmod_dc_y3, rm_dc_r);
+                                        osc3_r = dc_block.step(f32, osc3_r, &xmod_dc_x3_r, &xmod_dc_y3_r, rm_dc_r);
+                                    }
                                 } else {
+                                    var s3_sig = if (osc3_ring) mod1 * s3 else s3;
+                                    if (osc3_ring or xmod3_mode == .rm or xmod3_mode == .am) {
+                                        s3_sig = dc_block.step(f32, s3_sig, &xmod_dc_x3, &xmod_dc_y3, rm_dc_r);
+                                    }
                                     const side3 = if (osc3_ring) 0.0 else gran3_side;
                                     osc3_l = (s3_sig - side3) * osc3_level * osc3_pan_l;
                                     osc3_r = (s3_sig + side3) * osc3_level * osc3_pan_r;
@@ -6266,6 +6334,10 @@ pub const Engine = struct {
                     cold.xmod_dc_y2[si] = xmod_dc_y2;
                     cold.xmod_dc_x3[si] = xmod_dc_x3;
                     cold.xmod_dc_y3[si] = xmod_dc_y3;
+                    cold.xmod_dc_x2_r[si] = xmod_dc_x2_r;
+                    cold.xmod_dc_y2_r[si] = xmod_dc_y2_r;
+                    cold.xmod_dc_x3_r[si] = xmod_dc_x3_r;
+                    cold.xmod_dc_y3_r[si] = xmod_dc_y3_r;
                     cold.mix_dc_x_l[si] = mix_dc_x_l;
                     cold.mix_dc_y_l[si] = mix_dc_y_l;
                     cold.mix_dc_x_r[si] = mix_dc_x_r;
