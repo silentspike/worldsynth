@@ -159,6 +159,11 @@ pub const VoiceCold = struct {
     xmod_dc_y2: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
     xmod_dc_x3: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
     xmod_dc_y3: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
+    /// The same for the right channel of a unison; the left one takes the above.
+    xmod_dc_x2_r: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
+    xmod_dc_y2_r: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
+    xmod_dc_x3_r: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
+    xmod_dc_y3_r: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
     // Final per-voice AC-coupling guard for asymmetric oscillator mixes.
     // Kept inside the voice path so O25 stress patches can be cleaned up
     // without changing the global master/filter behavior.
