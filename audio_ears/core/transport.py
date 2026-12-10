@@ -19,12 +19,14 @@ the controls, what has none and what a control did not set is counted in
 import itertools
 import json
 import math
+import os
 import threading
 import time
 from dataclasses import dataclass, field, replace
 
 from . import matrix
-from .arrivals import COURSE_GAP_S, Arrivals, behind
+from .arrivals import COURSE_GAP_S, Arrivals, behind, caught_up
+from .machine import Machine
 from .ui_ledger import UiLedger
 
 
@@ -139,7 +141,7 @@ class TransportAdapter:
     otherwise via raw WS.
     """
 
-    def __init__(self, ws_send, client=None, fixture: dict = None, read_layer=None, arrivals=None, defaults=None, ranges=None):
+    def __init__(self, ws_send, client=None, fixture: dict = None, read_layer=None, arrivals=None, defaults=None, machine=None, ranges=None):
         """
         ws_send: callable that sends text over raw WS (only for record, ping, etc.)
         client: UITestClient (for ALL user-visible actions: knobs, notes, selects)
@@ -147,6 +149,7 @@ class TransportAdapter:
         read_layer: layer → {number: value} as the engine holds them (tests give their own)
         arrivals: hears what the engine is told during a recording (core/arrivals.py)
         defaults: → {param_id: value}, what the engine has to hold after INIT (core/engine_defaults.py)
+        machine: says whether the machine ran during a recording (core/machine.py)
         ranges: → {number: (min, max)}, what the engine takes of a parameter (core/engine_defaults.py)
         """
         self.ledger = UiLedger()
@@ -159,6 +162,10 @@ class TransportAdapter:
         self._wants: dict[int, Want] = {}  # values that wait for their control
         self._values: dict[int, float] = {}  # what the engine holds of what was set, as read back
         self._arrivals = arrivals or Arrivals()
+        self._machine = machine or Machine()
+        self._watched: list[tuple[str, float, float]] = []  # (recording, its begin, its end)
+        # Set where the suites run on another machine than the window (scripts/suites-on-appliance.sh start --ui).
+        self._window_elsewhere = bool(os.environ.get("WORLDSYNTH_WINDOW_ELSEWHERE"))
         self._courses: dict[tuple[str, int], Course] = {}  # (recording, param_id) → what was sent to its control in it
         self._movers: dict[int, Want] = {}  # param_id → its last move while something sounded, until all of them are compared
         self._stood: dict[int, float] = {}  # param_id → what the engine held before the first of them
@@ -238,8 +245,11 @@ class TransportAdapter:
             self.flush_ui()
             if command == "record":
                 self._take_id = str(message.get("id_str") or "")
+                if self._ui_active():
+                    self._machine.start()
                 self._take_until = time.monotonic() + float(message.get("val") or 0.0)
                 if self._ui_active():
+                    self._watched.append((self._take_id, time.monotonic(), self._take_until))
                     self._arrivals.start()
                     if not self._movers:
                         # Before the recording: in it nothing is waited for.
@@ -400,6 +410,36 @@ class TransportAdapter:
             self._held.clear()
             self._take_until = 0.0
             self.flush_ui()
+
+    def spoilt(self) -> dict[str, str]:
+        """The recordings through the window since the last call that are no measurement, and why: this machine did
+        not run, or the window, here or on another machine, stood still or was behind on a course."""
+        watched, self._watched = self._watched, []
+        why = self.ledger.take_invalid()
+        if not watched:
+            return why
+        since = time.time() - time.monotonic()
+        gaps = [(due - since, came - since) for due, came in self._ui_call("the beat of the page", self.client.page_gaps)
+                if came - due > COURSE_GAP_S]
+        for take, start, end in watched:
+            for due, came in gaps:
+                if due < end and came > start:
+                    what = f"the window stood still for {came - due:.2f} s"
+                    self._window_late(take, due, came, what)
+                    why[take] = f"{take}: {what}"
+            if machine := self._machine.verdict(start, end):
+                why[take] = f"{take}: {machine}"
+        return why
+
+    def _window_late(self, take: str, begin: float, end: float, what: str) -> None:
+        """`begin`, `end`: time.monotonic(). Entered by the clock of the window's machine: whether that stood still
+        then, or the window alone, is for who watched it to say (scripts/ui-lateness.py). On this machine the watch says
+        so at once, and a window that was late while its machine ran has failed, whatever a later run brings."""
+        since = time.time() - time.monotonic()
+        self.ledger.window_late(take, self.client.page_clock(begin + since), self.client.page_clock(end + since), what,
+                                judged=not self._window_elsewhere)
+        if not self._window_elsewhere and not self._machine.excuses(begin, end):
+            self.ledger.fail("window", f"{take}: {what}, and its machine ran", takes=(take,))
 
     # ── through the controls ─────────────────────────────────────────
 
@@ -582,14 +622,19 @@ class TransportAdapter:
             if not self._arrivals.alive:
                 self.ledger.invalid(key[0], f"{name}: the connection that listens for its course was lost")
                 continue
+            near = lambda sent, holds: abs(goals[sent][0] - holds) <= goals[sent][1]  # noqa: E731
             early = next((why for value, (goal, near) in goals.items()
                           if value != want.value and (why := self._ends_early(want, value, goal, near))), None)
             if early is not None:
                 self._failed(want, f"{early}, on its way")
-            late = behind(course.sent, came, course.before, lambda sent, holds: abs(goals[sent][0] - holds) <= goals[sent][1])
+            late = behind(course.sent, came, course.before, near)
             if late is not None:
-                self.ledger.invalid(key[0], f"{name}: {late - course.sent[0][0]:.2f} s into its course the engine was "
-                                            f"more than {COURSE_GAP_S} s behind {want.control.testid}")
+                what = (f"{name}: {late - course.sent[0][0]:.2f} s into its course the engine was "
+                        f"more than {COURSE_GAP_S} s behind {want.control.testid}")
+                self.ledger.invalid(key[0], what)
+                # It lasted until the engine had the value; one that never came, until now.
+                end = caught_up(course.sent, came, late, near)
+                self._window_late(key[0], late, time.monotonic() if end is None else end, what)
 
     def _leave_other_engines(self, layer: int, selects: list[Want], held: dict) -> None:
         """The waveforms are shown for the subtractive engine only: choose it first, as a player has to."""
@@ -1236,19 +1281,93 @@ def note_off_ui(client, note: int, delay: float = 0.02) -> None:
     time.sleep(delay)
 
 
-def run_until_valid(adapter: TransportAdapter, run):
-    """`run()` a suite; once more when the window stood still on a course in it, for such a recording says
-    nothing about the engine. When it does so again, the tests judged on those recordings have failed."""
-    results = run()
-    adapter.finish_ui()
-    spoilt = adapter.ledger.take_invalid()
-    if not spoilt:
+# A suite with a recording that is no measurement runs again, this often at most.
+REPEATS = 3
+# What a test needs (path_scoring.py, UI_PASS_SCORE).
+PASS_SCORE = 9.0
+
+
+def is_red(result) -> bool:
+    """Whether a test failed, on any path. The suites that score a path themselves give a score and no verdict."""
+    if not isinstance(result, dict) or result.get("informational"):
+        return False
+    return any(not result[verdict] if result.get(verdict) is not None
+               else result.get(score) is not None and float(result[score]) < PASS_SCORE
+               for verdict, score in (("passed", "objective_score"), ("ui_passed", "ui_score")))
+
+
+def _by_name(results) -> dict:
+    """The tests of a run by their name, the second of a name apart from the first. A suite returns a list of them,
+    or {"tests": {name: test}}."""
+    if isinstance(results, dict):
+        return {(name, 0): test for name, test in results.get("tests", {}).items()}
+    tests, seen = {}, {}
+    for test in results or []:
+        name = str(test.get("name")) if isinstance(test, dict) else ""
+        seen[name] = seen.get(name, -1) + 1
+        tests[name, seen[name]] = test
+    return tests
+
+
+def _with_tests(results, tests: dict):
+    if not tests:
         return results
-    for message in spoilt.values():
-        print(f"  [ui-path] INVALID {message}", flush=True)
-    print(f"  [ui-path] {len(spoilt)} recordings are no measurement: the suite runs once more", flush=True)
-    results = run()
-    adapter.finish_ui()
-    for take, message in adapter.ledger.take_invalid().items():
-        adapter.ledger.fail("course", f"no measurement, in the repeated run either: {message}", takes=(take,))
-    return results
+    if isinstance(results, dict):
+        return {**results, "tests": {name: test for (name, _nth), test in tests.items()}}
+    return list(tests.values())
+
+
+def run_until_valid(adapter: TransportAdapter, run, takes=None):
+    """`run()` a suite, and again while a recording in it is no measurement.
+
+    That is one during which the machine did not run (core/machine.py), or the window did not: up to REPEATS times
+    more. A test keeps its result from the first run in which all its recordings were good, so a long suite gets
+    through on a machine that is disturbed now and then; but one that fails on good recordings of a later run has failed. What is spoilt each time is entered as not measured:
+    neither passed nor failed. A window that is slow of itself would pass for a disturbed one here: every time it was
+    late is in the closing lines, and is judged by the stalls of its machine (scripts/ui-lateness.py).
+
+    `takes`: () -> (test -> its recordings, recording -> the id of its last take, to set that id); without it the run
+    counts as a whole. So it does with a spoilt recording that belongs to no test, but for a test that failed on good
+    recordings of its own: no later run makes that undone.
+    """
+    good: dict = {}  # test -> (its result, {recording: take})
+    last: dict = {}  # every test of any run -> its last result
+    why: dict = {}  # test -> what spoilt it last
+    for again in range(REPEATS + 1):
+        results = run()
+        adapter.finish_ui()
+        spoilt = adapter.spoilt()
+        tests = _by_name(results)
+        last.update(tests)
+        recordings, run_id_of, set_run_id = takes() if takes else ({}, lambda name: None, None)
+        used = {test: adapter.ledger.takes_of(test[0], recordings, run_id_of) for test in tests}
+        stray = set(spoilt) - {take for of in used.values() for take in of.values()}
+        for test, result in tests.items():
+            mine = set(used[test].values())
+            spoils = [take for take in spoilt if take in mine] or ([] if mine and is_red(result) else list(stray))
+            if test in good and (spoils or is_red(good[test][0]) or not is_red(result)):
+                continue
+            if spoils:
+                why[test] = spoilt[spoils[0]]
+            else:
+                good[test] = (result, used[test])
+        left = [test for test in last if test not in good]
+        if not spoilt or (last and not left):
+            break
+        for what in spoilt.values():
+            print(f"  [ui-path] INVALID {what}", flush=True)
+        if again == REPEATS:
+            break
+        adapter.ledger.repeated(len(spoilt), next(iter(spoilt.values())), [name for name, nth in left if is_red(last[name, nth])])
+        print(f"  [ui-path] {len(spoilt)} recordings are no measurement: the suite runs once more for {len(left)} tests",
+              flush=True)
+    for test in left:
+        adapter.ledger.not_measured([test[0]], why[test])
+    if spoilt and not last:
+        adapter.ledger.not_measured([], next(iter(spoilt.values())))
+    # What is judged later goes by the recordings the kept results were measured on.
+    for test, (_result, of) in good.items():
+        for recording, take in of.items():
+            if set_run_id is not None and used.get(test, {}).get(recording) != take:
+                set_run_id(recording, take)
+    return _with_tests(results, {test: good[test][0] if test in good else result for test, result in last.items()})

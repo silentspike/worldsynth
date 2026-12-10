@@ -82,3 +82,11 @@ def behind(sent: Sequence[tuple[float, float]], came: Sequence[tuple[float, floa
         if holds is None or not any(near(value, holds) for when, value in sent[i:] if when <= due):
             return at
     return None
+
+
+def caught_up(sent: Sequence[tuple[float, float]], came: Sequence[tuple[float, float]], late: float,
+              near: Callable[[float, float], bool]) -> float | None:
+    """When the engine first had the value that was sent at `late` (what `behind` found), or one sent after it and
+    before it came; None when it never did."""
+    return next((when for when, value in came
+                 if when >= late and any(late <= at <= when and near(goal, value) for at, goal in sent)), None)

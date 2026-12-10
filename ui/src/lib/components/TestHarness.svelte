@@ -95,7 +95,7 @@
 
   function beat(): void {
     const now = Date.now();
-    if (now - lastBeat > 3 * BEAT_MS) stood = [...stood.slice(-19), { until: now, ms: now - lastBeat }];
+    if (now - lastBeat > 3 * BEAT_MS) stood = [...stood.slice(-49), { until: now, ms: now - lastBeat }];
     lastBeat = now;
   }
 
@@ -103,8 +103,7 @@
     beat();
     const came = result.seq === undefined ? undefined : cameAt.get(result.seq);
     if (came !== undefined) cameAt.delete(result.seq!);
-    const standing = stood.filter((gap) => gap.until > Date.now() - 15000);
-    bridge.sendTestResult({ ...result, times: { came, answered: Date.now(), stood: standing } });
+    bridge.sendTestResult({ ...result, times: { came, answered: Date.now(), stood } });
   }
 
   function sendOk(action: string, extra: Record<string, unknown> = {}, seq?: number): void {

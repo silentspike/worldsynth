@@ -36,8 +36,22 @@ pub const Phrase = enum {
     /// A chord held five seconds, four to ring out.
     long,
     /// One note C3 held 2.5 s: what the character of every preset is
-    /// measured on (#201), the same for every category so they compare.
+    /// measured on, the same for every category so they compare.
     held,
+    /// One note C3 held five seconds: the movement of pads, strings, ambient
+    /// and texture, whose slow motion 2.5 s cut short. One note, not the
+    /// chord of `long`: the partials of a tempered chord beat against each
+    /// other, and a sound that stands still would measure as moving.
+    sustain,
+    /// C3 struck, let go, and struck again on the same engine: the ears
+    /// suite `presets` (3-Again) judges the second note (from AGAIN_AT_S). An engine that plays
+    /// only its first note after a reset is silent there; a fresh engine for
+    /// each take never shows it.
+    again,
+    /// A full chord: eight notes from C3 to C5 at velocity 127, held 2.5 s.
+    /// The loudest a player's two hands strike at once; the ears suite
+    /// `presets` (4-FullChord) holds it below the true-peak bound.
+    full,
 
     pub fn forCategory(category: []const u8) Phrase {
         const map = [_]struct { []const u8, Phrase }{
@@ -59,6 +73,44 @@ pub const Score = struct {
     notes: []const Note,
     /// Seconds of the whole take: the notes and their ringing out.
     length_s: f64,
+    /// The velocity of every note.
+    velocity: u7 = VELOCITY,
+    /// Through the output stage, as the standalone plays (Engine.process:
+    /// the limiter with its 32-sample line, always), or the plugin's way
+    /// (src/io/clap_process.zig: process_multi on the main bus), where the
+    /// stage is the parameter output_stage, off by default: what a host plays by
+    /// default.
+    output_stage: bool = true,
+    /// 0: a new engine, the same take every time. Another number: an engine
+    /// that has played before, its oscillators standing anywhere (see
+    /// playedBefore), another take for each number. An oscillator whose
+    /// phase is random or free-running has a different peak at every
+    /// strike; one take shows one of them.
+    seed: u32 = 0,
+    /// Semitones every key is moved by.
+    shift: i8 = 0,
+
+    /// Moved so that its first note is `key`; an error when a note would leave the keyboard.
+    pub fn from(self: Score, key: u7) error{OffTheKeyboard}!Score {
+        var moved = self;
+        const by = @as(i16, key) - self.notes[0].key;
+        for (self.notes) |n| {
+            if (n.key + by < 0 or n.key + by > 127) return error.OffTheKeyboard;
+        }
+        moved.shift = @intCast(by);
+        return moved;
+    }
+
+    pub fn keyOf(self: Score, n: anytype) u8 {
+        return @intCast(@as(i16, n.key) + self.shift);
+    }
+
+    /// When the last key is let go (s).
+    pub fn lastOff(self: Score) f64 {
+        var last: f64 = 0.0;
+        for (self.notes) |n| last = @max(last, n.off_s);
+        return last;
+    }
 };
 
 pub fn scoreOf(phrase: Phrase) Score {
@@ -87,6 +139,16 @@ pub fn scoreOf(phrase: Phrase) Score {
             .{ .key = 48, .on_s = 1.1, .off_s = 1.2 },
         }, .length_s = 2.5 },
         .held => .{ .notes = &.{.{ .key = 48, .on_s = 0.1, .off_s = 2.6 }}, .length_s = 4.0 },
+        .sustain => .{ .notes = &.{.{ .key = 48, .on_s = 0.1, .off_s = 5.1 }}, .length_s = 6.5 },
+        .again => .{ .notes = &.{
+            .{ .key = 48, .on_s = 0.1, .off_s = 1.1 }, .{ .key = 48, .on_s = AGAIN_AT_S + 0.1, .off_s = AGAIN_AT_S + 1.1 },
+        }, .length_s = AGAIN_AT_S + 2.5 },
+        .full => .{ .notes = &.{
+            .{ .key = 48, .on_s = 0.1, .off_s = 2.6 }, .{ .key = 52, .on_s = 0.1, .off_s = 2.6 },
+            .{ .key = 55, .on_s = 0.1, .off_s = 2.6 }, .{ .key = 59, .on_s = 0.1, .off_s = 2.6 },
+            .{ .key = 60, .on_s = 0.1, .off_s = 2.6 }, .{ .key = 64, .on_s = 0.1, .off_s = 2.6 },
+            .{ .key = 67, .on_s = 0.1, .off_s = 2.6 }, .{ .key = 72, .on_s = 0.1, .off_s = 2.6 },
+        }, .length_s = 5.0, .velocity = 127 },
         .long => .{ .notes = &.{
             .{ .key = 48, .on_s = 0.1, .off_s = 5.0 }, .{ .key = 55, .on_s = 0.1, .off_s = 5.0 },
             .{ .key = 60, .on_s = 0.1, .off_s = 5.0 }, .{ .key = 64, .on_s = 0.1, .off_s = 5.0 },
@@ -95,6 +157,10 @@ pub fn scoreOf(phrase: Phrase) Score {
 }
 
 pub const VELOCITY: u7 = 100;
+
+/// Where the second note of `again` begins, less 0.1 s: two seconds after
+/// the first, so its release has rung out (the default 0.3 s, and more).
+pub const AGAIN_AT_S: f64 = 3.0;
 
 pub const Take = struct {
     left: []f32,
@@ -113,6 +179,27 @@ pub const Take = struct {
 
 fn frameOf(seconds: f64) usize {
     return @intFromFloat(@round(seconds * @as(f64, RATE)));
+}
+
+/// The oscillators of every voice, their unison and sub put where `seed`
+/// says, as playing leaves them: what a random phase draws next and where a
+/// free-running one goes on. A new engine has them all at zero.
+fn playedBefore(eng: *Engine, seed: u32) void {
+    const vm = &eng.voice_manager;
+    // Multiplied apart (Knuth's 2654435761), so that neighbouring seeds do
+    // not draw neighbouring phases; the generator must not start at zero.
+    vm.prng_state = (seed *% 2654435761) | 1;
+    for (0..8) |_| _ = vm.random_phase();
+    for (&vm.pool.hot, &vm.pool.cold) |*hot, *cold| {
+        for (&hot.phase, &hot.osc2_phase, &hot.osc3_phase, &cold.sub_phase) |*a, *b, *c, *d| {
+            for ([_]*f32{ a, b, c, d }) |p| p.* = @min(vm.random_phase(), 0.9999);
+        }
+        for ([_]@TypeOf(&cold.uni_phases1){ &cold.uni_phases1, &cold.uni_phases2, &cold.uni_phases3 }) |phases| {
+            for (phases) |*of_voice| for (of_voice) |*p| {
+                p.* = @min(vm.random_phase(), 0.9999);
+            };
+        }
+    }
 }
 
 /// The tables of each layer built from its parameters before the first
@@ -144,6 +231,7 @@ pub fn render(allocator: std.mem.Allocator, doc: *const format.Document, score: 
     // tuning a tuned preset is checked, compared and measured untuned.
     state_tail.read(eng, doc.tail);
     buildTables(eng);
+    if (score.seed != 0) playedBefore(eng, score.seed);
 
     const frames = std.mem.alignForward(usize, frameOf(score.length_s), BLOCK);
     var take = Take{
@@ -154,6 +242,8 @@ pub fn render(allocator: std.mem.Allocator, doc: *const format.Document, score: 
     errdefer allocator.free(take.left);
     take.right = try allocator.alloc(f32, frames);
     for (score.notes) |n| take.release_frame = @max(take.release_frame, frameOf(n.off_s));
+    // The plugin's way plays every layer into the main output.
+    if (!score.output_stage) eng.set_outputs_in_use(1);
 
     const block_ms = 1000.0 * @as(f64, BLOCK) / @as(f64, RATE);
     var at: usize = 0;
@@ -161,16 +251,26 @@ pub fn render(allocator: std.mem.Allocator, doc: *const format.Document, score: 
         // Note events fall on the block they start in.
         for (score.notes) |n| {
             const off = frameOf(n.off_s);
-            if (off >= at and off < at + BLOCK) eng.handle_midi_event(&[_]u8{ 0x80, n.key, 0 });
+            if (off >= at and off < at + BLOCK) eng.handle_midi_event(&[_]u8{ 0x80, score.keyOf(n), 0 });
         }
         for (score.notes) |n| {
             const on = frameOf(n.on_s);
-            if (on >= at and on < at + BLOCK) eng.handle_midi_event(&[_]u8{ 0x90, n.key, VELOCITY });
+            if (on >= at and on < at + BLOCK) eng.handle_midi_event(&[_]u8{ 0x90, score.keyOf(n), score.velocity });
         }
         for (0..param.LAYER_COUNT) |layer| _ = eng.scenes_of(layer).tick_once(eng.layer_state(layer), block_ms);
         const left = take.left[at..][0..BLOCK];
         const right = take.right[at..][0..BLOCK];
-        eng.process(left, right, BLOCK);
+        if (score.output_stage) {
+            eng.process(left, right, BLOCK);
+        } else {
+            // As render_sub_block in src/io/clap_process.zig takes it.
+            eng.process_multi(&eng.output_buses, BLOCK);
+            const bus = &eng.output_buses.buses[0];
+            for (left, right, &bus[0], &bus[1]) |*l, *r, x, y| {
+                l.* = if (std.math.isFinite(x)) x else 0.0;
+                r.* = if (std.math.isFinite(y)) y else 0.0;
+            }
+        }
         while (errors.pop()) |entry| {
             if (entry.code == .nan_detected) take.sanitized += entry.detail;
         }
