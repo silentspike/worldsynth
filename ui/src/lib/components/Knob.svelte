@@ -166,7 +166,9 @@
     if (!knobEl) return;
     const handler = (e: Event) => {
       const val = (e as CustomEvent<number>).detail;
-      if (typeof val === 'number') updateValue(val);
+      if (typeof val !== 'number') return;
+      updateValue(val);
+      e.preventDefault(); // taken
     };
     knobEl.addEventListener('testsetvalue', handler);
     return () => knobEl.removeEventListener('testsetvalue', handler);
@@ -234,6 +236,7 @@
   class="knob"
   data-testid="knob-{slugify(label)}"
   data-param-id={paramId}
+  data-step={logScale || timeScale ? 0 : step}
   class:midi-learn={learning}
   class:midi-mapped={mapped}
   class:learn-armed={midiMappingStore.learnMode}

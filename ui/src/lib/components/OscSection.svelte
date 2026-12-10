@@ -147,6 +147,12 @@
   const PHASE_MODE_PARAM_IDS = [P.osc1_phase_mode, P.osc2_phase_mode, P.osc3_phase_mode]; // Per-OSC phase mode: 0=Fixed, 1=Random, 2=Free
   const PHASE_MODE_LABELS = ['FIX', 'RND', 'FREE'] as const;
 
+  /** The warp slot that holds the PWM, else the one it goes into: a free slot, else the first. */
+  function pwmSlot(slots: readonly number[]): number {
+    if (slots.includes(WARP_PWM)) return slots.indexOf(WARP_PWM);
+    return slots[0] === 0 ? 0 : slots[1] === 0 ? 1 : 0;
+  }
+
   function toggleOscFlag(flag: 'sync' | 'ring' | 'pwm', idx: number): void {
     const li = layerStore.active;
 
@@ -172,8 +178,8 @@
           paramStore.send(warpModeParamId(idx, slot), 0);
         });
       } else {
-        // Into a free slot, else the first; heard at once.
-        const slot = slots[0] === 0 ? 0 : slots[1] === 0 ? 1 : 0;
+        // Heard at once.
+        const slot = pwmSlot(slots);
         slots[slot] = WARP_PWM;
         paramStore.send(warpModeParamId(idx, slot), WARP_PWM);
         if (paramStore.stored(warpAmountParamId(idx, slot), 0) < 0.05) paramStore.send(warpAmountParamId(idx, slot), PWM_AMOUNT);
@@ -326,13 +332,14 @@
           <select
             class="engine-select"
             data-testid="select-osc-{i + 1}-engine"
+            data-param-id={paramBase(i)}
             bind:value={allEngines[layerStore.active][i]}
             aria-label="OSC {i + 1} Engine"
             onchange={() => onEngineChange(i)}
           >
-            {#each ENGINES as engine}
+            {#each ENGINES as engine, e}
               <!-- Neural stays selectable and says it plays no model yet (#461). -->
-              <option value={engine} title={engine === 'Neural' ? 'Not connected yet (#461): the neural engine has no model to play; it stays selectable' : undefined}>{engine === 'Neural' ? 'Neural (not connected)' : engine}</option>
+              <option data-value={engine === 'Subtraktiv' ? Math.max(0, WAVEFORMS.indexOf(oscWaveforms[i] as typeof WAVEFORMS[number])) : ENGINE_PARAM_MAP[e]} value={engine} title={engine === 'Neural' ? 'Not connected yet (#461): the neural engine has no model to play; it stays selectable' : undefined}>{engine === 'Neural' ? 'Neural (not connected)' : engine}</option>
             {/each}
           </select>
           {#if oscEngines[i] === 'Sample'}
@@ -358,24 +365,26 @@
             <select
               class="waveform-select"
               data-testid="select-osc-{i + 1}-waveform"
+              data-param-id={paramBase(i)}
               bind:value={allWaveforms[layerStore.active][i]}
               aria-label="OSC {i + 1} Waveform"
               onchange={() => onWaveformChange(i)}
             >
-              {#each WAVEFORMS as wf}
-                <option value={wf}>{wf}</option>
+              {#each WAVEFORMS as wf, w}
+                <option data-value={w} value={wf}>{wf}</option>
               {/each}
             </select>
             {#if oscWaveforms[i] === 'Noise'}
               <select
                 class="waveform-select"
                 data-testid="select-osc-{i + 1}-noise-color"
+                data-param-id={P.noise_color + layerOffset}
                 bind:value={allNoiseColor[layerStore.active][i]}
                 aria-label="OSC {i + 1} Noise Color"
                 onchange={() => onNoiseColorChange(i)}
               >
-                {#each NOISE_COLORS as color}
-                  <option value={color}>{color}</option>
+                {#each NOISE_COLORS as color, c}
+                  <option data-value={c} value={color}>{color}</option>
                 {/each}
               </select>
               <!-- The noise's stereo and keytrack are one each for every
@@ -386,6 +395,7 @@
                   class="phase-btn noise-st"
                   class:active={noiseStereo}
                   data-testid="btn-noise-stereo"
+                  data-param-id={P.noise_stereo + layerOffset} data-value={1} data-off={0}
                   aria-label="Noise Stereo"
                   aria-pressed={noiseStereo}
                   title="Noise decorrelated left and right"
@@ -402,6 +412,7 @@
               <button
                 class="phase-btn"
                 data-testid="radio-osc-{i + 1}-phase-{['fixed', 'random', 'free'][mode]}"
+                data-param-id={PHASE_MODE_PARAM_IDS[i] + layerOffset} data-value={mode}
                 class:active={oscPhaseMode[i] === mode}
                 aria-pressed={oscPhaseMode[i] === mode}
                 aria-label="{['Fixed', 'Random', 'Free-running'][mode]}"
@@ -411,22 +422,23 @@
           </div>
           <div class="osc-toggles">
             {#if i > 0}
-              <button class="osc-toggle" data-testid="btn-osc-{i + 1}-sync" class:active={oscSync[i]} aria-pressed={oscSync[i]} onclick={() => toggleOscFlag('sync', i)}>SYNC</button>
-              <button class="osc-toggle" data-testid="btn-osc-{i + 1}-ring" class:active={oscRing[i]} aria-pressed={oscRing[i]} onclick={() => toggleOscFlag('ring', i)}>RING</button>
+              <button class="osc-toggle" data-testid="btn-osc-{i + 1}-sync" data-param-id={SYNC_PARAM_IDS[i] + layerOffset} data-value={1} data-off={0} class:active={oscSync[i]} aria-pressed={oscSync[i]} onclick={() => toggleOscFlag('sync', i)}>SYNC</button>
+              <button class="osc-toggle" data-testid="btn-osc-{i + 1}-ring" data-param-id={RING_PARAM_IDS[i] + layerOffset} data-value={1} data-off={0} class:active={oscRing[i]} aria-pressed={oscRing[i]} onclick={() => toggleOscFlag('ring', i)}>RING</button>
             {/if}
             {#if takesWarps(i)}
-              <button class="osc-toggle" data-testid="btn-osc-{i + 1}-pwm" class:active={oscPwm[i]} aria-pressed={oscPwm[i]} onclick={() => toggleOscFlag('pwm', i)}>PWM</button>
+              <button class="osc-toggle" data-testid="btn-osc-{i + 1}-pwm" data-param-id={warpModeParamId(i, pwmSlot(oscWarpMode[i]))} data-value={WARP_PWM} data-off={0} data-moves={warpAmountParamId(i, pwmSlot(oscWarpMode[i]))} class:active={oscPwm[i]} aria-pressed={oscPwm[i]} onclick={() => toggleOscFlag('pwm', i)}>PWM</button>
             {/if}
           </div>
           {#if takesUnison(i)}
             <select
               class="warp-select"
               data-testid="select-osc-{i + 1}-uni-curve"
+              data-param-id={UNI_CURVE_IDS[i]}
               aria-label="OSC {i + 1} Unison Curve"
               onchange={(e) => onUniCurveChange(i, e)}
             >
               {#each UNI_CURVE_LABELS as label, ci}
-                <option value={ci} selected={oscUniCurve[i] === ci}>{label}</option>
+                <option data-value={ci} value={ci} selected={oscUniCurve[i] === ci}>{label}</option>
               {/each}
             </select>
           {/if}
@@ -438,21 +450,23 @@
           <select
             class="warp-select"
             data-testid="select-osc-{i + 1}-warp-1"
+            data-param-id={warpModeParamId(i, 0)}
             aria-label="OSC {i + 1} Warp 1 Mode"
             onchange={(e) => onWarpModeChange(i, 0, e)}
           >
             {#each WARP_MODES as mode, mi}
-              <option value={mi} selected={oscWarpMode[i][0] === mi}>{mi === 0 ? 'Warp 1' : mode}</option>
+              <option data-value={mi} value={mi} selected={oscWarpMode[i][0] === mi}>{mi === 0 ? 'Warp 1' : mode}</option>
             {/each}
           </select>
           <select
             class="warp-select"
             data-testid="select-osc-{i + 1}-warp-2"
+            data-param-id={warpModeParamId(i, 1)}
             aria-label="OSC {i + 1} Warp 2 Mode"
             onchange={(e) => onWarpModeChange(i, 1, e)}
           >
             {#each WARP_MODES as mode, mi}
-              <option value={mi} selected={oscWarpMode[i][1] === mi}>{mi === 0 ? 'Warp 2' : mode}</option>
+              <option data-value={mi} value={mi} selected={oscWarpMode[i][1] === mi}>{mi === 0 ? 'Warp 2' : mode}</option>
             {/each}
           </select>
         </div>
@@ -462,11 +476,12 @@
             <select
               class="warp-select"
               data-testid="select-osc-{i + 1}-xmod-mode"
+              data-param-id={XMOD_MODE_PARAM_IDS[i]}
               aria-label="OSC {i + 1} Cross-Mod"
               onchange={(e) => onXmodModeChange(i, e)}
             >
               {#each XMOD_MODES as mode, mi}
-                <option value={mi} selected={oscXmodMode[i] === mi}>{mi === 0 ? 'Cross-Mod' : mode}</option>
+                <option data-value={mi} value={mi} selected={oscXmodMode[i] === mi}>{mi === 0 ? 'Cross-Mod' : mode}</option>
               {/each}
             </select>
           {/if}
@@ -519,6 +534,7 @@
           <select
             class="warp-select sample-file__loop"
             data-testid="select-osc-{i + 1}-sample-loop"
+            data-param-id={SMP_ROOT_IDS[i] + SMP.loop}
             aria-label="OSC {i + 1} Sample Loop"
             class:sample-file-only--idle={!smpHasFile(i)}
             aria-disabled={!smpHasFile(i)}
@@ -527,7 +543,7 @@
             onchange={(e) => paramStore.send(SMP_ROOT_IDS[i] + SMP.loop, Number(e.currentTarget.value))}
           >
             {#each SMP_LOOP_LABELS as label, mode}
-              <option value={mode} selected={smpLoop[i] === mode}>{label}</option>
+              <option data-value={mode} value={mode} selected={smpLoop[i] === mode}>{label}</option>
             {/each}
           </select>
         </div>
@@ -612,7 +628,7 @@
         onchange={onWtMorphChange}
       >
         {#each WT_MORPHS as name, mi}
-          <option value={mi} selected={wtMorph === mi}>{name}</option>
+          <option data-value={mi} value={mi} selected={wtMorph === mi}>{name}</option>
         {/each}
       </select>
     </div>

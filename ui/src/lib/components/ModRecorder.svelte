@@ -77,7 +77,7 @@
       aria-pressed={recorder.playing}
       title="Play the gesture into Macro 1 and Macro 2"
       data-testid="btn-mod-play"
-      data-param-id={P.rec_play}
+      data-param-id={P.rec_play} data-value={1} data-off={0}
       onclick={() => recorder.togglePlay()}
     >PLAY</button>
     {#if recorder.recorded && !recorder.recording}
@@ -98,7 +98,7 @@
       aria-pressed={recorder.loop}
       title={recorder.loop ? 'Loop: the gesture goes round' : 'Once: the gesture plays and holds its end'}
       data-testid="btn-mod-loop"
-      data-param-id={P.rec_loop}
+      data-param-id={P.rec_loop} data-value={1} data-off={0}
       onclick={() => recorder.toggleLoop()}
     >LOOP</button>
     <button
@@ -108,7 +108,7 @@
       aria-pressed={recorder.sync}
       title={recorder.sync ? 'With the tempo: the gesture lasts whole beats' : 'Free: the gesture lasts as long as it was played'}
       data-testid="btn-mod-sync"
-      data-param-id={P.rec_beats}
+      data-param-id={P.rec_beats} data-value="on" data-off={0}
       onclick={() => recorder.toggleSync()}
     >SYNC</button>
     <button
@@ -118,7 +118,7 @@
       aria-pressed={recorder.keyStart}
       title={recorder.keyStart ? 'Every key starts the gesture again' : 'The gesture runs on, whatever is played'}
       data-testid="btn-mod-key"
-      data-param-id={P.rec_trigger}
+      data-param-id={P.rec_trigger} data-value={1} data-off={0}
       onclick={() => recorder.toggleKeyStart()}
     >KEY</button>
   </div>

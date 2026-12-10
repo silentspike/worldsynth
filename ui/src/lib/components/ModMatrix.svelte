@@ -4,7 +4,7 @@
   import { paramStore } from '$lib/stores/params.svelte';
 
   import { P } from '$lib/params/engine';
-  import { drawStroke, drawTable, pointAt, setDrawTable } from '$lib/params/lfoDraw';
+  import { DRAW_PARAMS, DRAW_SHAPES, drawStroke, drawTable, pointAt, setDrawTable } from '$lib/params/lfoDraw';
 
   let { onswitch, drawMode = false }: {
     onswitch?: () => void;
@@ -18,7 +18,7 @@
   function useDrawWaveform(): void {
     if (Math.round(paramStore.stored(P.lfo_waveform, 0)) !== 6) paramStore.send(P.lfo_waveform, 6);
   }
-  function drawPreset(values: number[]): void {
+  function drawPreset(values: readonly number[]): void {
     useDrawWaveform();
     setDrawTable(values);
   }
@@ -63,6 +63,8 @@
     return REACH[destination]?.max ?? 1;
   }
   const MAX_SLOTS = 8;
+  /** What a new route starts with. */
+  const NEW_ROUTE_AMOUNT = 0.5;
 
   /** The slots the engine holds: a slot counts when it has an amount. */
   function slotsFromStore(): ModSlot[] {
@@ -105,7 +107,7 @@
     return undefined;
   }
 
-  function addSlot(source: string, destination: string, amount: number = 0.5): void {
+  function addSlot(source: string, destination: string, amount: number = NEW_ROUTE_AMOUNT): void {
     const slotId = nextSlotId();
     if (slotId === undefined) return;
     if (findSlot(source, destination)) return;
@@ -120,6 +122,14 @@
     slots = slots.filter((s) => s !== slot);
     clearSlotParam(slot);
     if (editingSlot === slot) editingSlot = null;
+  }
+
+  /** The three parameters of a route (source, destination, amount): its slot's, or of the slot a new route would take. */
+  function routeParams(slot: ModSlot | undefined): string | undefined {
+    const id = slot?.id ?? nextSlotId();
+    if (id === undefined) return undefined;
+    const base = MOD_MATRIX_RAW_BASE + id * MOD_MATRIX_SLOT_STRIDE;
+    return `${base} ${base + 1} ${base + 2}`;
   }
 
   function slotBase(slot: ModSlot): number {
@@ -237,12 +247,12 @@
     <!-- LFO Draw Canvas — replaces matrix grid when DRAW tab active -->
     <div class="draw-body">
       <div class="draw-toolbar">
-        <button class="nav-label" aria-label="Draw Clear" data-testid="btn-mod-draw-clear" onclick={() => drawPreset(Array(64).fill(0))}>Clear</button>
-        <button class="nav-label" aria-label="Draw Sine" data-testid="btn-mod-draw-sine" onclick={() => drawPreset(Array.from({ length: 64 }, (_, j) => Math.sin((j / 64) * Math.PI * 2)))}>Sine</button>
-        <button class="nav-label" aria-label="Draw Saw" data-testid="btn-mod-draw-saw" onclick={() => drawPreset(Array.from({ length: 64 }, (_, j) => 1 - j / 32))}>Saw</button>
+        <button class="nav-label" aria-label="Draw Clear" data-testid="btn-mod-draw-clear" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.clear.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.clear)}>Clear</button>
+        <button class="nav-label" aria-label="Draw Sine" data-testid="btn-mod-draw-sine" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.sine.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.sine)}>Sine</button>
+        <button class="nav-label" aria-label="Draw Saw" data-testid="btn-mod-draw-saw" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.saw.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.saw)}>Saw</button>
       </div>
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="draw-canvas-body" aria-label="Draw Canvas Large" data-testid="canvas-mod-draw"
+      <div class="draw-canvas-body" aria-label="Draw Canvas Large" data-testid="canvas-mod-draw" data-param-id={DRAW_PARAMS} data-shown={largeDrawPoints.join(' ')}
         onpointerdown={(e) => {
           drawing = true;
           useDrawWaveform();
@@ -301,6 +311,7 @@
                 aria-label="{source} → {dest}{slot ? `: ${slot.amount.toFixed(2)}` : ''}"
                 role="gridcell"
                 data-testid="cell-mod-{source.toLowerCase().replace(/ /g, '-')}-{dest.toLowerCase().replace(/ /g, '-')}"
+                data-param-id={routeParams(slot)} data-value="{SOURCES.indexOf(source)} {ci} {slot?.amount ?? NEW_ROUTE_AMOUNT}" data-shown={slot ? `${SOURCES.indexOf(source)} ${ci} ${slot.amount}` : undefined}
                 data-dest={dest}
                 data-cell="{ri}-{ci}"
                 tabindex={ri === focusRow && ci === focusCol ? 0 : -1}
@@ -338,6 +349,7 @@
         value={editingSlot.amount}
         aria-label="Modulation amount"
         data-testid="input-mod-amount"
+        data-param-id={slotBase(editingSlot) + 2}
         oninput={(e) => {
           if (editingSlot) onAmountChange(editingSlot, parseFloat((e.currentTarget as HTMLInputElement).value));
         }}
@@ -347,6 +359,7 @@
         class="delete-btn"
         aria-label="Delete modulation slot"
         data-testid="btn-mod-delete"
+        data-param-id={slotBase(editingSlot) + 2} data-value={0}
         onclick={() => {
           if (editingSlot) {
             removeSlot(editingSlot.source, editingSlot.destination);

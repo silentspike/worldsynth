@@ -343,6 +343,7 @@
     <button
       class="tab-btn power-btn"
       data-testid="btn-filter-power"
+      data-param-id={FILTER_BYPASS_PARAM_ID} data-value={0} data-off={1}
       class:active={!filterBypassed}
       aria-pressed={!filterBypassed}
       aria-label="Filter On"
@@ -370,24 +371,26 @@
     <select
       class="type-select"
       data-testid="select-filter-{filterTab}-type"
+      data-param-id={typeParamId}
       value={filterType}
       aria-label="Filter {filterTab} Type"
       onchange={(e) => onTypeChange((e.target as HTMLSelectElement).value)}
     >
-      {#each currentTypes as ft}
-        <option value={ft}>{ft}</option>
+      {#each currentTypes as ft, t}
+        <option data-value={t} value={ft}>{ft}</option>
       {/each}
     </select>
     {#if isSvf}
       <select
         class="type-select sub-mode-select"
         data-testid="select-filter-{filterTab}-submode"
+        data-param-id={subModeParamId}
         value={SVF_MODES[allFilters[layerStore.active]?.subMode ?? 0]}
         aria-label="SVF Sub-Mode"
         onchange={(e) => onSubModeChange(SVF_MODES.indexOf((e.target as HTMLSelectElement).value as typeof SVF_MODES[number]))}
       >
-        {#each SVF_MODES as mode}
-          <option value={mode}>{mode}</option>
+        {#each SVF_MODES as mode, m}
+          <option data-value={m} value={mode}>{mode}</option>
         {/each}
       </select>
     {/if}
@@ -399,6 +402,7 @@
           class="routing-btn"
           class:active={paramStore.get(49 + layerOffset) === idx}
           data-testid="radio-filter-routing-{mode.toLowerCase()}"
+          data-param-id={P.filter_routing + layerOffset} data-value={idx}
           aria-label="Routing {mode}"
           aria-pressed={paramStore.get(49 + layerOffset) === idx}
           onclick={() => paramStore.send(P.filter_routing + layerOffset, idx)}

@@ -251,6 +251,7 @@
         aria-label="Play the user wavetable"
         title="The wavetable oscillators play these key frames instead of the factory table"
         data-testid="btn-wavetable-user"
+        data-param-id={P.wt_table} data-value={1} data-off={0}
         onclick={toggleUser}
       >USER</button>
       {#each keys as _, key}
@@ -269,6 +270,7 @@
         aria-label="One key frame less"
         title="One key frame less"
         data-testid="btn-wavetable-key-less"
+        data-param-id={P.wt_user_keys} data-value={Math.max(1, keyCount - 1)}
         disabled={keyCount <= 1}
         onclick={dropKey}
       >−</button>
@@ -278,6 +280,7 @@
   <div class="wt-body">
     <div
       class="canvas-wrap"
+      data-testid="drop-wavetable"
       role="application"
       aria-label="Wavetable waveform editor — drag WAV files to import"
       ondrop={onDrop}
@@ -290,6 +293,7 @@
         height={180 * DPR}
         aria-label="Wavetable Waveform Editor Canvas"
         data-testid="canvas-wavetable"
+        data-param-id={keys[currentKey].map((_, n) => paramOf(currentKey, n)).join(' ')} data-shown={keys[currentKey].join(' ')}
         onpointerdown={onCanvasPointerDown}
         onpointermove={onCanvasPointerMove}
         onpointerup={onCanvasPointerUp}
@@ -318,6 +322,7 @@
               aria-valuemin="0"
               aria-valuemax="100"
               data-testid="handle-wavetable-harmonic-{i}"
+              data-param-id={paramOf(currentKey, i)} data-shown={h}
               style:height="{h * 100}%"
               onpointerdown={(e) => onHarmonicPointerDown(i, e)}
               onkeydown={(e) => {

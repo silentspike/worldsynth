@@ -5,7 +5,7 @@
   import { paramStore } from '$lib/stores/params.svelte';
   import { follow } from '$lib/stores/follow.svelte';
   import { LFO_STEP_RAW_BASE, MOD_MATRIX_RAW_BASE, MOD_MATRIX_SLOT_STRIDE } from '$lib/params/raw';
-  import { drawStroke, drawTable, pointAt, setDrawTable } from '$lib/params/lfoDraw';
+  import { DRAW_PARAMS, DRAW_SHAPES, drawStroke, drawTable, pointAt, setDrawTable } from '$lib/params/lfoDraw';
   import { layerStore, LAYER_COUNT, LAYER_STRIDE } from '$lib/stores/layer.svelte';
 
   const LFO_WAVES = ['Sine', 'Triangle', 'Saw', 'Square', 'S&H', 'Random', 'Step', 'Draw'] as const;
@@ -155,7 +155,7 @@
       paramStore.send(ids.waveform, lfoWaveValue('Draw'));
     }
   }
-  function drawPreset(values: number[]): void {
+  function drawPreset(values: readonly number[]): void {
     useDrawWaveform();
     setDrawTable(values);
   }
@@ -476,6 +476,7 @@
           aria-pressed={lfoOn}
           title={lfoOn ? 'On: click to put the depth to nothing' : 'Off: click to bring the depth back'}
           data-testid="btn-lfo-on"
+          data-param-id={ids.depth} data-value="on" data-off={0}
           onclick={toggleLfoOn}
         >{lfoOn ? 'ON' : 'OFF'}</button>
         <select
@@ -483,20 +484,21 @@
           value={waveform}
           aria-label="LFO Waveform"
           data-testid="select-lfo-waveform"
+          data-param-id={ids.waveform}
           onchange={(e) => onWaveformChange((e.target as HTMLSelectElement).value)}
         >
           {#each LFO_WAVES as wave}
-            <option value={wave}>{wave}</option>
+            <option data-value={lfoWaveValue(wave)} value={wave}>{wave}</option>
           {/each}
         </select>
         <div class="retrig-group" role="radiogroup" aria-label="Retrigger Mode">
-          {#each RETRIGGER_MODES as mode}
-            <button class="mini-btn" class:active={retrigger === mode} data-testid="radio-lfo-retrig-{mode.toLowerCase()}" onclick={() => setRetrigger(mode)}>{mode}</button>
+          {#each RETRIGGER_MODES as mode, m}
+            <button class="mini-btn" role="radio" aria-checked={retrigger === mode} class:active={retrigger === mode} data-testid="radio-lfo-retrig-{mode.toLowerCase()}" data-param-id={ids.retrigger} data-value={m} onclick={() => setRetrigger(mode)}>{mode}</button>
           {/each}
         </div>
         <div class="polar-group" role="radiogroup" aria-label="Polarity">
-          {#each POLARITY_MODES as mode}
-            <button class="mini-btn" class:active={polarity === mode} data-testid="radio-lfo-polar-{mode.toLowerCase()}" onclick={() => setPolarity(mode)}>{mode}</button>
+          {#each POLARITY_MODES as mode, m}
+            <button class="mini-btn" role="radio" aria-checked={polarity === mode} class:active={polarity === mode} data-testid="radio-lfo-polar-{mode.toLowerCase()}" data-param-id={ids.polarity} data-value={m} onclick={() => setPolarity(mode)}>{mode}</button>
           {/each}
         </div>
         <button
@@ -505,6 +507,7 @@
           aria-pressed={sync}
           aria-label="Tempo Sync"
           data-testid="btn-lfo-sync"
+          data-param-id={ids.sync} data-value={1} data-off={0}
           onclick={toggleSync}
         >
           {sync ? 'BPM' : 'FREE'}
@@ -515,10 +518,11 @@
             value={ratio}
             aria-label="Polyrhythmic Ratio"
             data-testid="select-lfo-ratio"
+            data-param-id={ids.ratio}
             onchange={(e) => setRatio((e.target as HTMLSelectElement).value)}
           >
-            {#each POLY_RATIOS as entry}
-              <option value={entry}>{entry}</option>
+            {#each POLY_RATIOS as entry, r}
+              <option data-value={r} value={entry}>{entry}</option>
             {/each}
           </select>
         {/if}
@@ -553,6 +557,7 @@
                   disabled={activeLfo !== 0}
                   title={activeLfo === 0 ? `LFO 1 to ${dest}` : 'These are the routes of LFO 1. LFO 2 is routed in the matrix (row LFO 2).'}
                   data-testid="btn-lfo-dest-{dest.toLowerCase()}"
+                  data-param-id="{slotParam(i, 0)} {slotParam(i, 1)} {slotParam(i, 2)}" data-value="0 {i} on" data-off="-1 {i} 0"
                   onclick={() => {
                     const base = MOD_MATRIX_RAW_BASE + i * MOD_MATRIX_SLOT_STRIDE;
                     const on = !destActive[i];
@@ -567,8 +572,8 @@
               <!-- The first LFO moves the rate of the second by up to half. (This select used to write into the waveform of the second LFO.) -->
               <select class="bus-select" aria-label="Bus Source" data-testid="select-lfo-bus" data-param-id={P.lfo_bus}
                 onchange={(e) => { lfoBus = parseInt((e.target as HTMLSelectElement).value); paramStore.send(P.lfo_bus, lfoBus); }}>
-                <option value="0" selected={lfoBus === 0}>Off</option>
-                <option value="1" selected={lfoBus === 1}>LFO1→2</option>
+                <option data-value={0} value="0" selected={lfoBus === 0}>Off</option>
+                <option data-value={1} value="1" selected={lfoBus === 1}>LFO1→2</option>
               </select>
             </div>
           </div>
@@ -586,8 +591,8 @@
           <div class="step-header">
             <h3 class="section-title" data-section="mod">STEP SEQ</h3>
             <span class="step-info">{stepCount} steps</span>
-            <button class="mini-btn" class:active={stepCount === 8} data-testid="btn-step-count-8" onclick={() => setStepCount(8)}>8</button>
-            <button class="mini-btn" class:active={stepCount === 16} data-testid="btn-step-count-16" onclick={() => setStepCount(16)}>16</button>
+            <button class="mini-btn" aria-label="8 steps" aria-pressed={stepCount === 8} class:active={stepCount === 8} data-testid="btn-step-count-8" data-param-id={P.lfo_step_count} data-value={8} onclick={() => setStepCount(8)}>8</button>
+            <button class="mini-btn" aria-label="16 steps" aria-pressed={stepCount === 16} class:active={stepCount === 16} data-testid="btn-step-count-16" data-param-id={P.lfo_step_count} data-value={16} onclick={() => setStepCount(16)}>16</button>
           </div>
           <div class="step-grid" role="group" aria-label="Step Sequencer">
             {#each Array(stepCount) as _, i (i)}
@@ -600,6 +605,7 @@
                 aria-valuemax={1}
                 aria-valuenow={stepValues[i]}
                 data-testid="cell-step-{i}"
+                data-param-id={LFO_STEP_RAW_BASE + i}
                 onpointerdown={(e) => setStep(i, e)}
                 onkeydown={(e) => stepKey(i, e)}
               >
@@ -613,12 +619,12 @@
         <div class="drawer-content">
           <div class="draw-header">
             <h3 class="section-title" data-section="mod">DRAW LFO</h3>
-            <button class="mini-btn" data-testid="btn-draw-clear" onclick={() => drawPreset(Array(64).fill(0))}>Clear</button>
-            <button class="mini-btn" data-testid="btn-draw-sine" onclick={() => drawPreset(Array.from({ length: 64 }, (_, j) => Math.sin((j / 64) * Math.PI * 2)))}>Sine</button>
-            <button class="mini-btn" data-testid="btn-draw-saw" onclick={() => drawPreset(Array.from({ length: 64 }, (_, j) => 1 - j / 32))}>Saw</button>
+            <button class="mini-btn" data-testid="btn-draw-clear" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.clear.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.clear)}>Clear</button>
+            <button class="mini-btn" data-testid="btn-draw-sine" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.sine.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.sine)}>Sine</button>
+            <button class="mini-btn" data-testid="btn-draw-saw" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.saw.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.saw)}>Saw</button>
           </div>
           <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="draw-canvas" data-testid="canvas-lfo-draw"
+          <div class="draw-canvas" data-testid="canvas-lfo-draw" data-param-id={DRAW_PARAMS} data-shown={drawPoints.join(' ')}
             onpointerdown={(e) => {
               drawing = true;
               useDrawWaveform();
@@ -649,11 +655,11 @@
         <div class="drawer-content">
           <div class="chaos-header">
             <h3 class="section-title" data-section="mod">CHAOS</h3>
-            <select class="wave-select" aria-label="Chaos Type" data-testid="select-chaos-type" value={chaosType} onchange={(e) => { chaosType = parseInt((e.target as HTMLSelectElement).value); paramStore.send(P.chaos_type, chaosType); }}>
-              <option value={0}>Lorenz</option>
-              <option value={1}>Roessler</option>
-              <option value={2}>Henon</option>
-              <option value={3}>Random Walk</option>
+            <select class="wave-select" aria-label="Chaos Type" data-testid="select-chaos-type" data-param-id={P.chaos_type} value={chaosType} onchange={(e) => { chaosType = parseInt((e.target as HTMLSelectElement).value); paramStore.send(P.chaos_type, chaosType); }}>
+              <option data-value={0} value={0}>Lorenz</option>
+              <option data-value={1} value={1}>Roessler</option>
+              <option data-value={2} value={2}>Henon</option>
+              <option data-value={3} value={3}>Random Walk</option>
             </select>
           </div>
           <div class="knob-row">
