@@ -846,6 +846,223 @@ test "SOTA A11: filter 2 serial creates bandpass" {
     try std.testing.expect(lp_rms - bp_rms > 3.0);
 }
 
+/// An engine on a wave whose halves differ, what the drive makes a mean of, through a low pass at 900 Hz.
+fn lopsided_engine() !*Engine {
+    const eng = try create_test_engine();
+    make_lopsided(&eng.param_state);
+    return eng;
+}
+
+fn make_lopsided(state: *param.ParamState) void {
+    for ([_]struct { param.ParamID, f64 }{
+        .{ .osc1_engine, 2.0 },     .{ .osc1_level, 0.9 },         .{ .osc2_level, 0.0 },    .{ .osc3_level, 0.0 },  .{ .sub_level, 0.0 },
+        .{ .osc1_warp1_mode, 4.0 }, .{ .osc1_warp1_amount, 0.35 }, .{ .drift_amount, 0.0 },  .{ .env_sustain, 1.0 }, .{ .env_release, 0.005 },
+        .{ .filter_cutoff, 900.0 }, .{ .filter2_cutoff, 20000.0 }, .{ .master_volume, 1.0 },
+    }) |set| state.set_param(set[0], set[1]);
+}
+
+test "filter offset: a layer at level 0, switched off while its offset dies away, comes back without it" {
+    const S = struct {
+        var left: [BLOCK_SIZE * 100]f32 = undefined;
+        var right: [BLOCK_SIZE * 100]f32 = undefined;
+    };
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const state = eng.layer_state(1);
+    make_lopsided(state);
+    for ([_]struct { param.ParamID, f64 }{ .{ .filter_drive, 0.8 }, .{ .layer_level, 0.0 }, .{ .layer_on, 1.0 } }) |set| state.set_param(set[0], set[1]);
+    test_support.render_bus(eng, &S.left, &S.right);
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    test_support.render_bus(eng, &S.left, &S.right);
+    eng.handle_midi_event(&[_]u8{ 0x80, 36, 0 });
+    const layer = &eng.parts[1];
+    var blocks: usize = 0;
+    // Until no voice of layer B sounds; those of layer A ring on longer.
+    while (eng.voice_manager.layers_active() & 2 != 0) : (blocks += 1) {
+        try std.testing.expect(blocks < 100);
+        test_support.render_bus(eng, S.left[0..BLOCK_SIZE], S.right[0..BLOCK_SIZE]);
+    }
+    state.set_param(.layer_on, 0.0);
+    blocks = 0;
+    while (layer.ran) : (blocks += 1) {
+        try std.testing.expect(blocks < 20);
+        test_support.render_bus(eng, S.left[0..BLOCK_SIZE], S.right[0..BLOCK_SIZE]);
+    }
+    // It stopped on what was left.
+    try std.testing.expect(layer.driven_offset.awake);
+    state.set_param(.layer_on, 1.0);
+    test_support.render_bus(eng, S.left[0..BLOCK_SIZE], S.right[0..BLOCK_SIZE]);
+    try std.testing.expect(layer.ran and !layer.driven_offset.awake);
+}
+
+test "filter offset: a driven filter of any type leaves no offset under a note, filter 2 neither" {
+    const N = 551; // 1.6 s
+    const S = struct {
+        var left: [BLOCK_SIZE * N]f32 = undefined;
+        var right: [BLOCK_SIZE * N]f32 = undefined;
+    };
+    for (0..9) |run| {
+        const eng = try lopsided_engine();
+        defer destroy_test_engine(eng);
+        if (run < 8) {
+            eng.param_state.set_param(.filter_type, @floatFromInt(run));
+            eng.param_state.set_param(.filter_drive, 0.5);
+        } else eng.param_state.set_param(.filter2_drive, 0.8);
+        // The drive and the cutoff glide to their values first.
+        test_support.render_bus(eng, S.left[0 .. BLOCK_SIZE * 100], S.right[0 .. BLOCK_SIZE * 100]);
+        eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+        test_support.render_bus(eng, &S.left, &S.right);
+        var sum: f64 = 0.0;
+        for (S.left) |x| sum += x;
+        const offset_db = 20.0 * @log10(@abs(sum / @as(f64, S.left.len)) + 1e-12);
+        const sound_db = 20.0 * @log10(test_support.rms_of(&S.left) + 1e-12);
+        std.debug.print("\n  {s} {d}: offset {d:.1} dBFS, sound {d:.1} dBFS", .{ if (run < 8) "filter type" else "filter 2, run", run, offset_db, sound_db });
+        try std.testing.expect(sound_db > -40.0);
+        try std.testing.expect(offset_db < -50.0);
+    }
+    std.debug.print("\n", .{});
+}
+
+test "filter offset: the bypass of a driven filter, off and on again under a held note, makes no step" {
+    const N = 551; // 1.6 s
+    const S = struct {
+        var left: [3][BLOCK_SIZE * N]f32 = undefined;
+        var right: [BLOCK_SIZE * N]f32 = undefined;
+    };
+    const eng = try lopsided_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_drive, 0.8);
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    test_support.render_bus(eng, S.left[0][0 .. BLOCK_SIZE * 100], S.right[0 .. BLOCK_SIZE * 100]);
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    const layer = &eng.parts[0];
+    var switching: f32 = 0.0;
+    var steady: f32 = 0.0;
+    var last: f32 = 0.0;
+    for (&S.left, [_]f64{ 1.0, 0.0, 1.0 }, 0..) |*left, bypass, part| {
+        eng.param_state.set_param(.filter_bypass, bypass);
+        test_support.render_bus(eng, left, &S.right);
+        // It wakes when the filter comes in, and then stays while the note does.
+        try std.testing.expectEqual(part > 0, layer.driven_offset.awake);
+        for (left, 0..) |x, i| {
+            const step = @abs(x - last);
+            last = x;
+            // The bypass fades within 8 ms, three blocks.
+            if (part > 0 and i < 6 * BLOCK_SIZE) switching = @max(switching, step);
+            if (i >= 50 * BLOCK_SIZE) steady = @max(steady, step);
+        }
+        try std.testing.expect(test_support.rms_of(left) > 0.01);
+    }
+    var sum: f64 = 0.0;
+    for (S.left[1]) |x| sum += x;
+    const offset_db = 20.0 * @log10(@abs(sum / @as(f64, S.left[1].len)) + 1e-12);
+    std.debug.print("\nbypass under a note: steepest step {d:.5} while it switches, {d:.5} of the sound itself; offset of the driven part {d:.1} dBFS\n", .{ switching, steady, offset_db });
+    try std.testing.expect(switching <= steady * 1.05);
+    try std.testing.expect(offset_db < -50.0);
+}
+
+test "filter offset: behind the last voice its rest dies away before the engine rests" {
+    const S = struct {
+        var left: [BLOCK_SIZE * 400]f32 = undefined;
+        var right: [BLOCK_SIZE * 400]f32 = undefined;
+    };
+    const eng = try lopsided_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_drive, 0.8);
+    test_support.render_bus(eng, S.left[0 .. BLOCK_SIZE * 100], S.right[0 .. BLOCK_SIZE * 100]);
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    test_support.render_bus(eng, S.left[0 .. BLOCK_SIZE * 200], S.right[0 .. BLOCK_SIZE * 200]);
+    try std.testing.expect(test_support.rms_of(S.left[BLOCK_SIZE * 100 ..][0 .. BLOCK_SIZE * 100]) > 0.01);
+    eng.handle_midi_event(&[_]u8{ 0x80, 36, 0 });
+    test_support.render_bus(eng, &S.left, &S.right);
+    // The last sample before the engine gives plain silence.
+    var end = S.left.len;
+    while (end > 0 and S.left[end - 1] == 0.0) end -= 1;
+    std.debug.print("\nthe sound ends {d} samples after the key with {d:.9}\n", .{ end, S.left[end - 1] });
+    try std.testing.expect(end < S.left.len and end > 0);
+    try std.testing.expect(@abs(S.left[end - 1]) < 1e-5);
+}
+
+test "filter offset: after a reset a driven note begins as the first one did, however soon it comes" {
+    const S = struct {
+        var left: [BLOCK_SIZE * 200]f32 = undefined;
+        var right: [BLOCK_SIZE * 200]f32 = undefined;
+        var first: [BLOCK_SIZE * 200]f32 = undefined;
+    };
+    const eng = try lopsided_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_drive, 0.8);
+    test_support.render_bus(eng, &S.left, &S.right);
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    test_support.render_bus(eng, &S.first, &S.right);
+    try std.testing.expect(test_support.rms_of(&S.first) > 0.01);
+    eng.handle_midi_event(&[_]u8{ 0xB0, 120, 0 });
+    // Until no voice sounds, and not until the rest of the offset is gone.
+    var blocks: usize = 0;
+    while (eng.voice_manager.any_active()) : (blocks += 1) {
+        try std.testing.expect(blocks < 20);
+        test_support.render_bus(eng, S.left[0..BLOCK_SIZE], S.right[0..BLOCK_SIZE]);
+    }
+    // Through a pointer: a debug build copies the whole layer to the stack otherwise.
+    const layer = &eng.parts[0];
+    try std.testing.expect(layer.driven_offset.awake);
+    eng.handle_midi_event(&[_]u8{0xFF});
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    test_support.render_bus(eng, &S.left, &S.right);
+    try std.testing.expectEqualSlices(f32, &S.first, &S.left);
+}
+
+test "filter offset: a host's reset leaves nothing of it ringing" {
+    const S = struct {
+        var left: [BLOCK_SIZE * 100]f32 = undefined;
+        var right: [BLOCK_SIZE * 100]f32 = undefined;
+    };
+    const eng = try lopsided_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_drive, 0.8);
+    test_support.render_bus(eng, &S.left, &S.right);
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    test_support.render_bus(eng, &S.left, &S.right);
+    try std.testing.expect(test_support.rms_of(&S.left) > 0.01);
+    const layer = &eng.parts[0];
+    const held = @reduce(.Max, @abs(layer.driven_offset.y_before));
+    try std.testing.expect(layer.driven_offset.awake and held > 1e-3);
+    eng.reset_processing();
+    test_support.render_bus(eng, &S.left, &S.right);
+    var loudest: f32 = 0.0;
+    for (S.left, S.right) |l, r| loudest = @max(loudest, @max(@abs(l), @abs(r)));
+    std.debug.print("\nreset on a value of {d:.6}: {d:.9} at most behind it\n", .{ held, loudest });
+    try std.testing.expectEqual(@as(f32, 0.0), loudest);
+}
+
+test "filter offset: once the drive has come and gone a note sounds as if it had never been there, bit for bit" {
+    const S = struct {
+        var notes: [2][BLOCK_SIZE * 100]f32 = undefined;
+        var driven_note: [BLOCK_SIZE * 100]f32 = undefined;
+        var plain_note: [BLOCK_SIZE * 100]f32 = undefined;
+        var left: [BLOCK_SIZE * 400]f32 = undefined;
+        var right: [BLOCK_SIZE * 400]f32 = undefined;
+    };
+    for (&S.notes, 0..) |*note, run| {
+        const eng = try lopsided_engine();
+        defer destroy_test_engine(eng);
+        test_support.render_bus(eng, S.left[0 .. BLOCK_SIZE * 100], S.right[0 .. BLOCK_SIZE * 100]);
+        if (run == 1) eng.param_state.set_param(.filter_drive, 0.5);
+        eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+        test_support.render_bus(eng, S.left[0 .. BLOCK_SIZE * 100], S.right[0 .. BLOCK_SIZE * 100]);
+        @memcpy(if (run == 1) &S.driven_note else &S.plain_note, S.left[0 .. BLOCK_SIZE * 100]);
+        eng.param_state.set_param(.filter_drive, 0.0);
+        eng.handle_midi_event(&[_]u8{ 0x80, 36, 0 });
+        test_support.render_bus(eng, &S.left, &S.right);
+        eng.handle_midi_event(&[_]u8{ 0x90, 40, 100 });
+        test_support.render_bus(eng, S.left[0 .. BLOCK_SIZE * 100], S.right[0 .. BLOCK_SIZE * 100]);
+        @memcpy(note, S.left[0 .. BLOCK_SIZE * 100]);
+    }
+    try std.testing.expect(signal_diff_rms(&S.plain_note, &S.driven_note) > 1e-3);
+    try std.testing.expect(test_support.rms_of(&S.notes[0]) > 0.01);
+    try std.testing.expectEqualSlices(f32, &S.notes[0], &S.notes[1]);
+}
+
 /// A held A3 of `wave` through filter `ftype` at a cutoff of 4 kHz, the drive and resonance given (filter-core).
 fn drive_render(ftype: f64, wave: f64, drive: f64, reso: f64, note: u8, out: []f32) !void {
     const eng = try create_test_engine();

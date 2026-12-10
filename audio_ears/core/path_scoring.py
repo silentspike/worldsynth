@@ -328,10 +328,11 @@ def ui_path_summary(results: list[dict], why_unmeasured=lambda result: None) -> 
 
     `why_unmeasured`: says of a result why it is none (UiLedger), because it
     had no good recording. It has a score all the same, of the spoilt
-    recording: it counts neither as passed nor as failed.
+    recording: it counts neither as passed nor as failed. A test that had no
+    baseline to be compared with is none either (gate E holds on it).
     """
-    through = [r for r in results
-               if isinstance(r, dict) and not r.get("informational") and r.get("ui_score") is not None]
+    through = [r for r in results if isinstance(r, dict) and not r.get("informational")
+               and not r.get("not_checked") and r.get("ui_score") is not None]
     if not through:
         return None
     void = [str(r.get("name")) for r in through if why_unmeasured(r) is not None]

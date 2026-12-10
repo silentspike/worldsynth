@@ -171,7 +171,6 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
     variant_ids = list(variant_defs.keys())  # ['dry', 'slow_mod', 'extreme_mod']
 
     baseline_dir = Path("quality_results/baselines")
-    baseline_dir.mkdir(parents=True, exist_ok=True)
 
     results = []
     total = len(patches) * len(variant_ids)
@@ -225,10 +224,9 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
                     profile = None
 
                 # Against its baseline, by the rule of the taste gate: a
-                # recording that failed is never stored and never compared
-                # with, and a first run stores its baseline and does not
-                # pass. (A first run passed with 8 of 10 here, a recording of
-                # nothing included: `fp` above is RMS -200 dB then.)
+                # recording that failed is never compared with (`fp` above is
+                # RMS -200 dB then), and without a baseline the render is
+                # `not checked`.
                 from .filters import judge_against_baseline
                 fp_clean = {k: float(v) if hasattr(v, 'item') else v for k, v in fp.items()}
                 verdict = judge_against_baseline(fp_clean, baseline_dir / f"{render_name}.json")
@@ -241,6 +239,7 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
                     "passed": ok,
                     "gate": "taste",
                     "detail": detail,
+                    "not_checked": verdict.get("not_checked"),
                     "patch_id": patch_id,
                     "variant": var_id,
                     "fingerprint": fp,
@@ -265,7 +264,7 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
                 })
 
     # Summary
-    passed = sum(1 for r in results if r["passed"])
-    print(f"\n  Golden Patches: {passed}/{len(results)} passed")
+    from ..core.baselines import tally
+    print(f"\n  Golden Patches: {tally(results)}")
 
     return results

@@ -1032,6 +1032,8 @@ const LowestNotes = struct {
     begin_median_ns: u64,
     begin_p99_ns: u64,
     begin_largest_ns: u64,
+    /// Which of the strikes that was.
+    begin_largest_at: usize,
     vibrato_median_ns: u64,
     vibrato_p99_ns: u64,
     vibrato_largest_ns: u64,
@@ -1047,6 +1049,9 @@ const LowestNotes = struct {
         defer alloc.free(times);
         const eng = try setup_bench_engine(0);
         defer destroy_test_engine(eng);
+        // As every host does before the first block: without it the first
+        // strike takes the page faults of every string.
+        eng.prepare_realtime();
         for ([_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine }) |id| eng.param_state.set_param(id, kind);
         for ([_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level }) |id| eng.param_state.set_param(id, 0.7);
         for ([_]param.ParamID{ .osc1_octave, .osc2_octave, .osc3_octave }) |id| eng.param_state.set_param(id, -3.0);
@@ -1069,6 +1074,7 @@ const LowestNotes = struct {
             for (0..400) |_| if (eng.voice_manager.active_count() > 0) eng.process(&left, &right, BLOCK_SIZE);
             try std.testing.expectEqual(@as(usize, 0), eng.voice_manager.active_count());
         }
+        got.begin_largest_at = std.mem.indexOfMax(u64, times[0..begins]);
         std.mem.sortUnstable(u64, times[0..begins], {}, std.sort.asc(u64));
         got.begin_median_ns = times[begins / 2];
         got.begin_p99_ns = times[begins * 99 / 100];
@@ -1089,9 +1095,20 @@ const LowestNotes = struct {
         return got;
     }
 
+    /// Heard, 2.0 ms a block at the 99th percentile, and none longer than
+    /// the 2.9 ms it lasts.
+    fn in_time(got: LowestNotes) !void {
+        if (!strict) return;
+        try std.testing.expect(got.loudest > 0.01);
+        try std.testing.expect(got.begin_p99_ns < 2_000_000);
+        try std.testing.expect(got.vibrato_p99_ns < 2_000_000);
+        try std.testing.expect(got.begin_largest_ns < 2_900_000);
+        try std.testing.expect(got.vibrato_largest_ns < 2_900_000);
+    }
+
     fn print(got: LowestNotes, name: []const u8) void {
-        std.debug.print("\n[lowest notes] {s}: the block 64 notes begin in, {d} times: {d} us median, {d} us p99, {d} us the largest; with a vibrato, {d} blocks: {d} us median, {d} us p99, {d} us the largest; peak {d:.4}\n", .{
-            name,   begins,                       got.begin_median_ns / 1000, got.begin_p99_ns / 1000,       got.begin_largest_ns / 1000,
+        std.debug.print("\n[lowest notes] {s}: the block 64 notes begin in, {d} times: {d} us median, {d} us p99, {d} us the largest (strike {d}); with a vibrato, {d} blocks: {d} us median, {d} us p99, {d} us the largest; peak {d:.4}\n", .{
+            name,   begins,                       got.begin_median_ns / 1000, got.begin_p99_ns / 1000,       got.begin_largest_ns / 1000, got.begin_largest_at,
             blocks, got.vibrato_median_ns / 1000, got.vibrato_p99_ns / 1000,  got.vibrato_largest_ns / 1000, got.loudest,
         });
     }
@@ -1103,11 +1120,13 @@ test "benchmark: 64 of the lowest notes on three formant oscillators, as they be
     // none longer than the 2.9 ms it lasts.
     const got = try LowestNotes.measure(engine_zig.FORMANT_ENGINE_PARAM_VALUE);
     got.print("formant");
-    if (LowestNotes.strict) {
-        try std.testing.expect(got.loudest > 0.01);
-        try std.testing.expect(got.begin_p99_ns < 2_000_000);
-        try std.testing.expect(got.vibrato_p99_ns < 2_000_000);
-        try std.testing.expect(got.begin_largest_ns < 2_900_000);
-        try std.testing.expect(got.vibrato_largest_ns < 2_900_000);
-    }
+    try got.in_time();
+}
+
+test "benchmark: 64 of the lowest notes on three plucked strings, as they begin and under a vibrato" {
+    // A string is filled with a burst as long as a period in the block its
+    // note begins in: 4096 samples at these notes.
+    const got = try LowestNotes.measure(engine_zig.PHYSICAL_ENGINE_PARAM_VALUE);
+    got.print("plucked string");
+    try got.in_time();
 }

@@ -313,8 +313,10 @@ def _result_matrix_row(test: dict) -> str:
     informational = test.get("informational", False)
     detail = escape(test.get("detail", ""))
     suite = escape(test.get("suite", ""))
-    status = "NOT RUN" if not_run else "INFO" if informational else "PASS" if passed else "FAIL"
-    status_color = "#666" if not_run else "#66ccff" if informational else "#00ff88" if passed else "#ff3355"
+    not_checked = test.get("not_checked")
+    status = ("NOT RUN" if not_run else "NOT CHECKED" if not_checked else "INFO" if informational
+              else "PASS" if passed else "FAIL")
+    status_color = "#666" if not_run else "#ffcc00" if not_checked else "#66ccff" if informational else "#00ff88" if passed else "#ff3355"
     internal_score = test.get("internal_score")
     if internal_score is None and not not_run:
         internal_score = test.get("objective_score")
@@ -450,6 +452,15 @@ def _test_row(test: dict, gate_color: str) -> str:
             f'<div style="background:{bar_color};height:14px;width:{bar_w}px;border-radius:3px"></div></div>'
             f' <span style="color:{bar_color};font-size:12px;font-weight:bold">{score:.1f}</span></td>'
             f'<td style="padding:4px 8px;font-size:11px;color:#7ec8ff">{detail} | digital-only informational</td>'
+            f'</tr>'
+        )
+    if test.get("not_checked"):
+        return (
+            f'<tr style="border-bottom:1px solid #222222">'
+            f'<td style="padding:4px 8px;color:#ffcc00;font-weight:bold;width:70px">NOT CHECKED</td>'
+            f'<td style="padding:4px 8px;color:{gate_color}">{name}</td>'
+            f'<td style="padding:4px 8px;width:220px;color:#ffcc00">nothing to compare with</td>'
+            f'<td style="padding:4px 8px;font-size:11px;color:#888888">{detail}</td>'
             f'</tr>'
         )
     passed = test.get("passed", False)
@@ -1108,7 +1119,7 @@ def save_html_report_v2(
 + '</table>' if metadata.get('via_ui') else '<div style="color:#555;font-size:11px">UI was not active in this run.</div>'}
 
 <h2 style="color:#ffcc00">Baseline Registry</h2>
-<div style="color:#888;font-size:11px">{'No baselines registered — first approved run creates initial baselines.' if not _load_baseline_count() else f'{_load_baseline_count()} baselines registered'}</div>
+<div style="color:#888;font-size:11px">{'No baselines registered.' if not _load_baseline_count() else f'{_load_baseline_count()} baselines registered'}</div>
 
 <h2 style="color:#ffcc00">Report Versions (v3)</h2>
 <table style="width:auto">
