@@ -3427,17 +3427,20 @@ test "ws server: the answer to the handshake is the first thing a client gets, h
         const client = try std.net.tcpConnectToAddress(addr);
         defer client.close();
         try client.writeAll(asked);
-        // The end of the answer, and the frame behind it: it is in the list for good.
+        // The answer, and the start of a frame behind it: it is in the list for good. Which frame is open: the server
+        // sends meters and states of its own, and one of those (5.7 kB) may be the first.
         var got: [512]u8 = undefined;
         var n: usize = 0;
-        while (std.mem.indexOf(u8, got[0..n], "to all") == null) {
+        const end = while (n < got.len) {
             const more = try client.read(got[n..]);
             if (more == 0) return error.ConnectionClosed;
             n += more;
-        }
+            const blank = std.mem.indexOf(u8, got[0..n], "\r\n\r\n") orelse continue;
+            if (n > blank + 4) break blank + 4;
+        } else return error.NoAnswer;
         try std.testing.expectStringStartsWith(got[0..n], "HTTP/1.1 101 ");
-        const end = std.mem.indexOf(u8, got[0..n], "\r\n\r\n").? + 4;
-        try std.testing.expectStringStartsWith(got[end..n], "\x81\x06to all"[0..@min(8, n - end)]);
+        // A whole message of text or of bytes.
+        try std.testing.expect(got[end] == 0x81 or got[end] == 0x82);
     }
 }
 
