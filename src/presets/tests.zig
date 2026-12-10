@@ -12,6 +12,7 @@ const preset_library = @import("../io/preset_library.zig");
 const format = @import("format.zig");
 const convert = @import("convert.zig");
 const render = @import("render.zig");
+const character = @import("character.zig");
 const check = @import("check.zig");
 const state_tail = @import("../engine/state_tail.zig");
 const microtuning = @import("../engine/microtuning.zig");
@@ -239,6 +240,36 @@ test "presets: a phrase moves to another key and not off the keyboard" {
     try testing.expectEqual(@as(u8, 48), render.scoreOf(.note).keyOf(render.scoreOf(.note).notes[0]));
     try testing.expectError(error.OffTheKeyboard, render.scoreOf(.chord).from(120));
     try testing.expectError(error.OffTheKeyboard, render.scoreOf(.bass).from(4));
+}
+
+test "presets: a sound that stands still does not move on the long note, though its chord beats" {
+    var layers: [param.LAYER_COUNT][param.PARAM_COUNT]f64 = undefined;
+    for (&layers, 0..) |*l, i| l.* = param.ParamSnapshot.init_defaults_of(i).values;
+    // A saw (the default is a sine, one partial that beats with nothing), and
+    // open, so that the high partials that beat fastest are heard.
+    layers[0][@intFromEnum(param.ParamID.osc1_engine)] = 1;
+    layers[0][@intFromEnum(param.ParamID.filter_cutoff)] = 20000;
+    var src = format.Source{ .layers = undefined, .scenes = .{.{null} ** format.SCENES} ** param.LAYER_COUNT, .tail = &.{}, .meta = .{ .name = "Still" } };
+    for (&src.layers, &layers) |*to, *l| to.* = l;
+    const text = try format.writeAlloc(testing.allocator, &src);
+    defer testing.allocator.free(text);
+    var report = format.Report{};
+    const doc = try format.parse(testing.allocator, text, &report);
+    defer doc.deinit();
+
+    var moves: [2]f64 = undefined;
+    for (&moves, [_]render.Phrase{ .sustain, .long }) |*m, phrase| {
+        var take = try render.render(testing.allocator, doc, render.scoreOf(phrase));
+        defer take.deinit(testing.allocator);
+        try expectSound(take.left[0..take.release_frame]);
+        const c = try character.measure(testing.allocator, take.left, take.right, take.rate, take.release_frame);
+        try testing.expect(c.hold_s > 4.5);
+        m.* = c.movement_hold.?;
+    }
+    std.debug.print("\na saw that stands still: movement {d:.4} on one note of five seconds, {d:.4} on the chord\n", .{ moves[0], moves[1] });
+    // Two movements closer than 0.02 are one to the gate (bank_gate.py).
+    try testing.expect(moves[0] < 0.02);
+    try testing.expect(moves[1] > moves[0] + 0.02);
 }
 
 /// A preset of the defaults with the values `set` on layer A.
