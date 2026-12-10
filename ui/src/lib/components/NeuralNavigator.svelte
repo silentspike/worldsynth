@@ -238,7 +238,7 @@
 <div class="neural-nav" role="application" aria-label="Neural Latent Space Navigator">
   <div class="nav-header">
     <h3 class="nav-title">NEURAL</h3>
-    <span class="not-connected" data-testid="label-neural-not-connected" data-test-text title="The neural engine has no model yet (#461): this pad steers nothing until it has one">not connected (#461)</span>
+    <span class="not-connected" data-testid="label-neural-not-connected" data-test-text title="The neural engine has no model yet: this pad steers nothing until it has one">not connected</span>
     <div class="dim-selectors">
       <select
         class="dim-select"

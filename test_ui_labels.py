@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Controls that say what they are (#539): the neural engine and the screen keyboard.
+"""Controls that say what they are: the engines that make no sound yet and the screen keyboard.
 
 End-to-end: needs the engine and one UI window with the test harness.
 
-1. The neural engine stays selectable and says it is not connected yet (init-neural
-   is not shipped before #461): the
-   oscillator's list names it "Neural (not connected)" with a title, and its
-   pad says "not connected (#461)".
+1. The engines Neural and Genetic stay selectable and say that they are not
+   connected yet: the oscillator's list names them so, with a title, and so
+   does the pad of the neural engine.
 2. Every control of the screen keyboard says in its title what it does: a key
    its note and what its height plays, the wheels, the octave buttons.
 
@@ -38,18 +37,19 @@ class Labels(unittest.TestCase):
         except TestError:
             return False
 
-    def test_the_neural_engine_is_selectable_and_says_it_is_not_connected(self):
-        self.assertTrue(self.has('[data-testid="select-osc-1-engine"] option[value="Neural"][title*="#461"]'),
-                        "the option names #461 in its title")
-        self.client.select(testid="select-osc-1-engine", value="Neural")
-        time.sleep(0.5)
-        shown = self.client.control_state(["select-osc-1-engine"])["select-osc-1-engine"] or {}
-        self.assertEqual("Neural (not connected)", shown.get("text"), shown)
+    def test_a_silent_engine_is_selectable_and_says_it_is_not_connected(self):
+        for engine in ("Neural", "Genetic"):
+            with self.subTest(engine=engine):
+                self.assertTrue(self.has(f'[data-testid="select-osc-1-engine"] option[value="{engine}"][title^="Not connected yet"]'))
+                self.client.select(testid="select-osc-1-engine", value=engine)
+                time.sleep(0.5)
+                shown = self.client.control_state(["select-osc-1-engine"])["select-osc-1-engine"] or {}
+                self.assertEqual(f"{engine} (not connected)", shown.get("text"), shown)
         self.client.click(testid="btn-header-neural-view")
         time.sleep(0.5)
         pad = self.client.control_state(["label-neural-not-connected"])["label-neural-not-connected"] or {}
-        self.assertEqual("not connected (#461)", pad.get("text"), pad)
-        self.assertTrue(self.has('[data-testid="label-neural-not-connected"][title*="#461"]'))
+        self.assertEqual("not connected", pad.get("text"), pad)
+        self.assertTrue(self.has('[data-testid="label-neural-not-connected"][title*="no model yet"]'))
         self.client.screenshot("wp539-neural-not-connected")
 
     def test_the_screen_keyboard_says_what_each_control_does(self):
