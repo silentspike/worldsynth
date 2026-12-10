@@ -1907,7 +1907,9 @@ pub fn main() void {
                 std.debug.print("No UI found. Specify --ui-path /path/to/dist\n", .{});
                 return;
             };
-            var gtk_running = std.atomic.Value(bool).init(true);
+            // The one flag the signal handler sets. The window had one of its own, which nobody set on SIGTERM: it
+            // went on as if nothing had come.
+            const gtk_running = &running;
             // The engine's token, kept on this machine too (start-ui.sh
             // fetches it from the engine's host): the engine lets in only
             // who brings it (#536).
@@ -1940,7 +1942,7 @@ pub fn main() void {
                     ws_host,
                     ws_fwd_port,
                     ui_token_slice,
-                    &gtk_running,
+                    gtk_running,
                 )) |fwd| {
                     midi_fwd = fwd;
                     if (std.Thread.spawn(.{}, struct {
@@ -1961,7 +1963,7 @@ pub fn main() void {
 
             // The page asks its own control server for pictures: it has to know the port.
             if (x11_parent == null) io.gtk_window.ui_ctl_port = ui_ctl_port;
-            var gtk_win = io.gtk_window.GtkStandaloneWindow.initShown(uri, &gtk_running, ws_url, ui_token_slice, x11_parent == null) catch |err| {
+            var gtk_win = io.gtk_window.GtkStandaloneWindow.initShown(uri, gtk_running, ws_url, ui_token_slice, x11_parent == null) catch |err| {
                 std.debug.print("GTK init failed: {}\n", .{err});
                 gtk_running.store(false, .release);
                 if (midi_thread) |t| t.join();
@@ -1982,7 +1984,7 @@ pub fn main() void {
             }
 
             // The window's control server (native screenshots), on its own port.
-            var ui_ctl_app = io.ui_control_server.UiControlApp{ .running = &gtk_running, .ws_url = ws_url orelse "" };
+            var ui_ctl_app = io.ui_control_server.UiControlApp{ .running = gtk_running, .ws_url = ws_url orelse "" };
             var ui_ctl_server = io.ui_control_server.UiControlServer.init(
                 std.heap.page_allocator,
                 &ui_ctl_app,
