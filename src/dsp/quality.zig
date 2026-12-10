@@ -22,7 +22,7 @@ pub const QualityTier = enum(u2) {
 /// Convert a param value (f64, 0-2) to a QualityTier enum.
 pub fn from_param(value: f64) QualityTier {
     const clamped = std.math.clamp(value, 0.0, 2.0);
-    const rounded: u2 = @intFromFloat(clamped);
+    const rounded: u2 = @intFromFloat(@round(clamped)); // a host's automation passes between the tiers
     return @enumFromInt(rounded);
 }
 
@@ -40,4 +40,7 @@ test "quality from_param clamps correctly" {
     try std.testing.expectEqual(QualityTier.ultra, from_param(2.0));
     try std.testing.expectEqual(QualityTier.ultra, from_param(5.0));
     try std.testing.expectEqual(QualityTier.eco, from_param(-1.0));
+    // Between two tiers the nearer one, as the window shows it.
+    try std.testing.expectEqual(QualityTier.ultra, from_param(1.9));
+    try std.testing.expectEqual(QualityTier.eco, from_param(0.4));
 }

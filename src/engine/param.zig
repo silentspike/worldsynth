@@ -83,7 +83,7 @@ pub const ParamID = enum(u16) {
     /// (1 to 16; both LFOs share the steps and their count) (#527).
     lfo_step_count = 60,
     // Quality
-    quality_mode = 100,
+    quality_mode = 100, // the number the plugin's host knows quality_tier by (numbered, quality_kept)
     // Extended params use RAW INDICES (no enum) to avoid comptime switch explosion:
     // Arp UI:    snap.values[112..118] = mode/octave/rate/swing/ratchet/prob/gate
     // Chaos:     snap.values[120] = type (0-3), snap.values[121] = rate
@@ -942,7 +942,29 @@ pub fn numbered(number: u64) ?Numbered {
     const id = number % LAYER_STRIDE;
     if (layer >= LAYER_COUNT or id >= PARAM_COUNT) return null;
     if (layer > 0 and is_shared(id)) return null;
-    return .{ .layer = @intCast(layer), .id = @enumFromInt(@as(u16, @intCast(id))) };
+    const named: ParamID = @enumFromInt(@as(u16, @intCast(id)));
+    return .{ .layer = @intCast(layer), .id = if (named == .quality_mode) .quality_tier else named };
+}
+
+// ── The quality under its first number ──────────────────────────
+// The plugin has shown its host a "Quality" under number 100 since its first
+// build, and the engine read none of it: the tier it renders with got a
+// number of its own, 195. A host keeps its automation by the number, so 100
+// stays what the host knows, and means the tier: `numbered` for what comes
+// in, `host_number_of` for what goes out. Nothing writes 100 itself any more.
+
+/// The number the plugin's host knows a parameter of a layer by.
+pub fn host_number_of(layer: usize, id: ParamID) u32 {
+    return number_of(layer, if (id == .quality_tier) .quality_mode else id);
+}
+
+/// The tier of a saved state that holds both numbers: the tier's own value,
+/// which is what it sounded with; one that has it at its default and asks
+/// for a quality under 100 gets that (0 to 3 there, and 3 was the best).
+pub fn quality_kept(tier: f64, mode: f64) f64 {
+    const s = spec(.quality_tier);
+    if (tier != s.default or !std.math.isFinite(mode)) return tier;
+    return std.math.clamp(@round(mode), s.min, s.max);
 }
 
 /// The number from outside of a parameter of a layer.
@@ -1937,6 +1959,11 @@ test "the number of a parameter of a layer, and what has no number (WP-499)" {
     try std.testing.expect(numbered(2000 + @intFromEnum(ParamID.eq_band_3_gain)) == null);
     try std.testing.expect(numbered(3126) == null);
     try std.testing.expect(numbered(5) != null);
+    // The quality has two numbers: the host's 100 and the engine's own, on every layer.
+    try std.testing.expectEqual(Numbered{ .layer = 0, .id = .quality_tier }, numbered(100).?);
+    try std.testing.expectEqual(Numbered{ .layer = 2, .id = .quality_tier }, numbered(2195).?);
+    try std.testing.expectEqual(@as(u32, 2100), host_number_of(2, .quality_tier));
+    try std.testing.expectEqual(@as(u32, 2031), host_number_of(2, .filter_cutoff));
     // Layer A is on, B to D are off; otherwise their defaults are A's.
     try std.testing.expectEqual(@as(f64, 1.0), ParamSnapshot.init_defaults_of(0).values[@intFromEnum(ParamID.layer_on)]);
     for (1..LAYER_COUNT) |layer| {

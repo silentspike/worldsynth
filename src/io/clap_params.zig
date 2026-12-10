@@ -87,9 +87,9 @@ const param_table: [LAYER_A_TABLE_COUNT]ParamMeta = .{
     fromSpec(.env_decay, "Decay", "Envelope", CLAP_PARAM_IS_AUTOMATABLE),
     fromSpec(.env_sustain, "Sustain", "Envelope", CLAP_PARAM_IS_AUTOMATABLE),
     fromSpec(.env_release, "Release", "Envelope", CLAP_PARAM_IS_AUTOMATABLE),
-    // Master (IDs 5, 100)
+    // Master (ID 5, and the quality under 100: param.host_number_of)
     fromSpec(.master_volume, "Volume", "Master", CLAP_PARAM_IS_AUTOMATABLE),
-    fromSpec(.quality_mode, "Quality", "Master", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED),
+    fromSpec(.quality_tier, "Quality", "Master", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED),
     // Appended, so that the entries before it keep their index.
     fromSpec(.filter_bypass, "Bypass", "Filter", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED),
 };
@@ -154,7 +154,7 @@ pub const EXPORTED_PARAM_COUNT: u32 = exported.len;
 
 /// The number the host knows a parameter by.
 fn number_of(entry: Exported) u32 {
-    return param.number_of(entry.layer, entry.meta.id);
+    return param.host_number_of(entry.layer, entry.meta.id);
 }
 
 // ── What the host knows (#524) ──────────────────────────────────

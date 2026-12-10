@@ -1154,7 +1154,8 @@ pub const WsApp = struct {
 
         // id can be numeric (from UI bridge) or string name (from CLI)
         if (cmd.id_str) |name| {
-            const param_id = lookupParamId(name) orelse return writeError(buf, "unknown param name");
+            const found = lookupParamId(name) orelse return writeError(buf, "unknown param name");
+            const param_id = (param_mod.numbered(@intFromEnum(found)) orelse return writeError(buf, "unknown param name")).id;
             const before = self.param_state.latest_value(@intFromEnum(param_id));
             self.param_state.set_param(param_id, val);
             self.echoes.note(0, @intFromEnum(param_id), val, from);

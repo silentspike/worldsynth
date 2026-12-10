@@ -66,7 +66,7 @@ const exact_param_ids = [_]param.ParamID{
     .env_sustain,
     .env_release,
     .master_volume,
-    .quality_mode,
+    .quality_tier, // a build before wrote the host's number 100 here, 0 to 3 (param.quality_kept)
     // Appended later. New entries go to the end: a state holds the values in
     // this order and says how many it holds.
     .filter_bypass,
@@ -343,6 +343,9 @@ fn read_whole_state(state: *param.ParamState, bytes: []const u8) bool {
         value_of[id] = value;
         named[id] = true;
     }
+    const tier, const mode = .{ @intFromEnum(param.ParamID.quality_tier), @intFromEnum(param.ParamID.quality_mode) };
+    value_of[tier] = param.quality_kept(value_of[tier], value_of[mode]);
+    value_of[mode] = defaults.values[mode];
     var ids: [param.PARAM_COUNT]param.ParamID = undefined;
     var values: [param.PARAM_COUNT]f64 = undefined;
     var taken: usize = 0;
@@ -670,7 +673,7 @@ fn load_scenes_from_preset(scene_mgr: *scenes_mod.SceneManager, preset: *const f
 fn preset_from_params(preset: *flatbuf.PresetSchema, snap: *const param.ParamSnapshot) void {
     // Master
     preset.master_volume = @floatCast(snap.values[@intFromEnum(param.ParamID.master_volume)]);
-    preset.quality_mode = @intFromFloat(std.math.clamp(snap.values[@intFromEnum(param.ParamID.quality_mode)], 0.0, 3.0));
+    preset.quality_mode = @intFromFloat(std.math.clamp(snap.values[@intFromEnum(param.ParamID.quality_tier)], 0.0, 2.0));
 
     // Osc 1 → Layer 0
     preset.layers[0].engine_type = @intFromFloat(std.math.clamp(snap.values[@intFromEnum(param.ParamID.osc1_engine)], 0.0, 255.0));
@@ -706,7 +709,7 @@ fn preset_from_params(preset: *flatbuf.PresetSchema, snap: *const param.ParamSna
 
 fn params_from_preset_state(state: *param.ParamState, preset: *const flatbuf.PresetSchema) void {
     state.set_param(.master_volume, preset.master_volume);
-    state.set_param(.quality_mode, @floatFromInt(preset.quality_mode));
+    state.set_param(.quality_tier, param.quality_kept(0.0, @floatFromInt(preset.quality_mode)));
 
     state.set_param(.osc1_engine, @floatFromInt(preset.layers[0].engine_type));
     state.set_param(.osc1_detune, preset.layers[0].engine_params[0]);
@@ -766,7 +769,7 @@ fn decode_exact_params(state: *param.ParamState, preset: *const flatbuf.PresetSc
         const hi: u32 = @bitCast(layer.engine_params[i * 2 + 1]);
         const bits = (@as(u64, hi) << 32) | lo;
         const value: f64 = @bitCast(bits);
-        state.set_param(param_id, value);
+        state.set_param(param_id, if (param_id == .quality_tier) param.quality_kept(0.0, value) else value);
     }
     return true;
 }
@@ -885,7 +888,7 @@ test "AC-2: save/load roundtrip preserves all params" {
     engine.param_state.set_param(.env_sustain, 0.5);
     engine.param_state.set_param(.env_release, 0.8);
     engine.param_state.set_param(.master_volume, 0.75);
-    engine.param_state.set_param(.quality_mode, 2.0);
+    engine.param_state.set_param(.quality_tier, 2.0);
 
     // Save state
     var out_stream_ctx = MockOutputStream{};
@@ -937,7 +940,7 @@ test "AC-2: save/load roundtrip preserves all params" {
     try std.testing.expectEqual(@as(f64, 0.5), snap.values[@intFromEnum(param.ParamID.env_sustain)]);
     try std.testing.expectEqual(@as(f64, 0.8), snap.values[@intFromEnum(param.ParamID.env_release)]);
     try std.testing.expectEqual(@as(f64, 0.75), snap.values[@intFromEnum(param.ParamID.master_volume)]);
-    try std.testing.expectEqual(@as(f64, 2.0), snap.values[@intFromEnum(param.ParamID.quality_mode)]);
+    try std.testing.expectEqual(@as(f64, 2.0), snap.values[@intFromEnum(param.ParamID.quality_tier)]);
 }
 
 test "the filter bypass is part of the saved state" {
@@ -1277,13 +1280,72 @@ test "the whole state survives save and load: every parameter the engine reports
     const loaded = other.engine.?.param_state.read_snapshot();
     var differing: usize = 0;
     for (whole_state_ids) |id| {
-        if (saved.values[id] != loaded.values[id]) differing += 1;
+        if (loaded_value(&saved.values, id) != loaded.values[id]) differing += 1;
     }
     try std.testing.expectEqual(@as(usize, 0), differing);
     // Among them what a project used to lose.
     try std.testing.expect(loaded.values[@intFromEnum(param.ParamID.fx_reverb_mix)] != 0.0);
     try std.testing.expect(loaded.values[param.MOD_MATRIX_BASE + 2] != 0.0);
     try std.testing.expect(loaded.values[param.WT_USER_BASE + 40] != 0.0);
+}
+
+/// A project as a build wrote it whose host had the quality under 100 and whose window had it under 195, neither
+/// knowing of the other: made from a state of this build by writing the old values into its three places.
+fn old_quality(bytes: []u8, mode: f64, tier: f64) !void {
+    var preset = try flatbuf.deserialize(bytes);
+    preset.quality_mode = @intFromFloat(mode);
+    const at = std.mem.indexOfScalar(param.ParamID, &exact_param_ids, .quality_tier).?;
+    const bits: u64 = @bitCast(mode);
+    preset.layers[exact_param_store_layer].engine_params[at * 2] = @bitCast(@as(u32, @truncate(bits)));
+    preset.layers[exact_param_store_layer].engine_params[at * 2 + 1] = @bitCast(@as(u32, @truncate(bits >> 32)));
+    _ = try flatbuf.serialize(&preset, bytes[0..flatbuf.SERIALIZED_SIZE]);
+    var changed: usize = 0;
+    for (whole_state_ids, 0..) |id, i| {
+        const value = if (id == @intFromEnum(param.ParamID.quality_mode)) mode else if (id == @intFromEnum(param.ParamID.quality_tier)) tier else continue;
+        std.mem.writeInt(u64, bytes[flatbuf.SERIALIZED_SIZE + 8 + i * whole_entry_size + 2 ..][0..8], @bitCast(value), .little);
+        changed += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 2), changed);
+}
+
+test "an old project keeps the quality it sounded with, or gets the one its host asked for and never got" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    var out_ctx = MockOutputStream{};
+    const ostream = clap_ostream_t{ .ctx = @ptrCast(&out_ctx), .write = MockOutputStream.write_fn };
+    try std.testing.expect(state_save(&synth.plugin, &ostream));
+
+    const Case = struct { mode: f64, tier: f64, want: f64 };
+    for ([_]Case{
+        .{ .mode = 0, .tier = 0, .want = 0 }, .{ .mode = 0, .tier = 2, .want = 2 }, // the window's alone
+        .{ .mode = 1, .tier = 0, .want = 1 }, .{ .mode = 3, .tier = 0, .want = 2 }, // the host's alone, its best among them
+        .{ .mode = 2, .tier = 1, .want = 1 }, // both: what it was rendered with
+    }) |case| {
+        try old_quality(out_ctx.buffer[0..out_ctx.pos], case.mode, case.tier);
+        // With the whole state, and the preset alone as the first builds wrote it (they had no tier).
+        for ([_]usize{ out_ctx.pos, flatbuf.SERIALIZED_SIZE }) |length| {
+            const other = try create_test_synth();
+            defer destroy_test_synth(other);
+            other.engine.?.param_state.set_param(.quality_tier, 1.0); // what the plugin happens to hold
+            var in_ctx = MockInputStream{ .data = out_ctx.buffer[0..length] };
+            const istream = clap_istream_t{ .ctx = @ptrCast(&in_ctx), .read = MockInputStream.read_fn };
+            try std.testing.expect(state_load(&other.plugin, &istream));
+            const want = if (length == out_ctx.pos) case.want else @min(case.mode, 2.0);
+            errdefer std.debug.print("100 = {d}, 195 = {d}, {d} bytes\n", .{ case.mode, case.tier, length });
+            try std.testing.expectEqual(want, other.engine.?.param_state.latest_value(@intFromEnum(param.ParamID.quality_tier)));
+
+            // Set back to the first tier and saved, it comes back so: the old number asks for nothing again.
+            other.engine.?.param_state.set_param(.quality_tier, 0.0);
+            var again_ctx = MockOutputStream{};
+            const again = clap_ostream_t{ .ctx = @ptrCast(&again_ctx), .write = MockOutputStream.write_fn };
+            try std.testing.expect(state_save(&other.plugin, &again));
+            other.engine.?.param_state.set_param(.quality_tier, 2.0);
+            var back_ctx = MockInputStream{ .data = again_ctx.buffer[0..again_ctx.pos] };
+            const back = clap_istream_t{ .ctx = @ptrCast(&back_ctx), .read = MockInputStream.read_fn };
+            try std.testing.expect(state_load(&other.plugin, &back));
+            try std.testing.expectEqual(@as(f64, 0.0), other.engine.?.param_state.latest_value(@intFromEnum(param.ParamID.quality_tier)));
+        }
+    }
 }
 
 test "a state from before the whole state loads as it did, and one from a build with other parameters loads what both know and gives the rest their defaults" {
@@ -1601,9 +1663,17 @@ fn expect_whole_state(from: *clap_plugin.SynthPlugin, into: *clap_plugin.SynthPl
     const loaded = into.engine.?.param_state.read_snapshot();
     var differing: usize = 0;
     for (whole_state_ids) |id| {
-        if (saved.values[id] != loaded.values[id]) differing += 1;
+        if (loaded_value(&saved.values, id) != loaded.values[id]) differing += 1;
     }
     try std.testing.expectEqual(@as(usize, 0), differing);
+}
+
+/// What a saved parameter holds once it is loaded: itself, but for the quality, whose old number goes into the tier
+/// and is back at its default.
+fn loaded_value(saved: []const f64, id: u16) f64 {
+    const tier, const mode = .{ @intFromEnum(param.ParamID.quality_tier), @intFromEnum(param.ParamID.quality_mode) };
+    if (id == mode) return param.ParamSnapshot.init_defaults_of(0).values[mode];
+    return if (id == tier) param.quality_kept(saved[tier], saved[mode]) else saved[id];
 }
 
 test "loading a state hands each layer of a running engine over whole, in one version (#537)" {
