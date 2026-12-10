@@ -2978,10 +2978,7 @@ test "physical under the init sound's filter: at its default color (1/k) one not
     }
 }
 
-/// The hash of the test below before there was a color.
-const PHYS_OLD_PRESET_MAIN_HASH: u64 = 0x14f65b4de49845db;
-
-test "physical: a preset from before the pluck's color plays its white burst, bit for bit; the color of now plays another (WP-530)" {
+test "physical: a preset from before the pluck's color plays the white burst of color 0, bit for bit; the color of now plays another" {
     // A file of the bank's format as builds before phys_excite_color wrote
     // it (presets/factory/init/init-physical.wsp: its values that are not
     // the default, the master at 0.7): it names no color.
@@ -2994,8 +2991,12 @@ test "physical: a preset from before the pluck's color plays its white burst, bi
         \\{"worldsynth_preset": 2, "meta": {"name": "Init Physical", "category": "init"},
         \\ "layers": [{"params": {"osc1_engine": 10, "master_volume": 0.7, "phys_excite_color": 1}}]}
     ;
-    var hashes: [2]u64 = undefined;
-    for ([_][]const u8{ old, now }, 0..) |text, t| {
+    const white =
+        \\{"worldsynth_preset": 2, "meta": {"name": "Init Physical", "category": "init"},
+        \\ "layers": [{"params": {"osc1_engine": 10, "master_volume": 0.7, "phys_excite_color": 0}}]}
+    ;
+    var hashes: [3]u64 = undefined;
+    for ([_][]const u8{ old, now, white }, 0..) |text, t| {
         const eng = try create_test_engine();
         defer destroy_test_engine(eng);
         var report = format.Report{};
@@ -3016,9 +3017,9 @@ test "physical: a preset from before the pluck's color plays its white burst, bi
             for (l) |v| peak = @max(peak, @abs(v));
         }
         hashes[t] = hash.final();
-        std.debug.print("\n[WP-530] physical preset {s}: 400 blocks, hash 0x{x:0>16}, peak {d:.4}\n", .{ if (t == 0) "without a color" else "at color 1", hashes[t], peak });
+        std.debug.print("\n[physical] preset {s}: 400 blocks, hash 0x{x:0>16}, peak {d:.4}\n", .{ ([_][]const u8{ "without a color", "at color 1", "at color 0" })[t], hashes[t], peak });
         try std.testing.expect(peak > 0.01);
     }
-    try std.testing.expectEqual(PHYS_OLD_PRESET_MAIN_HASH, hashes[0]);
+    try std.testing.expectEqual(hashes[2], hashes[0]);
     try std.testing.expect(hashes[1] != hashes[0]);
 }

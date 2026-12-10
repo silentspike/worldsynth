@@ -558,9 +558,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // oscillators
     0x477ce0d1b336e727,
     // engines
-    // Anew for the formant oscillator's level summed in f32, within 0.00003 dB
-    // of the one in f64.
-    0x2a651f20e6388430,
+    // Anew for the plucked string's burst, worked out eight samples at a time:
+    // 112 dB under the one before it differs from it.
+    0x73f096fdcd68aba8,
     // modulation
     0xdae3bb98b5769c79,
     // arp and chords
