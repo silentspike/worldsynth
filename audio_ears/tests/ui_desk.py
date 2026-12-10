@@ -3,6 +3,20 @@ import json
 import time
 
 
+class Ran:
+    """The machine as it runs when nothing disturbs it; `spoils`: recording times (the how many-th) it did not run in."""
+
+    def __init__(self, spoils=lambda nth: False):
+        self.spoils, self.asked = spoils, 0
+
+    def start(self):
+        pass
+
+    def verdict(self, start, end):
+        self.asked += 1
+        return "the machine stood still for 1.00 s" if self.spoils(self.asked) else None
+
+
 class Desk:
     """`controls`: testid → {"param", "kind", and for a knob "min", "max", "step"}.
 
@@ -12,7 +26,7 @@ class Desk:
     def __init__(self, controls: dict, values: dict | None = None):
         self.controls = controls
         self.engine: dict[int, float] = dict(values or {})
-        self.init: dict[int, float] = dict(self.engine)  # what INIT brings
+        self.init_state: dict[int, float] = dict(self.engine)  # what INIT brings
         self.defaults: dict[int, float] = dict(self.engine)  # what INIT has to bring
         self.init_works = True
         self.log: list[tuple] = []  # what reached the engine: ("ui" or "raw", what, number, value)
@@ -26,6 +40,8 @@ class Desk:
         self._event_log: list[tuple] = []
         self.told: dict[int, list[tuple[float, float]]] = {}  # what the engine tells the others, with its time
         self.alive = True
+        self.machine = Ran()
+        self.gaps: list[tuple[float, float]] = []  # when the page stood still, time.time()
         self.tab = "tab-lfo-lfo"  # controls with a "tab" are in the page while that one is open
         self.late_s = 0.0  # how much later than sent the engine hears of it
         self.cells: dict[str, tuple[int, int]] = {}  # the matrix: test id → (source, destination) the cell is wired to
@@ -38,7 +54,7 @@ class Desk:
         if message["cmd"] == "set_param":
             self.engine[message["id"]] = float(message["val"])
         elif message["cmd"] in ("reset", "preset_load"):
-            self.engine = dict(self.init)
+            self.engine = dict(self.init_state)
         self.log.append(("raw", message["cmd"], message.get("id"), message.get("val")))
 
     def read(self, layer: int) -> dict[int, float]:
@@ -83,7 +99,7 @@ class Desk:
         if testid and testid.startswith("radio-layer-"):
             self.layer = "abcd".index(testid[-1])
         if testid == "btn-header-init" and self.init_works:
-            self.engine = dict(self.init)
+            self.engine = dict(self.init_state)
         if testid and testid.startswith("tab-"):
             self.tab = testid
         if testid in self.cells or testid == "btn-mod-delete":
@@ -99,6 +115,9 @@ class Desk:
         elif control is None and not testid.startswith(("radio-layer-", "btn-header-init", "tab-")):
             raise RuntimeError("Element not found")
         return {"ok": True}
+
+    def init(self) -> dict:
+        return self.click(testid="btn-header-init")
 
     # ── the matrix, as ModMatrix.svelte does it ──
     def _slot(self, slot: int, values: tuple | None = None) -> tuple[float, float, float]:
@@ -162,6 +181,12 @@ class Desk:
                     states[testid]["unit"] = control["unit"]
             states[testid]["disabled"] = bool(control.get("disabled"))
         return states
+
+    def page_gaps(self) -> list[tuple[float, float]]:
+        return list(self.gaps)
+
+    def page_clock(self, at: float) -> float:
+        return at + 1000.0  # its machine is that much ahead
 
     def run_batch(self, commands, timeout=20.0) -> dict:
         self.batches.append([dict(command) for command in commands])

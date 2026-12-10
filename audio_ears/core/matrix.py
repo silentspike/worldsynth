@@ -133,6 +133,10 @@ def work(adapter: TransportAdapter, layer: int, asked: dict[int, dict[int, float
             continue
         if not _is_on(_route(adapter._read_layer(layer), slot)):
             attempt(slot, lambda slot=slot, goal=goal: put_in(slot, goal))
+        if slot not in failed and exact(_route(adapter._read_layer(layer), slot), goal) and AMOUNT in asked[slot] and not proved(slot, goal):
+            # The route came with this amount: the slider has to bring another first, or nothing is known of it.
+            half = goal[AMOUNT] / 2 if abs(goal[AMOUNT]) > 4 * SILENT else 2 * goal[AMOUNT]
+            attempt(slot, lambda slot=slot, goal=goal, half=half: turn(slot, (goal[SOURCE], goal[TARGET], half)))
         if slot not in failed and not exact(_route(adapter._read_layer(layer), slot), goal):
             attempt(slot, lambda slot=slot, goal=goal: turn(slot, goal))
 

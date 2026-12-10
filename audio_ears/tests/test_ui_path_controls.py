@@ -1,13 +1,14 @@
 """On the UI path a value goes through its control and is read back from the engine."""
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
 
 from audio_ears.core import transport
-from audio_ears.core.arrivals import Arrivals, behind
-from audio_ears.core.transport import TransportAdapter, run_until_valid
+from audio_ears.core.arrivals import Arrivals, behind, caught_up
+from audio_ears.core.transport import REPEATS, TransportAdapter, run_until_valid
 from audio_ears.core.ui_ledger import UiLedger
 from audio_ears.tests.ui_desk import Desk
 
@@ -57,7 +58,8 @@ def quick(monkeypatch):
 def rig(page=None, values=None):
     desk = Desk(controls() if page is None else page,
                 {CUTOFF: 1000.0, RESO: 0.0, OSC: 1.0, SPAN: 1.0, BYPASS: 0.0, EQ: 0.0, CELL: 0.0, SUB: 0.0, **(values or {})})
-    adapter = TransportAdapter(desk.send, client=desk, fixture=FIXTURE, read_layer=desk.read, arrivals=desk, defaults=lambda: desk.defaults)
+    adapter = TransportAdapter(desk.send, client=desk, fixture=FIXTURE, read_layer=desk.read, arrivals=desk, defaults=lambda: desk.defaults,
+                               machine=desk.machine)
     adapter.build_param_map()
     adapter._ui_layer = 0
     return adapter, desk
@@ -295,7 +297,8 @@ def test_a_swapped_test_id_fails_without_the_map_being_built_first():
     # The table of the window knows the right knob; the one written by hand comes first and is wrong here.
     fixture = {**FIXTURE, "ui_knobs": {CUTOFF: "knob-reso"}, "ui_window": {CUTOFF: {"testid": "knob-cutoff", "kind": "knob"}}}
     desk = Desk(controls(), {CUTOFF: 1000.0, RESO: 0.0})
-    adapter = TransportAdapter(desk.send, client=desk, fixture=fixture, read_layer=desk.read, arrivals=desk, defaults=lambda: desk.defaults)
+    adapter = TransportAdapter(desk.send, client=desk, fixture=fixture, read_layer=desk.read, arrivals=desk, defaults=lambda: desk.defaults,
+                               machine=desk.machine)
     adapter._ui_layer = 0
     adapter.set_param("filter_cutoff", 0.5)
     adapter.flush_ui()
@@ -325,7 +328,7 @@ def test_an_init_button_that_does_nothing_fails():
 def test_the_first_init_is_compared_as_well():
     # Compared with the one before it, a wrong INIT would be right from then on.
     adapter, desk = rig()
-    desk.init[CUTOFF] = 900.0
+    desk.init_state[CUTOFF] = 900.0
     adapter.reset()
     assert adapter.ledger.errors == ["INIT: btn-header-init left filter_cutoff (31) at 900, not 1000"]
 
@@ -336,7 +339,7 @@ def test_what_the_layers_share_is_compared_with_the_value_of_layer_a():
     desk.shared = {SUB}
     adapter.reset()
     assert adapter.ledger.errors == []
-    desk.init[SUB] = 0.5
+    desk.init_state[SUB] = 0.5
     adapter.reset()
     (error,) = adapter.ledger.errors
     assert "sub_level (34) at 0.5, not 0" in error
@@ -549,6 +552,14 @@ def test_a_course_to_and_fro_that_stays_at_one_end_is_found():
     assert behind(sent, [(0.01, 0.0)], None, same) == 0.3
 
 
+def test_a_late_course_lasts_until_the_engine_has_the_value():
+    sent = course(range(40))  # one each 50 ms, all of them 0.4 s late
+    assert caught_up(sent, [(at + 0.4, value) for at, value in sent], 0.0, same) == 0.4
+    assert caught_up(sent, [(2.0, 39.0)], 0.05, same) == 2.0  # only the last came
+    assert caught_up(sent, [(0.5, 39.0)], 0.05, same) is None  # a value before it was sent is another one's
+    assert caught_up(sent, [], 0.0, same) is None
+
+
 def led(adapter, desk, late_s=0.0):
     record(adapter, 60.0, "run_1")
     desk.late_s = late_s
@@ -578,13 +589,27 @@ def test_a_run_with_a_window_that_stood_still_is_repeated_once():
     assert len(runs) == 2 and adapter.ledger.errors == []
 
 
-def test_a_window_that_stands_still_in_both_runs_fails_the_take():
+def test_a_window_that_stands_still_in_every_run_is_not_measured_and_every_time_is_noted():
     adapter, desk = rig()
+    began = time.time()
     run_until_valid(adapter, lambda: led(adapter, desk, late_s=1.0))
-    (error,) = adapter.ledger.errors
-    assert "no measurement, in the repeated run either" in error
-    result = {"name": "Sweep", "ui_score": 10.0}
-    assert adapter.ledger.charge([result], {}, {"Sweep": "run_1"}.get) == 1 and result["ui_score"] == 0.0
+    ledger = adapter.ledger
+    assert ledger.errors == [] and list(ledger.unmeasured) == ["all"] and len(ledger.repeats) == REPEATS
+    assert [take for take, *_ in ledger.late] == ["run_1"] * (1 + REPEATS)
+    # By the clock of the window's machine, for who watched that one.
+    assert all(began + 1000.0 <= begin < end <= time.time() + 1001.0 for _take, begin, end, _what in ledger.late)
+    assert sum(line.startswith("WINDOW LATE run_1 ") for line in ledger.lines()) == 1 + REPEATS
+
+
+@pytest.mark.parametrize("from_s, for_s, spoils", [(-2.0, 1.0, False), (-0.5, 1.0, True), (0.5, 0.2, False), (0.5, 0.3, True)])
+def test_a_page_that_stood_still_in_a_take_spoils_it(from_s, for_s, spoils):
+    # A note played through the window comes late then, and nobody else would say so.
+    adapter, desk = rig()
+    now = time.time()
+    record(adapter, 60.0, "run_1")
+    desk.gaps = [(now + from_s, now + from_s + for_s)]
+    assert bool(adapter.spoilt()) == spoils == bool(adapter.ledger.late)
+    assert adapter.spoilt() == {}  # asked for once
 
 
 def test_a_lost_listener_is_no_proof():
@@ -814,3 +839,157 @@ def test_the_time_the_engine_stands_still_is_not_the_controls(arrives, monkeypat
         assert held[RESO] == 0.333 and len(reads) == 2
     else:  # and a control that never brings its value has its two seconds, not more; the long read counts as a slow one
         assert held[RESO] == 0.0 and 2.0 - 5 * transport.READ_AGAIN_S <= reads[-1] - reads[0] - 7.0 <= 2.0
+
+
+# ── what a wrong control could hide behind ───────────────────────────
+
+def charged(adapter, *takes) -> list[str]:
+    """Which of these takes carry a failure."""
+    return [take for take in takes if adapter.ledger.charge([{"name": take, "objective_score": 10}], {}, {take: take}.get)]
+
+
+def end_of_take(adapter):
+    adapter._take_until = 0.0
+
+
+@pytest.mark.parametrize("leave", ["reset", "init", "preset", "internal"])
+def test_what_a_wrong_knob_moved_in_a_take_is_compared_before_it_is_thrown_away(leave):
+    adapter, desk = rig(controls(knob_reso={"param": SUB}))
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(RESO, 0.5)
+    end_of_take(adapter)
+    if leave == "preset":
+        adapter.ws_send(json.dumps({"cmd": "preset_load", "id_str": "x"}))
+    elif leave == "internal":
+        adapter.internal_mode = True
+    else:
+        adapter.reset() if leave == "reset" else adapter.init_preset()
+    assert any("knob-reso asked for 0.5, the engine holds 0" in error and "after the move" in error for error in adapter.ledger.errors)
+    assert charged(adapter, "run_1", "run_2") == ["run_1"]
+
+
+@pytest.mark.parametrize("leave", ["reset", "internal"])
+def test_the_same_under_a_held_note_and_a_right_knob_passes(leave):
+    for wired, errors in ((SUB, 1), (RESO, 0)):
+        adapter, desk = rig(controls(knob_reso={"param": wired}))
+        adapter.note_on(60)
+        adapter.set_param(RESO, 0.5)
+        if leave == "reset":
+            adapter.reset()
+        else:
+            adapter.internal_mode = True
+        assert len(adapter.ledger.errors) == errors, adapter.ledger.errors
+
+
+def test_a_take_begun_after_a_move_under_a_held_note_carries_its_failure():
+    adapter, _desk = rig(controls(knob_reso={"param": SUB}))
+    adapter.note_on(60)
+    adapter.set_param(RESO, 0.5)
+    record(adapter, 60.0, "run_1")
+    adapter.finish_ui()
+    assert charged(adapter, "run_1") == ["run_1"]
+
+
+def test_every_take_a_wrong_knob_was_moved_in_carries_it():
+    adapter, _desk = rig(controls(knob_reso={"param": SUB}))
+    adapter.note_on(60)
+    for take, value in (("run_1", 0.4), ("run_2", 0.5)):
+        record(adapter, 60.0, take)
+        adapter.set_param(RESO, value)
+        end_of_take(adapter)
+    adapter.finish_ui()
+    assert charged(adapter, "run_1", "run_2") == ["run_1", "run_2"]
+
+
+def test_what_moved_behind_a_tab_is_compared_before_it_is_thrown_away():
+    adapter, desk = rig()
+    adapter.fixture = {**FIXTURE, "ui_window": {SUB: {"testid": "knob-sub", "kind": "knob", "via": ["tab-voice"]}}}
+    desk.controls["knob-sub"] = {"param": 99, "kind": "knob", "min": 0.0, "max": 1.0, "step": 0.01, "tab": "tab-voice"}
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(SUB, 0.5)
+    desk.tab = "tab-lfo-lfo"
+    adapter._shown = ()
+    end_of_take(adapter)
+    adapter.reset()
+    assert any("knob-sub asked for 0.5" in error for error in adapter.ledger.errors) and charged(adapter, "run_1") == ["run_1"]
+
+
+@pytest.mark.parametrize("stood", [0.5, 0.2])
+def test_a_second_parameter_a_knob_sets_shows_wherever_it_stood(stood):
+    """Turned to another value first and back, the second one is where it was, if that was the value asked for."""
+    adapter, desk = rig(None, {RESO: 0.5, SUB: stood})
+    set_one = desk._from_ui
+
+    def set_two(control, value):
+        set_one(control, value)
+        if control["param"] == RESO:
+            desk.engine[SUB] = float(value)
+    desk._from_ui = set_two
+    adapter.set_param(RESO, 0.5)
+    adapter.flush_ui()
+    (error,) = adapter.ledger.errors
+    assert "sub_level (34): moved from" in error and "by knob-reso" in error
+
+
+def test_a_knob_of_layer_b_that_sets_layer_a_too_fails():
+    adapter, desk = rig(None, {1000 + number: value for number, value in rig()[1].engine.items()})
+    set_one = desk._from_ui
+
+    def set_both(control, value):
+        set_one(control, value)
+        if control["param"] == RESO:
+            desk.engine[RESO] = float(value)
+    adapter.set_param(1000 + RESO, 0.5)
+    desk._from_ui = set_both
+    adapter.flush_ui()
+    (error,) = adapter.ledger.errors
+    assert "filter_resonance (32) of layer A: moved from 0.0 to 0.5 by knob-reso" in error
+
+
+def test_a_shared_parameter_set_from_layer_b_is_no_second_one():
+    adapter, desk = rig()
+    desk.shared = set(desk.engine)
+    desk._from_ui = lambda control, value: desk.engine.__setitem__(control["param"], float(value))
+    adapter.set_param(1000 + RESO, 0.5)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == []
+
+
+@pytest.mark.parametrize("sounding", [False, True])
+def test_a_knob_that_ends_before_the_engine_does_fails(sounding):
+    adapter, desk = rig(controls(knob_cutoff={"max": 500.0}))
+    if sounding:
+        record(adapter, 60.0, "run_1")
+    adapter.set_param("filter_cutoff", 5000.0)
+    if not sounding:
+        adapter.flush_ui()
+        record(adapter, 60.0, "run_1")
+    adapter.finish_ui()
+    assert any("knob-cutoff ends at 500, 5000 asked for; the engine takes 20 to 20000" in error for error in adapter.ledger.errors)
+    assert charged(adapter, "run_1") == ["run_1"]
+
+
+def test_a_knob_that_ended_on_its_way_through_a_take_fails():
+    adapter, _desk = rig(controls(knob_cutoff={"max": 500.0}))
+    record(adapter, 60.0, "run_1")
+    for value in (400.0, 5000.0, 300.0):
+        adapter.set_param("filter_cutoff", value)
+    adapter.finish_ui()
+    assert any("knob-cutoff ends at 500, 5000 asked for" in error and "on its way" in error for error in adapter.ledger.errors)
+
+
+def test_a_knob_that_ends_early_for_a_reason_is_named_only():
+    adapter, _desk = rig(controls(knob_cutoff={"max": 500.0}))
+    adapter.fixture = {**FIXTURE, "ui_ends_before_the_engine": {CUTOFF: "a reason"}}
+    adapter.set_param("filter_cutoff", 5000.0)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and any("the control ends at 500" in line for line in adapter.ledger.lines())
+
+
+def test_what_is_brought_back_past_the_controls_is_named():
+    adapter, desk = rig(controls(select_tier={"brings": {SUB: 0.9}}))
+    adapter.set_param(SUB, 0.3)
+    adapter.ledger = UiLedger()
+    adapter.set_param(SPAN, 2)
+    adapter.flush_ui()
+    assert desk.engine[SUB] == 0.3 and "sub_level (34)" in adapter.ledger.direct()

@@ -44,6 +44,12 @@ def get_result_recording_map() -> dict[str, list[str]]:
     return dict(_RECORDING_MAP)
 
 
+def get_judged_recordings() -> dict[str, list[str]]:
+    """What each test is judged on; the loopback judges the last alone."""
+    return {"1-ADSR": ["env_adsr"], "2-Retrigger": ["env_retrig_1", "env_retrig_2"], "3-Smoothness": ["mod_zipper"],
+            "4-RapidRetrig": ["env_rapid_retrig"], STEP_NAME: [STEP_RECORDING]}
+
+
 # Frames of the brightness: 50 ms resolve the harmonics of 110 Hz (a Hann
 # window of 20 ms is 100 Hz wide: neighbouring harmonics ran into each
 # other and the centroid wandered with the phase, 14 % of the spread).

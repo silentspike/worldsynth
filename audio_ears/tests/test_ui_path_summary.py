@@ -57,3 +57,18 @@ def test_a_failure_through_the_ui_blocks_the_release():
     decision.path_blockers.append("UI path: 3/4 passed through the UI; failed: 1-ADSR (0)")
     assert not decision.release_allowed
     assert decision.blockers == ["UI path: 3/4 passed through the UI; failed: 1-ADSR (0)"]
+
+
+def test_every_test_of_lfo_env_says_what_it_is_judged_on():
+    # A test without its recordings cannot keep its result when another's was spoilt: the suite then counts as a whole.
+    import re
+    from pathlib import Path
+
+    from audio_ears.__main__ import _judged_on
+    from audio_ears.suites import lfo_env
+    source = Path(lfo_env.__file__).read_text()
+    tests = set(re.findall(r'"name": "([^"]+)"', source)) | {lfo_env.STEP_NAME}
+    judged = _judged_on(lfo_env)
+    assert set(judged) == tests
+    assert all(f'"{name}"' in source.split("def run_lfo_env_suite")[1] or name == lfo_env.STEP_RECORDING
+               for names in judged.values() for name in names)

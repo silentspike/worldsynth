@@ -31,6 +31,7 @@ def _locked(method):
 
 
 UI_CTL_DEFAULT_PORT = 9099
+PAGE_BEAT_MS = 100  # how often the page looks at its clock (BEAT_MS, TestHarness.svelte)
 
 
 def ui_ctl_port() -> int:
@@ -69,6 +70,7 @@ class UITestClient:
     # A client built without __init__ (tests) still has a lock.
     _io_lock = threading.RLock()
     _reader: threading.Thread | None = None
+    _page_ahead: tuple[float, float] | None = None  # (how sure in seconds, the page's clock minus this one's)
 
     def __init__(self, host: str | None = None, port: int | None = None):
         # Read when called, not when defined: `--host` sets WS_HOST after
@@ -293,6 +295,7 @@ class UITestClient:
                     and msg.get("seq") == seq
                     and msg.get("action") == action
                 ):
+                    self._compare_clocks(msg, sent)
                     if not msg.get("ok", False):
                         raise TestError(f"[{action}] {msg.get('error', 'Unknown error')}")
                     return msg
@@ -305,6 +308,29 @@ class UITestClient:
         self._unanswered[seq] = (action, sent)
         raise TimeoutError(f"No response for '{action}' within {wait}s; the engine "
                            + ("did not hand it on" if handed_on is None else f"handed it on after {handed_on:.2f} s"))
+
+    def _compare_clocks(self, answer: dict, sent: float) -> None:
+        """How far the clock of the page's machine is ahead, from the answer that took the shortest way. `sent`:
+        time.monotonic() of the command."""
+        times = answer.get("times") or {}
+        came, answered = times.get("came"), times.get("answered")
+        if came is None or answered is None:
+            return
+        back, now = time.time(), time.monotonic()
+        way = (now - sent) - (answered - came) / 1000
+        if self._page_ahead is None or way < self._page_ahead[0]:
+            self._page_ahead = (way, (came / 1000 - (back - (now - sent)) + answered / 1000 - back) / 2)
+
+    def page_clock(self, at: float) -> float:
+        """A time.time() of this machine on the clock of the machine the window is on."""
+        return at + (self._page_ahead[1] if self._page_ahead else 0.0)
+
+    def page_gaps(self) -> list[tuple[float, float]]:
+        """When the page stood still lately (its last 50 times): from when its beat was due to when it came, as
+        time.time() of this machine."""
+        times = self._send_and_wait("control_state", testids=[], timeout=10.0).get("times") or {}
+        ahead = self.page_clock(0.0)
+        return [((gap["until"] - gap["ms"] + PAGE_BEAT_MS) / 1000 - ahead, gap["until"] / 1000 - ahead) for gap in times.get("stood", ())]
 
     @_locked
     def run_batch(self, commands: list[dict], timeout: float = 20.0) -> dict:
@@ -366,6 +392,21 @@ class UITestClient:
         """Click an element by data-testid (preferred), text content, or CSS selector. `instant`: without the
         cursor's way to it, here and in set_knob, select and key (a pass over every control)."""
         return self._send_and_wait("click", text=text, selector=selector, testid=testid, instant=instant)
+
+    def init(self) -> dict:
+        """Click INIT and wait until the window has taken the engine's whole state over. It builds its sections anew
+        then, with their first tabs open: on a machine that stood still that came after the answer to the click, and
+        shut the tab that was opened next. TimeoutError when it does not come; INIT may be clicked twice."""
+        before = self.get_state().get("full_sync_epoch", 0)
+        answer = self.click(testid="btn-header-init", instant=True)
+        last, deadline = before, time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            now = self.get_state().get("full_sync_epoch", 0)
+            if now > before and now == last:
+                return answer
+            last = now
+            time.sleep(0.05)
+        raise TimeoutError(f"the window did not take the engine's state over within {TIMEOUT}s of INIT")
 
     def fill(self, testid: str, text: str) -> dict:
         """Put text into a field as typing does (value, then an input event)."""

@@ -110,6 +110,19 @@ def test_an_empty_slot_that_is_to_stay_empty_takes_no_click():
     assert adapter.ledger.errors == [] and desk.clicks == [] and adapter.ledger.counts() == (0, 0)
 
 
+def test_an_amount_the_cell_brings_itself_is_still_brought_by_the_slider():
+    adapter, desk = rig()
+    route(adapter, MSEG1, PITCH, 0.5)  # what a click on an empty cell makes
+    assert adapter.ledger.errors == [] and slot(desk) == (MSEG1, PITCH, 0.5)
+    assert 0.25 in [value for way, what, number, value in desk.log if number == SLOT0 + 2]
+
+    adapter, desk = rig()
+    desk._apply = lambda command: True  # a slider that does nothing
+    route(adapter, MSEG1, PITCH, 0.5)
+    (error,) = adapter.ledger.errors
+    assert "input-mod-amount" in error
+
+
 def test_an_amount_beyond_the_slider_is_named_and_calculated_with():
     adapter, desk = rig()
     route(adapter, MSEG1, PITCH, 20.0)

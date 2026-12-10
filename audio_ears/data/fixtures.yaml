@@ -293,6 +293,11 @@ worldsynth:
     "464-661": "a recorded gesture: REC sets it from the moves of the XY pad"
     "732-827": "keys 2 to 4 of the drawn wavetable: the editor shows one key at a time"
 
+  # Controls that end before the engine does, by parameter, and why. Any other
+  # control that cannot reach a value the engine takes (the range in
+  # param.zig) is a failure of the test that asked for it.
+  ui_ends_before_the_engine: {}
+
   # Static param_id -> testid mapping
   ui_knobs:
     80: "knob-formant-vowel"

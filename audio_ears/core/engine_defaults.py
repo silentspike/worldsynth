@@ -21,6 +21,13 @@ def _generator():
 
 
 @functools.cache
+def engine_ranges() -> dict[int, tuple[float, float]]:
+    """What the engine takes of each parameter, by its number within a layer."""
+    names, _constants, _shared, specs = _generator().parse()
+    return {number: (float(specs[name]["min"]), float(specs[name]["max"])) for name, number in names}
+
+
+@functools.cache
 def engine_defaults() -> dict[int, float]:
     """Default of every parameter by its number, the layer included (layer * 1000 + number).
 

@@ -314,5 +314,32 @@ class Together(unittest.TestCase):
         engine_sock.close()
 
 
+
+class InitWaitsForTheWindow(unittest.TestCase):
+    """INIT is over when the window shows the engine's state: it builds its sections anew for it, however late."""
+
+    def client(self, epochs):
+        client = UITestClient.__new__(UITestClient)
+        states, clicked = iter(epochs), []
+        client.get_state = lambda: {"full_sync_epoch": next(states)}
+        client.click = lambda **what: clicked.append(what["testid"]) or {"ok": True}
+        return client, states, clicked
+
+    def test_it_returns_after_the_sections_were_made_anew(self):
+        client, states, clicked = self.client([7, 7, 7, 7, 8, 8, 99])
+        self.assertEqual(client.init(), {"ok": True})
+        self.assertEqual((next(states), clicked), (99, ["btn-header-init"]))
+
+    def test_a_second_time_in_a_row_is_waited_for_too(self):
+        client, states, _clicked = self.client([7, 8, 9, 9, 99])
+        client.init()
+        self.assertEqual(next(states), 99)
+
+    def test_a_window_that_never_takes_the_state_over_is_an_error(self):
+        client, _states, _clicked = self.client([7] * 1000)
+        with mock.patch.object(ui_test, "TIMEOUT", 0.2), self.assertRaises(TimeoutError):
+            client.init()
+
+
 if __name__ == "__main__":
     unittest.main()

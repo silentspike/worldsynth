@@ -39,13 +39,16 @@ case "${1:-}" in
     ssh -o BatchMode=yes "${HOST}" "mkdir -p ${ROOT}/synth ${ROOT}/bin && rm -rf ${ROOT}/out && mkdir -p ${ROOT}/out"
     # The Python side of the repository and the committed results; no
     # recordings, no build output, nothing of the UI or the engine source.
-    rsync -a --delete \
+    # What is a link out of the tree here (the baselines) arrives as files.
+    rsync -a --delete --copy-unsafe-links \
       --exclude=/.git/ --exclude=/zig-out/ --exclude=/.zig-cache/ --exclude=/zig-cache/ \
       --exclude=/ui/ --exclude=/src/ --exclude=/clap-sdk/ --exclude=/design/ --exclude=/designs/ \
       --exclude=/docs/ --exclude=/plan/ --exclude=/presets/ --exclude=/.claude/ --exclude=/.playwright-cli/ \
       --exclude=__pycache__/ --exclude='*.pyc' --exclude='*.png' --exclude='*.wav' --exclude='*.raw' \
       --exclude=/quality_results/wav/ --exclude=/quality_results/archive/ --exclude='/quality_results/*.html' \
       "${HERE}/" "${HOST}:${ROOT}/synth/"
+    # The table of the parameters: what the engine has to hold after INIT is read from it (audio_ears/core/engine_defaults.py).
+    (cd "${HERE}" && rsync -aR src/engine/param.zig "${HOST}:${ROOT}/synth/")
     ssh -o BatchMode=yes "${HOST}" "rsync -a --delete --exclude=/wav/ ${ROOT}/synth/quality_results/ ${ROOT}/quality_results.pristine/"
 
     # The suites reach the appliance through ssh in many places. On the
