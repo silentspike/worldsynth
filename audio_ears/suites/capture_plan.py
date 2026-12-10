@@ -85,7 +85,7 @@ def build_filter_capture_plan():
 
     # 11-Formant
     for vowel, reso_val in [("A", 0.0), ("U", 1.0)]:
-        add(f"filter_formant_{vowel}", osc=4, ftype=3, cutoff=1000, reso=reso_val)
+        add(f"filter_formant_{vowel}", osc=4, ftype=3, cutoff=1000, morph=reso_val)
 
     # 12-Stability: 8 filters × 2 extremes
     for ftype_idx in range(8):
@@ -95,7 +95,7 @@ def build_filter_capture_plan():
 
     # 13-VowelMorph
     for step in range(5):
-        add(f"filter_vowelmorph_{step}", osc=4, ftype=3, cutoff=1000, reso=step/4.0)
+        add(f"filter_vowelmorph_{step}", osc=4, ftype=3, cutoff=1000, morph=step/4.0)
 
     # 14-CombChar
     for reso_val, label in [(0.2, "lo"), (0.9, "hi")]:
