@@ -2177,7 +2177,7 @@ pub const Engine = struct {
             .svf => {
                 // SVF uses sample-accurate coeff trajectories to avoid 128-sample zipper steps.
                 for (in[0..frames], out[0..frames], 0..) |s_in, *s_out, i| {
-                    const coeffs = if (c.kt_once) c.kt_svf else if (c.keytrack_amt > 0.01)
+                    const coeffs = if (c.kt_once) c.kt_svf else if (c.keytrack_amt > 0.0)
                         filter.make_voice_coeffs(std.math.clamp(c.cutoff_buf[i] * c.keytrack_ratio, 20.0, 20000.0), c.reso_buf[i], self.sample_rate)
                     else
                         c.svf_coeffs_buf[i];
@@ -2187,7 +2187,7 @@ pub const Engine = struct {
             .ladder => {
                 const ladder_state: *[4]f64 = state[0..4];
                 for (in[0..frames], out[0..frames], 0..) |s_in, *s_out, i| {
-                    const coeffs = if (c.kt_once) c.kt_ladder else if (c.keytrack_amt > 0.01)
+                    const coeffs = if (c.kt_once) c.kt_ladder else if (c.keytrack_amt > 0.0)
                         ladder_mod.make_coeffs(std.math.clamp(c.cutoff_buf[i] * c.keytrack_ratio, 20.0, 20000.0), c.reso_buf[i], self.sample_rate)
                     else
                         c.ladder_coeffs_buf[i];
@@ -4235,9 +4235,9 @@ pub const Engine = struct {
         const svf_sub_mode: filter.Mode = @enumFromInt(svf_sub_val);
         // Key tracking: MIDI note → cutoff modulation (0=off, 1=full tracking, C4=pivot)
         const keytrack_amt: f32 = std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.filter_keytrack)])), 0.0, 1.0);
-        const need_svf_coeffs = (filt_algo == .svf or (filt_fade_len > 0 and filt_fade_from == .svf)) and keytrack_amt <= 0.01;
-        const need_ladder_coeffs = (filt_algo == .ladder or (filt_fade_len > 0 and filt_fade_from == .ladder)) and keytrack_amt <= 0.01;
-        const need_phaser_coeffs = (filt_algo == .phaser or (filt_fade_len > 0 and filt_fade_from == .phaser)) and keytrack_amt <= 0.01;
+        const need_svf_coeffs = (filt_algo == .svf or (filt_fade_len > 0 and filt_fade_from == .svf)) and keytrack_amt <= 0.0;
+        const need_ladder_coeffs = (filt_algo == .ladder or (filt_fade_len > 0 and filt_fade_from == .ladder)) and keytrack_amt <= 0.0;
+        const need_phaser_coeffs = (filt_algo == .phaser or (filt_fade_len > 0 and filt_fade_from == .phaser)) and keytrack_amt <= 0.0;
         const cutoff_buf = &pb.cutoff_buf;
         const reso_buf = &pb.reso_buf;
         const drive_buf = &pb.drive_buf;
@@ -6502,12 +6502,13 @@ pub const Engine = struct {
                 // as its pitch (up to 2 semitones; #530: it was worked out
                 // and never applied). A voice with either has its own cutoff.
                 const drift_cutoff = self.drift.cutoff_offset(@intCast(voice_idx), drift_intensity);
-                const voice_tracks = keytrack_amt > 0.01 or drift_cutoff != 0.0;
+                const voice_tracks = keytrack_amt > 0.0 or drift_cutoff != 0.0;
                 const keytrack_ratio = if (voice_tracks) blk: {
                     const note_f: f32 = self.tuning.keys.key_semis(@intCast(cold.note[si] & 0x7F));
-                    const note_ratio = std.math.exp2((note_f - 60.0) / 12.0); // C4=1.0
-                    const drift_ratio = if (drift_cutoff != 0.0) std.math.exp2(drift_cutoff / 12.0) else 1.0;
-                    break :blk (1.0 + keytrack_amt * (note_ratio - 1.0)) * drift_ratio;
+                    // So many octaves for an octave of the keys, from C4. (In
+                    // Hz, 1 + k (r - 1), half the tracking went up 3.1
+                    // octaves to C8 and down 0.8 to C1.)
+                    break :blk std.math.exp2((keytrack_amt * (note_f - 60.0) + drift_cutoff) / 12.0);
                 } else 1.0;
                 // A filter of the voice's own (#541): its cutoff, resonance and
                 // coefficients sample by sample, key tracking included.
@@ -6555,7 +6556,7 @@ pub const Engine = struct {
                         .morph_buf = morph_buf,
                         .svf_coeffs_buf = svf_coeffs_buf,
                         .ladder_coeffs_buf = ladder_coeffs_buf,
-                        .phaser_coeffs_buf = if (keytrack_amt <= 0.01) phaser_coeffs_buf else null,
+                        .phaser_coeffs_buf = if (keytrack_amt <= 0.0) phaser_coeffs_buf else null,
                         .svf_sub_mode = svf_sub_mode,
                         .params_moving = !pb.filter_params_static,
                         .voice_cutoff = voice_cutoff,
