@@ -48,7 +48,8 @@ pub const Taps = struct {
     rev: [MAX_TAPS]f32 align(32) = .{0.0} ** MAX_TAPS,
     len: usize = LANES,
 
-    /// The taps for `rate`; off the audio thread (a few million products).
+    /// The taps for `rate`; off the audio thread (a few million products):
+    /// what plays takes them from `for_rate`.
     pub fn design(self: *Taps, rate: f32) void {
         const sr: f64 = rate;
         const top = @min(TOP_HZ, 0.45 * sr);
@@ -95,6 +96,29 @@ pub const Taps = struct {
         for (0..used) |n| self.rev[len - 1 - n] = @floatCast(h[n] * norm);
     }
 };
+
+/// No taps at all: what has none yet is silent.
+pub const NONE = Taps{};
+
+const Designed = struct { rate: f32, taps: Taps, next: ?*const Designed };
+var designed: ?*const Designed = null;
+var designed_lock: std.Thread.Mutex = .{};
+
+/// Off the audio thread: the taps for `rate`, designed at the first call for
+/// it and the same for all who ask, for the life of the process (6 kB for
+/// each rate there was).
+pub fn for_rate(rate: f32) std.mem.Allocator.Error!*const Taps {
+    designed_lock.lock();
+    defer designed_lock.unlock();
+    var at = designed;
+    while (at) |d| : (at = d.next) if (d.rate == rate) return &d.taps;
+    const new = try std.heap.page_allocator.create(Designed);
+    new.rate = rate;
+    new.taps.design(rate);
+    new.next = designed;
+    designed = new;
+    return &new.taps;
+}
 
 /// The history of one channel through the taps.
 pub const Line = struct {
@@ -187,6 +211,21 @@ test "dispersion: flat within 0.1 dB from 20 Hz to 20 kHz, energy 1, at 44.1, 48
         // 0.025 dB.
         try std.testing.expect(lo > -0.1 and hi < 0.1);
         try std.testing.expectApproxEqAbs(@as(f64, 1.0), energy, 1e-4);
+    }
+}
+
+test "dispersion: the shared taps are those designed for the rate, one set for each rate" {
+    const own = try std.testing.allocator.create(Taps);
+    defer std.testing.allocator.destroy(own);
+    var before: ?*const Taps = null;
+    for ([_]f32{ 44_100.0, 48_000.0, 192_000.0 }) |rate| {
+        const shared = try for_rate(rate);
+        own.design(rate);
+        try std.testing.expectEqual(own.len, shared.len);
+        try std.testing.expectEqualSlices(f32, &own.rev, &shared.rev);
+        try std.testing.expect(shared != before);
+        try std.testing.expectEqual(shared, try for_rate(rate));
+        before = shared;
     }
 }
 

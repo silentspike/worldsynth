@@ -118,6 +118,20 @@ class VocoderCard(unittest.TestCase):
         time.sleep(1.0)
         self.assertEqual("live input or silence", self.label())
 
+    def test_a_window_is_told_the_file_another_one_plays_and_names_it_after_a_reload(self):
+        # From a second connection, as another window would: this one is told.
+        engine_send([{"cmd": "audio_in_file", "path": str(self.voice)}])
+        time.sleep(1.0)
+        self.assertEqual("voice.wav", self.label())
+        # A window that opens while the file plays.
+        self.client.reload()
+        time.sleep(1.0)
+        self.assertEqual("voice.wav", self.label())
+        self.client.screenshot("vocoder-file-after-reload")
+        engine_send([{"cmd": "audio_in_file", "path": "off"}])
+        time.sleep(1.0)
+        self.assertEqual("live input or silence", self.label())
+
 
 if __name__ == "__main__":
     unittest.main()

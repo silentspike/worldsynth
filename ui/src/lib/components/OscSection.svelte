@@ -13,6 +13,10 @@
     'Physical', 'Phase Distortion', 'Formant', 'Sample',
     'Neural', 'Genetic',
   ] as const;
+  const NOT_WHOLE: Partial<Record<(typeof ENGINES)[number], { label: string; title: string }>> = {
+    Neural: { label: 'Neural (not connected)', title: 'Not connected yet: the neural engine has no model to play; it stays selectable' },
+    Genetic: { label: 'Genetic (editor not connected)', title: 'Plays the genome of the preset, or the default one. Its genes have no controls here yet' },
+  };
   // What an engine takes of the oscillator's shaping (engine.zig, the
   // branches of the voice loop): the engines that make their own sound go
   // past warps and unison; Phase Distortion takes unison but no warps; noise
@@ -342,8 +346,8 @@
             onchange={() => onEngineChange(i)}
           >
             {#each ENGINES as engine, e}
-              <!-- Neural stays selectable and says it plays no model yet (#461). -->
-              <option data-value={engine === 'Subtraktiv' ? Math.max(0, WAVEFORMS.indexOf(oscWaveforms[i] as typeof WAVEFORMS[number])) : ENGINE_PARAM_MAP[e]} value={engine} title={engine === 'Neural' ? 'Not connected yet (#461): the neural engine has no model to play; it stays selectable' : undefined}>{engine === 'Neural' ? 'Neural (not connected)' : engine}</option>
+              <!-- Engines that are not whole yet stay selectable and say what is missing. -->
+              <option data-value={engine === 'Subtraktiv' ? Math.max(0, WAVEFORMS.indexOf(oscWaveforms[i] as typeof WAVEFORMS[number])) : ENGINE_PARAM_MAP[e]} value={engine} title={NOT_WHOLE[engine]?.title}>{NOT_WHOLE[engine]?.label ?? engine}</option>
             {/each}
           </select>
           {#if oscEngines[i] === 'Sample'}
