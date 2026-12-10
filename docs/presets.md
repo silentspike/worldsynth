@@ -49,6 +49,7 @@ $T spec                                     # every parameter with its range, fo
 $T analyse --write presets/factory          # meta.character (five axes, width, mod_rate_hz) on one held note C3, tags proposed
 $T analyse --json A.json REFERENCES/*.wav   # the character of recordings, measured as recorded
 $T measure take.wav                         # loudness and true peak of a WAV (BS.1770-4)
+$T genome PRESET                            # a genetic preset's partials against its genome
 ```
 
 The init presets and the gate:
@@ -80,6 +81,10 @@ shape the spectrum, not the level (32 equal partials would otherwise peak
 twenty times higher than a saw and clip at the output).
 The genes are saved with a preset; the window's breeder does not vary them.
 
+`$T genome PRESET` plays a held C3 through oscillator 1 of layer 1 alone (the
+filter, effects, warps, unison and matrix taken away) and sets its 32
+partials against the genome's first key frame: a partial the genome holds
+above -40 dB within 0.5 dB, none it holds below -60 dB louder than -60 dB.
 The offline renderer builds the tables before the first block, so a take of
 a genetic preset plays its genome from the first sample.
 

@@ -3376,9 +3376,7 @@ pub const Engine = struct {
         part.genome.ask(snap);
         genome_mod.choose(&part.wt_engine, &part.wt_before, &part.genome.now, &part.genome.before, wanted, part.genome.wanted(), part.had_voice, &part.wt_swap);
         // For the builder: what is read here, so that it writes elsewhere.
-        part.user_wavetable.reading.store(part.wt_engine, .release);
-        part.user_wavetable.reading_before.store(if (part.wt_swap < 1.0) part.wt_before else null, .release);
-        _ = part.user_wavetable.blocks.fetchAdd(1, .monotonic);
+        part.user_wavetable.reads(part.wt_engine, if (part.wt_swap < 1.0) part.wt_before else null);
         part.genome.reading(part.wt_swap);
     }
 
