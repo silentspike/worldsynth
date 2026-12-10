@@ -83,6 +83,10 @@ $T analyse --json A.json REFERENCES/*.wav   # the character of recordings, measu
 $T measure take.wav                         # loudness and true peak of a WAV (BS.1770-4)
 ```
 
+`--output-stage off` is the plugin's way: the stage is then the preset's own parameter `output_stage`, off unless the
+preset turns it on. Notes begin at the start of a block of 128 samples here; a plugin splits its block at the event. The
+two are equal sample for sample when the host puts its notes on multiples of 128 and runs blocks of that length.
+
 The init presets and the gate:
 
 ```sh
