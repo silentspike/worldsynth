@@ -153,6 +153,7 @@ pub const io = struct {
     pub const webkit_bridge = if (build_options.enable_webkit) @import("io/webkit_bridge.zig") else struct {};
     pub const ui_control_server = if (build_options.enable_websocket and build_options.enable_webkit) @import("io/ui_control_server.zig") else struct {};
     pub const midi_forward = @import("io/midi_forward.zig");
+    pub const midi_clock = @import("io/midi_clock.zig");
     pub const io_uring = @import("io/io_uring.zig");
     pub const flatbuf = @import("io/flatbuf.zig");
     pub const cas = @import("io/cas.zig");
@@ -521,6 +522,9 @@ fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
                 mon_midi_arrival_ns.store(0, .release); // consumed
             }
         }
+
+        // 1b. The MIDI clock that comes in: its ticks since the last block.
+        io.midi_clock.receive();
 
         // 2. Process audio in chunks.
         var block = BlockRender{ .eng = eng, .out_l = out_l, .out_r = out_r };
@@ -1931,7 +1935,9 @@ pub fn main() void {
                 std.debug.print("No UI found. Specify --ui-path /path/to/dist\n", .{});
                 return;
             };
-            var gtk_running = std.atomic.Value(bool).init(true);
+            // The one flag the signal handler sets. The window had one of its own, which nobody set on SIGTERM: it
+            // went on as if nothing had come.
+            const gtk_running = &running;
             // The engine's token, kept on this machine too (start-ui.sh
             // fetches it from the engine's host): the engine lets in only
             // who brings it (#536).
@@ -1964,7 +1970,7 @@ pub fn main() void {
                     ws_host,
                     ws_fwd_port,
                     ui_token_slice,
-                    &gtk_running,
+                    gtk_running,
                 )) |fwd| {
                     midi_fwd = fwd;
                     if (std.Thread.spawn(.{}, struct {
@@ -1985,7 +1991,7 @@ pub fn main() void {
 
             // The page asks its own control server for pictures: it has to know the port.
             if (x11_parent == null) io.gtk_window.ui_ctl_port = ui_ctl_port;
-            var gtk_win = io.gtk_window.GtkStandaloneWindow.initShown(uri, &gtk_running, ws_url, ui_token_slice, x11_parent == null) catch |err| {
+            var gtk_win = io.gtk_window.GtkStandaloneWindow.initShown(uri, gtk_running, ws_url, ui_token_slice, x11_parent == null) catch |err| {
                 std.debug.print("GTK init failed: {}\n", .{err});
                 gtk_running.store(false, .release);
                 if (midi_thread) |t| t.join();
@@ -2006,18 +2012,13 @@ pub fn main() void {
             }
 
             // The window's control server (native screenshots), on its own port.
-            var ui_ctl_app = io.ui_control_server.UiControlApp{ .running = &gtk_running, .ws_url = ws_url orelse "" };
+            var ui_ctl_app = io.ui_control_server.UiControlApp{ .running = gtk_running, .ws_url = ws_url orelse "" };
             var ui_ctl_server = io.ui_control_server.UiControlServer.init(
                 std.heap.page_allocator,
                 &ui_ctl_app,
                 ui_ctl_port,
             ) catch |err| {
-                // Taken by another window: its pictures would come back for
-                // this one. Said plainly, the window goes on without it.
-                std.debug.print(
-                    "UI control port {d} is not free ({}): another UI window holds it, and this window takes no native screenshots. Start it with --ui-ctl-port <port> or WORLDSYNTH_UI_CTL_PORT.\n",
-                    .{ ui_ctl_port, err },
-                );
+                std.debug.print("UI control server: {}. This window takes no native screenshots.\n", .{err});
                 gtk_win.run();
                 gtk_running.store(false, .release);
                 if (midi_thread) |t| t.join();
@@ -2025,7 +2026,12 @@ pub fn main() void {
                 return;
             };
             ui_ctl_server.startInThread() catch |err| {
-                std.debug.print("UI Control Server thread failed: {}\n", .{err});
+                // Taken by another window: its pictures would come back for
+                // this one. Said plainly, the window goes on without it.
+                std.debug.print(
+                    "UI control port {d} is not free ({}): another UI window holds it, and this window takes no native screenshots. Start it with --ui-ctl-port <port> or WORLDSYNTH_UI_CTL_PORT.\n",
+                    .{ ui_ctl_port, err },
+                );
             };
 
             gtk_win.run();
@@ -2250,6 +2256,7 @@ pub fn main() void {
         ws_app.block_max_ns = &mon_cb_max_ns;
         ws_app.grain_scope = &eng.grain_scope;
         ws_app.input_pitch = &eng.input_pitch;
+        ws_app.clock = .{};
         ws_app.audio_in = &eng.audio_in;
         ws_app.binary_written = binaryWritten();
         ws_app.sample_loader = .{ .ctx = eng, .load = loadSampleFile };
@@ -2482,8 +2489,10 @@ test {
     _ = io.meter_feed;
     _ = io.window_io;
     _ = io.plugin_window;
+    _ = io.ui_control_server;
     _ = io.x11_embed;
     _ = io.midi;
+    _ = io.midi_clock;
     _ = io.ableton_link;
     _ = io.triple_buffer;
     _ = io.ws_shapes;

@@ -239,6 +239,7 @@
       cx={attackX} cy={PAD} r="4"
       class="handle"
       data-testid="handle-env-attack"
+      data-param-id={P.env_attack + layerOffset}
       tabindex="0"
       role="slider"
       aria-label="Attack Time"
@@ -252,6 +253,7 @@
       cx={decayX} cy={sustainY} r="4"
       class="handle"
       data-testid="handle-env-decay"
+      data-param-id="{P.env_decay + layerOffset} {P.env_sustain + layerOffset}" data-shown="{decay} {sustain}"
       tabindex="0"
       role="slider"
       aria-label="Decay Time and Sustain Level"
@@ -265,6 +267,7 @@
       cx={(decayX + sustainEndX) / 2} cy={sustainY} r="4"
       class="handle"
       data-testid="handle-env-sustain"
+      data-param-id={P.env_sustain + layerOffset}
       tabindex="0"
       role="slider"
       aria-label="Sustain Level"
@@ -278,6 +281,7 @@
       cx={releaseX} cy={H - PAD} r="4"
       class="handle"
       data-testid="handle-env-release"
+      data-param-id={P.env_release + layerOffset}
       tabindex="0"
       role="slider"
       aria-label="Release Time"

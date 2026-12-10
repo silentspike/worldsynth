@@ -23,11 +23,13 @@
   }
 </script>
 
-<div class="buffer-selector" aria-label="Audio Buffer Size">
+<div class="buffer-selector" role="radiogroup" aria-label="Audio Buffer Size">
   <span class="buf-label">Buffer</span>
   {#each SIZES as size}
     <button
       class="buf-btn"
+      role="radio"
+      aria-checked={activeSize === size}
       data-testid="btn-buffer-{size}"
       class:active={activeSize === size}
       class:danger={size <= 64}
