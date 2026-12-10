@@ -5,6 +5,7 @@ const vm = @import("../dsp/voice_manager.zig");
 const param = @import("param.zig");
 const scenes = @import("scenes.zig");
 const fx_motion = @import("fx_motion.zig");
+const driven_offset = @import("driven_offset.zig");
 const dc_block = @import("../dsp/utilities/dc_block.zig");
 const oscillator = @import("../dsp/oscillator.zig");
 const warp = @import("../dsp/warp.zig");
@@ -1170,6 +1171,8 @@ pub const Part = struct {
     was_on: bool = false,
     /// What the layer gave last block was more than nothing (a tail).
     rings: bool = false,
+    /// The offset of driven filters, taken out in front of the chain.
+    driven_offset: driven_offset.DrivenOffset = .{},
     /// Every effect of the chain rested at the end of its last block.
     chain_rests: bool = true,
     /// Where the stereo width of the chain was heading in its last block.
@@ -1727,10 +1730,11 @@ pub const Engine = struct {
     /// plays, or in use by that note. Cleared when a note starts.
     gear_fresh: [voice.MAX_VOICES]u16 = [_]u16{0} ** voice.MAX_VOICES,
     /// Where the live source stood when the note of the voice began: its
-    /// grains start there.
+    /// grains start there (at the start of the built-in material, if the
+    /// note plays that).
     note_source_pos: [voice.MAX_VOICES]u32 = [_]u32{0} ** voice.MAX_VOICES,
-    /// The spectral oscillators of the voice's note play the built-in
-    /// material, not the output of their layer (see `readers_alone`). Held until it ends: another source
+    /// The note of the voice plays the built-in material, not the output of
+    /// its layer (see `readers_alone`). Held until it ends: another source
     /// in the middle of a note would be a step.
     note_on_material: [voice.MAX_VOICES]bool = [_]bool{false} ** voice.MAX_VOICES,
     /// How far into the built-in material the voice's note has come. It goes
@@ -5206,7 +5210,9 @@ pub const Engine = struct {
                     // The gear of the voice (comb, formant filter, the engines
                     // behind the oscillators, the oversampler) returns to its
                     // start state when this note first uses it; see `Gear`.
-                    self.note_source_pos[voice_idx] = part.live_write_pos;
+                    // The built-in material swells by 3 dB: a note on it
+                    // starts where every other does, to be as loud.
+                    self.note_source_pos[voice_idx] = if (pb.readers_alone) 0 else part.live_write_pos;
                     self.note_on_material[voice_idx] = pb.readers_alone;
                     self.material_pos[voice_idx] = 0;
                     self.gear_fresh[voice_idx] = 0;
@@ -5329,7 +5335,7 @@ pub const Engine = struct {
                         self.osc_scope.set_pitch(1, if (osc2_wave == .noise and !osc2_is_dedicated_engine) 0.0 else osc2_phase_inc);
                         self.osc_scope.set_pitch(2, if (osc3_wave == .noise and !osc3_is_dedicated_engine) 0.0 else osc3_phase_inc);
                     }
-                    const spectral_source = block_engines.LiveSource{
+                    const read_source = block_engines.LiveSource{
                         .samples = if (self.note_on_material[voice_idx]) &self.granular_seed else &part.live_source,
                         .write_pos = if (self.note_on_material[voice_idx]) self.material_pos[voice_idx] else part.live_write_pos,
                     };
@@ -5341,7 +5347,7 @@ pub const Engine = struct {
                         inline for (0..voice.OSC_COUNT) |osc_idx| {
                             self.gear(voice_idx, Gear.granular << osc_idx);
                             const gran = &self.granular_pool[voice_idx][osc_idx];
-                            gran.source = &part.live_source;
+                            gran.source = read_source.samples;
                             gran.source_len = granular_mod.SOURCE_SIZE;
                             gran.grain_rate = gran_density;
                             gran.grain_duration = gran_size;
@@ -5540,15 +5546,15 @@ pub const Engine = struct {
                     }
                     if (osc1_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 0);
-                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][0], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(effective_phase_inc, self.sample_rate), spectral_buf1[0..frames]);
+                        block_engines.render_spectral_block(read_source, &self.spectral_pool[voice_idx][0], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(effective_phase_inc, self.sample_rate), spectral_buf1[0..frames]);
                     }
                     if (osc2_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 1);
-                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][1], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc2_phase_inc, self.sample_rate), spectral_buf2[0..frames]);
+                        block_engines.render_spectral_block(read_source, &self.spectral_pool[voice_idx][1], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc2_phase_inc, self.sample_rate), spectral_buf2[0..frames]);
                     }
                     if (osc3_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 2);
-                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][2], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc3_phase_inc, self.sample_rate), spectral_buf3[0..frames]);
+                        block_engines.render_spectral_block(read_source, &self.spectral_pool[voice_idx][2], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc3_phase_inc, self.sample_rate), spectral_buf3[0..frames]);
                     }
                     if (osc1_is_physical) {
                         self.gear(voice_idx, Gear.physical << 0);
@@ -7037,6 +7043,7 @@ pub const Engine = struct {
                     r.* *= FX_REFERENCE_GAIN;
                 }
             }
+            part.driven_offset.run(snaps[p], left, right, part.voice_on_bus, self.sample_rate);
             self.run_part_chain(part, snaps[p], left, right);
             follow_part(part, left, right);
             if (part.part_block.live_source_capture_enabled) capture_live_source(part, left, right);
@@ -7079,7 +7086,7 @@ pub const Engine = struct {
         var follower_used = false;
         for (&self.parts, 0..) |*part, p| {
             if (!runs(running, p)) continue;
-            chains_rest = chains_rest and part.chain_rests;
+            chains_rest = chains_rest and part.chain_rests and !part.driven_offset.awake;
             follower_used = follower_used or (part.mod_sources_used & MOD_SOURCE_ENV_FOLLOW_BIT) != 0;
         }
         self.idle_armed = !self.voice_manager.any_active() and chains_rest and
@@ -7129,8 +7136,13 @@ pub const Engine = struct {
             const go = p == 0 or on or sounding & bit != 0 or part.rings or part.fx_switch != .none;
             if (!go) continue;
             running |= bit;
-            // Back after a pause: what glides starts on its value.
-            if (!part.ran) part.rest_snap_pending = true;
+            // Back after a pause: what glides starts on its value, and
+            // nothing is left of the offset it had when it stopped (a layer
+            // at level 0 is not waited for).
+            if (!part.ran) {
+                part.rest_snap_pending = true;
+                part.driven_offset = .{};
+            }
         }
         for (&self.parts, 0..) |*part, p| {
             part.ran = runs(running, p);
@@ -7484,6 +7496,7 @@ pub const Engine = struct {
         self.sustained = [_]bool{false} ** 128;
         for (&self.parts) |*part| {
             part.arp.reset();
+            part.driven_offset = .{};
             part.delay_stereo.clear();
             part.reverb.clear();
             part.chorus = chorus_mod.Chorus.init(.chorus);

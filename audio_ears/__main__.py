@@ -209,7 +209,7 @@ def main():
         ur22_active = False
         if run_ur22:
             try:
-                ur22_capture_start()
+                ur22_capture_start(single_suite)
                 ur22_active = True
                 print("  UR22: ACTIVE")
             except Exception as e:
@@ -526,7 +526,7 @@ def main():
             print("  UR22 Loopback: SKIPPED (--path internal)")
         else:
             try:
-                ur22_capture_start()
+                ur22_capture_start("+".join(suites_to_run[:2]) + ("+more" if len(suites_to_run) > 2 else ""))
                 ur22_active = True
                 print("  UR22 Loopback: ACTIVE")
             except Exception as e:
