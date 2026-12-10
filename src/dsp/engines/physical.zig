@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const tables_approx = @import("../../engine/tables_approx.zig");
+const burst = @import("physical_burst.zig");
 
 // -- Physical Modeling: Karplus-Strong (WP-059) -------------------------------
 // Plucked-string synthesis:
@@ -112,7 +113,6 @@ pub const KarplusStrong = struct {
     /// Fine tuning of the loop; `delay_len` mirrors its whole-sample part.
     tuning: LoopTuning = .{},
     damping: f32,
-    noise_state: u64,
     excited: bool,
     /// The make-up the string's output is taken at for the burst of the
     /// last excite: its first period at the burst's RMS.
@@ -125,7 +125,6 @@ pub const KarplusStrong = struct {
             .write_pos = 0,
             .delay_len = 100,
             .damping = 0.99,
-            .noise_state = 0x9E3779B97F4A7C15,
             .excited = false,
         };
     }
@@ -157,19 +156,6 @@ pub const KarplusStrong = struct {
         return self.sample_rate / self.tuning.loop_delay;
     }
 
-    fn nextNoise(self: *Self) f32 {
-        // xorshift64*
-        var x = self.noise_state;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.noise_state = x;
-        const scrambled = x *% 2685821657736338717;
-        const unit = @as(f64, @floatFromInt(scrambled)) /
-            @as(f64, @floatFromInt(std.math.maxInt(u64)));
-        return @floatCast(unit * 2.0 - 1.0);
-    }
-
     /// A white burst (`excite_color` at 0).
     pub fn excite(self: *Self, amplitude: f32) void {
         self.excite_color(amplitude, 0.0);
@@ -186,85 +172,12 @@ pub const KarplusStrong = struct {
             return;
         }
 
-        // Fill the loop with a noise burst and remove its mean. A finite burst
-        // of random samples has a non-zero average. The averaging loop passes
-        // DC with the highest gain of all frequencies, so that offset outlives
-        // every harmonic: measured through the engine about two thirds of the
-        // output energy sat below 20 Hz, at roughly -48 dBFS.
-        var sum: f32 = 0.0;
-        for (0..self.delay_len) |i| {
-            const s = self.nextNoise() * amp;
-            self.delay_line[i] = s;
-            sum += s;
-        }
-        const mean = sum / @as(f32, @floatFromInt(self.delay_len));
-        for (0..self.delay_len) |i| self.delay_line[i] -= mean;
-        self.level = PLUCK_LEVEL;
         const c = std.math.clamp(if (std.math.isFinite(color)) color else 0.0, 0.0, 1.0);
-        if (c > 0.0) self.color_burst(amp, c);
-        for (self.delay_len..MAX_DELAY) |i| self.delay_line[i] = 0.0;
+        self.level = burst.fill(self.delay_line[0..self.delay_len], amp, c, PLUCK_LEVEL);
+        @memset(self.delay_line[self.delay_len..], 0.0);
         self.write_pos = self.delay_len & DELAY_MASK;
         self.tuning.reset();
         self.excited = true;
-    }
-
-    /// The white burst in the delay line to `color` (above 0), at the RMS
-    /// it had (amp/sqrt3), and the make-up of its first period.
-    ///
-    /// White, most of a burst's energy lay in partials the loop takes off
-    /// within a few periods and any filter above the string takes off at
-    /// once: under the init sound's lowpass at 1 kHz a note stood 14.5 dB
-    /// under the saw (in docs/models/physical_pluck.py 12.3 dB at C3 with
-    /// the white burst, 0.6 dB with 1/k). A one-pole integrator around the
-    /// loop tilts it: flat up to its corner, 1/k above. The corner is at
-    /// harmonic (n/2)^(1-color) - 1 of the loop of n samples: near half the
-    /// sample rate as the color leaves 0 (the white burst), at 0 at 1,
-    /// where the pole is 1 and the burst is its running sum, 1/k from the
-    /// fundamental on; evenly in octaves between. The pole's state at the
-    /// burst's start is the one the burst leaves at its end, so the loop
-    /// holds one period of the tilted noise without a seam.
-    fn color_burst(self: *Self, amp: f32, color: f32) void {
-        const n = self.delay_len;
-        const len_f: f64 = @floatFromInt(n);
-        const corner = std.math.pow(f64, len_f / 2.0, 1.0 - @as(f64, color)) - 1.0;
-        const pole = @exp(-2.0 * std.math.pi * corner / len_f);
-        // The state at the end of a pass from rest, S; around the loop the
-        // state at the start Y has Y = pole^n Y + S. At a pole of 1 the
-        // burst has no mean (removed in `excite_color`) and Y is free: 0,
-        // the mean is removed below.
-        var end: f64 = 0.0;
-        for (self.delay_line[0..n]) |x| end = x + pole * end;
-        const keep = 1.0 - std.math.pow(f64, pole, len_f);
-        var state: f64 = if (keep > 1e-12) end / keep else 0.0;
-        var sum: f64 = 0.0;
-        for (self.delay_line[0..n]) |*x| {
-            state = x.* + pole * state;
-            x.* = @floatCast(state);
-            sum += state;
-        }
-        const mean: f32 = @floatCast(sum / len_f);
-        var power: f64 = 0.0;
-        for (self.delay_line[0..n]) |*x| {
-            x.* -= mean;
-            power += @as(f64, x.*) * x.*;
-        }
-        if (power <= 0.0) return;
-        const g: f32 = @floatCast(@as(f64, amp) / @sqrt(3.0) / @sqrt(power / len_f));
-        for (self.delay_line[0..n]) |*x| x.* *= g;
-        // The first period is the burst through the loop's two-point
-        // average: the make-up of what that takes of this burst's power.
-        // White it took half (PLUCK_LEVEL), 1/k next to nothing.
-        var through: f64 = 0.0;
-        var whole: f64 = 0.0;
-        var before: f64 = self.delay_line[n - 1];
-        for (self.delay_line[0..n]) |x| {
-            const now: f64 = x;
-            const avg = 0.5 * (now + before);
-            through += avg * avg;
-            whole += now * now;
-            before = now;
-        }
-        if (through > 0.0) self.level = @floatCast(@sqrt(whole / through));
     }
 
     inline fn feedback_step(self: *Self) f32 {
