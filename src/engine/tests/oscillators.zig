@@ -457,8 +457,10 @@ fn test_rms(buf: []const f32) f32 {
 
 test "wp-191: seed_granular_source matches the closed-form definition" {
     // The phasor recurrence must give the documented signal: three partials
-    // with a slow amplitude drift.
-    const sr: f64 = 48_000.0;
+    // with a slow amplitude drift, each with whole turns in the material:
+    // 601, 1202 and 1800 at 48 kHz (110.05, 220.09 and 329.59 Hz). One
+    // sample behind its end it is at its start.
+    const size: f64 = granular_mod.SOURCE_SIZE;
     const buf = try std.testing.allocator.create([granular_mod.SOURCE_SIZE]f32);
     defer std.testing.allocator.destroy(buf);
     seed_granular_source(buf, 48_000.0);
@@ -468,9 +470,9 @@ test "wp-191: seed_granular_source matches the closed-form definition" {
     for (probes) |i| {
         const n: f64 = @floatFromInt(i);
         const drift = 0.85 + 0.15 * @sin(two_pi * n / 4096.0);
-        const sample = 0.55 * @sin(two_pi * 110.0 * n / sr) +
-            0.30 * @sin(two_pi * 220.0 * n / sr + 0.37) +
-            0.15 * @sin(two_pi * 329.63 * n / sr + 1.11);
+        const sample = 0.55 * @sin(two_pi * 601.0 * n / size) +
+            0.30 * @sin(two_pi * 1202.0 * n / size + 0.37) +
+            0.15 * @sin(two_pi * 1800.0 * n / size + 1.11);
         try std.testing.expectApproxEqAbs(@as(f32, @floatCast(sample * drift)), buf[i], 1e-5);
     }
 }
@@ -1430,8 +1432,8 @@ test "short blocks: every oscillator engine plays what it plays in whole ones, h
     // Alone (the path of a block) and as oscillator 2 beside a saw (the path
     // of a sample).
     for (ENGINE_VALUES) |kind| for ([_]bool{ false, true }) |beside| {
-        // These two play the layer's own sound: alone there is none.
-        if (!beside and (kind == param.OSC_ENGINE_GRANULAR or kind == param.OSC_ENGINE_SPECTRAL)) continue;
+        // It plays the layer's own sound: alone there is none.
+        if (!beside and kind == param.OSC_ENGINE_GRANULAR) continue;
         var whole: [len]f32 = undefined;
         for (cuts, 0..) |cut, c| {
             const eng = try create_test_engine();
@@ -1483,6 +1485,36 @@ test "short blocks: every oscillator engine plays what it plays in whole ones, h
     std.debug.print("\n  [short blocks] {d} engines, {d} comparisons of something that sounds\n", .{ ENGINE_VALUES.len, played });
     try std.testing.expect(ENGINE_VALUES.len >= 16);
     try std.testing.expect(held);
+}
+
+test "short blocks: the spectral oscillator gives the same samples in pieces of any length, from one source" {
+    const block_engines = @import("../block_engines.zig");
+    const allocator = std.testing.allocator;
+    const source = try allocator.create([granular_mod.SOURCE_SIZE]f32);
+    defer allocator.destroy(source);
+    for (source, 0..) |*v, i| {
+        const t = @as(f64, @floatFromInt(i));
+        v.* = @floatCast(0.4 * @sin(0.037 * t) + 0.2 * @sin(0.0912 * t + 0.3));
+    }
+    const states = try allocator.create([2]block_engines.SpectralRuntimeState);
+    defer allocator.destroy(states);
+    for (states) |*state| state.* = block_engines.SpectralRuntimeState.init(48_000.0);
+    const len = 64 * BLOCK_SIZE;
+    var whole: [len]f32 = undefined;
+    var pieces: [len]f32 = undefined;
+    const live = block_engines.LiveSource{ .samples = source, .write_pos = 4096 };
+    var at: usize = 0;
+    while (at < len) : (at += BLOCK_SIZE) block_engines.render_spectral_block(live, &states[0], false, 0.3, 7.0, whole[at..][0..BLOCK_SIZE]);
+    at = 0;
+    var n: usize = 1;
+    while (at < len) {
+        const count = @min(n, len - at);
+        block_engines.render_spectral_block(live, &states[1], false, 0.3, 7.0, pieces[at..][0..count]);
+        at += count;
+        n = n * 7 % 127 + 1;
+    }
+    try std.testing.expectEqualSlices(f32, &whole, &pieces);
+    try std.testing.expect(peak_from(&whole, len / 2) > 0.01);
 }
 
 test "oversampled warps: an oscillator the warps do not shape sounds at High as at Eco, a latency later (#545)" {
@@ -2700,6 +2732,127 @@ test "sample engine: a saved state carries its files, and a new engine loading i
     defer destroy_test_engine(third);
     third.load_sample_paths(&paths);
     try std.testing.expect(third.part_at(1).samples[2].current.load(.seq_cst) == null);
+}
+
+/// The level of `out` in windows of `w` samples.
+fn window_levels(out: []const f32, w: usize, levels: []f64) void {
+    for (levels, 0..) |*lv, k| {
+        var e: f64 = 0;
+        for (out[k * w ..][0..w]) |v| e += @as(f64, v) * v;
+        lv.* = @sqrt(e / @as(f64, @floatFromInt(w)));
+    }
+}
+
+test "spectral: blur 0.9 sounds at 44.1 and at 48 kHz alike" {
+    // At 48 kHz the wash of blur 0.9 over the built-in material only fell
+    // from the bottom of the spectrum: no peak above the DC bin, every bin
+    // belonged to none, and the voice was silent.
+    var level: [2]f64 = undefined;
+    for ([_]f32{ 44100.0, 48000.0 }, &level) |rate, *lv| {
+        const eng = try test_support.create_test_engine_at(rate);
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_SPECTRAL));
+        eng.param_state.set_param(.spec_blur, 0.9);
+        eng.param_state.set_param(.env_sustain, 1.0);
+        var out: [300 * BLOCK_SIZE]f32 = undefined;
+        note_take(eng, 60, &out);
+        var levels: [3]f64 = undefined;
+        window_levels(&out, 100 * BLOCK_SIZE, &levels);
+        std.debug.print("\n  spectral blur 0.9 at {d} Hz: level per window {d:.4} {d:.4} {d:.4}\n", .{ rate, levels[0], levels[1], levels[2] });
+        for (levels) |w| try std.testing.expect(w > 0.01);
+        lv.* = levels[2];
+    }
+    // Within 1 dB of each other.
+    try std.testing.expect(@abs(20.0 * std.math.log10(level[1] / level[0])) < 1.0);
+}
+
+test "spectral: alone in a layer every note sounds as the first, within 1 dB, with no reset between them" {
+    // Alone it played back its own output: it sounded on the first note
+    // after a reset and on no other.
+    const cases = [_]struct { name: []const u8, blur: f64 }{
+        .{ .name = "spectral", .blur = 0.0 },
+        .{ .name = "spectral, blur 0.9", .blur = 0.9 },
+    };
+    var held = true;
+    for (cases) |c| for ([_]f32{ 44100.0, 48000.0 }) |rate| {
+        const eng = try test_support.create_test_engine_at(rate);
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_SPECTRAL));
+        eng.param_state.set_param(.spec_blur, c.blur);
+        eng.param_state.set_param(.env_sustain, 1.0);
+        eng.param_state.set_param(.env_release, 0.05);
+        var first: f64 = 0.0;
+        for (0..3) |take| {
+            var out: [300 * BLOCK_SIZE]f32 = undefined;
+            note_take(eng, 60, &out);
+            // Let go, and silence before the next.
+            eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
+            var level: [1]f64 = undefined;
+            window_levels(out[100 * BLOCK_SIZE ..], 200 * BLOCK_SIZE, &level);
+            if (take == 0) first = level[0];
+            const apart = 20.0 * std.math.log10(level[0] / first);
+            const good = level[0] > 0.01 and @abs(apart) < 1.0;
+            std.debug.print("\n  {s} at {d} Hz, note {d}: level {d:.4}, {d:.2} dB from the first: {s}\n", .{ c.name, rate, take + 1, level[0], apart, if (good) "held" else "FAILED" });
+            held = held and good;
+        }
+    };
+    try std.testing.expect(held);
+}
+
+/// The largest second difference of `x`.
+fn largest_bend(x: []const f32) f64 {
+    var most: f64 = 0.0;
+    for (x[0 .. x.len - 2], x[1 .. x.len - 1], x[2..]) |a, b, c| most = @max(most, @abs(@as(f64, a) - 2.0 * @as(f64, b) + c));
+    return most;
+}
+
+test "spectral: alone in a layer a held note goes round the built-in material without a click" {
+    // The material is SOURCE_SIZE samples, 5.9 s at 44.1 kHz. Where its end
+    // meets its start the sound bends no more than twice as much as anywhere
+    // in the half turn before: a step there would be no higher than what the
+    // sound itself bends.
+    const round = granular_mod.SOURCE_SIZE / BLOCK_SIZE;
+    const out = try std.testing.allocator.alloc(f32, (round + 64) * BLOCK_SIZE);
+    defer std.testing.allocator.free(out);
+    for ([_]f32{ 44100.0, 48000.0 }) |rate| for ([_]f64{ 0.0, 0.9 }) |blur| {
+        const eng = try test_support.create_test_engine_at(rate);
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_SPECTRAL));
+        eng.param_state.set_param(.spec_blur, blur);
+        eng.param_state.set_param(.env_sustain, 1.0);
+        note_take(eng, 60, out);
+        const before = largest_bend(out[round / 2 * BLOCK_SIZE .. (round - 1) * BLOCK_SIZE]);
+        const there = largest_bend(out[(round - 1) * BLOCK_SIZE ..]);
+        std.debug.print("\n  spectral at {d} Hz, blur {d}: bends {d:.6} where the material begins again, {d:.6} before\n", .{ rate, blur, there, before });
+        try std.testing.expect(before > 1e-5 and there <= 2.0 * before);
+    };
+}
+
+test "spectral: alone in a layer a quiet note has the pitch of a loud one" {
+    // Both are the same sound 40 dB apart, to 60 dB under it.
+    var outs: [2][200 * BLOCK_SIZE]f32 = undefined;
+    for (&outs, [_]f64{ 1.0, 0.01 }) |*out, level| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_SPECTRAL));
+        eng.param_state.set_param(.osc1_level, level);
+        eng.param_state.set_param(.env_sustain, 1.0);
+        eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+        var r: [BLOCK_SIZE]f32 = undefined;
+        for (0..200) |b| test_support.render_bus(eng, out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &r);
+    }
+    var sound: f64 = 0.0;
+    var apart: f64 = 0.0;
+    for (outs[0], outs[1]) |loud, quiet| {
+        sound += @as(f64, loud) * loud;
+        apart += (@as(f64, loud) - 100.0 * @as(f64, quiet)) * (@as(f64, loud) - 100.0 * @as(f64, quiet));
+    }
+    const db = 10.0 * std.math.log10(apart / sound + 1e-20);
+    std.debug.print("\n  spectral, a quiet note beside a loud one: {d:.1} dB apart\n", .{db});
+    try std.testing.expect(sound / @as(f64, outs[0].len) > 1e-4 and db < -60.0);
 }
 
 /// What a white pluck (color 0) measured before there was a color, in the test below,
