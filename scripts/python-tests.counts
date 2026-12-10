@@ -2,6 +2,7 @@
    9 audio_ears/tests/test_analyzers.py
    5 audio_ears/tests/test_apt_packages.py
    8 audio_ears/tests/test_bands.py
+  16 audio_ears/tests/test_baselines_on_request.py
    5 audio_ears/tests/test_capture_markers.py
   11 audio_ears/tests/test_catalog_errors.py
    4 audio_ears/tests/test_channel_residual.py

@@ -130,10 +130,6 @@ for entry in "$@"; do
   fi
   rc=$?
   cp "quality_results/${s}_summary.json" "$OUT/$tag-$MODE.json" 2>/dev/null || echo "$tag: no summary written (rc=$rc)" >> "$OUT/chain.log"
-  # What a suite recorded as its baseline (regression, when it finds none) comes back with `fetch`.
-  if [ -d quality_results/baselines ]; then
-    mkdir -p "$OUT/baselines-$s" && rsync -a quality_results/baselines/ "$OUT/baselines-$s/"
-  fi
   # Every suite starts from the committed results (on the laptop: git checkout -- quality_results).
   rsync -a --delete --exclude=/wav/ "$ROOT/quality_results.pristine/" quality_results/
   echo "$tag rc=$rc $(( $(date +%s) - t )) s | $(grep -a 'OVERALL' "$OUT/$tag-$MODE.log" | tail -1 | cut -c1-90) | $(grep -a 'Gate D' "$OUT/$tag-$MODE.log" | tail -1 | cut -c1-70) | $(grep -a 'UR22 stream' "$OUT/$tag-$MODE.log" | tail -1 | cut -c1-110)" >> "$OUT/chain.log"

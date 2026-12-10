@@ -6,6 +6,7 @@
 const granular_mod = @import("../../dsp/engines/granular.zig");
 const oscillator = @import("../../dsp/oscillator.zig");
 const param = @import("../param.zig");
+const voice = @import("../../dsp/voice.zig");
 const quality_mod = @import("../../dsp/quality.zig");
 const spectrum_mod = @import("../../dsp/utilities/spectrum.zig");
 const std = @import("std");
@@ -2169,6 +2170,199 @@ test "unison phase: in FIX two notes of a unison are alike to the sample, in RND
     try std.testing.expect(peak > 0.05);
     try std.testing.expectEqual(@as(f32, 0.0), fixed_diff);
     try std.testing.expect(random_diff > 0.1 * peak);
+}
+
+const UnisonImage = struct {
+    left: [IMAGE_BLOCKS * BLOCK_SIZE]f32,
+    right: [IMAGE_BLOCKS * BLOCK_SIZE]f32,
+};
+const IMAGE_BLOCKS = 60;
+const UnisonMode = enum { plain, ring, amplitude, synced, synced_table, noise };
+
+/// A held A3 on oscillator `osc` alone, a saw in a unison of `voices`, on the
+/// voice bus without the output stage. Under ring and amplitude modulation and
+/// hard sync oscillator 1 is the modulator or the master, at level 0.
+fn unison_image(osc: usize, voices: usize, mode: UnisonMode, spread: f64, pan: f64, out: *UnisonImage) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const set = struct {
+        fn one(e: *Engine, ids: [3]param.ParamID, k: usize, v: f64) void {
+            e.param_state.set_param(ids[k], v);
+        }
+    }.one;
+    for (0..3) |k| set(eng, .{ .osc1_level, .osc2_level, .osc3_level }, k, if (k == osc) 0.25 else 0.0);
+    set(eng, .{ .osc1_engine, .osc2_engine, .osc3_engine }, osc, @floatFromInt(@intFromEnum(@as(oscillator.WaveType, switch (mode) {
+        .synced_table => .triangle,
+        .noise => .noise,
+        else => .saw,
+    }))));
+    set(eng, .{ .osc1_pan, .osc2_pan, .osc3_pan }, osc, pan);
+    set(eng, .{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count }, osc, @floatFromInt(voices));
+    set(eng, .{ .osc1_uni_detune, .osc2_uni_detune, .osc3_uni_detune }, osc, 50.0);
+    set(eng, .{ .osc1_uni_spread, .osc2_uni_spread, .osc3_uni_spread }, osc, spread);
+    set(eng, .{ .osc1_uni_blend, .osc2_uni_blend, .osc3_uni_blend }, osc, 0.7);
+    set(eng, .{ .osc1_phase_mode, .osc2_phase_mode, .osc3_phase_mode }, osc, 2.0);
+    eng.param_state.set_param(.drift_amount, 0.0);
+    eng.param_state.set_param(.sub_level, 0.0);
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    switch (mode) {
+        .plain, .noise => {},
+        .ring, .amplitude => eng.param_state.set_param(if (osc == 1) .osc2_xmod_mode else .osc3_xmod_mode, if (mode == .ring) 2.0 else 3.0),
+        .synced, .synced_table => eng.param_state.set_param(if (osc == 1) .osc2_sync else .osc3_sync, 1.0),
+    }
+    if (mode == .ring or mode == .amplitude) eng.param_state.set_param(if (osc == 1) .osc2_xmod_amount else .osc3_xmod_amount, 1.0);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    eng.process(&l, &r, BLOCK_SIZE);
+    // FIX starts every oscillator at a phase of its own; here the three
+    // start alike (FREE takes the phases where they stand).
+    const pool = eng.voice_manager.pool;
+    for (&pool.hot, &pool.cold) |*hot, *cold| for (0..voice.CHUNK_SIZE) |k| {
+        hot.phase[k] = 0.25;
+        hot.osc2_phase[k] = 0.25;
+        hot.osc3_phase[k] = 0.25;
+        for (0..voice.MAX_UNISON) |u| {
+            const at = 0.25 + 0.37 * @as(f32, @floatFromInt(u));
+            cold.uni_phases1[k][u] = at - @floor(at);
+            cold.uni_phases2[k][u] = at - @floor(at);
+            cold.uni_phases3[k][u] = at - @floor(at);
+        }
+    };
+    eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+    for (0..IMAGE_BLOCKS) |b| {
+        test_support.render_bus(eng, &l, &r);
+        @memcpy(out.left[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
+        @memcpy(out.right[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &r);
+    }
+}
+
+test "unison: on oscillators 2 and 3 every voice has its own place and level, the sound is oscillator 1's to the sample" {
+    // They panned the mono sum of their voices by the sum of the voices'
+    // pans: no width at all (left and right the same signal), and up to
+    // 10.5 dB too loud.
+    const a = std.testing.allocator;
+    const first = try a.create(UnisonImage);
+    defer a.destroy(first);
+    const other = try a.create(UnisonImage);
+    defer a.destroy(other);
+    var all_held = true;
+    for ([_]usize{ 1, 2, 7, 8, 16 }) |voices| for ([_][2]f64{ .{ 0.0, 0.0 }, .{ 1.0, 0.0 }, .{ 1.0, 0.3 }, .{ 0.5, -0.6 } }) |at| {
+        try unison_image(0, voices, .plain, at[0], at[1], first);
+        for (1..3) |osc| {
+            try unison_image(osc, voices, .plain, at[0], at[1], other);
+            var peak: f32 = 0.0;
+            var worst: f32 = 0.0;
+            var power: [2]f64 = .{ 0.0, 0.0 };
+            for (first.left, first.right, other.left, other.right) |l1, r1, l2, r2| {
+                peak = @max(peak, @max(@abs(l1), @abs(r1)));
+                worst = @max(worst, @max(@abs(l1 - l2), @abs(r1 - r2)));
+                power[0] += @as(f64, l1) * l1 + @as(f64, r1) * r1;
+                power[1] += @as(f64, l2) * l2 + @as(f64, r2) * r2;
+            }
+            std.debug.print("\n    unison of {d}, spread {d:.1}, pan {d:.1}: oscillator {d} {d:.2} dB against oscillator 1, largest difference {d:.7} of a peak {d:.4}\n", .{ voices, at[0], at[1], osc + 1, 10.0 * std.math.log10(power[1] / power[0]), worst, peak });
+            // Heard in every run, as the kernel's test asks.
+            try std.testing.expect(peak > 0.01);
+            // 90 dB under it: below the noise of 16 bits.
+            all_held = all_held and worst < 3.16e-5 * peak;
+        }
+    };
+    try std.testing.expect(all_held);
+}
+
+test "unison: oscillators 2 and 3 stay wide under ring and amplitude modulation and hard sync, and in the middle without spread" {
+    const a = std.testing.allocator;
+    const take = try a.create(UnisonImage);
+    defer a.destroy(take);
+    var all_held = true;
+    for ([_]UnisonMode{ .plain, .ring, .amplitude, .synced, .synced_table }) |mode| for (1..3) |osc| for ([_]f64{ 0.0, 1.0 }) |spread| {
+        try unison_image(osc, 7, mode, spread, 0.0, take);
+        var mid: f64 = 0.0;
+        var side: f64 = 0.0;
+        for (take.left, take.right) |l, r| {
+            mid += @as(f64, l + r) * (l + r);
+            side += @as(f64, l - r) * (l - r);
+        }
+        std.debug.print("\n    unison of 7, {s}, oscillator {d}, spread {d:.1}: side {d:.6} of mid\n", .{ @tagName(mode), osc + 1, spread, @sqrt(side / mid) });
+        try std.testing.expect(mid > 1.0);
+        // Without spread one signal, but for rounding. With it two: 60 dB of
+        // difference at least, the voices of a synced unison all repeat with
+        // the master and differ only in what their own pitch makes of the
+        // period; one signal panned leaves rounding alone (140 dB).
+        all_held = all_held and if (spread == 0.0) @sqrt(side / mid) < 1e-5 else @sqrt(side / mid) > 1e-3;
+    };
+    try std.testing.expect(all_held);
+}
+
+test "unison: the count turned under a ring modulated note makes no step, at a low level either" {
+    // The product of two saws of one pitch has a mean, which a blocker takes
+    // out. One voice goes through it at full scale and is weighed after it, a
+    // unison goes through it weighed: with the state of the one left in the
+    // other, the mean of the one came out at full scale, however low the
+    // level. The sound after a turn begins somewhere between the two held
+    // ones, so it is no louder than both together.
+    const ids = [2]struct { level: param.ParamID, engine: param.ParamID, count: param.ParamID, spread: param.ParamID, pan: param.ParamID, mode: param.ParamID, amount: param.ParamID }{
+        .{ .level = .osc2_level, .engine = .osc2_engine, .count = .osc2_uni_count, .spread = .osc2_uni_spread, .pan = .osc2_pan, .mode = .osc2_xmod_mode, .amount = .osc2_xmod_amount },
+        .{ .level = .osc3_level, .engine = .osc3_engine, .count = .osc3_uni_count, .spread = .osc3_uni_spread, .pan = .osc3_pan, .mode = .osc3_xmod_mode, .amount = .osc3_xmod_amount },
+    };
+    var all_held = true;
+    for (ids, 2..) |id, number| for ([_]f64{ 0.02, 0.5 }) |level| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        for ([_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level, .sub_level, .drift_amount }) |other| eng.param_state.set_param(other, 0.0);
+        eng.param_state.set_param(.filter_bypass, 1.0);
+        eng.param_state.set_param(.osc1_engine, 1.0);
+        eng.param_state.set_param(id.engine, 1.0);
+        eng.param_state.set_param(id.level, level);
+        eng.param_state.set_param(id.pan, 0.4);
+        eng.param_state.set_param(id.spread, 1.0);
+        eng.param_state.set_param(id.mode, 2.0); // ring
+        eng.param_state.set_param(id.amount, 1.0);
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        for (0..4) |_| test_support.render_bus(eng, &l, &r);
+        eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+        // Held for over a second each, until the blocker has settled.
+        var turned = [_]f32{0.0} ** 5;
+        var held = [_]f32{0.0} ** 5;
+        for (&turned, &held, 0..) |*first, *last, part| {
+            eng.param_state.set_param(id.count, if (part % 2 == 1) 7.0 else 1.0);
+            for (0..400) |block| {
+                test_support.render_bus(eng, &l, &r);
+                const peak = if (block < 100) first else if (block >= 300) last else continue;
+                for (l, r) |a, b| peak.* = @max(peak.*, @max(@abs(a), @abs(b)));
+            }
+        }
+        for (1..turned.len) |part| {
+            std.debug.print("\n    oscillator {d} at {d:.2}, {s}: peak {d:.5} after the turn, held {d:.5} before and {d:.5} after\n", .{ number, level, if (part % 2 == 1) "one to seven" else "seven to one", turned[part], held[part - 1], held[part] });
+            try std.testing.expect(held[part] > 0.0005);
+            all_held = all_held and turned[part] <= held[part - 1] + held[part];
+        }
+    };
+    try std.testing.expect(all_held);
+}
+
+test "unison: noise has no pitch to detune, on every oscillator it plays once, whatever the count says" {
+    const a = std.testing.allocator;
+    const one = try a.create(UnisonImage);
+    defer a.destroy(one);
+    const eight = try a.create(UnisonImage);
+    defer a.destroy(eight);
+    for (0..3) |osc| for ([_]f64{ 0.0, 0.4 }) |pan| {
+        try unison_image(osc, 1, .noise, 1.0, pan, one);
+        try unison_image(osc, 8, .noise, 1.0, pan, eight);
+        var peak: f32 = 0.0;
+        var worst: f32 = 0.0;
+        for (one.left, one.right, eight.left, eight.right) |l1, r1, l8, r8| {
+            peak = @max(peak, @max(@abs(l8), @abs(r8)));
+            worst = @max(worst, @max(@abs(l1 - l8), @abs(r1 - r8)));
+        }
+        std.debug.print("\n    noise, unison of 8, oscillator {d}, pan {d:.1}: peak {d:.4}, largest difference to one voice {d:.7}\n", .{ osc + 1, pan, peak, worst });
+        try std.testing.expect(peak > 0.01);
+        // With a unison the mix pans every oscillator, without one it is
+        // mono: the same factors in another order, up to four roundings of
+        // half a step on each of the two ways.
+        try std.testing.expect(worst <= 4.0 * std.math.floatEps(f32) * peak);
+    };
 }
 
 test "panorama: oscillator 2 or 3 alone, and all three, at pan 0 are in the middle, left and right alike (#122)" {
