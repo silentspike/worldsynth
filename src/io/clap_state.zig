@@ -73,6 +73,9 @@ const exact_param_ids = [_]param.ParamID{
     // The plugin's output stage (#526): the host user's choice, kept with
     // the project. A state without it loads it off.
     .output_stage,
+    // The host's Quality. A state without it loads the first tier here, and
+    // its whole state, if it has one, the tier it was saved with.
+    .quality_tier,
 };
 const exact_param_store_layer: usize = 3;
 const exact_param_magic: u8 = 0xEE;
@@ -932,7 +935,7 @@ test "AC-2: save/load roundtrip preserves all params" {
     engine.param_state.set_param(.env_sustain, 0.5);
     engine.param_state.set_param(.env_release, 0.8);
     engine.param_state.set_param(.master_volume, 0.75);
-    engine.param_state.set_param(.quality_mode, 2.0);
+    engine.param_state.set_param(.quality_tier, 2.0);
 
     // Save state
     var out_stream_ctx = MockOutputStream{};
@@ -984,7 +987,7 @@ test "AC-2: save/load roundtrip preserves all params" {
     try std.testing.expectEqual(@as(f64, 0.5), snap.values[@intFromEnum(param.ParamID.env_sustain)]);
     try std.testing.expectEqual(@as(f64, 0.8), snap.values[@intFromEnum(param.ParamID.env_release)]);
     try std.testing.expectEqual(@as(f64, 0.75), snap.values[@intFromEnum(param.ParamID.master_volume)]);
-    try std.testing.expectEqual(@as(f64, 2.0), snap.values[@intFromEnum(param.ParamID.quality_mode)]);
+    try std.testing.expectEqual(@as(f64, 2.0), snap.values[@intFromEnum(param.ParamID.quality_tier)]);
 }
 
 test "the filter bypass is part of the saved state" {

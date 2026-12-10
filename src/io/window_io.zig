@@ -106,7 +106,7 @@ pub const WindowIo = struct {
     /// [window thread] A gesture of the window for the parameter `id` of
     /// `layer`; one the host does not know (not exported) has no gesture.
     pub fn gesture(self: *WindowIo, layer: u8, id: u16, begin: bool) bool {
-        const number = param.number_of(layer, @enumFromInt(id));
+        const number = param.host_number_of(layer, @enumFromInt(id));
         if (clap_params.index_of(number) == null) return false;
         return self.gestures.put(.{ .number = number, .begin = begin });
     }

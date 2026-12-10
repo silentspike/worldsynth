@@ -1245,7 +1245,8 @@ pub const WsApp = struct {
 
         // id can be numeric (from UI bridge) or string name (from CLI)
         if (cmd.id_str) |name| {
-            const param_id = lookupParamId(name) orelse return writeError(buf, "unknown param name");
+            const found = lookupParamId(name) orelse return writeError(buf, "unknown param name");
+            const param_id = (param_mod.numbered(@intFromEnum(found)) orelse return writeError(buf, "unknown param name")).id;
             return self.setParamOf(0, self.param_state, param_id, val, buf, from);
         }
 
@@ -2946,11 +2947,12 @@ test "set_param: whatever number a client sends, every parameter stays within it
     var buf: [RESP_BUF_SIZE]u8 = undefined;
     var line: [96]u8 = undefined;
     const client: u32 = 0;
-    for (std.enums.values(param_mod.ParamID)) |id| {
+    for (std.enums.values(param_mod.ParamID)) |number| {
+        const id = param_mod.numbered(@intFromEnum(number)).?.id; // the quality has two numbers
         const s = param_mod.spec(id);
         for ([_]struct { text: []const u8, want: f64 }{ .{ .text = "1e999", .want = s.max }, .{ .text = "-1e999", .want = s.min }, .{ .text = "1e30", .want = s.max }, .{ .text = "-1e30", .want = s.min } }) |sent| {
             const before = state.latest_value(@intFromEnum(id));
-            const cmd = try std.fmt.bufPrint(&line, "{{\"cmd\":\"set_param\",\"id\":{d},\"val\":{s}}}", .{ @intFromEnum(id), sent.text });
+            const cmd = try std.fmt.bufPrint(&line, "{{\"cmd\":\"set_param\",\"id\":{d},\"val\":{s}}}", .{ @intFromEnum(number), sent.text });
             const len = app.processCommandFrom(&client, cmd, &buf);
             const taken = std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null;
             const now = state.read_snapshot().values[@intFromEnum(id)];
