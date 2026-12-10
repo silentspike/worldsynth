@@ -798,6 +798,36 @@ test "handle_event NOTE_ON activates voice" {
     try std.testing.expectEqual(@as(u32, 1), engine.voice_manager.active_count());
 }
 
+test "handle_event PARAM_VALUE: whatever a host sends, every parameter stays within its range" {
+    const engine = try Engine.create(std.testing.allocator, 44100.0);
+    defer engine.destroy(std.testing.allocator);
+    const inf = std.math.inf(f64);
+    for (std.enums.values(param.ParamID)) |id| {
+        const s = param.spec(id);
+        const number: u32 = @intFromEnum(id);
+        const held = &engine.part_at(0).params_local.values[number];
+        // What is no number changes nothing, nor does a choice there is not.
+        const before = held.*;
+        for ([_][2]f64{ .{ inf, s.max }, .{ std.math.nan(f64), s.max }, .{ -inf, s.min }, .{ std.math.nan(f64), s.min }, .{ 1e30, s.max }, .{ -1e30, s.min } }) |sent| {
+            var event = make_param_event(0, number, sent[0]);
+            handle_event(engine, &event.header);
+            try std.testing.expectEqual(if (param.is_choice(id)) before else sent[1], held.*);
+        }
+    }
+    // A choice, an amount and a switch, each from a value of its own.
+    for ([_]struct { id: param.ParamID, from: f64, ask: f64, want: f64 }{
+        .{ .id = .layer_output, .from = 3.0, .ask = 99.0, .want = 3.0 },
+        .{ .id = .osc1_uni_count, .from = 5.0, .ask = 99.0, .want = 16.0 },
+        .{ .id = .layer_on, .from = 0.0, .ask = 127.0, .want = 1.0 },
+    }) |case| {
+        for ([_]f64{ case.from, case.ask }) |value| {
+            var event = make_param_event(0, @intFromEnum(case.id), value);
+            handle_event(engine, &event.header);
+        }
+        try std.testing.expectEqual(case.want, engine.part_at(0).params_local.values[@intFromEnum(case.id)]);
+    }
+}
+
 test "handle_event NOTE_OFF releases voice" {
     const engine = try Engine.create(std.testing.allocator, 44100.0);
     defer engine.destroy(std.testing.allocator);
@@ -1265,39 +1295,44 @@ test "the UI writes back the value the host's waiting event replaced: the UI's w
     try std.testing.expectEqual(@as(f64, 1800.0), engine.param_state.read_snapshot().values[cutoff_id]);
 }
 
+/// A value of its own for event `i`, within the range of parameter `id`.
+fn own_value(id: usize, i: usize) f64 {
+    return param.within_range(id, @as(f64, @floatFromInt(i + 1)) / 1024.0).?;
+}
+
 test "parameter events of the audio thread are not lost while the lock stays busy and another thread writes (#537)" {
     const engine = try Engine.create(std.testing.allocator, 44100.0);
     defer engine.destroy(std.testing.allocator);
     var out_l: [BLOCK_SIZE]f32 = undefined;
     var out_r: [BLOCK_SIZE]f32 = undefined;
     engine.process(&out_l, &out_r, BLOCK_SIZE);
-    const base: u16 = 300; // LFO steps: plain storage
+    const base: u16 = 300;
     // The UI thread holds the lock through more events than the old queue held.
     engine.param_state.mutex.lock();
-    for (0..300) |i| engine.set_param_rt(base + @as(u16, @intCast(i)), @floatFromInt(i + 1));
+    for (0..300) |i| engine.set_param_rt(base + @as(u16, @intCast(i)), own_value(base + i, i));
     engine.publish_params();
     engine.param_state.mutex.unlock();
     // The UI writes something else; the audio thread takes the new state.
     engine.param_state.set_param(.filter_resonance, 0.6);
     engine.process(&out_l, &out_r, BLOCK_SIZE);
-    for (0..300) |i| try std.testing.expectEqual(@as(f64, @floatFromInt(i + 1)), engine.part_at(0).params_local.values[base + i]);
+    for (0..300) |i| try std.testing.expectEqual(own_value(base + i, i), engine.part_at(0).params_local.values[base + i]);
     engine.publish_params();
     const snap = engine.param_state.read_snapshot();
-    for (0..300) |i| try std.testing.expectEqual(@as(f64, @floatFromInt(i + 1)), snap.values[base + i]);
+    for (0..300) |i| try std.testing.expectEqual(own_value(base + i, i), snap.values[base + i]);
     try std.testing.expectEqual(@as(f64, 0.6), snap.values[@intFromEnum(param.ParamID.filter_resonance)]);
 }
 
 test "more parameter events than the queue holds keep their newest values" {
     const engine = try Engine.create(std.testing.allocator, 44100.0);
     defer engine.destroy(std.testing.allocator);
-    const base: u16 = 300; // LFO steps: plain storage
+    const base: u16 = 300;
     for (0..168) |i| {
-        engine.set_param_rt(base + @as(u16, @intCast(i % 200)), @floatFromInt(i));
+        engine.set_param_rt(base + @as(u16, @intCast(i % 200)), own_value(base + i, i));
     }
     engine.publish_params();
     const snap = engine.param_state.read_snapshot();
     for (0..168) |i| {
-        try std.testing.expectEqual(@as(f64, @floatFromInt(i)), snap.values[base + i]);
+        try std.testing.expectEqual(own_value(base + i, i), snap.values[base + i]);
     }
 }
 

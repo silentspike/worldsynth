@@ -1126,19 +1126,18 @@ test "fx_order: the effects stand where the parameter puts them" {
     try std.testing.expectEqual(FX_DELAY_FIRST, eng.part_at(0).fx_order);
     try std.testing.expectEqual(FxSwitch.none, eng.part_at(0).fx_switch);
 
-    // What is no number of an order is the order that was fixed, and so is
-    // the 0 of a preset from before the order could be set.
-    eng.param_state.set_param(.fx_order, 50000.0);
-    eng.process(&out_l, &out_r, BLOCK_SIZE);
-    try std.testing.expectEqual(FX_ORDER_DEFAULT, eng.part_at(0).fx_order);
+    // A number over the last order is none and changes nothing, nor does
+    // what is no number; the 0 of a preset from before the order could be
+    // set is the order that was fixed.
     set_fx_order(eng, turned);
     eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(turned, eng.part_at(0).fx_order);
     eng.param_state.set_param(.fx_order, std.math.nan(f64));
     eng.process(&out_l, &out_r, BLOCK_SIZE);
-    try std.testing.expectEqual(FX_ORDER_DEFAULT, eng.part_at(0).fx_order);
-    set_fx_order(eng, turned);
+    try std.testing.expectEqual(turned, eng.part_at(0).fx_order);
+    eng.param_state.set_param(.fx_order, 50000.0);
     eng.process(&out_l, &out_r, BLOCK_SIZE);
+    try std.testing.expectEqual(turned, eng.part_at(0).fx_order);
     eng.param_state.set_param(.fx_order, 0.0);
     eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(FX_ORDER_DEFAULT, eng.part_at(0).fx_order);
