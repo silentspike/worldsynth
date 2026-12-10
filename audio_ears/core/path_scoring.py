@@ -317,7 +317,7 @@ def merge_path_results(base_results: list[dict], ui_results: list[dict]) -> list
 UI_PASS_SCORE = 9.0
 
 
-def ui_path_summary(results: list[dict]) -> dict | None:
+def ui_path_summary(results: list[dict], why_unmeasured=lambda result: None) -> dict | None:
     """What the pass through the UI found, for the closing lines of a run.
 
     A run with the UI plays every suite twice, on the engine alone and
@@ -325,11 +325,17 @@ def ui_path_summary(results: list[dict]) -> dict | None:
     that failed through the UI left the run green (`1-ADSR` of `lfo_env`
     did, for as long as the run was read by that line). None when no test
     went through the UI.
+
+    `why_unmeasured`: says of a result why it is none (UiLedger), because it
+    had no good recording. It has a score all the same, of the spoilt
+    recording: it counts neither as passed nor as failed.
     """
     through = [r for r in results
                if isinstance(r, dict) and not r.get("informational") and r.get("ui_score") is not None]
     if not through:
         return None
+    void = [str(r.get("name")) for r in through if why_unmeasured(r) is not None]
+    through = [r for r in through if why_unmeasured(r) is None]
 
     def passed(result: dict) -> bool:
         # The suites that score the UI themselves (filters, oscillators) give a score and no verdict.
@@ -344,6 +350,7 @@ def ui_path_summary(results: list[dict]) -> dict | None:
         "points": float(sum(float(r["ui_score"]) for r in through)),
         "max": 10 * len(through),
         "failed": [{"name": r.get("name"), "score": r.get("ui_score"), "detail": r.get("ui_detail", "")} for r in failed],
+        "unmeasured": void,
     }
 
 
@@ -354,6 +361,8 @@ def ui_path_line(summary: dict) -> str:
         names = ", ".join(f"{f['name']} ({f['score']})" for f in summary["failed"][:8])
         more = len(summary["failed"]) - 8
         line += f"; failed: {names}" + (f" and {more} more" if more > 0 else "")
+    if summary.get("unmeasured"):
+        line += f"; not measured: {len(summary['unmeasured'])}"
     return line
 
 
