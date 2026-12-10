@@ -1482,7 +1482,7 @@ test "one key held on two channels stays held for mono, the chord and the arpegg
         .{ .id = .voice_mode, .value = 1.0 },
         .{ .id = .chord_on, .value = 1.0 },
         .{ .id = .arp_on, .value = 1.0 },
-    }) |way| {
+    }) |way| for ([_][2]Address{ .{ two, one }, .{ one, two } }) |let_go| {
         const synth = try create_test_synth();
         defer destroy_test_synth(synth);
         const engine = synth.engine.?;
@@ -1494,7 +1494,7 @@ test "one key held on two channels stays held for mono, the chord and the arpegg
         for (0..3) |_| run_notes(synth, &ctx, &.{});
         run_notes(synth, &ctx, &.{ host_note(0, CLAP_EVENT_NOTE_ON, one), host_note(3, CLAP_EVENT_NOTE_ON, two) });
         for (0..10) |_| run_notes(synth, &ctx, &.{});
-        run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, two)});
+        run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, let_go[0])});
         // Two seconds: the arpeggiator plays more than one step of it.
         var sounded: usize = 0;
         for (0..690) |b| {
@@ -1502,8 +1502,32 @@ test "one key held on two channels stays held for mono, the chord and the arpegg
             if (b >= 345 and engine.voice_manager.active_count() > 0) sounded += 1;
         }
         try std.testing.expect(sounded > 50);
-        run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, one)});
+        run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, let_go[1])});
         for (0..690) |_| run_notes(synth, &ctx, &.{});
+        try std.testing.expectEqual(@as(u32, 0), engine.voice_manager.active_count());
+    };
+}
+
+test "a host that plays everything on one channel piles no voices up: a key struck again without a note-off is the same note" {
+    // With an id of its own for each, with one id for all, and with none.
+    for ([_][3]i32{ .{ 1, 2, 3 }, .{ 7, 7, 7 }, .{ -1, -1, -1 } }) |ids| {
+        const synth = try create_test_synth();
+        defer destroy_test_synth(synth);
+        const engine = synth.engine.?;
+        engine.param_state.set_param(.env_release, 0.01);
+        var ctx: ProcessTestCtx = .{};
+        ctx.init(null);
+        for (0..3) |_| run_notes(synth, &ctx, &.{});
+        for (ids) |id| {
+            run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_ON, .{ .key = 60, .channel = 0, .note_id = id })});
+            for (0..40) |_| run_notes(synth, &ctx, &.{});
+            const got = try state_of(engine, 60);
+            try std.testing.expectEqual(@as(u32, 1), got.held);
+            try std.testing.expectEqual(@as(u32, 1), got.voices);
+        }
+        // The last one's note-off ends it.
+        run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, .{ .key = 60, .channel = 0, .note_id = ids[2] })});
+        for (0..40) |_| run_notes(synth, &ctx, &.{});
         try std.testing.expectEqual(@as(u32, 0), engine.voice_manager.active_count());
     }
 }
