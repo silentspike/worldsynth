@@ -356,6 +356,34 @@ test "wp-191: formant engine value reaches runtime oscillator path" {
     try std.testing.expect(try distance_to_nearest_subtractive(@floatFromInt(param.OSC_ENGINE_FORMANT), &again) > 0.3);
 }
 
+test "formant: a vibrato leaves the formant oscillator as loud as it is without one" {
+    const frames = BLOCK_SIZE * 400;
+    const out = try std.testing.allocator.alloc(f32, frames);
+    defer std.testing.allocator.free(out);
+    const right = try std.testing.allocator.alloc(f32, frames);
+    defer std.testing.allocator.free(right);
+    var level: [2]f64 = undefined;
+    for (&level, [_]f64{ 0.0, 0.1 }) |*l, depth| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        configure_osc1_engine_only(eng, @floatFromInt(param.OSC_ENGINE_FORMANT));
+        // LFO 1 to the pitch, 20 cents either way: no formant is reached or
+        // left by that, the sound is the same one.
+        eng.param_state.set_param(.lfo_rate, 5.0);
+        eng.param_state.set_param(.lfo_depth, 1.0);
+        eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE), 0.0);
+        eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 1), 2.0);
+        eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), depth);
+        eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+        test_support.render_bus(eng, out, right);
+        l.* = 20.0 * std.math.log10(test_support.rms_of(out[BLOCK_SIZE * 40 ..]));
+    }
+    std.debug.print("\n[formant] C3 at {d:.2} dBFS, under a vibrato {d:.2} dBFS\n", .{ level[0], level[1] });
+    try std.testing.expect(level[0] > -60.0);
+    // Each is within 0.5 dB of the saw's loudness (formant_engine.zig).
+    try std.testing.expect(@abs(level[1] - level[0]) < 1.0);
+}
+
 test "wp-191: neural and genetic do not fall through to VA signal" {
     const neural = try create_test_engine();
     defer destroy_test_engine(neural);
@@ -2365,4 +2393,106 @@ test "sample engine: a saved state carries its files, and a new engine loading i
     defer destroy_test_engine(third);
     third.load_sample_paths(&paths);
     try std.testing.expect(third.part_at(1).samples[2].current.load(.seq_cst) == null);
+}
+
+/// What a white pluck (color 0) measured before there was a color, in the test below,
+/// LUFS at the loudest 400 ms of keys 36, 48 and 60 and of the grip. Color 0 is that burst; it may
+/// not be quieter.
+const PHYS_WHITE_MAIN_LUFS = [4]f64{ -34.253490, -36.166184, -37.730448, -24.954385 };
+
+test "physical under the init sound's filter: at its default color (1/k) one note at master 0.7 louder than -30 LUFS at C2, C3 and C4, white no quieter than before; the full grip at 127 under -1 dBTP at both (WP-530)" {
+    // As the preset bank's offline check measures it: the init
+    // sound (every value at its default, the lowpass at 1 kHz) with the
+    // Physical engine, the master at 0.7; one held note at velocity 100,
+    // its loudest 400 ms; eight keys at 127, their true peak. A white
+    // pluck stood at -36.1 LUFS at C3, the saw at -21.6.
+    const loudness = @import("../../presets/loudness.zig");
+    const alloc = std.testing.allocator;
+    const frames = BLOCK_SIZE * 400;
+    const left = try alloc.alloc(f32, frames);
+    defer alloc.free(left);
+    const right = try alloc.alloc(f32, frames);
+    defer alloc.free(right);
+    const render = struct {
+        fn f(eng: *Engine, l: []f32, r: []f32) void {
+            var at: usize = 0;
+            while (at < l.len) : (at += BLOCK_SIZE) eng.process(l[at..][0..BLOCK_SIZE], r[at..][0..BLOCK_SIZE], BLOCK_SIZE);
+        }
+    }.f;
+    for ([_]f64{ 1.0, 0.0 }) |color| {
+        var lufs: [4]f64 = undefined;
+        for ([_]u8{ 36, 48, 60 }, 0..) |key, k| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_PHYSICAL));
+            eng.param_state.set_param(.master_volume, 0.7);
+            eng.param_state.set_param(.phys_excite_color, color);
+            eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+            render(eng, left, right);
+            const m = try loudness.measure(alloc, left, right, eng.sample_rate);
+            std.debug.print("\n[WP-530] physical, color {d:.0}, key {d} at 100, master 0.7: {d:.3} LUFS at its loudest 400 ms, {d:.2} dBTP\n", .{ color, key, m.momentary_max, m.true_peak });
+            lufs[k] = m.momentary_max;
+        }
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_PHYSICAL));
+        eng.param_state.set_param(.master_volume, 0.7);
+        eng.param_state.set_param(.phys_excite_color, color);
+        for ([_]u8{ 48, 52, 55, 60, 64, 67, 72, 76 }) |key| eng.handle_midi_event(&[_]u8{ 0x90, key, 127 });
+        render(eng, left, right);
+        const grip = try loudness.measure(alloc, left, right, eng.sample_rate);
+        lufs[3] = grip.momentary_max;
+        std.debug.print("[WP-530] physical, color {d:.0}, eight keys at 127, master 0.7: {d:.3} LUFS, {d:.2} dBTP\n", .{ color, grip.momentary_max, grip.true_peak });
+        try std.testing.expect(grip.true_peak < -1.0);
+        if (color == 1.0) {
+            for (lufs) |l| try std.testing.expect(l > -30.0);
+        } else {
+            for (lufs, PHYS_WHITE_MAIN_LUFS) |now, then| try std.testing.expect(now >= then - 0.005);
+        }
+    }
+}
+
+/// The hash of the test below before there was a color.
+const PHYS_OLD_PRESET_MAIN_HASH: u64 = 0x14f65b4de49845db;
+
+test "physical: a preset from before the pluck's color plays its white burst, bit for bit; the color of now plays another (WP-530)" {
+    // A file of the bank's format as builds before phys_excite_color wrote
+    // it (presets/factory/init/init-physical.wsp: its values that are not
+    // the default, the master at 0.7): it names no color.
+    const format = @import("../../presets/format.zig");
+    const old =
+        \\{"worldsynth_preset": 2, "meta": {"name": "Init Physical", "category": "init"},
+        \\ "layers": [{"params": {"osc1_engine": 10, "master_volume": 0.7}}]}
+    ;
+    const now =
+        \\{"worldsynth_preset": 2, "meta": {"name": "Init Physical", "category": "init"},
+        \\ "layers": [{"params": {"osc1_engine": 10, "master_volume": 0.7, "phys_excite_color": 1}}]}
+    ;
+    var hashes: [2]u64 = undefined;
+    for ([_][]const u8{ old, now }, 0..) |text, t| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        var report = format.Report{};
+        const doc = try format.parse(std.testing.allocator, text, &report);
+        defer doc.deinit();
+        format.apply(doc, eng.layer_states(), eng.layer_scene_managers());
+        var hash = std.hash.Wyhash.init(0);
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        var peak: f32 = 0.0;
+        for (0..400) |b| {
+            if (b == 0) eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+            if (b == 200) eng.handle_midi_event(&[_]u8{ 0x80, 48, 0 });
+            if (b == 220) eng.handle_midi_event(&[_]u8{ 0x90, 55, 127 });
+            eng.process(&l, &r, BLOCK_SIZE);
+            hash.update(std.mem.sliceAsBytes(&l));
+            hash.update(std.mem.sliceAsBytes(&r));
+            for (l) |v| peak = @max(peak, @abs(v));
+        }
+        hashes[t] = hash.final();
+        std.debug.print("\n[WP-530] physical preset {s}: 400 blocks, hash 0x{x:0>16}, peak {d:.4}\n", .{ if (t == 0) "without a color" else "at color 1", hashes[t], peak });
+        try std.testing.expect(peak > 0.01);
+    }
+    try std.testing.expectEqual(PHYS_OLD_PRESET_MAIN_HASH, hashes[0]);
+    try std.testing.expect(hashes[1] != hashes[0]);
 }

@@ -1034,9 +1034,9 @@ fn engine_with_three_effects() !*Engine {
 
 /// Distortion, formant, delay (the order that was fixed); the formant in
 /// front of the distortion; the formant behind the delay.
-const FX_FORMANT_FIRST = [FX_COUNT]FxKind{ .formant, .distortion, .phaser, .chorus, .delay, .reverb, .width };
-const FX_FORMANT_LAST = [FX_COUNT]FxKind{ .distortion, .phaser, .chorus, .delay, .reverb, .width, .formant };
-const FX_DELAY_FIRST = [FX_COUNT]FxKind{ .delay, .formant, .phaser, .chorus, .distortion, .reverb, .width };
+const FX_FORMANT_FIRST = [FX_COUNT]FxKind{ .vocoder, .formant, .distortion, .phaser, .chorus, .delay, .reverb, .width };
+const FX_FORMANT_LAST = [FX_COUNT]FxKind{ .vocoder, .distortion, .phaser, .chorus, .delay, .reverb, .width, .formant };
+const FX_DELAY_FIRST = [FX_COUNT]FxKind{ .vocoder, .delay, .formant, .phaser, .chorus, .distortion, .reverb, .width };
 
 /// The sharpest bend of a wave from sample to sample: what a click is made of.
 fn sharpest_bend(samples: []const f32) f32 {
@@ -1063,8 +1063,8 @@ fn settled_in(order: [FX_COUNT]FxKind) !Settled {
 
 test "fx_order: every number is an order, every order has its number, and what is no number is the order that was fixed" {
     try std.testing.expectEqual(FX_ORDER_DEFAULT, fx_order_of(0));
-    try std.testing.expectEqual([FX_COUNT]FxKind{ .distortion, .formant, .phaser, .chorus, .delay, .width, .reverb }, fx_order_of(1));
-    try std.testing.expectEqual([FX_COUNT]FxKind{ .width, .reverb, .delay, .chorus, .phaser, .formant, .distortion }, fx_order_of(FX_ORDERS - 1));
+    try std.testing.expectEqual([FX_COUNT]FxKind{ .vocoder, .distortion, .formant, .phaser, .chorus, .delay, .width, .reverb }, fx_order_of(1));
+    try std.testing.expectEqual([FX_COUNT]FxKind{ .width, .reverb, .delay, .chorus, .phaser, .formant, .distortion, .vocoder }, fx_order_of(FX_ORDERS - 1));
     for (0..FX_ORDERS) |index| {
         const order = fx_order_of(index);
         var seen = [_]bool{false} ** FX_COUNT;
@@ -1074,12 +1074,12 @@ test "fx_order: every number is an order, every order has its number, and what i
         }
         try std.testing.expectEqual(index, fx_order_index(order));
     }
-    const no_order = [_]f64{ std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64), -1.0, -0.5, 5039.5, 5040.0, 1e30 };
+    const no_order = [_]f64{ std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64), -1.0, -0.5, 40319.5, 40320.0, 1e30 };
     for (no_order) |number| try std.testing.expectEqual(FX_ORDER_DEFAULT, Engine.fx_order_asked(number));
     // A number between two orders is the nearer one.
     try std.testing.expectEqual(FX_ORDER_DEFAULT, Engine.fx_order_asked(-0.4));
     try std.testing.expectEqual(fx_order_of(1), Engine.fx_order_asked(1.4));
-    try std.testing.expectEqual(fx_order_of(FX_ORDERS - 1), Engine.fx_order_asked(5039.4));
+    try std.testing.expectEqual(fx_order_of(FX_ORDERS - 1), Engine.fx_order_asked(40319.4));
 }
 
 test "fx_order: the effects stand where the parameter puts them" {
@@ -1090,7 +1090,7 @@ test "fx_order: the effects stand where the parameter puts them" {
     // The reverb first, from the first block on, in an engine nobody
     // prepared: delay and reverb are made before the chain runs, not by the
     // delay when its turn comes.
-    const turned = [FX_COUNT]FxKind{ .reverb, .delay, .width, .distortion, .chorus, .phaser, .formant };
+    const turned = [FX_COUNT]FxKind{ .vocoder, .reverb, .delay, .width, .distortion, .chorus, .phaser, .formant };
     set_fx_order(eng, turned);
     eng.param_state.set_param(.fx_reverb_mix, 0.3);
     eng.handle_midi_event(&[_]u8{ 0x90, 69, 100 });
@@ -1128,7 +1128,7 @@ test "fx_order: the effects stand where the parameter puts them" {
 
     // What is no number of an order is the order that was fixed, and so is
     // the 0 of a preset from before the order could be set.
-    eng.param_state.set_param(.fx_order, 7000.0);
+    eng.param_state.set_param(.fx_order, 50000.0);
     eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(FX_ORDER_DEFAULT, eng.part_at(0).fx_order);
     set_fx_order(eng, turned);
@@ -1153,7 +1153,7 @@ test "fx_order: the distortion in front of the reverb is another sound than behi
     defer std.testing.allocator.free(right);
     const orders = [3][FX_COUNT]FxKind{
         FX_ORDER_DEFAULT, // distortion ... reverb
-        .{ .reverb, .formant, .phaser, .chorus, .delay, .distortion, .width },
+        .{ .vocoder, .reverb, .formant, .phaser, .chorus, .delay, .distortion, .width },
         FX_ORDER_DEFAULT,
     };
     for (orders, renders) |order, render| {
@@ -1243,10 +1243,10 @@ test "fx_order: with no effect in the signal, or with only one, the order change
     room.param_state.set_param(.fx_reverb_mix, 0.5);
     room.handle_midi_event(&[_]u8{ 0x90, 69, 127 });
     render_bus(room, renders[0], right);
-    set_fx_order(room, .{ .distortion, .formant, .chorus, .phaser, .delay, .reverb, .width });
+    set_fx_order(room, .{ .vocoder, .distortion, .formant, .chorus, .phaser, .delay, .reverb, .width });
     var bus: OutputBuses = .{};
     room.process_multi(&bus, BLOCK_SIZE);
-    try std.testing.expectEqual(FxKind.chorus, room.part_at(0).fx_order[2]);
+    try std.testing.expectEqual(FxKind.chorus, room.part_at(0).fx_order[3]);
     try std.testing.expectEqual(FxSwitch.none, room.part_at(0).fx_switch);
 }
 
@@ -1258,7 +1258,7 @@ test "fx_order: a distortion behind the reverb goes on shaping what the room hol
     eng.param_state.set_param(.fx_reverb_mix, 0.5);
     eng.param_state.set_param(.fx_reverb_decay, 0.3);
     eng.param_state.set_param(.env_release, 0.005);
-    set_fx_order(eng, .{ .reverb, .formant, .phaser, .chorus, .delay, .distortion, .width });
+    set_fx_order(eng, .{ .vocoder, .reverb, .formant, .phaser, .chorus, .delay, .distortion, .width });
     eng.handle_midi_event(&[_]u8{ 0x90, 69, 127 });
     var bus: OutputBuses = .{};
     for (0..64) |_| eng.process_multi(&bus, BLOCK_SIZE);
@@ -1467,4 +1467,1015 @@ test "fx_order: a distortion behind an effect rests when nothing reaches it" {
     }
     std.debug.print("\n[WP-497] formant in front of the distortion, the note ends: the distortion rests {d} blocks ({d:.0} ms) later\n", .{ blocks, @as(f64, @floatFromInt(blocks * BLOCK_SIZE)) / 44.1 });
     try std.testing.expect(!eng.part_at(0).formant_resting);
+}
+test "fx order: every order written over seven effects is the same over eight, the vocoder first (WP-451)" {
+    // Over seven: distortion 0 .. width 6, counted as a dictionary would.
+    var left7: [7]u8 = undefined;
+    for (0..5040) |index| {
+        for (&left7, 0..) |*v, i| v.* = @intCast(i);
+        var rest = index;
+        var orders: usize = 5040;
+        var old: [7]u8 = undefined;
+        for (0..7) |place| {
+            orders /= 7 - place;
+            const pick = rest / orders;
+            rest %= orders;
+            old[place] = left7[pick];
+            for (pick..6 - place) |i| left7[i] = left7[i + 1];
+        }
+        const now = engine_zig.fx_order_of(index);
+        try std.testing.expectEqual(engine_zig.FxKind.vocoder, now[0]);
+        for (old, now[1..]) |o, n| try std.testing.expectEqual(@as(u8, o + 1), @intFromEnum(n));
+        try std.testing.expectEqual(index, engine_zig.fx_order_index(now));
+    }
+}
+
+test "vocoder: at a mix of zero the layer's sound passes untouched; with a modulator and a mix of 1 it is the vocoded sound, and without one it falls silent" {
+    // One engine that never heard of the vocoder, one with all its controls
+    // turned, a modulator coming in and the mix at zero.
+    const plain = try create_test_engine();
+    defer destroy_test_engine(plain);
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    for ([_]*Engine{ plain, eng }) |e| {
+        e.param_state.set_param(.osc1_engine, 1.0);
+        e.param_state.set_param(.env_sustain, 1.0);
+    }
+    eng.param_state.set_param(.fx_vocoder_mix, 0.0);
+    eng.param_state.set_param(.fx_vocoder_mode, 1.0);
+    eng.param_state.set_param(.fx_vocoder_bands, 40.0);
+    eng.param_state.set_param(.fx_vocoder_formant, 5.0);
+    eng.param_state.set_param(.fx_vocoder_sibilance, 0.0);
+    var src: VocoderSource = .{};
+    var unused: [2][BLOCK_SIZE]f32 = undefined;
+    var m: [BLOCK_SIZE]f32 = undefined;
+    const blocks = 128;
+    var dry: [blocks * BLOCK_SIZE]f32 = undefined;
+    var out: [blocks * BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    for ([_]*Engine{ plain, eng }) |e| e.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+    for (0..blocks) |b| {
+        src.next(&unused[0], &unused[1], &m);
+        eng.set_live_input(&m, null);
+        plain.process(dry[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &r, BLOCK_SIZE);
+        eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &r, BLOCK_SIZE);
+    }
+    const dry_rms = vocoder_rms(dry[dry.len / 2 ..]);
+    try std.testing.expect(dry_rms > 0.01);
+    try std.testing.expectEqualSlices(f32, &dry, &out);
+
+    // The mix up, the modulator still there: heard, and another sound.
+    eng.param_state.set_param(.fx_vocoder_mix, 1.0);
+    for (0..2) |_| for (0..blocks) |b| {
+        src.next(&unused[0], &unused[1], &m);
+        eng.set_live_input(&m, null);
+        plain.process(dry[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &r, BLOCK_SIZE);
+        eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &r, BLOCK_SIZE);
+    };
+    const wet_rms = vocoder_rms(&out);
+    var apart: f64 = 0.0;
+    for (dry, out) |a, b| apart += (@as(f64, a) - b) * (@as(f64, a) - b);
+    apart = @sqrt(apart / @as(f64, dry.len));
+    std.debug.print("\nvocoder in the engine: dry {d:.4}, wet {d:.4}, apart {d:.4} RMS\n", .{ dry_rms, wet_rms, apart });
+    try std.testing.expect(wet_rms > 0.01);
+    try std.testing.expect(apart > 0.01);
+
+    // The input gone: the wet part is silent, the note still held.
+    eng.set_live_input(null, null);
+    for (0..2) |_| for (0..blocks) |b| eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &r, BLOCK_SIZE);
+    var peak: f32 = 0.0;
+    for (out[out.len - BLOCK_SIZE ..]) |x| peak = @max(peak, @abs(x));
+    try std.testing.expect(peak < 1e-3);
+}
+
+test "vocoder: a sine as modulator lets the layer's saw through near it, Classic and Clear (WP-451)" {
+    const rate = 44100.0;
+    for ([_]f64{ 0.0, 1.0 }) |mode| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, 1.0);
+        eng.param_state.set_param(.env_sustain, 1.0);
+        eng.param_state.set_param(.fx_vocoder_mix, 1.0);
+        eng.param_state.set_param(.fx_vocoder_mode, mode);
+        eng.param_state.set_param(.fx_vocoder_sibilance, 0.0);
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        var m: [BLOCK_SIZE]f32 = undefined;
+        var out: [BLOCK_SIZE * 256]f32 = undefined;
+        var n: usize = 0;
+        eng.handle_midi_event(&[_]u8{ 0x90, 36, 110 }); // C2: partials every 65 Hz
+        var at: usize = 0;
+        while (at < out.len) : (at += BLOCK_SIZE) {
+            for (&m, 0..) |*v, i| v.* = @floatCast(0.3 * @sin(2.0 * std.math.pi * 1500.0 * @as(f64, @floatFromInt(n + i)) / rate));
+            n += BLOCK_SIZE;
+            eng.set_live_input(&m, null);
+            eng.process(&l, &r, BLOCK_SIZE);
+            @memcpy(out[at..][0..BLOCK_SIZE], &l);
+        }
+        const level = struct {
+            fn level_at(x: []const f32, hz: f64) f64 {
+                var re: f64 = 0.0;
+                var im: f64 = 0.0;
+                for (x, 0..) |s, i| {
+                    const ph = 2.0 * std.math.pi * hz * @as(f64, @floatFromInt(i)) / 44100.0;
+                    re += s * @cos(ph);
+                    im -= s * @sin(ph);
+                }
+                return @sqrt(re * re + im * im);
+            }
+        }.level_at;
+        // The saw's partials next to 1.5 kHz against those next to 5 kHz
+        // (C2 = 65.41 Hz: partial 23 at 1504 Hz, 76 at 4971 Hz).
+        const f0 = 65.406;
+        const near = level(out[out.len / 2 ..], 23.0 * f0);
+        const far = level(out[out.len / 2 ..], 76.0 * f0);
+        try std.testing.expect(20.0 * std.math.log10(near / (far + 1e-12)) > 20.0);
+    }
+}
+
+// ── The vocoder in the chain: mix, changes of kind and bands, settings (WP-451) ──
+
+const fx_vocoder_mod = @import("../fx_vocoder.zig");
+
+/// The parameters at their defaults, the vocoder's as given.
+fn vocoder_values(mix: f64, mode: f64, bands: f64) [param.PARAM_COUNT]f64 {
+    var values = [_]f64{0.0} ** param.PARAM_COUNT;
+    inline for (@typeInfo(param.ParamID).@"enum".fields) |field| {
+        const id: param.ParamID = @enumFromInt(field.value);
+        if (field.value < param.PARAM_COUNT) values[field.value] = param.spec(id).default;
+    }
+    values[@intFromEnum(param.ParamID.fx_vocoder_mix)] = mix;
+    values[@intFromEnum(param.ParamID.fx_vocoder_mode)] = mode;
+    values[@intFromEnum(param.ParamID.fx_vocoder_bands)] = bands;
+    values[@intFromEnum(param.ParamID.fx_vocoder_sibilance)] = 0.0;
+    return values;
+}
+
+/// A saw at A3 as carrier and noise at the modulator's reference level, block by block.
+const VocoderSource = struct {
+    n: usize = 0,
+    seed: u32 = 7,
+    carrier_hz: f64 = 220.0,
+    /// The modulator: noise, or a voice on one note (a saw at this pitch).
+    voice_hz: ?f64 = null,
+    fn next(self: *VocoderSource, l: *[BLOCK_SIZE]f32, r: *[BLOCK_SIZE]f32, m: *[BLOCK_SIZE]f32) void {
+        for (l, r, m, 0..) |*a, *b, *c, i| {
+            const ph = @mod(@as(f64, @floatFromInt(self.n + i)) * self.carrier_hz / 44100.0, 1.0);
+            a.* = @floatCast((2.0 * ph - 1.0) * 0.3);
+            b.* = a.*;
+            self.seed ^= self.seed << 13;
+            self.seed ^= self.seed >> 17;
+            self.seed ^= self.seed << 5;
+            // Uniform noise of RMS 0.126 (-18 dBFS).
+            c.* = (@as(f32, @floatFromInt(self.seed)) / 4294967296.0 * 2.0 - 1.0) * 0.126 * @sqrt(3.0);
+            if (self.voice_hz) |hz| c.* = @floatCast((2.0 * @mod(@as(f64, @floatFromInt(self.n + i)) * hz / 44100.0, 1.0) - 1.0) * 0.126 * @sqrt(3.0));
+        }
+        self.n += BLOCK_SIZE;
+    }
+};
+
+/// The quietest and the loudest stretch of 1024 samples (8 blocks) in `out`.
+fn vocoder_extremes(out: []const f32) [2]f64 {
+    var lowest: f64 = 1e9;
+    var highest: f64 = 0.0;
+    var at: usize = 0;
+    while (at + 1024 <= out.len) : (at += BLOCK_SIZE) {
+        var p: f64 = 0.0;
+        for (out[at..][0..1024]) |x| p += @as(f64, x) * x;
+        lowest = @min(lowest, @sqrt(p / 1024.0));
+        highest = @max(highest, @sqrt(p / 1024.0));
+    }
+    return .{ lowest, highest };
+}
+
+fn with_response(values: [param.PARAM_COUNT]f64, response_ms: f64) [param.PARAM_COUNT]f64 {
+    var out = values;
+    out[@intFromEnum(param.ParamID.fx_vocoder_response)] = response_ms;
+    return out;
+}
+
+fn vocoder_rms(out: []const f32) f64 {
+    var p: f64 = 0.0;
+    for (out) |x| p += @as(f64, x) * x;
+    return @sqrt(p / @as(f64, @floatFromInt(out.len)));
+}
+
+test "vocoder in the chain: the mix glides over 5 ms, no step (WP-451)" {
+    const fx = try std.testing.allocator.create(fx_vocoder_mod.VocoderFx);
+    defer std.testing.allocator.destroy(fx);
+    fx.* = .{};
+    fx.init(44100.0);
+    var src: VocoderSource = .{};
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    var m: [BLOCK_SIZE]f32 = undefined;
+    var values = vocoder_values(1.0, 0.0, 20.0);
+    src.next(&l, &r, &m);
+    _ = fx.run(&values, &l, &r, &m);
+    // One block of 128 samples: 1 - exp(-128 / 220.5) of the way.
+    try std.testing.expectApproxEqAbs(@as(f32, 0.440), fx.mix_now, 0.01);
+    for (0..10) |_| {
+        src.next(&l, &r, &m);
+        _ = fx.run(&values, &l, &r, &m);
+    }
+    try std.testing.expect(fx.mix_now > 0.99);
+    // Down to zero: it glides there and only then rests.
+    values = vocoder_values(0.0, 0.0, 20.0);
+    src.next(&l, &r, &m);
+    _ = fx.run(&values, &l, &r, &m);
+    try std.testing.expect(fx.awake);
+    for (0..20) |_| {
+        src.next(&l, &r, &m);
+        _ = fx.run(&values, &l, &r, &m);
+    }
+    try std.testing.expect(!fx.awake);
+}
+
+test "vocoder in the chain: a change of kind, back again, or of the number of bands leaves no hole (WP-451)" {
+    const Case = struct { name: []const u8, from: [2]f64, to: [2]f64, back_after: ?usize };
+    const cases = [_]Case{
+        .{ .name = "Classic to Clear", .from = .{ 0.0, 20.0 }, .to = .{ 1.0, 20.0 }, .back_after = null },
+        .{ .name = "Clear to Classic", .from = .{ 1.0, 20.0 }, .to = .{ 0.0, 20.0 }, .back_after = null },
+        .{ .name = "Classic to Clear and back after 10 ms", .from = .{ 0.0, 20.0 }, .to = .{ 1.0, 20.0 }, .back_after = 3 },
+        .{ .name = "Classic 20 to 40 bands", .from = .{ 0.0, 20.0 }, .to = .{ 0.0, 40.0 }, .back_after = null },
+    };
+    const before = 160; // blocks: 0.46 s
+    const after = 80; // 0.23 s
+    var out: [after * BLOCK_SIZE]f32 = undefined;
+    var tail: [80 * BLOCK_SIZE]f32 = undefined;
+    for (cases) |case| {
+        const fx = try std.testing.allocator.create(fx_vocoder_mod.VocoderFx);
+        defer std.testing.allocator.destroy(fx);
+        fx.* = .{};
+        fx.init(44100.0);
+        var src: VocoderSource = .{};
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        var m: [BLOCK_SIZE]f32 = undefined;
+        var values = vocoder_values(1.0, case.from[0], case.from[1]);
+        for (0..before) |b| {
+            src.next(&l, &r, &m);
+            _ = fx.run(&values, &l, &r, &m);
+            if (b >= before - 80) @memcpy(tail[(b - (before - 80)) * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
+        }
+        const steady_from = vocoder_rms(&tail);
+        const range_from = vocoder_extremes(&tail);
+        values = vocoder_values(1.0, case.to[0], case.to[1]);
+        for (0..after) |b| {
+            if (case.back_after) |n| {
+                if (b == n) values = vocoder_values(1.0, case.from[0], case.from[1]);
+            }
+            src.next(&l, &r, &m);
+            _ = fx.run(&values, &l, &r, &m);
+            @memcpy(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
+        }
+        // The level the new setting settles at.
+        for (0..80) |b| {
+            src.next(&l, &r, &m);
+            _ = fx.run(&values, &l, &r, &m);
+            @memcpy(tail[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
+        }
+        const steady_to = vocoder_rms(&tail);
+        const range_to = vocoder_extremes(&tail);
+        const ext = vocoder_extremes(&out);
+        // The change makes no stretch quieter or louder than either setting
+        // has of its own (Clear's level swings by 1 dB from stretch to
+        // stretch at A3: against its mean that swing was counted as the
+        // change's).
+        const dip = 20.0 * std.math.log10(ext[0] / @min(range_from[0], range_to[0]));
+        const bump = 20.0 * std.math.log10(ext[1] / @max(range_from[1], range_to[1]));
+        std.debug.print("\n[WP-451] {s}: steady {d:.2} then {d:.2} dB; over the change the quietest 23 ms {d:.2} dB against the quietest of either setting, the loudest {d:.2} dB against the loudest", .{ case.name, 20.0 * std.math.log10(steady_from), 20.0 * std.math.log10(steady_to), dip, bump });
+        try std.testing.expect(steady_from > 0.01 and steady_to > 0.01);
+        try std.testing.expect(dip > -1.0);
+        try std.testing.expect(bump < 1.0);
+    }
+}
+
+test "vocoder in the chain: another number of bands leaves no hole under a voice on one note, whose partials sit in few of them (WP-451)" {
+    // Noise drives every band, and the wide ones are there at once: it hid
+    // that the narrow low ones were not. Every 46 ms against the same 46 ms
+    // of either number of bands held all along. The change falls at eight
+    // places, an eighth of the voice's period apart: a fault of the first
+    // milliseconds shows at some of them only.
+    const alloc = std.testing.allocator;
+    const fx = try alloc.create(fx_vocoder_mod.VocoderFx);
+    defer alloc.destroy(fx);
+    const PLACES = 8;
+    const held = try alloc.alloc(fx_vocoder_mod.VocoderFx, 2);
+    defer alloc.free(held);
+    const LONG = 120;
+    const WINDOW = 2048;
+    const takes = try alloc.alloc([LONG * BLOCK_SIZE]f32, 3);
+    defer alloc.free(takes);
+    const Case = struct { carrier: f64, voice: f64, from: f64, to: f64, response: f64 = 10.0 };
+    // The knob's ends, the slowest followers and the quickest, each with four
+    // pairs of tones: which pair shows a fault hangs on where its partials
+    // fall in the bands, so the worst of them decides.
+    const ends = comptime ends: {
+        var list: []const Case = &.{};
+        for ([_][2]f64{ .{ 165.0, 110.0 }, .{ 220.0, 110.0 }, .{ 220.0, 131.0 }, .{ 110.0, 110.0 } }) |tones| list = list ++ [_]Case{
+            .{ .carrier = tones[0], .voice = tones[1], .from = 20.0, .to = 40.0, .response = 200.0 },
+            .{ .carrier = tones[0], .voice = tones[1], .from = 40.0, .to = 20.0, .response = 1.0 },
+        };
+        break :ends list[0..8].*;
+    };
+    const cases = [_]Case{
+        .{ .carrier = 165.0, .voice = 110.0, .from = 20.0, .to = 40.0 },
+        .{ .carrier = 220.0, .voice = 110.0, .from = 20.0, .to = 40.0 },
+        .{ .carrier = 220.0, .voice = 131.0, .from = 12.0, .to = 40.0 },
+        .{ .carrier = 220.0, .voice = 110.0, .from = 40.0, .to = 20.0 },
+    } ++ ends;
+    for (cases) |case| {
+        // Ten response times at least: after 0.46 s a bank held all along at
+        // 200 ms was still rising, and the new one stood 1.55 dB over it.
+        const lead = @max(160, @as(usize, @intFromFloat(0.01 * case.response * 44100.0 / BLOCK_SIZE)));
+        const settings = [2][param.PARAM_COUNT]f64{
+            with_response(vocoder_values(1.0, 0.0, case.from), case.response),
+            with_response(vocoder_values(1.0, 0.0, case.to), case.response),
+        };
+        var srcs: [2]VocoderSource = undefined;
+        for (held, &srcs, &settings) |*bank, *src, *values| {
+            bank.* = .{};
+            bank.init(44100.0);
+            src.* = .{ .carrier_hz = case.carrier, .voice_hz = case.voice };
+            for (0..lead) |_| vocoder_take(bank, src, values, null);
+        }
+        var dip: f64 = 99.0;
+        var bump: f64 = -99.0;
+        for (0..PLACES) |place| {
+            // On, a block at a time, to the next of the places.
+            const there = @as(f64, @floatFromInt(place)) / PLACES;
+            while (@abs(@mod(@as(f64, @floatFromInt(srcs[0].n)) * case.voice / 44100.0 - there + 0.5, 1.0) - 0.5) > 0.5 / @as(f64, PLACES)) {
+                for (held, &srcs, &settings) |*bank, *src, *values| vocoder_take(bank, src, values, null);
+            }
+            for (takes, [3][2]usize{ .{ 0, 0 }, .{ 1, 1 }, .{ 0, 1 } }) |*out, way| {
+                fx.* = held[way[0]];
+                var src = srcs[way[0]];
+                for (0..LONG) |b| vocoder_take(fx, &src, &settings[way[1]], out[b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+            }
+            var at: usize = 0;
+            while (at + WINDOW <= LONG * BLOCK_SIZE) : (at += BLOCK_SIZE) {
+                var level: [3]f64 = undefined;
+                for (takes, &level) |*out, *l| l.* = vocoder_rms(out[at..][0..WINDOW]);
+                try std.testing.expect(@min(level[0], level[1]) > 0.01);
+                dip = @min(dip, 20.0 * @log10(level[2] / @min(level[0], level[1])));
+                bump = @max(bump, 20.0 * @log10(level[2] / @max(level[0], level[1])));
+            }
+        }
+        std.debug.print("[WP-451] {d} to {d} bands at {d} ms, a saw at {d} Hz through a voice at {d} Hz: every 46 ms at least {d:.2} dB against the quieter bank, at most {d:.2} dB against the louder\n", .{ case.from, case.to, case.response, case.carrier, case.voice, dip, bump });
+        try std.testing.expect(dip > -1.0);
+        try std.testing.expect(bump < 1.0);
+    }
+}
+
+test "vocoder in the chain: settings beyond their range or no number stay finite (WP-451)" {
+    const fx = try std.testing.allocator.create(fx_vocoder_mod.VocoderFx);
+    defer std.testing.allocator.destroy(fx);
+    fx.* = .{};
+    fx.init(44100.0);
+    var src: VocoderSource = .{};
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    var m: [BLOCK_SIZE]f32 = undefined;
+    const nan = std.math.nan(f64);
+    const settings = [_][5]f64{
+        .{ 1.0, 5.0, 1000.0, 99.0, -4.0 }, // mix, sibilance, bands, formant, flatten
+        .{ 1.0, nan, nan, nan, nan },
+        .{ nan, 0.5, 20.0, 0.0, 1.0 },
+        .{ 1.0, -3.0, -8.0, -99.0, 7.0 },
+    };
+    var peak: f32 = 0.0;
+    for (settings) |s| for ([_]f64{ 0.0, 1.0 }) |mode| {
+        var values = vocoder_values(s[0], mode, s[2]);
+        values[@intFromEnum(param.ParamID.fx_vocoder_sibilance)] = s[1];
+        values[@intFromEnum(param.ParamID.fx_vocoder_formant)] = s[3];
+        values[@intFromEnum(param.ParamID.fx_vocoder_flatten)] = s[4];
+        for (0..60) |_| {
+            src.next(&l, &r, &m);
+            _ = fx.run(&values, &l, &r, &m);
+            for (l, r) |a, b| {
+                try std.testing.expect(std.math.isFinite(a) and std.math.isFinite(b));
+                peak = @max(peak, @abs(a));
+            }
+        }
+    };
+    try std.testing.expect(peak > 0.01);
+    try std.testing.expect(peak < 8.0);
+}
+
+/// One block of VocoderSource through `fx`; its left side into `out`.
+fn vocoder_take(fx: *fx_vocoder_mod.VocoderFx, src: *VocoderSource, values: []const f64, out: ?[]f32) void {
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    var m: [BLOCK_SIZE]f32 = undefined;
+    src.next(&l, &r, &m);
+    _ = fx.run(values, &l, &r, &m);
+    if (out) |o| @memcpy(o, &l);
+}
+
+test "vocoder in the chain: the bands knob turned from 20 to 40, as fast as it goes, leaves no hole (WP-451)" {
+    const alloc = std.testing.allocator;
+    const fx = try alloc.create(fx_vocoder_mod.VocoderFx);
+    defer alloc.destroy(fx);
+    const LEAD = 80;
+    const MOST = 660;
+    const out = try alloc.alloc(f32, MOST * BLOCK_SIZE);
+    defer alloc.free(out);
+    // The modulator is noise, whose level wanders, and each number of bands
+    // has a level of its own: every 23 ms are held against the same 23 ms of
+    // the numbers of bands that sound in them, each held all along.
+    const held = try alloc.alloc([21]f64, MOST - 7);
+    defer alloc.free(held);
+    for (20..41) |bands| {
+        fx.* = .{};
+        fx.init(44100.0);
+        var src: VocoderSource = .{};
+        const values = vocoder_values(1.0, 0.0, @floatFromInt(bands));
+        for (0..LEAD) |_| vocoder_take(fx, &src, &values, null);
+        for (0..MOST) |b| vocoder_take(fx, &src, &values, out[b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+        for (held, 0..) |*h, b| h[bands - 20] = vocoder_rms(out[b * BLOCK_SIZE ..][0..1024]);
+    }
+    // A step of the knob every 5.8 to 87 ms: during a fade, and after it.
+    for ([_]usize{ 2, 4, 8, 16, 30 }) |every| {
+        fx.* = .{};
+        fx.init(44100.0);
+        var src: VocoderSource = .{};
+        for (0..LEAD) |_| vocoder_take(fx, &src, &vocoder_values(1.0, 0.0, 20.0), null);
+        const turn = 20 * every + 60;
+        // The numbers of bands heard in each block, a bit each.
+        var heard = [_]u32{0} ** MOST;
+        for (0..turn) |b| {
+            heard[b] = @as(u32, 1) << @intCast(fx.classic.count - 20);
+            vocoder_take(fx, &src, &vocoder_values(1.0, 0.0, @floatFromInt(@min(40, 21 + b / every))), out[b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+            heard[b] |= @as(u32, 1) << @intCast(fx.classic.count - 20);
+            if (fx.fading == .classic_old) heard[b] |= @as(u32, 1) << @intCast(fx.classic_old.count - 20);
+        }
+        // A fade still on its way and the last one, each after its warming.
+        const longest = 2.0 * (fx_vocoder_mod.WARM_MAX_S + fx_vocoder_mod.SWITCH_S) * 44100.0 / BLOCK_SIZE;
+        for (0..@intFromFloat(@ceil(longest))) |_| vocoder_take(fx, &src, &vocoder_values(1.0, 0.0, 40.0), null);
+        try std.testing.expectEqual(@as(usize, 40), fx.classic.count);
+        var dip: f64 = 99.0;
+        var bump: f64 = -99.0;
+        var widest: f64 = 0.0;
+        var most: usize = 0;
+        for (held[0 .. turn - 7], 0..) |h, b| {
+            const level = vocoder_rms(out[b * BLOCK_SIZE ..][0..1024]);
+            var sounding: u32 = 0;
+            for (heard[b..][0..8]) |x| sounding |= x;
+            var low: f64 = 1e9;
+            var high: f64 = 0.0;
+            for (h, 0..) |x, k| if (sounding >> @intCast(k) & 1 == 1) {
+                low = @min(low, x);
+                high = @max(high, x);
+            };
+            try std.testing.expect(low > 0.01);
+            most = @max(most, @popCount(sounding));
+            widest = @max(widest, 20.0 * std.math.log10(high / low));
+            dip = @min(dip, 20.0 * std.math.log10(level / low));
+            bump = @max(bump, 20.0 * std.math.log10(level / high));
+        }
+        std.debug.print("[WP-451] a step of the bands every {d:.1} ms: every 23 ms at least {d:.2} dB against the quietest of the numbers of bands sounding in them (up to {d}, up to {d:.2} dB apart), at most {d:.2} dB against the loudest\n", .{ @as(f64, @floatFromInt(every)) * 128.0 / 44.1, dip, most, widest, bump });
+        try std.testing.expect(dip > -1.0);
+        try std.testing.expect(bump < 1.0);
+    }
+}
+
+test "vocoder in the chain: the mix turned up under a held sound leaves no hole, nor does it stand in one on the way (WP-451)" {
+    const fx = try std.testing.allocator.create(fx_vocoder_mod.VocoderFx);
+    defer std.testing.allocator.destroy(fx);
+    const Take = [80 * BLOCK_SIZE]f32;
+    const db = struct {
+        fn f(a: f64, b: f64) f64 {
+            return 20.0 * @log10(a / b);
+        }
+    }.f;
+    for ([_]f64{ 0.0, 1.0 }, [_][]const u8{ "Classic", "Clear" }) |mode, name| {
+        fx.* = .{};
+        fx.init(44100.0);
+        fx.quiet_before = false;
+        var src: VocoderSource = .{};
+        var from: Take = undefined;
+        var to: Take = undefined;
+        var out: Take = undefined;
+        for (0..80) |b| vocoder_take(fx, &src, &vocoder_values(0.0, mode, 20.0), from[b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+        for (0..80) |b| vocoder_take(fx, &src, &vocoder_values(1.0, mode, 20.0), out[b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+        try std.testing.expectEqual(@as(f32, 1.0), fx.mix_now);
+        for (0..80) |b| vocoder_take(fx, &src, &vocoder_values(1.0, mode, 20.0), to[b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+        const held = [2][2]f64{ vocoder_extremes(&from), vocoder_extremes(&to) };
+        const quietest = @min(held[0][0], held[1][0]);
+        const loudest = @max(held[0][1], held[1][1]);
+        try std.testing.expect(quietest > 0.01);
+        const at_once = vocoder_extremes(&out);
+        std.debug.print("[WP-451] {s}, dry {d:.2} to {d:.2} dBFS, wet {d:.2} to {d:.2}; the mix from 0 to 1 at once: the quietest 23 ms {d:.2} dB against the quietest dry or wet, the loudest {d:.2} dB against the loudest\n", .{ name, db(held[0][0], 1.0), db(held[0][1], 1.0), db(held[1][0], 1.0), db(held[1][1], 1.0), db(at_once[0], quietest), db(at_once[1], loudest) });
+        try std.testing.expect(db(at_once[0], quietest) > -1.0 and db(at_once[1], loudest) < 1.0);
+        // Standing at every tenth of the way, and turned from 1 to 0 over it.
+        var worst = [2]f64{ 100.0, -100.0 };
+        for (0..11) |tenth| {
+            const at = 1.0 - @as(f64, @floatFromInt(tenth)) / 10.0;
+            for (0..80) |b| vocoder_take(fx, &src, &vocoder_values(at, mode, 20.0), out[b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+            const ext = vocoder_extremes(&out);
+            worst = .{ @min(worst[0], db(ext[0], quietest)), @max(worst[1], db(ext[1], loudest)) };
+        }
+        std.debug.print("[WP-451] {s}, the mix down to 0 in tenths: the quietest {d:.2} dB, the loudest {d:.2} dB\n", .{ name, worst[0], worst[1] });
+        try std.testing.expect(worst[0] > -1.0 and worst[1] < 1.0);
+        try std.testing.expect(!fx.awake);
+    }
+}
+
+test "vocoder in the chain: the engine says whether something sounded when the mix is turned up (WP-451)" {
+    for ([_]bool{ false, true }) |held| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        if (held) {
+            eng.handle_midi_event(&[_]u8{ 0x90, 45, 100 });
+            for (0..60) |_| eng.process(&l, &r, BLOCK_SIZE);
+        } else {
+            for (0..60) |_| eng.process(&l, &r, BLOCK_SIZE);
+            eng.handle_midi_event(&[_]u8{ 0x90, 45, 100 });
+        }
+        eng.param_state.set_param(.fx_vocoder_mix, 1.0);
+        eng.process(&l, &r, BLOCK_SIZE);
+        const voc = &eng.parts[0].vocoder;
+        try std.testing.expect(voc.awake);
+        // Under a note it runs unheard first; a note after silence is wet from its start.
+        try std.testing.expectEqual(held, voc.waking);
+    }
+}
+
+test "vocoder in the chain: one broken sample in the modulator or the carrier is over a second later, in either kind (WP-451)" {
+    const audio_in_mod = @import("../audio_in.zig");
+    const second = 345; // blocks
+    const Fault = struct { x: f32, into: enum { none, modulator, carrier } };
+    const runs = [_]Fault{
+        .{ .x = 0.0, .into = .none },
+        .{ .x = std.math.nan(f32), .into = .modulator },
+        .{ .x = std.math.inf(f32), .into = .modulator },
+        .{ .x = 1e30, .into = .modulator },
+        .{ .x = std.math.nan(f32), .into = .carrier },
+        .{ .x = std.math.inf(f32), .into = .carrier },
+        .{ .x = 1e30, .into = .carrier },
+    };
+    for ([_]f64{ 0.0, 1.0 }, [_][]const u8{ "Classic", "Clear" }) |mode, name| {
+        var alone: f64 = 0.0;
+        for (runs) |fault| {
+            const fx = try std.testing.allocator.create(fx_vocoder_mod.VocoderFx);
+            defer std.testing.allocator.destroy(fx);
+            fx.* = .{};
+            fx.init(44100.0);
+            var in = audio_in_mod.AudioIn{};
+            defer in.deinit(std.testing.allocator);
+            var src: VocoderSource = .{};
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            var m: [BLOCK_SIZE]f32 = undefined;
+            const values = vocoder_values(1.0, mode, 20.0);
+            var p: f64 = 0.0;
+            for (0..2 * second + 80) |b| {
+                src.next(&l, &r, &m);
+                if (b == second) switch (fault.into) {
+                    .none => {},
+                    .modulator => m[17] = fault.x,
+                    .carrier => l[17] = fault.x,
+                };
+                in.take(&m, null, BLOCK_SIZE);
+                _ = fx.run(&values, &l, &r, &in.block);
+                if (b >= 2 * second) {
+                    for (l, r) |x, y| p += 0.5 * (@as(f64, x) * x + @as(f64, y) * y);
+                }
+            }
+            const rms = @sqrt(p / @as(f64, 80 * BLOCK_SIZE));
+            if (fault.into == .none) {
+                alone = rms;
+                std.debug.print("[WP-451] {s}: {d:.2} dB without a fault\n", .{ name, 20.0 * std.math.log10(rms) });
+                try std.testing.expect(rms > 0.01);
+                continue;
+            }
+            const off = 20.0 * std.math.log10(rms / alone);
+            std.debug.print("[WP-451] {s}: a second after one of {d} in the {s} {d:.4} dB beside it\n", .{ name, fault.x, @tagName(fault.into), off });
+            // A tenth of what is heard as a change of level (1 dB).
+            try std.testing.expect(@abs(off) < 0.1);
+        }
+    }
+}
+
+test "vocoder in the chain: the first note after a change to Clear in silence and its note after 0.4 s of silence do not overshoot, as the suite plays them (WP-451, 6-Onset)" {
+    var all_ok = true;
+    for ([_]f32{ 44100.0, 48000.0 }) |rate_f| for ([_]f64{ 0.005, 0.05 }) |release| for ([_]bool{ false, true }) |split| for ([_]f64{ 1.0, 0.0 }) |mix| {
+        const rate: f64 = rate_f;
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        // At the rate the engine runs live (the suite at 48 kHz).
+        if (rate_f != 44100.0) {
+            eng.init_state(rate_f);
+            const empty_table = try engine_zig.shared_wavetables.empty();
+            for (&eng.parts) |*part| part.wt_engine = empty_table;
+        }
+        const sp = struct {
+            fn f(e: anytype, id: param.ParamID, v: f64) void {
+                e.param_state.set_param(id, v);
+            }
+        }.f;
+        sp(eng, .osc1_engine, 1.0);
+        sp(eng, .osc1_level, 1.0);
+        sp(eng, .filter_bypass, 1.0);
+        sp(eng, .env_attack, 0.005);
+        sp(eng, .env_sustain, 1.0);
+        sp(eng, .env_release, release);
+        sp(eng, .fx_vocoder_mix, mix);
+        sp(eng, .fx_vocoder_bands, 20.0);
+        sp(eng, .fx_vocoder_formant, 0.0);
+        sp(eng, .fx_vocoder_response, 10.0);
+        sp(eng, .fx_vocoder_sibilance, 0.0);
+        sp(eng, .fx_vocoder_flatten, 1.0);
+        sp(eng, .fx_vocoder_mode, 0.0);
+        const alloc = std.testing.allocator;
+        const total: usize = @intFromFloat(5.4 * rate);
+        const out = try alloc.alloc(f32, total + BLOCK_SIZE);
+        defer alloc.free(out);
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        var m: [BLOCK_SIZE]f32 = undefined;
+        // The modulator: white noise at -18 dBFS RMS, each hop of 128
+        // samples brought to that level. Noise as it comes has its power
+        // over a period of C2 (15 ms) scattered by +-0.7 dB, and the held
+        // note's periods stood up to 1.1 dB over their mean with it: the
+        // onset's limit of 1 dB measured the noise as much as the vocoder.
+        const modsig = try alloc.alloc(f32, total + BLOCK_SIZE);
+        defer alloc.free(modsig);
+        {
+            var seed: u32 = 451;
+            var h: usize = 0;
+            while (h < modsig.len) : (h += 128) {
+                const hop = modsig[h..@min(h + 128, modsig.len)];
+                var p: f64 = 0.0;
+                for (hop) |*v| {
+                    seed = seed *% 1664525 +% 1013904223;
+                    const u = @as(f32, @floatFromInt(seed >> 8)) / 16777216.0;
+                    v.* = u - 0.5;
+                    p += @as(f64, v.*) * v.*;
+                }
+                const g: f32 = @floatCast(0.12589254 / @sqrt(p / @as(f64, @floatFromInt(hop.len))));
+                for (hop) |*v| v.* *= g;
+            }
+        }
+        // Classic's take: on at 0.2 s, off at 1.2 s, on at 1.6 s, off at 3.0 s;
+        // Clear from 3.05 s (the release still sounding), its note at 3.35 s,
+        // off at 4.35 s and on again at 4.75 s (its take: 0.2, 1.2, 1.6 s).
+        // Played live, the note after the silence once came 1.65 dB over
+        // where the first held 0.74.
+        const events = [_]struct { at: f64, what: u8 }{
+            .{ .at = 0.2003, .what = 1 }, .{ .at = 1.2, .what = 0 },    .{ .at = 1.6, .what = 1 },
+            .{ .at = 3.0, .what = 0 },    .{ .at = 3.05, .what = 2 },   .{ .at = 3.3507, .what = 1 },
+            .{ .at = 4.3507, .what = 0 }, .{ .at = 4.7507, .what = 1 },
+        };
+        var next: usize = 0;
+        var at: usize = 0;
+        // Blocks split at each event, as a note comes live within a period.
+        while (at < total) {
+            var len: usize = BLOCK_SIZE;
+            if (next < events.len) {
+                const due: usize = @intFromFloat(events[next].at * rate);
+                if (due <= at) {
+                    switch (events[next].what) {
+                        0 => eng.handle_midi_event(&[_]u8{ 0x80, 36, 0 }),
+                        1 => eng.handle_midi_event(&[_]u8{ 0x90, 36, 110 }),
+                        else => sp(eng, .fx_vocoder_mode, 1.0),
+                    }
+                    next += 1;
+                    continue;
+                }
+                if (split) len = @min(len, due - at) else len = @min(len, (due + BLOCK_SIZE - 1) / BLOCK_SIZE * BLOCK_SIZE - at);
+            }
+            @memcpy(m[0..len], modsig[at..][0..len]);
+            eng.set_live_input(m[0..len], null);
+            eng.process(l[0..len], r[0..len], @intCast(len));
+            @memcpy(out[at..][0..len], l[0..len]);
+            at += len;
+        }
+        const rms = struct {
+            fn f(x: []const f32) f64 {
+                var p: f64 = 0.0;
+                for (x) |s| p += @as(f64, s) * s;
+                return @sqrt(p / @as(f64, @floatFromInt(x.len))) + 1e-30;
+            }
+        }.f;
+        const period: usize = @intFromFloat(@round(rate / 65.406));
+        var peak: f32 = 0.0;
+        for (out[0..total]) |s| peak = @max(peak, @abs(s));
+        // Clear's first note, and its note after 0.4 s of silence; both
+        // against the steady level of the second, as the suite judges them.
+        var first: usize = @intFromFloat(3.3 * rate);
+        while (first < total and @abs(out[first]) <= 1e-3 * peak) first += 1;
+        var second: usize = @intFromFloat(4.45 * rate);
+        while (second < total and @abs(out[second]) <= 1e-3 * peak) second += 1;
+        const steady = rms(out[second + @as(usize, @intFromFloat(0.15 * rate)) .. total - period]);
+        for ([_]usize{ first, second }, [_][]const u8{ "first note after a change in silence", "note after 0.4 s of silence" }, [_]f64{ 3.3507, 4.7507 }) |onset, what, on_s| {
+            const note_on: usize = @intFromFloat(on_s * rate);
+            std.debug.print("\n[WP-451] in the chain, Clear's {s}, sounding {d} samples after its note-on, hops of 128 from it against steady:", .{ what, @as(i64, @intCast(onset)) - @as(i64, @intCast(note_on)) });
+            for (0..16) |h| std.debug.print(" {d:.1}", .{20.0 * std.math.log10(rms(out[note_on + h * 128 ..][0..128]) / steady)});
+            std.debug.print("; periods against steady:", .{});
+            // The loudest period of 50 ms, and the quietest: a hole is as
+            // wrong as a bump (44.1 kHz, 5 ms: -2.7 dB in the second period,
+            // once). The first period counts too: dry (mix 0) it stands
+            // 0.1 dB under the steady level, so the attack of 5 ms explains
+            // no hole there (48 kHz: -1.8 dB, once).
+            var loud: f64 = 0.0;
+            var quiet: f64 = 1e9;
+            var k: usize = 0;
+            while (k < 10) : (k += 1) {
+                const lv = rms(out[onset + k * period ..][0..period]);
+                if ((k + 1) * period <= @as(usize, @intFromFloat(0.05 * rate))) loud = @max(loud, lv);
+                if ((k + 1) * period <= @as(usize, @intFromFloat(0.05 * rate))) quiet = @min(quiet, lv);
+                std.debug.print(" {d:.1}", .{20.0 * std.math.log10(lv / steady)});
+            }
+            const up = 20.0 * std.math.log10(loud / steady);
+            const down = 20.0 * std.math.log10(quiet / steady);
+            std.debug.print("; loudest of 50 ms {d:.2} dB, quietest {d:.2} dB (steady {d:.1} dBFS) at {d} Hz, release {d} s, split {}, mix {d}, at {d} into the block\n", .{ up, down, 20.0 * std.math.log10(steady), rate, release, split, mix, onset % BLOCK_SIZE });
+            all_ok = all_ok and steady > 1e-3 and up < 1.0 and down > -1.0;
+        }
+    };
+    try std.testing.expect(all_ok);
+}
+
+test "vocoder in the chain: Clear's first periods of a C2 from rest against the held note, wherever the note falls in the hop (WP-451)" {
+    // Each of the first six periods of a C2 against the mean of periods 10
+    // to 40, less the same for the dry voice (mix 0) of the same take: the
+    // attack and the voice's own onset cancel, and what is left is
+    // Clear's. Periods, not windows within one: the first periods are not
+    // whitened (the frame is not yet full), their power spread along the
+    // period where the whitened carrier's is in its pulses; window against
+    // window read that as 14 dB in every case.
+    var worst_up: f64 = -1e9;
+    var worst_down: f64 = 1e9;
+    var all_ok = true;
+    const periods = 6;
+    for ([_]f32{ 44100.0, 48000.0 }) |rate_f| for ([_]bool{ false, true }) |split| for (0..8) |place| {
+        const rate: f64 = rate_f;
+        const pf: f64 = rate / 65.406;
+        var rel: [2][periods]f64 = undefined;
+        var peak_wet: f32 = 0.0;
+        var due: usize = 0;
+        var sounding: usize = 0;
+        for ([_]f64{ 1.0, 0.0 }, 0..) |mix, take| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            if (rate_f != 44100.0) {
+                eng.init_state(rate_f);
+                const empty_table = try engine_zig.shared_wavetables.empty();
+                for (&eng.parts) |*part| part.wt_engine = empty_table;
+            }
+            const sp = struct {
+                fn f(e: anytype, id: param.ParamID, v: f64) void {
+                    e.param_state.set_param(id, v);
+                }
+            }.f;
+            sp(eng, .osc1_engine, 1.0);
+            sp(eng, .osc1_level, 1.0);
+            sp(eng, .filter_bypass, 1.0);
+            sp(eng, .env_attack, 0.005);
+            sp(eng, .env_sustain, 1.0);
+            sp(eng, .env_release, 0.005);
+            sp(eng, .fx_vocoder_mix, mix);
+            sp(eng, .fx_vocoder_bands, 20.0);
+            sp(eng, .fx_vocoder_formant, 0.0);
+            sp(eng, .fx_vocoder_response, 10.0);
+            sp(eng, .fx_vocoder_sibilance, 0.0);
+            sp(eng, .fx_vocoder_flatten, 1.0);
+            sp(eng, .fx_vocoder_mode, 1.0);
+            const alloc = std.testing.allocator;
+            const total: usize = @intFromFloat(1.2 * rate);
+            const out = try alloc.alloc(f32, total + BLOCK_SIZE);
+            defer alloc.free(out);
+            const modsig = try alloc.alloc(f32, total + BLOCK_SIZE);
+            defer alloc.free(modsig);
+            {
+                // White noise at -18 dBFS, each hop of 128 brought to that level.
+                var seed: u32 = 452;
+                var h: usize = 0;
+                while (h < modsig.len) : (h += 128) {
+                    const hop = modsig[h..@min(h + 128, modsig.len)];
+                    var p: f64 = 0.0;
+                    for (hop) |*v| {
+                        seed = seed *% 1664525 +% 1013904223;
+                        v.* = @as(f32, @floatFromInt(seed >> 8)) / 16777216.0 - 0.5;
+                        p += @as(f64, v.*) * v.*;
+                    }
+                    const g: f32 = @floatCast(0.12589254 / @sqrt(p / @as(f64, @floatFromInt(hop.len))));
+                    for (hop) |*v| v.* *= g;
+                }
+            }
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            var m: [BLOCK_SIZE]f32 = undefined;
+            // The note 0.2 s in, at one of eight places in the hop.
+            due = @as(usize, @intFromFloat(0.2 * rate)) / BLOCK_SIZE * BLOCK_SIZE + place * 16 + 3;
+            var played = false;
+            var at: usize = 0;
+            while (at < total) {
+                if (!played and at >= due) {
+                    eng.handle_midi_event(&[_]u8{ 0x90, 36, 110 });
+                    played = true;
+                    continue;
+                }
+                var len: usize = BLOCK_SIZE;
+                if (!played) len = if (split) @min(len, due - at) else @min(len, (due + BLOCK_SIZE - 1) / BLOCK_SIZE * BLOCK_SIZE - at);
+                @memcpy(m[0..len], modsig[at..][0..len]);
+                eng.set_live_input(m[0..len], null);
+                eng.process(l[0..len], r[0..len], @intCast(len));
+                @memcpy(out[at..][0..len], l[0..len]);
+                at += len;
+            }
+            const rms = struct {
+                fn f(x: []const f32) f64 {
+                    var p: f64 = 0.0;
+                    for (x) |v| p += @as(f64, v) * v;
+                    return @sqrt(p / @as(f64, @floatFromInt(x.len))) + 1e-30;
+                }
+            }.f;
+            var peak: f32 = 0.0;
+            for (out[0..total]) |v| peak = @max(peak, @abs(v));
+            if (take == 0) peak_wet = peak;
+            var onset = due;
+            while (onset < total and @abs(out[onset]) <= 1e-3 * peak) onset += 1;
+            if (take == 0) sounding = onset - due;
+            const span = struct {
+                fn f(o: []const f32, from: usize, k: usize, p: f64) []const f32 {
+                    const a = from + @as(usize, @intFromFloat(@round(@as(f64, @floatFromInt(k)) * p)));
+                    const b = from + @as(usize, @intFromFloat(@round(@as(f64, @floatFromInt(k + 1)) * p)));
+                    return o[a..b];
+                }
+            }.f;
+            var held: f64 = 0.0;
+            for (10..41) |k| {
+                const lv = rms(span(out[0..total], onset, k, pf));
+                held += lv * lv;
+            }
+            held = @sqrt(held / 31.0);
+            for (0..periods) |k| rel[take][k] = 20.0 * std.math.log10(rms(span(out[0..total], onset, k, pf)) / held);
+        }
+        var up: f64 = -1e9;
+        var down: f64 = 1e9;
+        std.debug.print("\n[WP-451] Clear's first C2 from rest at {d} Hz, split {}, {d} into the hop, sounding {d} after the note-on; periods against the held note, less the dry voice's:", .{ rate, split, due % BLOCK_SIZE, sounding });
+        for (0..periods) |k| {
+            const db = rel[0][k] - rel[1][k];
+            std.debug.print(" {d:.2}", .{db});
+            up = @max(up, db);
+            if (k >= 1) down = @min(down, db);
+        }
+        std.debug.print(" (dry: {d:.2} {d:.2}); loudest {d:.2}, quietest from the 2nd {d:.2} dB\n", .{ rel[1][0], rel[1][1], up, down });
+        worst_up = @max(worst_up, up);
+        worst_down = @min(worst_down, down);
+        all_ok = all_ok and peak_wet > 1e-3 and up < 1.0 and down > -1.0;
+    };
+    std.debug.print("\n[WP-451] Clear's first C2 from rest, 32 cases: the loudest of the first six periods {d:.2} dB over the held note, the quietest from the second {d:.2} dB (the dry voice's taken out)\n", .{ worst_up, worst_down });
+    try std.testing.expect(all_ok);
+}
+
+test "benchmark: the vocoder per block of 128 at 48 kHz, Classic 20 and 40 bands and Clear, and nothing at rest (WP-451)" {
+    // Budget: the four layers each with a vocoder at its dearest setting
+    // take at most 15 % of a block of 128 at 48 kHz (2.67 ms): 100 us each.
+    // At a mix of 0 it rests and costs nothing (the return before any work).
+    const strict = @import("builtin").mode == .ReleaseFast or @import("builtin").mode == .ReleaseSmall;
+    const alloc = std.testing.allocator;
+    const v = try alloc.create(fx_vocoder_mod.VocoderFx);
+    defer alloc.destroy(v);
+    const cases = [_]struct { name: []const u8, mix: f64, mode: f64, bands: f64, budget_ns: u64 }{
+        .{ .name = "Classic 20 bands", .mix = 1.0, .mode = 0.0, .bands = 20.0, .budget_ns = 100_000 },
+        .{ .name = "Classic 40 bands", .mix = 1.0, .mode = 0.0, .bands = 40.0, .budget_ns = 100_000 },
+        .{ .name = "Clear", .mix = 1.0, .mode = 1.0, .bands = 20.0, .budget_ns = 100_000 },
+        .{ .name = "at rest (mix 0)", .mix = 0.0, .mode = 1.0, .bands = 40.0, .budget_ns = 200 },
+    };
+    var pass = true;
+    for (cases) |c| {
+        v.init(48000.0);
+        const values = vocoder_values(c.mix, c.mode, c.bands);
+        var src = VocoderSource{};
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        var m: [BLOCK_SIZE]f32 = undefined;
+        // Warmed past the waking and the fade (150 ms and more).
+        const warmup: usize = if (strict) 2000 else 50;
+        for (0..warmup) |_| {
+            src.next(&l, &r, &m);
+            _ = v.run(&values, &l, &r, &m);
+        }
+        const iterations: u64 = if (strict) 20_000 else 100;
+        var total: u64 = 0;
+        for (0..iterations) |_| {
+            src.next(&l, &r, &m);
+            var timer = std.time.Timer.start() catch unreachable;
+            std.mem.doNotOptimizeAway(v.run(&values, &l, &r, &m));
+            total += timer.read();
+            std.mem.doNotOptimizeAway(&l);
+        }
+        const ns = total / iterations;
+        const ok = ns < c.budget_ns;
+        pass = pass and ok;
+        std.debug.print("\n[WP-451] vocoder {s}: {d} ns/block (budget {d} ns) {s}", .{ c.name, ns, c.budget_ns, if (ok) "PASS" else "<<< FAIL >>>" });
+    }
+    std.debug.print("\n", .{});
+    if (strict) try std.testing.expect(pass);
+}
+
+test "vocoder in the chain: halted and turned up again it plays as a new one, to the bit, in either kind" {
+    // With the sibilance as a new sound has it too: its noise starts anew.
+    for ([_]f64{ 0.0, 1.0, 0.0, 1.0 }, [_]f64{ 0.0, 0.0, 0.5, 0.5 }) |mode, sibilance| {
+        const used = try std.testing.allocator.create(fx_vocoder_mod.VocoderFx);
+        defer std.testing.allocator.destroy(used);
+        const new = try std.testing.allocator.create(fx_vocoder_mod.VocoderFx);
+        defer std.testing.allocator.destroy(new);
+        for ([_]*fx_vocoder_mod.VocoderFx{ used, new }) |fx| {
+            fx.* = .{};
+            fx.init(44100.0);
+        }
+        var values = vocoder_values(1.0, mode, 20.0);
+        values[@intFromEnum(param.ParamID.fx_vocoder_sibilance)] = sibilance;
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        var m: [BLOCK_SIZE]f32 = undefined;
+        // Another sound than the one compared below, so what is left of it
+        // would show.
+        var before: VocoderSource = .{ .carrier_hz = 311.0, .seed = 99 };
+        var heard: f64 = 0.0;
+        for (0..160) |_| {
+            before.next(&l, &r, &m);
+            _ = used.run(&values, &l, &r, &m);
+            heard = @max(heard, vocoder_rms(&l));
+        }
+        try std.testing.expect(heard > 0.01);
+        used.halt();
+        var a: VocoderSource = .{};
+        var b: VocoderSource = .{};
+        var l2: [BLOCK_SIZE]f32 = undefined;
+        var r2: [BLOCK_SIZE]f32 = undefined;
+        var m2: [BLOCK_SIZE]f32 = undefined;
+        heard = 0.0;
+        for (0..160) |_| {
+            a.next(&l, &r, &m);
+            b.next(&l2, &r2, &m2);
+            _ = used.run(&values, &l, &r, &m);
+            _ = new.run(&values, &l2, &r2, &m2);
+            try std.testing.expectEqualSlices(f32, &l2, &l);
+            try std.testing.expectEqualSlices(f32, &r2, &r);
+            heard = @max(heard, vocoder_rms(&l));
+        }
+        try std.testing.expect(heard > 0.01);
+    }
+}
+
+test "vocoder in the chain: the host's reset takes it out of the signal and works nothing out anew" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_engine, 1.0);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    eng.param_state.set_param(.fx_vocoder_mix, 1.0);
+    eng.param_state.set_param(.fx_vocoder_mode, 1.0);
+    var src: VocoderSource = .{};
+    var unused: [2][BLOCK_SIZE]f32 = undefined;
+    var m: [BLOCK_SIZE]f32 = undefined;
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    const voc = &eng.parts[0].vocoder;
+    var heard = [_]f64{ 0.0, 0.0 };
+    for (&heard, 0..) |*h, take| {
+        eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+        for (0..128) |_| {
+            src.next(&unused[0], &unused[1], &m);
+            eng.set_live_input(&m, null);
+            eng.process(&l, &r, BLOCK_SIZE);
+            h.* = @max(h.*, vocoder_rms(&l));
+        }
+        try std.testing.expect(voc.awake);
+        if (take == 1) break;
+        // A mark in what the rate sets (one tap of hundreds, 60 dB under
+        // the whole; the effects are set up with the first block): worked
+        // out anew, it would be gone.
+        const mark = voc.clear.disp_taps.rev[0] + 1e-3;
+        voc.clear.disp_taps.rev[0] = mark;
+        var timer = try std.time.Timer.start();
+        eng.reset_processing();
+        const reset_ns = timer.read();
+        try std.testing.expect(!voc.awake);
+        try std.testing.expectEqual(mark, voc.clear.disp_taps.rev[0]);
+        // Nothing rings on, the modulator still speaking.
+        var peak: f32 = 0.0;
+        for (0..64) |_| {
+            src.next(&unused[0], &unused[1], &m);
+            eng.set_live_input(&m, null);
+            eng.process(&l, &r, BLOCK_SIZE);
+            for (l, r) |x, y| peak = @max(peak, @max(@abs(x), @abs(y)));
+        }
+        try std.testing.expectEqual(@as(f32, 0.0), peak);
+        // What working it all out anew costs, on a vocoder of its own.
+        const other = try std.testing.allocator.create(fx_vocoder_mod.VocoderFx);
+        defer std.testing.allocator.destroy(other);
+        other.* = .{};
+        timer.reset();
+        other.init(44100.0);
+        std.debug.print("\nthe host's reset: {d:.3} ms; one vocoder set up anew: {d:.3} ms\n", .{ @as(f64, @floatFromInt(reset_ns)) / 1e6, @as(f64, @floatFromInt(timer.read())) / 1e6 });
+    }
+    // Before the reset and after it, the same note is heard.
+    for (heard) |h| try std.testing.expect(h > 0.01);
 }
