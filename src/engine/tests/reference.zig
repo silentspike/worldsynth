@@ -525,8 +525,13 @@ const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modu
 /// cutoff moves the vowel as a whole.
 /// "effects" anew for WP-451: another shaper of the distortion comes in as a
 /// stage of its own over the one before, not with the wet signal taken out.
+/// "modulation" anew for the LFO's random waves: the run steps the wave from
+/// 0 to 9. 7 and up were held at 6, the drawn curve, and are smooth random
+/// now; LFO 2 draws values of its own and not those of LFO 1; a retrigger
+/// draws a new one; and the morph of the square moves toward the held value.
+/// It was 0xcee6a1557cbb3144. The other seven do not change.
 const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
-    0x892f77d4cf167e92, 0x477ce0d1b336e727, 0xe052938e7441fde7,                               0xcee6a1557cbb3144,
+    0x892f77d4cf167e92, 0x477ce0d1b336e727, 0xe052938e7441fde7,                               0xdae3bb98b5769c79,
     0x32bab89cd7401ce5, 0x091ba82329392596, voices_reference_hash(voice.MAX_VOICES) orelse 0, 0x09c70db7a0d59a7a,
 };
 

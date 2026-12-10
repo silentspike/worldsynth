@@ -37,7 +37,7 @@
    4 audio_ears/tests/test_patch_engine.py
    2 audio_ears/tests/test_power_centroid.py
    4 audio_ears/tests/test_preflight_ur22.py
-   9 audio_ears/tests/test_public_content.py
+  11 audio_ears/tests/test_public_content.py
    9 audio_ears/tests/test_read_cpu_timing.py
    9 audio_ears/tests/test_reading.py
    7 audio_ears/tests/test_regressions.py
@@ -84,7 +84,7 @@
   14 test_fx_order_suite.py
    5 test_gesture_corners.py
   21 test_layers_suite.py
-   6 test_lfo_env_steps.py
+  12 test_lfo_env_steps.py
    3 test_lfo_env_suite.py
    5 test_listening_workflow.py
   10 test_midi_timing_suite.py
