@@ -928,3 +928,44 @@ test "benchmark: engine.process, 16 voices through the phaser filter, its cutoff
         std.debug.print("\n  [#513] engine.process, 16 voices, phaser filter, cutoff {s}\n    {f}\n", .{ if (depth > 0.0) "moved by the LFO" else "at rest", block });
     }
 }
+
+test "benchmark: engine.process 64 voices through the ladder, their ladders four at a time against one by one" {
+    // One binary, both ways alternating over 21 rounds. What the ladders
+    // cost is the block with them less the block with the filter out of the
+    // signal. The limit is the budget: a P99 under 2.0 ms with 64 voices.
+    const eng = try setup_bench_engine(64);
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_type, 1.0);
+    eng.param_state.set_param(.filter_cutoff, 1500.0);
+    eng.param_state.set_param(.filter_resonance, 0.5);
+    const rounds = 21;
+    var four: [rounds]u64 = undefined;
+    var one: [rounds]u64 = undefined;
+    var none: [rounds]u64 = undefined;
+    for (0..rounds) |r| {
+        for (0..3) |step| {
+            const way = (r + step) % 3;
+            eng.param_state.set_param(.filter_bypass, if (way == 2) 1.0 else 0.0);
+            eng.test_ladders_alone = way == 1;
+            const ns = bench_engine_process(eng).median_ns;
+            switch (way) {
+                0 => four[r] = ns,
+                1 => one[r] = ns,
+                else => none[r] = ns,
+            }
+        }
+    }
+    eng.test_ladders_alone = false;
+    for ([_]*[rounds]u64{ &four, &one, &none }) |t| std.mem.sortUnstable(u64, t, {}, std.sort.asc(u64));
+    const f: f64 = @floatFromInt(four[rounds / 2]);
+    const o: f64 = @floatFromInt(one[rounds / 2]);
+    const n: f64 = @floatFromInt(none[rounds / 2]);
+
+    // What decides: the P99 of 1000 blocks four at a time.
+    const optimized = builtin.mode != .Debug;
+    eng.param_state.set_param(.filter_bypass, 0.0);
+    const block = bench_engine_process(eng);
+    std.debug.print("\n  [engine.process] 64 voices through the ladder\n    {f}\n    one by one {d:.0} ns, filter out of the signal {d:.0} ns: a ladder {d:.0} ns four at a time, {d:.0} ns alone\n", .{ block, o, n, (f - n) / 64.0, (o - n) / 64.0 });
+    const threshold: u64 = if (optimized) 2_000_000 else 200_000_000;
+    try std.testing.expect(block.p99_ns < threshold);
+}

@@ -107,6 +107,124 @@ pub inline fn process_sample(input: f32, state: *[4]f64, coeffs: LadderCoeffs) f
     return @floatCast(if (@abs(output) > 0.95) std.math.copysign(0.95 + (@abs(output) - 0.95) * 0.1, output) else output);
 }
 
+/// fast_tanh on every lane.
+inline fn fast_tanh_v(comptime n: usize, x: @Vector(n, f64)) @Vector(n, f64) {
+    @setFloatMode(.optimized);
+    const x2 = x * x;
+    return x * (@as(@Vector(n, f64), @splat(15.0)) + x2) / (@as(@Vector(n, f64), @splat(15.0)) + @as(@Vector(n, f64), @splat(6.0)) * x2);
+}
+
+/// The coefficients of `n` ladders, one a lane.
+pub fn LaneCoeffs(comptime n: usize) type {
+    return struct {
+        const Self = @This();
+
+        g: @Vector(n, f64),
+        k: @Vector(n, f64),
+        g_comp: @Vector(n, f64),
+
+        /// The same for every lane.
+        pub inline fn splat(c: LadderCoeffs) Self {
+            return .{ .g = @splat(c.g), .k = @splat(c.k), .g_comp = @splat(c.g_comp) };
+        }
+
+        pub inline fn of(each: [n]LadderCoeffs) Self {
+            var g: [n]f64 = undefined;
+            var k: [n]f64 = undefined;
+            var g_comp: [n]f64 = undefined;
+            inline for (0..n) |l| {
+                g[l] = each[l].g;
+                k[l] = each[l].k;
+                g_comp[l] = each[l].g_comp;
+            }
+            return .{ .g = g, .k = k, .g_comp = g_comp };
+        }
+    };
+}
+
+/// `n` independent ladders in the lanes of a vector: the left and the right
+/// of a voice, the ladders of several voices. A ladder is
+/// bound to its chain from sample to sample (a division, the Pade tanh and
+/// four stages one after another); two chains side by side fill the time
+/// one waits. Each lane is process_sample's expressions in its order, its
+/// two branches as selects (the Newton step and the soft clip are computed
+/// on every lane and taken where process_sample takes them; both are finite
+/// everywhere, slope_den >= 15). The compiler may fuse a product and a sum
+/// differently than in process_sample: the lanes agree with it within a few
+/// ulp of f64 in the state, not bit for bit (test below).
+pub inline fn process_lanes(comptime n: usize, input: @Vector(n, f32), state: *[4]@Vector(n, f64), c: LaneCoeffs(n)) @Vector(n, f32) {
+    @setFloatMode(.optimized);
+    const V = @Vector(n, f64);
+    const one: V = @splat(1.0);
+    const v0: V = @floatCast(input);
+    const big_g = c.g_comp;
+    const g2 = big_g * big_g;
+    const g4 = g2 * g2;
+    const keep = one - big_g;
+    const from_states = keep * (big_g * g2 * state[0] + g2 * state[1] + big_g * state[2] + state[3]);
+    const open_loop = g4 * v0 + from_states;
+    var y4 = open_loop / (one + c.k * g4);
+    const z = c.k * y4;
+    const z2 = z * z;
+    const slope_den = @as(V, @splat(15.0)) + @as(V, @splat(6.0)) * z2;
+    const slope = (@as(V, @splat(225.0)) - @as(V, @splat(45.0)) * z2 + @as(V, @splat(6.0)) * z2 * z2) / (slope_den * slope_den);
+    const stepped = y4 - (y4 + g4 * fast_tanh_v(n, z) - open_loop) / (one + g4 * c.k * slope);
+    y4 = @select(f64, @abs(z) < @as(V, @splat(FB_RANGE)), stepped, y4);
+    const fb = fast_tanh_v(n, @min(@as(V, @splat(FB_RANGE)), @max(@as(V, @splat(-FB_RANGE)), c.k * y4)));
+    var x = v0 - fb;
+    inline for (0..4) |i| {
+        const s = state[i];
+        const v = c.g_comp * (x - s);
+        x = v + s;
+        state[i] = x + v;
+    }
+    // The bass compensation of process_sample.
+    const reso_factor = c.k * @as(V, @splat(0.25));
+    const cutoff_factor = one / (one + c.g * @as(V, @splat(0.5)));
+    const atten = @select(f64, reso_factor > @as(V, @splat(0.8)), one - (reso_factor - @as(V, @splat(0.8))) * @as(V, @splat(2.5)), one);
+    const comp = one + reso_factor * (@as(V, @splat(0.25)) + @as(V, @splat(0.40)) * cutoff_factor) * @max(@as(V, @splat(0.3)), atten);
+    const output = x * comp;
+    const mag = @abs(output);
+    // copysign as a product with +-1: exact, and |output| > 0.95 is never 0.
+    const sign = @select(f64, output < @as(V, @splat(0.0)), @as(V, @splat(-1.0)), one);
+    const clipped = sign * (@as(V, @splat(0.95)) + (mag - @as(V, @splat(0.95))) * @as(V, @splat(0.1)));
+    return @floatCast(@select(f64, mag > @as(V, @splat(0.95)), clipped, output));
+}
+
+/// The chains of `n` ladders while a block runs, in the lanes of a vector:
+/// taken from the channels' filter states and given back after. What a step
+/// keeps from sample to sample lives here alone, so that a step at twice
+/// the rate (two steps a sample) or one with more state in each lane
+/// (antiderivative antialiasing) changes this type and not the voice loop.
+pub fn Lanes(comptime n: usize) type {
+    return struct {
+        const Self = @This();
+
+        z: [4]@Vector(n, f64),
+
+        pub inline fn load(states: [n]*const [16]f64) Self {
+            var self: Self = undefined;
+            inline for (0..4) |k| {
+                var lane: [n]f64 = undefined;
+                inline for (0..n) |l| lane[l] = states[l][k];
+                self.z[k] = lane;
+            }
+            return self;
+        }
+
+        pub inline fn step(self: *Self, input: @Vector(n, f32), coeffs: LaneCoeffs(n)) @Vector(n, f32) {
+            return process_lanes(n, input, &self.z, coeffs);
+        }
+
+        pub inline fn store(self: *const Self, states: [n]*[16]f64) void {
+            inline for (0..4) |k| {
+                const lane: [n]f64 = self.z[k];
+                inline for (0..n) |l| states[l][k] = lane[l];
+            }
+        }
+    };
+}
+
 /// Process with tanh saturation per stage (heavier analog character, for benchmarking).
 pub inline fn process_sample_saturated(input: f32, state: *[4]f64, coeffs: LadderCoeffs) f32 {
     @setFloatMode(.optimized);
@@ -470,4 +588,102 @@ test "ladder: one step of Newton's method and the tanh taken again lie within 1e
     }
     std.debug.print("\n[#538 B14] ladder: largest error against the exact loop {e} (at {d} Hz, resonance {d}, level {d})\n", .{ worst, at[0], at[1], at[2] });
     try std.testing.expect(worst < 1e-3);
+}
+
+test "ladder: the left and the right in the lanes of a vector are the ladder of each, within 1 ulp of f32 out and 1e-12 of the f64 state, after a second at resonance 0.95" {
+    // The criterion, set before the first run: the f32 output within 1 ulp, the
+    // f64 state within 1e-12 relative after 48000 samples at a high
+    // resonance, and not growing: in a stable loop the rounding error stays
+    // bounded, so the worst of the last quarter is no more than the worst of
+    // the first three plus 1e-15 absolute.
+    // Why 1e-12: a fused multiply-add rounds once where the scalar rounds
+    // twice, a difference of 2^-53 = 1.1e-16 a step; the ladder's loop is
+    // stable below self-oscillation (k < 4, resonance 0.95 is k = 3.99), so
+    // such differences decay instead of adding up. 1e-12 is 1e4 steps' worth
+    // of them: a lane error (the other lane's state, a missed Newton step)
+    // is of the order of the signal, not of 1e-12.
+    const rate: f32 = 48_000.0;
+    var state_a: [4]f64 = .{0.0} ** 4;
+    var state_b: [4]f64 = .{0.0} ** 4;
+    var lanes: [4]@Vector(2, f64) = .{@as(@Vector(2, f64), @splat(0.0))} ** 4;
+    var worst_ulp: u32 = 0;
+    var worst_state: [4]f64 = .{ 0.0, 0.0, 0.0, 0.0 };
+    var peak: f32 = 0.0;
+    var prng = std.Random.DefaultPrng.init(0x530_0B22);
+    const rnd = prng.random();
+    for (0..48_000) |i| {
+        // A sweep of the cutoff (coefficients each sample), loud saws apart
+        // on the two sides plus noise, so the feedback clamp and the soft
+        // clip are both taken.
+        const t: f32 = @as(f32, @floatFromInt(i)) / rate;
+        const cutoff = 200.0 * std.math.pow(f32, 40.0, 0.5 + 0.5 * @sin(t * 3.0));
+        const c = make_coeffs(cutoff, 0.95, rate);
+        const saw_a = 2.0 * (@mod(t * 110.0, 1.0)) - 1.0;
+        const saw_b = 2.0 * (@mod(t * 164.81, 1.0)) - 1.0;
+        const in_a: f32 = 1.5 * saw_a + 0.2 * (rnd.float(f32) - 0.5);
+        const in_b: f32 = 1.5 * saw_b + 0.2 * (rnd.float(f32) - 0.5);
+        const a = process_sample(in_a, &state_a, c);
+        const b = process_sample(in_b, &state_b, c);
+        const v = process_lanes(2, .{ in_a, in_b }, &lanes, LaneCoeffs(2).splat(c));
+        inline for (.{ a, b }, 0..) |want, l| {
+            const got = v[l];
+            const ua: i64 = @as(i32, @bitCast(want));
+            const ug: i64 = @as(i32, @bitCast(got));
+            worst_ulp = @max(worst_ulp, @as(u32, @intCast(@abs(ua - ug))));
+            peak = @max(peak, @abs(want));
+        }
+        const quarter: usize = i / 12_000;
+        for (0..4) |k| {
+            inline for (.{ state_a[k], state_b[k] }, 0..) |want, l| {
+                const d = @abs(lanes[k][l] - want) / @max(1e-3, @abs(want));
+                worst_state[quarter] = @max(worst_state[quarter], d);
+            }
+        }
+    }
+    const first_three = @max(worst_state[0], @max(worst_state[1], worst_state[2]));
+    const ratio = if (first_three > 0.0) worst_state[3] / first_three else 0.0;
+    std.debug.print("\n  [ladder] lanes: out worst {d} ulp, state worst rel x1e12 per quarter {d:.6} {d:.6} {d:.6} {d:.6}, last/first three {d:.6}, peak {d:.4}\n", .{ worst_ulp, worst_state[0] * 1e12, worst_state[1] * 1e12, worst_state[2] * 1e12, worst_state[3] * 1e12, ratio, peak });
+    try std.testing.expect(worst_ulp <= 1);
+    for (worst_state) |w| try std.testing.expect(w <= 1e-12);
+    // Not growing: the last quarter no worse than the first three, plus 1e-15.
+    try std.testing.expect(worst_state[3] <= first_three + 1e-15);
+    // Audible and loud enough to reach the soft clip.
+    try std.testing.expect(peak > 0.95);
+}
+
+test "ladder: four ladders with coefficients of their own in the lanes of a vector are each the ladder of its channel" {
+    // As the test of the left and the right, four channels, each at a cutoff
+    // and a resonance of its own (under and above 0.8, where the bass
+    // compensation bends): within 1 ulp of f32 out and 1e-12 of the state.
+    const rate: f32 = 48_000.0;
+    const resonances = [4]f32{ 0.0, 0.5, 0.85, 0.95 };
+    var alone: [4][4]f64 = .{.{0.0} ** 4} ** 4;
+    var lanes: [4]@Vector(4, f64) = .{@as(@Vector(4, f64), @splat(0.0))} ** 4;
+    var worst_ulp: u32 = 0;
+    var worst_state: f64 = 0.0;
+    var peak: f32 = 0.0;
+    for (0..48_000) |i| {
+        const t: f32 = @as(f32, @floatFromInt(i)) / rate;
+        var each: [4]LadderCoeffs = undefined;
+        var in: [4]f32 = undefined;
+        var want: [4]f32 = undefined;
+        for (0..4) |l| {
+            const f: f32 = @floatFromInt(l);
+            each[l] = make_coeffs(300.0 * std.math.pow(f32, 30.0, 0.5 + 0.5 * @sin(t * (2.0 + f) + f)), resonances[l], rate);
+            in[l] = 1.5 * (2.0 * @mod(t * (97.0 + 61.0 * f), 1.0) - 1.0);
+            want[l] = process_sample(in[l], &alone[l], each[l]);
+        }
+        const got: [4]f32 = process_lanes(4, in, &lanes, LaneCoeffs(4).of(each));
+        for (0..4) |l| {
+            const a: i64 = @as(i32, @bitCast(want[l]));
+            const b: i64 = @as(i32, @bitCast(got[l]));
+            worst_ulp = @max(worst_ulp, @as(u32, @intCast(@abs(a - b))));
+            peak = @max(peak, @abs(want[l]));
+            for (0..4) |k| worst_state = @max(worst_state, @abs(lanes[k][l] - alone[l][k]) / @max(1e-3, @abs(alone[l][k])));
+        }
+    }
+    std.debug.print("\n  [ladder] four ladders of their own: out worst {d} ulp, state worst rel x1e12 {d:.6}, peak {d:.4}\n", .{ worst_ulp, worst_state * 1e12, peak });
+    try std.testing.expect(worst_ulp <= 1);
+    try std.testing.expect(worst_state <= 1e-12);
+    try std.testing.expect(peak > 0.95);
 }
