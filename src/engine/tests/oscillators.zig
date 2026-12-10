@@ -2752,6 +2752,8 @@ test "sample engine: another file under a held note comes without a click" {
     eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_SAMPLE));
     eng.param_state.set_param(.osc1_smp_loop, 1.0);
     eng.param_state.set_param(.env_sustain, 1.0);
+    // The filter would round off what is looked for.
+    eng.param_state.set_param(.filter_bypass, 1.0);
     _ = try eng.set_sample_file(0, 0, low);
     var out_l: [BLOCK_SIZE]f32 = undefined;
     var out_r: [BLOCK_SIZE]f32 = undefined;
@@ -2793,6 +2795,15 @@ test "sample engine: another file under a held note comes without a click" {
     std.debug.print("\nanother file under a held note: largest step {d:.4}, alone {d:.4} at a peak of {d:.4}, at most {d:.4}\n", .{ changed.step, alone.step, alone.peak, bound });
     try std.testing.expect(alone.peak > 0.05);
     try std.testing.expect(changed.step <= bound);
+
+    // Far into a long file, then a short one: the held note goes on in its loop.
+    const short = try write_float_wav(tmp.dir, "short.wav", wave[0..2400], 48_000);
+    defer a.free(short);
+    _ = try eng.set_sample_file(0, 0, short);
+    _ = Heard.take(eng, &out_l, &out_r, 0.0, 8);
+    const goes_on = Heard.take(eng, &out_l, &out_r, 0.0, 40);
+    std.debug.print("after a shorter file: peak {d:.4}\n", .{goes_on.peak});
+    try std.testing.expect(goes_on.peak > 0.5 * alone.peak);
 }
 
 /// The level of `out` in windows of `w` samples.

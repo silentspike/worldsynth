@@ -25,18 +25,35 @@ pub const Voices = [OSCS]sampler_mod.Voice;
 pub const Block = struct {
     samples: [OSCS]?*const sampler_mod.Sample,
     settings: [OSCS]sampler_mod.Settings,
+    /// Another file than in the block before: a note that still plays goes
+    /// on in it from its start.
+    changed: [OSCS]bool = .{ false, false, false },
 
     /// The audio thread, once a block: the file of each oscillator whose
     /// engine is the sample engine, named as read until the next block
-    /// (handoff.zig); the others are left alone.
-    pub fn take(slots: *Slots, wanted: [OSCS]bool, snap: *const param.ParamSnapshot) Block {
+    /// (handoff.zig); the others are left alone. A file that has come since
+    /// is taken where `silent` says that no voice is heard; until then the
+    /// one before plays on.
+    pub fn take(slots: *Slots, wanted: [OSCS]bool, silent: bool, snap: *const param.ParamSnapshot) Block {
         var out: Block = .{ .samples = .{ null, null, null }, .settings = settings(snap) };
-        for (wanted, slots, &out.samples) |want, *h, *o| {
-            if (want) o.* = h.take();
+        for (wanted, slots, &out.samples, &out.changed) |want, *h, *o, *changed| {
+            if (!want) continue;
+            const before = h.held();
+            o.* = if (silent) h.take() else before;
+            changed.* = o.* != @as(?*const sampler_mod.Sample, before);
         }
         return out;
     }
 };
+
+/// The audio thread: whether a file waits for an oscillator that plays the
+/// sample engine.
+pub fn waiting(slots: *const Slots, plays: [OSCS]bool) bool {
+    for (plays, slots) |play, *h| {
+        if (play and h.waiting()) return true;
+    }
+    return false;
+}
 
 /// The controls of the sample engine of the three oscillators.
 pub fn settings(snap: *const param.ParamSnapshot) [OSCS]sampler_mod.Settings {
@@ -76,7 +93,7 @@ pub fn render(
         if (is_sample[o]) {
             const play = &voices[o];
             if (block.samples[o]) |sample| {
-                if (note_started) play.start(sample, block.settings[o]);
+                if (note_started or (block.changed[o] and !play.done)) play.start(sample, block.settings[o]);
                 const step = sampler_mod.step_for(sample, block.settings[o], incs[o], engine_rate);
                 sampler_mod.render(play, sample, block.settings[o], step, pitch, out[o][0..frames]);
             } else {
