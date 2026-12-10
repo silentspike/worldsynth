@@ -113,10 +113,10 @@ def _clean_setup(adapter: TransportAdapter) -> None:
         adapter.set_param(32, 0.0)     # filter_resonance
         adapter.set_param(33, 0.0)     # filter_drive
         # Envelope: fast attack, full sustain, fast release
-        adapter.set_param(52, 0.005)   # env_attack
-        adapter.set_param(53, 0.08)    # env_decay
-        adapter.set_param(54, 1.0)     # env_sustain
-        adapter.set_param(55, 0.05)    # env_release
+        adapter.set_param(40, 0.005)   # env_attack
+        adapter.set_param(41, 0.08)    # env_decay
+        adapter.set_param(42, 1.0)     # env_sustain
+        adapter.set_param(43, 0.05)    # env_release
         adapter.set_param(5, 0.8)      # master_volume
         adapter.fx_bypass()
         time.sleep(0.2)
