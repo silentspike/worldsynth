@@ -1634,3 +1634,67 @@ test "filter: the key tracking starts without a step, in every filter" {
     }
     try std.testing.expect(last - 200.0 < -90.0);
 }
+
+/// How far the level of a held sine of 523 Hz steps where a block begins,
+/// while `moved` is thrown from one value to another: the largest share of
+/// the level by which the samples there leave the sine (which goes on as
+/// x[i+1] = 2 cos(w) x[i] - x[i-1]), the same inside the blocks, and the
+/// level's way in dB.
+fn level_steps(kind: u8, moved: param.ParamID, from: f64, to: f64) ![3]f64 {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_engine, 0.0);
+    eng.param_state.set_param(.filter_type, @floatFromInt(kind));
+    eng.param_state.set_param(.filter_cutoff, 1000.0);
+    eng.param_state.set_param(.filter_resonance, 0.3);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    eng.param_state.set_param(moved, from);
+    const n = 200 * BLOCK_SIZE;
+    var out: [n]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    for (0..40) |_| render_bus(eng, out[0..BLOCK_SIZE], &r);
+    eng.handle_midi_event(&[_]u8{ 0x90, 72, 100 });
+    for (0..200) |block| {
+        if (block == 100) eng.param_state.set_param(moved, to);
+        render_bus(eng, out[block * BLOCK_SIZE ..][0..BLOCK_SIZE], &r);
+    }
+    const turn = 2.0 * @cos(std.math.tau * 440.0 * std.math.exp2(3.0 / 12.0) / 44100.0);
+    var at_edges: f64 = 0.0;
+    var inside: f64 = 0.0;
+    var quietest: f64 = std.math.inf(f64);
+    var loudest: f64 = 0.0;
+    for (99..199) |block| {
+        const level = @sqrt(2.0) * rms_of(out[block * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+        quietest = @min(quietest, level);
+        loudest = @max(loudest, level);
+        for (0..BLOCK_SIZE) |i| {
+            const at = block * BLOCK_SIZE + i;
+            const off = @abs(@as(f64, out[at + 1]) - turn * out[at] + out[at - 1]) / level;
+            // A step between two blocks is in the two that reach over it.
+            if (i == 0 or i == BLOCK_SIZE - 1) at_edges = @max(at_edges, off) else inside = @max(inside, off);
+        }
+    }
+    try std.testing.expect(quietest > 0.001);
+    return .{ at_edges, inside, 20.0 * std.math.log10(loudest / quietest) };
+}
+
+test "filter level: a thrown resonance or cutoff moves the level without a step from block to block, in every filter with a gain of its own" {
+    // A step of 0.02 dB (0.0023 of the level) is what the measurement of a
+    // swept control allows a held sine of this pitch.
+    var held = true;
+    // SVF, ladder, diode, K35, Sallen-Key: their gain hangs on both.
+    for ([_]voice.FilterAlgorithm{ .svf, .ladder, .diode, .k35, .sallen_key }) |algo| {
+        const kind: u8 = @intFromEnum(algo);
+        for ([_]struct { param.ParamID, f64, f64 }{
+            .{ .filter_resonance, 0.3, 0.0 },
+            .{ .filter_resonance, 0.0, 0.6 },
+            .{ .filter_cutoff, 1000.0, 4000.0 },
+            .{ .filter_cutoff, 4000.0, 1000.0 },
+        }) |throw| {
+            const edges, const inside, const way = try level_steps(kind, throw[0], throw[1], throw[2]);
+            std.debug.print("\n  {s}, {s} from {d} to {d}: at the blocks' edges {d:.5} of the level, inside {d:.5}; the level moves by {d:.1} dB\n", .{ @tagName(algo), @tagName(throw[0]), throw[1], throw[2], edges, inside, way });
+            if (edges > inside + 0.0023) held = false;
+        }
+    }
+    try std.testing.expect(held);
+}

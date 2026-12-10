@@ -554,7 +554,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // octaves an octave of the keys now. And for the SVF's drive: it saturates
     // what goes into the filter, not the state in its loop.
     // And for the blocker behind driven filters (driven_offset.zig).
-    0x7476894f4f81e1d6,
+    // And for the level of a filter's type, which went in steps under a moving
+    // cutoff or resonance (filter_track.GainLine).
+    0x1ccbd75c5a5d649b,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at
@@ -568,7 +570,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // 112 dB under the one before it differs from it.
     0x73f096fdcd68aba8,
     // modulation
-    0xdae3bb98b5769c79,
+    // Anew for the level of a filter's type, as the filters: the matrix and the
+    // LFO move cutoff and resonance here.
+    0x9b7dfaed48144d9b,
     // arp and chords
     0x32bab89cd7401ce5,
     // effects
