@@ -887,16 +887,28 @@ pub const PhaseVocoder = struct {
             var k: usize = 1;
             owner[0] = 0;
             while (k < HALF_SIZE) : (k += 1) {
-                const is_peak = mag[k] > mag[k - 1] and (k + 1 == HALF_SIZE or mag[k] >= mag[k + 1]);
+                // Bin 1 is a peak when it is not under bin 2: the DC bin
+                // below it is no peak to be over. A spectrum that only falls
+                // from the bottom (a wash of blur 0.9 at 48 kHz) had no peak
+                // above bin 0, every bin belonged to none, and the voice was
+                // silent.
+                const rises = k == 1 or mag[k] > mag[k - 1];
+                const is_peak = rises and (k + 1 == HALF_SIZE or mag[k] >= mag[k + 1]);
                 if (is_peak) {
-                    // Between the last peak and this one, the lowest bin splits.
-                    var low = last_peak;
-                    var b = last_peak;
-                    while (b < k) : (b += 1) {
-                        if (mag[b] < mag[low]) low = b;
+                    if (last_peak == 0) {
+                        // The bins under the first peak are its own.
+                        var b: usize = 1;
+                        while (b < k) : (b += 1) owner[b] = @intCast(k);
+                    } else {
+                        // Between the last peak and this one, the lowest bin splits.
+                        var low = last_peak;
+                        var b = last_peak;
+                        while (b < k) : (b += 1) {
+                            if (mag[b] < mag[low]) low = b;
+                        }
+                        b = low;
+                        while (b < k) : (b += 1) owner[b] = @intCast(k);
                     }
-                    b = low;
-                    while (b < k) : (b += 1) owner[b] = @intCast(k);
                     last_peak = k;
                 }
                 owner[k] = @intCast(last_peak);

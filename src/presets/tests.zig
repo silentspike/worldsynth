@@ -233,6 +233,69 @@ test "presets: the offline renderer plays a preset the same twice, it sounds, an
     try testing.expect(std.math.isFinite(a.loudness.integrated));
 }
 
+test "presets: a phrase moves to another key and not off the keyboard" {
+    const moved = try render.scoreOf(.chord).from(62);
+    for (moved.notes, [_]u8{ 62, 66, 69, 73 }) |n, key| try testing.expectEqual(key, moved.keyOf(n));
+    try testing.expectEqual(@as(u8, 48), render.scoreOf(.note).keyOf(render.scoreOf(.note).notes[0]));
+    try testing.expectError(error.OffTheKeyboard, render.scoreOf(.chord).from(120));
+    try testing.expectError(error.OffTheKeyboard, render.scoreOf(.bass).from(4));
+}
+
+/// A preset of the defaults with the values `set` on layer A.
+fn presetWith(set: []const struct { param.ParamID, f64 }) !*format.Document {
+    var layers: [param.LAYER_COUNT][param.PARAM_COUNT]f64 = undefined;
+    for (&layers, 0..) |*l, i| l.* = param.ParamSnapshot.init_defaults_of(i).values;
+    for (set) |s| layers[0][@intFromEnum(s[0])] = s[1];
+    var src = format.Source{ .layers = undefined, .scenes = .{.{null} ** format.SCENES} ** param.LAYER_COUNT, .tail = &.{}, .meta = .{ .name = "Set" } };
+    for (&src.layers, &layers) |*to, *l| to.* = l;
+    const text = try format.writeAlloc(testing.allocator, &src);
+    defer testing.allocator.free(text);
+    var report = format.Report{};
+    const doc = try format.parse(testing.allocator, text, &report);
+    errdefer doc.deinit();
+    try testing.expectEqual(@as(usize, 0), report.count);
+    return doc;
+}
+
+test "presets: a seed is one take of an engine that has played before, another seed another take" {
+    // A saw whose phase is drawn at every strike (phase mode 1).
+    const doc = try presetWith(&.{ .{ .osc1_engine, 1 }, .{ .osc1_phase_mode, 1 } });
+    defer doc.deinit();
+    var takes: [4]render.Take = undefined;
+    var made: usize = 0;
+    defer for (takes[0..made]) |*t| t.deinit(testing.allocator);
+    for ([_]u32{ 1, 1, 2, 0 }, &takes) |seed, *take| {
+        var score = render.scoreOf(.note);
+        score.seed = seed;
+        take.* = try render.render(testing.allocator, doc, score);
+        made += 1;
+        try expectSound(take.left[0..take.release_frame]);
+    }
+    try testing.expectEqualSlices(f32, takes[0].left, takes[1].left);
+    try testing.expect(!std.mem.eql(f32, takes[0].left, takes[2].left));
+    try testing.expect(!std.mem.eql(f32, takes[0].left, takes[3].left));
+}
+
+test "presets: without the output stage a take is what the plugin hands its host, above full scale too" {
+    // Eight notes of a saw at the highest master volume: far above full
+    // scale. The standalone's limiter holds it, the plugin's default does not.
+    const doc = try presetWith(&.{ .{ .osc1_engine, 1 }, .{ .filter_cutoff, 20000 }, .{ .master_volume, param.spec(.master_volume).max } });
+    defer doc.deinit();
+    var peaks: [2]f32 = undefined;
+    for (&peaks, [_]bool{ true, false }) |*peak, stage| {
+        var score = render.scoreOf(.full);
+        score.output_stage = stage;
+        var take = try render.render(testing.allocator, doc, score);
+        defer take.deinit(testing.allocator);
+        try expectSound(take.left[0..take.release_frame]);
+        peak.* = 0.0;
+        for (take.left, take.right) |l, r| peak.* = @max(peak.*, @max(@abs(l), @abs(r)));
+    }
+    std.debug.print("\npeak of a loud chord: {d:.3} through the output stage, {d:.3} without\n", .{ peaks[0], peaks[1] });
+    try testing.expect(peaks[0] <= 1.0);
+    try testing.expect(peaks[1] > 1.0);
+}
+
 test "presets: a genetic preset plays its genome from the first block of the take" {
     // The take ran faster than time, and the engine's workers built the
     // tables beside it: its first notes played the table that stood before

@@ -365,6 +365,7 @@ def evaluate_gate_d(
             passed_scores += 1 if passed else 0
             tests.append({
                 "name": f"D-UR22-{result.get('name')}",
+                "suite": result.get("suite"), "judges": result.get("name"),
                 "objective_score": score if score is not None else 0,
                 "passed": passed,
                 "gate": "analog",
