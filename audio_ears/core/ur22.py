@@ -1,12 +1,13 @@
 """UR22 Loopback capture — arecord auf der Appliance (lokal oder remote via SSH)."""
 import re
+import shlex
 import shutil
 import signal
 import subprocess
 import time
 from pathlib import Path
 
-from audio_ears.core import site, ur22_session
+from audio_ears.core import site, ur22_kept, ur22_session
 
 SAMPLE_RATE = 48000
 APPLIANCE_HOST = site.APPLIANCE_HOST
@@ -15,7 +16,11 @@ UR22_REMOTE_DIR = site.APPLIANCE_DIR
 # onto the disk of the container: a disk that stands still for a few seconds
 # must not reach the recording. A session of 17 minutes is 290 MB.
 UR22_SESSION_DIR = "/tmp/ears_ur22"
-UR22_REMOTE_PATH = f"{UR22_SESSION_DIR}/ears_ur22_session.raw"
+UR22_SESSION_NAME = "ears_ur22_session.raw"
+# Where the sessions of ended runs are kept: on the disk.
+UR22_KEPT_DIR = f"{site.ears_dir()}/ur22_kept"
+# The session of this run, in a folder of its own in memory (ur22_kept): set when it starts, moved when the run ends.
+UR22_REMOTE_PATH: str | None = None
 # ALSA card id, not an index: card indices follow driver probe order and
 # change across reboots, so "hw:0" is not reliably the UR22.
 UR22_ALSA_DEVICE = "hw:UR22"
@@ -32,6 +37,11 @@ def _remote_start_stamp() -> str:
     return f"{UR22_REMOTE_PATH}.start"
 
 
+def _local_names() -> tuple[Path, Path, Path]:
+    """The session, its start stamp and its arrival log, where the readers look for them."""
+    return UR22_LOCAL_SESSION, UR22_LOCAL_START_STAMP, Path(ur22_session.clock_path(str(UR22_LOCAL_SESSION)))
+
+
 def _link_local_session() -> None:
     """On the appliance nothing is copied: the names of the local copy point into the session directory.
 
@@ -41,12 +51,8 @@ def _link_local_session() -> None:
     none of them and judged the analog path without a recording.
     """
     UR22_LOCAL_SESSION.parent.mkdir(parents=True, exist_ok=True)
-    pairs = (
-        (UR22_REMOTE_PATH, UR22_LOCAL_SESSION),
-        (_remote_start_stamp(), UR22_LOCAL_START_STAMP),
-        (ur22_session.clock_path(UR22_REMOTE_PATH), Path(ur22_session.clock_path(str(UR22_LOCAL_SESSION)))),
-    )
-    for target, link in pairs:
+    targets = (UR22_REMOTE_PATH, _remote_start_stamp(), ur22_session.clock_path(UR22_REMOTE_PATH))
+    for target, link in zip(targets, _local_names()):
         link.unlink(missing_ok=True)
         link.symlink_to(target)
 
@@ -86,13 +92,33 @@ def _wait_for_capture_file(timeout_s: float = 3.0) -> bool:
     return False
 
 
-def ur22_capture_start():
-    """Start persistent UR22 arecord (local or remote via SSH)."""
-    global _ur22_proc, _ur22_start_time, _is_remote
+def _kept_on_the_appliance(*arguments: str) -> str:
+    """Runs ur22_kept where the recordings are, as a program of its own in both places; what it prints."""
+    command = ["python3", "-I", "-", *arguments]
+    r = subprocess.run(["ssh", APPLIANCE_HOST, shlex.join(command)] if _is_remote else command,
+                       input=Path(ur22_kept.__file__).read_text(), timeout=120, capture_output=True, text=True)
+    for line in r.stderr.splitlines():
+        print(f"  UR22 session of an earlier run: {line}")
+    if r.returncode != 0:
+        raise RuntimeError(f"UR22 sessions on the appliance: {r.stderr.strip()[-200:]}")
+    return r.stdout.strip()
+
+
+def _new_session_folder(label: str) -> str:
+    """A folder for the session on the appliance, named by its clock, what is run and the engine that plays."""
+    from .engine_info import engine_info
+    commit = (engine_info() or {}).get("commit") or "unknown"
+    return _kept_on_the_appliance("new", UR22_SESSION_DIR, UR22_KEPT_DIR, label, commit)
+
+
+def ur22_capture_start(label: str = "run"):
+    """Start persistent UR22 arecord (local or remote via SSH). `label`: what is run, for the name of its folder."""
+    global _ur22_proc, _ur22_start_time, _is_remote, UR22_REMOTE_PATH
     _kill_arecord()
     time.sleep(0.3)
 
     _is_remote = not _is_local()
+    UR22_REMOTE_PATH = f"{_new_session_folder(label)}/{UR22_SESSION_NAME}"
 
     # stdin is detached on purpose: with an inherited stdin (e.g. a script fed
     # through a pipe) ssh forwards its end-of-file and arecord stops after a
@@ -100,22 +126,16 @@ def ur22_capture_start():
     if _is_remote:
         # Remote: SSH to appliance, start arecord there
         subprocess.run(
-            ["ssh", APPLIANCE_HOST,
-             f"mkdir -p {UR22_SESSION_DIR} && rm -f {' '.join(ur22_session.session_files(UR22_REMOTE_PATH))} && "
-             + ur22_session.install_copier_command(UR22_REMOTE_PATH)],
+            ["ssh", APPLIANCE_HOST, ur22_session.install_copier_command(UR22_REMOTE_PATH)],
             timeout=5, capture_output=True)
-        UR22_LOCAL_SESSION.unlink(missing_ok=True)
-        UR22_LOCAL_START_STAMP.unlink(missing_ok=True)
-        Path(ur22_session.clock_path(str(UR22_LOCAL_SESSION))).unlink(missing_ok=True)
+        for name in _local_names():
+            name.unlink(missing_ok=True)
         _ur22_proc = subprocess.Popen(
             ["ssh", APPLIANCE_HOST,
              ur22_session.capture_command(UR22_ALSA_DEVICE, SAMPLE_RATE, UR22_MAX_CAPTURE_S, UR22_REMOTE_PATH)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
         # Local: direct arecord
-        Path(UR22_SESSION_DIR).mkdir(parents=True, exist_ok=True)
-        for stale in ur22_session.session_files(UR22_REMOTE_PATH):
-            Path(stale).unlink(missing_ok=True)
         Path(ur22_session.copier_path(UR22_REMOTE_PATH)).write_text(ur22_session.COPIER_SOURCE)
         _link_local_session()
         _ur22_proc = subprocess.Popen(
@@ -234,11 +254,12 @@ def get_ur22_start_time():
 
 
 def cleanup_ur22_session():
-    """Delete the persistent UR22 capture file."""
-    global _ur22_proc
+    """End of a run: the recorder is stopped if it still runs, and the recording moves from memory to the disk
+    (ur22_kept). The names that led to it go, so that no later run takes it for its own."""
+    global _ur22_proc, UR22_REMOTE_PATH
     if _ur22_proc is not None and _ur22_proc.poll() is None:
-        # The run aborted before ur22_capture_stop(). Stop arecord first;
-        # otherwise it keeps writing into the deleted file and fills the disk.
+        # The run aborted before ur22_capture_stop(): arecord would go on
+        # until its own limit and fill the memory.
         try:
             _kill_arecord(timeout_s=20.0)
         except subprocess.TimeoutExpired:
@@ -249,13 +270,17 @@ def cleanup_ur22_session():
         except subprocess.TimeoutExpired:
             _ur22_proc.kill()
         _ur22_proc = None
-    if _is_remote:
-        subprocess.run(
-            ["ssh", APPLIANCE_HOST, f"rm -f {' '.join(ur22_session.session_files(UR22_REMOTE_PATH))}"],
-            timeout=5, capture_output=True)
-    else:
-        for stale in ur22_session.session_files(UR22_REMOTE_PATH):
-            Path(stale).unlink(missing_ok=True)
+    for name in _local_names():
+        if name.is_symlink():
+            name.unlink()
+    if UR22_REMOTE_PATH is None:
+        return  # nothing was recorded, or this was done
+    UR22_REMOTE_PATH = None
+    try:
+        for line in _kept_on_the_appliance("keep", UR22_SESSION_DIR, UR22_KEPT_DIR).splitlines():
+            print(f"  UR22 session {line}")
+    except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
+        print(f"  UR22 session still in memory, the next run moves it to the disk: {e}")
 
 
 def _kill_arecord(timeout_s: float = 5.0):
