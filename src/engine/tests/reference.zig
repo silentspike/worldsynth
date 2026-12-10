@@ -543,8 +543,11 @@ const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modu
 /// now; LFO 2 draws values of its own and not those of LFO 1; a retrigger
 /// draws a new one; and the morph of the square moves toward the held value.
 /// It was 0xcee6a1557cbb3144. The other seven do not change.
+/// The engines anew: the built-in material of the granular and the spectral
+/// oscillator goes round without a seam, its partials at most 1 cent away,
+/// and the spectral one reads it where it plays alone.
 const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
-    0x7addc4fca068d96f, 0x477ce0d1b336e727, 0xe052938e7441fde7,                               0xdae3bb98b5769c79,
+    0x7addc4fca068d96f, 0x477ce0d1b336e727, 0x5633bcfa69f0152e,                               0xdae3bb98b5769c79,
     0x32bab89cd7401ce5, 0x091ba82329392596, voices_reference_hash(voice.MAX_VOICES) orelse 0, 0x09c70db7a0d59a7a,
 };
 
