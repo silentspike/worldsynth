@@ -156,6 +156,7 @@ pub const io = struct {
     pub const io_uring = @import("io/io_uring.zig");
     pub const flatbuf = @import("io/flatbuf.zig");
     pub const cas = @import("io/cas.zig");
+    pub const build_info = @import("io/build_info.zig");
     pub const clap_plugin = @import("io/clap_plugin.zig");
     pub const clap_ports = @import("io/clap_ports.zig");
     pub const clap_params = @import("io/clap_params.zig");
@@ -2413,6 +2414,7 @@ test {
     _ = engine.voice_mod;
     _ = engine.mono;
     _ = engine.mpe;
+    _ = io.build_info;
     _ = io.jack;
     _ = io.pipewire;
     _ = io.alsa;
