@@ -296,6 +296,9 @@ pub const VocoderFx = struct {
             self.wake(s.kind, s.classic, s.clear);
             self.waking = !self.quiet_before;
             self.warming = self.waking;
+            // From silence it is there with the first sample: gliding in, it
+            // let the attack of the first note through dry.
+            if (!self.waking) self.mix_now = target;
         } else if (self.waking and (s.kind != self.kind or (s.kind == .classic and bands != self.classic.count))) {
             // Nothing of it is heard yet: afresh with what is asked for now.
             self.wake(s.kind, s.classic, s.clear);

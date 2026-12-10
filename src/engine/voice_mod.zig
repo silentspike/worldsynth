@@ -534,6 +534,31 @@ pub const VoiceMods = struct {
 
     // ── The MSEGs ───────────────────────────────────────────────────
 
+    /// What the controls say of the MSEGs of `part`. A layer's MSEG starts
+    /// with the key, before the block: the engine asks for it then too.
+    pub fn take_msegs(self: *VoiceMods, part: usize, snap: *const param.ParamSnapshot) void {
+        const v = &snap.values;
+        const at = struct {
+            fn f(values: *const [param.PARAM_COUNT]f64, i: usize, lo: f32, hi: f32, rest: f32) f32 {
+                const x: f32 = @floatCast(values[i]);
+                return if (x == x) std.math.clamp(x, lo, hi) else rest;
+            }
+        }.f;
+        for (&(&self.parts[part]).setup.msegs, 0..) |*m, k| {
+            const base = @intFromEnum(param.ParamID.mseg1_trigger) + k * MSEG_PARAMS;
+            const trig = at(v, base, 0.0, 2.0, 0.0);
+            m.* = .{
+                .trigger = if (trig >= 1.5) .free else if (trig >= 0.5) .layer else .voice,
+                .sync = v[base + 1] >= 0.5,
+                .seconds = at(v, base + 2, 0.001, 60.0, 1.0),
+                .beats = at(v, base + 3, 0.0, @floatFromInt(mseg.BEATS.len - 1), @floatFromInt(mseg.BEATS_DEFAULT)),
+                .smooth_s = at(v, base + 4, 0.0, 1.0, 0.0),
+                .bipolar = v[base + 5] >= 0.5,
+                .phase = at(v, base + 6, 0.0, 1.0, 0.0),
+            };
+        }
+    }
+
     /// A new shape for MSEG `k` of `part`: every player of it goes on with
     /// it where it is (at its next block).
     pub fn set_shape(self: *VoiceMods, part: usize, k: usize, shape: *const mseg.Shape) void {
@@ -708,25 +733,7 @@ pub const VoiceMods = struct {
         s.glide_rate = v[@intFromEnum(P.glide_rate)] >= 0.5;
         s.glide_curve = read(v, .glide_curve, 0.0, 1.0, 1.0);
         s.glide_legato = v[@intFromEnum(P.glide_legato)] >= 0.5;
-        for (&s.msegs, 0..) |*m, k| {
-            const base = @intFromEnum(P.mseg1_trigger) + k * MSEG_PARAMS;
-            const at = struct {
-                fn f(values: *const [param.PARAM_COUNT]f64, i: usize, lo: f32, hi: f32, rest: f32) f32 {
-                    const x: f32 = @floatCast(values[i]);
-                    return if (x == x) std.math.clamp(x, lo, hi) else rest;
-                }
-            }.f;
-            const trig = at(v, base, 0.0, 2.0, 0.0);
-            m.* = .{
-                .trigger = if (trig >= 1.5) .free else if (trig >= 0.5) .layer else .voice,
-                .sync = v[base + 1] >= 0.5,
-                .seconds = at(v, base + 2, 0.001, 60.0, 1.0),
-                .beats = at(v, base + 3, 0.0, @floatFromInt(mseg.BEATS.len - 1), @floatFromInt(mseg.BEATS_DEFAULT)),
-                .smooth_s = at(v, base + 4, 0.0, 1.0, 0.0),
-                .bipolar = v[base + 5] >= 0.5,
-                .phase = at(v, base + 6, 0.0, 1.0, 0.0),
-            };
-        }
+        self.take_msegs(part, snap);
 
         s.route_count = 0;
         s.frame_sources = false;

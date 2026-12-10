@@ -556,15 +556,19 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the blocker behind driven filters (driven_offset.zig).
     0x7476894f4f81e1d6,
     // oscillators
-    0x477ce0d1b336e727,
+    // Anew: the run changes the unison and its phases right before a note, and
+    // the note starts with them now, where it started with what stood before.
+    0x8505a12ba392bc51,
     // engines
     // Anew for the formant oscillator's level summed in f32, within 0.00003 dB
     // of the one in f64.
     0x2a651f20e6388430,
     // modulation
-    0xdae3bb98b5769c79,
+    // Anew: the same for the LFO's retrigger.
+    0x26620f7285c1f4ba,
     // arp and chords
-    0x32bab89cd7401ce5,
+    // Anew: the same for the chord memory and the arpeggiator.
+    0xaa1023187ce3bb57,
     // effects
     0x091ba82329392596,
     // voices

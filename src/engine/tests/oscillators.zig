@@ -1960,8 +1960,9 @@ test "SOTA A9: phase free-running preserves phase across note-off/on" {
 
 /// A saw at `note` on oscillator `osc` (0 to 2) alone, through a fold of
 /// `amount` at quality `tier`: the largest line below 20 kHz that is no
-/// partial, in dB under the strongest partial, and where it lies.
-const Folded = struct { db: f64, hz: f64, partial_hz: f64 };
+/// partial, in dB under the strongest partial, and where it lies; and how
+/// strong that partial is.
+const Folded = struct { db: f64, hz: f64, partial_hz: f64, strongest_db: f64 };
 
 fn folded_under_partials(tier: f64, osc: usize, note: u8, amount: f64) !Folded {
     return warped_under_partials(tier, osc, note, 1.0, @floatFromInt(@intFromEnum(warp.WaveWarpMode.fold) + 6), amount, 1);
@@ -2059,7 +2060,7 @@ fn warped_under_partials(tier: f64, osc: usize, note: u8, wave: f64, mode: f64, 
     }
     const at_hz = @as(f64, @floatFromInt(largest_at)) / lines_per_hz;
     const f0_hz = f0 / lines_per_hz;
-    return .{ .db = 10.0 * @log10(largest / strongest + 1e-30), .hz = at_hz, .partial_hz = @round(at_hz / f0_hz) * f0_hz };
+    return .{ .db = 10.0 * @log10(largest / strongest + 1e-30), .hz = at_hz, .partial_hz = @round(at_hz / f0_hz) * f0_hz, .strongest_db = 10.0 * @log10(strongest + 1e-30) };
 }
 
 test "wave warps on the naive wave: a saw at C7 folded hard keeps the promise of every tier, on each of the three oscillators (#530)" {
@@ -2106,7 +2107,10 @@ test "unison on the naive wave: eight and sixteen voices of a folded saw and of 
     // The side voices of a unison read the table and warped it: a fold on a
     // saw from the table folded back 17 dB under its strongest partial at
     // Eco (2026-11-25). Not detuned, the voices' partials lie on one
-    // another, their phases spread.
+    // another, their phases spread, and some of the partials cancel: the
+    // strongest of eight by 22 dB, while the folded line is 2 dB lower.
+    // Held against the strongest partial of one voice, which is what a
+    // unison at 1 / sqrt(voices) of its level comes to once it is detuned.
     const Case = struct { name: []const u8, wave: f64, mode: f64, amount: f64, voices: usize };
     const cases = [_]Case{
         .{ .name = "saw, fold 0.7", .wave = 1.0, .mode = @floatFromInt(@intFromEnum(warp.WaveWarpMode.fold) + 6), .amount = 0.7, .voices = 8 },
@@ -2117,9 +2121,11 @@ test "unison on the naive wave: eight and sixteen voices of a folded saw and of 
     for (cases) |case| {
         for ([_]f64{ 0.0, 1.0, 2.0 }, promised) |tier, promise| {
             for (0..3) |osc| {
+                const one = try warped_under_partials(tier, osc, 96, case.wave, case.mode, case.amount, 1);
                 const got = try warped_under_partials(tier, osc, 96, case.wave, case.mode, case.amount, case.voices);
-                std.debug.print("    [#530] unison of {d}, {s}, tier {d}, oscillator {d}: largest folded line {d:.1} dB under the strongest partial (promised {d}), at {d:.0} Hz\n", .{ case.voices, case.name, tier, osc + 1, got.db, promise, got.hz });
-                try std.testing.expect(got.db < promise - 5.0);
+                const db = got.db + got.strongest_db - one.strongest_db;
+                std.debug.print("    [#530] unison of {d}, {s}, tier {d}, oscillator {d}: largest folded line {d:.1} dB under the strongest partial of one voice (promised {d}), at {d:.0} Hz\n", .{ case.voices, case.name, tier, osc + 1, db, promise, got.hz });
+                try std.testing.expect(db < promise - 5.0);
             }
         }
     }

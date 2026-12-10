@@ -1660,7 +1660,7 @@ fn vocoder_rms(out: []const f32) f64 {
     return @sqrt(p / @as(f64, @floatFromInt(out.len)));
 }
 
-test "vocoder in the chain: the mix glides over 5 ms, no step (WP-451)" {
+test "vocoder in the chain: under a sound the mix glides over 5 ms, no step; out of silence it is there (WP-451)" {
     const fx = try std.testing.allocator.create(fx_vocoder_mod.VocoderFx);
     defer std.testing.allocator.destroy(fx);
     fx.* = .{};
@@ -1669,11 +1669,15 @@ test "vocoder in the chain: the mix glides over 5 ms, no step (WP-451)" {
     var l: [BLOCK_SIZE]f32 = undefined;
     var r: [BLOCK_SIZE]f32 = undefined;
     var m: [BLOCK_SIZE]f32 = undefined;
-    var values = vocoder_values(1.0, 0.0, 20.0);
+    var values = vocoder_values(0.25, 0.0, 20.0);
     src.next(&l, &r, &m);
     _ = fx.run(&values, &l, &r, &m);
-    // One block of 128 samples: 1 - exp(-128 / 220.5) of the way.
-    try std.testing.expectApproxEqAbs(@as(f32, 0.440), fx.mix_now, 0.01);
+    try std.testing.expectEqual(@as(f32, 0.25), fx.mix_now);
+    values = vocoder_values(1.0, 0.0, 20.0);
+    src.next(&l, &r, &m);
+    _ = fx.run(&values, &l, &r, &m);
+    // One block of 128 samples: 1 - exp(-128 / 220.5) = 0.440 of the way.
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25 + 0.75 * 0.440), fx.mix_now, 0.01);
     for (0..10) |_| {
         src.next(&l, &r, &m);
         _ = fx.run(&values, &l, &r, &m);
