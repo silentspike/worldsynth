@@ -3,6 +3,7 @@
   import { SPEC, LAYER_STRIDE } from '$lib/params/engine';
   import { midiMappingStore } from '$lib/stores/midi-mapping.svelte';
   import { slugify } from '$lib/utils/testid';
+  import { held, notched, nudged } from '$lib/utils/travel';
 
   interface Props {
     value?: number;
@@ -16,6 +17,8 @@
     scale?: 'linear' | 'log' | 'time';
     label: string;
     displayLabel?: string;
+    /** One sentence after the value in the title: what the knob does and in which unit. */
+    hint?: string;
     unit?: string;
     paramId: number;
     color?: string;
@@ -32,6 +35,7 @@
     scale = 'linear',
     label,
     displayLabel,
+    hint = '',
     unit = '',
     paramId,
     color = 'var(--color-osc)',
@@ -67,7 +71,16 @@
     }
   });
 
-  let step = $derived(stepProp ?? (max - min) / 100);
+  // The grid: the control's own, or the parameter's. Most run without steps (0), and their control does too: a hundredth
+  // of the range stood here, and a detune of 7 ct or a gain of 1 dB could not be set at all.
+  let step = $derived(stepProp ?? SPEC[paramId % LAYER_STRIDE]?.step ?? 0);
+  // Where a double click goes and a drag has its notch: the engine's default (param.zig spec()), where the parameter has
+  // one. The defaults written at the controls had drifted from it (cutoff 8000 against 1000, sub level 0.5 against 0);
+  // `defaultValue` is for a control without a spec.
+  let home = $derived.by(() => {
+    const reset = SPEC[paramId % LAYER_STRIDE]?.default ?? defaultValue;
+    return reset === undefined ? undefined : Math.max(min, Math.min(max, reset));
+  });
   const logScale = $derived(scale === 'log' && min > 0 && max > min);
   // 'time': from 0 (off) on, short times fine and long ones coarse, as the
   // envelopes draw their times: value = knee ((1 + max/knee)^t - 1).
@@ -82,8 +95,11 @@
     return (inRange - min) / (max - min);
   }
 
-  /** The value at a point of the travel. */
+  let homeAt = $derived(home === undefined ? undefined : toTravel(home));
+
+  /** The value at a point of the travel; at the default's point exactly the default. */
   function fromTravel(travel: number): number {
+    if (home !== undefined && travel === homeAt) return home;
     const t = Math.min(1, Math.max(0, travel));
     if (logScale) return min * Math.pow(max / min, t);
     if (timeScale) return TIME_KNEE * (Math.pow(1 + max / TIME_KNEE, t) - 1);
@@ -106,9 +122,7 @@
   function clamp(val: number): number {
     // A logarithmic knob has no grid: its steps are ratios.
     if (logScale || timeScale) return Math.min(max, Math.max(min, val));
-    // Snap to step grid
-    const stepped = Math.round((val - min) / step) * step + min;
-    return Math.min(max, Math.max(min, stepped));
+    return held(val, min, max, step);
   }
 
   function updateValue(newValue: number): void {
@@ -135,16 +149,9 @@
   function onPointerMove(e: PointerEvent): void {
     if (!dragging) return;
     const sensitivity = e.shiftKey ? 0.1 : 1;
-    const deltaY = startY - e.clientY;
-    if (logScale || timeScale) {
-      // 200px drag = full travel
-      updateValue(fromTravel(toTravel(startValue) + (deltaY / 200) * sensitivity));
-      return;
-    }
-    const range = max - min;
-    // 200px drag = full range
-    const deltaValue = (deltaY / 200) * range * sensitivity;
-    updateValue(startValue + deltaValue);
+    // 200px drag = full travel
+    const pixel = sensitivity / 200;
+    updateValue(fromTravel(notched(toTravel(startValue) + (startY - e.clientY) * pixel, homeAt, pixel)));
   }
 
   function onPointerUp(): void {
@@ -153,13 +160,8 @@
     dragging = false;
   }
 
-  // A double click goes to the engine's default (param.zig spec()), where
-  // the parameter has one: the defaults written at the knobs had drifted
-  // from it (cutoff 8000 against 1000, sub level 0.5 against 0; #539 A22).
-  // `defaultValue` is for a control without a spec.
   function onDblClick(): void {
-    const reset = SPEC[paramId % LAYER_STRIDE]?.default ?? defaultValue;
-    if (reset !== undefined) updateValue(Math.max(min, Math.min(max, reset)));
+    if (home !== undefined) updateValue(home);
   }
 
   // Test Harness: allow programmatic value setting via CustomEvent
@@ -176,12 +178,12 @@
   function onWheel(e: WheelEvent): void {
     e.preventDefault();
     const direction = e.deltaY < 0 ? 1 : -1;
-    updateValue(nudged(direction));
+    updateValue(stepped(direction));
   }
 
   /** The value `steps` steps on: steps of the grid, or hundredths of the travel. */
-  function nudged(steps: number): number {
-    if (logScale || timeScale) return fromTravel(toTravel(value) + steps / 100);
+  function stepped(steps: number): number {
+    if (logScale || timeScale || step <= 0) return fromTravel(nudged(toTravel(value), steps, homeAt));
     return value + steps * step;
   }
 
@@ -202,20 +204,20 @@
       case 'ArrowUp':
       case 'ArrowRight':
         e.preventDefault();
-        updateValue(nudged(1));
+        updateValue(stepped(1));
         break;
       case 'ArrowDown':
       case 'ArrowLeft':
         e.preventDefault();
-        updateValue(nudged(-1));
+        updateValue(stepped(-1));
         break;
       case 'PageUp':
         e.preventDefault();
-        updateValue(nudged(10));
+        updateValue(stepped(10));
         break;
       case 'PageDown':
         e.preventDefault();
-        updateValue(nudged(-10));
+        updateValue(stepped(-10));
         break;
       case 'Home':
         e.preventDefault();
@@ -254,7 +256,7 @@
   onkeydown={onKeyDown}
   style:--knob-color={color}
 >
-  <div class="knob-visual" title="{visibleLabel}: {displayValue}{unit ? ` ${unit}` : ''}">
+  <div class="knob-visual" title="{visibleLabel}: {displayValue}{unit ? ` ${unit}` : ''}{hint ? `. ${hint}` : ''}">
     <svg class="knob-ring" viewBox="0 0 48 48" aria-hidden="true">
       <!-- Track (background arc) -->
       <circle
@@ -291,7 +293,7 @@
     </div>
   </div>
 
-  <span class="knob-label">{visibleLabel}</span>
+  <span class="knob-label" data-testid="knob-label-{slugify(label)}" data-test-text>{visibleLabel}</span>
 </div>
 
 <style>

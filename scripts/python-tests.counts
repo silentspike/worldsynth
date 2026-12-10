@@ -40,7 +40,6 @@
    9 audio_ears/tests/test_public_content.py
    9 audio_ears/tests/test_read_cpu_timing.py
    9 audio_ears/tests/test_reading.py
-   4 audio_ears/tests/test_site_defaults.py
    7 audio_ears/tests/test_regressions.py
    2 audio_ears/tests/test_retrigger_shape.py
   10 audio_ears/tests/test_reverb_suite.py
@@ -48,6 +47,8 @@
    8 audio_ears/tests/test_runtime_takes.py
    2 audio_ears/tests/test_scene_bilinear.py
    9 audio_ears/tests/test_scoring_core.py
+   3 audio_ears/tests/test_single_test_mode.py
+   4 audio_ears/tests/test_site_defaults.py
    4 audio_ears/tests/test_slope_floor.py
   10 audio_ears/tests/test_snapshots.py
    7 audio_ears/tests/test_suite_table.py
@@ -60,9 +61,11 @@
   11 audio_ears/tests/test_true_peak.py
    6 audio_ears/tests/test_ui_path_summary.py
  114 audio_ears/tests/test_unison_voices.py
-  16 audio_ears/tests/test_voice_range_courses.py
-  21 audio_ears/tests/test_voice_range_suite.py
-  13 tools/presets/test_bank_gate.py
+   8 audio_ears/tests/test_vocoder_formant_suite.py
+  11 audio_ears/tests/test_vocoder_suite.py
+  18 audio_ears/tests/test_voice_range_courses.py
+  22 audio_ears/tests/test_voice_range_suite.py
+   2 audio_ears/tests/test_ws_notes_playing.py
    9 test_arp_suite.py
    5 test_audible_level.py
    2 test_calibrate_flow.py
@@ -74,7 +77,7 @@
   14 test_engine_status.py
   11 test_engine_token.py
    6 test_eq_bands.py
-   8 test_eq_suite.py
+  11 test_eq_suite.py
    6 test_formant_suite.py
   11 test_fx_distortion_suite.py
    2 test_fx_mix_suite.py
@@ -110,4 +113,4 @@
    9 test_wheels_suite.py
    7 test_wt_morph_suite.py
    5 test_wt_shape_measure.py
-   2 audio_ears/tests/test_ws_notes_playing.py
+  13 tools/presets/test_bank_gate.py

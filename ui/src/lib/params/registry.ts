@@ -1,5 +1,4 @@
 import { P, SPEC, SHARED_PARAMS } from '$lib/params/engine';
-import { UNCONNECTED } from '$lib/params/unconnected';
 /** Parameter registry (WP-124, WP-125): how the UI names, groups and colours the engine's
  *  parameters. Their range, default, step and unit are the engine's (`entry`, SPEC). */
 
@@ -233,8 +232,13 @@ export const PARAM_REGISTRY: ParamMeta[] = [
   entry(P.fx_phaser_rate, 'Phaser Rate', 'FX', 'var(--color-fx)'),
   entry(P.fx_phaser_depth, 'Phaser Depth', 'FX', 'var(--color-fx)'),
   entry(P.fx_phaser_stages, 'Phaser Stages', 'FX', 'var(--color-fx)'),
-  { id: UNCONNECTED.vocoder_bands, label: 'Vocoder Bands', group: 'FX', min: 4, max: 32, step: 1, unit: '', defaultValue: 16, perLayer: false, color: 'var(--color-fx)' },
-  { id: UNCONNECTED.vocoder_mix, label: 'Vocoder Mix', group: 'FX', min: 0, max: 1, step: 0.01, unit: '', defaultValue: 0.5, perLayer: false, color: 'var(--color-fx)' },
+  entry(P.fx_vocoder_mode, 'Vocoder Mode', 'FX', 'var(--color-fx)'),
+  entry(P.fx_vocoder_bands, 'Vocoder Bands', 'FX', 'var(--color-fx)'),
+  entry(P.fx_vocoder_response, 'Vocoder Response', 'FX', 'var(--color-fx)'),
+  entry(P.fx_vocoder_formant, 'Vocoder Formant', 'FX', 'var(--color-fx)'),
+  entry(P.fx_vocoder_sibilance, 'Vocoder Sibilance', 'FX', 'var(--color-fx)'),
+  entry(P.fx_vocoder_flatten, 'Vocoder Flatten', 'FX', 'var(--color-fx)'),
+  entry(P.fx_vocoder_mix, 'Vocoder Mix', 'FX', 'var(--color-fx)'),
   entry(P.fx_formant_vowel, 'Formant Vowel', 'FX', 'var(--color-fx)'),
   entry(P.fx_formant_mix, 'Formant Mix', 'FX', 'var(--color-fx)'),
 
@@ -291,6 +295,8 @@ export const PARAM_REGISTRY: ParamMeta[] = [
   entry(P.spec_freeze, 'Spectral Freeze', 'OSC', 'var(--color-osc)'),
   entry(P.spec_blur, 'Spectral Blur', 'OSC', 'var(--color-osc)'),
   entry(P.spec_shift, 'Spectral Shift', 'OSC', 'var(--color-osc)'),
+  // ── Physical string (WP-530) ──
+  entry(P.phys_excite_color, 'Physical Pluck Color', 'OSC', 'var(--color-osc)'),
 
   // ── Morph Scenes (WP-193) ──
   entry(P.scene_morph_x, 'Morph X', 'Macros', 'var(--color-mod)'),
