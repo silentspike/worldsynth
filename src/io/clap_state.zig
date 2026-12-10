@@ -341,8 +341,9 @@ fn added_known(layer_a: []const u8) [param.ADDED_LATER.len]bool {
 /// `bytes` is one. `known`: for a layer block, which parameters added later
 /// the state's build knew (added_known of its layer A); null for layer A. Loading a state defines all of it: a parameter the state
 /// does not hold (a build wrote it that did not have the parameter yet), or
-/// holds as something that is no number, gets its default and not what the
-/// plugin happens to hold. Numbers this build does not have are left out.
+/// holds as something that is no number or no choice of this build (an
+/// engine of a later one), gets its default and not what the plugin happens
+/// to hold: the same state is the same sound, whatever played before. Numbers this build does not have are left out.
 fn read_whole_state(state: *param.ParamState, bytes: []const u8, known: ?*const [param.ADDED_LATER.len]bool) bool {
     if (bytes.len < 8 or !std.mem.eql(u8, bytes[0..4], &whole_magic)) return false;
     const count: usize = std.mem.readInt(u32, bytes[4..8], .little);
@@ -359,8 +360,9 @@ fn read_whole_state(state: *param.ParamState, bytes: []const u8, known: ?*const 
         const entry = bytes[8 + i * whole_entry_size ..][0..whole_entry_size];
         const id = std.mem.readInt(u16, entry[0..2], .little);
         if (id < param.PARAM_COUNT) held[id] = true;
-        const value: f64 = @bitCast(std.mem.readInt(u64, entry[2..10], .little));
-        if (id >= param.PARAM_COUNT or !std.math.isFinite(value)) continue;
+        const written: f64 = @bitCast(std.mem.readInt(u64, entry[2..10], .little));
+        if (id >= param.PARAM_COUNT or !std.math.isFinite(written)) continue;
+        const value = param.within_range(id, written) orelse continue;
         value_of[id] = value;
         named[id] = true;
     }
@@ -1358,19 +1360,25 @@ test "a state from before the whole state loads as it did, and one from a build 
         try std.testing.expectEqual(@as(f64, 0.0), snap.values[@intFromEnum(param.ParamID.fx_order)]);
     }
     // A whole state that names a parameter this build does not have, one
-    // value that is no number, and not the order of the effects (a build
+    // value that is no number, an engine and an output this build does not
+    // have, more voices than it has, and not the order of the effects (a build
     // from before WP-497 wrote it): what it does not say is the default,
     // whatever the plugin held.
     {
         engine.param_state.set_param(.fx_order, 1234.0);
         engine.param_state.set_param(.fx_delay_mix, 0.9);
-        var bytes: [8 + 3 * whole_entry_size]u8 = undefined;
+        engine.param_state.set_param(.osc1_engine, 6.0);
+        engine.param_state.set_param(.layer_output, 3.0);
+        var bytes: [8 + 6 * whole_entry_size]u8 = undefined;
         @memcpy(bytes[0..4], &whole_magic);
-        std.mem.writeInt(u32, bytes[4..8], 3, .little);
+        std.mem.writeInt(u32, bytes[4..8], 6, .little);
         const entries = [_]struct { id: u16, value: f64 }{
             .{ .id = @intFromEnum(param.ParamID.fx_reverb_mix), .value = 0.62 },
             .{ .id = 5000, .value = 1.0 },
             .{ .id = @intFromEnum(param.ParamID.filter_cutoff), .value = std.math.nan(f64) },
+            .{ .id = @intFromEnum(param.ParamID.osc1_engine), .value = 42.0 },
+            .{ .id = @intFromEnum(param.ParamID.layer_output), .value = 99.0 },
+            .{ .id = @intFromEnum(param.ParamID.osc1_uni_count), .value = 99.0 },
         };
         for (entries, 0..) |entry, i| {
             std.mem.writeInt(u16, bytes[8 + i * whole_entry_size ..][0..2], entry.id, .little);
@@ -1383,6 +1391,9 @@ test "a state from before the whole state loads as it did, and one from a build 
         try std.testing.expectEqual(defaults.values[@intFromEnum(param.ParamID.filter_cutoff)], snap.values[@intFromEnum(param.ParamID.filter_cutoff)]);
         try std.testing.expectEqual(@as(f64, 0.0), snap.values[@intFromEnum(param.ParamID.fx_order)]);
         try std.testing.expectEqual(defaults.values[@intFromEnum(param.ParamID.fx_delay_mix)], snap.values[@intFromEnum(param.ParamID.fx_delay_mix)]);
+        try std.testing.expectEqual(defaults.values[@intFromEnum(param.ParamID.osc1_engine)], snap.values[@intFromEnum(param.ParamID.osc1_engine)]);
+        try std.testing.expectEqual(@as(f64, 0.0), snap.values[@intFromEnum(param.ParamID.layer_output)]);
+        try std.testing.expectEqual(@as(f64, 16.0), snap.values[@intFromEnum(param.ParamID.osc1_uni_count)]);
         // Cut short, it is not read at all.
         try std.testing.expect(!read_whole_state(&engine.param_state, bytes[0 .. bytes.len - 1], null));
     }

@@ -99,11 +99,9 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     def play_and_record(name, note=60, dur=1.5):
         """Record only — NO analysis. Analysis happens in Phase 2.
 
-        Captures internal tier only (pure DSP, no UI overhead during recording).
         Returns (signal, sr) for backward compat, but callers should NOT
         run heavy analysis on the result — just store the name for Phase 2.
         """
-        adapter.internal_mode = True
         if isinstance(note, list):
             adapter.note_on_many(note, 100)
         else:
@@ -1193,12 +1191,13 @@ def run_taste_gate(adapter: TransportAdapter, calibration: dict) -> list[dict]:
             # No recording is no silence (audit 2026-11-25, H1).
             raise RuntimeError(f"FAIL-FAST: no recording came back for '{name}'")
 
-        # Tier 1: Internal
+        # Tier 1: the patch is set (through the window, on the UI path), the notes go straight to the engine
+        before = adapter.internal_mode
         adapter.internal_mode = True
         sig_int, s = _record_with_phrase(f"taste_{patch_id}_int", total_dur)
 
-        # Tier 2: Via UI
-        adapter.internal_mode = False
+        # Tier 2: the notes by the way of this pass
+        adapter.internal_mode = before
         sig_ui, s = _record_with_phrase(f"taste_{patch_id}", total_dur)
 
         # Analyze
@@ -1259,7 +1258,6 @@ def run_premium_filter_tests(adapter: TransportAdapter, calibration: dict) -> li
     def setup(osc=1, ftype=0, cutoff=1000, reso=0.0, drive=0.0, morph=0.0):
         adapter.silence()
         time.sleep(0.1)
-        adapter.internal_mode = True  # premium tests = pure DSP, no UI noise
         adapter.set_param("osc_engine", osc)
         adapter.set_param("osc_level", 1.0)
         adapter.set_param("osc2_level", 0.0)
