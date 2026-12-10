@@ -198,7 +198,7 @@ _formant_descs = {
 for vowel, rv in [("A",0.0),("U",1.0)]:
     desc, scoring = _formant_descs.get(vowel, ("", ""))
     _reg(f"formant_{vowel}", "11-Formant",
-         dict(osc=4, ftype=3, cutoff=1000, reso=rv),
+         dict(osc=4, ftype=3, cutoff=1000, morph=rv),
          desc=desc, scoring=scoring)
 _agg("11-Formant", "hard", ["formant_A", "formant_U"],
      desc="Formant-Peaks: Erzeugt der Formant-Filter hoerbare Vokal-Resonanzen (F1/F2)?",
@@ -313,7 +313,7 @@ _agg("8-KeyTrack", "quality", ["kt_ref", "kt_36", "kt_60", "kt_84"],
 for step in range(5):
     rv = step / 4.0
     _reg(f"vowelmorph_{step}", "13-VowelMorph",
-         dict(osc=4, ftype=3, cutoff=1000, reso=rv),
+         dict(osc=4, ftype=3, cutoff=1000, morph=rv),
          desc=f"Vokal-Morph Schritt {step}/4: Noise durch Formant bei morph={rv:.2f}. Soll unterscheidbare Vokalfarbe erzeugen.",
          scoring="F1-Frequenz muss sich von anderen Schritten unterscheiden. Score 9: mindestens 4/5 unique F1-Werte.")
 _agg("13-VowelMorph", "quality", [f"vowelmorph_{s}" for s in range(5)],
@@ -500,7 +500,7 @@ _agg("P7-VoiceChar", "premium", ["voices"],
 # ── P8-VocalQual (5 recordings) ──
 for vowel, rv in [("A",0.0),("E",0.25),("I",0.5),("O",0.75),("U",1.0)]:
     _reg(f"vocal_{vowel}", "P8-VocalQual",
-         dict(osc=4, ftype=3, cutoff=1000, reso=rv),
+         dict(osc=4, ftype=3, cutoff=1000, morph=rv),
          desc=f"Vokal {vowel} Qualitaet: Noise durch Formant bei morph={rv}. Prueft ob der Vokal {vowel} wirklich nach {vowel} klingt.",
          scoring="Spectral Contrast (Peak-to-Valley) der Formant-Peaks. Score 10: Prominenz >8dB.")
 _agg("P8-VocalQual", "premium", [f"vocal_{v}" for v in "AEIOU"],

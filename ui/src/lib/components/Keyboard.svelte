@@ -310,7 +310,7 @@
         onchange={onBendRangeChange}
       >
         {#each BEND_RANGES as semitones}
-          <option value={semitones} selected={bendRange === semitones}>PB±{semitones}</option>
+          <option data-value={semitones} value={semitones} selected={bendRange === semitones}>PB±{semitones}</option>
         {/each}
       </select>
       <!-- svelte-ignore a11y_no_static_element_interactions -->

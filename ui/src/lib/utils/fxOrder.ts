@@ -1,12 +1,14 @@
-// The order of the seven effects of the master as the engine's parameter
-// fx_order names it: one number, 0 to 5039, the orders counted as a
+// The order of the eight effects of the master as the engine's parameter
+// fx_order names it: one number, 0 to 40319, the orders counted as a
 // dictionary would list them (src/engine/engine.zig: FX_ORDERS,
 // fx_order_of, fx_order_index). An effect is its place in the order that
-// was fixed: 0 distortion, 1 formant, 2 phaser, 3 chorus, 4 delay,
-// 5 reverb, 6 stereo width.
+// was fixed (engine.FxKind): 0 vocoder, 1 distortion, 2 formant, 3 phaser,
+// 4 chorus, 5 delay, 6 reverb, 7 stereo width. The vocoder (WP-451) came
+// last and has the smallest number: 0 to 5039 are the orders of the seven
+// before it, with the vocoder first.
 
-export const FX_COUNT = 7;
-export const FX_ORDERS = 5040;
+export const FX_COUNT = 8;
+export const FX_ORDERS = 40320;
 
 /** The order with the number `value`. What is no number of an order is the order that was fixed, as in the engine. */
 export function fxOrderOf(value: number): number[] {

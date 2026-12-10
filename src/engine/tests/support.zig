@@ -18,10 +18,13 @@ pub fn create_test_engine() !*Engine {
     const eng = try zero_pages.create(Engine);
     errdefer zero_pages.destroy(Engine, eng);
     try eng.create_regions();
-    eng.init_state(44100.0);
+    try eng.init_state(44100.0);
     // The unit tests run without the factory wavetable.
     const empty_table = try shared_wavetables.empty();
     for (&eng.parts) |*part| part.wt_engine = empty_table;
+    // The genetic oscillator plays the default genome, as in Engine.create.
+    const genome_default = try @import("../genome.zig").shared.defaultTable();
+    for (&eng.parts) |*part| part.genome.init(genome_default);
     eng.leak_canary = try std.testing.allocator.create(u8);
     // Default to a plain VA waveform. Specialized engines live on raw values >= 6.
     eng.param_state.set_param(.osc1_engine, 1.0); // saw — safe audible VA waveform

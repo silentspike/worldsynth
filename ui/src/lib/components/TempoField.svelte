@@ -26,11 +26,13 @@
   });
   let shown = $derived(Number.isInteger(value) ? value.toString() : value.toFixed(1));
 
-  function set(next: number): void {
-    if (!Number.isFinite(next) || fromHost) return;
+  /** False when it takes no value: the host leads the tempo. */
+  function set(next: number): boolean {
+    if (!Number.isFinite(next) || fromHost) return false;
     const held = Math.min(MAX, Math.max(MIN, Math.round(next * 10) / 10));
     // A drag reports every move of the mouse: only a new value is sent.
     if (held !== paramStore.stored(P.tempo, DEFAULT)) paramStore.send(P.tempo, held);
+    return true;
   }
 
   // Test harness: set the value directly.
@@ -39,7 +41,8 @@
     const node = el;
     const handler = (e: Event) => {
       const asked = (e as CustomEvent<number>).detail;
-      if (typeof asked === 'number') set(asked);
+      if (typeof asked !== 'number') return;
+      if (set(asked)) e.preventDefault(); // taken
     };
     node.addEventListener('testsetvalue', handler);
     return () => node.removeEventListener('testsetvalue', handler);
@@ -108,6 +111,7 @@
   role="spinbutton"
   tabindex="0"
   aria-label="Tempo"
+  data-step={0.1}
   aria-valuemin={MIN}
   aria-valuemax={MAX}
   aria-valuenow={value}
@@ -130,6 +134,7 @@
   {#if editing}
     <input
       class="tempo-input"
+      data-testid="field-tempo-typed"
       type="text"
       inputmode="decimal"
       aria-label="Tempo in beats a minute"

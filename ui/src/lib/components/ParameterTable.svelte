@@ -164,7 +164,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="param-table-overlay" onkeydown={onGridKeyDown}>
+<div class="param-table-overlay" data-testid="panel-param-table" onkeydown={onGridKeyDown}>
   <div class="param-table-header">
     <input
       type="text"
@@ -224,6 +224,7 @@
         {#each filteredRows as row, ri (row.resolvedId)}
           <tr
             class="param-row"
+            data-testid="row-param-{row.resolvedId}"
             class:focused={focusRow === ri}
             onclick={() => focusRow = ri}
           >

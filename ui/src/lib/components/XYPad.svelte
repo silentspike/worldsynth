@@ -103,6 +103,7 @@
   aria-label="XY Pad: {labelX} / {labelY}"
   aria-describedby="xy-readout-{paramX}"
   data-testid="pad-xy"
+  data-param-id="{paramX} {paramY}" data-shown="{shownX} {shownY}"
   tabindex="0"
   onkeydown={onKeyDown}
   onpointerdown={onPointerDown}

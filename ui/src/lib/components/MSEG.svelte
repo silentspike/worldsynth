@@ -429,7 +429,7 @@
               height="12"
               rx="2"
               class="marker-handle"
-              data-testid={end === 0 ? 'handle-mseg-loop-start' : 'handle-mseg-loop-end'}
+              data-testid="handle-mseg-loop-{end === 0 ? 'start' : 'end'}"
               role="slider"
               tabindex="0"
               aria-label={end === 0 ? 'Loop start point' : 'Loop end point'}
@@ -500,11 +500,12 @@
         aria-label="MSEG {msegIdx + 1} trigger"
         title={TRIGGER_TITLES[trigger]}
         data-testid="select-mseg-trigger"
+        data-param-id={base}
         value={String(trigger)}
         onchange={(e) => sendParam(0, Number((e.target as HTMLSelectElement).value))}
       >
         {#each TRIGGERS as name, t}
-          <option value={String(t)}>{name}</option>
+          <option data-value={t} value={String(t)}>{name}</option>
         {/each}
       </select>
       <div class="param-row">
@@ -515,6 +516,7 @@
           aria-label="MSEG {msegIdx + 1} tempo sync"
           title="Length in notes of the tempo"
           data-testid="btn-mseg-sync"
+          data-param-id={base + 1} data-value={1} data-off={0}
           onclick={() => sendParam(1, sync ? 0 : 1)}
         >SYNC</button>
         <button
@@ -524,6 +526,7 @@
           aria-label="MSEG {msegIdx + 1} bipolar"
           title="Bipolar: -1 to 1 (off: 0 to 1)"
           data-testid="btn-mseg-bipolar"
+          data-param-id={base + 5} data-value={1} data-off={0}
           onclick={() => sendParam(5, bipolar ? 0 : 1)}
         >±</button>
       </div>
@@ -532,18 +535,19 @@
           class="mseg-select"
           aria-label="MSEG {msegIdx + 1} length in notes"
           data-testid="select-mseg-beats"
+          data-param-id={base + 3}
           value={String(beats)}
           onchange={(e) => sendParam(3, Number((e.target as HTMLSelectElement).value))}
         >
           {#each BEATS as name, b}
-            <option value={String(b)}>{name}</option>
+            <option data-value={b} value={String(b)}>{name}</option>
           {/each}
         </select>
       {:else}
         <ScrubField
           label="MSEG {msegIdx + 1} time"
           caption="TIME"
-          testid="field-mseg-time"
+          testid="field-mseg-time" paramId={base + 2}
           min={0.001}
           max={60}
           step={0.001}
@@ -558,7 +562,7 @@
       <ScrubField
         label="MSEG {msegIdx + 1} smoothing"
         caption="SMTH"
-        testid="field-mseg-smooth"
+        testid="field-mseg-smooth" paramId={base + 4}
         min={0}
         max={1}
         step={0.001}
@@ -571,7 +575,7 @@
       <ScrubField
         label="MSEG {msegIdx + 1} start phase"
         caption="PHS"
-        testid="field-mseg-phase"
+        testid="field-mseg-phase" paramId={base + 6}
         min={0}
         max={1}
         step={0.01}

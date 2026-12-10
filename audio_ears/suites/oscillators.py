@@ -289,6 +289,16 @@ def _set_engine_period(adapter: TransportAdapter, frames: int) -> int:
     raise RuntimeError(f"engine period did not become {frames} frames: engine_info {info}")
 
 
+def _unison_of(spec) -> dict:
+    """The voices a take of O6 or O14 plays: what each has to be by the law of the unison."""
+    from ..analyzers.unison_voices import voices
+    extra = spec.extra_setup or {}
+    # What is not set stands where _apply_setup puts it: one voice, the exponential curve, a full blend.
+    return {"voice_hz": _note_to_freq(spec.note), "voice_gain": 100.0 / 127.0 * extra.get("master_volume", 0.8),
+            "voices": voices(int(extra.get("osc1_uni_count", 1)), float(extra.get("osc1_uni_detune", 0.0)),
+                             float(extra.get("osc1_uni_spread", 0.0)), int(extra.get("osc1_uni_curve", 1)))}
+
+
 def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     """Build analyzer context dict for a recording based on its group."""
     from .osc_test_registry import RECORDINGS
@@ -313,10 +323,7 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O5-DCOffset":
         pass  # no context needed
     elif group == "O6-Supersaw":
-        extra = spec.extra_setup or {}
-        ctx["expected_spread_cts"] = 50
-        ctx["voice_count"] = int(extra.get("osc1_uni_count", 8))
-        ctx["requested_spread"] = float(extra.get("osc1_uni_spread", 0.8))
+        ctx.update(_unison_of(spec))
     elif group == "O7-ClickFree":
         ctx["allow_periodic_spikes"] = True
         if "sweep" not in rec_name:
@@ -379,14 +386,7 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O15d-WTAlias":
         ctx["expected_freq"] = _note_to_freq(spec.note)
     elif group == "O14-Unison":
-        extra = spec.extra_setup or {}
-        ctx["expected_spread_cts"] = extra.get("osc1_uni_detune", 50)
-        ctx["voice_count"] = int(extra.get("osc1_uni_count", 1))
-        ctx["requested_spread"] = float(extra.get("osc1_uni_spread", 1.0))
-        # 1 voice or spread=0 → expect mono (width=0 is correct, not a failure)
-        count = extra.get("osc1_uni_count", 1)
-        spread = extra.get("osc1_uni_spread", 1.0)
-        ctx["expect_mono"] = (count <= 1) or (spread == 0.0)
+        ctx.update(_unison_of(spec))
     elif group == "O16-FM":
         extra = spec.extra_setup or {}
         ctx["carrier_freq"] = _note_to_freq(spec.note)
@@ -511,136 +511,126 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
 
     def osc_setup(spec):
         """Full-state reset: filter OPEN + OSC params from spec."""
-        prev_internal_mode = adapter.internal_mode
-        # UI reruns should validate note routing through the TestHarness, but patch
-        # programming itself must stay deterministic. Static UI knob mappings can
-        # drift and silently sabotage a run with unrelated control moves.
-        adapter.internal_mode = True
-        try:
-            adapter.silence()
-            time.sleep(0.1)
-            adapter.reset()
-            time.sleep(0.2)
-            # OSC from setup dict
-            setup = spec.setup
-            adapter.set_param("osc_engine", setup.get("osc", 1))
-            adapter.set_param("osc2_engine", 0)
-            adapter.set_param("osc3_engine", 0)
-            adapter.set_param("osc_level", 1.0)
-            adapter.set_param("osc1_detune", 0.0)
-            adapter.set_param("osc1_octave", 0.0)
-            adapter.set_param("osc2_level", 0.0)
-            adapter.set_param("osc3_level", 0.0)
-            adapter.set_param("osc1_pan", 0.0)
-            adapter.set_param("osc2_pan", 0.0)
-            adapter.set_param("osc3_pan", 0.0)
-            adapter.set_param("osc2_detune", 0.0)
-            adapter.set_param("osc3_detune", 0.0)
-            adapter.set_param("osc2_octave", 0.0)
-            adapter.set_param("osc3_octave", 0.0)
-            adapter.set_param("osc1_phase_mode", 0)
-            adapter.set_param("osc2_phase_mode", 0)
-            adapter.set_param("osc3_phase_mode", 0)
-            adapter.set_param("osc2_sync", 0)
-            adapter.set_param("osc3_sync", 0)
-            adapter.set_param("osc2_ring", 0)
-            adapter.set_param("osc3_ring", 0)
-            adapter.set_param("osc2_xmod_mode", 0)
-            adapter.set_param("osc2_xmod_amount", 0.0)
-            adapter.set_param("osc2_xmod_source", 0)
-            adapter.set_param("osc3_xmod_mode", 0)
-            adapter.set_param("osc3_xmod_amount", 0.0)
-            adapter.set_param("osc3_xmod_source", 0)
-            adapter.set_param("osc1_warp1_mode", 0)
-            adapter.set_param("osc1_warp1_amount", 0.0)
-            adapter.set_param("osc2_warp1_mode", 0)
-            adapter.set_param("osc2_warp1_amount", 0.0)
-            adapter.set_param("osc3_warp1_mode", 0)
-            adapter.set_param("osc3_warp1_amount", 0.0)
-            adapter.set_param("osc1_warp2_mode", 0)
-            adapter.set_param("osc1_warp2_amount", 0.0)
-            adapter.set_param("osc2_warp2_mode", 0)
-            adapter.set_param("osc2_warp2_amount", 0.0)
-            adapter.set_param("osc3_warp2_mode", 0)
-            adapter.set_param("osc3_warp2_amount", 0.0)
-            adapter.set_param("wt_frame_pos", 0.0)
-            adapter.set_param("wt_table_spread", 0.0)
-            adapter.set_param("fm_ratio_1", 1.0)
-            adapter.set_param("fm_ratio_2", 1.0)
-            adapter.set_param("fm_ratio_3", 1.0)
-            adapter.set_param("fm_level_1", 0.0)
-            adapter.set_param("fm_level_2", 0.0)
-            adapter.set_param("fm_level_3", 0.0)
-            adapter.set_param("fm_feedback", 0.0)
-            for row in range(3):
-                for col in range(3):
-                    adapter.set_param(f"fm_matrix_{row}{col}", 0.0)
-            # Sub must default to OFF. Otherwise stale sub settings leak into
-            # core oscillator tests and dominate pitch/THD at subharmonic ratios.
-            adapter.set_param("sub_level", 0.0)
-            adapter.set_param("sub_shape", 0)
-            adapter.set_param("sub_octave", 0)
-            # Noise feature params must be neutral unless a recording explicitly
-            # enables them. Otherwise O17/O20 inherit stale stereo/color state.
-            adapter.set_param("noise_color", 0)
-            adapter.set_param("noise_stereo", 0.0)
-            adapter.set_param("noise_keytrack", 0.0)
-            adapter.set_param("drift_amount", 0.0)
-            adapter.set_param("quality_tier", 0)
-            # Master
-            adapter.set_param("master_volume", 0.8)
-            adapter.set_param("master_pan", 0.0)
-            # Test groups run in sequence. Reset feature-state here so O10 sync/xmod/FM
-            # does not leak into later recordings like O11 or O15.
-            adapter.set_param("engine_switch_to", setup.get("osc", 1))
-            # Filter out of the way for OSC tests: bypassed (ParamID 28,
-            # 1 = the filters of every voice are out of the signal). The
-            # cutoff is opened as well, for an engine that does not know the
-            # switch: after a reset it is back at 1 kHz, and the whole suite
-            # once measured through a 12 dB/oct lowpass that way.
-            adapter.set_param(28, 1.0)
-            adapter.set_param("filter_type", 0)
-            adapter.set_param("filter_cutoff", 20000)
-            adapter.set_param("filter_resonance", 0.0)
-            adapter.set_param("filter_drive", 0.0)
-            # FX stay off through their mix parameters, which the reset puts at 0.
-            adapter.fx_bypass()
-            # Envelope
-            adapter.set_param("env_attack", 0.005)
-            adapter.set_param("env_decay", 0.1)
-            adapter.set_param("env_sustain", 1.0)
-            adapter.set_param("env_release", 0.05)
-            # Default back to a mono single-voice OSC path unless a test overrides it.
-            adapter.set_param("osc1_uni_count", 1)
-            adapter.set_param("osc1_uni_detune", 0.0)
-            adapter.set_param("osc1_uni_spread", 0.0)
-            adapter.set_param("osc1_uni_curve", 1)
-            adapter.set_param("osc1_uni_phase", 0.0)
-            adapter.set_param("osc1_uni_blend", 1.0)
-            adapter.set_param("osc2_uni_count", 1)
-            adapter.set_param("osc2_uni_detune", 0.0)
-            adapter.set_param("osc2_uni_spread", 0.0)
-            adapter.set_param("osc2_uni_curve", 1)
-            adapter.set_param("osc2_uni_phase", 0.0)
-            adapter.set_param("osc2_uni_blend", 1.0)
-            adapter.set_param("osc3_uni_count", 1)
-            adapter.set_param("osc3_uni_detune", 0.0)
-            adapter.set_param("osc3_uni_spread", 0.0)
-            adapter.set_param("osc3_uni_curve", 1)
-            adapter.set_param("osc3_uni_phase", 0.0)
-            adapter.set_param("osc3_uni_blend", 1.0)
-            # LFO off
-            adapter.set_param(51, 0.0)  # rate
-            adapter.set_param(52, 0.0)  # depth
-            # Extra setup (unison, warp, xmod, drift, etc.)
-            if spec.extra_setup:
-                for k, v in spec.extra_setup.items():
-                    if k in RUNTIME_SETTINGS or k in SET_DURING_THE_TAKE:
-                        continue
-                    adapter.set_param(k, v)
-            time.sleep(0.2)
-        finally:
-            adapter.internal_mode = prev_internal_mode
+        adapter.silence()
+        time.sleep(0.1)
+        adapter.reset()
+        time.sleep(0.2)
+        # OSC from setup dict
+        setup = spec.setup
+        adapter.set_param("osc_engine", setup.get("osc", 1))
+        adapter.set_param("osc2_engine", 0)
+        adapter.set_param("osc3_engine", 0)
+        adapter.set_param("osc_level", 1.0)
+        adapter.set_param("osc1_detune", 0.0)
+        adapter.set_param("osc1_octave", 0.0)
+        adapter.set_param("osc2_level", 0.0)
+        adapter.set_param("osc3_level", 0.0)
+        adapter.set_param("osc1_pan", 0.0)
+        adapter.set_param("osc2_pan", 0.0)
+        adapter.set_param("osc3_pan", 0.0)
+        adapter.set_param("osc2_detune", 0.0)
+        adapter.set_param("osc3_detune", 0.0)
+        adapter.set_param("osc2_octave", 0.0)
+        adapter.set_param("osc3_octave", 0.0)
+        adapter.set_param("osc1_phase_mode", 0)
+        adapter.set_param("osc2_phase_mode", 0)
+        adapter.set_param("osc3_phase_mode", 0)
+        adapter.set_param("osc2_sync", 0)
+        adapter.set_param("osc3_sync", 0)
+        adapter.set_param("osc2_ring", 0)
+        adapter.set_param("osc3_ring", 0)
+        adapter.set_param("osc2_xmod_mode", 0)
+        adapter.set_param("osc2_xmod_amount", 0.0)
+        adapter.set_param("osc3_xmod_mode", 0)
+        adapter.set_param("osc3_xmod_amount", 0.0)
+        adapter.set_param("osc1_warp1_mode", 0)
+        adapter.set_param("osc1_warp1_amount", 0.0)
+        adapter.set_param("osc2_warp1_mode", 0)
+        adapter.set_param("osc2_warp1_amount", 0.0)
+        adapter.set_param("osc3_warp1_mode", 0)
+        adapter.set_param("osc3_warp1_amount", 0.0)
+        adapter.set_param("osc1_warp2_mode", 0)
+        adapter.set_param("osc1_warp2_amount", 0.0)
+        adapter.set_param("osc2_warp2_mode", 0)
+        adapter.set_param("osc2_warp2_amount", 0.0)
+        adapter.set_param("osc3_warp2_mode", 0)
+        adapter.set_param("osc3_warp2_amount", 0.0)
+        adapter.set_param("wt_frame_pos", 0.0)
+        adapter.set_param("wt_table_spread", 0.0)
+        adapter.set_param("fm_ratio_1", 1.0)
+        adapter.set_param("fm_ratio_2", 1.0)
+        adapter.set_param("fm_ratio_3", 1.0)
+        adapter.set_param("fm_level_1", 0.0)
+        adapter.set_param("fm_level_2", 0.0)
+        adapter.set_param("fm_level_3", 0.0)
+        adapter.set_param("fm_feedback", 0.0)
+        for row in range(3):
+            for col in range(3):
+                adapter.set_param(f"fm_matrix_{row}{col}", 0.0)
+        # Sub must default to OFF. Otherwise stale sub settings leak into
+        # core oscillator tests and dominate pitch/THD at subharmonic ratios.
+        adapter.set_param("sub_level", 0.0)
+        adapter.set_param("sub_shape", 0)
+        adapter.set_param("sub_octave", 0)
+        # Noise feature params must be neutral unless a recording explicitly
+        # enables them. Otherwise O17/O20 inherit stale stereo/color state.
+        adapter.set_param("noise_color", 0)
+        adapter.set_param("noise_stereo", 0.0)
+        adapter.set_param("noise_keytrack", 0.0)
+        adapter.set_param("drift_amount", 0.0)
+        adapter.set_param("quality_tier", 0)
+        # Master
+        adapter.set_param("master_volume", 0.8)
+        adapter.set_param("master_pan", 0.0)
+        # Test groups run in sequence. Reset feature-state here so O10 sync/xmod/FM
+        # does not leak into later recordings like O11 or O15.
+        adapter.set_param("engine_switch_to", setup.get("osc", 1))
+        # Filter out of the way for OSC tests: bypassed (ParamID 28,
+        # 1 = the filters of every voice are out of the signal). The
+        # cutoff is opened as well, for an engine that does not know the
+        # switch: after a reset it is back at 1 kHz, and the whole suite
+        # once measured through a 12 dB/oct lowpass that way.
+        adapter.set_param(28, 1.0)
+        adapter.set_param("filter_type", 0)
+        adapter.set_param("filter_cutoff", 20000)
+        adapter.set_param("filter_resonance", 0.0)
+        adapter.set_param("filter_drive", 0.0)
+        # FX stay off through their mix parameters, which the reset puts at 0.
+        adapter.fx_bypass()
+        # Envelope
+        adapter.set_param("env_attack", 0.005)
+        adapter.set_param("env_decay", 0.1)
+        adapter.set_param("env_sustain", 1.0)
+        adapter.set_param("env_release", 0.05)
+        # Default back to a mono single-voice OSC path unless a test overrides it.
+        adapter.set_param("osc1_uni_count", 1)
+        adapter.set_param("osc1_uni_detune", 0.0)
+        adapter.set_param("osc1_uni_spread", 0.0)
+        adapter.set_param("osc1_uni_curve", 1)
+        adapter.set_param("osc1_uni_phase", 0.0)
+        adapter.set_param("osc1_uni_blend", 1.0)
+        adapter.set_param("osc2_uni_count", 1)
+        adapter.set_param("osc2_uni_detune", 0.0)
+        adapter.set_param("osc2_uni_spread", 0.0)
+        adapter.set_param("osc2_uni_curve", 1)
+        adapter.set_param("osc2_uni_phase", 0.0)
+        adapter.set_param("osc2_uni_blend", 1.0)
+        adapter.set_param("osc3_uni_count", 1)
+        adapter.set_param("osc3_uni_detune", 0.0)
+        adapter.set_param("osc3_uni_spread", 0.0)
+        adapter.set_param("osc3_uni_curve", 1)
+        adapter.set_param("osc3_uni_phase", 0.0)
+        adapter.set_param("osc3_uni_blend", 1.0)
+        # LFO off
+        adapter.set_param(51, 0.0)  # rate
+        adapter.set_param(52, 0.0)  # depth
+        # Extra setup (unison, warp, xmod, drift, etc.)
+        if spec.extra_setup:
+            for k, v in spec.extra_setup.items():
+                if k in RUNTIME_SETTINGS or k in SET_DURING_THE_TAKE:
+                    continue
+                adapter.set_param(k, v)
+        time.sleep(0.2)
 
     def rec_motion(name, param_name, start_val, end_val, note=60, dur=3.0, steps=60):
         """Play note + sweep parameter during recording."""

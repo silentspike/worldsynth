@@ -11,6 +11,7 @@
   // cards and nothing else: the engine ran the effects in one fixed order.)
   const KINDS = [
     // `mix` is the control that puts the effect into the signal, `out` its value when the effect is not in it.
+    { slug: 'vocoder', name: 'Vocoder', label: 'Vocoder', mix: P.fx_vocoder_mix, out: 0 },
     { slug: 'distortion', name: 'Dist', label: 'Distortion', mix: P.fx_distortion_mix, out: 0 },
     { slug: 'formant', name: 'Formant', label: 'Formant', mix: P.fx_formant_mix, out: 0 },
     { slug: 'phaser', name: 'Phaser', label: 'Phaser', mix: P.fx_phaser_mix, out: 0 },
@@ -130,6 +131,7 @@
   role="group"
   aria-label="Order of the effects"
   data-testid="strip-fx-order"
+  data-param-id={P.fx_order} data-shown={fxOrderNumber(shown)}
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
   onpointerup={onPointerUp}
@@ -146,6 +148,7 @@
       class:moved={moved === kind}
       data-kind={kind}
       data-testid="chip-fx-order-{KINDS[kind].slug}"
+      data-param-id={P.fx_order} data-shown={fxOrderNumber(shown)} data-place={at}
       aria-label="{KINDS[kind].label}, place {at + 1} of {COUNT}. Drag, or move with the arrow keys."
       title="{KINDS[kind].label}: place {at + 1} of {COUNT} in the chain. Drag it, or move it with the arrow keys."
       onkeydown={(e) => onKeyDown(e, kind)}

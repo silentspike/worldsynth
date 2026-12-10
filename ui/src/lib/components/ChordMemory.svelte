@@ -32,9 +32,14 @@
   /** What ON plays when no chord was chosen yet. */
   const FIRST_CHORD = [0, 4, 7] as const;
 
+  /** What the five interval parameters hold for a chord: its notes above the key, the rest 0. */
+  function addedOf(intervals: readonly number[]): number[] {
+    const added = intervals.filter((i) => i !== 0);
+    return INTERVAL_PARAMS.map((_, n) => added[n] ?? 0);
+  }
+
   function sendIntervals(intervals: readonly number[]): void {
-    const added = intervals.filter((i) => i !== 0).slice(0, INTERVAL_PARAMS.length);
-    INTERVAL_PARAMS.forEach((id, n) => paramStore.send(id, added[n] ?? 0));
+    addedOf(intervals).forEach((semitones, n) => paramStore.send(INTERVAL_PARAMS[n], semitones));
   }
 
   function toggleChord(): void {
@@ -100,6 +105,7 @@
       aria-pressed={chordOn}
       title="One key plays the chord"
       data-testid="btn-chord-on"
+      data-param-id={P.chord_on} data-value={1} data-off={0} data-moves={INTERVAL_PARAMS.join(' ')}
       onclick={toggleChord}
     >ON</button>
 
@@ -120,6 +126,7 @@
           role="radio"
           aria-checked={activeChordType === i}
           data-testid="radio-chord-type-{chord.label.toLowerCase()}"
+          data-param-id={INTERVAL_PARAMS.join(' ')} data-value={addedOf(chord.intervals).join(' ')}
           onclick={() => selectChordType(i)}
         >{chord.label}</button>
       {/each}
@@ -139,7 +146,7 @@
         class:black={key.isBlack}
         class:in-chord={isInChord}
         aria-label="{NOTE_NAMES[key.note % 12]}{isInChord ? ' (in chord)' : ''}"
-        data-testid="key-chord-{NOTE_NAMES[key.note % 12].toLowerCase().replace('#', 's')}"
+        data-testid="key-chord-{NOTE_NAMES[key.note % 12].toLowerCase().replace('#', 's')}{key.note >= 12 ? '-2' : ''}"
         onclick={() => addLearnedNote(key.note)}
         tabindex={-1}
       ></button>

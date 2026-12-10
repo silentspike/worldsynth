@@ -192,6 +192,38 @@ inline fn wave_bitcrush(s: f32, amt: f32) f32 {
     return @round(s * n) / n;
 }
 
+// ── The exact warps, what the fast ones are held to ─────────────────
+// Bend, fold and clip with the functions in f64 (std.math.pow, @sin,
+// std.math.tanh) at the coefficients the warps work with, the other modes
+// as they are. Tests only: warp_edges renders its path with them where a
+// test asks for it (Probe.exact), the reference of the fast functions.
+
+/// apply_phase_warp with the bends in f64.
+pub fn apply_phase_warp_exact(mode: PhaseWarpMode, phase: f32, amount: f32) f32 {
+    const amt = std.math.clamp(amount, 0.0, 1.0);
+    const p = std.math.clamp(phase, 0.0, 1.0 - 1e-7);
+    if (amt < 1e-6) return apply_phase_warp(mode, phase, amount);
+    // The exponent as the bends have it, an f32.
+    const e32: f32 = 1.0 + amt * 3.0;
+    const e: f64 = e32;
+    return switch (mode) {
+        .bend_pos => @floatCast(std.math.pow(f64, @as(f64, p), e)),
+        .bend_neg => @floatCast(1.0 - std.math.pow(f64, 1.0 - @as(f64, p), e)),
+        else => apply_phase_warp(mode, phase, amount),
+    };
+}
+
+/// apply_wave_warp_with with the fold and the clip in f64.
+pub fn apply_wave_warp_with_exact(mode: WaveWarpMode, sample: f32, c: WaveCoeffs) f32 {
+    if (c.gain < 1e-6) return sample;
+    const s: f64 = sample;
+    return switch (mode) {
+        .fold => @floatCast(@sin(std.math.pi * s * @as(f64, c.gain)) * @as(f64, c.norm)),
+        .clip => @floatCast(std.math.tanh(s * @as(f64, c.gain)) * @as(f64, c.norm)),
+        else => apply_wave_warp_with(mode, sample, c),
+    };
+}
+
 // ── The warps for vectors (#544) ────────────────────────────────────
 // Unison voices eight at a time, lane by lane what the functions above do.
 

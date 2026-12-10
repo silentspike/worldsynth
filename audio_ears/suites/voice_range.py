@@ -73,6 +73,15 @@ NOTE_AT_S = 0.15  # every recording begins with this much silence
 
 # ── how a check plays ──────────────────────────────────────────────────
 
+ATTACK_S = 0.001
+# The period measure (a zero-phase band of 300 to 1200 Hz, then the
+# crossings) settles 3 ms after a note's attack: an ideal sine gliding from
+# C5, its attack of 1 ms, measured from 2 ms after the strike up to 13 ct off
+# (the period that held the attack, as 15-PolyGlide measured -14 ct on both
+# paths), from 4 ms within 1.8 ct, whatever its phase (the test of it).
+MEASURE_SETTLE_S = 0.003
+
+
 def prepare(rig: Rig) -> None:
     """A sine, no filter, a quick envelope; everything of #541 at rest."""
     rig.set(OSC_WAVE, WAVE_SINE)
@@ -80,7 +89,7 @@ def prepare(rig: Rig) -> None:
     rig.set(FILTER_BYPASS, 1)
     rig.set(KEYTRACK, 0.0)
     rig.set(DRIVE, 0.0)
-    amp(rig, 0.001, 0.05, 1.0, 0.01)
+    amp(rig, ATTACK_S, 0.05, 1.0, 0.01)
     for pid, value in ((FENV_AMOUNT, 0.0), (FENV_VELOCITY, 0.0), (FENV_CURVE, 1.0), (FENV_ATTACK_CURVE, ATTACK_CURVE_ANALOG),
                        (MENV_CURVE, 1.0), (MENV_ATTACK_CURVE, ATTACK_CURVE_ANALOG), (VEL_CURVE, 0.0), (VEL_AMP, 1.0),
                        (VOICE_MODE, POLY), (MONO_PRIORITY, LAST), (GLIDE_TIME, 0.0), (GLIDE_LEGATO, 0), (GLIDE_RATE, 0),
@@ -162,9 +171,31 @@ def capture_starts(takes: Takes, name: str) -> list[int]:
     return co.sound_starts(mono, sr)
 
 
-def band(takes: Takes, low: float, high: float):
-    """A band-pass for the copy through the loop (its noise); the capture is read as it is."""
-    return (low, high) if takes.path == UR22 else None
+def periods(takes: Takes, name: str, mono: np.ndarray, sr: int, low: float, high: float) -> tuple[np.ndarray, np.ndarray]:
+    """The periods of a take: the capture as it is; the copy through the loop
+    through a band-pass (its noise), each period's frequency then corrected
+    by what the same band-pass does to the capture at that moment.
+
+    The band-pass rings where a note starts and where its pitch moves fast:
+    the capture of a glide from C5 read through 300 to 1200 Hz is 13.8
+    cents off 2 ms after the strike, read as it is 0.08 (15-PolyGlide, UR22
+    7.8 for an engine right to a tenth of a cent). What the loop itself does
+    to the pitch (a clock off, samples lost) is in the copy, not in the
+    capture, and stays.
+    """
+    if takes.path != UR22:
+        return co.periods(mono, sr)
+    edges, hz = co.periods(mono, sr, (low, high))
+    internal = Takes(INTERNAL, takes.calibration, takes.sr)
+    x, _ = internal.mono(name)
+    raw_edges, raw_hz = co.periods(x, sr)
+    banded_edges, banded_hz = co.periods(x, sr, (low, high))
+    if len(hz) == 0 or len(raw_hz) == 0 or len(banded_hz) == 0:
+        return edges, hz
+    middle = lambda e: (e[:-1] + e[1:]) / 2.0
+    at = middle(edges)
+    ratio = np.interp(at, middle(raw_edges), raw_hz) / np.interp(at, middle(banded_edges), banded_hz)
+    return edges, hz * ratio
 
 
 def amplitude(x: np.ndarray) -> float:
@@ -415,7 +446,7 @@ def judge_menv_pitch(takes: Takes) -> list[Reading]:
         name = f"vr_menv_{tag}"
         mono, sr = takes.mono(name)
         onset = capture_onset(takes, name)
-        edges, hz = co.periods(mono, sr, band(takes, 200.0, 2000.0))
+        edges, hz = periods(takes, name, mono, sr, 200.0, 2000.0)
         if onset is None or len(hz) == 0:
             readings.append(at_most(f"{tag}: the note", math.nan, nine=5.0, ten=2.0, unit="ct", where=MOD_ENV))
             continue
@@ -620,7 +651,7 @@ def measure_glide(takes: Takes, name: str, low: int, high: int, seconds: float, 
     """
     mono, sr = takes.mono(name)
     onset = capture_onset(takes, name)
-    edges, hz = co.periods(mono, sr, band(takes, 0.5 * co.note_hz(low), 1.6 * co.note_hz(high)))
+    edges, hz = periods(takes, name, mono, sr, 0.5 * co.note_hz(low), 1.6 * co.note_hz(high))
     nothing = {"time_s": math.nan, "worst_ct": math.nan, "after_ct": math.nan}
     if onset is None or len(hz) < 4:
         return nothing
@@ -709,7 +740,7 @@ def switch_and_levels(takes: Takes, name: str) -> tuple[float, np.ndarray, np.nd
     """Where the pitch goes from C5 to G5 (s after the onset), and the level of every period (time, amplitude)."""
     mono, sr = takes.mono(name)
     onset = capture_onset(takes, name)
-    edges, hz = co.periods(mono, sr, band(takes, 300.0, 1200.0))
+    edges, hz = periods(takes, name, mono, sr, 300.0, 1200.0)
     if onset is None or len(hz) < 4:
         return None
     st = 12.0 * np.log2(np.maximum(hz, 1e-9) / co.note_hz(72))
@@ -812,7 +843,7 @@ def judge_priority(takes: Takes) -> list[Reading]:
     readings = []
     for tag, _priority, _steps, expected in PRIORITY_TAKES:
         mono, sr = takes.mono(f"vr_priority_{tag}")
-        edges, hz = co.periods(mono, sr, band(takes, 300.0, 1200.0))
+        edges, hz = periods(takes, f"vr_priority_{tag}", mono, sr, 300.0, 1200.0)
         heard = co.steady_notes(edges, hz, sr)
         readings += heard_against(heard, expected, f"priority {tag}", f"{MONO_ZIG} (KeyStack.pick, Layer.key)", takes)
     return readings
@@ -1067,7 +1098,7 @@ def note_offsets(takes: Takes, name: str, notes: list[int], to_s: float) -> list
         hz = co.note_hz(key)
         around = (0.6 * hz, min(1.6 * hz, 0.45 * sr))
         found = co.refined_hz(window(mono, sr, start, 0.03, to_s), sr, hz, around)
-        edges, f = co.periods(mono, sr, band(takes, *around))
+        edges, f = periods(takes, name, mono, sr, *around)
         middle = ((edges[:-1] + edges[1:]) / 2.0 - start) / sr if len(f) else np.zeros(0)
         inside = f[(middle >= 0.03) & (middle <= to_s)]
         moves = float(np.ptp(co.cents(inside, hz))) if len(inside) >= 4 else math.nan
@@ -1137,9 +1168,9 @@ def judge_poly_glide(takes: Takes) -> list[Reading]:
         if len(starts) != 2:
             worst = math.nan
         else:
-            edges, hz = co.periods(mono, sr, band(takes, 300.0, 1200.0))
+            edges, hz = periods(takes, name, mono, sr, 300.0, 1200.0)
             course = lambda t: co.note_hz(from_note) * 2.0 ** (co.glide(t, 0.0, 79 - from_note, GLIDE_S, 0.0) / 12.0)
-            found = co.pitch_against(edges, hz, sr, starts[1], course, 0.002, 0.3)
+            found = co.pitch_against(edges, hz, sr, starts[1], course, ATTACK_S + MEASURE_SETTLE_S, 0.3)
             worst = found["worst_ct"]
             at = f" ({1000.0 * found['at_s']:.1f} ms after the strike)"
         what = "glide always: G5 from C5 in 100 ms" if tag == "always" else "glide for legato only, no key held: G5 at once"
@@ -1178,7 +1209,7 @@ def judge_keytrack_glide(takes: Takes) -> list[Reading]:
     """
     mono, sr = takes.mono("vr_keytrack_glide")
     onset = capture_onset(takes, "vr_keytrack_glide")
-    edges, hz = co.periods(mono, sr, band(takes, 300.0, 1600.0))
+    edges, hz = periods(takes, "vr_keytrack_glide", mono, sr, 300.0, 1600.0)
     worst = math.nan
     if onset is not None and len(hz) > 8:
         middle = ((edges[:-1] + edges[1:]) / 2.0 - onset) / sr
@@ -1245,7 +1276,7 @@ def judge_no_clicks(takes: Takes) -> list[Reading]:
         readings.append(at_most(f"{tag}: loudest millisecond above 6 kHz against the sound", peak,
                                 nine=takes.limit(-60.0, -55.0), ten=takes.limit(-65.0, -60.0), unit="dB", where=where,
                                 hint="a jump of the wave: a level from zero or a phase started again"))
-        edges, hz = co.periods(mono, sr, band(takes, 300.0, 1500.0))
+        edges, hz = periods(takes, name, mono, sr, 300.0, 1500.0)
         heard = co.steady_notes(edges, hz, sr)
         readings += heard_against(heard, expected, tag, f"{MONO_ZIG} (one voice)", takes)
         gaps = [b["from_s"] - a["to_s"] for a, b in zip(heard, heard[1:])]

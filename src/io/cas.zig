@@ -105,7 +105,9 @@ pub const ContentStore = struct {
     /// Compute SHA-256 hash of data.
     pub fn hash(data: []const u8) [HASH_SIZE]u8 {
         var out: [Sha256.digest_length]u8 = undefined;
-        if (sha_extension()) {
+        // The constant first: an unoptimized build keeps a branch only a call
+        // rules out, and with it a reference to an object that is not linked.
+        if (sha_ni_object and sha_extension()) {
             worldsynth_sha256_ni(data.ptr, data.len, &out);
         } else {
             Sha256.hash(data, &out, .{});

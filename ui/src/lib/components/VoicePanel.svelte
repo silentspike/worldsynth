@@ -67,6 +67,7 @@
           class="seg-btn"
           class:active={mode === idx}
           data-testid="btn-voice-{label.toLowerCase()}"
+          data-param-id={P.voice_mode} data-value={idx}
           aria-label="Voice Mode {label}"
           aria-pressed={mode === idx}
           onclick={() => paramStore.send(P.voice_mode, idx)}
@@ -80,6 +81,7 @@
           class:active={priority === idx}
           class:muted={mode === 0}
           data-testid="btn-priority-{label.toLowerCase()}"
+          data-param-id={P.mono_priority} data-value={idx}
           aria-label="Mono Priority {label}"
           aria-pressed={priority === idx}
           title="Which held key a mono or legato layer plays"
@@ -96,18 +98,19 @@
         class="seg-btn solo"
         class:active={glideOn}
         data-testid="btn-glide-on"
+        data-param-id={P.glide_time} data-value="on" data-off={0}
         aria-label="Glide On"
         aria-pressed={glideOn}
         onclick={toggleGlide}
       >{glideOn ? 'ON' : 'OFF'}</button>
       <div class="seg" role="radiogroup" aria-label="Glide When" data-testid="radio-glide-when" data-param-id={P.glide_legato}>
-        <button class="seg-btn" class:active={!glideLegato} data-testid="btn-glide-always" aria-label="Glide Always" aria-pressed={!glideLegato} onclick={() => paramStore.send(P.glide_legato, 0)}>ALWAYS</button>
-        <button class="seg-btn" class:active={glideLegato} data-testid="btn-glide-legato" aria-label="Glide Legato Only" aria-pressed={glideLegato} onclick={() => paramStore.send(P.glide_legato, 1)}>LEGATO</button>
+        <button class="seg-btn" class:active={!glideLegato} data-testid="btn-glide-always" data-param-id={P.glide_legato} data-value={0} aria-label="Glide Always" aria-pressed={!glideLegato} onclick={() => paramStore.send(P.glide_legato, 0)}>ALWAYS</button>
+        <button class="seg-btn" class:active={glideLegato} data-testid="btn-glide-legato" data-param-id={P.glide_legato} data-value={1} aria-label="Glide Legato Only" aria-pressed={glideLegato} onclick={() => paramStore.send(P.glide_legato, 1)}>LEGATO</button>
       </div>
     </div>
     <div class="seg" role="radiogroup" aria-label="Glide Time Or Rate" data-testid="radio-glide-rate" data-param-id={P.glide_rate}>
-      <button class="seg-btn" class:active={!glideRate} data-testid="btn-glide-time" aria-label="Glide Constant Time" aria-pressed={!glideRate} title="The same time for every step" onclick={() => paramStore.send(P.glide_rate, 0)}>TIME</button>
-      <button class="seg-btn" class:active={glideRate} data-testid="btn-glide-rate" aria-label="Glide Constant Rate" aria-pressed={glideRate} title="The time is for an octave: a longer step takes longer" onclick={() => paramStore.send(P.glide_rate, 1)}>RATE</button>
+      <button class="seg-btn" class:active={!glideRate} data-testid="btn-glide-time" data-param-id={P.glide_rate} data-value={0} aria-label="Glide Constant Time" aria-pressed={!glideRate} title="The same time for every step" onclick={() => paramStore.send(P.glide_rate, 0)}>TIME</button>
+      <button class="seg-btn" class:active={glideRate} data-testid="btn-glide-rate" data-param-id={P.glide_rate} data-value={1} aria-label="Glide Constant Rate" aria-pressed={glideRate} title="The time is for an octave: a longer step takes longer" onclick={() => paramStore.send(P.glide_rate, 1)}>RATE</button>
     </div>
   </div>
   <div class="knobs">
@@ -138,7 +141,7 @@
       class="seg-btn solo"
       class:active={mpeOn}
       data-testid="btn-mpe-on"
-      data-param-id={P.mpe_on}
+      data-param-id={P.mpe_on} data-value={1} data-off={0}
       aria-label="MPE On"
       aria-pressed={mpeOn}
       title="MPE on the MIDI input: each note on a channel of its own, its bend, pressure and slide its own"

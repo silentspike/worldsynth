@@ -61,6 +61,27 @@ test "step LFO: the count of steps reaches both LFOs of the layer, and the steps
     for (levels, seen) |want, got| try std.testing.expectApproxEqAbs(@as(f32, @floatCast(want)), got, 1e-3);
 }
 
+test "LFO waveforms: each number reaches both LFOs of the layer as its own wave, the smooth random one too (WP-037)" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    const part = eng.part_at(0);
+    const P = param.ParamID;
+    const waves = @typeInfo(lfo_mod.Waveform).@"enum".fields.len;
+    // The range of the parameter ends with the list of waveforms.
+    try std.testing.expectEqual(@as(f64, waves - 1), param.spec(.lfo_waveform).max);
+    try std.testing.expectEqual(@as(f64, waves - 1), param.spec(.lfo2_waveform).max);
+    for (0..waves) |k| {
+        const other = (k + 3) % waves;
+        eng.set_param_rt(@intFromEnum(P.lfo_waveform), @floatFromInt(k));
+        eng.set_param_rt(@intFromEnum(P.lfo2_waveform), @floatFromInt(other));
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        try std.testing.expectEqual(@as(lfo_mod.Waveform, @enumFromInt(k)), part.lfo_pool.lfos[0].waveform);
+        try std.testing.expectEqual(@as(lfo_mod.Waveform, @enumFromInt(other)), part.lfo_pool.lfos[1].waveform);
+    }
+}
+
 test "at rest: a free-running LFO keeps its place" {
     // With depth the LFO is rendered sample by sample in a full block and
     // only moved on at rest: the two ways of counting agree to the last
@@ -635,7 +656,7 @@ test "tempo: the parameter sets it, a host overrules it, and what runs with it f
     try std.testing.expectEqual(@as(f32, 150.0), eng.bpm);
     try std.testing.expect(at_150.count >= 9 and at_150.count <= 10);
 
-    // The host gives none any more: the parameter again. Out of range and not a number are held.
+    // The host gives none any more: the parameter again. Out of range it is held, and what is no number changes nothing.
     eng.set_host_tempo(0.0);
     _ = second_lfo_cycles(eng, 2);
     try std.testing.expectEqual(@as(f32, 90.0), eng.bpm);
@@ -644,7 +665,7 @@ test "tempo: the parameter sets it, a host overrules it, and what runs with it f
     try std.testing.expectEqual(@as(f32, 300.0), eng.bpm);
     eng.param_state.set_param(.tempo, std.math.nan(f64));
     _ = second_lfo_cycles(eng, 2);
-    try std.testing.expectEqual(@as(f32, 120.0), eng.bpm);
+    try std.testing.expectEqual(@as(f32, 300.0), eng.bpm);
     eng.set_host_tempo(std.math.nan(f64));
     try std.testing.expectEqual(@as(f32, 0.0), eng.host_bpm);
 
@@ -827,5 +848,153 @@ test "envelope: a key struck again in the block it is let go starts without a cl
         // A sine of 261.6 Hz steps 3.4 % of its peak at most, a fade of 1 ms
         // 2.1 %: together 5.5 %.
         try std.testing.expect(step < 0.065 * peak);
+    }
+}
+
+/// A thousand values the first two LFOs of every layer draw, from where the
+/// engine has them at the start of a note. Played on at 1 kHz, each by
+/// itself: at the 20 Hz the engine's rate ends at they would take 50 s.
+const RandomTake = struct {
+    values: [4][2][1000]f64 = undefined,
+
+    fn fill(self: *RandomTake, eng: *Engine) !void {
+        var out_l: [BLOCK_SIZE]f32 = undefined;
+        var out_r: [BLOCK_SIZE]f32 = undefined;
+        // The layers are on from the first block: a key before it plays in
+        // layer A alone, and the LFOs of the others wait for their first note.
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        for (0..4) |layer| {
+            const part = eng.part_at(layer);
+            try std.testing.expect(!part.motion_waits);
+            for (0..2) |k| {
+                var lfo = part.lfo_pool.lfos[k];
+                try std.testing.expectEqual(lfo_mod.Waveform.sample_and_hold, lfo.waveform);
+                lfo.rate = 1000.0;
+                var n: usize = 0;
+                var last: f32 = 0.0;
+                // A thousand values take a second; twice that is enough.
+                for (0..2 * 44100) |_| {
+                    const v = lfo.process_sample(44100.0);
+                    // Each value held once: two draws in a row are never equal.
+                    if (v == last) continue;
+                    last = v;
+                    self.values[layer][k][n] = v;
+                    n += 1;
+                    if (n == 1000) break;
+                }
+                try std.testing.expectEqual(@as(usize, 1000), n);
+            }
+        }
+    }
+};
+
+fn correlation(a: []const f64, b: []const f64) f64 {
+    const n: f64 = @floatFromInt(a.len);
+    var mean: [2]f64 = .{ 0.0, 0.0 };
+    for (a, b) |x, y| mean = .{ mean[0] + x / n, mean[1] + y / n };
+    var both: f64 = 0.0;
+    var own: [2]f64 = .{ 0.0, 0.0 };
+    for (a, b) |x, y| {
+        both += (x - mean[0]) * (y - mean[1]);
+        own = .{ own[0] + (x - mean[0]) * (x - mean[0]), own[1] + (y - mean[1]) * (y - mean[1]) };
+    }
+    return both / @sqrt(own[0] * own[1]);
+}
+
+test "LFO random: both LFOs of all four layers draw values of their own, the same ones in every engine and after a reset (WP-037)" {
+    const P = param.ParamID;
+    const take = try std.testing.allocator.create([3]RandomTake);
+    defer std.testing.allocator.destroy(take);
+    for (take[0..2], 0..) |*t, run| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const held: f64 = @floatFromInt(@intFromEnum(lfo_mod.Waveform.sample_and_hold));
+        for (0..4) |layer| {
+            test_support.set_layer(eng, layer, P.layer_on, 1.0);
+            inline for (.{ P.lfo_waveform, P.lfo2_waveform }) |id| test_support.set_layer(eng, layer, id, held);
+            inline for (.{ P.lfo_depth, P.lfo2_depth }) |id| test_support.set_layer(eng, layer, id, 1.0);
+        }
+        try t.fill(eng);
+        if (run == 0) {
+            // As the command `reset`: all sound off first. The reset alone
+            // leaves a held note, and the LFOs would not wait for the next.
+            eng.handle_midi_event(&[_]u8{ 0xB0, 120, 0 });
+            var out_l: [BLOCK_SIZE]f32 = undefined;
+            var out_r: [BLOCK_SIZE]f32 = undefined;
+            for (0..40) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+            try std.testing.expect(!eng.voice_manager.any_active());
+            eng.handle_midi_event(&[_]u8{ engine_zig.MIDI_SYSTEM_RESET, 0, 0 });
+            try take[2].fill(eng);
+        }
+    }
+    // Independent values scatter by 1 / sqrt(1000) = 0.032 about 0: a limit
+    // of 0.1 is three times that.
+    var largest: f64 = 0.0;
+    for (0..8) |a| for (a + 1..8) |b| {
+        const r = @abs(correlation(&take[0].values[a / 2][a % 2], &take[0].values[b / 2][b % 2]));
+        if (r >= 0.1) std.debug.print("[LFO] layer {d} LFO {d} and layer {d} LFO {d}: {d:.4}\n", .{ a / 2 + 1, a % 2 + 1, b / 2 + 1, b % 2 + 1, r });
+        largest = @max(largest, r);
+    };
+    var loudest: f64 = 0.0;
+    for (take[0].values) |layer| for (layer) |run| for (run) |v| {
+        loudest = @max(loudest, @abs(v));
+    };
+    std.debug.print("[LFO] random values of eight LFOs: largest correlation over 1000 values {d:.4}, loudest {d:.4}\n", .{ largest, loudest });
+    try std.testing.expect(loudest > 0.5);
+    try std.testing.expect(largest < 0.1);
+    for (take[1..3]) |*t| for (0..4) |layer| for (0..2) |k| {
+        try std.testing.expectEqualSlices(f64, &take[0].values[layer][k], &t.values[layer][k]);
+    };
+}
+
+test "LFO random: with a retrigger each note begins on a value of its own, the first one too, and the smooth wave goes on from there without a step (WP-037)" {
+    const sr: f32 = 1024.0;
+    for ([_]lfo_mod.Waveform{ .sample_and_hold, .smooth_random }) |wave| {
+        for ([_]lfo_mod.RetriggerMode{ .sync, .random }) |mode| {
+            var pool = lfo_mod.LFOPool.init();
+            pool.configure(0, 1.0, 1.0, wave, mode, .bipolar, 0.0, 0.0, 0.0, sr);
+            const lfo = &pool.lfos[0];
+            var starts: [8]f32 = undefined;
+            for (&starts) |*start| {
+                pool.retrigger_all();
+                start.* = lfo.process_sample(sr);
+                // Half a period: from phase 0 the next note comes before a wrap.
+                var last = start.*;
+                for (0..511) |_| {
+                    const v = lfo.process_sample(sr);
+                    // The curve climbs by at most 3 a period, from value to
+                    // value at most 2 apart; 1e-6 for the rounding.
+                    if (wave == .smooth_random) try std.testing.expect(@abs(v - last) <= 3.0 / sr + 1e-6);
+                    last = v;
+                }
+            }
+            for (starts, 0..) |start, i| {
+                std.debug.print("[LFO] {s}, retrigger {s}, note {d} begins at {d:.4}\n", .{ @tagName(wave), @tagName(mode), i + 1, start });
+                try std.testing.expect(start != 0.0);
+                if (i > 0) try std.testing.expect(start != starts[i - 1]);
+            }
+        }
+    }
+}
+
+test "LFO random: a rate beyond its range plays as the end of the range, sounding and at rest" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    for ([_]param.ParamID{ .lfo_waveform, .lfo2_waveform }) |wave| test_support.set_layer(eng, 0, wave, 7.0);
+    for ([_][2]f64{ .{ 1.0e300, 20.0 }, .{ -1.0e300, 0.01 } }) |case| {
+        for ([_]param.ParamID{ .lfo_rate, .lfo2_rate }) |rate| test_support.set_layer(eng, 0, rate, case[0]);
+        for ([_]bool{ false, true }) |sounding| {
+            eng.handle_midi_event(&[_]u8{ if (sounding) 0x90 else 0x80, 60, 100 });
+            for (0..20) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+            for (eng.part_at(0).lfo_pool.lfos[0..2]) |*lfo| {
+                try std.testing.expectApproxEqRel(@as(f32, @floatCast(case[1])), lfo.rate, 1e-6);
+                try std.testing.expect(lfo.phase >= 0.0 and lfo.phase < 1.0);
+            }
+        }
+        eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
     }
 }

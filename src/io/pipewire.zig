@@ -3,6 +3,7 @@ const build_options = @import("build_options");
 // MIDI comes from a rawmidi device beside the stream (#537); without ALSA
 // in the build there is none.
 const alsa = if (build_options.enable_alsa) @import("alsa.zig") else struct {};
+const rt_stats = @import("rt_stats.zig");
 
 // ── PipeWire Native Audio Client (WP-011) ───────────────────────────
 // Hand-written PipeWire C-Bindings fuer Audio-Output (Stereo).
@@ -483,6 +484,7 @@ pub const PipeWireClient = struct {
     fn processCallback(userdata: ?*anyopaque) callconv(.c) void {
         const self: *PipeWireClient = @ptrCast(@alignCast(userdata orelse return));
         const stream = self.stream orelse return;
+        const begun_ns = rt_stats.nowNs();
         const buf = pw_stream_dequeue_buffer(stream) orelse return;
         const spa_buf = buf.buffer;
 
@@ -543,6 +545,8 @@ pub const PipeWireClient = struct {
         chunk_fr.stride = @sizeOf(f32);
         chunk_fr.size = byte_size;
         _ = pw_stream_queue_buffer(stream, buf);
+        // The period's work in this callback, to the queued buffer.
+        rt_stats.periodDone(rt_stats.nowNs() -| begun_ns, n_frames, n_frames, self.sample_rate);
     }
 };
 

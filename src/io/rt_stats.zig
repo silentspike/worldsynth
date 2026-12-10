@@ -4,7 +4,9 @@
 //! does not show whether a setting is safe: at 32 frames per period one run
 //! in five had 20 blocks over the period, the others none. This keeps
 //!
-//! - a histogram of how long a callback took (quarter-octave buckets), and
+//! - a histogram of how long a period took, from the wake to its last write
+//!   (quarter-octave buckets; a wake that catches up several periods counts
+//!   once, with the time of one), and
 //! - how much audio was still queued in the device when the thread came
 //!   back to refill it. That is the margin against an underrun; zero means
 //!   the device ran dry.
@@ -24,6 +26,8 @@ pub const QUEUE_BUCKETS: usize = 7;
 
 pub var duration_hist: [DURATION_BUCKETS]std.atomic.Value(u32) = [_]std.atomic.Value(u32){std.atomic.Value(u32).init(0)} ** DURATION_BUCKETS;
 pub var queue_hist: [QUEUE_BUCKETS]std.atomic.Value(u32) = [_]std.atomic.Value(u32){std.atomic.Value(u32).init(0)} ** QUEUE_BUCKETS;
+/// The times in `duration_hist`: one a wake, so fewer than the periods when
+/// the thread had to catch up.
 pub var callbacks = std.atomic.Value(u64).init(0);
 /// How late the audio thread woke after a period became free (#543): the
 /// time from the device's pointer update to the thread running, in the
@@ -46,6 +50,30 @@ pub var max_ns = std.atomic.Value(u64).init(0);
 pub var wakeups = std.atomic.Value(u64).init(0);
 pub var min_queue_frames = std.atomic.Value(u32).init(std.math.maxInt(u32));
 pub var period_frames = std.atomic.Value(u32).init(0);
+
+// ── The whole period ───────────────────────────────────────────
+// What the audio thread works for one period, from its wake (or the start of
+// the server's callback) to the end of the period's writes, without the wait
+// for the device: the device's loop measures it and books it here. The
+// standalone sets the sink to its bookkeeping (CPU figure, longest period,
+// late periods) before the audio starts.
+
+/// `frames` is all that was written since the wake, `period` the frames of one
+/// period: a wake that catches up writes several.
+pub var period_sink: ?*const fn (ns: u64, frames: u64, period: u64, rate: u64) void = null;
+
+pub inline fn periodDone(ns: u64, frames: u64, period: u64, rate: u64) void {
+    if (period_sink) |sink| sink(ns, frames, period, rate);
+}
+
+/// The monotonic clock in ns (0: it failed). `std.posix.clock_gettime`
+/// goes through the vDSO; `std.os.linux.clock_gettime` is a system call
+/// when linked with libc.
+pub fn nowNs() u64 {
+    const ts = std.posix.clock_gettime(.MONOTONIC) catch return 0;
+    if (ts.sec < 0) return 0;
+    return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
+}
 
 // ── Outliers ─────────────────────────────────────────────────────────
 // A block that takes several times as long as usual either computed slowly

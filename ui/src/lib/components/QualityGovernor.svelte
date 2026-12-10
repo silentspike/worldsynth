@@ -34,6 +34,7 @@
         onclick={() => setMode(mode.id)}
         title={mode.tooltip}
         data-testid="btn-quality-{mode.label.toLowerCase()}"
+        data-param-id={QUALITY_PARAM_ID} data-value={mode.id}
       >
         {mode.label}
       </button>

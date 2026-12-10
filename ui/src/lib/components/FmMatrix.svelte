@@ -181,6 +181,7 @@
             class:set={matrix[from][to] > 0.01}
             class:below={to < from}
             data-testid="handle-fm-{operators[from].toLowerCase()}-{operators[to].toLowerCase()}"
+            data-param-id={FM_MOD_BASE + from * 3 + to}
             role="slider"
             tabindex="0"
             aria-label="Op {operators[from]} → Op {operators[to]} Modulation"

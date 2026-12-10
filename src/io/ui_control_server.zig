@@ -1,6 +1,7 @@
 const std = @import("std");
 const ws = @import("websocket");
 const gtk_window = @import("gtk_window.zig");
+const ws_listener = @import("ws_listener.zig");
 
 // ── UI Control Server (WP-164 SOTA) ─────────────────────────────────
 // Local WS server on port 9091 for the --ui-only binary.
@@ -110,17 +111,20 @@ pub const UiControlApp = struct {
         if (!gtk_window.requestScreenshot(path))
             return writeResp(buf, "{\"error\":\"screenshot busy or path too long\"}");
 
-        // Wait up to 5 seconds for screenshot to complete
+        if (!self.pictureTaken()) return writeResp(buf, "{\"error\":\"screenshot timeout\"}");
+        return okPathFrom(buf, path, self.ws_url);
+    }
+
+    /// Waits up to 5 seconds for the picture asked of the GTK thread. Not once
+    /// the window closes: that thread takes no picture any more, and the close
+    /// waited for this.
+    fn pictureTaken(self: *UiControlApp) bool {
         var waited: u32 = 0;
-        while (gtk_window.screenshot_pending.load(.acquire) and waited < 50) : (waited += 1) {
+        while (gtk_window.screenshot_pending.load(.acquire)) : (waited += 1) {
+            if (waited >= 50 or !self.running.load(.acquire)) return false;
             std.Thread.sleep(100 * std.time.ns_per_ms);
         }
-
-        if (waited >= 50) {
-            return writeResp(buf, "{\"error\":\"screenshot timeout\"}");
-        }
-
-        return okPathFrom(buf, path, self.ws_url);
+        return true;
     }
 
     fn handleSaveScreenshot(_: *UiControlApp, cmd: anytype, buf: []u8) usize {
@@ -233,7 +237,7 @@ pub const UiControlHandler = struct {
 pub const UiControlServer = struct {
     server: ws.server.Server(UiControlHandler),
     app: *UiControlApp,
-    thread: ?std.Thread = null,
+    listener: ws_listener.Listener = .{},
 
     pub fn init(allocator: std.mem.Allocator, app: *UiControlApp, port: u16) !UiControlServer {
         const server = try ws.server.Server(UiControlHandler).init(allocator, .{
@@ -250,16 +254,94 @@ pub const UiControlServer = struct {
         return .{ .server = server, .app = app };
     }
 
+    /// Returns once it listens. An error when it does not (another window or
+    /// another program has the port): nothing runs then.
     pub fn startInThread(self: *UiControlServer) !void {
-        log.info("UI control server starting on 127.0.0.1:9091", .{});
-        self.thread = self.server.listenInNewThread(self.app) catch |err| {
-            log.err("UI control server listen failed: {}", .{err});
-            return err;
-        };
+        try self.listener.start(&self.server, self.app);
+        log.info("UI control server on {s}:{d}", .{ self.server.config.address, self.server.config.port });
     }
 
+    /// Stops first. The server was freed under its running listener, which
+    /// was then waited for and never told to end: a closed window's process
+    /// stood until it was killed.
     pub fn deinit(self: *UiControlServer) void {
+        self.listener.stop(&self.server);
         self.server.deinit();
-        if (self.thread) |t| t.join();
     }
 };
+
+// ── Tests ───────────────────────────────────────────────────────────
+
+/// A socket listening on a port of its own: its port is free once it is closed.
+fn listener() !struct { fd: std.posix.fd_t, port: u16 } {
+    const fd = try std.posix.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, 0);
+    errdefer std.posix.close(fd);
+    // As the library's listener: a second one with it binds the same port without an error.
+    try std.posix.setsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.REUSEPORT, &std.mem.toBytes(@as(c_int, 1)));
+    var addr = std.net.Address.initIp4(.{ 127, 0, 0, 1 }, 0);
+    try std.posix.bind(fd, &addr.any, addr.getOsSockLen());
+    try std.posix.listen(fd, 1);
+    var len: std.posix.socklen_t = addr.getOsSockLen();
+    try std.posix.getsockname(fd, &addr.any, &len);
+    return .{ .fd = fd, .port = addr.getPort() };
+}
+
+test "the window's control server ends when it is told to, with a client connected and without, and gives back all it took" {
+    var running = std.atomic.Value(bool).init(true);
+    for ([_]bool{ false, true }) |with_client| {
+        var app = UiControlApp{ .running = &running };
+        const free = try listener();
+        std.posix.close(free.fd);
+        // The testing allocator finds what is freed under the listener, and what is not freed at all.
+        var server = try UiControlServer.init(std.testing.allocator, &app, free.port);
+        try server.startInThread();
+        const client = if (with_client) try std.net.tcpConnectToAddress(std.net.Address.initIp4(.{ 127, 0, 0, 1 }, free.port)) else null;
+        defer if (client) |c| c.close();
+        if (client) |c| {
+            try c.writeAll("GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" ++
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" ++ // gitleaks:allow (the sample nonce of RFC 6455, no secret)
+                "Sec-WebSocket-Version: 13\r\n\r\n");
+            var answer: [256]u8 = undefined;
+            const n = try c.read(&answer);
+            try std.testing.expect(std.mem.startsWith(u8, answer[0..n], "HTTP/1.1 101"));
+        }
+        const end = struct {
+            fn run(s: *UiControlServer, done: *std.Thread.ResetEvent) void {
+                s.deinit();
+                done.set();
+            }
+        };
+        var done: std.Thread.ResetEvent = .{};
+        const thread = try std.Thread.spawn(.{}, end.run, .{ &server, &done });
+        // It stood for ever: a failure says more than a run that hangs.
+        done.timedWait(5 * std.time.ns_per_s) catch @panic("the control server does not end");
+        thread.join();
+    }
+}
+
+test "a control server whose port another program or another window has says so, leaves nothing running, and the other keeps the port alone" {
+    var running = std.atomic.Value(bool).init(true);
+    var app = UiControlApp{ .running = &running };
+    const other = try listener();
+    var server = try UiControlServer.init(std.testing.allocator, &app, other.port);
+    defer server.deinit();
+    try std.testing.expectError(error.ListenFailed, server.startInThread());
+    try std.testing.expectEqual(@as(?usize, 1), ws_listener.listenersOn("127.0.0.1", other.port));
+    std.posix.close(other.fd);
+
+    var first = try UiControlServer.init(std.testing.allocator, &app, other.port);
+    defer first.deinit();
+    try first.startInThread();
+    try std.testing.expectError(error.ListenFailed, server.startInThread());
+    try std.testing.expectEqual(@as(?usize, 1), ws_listener.listenersOn("127.0.0.1", other.port));
+}
+
+test "a picture still asked for when the window closes does not hold it up" {
+    var running = std.atomic.Value(bool).init(false);
+    var app = UiControlApp{ .running = &running };
+    gtk_window.screenshot_pending.store(true, .release);
+    defer gtk_window.screenshot_pending.store(false, .release);
+    var timer = try std.time.Timer.start();
+    try std.testing.expect(!app.pictureTaken());
+    try std.testing.expect(timer.read() < std.time.ns_per_s);
+}

@@ -1,7 +1,8 @@
 const std = @import("std");
 const sequencer = @import("../dsp/sequencer.zig");
 const param = @import("param.zig");
-const Mailbox = @import("mailbox.zig").Mailbox;
+const mailbox = @import("mailbox.zig");
+const Mailbox = mailbox.Mailbox;
 
 // ── The patterns of the step sequencers: from the UI and the host to the audio thread (#540) ──
 // As the shapes of the MSEGs (mod_shapes.zig): a writer sets a pattern
@@ -20,8 +21,16 @@ pub const PatternStore = struct {
     boxes: [LAYERS][PATTERNS]Mailbox(sequencer.Pattern) = undefined,
     version: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
 
+    /// Which boxes hold something new (bit layer * PATTERNS + index).
+    due: mailbox.Due = std.mem.zeroes(mailbox.Due),
+
+    comptime {
+        std.debug.assert(LAYERS * PATTERNS <= 32);
+    }
+
     pub fn init(self: *PatternStore) void {
         self.mutex = .{};
+        self.due = std.mem.zeroes(mailbox.Due);
         self.version = std.atomic.Value(u32).init(0);
         // The boxes are ready zeroed (mailbox.zig): nothing of them is written.
     }
@@ -34,6 +43,7 @@ pub const PatternStore = struct {
         defer self.mutex.unlock();
         self.patterns[layer][idx] = clean;
         self.boxes[layer][idx].write(clean);
+        self.due.mark(layer * PATTERNS + idx);
         _ = self.version.fetchAdd(1, .release);
         return clean;
     }
@@ -43,6 +53,12 @@ pub const PatternStore = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
         return self.patterns[layer][idx];
+    }
+
+    /// The audio thread, each block: the patterns set since it last asked, a bit
+    /// each (layer * PATTERNS + index); `take` gives them.
+    pub inline fn take_due(self: *PatternStore) u32 {
+        return self.due.take();
     }
 
     /// The audio thread: a pattern set since it last looked, or null.

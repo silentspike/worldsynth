@@ -7,6 +7,7 @@
 # suites run, except where the package mirror the wheels were taken from
 # no longer hands that version out for a known vulnerability (msgpack,
 # urllib3, certifi): there it is the newest version the mirror hands out.
+# idna and pytest stand at the first version without a known vulnerability.
 #
 # To change a version: install it into a fresh environment, run
 # scripts/python-tests.py there, and replace the line and its checksum
@@ -28,8 +29,8 @@ decorator==5.2.1 \
     --hash=sha256:d316bb415a2d9e2d2b3abcc4084c6502fc09240e292cd76a76afc106a1c8e04a
 essentia==2.1b6.dev1389 \
     --hash=sha256:40815e145dc8841d464fc1af935ef7e6ff1d310ef8169019e8cf22c7670c8830
-idna==3.14 \
-    --hash=sha256:e677eaf072e290f7b725f9acf0b3a2bd55f9fd6f7c70abe5f0e34823d0accf69
+idna==3.15 \
+    --hash=sha256:048adeaf8c2d788c40fee287673ccaa74c24ffd8dcf09ffa555a2fbb59f10ac8
 iniconfig==2.3.1 \
     --hash=sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7
 joblib==1.5.2 \
@@ -62,8 +63,8 @@ pydantic-core==2.46.4 \
     --hash=sha256:9551187363ffc0de2a00b2e47c25aeaeb1020b69b668762966df15fc5659dd5a
 pygments==2.21.0 \
     --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9
-pytest==8.4.2 \
-    --hash=sha256:872f880de3fc3a5bdc88a11b39c9710c3497a547cfa9320bc3c5e62fbf272e79
+pytest==9.0.3 \
+    --hash=sha256:2c5efc453d45394fdd706ade797c0a81091eccd1d6e4bccfcd476e2b8e0ab5d9
 pyyaml==6.0.3 \
     --hash=sha256:0f29edc409a6392443abf94b9cf89ce99889a1dd5376d94316ae5145dfedd5d6
 requests==2.33.1 \

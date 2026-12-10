@@ -9,10 +9,10 @@ const std = @import("std");
 // (utilities/oversampling.zig) loses 2.1 dB at 20 kHz there (0.58 at 19),
 // which a filter that is in the signal whenever a band is in use cannot.
 //
-// The taps come from a model of its own (#483): lengths compared first, then
-// this table of 95 taps made with scipy's remez over 0..20 kHz
-// and 24.1..44.1 kHz at 88.2 kHz, the taps at an even distance from the
-// middle set to 0, the middle to 0.5, the rest scaled to sum to 0.5.
+// The taps and the comparison of lengths: docs/models/eq_halfband.py, scipy's
+// remez over 0..20 kHz and 24.1..44.1 kHz at 88.2 kHz, the taps at an even
+// distance from the middle set to 0, the middle to 0.5, the rest scaled to
+// sum to 0.5.
 //
 // Polyphase, both channels in one vector: up, a sample x gives an early
 // sample 2 sum h[2j] x[m-j] and a late one x[m-23] exactly (the only odd
@@ -23,7 +23,7 @@ const std = @import("std");
 pub const V2 = @Vector(2, f64);
 
 /// h[0], h[2], .., h[46]: the first half of the even taps (the second
-/// mirrors it), from fir-table.py 95.
+/// mirrors it): docs/models/eq_halfband.py --table.
 pub const TAPS = [_]f64{
     -0.00014229997842171547,
     0.0001900121073104215,

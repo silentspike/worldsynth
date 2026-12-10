@@ -98,7 +98,7 @@
       <span class="slider-label">Locked</span>
       <div class="lock-tags">
         {#each lockedParams as paramId (paramId)}
-          <button class="lock-tag" onclick={() => removeLock(paramId)} aria-label="Unlock parameter {paramId}">
+          <button class="lock-tag" data-testid="btn-rand-unlock-{paramId}" onclick={() => removeLock(paramId)} aria-label="Unlock parameter {paramId}">
             P{paramId} <span class="x">&times;</span>
           </button>
         {/each}

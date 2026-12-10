@@ -239,6 +239,7 @@
       aria-pressed={seqOn}
       aria-label="Sequencer on"
       data-testid="btn-seq-on"
+      data-param-id={id(P.seq_on)} data-value={1} data-off={0}
       onclick={() => sendParam(P.seq_on, seqOn ? 0 : 1)}
     >SEQ</button>
     <select
@@ -246,11 +247,12 @@
       aria-label="Sequencer plays"
       title="With the keys (from the key struck last) or always while the host plays (from C3)"
       data-testid="select-seq-play"
+      data-param-id={id(P.seq_play)}
       value={always ? '1' : '0'}
       onchange={(e) => sendParam(P.seq_play, Number((e.target as HTMLSelectElement).value))}
     >
-      <option value="0">Keys</option>
-      <option value="1">Always</option>
+      <option data-value={0} value="0">Keys</option>
+      <option data-value={1} value="1">Always</option>
     </select>
 
     <div class="pattern-buttons" role="radiogroup" aria-label="Pattern">
@@ -264,6 +266,7 @@
           aria-checked={current === k}
           aria-label="Pattern {name}"
           data-testid="radio-seq-pattern-{name.toLowerCase()}"
+          data-param-id={id(P.seq_pattern)} data-value={k}
           title="Taken at the end of the pattern that plays"
           onclick={() => sendParam(P.seq_pattern, k)}
         >{name}</button>
@@ -301,16 +304,17 @@
       class="seq-select"
       aria-label="Step length"
       data-testid="select-seq-rate"
+      data-param-id={id(P.seq_rate)}
       value={String(rate)}
       onchange={(e) => sendParam(P.seq_rate, Number((e.target as HTMLSelectElement).value))}
     >
       {#each RATES as name, r}
-        <option value={String(r)}>{name}</option>
+        <option data-value={r} value={String(r)}>{name}</option>
       {/each}
     </select>
-    <ScrubField label="Sequencer swing" caption="SWING" testid="field-seq-swing" min={0} max={1} step={0.01} defaultValue={0} format={(v) => `${Math.round(v * 100)}%`} parse={(t) => parseFloat(t) / 100} value={swing} onchange={(v) => sendParam(P.seq_swing, v)} />
-    <ScrubField label="Sequencer gate" caption="GATE" testid="field-seq-gate" min={0.1} max={2} step={0.01} defaultValue={1} format={(v) => `${Math.round(v * 100)}%`} parse={(t) => parseFloat(t) / 100} value={gate} onchange={(v) => sendParam(P.seq_gate, v)} />
-    <ScrubField label="Sequencer slide time" caption="SLIDE" testid="field-seq-slide-time" min={0.001} max={2} step={0.001} log defaultValue={0.05} format={fmtTime} parse={parseTime} value={slideTime} onchange={(v) => sendParam(P.seq_slide_time, v)} />
+    <ScrubField label="Sequencer swing" caption="SWING" testid="field-seq-swing" paramId={id(P.seq_swing)} min={0} max={1} step={0.01} defaultValue={0} format={(v) => `${Math.round(v * 100)}%`} parse={(t) => parseFloat(t) / 100} value={swing} onchange={(v) => sendParam(P.seq_swing, v)} />
+    <ScrubField label="Sequencer gate" caption="GATE" testid="field-seq-gate" paramId={id(P.seq_gate)} min={0.1} max={2} step={0.01} defaultValue={1} format={(v) => `${Math.round(v * 100)}%`} parse={(t) => parseFloat(t) / 100} value={gate} onchange={(v) => sendParam(P.seq_gate, v)} />
+    <ScrubField label="Sequencer slide time" caption="SLIDE" testid="field-seq-slide-time" paramId={id(P.seq_slide_time)} min={0.001} max={2} step={0.001} log defaultValue={0.05} format={fmtTime} parse={parseTime} value={slideTime} onchange={(v) => sendParam(P.seq_slide_time, v)} />
     <button
       class="seq-btn"
       class:active={fill}
@@ -318,6 +322,7 @@
       aria-label="Fill"
       title="Steps with the condition FILL play, not FILL ones do not"
       data-testid="btn-seq-fill"
+      data-param-id={id(P.seq_fill)} data-value={1} data-off={0}
       onclick={() => sendParam(P.seq_fill, fill ? 0 : 1)}
     >FILL</button>
     <span class="bar-spacer"></span>
@@ -328,6 +333,7 @@
   <!-- svelte-ignore a11y_interactive_supports_focus -->
   <div
     class="step-grid"
+    data-testid="grid-seq-steps"
     role="grid"
     aria-label="Sequencer Steps"
     style:grid-template-columns="repeat({pattern.length}, minmax(0, 1fr))"
@@ -418,7 +424,7 @@
       {#each stepLocks as lk (lk.param)}
         <span class="lock-chip" role="listitem" data-testid="chip-seq-lock-{lk.param}">
           {lockName(lk.param)} {fmtLock(lk.value)}
-          <button class="chip-x" aria-label="Remove the lock of {lockName(lk.param)} from step {focused + 1}" onclick={() => removeLock(lk.param)}>&times;</button>
+          <button class="chip-x" data-testid="btn-seq-unlock-{lk.param}" aria-label="Remove the lock of {lockName(lk.param)} from step {focused + 1}" onclick={() => removeLock(lk.param)}>&times;</button>
         </span>
       {/each}
       <button

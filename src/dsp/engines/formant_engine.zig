@@ -30,10 +30,22 @@ pub const FormantEngine = struct {
     /// the voice 10 to 14 dB over every other engine, and by how much went
     /// with the note (whether an overtone fell on a formant).
     level: f32 = 1.0,
-    /// What the level was worked out for: the note and the vowel.
+    /// What the level was worked out for: the pitch, the vowel, the exciter.
     level_hz: f32 = 0.0,
-    level_key: [3]f32 = .{ -1.0, -1.0, -1.0 },
+    level_key: Voicing = .{},
+    /// The vowel and the exciter as they stand.
+    voicing: Voicing = .{},
+    /// The level the last sample was given; null before the first.
+    level_now: ?f32 = null,
     weighting: k_weighting.Weighting = undefined,
+
+    /// The vowel (from, to, how far) and the exciter.
+    const Voicing = struct {
+        from: Vowel = .a,
+        to: Vowel = .a,
+        way: f32 = 0.0,
+        exciter: ExciterType = .saw,
+    };
 
     /// Initialize with default: Saw exciter, vowel A, 440Hz.
     pub fn init(sample_rate: f32) Self {
@@ -52,79 +64,126 @@ pub const FormantEngine = struct {
     /// power, K-weighted, through the five bands (summed as the filter sums
     /// them, with their phases). A saw's overtone n has the power
     /// 2 / (pi n)^2, a pulse's (odd n) 8 / (pi n)^2.
+    ///
+    /// In t = tan(pi f / rate) a band is the analog band-pass, with x = t / g
+    /// j x / (1 - x^2 + j k x), and eight overtones go side by side: overtone
+    /// by overtone through sines it was 43 us on the lowest C, for each voice
+    /// of a chord in the block it begins.
     fn update_level(self: *Self, hz: f32) void {
+        const N = 8;
+        const V = @Vector(N, f64);
+        const one: V = @splat(1.0);
         const rate: f64 = self.sample_rate;
         const f0: f64 = @max(hz, 1.0);
         const top = @min(20000.0, 0.45 * rate);
-        var ref: f64 = 0.0;
-        var out: f64 = 0.0;
-        var n: f64 = 1.0;
-        while (n * f0 < top) : (n += 1.0) {
-            const f = n * f0;
-            const w = self.weighting.power_at(f);
-            ref += w * 2.0 / (std.math.pi * std.math.pi * n * n);
-            const excite: f64 = switch (self.exciter) {
-                .saw => 2.0 / (std.math.pi * std.math.pi * n * n),
-                .pulse => if (@mod(n, 2.0) == 1.0) 8.0 / (std.math.pi * std.math.pi * n * n) else 0.0,
-            };
-            if (excite == 0.0) continue;
-            // The bands' band-pass (TPT SVF): g (1 - z^-2) / D(z).
-            const om = 2.0 * std.math.pi * f / rate;
-            const c1 = @cos(om);
-            const s1 = @sin(om);
-            const c2 = @cos(2.0 * om);
-            const s2 = @sin(2.0 * om);
-            var re: f64 = 0.0;
-            var im: f64 = 0.0;
-            for (0..formant_filter.NUM_BANDS) |b| {
-                const c = self.formant.coeffs[b];
-                const g = c.g;
-                const k = c.k;
-                const nr = g * (1.0 - c2);
-                const ni = g * s2;
-                const dr = (1.0 + g * k + g * g) + 2.0 * (g * g - 1.0) * c1 + (1.0 - g * k + g * g) * c2;
-                const di = -(2.0 * (g * g - 1.0) * s1 + (1.0 - g * k + g * g) * s2);
-                const den = dr * dr + di * di;
-                const hr = (nr * dr + ni * di) / den;
-                const hi = (ni * dr - nr * di) / den;
-                // filter.process_sample lifts its band-pass by 1 + 0.15 (2 - k)
-                // (its bass compensation): 2.2 dB for the narrow formants.
-                const gb: f64 = self.formant.gains[b] * (1.0 + (2.0 - k) * 0.15);
-                re += gb * hr;
-                im += gb * hi;
-            }
-            const og: f64 = self.formant.output_gain;
-            out += w * excite * (re * re + im * im) * og * og;
+        // What a band gives at x: filter.process_sample lifts its band-pass
+        // by 1 + 0.15 (2 - k) (its bass compensation), 2.2 dB for the narrow
+        // formants.
+        var per_g: [formant_filter.NUM_BANDS]V = undefined;
+        var damping: [formant_filter.NUM_BANDS]V = undefined;
+        var gain: [formant_filter.NUM_BANDS]V = undefined;
+        for (self.formant.coeffs, self.formant.gains, &per_g, &damping, &gain) |c, g, *p, *k, *to| {
+            p.* = @splat(1.0 / c.g);
+            k.* = @splat(c.k);
+            to.* = @splat(@as(f64, g) * (1.0 + (2.0 - c.k) * 0.15));
         }
-        self.level = if (out > 1e-30) @floatCast(@sqrt(ref / out)) else 1.0;
+        const pulse = self.exciter == .pulse;
+        // The angle pi f / rate of the first eight, and eight overtones on.
+        var n: V = .{ 1, 2, 3, 4, 5, 6, 7, 8 };
+        const angle = std.math.pi * f0 / rate;
+        var c = @cos(n * @as(V, @splat(angle)));
+        var s = @sin(n * @as(V, @splat(angle)));
+        const turn_c: V = @splat(@cos(N * angle));
+        const turn_s: V = @splat(@sin(N * angle));
+        var ref: V = @splat(0.0);
+        var out: V = @splat(0.0);
+        while (n[0] * f0 < top) : (n += @splat(N)) {
+            const t = s / c;
+            const next = c * turn_c - s * turn_s;
+            s = s * turn_c + c * turn_s;
+            c = next;
+            const heard = @select(f64, n * @as(V, @splat(f0)) < @as(V, @splat(top)), one / (n * n), @as(V, @splat(0.0)));
+            const w = heard * self.weighting.power_of_tan(V, t);
+            ref += w;
+            var re: V = @splat(0.0);
+            var im: V = @splat(0.0);
+            for (per_g, damping, gain) |p, k, to| {
+                const x = t * p;
+                const x2 = x * x;
+                const under = one - x2;
+                const by = to / (under * under + k * k * x2);
+                re += by * k * x2;
+                im += by * x * under;
+            }
+            // The pulse's even overtones are none, its odd ones twice the saw's.
+            const excite: V = if (pulse) .{ 4, 0, 4, 0, 4, 0, 4, 0 } else one;
+            out += w * excite * (re * re + im * im);
+        }
+        const og: f64 = self.formant.output_gain;
+        const loud = @reduce(.Add, out) * og * og;
+        self.level = if (loud > 1e-30) @floatCast(@sqrt(@reduce(.Add, ref) / loud)) else 1.0;
         self.level_hz = hz;
     }
 
-    /// The level anew if the note moved more than a quarter tone from where
-    /// it was worked out, or the vowel changed.
-    fn follow_level(self: *Self, hz: f32, key: [3]f32) void {
-        const moved = self.level_hz <= 0.0 or @abs(@log2(hz / self.level_hz)) > 1.0 / 24.0;
-        const changed = key[0] != self.level_key[0] or key[1] != self.level_key[1] or key[2] != self.level_key[2];
-        if (moved or changed) {
-            self.level_key = key;
+    /// How far the pitch may go before the level is worked out anew, in
+    /// octaves: a cent. Where an overtone passes over a formant the level
+    /// goes by up to 23 dB a semitone (modelled over every vowel, C1 to C8),
+    /// so a cent keeps it within 0.23 dB, under half of the 0.5 dB a voice
+    /// may be off. (Half a semitone, as it was, is 3.6 dB with the vowel the
+    /// oscillator sings.)
+    const LEVEL_STEP = 1.0 / 1200.0;
+
+    /// Below this the level stays what it is here. The overtones lie closer
+    /// than any formant is wide (50 Hz), so none of them stands out: from here
+    /// down to 8 Hz the level moves by 0.05 dB at most, over every vowel and
+    /// both exciters, and the sum over the overtones grows as 1 / f.
+    const LEVEL_LOWEST_HZ = 20.0;
+
+    /// The level anew if the pitch moved on from where it was worked out, or
+    /// the vowel or the exciter changed.
+    fn follow_level(self: *Self, sounding: f32) void {
+        const hz = @max(sounding, LEVEL_LOWEST_HZ);
+        const moved = self.level_hz <= 0.0 or @abs(@log2(hz / self.level_hz)) > LEVEL_STEP;
+        if (moved or !std.meta.eql(self.voicing, self.level_key)) {
+            self.level_key = self.voicing;
             self.update_level(hz);
         }
+    }
+
+    /// `out`, which ends at `hz`, at the loudness of a saw there: from the
+    /// level of the last sample in a straight line to the one of now.
+    fn take_level(self: *Self, out: []f32, hz: f32) void {
+        self.follow_level(hz);
+        const from = self.level_now orelse self.level;
+        self.level_now = self.level;
+        if (from == self.level) {
+            for (out) |*v| v.* *= from;
+            return;
+        }
+        const step = (self.level - from) / @as(f32, @floatFromInt(out.len));
+        for (out, 1..) |*v, i| v.* *= from + step * @as(f32, @floatFromInt(i));
+    }
+
+    /// A note begins: at its own level, not on the way from the last one's.
+    pub fn start(self: *Self) void {
+        self.level_now = null;
     }
 
     /// Set exciter frequency from MIDI note or Hz.
     pub fn set_note(self: *Self, freq: f32) void {
         self.phase_inc = freq / self.sample_rate;
-        self.follow_level(freq, self.level_key);
     }
 
     /// Set exciter waveform type (saw or pulse).
     pub fn set_exciter(self: *Self, exciter_type: ExciterType) void {
         self.exciter = exciter_type;
+        self.voicing.exciter = exciter_type;
     }
 
     /// Set a fixed vowel target (no morphing).
     pub fn set_vowel(self: *Self, vowel: Vowel) void {
         self.formant.set_vowel(vowel);
+        self.voicing = .{ .from = vowel, .to = vowel, .exciter = self.exciter };
     }
 
     /// Morph between two vowels. t=0.0 → from, t=1.0 → to.
@@ -142,44 +201,42 @@ pub const FormantEngine = struct {
             // The gain of the vowel at this point, at the band's level (#529).
             self.formant.gains[b] = (gains_from[b] * inv + gains_to[b] * clamped) * formant_filter.band_level(b, self.formant.coeffs[b]);
         }
-        self.follow_level(self.phase_inc * self.sample_rate, .{ @floatFromInt(@intFromEnum(from)), @floatFromInt(@intFromEnum(to)), clamped });
+        self.voicing = .{ .from = from, .to = to, .way = clamped, .exciter = self.exciter };
     }
 
-    /// Process a block of BLOCK_SIZE samples.
-    /// Generates exciter waveform, then filters through formant filter.
+    /// Process a block of BLOCK_SIZE samples at the note's pitch.
     pub fn process_block(self: *Self, out_buf: *[BLOCK_SIZE]f32) void {
-        // Generate exciter waveform
-        var exciter_buf: [BLOCK_SIZE]f32 = undefined;
-        const wave: oscillator.WaveType = switch (self.exciter) {
-            .saw => .saw,
-            .pulse => .square,
-        };
-        oscillator.process_block(&self.phase, self.phase_inc, wave, &exciter_buf);
-
-        // Apply formant filter, at the loudness of a saw on the note.
-        self.formant.process_block(&exciter_buf, out_buf);
-        for (out_buf) |*v| v.* *= self.level;
+        self.process(out_buf, null);
     }
 
-    /// `process_block` with the exciter's pitch times `pitch` sample by
-    /// sample where it moves (null: it stands).
-    pub fn process_block_ramp(self: *Self, out_buf: *[BLOCK_SIZE]f32, pitch: ?[]const f32) void {
-        const ramp = pitch orelse return self.process_block(out_buf);
+    /// The next samples, at most BLOCK_SIZE: the exciter through the
+    /// formants, at the loudness of a saw on the note. `pitch` (as long as
+    /// `out`) is what the note's pitch is multiplied by, sample by sample;
+    /// null: it stands. As many samples as are asked for and no more: a
+    /// block shorter than BLOCK_SIZE goes on where the last one ended.
+    pub fn process(self: *Self, out: []f32, pitch: ?[]const f32) void {
+        if (out.len == 0) return;
         var exciter_buf: [BLOCK_SIZE]f32 = undefined;
+        const exciter = exciter_buf[0..out.len];
         const wave: oscillator.WaveType = switch (self.exciter) {
             .saw => .saw,
             .pulse => .square,
         };
-        const n = @min(ramp.len, BLOCK_SIZE);
-        oscillator.process_block_ramp_n(&self.phase, self.phase_inc, ramp[0..n], wave, exciter_buf[0..n]);
-        if (n < BLOCK_SIZE) oscillator.process_block_n(&self.phase, self.phase_inc, wave, exciter_buf[n..]);
-        self.formant.process_block(&exciter_buf, out_buf);
+        if (pitch) |ramp| {
+            oscillator.process_block_ramp_n(&self.phase, self.phase_inc, ramp, wave, exciter);
+        } else {
+            oscillator.process_block_n(&self.phase, self.phase_inc, wave, exciter);
+        }
+        for (exciter, out) |x, *y| y.* = self.formant.process_sample(x);
+        // At the pitch that sounds, the bend and the glide in it.
+        self.take_level(out, self.phase_inc * self.sample_rate * (if (pitch) |ramp| ramp[out.len - 1] else 1.0));
     }
 
     /// Reset all state (phase + filter).
     pub fn reset(self: *Self) void {
         self.phase = 0.0;
         self.formant.reset();
+        self.level_now = null;
     }
 };
 
@@ -571,7 +628,7 @@ test "benchmark: formant engine 64 voices" {
     try std.testing.expect(ns_per_iteration < budget_ns);
 }
 
-test "formant engine: each vowel on each note at the loudness of the saw it filters (K-weighted, within 0.5 dB)" {
+test "formant engine: each vowel on each note at the loudness of the saw it filters, its pitch at rest and bent (K-weighted, within 0.5 dB)" {
     const sr: f32 = 48000.0;
     const w = k_weighting.Weighting.init(sr);
     const loud = struct {
@@ -599,20 +656,114 @@ test "formant engine: each vowel on each note at the loudness of the saw it filt
     const total = 48000;
     var out: [total]f32 = undefined;
     var saw: [total]f32 = undefined;
-    for ([_]f32{ 65.41, 130.81, 261.63, 523.25 }) |hz| {
+    // Bent: the pitch moves in every block, by next to nothing or from two
+    // semitones away. The level went missing there: 10 to 14 dB louder.
+    for ([_]f32{ 65.41, 130.81, 261.63, 523.25 }) |hz| for ([_]?f32{ null, 1.0, 1.1224621, 0.8908987 }) |bend| {
         for ([_][2]Vowel{ .{ .a, .e }, .{ .i, .u }, .{ .o, .a } }) |pair| {
             var e = FormantEngine.init(sr);
-            e.set_note(hz);
-            e.set_morph(pair[0], pair[1], 0.35);
+            var ramp: [BLOCK_SIZE]f32 = undefined;
+            @memset(&ramp, bend orelse 1.0);
+            const sounds = hz * (bend orelse 1.0);
             var phase: f32 = 0.0;
             var at: usize = 0;
             while (at + BLOCK_SIZE <= total) : (at += BLOCK_SIZE) {
-                e.process_block(out[at..][0..BLOCK_SIZE]);
-                oscillator.process_block(&phase, hz / sr, .saw, saw[at..][0..BLOCK_SIZE]);
+                e.set_note(hz);
+                e.set_morph(pair[0], pair[1], 0.35);
+                e.process(out[at..][0..BLOCK_SIZE], if (bend != null) &ramp else null);
+                oscillator.process_block(&phase, sounds / sr, .saw, saw[at..][0..BLOCK_SIZE]);
             }
             const diff = loud(&out, w) - loud(&saw, w);
-            std.debug.print("\n[#44] formant {s}/{s} at {d:.0} Hz: {d:.2} dB against the saw", .{ @tagName(pair[0]), @tagName(pair[1]), hz, diff });
+            if (@abs(diff) >= 0.5 or bend == null) std.debug.print("\n[formant] {s}/{s} at {d:.0} Hz, {s}: {d:.2} dB against the saw\n", .{ @tagName(pair[0]), @tagName(pair[1]), sounds, if (bend == null) "at rest" else "bent", diff });
             try std.testing.expect(@abs(diff) < 0.5);
         }
+    };
+}
+
+test "formant engine: while its pitch goes, its level goes in a straight line from block to block" {
+    // Up an octave from C3 in half a second and back. What the level does is
+    // the output over the same filters' output without it.
+    const sr: f32 = 48000.0;
+    const blocks = 376;
+    var e = FormantEngine.init(sr);
+    var steepest: f64 = 0.0;
+    var highest: f64 = 0.0;
+    var lowest: f64 = 1e9;
+    var last: f64 = 0.0;
+    for (0..blocks) |b| {
+        const way = @as(f32, @floatFromInt(if (b < blocks / 2) b else blocks - b)) / (blocks / 2);
+        const next = @as(f32, @floatFromInt(if (b + 1 < blocks / 2) b + 1 else blocks - b - 1)) / (blocks / 2);
+        var ramp: [BLOCK_SIZE]f32 = undefined;
+        for (&ramp, 1..) |*r, i| r.* = std.math.exp2(way + (next - way) * @as(f32, @floatFromInt(i)) / BLOCK_SIZE);
+        e.set_note(130.81);
+        e.set_morph(.a, .e, 0.35);
+        var bare = e;
+        var exciter: [BLOCK_SIZE]f32 = undefined;
+        var dry: [BLOCK_SIZE]f32 = undefined;
+        oscillator.process_block_ramp_n(&bare.phase, bare.phase_inc, &ramp, .saw, &exciter);
+        bare.formant.process_block(&exciter, &dry);
+        var out: [BLOCK_SIZE]f32 = undefined;
+        e.process(&out, &ramp);
+        for (out, dry, 0..) |y, x, i| {
+            // Where the sound crosses zero there is no telling.
+            if (@abs(x) < 0.01) {
+                last = 0.0;
+                continue;
+            }
+            const gain = @as(f64, y) / x;
+            highest = @max(highest, gain);
+            lowest = @min(lowest, gain);
+            if (last > 0.0 and b + i > 0) steepest = @max(steepest, @abs(gain / last - 1.0));
+            last = gain;
+        }
     }
+    std.debug.print("\n[formant] an octave up and back: the level between {d:.2} and {d:.2} dB, at most {d:.6} of itself a sample\n", .{ 20.0 * std.math.log10(lowest), 20.0 * std.math.log10(highest), steepest });
+    // It does move: otherwise the rest says nothing.
+    try std.testing.expect(highest > 1.1 * lowest);
+    // The level is worked out anew once a block, for every cent. Were the
+    // whole way between the lowest and the highest done in one block, it
+    // would go by this much a sample; a jump is that 128 times over.
+    try std.testing.expect(steepest <= (highest / lowest - 1.0) / BLOCK_SIZE * 1.01);
+}
+
+test "formant engine: short blocks give what whole blocks give, sample for sample" {
+    // It ran through BLOCK_SIZE samples whatever was asked for: of a block of
+    // 32 the other 96 were lost, three quarters of the sound.
+    const total = 64 * BLOCK_SIZE;
+    var whole: [total]f32 = undefined;
+    var short: [total]f32 = undefined;
+    for ([_]*[total]f32{ &whole, &short }, [_][]const usize{ &.{BLOCK_SIZE}, &.{ 32, 1, 63, 17, 128 } }) |out, lengths| {
+        var e = FormantEngine.init(48000.0);
+        e.set_note(130.81);
+        e.set_morph(.a, .e, 0.35);
+        var at: usize = 0;
+        var turn: usize = 0;
+        while (at < total) : (turn += 1) {
+            const n = @min(lengths[turn % lengths.len], total - at);
+            e.process(out[at..][0..n], null);
+            at += n;
+        }
+    }
+    var peak: f32 = 0.0;
+    for (whole) |v| peak = @max(peak, @abs(v));
+    try std.testing.expect(peak > 0.1);
+    try std.testing.expectEqualSlices(f32, &whole, &short);
+}
+
+test "formant engine: below its lowest note the level stays what it is there, and is what a lower note needs" {
+    // Within a tenth of a decibel of what the sum itself gives at 4 Hz.
+    const pairs = [_][2]Vowel{ .{ .a, .e }, .{ .e, .i }, .{ .i, .o }, .{ .o, .u } };
+    var worst: f64 = 0.0;
+    for ([_]ExciterType{ .saw, .pulse }) |exciter| for (pairs) |pair| for (0..5) |k| {
+        var e = FormantEngine.init(48000.0);
+        e.set_exciter(exciter);
+        e.set_morph(pair[0], pair[1], 0.25 * @as(f32, @floatFromInt(k)));
+        e.follow_level(1.0);
+        const held = e.level;
+        e.update_level(FormantEngine.LEVEL_LOWEST_HZ);
+        try std.testing.expectEqual(e.level, held);
+        e.update_level(4.0);
+        worst = @max(worst, @abs(20.0 * std.math.log10(@as(f64, e.level) / held)));
+    };
+    std.debug.print("\n[formant] the level held below {d:.0} Hz is {d:.3} dB off that of 4 Hz at most\n", .{ FormantEngine.LEVEL_LOWEST_HZ, worst });
+    try std.testing.expect(worst < 0.1);
 }

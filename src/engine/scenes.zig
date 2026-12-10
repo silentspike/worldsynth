@@ -617,12 +617,13 @@ test "save + recall roundtrip: values restored bit-identical" {
 // ── Worker / tick_once Tests (WP-193, AC-SCN-3) ───────────────────────
 
 /// Test-Helper: baut State mit 4 gespeicherten Scenes, Enable=ON.
-/// Scene-Werte: scenes[i].values[k] = 10.0 * (i+1) + 0.1 * k (eindeutig pro slot/pos).
+/// Scene values: scenes[i].values[k] = 0.1 * (i+1) + 0.001 * k, its own for
+/// each slot and place, and within the range of every parameter.
 fn setup_4_scenes(state: *param.ParamState, sm: *SceneManager) void {
     for (0..4) |i| {
         for (0..BATCH_COUNT) |k| {
-            sm.scenes[i].values[k] = 10.0 * @as(f64, @floatFromInt(i + 1)) +
-                0.1 * @as(f64, @floatFromInt(k));
+            sm.scenes[i].values[k] = 0.1 * @as(f64, @floatFromInt(i + 1)) +
+                0.001 * @as(f64, @floatFromInt(k));
         }
         sm.scenes[i].active = true;
         sm.saved[i] = true;
@@ -708,10 +709,10 @@ test "AC-SCN-3a: tick_once at corner (0,0) yields scene A continuous values" {
     _ = sm.tick_once(&state, 2.0);
     const snap = state.read_snapshot();
 
-    // Scene A (idx=0) values: 10.0 + 0.1*k
-    // osc1_detune ist Whitelist-Pos 0 → erwarteter Wert 10.0
+    // Scene A (idx=0) values: 0.1 + 0.001*k
+    // osc1_detune ist Whitelist-Pos 0 → erwarteter Wert 0.1
     try std.testing.expectApproxEqAbs(
-        @as(f64, 10.0),
+        @as(f64, 0.1),
         snap.values[@intFromEnum(param.ParamID.osc1_detune)],
         1e-9,
     );
@@ -731,15 +732,15 @@ test "AC-SCN-3b: tick_once at center (0.5, 0.5) is arithmetic mean of continuous
     _ = sm.tick_once(&state, 2.0);
     const snap = state.read_snapshot();
 
-    // osc1_detune: values[0] bei A=10.0, B=20.0, C=30.0, D=40.0 → Mean=25.0
+    // osc1_detune: values[0] bei A=0.1, B=0.2, C=0.3, D=0.4 → Mean=0.25
     try std.testing.expectApproxEqAbs(
-        @as(f64, 25.0),
+        @as(f64, 0.25),
         snap.values[@intFromEnum(param.ParamID.osc1_detune)],
         1e-9,
     );
-    // osc3_pan ist Whitelist-Pos 8 → A=10.8, B=20.8, C=30.8, D=40.8 → Mean=25.8
+    // osc3_pan ist Whitelist-Pos 8 → A=0.108, B=0.208, C=0.308, D=0.408 → Mean=0.258
     try std.testing.expectApproxEqAbs(
-        @as(f64, 25.8),
+        @as(f64, 0.258),
         snap.values[@intFromEnum(param.ParamID.osc3_pan)],
         1e-9,
     );
@@ -759,9 +760,9 @@ test "AC-SCN-3c: tick_once at edge (0.5, 0) is (A+B)/2 for continuous" {
     _ = sm.tick_once(&state, 2.0);
     const snap = state.read_snapshot();
 
-    // osc1_detune: (A+B)/2 = (10.0 + 20.0)/2 = 15.0
+    // osc1_detune: (A+B)/2 = (0.1 + 0.2)/2 = 0.15
     try std.testing.expectApproxEqAbs(
-        @as(f64, 15.0),
+        @as(f64, 0.15),
         snap.values[@intFromEnum(param.ParamID.osc1_detune)],
         1e-9,
     );
@@ -774,7 +775,7 @@ test "AC-SCN-3d: hysterese — discrete switches after 50ms dwell at corner" {
     var sm: SceneManager = .{};
     setup_4_scenes(&state, &sm);
     // Scene D (idx=3) hat osc1_engine (Discrete-Pos 0, = BATCH CONTINUOUS_COUNT)
-    // = 40.0 + 0 = 40.0. Scene A = 10.0.
+    // = 0.4 + 0.029 = 0.429. Scene A = 0.129.
     sm.discrete_current[0] = 0; // Start bei A
 
     state.set_param(.scene_morph_x, 1.0);
@@ -791,10 +792,10 @@ test "AC-SCN-3d: hysterese — discrete switches after 50ms dwell at corner" {
     try std.testing.expectEqual(@as(u2, 3), sm.discrete_current[0]);
 
     // osc1_engine liegt jetzt im Snapshot bei Scene-D-Wert
-    // setup formula: 10*(i+1) + 0.1*k, für Scene D (i=3), Pos CONTINUOUS_COUNT (k=29) = 42.9
+    // setup formula: 0.1*(i+1) + 0.001*k, für Scene D (i=3), Pos CONTINUOUS_COUNT (k=29) = 0.429
     const snap = state.read_snapshot();
     try std.testing.expectApproxEqAbs(
-        @as(f64, 42.9),
+        @as(f64, 0.429),
         snap.values[@intFromEnum(param.ParamID.osc1_engine)],
         1e-9,
     );
@@ -864,13 +865,13 @@ test "scenes: the morph follows the cursor over 5 ms, from where it stood (#538,
     _ = sm.tick_once(&state, 1.0);
     try std.testing.expectApproxEqAbs(@as(f32, 0.2), sm.morph_x_current, 1e-6);
     const w = bilinear_weights(0.2, 0.2);
-    const expected = w[0] * 10.0 + w[1] * 20.0 + w[2] * 30.0 + w[3] * 40.0;
+    const expected = w[0] * 0.1 + w[1] * 0.2 + w[2] * 0.3 + w[3] * 0.4;
     try std.testing.expectApproxEqAbs(expected, state.read_snapshot().values[@intFromEnum(param.ParamID.osc1_detune)], 1e-6);
     // It gets there and stops there.
     var ticks: usize = 1;
     while (sm.morph_x_current != 1.0 and ticks < 200) : (ticks += 1) _ = sm.tick_once(&state, 1.0);
     try std.testing.expect(ticks > 20 and ticks < 200);
-    try std.testing.expectApproxEqAbs(@as(f64, 40.0), state.read_snapshot().values[@intFromEnum(param.ParamID.osc1_detune)], 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.4), state.read_snapshot().values[@intFromEnum(param.ParamID.osc1_detune)], 1e-9);
 }
 
 test "scenes: a discrete value holds for 48 ms and changes at 50 (#538, B12)" {
@@ -901,8 +902,8 @@ test "scenes: between the corners the values are bilinear, also off the symmetri
     sm.morph_x_current = 0.25;
     sm.morph_y_current = 0.75;
     _ = sm.tick_once(&state, 2.0);
-    // A 10, B 20, C 30, D 40, weighted (0.75 * 0.25), (0.25 * 0.25), (0.75 * 0.75), (0.25 * 0.75).
-    try std.testing.expectApproxEqAbs(@as(f64, 27.5), state.read_snapshot().values[@intFromEnum(param.ParamID.osc1_detune)], 1e-9);
+    // A 0.1, B 0.2, C 0.3, D 0.4, weighted (0.75 * 0.25), (0.25 * 0.25), (0.75 * 0.75), (0.25 * 0.75).
+    try std.testing.expectApproxEqAbs(@as(f64, 0.275), state.read_snapshot().values[@intFromEnum(param.ParamID.osc1_detune)], 1e-9);
 }
 
 test "the scenes of a layer push its values under its numbers and say whose state it is (WP-499)" {

@@ -217,19 +217,19 @@
     aria-label="{ids.prefix} Decay And Release Curve" aria-valuemin={-1} aria-valuemax={1} aria-valuenow={curve}
     onpointerdown={(e) => onPointerDown('curve', e)} onkeydown={(e) => onHandleKey('curve', e)} />
   <circle cx={attackX} cy={PAD} r="4" class="handle" style:--handle-color={color}
-    data-testid="handle-{ids.slug}-attack" tabindex="0" role="slider" aria-label="{ids.prefix} Attack Time"
+    data-testid="handle-{ids.slug}-attack" data-param-id={ids.attack} tabindex="0" role="slider" aria-label="{ids.prefix} Attack Time"
     aria-valuemin={SPEC[ids.attack].min} aria-valuemax={10} aria-valuenow={attack}
     onpointerdown={(e) => onPointerDown('attack', e)} onkeydown={(e) => onHandleKey('attack', e)} />
   <circle cx={decayX} cy={sustainY} r="4" class="handle" style:--handle-color={color}
-    data-testid="handle-{ids.slug}-decay" tabindex="0" role="slider" aria-label="{ids.prefix} Decay Time And Sustain Level"
+    data-testid="handle-{ids.slug}-decay" data-param-id="{ids.decay} {ids.sustain}" data-shown="{decay} {sustain}" tabindex="0" role="slider" aria-label="{ids.prefix} Decay Time And Sustain Level"
     aria-valuemin={0} aria-valuemax={1} aria-valuenow={sustain}
     onpointerdown={(e) => onPointerDown('decay', e)} onkeydown={(e) => onHandleKey('decay', e)} />
   <circle cx={(decayX + sustainEndX) / 2} cy={sustainY} r="4" class="handle" style:--handle-color={color}
-    data-testid="handle-{ids.slug}-sustain" tabindex="0" role="slider" aria-label="{ids.prefix} Sustain Level"
+    data-testid="handle-{ids.slug}-sustain" data-param-id={ids.sustain} tabindex="0" role="slider" aria-label="{ids.prefix} Sustain Level"
     aria-valuemin={0} aria-valuemax={1} aria-valuenow={sustain}
     onpointerdown={(e) => onPointerDown('sustain', e)} onkeydown={(e) => onHandleKey('sustain', e)} />
   <circle cx={releaseX} cy={yOf(0)} r="4" class="handle" style:--handle-color={color}
-    data-testid="handle-{ids.slug}-release" tabindex="0" role="slider" aria-label="{ids.prefix} Release Time"
+    data-testid="handle-{ids.slug}-release" data-param-id={ids.release} tabindex="0" role="slider" aria-label="{ids.prefix} Release Time"
     aria-valuemin={SPEC[ids.release].min} aria-valuemax={10} aria-valuenow={release}
     onpointerdown={(e) => onPointerDown('release', e)} onkeydown={(e) => onHandleKey('release', e)} />
 </svg>

@@ -164,6 +164,7 @@
       role="radio"
       aria-checked={!analog}
       data-testid="btn-eq-design-classic"
+      data-param-id={EQ_DESIGN_PARAM} data-value={0}
       title="Classic: the graphic EQ, eight bells at fixed frequencies; only their gains act, no latency"
       onclick={() => paramStore.send(EQ_DESIGN_PARAM, 0)}
     >CLASSIC</button>
@@ -173,6 +174,7 @@
       role="radio"
       aria-checked={analog}
       data-testid="btn-eq-design-analog"
+      data-param-id={EQ_DESIGN_PARAM} data-value={1}
       title="Analog: parametric, each band's frequency, Q and the two shelves act; 23 samples of latency, told to the host"
       onclick={() => paramStore.send(EQ_DESIGN_PARAM, 1)}
     >ANALOG</button>
@@ -185,6 +187,7 @@
       aria-pressed={lowShelf}
       aria-disabled={!analog}
       data-testid="btn-eq-low-shelf"
+      data-param-id={EQ_LOW_SHELF_PARAM} data-value={1} data-off={0}
       title={analog ? 'Band 1 as a low shelf: its gain below its corner frequency instead of a bell around it' : 'Band 1 as a low shelf: acts in Analog only'}
       onclick={() => { if (analog) paramStore.send(EQ_LOW_SHELF_PARAM, lowShelf ? 0 : 1); }}
     >1 SHELF</button>
@@ -196,6 +199,7 @@
       aria-pressed={highShelf}
       aria-disabled={!analog}
       data-testid="btn-eq-high-shelf"
+      data-param-id={EQ_HIGH_SHELF_PARAM} data-value={1} data-off={0}
       title={analog ? 'Band 8 as a high shelf: its gain above its corner frequency instead of a bell around it' : 'Band 8 as a high shelf: acts in Analog only'}
       onclick={() => { if (analog) paramStore.send(EQ_HIGH_SHELF_PARAM, highShelf ? 0 : 1); }}
     >8 SHELF</button>
@@ -240,6 +244,8 @@
           aria-valuemax={MAX_GAIN}
           aria-valuenow={band.gainDb}
           data-testid="handle-eq-band-{i + 1}"
+          data-param-id="{GAIN_PARAM + i} {EQ_FREQ_PARAMS[i]} {EQ_Q_PARAMS[i]}" data-shown="{band.gainDb} {band.freq} {band.q}"
+          data-drag-unit={gainToY(1) - gainToY(0)}
           data-freq={band.freq}
           data-q={band.q}
           onpointerdown={(e) => onBandDown(i, e)}

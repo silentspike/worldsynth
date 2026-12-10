@@ -76,6 +76,36 @@ def find_spectral_peaks(
     return [(float(freqs[p]), float(mag_dB[p])) for p in peaks]
 
 
+def smoothed_psd(signal: np.ndarray, sr: int, lo: float, hi: float) -> tuple[np.ndarray, np.ndarray]:
+    """The power spectrum between `lo` and `hi`, averaged over segments
+    (Welch, 8192 points) and smoothed over a sixth of an octave, in dB.
+
+    For noise through formants: one FFT of noise scatters by 5 dB and more
+    from bin to bin, and its peaks are the noise's, not the filter's."""
+    from scipy.signal import welch
+    x = np.asarray(signal, dtype=np.float64)
+    if x.ndim > 1:
+        x = x.mean(axis=1)
+    if len(x) < 4096 or not np.any(x):
+        return np.zeros(0), np.zeros(0)
+    freqs, power = welch(x, sr, nperseg=8192, noverlap=4096)
+    sel = (freqs >= lo / 1.06) & (freqs <= hi * 1.06)
+    f, pw = freqs[sel], power[sel]
+    smooth = np.array([pw[(f >= fc / 2 ** (1 / 12)) & (f <= fc * 2 ** (1 / 12))].mean() for fc in f])
+    inside = (f >= lo) & (f <= hi)
+    return f[inside], 10 * np.log10(smooth[inside] + 1e-300)
+
+
+def formant_peaks(signal: np.ndarray, sr: int, lo: float, hi: float, prominence_db: float = 6.0) -> list[tuple[float, float]]:
+    """The peaks of `smoothed_psd` that stand `prominence_db` over their surroundings: [(freq_Hz, dB), ...]."""
+    from scipy.signal import find_peaks
+    f, db = smoothed_psd(signal, sr, lo, hi)
+    if len(f) < 3:
+        return []
+    peaks, _ = find_peaks(db, prominence=prominence_db)
+    return [(float(f[p]), float(db[p])) for p in peaks]
+
+
 def compare_spectra(signal_a: np.ndarray, signal_b: np.ndarray, sr: int) -> dict:
     """Log-magnitude (dB) spectral correlation. <0.8 = sonically different.
     Uses dB scale because human hearing is logarithmic — linear magnitude

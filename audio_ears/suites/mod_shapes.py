@@ -141,8 +141,10 @@ def prepare(rig: Rig) -> None:
 def _mseg(rig: Rig, *, time_s: float = 1.0, sync: bool = False, beats: int = 14) -> None:
     rig.set(MSEG1 + 0, 0)            # by each voice's note
     rig.set(MSEG1 + 1, 1 if sync else 0)
-    rig.set(MSEG1 + 2, time_s)
-    rig.set(MSEG1 + 3, beats)
+    if sync:  # the window shows the one that counts
+        rig.set(MSEG1 + 3, beats)
+    else:
+        rig.set(MSEG1 + 2, time_s)
     rig.set(MSEG1 + 4, 0.0)          # no smoothing
     rig.set(MSEG1 + 5, 0)            # 0 to 1
     rig.set(MSEG1 + 6, 0.0)          # from the start

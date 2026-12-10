@@ -1,6 +1,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const filter = @import("filter.zig");
+const filter_track = @import("filter_track.zig");
+const fast_math = @import("utilities/fast_math.zig");
 
 // ── Formant Filter (WP-033) ─────────────────────────────────────────
 // 5 parallel ZDF-SVF bandpass filters for vowel resonances (A/E/I/O/U).
@@ -43,8 +45,104 @@ const REFERENCE_K = [NUM_BANDS]f64{ 0.03, 0.04, 0.06, 0.14, 0.2 };
 
 /// The SVF of a formant at `freq`, as wide as `bandwidth_hz` says.
 pub fn band_coeffs(freq: f32, sample_rate: f32) filter.SvfCoeffs {
-    const r = std.math.clamp(1.0 - bandwidth_hz(freq) / (2.0 * freq), 0.0, 0.995);
+    return band_coeffs_wide(freq, 1.0, sample_rate);
+}
+
+/// The SVF of a formant at `freq`, `width` times as wide as `bandwidth_hz`
+/// says (1 as sung).
+pub fn band_coeffs_wide(freq: f32, width: f32, sample_rate: f32) filter.SvfCoeffs {
+    return band_coeffs_hz(freq, bandwidth_hz(freq) * width, sample_rate);
+}
+
+/// The SVF of a formant at `freq`, `bandwidth` Hz wide.
+pub fn band_coeffs_hz(freq: f32, bandwidth: f32, sample_rate: f32) filter.SvfCoeffs {
+    const r = std.math.clamp(1.0 - bandwidth / (2.0 * freq), 0.0, 0.995);
     return filter.make_coeffs(freq, r, sample_rate);
+}
+
+// -- The formant filter of the voice (filter type 3) ----------------------
+//
+// Its three controls are the usual ones of a formant filter: the morph
+// is the vowel, the cutoff where the formants stand, the resonance how
+// sharp they are. Before, up to version 2 of the preset file and schema 3
+// of the plugin's state, the resonance was the vowel (plus 0.15 of the
+// morph) and the cutoff did nothing: a "resonance" that changes the
+// vowel surprises, and nothing moved the formants (WP-513, the Vocal Stab).
+
+/// The cutoff at which the formants stand as sung (VOWEL_FORMANTS).
+pub const PLACE_REF_HZ: f32 = 1000.0;
+
+/// How far the formants move for a cutoff: by a third of its octaves, so
+/// the cutoff's 20 Hz to 20 kHz moves them from 1.9 octaves down to 1.4 up
+/// (a man's tract to a child's is about half an octave), and an envelope or
+/// an LFO on the cutoff moves them by a third of what it moves a cutoff.
+pub fn place_ratio(cutoff: f32) f32 {
+    return std.math.cbrt(std.math.clamp(cutoff, 20.0, 20000.0) / PLACE_REF_HZ);
+}
+
+/// The formants' width for a resonance: as sung at 0, a quarter of it at 1
+/// (two octaves narrower: from about 90 Hz at 730 Hz to 22, where the old
+/// fixed Q stood, WP-529).
+pub fn width_ratio(reso: f32) f32 {
+    return std.math.exp2(-2.0 * std.math.clamp(reso, 0.0, 1.0));
+}
+
+/// A sound from before the morph was the vowel, with this filter, its values
+/// (indexed by parameter id) brought to the controls of now so it sounds
+/// as it did: the vowel was the resonance plus 0.15 of the morph, and
+/// becomes the morph; the resonance is as sung (0, the width the bands had
+/// then); and the cutoff, its key tracking and its envelope, which moved
+/// nothing then, leave the formants where they stood (1000 Hz in Hz, the
+/// parameter's own unit, not normalised; tracking 0; envelope 0 octaves).
+/// The matrix's slots are values too (source, target, amount each): one
+/// onto the resonance moved the vowel by half its amount and goes to the
+/// morph with that half; one onto the cutoff moved nothing and gets the
+/// amount 0. Other filter types are left as they are. One function for
+/// the plugin's state (preset_migration) and the preset files
+/// (presets/format.zig); `ids` names the places.
+pub const LegacyIds = struct {
+    filter_type: usize,
+    cutoff: usize,
+    resonance: usize,
+    morph: usize,
+    keytrack: usize,
+    fenv_amount: usize,
+    matrix_base: usize,
+    matrix_stride: usize,
+    matrix_slots: usize,
+};
+
+pub const FILTER_TYPE_FORMANT: f32 = 3.0;
+pub const MATRIX_CUTOFF: f32 = 0.0;
+pub const MATRIX_RESONANCE: f32 = 1.0;
+/// The matrix's target for the filter's morph (engine.zig MOD_TARGET_MORPH).
+pub const MATRIX_MORPH: f32 = 6.0;
+
+pub fn migrate_legacy(comptime T: type, values: []T, ids: LegacyIds) void {
+    if (@round(values[ids.filter_type]) != FILTER_TYPE_FORMANT) return;
+    const reso: f32 = @floatCast(values[ids.resonance]);
+    const morph: f32 = @floatCast(values[ids.morph]);
+    values[ids.morph] = @floatCast(legacy_vowel(reso, morph));
+    values[ids.resonance] = 0.0;
+    values[ids.cutoff] = PLACE_REF_HZ;
+    values[ids.keytrack] = 0.0;
+    values[ids.fenv_amount] = 0.0;
+    for (0..ids.matrix_slots) |slot| {
+        const at = ids.matrix_base + slot * ids.matrix_stride;
+        const target = @round(values[at + 1]);
+        if (target == MATRIX_RESONANCE) {
+            values[at + 1] = MATRIX_MORPH;
+            values[at + 2] *= 0.5;
+        } else if (target == MATRIX_CUTOFF) {
+            values[at + 2] = 0.0;
+        }
+    }
+}
+
+/// The vowel such a sound played: its resonance plus 0.15
+/// of its morph (engine.zig of then).
+pub fn legacy_vowel(reso: f32, morph: f32) f32 {
+    return std.math.clamp(reso + morph * 0.15, 0.0, 1.0);
 }
 
 /// The factor that keeps the power of band `b` with these coefficients.
@@ -64,6 +162,86 @@ pub const VOWEL_GAINS = [5][NUM_BANDS]f32{
     .{ 3.0, 1.0, 0.3, 0.03, 0.01 }, // U: F1@300 dominant, F2@870 subtle
 };
 
+/// The controls of the voice's formant filter at one sample: the morph (the
+/// vowel), the cutoff in Hz with its tracking (the place), the resonance (the
+/// width).
+const Controls = struct { morph: f32, hz: f32, reso: f32 };
+
+/// The controls over a stretch, a value a sample; `ratio` is the cutoff's
+/// tracking.
+pub const Path = struct { morph: []const f32, cutoff: []const f32, ratio: f32, reso: []const f32 };
+
+const LANES = 8;
+/// A value for each band; the lanes past the last band carry nothing.
+const Row = @Vector(LANES, f32);
+
+fn row(x: f32) Row {
+    return @splat(x);
+}
+
+fn table(comptime of: [5][NUM_BANDS]f32, comptime logs: bool, comptime rest: f32) [5]Row {
+    var rows: [5]Row = undefined;
+    for (of, &rows) |values, *out| {
+        var lanes = [_]f32{rest} ** LANES;
+        for (values, lanes[0..NUM_BANDS]) |x, *l| l.* = if (logs) @log2(x) else x;
+        out.* = lanes;
+    }
+    return rows;
+}
+
+const LOG2_FORMANTS = table(VOWEL_FORMANTS, true, 10.0);
+const GAIN_ROWS = table(VOWEL_GAINS, false, 0.0);
+const REFERENCE_ROW: Row = blk: {
+    var lanes = [_]f32{1.0} ** LANES;
+    for (REFERENCE_K, lanes[0..NUM_BANDS]) |k, *l| l.* = @floatCast(1.0 / k);
+    break :blk lanes;
+};
+
+/// What a voice's formant filter is over a block, for both its channels.
+/// Where its controls move, a set of coefficients for every sample, as the
+/// SVF has them (`set_shape` in single precision, the bands side by side):
+/// set once a block they stepped, and an LFO on the cutoff left 39.5 dB
+/// under a sine beside it at the block rate.
+pub const Track = struct {
+    /// The controls at the end, and whether they stood there all along.
+    end: Controls = .{ .morph = 0.0, .hz = 0.0, .reso = 0.0 },
+    still: bool = true,
+    g: [BLOCK_SIZE]Row = undefined,
+    a1: [BLOCK_SIZE]Row = undefined,
+    level: [BLOCK_SIZE]Row = undefined,
+
+    pub fn set(self: *Track, path: Path, sample_rate: f32) void {
+        const n = path.morph.len;
+        self.end = .{ .morph = path.morph[n - 1], .hz = path.cutoff[n - 1] * path.ratio, .reso = path.reso[n - 1] };
+        self.still = std.mem.allEqual(f32, path.morph, path.morph[n - 1]) and
+            std.mem.allEqual(f32, path.cutoff, path.cutoff[n - 1]) and
+            std.mem.allEqual(f32, path.reso, path.reso[n - 1]);
+        if (self.still) return;
+        const top = 0.45 * sample_rate;
+        const w: f32 = @floatCast(std.math.pi / @as(f64, sample_rate));
+        for (path.morph, path.cutoff, path.reso, self.g[0..n], self.a1[0..n], self.level[0..n]) |morph, cutoff, reso, *g, *a1, *level| {
+            const at = std.math.clamp(morph, 0.0, 1.0) * 4.0;
+            const lo: usize = @min(3, @as(usize, @intFromFloat(at)));
+            const frac = row(at - @as(f32, @floatFromInt(lo)));
+            const sung = fast_math.exp2_v(LANES, LOG2_FORMANTS[lo] + frac * (LOG2_FORMANTS[lo + 1] - LOG2_FORMANTS[lo]));
+            const place = fast_math.exp2(fast_math.log2(std.math.clamp(cutoff * path.ratio, 20.0, 20000.0) / PLACE_REF_HZ) / 3.0);
+            const width = fast_math.exp2(-2.0 * std.math.clamp(reso, 0.0, 1.0));
+            const freq = @min(row(top), sung * row(place));
+            const bandwidth = @min(row(300.0), @max(row(50.0), row(50.0) + row(0.05) * sung)) * row(place * width);
+            const k = @min(row(2.0), @max(row(0.01), bandwidth / freq));
+            g.* = filter_track.tan_n(LANES, @max(row(20.0), freq) * row(w));
+            a1.* = row(1.0) / (row(1.0) + g.* * (g.* + k));
+            const gains = GAIN_ROWS[lo] + frac * (GAIN_ROWS[lo + 1] - GAIN_ROWS[lo]);
+            // Not @reduce(.Max): Zig 0.15.2's own x86 backend (debug builds)
+            // gives a wrong lane of eight f32 when the vector is read again.
+            const g_of: [LANES]f32 = gains;
+            const output_gain = 0.7 / @sqrt(@max(g_of[0], g_of[1], g_of[2], g_of[3], g_of[4], 1.0));
+            // The last factor is what filter.process_sample lifts a band-pass by.
+            level.* = gains * row(output_gain) * @sqrt(k * REFERENCE_ROW) * (row(1.0) + (row(2.0) - k) * row(0.15));
+        }
+    }
+};
+
 pub const FormantFilter = struct {
     const Self = @This();
 
@@ -74,6 +252,8 @@ pub const FormantFilter = struct {
     output_gain: f32,
     current_vowel: Vowel,
     sample_rate: f32,
+    /// What the coefficients stand for (`run`), null when set otherwise.
+    controls: ?Controls = null,
 
     /// Initialize with default vowel "A".
     pub fn init(sample_rate: f32) Self {
@@ -92,6 +272,7 @@ pub const FormantFilter = struct {
 
     /// Set vowel and recalculate all band coefficients + gains.
     pub fn set_vowel(self: *Self, vowel: Vowel) void {
+        self.controls = null;
         self.current_vowel = vowel;
         const vi = @intFromEnum(vowel);
         const freqs = VOWEL_FORMANTS[vi];
@@ -114,7 +295,16 @@ pub const FormantFilter = struct {
     /// Interpolates formant frequencies between adjacent vowels for smooth transitions.
     /// Coefficients are recalculated per call — use once per block, not per sample.
     pub fn set_vowel_morph(self: *Self, morph: f32) void {
+        self.set_shape(morph, 1.0, 1.0);
+    }
+
+    /// The vowel (`morph`, as set_vowel_morph), every formant `place` times
+    /// its sung frequency (place_ratio of a cutoff), `width` times as wide
+    /// (width_ratio of a resonance). A formant stays below 0.45 of the rate.
+    pub fn set_shape(self: *Self, morph: f32, place: f32, width: f32) void {
+        self.controls = null;
         const m = std.math.clamp(morph, 0.0, 1.0);
+        const top: f64 = 0.45 * @as(f64, self.sample_rate);
         const idx = m * 4.0; // 0→0, 0.25→1, 0.5→2, 0.75→3, 1.0→4
         const lo: usize = @intFromFloat(@min(4.0, @floor(idx)));
         const hi: usize = @min(4, lo + 1);
@@ -127,8 +317,19 @@ pub const FormantFilter = struct {
             // Log-space interpolation: perceptually linear, avoids "schmierig" transitions
             const log_lo = @log(@as(f64, freq_lo));
             const log_hi = @log(@as(f64, freq_hi));
-            const freq: f32 = @floatCast(@exp(log_lo * (1.0 - @as(f64, frac)) + log_hi * @as(f64, frac)));
-            self.coeffs[b] = band_coeffs(freq, self.sample_rate);
+            const sung = @exp(log_lo * (1.0 - @as(f64, frac)) + log_hi * @as(f64, frac));
+            const freq: f32 = @floatCast(if (place == 1.0) sung else @min(top, sung * place));
+            // As wide as sung times the place: the whole vowel scaled in
+            // frequency, as a shorter or longer tract scales its
+            // resonances and their bandwidths alike. The width of speech's
+            // law at the moved frequency (bandwidth_hz(freq)) changed each
+            // formant's Q with the place: F1 of A at 1/Q 0.159 at a cutoff
+            // of 250 Hz, 0.119 at 1 kHz, 0.093 at 4 kHz, so the
+            // neighbours' pull on the sum's peaks changed with it and they
+            // stood up to 7.6 ct off the ratio, each band alone within
+            // 0.4 ct of it (WP-513).
+            const sung_width = bandwidth_hz(@floatCast(sung)) * place;
+            self.coeffs[b] = band_coeffs_hz(freq, sung_width * width, self.sample_rate);
             // Interpolate gains between vowels
             self.gains[b] = VOWEL_GAINS[lo][b] * (1.0 - frac) + VOWEL_GAINS[hi][b] * frac;
             if (self.gains[b] > max_gain) max_gain = self.gains[b];
@@ -146,6 +347,42 @@ pub const FormantFilter = struct {
         }
         sum *= self.output_gain;
         return if (@abs(sum) < 1e-15) 0.0 else sum;
+    }
+
+    /// `in` times `gain` through the filter as `track` has it. Where its
+    /// controls stand still nothing is worked out but the samples.
+    pub fn run(self: *Self, in: []const f32, out: []f32, gain: f32, track: *const Track) void {
+        if (track.still) {
+            if (self.controls == null or !std.meta.eql(self.controls.?, track.end)) {
+                self.set_shape(track.end.morph, place_ratio(track.end.hz), width_ratio(track.end.reso));
+                self.controls = track.end;
+            }
+            for (in, out) |x, *y| y.* = self.process_sample(x * gain);
+            return;
+        }
+        self.controls = null;
+        const Wide = @Vector(LANES, f64);
+        var z: [2][LANES]f64 = .{[_]f64{0.0} ** LANES} ** 2;
+        z[0][0..NUM_BANDS].* = self.z1;
+        z[1][0..NUM_BANDS].* = self.z2;
+        var z1: Wide = z[0];
+        var z2: Wide = z[1];
+        for (in, out, track.g[0..in.len], track.a1[0..in.len], track.level[0..in.len]) |x, *y, g_row, a1_row, level| {
+            // filter.process_sample as a band-pass, the bands side by side.
+            const g: Wide = @floatCast(g_row);
+            const a1: Wide = @floatCast(a1_row);
+            const a2 = g * a1;
+            const v3 = @as(Wide, @splat(@as(f64, x * gain))) - z2;
+            const v1 = a1 * z1 + a2 * v3;
+            const v2 = z2 + a2 * z1 + g * a2 * v3;
+            z1 = v1 + v1 - z1;
+            z2 = v2 + v2 - z2;
+            const sum: f32 = @floatCast(@reduce(.Add, v1 * @as(Wide, @floatCast(level))));
+            y.* = if (@abs(sum) < 1e-15) 0.0 else sum;
+        }
+        z = .{ z1, z2 };
+        self.z1 = z[0][0..NUM_BANDS].*;
+        self.z2 = z[1][0..NUM_BANDS].*;
     }
 
     /// Process a block of BLOCK_SIZE samples.
@@ -485,4 +722,230 @@ test "formant: neighbouring notes differ little in level, the vowel keeps its lo
     std.debug.print("\n    [#529] formant A, A2..A3: largest step between neighbouring notes {d:.1} dB (before {d:.1} dB), mean level {d:.1} dB against before\n", .{ worst_now, worst_before, mean_shift });
     try std.testing.expect(worst_now < 3.0);
     try std.testing.expect(@abs(mean_shift) < 2.0);
+}
+
+// -- The voice's formant filter: vowel, place and sharpness (WP-513) --------
+
+/// The filter's response at `freq` in dB, from its impulse response.
+fn response_db(h: []const f32, freq: f64, sample_rate: f64) f64 {
+    var re: f64 = 0.0;
+    var im: f64 = 0.0;
+    const w = 2.0 * std.math.pi * freq / sample_rate;
+    for (h, 0..) |x, n| {
+        const ph = w * @as(f64, @floatFromInt(n));
+        re += @as(f64, x) * @cos(ph);
+        im -= @as(f64, x) * @sin(ph);
+    }
+    return 10.0 * std.math.log10(re * re + im * im + 1e-30);
+}
+
+fn impulse_response(f: *FormantFilter, h: []f32) void {
+    f.reset();
+    for (h, 0..) |*x, n| x.* = f.process_sample(if (n == 0) 1.0 else 0.0);
+}
+
+/// The frequency of the highest response from `lo` to `hi`, to a cent.
+fn peak_between(h: []const f32, lo: f64, hi: f64, sample_rate: f64) f64 {
+    var best: f64 = -1e9;
+    var at: f64 = lo;
+    var f = lo;
+    while (f <= hi) : (f *= std.math.pow(f64, 2.0, 1.0 / 1200.0)) {
+        const r = response_db(h, f, sample_rate);
+        if (r > best) {
+            best = r;
+            at = f;
+        }
+    }
+    return at;
+}
+
+/// The width of the peak at `peak` where it falls 3 dB.
+fn width_3db(h: []const f32, peak: f64, sample_rate: f64) f64 {
+    const top = response_db(h, peak, sample_rate);
+    const step = std.math.pow(f64, 2.0, 1.0 / 2400.0);
+    var lo = peak;
+    while (response_db(h, lo, sample_rate) > top - 3.0) lo /= step;
+    var hi = peak;
+    while (response_db(h, hi, sample_rate) > top - 3.0) hi *= step;
+    return hi - lo;
+}
+
+test "formant (voice): the morph is the vowel; the resonance leaves the formants where they are and only narrows them (WP-513)" {
+    var t = try std.time.Timer.start();
+    const fs = 48000.0;
+    var f = FormantFilter.init(fs);
+    var h: [16384]f32 = undefined;
+    // F2 of I (2290 Hz) and F1 of U (300 Hz), each as wide as sung and a
+    // quarter of it.
+    var at: [2][2]f64 = undefined;
+    var wide: [2]f64 = undefined;
+    for ([_]f32{ 0.0, 1.0 }, 0..) |reso, k| {
+        f.set_shape(0.5, 1.0, width_ratio(reso));
+        impulse_response(&f, &h);
+        at[k][0] = peak_between(&h, 1900.0, 2700.0, fs);
+        f.set_shape(1.0, 1.0, width_ratio(reso));
+        impulse_response(&f, &h);
+        at[k][1] = peak_between(&h, 220.0, 420.0, fs);
+        wide[k] = width_3db(&h, at[k][1], fs);
+    }
+    const moved_i = @abs(1200.0 * std.math.log2(at[1][0] / at[0][0]));
+    const moved_u = @abs(1200.0 * std.math.log2(at[1][1] / at[0][1]));
+    std.debug.print("\n[WP-513] formant: F2 of I {d:.0} -> {d:.0} Hz, F1 of U {d:.0} -> {d:.0} Hz from resonance 0 to 1; F1 of U {d:.1} -> {d:.1} Hz wide ({d:.3} of it) [{d:.2}ms]\n", .{ at[0][0], at[1][0], at[0][1], at[1][1], wide[0], wide[1], wide[1] / wide[0], @as(f64, @floatFromInt(t.read())) / 1e6 });
+    // As sung the peaks lie on their formants; the resonance moves them by
+    // less than 10 cents and narrows F1 of U to a quarter (within 20 %).
+    try std.testing.expect(@abs(1200.0 * std.math.log2(at[0][0] / 2290.0)) < 30.0);
+    try std.testing.expect(@abs(1200.0 * std.math.log2(at[0][1] / 300.0)) < 30.0);
+    try std.testing.expect(moved_i < 10.0 and moved_u < 10.0);
+    try std.testing.expect(wide[1] / wide[0] > 0.2 and wide[1] / wide[0] < 0.3);
+}
+
+test "formant (voice): the cutoff moves every formant by the same ratio, a third of its octaves, and 1 kHz leaves them as sung (WP-513)" {
+    var t = try std.time.Timer.start();
+    const fs = 48000.0;
+    var f = FormantFilter.init(fs);
+    var h: [16384]f32 = undefined;
+    // A: F1 730, F2 1090, F3 2440.
+    // Each peak at a cutoff against the same peak at 1 kHz times the
+    // cutoff's cube root: the pull of a neighbouring formant on a peak of
+    // the sum (F1 and F2 of A lie 690 ct apart) moves with it and cancels.
+    // Against the sung frequencies themselves that pull read 31.6 ct.
+    const sung = [_]f64{ 730.0, 1090.0, 2440.0 };
+    // At 1 kHz the bands are designed on the sung frequencies themselves
+    // (their g, the prewarped frequency).
+    var at_1k: [3]f64 = undefined;
+    f.set_shape(0.0, place_ratio(1000.0), 1.0);
+    impulse_response(&f, &h);
+    var off_sung: f64 = 0.0;
+    var pull: f64 = 0.0;
+    for (sung, &at_1k, 0..) |s, *a, b| {
+        a.* = peak_between(&h, s * 0.85, s * 1.15, fs);
+        pull = @max(pull, @abs(1200.0 * std.math.log2(a.* / s)));
+        const designed = std.math.atan(f.coeffs[b].g) * fs / std.math.pi;
+        off_sung = @max(off_sung, @abs(1200.0 * std.math.log2(designed / s)));
+    }
+    // Each band alone, measured: its peak where it is sung (to the 1 ct
+    // steps of the search). The sum's peaks above stand off them by the
+    // neighbours' pull.
+    var alone: f64 = 0.0;
+    for (sung, 0..) |s, b| {
+        f.set_shape(0.0, place_ratio(1000.0), 1.0);
+        for (0..NUM_BANDS) |o| {
+            if (o != b) f.gains[o] = 0.0;
+        }
+        impulse_response(&f, &h);
+        alone = @max(alone, @abs(1200.0 * std.math.log2(peak_between(&h, s * 0.85, s * 1.15, fs) / s)));
+    }
+    var worst: f64 = 0.0;
+    // At the other places too: each band's design and each band alone
+    // against the sung frequency times the place; the sum's pull there.
+    var moved_design: f64 = 0.0;
+    var moved_alone: f64 = 0.0;
+    for ([_]f32{ 250.0, 4000.0 }) |cutoff| {
+        const place = place_ratio(cutoff);
+        f.set_shape(0.0, place, 1.0);
+        impulse_response(&f, &h);
+        for (at_1k, sung, 0..) |a, s, b| {
+            const want = a * place;
+            const got = peak_between(&h, want * 0.85, want * 1.15, fs);
+            worst = @max(worst, @abs(1200.0 * std.math.log2(got / want)));
+            const designed = std.math.atan(f.coeffs[b].g) * fs / std.math.pi;
+            moved_design = @max(moved_design, @abs(1200.0 * std.math.log2(designed / (s * place))));
+        }
+        for (sung, 0..) |s, b| {
+            f.set_shape(0.0, place, 1.0);
+            for (0..NUM_BANDS) |o| {
+                if (o != b) f.gains[o] = 0.0;
+            }
+            impulse_response(&f, &h);
+            const want = s * place;
+            moved_alone = @max(moved_alone, @abs(1200.0 * std.math.log2(peak_between(&h, want * 0.85, want * 1.15, fs) / want)));
+        }
+    }
+    std.debug.print("\n[WP-513] at 250 and 4000 Hz each band designed within {d:.4} ct of sung times the place, alone measured within {d:.2} ct of it\n", .{ moved_design, moved_alone });
+    std.debug.print("\n[WP-513] formant: F1 to F3 of A at cutoffs 250 and 4000 Hz within {d:.2} ct of those at 1 kHz times the cutoff's cube root; at 1 kHz designed within {d:.4} ct of the sung ones, each band alone measured within {d:.2} ct of them, the sum's peaks pulled off them by up to {d:.1} ct [{d:.2}ms]\n", .{ worst, off_sung, alone, pull, @as(f64, @floatFromInt(t.read())) / 1e6 });
+    // As before: each peak of the sum within 30 ct of the sung frequency
+    // times the place, at 250, 1000 and 4000 Hz (unchanged).
+    var worst_sung: f64 = 0.0;
+    for ([_]f32{ 250.0, 1000.0, 4000.0 }) |cutoff| {
+        const place = place_ratio(cutoff);
+        f.set_shape(0.0, place, 1.0);
+        impulse_response(&f, &h);
+        for (sung) |s| {
+            const want = s * place;
+            const got = peak_between(&h, want * 0.85, want * 1.15, fs);
+            worst_sung = @max(worst_sung, @abs(1200.0 * std.math.log2(got / want)));
+        }
+    }
+    std.debug.print("\n[WP-513] formant: F1 to F3 of A at cutoffs 250, 1000 and 4000 Hz within {d:.1} ct of the sung ones times the cutoff's cube root\n", .{worst_sung});
+    try std.testing.expectEqual(@as(f32, 1.0), place_ratio(1000.0));
+    try std.testing.expect(worst_sung < 30.0);
+    try std.testing.expect(off_sung < 0.01);
+    try std.testing.expect(alone < 1.0);
+    try std.testing.expect(worst < 5.0);
+    // set_vowel_morph is set_shape as sung, bit for bit.
+    var a = FormantFilter.init(fs);
+    var b = FormantFilter.init(fs);
+    for ([_]f32{ 0.0, 0.3, 0.77, 1.0 }) |m| {
+        a.set_vowel_morph(m);
+        b.set_shape(m, place_ratio(1000.0), width_ratio(0.0));
+        for (0..NUM_BANDS) |k| {
+            try std.testing.expectEqual(a.coeffs[k].g, b.coeffs[k].g);
+            try std.testing.expectEqual(a.coeffs[k].k, b.coeffs[k].k);
+            try std.testing.expectEqual(a.gains[k], b.gains[k]);
+        }
+    }
+}
+
+test "formant (voice): a state from before keeps its vowel, as sung and in place; other filter types and slots stay as they are (WP-513)" {
+    // Six values, then two slots of the matrix (source, target, amount).
+    const ids = LegacyIds{ .filter_type = 0, .cutoff = 1, .resonance = 2, .morph = 3, .keytrack = 4, .fenv_amount = 5, .matrix_base = 6, .matrix_stride = 3, .matrix_slots = 3 };
+    // reso 0.5 and morph 0.4 played vowel 0.56 (between I and O); an LFO
+    // onto the resonance (0.8), one onto the cutoff (2 octaves), one onto
+    // the pitch.
+    var v = [_]f64{ 3.0, 4200.0, 0.5, 0.4, 0.7, 2.5, 0, 1, 0.8, 1, 0, 2.0, 0, 2, 0.3 };
+    migrate_legacy(f64, &v, ids);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.56), v[3], 1e-6);
+    try std.testing.expectEqual(@as(f64, 0.0), v[2]);
+    try std.testing.expectEqual(@as(f64, 1000.0), v[1]);
+    try std.testing.expectEqual(@as(f64, 0.0), v[4]);
+    try std.testing.expectEqual(@as(f64, 0.0), v[5]);
+    try std.testing.expectEqualSlices(f64, &[_]f64{ 0, 6, 0.4, 1, 0, 0.0, 0, 2, 0.3 }, v[6..]);
+    // The same vowel then and now: the filter of then at legacy_vowel, the
+    // one of now at the migrated values, coefficient for coefficient.
+    var then = FormantFilter.init(48000.0);
+    var now = FormantFilter.init(48000.0);
+    then.set_vowel_morph(legacy_vowel(0.5, 0.4));
+    now.set_shape(@floatCast(v[3]), place_ratio(@floatCast(v[1])), width_ratio(@floatCast(v[2])));
+    for (0..NUM_BANDS) |k| {
+        try std.testing.expectEqual(then.coeffs[k].g, now.coeffs[k].g);
+        try std.testing.expectEqual(then.coeffs[k].k, now.coeffs[k].k);
+        try std.testing.expectEqual(then.gains[k], now.gains[k]);
+    }
+    // An SVF patch is not touched, nor its slots.
+    var svf = [_]f32{ 0.0, 4200.0, 0.5, 0.4, 0.7, 2.5, 0, 1, 0.8, 1, 0, 2.0, 0, 2, 0.3 };
+    const before = svf;
+    migrate_legacy(f32, &svf, ids);
+    try std.testing.expectEqualSlices(f32, &before, &svf);
+}
+
+test "formant (voice): the width of every formant in Hz, the numbers the curve in the UI is tested against" {
+    // Morph, cutoff, resonance, and the five widths at 48 kHz. The same
+    // table stands in ui/tests/formant.test.ts: the curve has to draw these.
+    const Case = struct { at: [3]f32, width: [NUM_BANDS]f64 };
+    const cases = [_]Case{
+        .{ .at = .{ 0.0, 20.0, 0.0 }, .width = .{ 23.48, 28.37, 46.69, 59.72, 74.65 } },
+        .{ .at = .{ 0.0, 1000.0, 0.0 }, .width = .{ 86.50, 104.50, 172.00, 220.00, 275.00 } },
+        .{ .at = .{ 0.0, 20000.0, 0.0 }, .width = .{ 234.80, 283.66, 466.88, 597.17, 746.47 } },
+        .{ .at = .{ 0.25, 250.0, 0.5 }, .width = .{ 24.10, 44.73, 54.81, 69.30, 86.62 } },
+        .{ .at = .{ 0.5, 4000.0, 0.0 }, .width = .{ 100.80, 261.13, 318.27, 349.23, 436.54 } },
+        .{ .at = .{ 0.375, 8000.0, 1.0 }, .width = .{ 34.46, 76.32, 93.30, 110.00, 137.50 } },
+    };
+    var f = FormantFilter.init(48000.0);
+    for (cases) |c| {
+        f.set_shape(c.at[0], place_ratio(c.at[1]), width_ratio(c.at[2]));
+        for (f.coeffs, c.width) |k, want| {
+            const hz = std.math.atan(k.g) * 48000.0 / std.math.pi;
+            try std.testing.expectApproxEqRel(want, k.k * hz, 1e-3);
+        }
+    }
 }

@@ -148,6 +148,7 @@
               class="cell-btn"
               class:active={child.playing}
               aria-label="Play Child {i + 1}"
+              aria-pressed={child.playing}
               data-testid="btn-breed-play-{i}"
               onclick={() => play(i)}
             >&#9654;</button>

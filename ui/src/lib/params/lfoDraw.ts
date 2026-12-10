@@ -10,6 +10,16 @@ import { LFO_DRAW_RAW_BASE } from '$lib/params/raw';
  */
 export const DRAW_POINTS = 64;
 
+/** The parameters of the table, as the controls that set all of it name them (data-param-id). */
+export const DRAW_PARAMS = Array.from({ length: DRAW_POINTS }, (_, i) => LFO_DRAW_RAW_BASE + i).join(' ');
+
+/** The shapes of the buttons over both drawing surfaces. */
+export const DRAW_SHAPES = {
+  clear: Array.from({ length: DRAW_POINTS }, () => 0),
+  sine: Array.from({ length: DRAW_POINTS }, (_, i) => Math.sin((i / DRAW_POINTS) * Math.PI * 2)),
+  saw: Array.from({ length: DRAW_POINTS }, (_, i) => 1 - i / (DRAW_POINTS / 2)),
+} as const;
+
 /** The table as the engine has it (the store's values). */
 export function drawTable(): number[] {
   return Array.from({ length: DRAW_POINTS }, (_, i) => paramStore.stored(LFO_DRAW_RAW_BASE + i, 0));

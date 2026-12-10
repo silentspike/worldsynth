@@ -53,6 +53,7 @@
     aria-label="Layer {name} on"
     title="Layer {name} {on ? 'on' : 'off'}. Off, it takes no new notes and lets what it plays ring out."
     data-testid="toggle-layer-on"
+    data-param-id={P.layer_on} data-value={1} data-off={0}
     onclick={() => layerStore.toggleEnabled(layerStore.active)}
   >
     {name}

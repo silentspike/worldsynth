@@ -167,6 +167,7 @@
       label="Tuning reference frequency"
       caption="="
       testid="field-tuning-ref-hz"
+      paramId={P.tuning_ref_hz}
       min={1}
       max={20000}
       step={0.01}
