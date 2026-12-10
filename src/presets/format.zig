@@ -915,11 +915,7 @@ pub const STATE_IDS = blk: {
 pub fn apply(doc: *const Document, states: [LAYERS]*param.ParamState, managers: [LAYERS]*scenes_mod.SceneManager) void {
     for (states, managers, &doc.layers) |state, manager, *layer| {
         var values: [STATE_IDS.len]f64 = undefined;
-        for (STATE_IDS, 0..) |id, i| values[i] = switch (id) {
-            .quality_tier => param.quality_kept(layer.values[@intFromEnum(id)], layer.values[@intFromEnum(param.ParamID.quality_mode)]),
-            .quality_mode => param.spec(id).default,
-            else => layer.values[@intFromEnum(id)],
-        };
+        for (STATE_IDS, 0..) |id, i| values[i] = layer.values[@intFromEnum(id)];
         state.set_param_batch(&STATE_IDS, &values);
         for (0..SCENES) |idx| {
             if (layer.scenes[idx]) |scene| {
@@ -948,26 +944,6 @@ fn defaultLayers() [LAYERS][param.PARAM_COUNT]f64 {
     var layers: [LAYERS][param.PARAM_COUNT]f64 = undefined;
     for (&layers, 0..) |*l, i| l.* = param.ParamSnapshot.init_defaults_of(i).values;
     return layers;
-}
-
-test "format: a preset that asks for a quality under its first number gets the tier, one that has a tier keeps it" {
-    var layers = defaultLayers();
-    const mode, const tier = .{ @intFromEnum(param.ParamID.quality_mode), @intFromEnum(param.ParamID.quality_tier) };
-    layers[0][mode] = 3;
-    layers[2][mode] = 2;
-    layers[2][tier] = 1;
-    layers[2][@intFromEnum(param.ParamID.layer_on)] = 1;
-    const text = try writeAlloc(testing.allocator, &testSource(&layers, .{ .name = "Old" }));
-    defer testing.allocator.free(text);
-    var report = Report{};
-    const doc = try parse(testing.allocator, text, &report);
-    defer doc.deinit();
-    const eng = try @import("../engine/engine.zig").Engine.create(testing.allocator, 48_000);
-    defer eng.destroy(testing.allocator);
-    apply(doc, eng.layer_states(), eng.layer_scene_managers());
-    try testing.expectEqual(@as(f64, 2), eng.layer_state(0).latest_value(tier));
-    try testing.expectEqual(@as(f64, 1), eng.layer_state(2).latest_value(tier));
-    for (0..LAYERS) |layer| try testing.expectEqual(@as(f64, 0), eng.layer_state(layer).latest_value(mode));
 }
 
 test "format: every value written comes back to the same bits, on every layer, with scenes and tail (#184)" {

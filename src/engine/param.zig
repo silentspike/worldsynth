@@ -83,7 +83,7 @@ pub const ParamID = enum(u16) {
     /// (1 to 16; both LFOs share the steps and their count) (#527).
     lfo_step_count = 60,
     // Quality
-    quality_mode = 100, // the number the plugin's host knows quality_tier by (numbered, quality_kept)
+    quality_mode = 100, // the number the plugin's host knows quality_tier by (numbered, host_number_of)
     // Extended params use RAW INDICES (no enum) to avoid comptime switch explosion:
     // Arp UI:    snap.values[112..118] = mode/octave/rate/swing/ratchet/prob/gate
     // Chaos:     snap.values[120] = type (0-3), snap.values[121] = rate
@@ -1033,20 +1033,12 @@ pub fn numbered(number: u64) ?Numbered {
 // build, and the engine read none of it: the tier it renders with got a
 // number of its own, 195. A host keeps its automation by the number, so 100
 // stays what the host knows, and means the tier: `numbered` for what comes
-// in, `host_number_of` for what goes out. Nothing writes 100 itself any more.
+// in, `host_number_of` for what goes out. What an older state holds under
+// 100 itself is passed over, as it was when it was saved.
 
 /// The number the plugin's host knows a parameter of a layer by.
 pub fn host_number_of(layer: usize, id: ParamID) u32 {
     return number_of(layer, if (id == .quality_tier) .quality_mode else id);
-}
-
-/// The tier of a saved state that holds both numbers: the tier's own value,
-/// which is what it sounded with; one that has it at its default and asks
-/// for a quality under 100 gets that (0 to 3 there, and 3 was the best).
-pub fn quality_kept(tier: f64, mode: f64) f64 {
-    const s = spec(.quality_tier);
-    if (tier != s.default or !std.math.isFinite(mode)) return tier;
-    return std.math.clamp(@round(mode), s.min, s.max);
 }
 
 /// The number from outside of a parameter of a layer.
