@@ -350,21 +350,22 @@ fn mod_sources_in_use(snap: anytype) u16 {
 }
 
 /// Deterministic source material for the granular and spectral engines:
-/// three partials (110 / 220 / 329.63 Hz) with a slow amplitude drift.
+/// the first three harmonics of C4, the key at which the engines play their
+/// source as it is, with a slow amplitude drift. It was a chord on A2 (110,
+/// 220 and 329.63 Hz): every key sounded 15 semitones under itself.
 /// Rotating phasors replace four sin() calls per sample; with them, seeding
 /// the 262144 samples was the bulk of Engine.create.
 pub fn seed_granular_source(buf: *[granular_mod.SOURCE_SIZE]f32, sample_rate: f32) void {
     const two_pi: f64 = 2.0 * std.math.pi;
     // Whole turns of each partial in the material, which is played round and
-    // round: its end goes on into its start. With 110, 220 and 329.63 Hz as
-    // they are it stepped by 0.86 there, a click every 5.9 s of a held note.
-    // The nearest are within 1 cent at 44.1 and 48 kHz and 2.2 at 192.
+    // round: its end goes on into its start. Without that it steps there, a
+    // click every 5.9 s of a held note. The nearest are within 0.3 cents of
+    // C4 at 44.1 and 48 kHz and 1 at 96 and 192.
     const size: f64 = granular_mod.SOURCE_SIZE;
-    const turns_a = @round(110.0 * size / sample_rate);
-    const turns_c = @round(329.63 * size / sample_rate);
-    var partial_a = SeedPhasor.init(two_pi * turns_a / size, 0.0);
-    var partial_b = SeedPhasor.init(two_pi * 2.0 * turns_a / size, 0.37);
-    var partial_c = SeedPhasor.init(two_pi * turns_c / size, 1.11);
+    const turns = @round(block_engines.KEY_ROOT_HZ * size / sample_rate);
+    var partial_a = SeedPhasor.init(two_pi * turns / size, 0.0);
+    var partial_b = SeedPhasor.init(two_pi * 2.0 * turns / size, 0.37);
+    var partial_c = SeedPhasor.init(two_pi * 3.0 * turns / size, 1.11);
     var drift_osc = SeedPhasor.init(two_pi / 4096.0, 0.0);
 
     for (buf) |*out| {
