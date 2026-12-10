@@ -66,7 +66,7 @@
   11 audio_ears/tests/test_ubuntu_sources.py
    8 audio_ears/tests/test_ui_controls_table.py
    8 audio_ears/tests/test_ui_lateness.py
- 149 audio_ears/tests/test_ui_path_controls.py
+ 150 audio_ears/tests/test_ui_path_controls.py
   10 audio_ears/tests/test_ui_path_matrix.py
    8 audio_ears/tests/test_ui_path_summary.py
  117 audio_ears/tests/test_unison_voices.py
