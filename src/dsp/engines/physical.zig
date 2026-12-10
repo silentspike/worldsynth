@@ -284,7 +284,7 @@ pub const KarplusStrong = struct {
         return self.feedback_step();
     }
 
-    pub fn process_block(self: *Self, out: *[BLOCK_SIZE]f32) void {
+    pub fn process_block(self: *Self, out: []f32) void {
         if (!self.excited) {
             @memset(out, 0.0);
             return;
@@ -331,7 +331,7 @@ fn benchBudget(debug_budget: u64, safe_budget: u64, release_budget: u64) u64 {
     };
 }
 
-fn sawBlock(phase_ptr: *f32, phase_inc: f32, out: *[BLOCK_SIZE]f32) void {
+fn sawBlock(phase_ptr: *f32, phase_inc: f32, out: []f32) void {
     var phase = phase_ptr.*;
     for (out) |*s| {
         s.* = 2.0 * phase - 1.0;
@@ -436,7 +436,7 @@ pub const BowModel = struct {
         return v_s;
     }
 
-    pub fn process_block(self: *Self, out: *[BLOCK_SIZE]f32) void {
+    pub fn process_block(self: *Self, out: []f32) void {
         for (out) |*s| {
             s.* = self.process_sample();
         }
@@ -534,7 +534,7 @@ pub const BlowModel = struct {
         return delayed;
     }
 
-    pub fn process_block(self: *Self, out: *[BLOCK_SIZE]f32) void {
+    pub fn process_block(self: *Self, out: []f32) void {
         for (out) |*s| {
             s.* = self.process_sample();
         }
@@ -626,7 +626,7 @@ pub const StrikeModel = struct {
         return self.feedback_step();
     }
 
-    pub fn process_block(self: *Self, out: *[BLOCK_SIZE]f32) void {
+    pub fn process_block(self: *Self, out: []f32) void {
         if (!self.excited) {
             @memset(out, 0.0);
             return;
@@ -688,7 +688,7 @@ pub const PhysicalEngine = union(enum) {
         }
     }
 
-    pub fn process_block(self: *PhysicalEngine, out: *[BLOCK_SIZE]f32) void {
+    pub fn process_block(self: *PhysicalEngine, out: []f32) void {
         switch (self.*) {
             inline else => |*model| model.process_block(out),
         }
