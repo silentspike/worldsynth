@@ -904,24 +904,34 @@ tests:
     gate: C
     class: quality
     title: "Zipper Noise (Parameter Steps)"
-    description: "Max 2 clicks over 80 cutoff steps"
+    description: "The cutoff in 80 steps under a sine: no bend sharper than the sine's own"
     health_profile: normal
     weight: 1.0
-    metrics: [click_count]
+    metrics: [worst_bend, swing_db]
     pass_if:
       all:
-        - {metric: click_count, op: lte, value: 2}
+        - {metric: worst_bend, op: lte, value: 2.5}
+        - {metric: swing_db, op: gte, value: 1.0}
     score_if:
       perfect_pass:
-        all: [{metric: click_count, op: eq, value: 0}]
+        all:
+          - {metric: worst_bend, op: lte, value: 1.15}
+          - {metric: swing_db, op: gte, value: 1.0}
       strong_pass:
-        all: [{metric: click_count, op: lte, value: 1}]
+        all:
+          - {metric: worst_bend, op: lte, value: 1.5}
+          - {metric: swing_db, op: gte, value: 1.0}
       pass:
-        all: [{metric: click_count, op: lte, value: 2}]
+        all:
+          - {metric: worst_bend, op: lte, value: 2.5}
+          - {metric: swing_db, op: gte, value: 1.0}
       soft_fail:
-        all: [{metric: click_count, op: lte, value: 5}]
+        all:
+          - {metric: worst_bend, op: lte, value: 10.0}
+          - {metric: swing_db, op: gte, value: 1.0}
       hard_fail:
-        all: [{metric: click_count, op: gt, value: 5}]
+        all:
+          - {metric: worst_bend, op: gt, value: 10.0}
 
   - id: "18-GainMatch"
     suite: filters
@@ -989,45 +999,46 @@ tests:
     gate: C
     class: quality
     title: "Cutoff Modulation Smoothness"
-    description: "LFO cutoff modulation with max 1 click and centroid std in range"
+    description: "An LFO on the cutoff under a sine: the level moves, no bend sharper than the sine's own"
     health_profile: normal
     weight: 1.0
-    metrics: [click_count, spectral_centroid_hz, rms_db, centroid_std_hz]
+    metrics: [worst_bend, swing_db, rms_db]
     pass_if:
       all:
-        - {metric: click_count, op: lte, value: 1}
+        - {metric: worst_bend, op: lte, value: 2.5}
+        - {metric: swing_db, op: gte, value: 1.0}
         - {metric: rms_db, op: gt, value: -30}
-        - {metric: centroid_std_hz, op: gte, value: 30}
-        - {metric: centroid_std_hz, op: lte, value: 400}
     score_if:
       perfect_pass:
         all:
-          - {metric: click_count, op: eq, value: 0}
-          - {metric: centroid_std_hz, op: gte, value: 40}
-          - {metric: centroid_std_hz, op: lte, value: 200}
+          - {metric: worst_bend, op: lte, value: 1.15}
+          - {metric: swing_db, op: gte, value: 1.0}
+          - {metric: rms_db, op: gt, value: -30}
       strong_pass:
         all:
-          - {metric: click_count, op: eq, value: 0}
-          - {metric: centroid_std_hz, op: gte, value: 40}
-          - {metric: centroid_std_hz, op: lte, value: 300}
+          - {metric: worst_bend, op: lte, value: 1.5}
+          - {metric: swing_db, op: gte, value: 1.0}
+          - {metric: rms_db, op: gt, value: -30}
       pass:
         all:
-          - {metric: click_count, op: lte, value: 1}
-          - {metric: centroid_std_hz, op: gte, value: 30}
-          - {metric: centroid_std_hz, op: lte, value: 400}
+          - {metric: worst_bend, op: lte, value: 2.5}
+          - {metric: swing_db, op: gte, value: 1.0}
+          - {metric: rms_db, op: gt, value: -30}
       soft_fail:
         all:
-          - {metric: click_count, op: lte, value: 3}
+          - {metric: worst_bend, op: lte, value: 10.0}
+          - {metric: swing_db, op: gte, value: 1.0}
+          - {metric: rms_db, op: gt, value: -30}
       hard_fail:
         all:
-          - {metric: click_count, op: gt, value: 3}
+          - {metric: worst_bend, op: gt, value: 10.0}
 
   - id: "21-Performance"
     suite: filters
     gate: C
     class: quality
     title: "Multi-Voice Performance"
-    description: "16v/32v/32v+auto all pass with healthy audio and low click counts"
+    description: "16v/32v/32v+auto all pass with healthy audio; a click costs the 9"
     health_profile: normal
     weight: 1.0
     metrics: [rms_db, click_count, healthy, perf_pass_count, perf_zero_clicks]
@@ -1044,6 +1055,7 @@ tests:
         all:
           - {metric: perf_pass_count, op: eq, value: 3}
           - {metric: healthy, op: eq, value: true}
+          - {metric: perf_zero_clicks, op: eq, value: true}
       pass:
         all:
           - {metric: perf_pass_count, op: eq, value: 3}
@@ -1135,35 +1147,39 @@ tests:
     gate: E
     class: quality
     title: "Parameter Sweep Smoothness"
-    description: "Cutoff/reso/drive sweeps with avg <=1 click and low RMS variation"
+    description: "Cutoff/reso/drive sweeps under a sine: no bend sharper than the sine's own beside it, low RMS variation"
     health_profile: normal
     weight: 1.0
     blocker_on_fail: true
     named_blocker: P1
-    metrics: [click_count, rms_spread_db, avg_clicks]
+    metrics: [worst_bend, rms_spread_db, swing_db]
     pass_if:
       all:
-        - {metric: avg_clicks, op: lte, value: 1}
+        - {metric: worst_bend, op: lte, value: 2.5}
         - {metric: rms_spread_db, op: lt, value: 4}
+        - {metric: swing_db, op: gte, value: 1.0}
     score_if:
       perfect_pass:
         all:
-          - {metric: avg_clicks, op: eq, value: 0}
+          - {metric: worst_bend, op: lte, value: 1.15}
           - {metric: rms_spread_db, op: lt, value: 1}
+          - {metric: swing_db, op: gte, value: 1.0}
       strong_pass:
         all:
-          - {metric: avg_clicks, op: eq, value: 0}
+          - {metric: worst_bend, op: lte, value: 1.5}
           - {metric: rms_spread_db, op: lt, value: 2}
+          - {metric: swing_db, op: gte, value: 1.0}
       pass:
         all:
-          - {metric: avg_clicks, op: lte, value: 1}
+          - {metric: worst_bend, op: lte, value: 2.5}
           - {metric: rms_spread_db, op: lt, value: 4}
+          - {metric: swing_db, op: gte, value: 1.0}
       soft_fail:
         all:
-          - {metric: avg_clicks, op: lte, value: 3}
+          - {metric: worst_bend, op: lte, value: 10.0}
       hard_fail:
         all:
-          - {metric: avg_clicks, op: gt, value: 3}
+          - {metric: worst_bend, op: gt, value: 10.0}
 
   - id: "P2-BassRetain"
     suite: filters
