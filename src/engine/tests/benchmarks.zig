@@ -887,6 +887,122 @@ test "benchmark: engine.process, 16 voices on a wavetable and on a genome" {
     }
 }
 
+test "benchmark: the vocoder's cost per block, Classic 20 and 40 bands and Clear, and at rest in the chain (WP-451, AC-B1)" {
+    const strict = builtin.mode == .ReleaseFast;
+    const fx_vocoder = @import("../fx_vocoder.zig");
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    var m: [BLOCK_SIZE]f32 = undefined;
+    // The vocoder's settings at their defaults; the rest of the parameters
+    // are not read by it.
+    var values: [param.PARAM_COUNT]f64 = .{0.0} ** param.PARAM_COUNT;
+    const ids = [_]param.ParamID{ .fx_vocoder_mode, .fx_vocoder_bands, .fx_vocoder_response, .fx_vocoder_formant, .fx_vocoder_sibilance, .fx_vocoder_flatten, .fx_vocoder_mix };
+    for (ids) |id| values[@intFromEnum(id)] = param.spec(id).default;
+    const blocks: usize = if (strict) 20_000 else 200;
+    const Case = struct { name: []const u8, mix: f64, clear: bool, bands: f64 };
+    const cases = [_]Case{
+        .{ .name = "at rest (mix 0)", .mix = 0.0, .clear = false, .bands = 20 },
+        .{ .name = "Classic, 20 bands", .mix = 1.0, .clear = false, .bands = 20 },
+        .{ .name = "Classic, 40 bands", .mix = 1.0, .clear = false, .bands = 40 },
+        .{ .name = "Clear", .mix = 1.0, .clear = true, .bands = 20 },
+    };
+    var mean_ns: [cases.len]u64 = undefined;
+    var worst_ns: [cases.len]u64 = undefined;
+    var p99_ns: [cases.len]u64 = undefined;
+    const fx = try std.testing.allocator.create(fx_vocoder.VocoderFx);
+    defer std.testing.allocator.destroy(fx);
+    for (cases, 0..) |c, k| {
+        fx.* = .{};
+        fx.init(48000.0);
+        values[@intFromEnum(param.ParamID.fx_vocoder_mix)] = c.mix;
+        values[@intFromEnum(param.ParamID.fx_vocoder_mode)] = if (c.clear) 1.0 else 0.0;
+        values[@intFromEnum(param.ParamID.fx_vocoder_bands)] = c.bands;
+        var phase: f32 = 0.0;
+        var seed: u32 = 451;
+        // Warm up past the fade and the gain's settling, then measure.
+        var total: u64 = 0;
+        var worst: u64 = 0;
+        // Every block's time, for the 99th percentile (AC-B1 judges P99; the
+        // worst alone is also the host's: the test runs without real-time
+        // priority).
+        const times = try std.testing.allocator.alloc(u64, blocks);
+        defer std.testing.allocator.free(times);
+        for (0..blocks + 400) |b| {
+            for (&l, &r, &m) |*a, *bb, *cc| {
+                phase = @mod(phase + 65.406 / 48000.0, 1.0);
+                a.* = 0.3 * (2.0 * phase - 1.0);
+                bb.* = a.*;
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                cc.* = 0.2 * (@as(f32, @floatFromInt(seed)) / 4294967296.0 - 0.5);
+            }
+            var timer = std.time.Timer.start() catch unreachable;
+            _ = fx.run(&values, &l, &r, &m);
+            const t = timer.read();
+            std.mem.doNotOptimizeAway(&l);
+            if (b >= 400) {
+                total += t;
+                worst = @max(worst, t);
+                times[b - 400] = t;
+            }
+        }
+        std.mem.sort(u64, times, {}, std.sort.asc(u64));
+        mean_ns[k] = total / blocks;
+        worst_ns[k] = worst;
+        p99_ns[k] = times[blocks * 99 / 100];
+        std.debug.print("\n[WP-451] vocoder in the chain, block of 128 stereo at 48 kHz, {s}: mean {d} ns, P99 {d} ns, worst {d} ns", .{ c.name, mean_ns[k], p99_ns[k], worst_ns[k] });
+    }
+    std.debug.print("\n", .{});
+    // In ReleaseFast on the machine it plays on: at rest next to nothing (a hundredth
+    // of a percent of the block of 2.9 ms), the costliest kind within a
+    // tenth of the block on the mean.
+    if (strict) {
+        try std.testing.expect(mean_ns[0] < 300);
+        for (mean_ns[1..]) |t| try std.testing.expect(t < 290_000);
+        // And the 99th percentile of every kind within a tenth of the block
+        // as well: no burst of the analysis in one block in a hundred.
+        for (p99_ns[1..]) |t| try std.testing.expect(t < 290_000);
+    }
+}
+
+test "benchmark: engine.process 8 voices with the vocoder at rest and sounding, Classic 40 bands and Clear (WP-451, AC-B1)" {
+    const strict = builtin.mode == .ReleaseFast;
+    const blocks: usize = if (strict) 4000 else 100;
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    var mean_ns: [3]u64 = undefined;
+    var p99_ns: [3]u64 = undefined;
+    const names = [_][]const u8{ "at rest (mix 0)", "Classic, 40 bands, mix 1", "Clear, mix 1" };
+    const times = try std.testing.allocator.alloc(u64, blocks);
+    defer std.testing.allocator.free(times);
+    for (0..3) |k| {
+        const eng = try setup_bench_engine(8);
+        defer destroy_test_engine(eng);
+        if (k > 0) {
+            eng.param_state.set_param(.fx_vocoder_mix, 1.0);
+            eng.param_state.set_param(.fx_vocoder_bands, 40.0);
+            eng.param_state.set_param(.fx_vocoder_mode, if (k == 2) 1.0 else 0.0);
+        }
+        for (0..400) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+        var total: u64 = 0;
+        for (times) |*t| {
+            var timer = std.time.Timer.start() catch unreachable;
+            eng.process(&out_l, &out_r, BLOCK_SIZE);
+            t.* = timer.read();
+            std.mem.doNotOptimizeAway(&out_l);
+            total += t.*;
+        }
+        std.mem.sortUnstable(u64, times, {}, std.sort.asc(u64));
+        mean_ns[k] = total / blocks;
+        p99_ns[k] = times[blocks * 99 / 100];
+        std.debug.print("\n[WP-451] engine.process 8 voices, vocoder {s}: mean {d} ns, P99 {d} ns", .{ names[k], mean_ns[k], p99_ns[k] });
+    }
+    std.debug.print("\n", .{});
+    // AC-B1: P99 under 2.0 ms a block, whatever the vocoder does.
+    if (strict) for (p99_ns) |t| try std.testing.expect(t < 2_000_000);
+}
+
 test "benchmark: engine.process, 16 voices through the phaser filter, its cutoff moved by the LFO and at rest (#513)" {
     // phaser_motion_pad's filter: the phaser at 3 kHz, resonance 0.575 and
     // drive 0.24, its cutoff moved by the first LFO (slow_mod) or at rest.

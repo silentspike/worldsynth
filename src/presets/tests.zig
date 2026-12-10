@@ -266,3 +266,74 @@ test "presets: a genetic preset plays its genome from the first block of the tak
     try testing.expect(third > 0.005);
     try testing.expect(first < 0.05 * third);
 }
+
+test "presets: an older file with the formant filter sounds as the values it is turned into, on layer A and on layer C, and not as it would unturned (WP-513)" {
+    // Its resonance plus 0.15 of its morph, as the voice filter of then took the vowel.
+    const vowel: f64 = @as(f32, 0.6) + @as(f32, 0.2) * @as(f32, 0.15);
+    inline for (.{ "", "{\"params\": {\"osc1_level\": 0}}, {\"params\": {}}, " }) |before| {
+        const was = "\"filter_type\": 3, \"filter_resonance\": 0.6, \"filter_morph\": 0.2, \"filter_cutoff\": 3000";
+        const now = std.fmt.comptimePrint("\"filter_type\": 3, \"filter_resonance\": 0, \"filter_morph\": {d}, \"filter_cutoff\": 1000, \"filter_keytrack\": 0, \"fenv_amount\": 0", .{vowel});
+        const texts = [_][]const u8{
+            "{\"worldsynth_preset\": 2, \"layers\": [" ++ before ++ "{\"params\": {\"layer_on\": 1, " ++ was ++ "}}]}",
+            "{\"worldsynth_preset\": 3, \"layers\": [" ++ before ++ "{\"params\": {\"layer_on\": 1, " ++ now ++ "}}]}",
+            "{\"worldsynth_preset\": 3, \"layers\": [" ++ before ++ "{\"params\": {\"layer_on\": 1, " ++ was ++ "}}]}",
+        };
+        var takes: [texts.len]render.Take = undefined;
+        var made: usize = 0;
+        defer for (takes[0..made]) |*t| t.deinit(testing.allocator);
+        for (texts, &takes) |text, *take| {
+            var report = format.Report{};
+            const doc = try format.parse(testing.allocator, text, &report);
+            defer doc.deinit();
+            try testing.expectEqual(@as(usize, 0), report.count);
+            take.* = try render.render(testing.allocator, doc, render.scoreOf(.chord));
+            made += 1;
+            try expectSound(take.left);
+        }
+        try testing.expectEqualSlices(f32, takes[1].left, takes[0].left);
+        try testing.expectEqualSlices(f32, takes[1].right, takes[0].right);
+        try testing.expect(!std.mem.eql(f32, takes[2].left, takes[0].left));
+    }
+}
+
+test "presets: an .fb of schema version 3 with the formant filter plays, and upgrades to, the vowel of its resonance, once (WP-513)" {
+    // The bytes as they were written (schema version 3, resonance 0.6,
+    // cutoff 3 kHz): not made by this build, which writes its own version.
+    const file = std.fs.cwd().openFile("presets/legacy/formant-filter-v3.fb", .{}) catch |err| {
+        // Skipped only when run from elsewhere than the root of the
+        // repository: where its folder is, the file has to be in it.
+        std.fs.cwd().access("presets/legacy", .{}) catch return error.SkipZigTest;
+        return err;
+    };
+    defer file.close();
+    var buf: [flatbuf.SERIALIZED_SIZE + 1]u8 = undefined;
+    const fb = buf[0..try file.readAll(&buf)];
+    try testing.expectEqual(@as(usize, flatbuf.SERIALIZED_SIZE), fb.len);
+    try testing.expectEqual(@as(u16, 3), std.mem.readInt(u16, fb[4..6], .little));
+
+    const upgraded = (try convert.upgradeBytes(testing.allocator, fb, .{ .name = "Old Vowel", .category = "vocal" })).?;
+    defer testing.allocator.free(upgraded);
+    var report = format.Report{};
+    const doc = try format.parse(testing.allocator, upgraded, &report);
+    defer doc.deinit();
+    // Written as today's: nothing is left to turn.
+    try testing.expectEqual(format.VERSION, doc.version);
+    try testing.expectEqual(@as(u32, 0), report.migrated_from);
+    try testing.expectEqual(@as(usize, 0), report.count);
+    const v = &doc.layers[0].values;
+    try testing.expectEqual(@as(f64, 3), v[@intFromEnum(param.ParamID.filter_type)]);
+    try testing.expectApproxEqAbs(@as(f64, 0.6), v[@intFromEnum(param.ParamID.filter_morph)], 1e-6);
+    try testing.expectEqual(@as(f64, 0), v[@intFromEnum(param.ParamID.filter_resonance)]);
+    try testing.expectEqual(@as(f64, 1000), v[@intFromEnum(param.ParamID.filter_cutoff)]);
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const take_old = try testing.allocator.alloc(f32, FRAMES);
+    defer testing.allocator.free(take_old);
+    const take_new = try testing.allocator.alloc(f32, FRAMES);
+    defer testing.allocator.free(take_new);
+    try takeOf(&tmp, fb, take_old);
+    try takeOf(&tmp, upgraded, take_new);
+    try expectSound(take_old);
+    try testing.expectEqualSlices(f32, take_old, take_new);
+}

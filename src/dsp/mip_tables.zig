@@ -211,6 +211,9 @@ fn fill() void {
 }
 
 /// x[i] = sum_k X[k] e^(2 pi i k i / n), in place, n a power of two.
+/// Its own FFT in f64, not utilities/fft.zig (f32, a size fixed at compile
+/// time): it runs once at start for every level's length and keeps the
+/// tables exact to about 1e-16; in f32 they would be off by about 1e-7.
 fn inverse_fft(x: []Complex) void {
     const n = x.len;
     // Bit reversal.

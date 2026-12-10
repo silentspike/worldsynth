@@ -86,7 +86,7 @@ def test_every_suite_that_takes_single_tests_can_name_them():
     import inspect
 
     from audio_ears.suites.table import SUITE_RUNNERS, runner_of
-    from audio_ears.suites.test_names import REGISTRIES
+    from audio_ears.suites.test_names import REGISTRIES, tests_of
 
     with_tests = [s for s in SUITE_RUNNERS if "test_filter" in inspect.signature(runner_of(s)).parameters]
     assert {"filters", "oscillators", "advanced_engines", "delay", "voice_range", "reverb"} <= set(with_tests)
@@ -94,7 +94,7 @@ def test_every_suite_that_takes_single_tests_can_name_them():
         if suite in REGISTRIES:
             first = next(iter(importlib.import_module(f"audio_ears.suites.{REGISTRIES[suite]}").AGGREGATES))
         else:
-            first = importlib.import_module(f"audio_ears.{SUITE_RUNNERS[suite][0]}").CHECKS[0].name
+            first = tests_of(suite)[0]
         assert check_groups([suite], first) == {first}
         with pytest.raises(UnknownTest, match="9-Nothing"):
             check_groups([suite], f"{first},9-Nothing")
