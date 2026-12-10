@@ -13,21 +13,20 @@ const format = @import("format.zig");
 const convert = @import("convert.zig");
 const render = @import("render.zig");
 const check = @import("check.zig");
+const state_tail = @import("../engine/state_tail.zig");
+const microtuning = @import("../engine/microtuning.zig");
 
 const Engine = engine_zig.Engine;
 const BLOCK_SIZE = engine_zig.BLOCK_SIZE;
 const testing = std.testing;
 
+// The standalone's tail (main.zig): the whole of it, through state_tail.
 fn writeTail(ctx: *anyopaque, out: []u8) usize {
-    const eng: *Engine = @ptrCast(@alignCast(ctx));
-    const shapes = eng.mod_shapes.write_section(out);
-    return shapes + eng.seq_patterns.write_section(out[shapes..]);
+    return state_tail.write(@ptrCast(@alignCast(ctx)), out);
 }
 
 fn readTail(ctx: *anyopaque, bytes: []const u8) void {
-    const eng: *Engine = @ptrCast(@alignCast(ctx));
-    const shapes = eng.mod_shapes.read_section(bytes);
-    _ = eng.seq_patterns.read_section(bytes[@min(shapes, bytes.len)..]);
+    state_tail.read(@ptrCast(@alignCast(ctx)), bytes);
 }
 
 fn hostOf(eng: *Engine) preset_library.Host {
@@ -265,6 +264,79 @@ test "presets: a genetic preset plays its genome from the first block of the tak
     std.debug.print("\ngenetic preset, first 100 ms: third partial {d:.4}, fundamental {d:.5}\n", .{ third, first });
     try testing.expect(third > 0.005);
     try testing.expect(first < 0.05 * third);
+}
+
+/// The frequency of a take from its rising zero crossings, each placed
+/// between its two samples (as tests/tuning.zig measures).
+fn measuredHz(samples: []const f32, rate: f64) f64 {
+    var first: ?f64 = null;
+    var last: f64 = 0.0;
+    var periods: usize = 0;
+    var i: usize = 1;
+    while (i < samples.len) : (i += 1) {
+        const a = samples[i - 1];
+        const b = samples[i];
+        if (a < 0.0 and b >= 0.0) {
+            const at = @as(f64, @floatFromInt(i - 1)) + @as(f64, a) / (@as(f64, a) - @as(f64, b));
+            if (first == null) first = at else periods += 1;
+            last = at;
+        }
+    }
+    const start = first orelse return 0.0;
+    if (periods == 0) return 0.0;
+    return @as(f64, @floatFromInt(periods)) * rate / (last - start);
+}
+
+test "presets: the offline renderer plays a preset's whole tail: a tuned preset plays tuned" {
+    // A sine on layer A, open filter: its pitch is the key's.
+    var layers: [param.LAYER_COUNT][param.PARAM_COUNT]f64 = undefined;
+    for (&layers, 0..) |*l, i| l.* = param.ParamSnapshot.init_defaults_of(i).values;
+    layers[0][@intFromEnum(param.ParamID.osc1_engine)] = 0.0;
+    layers[0][@intFromEnum(param.ParamID.filter_cutoff)] = 20000.0;
+
+    // The tail of an engine with a tuning, as the standalone saves it.
+    const tuned = try support.create_test_engine();
+    defer support.destroy_test_engine(tuned);
+    const def = microtuning.factory("Just 5-limit") orelse return error.TestUnexpectedResult;
+    tuned.tuning.store.set(&def);
+    const tail = try testing.allocator.alloc(u8, convert.TAIL_MAX);
+    defer testing.allocator.free(tail);
+    const tail_len = state_tail.write(tuned, tail);
+    // The key's pitch in that tuning, as the engine plays it.
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    support.render_bus(tuned, &l, &r);
+    const key = render.scoreOf(.held).notes[0].key;
+    const want: f64 = tuned.tuning.keys.hz[key];
+    const equal: f64 = 440.0 * std.math.pow(f64, 2.0, (@as(f64, @floatFromInt(key)) - 69.0) / 12.0);
+    // The tuning moves this key, or the test could not tell.
+    try testing.expect(@abs(1200.0 * std.math.log2(want / equal)) > 10.0);
+
+    var src = format.Source{ .layers = undefined, .scenes = .{.{null} ** format.SCENES} ** param.LAYER_COUNT, .tail = tail[0..tail_len], .meta = .{ .name = "Tuned" } };
+    for (&src.layers, &layers) |*to, *ly| to.* = ly;
+    const text = try format.writeAlloc(testing.allocator, &src);
+    defer testing.allocator.free(text);
+    var report = format.Report{};
+    const doc = try format.parse(testing.allocator, text, &report);
+    defer doc.deinit();
+
+    var take = try render.render(testing.allocator, doc, render.scoreOf(.held));
+    defer take.deinit(testing.allocator);
+    try expectSound(take.left);
+    // The held part of the note, after its attack and before its release.
+    const from: usize = @intFromFloat(0.5 * @as(f64, @floatFromInt(take.rate)));
+    const window = take.left[from..take.release_frame];
+    // Long enough to resolve the bound: the first and the last crossing are
+    // each placed to within a sample (far closer with the interpolation), so
+    // a window of L samples measures the frequency to 2/L at worst; 0.05 cent
+    // asks 2/L <= 2^(0.05/1200) - 1, L >= 69,260 samples (1.44 s at 48 kHz).
+    const bound_cents = 0.05;
+    const resolve: f64 = 2.0 / (std.math.pow(f64, 2.0, bound_cents / 1200.0) - 1.0);
+    try testing.expect(@as(f64, @floatFromInt(window.len)) >= resolve);
+    const got = measuredHz(window, @floatFromInt(take.rate));
+    const off_cents = 1200.0 * std.math.log2(got / want);
+    std.debug.print("\ntuned preset, key {d}: played {d:.4} Hz, tuning {d:.4} Hz, equal {d:.4} Hz, {d:.4} cents off\n", .{ key, got, want, equal, off_cents });
+    try testing.expect(@abs(off_cents) < bound_cents);
 }
 
 test "presets: an older file with the formant filter sounds as the values it is turned into, on layer A and on layer C, and not as it would unturned (WP-513)" {
