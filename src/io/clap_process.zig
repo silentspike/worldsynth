@@ -632,15 +632,20 @@ test "process: the host's Quality is the tier the engine renders with, both ways
     _ = ctx.run(synth); // the host's view taken
     for ([_]u32{ 0, 2 }) |layer| {
         const number: u32 = @intCast(layer * param.LAYER_STRIDE + 100);
-        // An automation of a project from before, under the number the host has always had.
-        const event = make_param_event(0, number, 2.0);
-        var host = MockEventList{ .headers = &.{&event.header} };
-        ctx.input_events = .{ .ctx = @ptrCast(&host), .size = MockEventList.size_fn, .get = MockEventList.get_fn };
-        _ = ctx.run(synth);
-        ctx.input_events = .{ .ctx = null, .size = empty_size, .get = empty_get };
-        _ = ctx.run(synth);
-        try std.testing.expectEqual(@as(f64, 2.0), engine.layer_state(layer).latest_value(tier));
-        try std.testing.expectEqual(@as(usize, 0), order.len); // the host's own value does not go back to it
+        // An automation of a project from before, under the number the host has always had; its range went to 3 then.
+        for ([_]f64{ 1.0, 3.0 }) |asked| {
+            const event = make_param_event(0, number, asked);
+            var host = MockEventList{ .headers = &.{&event.header} };
+            ctx.input_events = .{ .ctx = @ptrCast(&host), .size = MockEventList.size_fn, .get = MockEventList.get_fn };
+            _ = ctx.run(synth);
+            ctx.input_events = .{ .ctx = null, .size = empty_size, .get = empty_get };
+            _ = ctx.run(synth);
+            try std.testing.expectEqual(@min(asked, 2.0), engine.layer_state(layer).latest_value(tier));
+            // The host's own value does not go back to it; where it was held, the host hears what it is.
+            try std.testing.expectEqualSlices(u16, if (asked > 2.0) &.{CLAP_EVENT_PARAM_VALUE} else &.{}, order.kinds[0..order.len]);
+            if (order.len > 0) try std.testing.expectEqual(number, order.ids[0]);
+            order.len = 0;
+        }
 
         // The window turns it: the host hears of it under the number it knows.
         try std.testing.expect(synth.window_io.gesture(@intCast(layer), tier, true));

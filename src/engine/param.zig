@@ -626,6 +626,8 @@ pub fn is_choice(id: ParamID) bool {
         .layer_key_low, .layer_key_high, .layer_vel_low, .layer_vel_high => false,
         .osc1_smp_root, .osc2_smp_root, .osc3_smp_root, .tuning_root, .tuning_ref_note => false,
         .lfo_step_count, .fx_vocoder_bands, .wt_user_keys, .rec_beats, .pitch_bend_range, .mpe_bend_range => false,
+        // Better and better: automation from when the host's Quality went to 3 asks for the best there is.
+        .quality_tier => false,
         // Kept as 0 to 1.
         .arp_mode, .arp_rate => true,
         else => s.whole and s.max - s.min > 1.0,
