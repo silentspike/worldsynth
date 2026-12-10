@@ -1,0 +1,184 @@
+"""What of a run went through the controls of the UI, and what only past them.
+
+On the UI path a value goes to the control a player would turn, and to
+nothing else, and is then read back from the engine (core/transport.py). Every value used to go
+straight to the engine as well, so a control wired to the wrong parameter
+changed nothing in any suite: its test measured the direct value and passed.
+
+Whoever sets something enters it here under a key (the name of a parameter,
+or what a command does: "tuning", "freeze"):
+
+    ledger.through_ui("filter_cutoff")                  set by its control, read back from the engine
+    ledger.only_direct("sub_level", "no control ...")   sent past the controls, and why
+    ledger.stood("osc1_warp1_amount", "shown with ...")  held its value before, and its control is not shown: no evidence
+    ledger.beyond("osc1_level", "1.2, the knob ends at 1")  the control cannot reach what the test asked for
+    ledger.rounded("osc1_level", "0.333 asked for, 0.33 held")  the steps of the control leave it off
+    ledger.fail("filter_cutoff", "knob-...: ...")       the control did not set it
+    ledger.course("filter_cutoff", 40, 38)              moved during a recording: values sent, and heard of in the engine
+    ledger.invalid(run_id, "...")                       the window stood still meanwhile: to be recorded again
+
+A failure stands until the same key is set through its control or the synth
+is reset. The takes recorded meanwhile carry it, and `charge` gives the
+tests that are judged on those takes 0 on the UI path. It also writes to each
+test what was held off its value (`ui_rounded`), what went past the controls
+(`ui_direct`) and what no control proved (`ui_not_proved`): that part of the
+test is not the UI path.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+
+
+class UiLedger:
+    def __init__(self) -> None:
+        self._through: dict[str, int] = {}
+        self._direct: dict[str, str] = {}
+        self._stood: dict[str, str] = {}
+        self._beyond: dict[str, str] = {}
+        self._standing: dict[str, str] = {}
+        self._failed: dict[str, str] = {}
+        self._takes: dict[str, list[str]] = {}
+        self._rounded: dict[str, str] = {}
+        self._off: dict[str, str] = {}  # what is held off its value now
+        self._past: dict[str, None] = {}  # what went past the controls since the last reset
+        self._idle: dict[str, str] = {}  # what holds its value now without its control
+        self._take_notes: dict[str, tuple[dict, dict, dict]] = {}
+        self._courses: dict[str, list[tuple[int, int]]] = {}
+        self._invalid: dict[str, str] = {}
+        self.errors: list[str] = []  # every failure of the run, in order
+
+    # ── entries ──────────────────────────────────────────────────────
+
+    def through_ui(self, key: str) -> None:
+        self._through[key] = self._through.get(key, 0) + 1
+        self._standing.pop(key, None)
+        self._off.pop(key, None)
+        self._idle.pop(key, None)
+
+    def only_direct(self, key: str, why: str) -> None:
+        self._direct.setdefault(key, why)
+        self._past[key] = None
+
+    def stood(self, key: str, why: str) -> None:
+        self._stood.setdefault(key, why)
+        self._idle[key] = why
+
+    def beyond(self, key: str, what: str) -> None:
+        self._beyond[key] = what
+
+    def rounded(self, key: str, what: str) -> None:
+        self._rounded[key] = what
+        self._off[key] = what
+
+    def fail(self, key: str, message: str, take: str | None = None, moved: str | None = None) -> None:
+        """`take`: the recording the value was moved in, when its control was tried only after it. `moved`: what
+        the control of `key` moved beside its own."""
+        self.errors.append(message)
+        self._failed[key] = message
+        self._standing[key] = message
+        if moved is not None:
+            self._standing[moved] = message
+        if take is not None:
+            self._carry(take, message)
+        print(f"  [ui-path] FAIL {message}", flush=True)
+
+    def course(self, key: str, sent: int, came: int) -> None:
+        self._courses.setdefault(key, []).append((sent, came))
+
+    def invalid(self, run_id: str, message: str) -> None:
+        self._invalid.setdefault(run_id, message)
+
+    def take_invalid(self) -> dict[str, str]:
+        """The recordings to be made again, with the reason; asked for once."""
+        invalid, self._invalid = self._invalid, {}
+        return invalid
+
+    def reset(self) -> None:
+        """The synth is at its defaults again: what failed before is no longer in what is recorded next."""
+        self._standing.clear()
+        self._off.clear()
+        self._idle.clear()
+        self._past.clear()
+
+    def take(self, run_id: str) -> None:
+        """A recording begins."""
+        for message in self._standing.values():
+            self._carry(run_id, message)
+        self._take_notes[run_id] = (dict(self._off), dict(self._past), dict(self._idle))
+
+    def _carry(self, run_id: str, message: str) -> None:
+        carried = self._takes.setdefault(run_id, [])
+        if message not in carried:
+            carried.append(message)
+
+    # ── what came of it ──────────────────────────────────────────────
+
+    def counts(self) -> tuple[int, int]:
+        """(set through the UI and read back, only sent past it)."""
+        return len(self._through_only()), len(self.direct())
+
+    def _through_only(self) -> list[str]:
+        return [key for key in self._through if key not in self._failed]
+
+    def direct(self) -> dict[str, str]:
+        """What no control ever set in this run, with the reason. What failed is counted as failed."""
+        return {key: why for key, why in self._direct.items() if key not in self._through and key not in self._failed}
+
+    def charge(self, results: Iterable[dict], recordings: dict[str, list[str]], run_id_of: Callable[[str], str | None]) -> int:
+        """Give 0 on the UI path to every test judged on a take that carries a failure; how many those are."""
+        charged = 0
+        for result in results:
+            messages: list[str] = []
+            off: dict[str, str] = {}
+            past: dict[str, None] = {}
+            idle: dict[str, str] = {}
+            # A test without an entry is named like the take it is judged on, where it has one.
+            for name in recordings.get(result.get("name"), [str(result.get("name"))]):
+                for take in (name, f"ui_{name}"):
+                    run_id = run_id_of(take) or ""
+                    messages += [m for m in self._takes.get(run_id, []) if m not in messages]
+                    notes = self._take_notes.get(run_id, ({}, {}, {}))
+                    off.update(notes[0])
+                    past.update(notes[1])
+                    idle.update(notes[2])
+            if off:
+                result["ui_rounded"] = [f"{key}: {what}" for key, what in sorted(off.items())]
+            if past:
+                result["ui_direct"] = sorted(past)
+            if idle:
+                result["ui_not_proved"] = [f"{key}: {why}" for key, why in sorted(idle.items())]
+            if not messages:
+                continue
+            charged += 1
+            measured = result.get("ui_detail") or result.get("detail") or ""
+            result["ui_score"] = 0.0
+            result["ui_passed"] = False
+            result["ui_detail"] = f"not set by its control: {'; '.join(messages)}" + (f" | measured: {measured}" if measured else "")
+        return charged
+
+    def lines(self) -> list[str]:
+        """The closing lines of a run; none when nothing went to the UI."""
+        through, direct = self.counts()
+        if not (through or direct or self.errors or self._stood):
+            return []
+        lines = [f"{through} through the UI and read back, {direct} only directly, {len(self._failed)} not set by their control"]
+        by_reason: dict[str, list[str]] = {}
+        for key, why in self.direct().items():
+            by_reason.setdefault(why, []).append(key)
+        lines += [f"only directly ({why}): {', '.join(sorted(keys))}" for why, keys in by_reason.items()]
+        by_choice: dict[str, list[str]] = {}
+        for key, why in self._stood.items():
+            if key not in self._through and key not in self._failed:
+                by_choice.setdefault(why, []).append(key)
+        lines += [f"held its value before, its control not shown, not proved ({why}): {', '.join(sorted(keys))}"
+                  for why, keys in by_choice.items()]
+        lines += [f"held off its value by the steps of its control: {key} {what}" for key, what in sorted(self._rounded.items())]
+        for key, courses in sorted(self._courses.items()):
+            led = [(sent, came) for sent, came in courses if sent > 1]
+            if led:
+                fewest = min(led, key=lambda course: course[1] / course[0])
+                lines.append(f"led during a recording: {key}, {len(led)} courses, the fewest values on the way "
+                             f"{fewest[1]} of {fewest[0]} (the engine tells every 50 ms)")
+        lines += [f"beyond the reach of its control: {key} {what}" for key, what in sorted(self._beyond.items())]
+        lines += [f"FAIL {message}" for message in self._failed.values()]
+        return lines

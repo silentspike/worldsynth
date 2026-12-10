@@ -8,6 +8,7 @@
     cmd: string;
     action: string;
     text?: string;
+    base64?: string; // of the file put_file gives
     selector?: string;
     testid?: string;
     label?: string;
@@ -45,6 +46,12 @@
     probe?: boolean;
     testids?: string[];
     valuetext?: boolean;
+    /** `click`, `set_knob`, `select`, `key`: at once, without the cursor's way (a move while something is recorded). */
+    instant?: boolean;
+    /** `control_state`: the range, the step and the height of the controls as well. */
+    reach?: boolean;
+    /** `controls`: the first control of the page asked for. */
+    offset?: number;
   }
 
   interface TestResult {
@@ -79,8 +86,25 @@
   let originalSendMidi: typeof bridge.sendMidi | null = null;
 
   // ── Helpers ────────────────────────────────────────────────────
+  // When a command came and when its answer went, by the clock of the machine, and how long the page stood still in
+  // between: an answer that comes late was held up here, or on one of the two ways (#539).
+  const BEAT_MS = 100;
+  const cameAt = new Map<number, number>();
+  let lastBeat = Date.now();
+  let stood: { until: number; ms: number }[] = [];
+
+  function beat(): void {
+    const now = Date.now();
+    if (now - lastBeat > 3 * BEAT_MS) stood = [...stood.slice(-19), { until: now, ms: now - lastBeat }];
+    lastBeat = now;
+  }
+
   function sendResult(result: TestResult): void {
-    bridge.sendTestResult(result);
+    beat();
+    const came = result.seq === undefined ? undefined : cameAt.get(result.seq);
+    if (came !== undefined) cameAt.delete(result.seq!);
+    const standing = stood.filter((gap) => gap.until > Date.now() - 15000);
+    bridge.sendTestResult({ ...result, times: { came, answered: Date.now(), stood: standing } });
   }
 
   function sendOk(action: string, extra: Record<string, unknown> = {}, seq?: number): void {
@@ -225,9 +249,9 @@
     if (!el && cmd.selector) el = document.querySelector(cmd.selector);
     if (!el && cmd.text) el = findByText(cmd.text);
     if (!el) return sendError('click', `Element not found: ${cmd.testid || cmd.text || cmd.selector}`, cmd.seq);
-    await moveCursorTo(el);
+    if (!cmd.instant) await moveCursorTo(el);
     el.click();
-    await waitForDom();
+    if (!cmd.instant) await waitForDom();
     recordEvent({ action: 'click', text: cmd.text, selector: cmd.selector });
     sendOk('click', { text: cmd.text, selector: cmd.selector }, cmd.seq);
   }
@@ -265,6 +289,28 @@
     sendOk('fill', { testid: cmd.testid }, cmd.seq);
   }
 
+  /** Give a file field or a place to drop files on a file, as the desktop does (no test can work its chooser). */
+  async function handlePutFile(cmd: TestCommand): Promise<void> {
+    const el = cmd.testid ? document.querySelector<HTMLElement>(`[data-testid="${cmd.testid}"]`) : null;
+    if (!el) return sendError('put_file', `Not found: ${cmd.testid}`, cmd.seq);
+    if (!cmd.name) return sendError('put_file', 'put_file requires a name', cmd.seq);
+    const content = cmd.base64 !== undefined ? Uint8Array.from(atob(cmd.base64), (c) => c.charCodeAt(0)) : (cmd.text ?? '');
+    const held = new DataTransfer();
+    held.items.add(new File([content], cmd.name));
+    if (el instanceof HTMLInputElement && el.type === 'file') {
+      el.files = held.files;
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      // A place that takes files says so by keeping the browser from its own way with them.
+      const drag = (type: string) => !el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: held }));
+      if (!drag('dragover')) return sendError('put_file', `Takes no files: ${cmd.testid}`, cmd.seq);
+      drag('drop');
+    }
+    await waitForDom();
+    recordEvent({ action: 'put_file', testid: cmd.testid, text: cmd.name });
+    sendOk('put_file', { testid: cmd.testid, name: cmd.name }, cmd.seq);
+  }
+
   async function handleSetKnob(cmd: TestCommand): Promise<void> {
     if ((!cmd.label && !cmd.testid) || cmd.value === undefined) {
       return sendError('set_knob', 'set_knob requires (label or testid) and value', cmd.seq);
@@ -274,7 +320,7 @@
     if (cmd.testid) el = document.querySelector(`[data-testid="${cmd.testid}"]`);
     if (!el && cmd.label) el = document.querySelector(`[aria-label="${cmd.label}"]`);
     if (!el) return sendError('set_knob', `Knob not found: "${cmd.testid || cmd.label}"`, cmd.seq);
-    await moveCursorTo(el);
+    if (!cmd.instant) await moveCursorTo(el);
 
     // The control sets it, as a turn of it would: its own range, its own steps, its own parameter. The value used to
     // be sent from here as well, to the parameter the control names, and what the control itself sent was never seen.
@@ -288,7 +334,7 @@
     }
     if (!taken) return sendError('set_knob', `Takes no value: "${cmd.testid || cmd.label}"`, cmd.seq);
 
-    await waitForDom();
+    if (!cmd.instant) await waitForDom();
     recordEvent({ action: 'set_knob', label: cmd.label, value: cmd.value });
     // What the control made of it, within its range and steps, is the engine's to say (sync_params).
     sendOk('set_knob', { label: cmd.label, asked: cmd.value }, cmd.seq);
@@ -339,15 +385,15 @@
       if (!target) {
         return sendError('select', `No option "${cmd.value}" in "${cmd.testid || cmd.label}"`, cmd.seq);
       }
-      await moveCursorTo(target);
+      if (!cmd.instant) await moveCursorTo(target);
       target.click();
-      await waitForDom();
+      if (!cmd.instant) await waitForDom();
       recordEvent({ action: 'select', label: cmd.label, value: cmd.value });
       return sendOk('select', { label: cmd.label, value: cmd.value }, cmd.seq);
     }
 
     // Move cursor to dropdown before changing value
-    await moveCursorTo(found);
+    if (!cmd.instant) await moveCursorTo(found);
 
     // Find option by text content OR by value
     let matched = false;
@@ -360,7 +406,7 @@
     }
     if (!matched) found.value = String(cmd.value);
     found.dispatchEvent(new Event('change', { bubbles: true }));
-    await waitForDom();
+    if (!cmd.instant) await waitForDom();
     recordEvent({ action: 'select', label: cmd.label, value: cmd.value });
     sendOk('select', { label: cmd.label, value: cmd.value }, cmd.seq);
   }
@@ -435,6 +481,7 @@
         now.dispatchEvent(new KeyboardEvent('keyup', { key: cmd.key, code, ...held, bubbles: true }));
       }, cmd.phase === 'up' ? 0 : 50);
     }
+    if (cmd.instant) return sendOk('key', { key: cmd.key, focused: document.activeElement?.getAttribute('data-testid') ?? null }, cmd.seq);
     // What has the keyboard once the UI has done what the key asked for
     // (a control that was moved is put in its new place, and given the
     // keyboard back, after this function returns).
@@ -790,6 +837,96 @@
   // What the named controls show right now. The layout stops at a depth of
   // eight (its answer has to fit one WebSocket message), so the controls of
   // the FX chain and the LFO never appear in it; this asks for them by id.
+  /** What a person can work: the form controls, the drawn ones with a role, and the surfaces that take the pointer (they
+   *  carry a parameter). Fields that only exist while something is typed, and the display's parts, are not among them. */
+  const OPERABLE = 'button, select, input, textarea, [role="slider"], [role="spinbutton"], [role="switch"], [role="radio"], [role="option"], [role="gridcell"][data-testid], [data-param-id]';
+
+  /** Every control in the window: what it is, which parameters it sets, and what it SHOWS. Nothing here is read from the
+   *  parameter store: the suite that turns each control compares this with the engine, and the store would answer for
+   *  both. `params` are the engine's numbers (the layer shown is in them). */
+  function handleControls(cmd: TestCommand): void {
+    const from = cmd.offset ?? 0;
+    if (from === 0) taken = takeControls();
+    // In pages: the engine hands on at most 64 KB a message. All pages come from the picture taken with the first.
+    const page: Record<string, unknown>[] = [];
+    let size = 0;
+    for (const entry of taken.controls.slice(from)) {
+      size += new TextEncoder().encode(JSON.stringify(entry)).length + 1;
+      if (page.length > 0 && size > CONTROLS_PAGE_BYTES) break;
+      page.push(entry);
+    }
+    sendOk('controls', { controls: page, total: taken.controls.length, twice: taken.twice }, cmd.seq);
+  }
+
+  const CONTROLS_PAGE_BYTES = 48 * 1024;
+  let taken: { controls: Record<string, unknown>[]; twice: string[] } = { controls: [], twice: [] };
+
+  function takeControls(): typeof taken {
+    const numbers = (text: string | null): (number | string)[] | null =>
+      text === null ? null : text.trim() === '' ? [] : text.trim().split(/\s+/).map((t) => (Number.isNaN(Number(t)) ? t : Number(t)));
+    const number = (text: string | null): number | null => (text === null || text === '' ? null : parseFloat(text));
+    const seen = new Map<string, number>();
+    const controls: Record<string, unknown>[] = [];
+    for (const el of document.querySelectorAll<HTMLElement | SVGElement>(OPERABLE)) {
+      const testid = el.getAttribute('data-testid');
+      if (testid !== null) seen.set(testid, (seen.get(testid) ?? 0) + 1);
+      const role = el.getAttribute('role');
+      const tag = el.tagName.toLowerCase();
+      const ids = numbers(el.getAttribute('data-param-id')) as number[] | null;
+      const exact = el.hasAttribute('data-param-exact');
+      const pressed = el.getAttribute('aria-pressed') ?? el.getAttribute('aria-checked') ?? el.getAttribute('aria-selected');
+      const off = numbers(el.getAttribute('data-off'));
+      const sets = numbers(el.getAttribute('data-value'));
+      const now = el.getAttribute('aria-valuenow');
+      const shown = numbers(el.getAttribute('data-shown'));
+      const box = el.getBoundingClientRect();
+      const entry: Record<string, unknown> = {
+        testid, tag, role, label: el.getAttribute('aria-label') ?? el.textContent?.trim().slice(0, 40) ?? '',
+        params: (ids ?? []).map((id) => (exact ? id : inLayer(id))),
+        // A toggle goes there and back, a choice stays when it is pressed again, `set` is a button without a state.
+        kind: el instanceof HTMLSelectElement ? 'select'
+          : off !== null ? 'toggle'
+          : sets !== null && role !== 'gridcell' ? (pressed !== null ? 'choice' : 'set')
+          : sets !== null ? 'route'
+          // A handle of a curve shows its value too, but is dragged: what takes a value says its step.
+          : (now !== null && el.hasAttribute('data-step')) || (el instanceof HTMLInputElement && (el.type === 'range' || el.type === 'number')) ? 'value'
+          : (ids ?? []).length > 0 ? 'surface'
+          : el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? 'field'
+          : 'button',
+        visible: el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && box.width > 0 && box.height > 0,
+        disabled: el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true',
+        x: box.left + box.width / 2, y: box.top + box.height / 2, w: box.width, h: box.height,
+      };
+      if (pressed !== null) entry.pressed = pressed === 'true';
+      if (sets !== null) entry.sets = sets;
+      if (off !== null) entry.off = off;
+      // What it sets beside its own parameter, where the player expects it to (LINK brings the right time to the left).
+      const moves = numbers(el.getAttribute('data-moves')) as number[] | null;
+      if (moves !== null) entry.moves = moves.map((id) => inLayer(id));
+      if (el instanceof HTMLSelectElement) {
+        const held = (o: HTMLOptionElement): (number | string)[] | null => numbers(o.getAttribute('data-value'));
+        entry.options = [...el.options].map((o) => ({ value: o.value, text: o.textContent?.trim() ?? '', sets: held(o), disabled: o.disabled }));
+        entry.value = el.selectedIndex < 0 ? null : el.options[el.selectedIndex].value;
+        entry.shows = el.selectedIndex < 0 ? null : held(el.options[el.selectedIndex]);
+      } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+        entry.value = el instanceof HTMLInputElement && (el.type === 'range' || el.type === 'number') ? parseFloat(el.value)
+          : el instanceof HTMLInputElement && el.type === 'checkbox' ? el.checked : el.value;
+      } else if (now !== null) {
+        entry.value = parseFloat(now);
+      }
+      if (shown !== null) entry.shows = shown;
+      else if (entry.kind === 'value') entry.shows = [entry.value];
+      if (entry.kind === 'value') {
+        entry.min = number(el.getAttribute('aria-valuemin') ?? el.getAttribute('min'));
+        entry.max = number(el.getAttribute('aria-valuemax') ?? el.getAttribute('max'));
+        entry.step = number(el.getAttribute('data-step') ?? el.getAttribute('step'));
+      }
+      controls.push(entry);
+    }
+    const twice = [...seen].filter(([, n]) => n > 1).map(([testid]) => testid);
+    return { controls, twice };
+  }
+
   function handleControlState(cmd: TestCommand): void {
     const states: Record<string, unknown> = {};
     for (const tid of cmd.testids ?? []) {
@@ -798,7 +935,9 @@
         states[tid] = null;
         continue;
       }
-      const entry: Record<string, unknown> = {};
+      const entry: Record<string, unknown> = {
+        disabled: el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true',
+      };
       if (el instanceof HTMLSelectElement) {
         entry.value = el.value;
         entry.index = el.selectedIndex;
@@ -820,6 +959,20 @@
           if (el.min !== '') entry.min = parseFloat(el.min);
           if (el.max !== '') entry.max = parseFloat(el.max);
         }
+      }
+      // How far a control goes and how finely, for who compares the engine with what it was asked to set.
+      if (cmd.reach) {
+        const number = (name: string): number | null => {
+          const text = el.getAttribute(name);
+          return text === null || text === '' ? null : parseFloat(text);
+        };
+        entry.min = number('aria-valuemin') ?? entry.min ?? null;
+        entry.max = number('aria-valuemax') ?? entry.max ?? null;
+        entry.step = number('data-step') ?? number('step');
+        entry.height = el.getBoundingClientRect().height;
+        // A point of a drawing says how far down it goes for one unit of its value, in the drawing's own units; here in pixels.
+        const unit = number('data-drag-unit');
+        if (unit !== null) entry.unit = unit * ((el instanceof SVGGraphicsElement && el.getScreenCTM()?.d) || 1);
       }
       // What a display says (the drawn pictures a second, what was
       // announced): only where asked for, so that the entries of the
@@ -1347,6 +1500,7 @@
       case 'click': return handleClick(cmd);
       case 'dblclick': return handleDblClick(cmd);
       case 'fill': return handleFill(cmd);
+      case 'put_file': return handlePutFile(cmd);
       case 'set_knob': return handleSetKnob(cmd);
       case 'select': return handleSelect(cmd);
       case 'draw': return handleDraw(cmd);
@@ -1364,6 +1518,7 @@
       case 'get_state': return handleGetState(cmd);
       case 'get_layout': return handleGetLayout(cmd);
       case 'control_state': return handleControlState(cmd);
+      case 'controls': return handleControls(cmd);
       case 'reload': location.reload(); return;
       case 'assert': return handleAssert(cmd);
       case 'ws_log_start': return handleWsLogStart(cmd);
@@ -1388,6 +1543,7 @@
     function onCommand(e: Event): void {
       const cmd = (e as CustomEvent<TestCommand>).detail;
       if (!cmd?.action) return;
+      if (cmd.seq !== undefined) cameAt.set(cmd.seq, Date.now());
       dispatch(cmd).catch((err) => {
         console.error('[TestHarness] dispatch error:', err);
         sendError(cmd.action, String(err), cmd.seq);
@@ -1395,6 +1551,8 @@
     }
 
     window.addEventListener('test:command', onCommand);
+    lastBeat = Date.now();
+    const beats = setInterval(beat, BEAT_MS);
     console.info('[TestHarness] Ready — listening for ui_test commands');
 
     // Send ready signal
@@ -1402,6 +1560,7 @@
 
     return () => {
       window.removeEventListener('test:command', onCommand);
+      clearInterval(beats);
       // Restore patched send if still active
       if (originalSendParam) {
         paramStore.send = originalSendParam;

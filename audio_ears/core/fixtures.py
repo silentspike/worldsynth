@@ -1,6 +1,7 @@
 """Fixture/preset loader — YAML-based test setups."""
 import yaml
 from pathlib import Path
+import json
 from typing import Any
 
 
@@ -16,7 +17,23 @@ def load_fixture(name: str = "worldsynth") -> dict[str, Any]:
         fixtures = yaml.safe_load(f)
     if name not in fixtures:
         raise KeyError(f"Fixture '{name}' not found. Available: {list(fixtures.keys())}")
-    return fixtures[name]
+    fixture = fixtures[name]
+    # What the window has a control for, as scripts/ui-controls-table.py read it from the window.
+    window = DATA_DIR / "ui_controls.json"
+    if name == "worldsynth" and window.exists():
+        fixture["ui_window"] = {int(number): entry for number, entry in json.loads(window.read_text()).items()}
+    if "ui_without_control" in fixture:
+        fixture["ui_without_control"] = _each_number(fixture["ui_without_control"])
+    return fixture
+
+
+def _each_number(reasons: dict) -> dict[int, str]:
+    """{209: why, "464-661": why} with every number of a range on its own."""
+    each = {}
+    for numbers, why in reasons.items():
+        first, _, last = str(numbers).partition("-")
+        each.update({number: why for number in range(int(first), int(last or first) + 1)})
+    return each
 
 
 def load_thresholds(capture_type: str = "engine") -> dict[str, Any]:

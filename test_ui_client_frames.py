@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 import ui_test
-from ui_test import UITestClient
+from ui_test import UITestClient, held_up
 
 
 def frame(payload: bytes, opcode: int = 0x01) -> bytes:
@@ -27,9 +27,12 @@ class Trickle:
 
     def __init__(self, data: bytes, piece: int):
         self.data, self.piece = data, piece
+        self.pauses = False  # a timeout after every piece
+        self._paused = False
 
     def recv(self, count: int) -> bytes:
-        if not self.data:
+        self._paused = self.pauses and not self._paused
+        if not self.data or self._paused:
             raise socket.timeout()
         out, self.data = self.data[:min(count, self.piece)], self.data[min(count, self.piece):]
         return out
@@ -38,7 +41,29 @@ class Trickle:
 def client(data: bytes, piece: int) -> UITestClient:
     c = UITestClient.__new__(UITestClient)
     c._sock = Trickle(data, piece)
+    c._unread = bytearray()
+    c._io_lock = threading.RLock()
     return c
+
+
+class LateAnswers(unittest.TestCase):
+    """An answer says when its command came and when it went: what held it up is read from that."""
+
+    @staticmethod
+    def answer(came: float, answered: float, *stood: tuple[float, float]) -> dict:
+        return {"times": {"came": 1000 * came, "answered": 1000 * answered,
+                          "stood": [{"until": 1000 * until, "ms": 1000 * seconds} for until, seconds in stood]}}
+
+    def test_a_page_that_stood_still_is_named(self):
+        self.assertEqual(held_up(self.answer(106.5, 106.6, (90.0, 2.0), (106.5, 6.2)), 100.0),
+                         ": the window had it after 6.5 s and answered after 6.6 s; its page stood still for 6.2 s until 6.5 s")
+
+    def test_a_page_that_ran_is_not_blamed(self):
+        self.assertEqual(held_up(self.answer(100.0, 100.1, (90.0, 2.0)), 100.0),
+                         ": the window had it after 0.0 s and answered after 0.1 s; its page did not stand still")
+
+    def test_a_window_that_tells_no_times_says_nothing(self):
+        self.assertEqual(held_up({"ok": True}, 100.0), "")
 
 
 class Frames(unittest.TestCase):
@@ -52,6 +77,19 @@ class Frames(unittest.TestCase):
             self.assertIsNone(c._ws_recv())       # the binary frame is skipped
             self.assertEqual(c._ws_recv(), second)
             self.assertIsNone(c._ws_recv())       # nothing more: the timeout is not an error
+
+    def test_a_wait_that_ends_inside_a_frame_loses_nothing_of_it(self):
+        answers = [{"cmd": "ui_test_result", "action": "click", "seq": seq, "pad": "x" * 300} for seq in range(3)]
+        stream = b"".join(frame(b"\x82\x05" * 200, opcode=0x02) + frame(json.dumps(answer).encode()) for answer in answers)
+        for piece in (1, 7, 100):
+            c = client(stream, piece)
+            c._sock.pauses = True
+            came = []
+            while c._sock.data or c._unread:
+                message = c._ws_recv()
+                if message is not None:
+                    came.append(message)
+            self.assertEqual(came, answers)
 
     def test_json_that_is_not_an_object_is_not_a_message(self):
         c = client(frame(b"5") + frame(b'"text"') + frame(b"[1, 2]") + frame(b'{"cmd": "x"}'), 4096)
@@ -103,8 +141,34 @@ def connected() -> tuple[UITestClient, socket.socket]:
     c._io_lock = threading.RLock()
     c._stop_reader = threading.Event()
     c._sock = ours
+    c._unread = bytearray()
     c._sock.settimeout(0.5)
     return c, theirs
+
+
+class NoAnswer(unittest.TestCase):
+    def ask(self, *answers: dict) -> str:
+        """What the client says when a command gets no answer in 0.3 s, and these messages came."""
+        c, engine = connected()
+        c._seq, c._event_log, c._unanswered = 40, [], {}
+        try:
+            for answer in answers:
+                threading.Timer(0.05, engine.sendall, [frame(json.dumps(answer).encode())]).start()
+            with self.assertRaises(TimeoutError) as raised:
+                c._send_and_wait("click", timeout=0.3, testid="x")
+            # The answer after all, while the client reads on.
+            engine.sendall(frame(json.dumps({"cmd": "ui_test_result", "action": "click", "seq": 41, "ok": True}).encode()))
+            with mock.patch("builtins.print") as said:
+                c._drain_buffer()
+            self.assertIn("the answer to 'click' came after", said.call_args[0][0])
+            return str(raised.exception)
+        finally:
+            c._sock.close()
+            engine.close()
+
+    def test_it_says_whether_the_engine_handed_the_command_on(self):
+        self.assertIn("did not hand it on", self.ask())
+        self.assertIn("handed it on after 0.", self.ask({"cmd": "ui_test", "action": "click", "seq": 41}))
 
 
 class ConnectionEnd(unittest.TestCase):

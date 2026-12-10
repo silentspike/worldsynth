@@ -1,0 +1,125 @@
+"""The table of the window's controls: how it is made, and that what the suites name by hand agrees with it."""
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+from audio_ears.core.engine_defaults import engine_defaults
+from audio_ears.core.fixtures import load_fixture
+from audio_ears.core.transport import LAYER_STRIDE
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(scope="module")
+def made():
+    spec = importlib.util.spec_from_file_location("ui_controls_table", ROOT / "scripts" / "ui-controls-table.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def control(testid, params, kind, via=(), **more):
+    return {"testid": testid, "params": params, "kind": kind, "via": list(via), **more}
+
+
+def test_each_parameter_gets_the_control_to_work_it_by(made):
+    table = made.table([
+        control("canvas-xy", [31, 32], "surface"),
+        control("knob-cutoff", [31], "value"),
+        control("select-type", [30], "select", options=[
+            {"text": "S&H", "sets": [4], "disabled": False}, {"text": "Random", "sets": [4], "disabled": False},
+            {"text": "Neural", "sets": [14], "disabled": True}]),
+        control("radio-sub-1", [194], "choice", sets=[1]), control("radio-sub-0", [194], "choice", sets=[0]),
+        control("btn-power", [28], "toggle", sets=[0], off=[1]),
+        control("btn-link", [84], "toggle", sets=["on"], off=[0]),
+        control("knob-rate", [56], "value", ["tab-lfo-lfo", "radio-lfo-2"]),
+        control("knob-ratio", [175], "value", ["select-osc-1-engine=FM"]),
+        control("knob-noise", [191], "value", ["tab-filter-2", "select-wave=Noise"]),
+        control("field-mseg-time", [325], "value", ["btn-mseg-tab-2"]),
+        control("btn-init", [], "button"), control("knob-layer-b", [1031], "value"),
+    ])
+    assert table == {
+        "28": {"testid": "btn-power", "kind": "toggle", "on": 0, "off": 1},
+        "30": {"testid": "select-type", "kind": "select", "choices": {"4": "S&H"}},
+        "31": {"testid": "knob-cutoff", "kind": "knob"},
+        "32": {"testid": "canvas-xy", "kind": "surface"},
+        "56": {"testid": "knob-rate", "kind": "knob", "via": ["tab-lfo-lfo", "radio-lfo-2"]},
+        "84": {"testid": "btn-link", "kind": "surface"},
+        "175": {"testid": "knob-ratio", "kind": "knob", "with": "select-osc-1-engine=FM"},
+        "191": {"testid": "knob-noise", "kind": "knob", "via": ["tab-filter-2"], "with": "select-wave=Noise"},
+        "194": {"testid": "radio-sub-0", "kind": "choice", "choices": {"0": "radio-sub-0", "1": "radio-sub-1"}},
+        "325": {"testid": "field-mseg-time", "kind": "knob", "via": ["btn-mseg-tab-2"]},
+    }
+
+
+def test_the_cells_of_the_matrix_stand_for_every_slot(made):
+    table = made.table([
+        control("btn-lfo-dest-cut", [220, 221, 222], "surface"),
+        control("cell-mod-lfo-1-cutoff", [220, 221, 222], "route", sets=[0, 0, 0.5]),
+        control("cell-mod-mseg-1-pitch", [220, 221, 222], "route", sets=[19, 2, 0.5]),
+        control("knob-rate", [50], "value"),
+    ])
+    assert list(table) == ["50", *map(str, range(220, 244))]
+    assert table["220"]["cells"] == {"0 0": "cell-mod-lfo-1-cutoff", "19 2": "cell-mod-mseg-1-pitch"}
+    assert table["243"] == {"testid": "cell-mod-lfo-1-cutoff", "kind": "route", "via": ["tab-lfo-matrix"]}
+
+
+def test_the_walk_finds_what_a_choice_moves_without_a_word(made):
+    link = control("btn-link", [84], "toggle", moves=[86])
+    before = {84: 0.0, 85: 250.0, 86: 250.0}
+    assert made.unsaid(link, before, {84: 1.0, 85: 250.0, 86: 375.0}) == []
+    assert made.unsaid(link, before, {84: 1.0, 85: 375.0, 86: 375.0}) == [85]
+    assert made.unsaid(control("btn-link", [84], "toggle"), before, {84: 1.0, 85: 250.0, 86: 375.0}) == [86]
+
+
+class Window:
+    """A window of one tab a row and one drawer with a switch in it; `drawer_open`: as a test before left it."""
+
+    TABS = ("tab-filter-1", "tab-env-amp", "tab-lfo-lfo", "radio-lfo-1", "btn-mseg-tab-1", "btn-header-keys", "btn-header-osc-view")
+
+    def __init__(self, drawer_open):
+        self.drawer_open = drawer_open
+
+    def controls(self):
+        def entry(testid, params=(), kind="button", **more):
+            return control(testid, list(params), kind, disabled=False, **more)
+        inside = [entry("input-play-a", [380], "toggle", sets=[1], off=[0])] if self.drawer_open else []
+        return [*(entry(tab, pressed=True) for tab in self.TABS), entry("btn-header-input", pressed=self.drawer_open),
+                entry("knob-cutoff", [31], "value"), *inside]
+
+    def click(self, testid, instant=False):
+        if testid == "btn-header-input":
+            self.drawer_open = not self.drawer_open
+        elif testid == "input-play-a":
+            assert self.drawer_open, "Element not found: input-play-a"
+
+
+@pytest.mark.parametrize("drawer_open", [False, True])
+def test_the_walk_is_the_same_with_a_drawer_left_open(made, monkeypatch, drawer_open):
+    monkeypatch.setattr(made.time, "sleep", lambda seconds: None)
+    window = Window(drawer_open)
+    found = {entry["testid"]: entry["via"] for entry in made.walk(window, read=dict)}
+    assert found["input-play-a"] == ["btn-header-input"]
+    assert found["knob-cutoff"] == []
+    assert not window.drawer_open
+
+
+def test_every_parameter_has_a_control_or_a_reason_for_none():
+    fixture = load_fixture("worldsynth")
+    window, without = set(fixture["ui_window"]), set(fixture["ui_without_control"])
+    engine = {number for number in engine_defaults() if number < LAYER_STRIDE}
+    assert sorted(engine - window - without) == []
+    assert sorted(window & without) == [] and sorted(without - engine) == []
+
+
+def test_what_the_fixture_names_by_hand_is_what_the_window_has():
+    fixture = load_fixture("worldsynth")
+    window = fixture["ui_window"]
+    assert len(window) > 200  # the window has that many at least, or the walk saw a part of it
+    by_hand = {**fixture["ui_knobs"], **fixture["ui_step_cells"], **{number: entry["testid"] for table in ("ui_selects", "ui_points")
+                                                                    for number, entry in fixture[table].items()}}
+    assert {number: testid for number, testid in by_hand.items() if number not in window} == {}
+    # The engine select stands beside the waveform select of the same parameter; a cell and a point are surfaces of their own.
+    off = {number: (testid, window[number]["testid"]) for number, testid in fixture["ui_knobs"].items() if testid != window[number]["testid"]}
+    assert off == {}

@@ -245,19 +245,18 @@ worldsynth:
       testid: "select-osc-3-waveform"
       values: ["Sine", "Saw", "Square", "Triangle", "Noise", "Supersaw"]
 
-  # Points that are dragged, not turned: the eight of the EQ. A point moves
-  # by 148/(24*12) of its own height for a dB (the plot is 148 units high
-  # for 24 dB, the point 12), upwards for more; within 0.15 dB of 0 the UI
-  # puts it on 0.
+  # Points that are dragged, not turned: the eight of the EQ. How far for a
+  # dB its drawing says itself (data-drag-unit); within 0.15 dB of 0 the UI
+  # puts a point on 0.
   ui_points:
-    88: {testid: "handle-eq-band-1", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
-    89: {testid: "handle-eq-band-2", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
-    90: {testid: "handle-eq-band-3", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
-    91: {testid: "handle-eq-band-4", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
-    92: {testid: "handle-eq-band-5", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
-    93: {testid: "handle-eq-band-6", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
-    94: {testid: "handle-eq-band-7", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
-    95: {testid: "handle-eq-band-8", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    88: {testid: "handle-eq-band-1", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    89: {testid: "handle-eq-band-2", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    90: {testid: "handle-eq-band-3", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    91: {testid: "handle-eq-band-4", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    92: {testid: "handle-eq-band-5", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    93: {testid: "handle-eq-band-6", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    94: {testid: "handle-eq-band-7", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    95: {testid: "handle-eq-band-8", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
 
   # The steps of the step LFO (raw 300 to 315): a cell is pressed at the
   # height of its value, from 1 at its top to 0 at its bottom (#527).
@@ -278,6 +277,21 @@ worldsynth:
     313: "cell-step-13"
     314: "cell-step-14"
     315: "cell-step-15"
+
+  # What the window has no control for, and why. A suite that sets one of
+  # these sends it to the engine, and the report names it as not tested
+  # through the window. Anything else without an entry in ui_controls.json is
+  # a failure: a control that names the wrong parameter leaves its own here.
+  ui_without_control:
+    100: "quality for a host; the control of the window sets the tier of the layer (195)"
+    125: "the length of a recorded gesture: REC sets it from what was played"
+    148: "the engine does not read it"
+    151: "the engine does not read it"
+    152: "the window has no control for the drift yet"
+    209: "the window has no control for the grain source yet"
+    271: "the window has no control for the output stage yet"
+    "464-661": "a recorded gesture: REC sets it from the moves of the XY pad"
+    "732-827": "keys 2 to 4 of the drawn wavetable: the editor shows one key at a time"
 
   # Static param_id -> testid mapping
   ui_knobs:
