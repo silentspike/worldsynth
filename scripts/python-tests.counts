@@ -24,6 +24,7 @@
    3 audio_ears/tests/test_hf_bursts.py
    4 audio_ears/tests/test_levels.py
    2 audio_ears/tests/test_lfo_env_times.py
+  90 audio_ears/tests/test_loop_verdicts.py
    4 audio_ears/tests/test_loudness.py
   39 audio_ears/tests/test_machine.py
    2 audio_ears/tests/test_measure_aliasing.py

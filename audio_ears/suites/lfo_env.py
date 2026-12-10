@@ -17,8 +17,9 @@ import threading
 import time
 import numpy as np
 from ..core.capture import record_and_load, SAMPLE_RATE
+from ..core.loop_verdicts import judge_copies
 from ..core.transport import TransportAdapter
-from ..analyzers.objective import rms_db, swept_without_step, step_score
+from ..analyzers.objective import swept_without_step, step_score
 
 SINE = 0
 SAW = 1
@@ -56,17 +57,8 @@ RANDOM_TOP = 0.97
 # eleven even random values span less than this one time in 20,000.
 RANDOM_SWING_OCT = 0.1
 
-_RECORDING_MAP: dict[str, list[str]] = {}
-
-
 def get_result_recording_map() -> dict[str, list[str]]:
-    return dict(_RECORDING_MAP)
-
-
-def get_judged_recordings() -> dict[str, list[str]]:
-    """What each test is judged on; the loopback judges the last alone."""
-    return {"1-ADSR": ["env_adsr"], "2-Retrigger": ["env_retrig_1", "env_retrig_2"], "3-Smoothness": ["mod_zipper"],
-            "4-RapidRetrig": ["env_rapid_retrig"], STEP_NAME: [STEP_RECORDING]}
+    return {name: list(takes) for name, takes in RECORDINGS.items()}
 
 
 # Frames of the brightness: 50 ms resolve the harmonics of 110 Hz (a Hann
@@ -144,27 +136,6 @@ def judge_steps(signal: np.ndarray, sr: int, skip_s: float = 0.3) -> dict:
                       f"brightness spans {f['swing_oct']:.2f} octaves"}
 
 
-def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
-    """5-StepLFO on the loopback as on the capture; the lower score stands."""
-    from ..core.capture import load_ur22_segment
-    loaded = load_ur22_segment(STEP_RECORDING, calibration=calibration)
-    for result in results:
-        if result.get("name") != STEP_NAME:
-            continue
-        if loaded is None:
-            result["ur22_score"] = 0.0
-            result["ur22_detail"] = "no loopback recording"
-            result["ur22_semantic"] = True
-            continue
-        left, right, sr = loaded
-        judged = judge_steps(0.5 * (np.asarray(left, dtype=np.float64) + np.asarray(right, dtype=np.float64)), sr)
-        score = float(judged["objective_score"])
-        verify = result.get("ur22_verify_score")
-        if verify is not None:
-            score = min(score, float(verify))
-        result["ur22_score"] = round(score, 1)
-        result["ur22_detail"] = judged["detail"]
-        result["ur22_semantic"] = True
 # The envelope of the engine (src/dsp/envelope.zig): the attack rises in a
 # straight line, decay and release fall as exp(-5 t / time), 60 dB... 43 dB
 # down after their time.
@@ -365,6 +336,188 @@ def judge_random(signal: np.ndarray, sr: int, skip_s: float = 0.0) -> dict:
                       f"held in steps {100 * held:.1f} %, joined by lines {100 * straight:.1f} %, a sine {100 * sine:.1f} %, brightness spans {swing:.2f} octaves"}
 
 
+# What the notes of 1-ADSR are set to: attack, decay, sustain, release, and
+# how long the note is held.
+ADSR = {"attack": 0.1, "decay": 0.2, "sustain": 0.5, "release": 0.3}
+ADSR_HELD_S = 0.7
+
+
+def judge_adsr(takes) -> dict:
+    """1-ADSR on a recording or its copy: the envelope its four controls describe."""
+    sig, sr = takes[0]
+    shape = adsr_against_model(sig, sr, **ADSR, held_about=ADSR_HELD_S)
+    times = adsr_times(sig, sr, shape["began_s"], shape["held_s"], ADSR["sustain"])
+    parts = []
+    scores = [adsr_score(shape["off"])]
+    for key, control, unit in (("attack_s", "attack", "s"), ("decay_s", "decay", "s"), ("sustain", "sustain", ""), ("release_s", "release", "s")):
+        wanted = ADSR[control]
+        found = times.get(key, float("nan"))
+        part = time_score(found, wanted) if np.isfinite(found) else 0
+        scores.append(part)
+        parts.append(f"{control} {found:.4g}{unit} (set {wanted:g}{unit}) {part}")
+    return {"name": "1-ADSR", "objective_score": min(scores), "passed": min(scores) >= 8,
+            "detail": f"attack {ADSR['attack']} s, decay {ADSR['decay']} s, sustain {ADSR['sustain']}, release {ADSR['release']} s: "
+                      f"off the envelope they describe by {100 * shape['off']:.1f} % of the peak at most "
+                      f"(held for {shape['held_s']:.3f} s, begun {shape['began_s']:.2f} s into the recording); " + "; ".join(parts)}
+
+
+def judge_retrigger(takes) -> dict:
+    """2-Retrigger: both notes show their attack over the sustain, and alike."""
+    ok, detail = retrigger_judged([retrigger_shape(sig, sr) for sig, sr in takes])
+    return {"name": "2-Retrigger", "objective_score": 10 if ok else 3, "passed": ok, "detail": detail}
+
+
+# The bend between samples cannot be read from a copy: its second difference
+# lifts the loop's floor over the sine's own. But above 3 kHz the held sine
+# has only its partials, which are taken out, and a step has much, so the
+# copy is read there. A step of the
+# level at a crest bends by its height, the sine of 1047 Hz by 0.0188 of its
+# level at every crest: `step_score`'s times are heights of a step. (At
+# 523 Hz it is a quarter of that, and what gives a 9 would lie under the
+# loop's floor: every sine that is judged this way is one of 1047 Hz.)
+HELD_NOTE = 84
+STEPS_OVER_HZ = 3000.0
+SINE_BEND = (2.0 * np.pi * 1046.5 / SAMPLE_RATE) ** 2
+# The recording has no such floor. Where a test asks for it (`as_at_hz`), a
+# step there may be no higher than under a sine of that lower pitch, whose
+# own bend is smaller by the square of the ratio: 0.02 dB for a 9 at 523 Hz,
+# where the copy allows 0.08.
+A_LOWER_SINE_HZ = 523.25
+# A filter near its resonance gives the sine partials. Left in, a third one
+# 45 dB down would read as a step of 0.08 dB. The notches are as narrow as
+# this many periods of the sine make them: one 30 dB down reads as 0.006 dB
+# then, and as 0.025 where an LFO of 20 Hz moves it up and down.
+NOTCH_PERIODS = 13
+# What is left of a step of 1 at its highest, above 3 kHz and beside the
+# partials (over 3 kHz alone 0.49 to 0.55 by the measured response of the
+# loop, of which the notches leave 84 %); the same wherever the copy's
+# samples fall.
+STEP_LEAVES = 0.42
+# Read only where the sine stands no further under its loudest than this: at
+# -32 dBFS the loop's own floor of -96 dBFS reads as a step of 0.065 dB,
+# four fifths of what still gives a 9.
+STEPS_DOWN_TO_DB = 12.0
+
+
+def beside_the_partials(sr: int) -> np.ndarray:
+    """A filter that passes what lies above STEPS_OVER_HZ and between the partials of the sine of 1047 Hz."""
+    from scipy.signal import firwin
+    half = int(round(0.5 * NOTCH_PERIODS * sr / 1046.5))
+    t = np.arange(-half, half + 1) / sr
+    window = np.hanning(2 * half + 3)[1:-1]
+    partials = np.arange(int(STEPS_OVER_HZ / 1046.5) + 1, int(0.5 * sr / 1046.5) + 1)
+    notches = -2.0 * np.cos(2.0 * np.pi * 1046.5 * np.outer(partials, t)).sum(axis=0) * window / window.sum()
+    notches[half] += 1.0
+    return np.convolve(firwin(255, STEPS_OVER_HZ, fs=sr, pass_zero=False), notches)
+
+
+def step_in_copy(signal: np.ndarray, sr: int) -> tuple[float, float]:
+    """The highest step of the level under a held sine, as a share of the
+    level at that moment, and the share of the recording that could be read."""
+    from scipy.signal import fftconvolve, hilbert, resample_poly
+    signal = np.asarray(signal, dtype=np.float64)
+    edge = int(0.02 * sr)
+    passes = beside_the_partials(sr)
+    level = np.abs(hilbert(signal))
+    over = resample_poly(fftconvolve(signal, passes, mode="same"), 4, 1)
+    over = np.abs(over[: 4 * len(signal)]).reshape(-1, 4).max(axis=1)
+    level, over = level[edge:-edge], over[edge:-edge]
+    loud = level > level.max() * 10.0 ** (-STEPS_DOWN_TO_DB / 20.0)
+    if not np.any(loud):
+        return float("inf"), 0.0
+    return float((over[loud] / level[loud]).max() / STEP_LEAVES), float(np.mean(loud))
+
+
+def judge_smooth(takes, name: str, what: str, copy: bool = False, moves_db: float = 1.0, beside_s: float | None = None,
+                 as_at_hz: float = 1046.5) -> dict:
+    """A control moves the level of a held sine of 1047 Hz, by `moves_db` at least: no bend sharper than the sine's own.
+
+    `beside_s` as in `swept_without_step`; the copy is held against its level at that moment anyway.
+    `as_at_hz`: the recording may step no higher than a sine of that pitch would allow.
+    """
+    sig, sr = takes[0]
+    # A tenth of a second at either end is left out.
+    if len(sig) < int(0.25 * sr):
+        return {"name": name, "objective_score": 0, "passed": False, "detail": f"{what}: {len(sig) / sr:.2f} s are too short to read, not measured"}
+    if copy:
+        step, share = step_in_copy(sig, sr)
+        if share <= 0.0:
+            return {"name": name, "objective_score": 0, "passed": False, "detail": f"{what}: nothing of the copy could be read, not measured"}
+        worst = 1.0 + step / SINE_BEND
+        read = f"the highest step of the level {20.0 * np.log10(1.0 + step):.2f} dB, read in {100 * share:.0f} % of the recording"
+    else:
+        swept = swept_without_step(sig, sr, beside_s=beside_s)
+        over = max(swept["worst"] - 1.0, 0.0)
+        worst = 1.0 + over * (1046.5 / as_at_hz) ** 2
+        read = (f"bend at most {swept['worst']:.2f} times what the sine itself does (at {swept['at_s']:.2f} s), "
+                f"a step of {20.0 * np.log10(1.0 + over * SINE_BEND):.3f} dB; {worst:.2f} times that of a sine at {as_at_hz:.0f} Hz")
+    # That the control moved anything at all: a dead one leaves no steps either.
+    level = envelope_of(sig, sr)[int(0.1 * sr): -int(0.1 * sr)]
+    swing_db = float(20.0 * np.log10(max(level.max(), 1e-9) / max(level.min(), 1e-9)))
+    score = step_score(worst) if swing_db >= moves_db else 0
+    return {"name": name, "objective_score": score, "passed": score >= 8,
+            "detail": f"{what}: level swings by {swing_db:.1f} dB, {read}"}
+
+
+# A jump between two samples of the engine reads less in the copy, whose
+# converters end at 20 kHz: 0.59 to 0.79 of it, by where the copy's samples
+# fall (from the measured response of the loop). Read between the samples
+# it is the 0.79 wherever they fall. What the sine itself moves stays.
+COPY_OF_A_JUMP = 0.79
+SINE_ALONE = 0.034
+
+
+def largest_jump_between(signal: np.ndarray, fine: int = 8) -> float:
+    """`largest_jump` over every stretch one sample long, wherever it begins."""
+    from scipy.signal import resample_poly
+    dense = resample_poly(np.asarray(signal, dtype=np.float64), fine, 1)
+    top = float(np.abs(dense).max())
+    return float(np.abs(dense[fine:] - dense[:-fine]).max() / top) if top > 0.0 else 0.0
+
+
+def judge_rapid(takes, copy: bool = False) -> dict:
+    """4-RapidRetrig: ten short notes begin and end without a jump."""
+    sig, _ = takes[0]
+    jump = largest_jump_between(sig) if copy else largest_jump(sig)
+    sounded = float(np.abs(sig).max()) > 1e-3
+    # A sine of 262 Hz moves by 3.4 % of its peak from one sample to the
+    # next, a fade of one millisecond adds 2.1 %. A note cut off or begun
+    # in mid-wave jumps by up to all of it.
+    ten, nine, eight = (SINE_ALONE + (limit - SINE_ALONE) * COPY_OF_A_JUMP if copy else limit for limit in (0.08, 0.12, 0.2))
+    score = 0 if not sounded else 10 if jump <= ten else 9 if jump <= nine else 8 if jump <= eight else 4
+    return {"name": "4-RapidRetrig", "objective_score": score, "passed": score >= 8,
+            "detail": f"ten notes of 30 ms with 1 ms attack and release: largest step between two samples "
+                      f"{100 * jump:.1f} % of the peak (a sine of this pitch alone: 3.4 %; 9 up to {100 * nine:.1f} %)"}
+
+
+SMOOTH = ("3-Smoothness", "LFO at 6 Hz on the cutoff under a 1047 Hz sine")
+RECORDINGS = {
+    "1-ADSR": ["env_adsr"],
+    "2-Retrigger": ["env_retrig_1", "env_retrig_2"],
+    "3-Smoothness": ["mod_zipper"],
+    "4-RapidRetrig": ["env_rapid_retrig"],
+    STEP_NAME: [STEP_RECORDING],
+    RANDOM_NAME: [RANDOM_RECORDING],
+}
+
+
+def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
+    """Every test on the loopback by the rule of the capture; the lower score stands."""
+    judge_copies(results, calibration, {name: (RECORDINGS[name], rule) for name, rule in {
+        "1-ADSR": judge_adsr,
+        "2-Retrigger": judge_retrigger,
+        "3-Smoothness": lambda takes: judge_smooth(takes, *SMOOTH, copy=True),
+        "4-RapidRetrig": lambda takes: judge_rapid(takes, copy=True),
+        STEP_NAME: lambda takes: judge_steps(*takes[0]),
+        RANDOM_NAME: lambda takes: judge_random(*takes[0]),
+    }.items()})
+
+
+def report(results: list[dict], judged: dict) -> None:
+    print(f"    {judged['detail']} {'PASS' if judged['passed'] else 'FAIL'}")
+    results.append(judged)
+
+
 def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]:
     """Run LFO/Envelope sub-tests."""
     fixture = adapter.fixture
@@ -401,42 +554,23 @@ def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict
         return box["got"]
 
     # ── 1: The envelope against what its controls describe ───────
-    _RECORDING_MAP.clear()
     print("\n  [1/6] Envelope against its controls...")
     setup_basic(SINE)
     sp(28, 1.0)  # filter_bypass: the level alone
-    attack, decay, sustain, release, held = 0.1, 0.2, 0.5, 0.3, 0.7
-    sp(fixture.get("env_attack", 40), attack)
-    sp(fixture.get("env_decay", 41), decay)
-    sp(fixture.get("env_sustain", 42), sustain)
-    sp(fixture.get("env_release", 43), release)
+    sp(fixture.get("env_attack", 40), ADSR["attack"])
+    sp(fixture.get("env_decay", 41), ADSR["decay"])
+    sp(fixture.get("env_sustain", 42), ADSR["sustain"])
+    sp(fixture.get("env_release", 43), ADSR["release"])
     time.sleep(0.05)
 
     def strike(started):
         time.sleep(max(0.0, started + 0.3 - time.time()))
         adapter.note_on(84, 100)
-        time.sleep(held)
+        time.sleep(ADSR_HELD_S)
         adapter.note_off(84)
 
     sig, sr = record_while("env_adsr", 1.9, strike)
-    shape = adsr_against_model(sig, sr, attack, decay, sustain, release, held)
-    times = adsr_times(sig, sr, shape["began_s"], shape["held_s"], sustain)
-    parts = []
-    scores = [adsr_score(shape["off"])]
-    for key, wanted, unit in (("attack_s", attack, "s"), ("decay_s", decay, "s"), ("sustain", sustain, ""), ("release_s", release, "s")):
-        found = times.get(key, float("nan"))
-        part = time_score(found, wanted) if np.isfinite(found) else 0
-        scores.append(part)
-        parts.append(f"{key.replace('_s', '')} {found:.4g}{unit} (set {wanted:g}{unit}) {part}")
-    score = min(scores)
-    passed = score >= 8
-    print("    " + "; ".join(parts))
-    print(f"    off the envelope of its controls by {100 * shape['off']:.1f} % of the peak at most "
-          f"(held for {shape['held_s']:.3f} s, begun {shape['began_s']:.2f} s into the recording; struck at 0.30) "
-          f"{'PASS' if passed else 'FAIL'}")
-    results.append({"name": "1-ADSR", "objective_score": score, "passed": passed,
-                     "detail": f"attack {attack} s, decay {decay} s, sustain {sustain}, release {release} s: off the envelope "
-                               f"they describe by {100 * shape['off']:.1f} % of the peak at most; " + "; ".join(parts)})
+    report(results, judge_adsr([(sig, sr)]))
     sp(28, 0.0)
 
     # ── 2: Retrigger: the envelope starts again ─────────────────
@@ -460,15 +594,12 @@ def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict
         time.sleep(0.6)
         adapter.note_off(60)
 
-    shapes = []
+    takes = []
     for name in ("env_retrig_1", "env_retrig_2"):
         sig, sr = record_while(name, 0.9, struck)
-        shapes.append(retrigger_shape(sig, sr))
+        takes.append((sig, sr))
         time.sleep(0.2)
-    ok, detail = retrigger_judged(shapes)
-    print(f"    {detail} {'PASS' if ok else 'FAIL'}")
-    results.append({"name": "2-Retrigger", "objective_score": 10 if ok else 3, "passed": ok,
-                     "detail": detail})
+    report(results, judge_retrigger(takes))
     # What the cases after it start from, as before this case changed: the
     # filter in the path again (left bypassed, the LFO on the cutoff moved
     # nothing in 3 and 5), the decay and release of case 1, sustain 1.0.
@@ -486,22 +617,12 @@ def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict
     sp(51, 6.0)  # lfo_rate, Hz
     sp(52, 1.0)  # lfo_depth: with no slot in the matrix the LFO moves the cutoff
     time.sleep(0.05)
-    adapter.note_on(84, 100)  # 1047 Hz: the cutoff swings across it
+    adapter.note_on(HELD_NOTE, 100)  # 1047 Hz: the cutoff swings across it
     time.sleep(0.5)
     sig, sr = record_and_load(ws_send, "mod_zipper", 2.5)
     adapter.note_off(84)
     sp(52, 0.0)
-    swept = swept_without_step(sig, sr)
-    # That the LFO moved anything at all: the level of the sine goes up and down with the cutoff.
-    level = envelope_of(sig, sr)[int(0.1 * sr): -int(0.1 * sr)]
-    swing_db = float(20.0 * np.log10(level.max() / max(level.min(), 1e-9)))
-    score = step_score(swept["worst"]) if swing_db >= 1.0 else 0
-    ok = score >= 8
-    print(f"    the level swings by {swing_db:.1f} dB; bend against the level at that moment at most "
-          f"{swept['worst']:.2f} times what the sine itself does {'PASS' if ok else 'FAIL'}")
-    results.append({"name": "3-Smoothness", "objective_score": score, "passed": ok,
-                     "detail": f"LFO at 6 Hz on the cutoff under a 1047 Hz sine: level swings by {swing_db:.1f} dB, bend "
-                               f"at most {swept['worst']:.2f} times what the sine itself does"})
+    report(results, judge_smooth([(sig, sr)], *SMOOTH))
 
     # ── 4: Notes struck in quick succession begin and end without a jump ──
     print("\n  [4/6] Rapid retrigger...")
@@ -520,21 +641,10 @@ def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict
             time.sleep(0.03)
 
     sig, sr = record_while("env_rapid_retrig", 1.5, strike_fast)
-    jump = largest_jump(sig)
-    sounded = float(np.abs(sig).max()) > 1e-3
-    # A sine of 262 Hz moves by 3.4 % of its peak from one sample to the
-    # next, a fade of one millisecond adds 2.1 %. A note cut off or begun
-    # in mid-wave jumps by up to all of it.
-    score = 0 if not sounded else 10 if jump <= 0.08 else 9 if jump <= 0.12 else 8 if jump <= 0.2 else 4
-    ok = score >= 8
-    print(f"    largest step from one sample to the next: {100 * jump:.1f} % of the peak {'PASS' if ok else 'FAIL'}")
-    results.append({"name": "4-RapidRetrig", "objective_score": score, "passed": ok,
-                     "detail": f"ten notes of 30 ms with 1 ms attack and release: largest step between two samples "
-                               f"{100 * jump:.1f} % of the peak (a sine of this pitch alone: 3.4 %)"})
+    report(results, judge_rapid([(sig, sr)]))
 
     # ── 5: A step LFO on the cutoff sounds in its steps (#527) ──
     print(f"\n  [5/6] Step LFO on the cutoff, {len(STEP_LEVELS)} steps...")
-    _RECORDING_MAP[STEP_NAME] = [STEP_RECORDING]
     setup_basic(SAW)
     sp(fixture.get("env_attack", 40), 0.01)
     sp(fixture.get("env_sustain", 42), 1.0)
@@ -557,13 +667,10 @@ def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict
     adapter.note_off(STEP_NOTE)
     sp(52, 0.0)
     sp(50, 0)
-    result = judge_steps(sig, sr, skip_s=0.0)
-    print(f"    {result['detail']} {'PASS' if result['passed'] else 'FAIL'}")
-    results.append(result)
+    report(results, judge_steps(sig, sr, skip_s=0.0))
 
     # ── 6: The smooth random wave goes from value to value ──────
     print(f"\n  [6/6] Smooth random LFO on the cutoff, {RANDOM_RATE_HZ} values a second...")
-    _RECORDING_MAP[RANDOM_NAME] = [RANDOM_RECORDING]
     sp(50, RANDOM_WAVE)
     sp(51, RANDOM_RATE_HZ)
     sp(52, 1.0)
@@ -576,9 +683,7 @@ def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict
     adapter.note_off(STEP_NOTE)
     sp(52, 0.0)
     sp(50, 0)
-    result = judge_random(sig, sr)
-    print(f"    {result['detail']} {'PASS' if result['passed'] else 'FAIL'}")
-    results.append(result)
+    report(results, judge_random(sig, sr))
 
     total = sum(r["objective_score"] for r in results)
     max_s = len(results) * 10

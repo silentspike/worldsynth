@@ -83,8 +83,10 @@ def test_every_test_of_lfo_env_says_what_it_is_judged_on():
     from audio_ears.__main__ import _judged_on
     from audio_ears.suites import lfo_env
     source = Path(lfo_env.__file__).read_text()
-    tests = set(re.findall(r'"name": "([^"]+)"', source)) | {lfo_env.STEP_NAME}
+    tests = set(re.findall(r'"name": "([^"]+)"', source)) | {lfo_env.STEP_NAME, lfo_env.RANDOM_NAME, lfo_env.SMOOTH[0]}
     judged = _judged_on(lfo_env)
     assert set(judged) == tests
-    assert all(f'"{name}"' in source.split("def run_lfo_env_suite")[1] or name == lfo_env.STEP_RECORDING
+    # And no result is reported that is not one of them.
+    assert source.split("def run_lfo_env_suite")[1].count("report(results, ") == len(tests)
+    assert all(f'"{name}"' in source.split("def run_lfo_env_suite")[1] or name in (lfo_env.STEP_RECORDING, lfo_env.RANDOM_RECORDING)
                for names in judged.values() for name in names)
