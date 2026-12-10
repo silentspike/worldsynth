@@ -522,8 +522,11 @@ const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modu
 /// cutoff moves the vowel as a whole.
 /// "effects" anew for WP-451: another shaper of the distortion comes in as a
 /// stage of its own over the one before, not with the wet signal taken out.
+/// The filters anew: the SVF goes into its morph and its drive over the
+/// first hundredth of their value instead of at once, and the run turns both
+/// under the note. With the old threshold it is what it was.
 const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
-    0x892f77d4cf167e92, 0x477ce0d1b336e727, 0xd50e8f9f75870cfc,                               0xcee6a1557cbb3144,
+    0x7addc4fca068d96f, 0x477ce0d1b336e727, 0xd50e8f9f75870cfc,                               0xcee6a1557cbb3144,
     0x32bab89cd7401ce5, 0x091ba82329392596, voices_reference_hash(voice.MAX_VOICES) orelse 0, 0x09c70db7a0d59a7a,
 };
 
