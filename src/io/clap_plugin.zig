@@ -10,6 +10,7 @@ const microtuning = @import("../engine/microtuning.zig");
 const Engine = @import("../engine/engine.zig").Engine;
 const clap_ports = @import("clap_ports.zig");
 const clap_params = @import("clap_params.zig");
+const clap_note_end = @import("clap_note_end.zig");
 const clap_process = @import("clap_process.zig");
 const clap_state = @import("clap_state.zig");
 const clap_latency = @import("clap_latency.zig");
@@ -191,6 +192,8 @@ pub const SynthPlugin = struct {
     /// What the host knows of each parameter, to report what changed beside
     /// it (#524). Begun anew with each activation.
     host_view: clap_params.HostView = .{},
+    /// The host's notes until it has been told that they are over.
+    note_ends: clap_note_end.NoteEnds = .{},
     latency_samples: u32 = 0,
     gui: ?*anyopaque = null,
     /// What the plugin's window and the audio thread hand each other (#524).
@@ -268,6 +271,7 @@ fn plugin_activate(plugin: *const clap_plugin_t, sample_rate: f64, _: u32, _: u3
     engine.tuning.store.set(&synth.tuning_backup);
     synth.engine = engine;
     synth.host_view.primed = false;
+    synth.note_ends.forget();
     // Worker mit leerem Notifier starten — CLAP hat keine eingebettete UI im
     // Worker-Kontext. UI-Push-Events laufen ueber CLAP-Host-Param-Change-Events
     // (Follow-up, nicht WP-193-Scope).
@@ -327,6 +331,7 @@ pub const plugin_reset_for_test = plugin_reset;
 fn plugin_reset(plugin: *const clap_plugin_t) callconv(.c) void {
     const synth = get_synth(plugin) orelse return;
     if (synth.engine) |engine| engine.reset_processing();
+    synth.note_ends.forget();
 }
 
 fn plugin_get_extension(_: *const clap_plugin_t, id: [*:0]const u8) callconv(.c) ?*const anyopaque {
