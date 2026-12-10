@@ -13,9 +13,32 @@ pub inline fn step(comptime T: type, x: T, x_before: *T, y_before: *T, keep: T) 
     return y;
 }
 
+/// What the blocker of a voice that is one signal, weighed and panned after
+/// it, has to go on from when the voice goes left and right, weighed before
+/// it: `gains` the two weights. Left as it was, what the weights take away
+/// was still in it and came out as a step, at a low level many times as loud
+/// as the voice.
+pub fn divided(one: f32, gains: [2]f32) [2]f32 {
+    return .{ one * gains[0], one * gains[1] };
+}
+
+/// The way back: the one signal that lies nearest to the two. Without a
+/// weight there is nothing to go on from.
+pub fn joined(two: [2]f32, gains: [2]f32) f32 {
+    const power = gains[0] * gains[0] + gains[1] * gains[1];
+    return if (power > 1e-12) (two[0] * gains[0] + two[1] * gains[1]) / power else 0.0;
+}
+
 /// `keep` for a corner of `hz` at `sample_rate`, as the engine works it out.
 pub inline fn keep_for(hz: f32, sample_rate: f32) f32 {
     return 1.0 - (2.0 * std.math.pi * hz / sample_rate);
+}
+
+test "dc_block: one signal divided over two sides and joined again is what it was" {
+    for ([_][2]f32{ .{ 0.7, 0.7 }, .{ 0.05, 0.001 }, .{ 0.0, 1.0 } }) |gains| {
+        try std.testing.expectApproxEqRel(@as(f32, -0.8), joined(divided(-0.8, gains), gains), 1e-6);
+    }
+    try std.testing.expectEqual(@as(f32, 0.0), joined(.{ 0.3, 0.3 }, .{ 0.0, 0.0 }));
 }
 
 test "dc_block: a constant goes, a tone stays" {
