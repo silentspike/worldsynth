@@ -299,6 +299,31 @@ def _unison_of(spec) -> dict:
                              float(extra.get("osc1_uni_spread", 0.0)), int(extra.get("osc1_uni_curve", 1)))}
 
 
+def _mix_of(spec) -> tuple[list[dict], float]:
+    """The oscillators a take of O12 plays, and the gain of its velocity and its master."""
+    from .osc_test_registry import WAVE_SAW, WAVE_SQUARE, WAVE_TRIANGLE
+    waves = {WAVE_SAW: "saw", WAVE_SQUARE: "square", WAVE_TRIANGLE: "triangle"}
+    extra = spec.extra_setup or {}
+    from ..analyzers.mix_parts import start_phase
+    first = start_phase(spec.note, 1)
+    parts = [dict(name="osc1", wave=waves[spec.setup["osc"]], ratio=1.0, level=1.0, start=first)]
+    for n in (2, 3):
+        if extra.get(f"osc{n}_level"):
+            parts.append(dict(name=f"osc{n}", wave=waves[extra[f"osc{n}_waveform"]], level=extra[f"osc{n}_level"],
+                              ratio=2.0 ** (extra.get(f"osc{n}_detune", 0.0) / 1200.0), start=start_phase(spec.note, n)))
+    if extra.get("sub_level"):
+        # The sub leaves in step with oscillator 1, an octave down.
+        parts.append(dict(name="sub", wave="sine", ratio=0.5, level=extra["sub_level"], start=first / 2.0))
+    # Every take of the suite strikes 100 of 127 (rec) at a master of 0.8 (_apply_setup).
+    return parts, 100.0 / 127.0 * extra.get("master_volume", 0.8)
+
+
+def _unison_cents(count: int, detune: float) -> tuple[float, ...]:
+    """The voices of a unison of `count` in cents, on the suite's curve (exponential, src/dsp/unison.zig)."""
+    from ..analyzers.unison_voices import voices
+    return tuple(v["cents"] for v in voices(count, detune, 0.0, 1))
+
+
 def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     """Build analyzer context dict for a recording based on its group."""
     from .osc_test_registry import RECORDINGS
@@ -350,13 +375,8 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         xmod = extra.get("osc2_xmod_mode", 0)
         ctx["mod_type"] = {0: "none", 1: "PM", 2: "RM", 3: "AM"}.get(xmod, "none")
     elif group == "O12-MultiOsc":
-        # A healthy single saw already shows ~12-13dB bass↔treble spread over
-        # these coarse bands. Sub-inclusive mixes need more headroom than the
-        # old flat 12dB target, otherwise valid mixes are scored down by design.
-        if rec_name in {"osc_mix_sub", "osc_mix_all"}:
-            ctx["band_spread_target_db"] = 19.0
-        else:
-            ctx["band_spread_target_db"] = 13.5
+        ctx["mix_hz"] = _note_to_freq(spec.note)
+        ctx["mix"], ctx["mix_gain"] = _mix_of(spec)
     elif group == "O13-Warp":
         # Load bypass recording as reference for spectral diff comparison
         ctx["warp_variant"] = rec_name.removeprefix("osc_warp_")
@@ -456,6 +476,11 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         # Dense chord/unison patches need a slightly later sustain window so
         # the balance metric measures the settled spectrum, not the attack bloom.
         ctx["steady_skip_pct"] = 0.4
+        if isinstance(spec.note, (list, tuple)):
+            extra = spec.extra_setup or {}
+            ctx["chord"] = list(spec.note)
+            ctx["held_s"] = spec.dur
+            ctx["voice_cents"] = _unison_cents(int(extra.get("osc1_uni_count", 1)), float(extra.get("osc1_uni_detune", 0.0)))
     elif group == "O29-MotionPWM":
         ctx["ignore_onset_only"] = True
         ctx["allow_periodic_spikes"] = True
@@ -852,7 +877,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         elif sp.group == "O23-EngineSwitch":
             rec_engine_switch(sp)
         else:
-            rec(sp.name, note=sp.note, dur=sp.dur, sync_note_on=(sp.group == "O19-Phase"))
+            rec(sp.name, note=sp.note, dur=sp.dur, sync_note_on=(sp.group in ("O12-MultiOsc", "O19-Phase")))
 
     prev_group = [None]
 
@@ -1095,6 +1120,14 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             ctx = _build_context(rn)
             # An analyzer with a limit for each path takes the loop's here.
             ctx["path"] = "ur22"
+            if "chord" in ctx:
+                # The levels of the notes without the response of the loop.
+                ctx["engine_signal"], _ = _load(rn)
+            if "mix" in ctx:
+                # What the loop makes of a lone saw, against the engine's.
+                alone = load_ur22_segment("osc_mix_1osc", SAMPLE_RATE, calibration)
+                if alone is not None:
+                    ctx["loop_saw"] = ((alone[0] * gain_l + alone[1] * gain_r) * 0.5, _load("osc_mix_1osc")[0])
             ur22_reference = _reference_of(rn, group)
             if ur22_reference is not None:
                 ref_seg = load_ur22_segment(ur22_reference, SAMPLE_RATE, calibration)

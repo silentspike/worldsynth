@@ -1178,6 +1178,44 @@ class OscMultiOscAnalyzer(BaseAnalyzer):
         return 9 if metrics.get("band_balance_ok") else 8 if metrics.get("band_spread_db", 99) < 18 else 5
 
 
+class OscMixAnalyzer(BaseAnalyzer):
+    """Every oscillator of a mix on its own, against the level and the series the mixer's law gives it.
+
+    The spread of three bands that stood here gave 9 points to most mixes with an oscillator missing."""
+
+    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        from ..analyzers.mix_parts import read
+        metrics = read(signal, sr, ctx["mix_hz"], ctx["mix"], ctx["mix_gain"], ctx.get("loop_saw"))
+        return {**metrics, "detail": metrics["parts_detail"]}
+
+    def score(self, metrics: dict) -> int:
+        from ..analyzers.mix_parts import TOP_DB
+        if not metrics["parts_ok"]:
+            return 3
+        return 10 if metrics["parts_off_db"] <= TOP_DB else 9
+
+
+class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
+    """Chords by their notes, each as loud as the others, and by their balance.
+
+    The balance alone gave 8 or 9 points to a chord with any one of its notes missing."""
+
+    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        metrics = super().analyze(signal, sr, **ctx)
+        if "chord" in ctx:
+            from ..analyzers.chord_notes import read
+            metrics.update(read(signal, sr, ctx["chord"], ctx["held_s"], ctx["voice_cents"], ctx.get("engine_signal")))
+            metrics["detail"] = f"{metrics['notes_detail']}; {metrics['detail']}"
+        return metrics
+
+    def score(self, metrics: dict) -> int:
+        if not metrics.get("notes_ok", True):
+            return 3
+        from ..analyzers.chord_notes import LEVEL_TOP_DB
+        score = super().score(metrics)
+        return 10 if score == 9 and metrics.get("notes_off_db", 99.0) <= LEVEL_TOP_DB else score
+
+
 class OscDriftAnalyzer(BaseAnalyzer):
     """Analyze analog drift quality: controlled range and rate."""
 
@@ -2110,7 +2148,7 @@ OSC_ATOMIC_ANALYZERS = {
     # Phase 1 Features (O10-O13)
     "O10-HardSync": OscSyncAnalyzer(),
     "O11-CrossMod": OscCrossModAnalyzer(),
-    "O12-MultiOsc": OscMultiOscAnalyzer(),
+    "O12-MultiOsc": OscMixAnalyzer(),
     "O13-Warp": OscWarpAnalyzer(),
     # Phase 3 Unison (O14)
     "O14-Unison": OscUnisonAnalyzer(),
@@ -2127,7 +2165,7 @@ OSC_ATOMIC_ANALYZERS = {
     "O20-Stereo": OscStereoAnalyzer(),
     "O21-Perf": OscPerfAnalyzer(),
     # Phase 7 Robustheit (O22-O28)
-    "O22-ChordPoly": OscMultiOscAnalyzer(),
+    "O22-ChordPoly": OscChordPolyAnalyzer(),
     "O23-EngineSwitch": OscEngineSwitchAnalyzer(),
     "O24-MPECombo": OscMPEAnalyzer(),
     "O25-DCTrap": OscDCTrapAnalyzer(),
