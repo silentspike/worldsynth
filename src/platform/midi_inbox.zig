@@ -43,10 +43,17 @@ pub fn BoundedQueue(comptime T: type, comptime size: u32) type {
 
         /// From any thread. False (and counted) when the queue is full.
         pub fn push(self: *Self, item: T) bool {
-            var pos = self.write_pos.load(.monotonic);
+            const pos = self.claim(self.write_pos.load(.monotonic)) orelse return false;
+            self.hand_over(pos, item);
+            return true;
+        }
+
+        /// The position that is now this writer's alone, beginning from the
+        /// one it last saw; null (and counted) when the queue is full.
+        inline fn claim(self: *Self, seen_at: u32) ?u32 {
+            var pos = seen_at;
             while (true) {
-                const slot = &self.slots[pos & (size - 1)];
-                const sequence = slot.sequence.load(.acquire);
+                const sequence = self.slots[pos & (size - 1)].sequence.load(.acquire);
                 const ahead: i32 = @bitCast(sequence -% pos);
                 if (ahead == 0) {
                     // Free for this position: claim it.
@@ -54,18 +61,23 @@ pub fn BoundedQueue(comptime T: type, comptime size: u32) type {
                         pos = seen;
                         continue;
                     }
-                    slot.item = item;
-                    slot.sequence.store(pos +% 1, .release);
-                    return true;
+                    return pos;
                 } else if (ahead < 0) {
                     // The slot still holds a message a lap behind: full.
                     _ = self.dropped.fetchAdd(1, .monotonic);
-                    return false;
+                    return null;
                 } else {
                     // Another writer took it: on to where the position is now.
                     pos = self.write_pos.load(.monotonic);
                 }
             }
+        }
+
+        /// The item into the slot claimed, and the slot to the reader.
+        inline fn hand_over(self: *Self, pos: u32, item: T) void {
+            const slot = &self.slots[pos & (size - 1)];
+            slot.item = item;
+            slot.sequence.store(pos +% 1, .release);
         }
 
         /// The one reader only: whether an item waits. A read that writes, in
@@ -103,6 +115,32 @@ test "midi inbox: one writer, in order; full, the new message is dropped and cou
         try std.testing.expect(inbox.push(.{ 0xB0, @intCast(i % 128), 1 }));
         try std.testing.expectEqual([3]u8{ 0xB0, @intCast(i % 128), 1 }, inbox.pop().?);
     }
+}
+
+test "midi inbox: a writer overtaken between looking and claiming gets a place of its own" {
+    // The race of the old ring, laid out step by step: two writers see the
+    // same position, the second claims before the first does and has not
+    // written yet. With threads it takes both within a few nanoseconds; on a
+    // loaded machine the test below passed a queue that had it.
+    var inbox: MidiInbox(4) = .{};
+    const seen = inbox.write_pos.load(.monotonic);
+    const second = inbox.claim(seen).?;
+    const first = inbox.claim(seen).?;
+    try std.testing.expect(first != second);
+    // The reader waits for the earlier place, then takes both in order.
+    inbox.hand_over(first, .{ 0x80, 60, 0 });
+    try std.testing.expectEqual(@as(?[3]u8, null), inbox.pop());
+    inbox.hand_over(second, .{ 0x90, 64, 100 });
+    try std.testing.expectEqual([3]u8{ 0x90, 64, 100 }, inbox.pop().?);
+    try std.testing.expectEqual([3]u8{ 0x80, 60, 0 }, inbox.pop().?);
+    try std.testing.expectEqual(@as(?[3]u8, null), inbox.pop());
+    // So with a position a lap old, and in a queue that is full.
+    for (0..4) |i| try std.testing.expect(inbox.push(.{ 0xB0, @intCast(i), 1 }));
+    try std.testing.expectEqual(@as(?u32, null), inbox.claim(inbox.write_pos.load(.monotonic)));
+    try std.testing.expectEqual(@as(u32, 1), inbox.dropped.load(.monotonic));
+    for (0..4) |i| try std.testing.expectEqual([3]u8{ 0xB0, @intCast(i), 1 }, inbox.pop().?);
+    const stale = inbox.claim(seen).?;
+    try std.testing.expectEqual(@as(u32, 6), stale);
 }
 
 test "midi inbox: four writers at once lose nothing and keep each writer's order (#533)" {
