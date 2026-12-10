@@ -21,6 +21,8 @@ const create_test_engine = test_support.create_test_engine;
 const destroy_test_engine = test_support.destroy_test_engine;
 const generate_blocks = test_support.generate_blocks;
 const render_test_note = test_support.render_test_note;
+const render_bus = test_support.render_bus;
+const rms_of = test_support.rms_of;
 const rms_db = test_support.rms_db;
 const signal_diff_rms = test_support.signal_diff_rms;
 
@@ -1311,4 +1313,107 @@ test "filter: the formant filter's vowel follows the morph and the matrix's morp
     try std.testing.expect(h7 / h4 > 2.0 * (a7 / a4));
     // Sharper, A stays A.
     try std.testing.expect(s6 > 4.0 * s2);
+}
+
+const Tracked = struct { kind: usize, cutoff: f64, keytrack: f64, note: u8, envelope: bool };
+
+/// The first blocks of a saw through a filter, its controls at rest before.
+fn tracked_take(how: Tracked, out: []f32) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_type, @floatFromInt(how.kind));
+    eng.param_state.set_param(.filter_cutoff, how.cutoff);
+    eng.param_state.set_param(.filter_resonance, 0.3);
+    eng.param_state.set_param(.filter_keytrack, how.keytrack);
+    // With its envelope the voice has a filter of its own (voice_mod.zig).
+    if (how.envelope) eng.param_state.set_param(.fenv_amount, 0.1);
+    var silence: [2][BLOCK_SIZE]f32 = undefined;
+    for (0..200) |_| eng.process(&silence[0], &silence[1], BLOCK_SIZE);
+    eng.handle_midi_event(&[_]u8{ 0x90, how.note, 100 });
+    for (0..out.len / BLOCK_SIZE) |block| render_bus(eng, out[block * BLOCK_SIZE ..][0..BLOCK_SIZE], &silence[1]);
+}
+
+/// How far `b` is from `a`, of `a`.
+fn off_by(a: []const f32, b: []const f32) f64 {
+    var sound: f64 = 0.0;
+    var apart: f64 = 0.0;
+    for (a, b) |x, y| {
+        sound += @as(f64, x) * x;
+        apart += (@as(f64, x) - y) * (@as(f64, x) - y);
+    }
+    return @sqrt(apart / sound);
+}
+
+test "filter: the key tracking moves the cutoff k octaves an octave of the keys, in every filter" {
+    // A key with tracking sounds as the same key without, the cutoff set so
+    // many octaves away: nearer to it than that cutoff 3 cents off does.
+    // From 700 Hz the cutoffs are 87 Hz to 11.2 kHz: none is held at an end,
+    // not the comb's either, whose loop is 3 samples at least (14.7 kHz),
+    // and C8 is heard through the steepest of them.
+    var largest: f64 = 0.0;
+    var least: f64 = 1.0;
+    var held = true;
+    for (0..8) |kind| for ([_]bool{ false, true }) |envelope| for ([_]f64{ 0.25, 0.5, 0.75, 1.0 }) |k| {
+        // C1 to C8; the voice's own filter at two of them.
+        const notes: []const u8 = if (envelope) &.{ 36, 96 } else &.{ 24, 36, 48, 60, 72, 84, 96, 108 };
+        for (notes) |note| {
+            const octaves = k * (@as(f64, @floatFromInt(note)) - 60.0) / 12.0;
+            const want = 700.0 * std.math.exp2(octaves);
+            var tracked: [10 * BLOCK_SIZE]f32 = undefined;
+            var set: [10 * BLOCK_SIZE]f32 = undefined;
+            var beside: [10 * BLOCK_SIZE]f32 = undefined;
+            try tracked_take(.{ .kind = kind, .cutoff = 700.0, .keytrack = k, .note = note, .envelope = envelope }, &tracked);
+            try tracked_take(.{ .kind = kind, .cutoff = want, .keytrack = 0.0, .note = note, .envelope = envelope }, &set);
+            try tracked_take(.{ .kind = kind, .cutoff = want * std.math.exp2(3.0 / 1200.0), .keytrack = 0.0, .note = note, .envelope = envelope }, &beside);
+            const off = off_by(&set, &tracked);
+            const three_cents = off_by(&set, &beside);
+            largest = @max(largest, off / three_cents);
+            least = @min(least, three_cents);
+            // 3 cents are heard by the measure: over what single precision
+            // leaves of a sound (1e-5, 100 dB down), which is there itself.
+            const sounds = rms_of(&tracked) > 0.001 and rms_of(&set) > 0.001;
+            if (!(sounds and three_cents > 1e-5 and off < three_cents)) {
+                held = false;
+                std.debug.print("\n  filter {d}, envelope {}, tracking {d}, key {d}: {d:.6} off, 3 cents are {d:.6}\n", .{ kind, envelope, k, note, off, three_cents });
+            }
+        }
+    };
+    std.debug.print("\n  key tracking: at most {d:.3} of what 3 cents make, and those at least {d:.6} of the sound\n", .{ largest, least });
+    try std.testing.expect(held);
+}
+
+test "filter: the key tracking starts without a step, in every filter" {
+    // Below 0.01 it counted as none, and started there at once. The knob a hair to either side of that place and of its rest
+    // gives the same sound; 90 dB is what two ways of one calculation are
+    // held to. Four octaves of C8 times the knob's hair of 1e-7 are 3e-7 of
+    // the cutoff, 130 dB down.
+    const hair = 1e-7;
+    var last: f64 = 0.0;
+    for (0..8) |kind| {
+        for ([_][2]f64{ .{ 0.0, hair }, .{ 0.01, 0.01 + hair } }) |pair| {
+            var out: [2][40 * BLOCK_SIZE]f32 = undefined;
+            for (&out, pair) |*take, amount| {
+                const eng = try create_test_engine();
+                defer destroy_test_engine(eng);
+                eng.param_state.set_param(.filter_type, @floatFromInt(kind));
+                eng.param_state.set_param(.filter_cutoff, 3000.0);
+                eng.param_state.set_param(.filter_resonance, 0.3);
+                eng.param_state.set_param(.filter_keytrack, amount);
+                var r: [BLOCK_SIZE]f32 = undefined;
+                eng.handle_midi_event(&[_]u8{ 0x90, 108, 100 });
+                for (0..40) |block| render_bus(eng, take[block * BLOCK_SIZE ..][0..BLOCK_SIZE], &r);
+            }
+            var apart: f64 = 0.0;
+            var loudest: f64 = 0.0;
+            for (out[0], out[1]) |a, b| {
+                apart = @max(apart, @abs(@as(f64, a) - b));
+                loudest = @max(loudest, @abs(@as(f64, a)));
+            }
+            const db = 20.0 * std.math.log10(apart / loudest + 1e-20);
+            std.debug.print("\n  filter {d}, key tracking {d} and a hair: {d:.1} dB apart, peak {d:.4}\n", .{ kind, pair[0], db, loudest });
+            try std.testing.expect(loudest > 0.001);
+            last = @max(last, db + 200.0);
+        }
+    }
+    try std.testing.expect(last - 200.0 < -90.0);
 }

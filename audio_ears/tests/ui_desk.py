@@ -3,6 +3,24 @@ import json
 import time
 
 
+class Ran:
+    """The machine as it runs when nothing disturbs it; `spoils`: recording times (the how many-th) it did not run in;
+    `at_fault`: it is why a window on it was late."""
+
+    def __init__(self, spoils=lambda nth: False, at_fault=True):
+        self.spoils, self.asked, self.at_fault = spoils, 0, at_fault
+
+    def start(self):
+        pass
+
+    def verdict(self, start, end):
+        self.asked += 1
+        return "the machine stood still for 1.00 s" if self.spoils(self.asked) else None
+
+    def excuses(self, begin, end):
+        return self.at_fault
+
+
 class Desk:
     """`controls`: testid → {"param", "kind", and for a knob "min", "max", "step"}.
 
@@ -26,6 +44,8 @@ class Desk:
         self._event_log: list[tuple] = []
         self.told: dict[int, list[tuple[float, float]]] = {}  # what the engine tells the others, with its time
         self.alive = True
+        self.machine = Ran()
+        self.gaps: list[tuple[float, float]] = []  # when the page stood still, time.time()
         self.tab = "tab-lfo-lfo"  # controls with a "tab" are in the page while that one is open
         self.late_s = 0.0  # how much later than sent the engine hears of it
         self.cells: dict[str, tuple[int, int]] = {}  # the matrix: test id → (source, destination) the cell is wired to
@@ -165,6 +185,12 @@ class Desk:
                     states[testid]["unit"] = control["unit"]
             states[testid]["disabled"] = bool(control.get("disabled"))
         return states
+
+    def page_gaps(self) -> list[tuple[float, float]]:
+        return list(self.gaps)
+
+    def page_clock(self, at: float) -> float:
+        return at + 1000.0  # its machine is that much ahead
 
     def run_batch(self, commands, timeout=20.0) -> dict:
         self.batches.append([dict(command) for command in commands])
