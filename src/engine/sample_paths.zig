@@ -65,19 +65,13 @@ pub const PathStore = struct {
         const p = &self.paths[layer][osc];
         const new = if (path) |t| (if (t.len > PATH_MAX) "" else t) else "";
         const known: Info = if (new.len == 0) .{} else info;
-        if (std.mem.eql(u8, p.text(), new) and std.meta.eql(self.infos[layer][osc], known)) return;
+        // A file loaded again counts: it may hold something else by now.
+        const was_empty = p.len == 0 and new.len == 0;
+        if (was_empty or (known.missing and self.infos[layer][osc].missing and std.mem.eql(u8, p.text(), new))) return;
         @memcpy(p.bytes[0..new.len], new);
         p.len = new.len;
         self.infos[layer][osc] = known;
         _ = self.version.fetchAdd(1, .release);
-    }
-
-    /// The file at `path` could not be read: named as missing, unless
-    /// another was loaded meanwhile.
-    pub fn miss(self: *PathStore, layer: usize, osc: usize, path: []const u8) void {
-        self.loading.lock();
-        defer self.loading.unlock();
-        if (self.path_of(layer, osc).len == 0) self.set(layer, osc, path, .{ .missing = true });
     }
 
     pub fn write_section(self: *PathStore, out: []u8) usize {
@@ -168,12 +162,12 @@ test "sample paths: what is written comes back, the empty ones stay empty, an ol
     store.set(3, 2, "/b/drum loop.wav", .{ .missing = true }); // a missing one is saved as the others
     store.set(1, 1, "/c/gone.wav", .{});
     store.set(1, 1, null, .{});
-    // The same once more is no change; another length of the same file is one.
+    // None or missing once more is no change; a file loaded again is one.
     const version = store.version.load(.acquire);
-    store.set(0, 0, "/a/piano.wav", .{ .frames = 10, .rate = 48_000 });
+    store.set(3, 2, "/b/drum loop.wav", .{ .missing = true });
     store.set(1, 1, null, .{ .frames = 3 });
     try testing.expectEqual(version, store.version.load(.acquire));
-    store.set(0, 0, "/a/piano.wav", .{ .frames = 12, .rate = 48_000 });
+    store.set(0, 0, "/a/piano.wav", .{ .frames = 10, .rate = 48_000 });
     try testing.expectEqual(version + 1, store.version.load(.acquire));
     var buf: [SECTION_MAX]u8 = undefined;
     const n = store.write_section(&buf);
