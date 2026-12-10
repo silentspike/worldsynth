@@ -1,4 +1,5 @@
 const std = @import("std");
+const dc_block_mod = @import("../utilities/dc_block.zig");
 const builtin = @import("builtin");
 
 // ── Weltklasse FDN Reverb (WP-042 Upgrade) ──────────────────────────
@@ -546,10 +547,7 @@ pub const FdnReverb = struct {
     /// (a fixed 0.995: 38 Hz at 48 kHz, 76 at 96), every pass, and cut the
     /// bass's decay short (#531).
     inline fn dc_block(self: *Self, input: f32) f32 {
-        const output = input - self.dc_prev_in + self.dc_r * self.dc_prev_out;
-        self.dc_prev_in = input;
-        self.dc_prev_out = output;
-        return output;
+        return dc_block_mod.step(f32, input, &self.dc_prev_in, &self.dc_prev_out, self.dc_r);
     }
 
     /// The damping's shelf in the feedback path (aim_absorption), in the

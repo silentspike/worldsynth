@@ -488,8 +488,8 @@ test "fx mix: set while nothing sounds, the first note has the effect from its f
                 try std.testing.expectEqual(@as(f64, 1.0), eng.part_at(0).fx_distortion.amount.now);
                 try std.testing.expectEqual(@as(f64, 1.0), eng.part_at(0).fx_distortion.through.now);
             },
-            .fx_delay_mix => try std.testing.expectEqual(@as(f32, 1.0), eng.part_at(0).dly_glide.now),
-            else => try std.testing.expectEqual(@as(f32, 1.0), eng.part_at(0).rev_glide.now),
+            .fx_delay_mix => try std.testing.expectEqual(@as(f32, 1.0), eng.part_at(0).dly_glide.now()),
+            else => try std.testing.expectEqual(@as(f32, 1.0), eng.part_at(0).rev_glide.now()),
         }
         try std.testing.expectEqual(@as(f64, 1.0), eng.part_at(0).phaser.onset);
         if (fx.id == .fx_delay_mix) {
@@ -1595,6 +1595,7 @@ test "vocoder: a sine as modulator lets the layer's saw through near it, Classic
 // ── The vocoder in the chain: mix, changes of kind and bands, settings (WP-451) ──
 
 const fx_vocoder_mod = @import("../fx_vocoder.zig");
+const dispersion = @import("../../dsp/utilities/dispersion.zig");
 
 /// The parameters at their defaults, the vocoder's as given.
 fn vocoder_values(mix: f64, mode: f64, bands: f64) [param.PARAM_COUNT]f64 {
@@ -1663,7 +1664,7 @@ test "vocoder in the chain: the mix glides over 5 ms, no step (WP-451)" {
     const fx = try std.testing.allocator.create(fx_vocoder_mod.VocoderFx);
     defer std.testing.allocator.destroy(fx);
     fx.* = .{};
-    fx.init(44100.0);
+    fx.init(44100.0, try dispersion.for_rate(44100.0));
     var src: VocoderSource = .{};
     var l: [BLOCK_SIZE]f32 = undefined;
     var r: [BLOCK_SIZE]f32 = undefined;
@@ -1706,7 +1707,7 @@ test "vocoder in the chain: a change of kind, back again, or of the number of ba
         const fx = try std.testing.allocator.create(fx_vocoder_mod.VocoderFx);
         defer std.testing.allocator.destroy(fx);
         fx.* = .{};
-        fx.init(44100.0);
+        fx.init(44100.0, try dispersion.for_rate(44100.0));
         var src: VocoderSource = .{};
         var l: [BLOCK_SIZE]f32 = undefined;
         var r: [BLOCK_SIZE]f32 = undefined;
@@ -1795,7 +1796,7 @@ test "vocoder in the chain: another number of bands leaves no hole under a voice
         var srcs: [2]VocoderSource = undefined;
         for (held, &srcs, &settings) |*bank, *src, *values| {
             bank.* = .{};
-            bank.init(44100.0);
+            bank.init(44100.0, try dispersion.for_rate(44100.0));
             src.* = .{ .carrier_hz = case.carrier, .voice_hz = case.voice };
             for (0..lead) |_| vocoder_take(bank, src, values, null);
         }
@@ -1831,7 +1832,7 @@ test "vocoder in the chain: settings beyond their range or no number stay finite
     const fx = try std.testing.allocator.create(fx_vocoder_mod.VocoderFx);
     defer std.testing.allocator.destroy(fx);
     fx.* = .{};
-    fx.init(44100.0);
+    fx.init(44100.0, try dispersion.for_rate(44100.0));
     var src: VocoderSource = .{};
     var l: [BLOCK_SIZE]f32 = undefined;
     var r: [BLOCK_SIZE]f32 = undefined;
@@ -1887,7 +1888,7 @@ test "vocoder in the chain: the bands knob turned from 20 to 40, as fast as it g
     defer alloc.free(held);
     for (20..41) |bands| {
         fx.* = .{};
-        fx.init(44100.0);
+        fx.init(44100.0, try dispersion.for_rate(44100.0));
         var src: VocoderSource = .{};
         const values = vocoder_values(1.0, 0.0, @floatFromInt(bands));
         for (0..LEAD) |_| vocoder_take(fx, &src, &values, null);
@@ -1897,7 +1898,7 @@ test "vocoder in the chain: the bands knob turned from 20 to 40, as fast as it g
     // A step of the knob every 5.8 to 87 ms: during a fade, and after it.
     for ([_]usize{ 2, 4, 8, 16, 30 }) |every| {
         fx.* = .{};
-        fx.init(44100.0);
+        fx.init(44100.0, try dispersion.for_rate(44100.0));
         var src: VocoderSource = .{};
         for (0..LEAD) |_| vocoder_take(fx, &src, &vocoder_values(1.0, 0.0, 20.0), null);
         const turn = 20 * every + 60;
@@ -1950,7 +1951,7 @@ test "vocoder in the chain: the mix turned up under a held sound leaves no hole,
     }.f;
     for ([_]f64{ 0.0, 1.0 }, [_][]const u8{ "Classic", "Clear" }) |mode, name| {
         fx.* = .{};
-        fx.init(44100.0);
+        fx.init(44100.0, try dispersion.for_rate(44100.0));
         fx.quiet_before = false;
         var src: VocoderSource = .{};
         var from: Take = undefined;
@@ -2022,7 +2023,7 @@ test "vocoder in the chain: one broken sample in the modulator or the carrier is
             const fx = try std.testing.allocator.create(fx_vocoder_mod.VocoderFx);
             defer std.testing.allocator.destroy(fx);
             fx.* = .{};
-            fx.init(44100.0);
+            fx.init(44100.0, try dispersion.for_rate(44100.0));
             var in = audio_in_mod.AudioIn{};
             defer in.deinit(std.testing.allocator);
             var src: VocoderSource = .{};
@@ -2067,7 +2068,7 @@ test "vocoder in the chain: the first note after a change to Clear in silence an
         defer destroy_test_engine(eng);
         // At the rate the engine runs live (the suite at 48 kHz).
         if (rate_f != 44100.0) {
-            eng.init_state(rate_f);
+            try eng.init_state(rate_f);
             const empty_table = try engine_zig.shared_wavetables.empty();
             for (&eng.parts) |*part| part.wt_engine = empty_table;
         }
@@ -2221,7 +2222,7 @@ test "vocoder in the chain: Clear's first periods of a C2 from rest against the 
             const eng = try create_test_engine();
             defer destroy_test_engine(eng);
             if (rate_f != 44100.0) {
-                eng.init_state(rate_f);
+                try eng.init_state(rate_f);
                 const empty_table = try engine_zig.shared_wavetables.empty();
                 for (&eng.parts) |*part| part.wt_engine = empty_table;
             }
@@ -2348,7 +2349,7 @@ test "benchmark: the vocoder per block of 128 at 48 kHz, Classic 20 and 40 bands
     };
     var pass = true;
     for (cases) |c| {
-        v.init(48000.0);
+        v.init(48000.0, try dispersion.for_rate(48000.0));
         const values = vocoder_values(c.mix, c.mode, c.bands);
         var src = VocoderSource{};
         var l: [BLOCK_SIZE]f32 = undefined;
@@ -2387,7 +2388,7 @@ test "vocoder in the chain: halted and turned up again it plays as a new one, to
         defer std.testing.allocator.destroy(new);
         for ([_]*fx_vocoder_mod.VocoderFx{ used, new }) |fx| {
             fx.* = .{};
-            fx.init(44100.0);
+            fx.init(44100.0, try dispersion.for_rate(44100.0));
         }
         var values = vocoder_values(1.0, mode, 20.0);
         values[@intFromEnum(param.ParamID.fx_vocoder_sibilance)] = sibilance;
@@ -2448,16 +2449,16 @@ test "vocoder in the chain: the host's reset takes it out of the signal and work
         }
         try std.testing.expect(voc.awake);
         if (take == 1) break;
-        // A mark in what the rate sets (one tap of hundreds, 60 dB under
-        // the whole; the effects are set up with the first block): worked
-        // out anew, it would be gone.
-        const mark = voc.clear.disp_taps.rev[0] + 1e-3;
-        voc.clear.disp_taps.rev[0] = mark;
+        // A mark in what the rate sets (the second value of the frame's
+        // window; the effects are set up with the first block): worked out
+        // anew, it would be gone.
+        const mark = voc.clear.window[1] + 1e-3;
+        voc.clear.window[1] = mark;
         var timer = try std.time.Timer.start();
         eng.reset_processing();
         const reset_ns = timer.read();
         try std.testing.expect(!voc.awake);
-        try std.testing.expectEqual(mark, voc.clear.disp_taps.rev[0]);
+        try std.testing.expectEqual(mark, voc.clear.window[1]);
         // Nothing rings on, the modulator still speaking.
         var peak: f32 = 0.0;
         for (0..64) |_| {
@@ -2472,7 +2473,7 @@ test "vocoder in the chain: the host's reset takes it out of the signal and work
         defer std.testing.allocator.destroy(other);
         other.* = .{};
         timer.reset();
-        other.init(44100.0);
+        other.init(44100.0, try dispersion.for_rate(44100.0));
         std.debug.print("\nthe host's reset: {d:.3} ms; one vocoder set up anew: {d:.3} ms\n", .{ @as(f64, @floatFromInt(reset_ns)) / 1e6, @as(f64, @floatFromInt(timer.read())) / 1e6 });
     }
     // Before the reset and after it, the same note is heard.
