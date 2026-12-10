@@ -60,6 +60,7 @@
   21 audio_ears/tests/test_test_names.py
    5 audio_ears/tests/test_tones.py
   11 audio_ears/tests/test_true_peak.py
+  11 audio_ears/tests/test_ubuntu_sources.py
    8 audio_ears/tests/test_ui_controls_table.py
    8 audio_ears/tests/test_ui_lateness.py
  149 audio_ears/tests/test_ui_path_controls.py

@@ -569,7 +569,7 @@ pub const ClearVocoder = struct {
     fir_state: [2][CAR_ORDER]f32 = [_][CAR_ORDER]f32{.{0.0} ** CAR_ORDER} ** 2,
     /// The whitened carrier spread over 4 ms (utilities/dispersion.zig):
     /// whitened, a low note is a train of pulses, 28 dB over its RMS at C2.
-    disp_taps: dispersion.Taps = .{},
+    disp_taps: *const dispersion.Taps = &dispersion.NONE,
     disp: [2]dispersion.Line = .{ .{}, .{} },
     iir_state: [2][ORDER]f32 = [_][ORDER]f32{.{0.0} ** ORDER} ** 2,
     /// Each channel's whitened carrier, squared, sample by sample (along
@@ -652,16 +652,16 @@ pub const ClearVocoder = struct {
     sib_release: f32 = 0.0,
     noise_seed: u32 = NOISE_START,
 
-    pub fn init(rate: f32) Self {
+    pub fn init(rate: f32, taps: *const dispersion.Taps) Self {
         var self = Self{};
-        self.init_in(rate);
+        self.init_in(rate, taps);
         return self;
     }
 
     /// Set up in place (the struct is 80 kB: not to be built on the audio
-    /// thread's stack).
-    pub fn init_in(self: *Self, rate: f32) void {
-        self.* = .{ .rate = rate };
+    /// thread's stack). `taps`: dispersion.for_rate(rate).
+    pub fn init_in(self: *Self, rate: f32, taps: *const dispersion.Taps) void {
+        self.* = .{ .rate = rate, .disp_taps = taps };
         self.lambda = lambda_for(rate);
         self.frame = @min(FRAME_MAX, @as(usize, @intFromFloat(@round(1024.0 * rate / 44100.0))));
         var wp: f64 = 0.0;
@@ -685,7 +685,6 @@ pub const ClearVocoder = struct {
         self.sib_attack = 1.0 - @exp(-block_s / 0.003);
         self.sib_release = 1.0 - @exp(-block_s / 0.015);
         self.agc_follow = 1.0 - @exp(-block_s / 0.030);
-        self.disp_taps.design(rate);
         self.configure(.{});
     }
 
@@ -996,7 +995,7 @@ pub const ClearVocoder = struct {
             // gain, it set the gain from a power 145 samples (3.3 ms, more
             // than a hop) late against the carrier's: a note's first period
             // after init came 22.8 dB over the rest of it.
-            self.disp[ch].process(&self.disp_taps, io[ch]);
+            self.disp[ch].process(self.disp_taps, io[ch]);
         }
     }
 
@@ -1525,7 +1524,7 @@ test "vocoder clear: the whitening lattice and the synthesis lattice with the sa
 }
 
 test "vocoder clear: a sine as modulator lets the carrier through near it; silence gives silence" {
-    var v = ClearVocoder.init(44100.0);
+    var v = ClearVocoder.init(44100.0, try dispersion.for_rate(44100.0));
     v.configure(.{ .sibilance = 0.0 });
     var l: [BLOCK]f32 = undefined;
     var r: [BLOCK]f32 = undefined;
@@ -1569,7 +1568,7 @@ test "vocoder clear: a sine as modulator lets the carrier through near it; silen
     f = 5900.0;
     while (f <= 6100.0) : (f += 20.0) far += level(out[22050..], f);
     try testing.expect(20.0 * std.math.log10(near / far) > 20.0);
-    var quiet = ClearVocoder.init(44100.0);
+    var quiet = ClearVocoder.init(44100.0, try dispersion.for_rate(44100.0));
     var peak: f32 = 0.0;
     for (0..100) |_| {
         for (&l, &r) |*a, *b| {
@@ -1615,7 +1614,7 @@ test "vocoder clear: a modulator at its nominal level gives the carrier's level 
     for ([_]f32{ 0.1, 0.01 }, 0..) |car_rms, which| {
         const v = try alloc.create(ClearVocoder);
         defer alloc.destroy(v);
-        v.init_in(48000.0);
+        v.init_in(48000.0, try dispersion.for_rate(48000.0));
         v.configure(.{ .formant = 0.0, .sibilance = 0.0, .flatten = 1.0 });
         var power: f64 = 0.0;
         var count: usize = 0;
@@ -1686,7 +1685,7 @@ test "vocoder clear: under a held saw at C1 and C2 the gain stands within 0.5 dB
             c.* = x * (2.0 / std.math.pi) * 0.1 * @sqrt(3.0);
             m.* = test_noise(&seed, MOD_REF);
         }
-        v.init_in(48000.0);
+        v.init_in(48000.0, try dispersion.for_rate(48000.0));
         v.configure(.{ .formant = 0.0, .sibilance = 0.0, .flatten = 1.0 });
         var lo: f32 = std.math.inf(f32);
         var hi: f32 = 0.0;
@@ -1733,7 +1732,7 @@ test "vocoder clear: a block split anywhere (at MIDI events) gives the sound of 
             m.* = (2.0 * ph - 1.0) * MOD_REF * (0.5 + 0.5 * @sin(@as(f32, @floatFromInt(i)) * 6.0 / 48000.0));
         }
         for (outs, 0..) |o, which| {
-            v.init_in(48000.0);
+            v.init_in(48000.0, try dispersion.for_rate(48000.0));
             v.configure(.{ .formant = 0.0, .sibilance = 0.0, .flatten = 1.0 });
             v.reset();
             var pieces: u32 = 5;
@@ -1778,7 +1777,7 @@ test "vocoder clear: a saw at C2 as carrier keeps one level from period to perio
     }
     const v = try alloc.create(ClearVocoder);
     defer alloc.destroy(v);
-    v.init_in(48000.0);
+    v.init_in(48000.0, try dispersion.for_rate(48000.0));
     v.configure(.{ .formant = 0.0, .sibilance = 0.0, .flatten = 1.0 });
     test_run(v, car, modl, out, null);
     const rms = struct {
@@ -1850,7 +1849,7 @@ test "vocoder clear: the suite's onset take, a note, 0.4 s of silence and the no
     defer alloc.free(out);
     const v = try alloc.create(ClearVocoder);
     defer alloc.destroy(v);
-    v.init_in(48000.0);
+    v.init_in(48000.0, try dispersion.for_rate(48000.0));
     v.configure(.{ .formant = 0.0, .sibilance = 0.0, .flatten = 1.0 });
     const rms = struct {
         fn f(x: []const f32) f64 {
@@ -1967,7 +1966,7 @@ test "vocoder clear: reset under a release's tail (a change of kind as a note fa
     }
     const v = try alloc.create(ClearVocoder);
     defer alloc.destroy(v);
-    v.init_in(48000.0);
+    v.init_in(48000.0, try dispersion.for_rate(48000.0));
     v.configure(.{ .formant = 0.0, .sibilance = 0.0, .flatten = 1.0 });
     test_run(v, car[0..reset_at], modl[0..reset_at], out[0..reset_at], null);
     v.reset();
@@ -2022,7 +2021,7 @@ test "vocoder clear: the handover hangs on no cut of a block; branches of opposi
     const fade = 1468.0;
     const v = try alloc.create(ClearVocoder);
     defer alloc.destroy(v);
-    v.init_in(48000.0);
+    v.init_in(48000.0, try dispersion.for_rate(48000.0));
     const u = try alloc.alloc(f32, 2 * len);
     defer alloc.free(u);
     const w = try alloc.alloc(f32, 2 * len);
@@ -2137,7 +2136,7 @@ test "vocoder clear: the onset of a C2, and of noise, over 24 modulators, places
                 const g = MOD_REF / @sqrt(p / @as(f32, @floatFromInt(hop.len)));
                 for (hop) |*m| m.* *= g;
             }
-            v.init_in(48000.0);
+            v.init_in(48000.0, try dispersion.for_rate(48000.0));
             v.configure(.{ .formant = 0.0, .sibilance = 0.0, .flatten = 1.0 });
             v.reset();
             test_run(v, car, modl, out, null);
@@ -2195,7 +2194,7 @@ test "vocoder clear: a saw at C2 keeps its level, and at the nominal level its p
     }
     const v = try alloc.create(ClearVocoder);
     defer alloc.destroy(v);
-    v.init_in(48000.0);
+    v.init_in(48000.0, try dispersion.for_rate(48000.0));
     v.configure(.{ .formant = 0.0, .sibilance = 0.0, .flatten = 1.0 });
     test_run(v, car, modl, out, null);
     const from = onset + 7200;
@@ -2215,7 +2214,7 @@ test "benchmark: clear's cost by part, per hop of 128 at 48 kHz (WP-451)" {
     const v = try alloc.create(ClearVocoder);
     defer alloc.destroy(v);
     v.* = .{};
-    v.init_in(48000.0);
+    v.init_in(48000.0, try dispersion.for_rate(48000.0));
     v.reset();
     var l: [BLOCK]f32 = undefined;
     var r: [BLOCK]f32 = undefined;
@@ -2319,7 +2318,7 @@ test "vocoder clear: a note's first whitening and its period read the history fr
     defer alloc.free(both);
     for (both) |*v| {
         v.* = .{};
-        v.init_in(48000.0);
+        v.init_in(48000.0, try dispersion.for_rate(48000.0));
         v.reset();
     }
     var seed: u32 = 77;
@@ -2357,7 +2356,7 @@ test "benchmark: clear's dearest hop of a note's onset after silence, the handov
     const v = try alloc.create(ClearVocoder);
     defer alloc.destroy(v);
     v.* = .{};
-    v.init_in(48000.0);
+    v.init_in(48000.0, try dispersion.for_rate(48000.0));
     v.reset();
     var l: [BLOCK]f32 = undefined;
     var r: [BLOCK]f32 = undefined;
