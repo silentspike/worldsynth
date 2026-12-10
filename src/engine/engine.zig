@@ -5529,27 +5529,27 @@ pub const Engine = struct {
                     }
                     if (osc1_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 0);
-                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][0], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(effective_phase_inc, self.sample_rate), &spectral_buf1);
+                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][0], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(effective_phase_inc, self.sample_rate), spectral_buf1[0..frames]);
                     }
                     if (osc2_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 1);
-                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][1], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc2_phase_inc, self.sample_rate), &spectral_buf2);
+                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][1], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc2_phase_inc, self.sample_rate), spectral_buf2[0..frames]);
                     }
                     if (osc3_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 2);
-                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][2], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc3_phase_inc, self.sample_rate), &spectral_buf3);
+                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][2], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc3_phase_inc, self.sample_rate), spectral_buf3[0..frames]);
                     }
                     if (osc1_is_physical) {
                         self.gear(voice_idx, Gear.physical << 0);
-                        block_engines.render_physical_block(&self.physical_pool[voice_idx][0], effective_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, phys_color, &physical_buf1);
+                        block_engines.render_physical_block(&self.physical_pool[voice_idx][0], effective_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, phys_color, physical_buf1[0..frames]);
                     }
                     if (osc2_is_physical) {
                         self.gear(voice_idx, Gear.physical << 1);
-                        block_engines.render_physical_block(&self.physical_pool[voice_idx][1], osc2_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, phys_color, &physical_buf2);
+                        block_engines.render_physical_block(&self.physical_pool[voice_idx][1], osc2_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, phys_color, physical_buf2[0..frames]);
                     }
                     if (osc3_is_physical) {
                         self.gear(voice_idx, Gear.physical << 2);
-                        block_engines.render_physical_block(&self.physical_pool[voice_idx][2], osc3_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, phys_color, &physical_buf3);
+                        block_engines.render_physical_block(&self.physical_pool[voice_idx][2], osc3_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, note_started, phys_color, physical_buf3[0..frames]);
                     }
                     // The sample engine (#530): the file at the oscillator's
                     // pitch, sample by sample where the pitch moves.
