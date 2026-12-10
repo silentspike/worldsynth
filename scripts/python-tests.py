@@ -20,10 +20,17 @@ What ends this run with an error, besides a failed test:
 """
 import argparse
 import importlib.util
+import os
 import pathlib
 import sys
 
-import pytest
+# One thread for the linear algebra under numpy, set before anything imports
+# it: the library takes a thread for every core it sees, and on a busy runner
+# they wait for each other far longer than they compute.
+for _threads in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_threads, "1")
+
+import pytest  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -68,6 +75,8 @@ NEEDS = {
 # branches that add tests do not both change the same line.
 COUNTS = ROOT / "scripts" / "python-tests.counts"
 
+STILL_RUNNING_S = 300
+
 
 def read_counts() -> dict[str, int]:
     counts = {}
@@ -98,7 +107,10 @@ class Tally:
         elif report.failed:
             if report.nodeid not in self.failed:
                 self.failed.append(report.nodeid)
-        elif report.when == "call":
+        elif report.when == "call" and type(report) is pytest.TestReport:
+            # Since pytest 9 every subtest sends a report of its own kind as
+            # well: one that fails or is skipped counts above, one that passes
+            # is part of its test and not a test more.
             self.passed += 1
 
 
@@ -138,7 +150,10 @@ def main() -> int:
     not_run = [test for name in args.without for test in NEEDS[name]]
     files = test_files()
     tally = Tally()
-    command = ["-q", "-p", "no:cacheprovider", "--rootdir", str(ROOT), *args.pytest_args]
+    # A test still running after five minutes prints where every thread stands,
+    # with its own name, and goes on: whoever reads the log of a job that hit
+    # its limit then knows which test it was.
+    command = ["-q", "-p", "no:cacheprovider", "-o", f"faulthandler_timeout={STILL_RUNNING_S}", "--rootdir", str(ROOT), *args.pytest_args]
     command += [f"--deselect={test}" for test in not_run]
     code = pytest.main(command + [str(ROOT / name) for name in files], plugins=[tally])
 
