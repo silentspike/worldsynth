@@ -46,6 +46,7 @@ UI_SYNC_ATTEMPTS = 4
 
 # A parameter of layer B to D is layer * LAYER_STRIDE + its number (WP-499).
 LAYER_STRIDE = 1000
+LAYER_COUNT = 4
 
 # How long the engine may take to hold what a control sent, and the UI to show
 # what the engine holds. Both are a message away (a few ms); a busy machine
@@ -59,6 +60,10 @@ READ_BACK_REL = 1e-6
 
 # What a command of a suite may do to every value at once: what was set before is gone.
 REPLACES_THE_SOUND = {"reset", "preset_load"}
+
+# These leave every parameter where it is: what a control moved beside its own is still told apart after them. Any other
+# command (a scene, a MIDI controller) may set parameters of its own accord.
+LEAVES_THE_PARAMETERS = {"scene_save", "preset_save", "tuning_load", "tuning_off", "mseg_set", "seq_set", "audio_in_file", "pitch_bend"}
 
 # What a suite asks or plays without changing what a control stands for: no
 # need to let the controls catch up first. Everything else (a preset, a scene,
@@ -238,7 +243,7 @@ class TransportAdapter:
                     self._arrivals.start()
                     if not self._movers:
                         # Before the recording: in it nothing is waited for.
-                        self._stood = self._read_layers({0, self._ui_layer or 0, *(param_id // LAYER_STRIDE for param_id in self._values)})
+                        self._stood = self._read_layers(range(LAYER_COUNT))
                     self.ledger.take(self._take_id)
                     for want in self._wants.values():  # moved under a note that is still held: nothing else waits here
                         want.takes = (*want.takes, self._take_id)
@@ -247,8 +252,8 @@ class TransportAdapter:
             else:
                 if command in ("note_on", "notes_on"):
                     self._held |= {int(note) for note in message.get("notes", [message.get("id", -1)])}
-                elif command not in REPLACES_THE_SOUND:
-                    self._stood = {}  # a scene, say: it may set anything, and what a control moved beside it is not told apart
+                elif command not in REPLACES_THE_SOUND | LEAVES_THE_PARAMETERS:
+                    self._stood = {}  # what a control moved beside its own is not told apart any more
                 if command in REPLACES_THE_SOUND:
                     self._forget()
                 if self._ui_active():
@@ -510,7 +515,13 @@ class TransportAdapter:
         beside its own, and the recording was made with it. Which: (param_id, testid) of each that did not yet prove,
         alone, that it moves nothing else."""
         movers = list(self._movers.values())
-        if not movers or not self._stood:
+        if not movers:
+            return set()
+        if not self._stood:
+            for want in movers:
+                if (want.param_id, want.control.testid) not in self._proved:
+                    self.ledger.unproved(self.name_of(want.param_id), f"{want.control.testid} was moved while something sounded, and before "
+                                         "the engine was read a command came that may set parameters itself", want.takes)
             return set()
         mine = {self._own_id(want.param_id // LAYER_STRIDE, number) for want in movers for number in (want.number, *want.control.spec.get("moves", ()))}
         strays = {param_id: value for param_id, value in self._read_layers({param_id // LAYER_STRIDE for param_id in self._stood}).items()
@@ -892,7 +903,7 @@ class TransportAdapter:
         except NotSet:
             pass  # found when it is read back
         if not (in_take or self._movers):
-            self._stood = self._read_layers({0, layer})
+            self._stood = self._read_layers(range(LAYER_COUNT))
         self._movers[want.param_id] = want
         known = self._values.get(want.param_id)
         if in_take:

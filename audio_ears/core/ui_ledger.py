@@ -68,7 +68,7 @@ class UiLedger:
     def unproved(self, key: str, why: str, takes: Iterable[str]) -> None:
         self._stood.setdefault(key, why)
         for take in takes:
-            self._unproved.setdefault(take, {})[key] = why
+            self._unproved.setdefault(take, {}).setdefault(key, why)  # the first reason is the nearest
 
     def beyond(self, key: str, what: str) -> None:
         self._beyond[key] = what

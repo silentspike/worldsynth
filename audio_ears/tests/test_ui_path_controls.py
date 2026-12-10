@@ -7,6 +7,7 @@ import pytest
 
 from audio_ears.core import transport
 from audio_ears.core.arrivals import Arrivals, behind
+from audio_ears.core.engine_defaults import engine_defaults
 from audio_ears.core.transport import TransportAdapter, run_until_valid
 from audio_ears.core.ui_ledger import UiLedger
 from audio_ears.tests.ui_desk import Desk
@@ -351,7 +352,6 @@ def test_a_parameter_the_table_has_not_is_an_error():
 
 
 def test_the_defaults_are_those_of_param_zig():
-    from audio_ears.core.engine_defaults import engine_defaults
     held = engine_defaults()
     assert held[31] == 1000.0 and held[1031] == 1000.0  # the cutoff of every layer
     assert held[5] == 1.0 and 1005 not in held  # the volume is the engine's, not a layer's
@@ -983,6 +983,46 @@ def test_what_is_set_beside_a_knob_in_a_take_for_a_reason_is_no_second_parameter
     end_of_take(adapter)
     adapter.reset()
     assert adapter.ledger.errors == []
+    # Whether the knob moved a second one as well is not known after a scene, and that is said.
+    result = {"name": "run_1", "objective_score": 10}
+    adapter.ledger.charge([result], {}, {"run_1": "run_1"}.get)
+    assert ("may set parameters itself" in str(result.get("ui_not_proved"))) == (beside == "scene")
+
+
+@pytest.mark.parametrize("command", ["scene_save", "tuning_load", "mseg_set", "seq_set", "audio_in_file"])
+def test_a_command_that_sets_no_parameter_hides_no_second_one(command):
+    adapter, desk = rig()
+    moves_beside(desk, SUB, 0.9)
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(RESO, 0.5)
+    adapter.ws_send(json.dumps({"cmd": command}))
+    end_of_take(adapter)
+    adapter.flush_ui()
+    (error,) = adapter.ledger.errors
+    assert "sub_level (34): moved from 0.0 to 0.9 by knob-reso" in error
+    assert charged(adapter, "run_1") == ["run_1"]
+
+
+def test_a_second_parameter_of_a_layer_first_worked_in_the_take_is_found():
+    adapter, desk = rig(values={2031: 1000.0, 2032: 0.0, 2034: 0.0})
+    set_one = desk._from_ui
+
+    def set_two(control, own):
+        set_one(control, own)
+        if control["param"] == RESO:
+            desk.engine[2034] = 0.9
+    desk._from_ui = set_two
+    record(adapter, 60.0, "run_1")
+    adapter.set_param(2032, 0.5)
+    end_of_take(adapter)
+    adapter.flush_ui()
+    (error,) = adapter.ledger.errors
+    assert "moved from 0.0 to 0.9 by knob-reso" in error
+    assert charged(adapter, "run_1") == ["run_1"]
+
+
+def test_the_layers_are_those_of_the_engine():
+    assert {param_id // transport.LAYER_STRIDE for param_id in engine_defaults()} == set(range(transport.LAYER_COUNT))
 
 
 def test_a_dead_knob_moved_to_what_the_engine_held_is_not_proved_for_its_take():
