@@ -876,6 +876,24 @@ test "benchmark: engine.process, 16 voices with oscillator 2 synced to oscillato
     }
 }
 
+test "benchmark: engine.process, 16 voices of which oscillators 2 and 3 are hard synced unisons of 16" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    for ([_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine }) |id| eng.param_state.set_param(id, 1.0);
+    eng.param_state.set_param(.osc1_level, 0.0);
+    for ([_]param.ParamID{ .osc2_level, .osc3_level }) |id| eng.param_state.set_param(id, 0.5);
+    for ([_]param.ParamID{ .osc2_uni_count, .osc3_uni_count }) |id| eng.param_state.set_param(id, 16.0);
+    for ([_]param.ParamID{ .osc2_uni_detune, .osc3_uni_detune }) |id| eng.param_state.set_param(id, 0.3);
+    for ([_]param.ParamID{ .osc2_uni_spread, .osc3_uni_spread, .osc2_sync, .osc3_sync }) |id| eng.param_state.set_param(id, 1.0);
+    for (0..16) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(48 + i), 100 });
+    const block = bench_engine_process(eng);
+    std.debug.print("\n  engine.process, 16 voices, two hard synced unisons of 16\n    {f}\n", .{block});
+    try std.testing.expectEqual(@as(usize, 16), eng.voice_manager.active_count());
+    // The P99 of a block is at most 2.0 ms, whatever is played.
+    const bound_ns: u64 = if (builtin.mode == .Debug) 2_000_000 * 100 else 2_000_000;
+    try std.testing.expect(block.p99_ns <= bound_ns);
+}
+
 /// `engine.process` of 8 voices while the scopes capture in every block (a
 /// UI reading at its fastest).
 fn bench_engine_process_capturing(eng: *Engine) BlockTimes {
