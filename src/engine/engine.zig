@@ -1838,6 +1838,7 @@ pub const Engine = struct {
         self.mod_shapes.init();
         self.tuning.init();
         self.voice_manager.key_hz = &self.tuning.keys.hz;
+        self.voice_manager.heard = &self.note_age;
         self.voice_mod.keys = &self.tuning.keys;
         self.seq_patterns.init();
         for (&self.seq_shown) |*a| a.* = std.atomic.Value(u32).init(std.math.maxInt(u32));
@@ -3068,6 +3069,14 @@ pub const Engine = struct {
             @intFromEnum(param.ParamID.osc1_phase_mode),
             @intFromEnum(param.ParamID.osc2_phase_mode),
             @intFromEnum(param.ParamID.osc3_phase_mode),
+            @intFromEnum(param.ParamID.sub_octave),
+            @intFromEnum(param.ParamID.osc1_uni_phase),
+            @intFromEnum(param.ParamID.osc2_uni_phase),
+            @intFromEnum(param.ParamID.osc3_uni_phase),
+            @intFromEnum(param.ParamID.osc1_uni_count),
+            @intFromEnum(param.ParamID.osc2_uni_count),
+            @intFromEnum(param.ParamID.osc3_uni_count),
+            @intFromEnum(param.ParamID.voice_limit),
             => REST_NOTE_START,
             else => 0,
         };
@@ -3276,6 +3285,8 @@ pub const Engine = struct {
         // The sub's octave, for where its phase starts.
         const sub_octave: u8 = @intFromFloat(std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.sub_octave)])), 0.0, 2.0));
         self.voice_manager.sub_divs[part.index] = @as(f32, @floatFromInt(@as(u32, 2) << @intCast(sub_octave)));
+        const limit: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.voice_limit)]);
+        self.voice_manager.note_limit[part.index] = if (limit == limit) @intFromFloat(std.math.clamp(@round(limit), 0.0, 128.0)) else 0;
         // Where the side voices of a unison start, by the same mode (#470).
         const phases = [_]param.ParamID{ .osc1_uni_phase, .osc2_uni_phase, .osc3_uni_phase };
         const counts = [_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count };
@@ -7670,6 +7681,7 @@ comptime {
         _ = @import("tests/modulation.zig");
         _ = @import("tests/oscillators.zig");
         _ = @import("tests/voice_range.zig");
+        _ = @import("tests/voice_limit.zig");
         _ = @import("tests/msegs.zig");
         _ = @import("mod_shapes.zig");
         _ = @import("mailbox.zig");

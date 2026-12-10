@@ -6,6 +6,7 @@
    4 audio_ears/tests/test_channel_residual.py
    5 audio_ears/tests/test_checks.py
    2 audio_ears/tests/test_chord_balance.py
+  14 audio_ears/tests/test_chord_notes.py
    7 audio_ears/tests/test_compare_partials.py
    5 audio_ears/tests/test_cutoff_accuracy.py
    7 audio_ears/tests/test_echoes.py
@@ -22,8 +23,10 @@
    4 audio_ears/tests/test_loudness.py
    2 audio_ears/tests/test_measure_aliasing.py
    3 audio_ears/tests/test_measure_thd.py
+  38 audio_ears/tests/test_mix_parts.py
    4 audio_ears/tests/test_mod_shapes_suite.py
    8 audio_ears/tests/test_noise_and_tier_checks.py
+  13 audio_ears/tests/test_note_steal.py
    7 audio_ears/tests/test_one_core.py
    4 audio_ears/tests/test_osc_click_grid.py
    6 audio_ears/tests/test_osc_noise_color.py
@@ -59,6 +62,7 @@
    5 audio_ears/tests/test_tones.py
   11 audio_ears/tests/test_true_peak.py
    6 audio_ears/tests/test_ui_path_summary.py
+  71 audio_ears/tests/test_unison_voices.py
   16 audio_ears/tests/test_voice_range_courses.py
   21 audio_ears/tests/test_voice_range_suite.py
   13 tools/presets/test_bank_gate.py

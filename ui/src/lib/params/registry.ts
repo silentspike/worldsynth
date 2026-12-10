@@ -304,6 +304,7 @@ export const PARAM_REGISTRY: ParamMeta[] = [
   entry(P.vel_amp, 'Velocity To Level', 'Layer', 'var(--color-osc)'),
   entry(P.voice_mode, 'Voice Mode', 'Layer', 'var(--color-mod)'),
   entry(P.mono_priority, 'Mono Priority', 'Layer', 'var(--color-mod)'),
+  entry(P.voice_limit, 'Voice Limit', 'Layer', 'var(--color-mod)'),
   entry(P.glide_time, 'Glide Time', 'Layer', 'var(--color-mod)'),
   entry(P.glide_legato, 'Glide Legato Only', 'Layer', 'var(--color-mod)'),
   entry(P.glide_rate, 'Glide Rate', 'Layer', 'var(--color-mod)'),

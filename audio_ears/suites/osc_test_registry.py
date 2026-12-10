@@ -25,6 +25,9 @@ class RecordingSpec:
     description: str = ""
     scoring: str = ""
     role: str = "test"  # "test" = normal, "baseline" = reference (excluded from group score)
+    # Notes struck and let go one after another in the take, instead of `note` held: (seconds from the start of the
+    # recording, "on" or "off", key[, velocity 100]). What still sounds at the end is let go after it (rec_steps).
+    steps: list[tuple] | None = None
     # (why, issue): the engine does not do this yet, or the take does not do
     # what its name says. Not recorded, listed with the reason, judged by
     # nothing. These takes used to play a held note and report a 9.
@@ -93,13 +96,13 @@ AGGREGATES: dict[str, AggregateSpec] = {}
 
 
 def _reg(name, group, setup, note=60, dur=1.5, extra=None, est=4.0, desc="", scoring="", role="test",
-         not_built=None):
+         not_built=None, steps=None):
     # Merge FILTER_OPEN defaults into setup (OSC tests always run filter open)
     merged = {**FILTER_OPEN, **setup}
     RECORDINGS[name] = RecordingSpec(
         name=name, group=group, setup=merged,
         note=note, dur=dur, extra_setup=extra, expected_dur_s=est,
-        description=desc, scoring=scoring, role=role, not_built=not_built)
+        description=desc, scoring=scoring, role=role, not_built=not_built, steps=steps)
 
 
 # What the engine does not do yet (audit of 2026-11-25, K3, K8, M5, M6).
@@ -108,14 +111,23 @@ NOT_BUILT = {
     "osc_mpe_slide": ("MPE per voice is not in the engine; the take sent no slide", 541),
     "osc_mpe_bend": ("MPE per voice is not in the engine; the take sent no bend", 541),
     "osc_mpe_combo": ("MPE per voice is not in the engine; the take sent nothing", 541),
-    "osc_voicesteal": ("no voice limit can be set: six notes of 512 voices steal nothing", 541),
-    "osc_chord_steal_fast": ("no voice limit can be set: eight notes of 512 voices steal nothing", 541),
     "osc_chord_legato": ("there is no mono or legato mode; the take was one held note", 541),
     "osc_wt_custom": ("the take loads no table of its own: it was frame0 once more (user tables: suite wt_morph)", None),
     "osc_wt_import": ("the take imports no table: it was frame0 once more (user tables: suite wt_morph)", None),
     "osc_wt_morph_slow": ("the take moves nothing: it was frame50 once more (the morph: suite wt_morph)", None),
     "osc_wt_morph_fast": ("the take moves nothing: it was frame50 once more (the morph: suite wt_morph)", None),
 }
+
+
+def _volume_for(voices: int) -> float:
+    """The master volume for a chord of that many voices, against the 0.8
+    every recording of this suite is made at: down with the root of their
+    number, as a player turns it down for a chord that large. The engine
+    used to turn every voice down by itself; it no longer does (#444), and
+    at 0.8 eight saws reach the output stage. These tests ask what the
+    voices do, and since the health check of this suite is read where it
+    is kept, a recording that reaches the stage is marked [CLIP]."""
+    return round(0.8 * min(1.0, 2.0 / voices ** 0.5), 3)
 
 
 def _agg(name, gate, recordings, weight=0.0, info=False, desc="", method=""):
@@ -215,12 +227,12 @@ for note, note_name in [(NOTE_C2, "C2"), (NOTE_C4, "C4")]:
              extra={"osc1_uni_count": 8, "osc1_uni_detune": 50,
                     "osc1_uni_spread": spread},
              desc=f"Supersaw {spread_name} bei {note_name} (8 Voices, Detune=50ct)",
-             scoring="Width >0.5=9, Mono-Loss >-3dB")
+             scoring="Jede Stimme einzeln gegen das Unison-Gesetz: höchstens 1 dB in Pegel und Seite, ein Zehntel des Abstands zur Nachbarstimme in der Tonhöhe (10 Punkte: 0,5 dB, ein Zwanzigstel)")
 
 _agg("O6-Supersaw", "quality",
      [f"osc_supersaw_{n}_{s}" for n in ["C2", "C4"] for s in ["wide", "narrow"]],
-     desc="Supersaw-Qualität: Breite, Mono-Kompatibilität, Fatness",
-     method="Stereo-Width + Mono-Summe + Pitch-Spread messen")
+     desc="Supersaw: jede der acht Stimmen an ihrem Platz in Pegel, Tonhöhe und Panorama",
+     method="unison_voices: Linien der Stimmen an den höchsten trennbaren Teiltönen, links und rechts; Breite und Mono-Verlust nur als Anzeige")
 
 # ── O7-ClickFree (6) ────────────────────────────────────────
 for wave_idx, wave_name in [(WAVE_SAW, "saw"), (WAVE_SQUARE, "sq")]:
@@ -341,12 +353,12 @@ _mix_configs = [
 for suffix, setup, extra, desc in _mix_configs:
     _reg(f"osc_mix_{suffix}", "O12-MultiOsc",
          setup, note=NOTE_C4, dur=1.5, extra=extra,
-         desc=desc, scoring="Band-Balance, Mix-Klarheit, kein Matsch")
+         desc=desc, scoring="Jeder Oszillator einzeln gegen Reihe und Mischgesetz: höchstens 1 dB daneben (10 Punkte: 0,5 dB)")
 
 _agg("O12-MultiOsc", "quality",
      [f"osc_mix_{s}" for s, _, _, _ in _mix_configs],
-     desc="Multi-OSC Mischqualität: Klarheit, Band-Balance, Sub-Integration",
-     method="measure_band_rms() Bass/Mid/Treble + Spectral Flatness")
+     desc="Multi-OSC Mischung: jeder Oszillator und der Sub mit dem Pegel des Mischgesetzes",
+     method="mix_parts: Teiltöne nach Betrag und Phase, jeder Teil und drei Bänder gegen den gerechneten Mix")
 
 # ── O13-Warp (12) ───────────────────────────────────────────
 _warp_modes = [
@@ -425,12 +437,17 @@ _agg("O13-Warp", "quality",
 _reg("osc_chord_4note", "O22-ChordPoly",
      dict(osc=WAVE_SAW), note=[60, 64, 67, 72], dur=2.0, est=5.0,
      desc="4-stimmiger Akkord (C-E-G-C) — Polyphonie-Health-Check",
-     scoring="Band-Balance, keine Dropouts, kein Matsch")
+     scoring="jede Note einzeln gelesen: höchstens 1 dB neben den anderen (10 Punkte: 0,5 dB), keine fremde Note; Band-Balance")
+
+# Sines: every note is one partial, and what a note leaves when it gives way is not hidden under the others' harmonics.
+# Half the volume: five of them in phase stay clear of the output stage, which would add partials of its own.
+_STEAL = {"voice_limit": 4, "env_attack": 0.005, "master_volume": _volume_for(16)}
 
 _reg("osc_voicesteal", "O22-ChordPoly",
-     dict(osc=WAVE_SAW), note=[60, 64, 67, 72, 76, 79], dur=2.0, est=5.0,
-     desc="Voice-Steal bei 6 Noten — saubere Übergänge",
-     scoring="0 Clicks bei Voice-Steal, kein DC-Sprung")
+     dict(osc=WAVE_SINE), note=60, dur=2.4, est=5.0, extra=_STEAL,
+     steps=[(0.15 + 0.15 * i, "on", k) for i, k in enumerate([60, 64, 67, 72, 76, 79])],
+     desc="Stimmengrenze 4, sechs Noten nacheinander: der Bass und die drei neuesten klingen",
+     scoring="genau diese vier Noten; beim Weichen nicht mehr als Blende und Attack selbst hinterlassen")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -488,12 +505,12 @@ for suffix, count, detune, spread, curve, note, desc in _uni_configs:
          extra={"osc1_uni_count": count, "osc1_uni_detune": detune,
                 "osc1_uni_spread": spread, "osc1_uni_curve": curve},
          desc=desc,
-         scoring="Width, Mono-Loss, Headroom, Beating-Qualität")
+         scoring="Jede Stimme einzeln gegen das Unison-Gesetz: höchstens 1 dB in Pegel und Seite, ein Zehntel des Abstands zur Nachbarstimme in der Tonhöhe (10 Punkte: 0,5 dB, ein Zwanzigstel)")
 
 _agg("O14-Unison", "quality",
      [f"osc_uni_{s}" for s, *_ in _uni_configs],
-     desc="Unison-Qualität: 1-16 Voices, Spread, Kurven, Mono-Compat, High-Note",
-     method="Stereo-Width + Mono-Loss + Pitch-Spread + Crest-Faktor")
+     desc="Unison mit 1 bis 16 Stimmen: jede an ihrem Platz in Pegel, Tonhöhe und Panorama, drei Kurven, hohe Note",
+     method="unison_voices: Linien der Stimmen an den höchsten trennbaren Teiltönen, links und rechts; Breite und Mono-Verlust nur als Anzeige")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -689,17 +706,6 @@ _agg("O20-Stereo", "quality",
      desc="Stereo-Verhalten: Pan Law, Mono-Compat, Breite, Dekorrelation",
      method="Stereo-Width + Mono-Summe messen")
 
-def _volume_for(voices: int) -> float:
-    """The master volume for a chord of that many voices, against the 0.8
-    every recording of this suite is made at: down with the root of their
-    number, as a player turns it down for a chord that large. The engine
-    used to turn every voice down by itself; it no longer does (#444), and
-    at 0.8 eight saws reach the output stage. These tests ask what the
-    voices do, and since the health check of this suite is read where it
-    is kept, a recording that reaches the stage is marked [CLIP]."""
-    return round(0.8 * min(1.0, 2.0 / voices ** 0.5), 3)
-
-
 # ── O21-Perf (4) ────────────────────────────────────────────
 _perf_configs = [
     ("cpu", NOTE_C4, None, "CPU-Last bei Standard-Patch"),
@@ -728,7 +734,7 @@ _reg("osc_chord_8note", "O22-ChordPoly",
      dict(osc=WAVE_SAW), note=[48, 52, 55, 60, 64, 67, 72, 76], dur=2.0, est=5.0,
      extra={"master_volume": _volume_for(8)},
      desc="8-stimmiger Akkord — Polyphonie-Stress",
-     scoring="Band-Balance, keine Dropouts")
+     scoring="jede Note einzeln gelesen: höchstens 1 dB neben den anderen (10 Punkte: 0,5 dB), keine fremde Note; Band-Balance")
 
 _reg("osc_chord_uni_chord", "O22-ChordPoly",
      dict(osc=WAVE_SAW), note=[60, 64, 67, 72], dur=2.0, est=5.0,
@@ -741,9 +747,10 @@ _reg("osc_chord_uni_chord", "O22-ChordPoly",
      scoring="Kein Matsch, stabile Breite")
 
 _reg("osc_chord_steal_fast", "O22-ChordPoly",
-     dict(osc=WAVE_SAW), note=[60, 64, 67, 72, 76, 79, 84, 88], dur=2.0,
-     desc="Schnelles Voice-Stealing — 8 Noten, max Voices überschritten",
-     scoring="0 Clicks, saubere Übergänge")
+     dict(osc=WAVE_SINE), note=60, dur=2.0, extra=_STEAL,
+     steps=[(0.15 + 0.03 * i, "on", k) for i, k in enumerate([60, 64, 67, 72, 76, 79, 84, 88])],
+     desc="Stimmengrenze 4, acht Noten im Abstand von 30 ms: vier geben nach, während die nächsten kommen",
+     scoring="der Bass und die drei neuesten; beim Weichen nicht mehr als Blende und Attack selbst hinterlassen")
 
 _reg("osc_chord_legato", "O22-ChordPoly",
      dict(osc=WAVE_SAW), note=NOTE_C4, dur=2.0,
@@ -754,7 +761,7 @@ _agg("O22-ChordPoly", "quality",
      ["osc_chord_4note", "osc_voicesteal", "osc_chord_8note",
       "osc_chord_uni_chord", "osc_chord_steal_fast", "osc_chord_legato"],
      desc="Polyphonie und Akkord-Qualität: 4/8-stimmig, Unison, Voice-Steal, Legato",
-     method="Band-Balance + Click-Detection + Health-Check")
+     method="Jede Note einzeln (chord_notes) + Band-Balance + Click-Detection + Health-Check")
 
 # ── O23-EngineSwitch (3) ────────────────────────────────────
 # Use a stable carrier patch so the metric measures the runtime engine switch

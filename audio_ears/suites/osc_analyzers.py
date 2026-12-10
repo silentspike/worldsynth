@@ -651,7 +651,12 @@ class OscSpectralCharAnalyzer(BaseAnalyzer):
 # ══════════════════════════════════════════════════════════════
 
 class OscUnisonAnalyzer(BaseAnalyzer):
-    """Analyze unison spread, stereo width, and mono compatibility."""
+    """Every voice of a unison on its own: level, pitch and side against the law of the unison.
+
+    The width and the loss in mono, by which these takes were scored, are told
+    and decide nothing: a stack of eight without one of its voices, on another
+    curve or at twice the detune kept its 9 points, and a narrow one as it has
+    to be could get 5, by the phases its voices started at (WP-470)."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
         steady = _steady(signal, sr)
@@ -683,37 +688,15 @@ class OscUnisonAnalyzer(BaseAnalyzer):
         stereo_rms = _rms_db(left) if np.std(left) > 1e-10 else -200
         mono_loss = mono_rms - stereo_rms
 
-        # Group scoring only uses width + mono loss.
-        # Avoid expensive pyin pitch-tracking here; it can dominate full-suite runtime.
-        drift = 0.0
-
-        return {"stereo_width": float(width), "mono_loss_db": float(mono_loss),
-                "spread_cts": float(drift), "correlation": float(corr),
-                "voice_count": int(ctx.get("voice_count", 1)),
-                "requested_spread": float(ctx.get("requested_spread", 0.0)),
-                "expect_mono": ctx.get("expect_mono", False),
-                "detail": f"width={width:.2f} mono_loss={mono_loss:.1f}dB spread={drift:.0f}¢"}
+        from ..analyzers.unison_voices import read
+        read_voices = read(signal, sr, ctx["voice_hz"], ctx["voices"], ctx["voice_gain"], relative=ctx.get("path") == "ur22")
+        return {**read_voices, "stereo_width": float(width), "mono_loss_db": float(mono_loss), "correlation": float(corr),
+                "detail": f"{read_voices['voices_detail']}; width={width:.2f} mono_loss={mono_loss:.1f}dB (told, not scored)"}
 
     def score(self, metrics: dict) -> int:
-        w = metrics.get("stereo_width", 0)
-        ml = metrics.get("mono_loss_db", -99)
-        # Tests with 1 voice or spread=0 expect mono — width=0 is correct
-        if metrics.get("expect_mono", False):
-            return 9 if w < 0.05 else 5  # mono correctness check
-        requested_spread = float(metrics.get("requested_spread", 0.0))
-        # Wide stacks should hit large stereo width; narrow stacks should not be
-        # forced to the same target, otherwise healthy "narrow" modes never score 9.
-        if requested_spread >= 0.7:
-            target_width = 0.45
-        elif requested_spread >= 0.35:
-            target_width = 0.25
-        else:
-            target_width = 0.15
-        if w >= target_width and ml > -3:
-            return 9
-        if w >= target_width * 0.6:
-            return 8
-        return 5  # no spread
+        if not metrics["voices_ok"]:
+            return 3
+        return 10 if metrics["voices_top"] else 9
 
 
 # Warps whose steps are what they are for: a quantized phase and a bitcrush
@@ -1193,6 +1176,53 @@ class OscMultiOscAnalyzer(BaseAnalyzer):
             if clicks == 1:
                 return 8
         return 9 if metrics.get("band_balance_ok") else 8 if metrics.get("band_spread_db", 99) < 18 else 5
+
+
+class OscMixAnalyzer(BaseAnalyzer):
+    """Every oscillator of a mix on its own, against the level and the series the mixer's law gives it.
+
+    The spread of three bands that stood here gave 9 points to most mixes with an oscillator missing."""
+
+    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        from ..analyzers.mix_parts import read
+        metrics = read(signal, sr, ctx["mix_hz"], ctx["mix"], ctx["mix_gain"], ctx.get("loop_saw"))
+        return {**metrics, "detail": metrics["parts_detail"]}
+
+    def score(self, metrics: dict) -> int:
+        from ..analyzers.mix_parts import TOP_DB
+        if not metrics["parts_ok"]:
+            return 3
+        return 10 if metrics["parts_off_db"] <= TOP_DB else 9
+
+
+class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
+    """Chords by their notes, each as loud as the others, and by their balance; a take with a voice limit
+    by the notes that sound and how the others leave.
+
+    The balance alone gave 8 or 9 points to a chord with any one of its notes missing."""
+
+    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        if "voice_limit" in ctx:
+            from ..analyzers.note_steal import read
+            first = ctx["strikes"][0][0]
+            strikes = [(at - first, key) for at, key in ctx["strikes"]]
+            return {"steal": True, **read(signal, sr, strikes, ctx["held_until"] - first, ctx["voice_limit"], ctx["attack_s"])}
+        metrics = super().analyze(signal, sr, **ctx)
+        if "chord" in ctx:
+            from ..analyzers.chord_notes import read
+            metrics.update(read(signal, sr, ctx["chord"], ctx["held_s"], ctx["voice_cents"], ctx.get("engine_signal")))
+            metrics["detail"] = f"{metrics['notes_detail']}; {metrics['detail']}"
+        return metrics
+
+    def score(self, metrics: dict) -> int:
+        if "steal" in metrics:
+            # The wrong notes: the limit does not do what it is for. The right ones, one leaving with a click: 5.
+            return 10 if metrics["ok"] else 5 if not metrics.get("wrong_notes", True) else 3
+        if not metrics.get("notes_ok", True):
+            return 3
+        from ..analyzers.chord_notes import LEVEL_TOP_DB
+        score = super().score(metrics)
+        return 10 if score == 9 and metrics.get("notes_off_db", 99.0) <= LEVEL_TOP_DB else score
 
 
 class OscDriftAnalyzer(BaseAnalyzer):
@@ -2127,7 +2157,7 @@ OSC_ATOMIC_ANALYZERS = {
     # Phase 1 Features (O10-O13)
     "O10-HardSync": OscSyncAnalyzer(),
     "O11-CrossMod": OscCrossModAnalyzer(),
-    "O12-MultiOsc": OscMultiOscAnalyzer(),
+    "O12-MultiOsc": OscMixAnalyzer(),
     "O13-Warp": OscWarpAnalyzer(),
     # Phase 3 Unison (O14)
     "O14-Unison": OscUnisonAnalyzer(),
@@ -2144,7 +2174,7 @@ OSC_ATOMIC_ANALYZERS = {
     "O20-Stereo": OscStereoAnalyzer(),
     "O21-Perf": OscPerfAnalyzer(),
     # Phase 7 Robustheit (O22-O28)
-    "O22-ChordPoly": OscMultiOscAnalyzer(),
+    "O22-ChordPoly": OscChordPolyAnalyzer(),
     "O23-EngineSwitch": OscEngineSwitchAnalyzer(),
     "O24-MPECombo": OscMPEAnalyzer(),
     "O25-DCTrap": OscDCTrapAnalyzer(),

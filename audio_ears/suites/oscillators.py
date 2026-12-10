@@ -289,6 +289,38 @@ def _set_engine_period(adapter: TransportAdapter, frames: int) -> int:
     raise RuntimeError(f"engine period did not become {frames} frames: engine_info {info}")
 
 
+def _unison_of(spec) -> dict:
+    """The voices a take of O6 or O14 plays: what each has to be by the law of the unison."""
+    from ..analyzers.unison_voices import voices
+    extra = spec.extra_setup or {}
+    # What is not set stands where _apply_setup puts it: one voice, the exponential curve, a full blend.
+    return {"voice_hz": _note_to_freq(spec.note), "voice_gain": 100.0 / 127.0 * extra.get("master_volume", 0.8),
+            "voices": voices(int(extra.get("osc1_uni_count", 1)), float(extra.get("osc1_uni_detune", 0.0)),
+                             float(extra.get("osc1_uni_spread", 0.0)), int(extra.get("osc1_uni_curve", 1)))}
+
+
+def _mix_of(spec) -> tuple[list[dict], float]:
+    """The oscillators a take of O12 plays, and the gain of its velocity and its master."""
+    from .osc_test_registry import WAVE_SAW, WAVE_SQUARE, WAVE_TRIANGLE
+    waves = {WAVE_SAW: "saw", WAVE_SQUARE: "square", WAVE_TRIANGLE: "triangle"}
+    extra = spec.extra_setup or {}
+    parts = [dict(name="osc1", wave=waves[spec.setup["osc"]], ratio=1.0, level=1.0)]
+    for n in (2, 3):
+        if extra.get(f"osc{n}_level"):
+            parts.append(dict(name=f"osc{n}", wave=waves[extra[f"osc{n}_waveform"]], level=extra[f"osc{n}_level"],
+                              ratio=2.0 ** (extra.get(f"osc{n}_detune", 0.0) / 1200.0)))
+    if extra.get("sub_level"):
+        parts.append(dict(name="sub", wave="sine", ratio=0.5, level=extra["sub_level"]))
+    # Every take of the suite strikes 100 of 127 (rec) at a master of 0.8 (_apply_setup).
+    return parts, 100.0 / 127.0 * extra.get("master_volume", 0.8)
+
+
+def _unison_cents(count: int, detune: float) -> tuple[float, ...]:
+    """The voices of a unison of `count` in cents, on the suite's curve (exponential, src/dsp/unison.zig)."""
+    from ..analyzers.unison_voices import voices
+    return tuple(v["cents"] for v in voices(count, detune, 0.0, 1))
+
+
 def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     """Build analyzer context dict for a recording based on its group."""
     from .osc_test_registry import RECORDINGS
@@ -313,10 +345,7 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O5-DCOffset":
         pass  # no context needed
     elif group == "O6-Supersaw":
-        extra = spec.extra_setup or {}
-        ctx["expected_spread_cts"] = 50
-        ctx["voice_count"] = int(extra.get("osc1_uni_count", 8))
-        ctx["requested_spread"] = float(extra.get("osc1_uni_spread", 0.8))
+        ctx.update(_unison_of(spec))
     elif group == "O7-ClickFree":
         ctx["allow_periodic_spikes"] = True
         if "sweep" not in rec_name:
@@ -343,13 +372,8 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         xmod = extra.get("osc2_xmod_mode", 0)
         ctx["mod_type"] = {0: "none", 1: "PM", 2: "RM", 3: "AM"}.get(xmod, "none")
     elif group == "O12-MultiOsc":
-        # A healthy single saw already shows ~12-13dB bass↔treble spread over
-        # these coarse bands. Sub-inclusive mixes need more headroom than the
-        # old flat 12dB target, otherwise valid mixes are scored down by design.
-        if rec_name in {"osc_mix_sub", "osc_mix_all"}:
-            ctx["band_spread_target_db"] = 19.0
-        else:
-            ctx["band_spread_target_db"] = 13.5
+        ctx["mix_hz"] = _note_to_freq(spec.note)
+        ctx["mix"], ctx["mix_gain"] = _mix_of(spec)
     elif group == "O13-Warp":
         # Load bypass recording as reference for spectral diff comparison
         ctx["warp_variant"] = rec_name.removeprefix("osc_warp_")
@@ -379,14 +403,7 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O15d-WTAlias":
         ctx["expected_freq"] = _note_to_freq(spec.note)
     elif group == "O14-Unison":
-        extra = spec.extra_setup or {}
-        ctx["expected_spread_cts"] = extra.get("osc1_uni_detune", 50)
-        ctx["voice_count"] = int(extra.get("osc1_uni_count", 1))
-        ctx["requested_spread"] = float(extra.get("osc1_uni_spread", 1.0))
-        # 1 voice or spread=0 → expect mono (width=0 is correct, not a failure)
-        count = extra.get("osc1_uni_count", 1)
-        spread = extra.get("osc1_uni_spread", 1.0)
-        ctx["expect_mono"] = (count <= 1) or (spread == 0.0)
+        ctx.update(_unison_of(spec))
     elif group == "O16-FM":
         extra = spec.extra_setup or {}
         ctx["carrier_freq"] = _note_to_freq(spec.note)
@@ -456,6 +473,16 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         # Dense chord/unison patches need a slightly later sustain window so
         # the balance metric measures the settled spectrum, not the attack bloom.
         ctx["steady_skip_pct"] = 0.4
+        if spec.steps and "voice_limit" in (spec.extra_setup or {}):
+            ctx["voice_limit"] = int(spec.extra_setup["voice_limit"])
+            ctx["attack_s"] = float(spec.extra_setup["env_attack"])
+            ctx["strikes"] = [(at, key) for at, kind, key, *_ in spec.steps if kind == "on"]
+            ctx["held_until"] = spec.dur
+        elif isinstance(spec.note, (list, tuple)):
+            extra = spec.extra_setup or {}
+            ctx["chord"] = list(spec.note)
+            ctx["held_s"] = spec.dur
+            ctx["voice_cents"] = _unison_cents(int(extra.get("osc1_uni_count", 1)), float(extra.get("osc1_uni_detune", 0.0)))
     elif group == "O29-MotionPWM":
         ctx["ignore_onset_only"] = True
         ctx["allow_periodic_spikes"] = True
@@ -611,6 +638,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
             adapter.set_param("env_sustain", 1.0)
             adapter.set_param("env_release", 0.05)
             # Default back to a mono single-voice OSC path unless a test overrides it.
+            adapter.set_param("voice_limit", 0)
             adapter.set_param("osc1_uni_count", 1)
             adapter.set_param("osc1_uni_detune", 0.0)
             adapter.set_param("osc1_uni_spread", 0.0)
@@ -698,6 +726,39 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         time.sleep(0.3)
         _write_capture_sr(file_name, active_sample_rate)
         captures.append({"name": name, "file_name": file_name, "sr": active_sample_rate})
+
+    def rec_steps(spec):
+        """Record, and play `spec.steps` against the start of the recording.
+
+        A note the engine played more than 20 ms from its step ends the run with
+        what was planned and what came (core/take_events.py), instead of a score.
+        """
+        from ..core.checks import Rig
+        file_name = f"{name_prefix}{spec.name}"
+        rig = Rig(adapter)
+        rig.test = spec.name
+        sounding: list[int] = []
+
+        def play(started):
+            for at, kind, key, *velocity in spec.steps:
+                rig.at(started, at)
+                if kind == "on":
+                    rig.note_on(key, *velocity)
+                    sounding.append(key)
+                elif kind == "off":
+                    rig.note_off(key)
+                    sounding.remove(key)
+                else:
+                    raise ValueError(f"{spec.name}: no step of the kind {kind!r}")
+
+        try:
+            rig.record(file_name, spec.dur, play)
+        finally:
+            for key in sounding:
+                adapter.note_off(key)
+        time.sleep(0.3)
+        _write_capture_sr(file_name, active_sample_rate)
+        captures.append({"name": spec.name, "file_name": file_name, "sr": active_sample_rate})
 
     def rec_retrigger(name, note=60, dur=1.5):
         """Record two fixed-phase note-ons in one file for retrigger comparison."""
@@ -829,7 +890,9 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
     def record_one(sp, rn):
         """Play and record one recording the way its group needs."""
         # Motion-Tests: sweep warp amount 0→1 during recording
-        if rn.startswith("osc_motion_"):
+        if sp.steps:
+            rec_steps(sp)
+        elif rn.startswith("osc_motion_"):
             param = "osc1_warp1_amount"
             rec_motion(sp.name, param, 0.0, 1.0, note=sp.note, dur=sp.dur)
         elif rn == "osc_quantize_sweep":
@@ -852,7 +915,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         elif sp.group == "O23-EngineSwitch":
             rec_engine_switch(sp)
         else:
-            rec(sp.name, note=sp.note, dur=sp.dur, sync_note_on=(sp.group == "O19-Phase"))
+            rec(sp.name, note=sp.note, dur=sp.dur, sync_note_on=(sp.group in ("O12-MultiOsc", "O19-Phase")))
 
     prev_group = [None]
 
@@ -1095,6 +1158,14 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             ctx = _build_context(rn)
             # An analyzer with a limit for each path takes the loop's here.
             ctx["path"] = "ur22"
+            if "chord" in ctx:
+                # The levels of the notes without the response of the loop.
+                ctx["engine_signal"], _ = _load(rn)
+            if "mix" in ctx:
+                # What the loop makes of a lone saw, against the engine's.
+                alone = load_ur22_segment("osc_mix_1osc", SAMPLE_RATE, calibration)
+                if alone is not None:
+                    ctx["loop_saw"] = ((alone[0] * gain_l + alone[1] * gain_r) * 0.5, _load("osc_mix_1osc")[0])
             ur22_reference = _reference_of(rn, group)
             if ur22_reference is not None:
                 ref_seg = load_ur22_segment(ur22_reference, SAMPLE_RATE, calibration)

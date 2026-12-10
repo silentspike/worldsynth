@@ -3,8 +3,8 @@
    * Voice — how the voices of the layer shown play (#541): poly, mono or
    * legato and which key a mono layer plays; the glide between notes; how
    * the velocity is bent and what it moves; MPE on the MIDI input (one for
-   * the engine). Every control is a parameter of the engine (param.zig
-   * 287 to 294, 278, 285, 286).
+   * the engine); the most notes it sounds at a time. Every control is a
+   * parameter of the engine (param.zig 287 to 294, 278, 285, 286, 391).
    */
   import { P, SPEC } from '$lib/params/engine';
   import { paramStore } from '$lib/stores/params.svelte';
@@ -25,6 +25,7 @@
   let glideOn = $derived(glideTime > 0);
   let glideLegato = $derived(stored(P.glide_legato) >= 0.5);
   let glideRate = $derived(stored(P.glide_rate) >= 0.5);
+  let voiceLimit = $derived(Math.round(stored(P.voice_limit)));
   let mpeOn = $derived(stored(P.mpe_on) >= 0.5);
   let velCurve = $derived(stored(P.vel_curve));
 
@@ -51,6 +52,10 @@
     }
     return d;
   });
+
+  function limitFormat(v: number): string {
+    return Math.round(v) <= 0 ? 'ALL' : String(Math.round(v));
+  }
 
   function glideFormat(v: number): string {
     if (v <= 0) return 'off';
@@ -87,6 +92,16 @@
         >{label}</button>
       {/each}
     </div>
+  </div>
+  <div
+    class="knobs"
+    class:idle={mode !== 0}
+    data-testid="voice-limit"
+    title={mode === 0
+      ? 'The most notes this layer sounds at a time. A note let go gives way first, the quietest of them; then the oldest held, but not the lowest'
+      : 'A mono or legato layer sounds one note: the limit is for POLY'}
+  >
+    <Knob label="Voice Limit" displayLabel="Voices" paramId={P.voice_limit} min={0} max={128} step={1} value={voiceLimit} color="var(--color-mod)" defaultValue={SPEC[P.voice_limit].default} format={limitFormat} />
   </div>
 
   <div class="group">
@@ -228,6 +243,11 @@
     display: flex;
     gap: 4px;
     align-items: center;
+  }
+
+  /* Without effect in this mode: there, and said so (title). */
+  .knobs.idle {
+    opacity: 0.55;
   }
 
   .divider {

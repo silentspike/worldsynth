@@ -2650,3 +2650,25 @@ test "system reset: phaser_motion_pad as the golden run plays it, two takes in a
         }
     }
 }
+
+test "voices: what a note reads when it starts is there after a change at rest" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    for (0..64) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+    // From the host, the engine at rest; a block later, before any note.
+    const counts = [_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count };
+    const phases = [_]param.ParamID{ .osc1_uni_phase, .osc2_uni_phase, .osc3_uni_phase };
+    for (counts, phases, 0..) |count, phase, o| {
+        eng.set_param_rt(@intFromEnum(count), 7.0);
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        try std.testing.expectEqual(@as(usize, 7), eng.voice_manager.uni_count[0][o]);
+        eng.set_param_rt(@intFromEnum(phase), 0.25);
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        try std.testing.expectEqual(@as(f32, 0.25), eng.voice_manager.uni_phase[0][o]);
+    }
+    eng.set_param_rt(@intFromEnum(param.ParamID.sub_octave), 2.0);
+    eng.process(&out_l, &out_r, BLOCK_SIZE);
+    try std.testing.expectEqual(@as(f32, 8.0), eng.voice_manager.sub_divs[0]);
+}

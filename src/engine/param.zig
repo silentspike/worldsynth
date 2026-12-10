@@ -466,6 +466,9 @@ pub const ParamID = enum(u16) {
     // input; it sounds from the gate on (dBFS of the input's level).
     input_play = 380,
     input_gate = 381,
+    // The most notes a layer sounds at a time; 0: as many as there are
+    // voices (VoiceManager.make_room says which note gives way).
+    voice_limit = 391,
     // The master EQ as a parametric EQ (#483, effects/eq.zig): each band's
     // frequency and Q, and the first and last band as shelves. At their
     // defaults it is the graphic EQ it was (60 Hz to 12 kHz, Q 1/0.71).
@@ -924,6 +927,7 @@ pub fn spec(id: ParamID) Spec {
         .osc3_smp_xfade => .{ .min = 0.0, .max = 0.5, .default = 0.0 },
         .input_play => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
         .input_gate => .{ .min = -80.0, .max = 0.0, .default = -45.0, .unit = "dB" },
+        .voice_limit => .{ .min = 0.0, .max = 128.0, .default = 0.0, .whole = true },
         _ => .{ .min = 0.0, .max = 0.0, .default = 0.0 },
     };
 }
@@ -1413,7 +1417,8 @@ test "every parameter has a spec: its default within its range, whole values who
     // 232, the 24 of #541 (filter and mod envelope, velocity, voices, glide, MPE), the 28 of the MSEGs and the 8 of the sequencer (#540).
     // 292 + the 18 of the sample engine (#530) + the 3 of the tuning (#535) + the 2 of the input's pitch (#535).
     // 315 + the 18 of the parametric master EQ (#483: frequency, Q and shape of its six bands) + its design (680).
-    try std.testing.expectEqual(@as(usize, 334), count);
+    // 334 + the voice limit of a layer.
+    try std.testing.expectEqual(@as(usize, 335), count);
 }
 
 test "a new sound is every parameter at its spec's default, in every layer (#539 A20)" {
