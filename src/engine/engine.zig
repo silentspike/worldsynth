@@ -2741,16 +2741,22 @@ pub const Engine = struct {
     }
 
     fn take_seq_patterns(self: *Engine) void {
-        for (&self.parts, 0..) |*part, layer| for (0..seq_patterns_mod.PATTERNS) |k| {
-            if (self.seq_patterns.take(layer, k)) |pattern| part.seq.patterns[k] = pattern.*;
-        };
+        var due = self.seq_patterns.take_due();
+        while (due != 0) : (due &= due - 1) {
+            const layer = @ctz(due) / seq_patterns_mod.PATTERNS;
+            const k = @ctz(due) % seq_patterns_mod.PATTERNS;
+            if (self.seq_patterns.take(layer, k)) |pattern| self.part_at(layer).seq.patterns[k] = pattern.*;
+        }
     }
 
     /// The shapes of the MSEGs set since the last stretch go to the voices (#540).
     fn take_mod_shapes(self: *Engine) void {
-        for (0..mod_shapes_mod.LAYERS) |layer| for (0..mod_shapes_mod.COUNT) |k| {
+        var due = self.mod_shapes.take_due();
+        while (due != 0) : (due &= due - 1) {
+            const layer = @ctz(due) / mod_shapes_mod.COUNT;
+            const k = @ctz(due) % mod_shapes_mod.COUNT;
             if (self.mod_shapes.take(layer, k)) |shape| self.voice_mod.set_shape(layer, k, shape);
-        };
+        }
     }
 
     /// Set the shape of MSEG `idx` of `layer` (the UI, a test); returns it as it plays.
