@@ -97,6 +97,14 @@ def single_test_run(suite: str | None, text: str) -> tuple[str, set[str]]:
     raise UnknownTest(f"tests of filters and of oscillators in one run, name them apart: {', '.join(names)}")
 
 
+def tests_of(suite: str) -> list[str]:
+    """The tests of a suite without a registry: its CHECKS, or the keys of its RECORDINGS (the recordings each test needs)."""
+    module = importlib.import_module(f"audio_ears.{SUITE_RUNNERS[suite][0]}")
+    if hasattr(module, "CHECKS"):
+        return [check.name for check in module.CHECKS]
+    return list(module.RECORDINGS)
+
+
 def check_groups(suites: list[str], text: str) -> set[str]:
     """The tests a `--groups` run of one suite keeps; refused unless that suite has every one of them."""
     names = split_names(text)
@@ -108,8 +116,7 @@ def check_groups(suites: list[str], text: str) -> set[str]:
         return set(names)
     if "test_filter" not in inspect.signature(runner_of(suite)).parameters:
         raise UnknownTest(f"{suite} cannot run a single test, only as a whole")
-    module = importlib.import_module(f"audio_ears.{SUITE_RUNNERS[suite][0]}")
-    there_are = [check.name for check in module.CHECKS]
+    there_are = tests_of(suite)
     unknown = [name for name in names if name not in there_are]
     if unknown:
         raise _refuse(suite, unknown, there_are)
