@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const clap_note_end = @import("clap_note_end.zig");
 const clap_plugin = @import("clap_plugin.zig");
 const clap_latency = @import("clap_latency.zig");
 const clap_multi_out = @import("clap_multi_out.zig");
@@ -210,7 +211,7 @@ pub fn plugin_process(plugin: *const clap_plugin.clap_plugin_t, process_ptr: *co
                 // ... and the window shows it (#442 AC-3).
                 synth.window_io.host_set(pv.param_id, pv.value);
             }
-            synth.note_ends.take(hdr);
+            synth.note_ends.take(hdr, process.out_events);
             handle_event(engine, hdr);
             event_idx += 1;
         }
@@ -1344,6 +1345,67 @@ test "the host is told once of each of its notes that it is over, when the last 
     for (0..3) |_| run_notes(synth, &ctx, &.{});
     try std.testing.expectEqual(@as(usize, 2), ends.len);
     try std.testing.expectEqual(@as(i32, 12), ends.notes[1].note_id);
+}
+
+/// How often each note of a test with many is over, by its id.
+const Counted = struct {
+    times: [4096]u8 = [_]u8{0} ** 4096,
+    len: usize = 0,
+
+    fn push(events: *const clap_output_events_t, hdr: *const clap_event_header_t) callconv(.c) bool {
+        const self: *Counted = @ptrCast(@alignCast(events.ctx.?));
+        if (hdr.type != CLAP_EVENT_NOTE_END) return true;
+        self.times[@intCast(@as(*const clap_event_note_t, @ptrCast(@alignCast(hdr))).note_id)] += 1;
+        self.len += 1;
+        return true;
+    }
+};
+
+test "every key held on every channel is over for the host once, and so is each of more notes than are kept" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    synth.engine.?.param_state.set_param(.env_release, 0.01);
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    const MOST = clap_note_end.NoteEnds.CAPACITY + 64;
+    const notes = try std.testing.allocator.alloc(clap_event_note_t, MOST);
+    defer std.testing.allocator.free(notes);
+    const headers = try std.testing.allocator.alloc(*const clap_event_header_t, MOST);
+    defer std.testing.allocator.free(headers);
+    for (notes, headers) |*n, *h| h.* = &n.header;
+    const Callback = struct {
+        fn run(s: *clap_plugin.SynthPlugin, c: *ProcessTestCtx, list: []const *const clap_event_header_t) void {
+            var events = MockEventList{ .headers = list };
+            c.input_events = .{ .ctx = @ptrCast(&events), .size = MockEventList.size_fn, .get = MockEventList.get_fn };
+            defer c.input_events = .{ .ctx = null, .size = empty_size, .get = empty_get };
+            _ = c.run(s);
+        }
+    };
+
+    // All 2048 at once, held: none is over, though 512 at most sound.
+    var all: Counted = .{};
+    ctx.output_events = .{ .ctx = @ptrCast(&all), .try_push = Counted.push };
+    const ALL = 128 * 16;
+    for (notes[0..ALL], 0..) |*n, i| n.* = host_note(0, CLAP_EVENT_NOTE_ON, .{ .key = @intCast(i % 128), .channel = @intCast(i / 128), .note_id = @intCast(i) });
+    Callback.run(synth, &ctx, headers[0..ALL]);
+    for (0..10) |_| Callback.run(synth, &ctx, &.{});
+    try std.testing.expectEqual(@as(usize, 0), all.len);
+    for (notes[0..ALL]) |*n| n.header.type = CLAP_EVENT_NOTE_OFF;
+    Callback.run(synth, &ctx, headers[0..ALL]);
+    for (0..60) |_| Callback.run(synth, &ctx, &.{});
+    try std.testing.expect(std.mem.allEqual(u8, all.times[0..ALL], 1));
+    try std.testing.expectEqual(@as(usize, ALL), all.len);
+
+    // One key struck in one callback with more ids than are kept.
+    var many: Counted = .{};
+    ctx.output_events = .{ .ctx = @ptrCast(&many), .try_push = Counted.push };
+    for (notes, 0..) |*n, i| n.* = host_note(0, CLAP_EVENT_NOTE_ON, .{ .key = 60, .channel = 0, .note_id = @intCast(i) });
+    Callback.run(synth, &ctx, headers);
+    for (notes) |*n| n.header.type = CLAP_EVENT_NOTE_OFF;
+    Callback.run(synth, &ctx, headers);
+    for (0..60) |_| Callback.run(synth, &ctx, &.{});
+    try std.testing.expect(std.mem.allEqual(u8, many.times[0..MOST], 1));
+    try std.testing.expectEqual(@as(usize, MOST), many.len);
 }
 
 test "a note struck again on its key, and one that plays nothing, are over for the host as well" {

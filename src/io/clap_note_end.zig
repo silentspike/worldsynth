@@ -27,19 +27,26 @@ pub const NoteEnds = struct {
     /// The host took no more events: it has to be called again.
     waiting: bool = false,
 
-    /// Each note here has a key that is down or a voice that sounds; a key
-    /// more may come down for each in one callback.
-    const CAPACITY = 2 * 128 + voice.MAX_VOICES;
+    /// Between two callbacks each note here has a key down on its channel or
+    /// a voice that sounds. (It was a key for each note, whatever its
+    /// channel: the notes past 768 were never over for the host.)
+    pub const CAPACITY = 128 * host_keys.CHANNELS + voice.MAX_VOICES;
 
     /// An event of the host, before the engine takes it.
-    pub fn take(self: *NoteEnds, hdr: *const clap_process.clap_event_header_t) void {
+    pub fn take(self: *NoteEnds, hdr: *const clap_process.clap_event_header_t, out: ?*const clap_process.clap_output_events_t) void {
         if (hdr.space_id != clap_process.CLAP_CORE_EVENT_SPACE_ID or hdr.type != clap_process.CLAP_EVENT_NOTE_ON) return;
         const event: *const clap_process.clap_event_note_t = @ptrCast(@alignCast(hdr));
         if (event.key < 0 or event.key > 127) return;
         const note = Note{ .key = @intCast(event.key), .channel = event.channel, .note_id = event.note_id };
         // A host without ids strikes the same address again: one note to it.
         for (self.notes[0..self.count]) |known| if (std.meta.eql(known, note)) return;
-        if (self.count == CAPACITY) return;
+        if (self.count == CAPACITY) {
+            // Only within one callback that strikes notes by the thousand:
+            // over at once for the host, which would keep its voice for ever
+            // otherwise. At sample 0, before whatever else goes out.
+            if (out) |events| _ = push(events, note, 0);
+            return;
+        }
         self.notes[self.count] = note;
         self.count += 1;
     }
@@ -57,22 +64,11 @@ pub const NoteEnds = struct {
         self.waiting = false;
         if (self.count == 0) return;
         const events = out orelse return;
-        var sounding = std.StaticBitSet(CAPACITY).initEmpty();
-        for (&engine.voice_pool.hot, &engine.voice_pool.cold) |*hot, *cold| {
-            for (0..voice.CHUNK_SIZE) |s| {
-                if (!hot.active[s]) continue;
-                for (self.notes[0..self.count], 0..) |note, i| {
-                    if (note.key != cold.note[s] or note.note_id != cold.host_id[s] or note.channel != cold.host_channel[s]) continue;
-                    sounding.set(i);
-                    break;
-                }
-            }
-        }
         var kept: usize = 0;
         for (0..self.count) |i| {
             const note = self.notes[i];
             const held = host_keys.holds(engine, @intCast(note.key), .{ .id = note.note_id, .channel = note.channel });
-            if (!held and !sounding.isSet(i)) {
+            if (!held and !sounds(engine, note)) {
                 if (push(events, note, frames -| 1)) continue;
                 self.waiting = true;
             }
@@ -82,6 +78,17 @@ pub const NoteEnds = struct {
         self.count = kept;
     }
 };
+
+/// Whether a voice plays the note, held or in its release. Asked only of
+/// those that are let go: the keys held cost nothing.
+fn sounds(engine: *const engine_mod.Engine, note: Note) bool {
+    for (&engine.voice_pool.hot, &engine.voice_pool.cold) |*hot, *cold| {
+        for (0..voice.CHUNK_SIZE) |s| {
+            if (hot.active[s] and cold.note[s] == note.key and cold.host_id[s] == note.note_id and cold.host_channel[s] == note.channel) return true;
+        }
+    }
+    return false;
+}
 
 fn push(out: *const clap_process.clap_output_events_t, note: Note, at: u32) bool {
     const event = clap_process.clap_event_note_t{
