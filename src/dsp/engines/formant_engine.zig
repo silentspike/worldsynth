@@ -102,9 +102,13 @@ pub const FormantEngine = struct {
             const next = c * turn_c - s * turn_s;
             s = s * turn_c + c * turn_s;
             c = next;
-            const heard = @select(f64, n * @as(V, @splat(f0)) < @as(V, @splat(top)), one / (n * n), @as(V, @splat(0.0)));
-            const w = heard * self.weighting.power_of_tan(V, t);
-            ref += w;
+            // The eight may reach past the top, and one of them may fall on
+            // half the rate, where t has no value: what is not heard is
+            // dropped from the sums, not taken times 0.
+            const none: V = @splat(0.0);
+            const heard = n * @as(V, @splat(f0)) < @as(V, @splat(top));
+            const w = self.weighting.power_of_tan(V, t) / (n * n);
+            ref += @select(f64, heard, w, none);
             var re: V = @splat(0.0);
             var im: V = @splat(0.0);
             for (per_g, damping, gain) |p, k, to| {
@@ -117,7 +121,7 @@ pub const FormantEngine = struct {
             }
             // The pulse's even overtones are none, its odd ones twice the saw's.
             const excite: V = if (pulse) .{ 4, 0, 4, 0, 4, 0, 4, 0 } else one;
-            out += w * excite * (re * re + im * im);
+            out += @select(f64, heard, w * excite * (re * re + im * im), none);
         }
         const og: f64 = self.formant.output_gain;
         const loud = @reduce(.Add, out) * og * og;
@@ -766,4 +770,39 @@ test "formant engine: below its lowest note the level stays what it is there, an
     };
     std.debug.print("\n[formant] the level held below {d:.0} Hz is {d:.3} dB off that of 4 Hz at most\n", .{ FormantEngine.LEVEL_LOWEST_HZ, worst });
     try std.testing.expect(worst < 0.1);
+}
+
+test "formant engine: the level where an overtone falls on half the rate is the one a cent beside it" {
+    // There the overtone's tangent has no value. It is not heard (the sum
+    // ends at 20 kHz or 0.45 of the rate), and it must not be felt either.
+    var worst: f64 = 0.0;
+    var worst_hz: f64 = 0.0;
+    var checked: usize = 0;
+    for ([_]f32{ 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0 }) |rate| for ([_]ExciterType{ .saw, .pulse }) |exciter| {
+        var e = FormantEngine.init(rate);
+        e.set_exciter(exciter);
+        e.set_morph(.a, .e, 0.35);
+        const cent: f32 = @floatCast(@exp2(@as(f64, 1.0) / 1200.0));
+        var k: f32 = 1.0;
+        while (rate / 2.0 / k >= FormantEngine.LEVEL_LOWEST_HZ) : (k += 1.0) {
+            const hz = rate / 2.0 / k;
+            // Above there is no overtone to take a level from.
+            if (hz * cent >= @min(20000.0, 0.45 * rate)) continue;
+            e.update_level(hz);
+            const here: f64 = e.level;
+            for ([_]f32{ hz / cent, hz * cent }) |beside| {
+                e.update_level(beside);
+                const off = @abs(20.0 * std.math.log10(here / e.level));
+                if (off > worst) {
+                    worst = off;
+                    worst_hz = hz;
+                }
+            }
+            checked += 1;
+        }
+    };
+    std.debug.print("\n[formant] {d} pitches with an overtone on half the rate: {d:.3} dB beside their neighbours at most, at {d:.2} Hz\n", .{ checked, worst, worst_hz });
+    try std.testing.expect(checked > 10_000);
+    // What a cent may change (LEVEL_STEP).
+    try std.testing.expect(worst <= 0.23);
 }
