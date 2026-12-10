@@ -418,11 +418,11 @@ class OscRateAnalyzer(OscAliasingAnalyzer):
     measured response the comparison is OFFEN (UR22), not judged.
     """
 
-    # Derived, not measured plus a margin: what
-    # depends on the rate in this path is the band-limited table (dsp/
-    # mip_tables.zig, each partial within 0.05 dB of its series), so two rates differ by at most 2 x 0.05 dB; the halfbands
-    # (pass band within 1.6e-9 dB) and the DC blocker (under 1e-5 dB between
-    # rates) add nothing. The analyzer adds under 0.001 dB: 1 Hz a bin at
+    # Derived, not measured plus a margin: what depends on the rate in this
+    # path is the band-limited table (dsp/mip_tables.zig, each partial within
+    # 0.05 dB of its series), so two rates differ by at most 2 x 0.05 dB; the
+    # halfbands (pass band within 1.6e-9 dB) and the DC blocker (under 1e-5 dB
+    # between rates) add nothing. The analyzer adds under 0.001 dB: 1 Hz a bin at
     # every rate (the same place of each harmonic, so the scalloping
     # cancels), the pitch's rounding 2e-4 dB, leakage and noise under
     # 1e-6 dB. Measured: 0.00063 dB at 44.1 kHz.
