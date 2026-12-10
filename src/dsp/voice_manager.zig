@@ -340,8 +340,8 @@ pub const VoiceManager = struct {
     /// stops the open one).
     /// `key` null: every key. `note_id` below 0: every note of the key,
     /// `channel` below 0: on every channel. A voice without an id or a
-    /// channel of its own (started by MIDI, the chord memory or the
-    /// arpeggiator) is found by its key alone.
+    /// channel of its own (MIDI gives no id, the arpeggiator neither) is
+    /// found by its key alone.
     pub fn choke(self: *VoiceManager, key: ?u7, note_id: i32, channel: i16) void {
         self.choke_in(key, note_id, channel, null);
     }
