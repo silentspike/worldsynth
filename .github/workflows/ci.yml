@@ -341,9 +341,9 @@ jobs:
         run: cd ui && pnpm run check
 
       # What the type check does not see: the FX tab drawn with every effect,
-      # the curves against the engine's arithmetic.
+      # the curves against the engine's arithmetic, the values a knob can hold.
       - name: UI tests
-        run: cd ui && node --test tests/
+        run: cd ui && pnpm run test
 
       - name: Security audit
         run: cd ui && pnpm audit --prod

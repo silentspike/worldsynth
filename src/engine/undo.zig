@@ -17,10 +17,12 @@ const param = @import("param.zig");
 // What is kept is the difference only: a step of a knob is one value, a
 // preset some hundred. Objects (the shapes of the MSEGs, the patterns of
 // the sequencers, the tuning) are kept as the bytes of their value before
-// and after. Undo puts back the values before through the same ways a
-// client sets them, redo the values after; the clients hear of them as of
-// any change. Neither touches the audio thread: the history belongs to the
-// threads of the WebSocket (a lock), and allocates there.
+// and after. All steps together stay within MAX_STEPS, MAX_VALUES and
+// MAX_BYTES, the oldest go first; the last step always stays. Undo puts
+// back the values before through the same ways a client sets them, redo the
+// values after; the clients hear of them as of any change. Neither touches
+// the audio thread: the history belongs to the threads of the WebSocket (a
+// lock), and allocates there.
 //
 // Before #535 this file was a ring of 100 whole snapshots of layer A,
 // used by no one; the UI kept a history of its own, which a second window
@@ -29,6 +31,8 @@ const param = @import("param.zig");
 pub const MAX_STEPS: usize = 200;
 /// The most values all steps together keep (a preset is some 1200).
 pub const MAX_VALUES: usize = 100_000;
+/// The most bytes all steps together keep of shapes, patterns and tunings.
+pub const MAX_BYTES: usize = 64 << 20;
 /// The most clients with a step open at once (the server's MAX_CLIENTS).
 pub const MAX_OPEN: usize = 16;
 /// Changes of one client closer than this are one step.
@@ -111,6 +115,13 @@ pub const Step = struct {
         const a = try alloc.dupe(u8, after);
         errdefer alloc.free(a);
         try self.objects.append(alloc, .{ .kind = kind, .layer = layer, .idx = idx, .before = b, .after = a });
+    }
+
+    /// The bytes of its objects, before and after.
+    fn object_bytes(self: *const Step) usize {
+        var n: usize = 0;
+        for (self.objects.items) |o| n += o.before.len + o.after.len;
+        return n;
     }
 
     /// What came back to where it was is no change; true when nothing is left.
@@ -341,13 +352,18 @@ pub const History = struct {
         self.bump();
     }
 
-    /// The oldest steps go beyond MAX_STEPS or MAX_VALUES.
+    /// The oldest steps go beyond MAX_STEPS, MAX_VALUES or MAX_BYTES.
     fn trim_locked(self: *History) void {
         var values: usize = 0;
-        for (self.undos.items) |s| values += s.params.items.len;
-        while (self.undos.items.len > 1 and (self.undos.items.len > MAX_STEPS or values > MAX_VALUES)) {
+        var bytes: usize = 0;
+        for (self.undos.items) |s| {
+            values += s.params.items.len;
+            bytes += s.object_bytes();
+        }
+        while (self.undos.items.len > 1 and (self.undos.items.len > MAX_STEPS or values > MAX_VALUES or bytes > MAX_BYTES)) {
             var oldest = self.undos.orderedRemove(0);
             values -= oldest.params.items.len;
+            bytes -= oldest.object_bytes();
             oldest.deinit(self.allocator);
         }
     }
@@ -402,15 +418,17 @@ pub const History = struct {
 
 fn summary_of(step: *const Step) Summary {
     const first: ?ParamChange = if (step.params.items.len > 0) step.params.items[0] else null;
+    // A step of objects alone names its first object: layer and index.
+    const object: ?ObjectChange = if (step.objects.items.len > 0) step.objects.items[0] else null;
     return .{
         .kind = step.kind,
         .label = step.label,
         .label_len = step.label_len,
-        .layer = if (first) |f| f.layer else 0,
-        .id = if (first) |f| f.id else 0,
+        .layer = if (first) |f| f.layer else if (object) |o| o.layer else 0,
+        .id = if (first) |f| f.id else if (object) |o| o.idx else 0,
         .params = step.params.items.len,
         .objects = step.objects.items.len,
-        .object_kind = if (step.objects.items.len > 0) step.objects.items[0].kind else null,
+        .object_kind = if (object) |o| o.kind else null,
     };
 }
 
@@ -597,6 +615,33 @@ test "undo: the history keeps MAX_STEPS steps, the oldest go" {
     while (h.undo(board.target())) {}
     // The oldest 20 are gone: the first step that remains set 21 from 20.
     try testing.expectEqual(@as(f64, 20.0), board.values[0][31]);
+}
+
+test "undo: the objects are kept to MAX_BYTES, the oldest steps go, the last one stays whatever it weighs" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    const half = 4 << 20;
+    const bytes = try testing.allocator.alloc(u8, MAX_BYTES + 1);
+    defer testing.allocator.free(bytes);
+    @memset(bytes, 1);
+    for (0..20) |i| h.object(&ui_a, .pattern, @intCast(i % 4), 0, bytes[0..half], bytes[1..half], @intCast(i * 1000));
+    h.tick(1_000_000);
+    // 8 MB a step but for a byte: eight of them.
+    try testing.expectEqual(@as(usize, 8), h.status().undo);
+    h.object(&ui_a, .pattern, 0, 0, bytes[0..1], bytes, 2_000_000);
+    h.tick(3_000_000);
+    try testing.expectEqual(@as(usize, 1), h.status().undo);
+}
+
+test "undo: a step of an object alone names the object's layer and index" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    h.object(&ui_a, .mseg, 1, 2, "before", "after", 0);
+    h.tick(1_000_000);
+    const next = h.status().next_undo orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(ObjectKind.mseg, next.object_kind.?);
+    try testing.expectEqual(@as(u8, 1), next.layer);
+    try testing.expectEqual(@as(u16, 2), next.id);
 }
 
 test "benchmark: undo of a step of a preset (1200 values)" {

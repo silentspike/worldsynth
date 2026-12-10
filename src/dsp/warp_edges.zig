@@ -103,6 +103,15 @@ pub const Chain = struct {
         return out;
     }
 
+    /// apply with the exact functions (tests, Probe.exact).
+    pub inline fn apply_exact(self: *const Chain, sample: f32) f32 {
+        var out = sample;
+        inline for (0..SLOTS) |i| {
+            if (self.modes[i] != .none) out = warp.apply_wave_warp_with_exact(self.modes[i], out, self.coeffs[i]);
+        }
+        return out;
+    }
+
     /// The warps at `at`, with their first two derivatives.
     fn jet(self: *const Chain, at: f64) Jet {
         return self.jet_of(.{ .v = at, .d1 = 1.0, .d2 = 0.0 });
@@ -172,6 +181,15 @@ pub const PhaseChain = struct {
         var out = phase;
         inline for (0..SLOTS) |i| {
             if (self.modes[i] != .none) out = warp.apply_phase_warp(self.modes[i], out, self.amounts[i]);
+        }
+        return out;
+    }
+
+    /// apply with the exact functions (tests, Probe.exact).
+    pub inline fn apply_exact(self: *const PhaseChain, phase: f32) f32 {
+        var out = phase;
+        inline for (0..SLOTS) |i| {
+            if (self.modes[i] != .none) out = warp.apply_phase_warp_exact(self.modes[i], out, self.amounts[i]);
         }
         return out;
     }
@@ -525,12 +543,17 @@ pub fn look_ahead(
 }
 
 /// Parts of the path that a benchmark may leave out, to see what each
-/// costs (all on in the engine; a comptime switch, it costs nothing).
+/// costs, and the exact warps for a test's reference (all on, and the fast
+/// warps, in the engine; a comptime switch, it costs nothing).
 pub const Probe = struct {
     stage: bool = true,
     edges: bool = true,
     wave: bool = true,
     residual: bool = true,
+    /// Bend, fold and clip with the functions in f64 instead of the fast
+    /// ones (warp.apply_phase_warp_exact, apply_wave_warp_with_exact): what
+    /// the fast ones are held to.
+    exact: bool = false,
 };
 
 /// A half-band decimator by two: oversampling.HalfBandFilter fed an even
@@ -785,7 +808,7 @@ pub const WarpEdges = struct {
                 // A note keeps its rate: a path of another rate starts in the next block.
                 if (wanted) |naive| if (b.factor == f) {
                     shape = Shape.of(naive, slots_heard(f, b, out.len, i));
-                    self.start(f, &shape, phase, inc);
+                    self.start(f, probe.exact, &shape, phase, inc);
                     hot = .{ .offset = self.offset, .last = self.last, .past = self.past };
                     naive_now = naive;
                     running = true;
@@ -860,7 +883,7 @@ pub const WarpEdges = struct {
         self.past = hot.past;
     }
 
-    fn start(self: *WarpEdges, comptime f: u8, shape: *Shape, phase: f32, inc: f32) void {
+    fn start(self: *WarpEdges, comptime f: u8, comptime exact: bool, shape: *Shape, phase: f32, inc: f32) void {
         self.residual = .{blep_mod.SyncBlep{}} ** MAX_FACTOR;
         self.down_a = .{};
         self.down_b = .{};
@@ -882,7 +905,7 @@ pub const WarpEdges = struct {
         var hot = Hot{ .offset = self.offset, .last = self.last, .past = self.past };
         for (0..PRIME) |k| {
             const before = wrapped(phase - @as(f32, @floatFromInt(PRIME - k)) * inc);
-            _ = self.decimate_one(f, self.generate(f, .{}, &hot, shape, before + hot.offset, d));
+            _ = self.decimate_one(f, self.generate(f, .{ .exact = exact }, &hot, shape, before + hot.offset, d));
         }
         self.offset = hot.offset;
         self.last = hot.last;
@@ -940,9 +963,14 @@ pub const WarpEdges = struct {
             if (late >= 1.0) late = 0.0;
             // Through the phase warps; a read next to a step on the side
             // that its residual has it on.
-            var x = shape.phase.apply(late);
+            var x = if (probe.exact) shape.phase.apply_exact(late) else shape.phase.apply(late);
             if (self.sides.count > 0) x = self.sides.place(x, 0);
-            const wave_part = if (probe.wave) shape.chain.apply(oscillator.sync_value(shape.naive, x)) else late;
+            const wave_part = if (!probe.wave)
+                late
+            else if (probe.exact)
+                shape.chain.apply_exact(oscillator.sync_value(shape.naive, x))
+            else
+                shape.chain.apply(oscillator.sync_value(shape.naive, x));
             out[j] = wave_part + (if (probe.residual) self.residual[j].read() else 0.0);
         }
         hot.last = last;
@@ -1858,4 +1886,158 @@ test "mean: a warped wave's mean over a cycle, against a sum of a million points
     try std.testing.expectEqual(a, cache.of(.saw, .{ bend, .{} }));
     try std.testing.expectApproxEqAbs(@as(f32, @floatCast(Shape.of(.saw, .{ bend, .{} }).mean())), a, 1e-7);
     try std.testing.expectEqual(@as(f32, 0.0), cache.of(.saw, .{ .{}, .{} }));
+}
+
+// ── The fast warps against the exact ones ───────────────────────────
+
+/// A saw held at line `line` of the spectrum through the path at `factor`
+/// times the rate, with the fast warps or with the exact ones (Probe.exact):
+/// 16 blocks to settle, then `out.len` samples into `out`.
+fn warped_saw(comptime factor: u8, comptime exact: bool, slots: [SLOTS]voice.WarpSlotState, line: usize, out: []f64) !void {
+    const n_block = oversampling.BLOCK_SIZE;
+    const settle = 16 * n_block;
+    try std.testing.expect(out.len % n_block == 0);
+    const inc: f32 = @as(f32, @floatFromInt(line)) / @as(f32, @floatFromInt(SPECTRUM));
+    var path: WarpEdges = undefined;
+    path.note_start();
+    var phase: f32 = 0.0;
+    var y: [n_block]f32 = undefined;
+    var w: [n_block]f32 = undefined;
+    var n: usize = 0;
+    while (n < settle + out.len) : (n += n_block) {
+        const on = path.render_probe(factor, .{ .exact = exact }, .{ .wave = .saw, .slots = slots, .factor = factor, .phase = phase, .inc = inc }, &y, &w);
+        try std.testing.expect(on);
+        for (y, w, 0..) |sample, weight, k| {
+            try std.testing.expectEqual(@as(f32, 1.0), weight);
+            if (n + k >= settle) out[n + k - settle] = sample;
+        }
+        for (0..n_block) |_| {
+            phase += inc;
+            if (phase >= 1.0) phase -= 1.0;
+        }
+    }
+}
+
+/// The power of `x` under a Hann window: all of it, from 0 to half the
+/// rate, and what of it lies below 20 kHz and more than two lines off every
+/// partial of a tone at line `line` (m line for m = 0, 1, 2 ...); and below
+/// 20 kHz the largest of those lines and the strongest line of a partial
+/// (m of 1 or more).
+fn off_partials(x: []const f64, line: usize, re: []f64, im: []f64) struct { total: f64, rest: f64, largest: f64, strongest: f64 } {
+    const n = x.len;
+    for (x, re, 0..) |v, *r, i| {
+        const window = 0.5 - 0.5 * @cos(2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n)));
+        r.* = v * window;
+    }
+    @memset(im, 0.0);
+    spectrum_mod.transform(re, im);
+    const top: usize = @intFromFloat(20_000.0 * @as(f64, @floatFromInt(n)) / RATE);
+    var total: f64 = 0.0;
+    var rest: f64 = 0.0;
+    var largest: f64 = 0.0;
+    var strongest: f64 = 0.0;
+    for (0..n / 2 + 1) |k| {
+        const power = re[k] * re[k] + im[k] * im[k];
+        total += power;
+        const nearest = (k + line / 2) / line * line;
+        const off = if (k > nearest) k - nearest else nearest - k;
+        if (k <= top and off > 2) {
+            rest += power;
+            largest = @max(largest, power);
+        } else if (k <= top and nearest >= line) {
+            strongest = @max(strongest, power);
+        }
+    }
+    return .{ .total = total, .rest = rest, .largest = largest, .strongest = strongest };
+}
+
+test "warps: bend, fold and clip with the fast functions sound as the exact ones, -90 dB and no more aliasing up to 20 kHz" {
+    // The path of a warped saw (WarpEdges, as the engine plays an
+    // oscillator), once with the fast functions and once with std.math.pow,
+    // @sin and std.math.tanh in f64; all else is the same samples, so the
+    // difference is what the fast functions change.
+    //
+    // (a) The difference stays 90 dB under the exact wave, in whole power.
+    // (b) So does the part of it that lies off the partials below 20 kHz,
+    // which is what the fast functions fold back over the exact ones: more
+    // than two lines off m f0 under a Hann window. The tones lie on prime
+    // lines, so no partial folds onto a partial. Both are taken under the
+    // wave's power, not the fundamental's: a fold at 0.9 puts the
+    // fundamental 20 dB or more under the wave.
+    //
+    // The two signals' own fold-back is printed beside it, with what the
+    // quality tier promises, and not asserted: their totals differ by a
+    // cross term of several dB where the exact path's lies near the rounding
+    // of f32. The engine's tests hold the signal to the promise.
+    const distortion = @import("effects/distortion.zig");
+    const allocator = std.testing.allocator;
+    const fast = try allocator.alloc(f64, SPECTRUM);
+    defer allocator.free(fast);
+    const exact = try allocator.alloc(f64, SPECTRUM);
+    defer allocator.free(exact);
+    const diff = try allocator.alloc(f64, SPECTRUM);
+    defer allocator.free(diff);
+    const re = try allocator.alloc(f64, SPECTRUM);
+    defer allocator.free(re);
+    const im = try allocator.alloc(f64, SPECTRUM);
+    defer allocator.free(im);
+
+    const names = [_][]const u8{ "bend +", "bend -", "fold", "clip" };
+    const depths = [_]f32{ 0.3, 0.9 };
+    // C2, C4 and C6 on prime lines: 65.19, 262.94 and 1046.63 Hz.
+    const lines = [_]usize{ 89, 359, 1429 };
+    var worst_diff: f64 = -400.0;
+    var worst_alias: f64 = -400.0;
+    var quietest: f64 = 1.0e9;
+    std.debug.print("\n", .{});
+    // Eco (nothing filters what the warps fold back) and High.
+    inline for ([_]u8{ 1, 2 }) |factor| {
+        for (names, 0..) |name, which| {
+            for (depths) |depth| {
+                const slots: [SLOTS]voice.WarpSlotState = switch (which) {
+                    0 => .{ phase_slot(.bend_pos, depth), .{} },
+                    1 => .{ phase_slot(.bend_neg, depth), .{} },
+                    2 => .{ slot_of(.fold, depth), .{} },
+                    else => .{ slot_of(.clip, depth), .{} },
+                };
+                for (lines) |line| {
+                    try warped_saw(factor, false, slots, line, fast);
+                    try warped_saw(factor, true, slots, line, exact);
+                    var power_exact: f64 = 0.0;
+                    var power_fast: f64 = 0.0;
+                    var power_diff: f64 = 0.0;
+                    for (fast, exact, diff) |a, b, *d| {
+                        d.* = a - b;
+                        power_exact += b * b;
+                        power_fast += a * a;
+                        power_diff += d.* * d.*;
+                    }
+                    const count: f64 = @floatFromInt(SPECTRUM);
+                    const rms_exact = @sqrt(power_exact / count);
+                    const rms_fast = @sqrt(power_fast / count);
+                    const diff_db = 10.0 * @log10(power_diff / power_exact + 1e-30);
+                    const of_exact = off_partials(exact, line, re, im);
+                    const of_fast = off_partials(fast, line, re, im);
+                    const of_diff = off_partials(diff, line, re, im);
+                    const alias_diff_db = 10.0 * @log10(of_diff.rest / of_exact.total + 1e-30);
+                    const alias_fast_db = 10.0 * @log10(of_fast.rest / of_exact.total + 1e-30);
+                    const alias_exact_db = 10.0 * @log10(of_exact.rest / of_exact.total + 1e-30);
+                    const hz = @as(f64, @floatFromInt(line)) * RATE / count;
+                    // The fast signal's largest folded line under its strongest
+                    // partial, beside the tier's promise (printed only).
+                    const line_db = 10.0 * @log10(of_fast.largest / of_fast.strongest + 1e-30);
+                    const promise = distortion.promise_db(if (factor == 1) .eco else .high);
+                    std.debug.print("    [warps] {d}x, {s} {d:.1}, {d:.2} Hz: difference {d:.2} dB; off the partials below 20 kHz: of the difference {d:.2} dB, fast {d:.2} dB, exact {d:.2} dB (fast - exact {d:.2} dB); fast signal's largest folded line {d:.2} dB under its strongest partial (tier promise {d:.2} dB); rms fast {d:.2}, exact {d:.2}\n", .{ factor, name, depth, hz, diff_db, alias_diff_db, alias_fast_db, alias_exact_db, alias_fast_db - alias_exact_db, line_db, promise, rms_fast, rms_exact });
+                    worst_diff = @max(worst_diff, diff_db);
+                    worst_alias = @max(worst_alias, alias_diff_db);
+                    quietest = @min(quietest, @min(rms_fast, rms_exact));
+                }
+            }
+        }
+    }
+    std.debug.print("    [warps] largest difference {d:.2} dB (at most -90.00), largest fold-back of the difference {d:.2} dB (at most -90.00), quietest rms {d:.2} (at least 0.10)\n", .{ worst_diff, worst_alias, quietest });
+    // Both renders sound in every case: two silent ones would be equal.
+    try std.testing.expect(quietest >= 0.1);
+    try std.testing.expect(worst_diff <= -90.0);
+    try std.testing.expect(worst_alias <= -90.0);
 }
