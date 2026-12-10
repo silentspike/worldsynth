@@ -5,6 +5,7 @@
 // filters the list for the browser.
 
 import { bridge } from '../bridge';
+import { isOlder } from '../utils/presetAge';
 
 export type Bank = 'user' | 'factory';
 
@@ -15,7 +16,7 @@ export interface PresetEntry {
   ref: string;
   /** Seconds since 1970. */
   modified: number;
-  /** 1: an older file (upgrade it), 2: the current format. */
+  /** The format it is written in, 1 for a state from before there was one; today's is `presetStore.format`. */
   version: number;
   category: string;
   tags: string[];
@@ -51,6 +52,7 @@ let categories = $state<Category[]>([]);
 let facets = $state<Facet[]>([]);
 let more = $state(false);
 let folder = $state('');
+let format = $state(1);
 let factoryFolders = $state<string[]>([]);
 let dirty = $state(false);
 let lastError = $state('');
@@ -147,8 +149,10 @@ export const presetStore = {
   get lastNote() { return lastNote; },
   /** A command was sent and is not answered yet. */
   get busy() { return busy; },
-  /** How many of the user's presets are of the older format. */
-  get olderCount() { return list.filter((p) => p.bank === 'user' && p.version < 2).length; },
+  /** The format the engine writes a preset in. */
+  get format() { return format; },
+  /** How many of the user's presets are of an older format. */
+  get olderCount() { return list.filter((p) => isOlder(p, format)).length; },
 
   requestList(): void {
     bridge.sendCommand({ cmd: 'preset_list' });
@@ -200,6 +204,7 @@ export const presetStore = {
       .map(entryOf);
     more = msg.more === true;
     folder = text(msg.dir);
+    format = Number(msg.format) || 1;
     factoryFolders = strings(msg.factory_dirs);
     const taxonomy = (msg.taxonomy ?? {}) as Record<string, unknown>;
     if (Array.isArray(taxonomy.categories)) {
@@ -232,7 +237,9 @@ export const presetStore = {
       // The sound stays; it has no preset any more.
       dirty = true;
     } else if (action === 'preset_upgraded') {
-      lastNote = `${Number(msg.converted) || 0} older presets upgraded, the originals kept in .v1-backup`;
+      const kept = Number(msg.kept) || 0;
+      lastNote = `${Number(msg.converted) || 0} older presets upgraded, the originals kept in .v1-backup`
+        + (kept > 0 ? `; ${kept} left as they are: they hold a value this version does not know` : '');
     }
   },
 

@@ -57,7 +57,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     ur22_results = []  # parallel UR22 verification
     sr = adapter.fixture.get("sample_rate", SAMPLE_RATE)
 
-    def setup(osc=1, ftype=0, cutoff=1000, reso=0.0, drive=0.0):
+    def setup(osc=1, ftype=0, cutoff=1000, reso=0.0, drive=0.0, morph=0.0):
         """Explicit param setup — no INIT (causes race conditions).
 
         Settle times are critical:
@@ -79,7 +79,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
         adapter.set_param("filter_cutoff", cutoff)
         adapter.set_param("filter_resonance", reso)
         adapter.set_param("filter_drive", drive)
-        adapter.set_param("filter_morph", 0.0)
+        adapter.set_param("filter_morph", morph)
         adapter.set_param("filter_keytrack", 0.0)
         # Filter 2 off, FX off
         adapter.set_param("filter2_type", 0)
@@ -99,11 +99,9 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     def play_and_record(name, note=60, dur=1.5):
         """Record only — NO analysis. Analysis happens in Phase 2.
 
-        Captures internal tier only (pure DSP, no UI overhead during recording).
         Returns (signal, sr) for backward compat, but callers should NOT
         run heavy analysis on the result — just store the name for Phase 2.
         """
-        adapter.internal_mode = True
         if isinstance(note, list):
             adapter.note_on_many(note, 100)
         else:
@@ -345,7 +343,8 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     print("\n  [11/20] Formant Detection (noise)...")
     formant_pass = 0
     for vowel, reso_val, exp_f1 in [("A", 0.0, 730), ("U", 1.0, 300)]:
-        setup(osc=4, ftype=3, cutoff=1000, reso=reso_val)
+        # The formant filter's vowel is its morph (A 0 to U 1), the resonance its sharpness.
+        setup(osc=4, ftype=3, cutoff=1000, morph=reso_val)
         sig, s = play_and_record(f"filter_formant_{vowel}")
         peaks = find_spectral_peaks(sig[int(s*0.3):], s, min_height_dB=-30, min_distance_hz=200)
         f1 = peaks[0][0] if peaks else 0
@@ -383,7 +382,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     f1_positions = []
     for step in range(5):
         morph_val = step / 4.0
-        setup(osc=4, ftype=3, cutoff=1000, reso=morph_val)
+        setup(osc=4, ftype=3, cutoff=1000, morph=morph_val)
         sig, s = play_and_record(f"filter_vowelmorph_{step}")
         peaks = find_spectral_peaks(sig[int(s*0.3):], s, min_height_dB=-30, min_distance_hz=200)
         f1 = peaks[0][0] if peaks else 0
@@ -1192,12 +1191,13 @@ def run_taste_gate(adapter: TransportAdapter, calibration: dict) -> list[dict]:
             # No recording is no silence (audit 2026-11-25, H1).
             raise RuntimeError(f"FAIL-FAST: no recording came back for '{name}'")
 
-        # Tier 1: Internal
+        # Tier 1: the patch is set (through the window, on the UI path), the notes go straight to the engine
+        before = adapter.internal_mode
         adapter.internal_mode = True
         sig_int, s = _record_with_phrase(f"taste_{patch_id}_int", total_dur)
 
-        # Tier 2: Via UI
-        adapter.internal_mode = False
+        # Tier 2: the notes by the way of this pass
+        adapter.internal_mode = before
         sig_ui, s = _record_with_phrase(f"taste_{patch_id}", total_dur)
 
         # Analyze
@@ -1255,10 +1255,9 @@ def run_premium_filter_tests(adapter: TransportAdapter, calibration: dict) -> li
     results = []
     sr = adapter.fixture.get("sample_rate", SAMPLE_RATE)
 
-    def setup(osc=1, ftype=0, cutoff=1000, reso=0.0, drive=0.0):
+    def setup(osc=1, ftype=0, cutoff=1000, reso=0.0, drive=0.0, morph=0.0):
         adapter.silence()
         time.sleep(0.1)
-        adapter.internal_mode = True  # premium tests = pure DSP, no UI noise
         adapter.set_param("osc_engine", osc)
         adapter.set_param("osc_level", 1.0)
         adapter.set_param("osc2_level", 0.0)
@@ -1267,7 +1266,7 @@ def run_premium_filter_tests(adapter: TransportAdapter, calibration: dict) -> li
         adapter.set_param("filter_cutoff", cutoff)
         adapter.set_param("filter_resonance", reso)
         adapter.set_param("filter_drive", drive)
-        adapter.set_param("filter_morph", 0.0)
+        adapter.set_param("filter_morph", morph)
         adapter.set_param("filter_keytrack", 0.0)
         adapter.set_param("filter2_type", 0)
         adapter.fx_bypass()
@@ -1570,7 +1569,7 @@ def run_premium_filter_tests(adapter: TransportAdapter, calibration: dict) -> li
     # Metric: F1/F2 peak ratio + bandwidth + "vowelness" (peaks above noise floor)
     vowel_quality = {}
     for vowel, reso_val in [("A", 0.0), ("E", 0.25), ("I", 0.5), ("O", 0.75), ("U", 1.0)]:
-        setup(osc=4, ftype=3, cutoff=1000, reso=reso_val)
+        setup(osc=4, ftype=3, cutoff=1000, morph=reso_val)
         adapter.note_on(60, 100)
         time.sleep(0.8)
         sig, s = record_and_load(adapter.ws_send, f"prem_vocal_{vowel}", 1.5)
