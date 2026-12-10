@@ -508,6 +508,10 @@ const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modu
 /// saw's loudness (formant per note, the physical pluck, FM and phase
 /// distortion at the saw's RMS) and the FM and wavetable defaults with
 /// their character.
+/// "engines" anew for WP-530: the physical string's pluck is the
+/// finger's soft burst (phys_excite_color 1, 1/k) where it was white. With
+/// the color at 0 the run is 0x03236ca8cde6af2e again, as before;
+/// no other run changes.
 /// The effects anew for #513 (2026-12-02): the chorus holds after waking
 /// and settles its glides sample by sample, not per call.
 /// The engines anew for the genetic oscillator: oscillator 1 on engine 15 plays
@@ -516,9 +520,14 @@ const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modu
 /// The filters anew for #513 (2026-12-02): the phaser filter follows a
 /// cutoff that moves under the note sample by sample, as the SVF does,
 /// not once a block. The other seven runs did not change.
+/// "filters" anew for the formant filter of WP-444/WP-513: its vowel comes from
+/// the morph, and each band is as wide as sung times the place, so the
+/// cutoff moves the vowel as a whole.
+/// "effects" anew for WP-451: another shaper of the distortion comes in as a
+/// stage of its own over the one before, not with the wet signal taken out.
 const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
-    0x29f913d902683ef4, 0x477ce0d1b336e727, 0x6e774ce12249516a,                               0xcee6a1557cbb3144,
-    0x32bab89cd7401ce5, 0xc545c6755001d97f, voices_reference_hash(voice.MAX_VOICES) orelse 0, 0x09c70db7a0d59a7a,
+    0x892f77d4cf167e92, 0x477ce0d1b336e727, 0xe052938e7441fde7,                               0xcee6a1557cbb3144,
+    0x32bab89cd7401ce5, 0x091ba82329392596, voices_reference_hash(voice.MAX_VOICES) orelse 0, 0x09c70db7a0d59a7a,
 };
 
 fn voices_reference_hash(pool: usize) ?u64 {

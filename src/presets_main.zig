@@ -541,7 +541,7 @@ fn cmdUpgrade(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (o.category) |c| {
         if (taxonomy.categoryOf(c) == null) return usage("no category \"{s}\"", .{c});
     }
-    // Presets only: a .v1 is a kept original, not to be rewritten in itself.
+    // Presets only: a .v1 or .vN is a kept original, not to be rewritten in itself.
     for (o.paths.items) |path| {
         if (!isPresetFile(path)) return usage("{s}: upgrade takes .wsp and .fb files", .{path});
     }
@@ -552,8 +552,47 @@ fn cmdUpgrade(allocator: std.mem.Allocator, args: []const []const u8) !void {
         const bytes = try std.fs.cwd().readFileAlloc(allocator, path, 1 << 20);
         defer allocator.free(bytes);
         if (format.looksLikeJson(bytes)) {
-            current += 1;
-            try out.print("{s}: already version {d}\n", .{ path, format.VERSION });
+            // A JSON preset of an older version: written anew as today's,
+            // the original beside it as .vN (N its version).
+            var report = format.Report{};
+            const up = convert.upgradeText(allocator, bytes, &report) catch |err| switch (err) {
+                error.NotAPreset => {
+                    std.debug.print("{s}: no preset\n", .{path});
+                    return error.Failed;
+                },
+                else => |e| return e,
+            } orelse {
+                current += 1;
+                try out.print("{s}: already version {d}\n", .{ path, format.VERSION });
+                continue;
+            };
+            defer allocator.free(up.text);
+            if (report.count > 0) {
+                for (report.list()) |issue| std.debug.print("{s}: layer {d} {s}: {s}\n", .{ path, issue.layer, issue.name(), @tagName(issue.kind) });
+                std.debug.print("{s}: not rewritten, it holds what this build does not read as it stands\n", .{path});
+                return error.Failed;
+            }
+            const version = up.version;
+            const target = if (o.out_path) |d| blk: {
+                const joined = try std.fs.path.join(allocator, &.{ d, std.fs.path.basename(path) });
+                if (std.fs.cwd().access(joined, .{})) |_| {
+                    std.debug.print("{s}: {s} is there already, not overwritten\n", .{ path, joined });
+                    return error.Failed;
+                } else |_| {}
+                break :blk joined;
+            } else blk: {
+                var backup_buf: [std.fs.max_path_bytes]u8 = undefined;
+                const backup = try std.fmt.bufPrint(&backup_buf, "{s}.v{d}", .{ path, version });
+                if (std.fs.cwd().access(backup, .{})) |_| {
+                    std.debug.print("{s}: {s} is there already, not overwritten\n", .{ path, backup });
+                    return error.Failed;
+                } else |_| {}
+                try std.fs.cwd().writeFile(.{ .sub_path = backup, .data = bytes });
+                break :blk path;
+            };
+            try std.fs.cwd().writeFile(.{ .sub_path = target, .data = up.text });
+            converted += 1;
+            try out.print("{s} (version {d}) -> {s}\n", .{ path, version, target });
             continue;
         }
         const stem = std.fs.path.stem(path);

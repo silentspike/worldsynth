@@ -92,6 +92,8 @@ pub fn judgeReport(report: *const format.Report, verdict: *Verdict) void {
             else => verdict.add(.fail, @tagName(issue.kind), "layer {c} {s}", .{ layerLetter(issue.layer), issue.name() }),
         }
     }
+    // Loaded right (the steps turn its values), but the file should say what it plays.
+    if (report.migrated_from > 0) verdict.add(.warn, "values_migrated", "format version {d}: its values are turned into those of version {d} on loading; `upgrade --in-place` writes them", .{ report.migrated_from, format.VERSION });
     if (report.count > report.kept) verdict.add(.fail, "issues", "{d} more issues", .{report.count - report.kept});
 }
 

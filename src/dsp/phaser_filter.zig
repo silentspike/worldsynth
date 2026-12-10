@@ -39,10 +39,11 @@ pub fn PhaserFilter(comptime num_stages: u32) type {
             return self;
         }
 
-        /// Set allpass frequency (pre-calculates coefficients).
+        /// Set allpass frequency (pre-calculates coefficients), within the
+        /// filters' one limit (filter.prewarp: 20 Hz to filter.HIGHEST of the
+        /// rate), the same as while the cutoff moves.
         pub fn set_frequency(self: *Self, freq: f32) void {
-            const clamped = @min(freq, self.sample_rate * 0.45);
-            self.coeffs = filter.make_coeffs(@max(20.0, clamped), self.resonance, self.sample_rate);
+            self.coeffs = filter.make_coeffs(freq, self.resonance, self.sample_rate);
         }
 
         /// Set base frequency for LFO modulation.
@@ -65,8 +66,7 @@ pub fn PhaserFilter(comptime num_stages: u32) type {
         /// Recalculates coefficients per sample for smooth modulation.
         pub inline fn process_sample(self: *Self, input: f32, lfo_value: f32) f32 {
             const mod_freq = self.base_freq * (1.0 + lfo_value * self.depth);
-            const clamped = @min(@max(20.0, mod_freq), self.sample_rate * 0.45);
-            const coeffs = filter.make_coeffs(clamped, self.resonance, self.sample_rate);
+            const coeffs = filter.make_coeffs(mod_freq, self.resonance, self.sample_rate);
 
             var signal = input;
             inline for (0..num_stages) |s| {
@@ -376,4 +376,40 @@ test "benchmark: phaser 8 stages modulated" {
     const budget_ns: u64 = 100000;
     std.debug.print("[WP-034] phaser 8-stage modulated: {}ns/block (budget: {}ns)\n", .{ ns_per_block, budget_ns });
     try std.testing.expect(ns_per_block < budget_ns);
+}
+
+test "phaser filter: a sweep over the top of the range at 44.1 kHz comes to rest without a step in g" {
+    // The paths of the engine's phaser filter: while the cutoff moves, the
+    // part's coefficients (filter.coeffs_for of filter.prewarp) or the
+    // voice's (set_frequency of the cutoff clamped to 20 kHz); at rest,
+    // set_frequency of the cutoff. A sweep from 18 to 22 kHz and back to
+    // 20 kHz, then rest: at every cutoff the paths give the same g, so the
+    // last g of the motion is the g at rest. It clamped at
+    // 0.45 of the rate: g 6.31 at rest after 6.80 in motion at 20 kHz.
+    for ([_]f32{ 44_100.0, 48_000.0, 96_000.0 }) |rate| {
+        var p = PhaserFilter(4).init(rate);
+        p.resonance = 0.4;
+        var last_moving: f64 = 0.0;
+        var worst: f64 = 0.0;
+        var i: usize = 0;
+        while (i <= 400) : (i += 1) {
+            const t = @as(f32, @floatFromInt(i)) / 400.0;
+            const f: f32 = if (t < 0.5) 18_000.0 + 8_000.0 * t else 22_000.0 - 4_000.0 * (t - 0.5);
+            const shared = filter.coeffs_for(filter.prewarp(f, rate), p.resonance).g;
+            p.set_frequency(std.math.clamp(f, 20.0, 20_000.0));
+            const own = p.coeffs.g;
+            p.set_frequency(f);
+            const rest = p.coeffs.g;
+            // Where f is within the 20 kHz the voice's path clamps to, all
+            // three are the same; above, the voice's path holds 20 kHz.
+            if (f <= 20_000.0) worst = @max(worst, @max(@abs(own - shared), @abs(rest - shared)) / shared);
+            last_moving = shared;
+        }
+        // The sweep ends at 20 kHz; at rest there.
+        p.set_frequency(20_000.0);
+        const step = @abs(p.coeffs.g - last_moving) / last_moving;
+        std.debug.print("\n  rate {d:.0}: g at rest {d:.6}, last in motion {d:.6}, step {d:.6}, worst between the paths {d:.6}\n", .{ rate, p.coeffs.g, last_moving, step, worst });
+        try std.testing.expect(step == 0.0);
+        try std.testing.expect(worst == 0.0);
+    }
 }

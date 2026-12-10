@@ -3,6 +3,7 @@
   import { SPEC, LAYER_STRIDE } from '$lib/params/engine';
   import { midiMappingStore } from '$lib/stores/midi-mapping.svelte';
   import { slugify } from '$lib/utils/testid';
+  import { held, notched, nudged } from '$lib/utils/travel';
 
   interface Props {
     value?: number;
@@ -57,10 +58,30 @@
     }
   });
 
-  let step = $derived(stepProp ?? (max - min) / 100);
-  let normalized = $derived(
-    Math.min(1, Math.max(0, taper ? taper.toPosition(value) : (value - min) / (max - min))),
-  );
+  // The grid: the control's own, or the parameter's. Most run without steps (0), and their control does too: a hundredth
+  // of the range stood here, and a detune of 7 ct or a gain of 1 dB could not be set at all.
+  let step = $derived(stepProp ?? SPEC[paramId % LAYER_STRIDE]?.step ?? 0);
+  // Where a double click goes and a drag has its notch: the engine's default (param.zig spec()), where the parameter has
+  // one. The defaults written at the controls had drifted from it (cutoff 8000 against 1000, sub level 0.5 against 0);
+  // `defaultValue` is for a control without a spec.
+  let home = $derived.by(() => {
+    const reset = SPEC[paramId % LAYER_STRIDE]?.default ?? defaultValue;
+    return reset === undefined ? undefined : Math.max(min, Math.min(max, reset));
+  });
+
+  /** Where a value sits on the way of the slider, 0 to 1. */
+  function positionOf(val: number): number {
+    return Math.min(1, Math.max(0, taper ? taper.toPosition(val) : (val - min) / (max - min)));
+  }
+  let homeAt = $derived(home === undefined ? undefined : positionOf(home));
+
+  /** The value at a point of the way; at the default's point exactly the default. */
+  function valueAt(position: number): number {
+    if (home !== undefined && position === homeAt) return home;
+    return taper ? taper.toValue(position) : min + position * (max - min);
+  }
+
+  let normalized = $derived(positionOf(value));
 
   let markAt = $derived(
     mark === undefined ? undefined : Math.min(1, Math.max(0, taper ? taper.toPosition(mark) : (mark - min) / (max - min))),
@@ -83,14 +104,13 @@
   function clamp(val: number): number {
     // On a tapered way the steps are steps of the way, not of the value.
     if (taper) return Math.min(max, Math.max(min, val));
-    const stepped = Math.round((val - min) / step) * step + min;
-    return Math.min(max, Math.max(min, stepped));
+    return held(val, min, max, step);
   }
 
   /** The value a number of steps along the way from where the slider stands. */
   function stepped(count: number): number {
-    if (!taper) return value + count * step;
-    return taper.toValue(Math.min(1, Math.max(0, taper.toPosition(value) + count * 0.01)));
+    if (!taper && step > 0) return value + count * step;
+    return valueAt(nudged(positionOf(value), count, homeAt));
   }
 
   // Test Harness: allow programmatic value setting
@@ -119,7 +139,7 @@
       ratio = (e.clientX - rect.left) / rect.width;
     }
     ratio = Math.max(0, Math.min(1, ratio));
-    return taper ? taper.toValue(ratio) : min + ratio * (max - min);
+    return valueAt(notched(ratio, homeAt, 1 / Math.max(1, vertical ? rect.height : rect.width)));
   }
 
   function onPointerDown(e: PointerEvent): void {
@@ -148,11 +168,8 @@
     dragging = false;
   }
 
-  // A double click goes to the engine's default (param.zig spec()), as at
-  // the knobs (#539 A22); `defaultValue` is for a control without a spec.
   function onDblClick(): void {
-    const reset = SPEC[paramId % LAYER_STRIDE]?.default ?? defaultValue;
-    if (reset !== undefined) updateValue(Math.max(min, Math.min(max, reset)));
+    if (home !== undefined) updateValue(home);
   }
 
   // MIDI Learn is the LEARN mode of the header (#540): with it on, a click
