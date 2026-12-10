@@ -30,6 +30,7 @@ const MeteringSource = ctl_socket.MeteringSource;
 
 const ws = if (build_options.enable_websocket) @import("websocket") else struct {};
 const ws_listener = @import("ws_listener.zig");
+const ServerMemory = @import("ws_memory.zig").ServerMemory;
 
 const log = std.log.scoped(.ws_server);
 
@@ -2169,7 +2170,7 @@ pub const WsServer = struct {
     server: ws.server.Server(WsHandler),
     app: *WsApp,
     metering_thread: ?std.Thread,
-    listener: ws_listener.Listener = .{},
+    listener: ws_listener.Listener,
 
     pub fn init(allocator: std.mem.Allocator, app: *WsApp, port: u16) !WsServer {
         return initAt(allocator, app, "0.0.0.0", port);
@@ -2178,7 +2179,9 @@ pub const WsServer = struct {
     /// `init` on one address: a plugin's server takes only its own machine
     /// (127.0.0.1), where its window runs (#524).
     pub fn initAt(allocator: std.mem.Allocator, app: *WsApp, address: []const u8, port: u16) !WsServer {
-        var server = try ws.server.Server(WsHandler).init(allocator, .{
+        const memory = try ServerMemory.create(allocator);
+        errdefer memory.destroy();
+        var server = try ws.server.Server(WsHandler).init(memory.allocator(), .{
             .port = port,
             .address = address,
             .max_conn = LIBRARY_MAX_CONN,
@@ -2198,6 +2201,7 @@ pub const WsServer = struct {
             .server = server,
             .app = app,
             .metering_thread = null,
+            .listener = .{ .memory = memory },
         };
     }
 
@@ -2234,7 +2238,7 @@ pub const WsServer = struct {
 
     pub fn deinit(self: *WsServer) void {
         self.stop();
-        self.server.deinit();
+        self.listener.deinit(&self.server);
     }
 };
 
@@ -3423,17 +3427,20 @@ test "ws server: the answer to the handshake is the first thing a client gets, h
         const client = try std.net.tcpConnectToAddress(addr);
         defer client.close();
         try client.writeAll(asked);
-        // The end of the answer, and the frame behind it: it is in the list for good.
+        // The answer, and the start of a frame behind it: it is in the list for good. Which frame is open: the server
+        // sends meters and states of its own, and one of those (5.7 kB) may be the first.
         var got: [512]u8 = undefined;
         var n: usize = 0;
-        while (std.mem.indexOf(u8, got[0..n], "to all") == null) {
+        const end = while (n < got.len) {
             const more = try client.read(got[n..]);
             if (more == 0) return error.ConnectionClosed;
             n += more;
-        }
+            const blank = std.mem.indexOf(u8, got[0..n], "\r\n\r\n") orelse continue;
+            if (n > blank + 4) break blank + 4;
+        } else return error.NoAnswer;
         try std.testing.expectStringStartsWith(got[0..n], "HTTP/1.1 101 ");
-        const end = std.mem.indexOf(u8, got[0..n], "\r\n\r\n").? + 4;
-        try std.testing.expectStringStartsWith(got[end..n], "\x81\x06to all"[0..@min(8, n - end)]);
+        // A whole message of text or of bytes.
+        try std.testing.expect(got[end] == 0x81 or got[end] == 0x82);
     }
 }
 
