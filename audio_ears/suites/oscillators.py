@@ -13,8 +13,9 @@ import numpy as np
 from pathlib import Path
 from datetime import datetime
 from ..core.capture import record_and_load, load_capture, SAMPLE_RATE, WAV_DIR
-from ..core import engine_status
+from ..core import engine_status, midi_wire, wav_import
 from ..core.transport import TransportAdapter
+from . import wt_morph
 from .osc_test_registry import WT_SHAPE_REFERENCES
 from .osc_analyzers import is_clipped, is_finite
 
@@ -259,6 +260,8 @@ def _reference_of(rec_name: str, group: str) -> str | None:
         return "osc_warp_none"
     if rec_name == "osc_noise_keytrack":
         return "osc_noise_white"
+    if group == "O24-MPECombo" and rec_name != "osc_mpe_plain":
+        return "osc_mpe_plain"
     if group == "O26-BufSizeSens" and rec_name != f"osc_bufsz_{ENGINE_PERIOD}":
         return f"osc_bufsz_{ENGINE_PERIOD}"
     return WT_SHAPE_REFERENCES.get(rec_name)
@@ -389,6 +392,9 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
                 ref_mono, _ = _load("osc_warp_none")
                 if len(ref_mono) > 100:
                     ctx["ref_signal"] = ref_mono
+    elif group in ("O15-Wavetable", "O15b-WTStability") and spec.wanted:
+        ctx["hz"] = _note_to_freq(spec.note)
+        ctx.update(spec.wanted)
     elif group == "O15c-WTShape":
         # Each test against its own reference recording (the sound without the fold, without the spread).
         ctx["expected_freq"] = _note_to_freq(spec.note)
@@ -447,10 +453,14 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O23-EngineSwitch":
         ctx["switch_time_s"] = float(spec.dur) * 0.5
     elif group == "O24-MPECombo":
-        ctx["expected_hz"] = _note_to_freq(spec.note)
-        ctx["ignore_onset_only"] = True
-        ctx["allow_periodic_spikes"] = True
-        ctx["expected_freq"] = _note_to_freq(spec.note)
+        ctx.update(spec.wanted)
+        reference = _reference_of(rec_name, group)
+        if ref_signal is not None and len(ref_signal) > 100:
+            ctx["ref_signal"] = ref_signal
+        elif reference is not None:
+            ref_mono, _ = _load(reference)
+            if len(ref_mono) > 100:
+                ctx["ref_signal"] = ref_mono
     elif group == "O26-BufSizeSens":
         ctx["allow_periodic_spikes"] = True
         ctx["expected_freq"] = _note_to_freq(spec.note)
@@ -482,6 +492,8 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
             ctx["attack_s"] = float(spec.extra_setup["env_attack"])
             ctx["strikes"] = [(at, key) for at, kind, key, *_ in spec.steps if kind == "on"]
             ctx["held_until"] = spec.dur
+        elif rec_name == "osc_chord_legato":
+            ctx["legato"] = [(at, key) for at, kind, key, *_ in spec.steps if kind == "on"]
         elif isinstance(spec.note, (list, tuple)):
             extra = spec.extra_setup or {}
             ctx["chord"] = list(spec.note)
@@ -539,6 +551,18 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         needed = set(RECORDINGS.keys())
     if runtime_takes is not None:
         needed = {n for n in needed if n in RECORDINGS and _needs_runtime_setting(RECORDINGS[n]) == runtime_takes}
+
+    def set_user_table(spec):
+        """The series of the take into the user's first key frame; for the import, as the UI reads it from a file."""
+        series = spec.wanted["series"]
+        if spec.name == "osc_wt_import":
+            path = Path(WAV_DIR) / f"{name_prefix}{spec.name}_table.wav"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            wav_import.write_wav(path, series)
+            series = wav_import.read_as_the_ui_does(path)
+        for n in range(wt_morph.USER_HARMONICS):
+            adapter.set_param(wt_morph.USER_BASE + n, series[n] if n < len(series) else 0.0)
+        time.sleep(0.5)  # the table is built off the audio thread
 
     def osc_setup(spec):
         """Full-state reset: filter OPEN + OSC params from spec."""
@@ -670,6 +694,8 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
                     if k in RUNTIME_SETTINGS or k in SET_DURING_THE_TAKE:
                         continue
                     adapter.set_param(k, v)
+            if "series" in (spec.wanted or {}):
+                set_user_table(spec)
             time.sleep(0.2)
         finally:
             adapter.internal_mode = prev_internal_mode
@@ -742,11 +768,21 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         rig = Rig(adapter)
         rig.test = spec.name
         sounding: list[int] = []
+        if spec.tuning:
+            adapter.ws_send(json.dumps({"cmd": "tuning_load", "factory": spec.tuning}))
 
         def play(started):
             for at, kind, key, *velocity in spec.steps:
                 rig.at(started, at)
-                if kind == "on":
+                if kind == "midi":
+                    midi_wire.shared().send(key, *velocity)
+                elif kind == "course":
+                    begin, end, seconds = velocity
+                    points = max(2, round(seconds / 0.01) + 1)
+                    for i in range(points):
+                        rig.at(started, at + seconds * i / (points - 1))
+                        rig.set(key, begin + (end - begin) * i / (points - 1))
+                elif kind == "on":
                     rig.note_on(key, *velocity)
                     sounding.append(key)
                 elif kind == "off":
@@ -760,6 +796,8 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         finally:
             for key in sounding:
                 adapter.note_off(key)
+            if spec.tuning:
+                adapter.ws_send(json.dumps({"cmd": "tuning_off"}))
         time.sleep(0.3)
         _write_capture_sr(file_name, active_sample_rate)
         captures.append({"name": spec.name, "file_name": file_name, "sr": active_sample_rate})

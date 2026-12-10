@@ -111,8 +111,13 @@ def travel(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
 
 def model(way: str, place: int) -> np.ndarray:
     """Sizes of the partials at a place of the table."""
+    return model_at(way, place / (PLACES - 1))
+
+
+def model_at(way: str, share: float) -> np.ndarray:
+    """Sizes of the partials at a position from 0 to 1."""
     keys = key_frames()
-    position = 3.0 * place / (PLACES - 1)
+    position = 3.0 * share
     span = min(int(position), 2)
     t = position - span
     if t <= 0.0:

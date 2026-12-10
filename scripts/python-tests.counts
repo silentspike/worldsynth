@@ -31,10 +31,12 @@
   25 audio_ears/tests/test_off_course.py
    7 audio_ears/tests/test_one_core.py
    4 audio_ears/tests/test_osc_click_grid.py
+  16 audio_ears/tests/test_osc_expression.py
    6 audio_ears/tests/test_osc_noise_color.py
    8 audio_ears/tests/test_osc_sync_switch.py
    6 audio_ears/tests/test_osc_warp.py
    7 audio_ears/tests/test_osc_wavechar.py
+  23 audio_ears/tests/test_osc_wavetable_takes.py
   11 audio_ears/tests/test_output_stage_model.py
   13 audio_ears/tests/test_output_stage_suite.py
    4 audio_ears/tests/test_overview.py
