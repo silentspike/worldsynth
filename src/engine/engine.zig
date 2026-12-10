@@ -28,6 +28,7 @@ const k35_mod = @import("../dsp/k35_filter.zig");
 const sk_mod = @import("../dsp/sallen_key_filter.zig");
 const envelope = @import("../dsp/envelope.zig");
 const eq_mod = @import("../dsp/effects/eq.zig");
+const dispersion_mod = @import("../dsp/utilities/dispersion.zig");
 const eq_classic_mod = @import("../dsp/effects/eq_classic.zig");
 const distortion = @import("../dsp/effects/distortion.zig");
 const output_stage_mod = @import("../dsp/effects/output_stage.zig");
@@ -1630,6 +1631,9 @@ pub const Engine = struct {
     formant_engine_pool: [voice.MAX_VOICES][voice.OSC_COUNT]formant_engine_mod.FormantEngine = undefined,
     /// The factory wavetable (`wt_engine` is the table in use: this one or the user's).
     wt_factory: ?*const wavetable_mod.WavetableEngine = null,
+    /// The vocoders' taps at the engine's rate, shared in the process: the
+    /// effects are set up at their first block, which cannot design them.
+    vocoder_taps: *const dispersion_mod.Taps = &dispersion_mod.NONE,
     /// Where the gesture stands, for the playhead of the UI: the bits of an
     /// f32, 0 to 1; -1 while nothing plays.
     rec_phase_shown: std.atomic.Value(u32) = std.atomic.Value(u32).init(@bitCast(@as(f32, -1.0))),
@@ -1747,7 +1751,7 @@ pub const Engine = struct {
         errdefer zero_pages.destroy(Engine, self);
         try self.create_regions();
         errdefer self.destroy_regions();
-        self.init_state(sample_rate);
+        try self.init_state(sample_rate);
         self.wt_factory = try shared_wavetables.factory();
         for (&self.parts) |*part| part.wt_engine = self.wt_factory.?;
         const genome_default = try genome_mod.shared.defaultTable();
@@ -1850,7 +1854,8 @@ pub const Engine = struct {
         return &self.parts[index];
     }
 
-    pub fn init_state(self: *Engine, sample_rate: f32) void {
+    pub fn init_state(self: *Engine, sample_rate: f32) !void {
+        self.vocoder_taps = try dispersion_mod.for_rate(sample_rate);
         // The band-limited tables of the oscillators, once in the process,
         // before any audio thread reads them (#530).
         oscillator.init_tables();
@@ -2049,7 +2054,7 @@ pub const Engine = struct {
     pub noinline fn make_fx(self: *Engine, part: *Part) void {
         part.reverb = reverb_fdn.FdnReverb.init();
         part.delay_stereo = delay_mod.StereoDelay.init(self.sample_rate);
-        part.vocoder.init(self.sample_rate);
+        part.vocoder.init(self.sample_rate, self.vocoder_taps);
         part.fx_made = true;
     }
 
