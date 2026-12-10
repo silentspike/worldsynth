@@ -546,8 +546,10 @@ const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modu
 /// The engines anew: the built-in material of the granular and the spectral
 /// oscillator goes round without a seam, its partials at most 1 cent away,
 /// and the spectral one reads it where it plays alone.
+/// "filters" anew for the SVF's drive: it saturates what goes into the
+/// filter, not the state in its loop. The other seven do not change.
 const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
-    0x7addc4fca068d96f, 0x477ce0d1b336e727, 0x5633bcfa69f0152e,                               0xdae3bb98b5769c79,
+    0x8e6285018e119a80, 0x477ce0d1b336e727, 0x5633bcfa69f0152e,                               0xdae3bb98b5769c79,
     0x32bab89cd7401ce5, 0x091ba82329392596, voices_reference_hash(voice.MAX_VOICES) orelse 0, 0x09c70db7a0d59a7a,
 };
 
