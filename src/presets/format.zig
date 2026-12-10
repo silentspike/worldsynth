@@ -574,7 +574,10 @@ fn readLayer(doc: *Document, layer: usize, value: std.json.Value, report: *Repor
                     report.add(.not_a_number, layer, key, @floatFromInt(k));
                     continue;
                 }
-                values[block.base + k] = number;
+                // The amount of a route has a range as a named parameter has.
+                const held = param.within_range(block.base + k, number) orelse continue;
+                if (held != number) report.add(.out_of_range, layer, key, number);
+                values[block.base + k] = held;
             }
         } else {
             report.add(.unknown_field, layer, key, 0);
@@ -1026,6 +1029,20 @@ test "format: a layer that is off holds only what is not its default; one at its
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "\"params\": {}"));
     // No shared parameter under B to D.
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "\"master_volume\""));
+}
+
+test "format: the amount of a route beyond its range is held at its end and reported, the others stay" {
+    const text =
+        \\{"worldsynth_preset": 2, "meta": {"name": "x"}, "layers": [{"params": {}, "mod_matrix":
+        \\ [0, 2, 20, 1, 2, -20, 2, 0, 12, 4, 3, -0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}]}
+    ;
+    var report = Report{};
+    const doc = try parse(testing.allocator, text, &report);
+    defer doc.deinit();
+    const matrix = doc.layers[0].values[param.MOD_MATRIX_BASE..][0..12];
+    try testing.expectEqualSlices(f64, &.{ 0, 2, 12, 1, 2, -12, 2, 0, 12, 4, 3, -0.5 }, matrix);
+    try testing.expectEqual(@as(usize, 2), report.countOf(.out_of_range));
+    try testing.expectEqual(@as(usize, 2), report.count);
 }
 
 test "format: values outside their range are clamped, whole ones rounded, unknown names left out, each reported" {
