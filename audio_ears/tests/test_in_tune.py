@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from audio_ears.analyzers.objective.in_tune import octaves_down, on_key, on_keys
+from audio_ears.analyzers.objective.in_tune import beside_keys, has_key, octaves_down, on_key, on_keys
 
 SR = 48000
 KEYS = [38, 62, 69, 81, 86]  # D2 D4 A4 A5 D6
@@ -77,6 +77,22 @@ def test_a_detuned_unison_is_on_its_key():
     assert abs(on_key(chorus(62), SR, hz(62))["cents_off"]) <= CENTS_NINE
 
 
+@pytest.mark.parametrize("band", [(0, 24000), (3000, 24000), (0, 500)])
+def test_noise_of_any_colour_has_no_key(band):
+    for seed in range(10):
+        spectrum = np.fft.rfft(np.random.default_rng(seed).standard_normal(int(1.5 * SR)))
+        at = np.fft.rfftfreq(int(1.5 * SR), 1 / SR)
+        spectrum[(at < band[0]) | (at > band[1])] = 0
+        noise = np.fft.irfft(spectrum)
+        assert max(has_key(noise, SR, hz(60), down) for down in (0, 1, 2)) < 0.25
+
+
+@pytest.mark.parametrize("key, has", [(60, True), (48, True), (36, True), (72, True), (67, False), (79, False), (76, False), (61, False), (57, False)])
+def test_a_tone_has_the_key_or_an_octave_of_it(key, has):
+    sound = saw(hz(key), 1.5)
+    assert (has_key(sound, SR, hz(60), octaves_down(sound, SR, hz(60))) > 0.5) is has
+
+
 def test_silence_is_not_in_tune():
     assert np.isnan(on_key(np.zeros(SR), SR, hz(62))["share"])
 
@@ -127,6 +143,34 @@ def test_a_key_that_does_not_sound_in_the_chord_is_missed(sound, gone):
     """Also where a weak partial of another key lies on one of the missing key's."""
     got = asked(sound, [k for k in CHORD if k != gone])
     assert right(got) == [k != gone for k in CHORD], got
+
+
+@pytest.mark.parametrize("sound", [saw, bell])
+def test_a_key_an_octave_up_is_missed(sound):
+    got = asked(sound, plays=lambda key: key + 12 if key == 66 else key)
+    assert np.isnan(got[1]["cents"]) and right([got[0], *got[2:]])
+
+
+def test_a_chord_an_octave_up_has_none_of_its_keys():
+    assert all(np.isnan(one["cents"]) for one in asked(saw, plays=lambda key: key + 12))
+
+
+@pytest.mark.parametrize("plays, least, most", [((62, 66, 69, 73), -0.001, 0.001), ((62, 54, 69, 73), 0.1, 1.0), ((50, 54, 57, 61), 0.5, 1.0), ((62, 66, 69, 73, 61), 0.1, 1.0)])
+def test_what_no_key_of_the_chord_has_is_beside_them(plays, least, most):
+    chord = sum(saw(hz(key)) for key in plays)
+    assert least <= beside_keys(chord, SR, [saw(hz(k)) for k in CHORD]) <= most
+
+
+@pytest.mark.parametrize("plays, beside", [((62, 66, 69, 73), False), ((62, 54, 69, 73), True), ((62, 66, 69, 73, 61), True)])
+@pytest.mark.parametrize("breath", [0.05, 0.3])
+def test_the_breath_of_a_sound_is_not_beside_its_keys_and_hides_no_other(plays, beside, breath):
+    rng = np.random.default_rng(1)
+
+    def blown(key):
+        x = saw(hz(key), 1.5)
+        return x + np.sqrt(np.mean(x**2) * breath / (1 - breath)) * rng.standard_normal(len(x))
+    share = beside_keys(sum(blown(key) for key in plays), SR, [blown(k) for k in CHORD])
+    assert share > 0.06 if beside else share < 0.005
 
 
 def test_a_key_under_another_is_not_judged():

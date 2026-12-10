@@ -53,7 +53,7 @@ import numpy as np
 
 from ..analyzers.objective.echoes import level_db
 from ..analyzers.objective.courses import note_hz as key_hz
-from ..analyzers.objective.in_tune import FLOOR_DB, middle_of_power, octaves_down, on_key, on_keys
+from ..analyzers.objective.in_tune import FLOOR_DB, beside_keys, has_key, middle_of_power, octaves_down, on_key, on_keys
 from ..analyzers.objective.loudness import OFFSET_DB, k_filter
 from ..analyzers.objective.peaks import true_peak_dbtp
 from ..core.checks import INTERNAL as INTERNAL_PATH, Check, Rig, Takes, recording_map, run_checks
@@ -89,6 +89,9 @@ KEY_CHORD = (62, 66, 69, 73)  # the phrase `chord` from D4
 HELD = ([HOME], 100, 0.1, 5.1)  # the phrase `sustain` on C4
 KEY_NAMES = {38: "D2", 62: "D4", 66: "F#4", 69: "A4", 73: "C#5", 81: "A5", 86: "D6"}
 BESIDE_NINE, BESIDE_TEN = 10.0, 4.5  # % of the power, more than at C4
+# % of the power of a chord beside its keys, more than each key has by itself: a key that was not played and stands ten dB
+# under one of the four brings 0.1 of 4.1, at 4.5 % of one 0.045 of 4.045.
+CHORD_BESIDE_NINE, CHORD_BESIDE_TEN = (100 * x / (len(KEY_CHORD) + x) for x in (BESIDE_NINE / 100, BESIDE_TEN / 100))
 TUNE_NINE, TUNE_TEN = 5.0, 2.0  # cents from where the partials stand at C4
 # 8-InTune asks two things. Whether every source of the sound goes with the key: what sets sources apart on purpose, or
 # smears them, is still for those takes (parameter -> its number, the value that stills it). Two oscillators ten cents
@@ -101,7 +104,10 @@ STILL = {
     "drift_amount": (152, 0.0), "lfo_depth": (52, 0.0), "lfo2_depth": (132, 0.0), "chord_on": (258, 0.0),
     "fx_reverb_mix": (61, 0.0), "fx_delay_mix": (65, 0.0), "fx_chorus_mix": (68, 0.0), "fx_phaser_mix": (153, 0.0),
 }
-PITCHED = 0.5  # the share on the partials at C4 below which a sound has no key to be in tune with
+PITCHED = 0.5  # halfway between noise and a tone (`has_key` at C4): below, a sound has no key to be in tune with
+# The sounds that may have none: drums and effects. A sound cannot tell by itself: a sine 60 cents beside C4 and a bell
+# whose loudest partial is there look the same. The category is in the name (src/presets/taxonomy.zig).
+NO_KEY = ("percussion", "fx")
 RING_MAX_S = 30.0  # a preset that rings on longer by its values fails 5-DiesAway
 TAIL_END_S = 0.3  # the end of the take, where the sound has to be gone
 SILENCE_DB = -100.0  # dBFS RMS of a held note below which nothing sounded
@@ -453,8 +459,12 @@ def checks_of(ref: str, ring: float | None = None, mono: bool = False) -> list[C
         home_hz = key_hz(HOME)
         down = octaves_down(home, sr, home_hz)
         at_home = on_key(home, sr, home_hz, down)
-        if at_home["share"] < PITCHED:
-            raise NotApplicable(f"{100 * at_home['share']:.0f} % of the power at C4 lies on its partials: the sound has no key")
+        keyed = has_key(home, sr, home_hz, down)
+        if keyed < PITCHED:
+            if stem.split("-")[1:2] in [[category] for category in NO_KEY]:
+                raise NotApplicable(f"{keyed:.2f} at C4, where a tone has 1 and noise 0: the sound has no key")
+            return [at_least("C4 on its own partials, beyond chance", keyed, nine=PITCHED, ten=1.0, unit="of 1", where=WHERE_ENGINE,
+                             hint=f"another pitch than the key's; a sound without one is of the category {' or '.join(NO_KEY)}")]
         whole, sr = held("keyheld", HELD[3])
         readings = [near("the middle of the whole sound around C4", middle_of_power(whole, sr, home_hz, down), 0.0, nine=TUNE_NINE, ten=TUNE_TEN,
                          unit="cents", where=WHERE_PRESET, hint="an oscillator beside the key, or a bend or an LFO that pulls to one side")]
@@ -472,7 +482,8 @@ def checks_of(ref: str, ring: float | None = None, mono: bool = False) -> list[C
         if voices["mono"]:
             return readings
         chord, sr = held("keychord", CHORD[3])
-        stands = on_keys(chord, sr, [key_hz(k) for k in KEY_CHORD], home, home_hz, [held(f"key{k}", NOTE[3])[0] for k in KEY_CHORD])
+        keys_hz, alone = [key_hz(k) for k in KEY_CHORD], [held(f"key{k}", NOTE[3])[0] for k in KEY_CHORD]
+        stands = on_keys(chord, sr, keys_hz, home, home_hz, alone)
         left_out = [KEY_NAMES[key] for key, got in zip(KEY_CHORD, stands, strict=True) if not got["asked"]]
         nothing = len(left_out) == len(KEY_CHORD)  # silent, or every key beside its pitch by itself: no pass
         said = f"; not judged, no partial of its own: {', '.join(left_out)}" if left_out else ""
@@ -482,6 +493,9 @@ def checks_of(ref: str, ring: float | None = None, mono: bool = False) -> list[C
                 readings.append(near(f"{KEY_NAMES[key]} in the chord against C4 (by {got['asked']} partials{said})", cents, 0.0,
                                      nine=TUNE_NINE, ten=TUNE_TEN, unit="cents", where=WHERE_ENGINE,
                                      hint="the key is missing in the chord, or beside its pitch"))
+        readings.append(at_most("in the chord and in none of its keys alone",
+                                100 * beside_keys(chord, sr, alone), nine=CHORD_BESIDE_NINE, ten=CHORD_BESIDE_TEN,
+                                unit="%", where=WHERE_ENGINE, hint="a key that was not played, or one an octave down"))
         return readings
 
     return [
@@ -497,7 +511,7 @@ def checks_of(ref: str, ring: float | None = None, mono: bool = False) -> list[C
         Check(f"{stem}:5-DiesAway", "hard", play_note, judge_tail, (f"pre_{slug}_note",),
               about="after the key the sound ends"),
         Check(f"{stem}:8-InTune", "hard", play_keys, judge_keys, tuple(f"pre_{slug}_key{k}" for k in ("held", HOME, *KEYS, "chord")),
-              about="five keys and a chord stand where their keys are"),
+              about="seven keys and a chord stand where their keys are"),
     ]
 
 

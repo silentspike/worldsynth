@@ -115,7 +115,7 @@ def test_one_voice_plays_the_keys_of_the_chord_one_by_one(wav):
 
 def test_a_key_of_the_chord_says_by_how_many_partials(wav):
     takes_of(wav)
-    said = [r["what"] for r in in_tune()["readings"] if "in the chord" in r["what"]]
+    said = [r["what"] for r in in_tune()["readings"] if "in the chord against" in r["what"]]
     assert len(said) == len(presets.KEY_CHORD) and all("by 1 partials" in what for what in said), said
 
 
@@ -126,7 +126,7 @@ def test_a_key_that_is_not_judged_in_the_chord_is_named_and_one_without_any_is_n
     def without(left_out):
         return lambda *a: [one if i not in left_out else {"cents": None, "asked": 0} for i, one in enumerate(heard(*a))]
     monkeypatch.setattr(presets, "on_keys", without({2}))
-    said = [r["what"] for r in in_tune()["readings"] if "in the chord" in r["what"]]
+    said = [r["what"] for r in in_tune()["readings"] if "in the chord against" in r["what"]]
     assert len(said) == 3 and all("not judged" in what and "A4" in what.split("not judged")[1] for what in said), said
     monkeypatch.setattr(presets, "on_keys", without({0, 1, 2, 3}))
     assert in_tune()["objective_score"] < 9
@@ -163,14 +163,46 @@ def test_the_takes_of_the_keys_are_still(tmp_path):
     assert not one_voice([{"voice_mode": 2.0}, {"voice_mode": 0.0, "layer_on": 1.0}]) and not one_voice([{}])
 
 
-def test_a_sound_without_a_key_is_named_and_not_judged(wav):
-    noise = np.random.default_rng(1).standard_normal(int(1.8 * SR)) * 0.1
-    takes_of(wav, keys=key_tones() | {"key60": noise})
-    check = [c for c in presets.checks_of("drum/hit.wsp", RING) if c.name.endswith("8-InTune")][0]
+def of_c4(wav, stem, sound):
+    """8-InTune of a preset of the name `stem` whose C4 is `sound`."""
+    takes_of(wav, keys=key_tones() | {"key60": sound})
+    check = [c for c in presets.checks_of(f"bank/{stem}.wsp", RING) if c.name.endswith("8-InTune")][0]
     for file in wav.glob("pre_init_init-x_*"):
-        file.rename(wav / file.name.replace("init_init-x", "drum_hit"))
+        file.rename(wav / file.name.replace("init_init-x", presets._slug(f"bank/{stem}.wsp")))
+    return judge(check.name, check.gate, check.judge(Takes(INTERNAL, None, SR)))
+
+
+NOISE = np.random.default_rng(1).standard_normal(int(1.8 * SR)) * 0.1
+
+
+@pytest.mark.parametrize("stem", ["fm-percussion-hit-001", "sub-fx-rise-002"])
+def test_a_drum_or_an_effect_without_a_key_is_named_and_not_judged(wav, stem):
     with pytest.raises(presets.NotApplicable, match="the sound has no key"):
-        check.judge(Takes(INTERNAL, None, SR))
+        of_c4(wav, stem, NOISE)
+
+
+@pytest.mark.parametrize("stem", ["fm-bass-hit-001", "init-fm", "sub-pad-percussion-003"])
+def test_any_other_sound_has_to_have_its_key(wav, stem):
+    assert of_c4(wav, stem, NOISE)["objective_score"] < 9
+    t = np.arange(int(1.8 * SR)) / SR
+    beside = 0.1 * np.sin(2 * np.pi * presets.key_hz(60) * 2 ** (60 / 1200) * t)  # a quarter tone and more off: no partial of C4
+    assert of_c4(wav, stem, beside)["objective_score"] < 9
+
+
+@pytest.mark.parametrize("noise", [0.0, 0.05])
+@pytest.mark.parametrize("chord, passes", [((62, 66, 69, 73), True), ((62, 54, 69, 73), False), ((62, 66, 69, 73, 61), False), ((62, 78, 69, 73), False)])
+def test_a_key_that_was_not_played_is_heard_in_the_chord(wav, chord, passes, noise):
+    """Also in a sound with breath: `noise` of its power, in each key and in the chord alike."""
+    rng = np.random.default_rng(1)
+
+    def saw(key, seconds):
+        t = np.arange(int(seconds * SR)) / SR
+        x = sum(0.05 * np.sin(2 * np.pi * n * presets.key_hz(key) * t) / n for n in range(1, 12))
+        x = x + rng.standard_normal(len(x)) * np.sqrt(np.mean(x**2) * noise / (1 - noise))
+        return np.where((t >= 0.1) & (t < seconds - 0.2), x, 0.0)
+    takes_of(wav, keys={f"key{key}": saw(key, 1.8) for key in (presets.HOME, *presets.KEYS)}
+             | {"keyheld": saw(presets.HOME, 5.3), "keychord": sum(saw(key, 2.8) for key in chord)})
+    assert (scores(wav)["8-InTune"] >= 9) is passes
 
 
 def test_a_pluck_is_judged_by_how_loud_it_strikes(wav):

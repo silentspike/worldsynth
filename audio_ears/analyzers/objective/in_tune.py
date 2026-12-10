@@ -11,15 +11,18 @@ import numpy as np
 OCTAVES_DOWN = 2        # an oscillator may stand this far below the key
 ON_PARTIAL_CENTS = 50.0  # nearer to a partial than to any other key's
 BESIDE_CENTS = 95.0     # as far as an oscillator is detuned: what stands a semitone off is another key of a chord
+ALL_BUT = 0.01          # 20 dB under the rest: no partial of the sound worth asking
 FLOOR_DB = -50.0        # peaks this far below the loudest are not heard beside it
 CLEAR_DB = -31.0        # a peak above the highest side lobe of the window (Hann: -31.5 dB) is a tone of the sound
 # How far a partial has to stand over the other keys of a chord together to be its key's own. A tone 20 dB under another
 # and nearer to it than the window parts the two moves its peak by 0.14 cents and 0.9 dB at most, three of them in
 # phase by 0.24 cents and 1.6 dB (worst distance and phase, at D4): an eighth of the 2 cents that are still a ten.
 OVER_OTHERS_DB = 20.0
-# A key that keeps this much less than the one that keeps most is missing. What the others leave in the place of a
-# missing key is 20 dB under it, 15 when three of them are in phase; a key that sounds keeps all but those 1.6 dB, and
-# the one that keeps most has 1.4 dB more at most: 3 dB. Ten lies between the 3 and the 15.
+# A key is missing when its strongest partial keeps this much less than the key that keeps most, or than the chord as a
+# whole (a chord an octave up keeps nothing of any key, and each is as missing as the next). What the others leave in
+# the place of a missing key is 20 dB under it, 15 when three of them are in phase. A key that sounds keeps all but 1.6
+# dB; the key that keeps most has 1.4 dB more at most, the whole 3 dB where two keys share a partial: 4.6 dB. Ten lies
+# between the 4.6 and the 15.
 MISSING_DB = 10.0
 
 
@@ -76,6 +79,28 @@ def on_key(signal: np.ndarray, sr: int, key_hz: float, down: int = 0) -> dict:
     return {"share": share, "cents_off": middle, "peaks": int(len(hz))}
 
 
+def has_key(signal: np.ndarray, sr: int, key_hz: float, down: int = 0) -> float:
+    """How much of the power lies on the partials of the key beyond what would by chance: 1 for a tone on it, 0 for noise
+    of any colour, below 0 for a tone beside it. The windows around the partials grow with the order while the distance
+    between them does not: white noise lies on them with 48 % of its power up to the 16th, high noise with 80 %.
+
+    0 also for a tone of which all partials are the third, sixth, ninth (fifth, seventh) of the key: they are on its
+    partials, and it is a fifth too high."""
+    hz, power = peaks_of(signal, sr)
+    base = key_hz / 2 ** down
+    near = hz < base * 16.5
+    hz, power = hz[near], power[near]
+    if not len(hz) or power.sum() <= 0:
+        return float("nan")
+    order = np.maximum(1, np.round(hz / base))
+    on = np.abs(1200.0 * np.log2(hz / (order * base))) <= ON_PARTIAL_CENTS
+    if any(power[on & (order % odd != 0)].sum() < ALL_BUT * power[on].sum() for odd in (3, 5, 7, 11, 13)):
+        return 0.0
+    wide = 2 ** (ON_PARTIAL_CENTS / 1200) - 2 ** (-ON_PARTIAL_CENTS / 1200)
+    chance = float((power * order).sum() / power.sum()) * wide
+    return (float(power[on].sum() / power.sum()) - chance) / (1.0 - chance)
+
+
 def _power_around(peaks: tuple[np.ndarray, np.ndarray], at: float, reach: float) -> float:
     hz, power = peaks
     return float(power[np.abs(1200 * np.log2(np.maximum(hz, 1e-9) / at)) <= reach].sum())
@@ -88,9 +113,12 @@ def on_keys(chord: np.ndarray, sr: int, keys_hz: list[float], home: np.ndarray, 
     The partials are the sound's own and not the multiples of the key: a bell has none of those, and asked for them its
     keys were not there, or were a side tone of another key. `alone` holds each key played by itself, for as long as
     `home`: how loud its partials are and what the other keys put in the same place. Asked is only for partials that stand
-    OVER_OTHERS_DB over the others within a semitone; a key that is missing leaves less than that there. The chord may as
-    a whole be louder or quieter than its keys, so a key is missing (nan) when it has MISSING_DB less of its
-    power than the key that has most. A key with no such partial is not judged: asked 0, cents None."""
+    OVER_OTHERS_DB over the others within a semitone; a key that is missing leaves less than that there. Its strongest
+    partial says whether it is there, not the sum of all: an octave up, the first partial of the wrong key makes up for
+    the one that is gone. The chord may as a whole be louder or quieter than its keys, so a key is missing (nan) when
+    that partial keeps MISSING_DB less of its power than the key that keeps most, or than all the power of the chord
+    against that of its keys. A key with no such partial is not judged: asked 0, cents None. What sounds in the chord
+    and belongs to no key of it is asked by `beside_keys`."""
     own_hz, own_power = peaks_of(home, sr)
     # What is weaker is a side lobe.
     own_hz = own_hz[own_power > own_power.max(initial=0.0) * 10 ** (CLEAR_DB / 10)]
@@ -98,7 +126,7 @@ def on_keys(chord: np.ndarray, sr: int, keys_hz: list[float], home: np.ndarray, 
     hz, power = peaks_of(chord, sr)
     out, kept = [], []
     for k, key in enumerate(keys_hz):
-        off, weight, asked, has, found = [], [], 0, 0.0, 0.0
+        off, weight, asked, strongest, keeps = [], [], 0, 0.0, 0.0
         for at in own_hz * key / home_hz:
             mine = _power_around(single[k], at, ON_PARTIAL_CENTS)
             theirs = sum(_power_around(one, at, BESIDE_CENTS) for j, one in enumerate(single) if j != k)
@@ -108,18 +136,40 @@ def on_keys(chord: np.ndarray, sr: int, keys_hz: list[float], home: np.ndarray, 
             near = np.abs(distance) <= ON_PARTIAL_CENTS
             off += list(distance[near])
             weight += list(power[near])
-            asked, has, found = asked + 1, has + mine, found + float(power[near].sum())
-        kept.append(found / has if has > 0 else 0.0)
+            asked += 1
+            if mine > strongest:
+                strongest, keeps = mine, float(power[near].sum()) / mine
+        kept.append(keeps)
         if not asked or not off:
             out.append({"cents": float("nan") if asked else None, "asked": asked})
             continue
         ranked = np.argsort(off)
         run = np.cumsum(np.asarray(weight)[ranked])
         out.append({"cents": float(np.asarray(off)[ranked][np.searchsorted(run, run[-1] / 2)]), "asked": asked})
-    for one, share in zip(out, kept, strict=True):
-        if one["asked"] and not share > max(kept) * 10 ** (-MISSING_DB / 10):
+    whole = sum(float(one[1].sum()) for one in single)
+    most = max([*kept, float(power.sum()) / whole if whole > 0 else 0.0])
+    for one, keeps in zip(out, kept, strict=True):
+        if one["asked"] and not keeps > most * 10 ** (-MISSING_DB / 10):
             one["cents"] = float("nan")
     return out
+
+
+def beside_keys(chord: np.ndarray, sr: int, alone: list[np.ndarray]) -> float:
+    """How much of the power of a chord its keys do not have, each played by itself (`alone`): a share. Counted is every
+    peak that stands MISSING_DB over all that the keys together have within 50 cents of it, the keys taken as loud as the
+    chord is as a whole. So a key that was not played, or one that went an octave down, is counted, and the noise of a
+    breath is not: the keys have as much of it. Asked only for a peak of theirs near it, every tone passed in a sound with
+    breath in it. (A key an octave over one of the chord has no partial of its own, and is not told from it.)"""
+    hz, power = peaks_of(chord, sr)
+    single = [peaks_of(one, sr) for one in alone]
+    at, theirs = np.concatenate([one[0] for one in single]), np.concatenate([one[1] for one in single])
+    if not len(hz) or not len(at):
+        return float("nan")
+    ranked = np.argsort(at)
+    run = np.concatenate([[0.0], np.cumsum(theirs[ranked])])
+    reach = 2 ** (ON_PARTIAL_CENTS / 1200)
+    near = run[np.searchsorted(at[ranked], hz * reach, "right")] - run[np.searchsorted(at[ranked], hz / reach, "left")]
+    return float(power[power > near * power.sum() / theirs.sum() * 10 ** (MISSING_DB / 10)].sum() / power.sum())
 
 
 def middle_of_power(signal: np.ndarray, sr: int, key_hz: float, down: int = 0, partials: int = 4) -> float:

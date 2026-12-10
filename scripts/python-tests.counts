@@ -18,7 +18,7 @@
    8 audio_ears/tests/test_harmonics.py
    2 audio_ears/tests/test_harshness_score.py
    3 audio_ears/tests/test_hf_bursts.py
-  54 audio_ears/tests/test_in_tune.py
+  79 audio_ears/tests/test_in_tune.py
    4 audio_ears/tests/test_levels.py
    2 audio_ears/tests/test_lfo_env_times.py
    4 audio_ears/tests/test_loudness.py
@@ -39,7 +39,7 @@
    4 audio_ears/tests/test_patch_engine.py
    2 audio_ears/tests/test_power_centroid.py
    4 audio_ears/tests/test_preflight_ur22.py
-  54 audio_ears/tests/test_presets_suite.py
+  66 audio_ears/tests/test_presets_suite.py
   11 audio_ears/tests/test_public_content.py
    9 audio_ears/tests/test_read_cpu_timing.py
    9 audio_ears/tests/test_reading.py
