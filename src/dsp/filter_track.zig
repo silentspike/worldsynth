@@ -141,7 +141,9 @@ const LEVEL_TRIM_DB = struct {
     // by note and cutoff (its -3 dB lie at 0.105 of the cutoff it rings on).
     const diode = [11]f32{ 7.78, 8.42, 9.88, 11.28, 12.53, 13.56, 14.28, 14.69, 15.00, 15.22, 15.58 };
     const k35 = [11]f32{ -0.72, -1.14, -1.54, -1.80, -1.79, -1.41, -0.92, -0.50, -0.17, -0.47, -0.58 };
-    const sallen_key = [11]f32{ 0.02, -0.34, -0.68, -0.94, -1.08, -1.08, -0.98, -0.71, -0.44, -0.79, -1.04 };
+    // Measured again without the corner its output had, which took up to
+    // 1.3 dB from 0.7 on.
+    const sallen_key = [11]f32{ 0.02, -0.34, -0.68, -0.94, -1.08, -1.08, -1.00, -0.89, -0.86, -1.56, -2.33 };
 };
 
 /// The gain of LEVEL_TRIM_DB for a type at a resonance, linear between the
