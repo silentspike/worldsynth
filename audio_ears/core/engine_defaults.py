@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import importlib.util
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,6 +19,28 @@ def _generator():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _value(expression: str, text: str) -> int:
+    """A size in param.zig: numbers and its named constants, multiplied and added."""
+    total = 0
+    for product in expression.split("+"):
+        part = 1
+        for factor in (f.strip() for f in product.split("*")):
+            if not factor.isdigit():
+                factor = _value(re.search(rf"^pub const {factor}: usize = ([^;]+);", text, re.M).group(1), text)
+            part *= int(factor)
+        total += part
+    return total
+
+
+@functools.cache
+def raw_ranges() -> dict[str, tuple[int, int]]:
+    """The blocks of parameters without a name, {name of the first number: (first number, how many)}: RAW_STATE_RANGES,
+    which is what the engine reports."""
+    text = _generator().PARAM_ZIG.read_text()
+    block = re.search(r"^pub const RAW_STATE_RANGES = .*?\{\n(.*?)^\};", text, re.M | re.S).group(1)
+    return {base: (_value(base, text), _value(count, text)) for base, count in re.findall(r"\.\{ (\w+), ([^}]+) \}", block)}
 
 
 @functools.cache
@@ -35,17 +58,20 @@ def engine_defaults() -> dict[int, float]:
     names, constants, shared, specs = _generator().parse()
     number_of, constant = dict(names), dict(constants)
     layer_a = {number: float(specs[name]["default"]) for name, number in names}
-    for base, count in (("MOD_MATRIX_BASE", constant["MOD_MATRIX_SLOT_COUNT"] * constant["MOD_MATRIX_SLOT_STRIDE"]),
-                        ("LFO_STEP_BASE", constant["LFO_STEP_COUNT"]), ("LFO_DRAW_BASE", constant["LFO_DRAW_COUNT"]),
-                        ("WT_USER_BASE", constant["WT_USER_KEYS"] * constant["WT_USER_HARMONICS"]),
-                        ("MOD_REC_BASE", 3 * constant["MOD_REC_KNOTS"])):
-        for number in range(constant[base], constant[base] + count):
+    blocks = raw_ranges()
+    for first, count in blocks.values():
+        for number in range(first, first + count):
             layer_a.setdefault(number, 0.0)
     # The user's wavetable (ParamSnapshot.init_defaults): key 0 a sine, key 1 a saw of eight harmonics.
     user = constant["WT_USER_BASE"]
     layer_a[user] = 1.0
     for n in range(8):
         layer_a[user + constant["WT_USER_HARMONICS"] + n] = 1.0 / (n + 1)
+    # The genome there as well: 32 partials at 1/n, then tilt, odd and even, formant, peak and motion.
+    genome, count = blocks["GENOME_BASE"]
+    for n in range(count - 5):
+        layer_a[genome + n] = 1.0 / (n + 1)
+    layer_a.update(zip(range(genome + count - 5, genome + count), (0.0, -0.3, 0.5, 0.5, 0.0)))
     whole = {number_of[name] for name in shared}
     defaults = dict(layer_a)
     for layer in range(1, constant["LAYER_COUNT"]):
