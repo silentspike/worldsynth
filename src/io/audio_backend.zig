@@ -3,6 +3,7 @@ const build_options = @import("build_options");
 const jack_mod = @import("jack.zig");
 const pw_mod = @import("pipewire.zig");
 const alsa_mod = @import("alsa.zig");
+const audio_period = @import("audio_period.zig");
 
 // ── Audio Backend Abstraction (WP-012) ──────────────────────────────
 // Unified interface for PipeWire (preferred), JACK (fallback), and ALSA hw: mmap.
@@ -169,7 +170,7 @@ pub const AudioBackend = union(enum) {
         return switch (self.*) {
             .pipewire => |*pw| if (comptime build_options.enable_pipewire)
                 // What the stream last gave (the quantum is the graph's; 128 is asked for, #537).
-                pw.last_frames.load(.monotonic)
+                pw.period.frames.load(.monotonic)
             else
                 unreachable,
             .jack => |*j| if (comptime build_options.enable_jack)
@@ -181,6 +182,64 @@ pub const AudioBackend = union(enum) {
             else
                 unreachable,
         };
+    }
+
+    /// The period to begin with, one of `audio_period.SIZES`; false: the
+    /// server refused it. Before `start`. (ALSA opens its device with the
+    /// one set before `detect_and_init`.)
+    pub fn begin_with(self: *AudioBackend, frames: u32) bool {
+        return switch (self.*) {
+            .pipewire => |*pw| if (comptime build_options.enable_pipewire) asked: {
+                pw.asked_quantum.store(frames, .monotonic);
+                pw.period.frames.store(frames, .monotonic);
+                break :asked true;
+            } else false,
+            .jack => |*j| if (comptime build_options.enable_jack) j.setBufferSize(frames) else false,
+            .alsa => true,
+        };
+    }
+
+    /// Where the period and the latency are shown, kept as they change.
+    /// Before `start`.
+    pub fn show_period(self: *AudioBackend, shown: audio_period.ShownPeriod) void {
+        switch (self.*) {
+            .pipewire => |*pw| if (comptime build_options.enable_pipewire) {
+                pw.period.shown = shown;
+            },
+            .jack => |*j| if (comptime build_options.enable_jack) {
+                j.period.shown = shown;
+            },
+            .alsa => if (comptime build_options.enable_alsa) {
+                alsa_mod.AlsaClient.setLatencyAtomic(shown.latency_us);
+                alsa_mod.AlsaClient.setPeriodAtomic(shown.frames);
+            },
+        }
+    }
+
+    /// For the server of the window. The backend stays where it is, and the
+    /// server has to end before `stop`: a request wakes PipeWire's loop, which
+    /// goes with the backend.
+    pub fn period_control(self: *AudioBackend) audio_period.PeriodControl {
+        return .{ .ctx = self, .ask = ask_period, .ask_periods = ask_buffer_periods };
+    }
+
+    fn ask_period(ctx: *anyopaque, frames: u32) bool {
+        const self: *AudioBackend = @ptrCast(@alignCast(ctx));
+        return switch (self.*) {
+            .pipewire => |*pw| if (comptime build_options.enable_pipewire) pw.request_quantum(frames) else false,
+            .jack => |*j| if (comptime build_options.enable_jack) j.setBufferSize(frames) else false,
+            .alsa => if (comptime build_options.enable_alsa) asked: {
+                alsa_mod.AlsaClient.requestPeriodSize(frames);
+                break :asked true;
+            } else false,
+        };
+    }
+
+    fn ask_buffer_periods(ctx: *anyopaque, periods: u32) audio_period.PeriodControl.Periods {
+        const self: *AudioBackend = @ptrCast(@alignCast(ctx));
+        if (self.* != .alsa) return .not_ours;
+        if (comptime !build_options.enable_alsa) return .not_ours;
+        return if (alsa_mod.AlsaClient.requestBufferPeriods(periods)) .asked else .out_of_range;
     }
 };
 
