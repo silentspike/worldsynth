@@ -243,7 +243,7 @@
       <button class="preset-btn" data-testid="btn-header-presets" aria-label="Open preset browser" onclick={() => showPresets = !showPresets}>
         <span class="preset-label">PRESETS</span>
         <!-- The preset the sound came from; a dot when it was changed since (#540). -->
-        <span class="preset-active" data-testid="label-preset-current" data-test-text>{presetStore.current.name}{presetStore.isDirty ? ' \u2022' : ''}</span>
+        <span class="preset-active" data-testid="label-preset-current" data-test-text title={presetStore.current.name}>{presetStore.current.name}{presetStore.isDirty ? ' \u2022' : ''}</span>
       </button>
       <button class="view-btn" data-testid="btn-header-init" aria-label="Initialize preset" onclick={initPatch}>INIT</button>
       <button class="view-btn" data-testid="btn-header-undo" aria-label="Undo" aria-disabled={!undoStore.canUndo} title={undoStore.canUndo ? `Undo ${describeStep(undoStore.nextUndo)} (${undoStore.undoCount} steps, Ctrl+Z)` : 'Nothing to undo'} onclick={() => undoStore.undo()} disabled={!undoStore.canUndo}>&larr;</button>
@@ -732,8 +732,17 @@
     color: var(--text-dim);
   }
 
+  /* One line, whatever the name: the dot of a changed preset broke it in two
+     and moved the whole bar. */
   .preset-active {
     color: var(--color-master);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-sizing: border-box;
+    min-width: calc(6ch + 0.6em); /* "Init" and the dot, with the letter spacing */
+    max-width: 14ch;
+    text-align: left;
   }
 
   .preset-btn:hover {
@@ -981,7 +990,7 @@
     align-items: center;
     gap: 4px;
     margin-left: auto;
-    min-width: 0;
+    flex-shrink: 0;
   }
 
   /* ══════════════════════════════════════════════════════════════════

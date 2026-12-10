@@ -10,25 +10,31 @@
   let audioColor = $derived(audioMs > 20 ? '#ff4444' : audioMs > 10 ? '#ffaa00' : '#44cc44');
   let wsColor = $derived(wsMs > 50 ? '#ff4444' : wsMs > 20 ? '#ffaa00' : '#44cc44');
   let midiColor = $derived(midiMs > 25 ? '#ff4444' : midiMs > 12 ? '#ffaa00' : '#44cc44');
+
+  /** In ms, of one width from 0.0 to 999: the bar keeps its place. */
+  function shown(ms: number): string {
+    return ms < 99.95 ? ms.toFixed(1) : Math.round(Math.min(ms, 999)).toString();
+  }
 </script>
 
 <div class="latency-monitor" aria-label="Latency Monitor">
   <span class="lat-row" title="Audio-Puffer-Latenz (Buffer / Samplerate)">
     <span class="lat-label">Audio</span>
-    <span class="lat-value" style:color={audioColor}>{audioMs.toFixed(1)}ms</span>
+    <span class="lat-value" style:color={audioColor}>{shown(audioMs)}</span>
   </span>
   <span class="lat-row" title="Netzwerk Round-Trip (UI ↔ Engine)">
-    <span class="lat-label">Netzwerk</span>
-    <span class="lat-value" style:color={wsColor}>{wsMs.toFixed(1)}ms</span>
+    <span class="lat-label">Netz</span>
+    <span class="lat-value" style:color={wsColor}>{shown(wsMs)}</span>
   </span>
   <span class="lat-row" title="MIDI-Taste bis Audio-Ausgabe (geschätzt)">
     <span class="lat-label">MIDI</span>
-    <span class="lat-value" style:color={midiColor}>{midiMs.toFixed(1)}ms</span>
+    <span class="lat-value" style:color={midiColor}>{shown(midiMs)}</span>
   </span>
   <span class="lat-row" title="Gesamtlatenz (Audio + Netzwerk)">
-    <span class="lat-label">Gesamt</span>
-    <span class="lat-value lat-total">{totalMs.toFixed(1)}ms</span>
+    <span class="lat-label">Summe</span>
+    <span class="lat-value lat-total">{shown(totalMs)}</span>
   </span>
+  <span class="lat-label">ms</span>
 </div>
 
 <style>
@@ -41,7 +47,7 @@
   .latency-monitor {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 5px;
   }
 
   .lat-row {
@@ -63,7 +69,7 @@
     font-family: 'JetBrains Mono', monospace;
     font-size: 0.625rem;
     font-weight: 700;
-    min-width: 30px;
+    min-width: 4ch;
     text-align: right;
     white-space: nowrap;
   }
