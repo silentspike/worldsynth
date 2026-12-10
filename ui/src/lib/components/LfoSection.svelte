@@ -6,19 +6,20 @@
   import { follow } from '$lib/stores/follow.svelte';
   import { LFO_STEP_RAW_BASE, MOD_MATRIX_RAW_BASE, MOD_MATRIX_SLOT_STRIDE } from '$lib/params/raw';
   import { drawStroke, drawTable, pointAt, setDrawTable } from '$lib/params/lfoDraw';
+  import { lfoWaveAt } from '$lib/params/lfoWave';
   import { layerStore, LAYER_COUNT, LAYER_STRIDE } from '$lib/stores/layer.svelte';
 
   const LFO_WAVES = ['Sine', 'Triangle', 'Saw', 'Square', 'S&H', 'Random', 'Step', 'Draw'] as const;
   // Value of each waveform in the engine (dsp/lfo.zig: sine, saw, square,
-  // triangle, sample_and_hold). The list above is the order on screen; its
-  // index used to be sent, which gave a saw for "Triangle", a square for
-  // "Saw" and a triangle for "Square". The engine has no separate random
-  // waveform, "Random" is its sample and hold.
+  // triangle, sample_and_hold, step, draw, smooth_random). The list above is
+  // the order on screen; its index used to be sent, which gave a saw for
+  // "Triangle", a square for "Saw" and a triangle for "Square". S&H holds
+  // each random value, Random glides from each to the next.
   // Step (5) and Draw (6) are waveforms like the others, chosen here: the
   // STEP and DRAW tabs only show their editors (#539: opening a tab switched
   // the waveform, and a waveform of 5 or 6 showed as 'Sine').
-  const LFO_WAVE_VALUES: Record<string, number> = { Sine: 0, Saw: 1, Square: 2, Triangle: 3, 'S&H': 4, Random: 4, Step: 5, Draw: 6 };
-  const LFO_WAVE_NAMES = ['Sine', 'Saw', 'Square', 'Triangle', 'S&H', 'Step', 'Draw'] as const;
+  const LFO_WAVE_VALUES: Record<string, number> = { Sine: 0, Saw: 1, Square: 2, Triangle: 3, 'S&H': 4, Step: 5, Draw: 6, Random: 7 };
+  const LFO_WAVE_NAMES = ['Sine', 'Saw', 'Square', 'Triangle', 'S&H', 'Step', 'Draw', 'Random'] as const;
   function lfoWaveValue(name: string): number {
     return LFO_WAVE_VALUES[name] ?? 0;
   }
@@ -391,37 +392,18 @@
   const PREVIEW_H = 80;
   const PREVIEW_STEPS = 120;
 
-  function baseWaveValue(t: number): number {
-    switch (waveform) {
-      case 'Sine':
-        return Math.sin(t * Math.PI * 2);
-      case 'Triangle':
-        return t < 0.25 ? t * 4 : t < 0.75 ? 2 - t * 4 : t * 4 - 4;
-      case 'Saw':
-        return 1 - t * 2;
-      case 'Square':
-        return t < 0.5 ? 1 : -1;
-      case 'S&H':
-        return Math.sin(Math.floor(t * 8) * 1.7 + 0.3) * 0.8 + Math.cos(Math.floor(t * 8) * 2.3) * 0.2;
-      case 'Random':
-        return Math.sin(Math.floor(t * 16) * 3.7 + 1.1) * 0.6 + Math.cos(Math.floor(t * 16) * 5.3) * 0.4;
-      default:
-        return 0;
-    }
-  }
-
   const wavePath = $derived.by(() => {
     const pts: string[] = [];
     for (let i = 0; i <= PREVIEW_STEPS; i++) {
       const t = i / PREVIEW_STEPS;
-      let y = baseWaveValue(t);
+      let y = lfoWaveAt(waveform, t);
 
       if (activeDrawer === 'step') {
         // The steps the LFO runs through (#527); it drew a staircase of a
         // sine whatever the steps were.
         y = stepValues[Math.min(stepCount - 1, Math.floor(t * stepCount))] * 2 - 1;
       } else if (activeDrawer === 'draw') {
-        y = baseWaveValue(t) * 0.65 + Math.sin(t * Math.PI * 4 + 0.4) * 0.2 + Math.sin(t * Math.PI * 1.5) * 0.15;
+        y = lfoWaveAt(waveform, t) * 0.65 + Math.sin(t * Math.PI * 4 + 0.4) * 0.2 + Math.sin(t * Math.PI * 1.5) * 0.15;
       } else if (activeDrawer === 'chaos') {
         y = Math.sin(Math.floor(t * 12) * 3.2 + 0.7) * 0.65 + Math.cos(Math.floor(t * 20) * 1.9) * 0.35;
       }
