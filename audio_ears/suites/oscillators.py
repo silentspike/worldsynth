@@ -289,6 +289,16 @@ def _set_engine_period(adapter: TransportAdapter, frames: int) -> int:
     raise RuntimeError(f"engine period did not become {frames} frames: engine_info {info}")
 
 
+def _unison_of(spec) -> dict:
+    """The voices a take of O6 or O14 plays: what each has to be by the law of the unison."""
+    from ..analyzers.unison_voices import voices
+    extra = spec.extra_setup or {}
+    # What is not set stands where _apply_setup puts it: one voice, the exponential curve, a full blend.
+    return {"voice_hz": _note_to_freq(spec.note), "voice_gain": 100.0 / 127.0 * extra.get("master_volume", 0.8),
+            "voices": voices(int(extra.get("osc1_uni_count", 1)), float(extra.get("osc1_uni_detune", 0.0)),
+                             float(extra.get("osc1_uni_spread", 0.0)), int(extra.get("osc1_uni_curve", 1)))}
+
+
 def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     """Build analyzer context dict for a recording based on its group."""
     from .osc_test_registry import RECORDINGS
@@ -313,10 +323,7 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O5-DCOffset":
         pass  # no context needed
     elif group == "O6-Supersaw":
-        extra = spec.extra_setup or {}
-        ctx["expected_spread_cts"] = 50
-        ctx["voice_count"] = int(extra.get("osc1_uni_count", 8))
-        ctx["requested_spread"] = float(extra.get("osc1_uni_spread", 0.8))
+        ctx.update(_unison_of(spec))
     elif group == "O7-ClickFree":
         ctx["allow_periodic_spikes"] = True
         if "sweep" not in rec_name:
@@ -379,14 +386,7 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O15d-WTAlias":
         ctx["expected_freq"] = _note_to_freq(spec.note)
     elif group == "O14-Unison":
-        extra = spec.extra_setup or {}
-        ctx["expected_spread_cts"] = extra.get("osc1_uni_detune", 50)
-        ctx["voice_count"] = int(extra.get("osc1_uni_count", 1))
-        ctx["requested_spread"] = float(extra.get("osc1_uni_spread", 1.0))
-        # 1 voice or spread=0 → expect mono (width=0 is correct, not a failure)
-        count = extra.get("osc1_uni_count", 1)
-        spread = extra.get("osc1_uni_spread", 1.0)
-        ctx["expect_mono"] = (count <= 1) or (spread == 0.0)
+        ctx.update(_unison_of(spec))
     elif group == "O16-FM":
         extra = spec.extra_setup or {}
         ctx["carrier_freq"] = _note_to_freq(spec.note)
