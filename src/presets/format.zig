@@ -1,4 +1,4 @@
-//! The preset file, version 2 (#184, #202): a sound as readable JSON.
+//! The preset file, version 3 (WP-513): a sound as readable JSON.
 //!
 //! Version 1 was the bytes of a CLAP state (`clap_state.encode_state`)
 //! in a `.wsp` file, and before it the bare FlatBuffers part (`.fb`, the
@@ -7,7 +7,7 @@
 //! without the engine. Version 2 holds every parameter by its name:
 //!
 //!   {
-//!     "worldsynth_preset": 2,
+//!     "worldsynth_preset": 3,
 //!     "meta": {"name": "Glass Choir", "category": "pad", "tags": ["airy", …],
 //!              "author": …, "description": …, "created": s, "modified": s,
 //!              "engines": ["wavetable", …]},
@@ -42,9 +42,16 @@
 const std = @import("std");
 const param = @import("../engine/param.zig");
 const scenes_mod = @import("../engine/scenes.zig");
+const preset_migration = @import("../engine/preset_migration.zig");
 const taxonomy = @import("taxonomy.zig");
 
-pub const VERSION: u32 = 2;
+/// One more with each change of what a file says, in the order the changes
+/// reach main: a file must never carry a higher number than a step it has
+/// not had. 3 is the formant filter's values (WP-513).
+pub const VERSION: u32 = 3;
+/// The first version whose values are those of the formant filter of now.
+/// The plugin's state counts by itself (preset_migration.FORMANT_SCHEMA).
+const FORMANT_FORMAT: u32 = 3;
 pub const KEY = "worldsynth_preset";
 pub const EXTENSION = ".wsp";
 pub const LAYERS = param.LAYER_COUNT;
@@ -84,6 +91,7 @@ pub const RAW_BLOCKS = [_]RawBlock{
     .{ .name = "lfo_draw", .base = param.LFO_DRAW_BASE, .count = param.LFO_DRAW_COUNT },
     .{ .name = "wt_user", .base = param.WT_USER_BASE, .count = param.WT_USER_KEYS * param.WT_USER_HARMONICS },
     .{ .name = "mod_rec", .base = param.MOD_REC_BASE, .count = 3 * param.MOD_REC_KNOTS },
+    .{ .name = "genome", .base = param.GENOME_BASE, .count = param.GENOME_COUNT },
 };
 comptime {
     // A raw block the engine adds without a name here would be lost in a preset.
@@ -104,6 +112,18 @@ const SHARED = blk: {
     break :blk mask;
 };
 
+/// Whether a layer of the file names `name` among its parameters.
+fn namesParam(root: std.json.Value, name: []const u8) bool {
+    const layers = root.object.get("layers") orelse return false;
+    if (layers != .array) return false;
+    for (layers.array.items) |layer| {
+        if (layer != .object) continue;
+        const params = layer.object.get("params") orelse continue;
+        if (params == .object and params.object.contains(name)) return true;
+    }
+    return false;
+}
+
 /// The parameters of a scene, in the order of its values.
 pub const SCENE_IDS = scenes_mod.CONTINUOUS_IDS ++ scenes_mod.DISCRETE_IDS;
 comptime {
@@ -123,6 +143,50 @@ pub fn migrateName(table: []const Rename, version: u32, name: []const u8) []cons
         if (version < r.since and std.mem.eql(u8, current, r.from)) current = r.to;
     }
     return current;
+}
+
+/// A parameter whose meaning changed in a later version of the format:
+/// files older than `since` hold values that `apply` turns into today's.
+/// `apply` gets every value of a layer, or of a scene laid over its layer
+/// (the numbers the scene does not hold are the layer's), and changes
+/// them in place.
+pub const ValueStep = struct { since: u32, apply: *const fn (*[param.PARAM_COUNT]f64) void };
+pub const VALUE_STEPS = [_]ValueStep{
+    // Version 3 (WP-513, WP-444): the voice's formant filter takes its vowel
+    // from the morph, its place from the cutoff and its sharpness from the
+    // resonance; one formula with the plugin's state (preset_migration).
+    .{ .since = FORMANT_FORMAT, .apply = &formantValues },
+};
+
+fn formantValues(values: *[param.PARAM_COUNT]f64) void {
+    preset_migration.migrate_formant_values(f64, values);
+}
+
+/// The values of `doc` as today's, by the steps of `table` its version is
+/// older than: each layer, then each saved scene over its layer. A scene
+/// keeps holding only what it held. Returns whether a value changed: a file
+/// the steps leave as it is (no formant filter) has nothing to tell.
+pub fn migrateValues(table: []const ValueStep, doc: *Document) bool {
+    var changed = false;
+    for (table) |step| {
+        if (doc.version >= step.since) continue;
+        for (&doc.layers) |*layer| {
+            const before = layer.values;
+            step.apply(&layer.values);
+            for (before, layer.values) |was, is| changed = changed or !bitsEqual(was, is);
+            for (&layer.scenes) |*slot| {
+                const scene = if (slot.*) |*sc| sc else continue;
+                var whole = before;
+                for (SCENE_IDS, scene) |id, v| whole[@intFromEnum(id)] = v;
+                step.apply(&whole);
+                for (SCENE_IDS, scene) |id, *v| {
+                    changed = changed or !bitsEqual(v.*, whole[@intFromEnum(id)]);
+                    v.* = whole[@intFromEnum(id)];
+                }
+            }
+        }
+    }
+    return changed;
 }
 
 // ── Meta ─────────────────────────────────────────────────────────────
@@ -208,6 +272,9 @@ pub const Report = struct {
     kept: usize = 0,
     /// How many there were.
     count: usize = 0,
+    /// The file's version when its values were turned into today's
+    /// (VALUE_STEPS), 0 otherwise. No issue: it plays as it did.
+    migrated_from: u32 = 0,
 
     pub fn add(self: *Report, kind: IssueKind, layer: usize, name: []const u8, value: f64) void {
         self.count += 1;
@@ -280,6 +347,13 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, report: *Report) Er
         else => return error.NotAPreset,
     };
     if (doc.version > VERSION) report.add(.newer_format, 0, "", @floatFromInt(doc.version));
+    // A parameter added later whose default is not the sound of then: a
+    // file that names it in none of its layers (layer A holds every
+    // parameter, so a file of now names it there) was written before it.
+    for (param.ADDED_LATER) |added| {
+        if (namesParam(root, @tagName(added.id))) continue;
+        for (&doc.layers) |*layer| layer.values[@intFromEnum(added.id)] = added.value;
+    }
 
     var it = root.object.iterator();
     while (it.next()) |entry| {
@@ -306,6 +380,7 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, report: *Report) Er
             report.add(.unknown_field, 0, key, 0);
         }
     }
+    if (migrateValues(&VALUE_STEPS, doc)) report.migrated_from = doc.version;
     doc.arena = arena;
     return doc;
 }
@@ -500,7 +575,10 @@ fn readLayer(doc: *Document, layer: usize, value: std.json.Value, report: *Repor
                     report.add(.not_a_number, layer, key, @floatFromInt(k));
                     continue;
                 }
-                values[block.base + k] = number;
+                // The amount of a route has a range as a named parameter has.
+                const held = param.within_range(block.base + k, number) orelse continue;
+                if (held != number) report.add(.out_of_range, layer, key, number);
+                values[block.base + k] = held;
             }
         } else {
             report.add(.unknown_field, layer, key, 0);
@@ -954,6 +1032,20 @@ test "format: a layer that is off holds only what is not its default; one at its
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "\"master_volume\""));
 }
 
+test "format: the amount of a route beyond its range is held at its end and reported, the others stay" {
+    const text =
+        \\{"worldsynth_preset": 2, "meta": {"name": "x"}, "layers": [{"params": {}, "mod_matrix":
+        \\ [0, 2, 20, 1, 2, -20, 2, 0, 12, 4, 3, -0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}]}
+    ;
+    var report = Report{};
+    const doc = try parse(testing.allocator, text, &report);
+    defer doc.deinit();
+    const matrix = doc.layers[0].values[param.MOD_MATRIX_BASE..][0..12];
+    try testing.expectEqualSlices(f64, &.{ 0, 2, 12, 1, 2, -12, 2, 0, 12, 4, 3, -0.5 }, matrix);
+    try testing.expectEqual(@as(usize, 2), report.countOf(.out_of_range));
+    try testing.expectEqual(@as(usize, 2), report.count);
+}
+
 test "format: values outside their range are clamped, whole ones rounded, unknown names left out, each reported" {
     const text =
         \\{"worldsynth_preset": 2, "meta": {"name": "x", "tags": ["warm", "Not A Tag"], "created": "yesterday", "colour": "red"},
@@ -1056,6 +1148,135 @@ test "format: a renamed parameter of a later version is read under its new name 
     for (RENAMES) |r| try testing.expect(idOfName(r.to) != null);
 }
 
+/// A step that reads one value and writes another: the detune takes 100
+/// times the level, the level a half.
+fn testStep(v: *[param.PARAM_COUNT]f64) void {
+    const P = param.ParamID;
+    v[@intFromEnum(P.osc1_detune)] = 100 * v[@intFromEnum(P.osc1_level)];
+    v[@intFromEnum(P.osc1_level)] = 0.5;
+}
+
+test "format: a value step turns the values of an older file, each scene from what it held over its layer, once, and leaves a newer one" {
+    const P = param.ParamID;
+    const table = [_]ValueStep{.{ .since = VERSION + 1, .apply = &testStep }};
+    const text = std.fmt.comptimePrint(
+        \\{{"worldsynth_preset": {d}, "layers": [{{"params": {{"osc1_level": 0.25, "osc1_detune": 3}},
+        \\ "scenes": [{{"osc1_level": 0.75}}, {{"osc1_detune": -4}}, null, null]}}]}}
+    , .{VERSION});
+    var report = Report{};
+    const doc = try parse(testing.allocator, text, &report);
+    defer doc.deinit();
+    try testing.expectEqual(@as(usize, 0), report.count);
+    try testing.expect(migrateValues(&table, doc));
+    const detune = std.mem.indexOfScalar(param.ParamID, &SCENE_IDS, .osc1_detune).?;
+    const level = std.mem.indexOfScalar(param.ParamID, &SCENE_IDS, .osc1_level).?;
+    const a = &doc.layers[0];
+    try testing.expectEqual(@as(f64, 25), a.values[@intFromEnum(P.osc1_detune)]);
+    try testing.expectEqual(@as(f64, 0.5), a.values[@intFromEnum(P.osc1_level)]);
+    // Scene A from its own level, scene B from the layer's as the file had it.
+    try testing.expectEqual(@as(f64, 75), a.scenes[0].?[detune]);
+    try testing.expectEqual(@as(f64, 25), a.scenes[1].?[detune]);
+    try testing.expectEqual(@as(f64, 0.5), a.scenes[1].?[level]);
+    try testing.expect(a.scenes[2] == null);
+    // A file of the step's version already says what it plays.
+    doc.version = VERSION + 1;
+    try testing.expect(!migrateValues(&table, doc));
+    try testing.expectEqual(@as(f64, 25), a.values[@intFromEnum(P.osc1_detune)]);
+}
+
+const FORMANT_BEFORE =
+    \\{"worldsynth_preset": 2, "layers": [
+    \\ {"params": {"filter_type": 3, "filter_resonance": 0.4, "filter_morph": 0.2, "filter_cutoff": 3000, "phys_excite_color": 0},
+    \\  "mod_matrix": [1, 1, 0.8, 2, 0, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    \\  "scenes": [{"osc1_detune": -4}, null, null, null]},
+    \\ {"params": {"filter_type": 0, "filter_resonance": 0.4, "filter_morph": 0.2, "filter_cutoff": 3000}}]}
+;
+
+test "format: a preset from before version 3 with the formant filter holds the vowel it played, and keeps it when saved and loaded again" {
+    const P = param.ParamID;
+    var report = Report{};
+    const doc = try parse(testing.allocator, FORMANT_BEFORE, &report);
+    defer doc.deinit();
+    // Told, and no issue: every value was taken.
+    try testing.expectEqual(@as(u32, 2), report.migrated_from);
+    try testing.expectEqual(@as(usize, 0), report.count);
+    const a = &doc.layers[0].values;
+    // Its resonance plus 0.15 of its morph (the voice filter of then).
+    try testing.expectApproxEqAbs(@as(f64, 0.43), a[@intFromEnum(P.filter_morph)], 1e-6);
+    try testing.expectEqual(@as(f64, 0), a[@intFromEnum(P.filter_resonance)]);
+    try testing.expectEqual(@as(f64, 1000), a[@intFromEnum(P.filter_cutoff)]);
+    // A slot onto the resonance goes to the morph with half its amount, one
+    // onto the cutoff moved nothing and moves nothing.
+    const m = param.MOD_MATRIX_BASE;
+    try testing.expectEqual(@as(f64, 6), a[m + 1]);
+    try testing.expectApproxEqAbs(@as(f64, 0.4), a[m + 2], 1e-6);
+    try testing.expectEqual(@as(f64, 0), a[m + 4]);
+    try testing.expectEqual(@as(f64, 0), a[m + 5]);
+    // The other filter types are as they were.
+    const b = &doc.layers[1].values;
+    try testing.expectEqual(@as(f64, 0.4), b[@intFromEnum(P.filter_resonance)]);
+    try testing.expectEqual(@as(f64, 3000), b[@intFromEnum(P.filter_cutoff)]);
+
+    // Written as a file of now and read: the same bits, and no second step.
+    const src = sourceOfDocument(doc, doc.meta);
+    const text = try writeAlloc(testing.allocator, &src);
+    defer testing.allocator.free(text);
+    var again = Report{};
+    const back = try parse(testing.allocator, text, &again);
+    defer back.deinit();
+    try testing.expectEqual(VERSION, back.version);
+    try testing.expectEqual(@as(u32, 0), again.migrated_from);
+    try testing.expectEqual(@as(usize, 0), again.count);
+    for (&doc.layers, &back.layers) |*x, *y| {
+        for (STATE_IDS) |id| try testing.expect(bitsEqual(x.values[@intFromEnum(id)], y.values[@intFromEnum(id)]));
+    }
+}
+
+test "format: the formant filter on layer C alone, its matrix with it, is stepped there and nowhere else" {
+    const P = param.ParamID;
+    const matrix = "[1, 1, 0.8, 2, 0, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]";
+    const text =
+        \\{"worldsynth_preset": 2, "layers": [
+        \\ {"params": {"filter_type": 0, "filter_resonance": 0.4, "filter_morph": 0.2, "filter_cutoff": 3000}, "mod_matrix":
+    ++ matrix ++
+        \\}, {"params": {}},
+        \\ {"params": {"layer_on": 1, "filter_type": 3, "filter_resonance": 0.4, "filter_morph": 0.2, "filter_cutoff": 3000}, "mod_matrix":
+    ++ matrix ++ "}]}";
+    var report = Report{};
+    const doc = try parse(testing.allocator, text, &report);
+    defer doc.deinit();
+    try testing.expectEqual(@as(usize, 0), report.count);
+    try testing.expectEqual(@as(u32, 2), report.migrated_from);
+    const m = param.MOD_MATRIX_BASE;
+    const c = &doc.layers[2].values;
+    try testing.expectApproxEqAbs(@as(f64, 0.43), c[@intFromEnum(P.filter_morph)], 1e-6);
+    try testing.expectEqual(@as(f64, 0), c[@intFromEnum(P.filter_resonance)]);
+    try testing.expectEqual(@as(f64, 1000), c[@intFromEnum(P.filter_cutoff)]);
+    try testing.expectEqual(@as(f64, 6), c[m + 1]);
+    try testing.expectApproxEqAbs(@as(f64, 0.4), c[m + 2], 1e-6);
+    try testing.expectEqual(@as(f64, 0), c[m + 5]);
+    // Layer A, the same values on another filter: as the file says.
+    const l = &doc.layers[0].values;
+    try testing.expectEqual(@as(f64, 0.2), l[@intFromEnum(P.filter_morph)]);
+    try testing.expectEqual(@as(f64, 0.4), l[@intFromEnum(P.filter_resonance)]);
+    try testing.expectEqual(@as(f64, 3000), l[@intFromEnum(P.filter_cutoff)]);
+    try testing.expectEqual(@as(f64, 1), l[m + 1]);
+    try testing.expectEqual(@as(f64, 0.8), l[m + 2]);
+    try testing.expectEqual(@as(f64, 0.5), l[m + 5]);
+}
+
+test "format: an older file without the formant filter is as it was and tells nothing" {
+    var report = Report{};
+    const doc = try parse(testing.allocator,
+        \\{"worldsynth_preset": 2, "layers": [{"params": {"filter_type": 1, "filter_resonance": 0.7, "filter_morph": 0.3}}]}
+    , &report);
+    defer doc.deinit();
+    try testing.expectEqual(@as(u32, 0), report.migrated_from);
+    try testing.expectEqual(@as(usize, 0), report.count);
+    try testing.expectEqual(@as(f64, 0.7), doc.layers[0].values[@intFromEnum(param.ParamID.filter_resonance)]);
+    try testing.expectEqual(@as(f64, 0.3), doc.layers[0].values[@intFromEnum(param.ParamID.filter_morph)]);
+}
+
 test "format: apply sets every value of each layer and the scenes, clearing the ones not saved" {
     var layers = defaultLayers();
     layers[0][@intFromEnum(param.ParamID.filter_cutoff)] = 1234;
@@ -1094,4 +1315,36 @@ test "format: apply sets every value of each layer and the scenes, clearing the 
     try testing.expect(!managers[0].saved[0]);
     try testing.expect(managers[0].saved[3]);
     try testing.expect(!managers[1].saved[0]);
+}
+
+test "format: a file from before the physical string's pluck color plays the white burst on every layer; one of now keeps its color, an off layer's default among it (WP-530)" {
+    const color = @intFromEnum(param.ParamID.phys_excite_color);
+    // As a build before it wrote a file: the color in none of its layers.
+    {
+        const text =
+            \\{"worldsynth_preset": 2, "meta": {"name": "Old"},
+            \\ "layers": [{"params": {"osc1_engine": 10}}, {"params": {"filter_cutoff": 500}}]}
+        ;
+        var report = Report{};
+        const doc = try parse(testing.allocator, text, &report);
+        defer doc.deinit();
+        for (&doc.layers) |*layer| try testing.expectEqual(@as(f64, 0.0), layer.values[color]);
+    }
+    // Written now: layer A names it, layer B (off) leaves out its default
+    // 1 and names 0.25 of layer C.
+    {
+        var layers = defaultLayers();
+        layers[0][color] = 0.5;
+        layers[2][color] = 0.25;
+        var src = testSource(&layers, .{});
+        const text = try writeAlloc(testing.allocator, &src);
+        defer testing.allocator.free(text);
+        var report = Report{};
+        const doc = try parse(testing.allocator, text, &report);
+        defer doc.deinit();
+        try testing.expectEqual(@as(f64, 0.5), doc.layers[0].values[color]);
+        try testing.expectEqual(@as(f64, 1.0), doc.layers[1].values[color]);
+        try testing.expectEqual(@as(f64, 0.25), doc.layers[2].values[color]);
+        try testing.expectEqual(@as(f64, 1.0), doc.layers[3].values[color]);
+    }
 }

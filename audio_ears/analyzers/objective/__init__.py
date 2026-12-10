@@ -1,7 +1,7 @@
 """Objective analyzers — mathematical/technical signal analysis."""
 from .spectrum import (
     rms_db, audible_rms_db, flattop_fft, welch_psd, measure_band_rms, band_levels_db, power_centroid_hz,
-    find_spectral_peaks, compare_spectra, measure_spectral_flatness,
+    find_spectral_peaks, smoothed_psd, formant_peaks, compare_spectra, measure_spectral_flatness,
     measure_spectral_centroid, compare_partials, partial_levels_db, PARTIALS_DIFFERENT_DB,
 )
 from .distortion import measure_thd, measure_aliasing
