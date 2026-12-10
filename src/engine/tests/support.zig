@@ -264,3 +264,97 @@ pub const BC6_NOTES = blk: {
     for (&notes, 0..) |*n, i| n.* = 36 + i;
     break :blk notes;
 };
+
+/// The times of single blocks of a benchmark, as every benchmark prints
+/// them (budget 2.9 ms a block, P99 under 2.0 ms): the median,
+/// the 99th percentile and the longest block, from the same blocks.
+pub const BlockTimes = struct {
+    median_ns: u64,
+    p99_ns: u64,
+    max_ns: u64,
+    /// The window: how many blocks the three values are of (after the
+    /// dropped warmup). Two runs compare only over equal windows.
+    blocks: usize,
+
+    /// The labelled values in one piece of a line, the format a
+    /// script can read: `median: 812ns, p99: 1290ns, max: 4410ns, blocks: 1000`.
+    pub fn format(self: BlockTimes, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        try writer.print("median: {d}ns, p99: {d}ns, max: {d}ns, blocks: {d}", .{ self.median_ns, self.p99_ns, self.max_ns, self.blocks });
+    }
+};
+
+/// Drops the first `dropped` of `times` (ns, one per block, in the order
+/// they were timed) as warmup: the benchmarks drop 10 in an optimized build
+/// (the first blocks timed still pay for caches and branch predictors the
+/// untimed warmup left), none of the 5 of a debug build. Sorts the rest in
+/// place and reads them; `blocks` is how many that is. The median is
+/// `sorted[n / 2]`, as the benchmarks took it before. The P99 is the nearest
+/// rank: the smallest block time that at least 99 % of the blocks do not
+/// exceed, the `ceil(0.99 * n)`-th of the sorted times (1-based). So it is a
+/// block that was measured, never an interpolation, and "P99 under 2.0 ms"
+/// says that at least 99 % of the blocks took less than 2.0 ms. With fewer
+/// than 100 blocks the nearest rank is the longest block. None left: all 0.
+pub fn block_times(timed: []u64, dropped: usize) BlockTimes {
+    const times = timed[@min(dropped, timed.len)..];
+    if (times.len == 0) return .{ .median_ns = 0, .p99_ns = 0, .max_ns = 0, .blocks = 0 };
+    std.mem.sortUnstable(u64, times, {}, std.sort.asc(u64));
+    const n = times.len;
+    const rank = (99 * n + 99) / 100; // ceil(0.99 * n), 1-based
+    return .{
+        .median_ns = times[n / 2],
+        .p99_ns = times[rank - 1],
+        .max_ns = times[n - 1],
+        .blocks = n,
+    };
+}
+
+test "block_times: the P99 is the nearest rank of the block times, the max the longest block, the window named" {
+    // 10 warmup blocks timed at 50 us, then 1000 blocks of 1000 ns, the
+    // outliers among them at ten times that, the longest 10 % more.
+    var timed: [1010]u64 = undefined;
+    const times = timed[10..];
+    // Exactly 1 % outliers (10 of 1000): 99 % of the blocks stay at 1000 ns,
+    // so the nearest rank (the 990th block) is one of them; the max is the
+    // longest outlier. The warmup is dropped: it is neither max nor P99.
+    @memset(timed[0..10], 50_000);
+    for (times, 0..) |*t, i| t.* = if (i % 100 == 37) 10_000 else 1000;
+    times[537] = 11_000;
+    var got = block_times(&timed, 10);
+    std.debug.print("\n  1 % outliers: {f}\n", .{got});
+    try std.testing.expectEqual(@as(u64, 1000), got.median_ns);
+    try std.testing.expectEqual(@as(u64, 1000), got.p99_ns);
+    try std.testing.expectEqual(@as(u64, 11_000), got.max_ns);
+    try std.testing.expectEqual(@as(usize, 1000), got.blocks);
+    // One more outlier (11 of 1000, 1.1 %): fewer than 99 % stay at 1000 ns,
+    // the 990th block is an outlier.
+    @memset(timed[0..10], 50_000);
+    for (times, 0..) |*t, i| t.* = if (i % 100 == 37 or i == 500) 10_000 else 1000;
+    times[537] = 11_000;
+    got = block_times(&timed, 10);
+    std.debug.print("  1.1 % outliers: {f}\n", .{got});
+    try std.testing.expectEqual(@as(u64, 1000), got.median_ns);
+    try std.testing.expectEqual(@as(u64, 10_000), got.p99_ns);
+    try std.testing.expectEqual(@as(u64, 11_000), got.max_ns);
+    try std.testing.expectEqual(@as(usize, 1000), got.blocks);
+    // The line as the benchmarks print it, its window named.
+    var line: [96]u8 = undefined;
+    try std.testing.expectEqualStrings("median: 1000ns, p99: 10000ns, max: 11000ns, blocks: 1000", try std.fmt.bufPrint(&line, "{f}", .{got}));
+    // The warmup kept, it would be the max (and the window 1010): what
+    // dropping it prevents. Ten of 1010 are under 1 %, so the P99 is the
+    // longest measured block, 11000 ns.
+    @memset(timed[0..10], 50_000);
+    got = block_times(&timed, 0);
+    try std.testing.expectEqual(@as(u64, 50_000), got.max_ns);
+    try std.testing.expectEqual(@as(u64, 11_000), got.p99_ns);
+    try std.testing.expectEqual(@as(usize, 1010), got.blocks);
+    // A debug build's five blocks, none dropped: the nearest rank is the longest.
+    var five = [_]u64{ 500, 300, 900, 100, 700 };
+    got = block_times(&five, 0);
+    try std.testing.expectEqual(@as(u64, 500), got.median_ns);
+    try std.testing.expectEqual(@as(u64, 900), got.p99_ns);
+    try std.testing.expectEqual(@as(u64, 900), got.max_ns);
+    try std.testing.expectEqual(@as(usize, 5), got.blocks);
+    // Nothing left after the drop: all 0.
+    try std.testing.expectEqual(@as(usize, 0), block_times(&five, 5).blocks);
+    try std.testing.expectEqual(@as(u64, 0), block_times(&five, 9).p99_ns);
+}
