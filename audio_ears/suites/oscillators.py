@@ -299,6 +299,18 @@ def _unison_of(spec) -> dict:
                              float(extra.get("osc1_uni_spread", 0.0)), int(extra.get("osc1_uni_curve", 1)))}
 
 
+def _held_with(rec_name: str, spec) -> tuple[str, bool]:
+    """What the take knows of its held note that the measure of steps has to know: what sounds beside it, and whether
+    the run leads a control under it (analyzers/off_course.py)."""
+    put = {**spec.setup, **(spec.extra_setup or {})}
+    others = isinstance(spec.note, (list, tuple)) or any(
+        float(put.get(level, 0.0)) > 0.0 for level in ("osc2_level", "osc3_level", "sub_level", "noise_level"))
+    voices = int(put.get("osc1_uni_count", 1)) > 1
+    far = voices and float(put.get("osc1_uni_detune", 0.0)) > 30.0
+    return ("others" if others or far else "voices" if voices else "",
+            rec_name.startswith("osc_motion_") or rec_name == "osc_quantize_sweep")
+
+
 def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     """Build analyzer context dict for a recording based on its group."""
     from .osc_test_registry import RECORDINGS
@@ -427,6 +439,7 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
             ctx["denormal_check"] = True
         elif not isinstance(spec.note, list):  # sixteen pitches leave no middle between their partials
             ctx["held_hz"] = _note_to_freq(spec.note)
+            ctx["held_with"] = _held_with(rec_name, spec)
     elif group == "O23-EngineSwitch":
         ctx["switch_time_s"] = float(spec.dur) * 0.5
     elif group == "O24-MPECombo":
@@ -450,6 +463,9 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O28-QuantizeMotion":
         if rec_name == "osc_quantize_click":
             ctx["held_hz"] = _note_to_freq(spec.note)
+            ctx["held_with"] = _held_with(rec_name, spec)
+            # The stairs of a period, as the engine counts them (src/dsp/warp.zig, quantize).
+            ctx["held_stairs"] = 256.0 - 252.0 * float((spec.extra_setup or {})["osc1_warp1_amount"])
         ctx["ignore_onset_only"] = True
         ctx["allow_periodic_spikes"] = True
         ctx["expected_freq"] = _note_to_freq(spec.note)

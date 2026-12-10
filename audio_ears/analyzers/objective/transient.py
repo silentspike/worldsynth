@@ -264,6 +264,8 @@ def swept_without_step(signal: np.ndarray, sr: int, window_s: float = 0.004, bes
     on both sides, not against that of the whole recording. For a control that
     changes the waveform itself (a drive): partials bend with the square of
     their number, and the middle of the recording is right for none of it.
+    A fault that lasts longer than `beside_s` raises the measure it is held
+    against, and reads smaller than it is.
     """
     from scipy.signal import hilbert
 

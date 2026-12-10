@@ -875,7 +875,7 @@ _reg("osc_quantize_click", "O28-QuantizeMotion",
      dict(osc=WAVE_SAW), note=NOTE_C4, dur=2.0,
      extra={"osc1_warp1_mode": 5, "osc1_warp1_amount": 0.8},
      desc="Quantize warp held at a high amount: no step in it",
-     scoring="the largest step, midway between the partials: 10 up to 0.5 % of the peak, red above")
+     scoring="the farthest a sample lies off its stair: 10 up to 0.5 % of the peak, red above")
 
 _agg("O28-QuantizeMotion", "quality",
      ["osc_quantize_sweep", "osc_quantize_click"],

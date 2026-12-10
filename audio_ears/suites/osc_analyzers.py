@@ -419,19 +419,32 @@ class OscDCOffsetAnalyzer(BaseAnalyzer):
         return 9 if dc < at_voice_gain(0.0005) else 8 if dc < at_voice_gain(0.005) else 5 if dc < at_voice_gain(0.01) else 3
 
 
-# A step of one hundredth of the peak has to be red. Half of that is the limit: at an unlucky phase a step reads smaller
-# than it is, and a held note alone reads up to 0.41 % (tests/test_off_course.py).
+# A step of one hundredth of the peak has to be red, and so has one wrong sample of that size. Half of it is the limit:
+# at an unlucky phase either reads smaller than it is (0.83 %), and a held note alone reads up to 0.27 %
+# (tests/test_off_course.py).
 STEP_LIMIT = 0.005
 
 
-def _step_in_held_note(signal: np.ndarray, sr: int, hz: float) -> dict:
-    """The largest step in a note that is held and has edges of its own, as a share of its peak, and the score of it."""
-    from ..analyzers.off_course import off_course
+def _step_in_held_note(signal: np.ndarray, sr: int, hz: float, beside: str = "", moved: bool = False,
+                       stairs: float | None = None) -> dict:
+    """The largest step or spike in a held note that has edges of its own, as a share of its peak, and the score of it.
+    What cannot be read in such a take is named, and the take is not passed: it needs another measure."""
+    from ..analyzers.off_course import off_course, off_stairs
     skip = int(0.3 * sr)  # the attack fills the middle between the partials as a step does
-    found = off_course(signal[skip:], sr, hz)
-    share = found["worst"]
+    if stairs and not (beside or moved):
+        found = off_stairs(signal[skip:], sr, hz, stairs)
+        share = found["worst"]
+        return {"step_share": float(share), "step_score": 10 if share <= STEP_LIMIT else 8 if share <= 2 * STEP_LIMIT else 5,
+                "step_detail": (f"a sample {100 * share:.2f} % of the peak off its stair at {found['at_s'] + 0.3:.3f} s, "
+                                f"{stairs:g} stairs (limit {100 * STEP_LIMIT:g} %)")}
+    found = off_course(signal[skip:], sr, hz, beside, moved)
+    if found["spike"] is None:
+        step = "" if found["worst"] is None else f"largest step {100 * found['worst']:.2f} % of the peak, "
+        return {"step_score": 5, "step_detail": f"{step}{'steps and spikes' if not step else 'spikes'} not applicable: {found['why']}"}
+    share = max(found["worst"], found["spike"])
     return {"step_share": float(share), "step_score": 10 if share <= STEP_LIMIT else 8 if share <= 2 * STEP_LIMIT else 5,
-            "step_detail": f"largest step {100 * share:.2f} % of the peak at {found['at_s'] + 0.3:.3f} s (limit {100 * STEP_LIMIT:g} %)"}
+            "step_detail": (f"largest step {100 * found['worst']:.2f} % of the peak at {found['at_s'] + 0.3:.3f} s, "
+                            f"largest spike {100 * found['spike']:.2f} % at {found['spike_at_s'] + 0.3:.3f} s (limit {100 * STEP_LIMIT:g} %)")}
 
 
 class OscClickAnalyzer(BaseAnalyzer):
@@ -439,7 +452,7 @@ class OscClickAnalyzer(BaseAnalyzer):
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
         if ctx.get("held_hz"):
-            found = _step_in_held_note(signal, sr, ctx["held_hz"])
+            found = _step_in_held_note(signal, sr, ctx["held_hz"], *ctx.get("held_with", ()), stairs=ctx.get("held_stairs"))
             return {**found, "detail": found["step_detail"]}
         windows = ctx.get("analysis_windows_s") or []
         if windows:
@@ -2043,7 +2056,7 @@ class OscPerfAnalyzer(BaseAnalyzer):
         )
         if latency_ms > 0:
             detail += f" load={cpu_load:.1%} latency={latency_ms:.2f}ms"
-        found = _step_in_held_note(signal, sr, ctx["held_hz"]) if ctx.get("held_hz") else {}
+        found = _step_in_held_note(signal, sr, ctx["held_hz"], *ctx.get("held_with", ())) if ctx.get("held_hz") else {}
         if found:
             detail += f" {found['step_detail']}"
 
