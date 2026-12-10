@@ -35,7 +35,16 @@ def test_the_engine_says_the_same():
 
 
 def test_the_suites_that_look_for_formants_use_it():
-    for name in ("vocoder_formant.py", "filters_v2.py", "analyzers.py"):
+    for name in ("filters_v2.py", "analyzers.py"):
         source = (ROOT / "audio_ears" / "suites" / name).read_text()
         ast.parse(source)
         assert "at_voice_level(" in source, name
+    # vocoder_formant looks on the averaged, smoothed spectrum, by shape
+    # alone: no absolute level left to set against a voice (its reading at
+    # any level: test_vocoder_formant_suite.py).
+    for path in (ROOT / "audio_ears" / "suites" / "vocoder_formant.py",
+                 ROOT / "audio_ears" / "analyzers" / "musical" / "intelligibility.py"):
+        source = path.read_text()
+        ast.parse(source)
+        assert "min_height_dB" not in source and "find_spectral_peaks" not in source, path.name
+        assert "smoothed_psd" in source or "formant_peaks" in source, path.name

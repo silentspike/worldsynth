@@ -495,22 +495,24 @@ tests:
       informational:
         all: [{metric: no_va_fallback, op: eq, value: true}]
 
-  - id: "ae_genetic_no_va_fallback"
+  - id: "ae_genetic_partials"
     suite: advanced_engines
     gate: C
-    class: informational
-    title: "Genetic No-VA-Fallback Guard"
-    description: "Genetic placeholder does not emit fake VA audio while no audio engine exists"
-    health_profile: silence_expected
-    weight: 0.0
-    metrics: [rms_db, no_va_fallback]
+    class: quality
+    title: "Genetic Partials"
+    description: "Genetic engine plays the partials of the genome a layer starts with (core/genome_model.py): each within 0.5 dB"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, partial_apart_db]
     pass_if:
       all:
-        - {metric: rms_db, op: lt, value: -90}
-        - {metric: no_va_fallback, op: eq, value: true}
+        - {metric: rms_db, op: gt, value: -60}
+        - {metric: partial_apart_db, op: lte, value: 0.5}
     score_if:
-      informational:
-        all: [{metric: no_va_fallback, op: eq, value: true}]
+      strong_pass:
+        all: [{metric: partial_apart_db, op: lte, value: 0.5}]
+      hard_fail:
+        all: [{metric: partial_apart_db, op: gt, value: 0.5}]
 
   # ========= GATE C — HARD TESTS (8) =========
 
@@ -1981,24 +1983,25 @@ tests:
     suite: oscillators
     gate: C
     class: quality
-    title: "Supersaw Quality"
-    description: "Supersaw-Breite, Mono-Kompatibilität, Fatness"
+    title: "Supersaw Voices"
+    description: "Jede der acht Stimmen mit Pegel, Tonhöhe und Panorama des Unison-Gesetzes"
     health_profile: normal
     weight: 1.0
-    metrics: [stereo_width, mono_loss_db, spread_cts]
+    # Scored by analyzers/unison_voices.py: every voice by its level, its side
+    # and its pitch (in steps to the next voice; a single voice in steps of
+    # 20 ct) against the law of the unison. The width and the loss in mono
+    # that stood here hang on the phases the voices start at, and let a voice
+    # go missing unnoticed.
+    metrics: [voices_off_db, voices_off_step, stereo_width, mono_loss_db]
     pass_if:
-      all: [{metric: stereo_width, op: gt, value: 0.01}]
+      all: [{metric: voices_off_db, op: lte, value: 1.0}, {metric: voices_off_step, op: lte, value: 0.1}]
     score_if:
       strong_pass:
-        all:
-          - {metric: stereo_width, op: gt, value: 0.5}
-          - {metric: mono_loss_db, op: gt, value: -3}
+        all: [{metric: voices_off_db, op: lte, value: 0.5}, {metric: voices_off_step, op: lte, value: 0.05}]
       pass:
-        all: [{metric: stereo_width, op: gt, value: 0.1}]
-      soft_fail:
-        all: [{metric: stereo_width, op: gt, value: 0.01}]
+        all: [{metric: voices_off_db, op: lte, value: 1.0}, {metric: voices_off_step, op: lte, value: 0.1}]
       hard_fail:
-        all: [{metric: stereo_width, op: lte, value: 0.01}]
+        any: [{metric: voices_off_db, op: gt, value: 1.0}, {metric: voices_off_step, op: gt, value: 0.1}]
 
   # ── O7-ClickFree (6 recordings) ───────────────────────────
   - id: "O7-ClickFree"
@@ -2164,24 +2167,25 @@ tests:
     suite: oscillators
     gate: C
     class: quality
-    title: "Unison Quality"
-    description: "1-16 Voices: Spread, Kurven, Mono-Compat, High-Note"
+    title: "Unison Voices"
+    description: "1 bis 16 Stimmen: jede mit Pegel, Tonhöhe und Panorama des Unison-Gesetzes"
     health_profile: normal
     weight: 1.0
-    metrics: [stereo_width, mono_loss_db, spread_cts]
+    # Scored by analyzers/unison_voices.py: every voice by its level, its side
+    # and its pitch (in steps to the next voice; a single voice in steps of
+    # 20 ct) against the law of the unison. The width and the loss in mono
+    # that stood here hang on the phases the voices start at, and let a voice
+    # go missing unnoticed.
+    metrics: [voices_off_db, voices_off_step, stereo_width, mono_loss_db]
     pass_if:
-      all: [{metric: mono_loss_db, op: gt, value: -10}]
+      all: [{metric: voices_off_db, op: lte, value: 1.0}, {metric: voices_off_step, op: lte, value: 0.1}]
     score_if:
       strong_pass:
-        all:
-          - {metric: stereo_width, op: gt, value: 0.5}
-          - {metric: mono_loss_db, op: gt, value: -3}
+        all: [{metric: voices_off_db, op: lte, value: 0.5}, {metric: voices_off_step, op: lte, value: 0.05}]
       pass:
-        all: [{metric: stereo_width, op: gt, value: 0.1}]
-      soft_fail:
-        all: [{metric: mono_loss_db, op: gt, value: -6}]
+        all: [{metric: voices_off_db, op: lte, value: 1.0}, {metric: voices_off_step, op: lte, value: 0.1}]
       hard_fail:
-        all: [{metric: mono_loss_db, op: lte, value: -10}]
+        any: [{metric: voices_off_db, op: gt, value: 1.0}, {metric: voices_off_step, op: gt, value: 0.1}]
 
   # ── O15-Wavetable (5 recordings) ──────────────────────────
   - id: "O15-Wavetable"
@@ -2791,8 +2795,8 @@ gate_aggregation:
 
   gate_c:
     hard_tests: ["1-Dispatch", "2-Slope", "3-SelfOsc", "9-CutoffAcc", "10-CombPitch", "11-Formant", "12-Stability", "15-DualRouting", "ae_physical_pitch_c4", "ae_physical_pitch_c5", "ae_physical_decay"]
-    quality_tests: ["4-ResoChar", "5-BassComp", "6-Drive", "7-Morph", "8-KeyTrack", "16-Transient", "17-Zipper", "18-GainMatch", "19-Stereo", "20-CutMod", "21-Performance", "25-Aliasing", "1-PinkSlope", "2-BrownSlope", "3-SubTriangle", "4-SubOct1", "5-SubOct2", "6-SubOct3", "1-QTAliasing", "2-QTSpectral", "3-QTLUFS", "ae_pd_signal", "ae_pd_character", "ae_pd_warp_bypass", "ae_formant_signal", "ae_formant_peaks", "ae_formant_stability", "ae_granular_density", "ae_granular_size", "ae_granular_scatter", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift"]
-    informational_tests: ["22-NoiseFloor", "23-Jitter", "24-DynRange", "ae_neural_missing_model_silence", "ae_neural_no_va_fallback", "ae_genetic_no_va_fallback"]
+    quality_tests: ["4-ResoChar", "5-BassComp", "6-Drive", "7-Morph", "8-KeyTrack", "16-Transient", "17-Zipper", "18-GainMatch", "19-Stereo", "20-CutMod", "21-Performance", "25-Aliasing", "1-PinkSlope", "2-BrownSlope", "3-SubTriangle", "4-SubOct1", "5-SubOct2", "6-SubOct3", "1-QTAliasing", "2-QTSpectral", "3-QTLUFS", "ae_pd_signal", "ae_pd_character", "ae_pd_warp_bypass", "ae_formant_signal", "ae_formant_peaks", "ae_formant_stability", "ae_granular_density", "ae_granular_size", "ae_granular_scatter", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift", "ae_genetic_partials"]
+    informational_tests: ["22-NoiseFloor", "23-Jitter", "24-DynRange", "ae_neural_missing_model_silence", "ae_neural_no_va_fallback"]
     fail_if_any_hard_fail: true
     min_quality_average_score: 8.5
     # Every quality test by itself (the gate that runs, core/gates.py): an

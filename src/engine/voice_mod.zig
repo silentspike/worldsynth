@@ -26,7 +26,8 @@ const mseg = @import("../dsp/mseg.zig");
 //    appendix D), its slide (MPE controller 74, a host's brightness), its
 //    key and a random number of its own, as sources of the matrix;
 //  - its glide from the note before, and its own bend (an MPE channel's
-//    pitch bend, a host's tuning), its own volume and place (the host's);
+//    pitch bend, a host's tuning), its own vibrato, volume and place (the
+//    host's);
 //  - the routes of the matrix from these sources to cutoff, resonance,
 //    pitch, level and place.
 //
@@ -62,6 +63,7 @@ pub const TGT_RESO: u16 = 1;
 pub const TGT_PITCH: u16 = 2;
 pub const TGT_LEVEL: u16 = 3;
 pub const TGT_PAN: u16 = 4;
+pub const TGT_MORPH: u16 = 6;
 
 /// A source that has a value for each voice.
 pub fn is_voice_source(src: u16) bool {
@@ -71,7 +73,7 @@ pub fn is_voice_source(src: u16) bool {
 /// A route worked out for each voice here (the frame of the wavetable is
 /// the part's: it takes the values of the note struck last, part_value).
 pub fn per_voice(src: u16, tgt: u16) bool {
-    return is_voice_source(src) and tgt <= TGT_PAN;
+    return is_voice_source(src) and (tgt <= TGT_PAN or tgt == TGT_MORPH);
 }
 
 pub const NO_CHANNEL: u8 = 0xFF;
@@ -90,6 +92,11 @@ comptime {
 }
 /// Bend, volume and place: 14 bits or a host's double, quick.
 pub const BEND_TAU_S: f32 = 0.001;
+/// A host's vibrato: CLAP gives a depth of 0 to 1 and leaves the rest to the
+/// synth. The rate is in the middle of what singers and strings play (5 to
+/// 6 Hz), the full depth a semitone to either side.
+pub const VIBRATO_HZ: f32 = 5.5;
+pub const VIBRATO_OCT: f32 = 1.0 / 12.0;
 /// A mono voice that takes a new velocity gets there in this time.
 const AMP_GLIDE_S: f32 = 0.005;
 /// What a route of the pitch is in octaves for an amount of 1 (200 cents, as the part's).
@@ -209,6 +216,10 @@ pub const Voice = struct {
     slide: Expr = .{ .target = 0.5, .g = .{ .first = 0.5, .now = 0.5 } },
     volume: Expr = .{ .target = 1.0, .g = .{ .first = 1.0, .now = 1.0 } },
     pan: Expr = .{ .target = 0.5, .g = .{ .first = 0.5, .now = 0.5 } },
+    /// The depth of the vibrato, 0 to 1, and where it stands, in turns. It
+    /// begins at the pitch of the note, upwards.
+    vibrato: Expr = .{},
+    vibrato_turn: f32 = 0.0,
     /// A host's volume and expression, whose product is `volume`'s target.
     volume_raw: f32 = 1.0,
     expression_raw: f32 = 1.0,
@@ -219,6 +230,7 @@ pub const Voice = struct {
     amp_pos: f32 = 1.0,
     /// What the block before ended on (resonance and place move in straight lines from there).
     prev_reso: f32 = 0.0,
+    prev_morph: f32 = 0.0,
     prev_pan: f32 = 0.0,
     /// The last values of the sources that move, for the part (part_value).
     last_menv: f32 = 0.0,
@@ -233,7 +245,12 @@ pub const Voice = struct {
     /// Something of its own moves or stands off its rest.
     fn live(self: *const Voice) bool {
         return self.gliding or self.amp_pos < 1.0 or self.bend.target != 0.0 or !self.bend.at_rest() or
-            self.volume.target != 1.0 or !self.volume.at_rest() or self.pan.target != 0.5 or !self.pan.at_rest();
+            self.volume.target != 1.0 or !self.volume.at_rest() or self.pan.target != 0.5 or !self.pan.at_rest() or
+            self.vibrato_on();
+    }
+
+    fn vibrato_on(self: *const Voice) bool {
+        return self.vibrato.target != 0.0 or !self.vibrato.at_rest();
     }
 };
 
@@ -266,6 +283,7 @@ pub const PartSetup = struct {
     has_pitch: bool = false,
     has_level: bool = false,
     has_pan: bool = false,
+    has_morph: bool = false,
     /// A source of the voices moves the wavetable's frame (the part's, from
     /// the note struck last): the voices run to give it its values.
     frame_sources: bool = false,
@@ -345,6 +363,8 @@ pub const Out = struct {
     gains: ?*const [BLOCK]f32 = null,
     cutoff_end: f32 = 0.0,
     reso_end: f32 = 0.0,
+    /// Its own morph for each sample (a vowel for each note of a chord).
+    morph: ?*const [BLOCK]f32 = null,
     /// Its own level ramp: the part's level ramp times its own.
     level: ?*const [BLOCK]f32 = null,
     /// Its own place: added to the part's, at the end of the last block and now.
@@ -359,6 +379,7 @@ pub const BlockCtx = struct {
     /// The part's cutoff (Hz) and resonance for each sample.
     cutoff: *const [BLOCK]f32,
     reso: *const [BLOCK]f32,
+    morph: *const [BLOCK]f32,
     /// The part's cutoff and resonance are the same over the block.
     part_static: bool,
     pitch_ramp: *const [BLOCK]f32,
@@ -422,6 +443,7 @@ pub const VoiceMods = struct {
     press_buf: [BLOCK]f32 = undefined,
     slide_buf: [BLOCK]f32 = undefined,
     bend_buf: [BLOCK]f32 = undefined,
+    vibrato_buf: [BLOCK]f32 = undefined,
     vol_buf: [BLOCK]f32 = undefined,
     glide_buf: [BLOCK]f32 = undefined,
     cut_oct: [BLOCK]f32 = undefined,
@@ -432,6 +454,7 @@ pub const VoiceMods = struct {
     hz: [BLOCK]f32 = undefined,
     g: [BLOCK]f32 = undefined,
     reso: [BLOCK]f32 = undefined,
+    morph: [BLOCK]f32 = undefined,
     gains: [BLOCK]f32 = undefined,
     level: [BLOCK]f32 = undefined,
     svf: [BLOCK]filter.SvfCoeffs = undefined,
@@ -715,6 +738,7 @@ pub const VoiceMods = struct {
         s.has_pitch = false;
         s.has_level = false;
         s.has_pan = false;
+        s.has_morph = false;
         s.uses_mseg = [_]bool{false} ** mseg.COUNT;
         for (0..param.MOD_MATRIX_SLOT_COUNT) |slot| {
             const base = param.MOD_MATRIX_BASE + slot * param.MOD_MATRIX_SLOT_STRIDE;
@@ -775,6 +799,7 @@ pub const VoiceMods = struct {
             TGT_PITCH => s.has_pitch = true,
             TGT_LEVEL => s.has_level = true,
             TGT_PAN => s.has_pan = true,
+            TGT_MORPH => s.has_morph = true,
             else => {},
         }
     }
@@ -865,6 +890,7 @@ pub const VoiceMods = struct {
         st.slide.put(st.slide.target);
         st.volume.put(st.volume.target);
         st.pan.put(st.pan.target);
+        st.vibrato.put(st.vibrato.target);
         self.live[v] = st.live();
         return amplitude_of(st.velocity, s.vel_amp);
     }
@@ -1005,7 +1031,7 @@ pub const VoiceMods = struct {
 
     // ── Expressions ─────────────────────────────────────────────────
 
-    pub const Expression = enum { volume, pan, tuning, pressure, brightness, expression };
+    pub const Expression = enum { volume, pan, tuning, vibrato, pressure, brightness, expression };
 
     /// A host's note expression held to its range (CLAP: volume 0..4, pan
     /// 0..1, tuning -120..120 semitones, the rest 0..1); null for something
@@ -1017,7 +1043,7 @@ pub const VoiceMods = struct {
         return switch (which) {
             .volume => std.math.clamp(v, 0.0, 4.0),
             .tuning => std.math.clamp(v, -120.0, 120.0),
-            .pan, .pressure, .brightness, .expression => std.math.clamp(v, 0.0, 1.0),
+            .pan, .vibrato, .pressure, .brightness, .expression => std.math.clamp(v, 0.0, 1.0),
         };
     }
 
@@ -1036,6 +1062,7 @@ pub const VoiceMods = struct {
             },
             .pan => st.pan.target = value,
             .tuning => st.bend.target = value,
+            .vibrato => st.vibrato.target = value,
             .pressure => st.pressure.target = value,
             .brightness => st.slide.target = value,
         }
@@ -1110,6 +1137,20 @@ pub const VoiceMods = struct {
             },
             else => 0.0,
         };
+    }
+
+    /// The vibrato of a voice over the next out.len samples, in octaves.
+    fn render_vibrato(self: *const VoiceMods, st: *Voice, out: []f32) void {
+        st.vibrato.run(self.alpha_pressure, self.tau_pressure, out);
+        const step = VIBRATO_HZ / self.sample_rate;
+        for (out, 1..) |*o, i| {
+            const turn = st.vibrato_turn + step * @as(f32, @floatFromInt(i));
+            o.* *= VIBRATO_OCT * fast_math.sin_pi(2.0 * turn);
+        }
+        const end = st.vibrato_turn + step * @as(f32, @floatFromInt(out.len));
+        // Let go and at rest: the next one begins at the pitch again. Here,
+        // as a voice with nothing else of its own has no later block to do it.
+        st.vibrato_turn = if (st.vibrato_on()) end - @floor(end) else 0.0;
     }
 
     // ── The block of a voice ────────────────────────────────────────
@@ -1204,6 +1245,7 @@ pub const VoiceMods = struct {
         var level_const: f32 = 0.0;
         var reso_end: f32 = 0.0;
         var pan_end: f32 = 0.0;
+        var morph_end: f32 = 0.0;
         // Sample-by-sample parts start at zero.
         if (s.has_cut or fenv_on) @memset(self.cut_oct[0..n], 0.0);
         if (s.has_pitch) @memset(self.pitch_oct[0..n], 0.0);
@@ -1232,6 +1274,7 @@ pub const VoiceMods = struct {
             switch (r.target) {
                 TGT_RESO => reso_end += r.to * end_value * 0.5,
                 TGT_PAN => pan_end += r.to * end_value,
+                TGT_MORPH => morph_end += r.to * end_value,
                 else => {
                     const acc: *[BLOCK]f32 = switch (r.target) {
                         TGT_CUTOFF => &self.cut_oct,
@@ -1270,10 +1313,12 @@ pub const VoiceMods = struct {
             if (inside < n) st.gliding = false;
         }
         const bend_now = st.bend.now();
-        const own_pitch = glide_on or bend_moving or bend_now != 0.0 or s.has_pitch;
+        const vibrato_on = st.vibrato_on();
+        if (vibrato_on) self.render_vibrato(st, self.vibrato_buf[0..n]);
+        const own_pitch = glide_on or bend_moving or bend_now != 0.0 or vibrato_on or s.has_pitch;
         var pitch_end: f32 = 0.0;
         if (own_pitch) {
-            const pitch_varies = glide_on or bend_moving or pitch_moves;
+            const pitch_varies = glide_on or bend_moving or vibrato_on or pitch_moves;
             const const_oct = pitch_const * PITCH_PER_AMOUNT + (if (bend_moving) 0.0 else bend_now / 12.0);
             if (pitch_varies) {
                 if (!pitch_moves) @memset(self.pitch_oct[0..n], 0.0);
@@ -1281,6 +1326,7 @@ pub const VoiceMods = struct {
                     var o = p.* * PITCH_PER_AMOUNT + const_oct;
                     if (glide_on) o += self.glide_buf[i];
                     if (bend_moving) o += self.bend_buf[i] / 12.0;
+                    if (vibrato_on) o += self.vibrato_buf[i];
                     p.* = o;
                 }
                 pitch_end = self.pitch_oct[n - 1];
@@ -1306,7 +1352,7 @@ pub const VoiceMods = struct {
         }
 
         // ── Filter ──
-        const kt = ctx.keytrack > 0.01;
+        const kt = ctx.keytrack > 0.0;
         const pitch_varies_now = out.pitch_ramp != null;
         const own_filter = fenv_on or s.has_cut or s.has_reso or (kt and own_pitch and (pitch_varies_now or pitch_end != 0.0));
         if (own_filter) {
@@ -1321,7 +1367,7 @@ pub const VoiceMods = struct {
                 const along = @as(f32, @floatFromInt(i + 1)) * per_frame;
                 self.reso[i] = std.math.clamp(ctx.reso[i] + reso_from + (reso_end - reso_from) * along, 0.0, 1.0);
             }
-            // Key tracking along the voice's pitch (the engine's law: 1 + k (r - 1)).
+            // Key tracking along the voice's pitch (the engine's law: k octaves an octave).
             const note_oct = (st.note - 60.0) / 12.0;
             var ratio_moves = false;
             var ratio_const: f32 = 1.0;
@@ -1331,15 +1377,13 @@ pub const VoiceMods = struct {
                     var i: usize = 0;
                     const V = @Vector(8, f32);
                     while (i + 8 <= n) : (i += 8) {
-                        const r = fast_math.exp2_v(8, @as(V, self.pitch_oct[i..][0..8].*) + @as(V, @splat(note_oct)));
-                        self.ratio[i..][0..8].* = @as(V, @splat(1.0)) + @as(V, @splat(ctx.keytrack)) * (r - @as(V, @splat(1.0)));
+                        self.ratio[i..][0..8].* = fast_math.exp2_v(8, @as(V, @splat(ctx.keytrack)) * (@as(V, self.pitch_oct[i..][0..8].*) + @as(V, @splat(note_oct))));
                     }
                     while (i < n) : (i += 1) {
-                        const r = std.math.exp2(self.pitch_oct[i] + note_oct);
-                        self.ratio[i] = 1.0 + ctx.keytrack * (r - 1.0);
+                        self.ratio[i] = std.math.exp2(ctx.keytrack * (self.pitch_oct[i] + note_oct));
                     }
                 } else {
-                    ratio_const = 1.0 + ctx.keytrack * (std.math.exp2(note_oct + pitch_end) - 1.0);
+                    ratio_const = std.math.exp2(ctx.keytrack * (note_oct + pitch_end));
                 }
             }
             if (cut_varies) {
@@ -1370,6 +1414,17 @@ pub const VoiceMods = struct {
             }
             out.cutoff_end = self.hz[n - 1];
             out.reso_end = self.reso[n - 1];
+        }
+
+        // The morph: as the resonance, a straight line from the last block's.
+        if (s.has_morph) {
+            const from = if (st.fresh) morph_end else st.prev_morph;
+            st.prev_morph = morph_end;
+            for (self.morph[0..n], ctx.morph[0..n], 0..) |*m, base, i| {
+                const along = @as(f32, @floatFromInt(i + 1)) * per_frame;
+                m.* = std.math.clamp(base + from + (morph_end - from) * along, 0.0, 1.0);
+            }
+            out.morph = &self.morph;
         }
 
         // ── Level ──
@@ -1447,6 +1502,7 @@ fn set_route(snap: *param.ParamSnapshot, slot: usize, src: f64, tgt: f64, amount
 const Ctx = struct {
     cutoff: [BLOCK]f32 = [_]f32{1000.0} ** BLOCK,
     reso: [BLOCK]f32 = [_]f32{0.2} ** BLOCK,
+    morph: [BLOCK]f32 = [_]f32{0.3} ** BLOCK,
     pitch: [BLOCK]f32 = [_]f32{1.0} ** BLOCK,
     level: [BLOCK]f32 = [_]f32{1.0} ** BLOCK,
 
@@ -1455,6 +1511,7 @@ const Ctx = struct {
             .frames = BLOCK,
             .cutoff = &self.cutoff,
             .reso = &self.reso,
+            .morph = &self.morph,
             .part_static = true,
             .pitch_ramp = &self.pitch,
             .pitch_moving = false,
@@ -1524,6 +1581,30 @@ test "voice mod: the filter envelope moves the cutoff of its voice sample by sam
     try testing.expectApproxEqRel(@as(f32, 8000.0), peak, 1e-4);
     const settled = m.block(0, 0, &ctx.of(0.0));
     try testing.expectApproxEqRel(1000.0 * std.math.exp2(@as(f32, 1.5)), settled.cutoff_end, 1e-4);
+}
+
+test "voice mod: each voice has a morph of its own, going in a line from block to block" {
+    const m = try test_mods();
+    defer testing.allocator.destroy(m);
+    var snap = snapshot();
+    set_route(&snap, 0, SRC_VELOCITY, TGT_MORPH, 0.5);
+    _ = m.setup_part(0, &snap);
+    _ = m.note_start(0, 0, 60, 127, 0.01);
+    _ = m.note_start(1, 0, 64, 0, 0.0125);
+    const ctx = Ctx{}; // the part's morph at 0.3
+    for ([_]usize{ 0, 1 }, [_]f32{ 0.8, 0.0 }) |v, want| {
+        const out = m.block(v, 0, &ctx.of(0.0));
+        try testing.expect(!out.filter);
+        for (out.morph.?) |x| try testing.expectApproxEqAbs(want, x, 1e-6);
+    }
+    m.advance(BLOCK);
+    // The amount turned down to 0.25: half the way by the middle of the block.
+    set_route(&snap, 0, SRC_VELOCITY, TGT_MORPH, 0.25);
+    m.changed(0);
+    _ = m.setup_part(0, &snap);
+    const out = m.block(0, 0, &ctx.of(0.0));
+    try testing.expectApproxEqAbs(@as(f32, 0.8 - 0.125), out.morph.?[BLOCK / 2 - 1], 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.55), out.morph.?[BLOCK - 1], 1e-5);
 }
 
 test "voice mod: a glide goes from the note before to the note in its time, and arrives" {

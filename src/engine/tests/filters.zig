@@ -7,6 +7,8 @@ const filter = @import("../../dsp/filter.zig");
 const std = @import("std");
 const voice = @import("../../dsp/voice.zig");
 const filter_track = @import("../../dsp/filter_track.zig");
+const formant_mod = @import("../../dsp/formant_filter.zig");
+const param = @import("../param.zig");
 
 const engine_zig = @import("../engine.zig");
 const BLOCK_SIZE = engine_zig.BLOCK_SIZE;
@@ -19,6 +21,8 @@ const create_test_engine = test_support.create_test_engine;
 const destroy_test_engine = test_support.destroy_test_engine;
 const generate_blocks = test_support.generate_blocks;
 const render_test_note = test_support.render_test_note;
+const render_bus = test_support.render_bus;
+const rms_of = test_support.rms_of;
 const rms_db = test_support.rms_db;
 const signal_diff_rms = test_support.signal_diff_rms;
 
@@ -40,6 +44,129 @@ fn render_comb_noise(cutoff: f64, morph: f64, out: []f32) !void {
     var silence_r: [BLOCK_SIZE]f32 = undefined;
     for (0..200) |_| eng.process(&silence_l, &silence_r, BLOCK_SIZE);
     render_test_note(eng, out.len, out);
+}
+
+/// What the SVF of filter 1 or 2 plays by itself: a saw at C3 for half a
+/// second, then its oscillator's level at 0 while the note is held; the
+/// level in dBFS of the last half of two seconds, and the note's peak.
+/// `moves`: the cutoff swings two octaves up and down three times a second.
+fn svf_left_alone(second: bool, rate: f32, drive: f64, reso: f64, cutoff: f64, moves: bool) ![2]f64 {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    if (rate != 44100.0) {
+        try eng.init_state(rate);
+        const empty_table = try engine_zig.shared_wavetables.empty();
+        for (&eng.parts) |*part| part.wt_engine = empty_table;
+    }
+    const ps = &eng.param_state;
+    ps.set_param(.osc1_engine, 1.0);
+    ps.set_param(.osc1_level, 1.0);
+    ps.set_param(.env_sustain, 1.0);
+    if (second) {
+        ps.set_param(.filter_cutoff, 20000.0);
+        ps.set_param(.filter2_type, 1.0);
+        ps.set_param(.filter2_cutoff, cutoff);
+        ps.set_param(.filter2_resonance, reso);
+        ps.set_param(.filter2_drive, drive);
+    } else {
+        ps.set_param(.filter_type, 0.0);
+        ps.set_param(.filter_cutoff, cutoff);
+        ps.set_param(.filter_resonance, reso);
+        ps.set_param(.filter_drive, drive);
+    }
+    eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    const blocks: usize = @intFromFloat(2.0 * rate / BLOCK_SIZE);
+    var note: f64 = 0.0;
+    var tail: f64 = 0.0;
+    var count: usize = 0;
+    for (0..blocks) |b| {
+        if (b == blocks / 4) ps.set_param(.osc1_level, 0.0);
+        if (moves) {
+            const t = @as(f64, @floatFromInt(b * BLOCK_SIZE)) / rate;
+            const at = std.math.clamp(cutoff * std.math.exp2(2.0 * @sin(2.0 * std.math.pi * 3.0 * t)), 20.0, 20000.0);
+            if (second) ps.set_param(.filter2_cutoff, at) else ps.set_param(.filter_cutoff, at);
+        }
+        eng.process(&l, &r, BLOCK_SIZE);
+        for (l) |x| {
+            if (b < blocks / 4) note = @max(note, @abs(x));
+            if (b >= blocks * 3 / 4) {
+                tail += @as(f64, x) * x;
+                count += 1;
+            }
+        }
+    }
+    return .{ 10.0 * std.math.log10(tail / @as(f64, @floatFromInt(count)) + 1e-20), note };
+}
+
+test "filter: the SVF with drive is silent a second after its input, at every cutoff, at rest and swept" {
+    // Its drive was a gain of up to four inside a loop solved for a gain of
+    // one: both filters whistled for as long as the note was held, at -14
+    // dBFS and 11 kHz with the drive and the resonance up.
+    var loudest: f64 = -200.0;
+    var quietest_note: f64 = 1.0;
+    const cases = [_][3]f64{ .{ 0.5, 0.9, 3000.0 }, .{ 1.0, 0.0, 10000.0 }, .{ 1.0, 0.9, 12000.0 } };
+    for ([_]bool{ false, true }) |second| {
+        for ([_]f32{ 44100.0, 48000.0, 96000.0 }) |rate| for (cases) |c| {
+            const got = try svf_left_alone(second, rate, c[0], c[1], c[2], false);
+            loudest = @max(loudest, got[0]);
+            quietest_note = @min(quietest_note, got[1]);
+        };
+        for (0..10) |i| for ([_]bool{ false, true }) |moves| {
+            const cutoff = 20.0 * std.math.pow(f64, 1000.0, @as(f64, @floatFromInt(i)) / 9.0);
+            const got = try svf_left_alone(second, 44100.0, 1.0, 0.9, cutoff, moves);
+            loudest = @max(loudest, got[0]);
+            if (i > 2) quietest_note = @min(quietest_note, got[1]);
+        };
+    }
+    std.debug.print("\n[SVF] with drive a second after its input: {d:.1} dBFS at the loudest; the quietest note before it peaked at {d:.3}\n", .{ loudest, quietest_note });
+    try std.testing.expect(quietest_note > 0.01);
+    // Under the noise of 16 bits.
+    try std.testing.expect(loudest < -98.0);
+}
+
+test "filter 2: its drive leaves the cutoff and the resonance where they are, and the level" {
+    const rate: f32 = 48000.0;
+    const n = 24000;
+    const buf = try std.testing.allocator.alloc(f32, 3 * n);
+    defer std.testing.allocator.free(buf);
+    const in = buf[0..n];
+    const out = [2][]f32{ buf[n .. 2 * n], buf[2 * n ..] };
+    const coeffs = [_]filter.SvfCoeffs{filter.make_voice_coeffs(2000.0, 0.7, rate)} ** BLOCK_SIZE;
+    const run = struct {
+        fn f(x: []const f32, y: []f32, c: []const filter.SvfCoeffs, drive: f32) void {
+            const drives = [_]f32{drive} ** BLOCK_SIZE;
+            var state = [_]f64{0.0} ** 4;
+            var at: usize = 0;
+            while (at + BLOCK_SIZE <= x.len) : (at += BLOCK_SIZE) engine_zig.run_filter2(x[at..][0..BLOCK_SIZE], y[at..][0..BLOCK_SIZE], &state, c, &drives, .lp);
+        }
+    }.f;
+    // A sine at -60 dBFS, where the stage in front is straight: what the
+    // drive does to it is one number at every frequency.
+    var lowest: f64 = 1e9;
+    var highest: f64 = -1e9;
+    for ([_]f64{ 50.0, 100.0, 300.0, 800.0, 1500.0, 2000.0, 3000.0, 6000.0, 10000.0, 15000.0 }) |hz| {
+        for (in, 0..) |*x, i| x.* = @floatCast(1e-3 * @sin(2.0 * std.math.pi * hz * @as(f64, @floatFromInt(i)) / rate));
+        run(in, out[0], &coeffs, 0.0);
+        run(in, out[1], &coeffs, 1.0);
+        const db = 10.0 * std.math.log10(tone_power(out[1][n / 2 .. n - BLOCK_SIZE], hz, rate) / tone_power(out[0][n / 2 .. n - BLOCK_SIZE], hz, rate));
+        lowest = @min(lowest, db);
+        highest = @max(highest, db);
+    }
+    // And at full level: a saw and a sine, as FilterDrive balances them.
+    var level: [2]f64 = undefined;
+    for (&level, 0..) |*db, kind| {
+        for (in, 0..) |*x, i| {
+            const t = @mod(220.0 * @as(f64, @floatFromInt(i)) / rate, 1.0);
+            x.* = @floatCast(if (kind == 0) 2.0 * t - 1.0 else @sin(2.0 * std.math.pi * t));
+        }
+        run(in, out[0], &coeffs, 0.0);
+        run(in, out[1], &coeffs, 1.0);
+        db.* = rms_db(out[1][n / 2 .. n - BLOCK_SIZE]) - rms_db(out[0][n / 2 .. n - BLOCK_SIZE]);
+    }
+    std.debug.print("\n[SVF] filter 2 at full drive against none: at -60 dBFS {d:.3} to {d:.3} dB from 50 Hz to 15 kHz; at full level a saw {d:.2} dB, a sine {d:.2} dB\n", .{ lowest, highest, level[0], level[1] });
+    try std.testing.expect(highest - lowest <= 0.2);
 }
 
 test "filter bypass: no filter parameter reaches the output" {
@@ -107,6 +234,16 @@ test "filter drive: at rest it is not there, at full scale it stays at full scal
     try std.testing.expectEqual(@as(f32, 1.0), rest.gain);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), rest.back, 1e-6);
     try std.testing.expectEqual(@as(f32, 0.37), FilterDrive.into(0.37, 1.0));
+    // Where it begins it changes a full sound by less than 90 dB under it:
+    // the knob's first move is no step.
+    const first = FilterDrive.at(FilterDrive.REST, .svf);
+    var apart: f32 = 0.0;
+    for (0..2001) |i| {
+        const x = @as(f32, @floatFromInt(i)) / 1000.0 - 1.0;
+        apart = @max(apart, @abs(FilterDrive.into(x, first.gain) * first.back - x));
+    }
+    std.debug.print("\n[filter drive] its first move: {d:.1} dB under a full sound\n", .{20.0 * @log10(apart)});
+    try std.testing.expect(apart < 3.162e-5);
 
     const drives = [_]f32{ 0.02, 0.25, 0.5, 0.75, 1.0 };
     for (drives) |drive| {
@@ -709,6 +846,223 @@ test "SOTA A11: filter 2 serial creates bandpass" {
     try std.testing.expect(lp_rms - bp_rms > 3.0);
 }
 
+/// An engine on a wave whose halves differ, what the drive makes a mean of, through a low pass at 900 Hz.
+fn lopsided_engine() !*Engine {
+    const eng = try create_test_engine();
+    make_lopsided(&eng.param_state);
+    return eng;
+}
+
+fn make_lopsided(state: *param.ParamState) void {
+    for ([_]struct { param.ParamID, f64 }{
+        .{ .osc1_engine, 2.0 },     .{ .osc1_level, 0.9 },         .{ .osc2_level, 0.0 },    .{ .osc3_level, 0.0 },  .{ .sub_level, 0.0 },
+        .{ .osc1_warp1_mode, 4.0 }, .{ .osc1_warp1_amount, 0.35 }, .{ .drift_amount, 0.0 },  .{ .env_sustain, 1.0 }, .{ .env_release, 0.005 },
+        .{ .filter_cutoff, 900.0 }, .{ .filter2_cutoff, 20000.0 }, .{ .master_volume, 1.0 },
+    }) |set| state.set_param(set[0], set[1]);
+}
+
+test "filter offset: a layer at level 0, switched off while its offset dies away, comes back without it" {
+    const S = struct {
+        var left: [BLOCK_SIZE * 100]f32 = undefined;
+        var right: [BLOCK_SIZE * 100]f32 = undefined;
+    };
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const state = eng.layer_state(1);
+    make_lopsided(state);
+    for ([_]struct { param.ParamID, f64 }{ .{ .filter_drive, 0.8 }, .{ .layer_level, 0.0 }, .{ .layer_on, 1.0 } }) |set| state.set_param(set[0], set[1]);
+    test_support.render_bus(eng, &S.left, &S.right);
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    test_support.render_bus(eng, &S.left, &S.right);
+    eng.handle_midi_event(&[_]u8{ 0x80, 36, 0 });
+    const layer = &eng.parts[1];
+    var blocks: usize = 0;
+    // Until no voice of layer B sounds; those of layer A ring on longer.
+    while (eng.voice_manager.layers_active() & 2 != 0) : (blocks += 1) {
+        try std.testing.expect(blocks < 100);
+        test_support.render_bus(eng, S.left[0..BLOCK_SIZE], S.right[0..BLOCK_SIZE]);
+    }
+    state.set_param(.layer_on, 0.0);
+    blocks = 0;
+    while (layer.ran) : (blocks += 1) {
+        try std.testing.expect(blocks < 20);
+        test_support.render_bus(eng, S.left[0..BLOCK_SIZE], S.right[0..BLOCK_SIZE]);
+    }
+    // It stopped on what was left.
+    try std.testing.expect(layer.driven_offset.awake);
+    state.set_param(.layer_on, 1.0);
+    test_support.render_bus(eng, S.left[0..BLOCK_SIZE], S.right[0..BLOCK_SIZE]);
+    try std.testing.expect(layer.ran and !layer.driven_offset.awake);
+}
+
+test "filter offset: a driven filter of any type leaves no offset under a note, filter 2 neither" {
+    const N = 551; // 1.6 s
+    const S = struct {
+        var left: [BLOCK_SIZE * N]f32 = undefined;
+        var right: [BLOCK_SIZE * N]f32 = undefined;
+    };
+    for (0..9) |run| {
+        const eng = try lopsided_engine();
+        defer destroy_test_engine(eng);
+        if (run < 8) {
+            eng.param_state.set_param(.filter_type, @floatFromInt(run));
+            eng.param_state.set_param(.filter_drive, 0.5);
+        } else eng.param_state.set_param(.filter2_drive, 0.8);
+        // The drive and the cutoff glide to their values first.
+        test_support.render_bus(eng, S.left[0 .. BLOCK_SIZE * 100], S.right[0 .. BLOCK_SIZE * 100]);
+        eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+        test_support.render_bus(eng, &S.left, &S.right);
+        var sum: f64 = 0.0;
+        for (S.left) |x| sum += x;
+        const offset_db = 20.0 * @log10(@abs(sum / @as(f64, S.left.len)) + 1e-12);
+        const sound_db = 20.0 * @log10(test_support.rms_of(&S.left) + 1e-12);
+        std.debug.print("\n  {s} {d}: offset {d:.1} dBFS, sound {d:.1} dBFS", .{ if (run < 8) "filter type" else "filter 2, run", run, offset_db, sound_db });
+        try std.testing.expect(sound_db > -40.0);
+        try std.testing.expect(offset_db < -50.0);
+    }
+    std.debug.print("\n", .{});
+}
+
+test "filter offset: the bypass of a driven filter, off and on again under a held note, makes no step" {
+    const N = 551; // 1.6 s
+    const S = struct {
+        var left: [3][BLOCK_SIZE * N]f32 = undefined;
+        var right: [BLOCK_SIZE * N]f32 = undefined;
+    };
+    const eng = try lopsided_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_drive, 0.8);
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    test_support.render_bus(eng, S.left[0][0 .. BLOCK_SIZE * 100], S.right[0 .. BLOCK_SIZE * 100]);
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    const layer = &eng.parts[0];
+    var switching: f32 = 0.0;
+    var steady: f32 = 0.0;
+    var last: f32 = 0.0;
+    for (&S.left, [_]f64{ 1.0, 0.0, 1.0 }, 0..) |*left, bypass, part| {
+        eng.param_state.set_param(.filter_bypass, bypass);
+        test_support.render_bus(eng, left, &S.right);
+        // It wakes when the filter comes in, and then stays while the note does.
+        try std.testing.expectEqual(part > 0, layer.driven_offset.awake);
+        for (left, 0..) |x, i| {
+            const step = @abs(x - last);
+            last = x;
+            // The bypass fades within 8 ms, three blocks.
+            if (part > 0 and i < 6 * BLOCK_SIZE) switching = @max(switching, step);
+            if (i >= 50 * BLOCK_SIZE) steady = @max(steady, step);
+        }
+        try std.testing.expect(test_support.rms_of(left) > 0.01);
+    }
+    var sum: f64 = 0.0;
+    for (S.left[1]) |x| sum += x;
+    const offset_db = 20.0 * @log10(@abs(sum / @as(f64, S.left[1].len)) + 1e-12);
+    std.debug.print("\nbypass under a note: steepest step {d:.5} while it switches, {d:.5} of the sound itself; offset of the driven part {d:.1} dBFS\n", .{ switching, steady, offset_db });
+    try std.testing.expect(switching <= steady * 1.05);
+    try std.testing.expect(offset_db < -50.0);
+}
+
+test "filter offset: behind the last voice its rest dies away before the engine rests" {
+    const S = struct {
+        var left: [BLOCK_SIZE * 400]f32 = undefined;
+        var right: [BLOCK_SIZE * 400]f32 = undefined;
+    };
+    const eng = try lopsided_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_drive, 0.8);
+    test_support.render_bus(eng, S.left[0 .. BLOCK_SIZE * 100], S.right[0 .. BLOCK_SIZE * 100]);
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    test_support.render_bus(eng, S.left[0 .. BLOCK_SIZE * 200], S.right[0 .. BLOCK_SIZE * 200]);
+    try std.testing.expect(test_support.rms_of(S.left[BLOCK_SIZE * 100 ..][0 .. BLOCK_SIZE * 100]) > 0.01);
+    eng.handle_midi_event(&[_]u8{ 0x80, 36, 0 });
+    test_support.render_bus(eng, &S.left, &S.right);
+    // The last sample before the engine gives plain silence.
+    var end = S.left.len;
+    while (end > 0 and S.left[end - 1] == 0.0) end -= 1;
+    std.debug.print("\nthe sound ends {d} samples after the key with {d:.9}\n", .{ end, S.left[end - 1] });
+    try std.testing.expect(end < S.left.len and end > 0);
+    try std.testing.expect(@abs(S.left[end - 1]) < 1e-5);
+}
+
+test "filter offset: after a reset a driven note begins as the first one did, however soon it comes" {
+    const S = struct {
+        var left: [BLOCK_SIZE * 200]f32 = undefined;
+        var right: [BLOCK_SIZE * 200]f32 = undefined;
+        var first: [BLOCK_SIZE * 200]f32 = undefined;
+    };
+    const eng = try lopsided_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_drive, 0.8);
+    test_support.render_bus(eng, &S.left, &S.right);
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    test_support.render_bus(eng, &S.first, &S.right);
+    try std.testing.expect(test_support.rms_of(&S.first) > 0.01);
+    eng.handle_midi_event(&[_]u8{ 0xB0, 120, 0 });
+    // Until no voice sounds, and not until the rest of the offset is gone.
+    var blocks: usize = 0;
+    while (eng.voice_manager.any_active()) : (blocks += 1) {
+        try std.testing.expect(blocks < 20);
+        test_support.render_bus(eng, S.left[0..BLOCK_SIZE], S.right[0..BLOCK_SIZE]);
+    }
+    // Through a pointer: a debug build copies the whole layer to the stack otherwise.
+    const layer = &eng.parts[0];
+    try std.testing.expect(layer.driven_offset.awake);
+    eng.handle_midi_event(&[_]u8{0xFF});
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    test_support.render_bus(eng, &S.left, &S.right);
+    try std.testing.expectEqualSlices(f32, &S.first, &S.left);
+}
+
+test "filter offset: a host's reset leaves nothing of it ringing" {
+    const S = struct {
+        var left: [BLOCK_SIZE * 100]f32 = undefined;
+        var right: [BLOCK_SIZE * 100]f32 = undefined;
+    };
+    const eng = try lopsided_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_drive, 0.8);
+    test_support.render_bus(eng, &S.left, &S.right);
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    test_support.render_bus(eng, &S.left, &S.right);
+    try std.testing.expect(test_support.rms_of(&S.left) > 0.01);
+    const layer = &eng.parts[0];
+    const held = @reduce(.Max, @abs(layer.driven_offset.y_before));
+    try std.testing.expect(layer.driven_offset.awake and held > 1e-3);
+    eng.reset_processing();
+    test_support.render_bus(eng, &S.left, &S.right);
+    var loudest: f32 = 0.0;
+    for (S.left, S.right) |l, r| loudest = @max(loudest, @max(@abs(l), @abs(r)));
+    std.debug.print("\nreset on a value of {d:.6}: {d:.9} at most behind it\n", .{ held, loudest });
+    try std.testing.expectEqual(@as(f32, 0.0), loudest);
+}
+
+test "filter offset: once the drive has come and gone a note sounds as if it had never been there, bit for bit" {
+    const S = struct {
+        var notes: [2][BLOCK_SIZE * 100]f32 = undefined;
+        var driven_note: [BLOCK_SIZE * 100]f32 = undefined;
+        var plain_note: [BLOCK_SIZE * 100]f32 = undefined;
+        var left: [BLOCK_SIZE * 400]f32 = undefined;
+        var right: [BLOCK_SIZE * 400]f32 = undefined;
+    };
+    for (&S.notes, 0..) |*note, run| {
+        const eng = try lopsided_engine();
+        defer destroy_test_engine(eng);
+        test_support.render_bus(eng, S.left[0 .. BLOCK_SIZE * 100], S.right[0 .. BLOCK_SIZE * 100]);
+        if (run == 1) eng.param_state.set_param(.filter_drive, 0.5);
+        eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+        test_support.render_bus(eng, S.left[0 .. BLOCK_SIZE * 100], S.right[0 .. BLOCK_SIZE * 100]);
+        @memcpy(if (run == 1) &S.driven_note else &S.plain_note, S.left[0 .. BLOCK_SIZE * 100]);
+        eng.param_state.set_param(.filter_drive, 0.0);
+        eng.handle_midi_event(&[_]u8{ 0x80, 36, 0 });
+        test_support.render_bus(eng, &S.left, &S.right);
+        eng.handle_midi_event(&[_]u8{ 0x90, 40, 100 });
+        test_support.render_bus(eng, S.left[0 .. BLOCK_SIZE * 100], S.right[0 .. BLOCK_SIZE * 100]);
+        @memcpy(note, S.left[0 .. BLOCK_SIZE * 100]);
+    }
+    try std.testing.expect(signal_diff_rms(&S.plain_note, &S.driven_note) > 1e-3);
+    try std.testing.expect(test_support.rms_of(&S.notes[0]) > 0.01);
+    try std.testing.expectEqualSlices(f32, &S.notes[0], &S.notes[1]);
+}
+
 /// A held A3 of `wave` through filter `ftype` at a cutoff of 4 kHz, the drive and resonance given (filter-core).
 fn drive_render(ftype: f64, wave: f64, drive: f64, reso: f64, note: u8, out: []f32) !void {
     const eng = try create_test_engine();
@@ -888,4 +1242,395 @@ test "filter drive: the same note twice through a driven, resonant filter is the
         try std.testing.expect(top > 0.01 and top_second > 0.01);
         try std.testing.expectEqual(@as(f32, 0.0), worst);
     }
+}
+
+test "filter: the LFO without a slot in the matrix moves the cutoff of a filter, but not the formants' place (WP-513)" {
+    // A state from before the formant filter's cutoff did something, with the
+    // LFO's depth up and no slot (or one onto the cutoff, whose amount the
+    // migration sets to 0), is to stand still as it did.
+    const render = struct {
+        fn run(filter_type: f64, depth: f64, out: *[48 * BLOCK_SIZE]f32) !void {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            eng.param_state.set_param(.osc1_engine, 1.0); // saw
+            eng.param_state.set_param(.filter_type, filter_type);
+            eng.param_state.set_param(.filter_cutoff, 1000.0);
+            eng.param_state.set_param(.lfo_rate, 8.0);
+            eng.param_state.set_param(.lfo_depth, depth);
+            eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+            var right: [BLOCK_SIZE]f32 = undefined;
+            for (0..48) |b| eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &right, BLOCK_SIZE);
+        }
+    }.run;
+    for ([_]f64{ 0.0, 3.0 }) |filter_type| {
+        var still: [48 * BLOCK_SIZE]f32 = undefined;
+        var moved: [48 * BLOCK_SIZE]f32 = undefined;
+        try render(filter_type, 0.0, &still);
+        try render(filter_type, 1.0, &moved);
+        var diff: f32 = 0.0;
+        var peak: [2]f32 = .{ 0.0, 0.0 };
+        for (still, moved) |x, y| {
+            diff = @max(diff, @abs(x - y));
+            peak = .{ @max(peak[0], @abs(x)), @max(peak[1], @abs(y)) };
+        }
+        std.debug.print("\n[WP-513] filter type {d}: the LFO without a slot changes the sound by {d:.6} (peaks {d:.3}, {d:.3})\n", .{ filter_type, diff, peak[0], peak[1] });
+        try std.testing.expect(peak[0] > 0.01 and peak[1] > 0.01);
+        if (filter_type == 3.0) try std.testing.expectEqual(@as(f32, 0.0), diff) else try std.testing.expect(diff > 0.01 * peak[0]);
+    }
+}
+
+test "filter: the formants moved by an LFO leave no sidebands at the block rate (WP-513)" {
+    // A sine near the place of A's formants through the formant filter, the
+    // LFO through the matrix onto the cutoff (the place) by an octave. What
+    // is set once a block and steps stands 39.5 dB under the sine, one block
+    // beside it.
+    var off: [2]f64 = undefined;
+    for (&off, [_]f64{ 0.0, 1.0 }) |*db, amount| {
+        const eng = try test_support.sine_test_engine(0);
+        defer destroy_test_engine(eng);
+        const ps = &eng.param_state;
+        ps.set_param(.filter_bypass, 0.0);
+        ps.set_param(.filter_type, 3.0);
+        ps.set_param(.filter_cutoff, 1000.0);
+        ps.set_param(.lfo_rate, 4.0);
+        ps.set_param(.lfo_depth, 1.0);
+        ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE), 0.0);
+        ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 1), 0.0);
+        ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), amount);
+        eng.handle_midi_event(&[_]u8{ 0x90, 84, 100 }); // 1046.5 Hz
+        var rec: [344 * BLOCK_SIZE]f32 = undefined;
+        var right: [BLOCK_SIZE]f32 = undefined;
+        for (0..40) |_| eng.process(rec[0..BLOCK_SIZE], &right, BLOCK_SIZE);
+        for (0..344) |b| eng.process(rec[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &right, BLOCK_SIZE);
+        var power: f64 = 0.0;
+        for (rec) |x| power += @as(f64, x) * x;
+        try std.testing.expect(@sqrt(power / @as(f64, rec.len)) > 0.01);
+        db.* = try test_support.block_rate_sidebands_db(&rec, 44100.0, 1046.5, 44100.0 / 128.0);
+    }
+    std.debug.print("[WP-513] the formants' place moved by an LFO of 4 Hz: {d:.1} dB at the block rate, {d:.1} at rest\n", .{ off[1], off[0] });
+    try std.testing.expect(off[1] < -70.0);
+}
+
+/// The formant filter written out on its own, in double precision and from
+/// the tables alone, every band solved anew for every sample: what the
+/// engine's is held to while its controls move.
+const FormantTruth = struct {
+    z1: [5]f64 = .{0.0} ** 5,
+    z2: [5]f64 = .{0.0} ** 5,
+
+    fn next(self: *FormantTruth, x: f64, morph: f64, cutoff: f64, reso: f64, rate: f64) f64 {
+        const old_k = [5]f64{ 0.03, 0.04, 0.06, 0.14, 0.2 };
+        const lo: usize = @min(3, @as(usize, @intFromFloat(morph * 4.0)));
+        const t = morph * 4.0 - @as(f64, @floatFromInt(lo));
+        const place = std.math.pow(f64, cutoff / 1000.0, 1.0 / 3.0);
+        var sum: f64 = 0.0;
+        var loudest: f64 = 1.0;
+        for (0..5) |b| {
+            const from: f64 = formant_mod.VOWEL_FORMANTS[lo][b];
+            const to: f64 = formant_mod.VOWEL_FORMANTS[lo + 1][b];
+            const sung = from * std.math.pow(f64, to / from, t);
+            const hz = @min(0.45 * rate, sung * place);
+            const wide = std.math.clamp(50.0 + 0.05 * sung, 50.0, 300.0) * place * std.math.pow(f64, 0.25, reso);
+            const k = std.math.clamp(wide / hz, 0.01, 2.0);
+            const g = @tan(std.math.pi * hz / rate);
+            // The integrators' trapezoid: v1 the band-pass, v2 the low-pass.
+            const v1 = (self.z1[b] + g * (x - self.z2[b])) / (1.0 + g * (g + k));
+            const v2 = self.z2[b] + g * v1;
+            self.z1[b] = 2.0 * v1 - self.z1[b];
+            self.z2[b] = 2.0 * v2 - self.z2[b];
+            const gain = @as(f64, formant_mod.VOWEL_GAINS[lo][b]) * (1.0 - t) + @as(f64, formant_mod.VOWEL_GAINS[lo + 1][b]) * t;
+            loudest = @max(loudest, gain);
+            sum += v1 * gain * @sqrt(k / old_k[b]) * (1.0 + (2.0 - k) * 0.15);
+        }
+        return sum * 0.7 / @sqrt(loudest);
+    }
+};
+
+test "filter: the formant filter with its vowel, place or width swept 20 times a second is the one worked out for every sample (WP-513)" {
+    const formant = formant_mod;
+    const blocks = 344;
+    const rate = 44100.0;
+    const alloc = std.testing.allocator;
+    const track = try alloc.create(formant.Track);
+    defer alloc.destroy(track);
+    const buf = try alloc.alloc([4][blocks * BLOCK_SIZE]f64, 1);
+    defer alloc.free(buf);
+    const tone = &buf[0][0];
+    const truth = &buf[0][1];
+    const beside = &buf[0][2];
+    const stepped = &buf[0][3];
+    for ([_][]const u8{ "vowel", "place", "width" }, 0..) |name, which| {
+        var exact: FormantTruth = .{};
+        var ours = formant.FormantFilter.init(rate);
+        var old = formant.FormantFilter.init(rate);
+        var power = [_]f64{0.0} ** 2;
+        for (0..blocks) |b| {
+            var in: [BLOCK_SIZE]f32 = undefined;
+            var out: [BLOCK_SIZE]f32 = undefined;
+            // All the way from end to end, as fast as the LFO goes.
+            var path: [3][BLOCK_SIZE]f32 = .{ [_]f32{0.12} ** BLOCK_SIZE, [_]f32{1000.0} ** BLOCK_SIZE, [_]f32{0.0} ** BLOCK_SIZE };
+            for (&in, 0..) |*x, i| {
+                const at = @as(f64, @floatFromInt(b * BLOCK_SIZE + i)) / rate;
+                x.* = @floatCast(0.3 * @sin(2.0 * std.math.pi * 1046.5 * at));
+                const lfo = @sin(2.0 * std.math.pi * 20.0 * at);
+                path[which][i] = @floatCast(if (which == 1) 1000.0 * std.math.exp2(2.0 * lfo) else 0.5 + 0.5 * lfo);
+            }
+            track.set(.{ .morph = &path[0], .cutoff = &path[1], .ratio = 1.0, .reso = &path[2] }, rate);
+            ours.run(&in, &out, 1.0, track);
+            // As it was: the controls at the block's end, for all of it.
+            old.set_shape(path[0][BLOCK_SIZE - 1], formant.place_ratio(path[1][BLOCK_SIZE - 1]), formant.width_ratio(path[2][BLOCK_SIZE - 1]));
+            for (in, out, 0..) |x, y, i| {
+                const n = b * BLOCK_SIZE + i;
+                const want = exact.next(x, path[0][i], path[1][i], path[2][i], rate);
+                const window = 0.5 - 0.5 * @cos(2.0 * std.math.pi * @as(f64, @floatFromInt(n)) / @as(f64, blocks * BLOCK_SIZE));
+                tone[n] = @as(f64, y) * window;
+                truth[n] = want * window;
+                beside[n] = (@as(f64, y) - want) * window;
+                stepped[n] = (@as(f64, old.process_sample(x)) - want) * window;
+                power[0] += @as(f64, y) * y;
+                power[1] += want * want;
+            }
+        }
+        const energy = struct {
+            fn all(x: []const f64) f64 {
+                var e: f64 = 0.0;
+                for (x) |v| e += v * v;
+                return e;
+            }
+            /// At the block rate and its multiples beside the sine.
+            fn grid(x: []const f64) f64 {
+                var e: f64 = 0.0;
+                for ([_]f64{ -2.0, -1.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0 }) |k| {
+                    const hz = 1046.5 + k * rate / 128.0;
+                    e += test_support.band_energy(x, rate, hz - 100.0, hz + 100.0);
+                }
+                return e;
+            }
+        };
+        const sounding = test_support.band_energy(truth, rate, 896.5, 1196.5);
+        const at_rate = 10.0 * @log10(energy.grid(beside) / sounding);
+        const was = 10.0 * @log10(energy.grid(stepped) / sounding);
+        const broad = 10.0 * @log10(energy.all(beside) / energy.all(truth));
+        std.debug.print("[WP-513] the {s} swept 20 times a second, off the filter worked out for every sample: {d:.1} dB at the block rate and its multiples, {d:.1} dB over all; set once a block {d:.1} dB\n", .{ name, at_rate, broad, was });
+        for (power) |p| try std.testing.expect(@sqrt(p / @as(f64, blocks * BLOCK_SIZE)) > 0.01);
+        try std.testing.expect(at_rate < -70.0);
+        try std.testing.expect(was > -70.0);
+    }
+}
+
+test "filter: each note of a chord has the vowel its own velocity sets, as it had in a state from before (WP-513)" {
+    // Velocity (source 4) onto the morph (target 6), where a state's slot
+    // onto the resonance goes. The vowel of a soft note is its own: with a
+    // loud one struck after it the two sound as the sum of each alone.
+    const render = struct {
+        fn run(notes: []const [2]u8, out: *[60 * BLOCK_SIZE]f32) !void {
+            const eng = try test_support.sine_test_engine(0);
+            defer destroy_test_engine(eng);
+            const ps = &eng.param_state;
+            ps.set_param(.osc1_engine, 1.0); // saw
+            ps.set_param(.filter_bypass, 0.0);
+            ps.set_param(.filter_type, 3.0);
+            ps.set_param(.filter_cutoff, 1000.0);
+            ps.set_param(.filter_morph, 0.5);
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE), 4.0);
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 1), 6.0);
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), 0.5);
+            for (notes) |n| eng.handle_midi_event(&[_]u8{ 0x90, n[0], n[1] });
+            var right: [60 * BLOCK_SIZE]f32 = undefined;
+            test_support.render_bus(eng, out, &right);
+        }
+    }.run;
+    var soft: [60 * BLOCK_SIZE]f32 = undefined;
+    var loud: [60 * BLOCK_SIZE]f32 = undefined;
+    var both: [60 * BLOCK_SIZE]f32 = undefined;
+    try render(&.{.{ 48, 20 }}, &soft);
+    try render(&.{.{ 55, 120 }}, &loud);
+    try render(&.{ .{ 48, 20 }, .{ 55, 120 } }, &both);
+    var sum: f64 = 0.0;
+    var quietest: f64 = 0.0;
+    var diff: f64 = 0.0;
+    for (soft, loud, both) |a, b, c| {
+        sum += @as(f64, a + b) * (a + b);
+        quietest += @as(f64, a) * a;
+        diff += @as(f64, c - a - b) * (c - a - b);
+    }
+    const off = 10.0 * @log10(diff / sum);
+    std.debug.print("[WP-513] a soft and a loud note together against the sum of each alone: {d:.1} dB; the soft one alone {d:.1} dBFS\n", .{ off, 10.0 * @log10(quietest / @as(f64, soft.len)) });
+    try std.testing.expect(@sqrt(quietest / @as(f64, soft.len)) > 0.001);
+    try std.testing.expect(off < -70.0);
+}
+
+test "filter: the formant filter's vowel follows the morph and the matrix's morph target alike; the cutoff moves its formants, the resonance does not change its vowel (WP-513)" {
+    // A saw at C3 under the formant filter, 24 blocks from the note.
+    const Case = struct { morph: f64, macro_to_morph: f64 = 0.0, cutoff: f64 = 1000.0, reso: f64 = 0.0 };
+    const render = struct {
+        fn run(c: Case, out: *[24 * BLOCK_SIZE]f32) !void {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            eng.param_state.set_param(.osc1_engine, 1.0); // saw
+            eng.param_state.set_param(.filter_type, 3.0);
+            eng.param_state.set_param(.filter_morph, c.morph);
+            eng.param_state.set_param(.filter_cutoff, c.cutoff);
+            eng.param_state.set_param(.filter_resonance, c.reso);
+            if (c.macro_to_morph != 0.0) {
+                // Macro 1 (source 6) at 1 onto the morph (target 6).
+                eng.param_state.set_param(.macro_1, 1.0);
+                eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE), 6.0);
+                eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 1), 6.0);
+                eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), c.macro_to_morph);
+            }
+            eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+            var right: [BLOCK_SIZE]f32 = undefined;
+            for (0..24) |b| eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &right, BLOCK_SIZE);
+        }
+    }.run;
+    var a: [24 * BLOCK_SIZE]f32 = undefined;
+    var b: [24 * BLOCK_SIZE]f32 = undefined;
+    // Morph 0.56 against morph 0.06 and the macro adding 0.5 through the
+    // matrix: the same vowel (a migrated state's resonance slots go there).
+    try render(.{ .morph = 0.56 }, &a);
+    try render(.{ .morph = 0.06, .macro_to_morph = 0.5 }, &b);
+    var diff: f32 = 0.0;
+    var peak: f32 = 0.0;
+    for (a[8 * BLOCK_SIZE ..], b[8 * BLOCK_SIZE ..]) |x, y| {
+        diff = @max(diff, @abs(x - y));
+        peak = @max(peak, @abs(x));
+    }
+    // The vowel A (F1 730 Hz) and I (F1 270, F2 2290): the morph changes the
+    // sound; the cutoff at 2 kHz moves A's F1 up by a third of an octave.
+    var vowel_a: [24 * BLOCK_SIZE]f32 = undefined;
+    var vowel_i: [24 * BLOCK_SIZE]f32 = undefined;
+    var a_high: [24 * BLOCK_SIZE]f32 = undefined;
+    var a_sharp: [24 * BLOCK_SIZE]f32 = undefined;
+    try render(.{ .morph = 0.0 }, &vowel_a);
+    try render(.{ .morph = 0.5 }, &vowel_i);
+    try render(.{ .morph = 0.0, .cutoff = 2000.0 }, &a_high);
+    try render(.{ .morph = 0.0, .reso = 1.0 }, &a_sharp);
+    const sr: f64 = 44100.0; // create_test_engine
+    const tail = 8 * BLOCK_SIZE;
+    // C3's partials near F1: 130.8 Hz apart; 785 (6th) near 730, 262 (2nd)
+    // near 270; with the cutoff at 2 kHz F1 sits at 730 * 1.26 = 920 (the
+    // 7th, 916 Hz).
+    const a6 = tone_power(vowel_a[tail..], 784.9, sr);
+    const a2 = tone_power(vowel_a[tail..], 261.6, sr);
+    const vi6 = tone_power(vowel_i[tail..], 784.9, sr);
+    const vi2 = tone_power(vowel_i[tail..], 261.6, sr);
+    const h7 = tone_power(a_high[tail..], 915.7, sr);
+    const h4 = tone_power(a_high[tail..], 523.3, sr);
+    const a7 = tone_power(vowel_a[tail..], 915.7, sr);
+    const a4 = tone_power(vowel_a[tail..], 523.3, sr);
+    const s6 = tone_power(a_sharp[tail..], 784.9, sr);
+    const s2 = tone_power(a_sharp[tail..], 261.6, sr);
+    std.debug.print("\n[WP-513] formant in the engine: morph 0.56 against 0.06 + matrix 0.5 differ by {e:.2} (peak {d:.3}); A 6th/2nd {d:.1} dB, I {d:.1} dB; 7th/4th A {d:.1} dB, cutoff 2 kHz {d:.1} dB; A sharp 6th/2nd {d:.1} dB\n", .{ diff, peak, 10.0 * std.math.log10(a6 / a2), 10.0 * std.math.log10(vi6 / vi2), 10.0 * std.math.log10(a7 / a4), 10.0 * std.math.log10(h7 / h4), 10.0 * std.math.log10(s6 / s2) });
+    try std.testing.expect(peak > 0.01);
+    try std.testing.expect(diff < 1e-4 * peak);
+    // A brings the 6th over the 2nd, I the 2nd over the 6th.
+    try std.testing.expect(a6 > 4.0 * a2 and vi2 > 4.0 * vi6);
+    // The cutoff moves F1 from the 6th to the 7th: the 7th gains on the 4th.
+    try std.testing.expect(h7 / h4 > 2.0 * (a7 / a4));
+    // Sharper, A stays A.
+    try std.testing.expect(s6 > 4.0 * s2);
+}
+
+const Tracked = struct { kind: usize, cutoff: f64, keytrack: f64, note: u8, envelope: bool };
+
+/// The first blocks of a saw through a filter, its controls at rest before.
+fn tracked_take(how: Tracked, out: []f32) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_type, @floatFromInt(how.kind));
+    eng.param_state.set_param(.filter_cutoff, how.cutoff);
+    eng.param_state.set_param(.filter_resonance, 0.3);
+    eng.param_state.set_param(.filter_keytrack, how.keytrack);
+    // With its envelope the voice has a filter of its own (voice_mod.zig).
+    if (how.envelope) eng.param_state.set_param(.fenv_amount, 0.1);
+    var silence: [2][BLOCK_SIZE]f32 = undefined;
+    for (0..200) |_| eng.process(&silence[0], &silence[1], BLOCK_SIZE);
+    eng.handle_midi_event(&[_]u8{ 0x90, how.note, 100 });
+    for (0..out.len / BLOCK_SIZE) |block| render_bus(eng, out[block * BLOCK_SIZE ..][0..BLOCK_SIZE], &silence[1]);
+}
+
+/// How far `b` is from `a`, of `a`.
+fn off_by(a: []const f32, b: []const f32) f64 {
+    var sound: f64 = 0.0;
+    var apart: f64 = 0.0;
+    for (a, b) |x, y| {
+        sound += @as(f64, x) * x;
+        apart += (@as(f64, x) - y) * (@as(f64, x) - y);
+    }
+    return @sqrt(apart / sound);
+}
+
+test "filter: the key tracking moves the cutoff k octaves an octave of the keys, in every filter" {
+    // A key with tracking sounds as the same key without, the cutoff set so
+    // many octaves away: nearer to it than that cutoff 3 cents off does.
+    // From 700 Hz the cutoffs are 87 Hz to 11.2 kHz: none is held at an end,
+    // not the comb's either, whose loop is 3 samples at least (14.7 kHz),
+    // and C8 is heard through the steepest of them.
+    var largest: f64 = 0.0;
+    var least: f64 = 1.0;
+    var held = true;
+    for (0..8) |kind| for ([_]bool{ false, true }) |envelope| for ([_]f64{ 0.25, 0.5, 0.75, 1.0 }) |k| {
+        // C1 to C8; the voice's own filter at two of them.
+        const notes: []const u8 = if (envelope) &.{ 36, 96 } else &.{ 24, 36, 48, 60, 72, 84, 96, 108 };
+        for (notes) |note| {
+            const octaves = k * (@as(f64, @floatFromInt(note)) - 60.0) / 12.0;
+            const want = 700.0 * std.math.exp2(octaves);
+            var tracked: [10 * BLOCK_SIZE]f32 = undefined;
+            var set: [10 * BLOCK_SIZE]f32 = undefined;
+            var beside: [10 * BLOCK_SIZE]f32 = undefined;
+            try tracked_take(.{ .kind = kind, .cutoff = 700.0, .keytrack = k, .note = note, .envelope = envelope }, &tracked);
+            try tracked_take(.{ .kind = kind, .cutoff = want, .keytrack = 0.0, .note = note, .envelope = envelope }, &set);
+            try tracked_take(.{ .kind = kind, .cutoff = want * std.math.exp2(3.0 / 1200.0), .keytrack = 0.0, .note = note, .envelope = envelope }, &beside);
+            const off = off_by(&set, &tracked);
+            const three_cents = off_by(&set, &beside);
+            largest = @max(largest, off / three_cents);
+            least = @min(least, three_cents);
+            // 3 cents are heard by the measure: over what single precision
+            // leaves of a sound (1e-5, 100 dB down), which is there itself.
+            const sounds = rms_of(&tracked) > 0.001 and rms_of(&set) > 0.001;
+            if (!(sounds and three_cents > 1e-5 and off < three_cents)) {
+                held = false;
+                std.debug.print("\n  filter {d}, envelope {}, tracking {d}, key {d}: {d:.6} off, 3 cents are {d:.6}\n", .{ kind, envelope, k, note, off, three_cents });
+            }
+        }
+    };
+    std.debug.print("\n  key tracking: at most {d:.3} of what 3 cents make, and those at least {d:.6} of the sound\n", .{ largest, least });
+    try std.testing.expect(held);
+}
+
+test "filter: the key tracking starts without a step, in every filter" {
+    // Below 0.01 it counted as none, and started there at once. The knob a hair to either side of that place and of its rest
+    // gives the same sound; 90 dB is what two ways of one calculation are
+    // held to. Four octaves of C8 times the knob's hair of 1e-7 are 3e-7 of
+    // the cutoff, 130 dB down.
+    const hair = 1e-7;
+    var last: f64 = 0.0;
+    for (0..8) |kind| {
+        for ([_][2]f64{ .{ 0.0, hair }, .{ 0.01, 0.01 + hair } }) |pair| {
+            var out: [2][40 * BLOCK_SIZE]f32 = undefined;
+            for (&out, pair) |*take, amount| {
+                const eng = try create_test_engine();
+                defer destroy_test_engine(eng);
+                eng.param_state.set_param(.filter_type, @floatFromInt(kind));
+                eng.param_state.set_param(.filter_cutoff, 3000.0);
+                eng.param_state.set_param(.filter_resonance, 0.3);
+                eng.param_state.set_param(.filter_keytrack, amount);
+                var r: [BLOCK_SIZE]f32 = undefined;
+                eng.handle_midi_event(&[_]u8{ 0x90, 108, 100 });
+                for (0..40) |block| render_bus(eng, take[block * BLOCK_SIZE ..][0..BLOCK_SIZE], &r);
+            }
+            var apart: f64 = 0.0;
+            var loudest: f64 = 0.0;
+            for (out[0], out[1]) |a, b| {
+                apart = @max(apart, @abs(@as(f64, a) - b));
+                loudest = @max(loudest, @abs(@as(f64, a)));
+            }
+            const db = 20.0 * std.math.log10(apart / loudest + 1e-20);
+            std.debug.print("\n  filter {d}, key tracking {d} and a hair: {d:.1} dB apart, peak {d:.4}\n", .{ kind, pair[0], db, loudest });
+            try std.testing.expect(loudest > 0.001);
+            last = @max(last, db + 200.0);
+        }
+    }
+    try std.testing.expect(last - 200.0 < -90.0);
 }

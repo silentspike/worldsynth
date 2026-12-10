@@ -191,7 +191,7 @@ fn write_layers(states: [param.LAYER_COUNT]*param.ParamState, out: *[layers_size
 /// states (the plugin's and its engine's). A layer the bytes do not hold
 /// (a build wrote them that had no layers) gets its defaults. Returns how
 /// many bytes the layers took.
-fn read_layers(targets: []const [param.LAYER_COUNT]*param.ParamState, bytes: []const u8) usize {
+fn read_layers(targets: []const [param.LAYER_COUNT]*param.ParamState, bytes: []const u8, known: *const [param.ADDED_LATER.len]bool) usize {
     var found = [_]bool{false} ** param.LAYER_COUNT;
     var at: usize = 0;
     while (bytes.len - at >= layer_magic.len + 1 and std.mem.eql(u8, bytes[at..][0..4], &layer_magic)) {
@@ -199,14 +199,14 @@ fn read_layers(targets: []const [param.LAYER_COUNT]*param.ParamState, bytes: []c
         const block = bytes[at + 5 ..];
         const length = whole_state_length(block) orelse break;
         if (layer >= 1 and layer < param.LAYER_COUNT) {
-            for (targets) |states| _ = read_whole_state(states[layer], block);
+            for (targets) |states| _ = read_whole_state(states[layer], block, known);
             found[layer] = true;
         }
         at += 5 + length;
     }
     for (1..param.LAYER_COUNT) |layer| {
         if (found[layer]) continue;
-        for (targets) |states| all_to_defaults(states[layer]);
+        for (targets) |states| all_to_defaults(states[layer], known);
     }
     return at;
 }
@@ -319,12 +319,32 @@ fn write_whole_state(snap: *const param.ParamSnapshot, out: *[whole_state_size]u
     }
 }
 
+/// Which of the parameters added later (param.ADDED_LATER) the build that
+/// wrote a state knew: layer A's whole state holds every parameter of its
+/// build, so one it holds there was known. A layer block holds only what is
+/// not its default, and a parameter missing there is its default if the
+/// build knew it, the value of then if not.
+fn added_known(layer_a: []const u8) [param.ADDED_LATER.len]bool {
+    var known = [_]bool{false} ** param.ADDED_LATER.len;
+    const length = whole_state_length(layer_a) orelse return known;
+    const count = (length - 8) / whole_entry_size;
+    for (0..count) |i| {
+        const id = std.mem.readInt(u16, layer_a[8 + i * whole_entry_size ..][0..2], .little);
+        for (param.ADDED_LATER, 0..) |added, k| {
+            if (id == @intFromEnum(added.id)) known[k] = true;
+        }
+    }
+    return known;
+}
+
 /// Set every parameter of the state from a whole state. Returns whether
-/// `bytes` is one. Loading a state defines all of it: a parameter the state
+/// `bytes` is one. `known`: for a layer block, which parameters added later
+/// the state's build knew (added_known of its layer A); null for layer A. Loading a state defines all of it: a parameter the state
 /// does not hold (a build wrote it that did not have the parameter yet), or
-/// holds as something that is no number, gets its default and not what the
-/// plugin happens to hold. Numbers this build does not have are left out.
-fn read_whole_state(state: *param.ParamState, bytes: []const u8) bool {
+/// holds as something that is no number or no choice of this build (an
+/// engine of a later one), gets its default and not what the plugin happens
+/// to hold: the same state is the same sound, whatever played before. Numbers this build does not have are left out.
+fn read_whole_state(state: *param.ParamState, bytes: []const u8, known: ?*const [param.ADDED_LATER.len]bool) bool {
     if (bytes.len < 8 or !std.mem.eql(u8, bytes[0..4], &whole_magic)) return false;
     const count: usize = std.mem.readInt(u32, bytes[4..8], .little);
     if (count > param.PARAM_COUNT or bytes.len < 8 + count * whole_entry_size) return false;
@@ -335,12 +355,22 @@ fn read_whole_state(state: *param.ParamState, bytes: []const u8) bool {
         value_of[id] = defaults.values[id];
         named[id] = true;
     }
+    var held = [_]bool{false} ** param.PARAM_COUNT;
     for (0..count) |i| {
         const entry = bytes[8 + i * whole_entry_size ..][0..whole_entry_size];
         const id = std.mem.readInt(u16, entry[0..2], .little);
-        const value: f64 = @bitCast(std.mem.readInt(u64, entry[2..10], .little));
-        if (id >= param.PARAM_COUNT or !std.math.isFinite(value)) continue;
+        if (id < param.PARAM_COUNT) held[id] = true;
+        const written: f64 = @bitCast(std.mem.readInt(u64, entry[2..10], .little));
+        if (id >= param.PARAM_COUNT or !std.math.isFinite(written)) continue;
+        const value = param.within_range(id, written) orelse continue;
         value_of[id] = value;
+        named[id] = true;
+    }
+    for (param.ADDED_LATER, 0..) |added, k| {
+        const id = @intFromEnum(added.id);
+        if (held[id]) continue;
+        if (known) |kn| if (kn[k]) continue;
+        value_of[id] = added.value;
         named[id] = true;
     }
     const tier, const mode = .{ @intFromEnum(param.ParamID.quality_tier), @intFromEnum(param.ParamID.quality_mode) };
@@ -359,9 +389,15 @@ fn read_whole_state(state: *param.ParamState, bytes: []const u8) bool {
     return true;
 }
 
-/// Every parameter of the state to its default.
-fn all_to_defaults(state: *param.ParamState) void {
-    const defaults = param.ParamSnapshot.init_defaults_of(state.layer);
+/// Every parameter of the state to its default, for a state that holds
+/// none of them (a build before the whole state or before the layers):
+/// those added later at the value of then (param.ADDED_LATER), unless the
+/// state's build knew them (`known`, from its layer A).
+fn all_to_defaults(state: *param.ParamState, known: *const [param.ADDED_LATER.len]bool) void {
+    var defaults = param.ParamSnapshot.init_defaults_of(state.layer);
+    for (param.ADDED_LATER, known) |added, k| {
+        if (!k) defaults.values[@intFromEnum(added.id)] = added.value;
+    }
     var ids: [whole_state_ids.len]param.ParamID = undefined;
     var values: [whole_state_ids.len]f64 = undefined;
     for (whole_state_ids, 0..) |id, i| {
@@ -450,13 +486,17 @@ pub fn decode_state(
     const rest = bytes[preset_length..];
     const preset = read_preset(bytes);
     if (preset == null and whole_state_length(rest) == null) return false;
+    // The version the state was written with (before its migration): one
+    // from before FORMANT_SCHEMA has the voice's formant filter of then.
+    const written: ?u16 = if (flatbuf.deserialize(bytes)) |p| p.version else |_| null;
 
     const targets = [_][param.LAYER_COUNT]*param.ParamState{states};
 
     // A state from before the whole state (WSF1) holds the preset alone.
     // Loading a state defines all of it: what such a state does not say is
     // the default, not what the plugin happens to hold.
-    if (rest.len == 0) all_to_defaults(states[0]);
+    const none = [_]bool{false} ** param.ADDED_LATER.len;
+    if (rest.len == 0) all_to_defaults(states[0], &none);
 
     if (preset) |*p| {
         params_from_preset_state(states[0], p);
@@ -475,15 +515,22 @@ pub fn decode_state(
     // parameter, those of the preset among them, at full precision (the
     // preset keeps the morph position in single precision).
     if (rest.len > 0) {
-        _ = read_whole_state(states[0], rest);
+        _ = read_whole_state(states[0], rest, null);
+        const known = added_known(rest);
         const after = if (whole_state_length(rest)) |length| rest[length..] else rest[rest.len..];
-        const layers_length = read_layers(&targets, after);
+        const layers_length = read_layers(&targets, after, &known);
         const scenes_length = read_layer_scenes(managers, after[layers_length..]);
         if (tail) |t| t.read(t.ctx, after[layers_length + scenes_length ..]);
     } else {
-        _ = read_layers(&targets, bytes[0..0]);
+        _ = read_layers(&targets, bytes[0..0], &none);
         _ = read_layer_scenes(managers, bytes[0..0]);
         if (tail) |t| t.read(t.ctx, bytes[0..0]);
+    }
+    // A state of an earlier build sounds as it did there: its formant
+    // filter keeps its vowel (WP-513). Without a readable preset part the
+    // version is unknown and the values are taken as they are.
+    if (written) |v| {
+        if (v < preset_migration.FORMANT_SCHEMA) for (states) |state| preset_migration.migrate_formant_state(state);
     }
     return true;
 }
@@ -1375,33 +1422,42 @@ test "a state from before the whole state loads as it did, and one from a build 
         try std.testing.expectEqual(@as(f64, 0.0), snap.values[@intFromEnum(param.ParamID.fx_order)]);
     }
     // A whole state that names a parameter this build does not have, one
-    // value that is no number, and not the order of the effects (a build
+    // value that is no number, an engine and an output this build does not
+    // have, more voices than it has, and not the order of the effects (a build
     // from before WP-497 wrote it): what it does not say is the default,
     // whatever the plugin held.
     {
         engine.param_state.set_param(.fx_order, 1234.0);
         engine.param_state.set_param(.fx_delay_mix, 0.9);
-        var bytes: [8 + 3 * whole_entry_size]u8 = undefined;
+        engine.param_state.set_param(.osc1_engine, 6.0);
+        engine.param_state.set_param(.layer_output, 3.0);
+        var bytes: [8 + 6 * whole_entry_size]u8 = undefined;
         @memcpy(bytes[0..4], &whole_magic);
-        std.mem.writeInt(u32, bytes[4..8], 3, .little);
+        std.mem.writeInt(u32, bytes[4..8], 6, .little);
         const entries = [_]struct { id: u16, value: f64 }{
             .{ .id = @intFromEnum(param.ParamID.fx_reverb_mix), .value = 0.62 },
             .{ .id = 5000, .value = 1.0 },
             .{ .id = @intFromEnum(param.ParamID.filter_cutoff), .value = std.math.nan(f64) },
+            .{ .id = @intFromEnum(param.ParamID.osc1_engine), .value = 42.0 },
+            .{ .id = @intFromEnum(param.ParamID.layer_output), .value = 99.0 },
+            .{ .id = @intFromEnum(param.ParamID.osc1_uni_count), .value = 99.0 },
         };
         for (entries, 0..) |entry, i| {
             std.mem.writeInt(u16, bytes[8 + i * whole_entry_size ..][0..2], entry.id, .little);
             std.mem.writeInt(u64, bytes[8 + i * whole_entry_size + 2 ..][0..8], @bitCast(entry.value), .little);
         }
-        try std.testing.expect(read_whole_state(&engine.param_state, &bytes));
+        try std.testing.expect(read_whole_state(&engine.param_state, &bytes, null));
         const snap = engine.param_state.read_snapshot();
         const defaults = param.ParamSnapshot.init_defaults();
         try std.testing.expectEqual(@as(f64, 0.62), snap.values[@intFromEnum(param.ParamID.fx_reverb_mix)]);
         try std.testing.expectEqual(defaults.values[@intFromEnum(param.ParamID.filter_cutoff)], snap.values[@intFromEnum(param.ParamID.filter_cutoff)]);
         try std.testing.expectEqual(@as(f64, 0.0), snap.values[@intFromEnum(param.ParamID.fx_order)]);
         try std.testing.expectEqual(defaults.values[@intFromEnum(param.ParamID.fx_delay_mix)], snap.values[@intFromEnum(param.ParamID.fx_delay_mix)]);
+        try std.testing.expectEqual(defaults.values[@intFromEnum(param.ParamID.osc1_engine)], snap.values[@intFromEnum(param.ParamID.osc1_engine)]);
+        try std.testing.expectEqual(@as(f64, 0.0), snap.values[@intFromEnum(param.ParamID.layer_output)]);
+        try std.testing.expectEqual(@as(f64, 16.0), snap.values[@intFromEnum(param.ParamID.osc1_uni_count)]);
         // Cut short, it is not read at all.
-        try std.testing.expect(!read_whole_state(&engine.param_state, bytes[0 .. bytes.len - 1]));
+        try std.testing.expect(!read_whole_state(&engine.param_state, bytes[0 .. bytes.len - 1], null));
     }
 }
 
@@ -1429,7 +1485,7 @@ test "a state from before the parametric EQ loads as Classic, the graphic EQ it 
         std.mem.writeInt(u16, bytes[8 + b * whole_entry_size ..][0..2], @intCast(@intFromEnum(param.ParamID.eq_band_0_gain) + b), .little);
         std.mem.writeInt(u64, bytes[8 + b * whole_entry_size + 2 ..][0..8], @bitCast(gain), .little);
     }
-    try std.testing.expect(read_whole_state(&engine.param_state, &bytes));
+    try std.testing.expect(read_whole_state(&engine.param_state, &bytes, null));
     var out_l: [128]f32 = undefined;
     var out_r: [128]f32 = undefined;
     // Nothing sounds: the EQ is where it is set at once.
@@ -1900,4 +1956,195 @@ test "a load tells the host its values changed, a refused one does not (clap-val
     try std.testing.expect(!state_load(&synth.plugin, &bad));
     try std.testing.expectEqual(@as(u32, 1), Host.rescans);
     synth.host_params = null;
+}
+
+/// `bytes` as a build before `version` would have written them: the
+/// preset part's version in its header and payload, its checksum anew.
+fn as_written_by(bytes: []u8, version: u16) void {
+    std.mem.writeInt(u16, bytes[4..6], version, .little);
+    std.mem.writeInt(u16, bytes[flatbuf.HEADER_SIZE..][0..2], version, .little);
+    const payload = bytes[flatbuf.HEADER_SIZE..][0..flatbuf.PAYLOAD_SIZE];
+    std.mem.writeInt(u32, bytes[12..16], std.hash.Crc32.hash(payload), .little);
+}
+
+test "a state from before the formant filter's vowel moved to the morph keeps its vowel; a state of now loads as it is (WP-513)" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    const ps = &synth.engine.?.param_state;
+    // A formant patch of then: resonance 0.5 and morph 0.4 played the vowel
+    // 0.56; a cutoff of 4.2 kHz, key tracking and an envelope that moved
+    // nothing; LFO 1 onto the resonance (it moved the vowel) and onto the
+    // cutoff.
+    ps.set_param(.filter_type, 3.0);
+    ps.set_param(.filter_resonance, 0.5);
+    ps.set_param(.filter_morph, 0.4);
+    ps.set_param(.filter_cutoff, 4200.0);
+    ps.set_param(.filter_keytrack, 0.7);
+    ps.set_param(.fenv_amount, 2.5);
+    const slot0 = param.MOD_MATRIX_BASE;
+    const slot1 = param.MOD_MATRIX_BASE + param.MOD_MATRIX_SLOT_STRIDE;
+    ps.set_param(@enumFromInt(slot0 + 1), 1.0);
+    ps.set_param(@enumFromInt(slot0 + 2), 0.8);
+    ps.set_param(@enumFromInt(slot1 + 1), 0.0);
+    ps.set_param(@enumFromInt(slot1 + 2), 2.0);
+    var out_ctx = MockOutputStream{};
+    const ostream = clap_ostream_t{ .ctx = @ptrCast(&out_ctx), .write = MockOutputStream.write_fn };
+    try std.testing.expect(state_save(&synth.plugin, &ostream));
+
+    for ([_]u16{ 3, flatbuf.SCHEMA_VERSION }) |version| {
+        var bytes = out_ctx.buffer;
+        as_written_by(bytes[0..out_ctx.pos], version);
+        const other = try create_test_synth();
+        defer destroy_test_synth(other);
+        var in_ctx = MockInputStream{ .data = bytes[0..out_ctx.pos] };
+        const istream = clap_istream_t{ .ctx = @ptrCast(&in_ctx), .read = MockInputStream.read_fn };
+        try std.testing.expect(state_load(&other.plugin, &istream));
+        const v = other.engine.?.param_state.read_snapshot().values;
+        const morph = v[@intFromEnum(param.ParamID.filter_morph)];
+        std.debug.print("\n[WP-513] a state of version {d}: morph {d:.3}, resonance {d:.3}, cutoff {d:.0} Hz, slots {d}->{d} x{d:.2}, {d}->{d} x{d:.2}", .{ version, morph, v[@intFromEnum(param.ParamID.filter_resonance)], v[@intFromEnum(param.ParamID.filter_cutoff)], v[slot0], v[slot0 + 1], v[slot0 + 2], v[slot1], v[slot1 + 1], v[slot1 + 2] });
+        // 3 as a number, not as FORMANT_SCHEMA: states of schema 3 exist.
+        if (version == 3) {
+            // The vowel of then is the morph of now, its formants as sung
+            // and where they stood (formant_filter.zig shows the filter is
+            // the same, coefficient for coefficient).
+            try std.testing.expectApproxEqAbs(@as(f64, 0.56), morph, 1e-6);
+            try std.testing.expectEqual(@as(f64, 0.0), v[@intFromEnum(param.ParamID.filter_resonance)]);
+            try std.testing.expectEqual(@as(f64, 1000.0), v[@intFromEnum(param.ParamID.filter_cutoff)]);
+            try std.testing.expectEqual(@as(f64, 0.0), v[@intFromEnum(param.ParamID.filter_keytrack)]);
+            try std.testing.expectEqual(@as(f64, 0.0), v[@intFromEnum(param.ParamID.fenv_amount)]);
+            try std.testing.expectEqual(@as(f64, 6.0), v[slot0 + 1]);
+            try std.testing.expectApproxEqAbs(@as(f64, 0.4), v[slot0 + 2], 1e-6);
+            try std.testing.expectEqual(@as(f64, 0.0), v[slot1 + 2]);
+        } else {
+            // Written now: nothing is brought over a second time.
+            try std.testing.expectApproxEqAbs(@as(f64, 0.4), morph, 1e-6);
+            try std.testing.expectApproxEqAbs(@as(f64, 0.5), v[@intFromEnum(param.ParamID.filter_resonance)], 1e-6);
+            try std.testing.expectEqual(@as(f64, 4200.0), v[@intFromEnum(param.ParamID.filter_cutoff)]);
+            try std.testing.expectEqual(@as(f64, 1.0), v[slot0 + 1]);
+            try std.testing.expectEqual(@as(f64, 2.0), v[slot1 + 2]);
+        }
+    }
+    std.debug.print("\n", .{});
+}
+
+test "a state from before the physical string's pluck color loads it at 0, the white burst it played; one of now keeps its color (WP-530)" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    const engine = synth.engine.?;
+    const color = @intFromEnum(param.ParamID.phys_excite_color);
+    // New sounds pluck at 1/k.
+    try std.testing.expectEqual(@as(f64, 1.0), param.ParamSnapshot.init_defaults().values[color]);
+    engine.param_state.set_param(.phys_excite_color, 0.6);
+    for (1..param.LAYER_COUNT) |layer| engine.layer_state(layer).set_param(.phys_excite_color, 0.3);
+    var out_ctx = MockOutputStream{};
+    const ostream = clap_ostream_t{ .ctx = @ptrCast(&out_ctx), .write = MockOutputStream.write_fn };
+    try std.testing.expect(state_save(&synth.plugin, &ostream));
+    const saved = out_ctx.buffer[0..out_ctx.pos];
+
+    // A state of now: every layer keeps its color.
+    {
+        const other = try create_test_synth();
+        defer destroy_test_synth(other);
+        var in_ctx = MockInputStream{ .data = saved };
+        const istream = clap_istream_t{ .ctx = @ptrCast(&in_ctx), .read = MockInputStream.read_fn };
+        try std.testing.expect(state_load(&other.plugin, &istream));
+        try std.testing.expectEqual(@as(f64, 0.6), other.engine.?.param_state.read_snapshot().values[color]);
+        for (1..param.LAYER_COUNT) |layer| try std.testing.expectEqual(@as(f64, 0.3), other.engine.?.layer_state(layer).read_snapshot().values[color]);
+    }
+    // The same state as a build before the color wrote it: its entry left
+    // out of the whole state of every layer. Each loads the white burst.
+    {
+        var old: [65536]u8 = undefined;
+        var len: usize = 0;
+        var at: usize = 0;
+        var removed: usize = 0;
+        while (at < saved.len) {
+            // A whole state (layer A's or behind a layer's magic): copy
+            // its header with one entry less and its entries without the
+            // color's.
+            if (saved.len - at >= 8 and std.mem.eql(u8, saved[at..][0..4], &whole_magic)) {
+                const count: usize = std.mem.readInt(u32, saved[at + 4 ..][0..4], .little);
+                @memcpy(old[len..][0..4], &whole_magic);
+                std.mem.writeInt(u32, old[len + 4 ..][0..4], @intCast(count - 1), .little);
+                len += 8;
+                for (0..count) |i| {
+                    const entry = saved[at + 8 + i * whole_entry_size ..][0..whole_entry_size];
+                    if (std.mem.readInt(u16, entry[0..2], .little) == color) {
+                        removed += 1;
+                        continue;
+                    }
+                    @memcpy(old[len..][0..whole_entry_size], entry);
+                    len += whole_entry_size;
+                }
+                at += 8 + count * whole_entry_size;
+            } else {
+                old[len] = saved[at];
+                len += 1;
+                at += 1;
+            }
+        }
+        try std.testing.expectEqual(@as(usize, param.LAYER_COUNT), removed);
+        const other = try create_test_synth();
+        defer destroy_test_synth(other);
+        other.engine.?.param_state.set_param(.phys_excite_color, 0.9);
+        var in_ctx = MockInputStream{ .data = old[0..len] };
+        const istream = clap_istream_t{ .ctx = @ptrCast(&in_ctx), .read = MockInputStream.read_fn };
+        try std.testing.expect(state_load(&other.plugin, &istream));
+        try std.testing.expectEqual(@as(f64, 0.0), other.engine.?.param_state.read_snapshot().values[color]);
+        for (1..param.LAYER_COUNT) |layer| try std.testing.expectEqual(@as(f64, 0.0), other.engine.?.layer_state(layer).read_snapshot().values[color]);
+        // What else it holds loads as before.
+        try std.testing.expectEqual(engine.param_state.read_snapshot().values[@intFromEnum(param.ParamID.filter_cutoff)], other.engine.?.param_state.read_snapshot().values[@intFromEnum(param.ParamID.filter_cutoff)]);
+    }
+    // A state from before the whole state (the preset part alone) and so
+    // without layers: white on every layer.
+    {
+        const other = try create_test_synth();
+        defer destroy_test_synth(other);
+        var in_ctx = MockInputStream{ .data = saved[0..flatbuf.SERIALIZED_SIZE] };
+        const istream = clap_istream_t{ .ctx = @ptrCast(&in_ctx), .read = MockInputStream.read_fn };
+        try std.testing.expect(state_load(&other.plugin, &istream));
+        for (0..param.LAYER_COUNT) |layer| try std.testing.expectEqual(@as(f64, 0.0), other.engine.?.layer_state(layer).read_snapshot().values[color]);
+    }
+}
+
+test "a parameter added later: a state of now gives a layer not used its default, a state from before gives every layer the value of then (WP-530)" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    var out_ctx = MockOutputStream{};
+    const ostream = clap_ostream_t{ .ctx = @ptrCast(&out_ctx), .write = MockOutputStream.write_fn };
+    try std.testing.expect(state_save(&synth.plugin, &ostream));
+    const color = @intFromEnum(param.ParamID.phys_excite_color);
+    const default_color = param.ParamSnapshot.init_defaults_of(1).values[color];
+    try std.testing.expect(default_color != 0.0);
+
+    // A state of now: layers B to D are 13 bytes each, the color not among
+    // them; it is their default, as layer A's.
+    const now = try create_test_synth();
+    defer destroy_test_synth(now);
+    try std.testing.expect(load_bytes(now, out_ctx.buffer[0..out_ctx.pos]));
+    for (0..param.LAYER_COUNT) |layer| {
+        try std.testing.expectEqual(default_color, now.engine.?.layer_state(layer).read_snapshot().values[color]);
+    }
+
+    // The same state as a build wrote it that had no color: its entry in
+    // layer A's whole state renamed to a number this build does not have.
+    var old: [STATE_SIZE]u8 = undefined;
+    @memcpy(old[0..out_ctx.pos], out_ctx.buffer[0..out_ctx.pos]);
+    const whole = old[flatbuf.SERIALIZED_SIZE..out_ctx.pos];
+    const count: usize = std.mem.readInt(u32, whole[4..8], .little);
+    var renamed: usize = 0;
+    for (0..count) |i| {
+        const entry = whole[8 + i * whole_entry_size ..][0..2];
+        if (std.mem.readInt(u16, entry, .little) == color) {
+            std.mem.writeInt(u16, entry, @intCast(param.PARAM_COUNT + 1), .little);
+            renamed += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 1), renamed);
+    const before = try create_test_synth();
+    defer destroy_test_synth(before);
+    try std.testing.expect(load_bytes(before, old[0..out_ctx.pos]));
+    for (0..param.LAYER_COUNT) |layer| {
+        try std.testing.expectEqual(@as(f64, 0.0), before.engine.?.layer_state(layer).read_snapshot().values[color]);
+    }
 }

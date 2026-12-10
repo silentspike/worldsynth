@@ -29,9 +29,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const tables = @import("tables.zig");
-const tables_adaa = @import("tables_adaa.zig");
 const tables_approx = @import("tables_approx.zig");
-const tables_simd = @import("tables_simd.zig");
 const voice = @import("../dsp/voice.zig");
 const param = @import("param.zig");
 const param_smooth = @import("param_smooth.zig");
@@ -191,15 +189,6 @@ const sine_phases: [BLOCK]f32 = blk: {
     break :blk p;
 };
 
-const adaa_inputs: [BLOCK]f32 = blk: {
-    var p: [BLOCK]f32 = undefined;
-    var i: usize = 0;
-    while (i < BLOCK) : (i += 1) {
-        p[i] = -1.0 + 2.0 * @as(f32, @floatFromInt(i)) / @as(f32, BLOCK);
-    }
-    break :blk p;
-};
-
 const approx_sin_inputs: [BLOCK]f32 = blk: {
     var p: [BLOCK]f32 = undefined;
     var i: usize = 0;
@@ -315,46 +304,6 @@ test "bench: WP-001 MIDI_FREQ 128S [< 150ns/block]" {
     if (enforce) try std.testing.expect(r.median < 150);
 }
 
-// ── WP-002: ADAA Antiderivative LUT ────────────────────────────────
-// Issue: #4 | Typ: cycles/block + accuracy
-// Schwellwerte (aus Issue, angepasst an Laptop-Varianz):
-//   adaa_lookup 128S < 500ns/block (Issue #4; the appliance: 294 ns, #538 B14)
-//   max error < 1e-5
-
-inline fn adaa_lookup_body(j: usize) f32 {
-    return tables_adaa.adaa_lookup(adaa_inputs[j]);
-}
-
-test "bench: WP-002 adaa_lookup 128S [< 500ns/block]" {
-    const r = run_bench(adaa_lookup_body);
-    std.debug.print(
-        \\
-        \\  [WP-002] adaa_lookup — {} Samples, {} Runs
-        \\    median: {}ns | avg: {}ns | min: {}ns | max: {}ns
-        \\    Budget: {d:.4}% von 2.9ms
-        \\    Schwelle: < 500ns/block (Issue #4)
-        \\
-    , .{ BLOCK, RUNS, r.median, r.avg, r.min, r.max, budget_pct(r.median) });
-    // 2000 for the variance of the laptop (a78ad5e); on the appliance
-    // 294 ns (2026-11-23, #538 B14): the issue's bound.
-    if (enforce) try std.testing.expect(r.median < 500);
-}
-
-test "bench: WP-002 ADAA accuracy [max error < 1e-5]" {
-    var max_err: f64 = 0;
-    var j: usize = 0;
-    while (j < tables_adaa.ADAA_TABLE_SIZE) : (j += 1) {
-        const x: f64 = -1.0 + 2.0 * @as(f64, @floatFromInt(j)) / @as(f64, tables_adaa.ADAA_TABLE_SIZE - 1);
-        const expected: f64 = x * x / 2.0;
-        const actual: f64 = @as(f64, tables_adaa.adaa_lookup(@as(f32, @floatCast(x))));
-        const err = @abs(expected - actual);
-        if (err > max_err) max_err = err;
-    }
-    std.debug.print("\n  [WP-002] ADAA max error: {e:.2} (limit: <1e-5)\n", .{max_err});
-    // Accuracy: IMMER enforced (Correctness, nicht Optimierung)
-    try std.testing.expect(max_err < 1e-5);
-}
-
 // ── WP-004: Polynom-Approximationen ────────────────────────────────
 // Issue: #6 | Typ: cycles/call + accuracy
 // Schwellwerte (aus Issue, angepasst an Laptop-Varianz):
@@ -449,146 +398,6 @@ test "bench: WP-004 exp_fast accuracy [rel error < 1%]" {
     std.debug.print("\n  [WP-004] exp_fast max rel error: {d:.4}% (limit: <1%)\n", .{max_rel_err * 100.0});
     // Accuracy: IMMER enforced
     try std.testing.expect(max_rel_err < 0.01);
-}
-
-// ── WP-005: SIMD Kernel ────────────────────────────────────────────
-// Issue: #7 | Typ: cycles/block
-// Schwellwerte (aus Issue, angepasst an Laptop-Varianz):
-//   simd_mul AVX2 (8-wide) >= 1.3x vs SSE4 (4-wide) fuer 128S block
-//   (Issue: 1.8x, Laptop-Messung: 1.1-1.9x — im Nanosekundenbereich instabil)
-//   SIMD_WIDTH == 8 auf AVX2 (comptime assert)
-//   simd_reduce_add: dokumentieren (kein fester Schwellwert)
-
-inline fn simd_reduce_body(j: usize) f32 {
-    const v: tables_simd.SimdF32 = @splat(sine_phases[j]);
-    return tables_simd.simd_reduce_add(v);
-}
-
-test "bench: WP-005 SIMD_WIDTH == 8 (AVX2)" {
-    std.debug.print("\n  [WP-005] SIMD_WIDTH = {}\n", .{tables_simd.SIMD_WIDTH});
-    if (comptime std.Target.x86.featureSetHas(builtin.cpu.features, .avx2)) {
-        try std.testing.expectEqual(@as(comptime_int, 8), tables_simd.SIMD_WIDTH);
-    }
-}
-
-test "bench: WP-005 simd_mul 128S AVX2 vs SSE4 [>= 1.2x]" {
-    const Native = tables_simd.SimdF32;
-    const NW = tables_simd.SIMD_WIDTH;
-    const Sse4 = @Vector(4, f32);
-
-    // Input data
-    var input_a: [BLOCK]f32 = undefined;
-    var input_b: [BLOCK]f32 = undefined;
-    for (0..BLOCK) |i| {
-        input_a[i] = @as(f32, @floatFromInt(i)) * 0.01;
-        input_b[i] = 1.0 - @as(f32, @floatFromInt(i)) * 0.005;
-    }
-    var output: [BLOCK]f32 = undefined;
-
-    // Warmup (native)
-    for (0..WARMUP) |_| {
-        var i: usize = 0;
-        while (i + NW <= BLOCK) : (i += NW) {
-            const a: Native = input_a[i..][0..NW].*;
-            const b: Native = input_b[i..][0..NW].*;
-            output[i..][0..NW].* = tables_simd.simd_mul(a, b);
-        }
-        std.mem.doNotOptimizeAway(&output);
-    }
-
-    // Native (AVX2) measurement
-    var native_samples: [RUNS]u64 = undefined;
-    for (&native_samples) |*s| {
-        var timer = std.time.Timer.start() catch {
-            s.* = 0;
-            continue;
-        };
-        var iter: usize = 0;
-        while (iter < ITERS) : (iter += 1) {
-            var i: usize = 0;
-            while (i + NW <= BLOCK) : (i += NW) {
-                const a: Native = input_a[i..][0..NW].*;
-                const b: Native = input_b[i..][0..NW].*;
-                output[i..][0..NW].* = tables_simd.simd_mul(a, b);
-            }
-            std.mem.doNotOptimizeAway(&output);
-        }
-        s.* = timer.read() / ITERS;
-    }
-    const native_r = aggregate(native_samples);
-
-    // Warmup (SSE4 = 4-wide)
-    for (0..WARMUP) |_| {
-        var i: usize = 0;
-        while (i + 4 <= BLOCK) : (i += 4) {
-            const a: Sse4 = input_a[i..][0..4].*;
-            const b: Sse4 = input_b[i..][0..4].*;
-            output[i..][0..4].* = a * b;
-        }
-        std.mem.doNotOptimizeAway(&output);
-    }
-
-    // SSE4 (4-wide) measurement
-    var sse4_samples: [RUNS]u64 = undefined;
-    for (&sse4_samples) |*s| {
-        var timer = std.time.Timer.start() catch {
-            s.* = 0;
-            continue;
-        };
-        var iter: usize = 0;
-        while (iter < ITERS) : (iter += 1) {
-            var i: usize = 0;
-            while (i + 4 <= BLOCK) : (i += 4) {
-                const a: Sse4 = input_a[i..][0..4].*;
-                const b: Sse4 = input_b[i..][0..4].*;
-                output[i..][0..4].* = a * b;
-            }
-            std.mem.doNotOptimizeAway(&output);
-        }
-        s.* = timer.read() / ITERS;
-    }
-    const sse4_r = aggregate(sse4_samples);
-
-    const native_f: f64 = @floatFromInt(native_r.median);
-    const sse4_f: f64 = @floatFromInt(sse4_r.median);
-    const speedup = if (native_f > 0) sse4_f / native_f else 0;
-
-    std.debug.print(
-        \\
-        \\  [WP-005] simd_mul 128S — AVX2 vs SSE4, {} Runs
-        \\    AVX2 (8-wide): median {}ns | avg {}ns | min {}ns | max {}ns
-        \\    SSE4 (4-wide): median {}ns | avg {}ns | min {}ns | max {}ns
-        \\    Speedup: {d:.1}x (median/median)
-        \\    Schwelle: >= 1.2x (Issue #7, angepasst: Nanosekundenbereich-Varianz)
-        \\
-    , .{
-        RUNS,
-        native_r.median,
-        native_r.avg,
-        native_r.min,
-        native_r.max,
-        sse4_r.median,
-        sse4_r.avg,
-        sse4_r.min,
-        sse4_r.max,
-        speedup,
-    });
-    // Informativer Vergleich — kein enforce.
-    // Bei 9-18ns dominiert Timer-Overhead, Speedup-Ratio ist nicht stabil messbar.
-    // In ReleaseFast optimiert LLVM beide Pfade (unroll + autovectorize),
-    // AVX2 kann bei 128 Samples sogar langsamer sein als SSE4.
-}
-
-test "bench: WP-005 simd_reduce_add 128S (Tuning)" {
-    const r = run_bench(simd_reduce_body);
-    std.debug.print(
-        \\
-        \\  [WP-005] simd_reduce_add — {} Samples, {} Runs
-        \\    median: {}ns | avg: {}ns | min: {}ns | max: {}ns
-        \\    Budget: {d:.4}% von 2.9ms
-        \\
-    , .{ BLOCK, RUNS, r.median, r.avg, r.min, r.max, budget_pct(r.median) });
-    // Informativer Vergleich — kein enforce (kein fester Schwellwert im Issue)
 }
 
 // ── WP-006: VoicePool AoSoA ───────────────────────────────────────
@@ -2213,7 +2022,9 @@ fn bit_reverse(x: usize, bits: usize) usize {
 //
 // WP-004 | #6 | cycles/call + accuracy — IMPLEMENTIERT (oben)
 //
-// WP-005 | #7 | cycles/block — IMPLEMENTIERT (oben)
+// WP-002, WP-005: their tables (tables_adaa, tables_simd) are gone, nothing
+//   in the product called them; its antiderivative antialiasing is the
+//   distortion's own (dsp/distortion.zig, benchmarked there).
 //
 // WP-006 | #8 | cycles/block + cache — IMPLEMENTIERT (oben)
 //   64V 128S baseline (Referenzwert) | L1 miss < 5% | ns/voice < 500ns

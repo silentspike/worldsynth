@@ -53,11 +53,12 @@
   });
   let shown = $derived(format(value));
 
-  function set(next: number): void {
-    if (!Number.isFinite(next)) return;
+  function set(next: number): boolean {
+    if (!Number.isFinite(next)) return false;
     const held = Math.min(max, Math.max(min, Math.round(next)));
     // A drag reports every move of the mouse: only a new value is sent.
     if (held !== paramStore.stored(paramId, initial)) paramStore.send(paramId, held);
+    return true;
   }
 
   // Test harness: set the value directly.
@@ -66,7 +67,8 @@
     const node = el;
     const handler = (e: Event) => {
       const asked = (e as CustomEvent<number>).detail;
-      if (typeof asked === 'number') set(asked);
+      if (typeof asked !== 'number') return;
+      if (set(asked)) e.preventDefault(); // taken
     };
     node.addEventListener('testsetvalue', handler);
     return () => node.removeEventListener('testsetvalue', handler);
@@ -138,6 +140,7 @@
   role="spinbutton"
   tabindex="0"
   aria-label={label}
+  data-step={1}
   aria-valuemin={min}
   aria-valuemax={max}
   aria-valuenow={value}
@@ -157,6 +160,7 @@
   {#if editing}
     <input
       class="field-input"
+      data-testid="{testid}-typed"
       type="text"
       aria-label="{label}, typed"
       bind:value={typed}

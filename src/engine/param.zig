@@ -124,6 +124,15 @@ pub const ParamID = enum(u16) {
     fx_phaser_feedback = 154, // -1 to 1: above zero the peaks sharpen, below zero the notches narrow
     // FX: Formant (a vowel over the sound, five formants). At a mix of zero
     // it is out of the signal.
+    // FX: Vocoder (WP-451). At a mix of zero it is out of the signal; the
+    // modulator is the engine's audio input.
+    fx_vocoder_bands = 78, // 8 to 40 (Classic)
+    fx_vocoder_mix = 79, // 0 to 1
+    fx_vocoder_mode = 297, // 0 Classic (filter bank), 1 Clear (linear prediction)
+    fx_vocoder_formant = 298, // -12 to +12 semitones
+    fx_vocoder_response = 299, // 1 to 200 ms (Classic)
+    fx_vocoder_sibilance = 370, // 0 to 1 (300.. is the LFO's steps, raw; 352.. the sample engine)
+    fx_vocoder_flatten = 371, // 0 to 1
     fx_formant_vowel = 80, // 0 to 1: A, E at 0.25, I at 0.5, O at 0.75, U
     fx_formant_mix = 81, // 0 to 1: how far the formants stand out; in full 24 dB
     fx_formant_voice = 213, // -1 to 1: bass, tenor at 0, countertenor, alto, soprano
@@ -292,10 +301,11 @@ pub const ParamID = enum(u16) {
     // Mod recorder: 1 = every key struck starts the gesture again.
     rec_trigger = 128,
     // The order of the effects of the stereo master, as one number: the
-    // orders of the seven effects (engine.FxKind) counted as a dictionary
-    // would list them, 0 to 5039 (engine.FX_ORDERS). 0 is distortion,
-    // formant, phaser, chorus, delay, reverb, stereo width: the order they
-    // had while it was fixed.
+    // orders of the eight effects (engine.FxKind) counted as a dictionary
+    // would list them, 0 to 40319 (engine.FX_ORDERS). 0 is vocoder,
+    // distortion, formant, phaser, chorus, delay, reverb, stereo width. The
+    // vocoder (WP-451) has the smallest number: 0 to 5039 are the orders of
+    // the seven written before it, with the vocoder first.
     fx_order = 264,
     // The layer (WP-499; every layer has these, under its own number): on or
     // off (a layer switched off takes no new notes and lets what it plays
@@ -461,6 +471,12 @@ pub const ParamID = enum(u16) {
     tuning_root = 372,
     tuning_ref_note = 373,
     tuning_ref_hz = 374,
+    // The color of the physical string's pluck (WP-530, physical.zig
+    // `excite_color`): 0 a white burst (a plectrum, every build before),
+    // 1 a burst of 1/k (a finger), steplessly between. A state or preset
+    // without it was made with the white burst and loads it at 0
+    // (ADDED_LATER).
+    phys_excite_color = 379,
     // The audio input played by a layer (#535, engine/input_pitch.zig):
     // on, the layer plays one note that follows the pitch found in the
     // input; it sounds from the gate on (dBFS of the input's level).
@@ -580,6 +596,62 @@ pub const Spec = struct {
     unread: bool = false,
 };
 
+/// What each parameter takes, by its number: the named ones their spec's
+/// range. The others are held within theirs where they are read, all but the
+/// amount of a route in the modulation matrix: the furthest a control takes
+/// it is 12 (the pitch, two octaves).
+const RANGES: [PARAM_COUNT][2]f64 = blk: {
+    @setEvalBranchQuota(400_000);
+    const most: f64 = std.math.floatMax(f32);
+    var ranges = [_][2]f64{.{ -most, most }} ** PARAM_COUNT;
+    for (0..MOD_MATRIX_SLOT_COUNT) |slot| ranges[MOD_MATRIX_BASE + slot * MOD_MATRIX_SLOT_STRIDE + 2] = .{ -12.0, 12.0 };
+    for (@typeInfo(ParamID).@"enum".fields) |field| {
+        const s = spec(@enumFromInt(field.value));
+        ranges[field.value] = .{ s.min, s.max };
+    }
+    break :blk ranges;
+};
+
+/// Whether the numbers of a parameter name one thing out of a list (an
+/// engine, a filter type, an output) and do not count or measure one. The
+/// number next to a name is another thing, not nearly the same. A switch
+/// is none: it is on from one half up, whatever the number.
+pub fn is_choice(id: ParamID) bool {
+    const s = spec(id);
+    return switch (id) {
+        // Whole, and yet more or less of something.
+        .osc1_octave, .osc2_octave, .osc3_octave, .sub_octave => false,
+        .osc1_uni_count, .osc2_uni_count, .osc3_uni_count => false,
+        .chord_interval_1, .chord_interval_2, .chord_interval_3, .chord_interval_4, .chord_interval_5 => false,
+        .layer_key_low, .layer_key_high, .layer_vel_low, .layer_vel_high => false,
+        .osc1_smp_root, .osc2_smp_root, .osc3_smp_root, .tuning_root, .tuning_ref_note => false,
+        .lfo_step_count, .fx_vocoder_bands, .wt_user_keys, .rec_beats, .pitch_bend_range, .mpe_bend_range => false,
+        // Kept as 0 to 1.
+        .arp_mode, .arp_rate => true,
+        else => s.whole and s.max - s.min > 1.0,
+    };
+}
+
+const CHOICES: [PARAM_COUNT]bool = blk: {
+    @setEvalBranchQuota(400_000);
+    var choices = [_]bool{false} ** PARAM_COUNT;
+    for (@typeInfo(ParamID).@"enum".fields) |field| choices[field.value] = is_choice(@enumFromInt(field.value));
+    break :blk choices;
+};
+
+/// A value from outside (the window, a host, OSC, a lock of the sequencer)
+/// as parameter `id` takes it: held within its range, and null for what is
+/// no number and for a choice there is not (is_choice); the parameter then
+/// keeps what it has. Every way into the parameters goes
+/// through here. A detune that was not a number stayed in the phase of the
+/// oscillator after the parameter was back at its default, and an infinite
+/// one was read behind the end of a table.
+pub fn within_range(id: usize, value: f64) ?f64 {
+    if (std.math.isNan(value)) return null;
+    if (CHOICES[id] and (value < RANGES[id][0] or value > RANGES[id][1])) return null;
+    return @max(RANGES[id][0], @min(RANGES[id][1], value));
+}
+
 /// The spec of a parameter. Every named parameter has one: the compiler
 /// refuses a parameter without (no `else`).
 pub fn spec(id: ParamID) Spec {
@@ -627,7 +699,7 @@ pub fn spec(id: ParamID) Spec {
         .filter2_drive => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
         .filter_keytrack => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
         .filter_routing => .{ .min = 0.0, .max = 2.0, .default = 0.0, .whole = true },
-        .lfo_waveform => .{ .min = 0.0, .max = 6.0, .default = 0.0, .whole = true },
+        .lfo_waveform => .{ .min = 0.0, .max = 7.0, .default = 0.0, .whole = true },
         .lfo_rate => .{ .min = 0.01, .max = 20.0, .default = 1.0, .unit = "Hz" },
         .lfo_depth => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
         .lfo_sync => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
@@ -657,6 +729,13 @@ pub fn spec(id: ParamID) Spec {
         .fx_phaser_stages => .{ .min = 2.0, .max = 12.0, .default = 4.0 },
         .fx_formant_vowel => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
         .fx_formant_mix => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
+        .fx_vocoder_bands => .{ .min = 8.0, .max = 40.0, .default = 20.0, .whole = true },
+        .fx_vocoder_mix => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
+        .fx_vocoder_mode => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
+        .fx_vocoder_formant => .{ .min = -12.0, .max = 12.0, .default = 0.0, .unit = "st" },
+        .fx_vocoder_response => .{ .min = 1.0, .max = 200.0, .default = 10.0, .unit = "ms" },
+        .fx_vocoder_sibilance => .{ .min = 0.0, .max = 1.0, .default = 0.5 },
+        .fx_vocoder_flatten => .{ .min = 0.0, .max = 1.0, .default = 1.0 },
         .fx_distortion_mode => .{ .min = 0.0, .max = 7.0, .default = 0.0, .whole = true },
         .fx_reverb_type => .{ .min = 0.0, .max = 5.0, .default = 0.0, .whole = true },
         .fx_delay_time_r => .{ .min = 1.0, .max = 2700.0, .default = 375.0, .unit = "ms" },
@@ -724,9 +803,10 @@ pub fn spec(id: ParamID) Spec {
         .eq_low_shelf => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
         .eq_high_shelf => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
         .eq_design => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
+        .phys_excite_color => .{ .min = 0.0, .max = 1.0, .default = 1.0 },
         .rec_beats => .{ .min = 0.0, .max = 600.0, .default = 0.0, .whole = true },
         .rec_trigger => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
-        .lfo2_waveform => .{ .min = 0.0, .max = 6.0, .default = 0.0, .whole = true },
+        .lfo2_waveform => .{ .min = 0.0, .max = 7.0, .default = 0.0, .whole = true },
         .lfo2_rate => .{ .min = 0.01, .max = 20.0, .default = 1.0, .unit = "Hz" },
         .lfo2_depth => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
         .lfo2_sync => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
@@ -835,7 +915,7 @@ pub fn spec(id: ParamID) Spec {
         .chord_interval_3 => .{ .min = -24.0, .max = 24.0, .default = 0.0, .whole = true, .unit = "st" },
         .chord_interval_4 => .{ .min = -24.0, .max = 24.0, .default = 0.0, .whole = true, .unit = "st" },
         .chord_interval_5 => .{ .min = -24.0, .max = 24.0, .default = 0.0, .whole = true, .unit = "st" },
-        .fx_order => .{ .min = 0.0, .max = 5039.0, .default = 0.0, .whole = true },
+        .fx_order => .{ .min = 0.0, .max = 40319.0, .default = 0.0, .whole = true },
         .layer_on => .{ .min = 0.0, .max = 1.0, .default = 1.0, .whole = true },
         .layer_level => .{ .min = 0.0, .max = 2.0, .default = 1.0 },
         .layer_key_low => .{ .min = 0.0, .max = 127.0, .default = 0.0, .whole = true },
@@ -994,6 +1074,26 @@ pub const MOD_REC_KNOTS: usize = 66;
 pub const WT_USER_BASE: usize = 700;
 pub const WT_USER_KEYS: usize = 4;
 pub const WT_USER_HARMONICS: usize = 32;
+/// The genome of the genetic oscillator (engine/genome.zig): 32
+/// partials (-1 to 1, a signed sine series as WT_USER's), then the control
+/// genes tilt, odd_even (-1 to 1), formant, peak (0 to 1) and motion (-1 to
+/// 1), at GENOME_BASE to GENOME_BASE + GENOME_COUNT - 1.
+pub const GENOME_BASE: usize = 830;
+pub const GENOME_PARTIALS: usize = 32;
+pub const GENOME_COUNT: usize = GENOME_PARTIALS + 5;
+
+/// A parameter added later whose default is not what a sound from before
+/// it played. A state or preset that does not hold it loads it at
+/// `value`, the sound of then: in a plugin state a whole state without its
+/// entry, a state without a whole state, a layer a build without layers
+/// left out (clap_state.zig); a preset file that names it in none of its
+/// layers (presets/format.zig). One of now holds every parameter.
+pub const AddedLater = struct { id: ParamID, value: f64 };
+pub const ADDED_LATER = [_]AddedLater{
+    // WP-530: the physical string's burst was white; new sounds pluck it
+    // at 1/k, the default 1.
+    .{ .id = .phys_excite_color, .value = 0.0 },
+};
 
 /// Parameters without a name in `ParamID` that are part of what the UI
 /// shows, as { first index, count }. They belong to the complete state the
@@ -1004,6 +1104,7 @@ pub const RAW_STATE_RANGES = [_][2]u16{
     .{ LFO_DRAW_BASE, LFO_DRAW_COUNT },
     .{ WT_USER_BASE, WT_USER_KEYS * WT_USER_HARMONICS },
     .{ MOD_REC_BASE, 3 * MOD_REC_KNOTS },
+    .{ GENOME_BASE, GENOME_COUNT },
 };
 
 // Canonical raw osc_engine values.
@@ -1046,6 +1147,12 @@ pub const ParamSnapshot = struct {
         // The user wavetable: key 0 a sine, key 1 a saw of eight harmonics.
         snap.values[WT_USER_BASE] = 1.0;
         for (0..8) |n| snap.values[WT_USER_BASE + WT_USER_HARMONICS + n] = 1.0 / @as(f64, @floatFromInt(n + 1));
+        // The genome: every partial at 1/n, slightly hollow, a hump
+        // of +9 dB near the sixth partial; no tilt, no motion.
+        for (0..GENOME_PARTIALS) |n| snap.values[GENOME_BASE + n] = 1.0 / @as(f64, @floatFromInt(n + 1));
+        snap.values[GENOME_BASE + GENOME_PARTIALS + 1] = -0.3;
+        snap.values[GENOME_BASE + GENOME_PARTIALS + 2] = 0.5;
+        snap.values[GENOME_BASE + GENOME_PARTIALS + 3] = 0.5;
         return snap;
     }
 };
@@ -1100,6 +1207,7 @@ pub const ParamState = struct {
     /// Picks a free slot (not latest, not reading), brings it up to latest where it is behind,
     /// applies change, publishes with .release.
     pub fn set_param(self: *ParamState, id: ParamID, value: f64) void {
+        const held = within_range(@intFromEnum(id), value) orelse return;
         self.mutex.lock();
         defer self.mutex.unlock();
 
@@ -1114,7 +1222,7 @@ pub const ParamState = struct {
         const dst = free_slot(src, rdr);
 
         self.catch_up(dst, src);
-        self.snapshots[dst].values[@intFromEnum(id)] = value;
+        self.snapshots[dst].values[@intFromEnum(id)] = held;
         self.mark_written(dst, @intFromEnum(id));
         self.wrote(@intFromEnum(id));
         self.snapshots[dst].version = self.snapshots[src].version + 1;
@@ -1158,7 +1266,7 @@ pub const ParamState = struct {
 
         self.catch_up(dst, src);
         for (ids, values) |id, val| {
-            self.snapshots[dst].values[@intFromEnum(id)] = val;
+            self.snapshots[dst].values[@intFromEnum(id)] = within_range(@intFromEnum(id), val) orelse continue;
             self.mark_written(dst, @intFromEnum(id));
             self.wrote(@intFromEnum(id));
         }
@@ -1189,6 +1297,7 @@ pub const ParamState = struct {
             var bits = word;
             while (bits != 0) : (bits &= bits - 1) {
                 const id = w * 64 + @ctz(bits);
+                // (Held within the range where they came in: set_param_rt_of.)
                 self.snapshots[dst].values[id] = values[id];
             }
         }
@@ -1209,7 +1318,7 @@ pub const ParamState = struct {
 
         self.catch_up(dst, src);
         for (ids, values) |id, val| {
-            self.snapshots[dst].values[id] = val;
+            self.snapshots[dst].values[id] = within_range(id, val) orelse continue;
             self.mark_written(dst, id);
         }
         const version = self.snapshots[src].version + 1;
@@ -1220,7 +1329,8 @@ pub const ParamState = struct {
 
     /// Every value of `from`'s latest snapshot, in one version: a reader sees
     /// the values before or after, never some of each (loading a state,
-    /// #537). Not for the audio thread.
+    /// #537). Not for the audio thread. Copied as they are: `from` took each
+    /// through `set_param`, which holds it within its range.
     pub fn replace_with(self: *ParamState, from: *ParamState) void {
         var taken: ParamSnapshot = undefined;
         from.copy_latest(&taken);
@@ -1375,7 +1485,7 @@ test "a second reader copies under the lock and never opens the audio thread's s
             while (readers.load(.acquire) < 2) std.Thread.yield() catch {};
             var i: u32 = 0;
             while (i < WRITES or audio_reads.load(.monotonic) < READS) : (i +%= 1) {
-                const v: f64 = @floatFromInt(i % 1000 + 1);
+                const v: f64 = @floatFromInt(i % 900 + 2); // both within their ranges
                 st.set_param_batch(&ids, &.{ v * 10.0, v / 1000.0 });
                 _ = written.fetchAdd(1, .release);
             }
@@ -1434,8 +1544,10 @@ test "every parameter has a spec: its default within its range, whole values who
     }
     // 232, the 24 of #541 (filter and mod envelope, velocity, voices, glide, MPE), the 28 of the MSEGs and the 8 of the sequencer (#540).
     // 292 + the 18 of the sample engine (#530) + the 3 of the tuning (#535) + the 2 of the input's pitch (#535).
-    // 315 + the 18 of the parametric master EQ (#483: frequency, Q and shape of its six bands) + its design (680).
-    try std.testing.expectEqual(@as(usize, 334), count);
+    // 315 + the 18 of the parametric master EQ (WP-483: frequency, Q and shape of its eight bands) + its design (680).
+    // + the physical string's pluck color (WP-530).
+    // + the 7 of the vocoder (WP-451).
+    try std.testing.expectEqual(@as(usize, 342), count);
 }
 
 test "a new sound is every parameter at its spec's default, in every layer (#539 A20)" {
@@ -1594,24 +1706,24 @@ test "multi-thread: writer + reader, no torn reads" {
 
     var writer_done = std.atomic.Value(bool).init(false);
 
-    // Writer thread: alternates filter_cutoff between 0.0 and 10000.0
+    // Writer thread: alternates filter_cutoff between 20.0 and 10000.0
     const writer = try std.Thread.spawn(.{}, struct {
         fn run(s: *ParamState, done: *std.atomic.Value(bool)) void {
             for (0..10_000) |i| {
-                const val: f64 = if (i % 2 == 0) 0.0 else 10000.0;
+                const val: f64 = if (i % 2 == 0) 20.0 else 10000.0;
                 s.set_param(.filter_cutoff, val);
             }
             done.store(true, .release);
         }
     }.run, .{ &state, &writer_done });
 
-    // Reader (main thread): check cutoff is always 0.0, 10000.0, or default 1000.0
+    // Reader (main thread): check cutoff is always 20.0, 10000.0, or default 1000.0
     var torn_read = false;
     var reads: usize = 0;
     while (!writer_done.load(.acquire) or reads < 1000) : (reads += 1) {
         const snap = state.read_snapshot();
         const cutoff = snap.values[@intFromEnum(ParamID.filter_cutoff)];
-        if (cutoff != 0.0 and cutoff != 10000.0 and cutoff != 1000.0) {
+        if (cutoff != 20.0 and cutoff != 10000.0 and cutoff != 1000.0) {
             torn_read = true;
             break;
         }
@@ -1663,7 +1775,7 @@ test "multi-thread: 1M stress test, slot isolation (AC-8)" {
     const writer = try std.Thread.spawn(.{}, struct {
         fn run(s: *ParamState, done: *std.atomic.Value(bool)) void {
             for (0..STRESS_ITERS) |i| {
-                const val: f64 = if (i % 2 == 0) 0.0 else 10000.0;
+                const val: f64 = if (i % 2 == 0) 20.0 else 10000.0;
                 s.set_param(.filter_cutoff, val);
             }
             done.store(true, .release);
@@ -1678,7 +1790,7 @@ test "multi-thread: 1M stress test, slot isolation (AC-8)" {
     while (!writer_done.load(.acquire) or reads < 100_000) : (reads += 1) {
         const snap = state.read_snapshot();
         const cutoff = snap.values[@intFromEnum(ParamID.filter_cutoff)];
-        if (cutoff != 0.0 and cutoff != 10000.0 and cutoff != 1000.0) {
+        if (cutoff != 20.0 and cutoff != 10000.0 and cutoff != 1000.0) {
             torn_read = true;
             break;
         }
@@ -1781,7 +1893,8 @@ test "set_param_batch: 56 ids atomic (full scene batch size)" {
     }
     inline for (discrete_ids, 0..) |id, i| {
         ids[29 + i] = id;
-        vals[29 + i] = @as(f64, @floatFromInt(i));
+        // Within their ranges: the choices go round, the counts are held.
+        vals[29 + i] = within_range(@intFromEnum(id), @mod(@as(f64, @floatFromInt(i)), spec(id).max + 1.0)).?;
     }
 
     const before = state.read_snapshot().version;
@@ -1794,7 +1907,7 @@ test "set_param_batch: 56 ids atomic (full scene batch size)" {
     try std.testing.expectEqual(@as(f64, 0.0), snap.values[@intFromEnum(ParamID.osc1_detune)]);
     try std.testing.expectEqual(@as(f64, 0.28), snap.values[@intFromEnum(ParamID.osc3_uni_blend)]);
     try std.testing.expectEqual(@as(f64, 0.0), snap.values[@intFromEnum(ParamID.osc1_engine)]);
-    try std.testing.expectEqual(@as(f64, 26.0), snap.values[@intFromEnum(ParamID.osc3_warp2_mode)]);
+    try std.testing.expectEqual(@as(f64, 6.0), snap.values[@intFromEnum(ParamID.osc3_warp2_mode)]);
 }
 
 test "batch multi-thread stress: writer + reader, no torn reads" {
@@ -1808,7 +1921,7 @@ test "batch multi-thread stress: writer + reader, no torn reads" {
         fn run(s: *ParamState, done: *std.atomic.Value(bool)) void {
             const ids = [_]ParamID{ .filter_cutoff, .filter_resonance };
             for (0..10_000) |i| {
-                const vals: [2]f64 = if (i % 2 == 0) .{ 0.0, 0.0 } else .{ 10000.0, 0.99 };
+                const vals: [2]f64 = if (i % 2 == 0) .{ 20.0, 0.0 } else .{ 10000.0, 0.99 };
                 s.set_param_batch(&ids, &vals);
             }
             done.store(true, .release);
@@ -1822,11 +1935,11 @@ test "batch multi-thread stress: writer + reader, no torn reads" {
         const snap = state.read_snapshot();
         const c = snap.values[@intFromEnum(ParamID.filter_cutoff)];
         const r = snap.values[@intFromEnum(ParamID.filter_resonance)];
-        // Valid pairs: init defaults, (0,0), (10000, 0.99)
+        // Valid pairs: init defaults, (20, 0), (10000, 0.99)
         const init_pair = (c == 1000.0 and r == 0.0);
-        const zero_pair = (c == 0.0 and r == 0.0);
+        const low_pair = (c == 20.0 and r == 0.0);
         const max_pair = (c == 10000.0 and r == 0.99);
-        if (!init_pair and !zero_pair and !max_pair) {
+        if (!init_pair and !low_pair and !max_pair) {
             torn = true;
             break;
         }
@@ -1871,6 +1984,14 @@ test "reset_to_defaults keeps working across repeated swaps" {
     }
 }
 
+/// A value within the range of parameter `id`, another for every `n`.
+fn another_value(id: usize, n: usize) f64 {
+    const low = @max(RANGES[id][0], -1000.0);
+    const high = @min(RANGES[id][1], 1000.0);
+    const along = @as(f64, @floatFromInt(n)) * 0.6180339887498949;
+    return low + (high - low) * (along - @floor(along));
+}
+
 test "every writer leaves the slot it publishes equal to all values written so far, though it brings up only what that slot is behind in (#537)" {
     var state: ParamState = undefined;
     state.init();
@@ -1886,20 +2007,20 @@ test "every writer leaves the slot it publishes equal to all values written so f
     var named: [12]ParamID = undefined;
     var values: [12]f64 = undefined;
     for (0..6000) |round| {
-        const base: f64 = @floatFromInt(round * 16 + 1);
+        const base = round * 1024;
         // Reads now and then, so the free slot is now one, now another.
         if (rnd.boolean()) _ = state.read_snapshot();
         switch (rnd.uintLessThan(u8, 7)) {
             0 => {
                 const id = rnd.uintLessThan(u16, PARAM_COUNT);
-                state.set_param(@enumFromInt(id), base);
-                model[id] = base;
+                model[id] = another_value(id, base);
+                state.set_param(@enumFromInt(id), model[id]);
             },
             1 => {
                 const n = 1 + rnd.uintLessThan(usize, ids.len);
                 for (0..n) |k| {
                     named[k] = @enumFromInt(rnd.uintLessThan(u16, PARAM_COUNT));
-                    values[k] = base + @as(f64, @floatFromInt(k));
+                    values[k] = another_value(@intFromEnum(named[k]), base + k);
                     model[@intFromEnum(named[k])] = values[k];
                 }
                 state.set_param_batch(named[0..n], values[0..n]);
@@ -1908,7 +2029,7 @@ test "every writer leaves the slot it publishes equal to all values written so f
                 const n = 1 + rnd.uintLessThan(usize, ids.len);
                 for (0..n) |k| {
                     ids[k] = rnd.uintLessThan(u16, PARAM_COUNT);
-                    values[k] = base + @as(f64, @floatFromInt(k));
+                    values[k] = another_value(ids[k], base + k);
                     model[ids[k]] = values[k];
                 }
                 try std.testing.expect(state.try_set_param_batch(ids[0..n], values[0..n]) != null);
@@ -1921,7 +2042,7 @@ test "every writer leaves the slot it publishes equal to all values written so f
                     const id = rnd.uintLessThan(usize, PARAM_COUNT);
                     mask[id / 64] |= @as(u64, 1) << @intCast(id % 64);
                 }
-                for (&mask_values, 0..) |*v, id| v.* = base + @as(f64, @floatFromInt(id));
+                for (&mask_values, 0..) |*v, id| v.* = another_value(id, base + id);
                 for (mask, 0..) |word, w| {
                     for (0..64) |b| {
                         if (word & (@as(u64, 1) << @intCast(b)) != 0) model[w * 64 + b] = mask_values[w * 64 + b];
@@ -1934,9 +2055,11 @@ test "every writer leaves the slot it publishes equal to all values written so f
                 model = defaults;
             },
             5 => if (rnd.uintLessThan(u8, 8) == 0) {
-                for (0..PARAM_COUNT) |id| from.set_param(@enumFromInt(@as(u16, @intCast(id))), base + 0.5);
+                for (&model, 0..) |*v, id| {
+                    v.* = another_value(id, base + id);
+                    from.set_param(@enumFromInt(@as(u16, @intCast(id))), v.*);
+                }
                 state.replace_with(&from);
-                model = [_]f64{base + 0.5} ** PARAM_COUNT;
             },
             else => {},
         }
@@ -1974,4 +2097,43 @@ test "the number of a parameter of a layer, and what has no number (WP-499)" {
         for (a.values, b.values) |x, y| differing += @intFromBool(x != y);
         try std.testing.expectEqual(@as(usize, 1), differing);
     }
+}
+
+test "a value from outside: every way in holds it within the parameter's range, and what is no number or no choice changes nothing" {
+    var state: ParamState = undefined;
+    state.init();
+    for (std.enums.values(ParamID)) |id| {
+        const s = spec(id);
+        const at: u16 = @intFromEnum(id);
+        const before = s.min + (s.max - s.min) * 0.5;
+        for ([_]f64{ std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64), s.max + 1e9, s.min - 1e9, s.min, s.max }) |value| {
+            const none = std.math.isNan(value) or (is_choice(id) and (value < s.min or value > s.max));
+            const want = if (none) before else std.math.clamp(value, s.min, s.max);
+            state.set_param(id, before);
+            state.set_param(id, value);
+            try std.testing.expectEqual(want, state.latest_value(at));
+            state.set_param_batch(&.{id}, &.{before});
+            state.set_param_batch(&.{id}, &.{value});
+            try std.testing.expectEqual(want, state.latest_value(at));
+            state.set_param(id, before);
+            _ = state.try_set_param_batch(&.{at}, &.{value}) orelse return error.Held;
+            try std.testing.expectEqual(want, state.latest_value(at));
+        }
+    }
+    // The two kinds told apart, at one of each.
+    state.set_param(.layer_output, 3.0);
+    state.set_param(.layer_output, 99.0);
+    try std.testing.expectEqual(@as(f64, 3.0), state.latest_value(@intFromEnum(ParamID.layer_output)));
+    state.set_param(.osc1_uni_count, 99.0);
+    try std.testing.expectEqual(@as(f64, 16.0), state.latest_value(@intFromEnum(ParamID.osc1_uni_count)));
+    state.set_param(.layer_on, 0.0);
+    state.set_param(.layer_on, 127.0);
+    try std.testing.expectEqual(@as(f64, 1.0), state.latest_value(@intFromEnum(ParamID.layer_on)));
+    // Without a name: nothing that is no number, the amount of a route as far as a control takes it.
+    const amount: ParamID = @enumFromInt(MOD_MATRIX_BASE + 2);
+    state.set_param(amount, std.math.inf(f64));
+    try std.testing.expectEqual(@as(f64, 12.0), state.latest_value(MOD_MATRIX_BASE + 2));
+    state.set_param(@enumFromInt(LFO_STEP_BASE), 0.25);
+    state.set_param(@enumFromInt(LFO_STEP_BASE), std.math.nan(f64));
+    try std.testing.expectEqual(@as(f64, 0.25), state.latest_value(LFO_STEP_BASE));
 }

@@ -142,9 +142,12 @@ pub const PluginWindow = struct {
         if (self.presets == null) self.presets = clap_presets.openLibrary(synth);
         self.app.presets = self.presets;
         // The load: the block's frames and the longest block, as the
-        // standalone gives them (#524; the CPU figure read "unknown").
+        // standalone gives them (the CPU figure read "unknown"). A
+        // host's block is all the plugin sees of the period, so its own
+        // time is both the load and the rendering.
         self.app.block_frames = &feed.frames;
         self.app.block_max_ns = &feed.max_ns;
+        self.app.render_ns = &feed.cb_last_ns;
         if (engine) |e| {
             wire_engine(&self.app, e);
         } else {
@@ -377,16 +380,19 @@ fn loadSampleFile(ctx: *anyopaque, layer: usize, osc: usize, path: ?[]const u8) 
 /// the host plays the notes (they are not stamped by the window's time).
 const STANDALONE_ONLY = [_][]const u8{ "set_inject_midi_at_ns", "set_inject_midi_plan" };
 
-/// The fields of the standalone's server the plugin's window does without
-/// or sets in `serve`: its own token and rate (serve), the input through
-/// the host's ports (audio_in), no device to fail (device_xruns), the MIDI
-/// map in the state (midi_map_path), its own build (binary_written), the
-/// presets (#202), the times of the audio callback the host
-/// owns (block_frames, block_max_ns; their own matter), the
-/// standalone's origins and period.
+/// The fields of the standalone's server the plugin's window does without:
+/// the origins of the standalone's own sockets, the period of its card and
+/// what sets it (the host's buffer is the host's), the input through the host's ports (audio_in), no device to fail
+/// (device_xruns), the MIDI map in the state (midi_map_path), its own build
+/// (binary_written), and the MIDI clock: the host's transport is it (clock).
 const STANDALONE_ONLY_FIELDS = [_][]const u8{
-    "token",        "allowed_origins", "sample_rate", "audio_period_frames", "presets",      "midi_map_path",
-    "block_frames", "block_max_ns",    "audio_in",    "binary_written",      "device_xruns",
+    "allowed_origins", "audio_period_frames", "period_control", "midi_map_path", "audio_in", "binary_written", "device_xruns", "clock",
+};
+
+/// The fields `serve` sets, not `wire_engine`: this window's token, rate and
+/// presets, and the block's frames and times out of the plugin's own feed.
+const SERVE_FIELDS = [_][]const u8{
+    "token", "sample_rate", "presets", "block_frames", "block_max_ns", "render_ns",
 };
 
 fn ignoreMidi(_: *const [3]u8) void {}
@@ -635,10 +641,12 @@ test "the plugin window's server is given every setter the standalone's is, but 
         var exempt = false;
         for (STANDALONE_ONLY_FIELDS) |only| exempt = exempt or std.mem.eql(u8, only, name);
         if (exempt) continue;
+        var in_serve = false;
+        for (SERVE_FIELDS) |own| in_serve = in_serve or std.mem.eql(u8, own, name);
         var assign_buf: [64]u8 = undefined;
-        const assign = try std.fmt.bufPrint(&assign_buf, "app.{s} = ", .{name});
-        if (std.mem.indexOf(u8, body, assign) == null) {
-            std.debug.print("\n  the standalone's server gets the field {s}, the plugin's window does not (plugin_window.zig wire_engine)\n", .{name});
+        const assign = try std.fmt.bufPrint(&assign_buf, "{s}app.{s} = ", .{ if (in_serve) "self." else "", name });
+        if (std.mem.indexOf(u8, if (in_serve) here else body, assign) == null) {
+            std.debug.print("\n  the standalone's server gets the field {s}, the plugin's window does not (plugin_window.zig {s})\n", .{ name, if (in_serve) "serve" else "wire_engine" });
             return error.TestUnexpectedResult;
         }
         fields += 1;

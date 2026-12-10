@@ -1,5 +1,7 @@
 const std = @import("std");
 const flatbuf = @import("../io/flatbuf.zig");
+const param = @import("param.zig");
+const formant_mod = @import("../dsp/formant_filter.zig");
 
 // -- Preset Schema Migration (WP-070) -----------------------------------------
 // Versioned schema migrations for long-term preset compatibility.
@@ -8,7 +10,7 @@ const flatbuf = @import("../io/flatbuf.zig");
 // Always forward-compatible: old presets load via migration, new presets are
 // created at CURRENT_VERSION.
 
-pub const CURRENT_VERSION: u16 = flatbuf.SCHEMA_VERSION; // 2
+pub const CURRENT_VERSION: u16 = flatbuf.SCHEMA_VERSION; // 4
 
 pub const MigrationError = error{UnknownVersion};
 
@@ -21,6 +23,7 @@ pub fn migrate(preset: *flatbuf.PresetSchema) MigrationError!void {
         switch (preset.version) {
             1 => migrate_v1_to_v2(preset),
             2 => migrate_v2_to_v3(preset),
+            3 => migrate_v3_to_v4(preset),
             else => return error.UnknownVersion,
         }
     }
@@ -44,6 +47,61 @@ fn migrate_v2_to_v3(preset: *flatbuf.PresetSchema) void {
     preset.morph_y = 0.0;
     preset.morph_enable = 0.0;
     preset.version = 3;
+}
+
+/// v3→v4 (WP-513): the layout is the same; what changes is what the voice's
+/// formant filter makes of its values, and those are the parameters the
+/// state holds by name (clap_state), brought over there with
+/// `migrate_formant_values` for a state from before FORMANT_SCHEMA.
+fn migrate_v3_to_v4(preset: *flatbuf.PresetSchema) void {
+    preset.version = 4;
+}
+
+/// The first version of the state whose voice formant filter takes its vowel
+/// from the morph, its place from the cutoff and its sharpness from the
+/// resonance. The preset file counts its versions by itself
+/// (presets/format.zig, FORMANT_FORMAT): states of schema 3 were written
+/// with the filter of before.
+pub const FORMANT_SCHEMA: u16 = 4;
+
+/// The places of the values formant_filter.migrate_legacy brings over.
+pub const FORMANT_LEGACY_IDS = formant_mod.LegacyIds{
+    .filter_type = @intFromEnum(param.ParamID.filter_type),
+    .cutoff = @intFromEnum(param.ParamID.filter_cutoff),
+    .resonance = @intFromEnum(param.ParamID.filter_resonance),
+    .morph = @intFromEnum(param.ParamID.filter_morph),
+    .keytrack = @intFromEnum(param.ParamID.filter_keytrack),
+    .fenv_amount = @intFromEnum(param.ParamID.fenv_amount),
+    .matrix_base = param.MOD_MATRIX_BASE,
+    .matrix_stride = param.MOD_MATRIX_SLOT_STRIDE,
+    .matrix_slots = param.MOD_MATRIX_SLOT_COUNT,
+};
+
+/// The values of a layer from before that filter (all PARAM_COUNT,
+/// indexed by parameter id; f32 in the preset files, f64 in the plugin's
+/// state), brought to the formant filter of now. One formula for both.
+pub fn migrate_formant_values(comptime T: type, values: *[param.PARAM_COUNT]T) void {
+    formant_mod.migrate_legacy(T, values, FORMANT_LEGACY_IDS);
+}
+
+/// A layer's state from before FORMANT_SCHEMA, brought over in place.
+pub fn migrate_formant_state(state: *param.ParamState) void {
+    // A copy: `read_snapshot` is the audio thread's alone (WP-533).
+    var before: param.ParamSnapshot = undefined;
+    state.copy_latest(&before);
+    var values = before.values;
+    migrate_formant_values(f64, &values);
+    // In one version: a reader has the sound of before or of now.
+    var ids: [param.PARAM_COUNT]param.ParamID = undefined;
+    var changed: [param.PARAM_COUNT]f64 = undefined;
+    var count: usize = 0;
+    for (values, before.values, 0..) |now, then, id| {
+        if (now == then) continue;
+        ids[count] = @enumFromInt(id);
+        changed[count] = now;
+        count += 1;
+    }
+    state.set_param_batch(ids[0..count], changed[0..count]);
 }
 
 // -- Tests (WP-070 Migration) -------------------------------------------------
@@ -81,7 +139,9 @@ test "WP-193 AC-N3: v2 to v3 migration initializes scenes + morph" {
 
     try migrate(&preset);
 
-    try std.testing.expectEqual(@as(u16, 3), preset.version);
+    // The chain goes on to CURRENT_VERSION (4: the formant filter's vowel
+    // from its morph, WP-444); what v2 to v3 does is checked below.
+    try std.testing.expectEqual(CURRENT_VERSION, preset.version);
     for (preset.scenes) |scene| {
         try std.testing.expectEqual(@as(u8, 0), scene.active);
     }
