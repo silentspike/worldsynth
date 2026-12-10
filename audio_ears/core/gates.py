@@ -458,11 +458,19 @@ def evaluate_gate_e(premium_results: list[dict]) -> GateResult:
     below_min = [t for t in premium_results
                  if t.get("objective_score", 0) < min_score]
     all_pass = len(below_min) == 0 and len(premium_results) > 0
+    # What had no baseline to be compared with is not below anything: it
+    # holds the gate all the same, under its own name.
+    unchecked = [t["name"] for t in below_min if t.get("not_checked")]
+    low = [t["name"] for t in below_min if not t.get("not_checked")]
+    blockers = ([f"Premium below minimum: {', '.join(low)}"] if low or not unchecked else []) + (
+        [f"not checked: {', '.join(unchecked)}"] if unchecked else [])
+    compared = len(premium_results) - len(unchecked)
 
     return GateResult(
         gate=GateID.E, passed=all_pass, tests=premium_results,
-        summary=f"{sum(1 for t in premium_results if t.get('passed'))}/{len(premium_results)} premium tests",
-        blocker="" if all_pass else f"Premium below minimum: {', '.join(t['name'] for t in below_min)}",
+        summary=f"{sum(1 for t in premium_results if t.get('passed'))}/{compared} premium tests"
+                + (f", {len(unchecked)} not checked" if unchecked else ""),
+        blocker="" if all_pass else "; ".join(blockers),
     )
 
 
