@@ -389,6 +389,10 @@ pub const WsApp = struct {
     /// display (#540): the frames of its last block, its longest block since
     /// the start, the underruns of the device. Null: not known (tests).
     block_frames: ?*const std.atomic.Value(u32) = null,
+    /// The callback's own time (MIDI, rendering, the monitor's copy), beside
+    /// the whole period in cb_ns: what of the period is rendering and
+    /// what the device's conversion and write. Null, 0, where nobody sets it.
+    render_ns: ?*const std.atomic.Value(u64) = null,
     block_max_ns: ?*const std.atomic.Value(u64) = null,
     device_xruns: ?*const std.atomic.Value(u32) = null,
     /// The grains of the newest note (#540); the metering thread is its one reader.
@@ -1319,13 +1323,13 @@ pub const WsApp = struct {
         return writePresetOk(buf, "preset_saved", name);
     }
 
-    /// `preset_upgrade`: the user's older presets rewritten as version 2
+    /// `preset_upgrade`: the user's older presets rewritten as the current version
     /// (the originals kept in the folder's `.v1-backup`).
     fn handlePresetUpgrade(self: *WsApp, buf: []u8) usize {
         const library = self.presets orelse return writeError(buf, "presets: none in this engine");
         const result = library.upgrade() catch |err| return writeError(buf, presetError(err));
         self.sendPresetList(null);
-        const text = std.fmt.bufPrint(buf, "{{\"ok\":true,\"action\":\"preset_upgraded\",\"name\":\"\",\"converted\":{d},\"current\":{d},\"unreadable\":{d}}}", .{ result.converted, result.current, result.unreadable }) catch return writeError(buf, "preset: reply too long");
+        const text = std.fmt.bufPrint(buf, "{{\"ok\":true,\"action\":\"preset_upgraded\",\"name\":\"\",\"converted\":{d},\"current\":{d},\"unreadable\":{d},\"kept\":{d}}}", .{ result.converted, result.current, result.unreadable, result.kept }) catch return writeError(buf, "preset: reply too long");
         return text.len;
     }
 
@@ -1570,6 +1574,7 @@ pub const WsApp = struct {
         const dc_raw = self.metering.dc_offset.load(.acquire);
         const voices_val = self.metering.voices.load(.acquire);
         const cb_ns = self.metering.cb_last_ns.load(.acquire);
+        const render_ns: u64 = if (self.render_ns) |r| r.load(.acquire) else 0;
         const xruns = self.metering.xrun_count.load(.acquire);
         const true_peak_raw = self.metering.true_peak.load(.acquire);
         const clips = self.metering.clip_count.load(.acquire);
@@ -1594,7 +1599,7 @@ pub const WsApp = struct {
             "\"peak_l\":{d:.4},\"peak_r\":{d:.4}," ++
             "\"rms\":{d:.4},\"dc_offset\":{d:.6}," ++
             "\"true_peak\":{d:.4}," ++
-            "\"voices\":{d},\"cb_ns\":{d}," ++
+            "\"voices\":{d},\"cb_ns\":{d},\"render_ns\":{d}," ++
             "\"xruns\":{d},\"device_xruns\":{d},\"clips\":{d}," ++
             "\"cpu\":{d:.1}}}", .{
             @as(f64, @floatFromInt(peak_l_raw)) / scale,
@@ -1604,6 +1609,7 @@ pub const WsApp = struct {
             @as(f64, @floatFromInt(true_peak_raw)) / scale,
             voices_val,
             cb_ns,
+            render_ns,
             xruns,
             device_xruns,
             clips,
@@ -3097,7 +3103,7 @@ test "preset commands: save with what the sound is, load from either bank, upgra
     const old = @import("clap_state.zig").encode_state(host.states, host.managers, null, &state_bytes).?;
     try tmp.dir.writeFile(.{ .sub_path = "user/Old.wsp", .data = old });
     len = app.processCommand("{\"cmd\":\"preset_upgrade\"}", &buf);
-    try std.testing.expectEqualStrings("{\"ok\":true,\"action\":\"preset_upgraded\",\"name\":\"\",\"converted\":1,\"current\":1,\"unreadable\":0}", buf[0..len]);
+    try std.testing.expectEqualStrings("{\"ok\":true,\"action\":\"preset_upgraded\",\"name\":\"\",\"converted\":1,\"current\":1,\"unreadable\":0,\"kept\":0}", buf[0..len]);
 }
 
 test "set_param takes the number of a layer, reset puts every layer back, and the state of each layer is its own message (WP-499)" {

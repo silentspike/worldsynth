@@ -13,9 +13,9 @@ const fm_mod = @import("../dsp/engines/fm_engine.zig");
 
 pub const BLOCK_SIZE: usize = 128;
 
-fn excite_physical_engine(engine: *physical_engine_mod.PhysicalEngine, amplitude: f32) void {
+fn excite_physical_engine(engine: *physical_engine_mod.PhysicalEngine, amplitude: f32, color: f32) void {
     switch (engine.*) {
-        .karplus => |*model| model.excite(amplitude),
+        .karplus => |*model| model.excite_color(amplitude, color),
         .strike => |*model| model.strike(amplitude, 0.55),
         .bow => |*model| model.set_bow(0.5, amplitude),
         .blow => |*model| model.set_blow(amplitude, 0.5),
@@ -31,15 +31,19 @@ pub fn render_physical_block(
     frequency_hz: f32,
     pitch: ?[]const f32,
     note_started: bool,
+    /// The color of the pluck's burst, phys_excite_color: 0 white, 1 1/k.
+    color: f32,
     out: *[BLOCK_SIZE]f32,
 ) void {
     // The string's length before it is struck: the strike fills it.
     engine.set_frequency(if (pitch) |p| frequency_hz * p[@min(PITCH_STEP / 2, p.len - 1)] else frequency_hz);
     engine.set_damping(0.9975);
-    if (note_started) excite_physical_engine(engine, physical_engine_mod.PLUCK_AMPLITUDE);
-    // At the saw's loudness (#44: physical.PLUCK_LEVEL).
+    if (note_started) excite_physical_engine(engine, physical_engine_mod.PLUCK_AMPLITUDE, color);
+    // At the saw's loudness: the make-up of the burst it was plucked
+    // with (PLUCK_LEVEL for a white one).
+    const level = engine.level();
     defer for (out) |*v| {
-        v.* *= physical_engine_mod.PLUCK_LEVEL;
+        v.* *= level;
     };
     const ramp = pitch orelse {
         engine.process_block(out);

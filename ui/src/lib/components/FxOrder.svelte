@@ -11,6 +11,7 @@
   // cards and nothing else: the engine ran the effects in one fixed order.)
   const KINDS = [
     // `mix` is the control that puts the effect into the signal, `out` its value when the effect is not in it.
+    { slug: 'vocoder', name: 'Vocoder', label: 'Vocoder', mix: P.fx_vocoder_mix, out: 0 },
     { slug: 'distortion', name: 'Dist', label: 'Distortion', mix: P.fx_distortion_mix, out: 0 },
     { slug: 'formant', name: 'Formant', label: 'Formant', mix: P.fx_formant_mix, out: 0 },
     { slug: 'phaser', name: 'Phaser', label: 'Phaser', mix: P.fx_phaser_mix, out: 0 },

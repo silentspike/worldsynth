@@ -84,10 +84,17 @@ pub fn make_coeffs(cutoff: f32, resonance: f32, sample_rate: f32) SvfCoeffs {
     return coeffs_for(prewarp(cutoff, sample_rate), resonance);
 }
 
+/// The highest cutoff of the filters, as a share of the sample rate: just
+/// under Nyquist. One limit for every path that computes their coefficients
+/// (the phaser filter clamped at 0.45 at rest and here while it moved: at
+/// 44.1 kHz, between 19 845 and 20 000 Hz, g stepped from 6.80 to 6.31 when
+/// a sweep came to rest).
+pub const HIGHEST: f32 = 0.499;
+
 /// The prewarped frequency (bilinear transform) of `cutoff`, clamped to 20 Hz
 /// and just under Nyquist: what the SVF and the ladder are computed from.
 pub fn prewarp(cutoff: f32, sample_rate: f32) f64 {
-    const fc = @max(20.0, @min(@as(f32, @floatFromInt(@as(u32, @intFromFloat(sample_rate)))) * 0.499, cutoff));
+    const fc = @max(20.0, @min(@as(f32, @floatFromInt(@as(u32, @intFromFloat(sample_rate)))) * HIGHEST, cutoff));
     return @tan(std.math.pi * @as(f64, fc) / @as(f64, sample_rate));
 }
 

@@ -46,7 +46,12 @@
   // The rows as they are shown: the wheel stands with velocity and aftertouch, the mod envelope next to the LFOs.
   const SOURCE_ROWS = ['LFO 1', 'LFO 2', 'Mod Env', 'MSEG 1', 'MSEG 2', 'MSEG 3', 'MSEG 4', 'Chaos', 'Env Fol', 'In Pitch', 'In Conf', 'Vel', 'AT', 'Slide', 'Note', 'Rnd', 'MW', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8'] as const;
   // In the order of the engine's targets: the frame position of the wavetable is the sixth.
-  const DESTINATIONS = ['Cutoff', 'Reso', 'Pitch', 'Level', 'Pan', 'Frame'] as const;
+  const DESTINATIONS = ['Cutoff', 'Reso', 'Pitch', 'Level', 'Pan', 'Frame', 'Flt Morph'] as const;
+  // The seventh is the filter's morph (not the layer morph): what it moves per filter type.
+  const DEST_TITLES: Record<string, string> = {
+    Frame: 'Frame: the position in the wavetable',
+    'Flt Morph': "Filter morph: filter 1's LP-BP-HP (SVF), damping (Comb), vowel A..U (Formant)",
+  };
   // How far the amount of a route reaches, and what 1 of it is in the
   // engine (engine.zig: the cutoff in octaves, the pitch 200 cents, the
   // resonance 0.5). One slider of -1..1 for all held the cutoff to one
@@ -58,6 +63,7 @@
     Level: { max: 1, show: (a) => a.toFixed(2) },
     Pan: { max: 1, show: (a) => a.toFixed(2) },
     Frame: { max: 1, show: (a) => a.toFixed(2) },
+    'Flt Morph': { max: 1, show: (a) => a.toFixed(2) },
   };
   function reach(destination: string): number {
     return REACH[destination]?.max ?? 1;
@@ -275,7 +281,7 @@
         <tr>
           <th class="corner"></th>
           {#each DESTINATIONS as dest}
-            <th class="dest-header" title={dest}>{dest}</th>
+            <th class="dest-header" title={DEST_TITLES[dest] ?? dest}>{dest}</th>
           {/each}
         </tr>
       </thead>
