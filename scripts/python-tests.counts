@@ -1,5 +1,6 @@
 # Tests in each file (scripts/python-tests.py --write-counts).
    9 audio_ears/tests/test_analyzers.py
+   5 audio_ears/tests/test_apt_packages.py
    8 audio_ears/tests/test_bands.py
    5 audio_ears/tests/test_capture_markers.py
   11 audio_ears/tests/test_catalog_errors.py

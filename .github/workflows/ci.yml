@@ -71,6 +71,7 @@ jobs:
               - 'scripts/check-isa.sh'
               - 'scripts/clap-load-check.py'
               - 'scripts/ubuntu-sources.py'
+              - 'scripts/apt-packages.sh'
             ui:
               - 'ui/**'
             python:
