@@ -2293,6 +2293,54 @@ test "unison: oscillators 2 and 3 stay wide under ring and amplitude modulation 
     try std.testing.expect(all_held);
 }
 
+test "unison: the count turned under a ring modulated note makes no step, at a low level either" {
+    // The product of two saws of one pitch has a mean, which a blocker takes
+    // out. One voice goes through it at full scale and is weighed after it, a
+    // unison goes through it weighed: with the state of the one left in the
+    // other, the mean of the one came out at full scale, however low the
+    // level. The sound after a turn begins somewhere between the two held
+    // ones, so it is no louder than both together.
+    const ids = [2]struct { level: param.ParamID, engine: param.ParamID, count: param.ParamID, spread: param.ParamID, pan: param.ParamID, mode: param.ParamID, amount: param.ParamID }{
+        .{ .level = .osc2_level, .engine = .osc2_engine, .count = .osc2_uni_count, .spread = .osc2_uni_spread, .pan = .osc2_pan, .mode = .osc2_xmod_mode, .amount = .osc2_xmod_amount },
+        .{ .level = .osc3_level, .engine = .osc3_engine, .count = .osc3_uni_count, .spread = .osc3_uni_spread, .pan = .osc3_pan, .mode = .osc3_xmod_mode, .amount = .osc3_xmod_amount },
+    };
+    var all_held = true;
+    for (ids, 2..) |id, number| for ([_]f64{ 0.02, 0.5 }) |level| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        for ([_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level, .sub_level, .drift_amount }) |other| eng.param_state.set_param(other, 0.0);
+        eng.param_state.set_param(.filter_bypass, 1.0);
+        eng.param_state.set_param(.osc1_engine, 1.0);
+        eng.param_state.set_param(id.engine, 1.0);
+        eng.param_state.set_param(id.level, level);
+        eng.param_state.set_param(id.pan, 0.4);
+        eng.param_state.set_param(id.spread, 1.0);
+        eng.param_state.set_param(id.mode, 2.0); // ring
+        eng.param_state.set_param(id.amount, 1.0);
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        for (0..4) |_| test_support.render_bus(eng, &l, &r);
+        eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+        // Held for over a second each, until the blocker has settled.
+        var turned = [_]f32{0.0} ** 5;
+        var held = [_]f32{0.0} ** 5;
+        for (&turned, &held, 0..) |*first, *last, part| {
+            eng.param_state.set_param(id.count, if (part % 2 == 1) 7.0 else 1.0);
+            for (0..400) |block| {
+                test_support.render_bus(eng, &l, &r);
+                const peak = if (block < 100) first else if (block >= 300) last else continue;
+                for (l, r) |a, b| peak.* = @max(peak.*, @max(@abs(a), @abs(b)));
+            }
+        }
+        for (1..turned.len) |part| {
+            std.debug.print("\n    oscillator {d} at {d:.2}, {s}: peak {d:.5} after the turn, held {d:.5} before and {d:.5} after\n", .{ number, level, if (part % 2 == 1) "one to seven" else "seven to one", turned[part], held[part - 1], held[part] });
+            try std.testing.expect(held[part] > 0.0005);
+            all_held = all_held and turned[part] <= held[part - 1] + held[part];
+        }
+    };
+    try std.testing.expect(all_held);
+}
+
 test "unison: noise has no pitch to detune, on every oscillator it plays once, whatever the count says" {
     const a = std.testing.allocator;
     const one = try a.create(UnisonImage);

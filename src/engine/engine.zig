@@ -496,6 +496,20 @@ const UnisonBlock = struct {
     }
 };
 
+/// The DC blocker of a modulated oscillator 2 or 3 at the start of a block:
+/// its input and output before, as one signal or as two sides.
+inline fn change_sides(now: bool, sides: *bool, gains: [2]f32, left: [2]*f32, right: [2]*f32) void {
+    if (now == sides.*) return;
+    sides.* = now;
+    for (left, right) |l, r| {
+        if (now) {
+            l.*, r.* = dc_block.divided(l.*, gains);
+        } else {
+            l.* = dc_block.joined(.{ l.*, r.* }, gains);
+        }
+    }
+}
+
 /// Lanes of the unison kernel: eight voices in one AVX2 register (#544).
 const UNI_LANES = 8;
 const UniV = @Vector(UNI_LANES, f32);
@@ -5577,6 +5591,9 @@ pub const Engine = struct {
                     var xmod_dc_y2_r = cold.xmod_dc_y2_r[si];
                     var xmod_dc_x3_r = cold.xmod_dc_x3_r[si];
                     var xmod_dc_y3_r = cold.xmod_dc_y3_r[si];
+                    // The count of the voices turned under the note.
+                    change_sides(uni2_n > 1, &cold.xmod_dc_sides[si][0], .{ osc2_level * osc2_pan_l, osc2_level * osc2_pan_r }, .{ &xmod_dc_x2, &xmod_dc_y2 }, .{ &xmod_dc_x2_r, &xmod_dc_y2_r });
+                    change_sides(uni3_n > 1, &cold.xmod_dc_sides[si][1], .{ osc3_level * osc3_pan_l, osc3_level * osc3_pan_r }, .{ &xmod_dc_x3, &xmod_dc_y3 }, .{ &xmod_dc_x3_r, &xmod_dc_y3_r });
                     var mix_dc_x_l = cold.mix_dc_x_l[si];
                     var mix_dc_y_l = cold.mix_dc_y_l[si];
                     var mix_dc_x_r = cold.mix_dc_x_r[si];
@@ -6227,7 +6244,7 @@ pub const Engine = struct {
                                 // OSC2 → L/R (subvoice-panned or mono-panned)
                                 var osc2_l: f32 = 0.0;
                                 var osc2_r: f32 = 0.0;
-                                if (uni2_n > 1 and osc2_level > 0.001) {
+                                if (uni2_n > 1) {
                                     osc2_l = s2_l;
                                     osc2_r = s2_r;
                                     if (osc2_ring) {
@@ -6251,7 +6268,7 @@ pub const Engine = struct {
                                 // OSC3 → L/R
                                 var osc3_l: f32 = 0.0;
                                 var osc3_r: f32 = 0.0;
-                                if (uni3_n > 1 and osc3_level > 0.001) {
+                                if (uni3_n > 1) {
                                     osc3_l = s3_l;
                                     osc3_r = s3_r;
                                     if (osc3_ring) {
