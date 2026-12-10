@@ -28,7 +28,7 @@ jobs:
 
       # A bot's text quotes the release notes of others: only its files are read.
       - name: Commit messages, title and description
-        if: github.event_name == 'pull_request' && github.event.pull_request.user.type != 'Bot'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.user.type != 'Bot' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_TITLE: ${{ github.event.pull_request.title }}
