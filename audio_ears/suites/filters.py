@@ -945,7 +945,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
 # ══════════════════════════════════════════════════════════════════════
 # For releases/milestones. Tests the synth with real musical content
 # instead of test signals. Records A/B comparisons between filter types,
-# stores baselines as JSON for regression detection.
+# compares them with the baselines (JSON) for regression detection.
 
 # 3 Golden Patches: Bass, Lead, Pad — each with a short MIDI phrase.
 GOLDEN_PATCHES = {
@@ -1039,49 +1039,55 @@ def baseline_drift(fingerprint: dict, baseline: dict) -> dict:
     return {"level_db": level, "centroid_cents": cents, "shape_db": shape}
 
 
-def judge_against_baseline(fingerprint: dict, baseline_path) -> dict:
+def judge_against_baseline(fingerprint: dict, baseline_path, issues: list[str] = ()) -> dict:
     """What a recorded sound is against its baseline: {"passed", "score", "note"}.
 
     Passes within LEVEL_TOLERANCE_DB, CENTROID_TOLERANCE_CENTS and
     SHAPE_TOLERANCE_DB; 10 within half of each, 9 within them, 5 beyond.
-    A baseline without band levels gives no verdict: record a new one.
 
-    Without a baseline the recording becomes the baseline, unless it is not
-    a sound. On 2026-11-17 a run whose capture had failed stored silence as
-    the baseline of all three patches (RMS -200 dB), and every run after
-    that compared a patch with silence: a drift of 170 dB, 5 of 10, "DRIFT",
-    whatever the patches sounded like (#487).
+    Where there is nothing to compare with (no baseline, one of silence, one
+    without band levels) the verdict is `not_checked`, and nothing is
+    written: only a run with `--new-baselines` writes one (core/baselines.py).
+    It never keeps what is no sound: a failed capture stored as a baseline
+    (RMS -200 dB) made every later run a drift of 170 dB. Nor what is not a
+    number, nor a recording with `issues` (audio_health_check; the caller of
+    a held note names them, in a phrase a rest reads as a dropout).
     """
     import json
+    import math
 
+    from ..core import baselines
+
+    values = [v for v in fingerprint.values() if isinstance(v, (int, float))] + list(fingerprint.get("bands_db") or [])
+    if not all(math.isfinite(v) for v in values):
+        return {"passed": False, "score": 0,
+                "note": "the recording is not finite (NaN or Inf): no verdict, no baseline stored"}
     if fingerprint["rms"] < NOT_A_SOUND_DB:
         return {"passed": False, "score": 0,
                 "note": f"nothing was recorded (RMS {fingerprint['rms']:.1f} dB): no verdict, no baseline stored"}
-    if baseline_path.exists():
-        baseline = json.loads(baseline_path.read_text())
-        if baseline.get("rms", -200.0) < NOT_A_SOUND_DB:
-            return {"passed": False, "score": 0,
-                    "note": f"the baseline {baseline_path} is silence (RMS {baseline.get('rms')} dB): "
-                            f"remove it and record a new one"}
-        d = baseline_drift(fingerprint, baseline)
-        moved = (f"level {d['level_db']:.2f} dB, centroid {d['centroid_cents']:.0f} cents, shape "
-                 + (f"{d['shape_db']:.2f} dB" if d["shape_db"] is not None else "not in the baseline"))
-        if d["shape_db"] is None:
-            return {"passed": False, "score": 0, "drift": d,
-                    "note": f"vs baseline: {moved}; the baseline {baseline_path} has no band levels: "
-                            f"remove it and record a new one"}
-        ok = (d["level_db"] <= LEVEL_TOLERANCE_DB and d["centroid_cents"] <= CENTROID_TOLERANCE_CENTS
-              and d["shape_db"] <= SHAPE_TOLERANCE_DB)
-        close = (d["level_db"] <= LEVEL_TOLERANCE_DB / 2 and d["centroid_cents"] <= CENTROID_TOLERANCE_CENTS / 2
-                 and d["shape_db"] <= SHAPE_TOLERANCE_DB / 2)
-        score = 10 if close else 9 if ok else 5
-        return {"passed": ok, "score": score, "drift": d,
-                "note": f"vs baseline: {moved} {'PASS' if ok else 'DRIFT'}"}
-    baseline_path.write_text(json.dumps(fingerprint, indent=2))
-    # A first run has nothing to compare with: that is no verdict, and it
-    # does not pass. (It used to pass with 8 of 10.)
-    return {"passed": False, "score": 0,
-            "note": f"NEW BASELINE saved to {baseline_path}: nothing to compare with yet, run again"}
+    if baselines.recording() and issues:
+        return {"passed": False, "score": 0, "note": f"no baseline stored of a sick recording: {', '.join(issues)}"}
+    if baselines.recording():
+        baselines.store(baseline_path, fingerprint)
+        return baselines.not_checked(f"recorded as the new baseline {baseline_path}")
+    if not baseline_path.exists():
+        return baselines.not_checked(baselines.NO_BASELINE)
+    baseline = json.loads(baseline_path.read_text())
+    if baseline.get("rms", -200.0) < NOT_A_SOUND_DB:
+        return baselines.not_checked(f"the baseline {baseline_path} is silence (RMS {baseline.get('rms')} dB)")
+    d = baseline_drift(fingerprint, baseline)
+    moved = (f"level {d['level_db']:.2f} dB, centroid {d['centroid_cents']:.0f} cents, shape "
+             + (f"{d['shape_db']:.2f} dB" if d["shape_db"] is not None else "not in the baseline"))
+    if d["shape_db"] is None:
+        return baselines.not_checked(f"the baseline {baseline_path} has no band levels ({moved})", drift=d)
+    ok = (d["level_db"] <= LEVEL_TOLERANCE_DB and d["centroid_cents"] <= CENTROID_TOLERANCE_CENTS
+          and d["shape_db"] <= SHAPE_TOLERANCE_DB)
+    close = (d["level_db"] <= LEVEL_TOLERANCE_DB / 2 and d["centroid_cents"] <= CENTROID_TOLERANCE_CENTS / 2
+             and d["shape_db"] <= SHAPE_TOLERANCE_DB / 2)
+    score = 10 if close else 9 if ok else 5
+    of = f" of {baseline['engine_commit']}, {baseline.get('recorded')}" if baseline.get("engine_commit") else ""
+    return {"passed": ok, "score": score, "drift": d,
+            "note": f"vs baseline{of}: {moved} {'PASS' if ok else 'DRIFT'}"}
 
 
 def get_result_recording_map() -> dict[str, list[str]]:
@@ -1094,8 +1100,8 @@ def get_result_recording_map() -> dict[str, list[str]]:
 def run_taste_gate(adapter: TransportAdapter, calibration: dict) -> list[dict]:
     """Taste Gate: Golden Patches with musical phrases.
 
-    Records each patch, measures spectral fingerprint, compares against
-    baseline if available. Stores new baseline if none exists.
+    Records each patch, measures its spectral fingerprint and compares it
+    with the baseline; without one the patch is `not checked`.
     """
     import json
     import librosa
@@ -1105,7 +1111,6 @@ def run_taste_gate(adapter: TransportAdapter, calibration: dict) -> list[dict]:
     results = []
     sr = adapter.fixture.get("sample_rate", SAMPLE_RATE)
     baseline_dir = Path("quality_results/baselines")
-    baseline_dir.mkdir(parents=True, exist_ok=True)
 
     def play_phrase(phrase, simultaneous=False):
         """Play a MIDI phrase. List of (note, duration_ms).
@@ -1223,17 +1228,18 @@ def run_taste_gate(adapter: TransportAdapter, calibration: dict) -> list[dict]:
 
         results.append({
             "name": f"T-{patch['name']}", "objective_score": score, "passed": ok,
-            "gate": "taste", "weight": 0,
+            "gate": "taste", "weight": 0, "not_checked": verdict.get("not_checked"),
             "detail": f"RMS={rms:.1f} cent={centroid:.0f} flat={flatness:.4f}; {verdict['note']}",
         })
 
     # Taste Gate summary
-    taste_scores = [r["objective_score"] for r in results]
-    avg = sum(taste_scores) / max(1, len(taste_scores))
-    all_pass = all(r["passed"] for r in results)
-    print(f"\n  TASTE GATE: {'PASS' if all_pass else 'DRIFT'} ({avg:.1f}/10)")
+    from ..core.baselines import tally
+    compared = [r for r in results if not r["not_checked"]]
+    state = ("NOT CHECKED" if len(compared) < len(results) and all(r["passed"] for r in compared)
+             else "PASS" if all(r["passed"] for r in compared) else "DRIFT")
+    print(f"\n  TASTE GATE: {state} ({tally(results)})")
     for r in results:
-        sym = "✓" if r["passed"] else "△"
+        sym = "✓" if r["passed"] else "?" if r["not_checked"] else "△"
         print(f"    {sym} {r['name']:20s} {r['objective_score']:.1f}/10  {r.get('detail','')}")
 
     return results

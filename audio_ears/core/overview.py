@@ -36,6 +36,11 @@ def below_target(summary: dict, target: float = TARGET) -> list[dict]:
             rows.append({"suite": suite, "name": full.get("name"), "worst": None, "path": None, "scores": {},
                          "detail": "", "informational": True, "missing_metrics": [], "not_run": full["not_run"]})
             continue
+        if full.get("not_checked"):
+            # Recorded and compared with nothing: below no target, and no pass either.
+            rows.append({"suite": suite, "name": full.get("name"), "worst": None, "path": None, "scores": {},
+                         "detail": "", "informational": False, "missing_metrics": [], "not_checked": full["not_checked"]})
+            continue
         scores = path_scores(full)
         if not scores:
             rows.append({"suite": suite, "name": full.get("name"), "worst": None, "path": None, "scores": {},
@@ -52,6 +57,11 @@ def below_target(summary: dict, target: float = TARGET) -> list[dict]:
     return rows
 
 
+def _aside(row: dict) -> bool:
+    """Listed for itself: not run, or run and compared with nothing."""
+    return bool(row.get("not_run") or row.get("not_checked"))
+
+
 def overview(files: list[str | Path], target: float = TARGET) -> tuple[list[dict], list[dict]]:
     """(one line a suite, every test below target worst first) of the summary files."""
     suites, rows = [], []
@@ -64,8 +74,8 @@ def overview(files: list[str | Path], target: float = TARGET) -> tuple[list[dict
                        "release_allowed": summary.get("release_allowed")})
         rows.extend(low)
     for suite in suites:
-        suite["below"] = sum(1 for r in rows if r["suite"] == suite["suite"] and not r.get("not_run"))
-    rows.sort(key=lambda r: (bool(r.get("not_run")), -1.0 if r["worst"] is None else r["worst"], r["suite"], str(r["name"])))
+        suite["below"] = sum(1 for r in rows if r["suite"] == suite["suite"] and not _aside(r))
+    rows.sort(key=lambda r: (_aside(r), -1.0 if r["worst"] is None else r["worst"], r["suite"], str(r["name"])))
     return suites, rows
 
 
@@ -75,7 +85,8 @@ def render(suites: list[dict], rows: list[dict], target: float = TARGET) -> str:
         out.append(f"{s['suite']:18s} {s['tests']:5d} {s['below']:6d}  {str(s['release_allowed']):7s}  {s['measured']}")
     out.append(f"\n{sum(s['tests'] for s in suites)} tests, {sum(s['below'] for s in suites)} below {target:g} on some path\n")
     waiting = [r for r in rows if r.get("not_run")]
-    rows = [r for r in rows if not r.get("not_run")]
+    unchecked = [r for r in rows if r.get("not_checked")]
+    rows = [r for r in rows if not _aside(r)]
     for r in rows:
         scores = " ".join(f"{p}={v:g}" for p, v in r["scores"].items()) or "-"
         worst = "   -" if r["worst"] is None else f"{r['worst']:4g}"
@@ -85,6 +96,10 @@ def render(suites: list[dict], rows: list[dict], target: float = TARGET) -> str:
             out.append(f"      {r['detail']}")
         if r["missing_metrics"]:
             out.append(f"      not measured: {', '.join(r['missing_metrics'])}")
+    if unchecked:
+        out.append(f"\nnot checked ({len(unchecked)}):")
+        for r in unchecked:
+            out.append(f"      {r['suite']:16s} {str(r['name']):40s} {r['not_checked']}")
     if waiting:
         out.append(f"\nnot run, the engine does not do it yet ({len(waiting)}):")
         for r in waiting:
