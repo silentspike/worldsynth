@@ -232,9 +232,7 @@ pub const Genome = struct {
 
     /// For the builder: what the audio thread reads, so that it writes elsewhere.
     pub fn reading(self: *Genome, swap: f32) void {
-        self.wavetable.reading.store(self.now, .release);
-        self.wavetable.reading_before.store(if (swap < 1.0) self.before else null, .release);
-        _ = self.wavetable.blocks.fetchAdd(1, .monotonic);
+        self.wavetable.reads(self.now, if (swap < 1.0) self.before else null);
     }
 };
 
