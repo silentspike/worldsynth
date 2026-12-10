@@ -12,6 +12,22 @@ pub const NOT_LISTENING: std.posix.fd_t = -1;
 /// still being worked on may take longer: the library waits for it.
 const END_WAIT_NS: u64 = std.time.ns_per_s;
 
+/// How many connections of a server stand past their handshake: its program's
+/// handler counts itself in at the end of `init` and out as the last thing of
+/// `close`. The library closes a connection's socket before it calls `close`,
+/// so a connection whose socket is gone may still be at work there.
+pub const Handlers = struct {
+    open: std.atomic.Value(u32) = .init(0),
+
+    pub fn came(self: *Handlers) void {
+        _ = self.open.fetchAdd(1, .acq_rel);
+    }
+
+    pub fn went(self: *Handlers) void {
+        _ = self.open.fetchSub(1, .acq_rel);
+    }
+};
+
 pub const Listener = struct {
     /// What the server was made with.
     memory: *ServerMemory,
@@ -23,11 +39,15 @@ pub const Listener = struct {
 
     /// The library's listening socket (findListening).
     listening: std.posix.fd_t = NOT_LISTENING,
+    /// Those of the program `start` was given.
+    handlers: *const Handlers = &NONE,
 
+    const NONE: Handlers = .{};
     const MAX_STOP_PIPES: usize = 16;
 
-    /// `server` listens for `app` in a thread of its own. Returns once it is
-    /// up; an error when it is not (its port is taken), and nothing runs then.
+    /// `server` listens for `app` in a thread of its own (`app.handlers`
+    /// counts its handlers). Returns once it is up; an error when it is not
+    /// (its port is taken), and nothing runs then.
     ///
     /// The library's listener binds in its thread: a port taken there
     /// (AddressInUse) ends the thread. Its slots for what stop() closes are
@@ -58,6 +78,8 @@ pub const Listener = struct {
         };
         for (server._signals) |*fd| fd.* = NOT_LISTENING;
         self.failed = false;
+        app.handlers.open.store(0, .release);
+        self.handlers = &app.handlers;
         const thread = std.Thread.spawn(.{}, listenAndTell, .{ self, server, app }) catch |err| {
             log.err("WebSocket server failed to start: {}", .{err});
             return err;
@@ -112,9 +134,11 @@ pub const Listener = struct {
     /// work on them. Such a thread read from a descriptor that was closed
     /// (and may be another one of the host's by then), and from memory that
     /// was gone; for the last of it the memory stays until they are joined.
+    /// And it calls the `close` of a handler whose own thread stands in it,
+    /// and takes the handler away under that thread.
     pub fn stop(self: *Listener, server: anytype) void {
         if (self.thread == null) return;
-        if (!endConnections(self.listening, server.config.address, server.config.port))
+        if (!endConnections(self.listening, server, self.handlers))
             log.warn("WebSocket port {d}: a connection is still at work, or could not be found; the stop waits for it", .{server.config.port});
         self.end(server);
     }
@@ -202,13 +226,20 @@ pub const Listener = struct {
     }
 };
 
-/// Take no new connections on the socket `listening`, and end those of the
-/// server on IPv4 `address` and `port` as if each client had left; false if
-/// one is still there after END_WAIT_NS, or they cannot be found.
+/// Take no new connections on the socket `listening`, and end those of
+/// `server` (on an IPv4 address) as if each client had left; false if one is
+/// still there after END_WAIT_NS, or they cannot be found. Ended is one when
+/// its socket is closed, its handler (`handlers`) has returned and the
+/// buffers of its handshake are back: the library does these after another.
 ///
-/// Only those there are now: the port is free from here on, and the next
-/// server on it (a window opened again) has connections of its own.
-fn endConnections(listening: std.posix.fd_t, address: []const u8, port: u16) bool {
+/// Looked for until none is there twice in a row, a millisecond apart: one
+/// the library was taking in as the port closed is there only after that.
+/// The port is free from here on, and the next server on it (a window opened
+/// again) has connections of its own: once there is one, no more are looked
+/// for.
+fn endConnections(listening: std.posix.fd_t, server: anytype, handlers: *const Handlers) bool {
+    const address = server.config.address;
+    const port = server.config.port;
     const ip = std.net.Ip4Address.parse(address, port) catch return true;
     // A worker that could not watch its socket has ended, and the library
     // has closed it: the number may be a file of the host by now.
@@ -216,12 +247,24 @@ fn endConnections(listening: std.posix.fd_t, address: []const u8, port: u16) boo
     var timer = std.time.Timer.start() catch return true;
     deafen(listening);
     var room: [MAX_ENDED]std.posix.ino_t = undefined;
-    const ours = connectionsOn(ip, &room) orelse return false;
-    while ((shutAll(ours) orelse return false) > 0) {
+    var ours = connectionsOn(ip, &room) orelse return false;
+    var was_still = false;
+    while (true) {
+        const still = (shutAll(ours) orelse return false) == 0 and handlers.open.load(.acquire) == 0 and handshakesBack(server);
+        if (still and was_still) return true;
+        was_still = still;
         if (timer.read() >= END_WAIT_NS) return false;
         std.Thread.sleep(std.time.ns_per_ms);
+        if (findListening(address, port) == NOT_LISTENING) ours = connectionsOn(ip, &room) orelse return false;
     }
-    return true;
+}
+
+/// Whether no connection of `server` holds the buffers of a handshake.
+fn handshakesBack(server: anytype) bool {
+    const buffers = server._state.handshake_pool;
+    buffers.mutex.lock();
+    defer buffers.mutex.unlock();
+    return buffers.available == buffers.states.len;
 }
 
 /// More than a server of ours lets in.
@@ -468,6 +511,7 @@ const Held = struct {
     const ws = @import("websocket");
 
     /// Connections ending, and the word that the first may.
+    handlers: Handlers = .{},
     ending: std.Thread.ResetEvent = .{},
     go: std.Thread.ResetEvent = .{},
     ends: std.atomic.Value(u32) = .init(0),
@@ -476,6 +520,7 @@ const Held = struct {
         app: *Held,
 
         pub fn init(_: *const ws.Handshake, _: *ws.Conn, app: *Held) !Handler {
+            app.handlers.came();
             return .{ .app = app };
         }
 
@@ -484,9 +529,13 @@ const Held = struct {
         }
 
         pub fn close(self: *Handler) void {
-            if (self.app.ends.fetchAdd(1, .acq_rel) > 0) return;
-            self.app.ending.set();
-            self.app.go.wait();
+            // Read once: held for longer than the stop waits, the library
+            // takes the handler away meanwhile.
+            const app = self.app;
+            defer app.handlers.went();
+            if (app.ends.fetchAdd(1, .acq_rel) > 0) return;
+            app.ending.set();
+            app.go.wait();
         }
     };
     const Server = ws.Server(Handler);
@@ -603,10 +652,65 @@ test "ws listener: a thread still ending a connection when the server has stoppe
         std.Thread.sleep(20 * std.time.ns_per_ms);
         app.go.set();
         stopper.join();
-        // Ended by its thread and by the library.
+        // Longer than the stop waits: ended by its thread and by the library.
         try std.testing.expectEqual(@as(u32, 2), app.ends.load(.acquire));
         try std.testing.expectEqual(@as(usize, 0), memory.kept.items.len);
     }
+    try std.testing.expectEqual(@as(usize, 0), pages.out.load(.acquire));
+}
+
+test "ws listener: the stop waits for a handler that is still closing, its socket gone, and the library does not close it again" {
+    var pages: Pages = .{};
+    var app: Held = .{};
+    const port = try freePort();
+    const memory = try ServerMemory.create(pages.allocator());
+    var server = try Held.Server.init(memory.allocator(), .{ .port = port, .address = "127.0.0.1", .max_conn = 4 });
+    var listener = Listener{ .memory = memory };
+    defer listener.deinit(&server);
+    try listener.start(&server, &app);
+    const client = try std.net.tcpConnectToAddress(std.net.Address.initIp4(.{ 127, 0, 0, 1 }, port));
+    try client.writeAll(HELLO);
+    var answer: [256]u8 = undefined;
+    try std.testing.expect(try client.read(&answer) > 0);
+    client.close();
+    try app.ending.timedWait(5 * std.time.ns_per_s);
+    // Its thread is in `close`, after the library closed the socket.
+    var room: [4]std.posix.ino_t = undefined;
+    try std.testing.expectEqual(@as(usize, 0), connectionsOn(try std.net.Ip4Address.parse("127.0.0.1", port), &room).?.len);
+    const stopper = try std.Thread.spawn(.{}, struct {
+        fn run(l: *Listener, s: *Held.Server) void {
+            l.stop(s);
+        }
+    }.run, .{ &listener, &server });
+    std.Thread.sleep(100 * std.time.ns_per_ms);
+    const ends = app.ends.load(.acquire);
+    app.go.set();
+    stopper.join();
+    try std.testing.expectEqual(@as(u32, 1), ends);
+    try std.testing.expectEqual(@as(u32, 1), app.ends.load(.acquire));
+    try std.testing.expectEqual(@as(u32, 0), app.handlers.open.load(.acquire));
+}
+
+test "ws listener: the stop waits for the buffers of a handshake, its socket gone" {
+    var pages: Pages = .{};
+    var app: Held = .{};
+    const port = try freePort();
+    const memory = try ServerMemory.create(pages.allocator());
+    var server = try Held.Server.init(memory.allocator(), .{ .port = port, .address = "127.0.0.1", .max_conn = 4 });
+    var listener = Listener{ .memory = memory };
+    try listener.start(&server, &app);
+    // As a thread of the library between closing the socket and this.
+    const buffers = server._state.handshake_pool;
+    const state = try buffers.acquire();
+    const stopper = try std.Thread.spawn(.{}, struct {
+        fn run(l: *Listener, s: *Held.Server) void {
+            l.deinit(s);
+        }
+    }.run, .{ &listener, &server });
+    std.Thread.sleep(100 * std.time.ns_per_ms);
+    state.release();
+    stopper.join();
+    // All given back: nothing was lost.
     try std.testing.expectEqual(@as(usize, 0), pages.out.load(.acquire));
 }
 
@@ -672,11 +776,11 @@ test "ws listener: before it stops, its connections end as if their clients had 
     const file = try std.fs.openFileAbsolute("/dev/null", .{});
     defer file.close();
     const was = try std.posix.fstat(file.handle);
-    try std.testing.expect(endConnections(file.handle, "127.0.0.1", ports[0]));
+    try std.testing.expect(endConnections(file.handle, &servers[0], &apps[0].handlers));
     const is = try std.posix.fstat(file.handle);
     try std.testing.expect(was.ino == is.ino and was.mode == is.mode);
     try std.testing.expectEqual(@as(u32, 0), apps[0].ends.load(.acquire));
-    try std.testing.expect(endConnections(listeners[0].listening, "127.0.0.1", ports[0]));
+    try std.testing.expect(endConnections(listeners[0].listening, &servers[0], &apps[0].handlers));
     var byte: [1]u8 = undefined;
     for (clients[0..3]) |client| try std.testing.expectEqual(@as(usize, 0), client.read(&byte) catch 0);
     try apps[0].ending.timedWait(5 * std.time.ns_per_s);

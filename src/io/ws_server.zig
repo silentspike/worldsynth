@@ -361,6 +361,8 @@ pub const WsApp = struct {
     clients: [MAX_CLIENTS]ClientSlot,
     client_count: std.atomic.Value(u32),
     mutex: std.Thread.Mutex,
+    /// The connections past their handshake, for the server's stop.
+    handlers: ws_listener.Handlers = .{},
 
     // Waveform/FFT + active notes data (written by monitor thread via seqlock)
     waveform_buf: *const [512]f32,
@@ -2117,6 +2119,7 @@ pub const WsHandler = struct {
         }
         if (!app.addClient(conn)) return refuse(conn, "HTTP/1.1 503 Service Unavailable\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n");
         std.debug.print("WS: client {f} (origin {s})\n", .{ conn.address, origin orelse "none" });
+        app.handlers.came();
         return .{ .conn = conn, .app = app };
     }
 
@@ -2160,7 +2163,9 @@ pub const WsHandler = struct {
     }
 
     pub fn close(self: *WsHandler) void {
-        self.app.removeClient(self.conn);
+        const app = self.app;
+        defer app.handlers.went();
+        app.removeClient(self.conn);
     }
 };
 
