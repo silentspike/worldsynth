@@ -452,6 +452,32 @@ fn swing_of(x: []const f32, hz: f64) Swing {
     return got;
 }
 
+/// The pitch from one period of a sine to the next, in cents from `hz`: its
+/// largest step, and the farthest it gets.
+fn steps_of(x: []const f32, hz: f64) struct { steepest: f64, widest: f64 } {
+    var before_at: ?f64 = null;
+    var before: ?f64 = null;
+    var steepest: f64 = 0.0;
+    var widest: f64 = 0.0;
+    for (x[0 .. x.len - 1], x[1..], 0..) |a, b, i| {
+        if (!(a < 0.0 and b >= 0.0)) continue;
+        const at = @as(f64, @floatFromInt(i)) + @as(f64, a) / (@as(f64, a) - @as(f64, b));
+        if (before_at) |from| {
+            const c = 1200.0 * std.math.log2(FS / (at - from) / hz);
+            if (before) |last| steepest = @max(steepest, @abs(c - last));
+            widest = @max(widest, @abs(c));
+            before = c;
+        }
+        before_at = at;
+    }
+    return .{ .steepest = steepest, .widest = widest };
+}
+
+/// The most a full vibrato on C6 moves from one period to the next when its
+/// depth is set at once: the steepest slope of the glide (1/e of the way in
+/// a time constant) and that of the swing together.
+const VIBRATO_STEP = 100.0 * (@exp(-1.0) / voice_mod.PRESSURE_TAU_S + std.math.tau * voice_mod.VIBRATO_HZ) / 1046.502;
+
 fn express(eng: *Engine, which: i32, note_id: i32, value: f64) void {
     const ev = clap_note_mod.clap_event_note_expression_t{
         .header = .{ .size = @sizeOf(clap_note_mod.clap_event_note_expression_t), .time = 0, .space_id = 0, .type = clap_note_mod.CLAP_EVENT_NOTE_EXPRESSION, .flags = 0 },
@@ -494,10 +520,7 @@ test "voice range: a host's vibrato swings its note by a semitone at full depth,
 }
 
 test "voice range: a host's vibrato set at once, in the middle of its swing, makes no step in the pitch" {
-    // A host sends steps. The depth glides like the pressure: from one
-    // period of C6 to the next the pitch moves by no more than that glide
-    // (its steepest slope is 1/e of the way in a time constant of 2.5 ms)
-    // and the swing itself do together.
+    // A host sends steps. The depth glides like the pressure (2.5 ms).
     const eng = try sine_engine();
     defer destroy_test_engine(eng);
     eng.key_from_host(true, 84, 100, 7);
@@ -515,45 +538,70 @@ test "voice range: a host's vibrato set at once, in the middle of its swing, mak
         depth = 1.0 - depth;
         express(eng, clap_note_mod.CLAP_NOTE_EXPRESSION_VIBRATO, 7, depth);
     }
-    var before_at: ?f64 = null;
-    var before: ?f64 = null;
-    var steepest: f64 = 0.0;
-    var widest: f64 = 0.0;
-    for (rec[0 .. rec.len - 1], rec[1..], 0..) |a, b, i| {
-        if (!(a < 0.0 and b >= 0.0)) continue;
-        const zero = @as(f64, @floatFromInt(i)) + @as(f64, a) / (@as(f64, a) - @as(f64, b));
-        if (before_at) |from| {
-            const c = 1200.0 * std.math.log2(FS / (zero - from) / 1046.502);
-            if (before) |last| steepest = @max(steepest, @abs(c - last));
-            widest = @max(widest, @abs(c));
-            before = c;
-        }
-        before_at = zero;
-    }
-    const period_s = 1.0 / 1046.502;
-    const glide_step = 100.0 * @exp(-1.0) * period_s / voice_mod.PRESSURE_TAU_S;
-    const swing_step = 100.0 * std.math.tau * voice_mod.VIBRATO_HZ * period_s;
-    std.debug.print("\n  vibrato switched in its swing: {d:.2} cents at most from period to period, {d:.2} for the glide and the swing; {d:.1} cents at the widest\n", .{ steepest, glide_step + swing_step, widest });
-    try std.testing.expect(widest > 50.0);
-    try std.testing.expect(steepest < glide_step + swing_step);
+    const got = steps_of(&rec, 1046.502);
+    std.debug.print("\n  vibrato switched in its swing: {d:.2} cents at most from period to period, {d:.2} for the glide and the swing; {d:.1} cents at the widest\n", .{ got.steepest, VIBRATO_STEP, got.widest });
+    try std.testing.expect(got.widest > 50.0);
+    try std.testing.expect(got.steepest < VIBRATO_STEP);
 }
 
 test "voice range: a host's vibrato moves the note it names alone" {
-    // Two keys an octave and a fifth apart, a vibrato on the lower: its
-    // energy leaves the line of its pitch, that of the upper one stays.
-    var takes: [2][16384]f32 = undefined;
-    for (&takes, [_]f64{ 0.0, 1.0 }) |*take, depth| {
+    // Two keys an octave and a fifth apart, a vibrato on the lower. A
+    // semitone to either side of 220 Hz, 5.5 times a second, is frequency
+    // modulation of index 2.31: the line of the pitch keeps 0.05 of its
+    // level (the Bessel function J0), at half the depth it would be 0.69.
+    // Eight turns long, so that the window tells the line from its
+    // neighbours 5.5 Hz away. The upper note stays as it was.
+    const AFTER = 64 * BLOCK_SIZE;
+    const TURNS = 501 * BLOCK_SIZE;
+    var still: [2]f64 = undefined;
+    var moved: [2]f64 = undefined;
+    for ([_]*[2]f64{ &still, &moved }, [_]f64{ 0.0, 1.0 }) |lines, depth| {
         const eng = try sine_engine();
         defer destroy_test_engine(eng);
         eng.key_from_host(true, 57, 100, 7);
         eng.key_from_host(true, 76, 100, 8);
         express(eng, clap_note_mod.CLAP_NOTE_EXPRESSION_VIBRATO, 7, depth);
-        render(eng, take);
+        var take: [AFTER + TURNS]f32 = undefined;
+        render(eng, &take);
+        lines.* = .{ sine_level(take[AFTER..], 220.0), sine_level(take[AFTER..], 659.2551) };
     }
-    const still = sine_level(takes[0][8192..], 220.0);
-    const moved = sine_level(takes[1][8192..], 220.0);
-    try std.testing.expect(still > 0.001 and moved < 0.9 * still);
-    try std.testing.expectApproxEqRel(sine_level(takes[0][8192..], 659.2551), sine_level(takes[1][8192..], 659.2551), 0.01);
+    std.debug.print("\n  vibrato on one of two: its line at {d:.4} of its level, the other's at {d:.4}\n", .{ moved[0] / still[0], moved[1] / still[1] });
+    try std.testing.expect(still[0] > 0.001 and still[1] > 0.001);
+    try std.testing.expect(moved[0] < 0.1 * still[0]);
+    try std.testing.expectApproxEqRel(still[1], moved[1], 0.01);
+}
+
+test "voice range: a host's vibrato begins at the pitch and upwards, the second on a note as the first" {
+    // Let go a third of a turn on, 2673 samples: the second would go on
+    // from there, downwards, were the place in the turn kept.
+    const eng = try sine_engine();
+    defer destroy_test_engine(eng);
+    eng.key_from_host(true, 84, 100, 7);
+    var rec: [32 * BLOCK_SIZE]f32 = undefined;
+    render(eng, &rec);
+    for (0..2) |_| {
+        express(eng, clap_note_mod.CLAP_NOTE_EXPRESSION_VIBRATO, 7, 1.0);
+        // 15 blocks, a quarter turn: up to the top, never under the pitch.
+        render(eng, rec[0 .. 15 * BLOCK_SIZE]);
+        const first = swing_of(rec[0 .. 15 * BLOCK_SIZE], 1046.502);
+        std.debug.print("\n  vibrato begins: {d:.2} to {d:.2} cents in its first quarter\n", .{ first.low, first.high });
+        try std.testing.expect(first.low > -1.0 and first.high > 90.0);
+        render(eng, rec[0 .. 6 * BLOCK_SIZE]);
+        express(eng, clap_note_mod.CLAP_NOTE_EXPRESSION_VIBRATO, 7, 0.0);
+        render(eng, &rec);
+    }
+    // One that comes while the last still dies away, at the top of the
+    // swing, where the depth is heard most: it glides on, without a step.
+    express(eng, clap_note_mod.CLAP_NOTE_EXPRESSION_VIBRATO, 7, 1.0);
+    render(eng, rec[0 .. 15 * BLOCK_SIZE]);
+    express(eng, clap_note_mod.CLAP_NOTE_EXPRESSION_VIBRATO, 7, 0.0);
+    render(eng, rec[15 * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+    express(eng, clap_note_mod.CLAP_NOTE_EXPRESSION_VIBRATO, 7, 1.0);
+    render(eng, rec[16 * BLOCK_SIZE ..]);
+    const again = steps_of(&rec, 1046.502);
+    std.debug.print("\n  vibrato again while the last dies away: {d:.2} cents at most from period to period, {d:.2} for the glide and the swing\n", .{ again.steepest, VIBRATO_STEP });
+    try std.testing.expect(again.widest > 90.0);
+    try std.testing.expect(again.steepest < VIBRATO_STEP);
 }
 
 test "voice range: poly aftertouch through the matrix raises its note alone" {

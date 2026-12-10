@@ -1148,7 +1148,9 @@ pub const VoiceMods = struct {
             o.* *= VIBRATO_OCT * fast_math.sin_pi(2.0 * turn);
         }
         const end = st.vibrato_turn + step * @as(f32, @floatFromInt(out.len));
-        st.vibrato_turn = end - @floor(end);
+        // Let go and at rest: the next one begins at the pitch again. Here,
+        // as a voice with nothing else of its own has no later block to do it.
+        st.vibrato_turn = if (st.vibrato_on()) end - @floor(end) else 0.0;
     }
 
     // ── The block of a voice ────────────────────────────────────────
@@ -1312,7 +1314,7 @@ pub const VoiceMods = struct {
         }
         const bend_now = st.bend.now();
         const vibrato_on = st.vibrato_on();
-        if (vibrato_on) self.render_vibrato(st, self.vibrato_buf[0..n]) else st.vibrato_turn = 0.0;
+        if (vibrato_on) self.render_vibrato(st, self.vibrato_buf[0..n]);
         const own_pitch = glide_on or bend_moving or bend_now != 0.0 or vibrato_on or s.has_pitch;
         var pitch_end: f32 = 0.0;
         if (own_pitch) {
