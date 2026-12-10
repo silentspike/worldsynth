@@ -6,7 +6,8 @@
   // correlation below 0 loses itself in mono; the width is the side
   // against the mid in dB (-60: mono).
   let stereo = $derived(meteringStore.stereo);
-  let corr = $derived(stereo?.correlation ?? null);
+  // Two decimals, the sign after rounding: what is written decides the colour (no red "-0.00").
+  let corr = $derived(stereo?.correlation == null ? null : Math.round(stereo.correlation * 100) / 100 || 0);
   let width = $derived(stereo?.widthDb ?? null);
   let measured = $derived(stereo !== undefined);
 

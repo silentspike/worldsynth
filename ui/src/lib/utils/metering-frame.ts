@@ -39,7 +39,7 @@ export interface RuntimeData {
   voices: number;        // voices playing
 }
 
-/** The stereo image of the last interval (stereo_meter.zig); null when the interval was silent. */
+/** The stereo image of the last half second (stereo_meter.zig); null when there is none (silence). */
 export interface StereoImage {
   correlation: number | null; // -1 (opposite) to +1 (the same in both channels)
   widthDb: number | null;     // side against mid, -60 (mono) to +60 (only side)

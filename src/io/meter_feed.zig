@@ -264,7 +264,11 @@ test "the meter thread measures the stereo image of what the plugin played" {
     const src = feed.source();
     try std.testing.expectApproxEqAbs(@as(f32, -1.0), stereo_meter.unscaled(src.stereo_correlation.?.load(.acquire)), 1e-3);
     try std.testing.expectEqual(stereo_meter.WIDTH_LIMIT_DB, stereo_meter.unscaled(src.stereo_width.?.load(.acquire)));
-    // Nothing new: the next interval is silent.
+    // No block since: the reading stands. A silent block: none.
+    feed.publish();
+    try std.testing.expectApproxEqAbs(@as(f32, -1.0), stereo_meter.unscaled(src.stereo_correlation.?.load(.acquire)), 1e-3);
+    @memset(&left, 0.0);
+    feed.push(&left, &left, 1000, 1);
     feed.publish();
     try std.testing.expect(std.math.isNan(stereo_meter.unscaled(src.stereo_correlation.?.load(.acquire))));
 }

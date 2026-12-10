@@ -741,7 +741,7 @@ pub const WsApp = struct {
     /// then MAX_GRAINS of position, octaves, pan, level (f32 each).
     pub const METERING_GRAINS_AT: usize = METERING_RUNTIME_AT + METERING_RUNTIME_WORDS * 4;
     /// Where the stereo image begins: the correlation of the channels
-    /// and the side against mid in dB (f32 each); NaN for a silent interval
+    /// and the side against mid in dB (f32 each); NaN in silence
     /// or an engine that does not measure it.
     pub const METERING_STEREO_AT: usize = METERING_GRAINS_AT + 4 + grain_scope_mod.MAX_GRAINS * @sizeOf(grain_scope_mod.Grain);
     /// A metering frame in bytes (see formatMeteringBinary). A field is only
@@ -1855,7 +1855,7 @@ pub const WsApp = struct {
         @memcpy(out[pos..][0 .. shown * @sizeOf(grain_scope_mod.Grain)], std.mem.sliceAsBytes(self.grains_shown[0..shown]));
         pos += grain_bytes;
 
-        // The stereo image of the last interval.
+        // The stereo image of the last half second.
         std.debug.assert(pos == METERING_STEREO_AT);
         const stereo = [2]f32{
             if (self.metering.stereo_correlation) |c| stereo_meter.unscaled(c.load(.acquire)) else std.math.nan(f32),
