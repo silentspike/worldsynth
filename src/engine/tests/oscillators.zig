@@ -2612,46 +2612,64 @@ test "sample engine: a file is loaded and emptied over the WebSocket's way, and 
     try std.testing.expectError(error.FileNotFound, eng.set_sample_file(0, 0, "/nonexistent/x.wav"));
 }
 
-test "hard sync with unison: every voice of the slave is reset by the master, the sound repeats with the master's period (#530)" {
-    // A4 at 44.1 kHz: 44 periods are 4410 samples. Under hard sync every
-    // voice of oscillator 2's unison starts again at each wrap of
-    // oscillator 1, so the sound is the same 4410 samples later; the side
-    // voices ran on free before and beat against the master. Without sync
-    // the detuned unison never repeats (the check that it would show).
-    for ([_]f64{ 1.0, 0.0 }, [_]bool{ true, false }) |sync, repeats| {
-        for ([_]f64{ 1.0, 2.0 }) |wave| { // saw (minimum-phase path), square
-            const eng = try create_test_engine();
-            defer destroy_test_engine(eng);
-            eng.param_state.set_param(.osc1_level, 0.0);
-            eng.param_state.set_param(.osc2_engine, wave);
-            eng.param_state.set_param(.osc2_level, 1.0);
-            eng.param_state.set_param(.osc2_octave, 1.0);
-            eng.param_state.set_param(.osc2_detune, 30.0);
-            eng.param_state.set_param(.osc2_sync, sync);
-            eng.param_state.set_param(.osc2_uni_count, 4.0);
-            eng.param_state.set_param(.osc2_uni_detune, 0.3);
-            eng.param_state.set_param(.env_sustain, 1.0);
-            var out: [200 * BLOCK_SIZE]f32 = undefined;
-            var l: [BLOCK_SIZE]f32 = undefined;
-            var r: [BLOCK_SIZE]f32 = undefined;
-            for (0..20) |_| eng.process(&l, &r, BLOCK_SIZE);
-            eng.handle_midi_event(&[_]u8{ 0x90, 69, 100 });
-            for (0..200) |b| {
-                eng.process(&l, &r, BLOCK_SIZE);
-                @memcpy(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
-            }
-            var diff: f64 = 0;
-            var level: f64 = 0;
-            for (8820..8820 + 8820) |n| {
-                const d = out[n] - out[n + 4410];
-                diff += d * d;
-                level += out[n] * out[n];
-            }
-            const ratio = @sqrt(diff / level);
-            std.debug.print("\n  sync {d} wave {d}: apart after 44 periods {e}", .{ sync, wave, ratio });
-            if (repeats) try std.testing.expect(ratio < 1e-3) else try std.testing.expect(ratio > 0.05);
+test "hard sync with unison: every voice of the slave is reset by the master, the sound repeats with the master's period" {
+    // The master at 441 Hz, 100 samples a period. Under hard sync every
+    // voice of the slave's unison starts again at each wrap of oscillator 1,
+    // so the sound is the same ten periods later, on each of the ways a
+    // side voice is computed: with minimum-phase steps (saw, square), from
+    // the tables (triangle, and all of them under PM), and with what RM and
+    // AM make of it, whose modulator has the same period. Without sync the
+    // unison, 30 cents wide, never repeats (the check that it would show).
+    // Ten periods, not more: the master's phase is an f32 and goes off by
+    // some 5e-6 of a turn in each, which a modulated sound shows as well.
+    // From 0.6 s on: the high-passes at 5 Hz behind RM and AM (32 ms each)
+    // still settle at 0.2 s, and that is no repeating sound.
+    const Case = struct { osc: u8, wave: f64, xmod: f64 };
+    const cases = [_]Case{
+        .{ .osc = 2, .wave = 1.0, .xmod = 0.0 },
+        .{ .osc = 2, .wave = 2.0, .xmod = 0.0 },
+        .{ .osc = 2, .wave = 3.0, .xmod = 0.0 },
+        .{ .osc = 2, .wave = 1.0, .xmod = 1.0 },
+        .{ .osc = 2, .wave = 2.0, .xmod = 2.0 },
+        .{ .osc = 3, .wave = 1.0, .xmod = 3.0 },
+        .{ .osc = 3, .wave = 2.0, .xmod = 0.0 },
+        .{ .osc = 3, .wave = 3.0, .xmod = 1.0 },
+    };
+    const P = param.ParamID;
+    var held = true;
+    for (cases) |case| for ([_]bool{ true, false }) |sync| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const two = case.osc == 2;
+        const p = &eng.param_state;
+        p.set_param(.osc1_level, 0.0);
+        p.set_param(.osc1_detune, 1200.0 * std.math.log2(441.0 / 440.0));
+        p.set_param(if (two) P.osc2_engine else P.osc3_engine, case.wave);
+        p.set_param(if (two) P.osc2_level else P.osc3_level, 1.0);
+        p.set_param(if (two) P.osc2_octave else P.osc3_octave, 1.0);
+        p.set_param(if (two) P.osc2_detune else P.osc3_detune, 30.0);
+        p.set_param(if (two) P.osc2_sync else P.osc3_sync, if (sync) 1.0 else 0.0);
+        p.set_param(if (two) P.osc2_uni_count else P.osc3_uni_count, 5.0);
+        p.set_param(if (two) P.osc2_uni_detune else P.osc3_uni_detune, 30.0);
+        p.set_param(if (two) P.osc2_xmod_mode else P.osc3_xmod_mode, case.xmod);
+        p.set_param(if (two) P.osc2_xmod_amount else P.osc3_xmod_amount, 0.6);
+        p.set_param(.env_sustain, 1.0);
+        var out: [300 * BLOCK_SIZE]f32 = undefined;
+        note_take(eng, 69, &out);
+        var diff: f64 = 0;
+        var level: f64 = 0;
+        for (26460..26460 + 8820) |n| {
+            const d: f64 = out[n] - out[n + 1000];
+            diff += d * d;
+            level += @as(f64, out[n]) * out[n];
         }
-    }
+        const ratio = @sqrt(diff / level);
+        const loud = @sqrt(level / 8820.0);
+        const good = loud > 0.01 and if (sync) ratio < 1e-3 else ratio > 0.05;
+        held = held and good;
+        std.debug.print("\n  oscillator {d}, wave {d}, cross-mod {d}, sync {}: apart after ten periods {d:.6}, level {d:.3}: {s}\n", .{ case.osc, case.wave, case.xmod, sync, ratio, loud, if (good) "held" else "FAILED" });
+    };
+    try std.testing.expect(held);
 }
 
 /// The first `blocks` blocks of `key` on `eng` (after its engines settle).
@@ -2766,36 +2784,44 @@ test "spectral: blur 0.9 sounds at 44.1 and at 48 kHz alike" {
     try std.testing.expect(@abs(20.0 * std.math.log10(level[1] / level[0])) < 1.0);
 }
 
-test "spectral: alone in a layer every note sounds as the first, within 1 dB, with no reset between them" {
-    // Alone it played back its own output: it sounded on the first note
-    // after a reset and on no other.
-    const cases = [_]struct { name: []const u8, blur: f64 }{
-        .{ .name = "spectral", .blur = 0.0 },
-        .{ .name = "spectral, blur 0.9", .blur = 0.9 },
+test "granular and spectral alone in a layer: every note sounds as the first, within 1 dB, with no reset between them" {
+    // Alone they played back their own output: the spectral oscillator
+    // sounded on the first note after a reset and on no other.
+    const cases = [_]struct { name: []const u8, engine: f64, blur: f64 }{
+        .{ .name = "granular", .engine = GRANULAR_ENGINE_PARAM_VALUE, .blur = 0.0 },
+        .{ .name = "spectral", .engine = @floatFromInt(param.OSC_ENGINE_SPECTRAL), .blur = 0.0 },
+        .{ .name = "spectral, blur 0.9", .engine = @floatFromInt(param.OSC_ENGINE_SPECTRAL), .blur = 0.9 },
     };
     var held = true;
     for (cases) |c| for ([_]f32{ 44100.0, 48000.0 }) |rate| {
         const eng = try test_support.create_test_engine_at(rate);
         defer destroy_test_engine(eng);
-        eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_SPECTRAL));
+        eng.param_state.set_param(.osc1_engine, c.engine);
         eng.param_state.set_param(.spec_blur, c.blur);
         eng.param_state.set_param(.env_sustain, 1.0);
         eng.param_state.set_param(.env_release, 0.05);
         var first: f64 = 0.0;
-        for (0..3) |take| {
-            var out: [300 * BLOCK_SIZE]f32 = undefined;
-            note_take(eng, 60, &out);
-            // Let go, and silence before the next.
-            eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+        for (0..6) |take| {
             var l: [BLOCK_SIZE]f32 = undefined;
             var r: [BLOCK_SIZE]f32 = undefined;
-            for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
-            var level: [1]f64 = undefined;
-            window_levels(out[100 * BLOCK_SIZE ..], 200 * BLOCK_SIZE, &level);
-            if (take == 0) first = level[0];
-            const apart = 20.0 * std.math.log10(level[0] / first);
-            const good = level[0] > 0.01 and @abs(apart) < 1.0;
-            std.debug.print("\n  {s} at {d} Hz, note {d}: level {d:.4}, {d:.2} dB from the first: {s}\n", .{ c.name, rate, take + 1, level[0], apart, if (good) "held" else "FAILED" });
+            eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+            for (0..100) |_| eng.process(&l, &r, BLOCK_SIZE);
+            // Both channels: each grain has a place of its own between them,
+            // drawn anew, and one channel alone hears that as a level.
+            var energy: f64 = 0.0;
+            for (0..200) |_| {
+                eng.process(&l, &r, BLOCK_SIZE);
+                for (l, r) |x, y| energy += @as(f64, x) * x + @as(f64, y) * y;
+            }
+            const level = @sqrt(energy / @as(f64, 2 * 200 * BLOCK_SIZE));
+            // Let go, and silence before the next, of another length each
+            // time: no note begins at the same place of a turn of anything.
+            eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+            for (0..200 + 7 * take) |_| eng.process(&l, &r, BLOCK_SIZE);
+            if (take == 0) first = level;
+            const apart = 20.0 * std.math.log10(level / first);
+            const good = level > 0.01 and @abs(apart) < 1.0;
+            std.debug.print("\n  {s} at {d} Hz, note {d}: level {d:.4}, {d:.2} dB from the first: {s}\n", .{ c.name, rate, take + 1, level, apart, if (good) "held" else "FAILED" });
             held = held and good;
         }
     };
@@ -2855,6 +2881,46 @@ test "spectral: alone in a layer a quiet note has the pitch of a loud one" {
     try std.testing.expect(sound / @as(f64, outs[0].len) > 1e-4 and db < -60.0);
 }
 
+/// The energy of the keys held together by a layer of a granular oscillator
+/// alone, both channels, after the attack.
+fn granular_energy(keys: []const u8, rate: f32) !f64 {
+    const eng = try test_support.create_test_engine_at(rate);
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_engine, GRANULAR_ENGINE_PARAM_VALUE);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    for (keys) |key| {
+        eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+        // One after the other, as hands do: 40 ms.
+        for (0..14) |_| test_support.render_bus(eng, &l, &r);
+    }
+    for (0..100) |_| test_support.render_bus(eng, &l, &r);
+    var energy: f64 = 0.0;
+    for (0..1000) |_| {
+        test_support.render_bus(eng, &l, &r);
+        for (l, r) |x, y| energy += @as(f64, x) * x + @as(f64, y) * y;
+    }
+    return energy;
+}
+
+test "granular alone in a layer: a chord has the energy of its notes, within 1 dB" {
+    // Every note on the built-in material starts at the same place of it.
+    // The keys play it at different speeds, so they do not cancel. It has
+    // three partials (seed_granular_source), and no two of these keys' are
+    // nearer than 26 Hz; an octave or a fifth has some in common, which add
+    // up in their level (1.3 dB for C, E and G over the C below).
+    const chord = [_]u8{ 57, 62, 66, 72 };
+    for ([_]f32{ 44100.0, 48000.0 }) |rate| {
+        var sum: f64 = 0.0;
+        for (chord) |key| sum += try granular_energy(&.{key}, rate);
+        const together = try granular_energy(&chord, rate);
+        const apart = 10.0 * std.math.log10(together / sum);
+        std.debug.print("\n  granular chord at {d} Hz: {d:.2} dB from the sum of its notes\n", .{ rate, apart });
+        try std.testing.expect(sum > 0.01 and @abs(apart) < 1.0);
+    }
+}
+
 /// What a white pluck (color 0) measured before there was a color, in the test below,
 /// LUFS at the loudest 400 ms of keys 36, 48 and 60 and of the grip. Color 0 is that burst; it may
 /// not be quieter.
@@ -2912,10 +2978,7 @@ test "physical under the init sound's filter: at its default color (1/k) one not
     }
 }
 
-/// The hash of the test below before there was a color.
-const PHYS_OLD_PRESET_MAIN_HASH: u64 = 0x14f65b4de49845db;
-
-test "physical: a preset from before the pluck's color plays its white burst, bit for bit; the color of now plays another (WP-530)" {
+test "physical: a preset from before the pluck's color plays the white burst of color 0, bit for bit; the color of now plays another" {
     // A file of the bank's format as builds before phys_excite_color wrote
     // it (presets/factory/init/init-physical.wsp: its values that are not
     // the default, the master at 0.7): it names no color.
@@ -2928,8 +2991,12 @@ test "physical: a preset from before the pluck's color plays its white burst, bi
         \\{"worldsynth_preset": 2, "meta": {"name": "Init Physical", "category": "init"},
         \\ "layers": [{"params": {"osc1_engine": 10, "master_volume": 0.7, "phys_excite_color": 1}}]}
     ;
-    var hashes: [2]u64 = undefined;
-    for ([_][]const u8{ old, now }, 0..) |text, t| {
+    const white =
+        \\{"worldsynth_preset": 2, "meta": {"name": "Init Physical", "category": "init"},
+        \\ "layers": [{"params": {"osc1_engine": 10, "master_volume": 0.7, "phys_excite_color": 0}}]}
+    ;
+    var hashes: [3]u64 = undefined;
+    for ([_][]const u8{ old, now, white }, 0..) |text, t| {
         const eng = try create_test_engine();
         defer destroy_test_engine(eng);
         var report = format.Report{};
@@ -2950,9 +3017,9 @@ test "physical: a preset from before the pluck's color plays its white burst, bi
             for (l) |v| peak = @max(peak, @abs(v));
         }
         hashes[t] = hash.final();
-        std.debug.print("\n[WP-530] physical preset {s}: 400 blocks, hash 0x{x:0>16}, peak {d:.4}\n", .{ if (t == 0) "without a color" else "at color 1", hashes[t], peak });
+        std.debug.print("\n[physical] preset {s}: 400 blocks, hash 0x{x:0>16}, peak {d:.4}\n", .{ ([_][]const u8{ "without a color", "at color 1", "at color 0" })[t], hashes[t], peak });
         try std.testing.expect(peak > 0.01);
     }
-    try std.testing.expectEqual(PHYS_OLD_PRESET_MAIN_HASH, hashes[0]);
+    try std.testing.expectEqual(hashes[2], hashes[0]);
     try std.testing.expect(hashes[1] != hashes[0]);
 }

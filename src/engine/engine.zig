@@ -5,6 +5,7 @@ const vm = @import("../dsp/voice_manager.zig");
 const param = @import("param.zig");
 const scenes = @import("scenes.zig");
 const fx_motion = @import("fx_motion.zig");
+const driven_offset = @import("driven_offset.zig");
 const dc_block = @import("../dsp/utilities/dc_block.zig");
 const oscillator = @import("../dsp/oscillator.zig");
 const warp = @import("../dsp/warp.zig");
@@ -1156,6 +1157,8 @@ pub const Part = struct {
     was_on: bool = false,
     /// What the layer gave last block was more than nothing (a tail).
     rings: bool = false,
+    /// The offset of driven filters, taken out in front of the chain.
+    driven_offset: driven_offset.DrivenOffset = .{},
     /// Every effect of the chain rested at the end of its last block.
     chain_rests: bool = true,
     /// Where the stereo width of the chain was heading in its last block.
@@ -1713,10 +1716,11 @@ pub const Engine = struct {
     /// plays, or in use by that note. Cleared when a note starts.
     gear_fresh: [voice.MAX_VOICES]u16 = [_]u16{0} ** voice.MAX_VOICES,
     /// Where the live source stood when the note of the voice began: its
-    /// grains start there.
+    /// grains start there (at the start of the built-in material, if the
+    /// note plays that).
     note_source_pos: [voice.MAX_VOICES]u32 = [_]u32{0} ** voice.MAX_VOICES,
-    /// The spectral oscillators of the voice's note play the built-in
-    /// material, not the output of their layer (see `readers_alone`). Held until it ends: another source
+    /// The note of the voice plays the built-in material, not the output of
+    /// its layer (see `readers_alone`). Held until it ends: another source
     /// in the middle of a note would be a step.
     note_on_material: [voice.MAX_VOICES]bool = [_]bool{false} ** voice.MAX_VOICES,
     /// How far into the built-in material the voice's note has come. It goes
@@ -2177,17 +2181,17 @@ pub const Engine = struct {
             .svf => {
                 // SVF uses sample-accurate coeff trajectories to avoid 128-sample zipper steps.
                 for (in[0..frames], out[0..frames], 0..) |s_in, *s_out, i| {
-                    const coeffs = if (c.kt_once) c.kt_svf else if (c.keytrack_amt > 0.01)
+                    const coeffs = if (c.kt_once) c.kt_svf else if (c.keytrack_amt > 0.0)
                         filter.make_voice_coeffs(std.math.clamp(c.cutoff_buf[i] * c.keytrack_ratio, 20.0, 20000.0), c.reso_buf[i], self.sample_rate)
                     else
                         c.svf_coeffs_buf[i];
-                    s_out.* = filter.process_sample_at(s_in, &state[0], &state[1], coeffs, c.svf_sub_mode, c.drive_buf[i], c.morph_buf[i]);
+                    s_out.* = filter.process_sample_at(s_in, &state[0], &state[1], coeffs, c.svf_sub_mode, c.morph_buf[i]);
                 }
             },
             .ladder => {
                 const ladder_state: *[4]f64 = state[0..4];
                 for (in[0..frames], out[0..frames], 0..) |s_in, *s_out, i| {
-                    const coeffs = if (c.kt_once) c.kt_ladder else if (c.keytrack_amt > 0.01)
+                    const coeffs = if (c.kt_once) c.kt_ladder else if (c.keytrack_amt > 0.0)
                         ladder_mod.make_coeffs(std.math.clamp(c.cutoff_buf[i] * c.keytrack_ratio, 20.0, 20000.0), c.reso_buf[i], self.sample_rate)
                     else
                         c.ladder_coeffs_buf[i];
@@ -4235,9 +4239,9 @@ pub const Engine = struct {
         const svf_sub_mode: filter.Mode = @enumFromInt(svf_sub_val);
         // Key tracking: MIDI note → cutoff modulation (0=off, 1=full tracking, C4=pivot)
         const keytrack_amt: f32 = std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.filter_keytrack)])), 0.0, 1.0);
-        const need_svf_coeffs = (filt_algo == .svf or (filt_fade_len > 0 and filt_fade_from == .svf)) and keytrack_amt <= 0.01;
-        const need_ladder_coeffs = (filt_algo == .ladder or (filt_fade_len > 0 and filt_fade_from == .ladder)) and keytrack_amt <= 0.01;
-        const need_phaser_coeffs = (filt_algo == .phaser or (filt_fade_len > 0 and filt_fade_from == .phaser)) and keytrack_amt <= 0.01;
+        const need_svf_coeffs = (filt_algo == .svf or (filt_fade_len > 0 and filt_fade_from == .svf)) and keytrack_amt <= 0.0;
+        const need_ladder_coeffs = (filt_algo == .ladder or (filt_fade_len > 0 and filt_fade_from == .ladder)) and keytrack_amt <= 0.0;
+        const need_phaser_coeffs = (filt_algo == .phaser or (filt_fade_len > 0 and filt_fade_from == .phaser)) and keytrack_amt <= 0.0;
         const cutoff_buf = &pb.cutoff_buf;
         const reso_buf = &pb.reso_buf;
         const drive_buf = &pb.drive_buf;
@@ -5192,7 +5196,9 @@ pub const Engine = struct {
                     // The gear of the voice (comb, formant filter, the engines
                     // behind the oscillators, the oversampler) returns to its
                     // start state when this note first uses it; see `Gear`.
-                    self.note_source_pos[voice_idx] = part.live_write_pos;
+                    // The built-in material swells by 3 dB: a note on it
+                    // starts where every other does, to be as loud.
+                    self.note_source_pos[voice_idx] = if (pb.readers_alone) 0 else part.live_write_pos;
                     self.note_on_material[voice_idx] = pb.readers_alone;
                     self.material_pos[voice_idx] = 0;
                     self.gear_fresh[voice_idx] = 0;
@@ -5315,7 +5321,7 @@ pub const Engine = struct {
                         self.osc_scope.set_pitch(1, if (osc2_wave == .noise and !osc2_is_dedicated_engine) 0.0 else osc2_phase_inc);
                         self.osc_scope.set_pitch(2, if (osc3_wave == .noise and !osc3_is_dedicated_engine) 0.0 else osc3_phase_inc);
                     }
-                    const spectral_source = block_engines.LiveSource{
+                    const read_source = block_engines.LiveSource{
                         .samples = if (self.note_on_material[voice_idx]) &self.granular_seed else &part.live_source,
                         .write_pos = if (self.note_on_material[voice_idx]) self.material_pos[voice_idx] else part.live_write_pos,
                     };
@@ -5327,7 +5333,7 @@ pub const Engine = struct {
                         inline for (0..voice.OSC_COUNT) |osc_idx| {
                             self.gear(voice_idx, Gear.granular << osc_idx);
                             const gran = &self.granular_pool[voice_idx][osc_idx];
-                            gran.source = &part.live_source;
+                            gran.source = read_source.samples;
                             gran.source_len = granular_mod.SOURCE_SIZE;
                             gran.grain_rate = gran_density;
                             gran.grain_duration = gran_size;
@@ -5526,15 +5532,15 @@ pub const Engine = struct {
                     }
                     if (osc1_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 0);
-                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][0], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(effective_phase_inc, self.sample_rate), spectral_buf1[0..frames]);
+                        block_engines.render_spectral_block(read_source, &self.spectral_pool[voice_idx][0], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(effective_phase_inc, self.sample_rate), spectral_buf1[0..frames]);
                     }
                     if (osc2_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 1);
-                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][1], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc2_phase_inc, self.sample_rate), spectral_buf2[0..frames]);
+                        block_engines.render_spectral_block(read_source, &self.spectral_pool[voice_idx][1], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc2_phase_inc, self.sample_rate), spectral_buf2[0..frames]);
                     }
                     if (osc3_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 2);
-                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][2], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc3_phase_inc, self.sample_rate), spectral_buf3[0..frames]);
+                        block_engines.render_spectral_block(read_source, &self.spectral_pool[voice_idx][2], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc3_phase_inc, self.sample_rate), spectral_buf3[0..frames]);
                     }
                     if (osc1_is_physical) {
                         self.gear(voice_idx, Gear.physical << 0);
@@ -6447,12 +6453,13 @@ pub const Engine = struct {
                 // as its pitch (up to 2 semitones; #530: it was worked out
                 // and never applied). A voice with either has its own cutoff.
                 const drift_cutoff = self.drift.cutoff_offset(@intCast(voice_idx), drift_intensity);
-                const voice_tracks = keytrack_amt > 0.01 or drift_cutoff != 0.0;
+                const voice_tracks = keytrack_amt > 0.0 or drift_cutoff != 0.0;
                 const keytrack_ratio = if (voice_tracks) blk: {
                     const note_f: f32 = self.tuning.keys.key_semis(@intCast(cold.note[si] & 0x7F));
-                    const note_ratio = std.math.exp2((note_f - 60.0) / 12.0); // C4=1.0
-                    const drift_ratio = if (drift_cutoff != 0.0) std.math.exp2(drift_cutoff / 12.0) else 1.0;
-                    break :blk (1.0 + keytrack_amt * (note_ratio - 1.0)) * drift_ratio;
+                    // So many octaves for an octave of the keys, from C4. (In
+                    // Hz, 1 + k (r - 1), half the tracking went up 3.1
+                    // octaves to C8 and down 0.8 to C1.)
+                    break :blk std.math.exp2((keytrack_amt * (note_f - 60.0) + drift_cutoff) / 12.0);
                 } else 1.0;
                 // A filter of the voice's own (#541): its cutoff, resonance and
                 // coefficients sample by sample, key tracking included.
@@ -6500,7 +6507,7 @@ pub const Engine = struct {
                         .morph_buf = morph_buf,
                         .svf_coeffs_buf = svf_coeffs_buf,
                         .ladder_coeffs_buf = ladder_coeffs_buf,
-                        .phaser_coeffs_buf = if (keytrack_amt <= 0.01) phaser_coeffs_buf else null,
+                        .phaser_coeffs_buf = if (keytrack_amt <= 0.0) phaser_coeffs_buf else null,
                         .svf_sub_mode = svf_sub_mode,
                         .params_moving = !pb.filter_params_static,
                         .voice_cutoff = voice_cutoff,
@@ -6964,6 +6971,7 @@ pub const Engine = struct {
                     r.* *= FX_REFERENCE_GAIN;
                 }
             }
+            part.driven_offset.run(snaps[p], left, right, part.voice_on_bus, self.sample_rate);
             self.run_part_chain(part, snaps[p], left, right);
             follow_part(part, left, right);
             if (part.part_block.live_source_capture_enabled) capture_live_source(part, left, right);
@@ -7006,7 +7014,7 @@ pub const Engine = struct {
         var follower_used = false;
         for (&self.parts, 0..) |*part, p| {
             if (!runs(running, p)) continue;
-            chains_rest = chains_rest and part.chain_rests;
+            chains_rest = chains_rest and part.chain_rests and !part.driven_offset.awake;
             follower_used = follower_used or (part.mod_sources_used & MOD_SOURCE_ENV_FOLLOW_BIT) != 0;
         }
         self.idle_armed = !self.voice_manager.any_active() and chains_rest and
@@ -7056,8 +7064,13 @@ pub const Engine = struct {
             const go = p == 0 or on or sounding & bit != 0 or part.rings or part.fx_switch != .none;
             if (!go) continue;
             running |= bit;
-            // Back after a pause: what glides starts on its value.
-            if (!part.ran) part.rest_snap_pending = true;
+            // Back after a pause: what glides starts on its value, and
+            // nothing is left of the offset it had when it stopped (a layer
+            // at level 0 is not waited for).
+            if (!part.ran) {
+                part.rest_snap_pending = true;
+                part.driven_offset = .{};
+            }
         }
         for (&self.parts, 0..) |*part, p| {
             part.ran = runs(running, p);
@@ -7411,6 +7424,7 @@ pub const Engine = struct {
         self.sustained = [_]bool{false} ** 128;
         for (&self.parts) |*part| {
             part.arp.reset();
+            part.driven_offset = .{};
             part.delay_stereo.clear();
             part.reverb.clear();
             part.chorus = chorus_mod.Chorus.init(.chorus);
@@ -7578,9 +7592,29 @@ fn init_filter_smoothers(part: *Part, sample_rate: f32) void {
 pub const FilterRouting = enum(u2) { serial = 0, parallel = 1, split = 2 };
 
 /// Filter 2 (an SVF) over one channel, sample by sample with its smoothed
-/// coefficients and drive (#529). `in` and `out` may be the same buffer.
-fn run_filter2(in: []const f32, out: []f32, state: *[4]f64, coeffs: []const filter.SvfCoeffs, drive: []const f32, mode: filter.Mode) void {
-    for (in, out, coeffs, drive) |x, *y, c, d| y.* = filter.process_sample_driven(x, &state[0], &state[1], c, mode, d);
+/// coefficients, its drive in front of it as filter 1 has it
+/// (FilterDrive). It was a tanh with up to four times the gain in the loop,
+/// whose coefficients were solved for a gain of 1: it whistled by itself and
+/// stood up to an octave over its cutoff. `in` and `out` may be the
+/// same buffer.
+pub fn run_filter2(in: []const f32, out: []f32, state: *[4]f64, coeffs: []const filter.SvfCoeffs, drive: []const f32, mode: filter.Mode) void {
+    const last = drive[drive.len - 1];
+    if (drive[0] <= FilterDrive.REST and last <= FilterDrive.REST) {
+        for (in, out, coeffs) |x, *y, c| y.* = filter.process_sample(x, &state[0], &state[1], c, mode);
+        return;
+    }
+    const from = FilterDrive.at(drive[0], .svf);
+    const to = FilterDrive.at(last, .svf);
+    const per_frame = 1.0 / @as(f32, @floatFromInt(drive.len));
+    const gain_step = (to.gain - from.gain) * per_frame;
+    const back_step = (to.back - from.back) * per_frame;
+    var gain = from.gain;
+    var back = from.back;
+    for (in, out, coeffs) |x, *y, c| {
+        gain += gain_step;
+        back += back_step;
+        y.* = filter.process_sample(FilterDrive.into(x, gain), &state[0], &state[1], c, mode) * back;
+    }
 }
 
 /// The diode, K35 or Sallen-Key of one channel of a voice (#529): the cutoff
@@ -7590,10 +7624,9 @@ fn run_filter2(in: []const f32, out: []f32, state: *[4]f64, coeffs: []const filt
 /// moved in steps of a block.
 /// What filter 1 of a voice reads beside its signal, for run_filter_channel.
 /// The drive of the filter section. It reached two of the eight types (the
-/// SVF, where it bent the difference of input and output, which is next to
-/// nothing below the cutoff: 0.002 % of distortion at full drive; and the
-/// loop of the comb), and with ladder, diode, K35 and Sallen-Key the
-/// control did nothing at all (measured with the filter-core suite,
+/// SVF, inside its loop, see run_filter2; and the loop of the comb), and
+/// with ladder, diode, K35 and Sallen-Key the control did nothing at all
+/// (measured with the filter-core suite,
 /// 2026-11-25). Now, for every type: the sound goes into the filter hotter,
 /// by up to 18 dB at the top of the control, through a soft clip that keeps
 /// it within full scale; the filter's own saturation meets a hotter sound,
@@ -7603,8 +7636,10 @@ fn run_filter2(in: []const f32, out: []f32, state: *[4]f64, coeffs: []const filt
 /// at full level gain (the two ends of what an oscillator gives; at full
 /// drive they are 1.5 dB apart, so either stays within 0.75 dB).
 pub const FilterDrive = struct {
-    /// Up to here the control is at rest and the sound passes untouched.
-    pub const REST: f32 = 0.001;
+    /// Up to here the control is at rest and the sound passes untouched. The
+    /// clip changes a full sound by less than 90 dB under it there: the first
+    /// move of the knob is no step. (It was one of 61 dB at a thousandth.)
+    pub const REST: f32 = 1e-5;
     /// 2 to the power of this at the top of the control: 8, 18 dB.
     pub const TOP_LOG2: f32 = 3.0;
 

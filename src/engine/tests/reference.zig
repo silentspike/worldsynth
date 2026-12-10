@@ -546,11 +546,31 @@ const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modu
 /// The engines anew: the built-in material of the granular and the spectral
 /// oscillator goes round without a seam, its partials at most 1 cent away,
 /// and the spectral one reads it where it plays alone.
-/// "engines" anew for the formant oscillator's level summed in f32, within
-/// 0.00003 dB of the one in f64. The other seven runs did not change.
+/// Each run has its name on a line of its own, which stays as it is, and below
+/// it why the number changed last: two changes to different runs do not meet.
 const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
-    0x7addc4fca068d96f, 0x477ce0d1b336e727, 0x2a651f20e6388430,                               0xdae3bb98b5769c79,
-    0x32bab89cd7401ce5, 0x091ba82329392596, voices_reference_hash(voice.MAX_VOICES) orelse 0, 0x09c70db7a0d59a7a,
+    // filters
+    // Anew: the run has a key tracking of 0.6, which moves the cutoff by 0.6
+    // octaves an octave of the keys now. And for the SVF's drive: it saturates
+    // what goes into the filter, not the state in its loop.
+    // And for the blocker behind driven filters (driven_offset.zig).
+    0x7476894f4f81e1d6,
+    // oscillators
+    0x477ce0d1b336e727,
+    // engines
+    // Anew for the plucked string's burst, worked out eight samples at a time:
+    // 112 dB under the one before it differs from it.
+    0x73f096fdcd68aba8,
+    // modulation
+    0xdae3bb98b5769c79,
+    // arp and chords
+    0x32bab89cd7401ce5,
+    // effects
+    0x091ba82329392596,
+    // voices
+    voices_reference_hash(voice.MAX_VOICES) orelse 0,
+    // rest
+    0x09c70db7a0d59a7a,
 };
 
 fn voices_reference_hash(pool: usize) ?u64 {

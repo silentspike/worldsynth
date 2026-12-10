@@ -495,22 +495,24 @@ tests:
       informational:
         all: [{metric: no_va_fallback, op: eq, value: true}]
 
-  - id: "ae_genetic_no_va_fallback"
+  - id: "ae_genetic_partials"
     suite: advanced_engines
     gate: C
-    class: informational
-    title: "Genetic No-VA-Fallback Guard"
-    description: "Genetic placeholder does not emit fake VA audio while no audio engine exists"
-    health_profile: silence_expected
-    weight: 0.0
-    metrics: [rms_db, no_va_fallback]
+    class: quality
+    title: "Genetic Partials"
+    description: "Genetic engine plays the partials of the genome a layer starts with (core/genome_model.py): each within 0.5 dB"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, partial_apart_db]
     pass_if:
       all:
-        - {metric: rms_db, op: lt, value: -90}
-        - {metric: no_va_fallback, op: eq, value: true}
+        - {metric: rms_db, op: gt, value: -60}
+        - {metric: partial_apart_db, op: lte, value: 0.5}
     score_if:
-      informational:
-        all: [{metric: no_va_fallback, op: eq, value: true}]
+      strong_pass:
+        all: [{metric: partial_apart_db, op: lte, value: 0.5}]
+      hard_fail:
+        all: [{metric: partial_apart_db, op: gt, value: 0.5}]
 
   # ========= GATE C — HARD TESTS (8) =========
 
@@ -2809,8 +2811,8 @@ gate_aggregation:
 
   gate_c:
     hard_tests: ["1-Dispatch", "2-Slope", "3-SelfOsc", "9-CutoffAcc", "10-CombPitch", "11-Formant", "12-Stability", "15-DualRouting", "ae_physical_pitch_c4", "ae_physical_pitch_c5", "ae_physical_decay"]
-    quality_tests: ["4-ResoChar", "5-BassComp", "6-Drive", "7-Morph", "8-KeyTrack", "16-Transient", "17-Zipper", "18-GainMatch", "19-Stereo", "20-CutMod", "21-Performance", "25-Aliasing", "1-PinkSlope", "2-BrownSlope", "3-SubTriangle", "4-SubOct1", "5-SubOct2", "6-SubOct3", "1-QTAliasing", "2-QTSpectral", "3-QTLUFS", "ae_pd_signal", "ae_pd_character", "ae_pd_warp_bypass", "ae_formant_signal", "ae_formant_peaks", "ae_formant_stability", "ae_granular_density", "ae_granular_size", "ae_granular_scatter", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift"]
-    informational_tests: ["22-NoiseFloor", "23-Jitter", "24-DynRange", "ae_neural_missing_model_silence", "ae_neural_no_va_fallback", "ae_genetic_no_va_fallback"]
+    quality_tests: ["4-ResoChar", "5-BassComp", "6-Drive", "7-Morph", "8-KeyTrack", "16-Transient", "17-Zipper", "18-GainMatch", "19-Stereo", "20-CutMod", "21-Performance", "25-Aliasing", "1-PinkSlope", "2-BrownSlope", "3-SubTriangle", "4-SubOct1", "5-SubOct2", "6-SubOct3", "1-QTAliasing", "2-QTSpectral", "3-QTLUFS", "ae_pd_signal", "ae_pd_character", "ae_pd_warp_bypass", "ae_formant_signal", "ae_formant_peaks", "ae_formant_stability", "ae_granular_density", "ae_granular_size", "ae_granular_scatter", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift", "ae_genetic_partials"]
+    informational_tests: ["22-NoiseFloor", "23-Jitter", "24-DynRange", "ae_neural_missing_model_silence", "ae_neural_no_va_fallback"]
     fail_if_any_hard_fail: true
     min_quality_average_score: 8.5
     # Every quality test by itself (the gate that runs, core/gates.py): an
