@@ -1975,7 +1975,7 @@ pub const Engine = struct {
         // The motion waits for the first note, as after a System Reset.
         part.motion_waits = true;
         part.last_velocity = 0.0;
-        part.lfo_pool = lfo_mod.LFOPool.init();
+        part.lfo_pool = lfo_mod.LFOPool.init_for(index);
         part.lfo_bufs = std.mem.zeroes([4][BLOCK_SIZE]f32);
         part.lfo_values = [_]f32{0.0} ** 4;
         part.chaos_osc = chaos_mod.ChaosOsc.init(.lorenz);
@@ -3209,10 +3209,10 @@ pub const Engine = struct {
     /// LFOs and chaos as the parameters say (rate, shape, tempo sync, steps).
     fn configure_modulators(self: *Engine, part: *Part, snap: *const param.ParamSnapshot) void {
         // Read LFO params and configure pool
-        const lfo_wave_raw: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.lfo_waveform)]);
-        const lfo_wave_int: u3 = @intFromFloat(@max(0.0, @min(6.0, lfo_wave_raw)));
-        const lfo_waveform: lfo_mod.Waveform = @enumFromInt(lfo_wave_int);
-        const lfo_rate_raw: f32 = @max(0.01, @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.lfo_rate)])));
+        const lfo_waveform = lfo_mod.waveform_of(snap.values[@intFromEnum(param.ParamID.lfo_waveform)]);
+        // Held to its range: a state from elsewhere may hold any number, and
+        // past the sample rate the phase runs away.
+        const lfo_rate_raw: f32 = @floatCast(@min(20.0, @max(0.01, snap.values[@intFromEnum(param.ParamID.lfo_rate)])));
         const lfo_sync_raw: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.lfo_sync)]);
         const lfo_ratio_raw: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.lfo_ratio)]);
         // Tempo sync: if sync=1, rate = BPM-derived, ratio-adjusted
@@ -3258,8 +3258,8 @@ pub const Engine = struct {
         {
             const v = &snap.values;
             const P = param.ParamID;
-            const wave: lfo_mod.Waveform = @enumFromInt(@as(u3, @intFromFloat(std.math.clamp(@as(f32, @floatCast(v[@intFromEnum(P.lfo2_waveform)])), 0.0, 6.0))));
-            const rate_raw: f32 = @max(0.01, @as(f32, @floatCast(v[@intFromEnum(P.lfo2_rate)])));
+            const wave = lfo_mod.waveform_of(v[@intFromEnum(P.lfo2_waveform)]);
+            const rate_raw: f32 = @floatCast(@min(20.0, @max(0.01, v[@intFromEnum(P.lfo2_rate)])));
             const rate: f32 = if (v[@intFromEnum(P.lfo2_sync)] > 0.5) blk: {
                 const base_rate = self.bpm / 60.0;
                 const ratio_idx: usize = @intFromFloat(std.math.clamp(@as(f32, @floatCast(v[@intFromEnum(P.lfo2_ratio)])), 0.0, @as(f32, lfo_mod.poly_ratios.len)));
