@@ -8,6 +8,7 @@ const std = @import("std");
 const voice = @import("../../dsp/voice.zig");
 const filter_track = @import("../../dsp/filter_track.zig");
 const formant_mod = @import("../../dsp/formant_filter.zig");
+const drift_mod = @import("../../dsp/drift.zig");
 const param = @import("../param.zig");
 
 const engine_zig = @import("../engine.zig");
@@ -1286,7 +1287,7 @@ test "filter: the key tracking starts without a step, in every filter" {
 
 /// A held saw through a filter, the drift of every voice standing at half its
 /// way: the first blocks of it, with an envelope of `envelope` octaves on the
-/// cutoff.
+/// cutoff. At `drift` 0 its pitch stands where the drift of 1 has it.
 fn drifted_take(kind: usize, drift: f64, envelope: f64, cutoff: f64, out: []f32) !void {
     const eng = try create_test_engine();
     defer destroy_test_engine(eng);
@@ -1294,6 +1295,7 @@ fn drifted_take(kind: usize, drift: f64, envelope: f64, cutoff: f64, out: []f32)
     eng.param_state.set_param(.filter_cutoff, cutoff);
     eng.param_state.set_param(.filter_resonance, 0.3);
     eng.param_state.set_param(.drift_amount, drift);
+    if (drift == 0.0) eng.param_state.set_param(.osc1_detune, 0.5 * drift_mod.max_pitch_drift);
     eng.param_state.set_param(.fenv_amount, envelope);
     var silence: [2][BLOCK_SIZE]f32 = undefined;
     for (0..200) |_| eng.process(&silence[0], &silence[1], BLOCK_SIZE);
@@ -1305,19 +1307,29 @@ fn drifted_take(kind: usize, drift: f64, envelope: f64, cutoff: f64, out: []f32)
 test "filter: the drift moves the cutoff of a voice with a filter envelope as that of one without, in every filter" {
     // An envelope of a millionth of an octave gives the voice a filter of
     // its own and moves nothing: the two are the same sound, nearer to each
-    // other than a cutoff 3 cents off. The drift is at 100 cents here.
+    // other than a cutoff 3 cents off. The drift is at 100 cents here, and it
+    // does reach the cutoff: without it, the pitch set to the same, the sound
+    // is further away than 3 cents, and near again with the cutoff set up by
+    // those 100.
     var held = true;
     for (0..8) |kind| {
         var shared: [10 * BLOCK_SIZE]f32 = undefined;
         var own: [10 * BLOCK_SIZE]f32 = undefined;
         var beside: [10 * BLOCK_SIZE]f32 = undefined;
+        var still: [10 * BLOCK_SIZE]f32 = undefined;
+        var still_up: [10 * BLOCK_SIZE]f32 = undefined;
+        try drifted_take(kind, 0.0, 0.0, 1000.0, &still);
+        try drifted_take(kind, 0.0, 0.0, 1000.0 * std.math.exp2(1.0 / 12.0), &still_up);
         try drifted_take(kind, 1.0, 0.0, 1000.0, &shared);
         try drifted_take(kind, 1.0, 1e-6, 1000.0, &own);
         try drifted_take(kind, 1.0, 0.0, 1000.0 * std.math.exp2(3.0 / 1200.0), &beside);
         const off = off_by(&shared, &own);
+        const moved = off_by(&shared, &still);
+        const moved_up = off_by(&shared, &still_up);
         const three_cents = off_by(&shared, &beside);
-        const good = rms_of(&shared) > 0.001 and rms_of(&own) > 0.001 and three_cents > 1e-5 and off < three_cents;
-        std.debug.print("\n  filter {d}: {d:.6} apart with an envelope, 3 cents are {d:.6}: {s}\n", .{ kind, off, three_cents, if (good) "held" else "FAILED" });
+        const good = rms_of(&shared) > 0.001 and rms_of(&own) > 0.001 and three_cents > 1e-5 and off < three_cents and
+            moved > three_cents and moved_up < 0.5 * moved;
+        std.debug.print("\n  filter {d}: {d:.6} apart with an envelope, 3 cents are {d:.6}; without drift {d:.6}, the cutoff set up {d:.6}: {s}\n", .{ kind, off, three_cents, moved, moved_up, if (good) "held" else "FAILED" });
         held = held and good;
     }
     try std.testing.expect(held);
