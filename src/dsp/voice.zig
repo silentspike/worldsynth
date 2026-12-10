@@ -140,6 +140,8 @@ pub const VoiceCold = struct {
     note: [CHUNK_SIZE]u8,
     velocity: [CHUNK_SIZE]u8,
     note_id: [CHUNK_SIZE]i32,
+    /// The channel a host's note came on (-1: not known).
+    host_channel: [CHUNK_SIZE]i16,
     age: [CHUNK_SIZE]u32,
     unison_count: [CHUNK_SIZE]u8,
     // OSC2/3 BLEP states (WP-176: 3-oscillator voice loop)
@@ -200,6 +202,21 @@ pub const VoiceCold = struct {
     // where the fields it reads every sample lie.
     sync_blep2: [CHUNK_SIZE]blep.SyncBlep = [_]blep.SyncBlep{.{}} ** CHUNK_SIZE,
     sync_blep3: [CHUNK_SIZE]blep.SyncBlep = [_]blep.SyncBlep{.{}} ** CHUNK_SIZE,
+
+    /// Whether a host that gives `key` (null: any), `note_id` and `channel`
+    /// (each below 0: any) names the voice in slot `s`. CLAP: every field
+    /// given has to fit. Where the voice knows no id or no channel of its
+    /// own, its key decides; without a key given, such a voice is not named.
+    pub fn is_named(self: *const VoiceCold, s: usize, key: ?u7, note_id: i32, channel: i16) bool {
+        if (key) |k| {
+            if (self.note[s] != k) return false;
+        }
+        return field_fits(note_id, self.note_id[s], key != null) and field_fits(channel, self.host_channel[s], key != null);
+    }
+
+    fn field_fits(given: i32, own: i32, by_key: bool) bool {
+        return given < 0 or given == own or (own < 0 and by_key);
+    }
 };
 
 // ── VoiceLoc ──────────────────────────────────────────────────────────

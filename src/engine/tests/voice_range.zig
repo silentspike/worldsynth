@@ -393,8 +393,8 @@ test "voice range: two MPE channels on one key are two notes, each ends on its o
 test "voice range: a host's tuning moves its note, its volume its level" {
     const eng = try sine_engine();
     defer destroy_test_engine(eng);
-    eng.key_from_host(true, 57, 100, 7);
-    eng.key_from_host(true, 64, 100, 8);
+    eng.key_from_host(true, 57, 100, 7, 0);
+    eng.key_from_host(true, 64, 100, 8, 0);
     var rec: [16384]f32 = undefined;
     render(eng, rec[0..2048]);
     const before = sine_level(rec[1024..2048], 329.6276);
@@ -473,7 +473,7 @@ test "voice range: a host's vibrato swings its note by a semitone at full depth,
     for ([_]f64{ 1.0, 0.25 }) |depth| {
         const eng = try sine_engine();
         defer destroy_test_engine(eng);
-        eng.key_from_host(true, 84, 100, 7);
+        eng.key_from_host(true, 84, 100, 7, 0);
         var rec: [512 * BLOCK_SIZE]f32 = undefined;
         render(eng, rec[0..2048]);
         express(eng, clap_note_mod.CLAP_NOTE_EXPRESSION_VIBRATO, 7, depth);
@@ -500,7 +500,7 @@ test "voice range: a host's vibrato set at once, in the middle of its swing, mak
     // and the swing itself do together.
     const eng = try sine_engine();
     defer destroy_test_engine(eng);
-    eng.key_from_host(true, 84, 100, 7);
+    eng.key_from_host(true, 84, 100, 7, 0);
     var rec: [80 * BLOCK_SIZE]f32 = undefined;
     render(eng, rec[0..2048]);
     // A quarter turn of 5.5 Hz is 2004 samples: the depth goes to 0 at the
@@ -545,8 +545,8 @@ test "voice range: a host's vibrato moves the note it names alone" {
     for (&takes, [_]f64{ 0.0, 1.0 }) |*take, depth| {
         const eng = try sine_engine();
         defer destroy_test_engine(eng);
-        eng.key_from_host(true, 57, 100, 7);
-        eng.key_from_host(true, 76, 100, 8);
+        eng.key_from_host(true, 57, 100, 7, 0);
+        eng.key_from_host(true, 76, 100, 8, 0);
         express(eng, clap_note_mod.CLAP_NOTE_EXPRESSION_VIBRATO, 7, depth);
         render(eng, take);
     }
@@ -578,7 +578,7 @@ test "voice range: poly aftertouch through the matrix raises its note alone" {
 test "voice range: a host's pan places its note, its expression sets its level squared" {
     const eng = try sine_engine();
     defer destroy_test_engine(eng);
-    eng.key_from_host(true, 57, 100, 7);
+    eng.key_from_host(true, 57, 100, 7, 0);
     var left: [8192]f32 = undefined;
     var right: [8192]f32 = undefined;
     render_bus(eng, left[0..2048], right[0..2048]);
@@ -692,7 +692,7 @@ test "voice range (review F4): a note struck before MPE was switched on ends whe
 test "voice range (review F5): a host's tuning that comes with the note is there from its first sample" {
     const eng = try sine_engine();
     defer destroy_test_engine(eng);
-    eng.key_from_host(true, 57, 100, 7);
+    eng.key_from_host(true, 57, 100, 7, 0);
     var ev = clap_note_mod.clap_event_note_expression_t{
         .header = .{ .size = @sizeOf(clap_note_mod.clap_event_note_expression_t), .time = 0, .space_id = 0, .type = clap_note_mod.CLAP_EVENT_NOTE_EXPRESSION, .flags = 0 },
         .expression_id = clap_note_mod.CLAP_NOTE_EXPRESSION_TUNING,

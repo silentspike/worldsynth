@@ -1374,24 +1374,24 @@ test "voices: a choke of the host ends the note it names, by key, by id, or both
     eng.param_state.set_param(.env_release, 2.0);
     var out_l: [BLOCK_SIZE]f32 = undefined;
     var out_r: [BLOCK_SIZE]f32 = undefined;
-    eng.key_from_host(true, 60, 100, 5);
-    eng.key_from_host(true, 64, 100, 6);
+    eng.key_from_host(true, 60, 100, 5, 0);
+    eng.key_from_host(true, 64, 100, 6, 0);
     for (0..10) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     // The key with the id of another note: nothing ends, and nothing is
     // let go either. (The key was let go first, whatever the id: a note
     // the host had neither let go nor choked went into its release.)
-    eng.choke_from_host(60, 99);
+    eng.choke_from_host(60, 99, -1);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 2), eng.voice_manager.active_count());
     const held = voice_of(eng, 60, 0) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(voice.EnvStage.sustain, eng.envelopes[held].stage);
     // The id alone.
-    eng.choke_from_host(null, 6);
+    eng.choke_from_host(null, 6, -1);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 1), eng.voice_manager.active_count());
     try std.testing.expect(voice_of(eng, 64, 0) == null);
     // The key and its id.
-    eng.choke_from_host(60, 5);
+    eng.choke_from_host(60, 5, -1);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 0), eng.voice_manager.active_count());
 
@@ -1402,54 +1402,54 @@ test "voices: a choke of the host ends the note it names, by key, by id, or both
     eng.param_state.set_param(.chord_interval_1, 4.0);
     eng.param_state.set_param(.chord_interval_2, 7.0);
     eng.process(&out_l, &out_r, BLOCK_SIZE); // the switch is read
-    eng.key_from_host(true, 48, 100, 7);
+    eng.key_from_host(true, 48, 100, 7, 0);
     for (0..10) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     const chord_voices = eng.voice_manager.active_count();
     try std.testing.expect(chord_voices >= 3);
-    eng.choke_from_host(null, 99); // no note has this id
+    eng.choke_from_host(null, 99, -1); // no note has this id
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(chord_voices, eng.voice_manager.active_count());
-    eng.choke_from_host(null, 7);
+    eng.choke_from_host(null, 7, -1);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 0), eng.voice_manager.active_count());
     try std.testing.expectEqual(@as(u8, 0), eng.part_at(0).chord_started_count[48]);
     for (eng.part_at(0).chord_asked) |asked| try std.testing.expectEqual(@as(u8, 0), asked);
     // Two chords that share a note (48 with 52 and 55; 55 with 59 and 62):
     // the choke of the second key leaves the note they share to the first.
-    eng.key_from_host(true, 48, 100, 11);
-    eng.key_from_host(true, 55, 100, 12);
+    eng.key_from_host(true, 48, 100, 11, 0);
+    eng.key_from_host(true, 55, 100, 12, 0);
     for (0..10) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 5), eng.voice_manager.active_count());
     // A key the host does not hold has no note to choke, whatever the id (52 sounds as part of a chord).
-    eng.choke_from_host(52, 99);
+    eng.choke_from_host(52, 99, -1);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 5), eng.voice_manager.active_count());
-    eng.choke_from_host(55, 12);
+    eng.choke_from_host(55, 12, -1);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 3), eng.voice_manager.active_count());
     const shared = voice_of(eng, 55, 0) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(voice.EnvStage.sustain, eng.envelopes[shared].stage);
     // A note-off that names another note of the key lets nothing go
     // (a host may send it after the note-on of the next note of that key).
-    eng.key_from_host(false, 48, 0, 77);
+    eng.key_from_host(false, 48, 0, 77, 0);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(i32, 11), eng.key_note_id[48]);
     try std.testing.expectEqual(voice.EnvStage.sustain, eng.envelopes[shared].stage);
-    eng.choke_from_host(null, 11);
+    eng.choke_from_host(null, 11, -1);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 0), eng.voice_manager.active_count());
 
     // Every note: the keys are forgotten, and no controller was moved for it.
-    eng.key_from_host(true, 50, 100, 8);
+    eng.key_from_host(true, 50, 100, 8, 0);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     const cc_before = eng.voice_manager.last_cc_seq.load(.acquire);
-    eng.choke_from_host(null, -1);
+    eng.choke_from_host(null, -1, -1);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 0), eng.voice_manager.active_count());
     try std.testing.expectEqual(cc_before, eng.voice_manager.last_cc_seq.load(.acquire));
     for (eng.key_note_id) |id| try std.testing.expectEqual(@as(i32, -1), id);
     // "All notes off" by MIDI forgets the ids as well.
-    eng.key_from_host(true, 50, 100, 9);
+    eng.key_from_host(true, 50, 100, 9, 0);
     eng.handle_midi_event(&[_]u8{ 0xB0, 123, 0 });
     try std.testing.expectEqual(@as(i32, -1), eng.key_note_id[50]);
 }
