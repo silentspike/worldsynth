@@ -2650,3 +2650,44 @@ test "system reset: phaser_motion_pad as the golden run plays it, two takes in a
         }
     }
 }
+
+test "voices: what a note reads when it starts is there after a change at rest" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    for (0..64) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+    // From the host, the engine at rest; a block later, before any note.
+    const counts = [_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count };
+    const phases = [_]param.ParamID{ .osc1_uni_phase, .osc2_uni_phase, .osc3_uni_phase };
+    for (counts, phases, 0..) |count, phase, o| {
+        eng.set_param_rt(@intFromEnum(count), 7.0);
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        try std.testing.expectEqual(@as(usize, 7), eng.voice_manager.uni_count[0][o]);
+        eng.set_param_rt(@intFromEnum(phase), 0.25);
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        try std.testing.expectEqual(@as(f32, 0.25), eng.voice_manager.uni_phase[0][o]);
+    }
+    eng.set_param_rt(@intFromEnum(param.ParamID.sub_octave), 2.0);
+    eng.process(&out_l, &out_r, BLOCK_SIZE);
+    try std.testing.expectEqual(@as(f32, 8.0), eng.voice_manager.sub_divs[0]);
+}
+
+test "voices: what was set at rest in a layer that was off is there when the layer is switched on at rest" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    for (0..64) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+    const b = &eng.parts[1];
+    eng.set_param_rt_of(b, @intFromEnum(param.ParamID.osc1_uni_count), 7.0);
+    eng.set_param_rt_of(b, @intFromEnum(param.ParamID.osc1_phase_mode), 1.0);
+    eng.set_param_rt_of(b, @intFromEnum(param.ParamID.lfo_rate), 7.5);
+    eng.process(&out_l, &out_r, BLOCK_SIZE);
+    eng.set_param_rt_of(b, @intFromEnum(param.ParamID.layer_on), 1.0);
+    eng.process(&out_l, &out_r, BLOCK_SIZE);
+    try std.testing.expect(eng.last_block_idle);
+    try std.testing.expectEqual(@as(usize, 7), eng.voice_manager.uni_count[1][0]);
+    try std.testing.expectEqual(@as(u2, 1), eng.voice_manager.phase_modes[1][0]);
+    try std.testing.expectEqual(@as(f32, 7.5), b.lfo_pool.lfos[0].rate);
+}
