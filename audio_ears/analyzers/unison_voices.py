@@ -37,6 +37,9 @@ WITHIN_STEP, TOP_STEP = 0.1, 0.05
 # One voice has no neighbour: as the pitch test of the suite (O1), in cents.
 ALONE_CENTS, ALONE_TOP_CENTS = 2.0, 0.5
 PARTIALS = 6
+# How far a line may turn inside a block on each side of its middle (radians), and the terms that follow it there:
+# what the series leaves out is 0.5^12 / 12!, 5e-13.
+FOLD_TURN, FOLD_TERMS = 0.5, 12
 CURVES = {0: lambda p: p, 1: lambda p: np.sign(p) * abs(p) ** 1.5, 2: lambda p: p * abs(p)}
 
 
@@ -135,18 +138,45 @@ def _lines(x: np.ndarray, sr: int, freqs: np.ndarray) -> tuple[np.ndarray, np.nd
     """Lines near `freqs`: their frequencies and their amplitudes per channel, with their phases.
 
     A line off its place by d is its place's line times (1 + i d t): the
-    second term is solved for beside the first, and the place moved by it."""
-    t = np.arange(len(x)) / sr - len(x) / (2.0 * sr)
-    w = np.blackman(len(x))
-    freqs = freqs.copy()
+    second term is solved for beside the first, and the place moved by it.
+
+    The lines lie close together, so the take is turned down by the frequency
+    in their middle and folded into blocks in which they hardly turn. What is
+    left of their turn inside a block is the first FOLD_TERMS terms of its
+    series, so a sum over all samples is one over the blocks, to the twelfth
+    digit and at a hundredth of the work."""
+    n, freqs = len(x), freqs.copy()
+    middle = (freqs.min() + freqs.max()) / 2.0
+    # How far from there a line may stand: the search below moves each by less than 50 widths.
+    reach = (freqs.max() - freqs.min()) / 2.0 + 50.0 * sr / n
+    size = max(int(FOLD_TURN * sr / (np.pi * reach)), 1) // 2 * 2 + 1
+    blocks = -(-n // size)
+    t = np.arange(n) / sr - n / (2.0 * sr)
+    w = np.blackman(n)
+    turned = (x * w[:, None]) * np.exp(-2j * np.pi * middle * t)[:, None]
+    turned = np.concatenate([turned, np.zeros((blocks * size - n, x.shape[1]))]).reshape(blocks, size, -1)
+    inside = (np.arange(size) - size // 2) / sr
+    terms = np.arange(FOLD_TERMS)
+    # Each block's sums with inside^k / k!, the terms of the series.
+    series = np.cumprod(np.concatenate([np.ones((1, size)), inside[None, :] / terms[1:, None]]), axis=0)
+    folded = np.einsum("bsc,ks->bkc", turned, series, optimize=True).reshape(blocks, -1)
+    at = np.arange(blocks) * size + size // 2
+    mid = at / sr - n / (2.0 * sr)
+    window = size * np.where(at < n, w[np.minimum(at, n - 1)], 0.0)
     for _ in range(4):
-        waves = np.exp(2j * np.pi * freqs[:, None] * t[None, :])
-        basis = np.concatenate([waves, waves * t[None, :]])
-        weighted = basis.conj() * w
+        off = freqs - middle
+        waves = np.exp(2j * np.pi * off[:, None] * mid[None, :])
+        basis = np.concatenate([waves, waves * mid[None, :]])
+        weighted = basis.conj() * window
+        sums = (basis.conj() @ folded).reshape(2, len(freqs), FOLD_TERMS, -1)
+        powers = (-2j * np.pi * off[:, None]) ** terms
+        straight = np.einsum("fk,fkc->fc", powers, sums[0])
+        # Times t, which is the block's middle and the place inside it: a term further in the series.
+        timed = np.einsum("fk,fkc->fc", powers, sums[1]) + np.einsum("fk,fkc->fc", powers[:, :-1] * terms[1:], sums[0][:, 1:])
         # The lines at the negative frequencies lie hundreds of widths away.
-        found = np.linalg.solve(weighted @ basis.T, weighted @ x * 2.0)
-        n = len(freqs)
-        amplitude, slope = found[:n], found[n:]
+        found = np.linalg.solve(weighted @ basis.T, np.concatenate([straight, timed]) * 2.0)
+        count = len(freqs)
+        amplitude, slope = found[:count], found[count:]
         power = np.sum(np.abs(amplitude) ** 2, axis=1)
         turn = np.sum((slope * amplitude.conj()).imag, axis=1) / np.maximum(power, 1e-20)
         freqs = freqs + np.clip(turn / (2.0 * np.pi), -1.0 / t[-1], 1.0 / t[-1])
