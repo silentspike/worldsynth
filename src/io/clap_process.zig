@@ -1251,6 +1251,46 @@ test "a key struck on another channel is the new note: the note-off of the old o
     try std.testing.expectEqual(@as(u32, 0), (try state_of(engine, 60)).held);
 }
 
+test "a host that mixes MIDI and note events: a key is the note that holds it now" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    const engine = synth.engine.?;
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    const Midi = struct {
+        fn send(eng: *Engine, status: u8, key: u8) void {
+            const ev = clap_event_midi_t{
+                .header = .{ .size = @sizeOf(clap_event_midi_t), .time = 0, .space_id = CLAP_CORE_EVENT_SPACE_ID, .type = CLAP_EVENT_MIDI, .flags = 0 },
+                .port_index = 0,
+                .data = .{ status, key, 100 },
+            };
+            handle_event(eng, &ev.header);
+        }
+    };
+    // Struck by MIDI on channel 1, let go by its channel alone.
+    Midi.send(engine, 0x90, 60);
+    Midi.send(engine, 0x91, 67);
+    _ = ctx.run(synth);
+    send_tuning(engine, .{ .channel = 1 }, 2.0);
+    try std.testing.expectEqual(@as(f32, 0.0), (try state_of(engine, 60)).tuning);
+    try std.testing.expectEqual(@as(f32, 2.0), (try state_of(engine, 67)).tuning);
+    send_note(engine, CLAP_EVENT_NOTE_OFF, .{ .channel = 1 });
+    for (0..3) |_| _ = ctx.run(synth);
+    try std.testing.expectEqual(@as(u32, 1), (try state_of(engine, 60)).held);
+    try std.testing.expectEqual(@as(u32, 0), (try state_of(engine, 67)).held);
+    Midi.send(engine, 0x80, 60);
+    // A note of channel 3 with an id, let go by MIDI; the key struck again
+    // by MIDI is on channel 0 and has none.
+    send_note(engine, CLAP_EVENT_NOTE_ON, .{ .key = 62, .channel = 3, .note_id = 9 });
+    Midi.send(engine, 0x83, 62);
+    Midi.send(engine, 0x90, 62);
+    for (0..8) |_| _ = ctx.run(synth);
+    try std.testing.expectEqual(@as(u32, 1), (try state_of(engine, 62)).held);
+    send_note(engine, CLAP_EVENT_NOTE_OFF, .{ .key = 62, .channel = 0 });
+    for (0..3) |_| _ = ctx.run(synth);
+    try std.testing.expectEqual(@as(u32, 0), (try state_of(engine, 62)).held);
+}
+
 test "a host's expression by note id moves the note in every layer it plays in" {
     const synth = try create_test_synth();
     defer destroy_test_synth(synth);

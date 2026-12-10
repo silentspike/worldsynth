@@ -2611,8 +2611,13 @@ pub const Engine = struct {
             const key: u7 = @intCast(data[1] & 0x7F);
             const velocity: u7 = @intCast(data[2] & 0x7F);
             if (status == 0x90 or status == 0x80) {
+                const on = status == 0x90 and velocity > 0;
+                const channel: i16 = data[0] & 0x0F;
+                self.midi_holds(on, key, channel);
+                self.pending_host_channel = if (on) channel else -1;
+                defer self.pending_host_channel = -1;
                 // MIDI has no names for its notes.
-                self.key_event(status == 0x90 and velocity > 0, key, velocity, -1);
+                self.key_event(on, key, velocity, -1);
                 return;
             }
             // `key` and `velocity` are a controller's number and value here.
@@ -2879,8 +2884,15 @@ pub const Engine = struct {
         }
     }
 
-    /// Whether a key is held on the channel a host names (below 0: any; a
-    /// key struck by MIDI knows none and fits each).
+    /// A key struck or let go by MIDI. A host may send its notes as MIDI
+    /// and end them by a CLAP event, or the other way round: what is known
+    /// of the key is that of the note that holds it, not of one before.
+    pub fn midi_holds(self: *Engine, on: bool, key: u7, channel: i16) void {
+        self.key_note_id[key] = -1;
+        self.key_channel[key] = if (on) channel else -1;
+    }
+
+    /// Whether a key is held on the channel a host names (below 0: any).
     fn key_on_channel(self: *const Engine, key: u7, channel: i16) bool {
         return channel < 0 or self.key_channel[key] < 0 or self.key_channel[key] == channel;
     }

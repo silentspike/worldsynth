@@ -48,6 +48,9 @@ pub fn midi_mpe(eng: *Engine, data: []const u8) bool {
 pub fn mpe_note(eng: *Engine, on: bool, channel: u4, key: u7, velocity: u7, fine: f32, member: bool) void {
     eng.velocity_fine = fine;
     defer eng.velocity_fine = -1.0;
+    eng.midi_holds(on, key, channel);
+    eng.pending_host_channel = if (on) channel else -1;
+    defer eng.pending_host_channel = -1;
     if (!member) return eng.key_event(on, key, velocity, -1);
     const id = vm.mpe_note_id(channel, key);
     const bit = @as(u16, 1) << channel;
