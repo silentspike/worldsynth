@@ -892,6 +892,7 @@ test "benchmark: engine.process, 16 voices on a wavetable and on a genome" {
 test "benchmark: the vocoder's cost per block, Classic 20 and 40 bands and Clear, and at rest in the chain (WP-451, AC-B1)" {
     const strict = builtin.mode == .ReleaseFast;
     const fx_vocoder = @import("../fx_vocoder.zig");
+    const dispersion = @import("../../dsp/utilities/dispersion.zig");
     var l: [BLOCK_SIZE]f32 = undefined;
     var r: [BLOCK_SIZE]f32 = undefined;
     var m: [BLOCK_SIZE]f32 = undefined;
@@ -915,7 +916,7 @@ test "benchmark: the vocoder's cost per block, Classic 20 and 40 bands and Clear
     defer std.testing.allocator.destroy(fx);
     for (cases, 0..) |c, k| {
         fx.* = .{};
-        fx.init(48000.0);
+        fx.init(48000.0, try dispersion.for_rate(48000.0));
         values[@intFromEnum(param.ParamID.fx_vocoder_mix)] = c.mix;
         values[@intFromEnum(param.ParamID.fx_vocoder_mode)] = if (c.clear) 1.0 else 0.0;
         values[@intFromEnum(param.ParamID.fx_vocoder_bands)] = c.bands;
