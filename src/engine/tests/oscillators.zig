@@ -1178,6 +1178,92 @@ test "oversampled warps: short blocks give what whole blocks give (#545)" {
     }
 }
 
+/// Every value of the engine parameter: the waves and whatever param.zig
+/// names an engine, so that a new one is in the test below by itself.
+const ENGINE_VALUES = blk: {
+    @setEvalBranchQuota(200_000);
+    var values: []const u8 = &.{};
+    for (0..@typeInfo(oscillator.WaveType).@"enum".fields.len) |v| values = values ++ &[_]u8{v};
+    for (@typeInfo(param).@"struct".decls) |d| {
+        if (std.mem.startsWith(u8, d.name, "OSC_ENGINE_")) values = values ++ &[_]u8{@field(param, d.name)};
+    }
+    break :blk values[0..values.len].*;
+};
+
+test "short blocks: every oscillator engine plays what it plays in whole ones, however a block is cut" {
+    // A host's buffer can be shorter than a block, and its events cut one
+    // anywhere. An engine that renders 128 samples whatever was asked for
+    // loses the rest, and goes on behind it in the next block.
+    const a = std.testing.allocator;
+    const len = 48 * BLOCK_SIZE;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try a.alloc(f32, 48_000);
+    defer a.free(file);
+    for (file, 0..) |*v, i| v.* = @floatCast(0.5 * @sin(2.0 * std.math.pi * 262.0 * @as(f64, @floatFromInt(i)) / 48_000.0));
+    const path = try write_float_wav(tmp.dir, "tone.wav", file, 48_000);
+    defer a.free(path);
+    const cuts = [_][]const usize{ &.{BLOCK_SIZE}, &.{ 32, 32, 32, 32 }, &.{ 37, 91 }, &.{ 1, 127 } };
+    var held = true;
+    var played: usize = 0;
+    // Alone (the path of a block) and as oscillator 2 beside a saw (the path
+    // of a sample).
+    for (ENGINE_VALUES) |kind| for ([_]bool{ false, true }) |beside| {
+        // These two play the layer's own sound: alone there is none.
+        if (!beside and (kind == param.OSC_ENGINE_GRANULAR or kind == param.OSC_ENGINE_SPECTRAL)) continue;
+        var whole: [len]f32 = undefined;
+        for (cuts, 0..) |cut, c| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            for (&eng.parts) |*part| part.wt_engine = try shared_wavetables.factory();
+            _ = try eng.set_sample_file(0, if (beside) 1 else 0, path);
+            configure_osc1_engine_only(eng, if (beside) 1.0 else @floatFromInt(kind));
+            if (beside) {
+                eng.param_state.set_param(.osc1_level, 0.3);
+                eng.param_state.set_param(.osc2_engine, @floatFromInt(kind));
+                eng.param_state.set_param(.osc2_level, 1.0);
+            }
+            // The grains start where the layer is being written, at the end of
+            // every block: what they find there depends on its length. Here the
+            // material stands still, and the engine alone is compared.
+            if (kind == param.OSC_ENGINE_GRANULAR) eng.param_state.set_param(.live_source_capture_enable, 0.0);
+            eng.param_state.set_param(.drift_amount, 0.0);
+            eng.param_state.set_param(.filter_bypass, 1.0);
+            eng.param_state.set_param(.env_attack, 0.001);
+            eng.param_state.set_param(.env_sustain, 1.0);
+            var r: [BLOCK_SIZE]f32 = undefined;
+            var settle: [BLOCK_SIZE]f32 = undefined;
+            // The switch to the engine takes its fade before the note.
+            for (0..20) |_| eng.process(&settle, &r, BLOCK_SIZE);
+            eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+            var out: [len]f32 = undefined;
+            var at: usize = 0;
+            while (at < len) for (cut) |n| {
+                eng.process(out[at..][0..n], r[0..n], @intCast(n));
+                at += n;
+            };
+            if (c == 0) {
+                whole = out;
+                continue;
+            }
+            // Behind the attack, whose glides go from block to block.
+            const from = 16 * BLOCK_SIZE;
+            const worst = diff_against_late(&out, &whole, 0, from);
+            const peak = peak_from(&whole, from);
+            // Silent in this engine: nothing to compare, and said so.
+            const silent = kind == param.OSC_ENGINE_NEURAL or kind == param.OSC_ENGINE_GENETIC;
+            const good = worst < 1e-3 * peak or (silent and !beside and worst == 0.0);
+            if (peak > 0.01) played += 1;
+            const heard = peak > 0.01 or (silent and !beside);
+            if (!good or !heard or c == 2) std.debug.print("\n  [short blocks] engine {d} {s}, blocks of {any}: largest difference {d:.6} of a peak {d:.4}: {s}\n", .{ kind, if (beside) "beside a saw" else "alone", cut, worst, peak, if (good and heard) "held" else "FAILED" });
+            held = held and good and heard;
+        }
+    };
+    std.debug.print("\n  [short blocks] {d} engines, {d} comparisons of something that sounds\n", .{ ENGINE_VALUES.len, played });
+    try std.testing.expect(ENGINE_VALUES.len >= 16);
+    try std.testing.expect(held);
+}
+
 test "oversampled warps: an oscillator the warps do not shape sounds at High as at Eco, a latency later (#545)" {
     // FM leaves the warps alone at every quality. At High and Ultra it took
     // the oversampled path all the same, which read a buffer that FM never
