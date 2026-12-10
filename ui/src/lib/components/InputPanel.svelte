@@ -83,6 +83,7 @@
           class="play-btn"
           class:on={plays(layer)}
           data-testid="input-play-{name.toLowerCase()}"
+          data-param-id={P.input_play + layer * LAYER_STRIDE} data-value={1} data-off={0} data-param-exact
           aria-pressed={plays(layer)}
           title="Layer {name} plays the input: one note that follows its pitch"
           onclick={() => togglePlay(layer)}
@@ -97,6 +98,8 @@
           format={(v) => `${Math.round(v)} dB`}
           title="Layer {name} sounds from this level of the input on (dBFS)"
           testid="input-gate-{name.toLowerCase()}"
+          paramId={P.input_gate + layer * LAYER_STRIDE}
+          exact
           onchange={(v) => paramStore.sendExact(P.input_gate + layer * LAYER_STRIDE, v)}
         />
       </div>
