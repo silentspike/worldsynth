@@ -41,6 +41,19 @@ def test_a_single_note_through_the_ui_stays_a_key():
     assert raw == []
 
 
+def test_a_chord_and_a_plan_sound_as_a_key_does():
+    # A control moved while they do is not tried alone: it would be heard (see _live).
+    adapter, _client, _raw = _ui_adapter()
+    adapter.note_on_many([48, 55], settle_s=0)
+    assert adapter._live()
+    adapter.note_off_many([48, 55], settle_s=0)
+    assert not adapter._live()
+    adapter.play_plan([("on", 0.0, 90, [48]), ("off", 30.0, 0, [48])])
+    assert adapter._live()
+    adapter._forget()
+    assert not adapter._live()
+
+
 def test_a_take_through_the_ui_goes_as_one_plan_the_ui_hands_on():
     adapter, client, raw = _ui_adapter()
     assert adapter.play_plan([("on", 0.0, 90, [48, 60]), ("off", 0.5, 0, [48, 60])]) is True
