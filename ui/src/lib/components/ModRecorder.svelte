@@ -85,6 +85,7 @@
         class="clear-btn"
         aria-label="Clear recording"
         data-testid="btn-mod-clear"
+        data-param-id="{P.rec_play} {P.rec_length} {P.rec_beats}" data-value="0 0 0"
         onclick={() => recorder.clear()}
       >CLR</button>
     {/if}

@@ -46,7 +46,12 @@
   // The rows as they are shown: the wheel stands with velocity and aftertouch, the mod envelope next to the LFOs.
   const SOURCE_ROWS = ['LFO 1', 'LFO 2', 'Mod Env', 'MSEG 1', 'MSEG 2', 'MSEG 3', 'MSEG 4', 'Chaos', 'Env Fol', 'In Pitch', 'In Conf', 'Vel', 'AT', 'Slide', 'Note', 'Rnd', 'MW', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8'] as const;
   // In the order of the engine's targets: the frame position of the wavetable is the sixth.
-  const DESTINATIONS = ['Cutoff', 'Reso', 'Pitch', 'Level', 'Pan', 'Frame'] as const;
+  const DESTINATIONS = ['Cutoff', 'Reso', 'Pitch', 'Level', 'Pan', 'Frame', 'Flt Morph'] as const;
+  // The seventh is the filter's morph (not the layer morph): what it moves per filter type.
+  const DEST_TITLES: Record<string, string> = {
+    Frame: 'Frame: the position in the wavetable',
+    'Flt Morph': "Filter morph: filter 1's LP-BP-HP (SVF), damping (Comb), vowel A..U (Formant)",
+  };
   // How far the amount of a route reaches, and what 1 of it is in the
   // engine (engine.zig: the cutoff in octaves, the pitch 200 cents, the
   // resonance 0.5). One slider of -1..1 for all held the cutoff to one
@@ -58,6 +63,7 @@
     Level: { max: 1, show: (a) => a.toFixed(2) },
     Pan: { max: 1, show: (a) => a.toFixed(2) },
     Frame: { max: 1, show: (a) => a.toFixed(2) },
+    'Flt Morph': { max: 1, show: (a) => a.toFixed(2) },
   };
   function reach(destination: string): number {
     return REACH[destination]?.max ?? 1;
@@ -247,12 +253,12 @@
     <!-- LFO Draw Canvas — replaces matrix grid when DRAW tab active -->
     <div class="draw-body">
       <div class="draw-toolbar">
-        <button class="nav-label" aria-label="Draw Clear" data-testid="btn-mod-draw-clear" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.clear.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.clear)}>Clear</button>
-        <button class="nav-label" aria-label="Draw Sine" data-testid="btn-mod-draw-sine" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.sine.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.sine)}>Sine</button>
-        <button class="nav-label" aria-label="Draw Saw" data-testid="btn-mod-draw-saw" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.saw.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.saw)}>Saw</button>
+        <button class="nav-label" aria-label="Draw Clear" data-testid="btn-mod-draw-clear" data-param-id={DRAW_PARAMS} data-moves={P.lfo_waveform} data-value={DRAW_SHAPES.clear.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.clear)}>Clear</button>
+        <button class="nav-label" aria-label="Draw Sine" data-testid="btn-mod-draw-sine" data-param-id={DRAW_PARAMS} data-moves={P.lfo_waveform} data-value={DRAW_SHAPES.sine.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.sine)}>Sine</button>
+        <button class="nav-label" aria-label="Draw Saw" data-testid="btn-mod-draw-saw" data-param-id={DRAW_PARAMS} data-moves={P.lfo_waveform} data-value={DRAW_SHAPES.saw.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.saw)}>Saw</button>
       </div>
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="draw-canvas-body" aria-label="Draw Canvas Large" data-testid="canvas-mod-draw" data-param-id={DRAW_PARAMS} data-shown={largeDrawPoints.join(' ')}
+      <div class="draw-canvas-body" aria-label="Draw Canvas Large" data-testid="canvas-mod-draw" data-param-id={DRAW_PARAMS} data-moves={P.lfo_waveform} data-shown={largeDrawPoints.join(' ')}
         onpointerdown={(e) => {
           drawing = true;
           useDrawWaveform();
@@ -285,7 +291,7 @@
         <tr>
           <th class="corner"></th>
           {#each DESTINATIONS as dest}
-            <th class="dest-header" title={dest}>{dest}</th>
+            <th class="dest-header" title={DEST_TITLES[dest] ?? dest}>{dest}</th>
           {/each}
         </tr>
       </thead>
@@ -359,7 +365,7 @@
         class="delete-btn"
         aria-label="Delete modulation slot"
         data-testid="btn-mod-delete"
-        data-param-id={slotBase(editingSlot) + 2} data-value={0}
+        data-param-id={slotBase(editingSlot) + 2} data-value={0} data-moves="{slotBase(editingSlot)} {slotBase(editingSlot) + 1}"
         onclick={() => {
           if (editingSlot) {
             removeSlot(editingSlot.source, editingSlot.destination);

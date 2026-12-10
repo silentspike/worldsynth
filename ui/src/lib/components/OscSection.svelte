@@ -133,6 +133,10 @@
 
   // The first oscillator that plays noise: the noise's own controls stand there.
   let firstNoise = $derived(OSCS.findIndex((i) => oscEngines[i] === 'Subtraktiv' && oscWaveforms[i] === 'Noise'));
+  // The physical string's pluck (WP-530): one colour a layer, from a
+  // white burst (0, "Noise") to a 1/k spectrum (1, "Pluck"); its knob stands
+  // with the first oscillator that plays the Physical engine.
+  let firstPhysical = $derived(OSCS.findIndex((i) => oscEngines[i] === 'Physical'));
   let noiseStereo = $derived(paramStore.stored(P.noise_stereo + layerOffset, 0) >= 0.5);
 
   function onNoiseColorChange(oscIdx: number): void {
@@ -579,6 +583,12 @@
           {#if i === firstNoise}
             <Knob label="Noise Keytrack" displayLabel="Track" paramId={P.noise_keytrack + layerOffset} min={0} max={1} value={paramStore.stored(P.noise_keytrack + layerOffset, 0)} defaultValue={0} />
           {/if}
+          {#if i === firstPhysical}
+            <div class="pluck-color" title="The physical string's pluck: from a white burst (Noise, 0) to a pluck whose partials fall as 1/k (Pluck, 1)">
+              <Knob label="Physical Pluck Color" displayLabel="Color" paramId={P.phys_excite_color + layerOffset} min={0} max={1} value={paramStore.stored(P.phys_excite_color + layerOffset, 1)} defaultValue={1} />
+              <span class="pluck-color__ends" data-testid="label-physical-pluck-ends" data-test-text>Noise · Pluck</span>
+            </div>
+          {/if}
           <Knob label="OSC {i+1} Pan" displayLabel="Pan" paramId={paramBase(i) + 4} min={-1} max={1} value={0} defaultValue={0} />
         </div>
         {:else}
@@ -907,6 +917,19 @@
   /* The knobs of a card in nine equal columns across it, at its bottom: in
      a flow of 36 px columns the labels ran into each other ("DETUNEOCTAVE"),
      and the rows of the three cards stood at different heights. */
+  /* The pluck colour's knob with the names of its two ends under it. */
+  .pluck-color {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .pluck-color__ends {
+    font-size: 10px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
   .knob-flow {
     display: grid;
     grid-template-columns: repeat(9, minmax(0, 1fr));
