@@ -79,7 +79,7 @@ def _setup(adapter, osc=0, ftype=0, cutoff=1000, reso=0.0, drive=0.0,
     adapter.set_param(192, 0.0)      # noise_stereo
     adapter.set_param(193, 0.0)      # noise_keytrack
     adapter.set_param(152, 0.0)      # drift_amount
-    adapter.set_param(100, 0.0)      # quality_tier
+    adapter.set_param("quality_tier", 0.0)
     adapter.set_param(28, 0.0)       # filter_bypass: the filters are in the signal
     adapter.set_param(30, ftype)     # filter_type
     adapter.set_param(31, cutoff)    # filter_cutoff

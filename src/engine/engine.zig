@@ -6629,11 +6629,11 @@ pub const Engine = struct {
                     const filt_fading = filt_fade_len > 0;
                     // Output gain normalization: different filter topologies
                     // have naturally different output levels (filter_track.output_gain).
-                    const cutoff_span = @log2(12_000.0 / 40.0);
-                    const cutoff_pos = std.math.clamp((@log2(@max(40.0, voice_cutoff) / 40.0)) / cutoff_span, 0.0, 1.0);
-                    const low_cutoff_weight = 1.0 - cutoff_pos;
-                    const filter_gain = filter_track.output_gain(filt_algo, voice_reso, low_cutoff_weight);
-                    const fade_gain = if (filt_fading) filter_track.output_gain(filt_fade_from, voice_reso, low_cutoff_weight) else 0.0;
+                    // Its cutoff and resonance are read where the filter reads them.
+                    const gain_hz = [2]f32{ std.math.clamp(fctx.cutoff_buf[0] * fctx.keytrack_ratio, 20.0, 20000.0), voice_cutoff };
+                    const gain_reso = [2]f32{ fctx.reso_buf[0], voice_reso };
+                    const filter_gain = filter_track.GainLine.over(filt_algo, gain_hz, gain_reso);
+                    const fade_gain = if (filt_fading) filter_track.GainLine.over(filt_fade_from, gain_hz, gain_reso) else filter_gain;
                     // A cutoff of the voice's own that moves: the gain of the
                     // type sample by sample (once a block it stepped under a sweep).
                     const own_gains: ?*const [BLOCK_SIZE]f32 = if (filt_fading) null else own.gains;
@@ -6644,12 +6644,12 @@ pub const Engine = struct {
                     self.run_filter_channel(filt_algo, fctx, f1_in, self.filter_buf[0..frames], &cold.flt_state[si], &self.comb_pool[voice_idx], &self.formant_pool[voice_idx], voice_idx, true);
                     if (filt_fading) {
                         self.run_filter_channel(filt_fade_from, fctx, self.voice_buf[0..frames], self.fade_buf[0..frames], &self.flt_fade_state[voice_idx], &self.comb_pool[voice_idx], &self.formant_pool[voice_idx], voice_idx, true);
-                        filter_track.crossfade_faded_in(self.filter_buf[0..frames], filter_gain, self.fade_buf[0..frames], fade_gain, filt_fade_pos, filt_fade_len);
+                        filter_gain.apply(self.filter_buf[0..frames]);
+                        fade_gain.apply(self.fade_buf[0..frames]);
+                        filter_track.crossfade_faded_in(self.filter_buf[0..frames], self.fade_buf[0..frames], filt_fade_pos, filt_fade_len);
                     } else if (own_gains) |gains| {
                         for (self.filter_buf[0..frames], gains[0..frames]) |*s, g| s.* *= g;
-                    } else if (filter_gain != 1.0) {
-                        for (self.filter_buf[0..frames]) |*s| s.* *= filter_gain;
-                    }
+                    } else filter_gain.apply(self.filter_buf[0..frames]);
 
                     // WP-182/186: Stereo unison or stereo noise — filter R channel with separate state
                     // (in split the right goes through filter 2 instead, below).
@@ -6660,12 +6660,12 @@ pub const Engine = struct {
                         self.run_filter_channel(filt_algo, fctx, f1_in_r, self.filter_buf_r[0..frames], &cold.flt_state_r[si], &self.comb_pool_r[voice_idx], &self.formant_pool_r[voice_idx], voice_idx, false);
                         if (filt_fading) {
                             self.run_filter_channel(filt_fade_from, fctx, self.voice_buf_r[0..frames], self.fade_buf_r[0..frames], &self.flt_fade_state_r[voice_idx], &self.comb_pool_r[voice_idx], &self.formant_pool_r[voice_idx], voice_idx, false);
-                            filter_track.crossfade_faded_in(self.filter_buf_r[0..frames], filter_gain, self.fade_buf_r[0..frames], fade_gain, filt_fade_pos, filt_fade_len);
+                            filter_gain.apply(self.filter_buf_r[0..frames]);
+                            fade_gain.apply(self.fade_buf_r[0..frames]);
+                            filter_track.crossfade_faded_in(self.filter_buf_r[0..frames], self.fade_buf_r[0..frames], filt_fade_pos, filt_fade_len);
                         } else if (own_gains) |gains| {
                             for (self.filter_buf_r[0..frames], gains[0..frames]) |*s, g| s.* *= g;
-                        } else if (filter_gain != 1.0) {
-                            for (self.filter_buf_r[0..frames]) |*s| s.* *= filter_gain;
-                        }
+                        } else filter_gain.apply(self.filter_buf_r[0..frames]);
                     }
 
                     // Filter 2 (if active: type > 0), as the routing says (#529):
