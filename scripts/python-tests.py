@@ -104,7 +104,10 @@ class Tally:
         elif report.failed:
             if report.nodeid not in self.failed:
                 self.failed.append(report.nodeid)
-        elif report.when == "call":
+        elif report.when == "call" and type(report) is pytest.TestReport:
+            # Since pytest 9 every subtest sends a report of its own kind as
+            # well: one that fails or is skipped counts above, one that passes
+            # is part of its test and not a test more.
             self.passed += 1
 
 
