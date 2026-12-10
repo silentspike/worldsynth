@@ -118,7 +118,9 @@
     if (!sliderEl) return;
     const handler = (e: Event) => {
       const val = (e as CustomEvent<number>).detail;
-      if (typeof val === 'number') updateValue(val);
+      if (typeof val !== 'number') return;
+      updateValue(val);
+      e.preventDefault(); // taken
     };
     sliderEl.addEventListener('testsetvalue', handler);
     return () => sliderEl.removeEventListener('testsetvalue', handler);
@@ -221,6 +223,7 @@
   bind:this={sliderEl}
   class="slider"
   data-testid="slider-{slugify(label)}"
+  data-param-id={paramId}
   class:vertical
   class:midi-learn={learning}
   class:midi-mapped={mapped}
@@ -229,6 +232,7 @@
   tabindex="0"
   aria-label={label}
   aria-valuenow={value}
+  data-step={taper ? 0 : step}
   aria-valuemin={min}
   aria-valuemax={max}
   aria-valuetext="{displayValue}{unit ? ` ${unit}` : ''}"
