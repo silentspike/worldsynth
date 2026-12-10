@@ -18,6 +18,7 @@ const loudness = @import("presets/loudness.zig");
 const wav = @import("presets/wav.zig");
 const preset_library = @import("io/preset_library.zig");
 const character = @import("presets/character.zig");
+const genome = @import("engine/genome.zig");
 const genome_check = @import("presets/genome_check.zig");
 
 const USAGE =
@@ -268,7 +269,15 @@ fn cmdSpec() !void {
         if (i > 0) try w.writeByte(',');
         try w.print("{{\"name\":\"{s}\",\"base\":{d},\"count\":{d}}}", .{ b.name, b.base, b.count });
     }
-    try w.writeAll("],\"scene_params\":[");
+    // The genes of the genetic oscillator and their ranges (engine/genome.zig,
+    // where the engine holds them): the partials, then the control genes in
+    // the order of the block "genome".
+    try w.print("],\"genome_genes\":{{\"partials\":{d},\"partial\":{{\"min\":{d},\"max\":{d}}},\"controls\":[", .{ genome.PARTIALS, genome.PARTIAL_RANGE.min, genome.PARTIAL_RANGE.max });
+    for (genome.CONTROL_RANGES, 0..) |r, i| {
+        if (i > 0) try w.writeByte(',');
+        try w.print("{{\"name\":\"{s}\",\"min\":{d},\"max\":{d}}}", .{ r.name, r.min, r.max });
+    }
+    try w.writeAll("]},\"scene_params\":[");
     inline for (format.SCENE_IDS, 0..) |id, i| {
         if (i > 0) try w.writeByte(',');
         try w.print("\"{s}\"", .{@tagName(id)});

@@ -39,6 +39,26 @@ comptime {
     if (PARTIALS != param.GENOME_PARTIALS or COUNT != param.GENOME_COUNT) @compileError("the genome's parameters are param.GENOME_*");
 }
 
+/// The range of a gene and the value a NaN plays as. The engine holds every
+/// gene to it, and `worldsynth-presets spec` gives it out: one range for every
+/// partial, then the control genes in the order of `Genes`.
+pub const GeneRange = struct { name: []const u8, min: f32, max: f32, nan_value: f32 };
+pub const PARTIAL_RANGE: GeneRange = .{ .name = "partial", .min = -1.0, .max = 1.0, .nan_value = 0.0 };
+pub const CONTROL_RANGES = [CONTROLS]GeneRange{
+    .{ .name = "tilt", .min = -1.0, .max = 1.0, .nan_value = 0.0 },
+    .{ .name = "odd_even", .min = -1.0, .max = 1.0, .nan_value = 0.0 },
+    .{ .name = "formant", .min = 0.0, .max = 1.0, .nan_value = 0.5 },
+    .{ .name = "peak", .min = 0.0, .max = 1.0, .nan_value = 0.0 },
+    .{ .name = "motion", .min = -1.0, .max = 1.0, .nan_value = 0.0 },
+};
+
+fn rangeOf(comptime name: []const u8) GeneRange {
+    inline for (CONTROL_RANGES) |r| {
+        if (comptime std.mem.eql(u8, r.name, name)) return r;
+    }
+    @compileError("no control gene " ++ name);
+}
+
 pub const Genes = struct {
     partials: [PARTIALS]f32 = [_]f32{0.0} ** PARTIALS,
     tilt: f32 = 0.0,
@@ -47,6 +67,15 @@ pub const Genes = struct {
     peak: f32 = 0.0,
     motion: f32 = 0.0,
 };
+
+comptime {
+    // The ranges name the control genes in the order the parameters hold them.
+    const fields = std.meta.fields(Genes);
+    if (fields.len != CONTROLS + 1) @compileError("a control gene without a range");
+    for (CONTROL_RANGES, fields[1..]) |r, f| {
+        if (!std.mem.eql(u8, r.name, f.name)) @compileError("CONTROL_RANGES is not in the order of Genes");
+    }
+}
 
 /// The genome a layer starts with (its values are param.init_defaults'):
 /// every partial at 1/n, a hump of +9 dB near the sixth partial (2.5
@@ -63,12 +92,8 @@ pub fn defaultGenes() Genes {
 pub fn fromSnapshot(snap: *const param.ParamSnapshot) Genes {
     const v = snap.values[param.GENOME_BASE..][0..COUNT];
     var genes: Genes = .{};
-    for (0..PARTIALS) |i| genes.partials[i] = clampOr(@floatCast(v[i]), -1.0, 1.0, 0.0);
-    genes.tilt = clampOr(@floatCast(v[PARTIALS]), -1.0, 1.0, 0.0);
-    genes.odd_even = clampOr(@floatCast(v[PARTIALS + 1]), -1.0, 1.0, 0.0);
-    genes.formant = clampOr(@floatCast(v[PARTIALS + 2]), 0.0, 1.0, 0.5);
-    genes.peak = clampOr(@floatCast(v[PARTIALS + 3]), 0.0, 1.0, 0.0);
-    genes.motion = clampOr(@floatCast(v[PARTIALS + 4]), -1.0, 1.0, 0.0);
+    for (&genes.partials, v[0..PARTIALS]) |*g, x| g.* = held(@floatCast(x), PARTIAL_RANGE);
+    inline for (CONTROL_RANGES, v[PARTIALS..]) |r, x| @field(genes, r.name) = held(@floatCast(x), r);
     return genes;
 }
 
@@ -76,18 +101,18 @@ pub fn fromSnapshot(snap: *const param.ParamSnapshot) Genes {
 fn gain(genes: *const Genes, n: usize, key: usize) f32 {
     const k: f32 = @floatFromInt(key);
     const octaves = std.math.log2(@as(f32, @floatFromInt(n)));
-    const motion = clampOr(genes.motion, -1.0, 1.0, 0.0);
+    const motion = held(genes.motion, rangeOf("motion"));
     // Slope: dB an octave over the fundamental.
-    const slope = 12.0 * clampOr(genes.tilt, -1.0, 1.0, 0.0) + 6.0 * motion * k;
+    const slope = 12.0 * held(genes.tilt, rangeOf("tilt")) + 6.0 * motion * k;
     var db = slope * octaves;
     // A resonant hump, a third of an octave wide each side (Gaussian in octaves).
-    const centre = 5.0 * clampOr(genes.formant, 0.0, 1.0, 0.5) + motion * k / 3.0;
+    const centre = 5.0 * held(genes.formant, rangeOf("formant")) + motion * k / 3.0;
     const width: f32 = 1.0 / 3.0;
     const d = (octaves - centre) / width;
-    db += 18.0 * clampOr(genes.peak, 0.0, 1.0, 0.0) * @exp(-0.5 * d * d);
+    db += 18.0 * held(genes.peak, rangeOf("peak")) * @exp(-0.5 * d * d);
     var g = std.math.pow(f32, 10.0, db / 20.0);
     // Odd and even: the fundamental is never taken.
-    const oe = clampOr(genes.odd_even, -1.0, 1.0, 0.0);
+    const oe = held(genes.odd_even, rangeOf("odd_even"));
     if (n > 1) {
         const even = n % 2 == 0;
         if (even and oe < 0.0) g *= 1.0 + oe;
@@ -96,9 +121,9 @@ fn gain(genes: *const Genes, n: usize, key: usize) f32 {
     return g;
 }
 
-/// NaN and values outside are held to the range; a NaN takes the default.
-fn clampOr(v: f32, lo: f32, hi: f32, default: f32) f32 {
-    return if (v == v) std.math.clamp(v, lo, hi) else default;
+/// Values outside are held to the range; a NaN plays as `nan_value`.
+fn held(v: f32, r: GeneRange) f32 {
+    return if (v == v) std.math.clamp(v, r.min, r.max) else r.nan_value;
 }
 
 /// The key frames of a genome, for the wavetable builder. The loudest
@@ -108,11 +133,11 @@ fn clampOr(v: f32, lo: f32, hi: f32, default: f32) f32 {
 pub fn keyFrames(genes: *const Genes) builder.Source {
     var source: builder.Source = .{ .count = KEYS };
     var loudest_gene: f32 = 0.0;
-    for (genes.partials) |p| loudest_gene = @max(loudest_gene, @abs(clampOr(p, -1.0, 1.0, 0.0)));
+    for (genes.partials) |p| loudest_gene = @max(loudest_gene, @abs(held(p, PARTIAL_RANGE)));
     var loudest: f32 = 0.0;
     for (0..KEYS) |key| {
         for (0..PARTIALS) |i| {
-            const v = clampOr(genes.partials[i], -1.0, 1.0, 0.0) * gain(genes, i + 1, key);
+            const v = held(genes.partials[i], PARTIAL_RANGE) * gain(genes, i + 1, key);
             source.harmonics[key][i] = v;
             loudest = @max(loudest, @abs(v));
         }
@@ -351,6 +376,29 @@ test "genome: silence, NaN and values outside stay finite and within -1..1" {
     g.motion = std.math.inf(f32);
     s = keyFrames(&g);
     for (s.harmonics) |frame| for (frame) |v| try testing.expect(std.math.isFinite(v) and @abs(v) <= 1.0 + 1e-6);
+}
+
+test "genome: a gene beyond its range plays as at the bound spec gives out" {
+    // Every control gene, one at a time, past each bound: the same key frames
+    // as at the bound, so genomes within CONTROL_RANGES are all that plays.
+    inline for (CONTROL_RANGES) |r| {
+        inline for (.{ .{ r.min, r.min - 3.0 }, .{ r.max, r.max + 3.0 } }) |pair| {
+            var at = saw();
+            @field(at, r.name) = pair[0];
+            var past = saw();
+            @field(past, r.name) = pair[1];
+            const a = keyFrames(&at);
+            const b = keyFrames(&past);
+            for (a.harmonics, b.harmonics) |fa, fb| try testing.expectEqualSlices(f32, &fa, &fb);
+        }
+    }
+    var at = saw();
+    at.partials[2] = PARTIAL_RANGE.max;
+    var past = saw();
+    past.partials[2] = PARTIAL_RANGE.max + 5.0;
+    const a = keyFrames(&at);
+    const b = keyFrames(&past);
+    for (a.harmonics, b.harmonics) |fa, fb| try testing.expectEqualSlices(f32, &fa, &fb);
 }
 
 test "genome: the default genome is no subtractive saw and stays within -1..1" {
