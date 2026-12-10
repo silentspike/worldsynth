@@ -21,6 +21,7 @@ const create_test_engine = test_support.create_test_engine;
 const destroy_test_engine = test_support.destroy_test_engine;
 const generate_blocks = test_support.generate_blocks;
 const render_test_note = test_support.render_test_note;
+const render_bus = test_support.render_bus;
 const rms_db = test_support.rms_db;
 const signal_diff_rms = test_support.signal_diff_rms;
 
@@ -1178,4 +1179,41 @@ test "filter: the formant filter's vowel follows the morph and the matrix's morp
     try std.testing.expect(h7 / h4 > 2.0 * (a7 / a4));
     // Sharper, A stays A.
     try std.testing.expect(s6 > 4.0 * s2);
+}
+
+test "filter: the key tracking starts without a step, in every filter" {
+    // Below 0.01 it counted as none: there the cutoff of C8 went up by 15 %
+    // at once. The knob a hair to either side of that place and of its rest
+    // gives the same sound; 90 dB is what two ways of one calculation are
+    // held to. A cutoff is as far apart as the knob: 15 times the knob's hair
+    // of 1e-7 is 1.5e-6, 116 dB down.
+    const hair = 1e-7;
+    var last: f64 = 0.0;
+    for (0..8) |kind| {
+        for ([_][2]f64{ .{ 0.0, hair }, .{ 0.01, 0.01 + hair } }) |pair| {
+            var out: [2][40 * BLOCK_SIZE]f32 = undefined;
+            for (&out, pair) |*take, amount| {
+                const eng = try create_test_engine();
+                defer destroy_test_engine(eng);
+                eng.param_state.set_param(.filter_type, @floatFromInt(kind));
+                eng.param_state.set_param(.filter_cutoff, 3000.0);
+                eng.param_state.set_param(.filter_resonance, 0.3);
+                eng.param_state.set_param(.filter_keytrack, amount);
+                var r: [BLOCK_SIZE]f32 = undefined;
+                eng.handle_midi_event(&[_]u8{ 0x90, 108, 100 });
+                for (0..40) |block| render_bus(eng, take[block * BLOCK_SIZE ..][0..BLOCK_SIZE], &r);
+            }
+            var apart: f64 = 0.0;
+            var loudest: f64 = 0.0;
+            for (out[0], out[1]) |a, b| {
+                apart = @max(apart, @abs(@as(f64, a) - b));
+                loudest = @max(loudest, @abs(@as(f64, a)));
+            }
+            const db = 20.0 * std.math.log10(apart / loudest + 1e-20);
+            std.debug.print("\n  filter {d}, key tracking {d} and a hair: {d:.1} dB apart, peak {d:.4}\n", .{ kind, pair[0], db, loudest });
+            try std.testing.expect(loudest > 0.001);
+            last = @max(last, db + 200.0);
+        }
+    }
+    try std.testing.expect(last - 200.0 < -90.0);
 }

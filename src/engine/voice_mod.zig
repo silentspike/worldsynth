@@ -1317,7 +1317,7 @@ pub const VoiceMods = struct {
         }
 
         // ── Filter ──
-        const kt = ctx.keytrack > 0.01;
+        const kt = ctx.keytrack > 0.0;
         const pitch_varies_now = out.pitch_ramp != null;
         const own_filter = fenv_on or s.has_cut or s.has_reso or (kt and own_pitch and (pitch_varies_now or pitch_end != 0.0));
         if (own_filter) {
