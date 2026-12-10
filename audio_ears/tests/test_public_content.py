@@ -1,4 +1,4 @@
-"""What becomes public is checked: no key, private address, home path or e-mail address in files and texts.
+"""What becomes public is checked: no key, private address, home path, e-mail address or session link in files and texts.
 
 Every probe is put together at run time: written out, this file would be a finding itself.
 """
@@ -18,6 +18,7 @@ PROBES = {
     "private network address": "192" + ".168.7.20",
     "home or work path": "/ho" + "me/somebody/notes",
     "e-mail address": "somebody" + "@" + "mail.net",
+    "link to a session": "https://agent.example/code/" + "session_01AbCdEf",
 }
 
 
@@ -48,10 +49,21 @@ def test_texts_names_and_binary_files_are_read_too(tmp_path):
     assert "(a file whose name is a finding): e-mail address" in out and name not in out
 
 
+def test_the_line_a_session_is_named_in_is_a_finding_in_a_commit_message(tmp_path):
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "commit", "-q", "--allow-empty", "-m", "one")
+    (tmp_path / "synth.txt").write_text("one\n")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "feat: two\n\n" + "Agent" + "-Session: 01AbCdEf")
+    out = subprocess.run([sys.executable, str(CHECK), "--commits", "HEAD~1"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 1 and ":3: link to a session" in out.stdout and "01AbCdEf" not in out.stdout
+
+
 def test_what_is_meant_to_be_public_passes(tmp_path):
     runner, user = ("/ho" + f"me/{name}/x" for name in ("runner", "user"))
     (tmp_path / "ok.md").write_text(f"me@example.com, 127.0.0.1, 192.0.2.7, version 10.1.2, {runner}, {user}, "
-                                    f"Co-Authored-By: Claude <noreply@anthropic.com>, {NOREPLY}, git@github.com:a/b.git\n")
+                                    f"Co-Authored-By: Claude <noreply@anthropic.com>, {NOREPLY}, git@github.com:a/b.git, "
+                                    "Generated with [Claude Code](https://claude.com/claude-code)\n")
     rc, out = check(tmp_path)
     assert rc == 0, out
 
