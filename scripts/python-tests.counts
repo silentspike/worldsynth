@@ -60,8 +60,8 @@
    5 audio_ears/tests/test_tones.py
   11 audio_ears/tests/test_true_peak.py
    7 audio_ears/tests/test_ui_controls_table.py
-  98 audio_ears/tests/test_ui_path_controls.py
-   9 audio_ears/tests/test_ui_path_matrix.py
+ 116 audio_ears/tests/test_ui_path_controls.py
+  10 audio_ears/tests/test_ui_path_matrix.py
    6 audio_ears/tests/test_ui_path_summary.py
    8 audio_ears/tests/test_vocoder_formant_suite.py
   11 audio_ears/tests/test_vocoder_suite.py

@@ -70,15 +70,15 @@ class UiLedger:
         self._rounded[key] = what
         self._off[key] = what
 
-    def fail(self, key: str, message: str, take: str | None = None, moved: str | None = None) -> None:
-        """`take`: the recording the value was moved in, when its control was tried only after it. `moved`: what
+    def fail(self, key: str, message: str, takes: Iterable[str] = (), moved: str | None = None) -> None:
+        """`takes`: the recordings the value was moved in, when its control was tried only after them. `moved`: what
         the control of `key` moved beside its own."""
         self.errors.append(message)
         self._failed[key] = message
         self._standing[key] = message
         if moved is not None:
             self._standing[moved] = message
-        if take is not None:
+        for take in takes:
             self._carry(take, message)
         print(f"  [ui-path] FAIL {message}", flush=True)
 

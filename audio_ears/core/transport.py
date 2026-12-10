@@ -84,7 +84,7 @@ class Want:
     number: int     # the number within its layer
     value: float
     control: Control
-    take: str | None = None  # the recording it was moved in
+    takes: tuple[str, ...] = ()  # the recordings it was moved in, or that began while its move was not compared yet
     moved: bool = False      # already set by its control, while something sounded; still to be read back
 
 
@@ -118,6 +118,11 @@ def _engine_defaults() -> dict[int, float]:
     return engine_defaults()
 
 
+def _engine_ranges() -> dict[int, tuple[float, float]]:
+    from .engine_defaults import engine_ranges
+    return engine_ranges()
+
+
 class TransportAdapter:
     """Adapter between logical synth params and transport layer.
 
@@ -129,7 +134,7 @@ class TransportAdapter:
     otherwise via raw WS.
     """
 
-    def __init__(self, ws_send, client=None, fixture: dict = None, read_layer=None, arrivals=None, defaults=None):
+    def __init__(self, ws_send, client=None, fixture: dict = None, read_layer=None, arrivals=None, defaults=None, ranges=None):
         """
         ws_send: callable that sends text over raw WS (only for record, ping, etc.)
         client: UITestClient (for ALL user-visible actions: knobs, notes, selects)
@@ -137,6 +142,7 @@ class TransportAdapter:
         read_layer: layer → {number: value} as the engine holds them (tests give their own)
         arrivals: hears what the engine is told during a recording (core/arrivals.py)
         defaults: → {param_id: value}, what the engine has to hold after INIT (core/engine_defaults.py)
+        ranges: → {number: (min, max)}, what the engine takes of a parameter (core/engine_defaults.py)
         """
         self.ledger = UiLedger()
         self.ui_asked = False  # the run wants this pass through the UI, whatever a suite switches off
@@ -150,6 +156,7 @@ class TransportAdapter:
         self._arrivals = arrivals or Arrivals()
         self._courses: dict[tuple[str, int], Course] = {}  # (recording, param_id) → what was sent to its control in it
         self._defaults = defaults or _engine_defaults
+        self._ranges = ranges or _engine_ranges
         self._opens: list[str] = []  # what to click open first
         self._routes: dict[tuple[int, int], dict[int, float]] = {}  # (layer, slot of the matrix) → what is asked of it (core/matrix.py)
         self._routes_proved: set[tuple[int, int, str | None]] = set()  # (layer, slot, cell) that brought its route
@@ -175,6 +182,7 @@ class TransportAdapter:
     def internal_mode(self, on: bool) -> None:
         if on and not self._internal_mode:
             self.flush_ui()
+            self._compare_moved()
             self._wants.clear()
             self._routes.clear()
             self._opens.clear()
@@ -224,6 +232,8 @@ class TransportAdapter:
                 if self._ui_active():
                     self._arrivals.start()
                     self.ledger.take(self._take_id)
+                    for want in self._wants.values():  # moved under a note that is still held: nothing else waits here
+                        want.takes = (*want.takes, self._take_id)
             elif command == "midi_panic":
                 self._held.clear()
             else:
@@ -236,7 +246,8 @@ class TransportAdapter:
             self._send(text)
 
     def _forget(self) -> None:
-        """Every value is replaced now: nothing waits, sounds or is known any more."""
+        """Every value is replaced now: nothing waits, sounds or is known any more. Called before the engine is told."""
+        self._compare_moved()
         self._held.clear()
         self._take_until = 0.0
         self._wants.clear()
@@ -344,6 +355,7 @@ class TransportAdapter:
                     self._through_controls(layer, here)
                 if slots := {slot: asked for (of, slot), asked in routes.items() if of == layer}:
                     matrix.work(self, layer, slots)
+            self._arrivals.forget()
 
     def held(self, name_or_id) -> float:
         """What the engine holds of a parameter that was set: the value a test has to calculate with. On the UI
@@ -376,7 +388,8 @@ class TransportAdapter:
     def _through_controls(self, layer: int, wants: list[Want]) -> None:
         """Selects first (they decide which controls exist), then the switches (a time gives way to a note value with
         SYNC on), then the rest; points and cells one by one."""
-        wants = self._moves_arrived(layer, wants)
+        lost = self._moved_lost(layer, wants)
+        wants = [want for want in wants if want not in lost]
         # A list that a switch brings comes after it. What a list brings is written as "its test id=the text".
         brought = [want for want in wants if want.control.kind == "select" and "=" not in want.control.spec.get("with", "=")]
         selects = [want for want in wants if want.control.kind == "select" and want not in brought]
@@ -407,6 +420,7 @@ class TransportAdapter:
             control = self._control_of(number, before[number])
             if control is None:
                 self._direct(param_id, before[number])
+                self.ledger.only_direct(self.name_of(param_id), "brought back after a choice that moved it, no control")
             else:
                 wants.append(Want(param_id, number, before[number], control))
 
@@ -446,22 +460,50 @@ class TransportAdapter:
             from . import panels
             panels.open(self, panel)
 
-    def _moves_arrived(self, layer: int, wants: list[Want]) -> list[Want]:
-        """Compare what was set while something sounded; what did not arrive has failed and is not tried again."""
-        moved = [want for want in wants if want.moved]
-        if not moved:
-            return wants
-        states, lost = self._states(moved), []
-        goals = [(want, *self._goal(want, state)) for want in moved if (state := states.get(want.control.testid)) is not None]
-        held = self._read_until(layer, lambda now: all(self._near(now, want, goal, near) for want, goal, near in goals))
-        for want, goal, near in goals:
-            if not self._near(held, want, goal, near):
-                self._failed(want, self._differs(goal, near, held.get(want.number)) + " after the move")
-                lost.append(want)
-            else:
-                self._courses_kept_up(want, states[want.control.testid])
+    def _compare_moved(self) -> None:
+        """What was set while something sounded is compared before it is thrown away: the engine is to lose it, or the
+        window to be left, and no `flush_ui` comes to it. Read only; nothing is turned away to prove its control."""
+        if not self._ui_active():
+            return
+        moved = [want for want in self._wants.values() if want.moved]
+        for layer in dict.fromkeys(want.param_id // LAYER_STRIDE for want in moved):
+            if layer != (self._ui_layer or 0):
+                self._show(layer)
+            self._moved_lost(layer, [want for want in moved if want.param_id // LAYER_STRIDE == layer], last=True)
         self._arrivals.forget()
-        return [want for want in wants if want not in lost]
+
+    def _moved_lost(self, layer: int, wants: list[Want], last: bool = False) -> list[Want]:
+        """Compare what was set while something sounded; what did not arrive has failed and is not tried again. A
+        control that is not in the page is left to be tried, or, if this is the `last` look at it, has failed."""
+        moved, lost = [want for want in wants if want.moved], []
+        for here, states in self._views(moved):
+            goals = [(want, *self._goal(want, state)) for want in here if (state := states.get(want.control.testid)) is not None]
+            held = self._read_until(layer, lambda now, goals=goals: all(self._near(now, want, goal, near) for want, goal, near in goals))
+            for want, goal, near in goals:
+                if not self._near(held, want, goal, near):
+                    self._failed(want, self._differs(goal, near, held.get(want.number)) + " after the move")
+                    lost.append(want)
+                else:
+                    self._courses_kept_up(want, states[want.control.testid])
+                    if last and (early := self._ends_early(want, float(want.value), goal, near)) is not None:
+                        self._failed(want, early)
+            if last:
+                for want in here:
+                    if states.get(want.control.testid) is None:
+                        self._failed(want, "was moved and is not in the page any more: what came of it cannot be compared")
+        return lost
+
+    def _views(self, wants: list[Want]):
+        """(those that stand side by side, what their controls show), panel by panel and tab by tab."""
+        for panel, via in dict.fromkeys((want.control.panel, want.control.via) for want in sorted(wants, key=lambda w: len(w.control.via))):
+            here = [want for want in wants if (want.control.panel, want.control.via) == (panel, via)]
+            self._open_panel(panel)
+            try:
+                self._show_via(here[0])
+            except NotSet:
+                yield here, {}
+                continue
+            yield here, self._states(here)
 
     def _courses_kept_up(self, want: Want, state: dict) -> None:
         """A control that stands right at the end was not led there if the window stood still on the way: such a
@@ -475,6 +517,10 @@ class TransportAdapter:
             if not self._arrivals.alive:
                 self.ledger.invalid(key[0], f"{name}: the connection that listens for its course was lost")
                 continue
+            early = next((why for value, (goal, near) in goals.items()
+                          if value != want.value and (why := self._ends_early(want, value, goal, near))), None)
+            if early is not None:
+                self._failed(want, f"{early}, on its way")
             late = behind(course.sent, came, course.before, lambda sent, holds: abs(goals[sent][0] - holds) <= goals[sent][1])
             if late is not None:
                 self.ledger.invalid(key[0], f"{name}: {late - course.sent[0][0]:.2f} s into its course the engine was "
@@ -534,6 +580,8 @@ class TransportAdapter:
         """
         states = self._states(wants)
         before = self._read_layer(layer)
+        # A layer is read with what all share; what its control does to layer A stands only there.
+        beside_a = self._read_layer(0) if layer and any((want.param_id, want.control.testid) not in self._proved for want in wants) else None
         shown: list[tuple[Want, float, float]] = []  # with what the engine should hold, and how near
         for want in wants:
             state = states.get(want.control.testid)
@@ -553,7 +601,7 @@ class TransportAdapter:
         away = []
         for want, goal, near in list(shown):
             if self._near(before, want, goal, near) and (want.param_id, want.control.testid) in self._proved:
-                self._holds(want, before[want.number])
+                self._holds(want, before[want.number], goal, near)
                 shown.remove((want, goal, near))
             elif self._near(before, want, goal, near):
                 other = self._another(want, goal, near, states[want.control.testid])
@@ -570,28 +618,39 @@ class TransportAdapter:
         mine = {want.number for want in wants}
         # What a control moves beside its own parameter as a player expects it to, it says itself.
         mine |= {number for want, _goal, _near in shown for number in want.control.spec.get("moves", ())}
-        others = [number for number, value in after.items() if number not in mine and value != before.get(number)]
+        # Also what moved only on the way to the other value: a second parameter that is turned to the same value and
+        # stood there already is back where it was.
+        others = {number: value for held in (turned_back, after) for number, value in held.items() if number not in mine and value != before.get(number)}
+        in_a = {} if beside_a is None else {
+            number: value for number, value in self._read_layer(0).items()
+            if value != beside_a.get(number) and number not in others and not (number in mine and self._is_shared(layer, number))}
         for want, goal, near in shown:
             if self._near(after, want, goal, near):
-                self._holds(want, after[want.number])
-                if not others:
+                self._holds(want, after[want.number], goal, near)
+                if not others and not in_a:
                     self._proved.add((want.param_id, want.control.testid))
-        if others and all(self._near(after, *entry) for entry in shown):
+        if (others or in_a) and all(self._near(after, *entry) for entry in shown):
             # Each did what it was asked to, and one of them something else as well.
             used = ", ".join(want.control.testid for want, _goal, _near in shown)
-            for number in others:
-                name = self.name_of(layer * LAYER_STRIDE + number)
+            for name, was, now in [*((self.name_of(layer * LAYER_STRIDE + number), before.get(number), value) for number, value in others.items()),
+                                   *((self.name_of(number) + " of layer A", beside_a.get(number), value) for number, value in in_a.items())]:
                 # It stands against the parameter that was moved until that is set again, and against the one whose
                 # control did it: that is wired wrongly, whatever is put right after it.
                 self.ledger.fail(name if len(shown) > 1 else self.name_of(shown[0][0].param_id),
-                                 f"{name}: moved from {before.get(number)} to {after[number]:g} by {used}", moved=name)
+                                 f"{name}: moved from {was} to {now:g} by {used}", moved=name)
 
-    def _holds(self, want: Want, held: float) -> None:
-        """The engine holds what the control of `want` stands for."""
+    def _is_shared(self, layer: int, number: int) -> bool:
+        """One value for all layers (the volume): set from any of them it moves in layer A, where it is kept."""
+        return layer * LAYER_STRIDE + number not in self._defaults()
+
+    def _holds(self, want: Want, held: float, goal: float, near: float) -> None:
+        """The engine holds what the control of `want` stands for: `goal`, which is the value asked for or where the control ends."""
         self._values[want.param_id] = held
         self.ledger.through_ui(self.name_of(want.param_id))
         if abs(held - float(want.value)) > READ_BACK_REL * max(1.0, abs(held)):
             self.ledger.rounded(self.name_of(want.param_id), f"{want.value:g} asked for, {held:g} held")
+        if (early := self._ends_early(want, float(want.value), goal, near)) is not None:
+            self._failed(want, early)
 
     def _operate(self, layer: int, targets: list[tuple[Want, float, float]], before: dict) -> dict:
         """Bring the controls to these values and read the engine until it holds them. Enters what it does not."""
@@ -637,7 +696,7 @@ class TransportAdapter:
         return {want.control.testid: f"it does not show the {held.get(want.number)} the engine holds" for want, _near in waiting}
 
     def _failed(self, want: Want, why: str) -> None:
-        self.ledger.fail(self.name_of(want.param_id), f"{self.name_of(want.param_id)}: {want.control.testid} {why}", take=want.take)
+        self.ledger.fail(self.name_of(want.param_id), f"{self.name_of(want.param_id)}: {want.control.testid} {why}", takes=want.takes)
 
     def _goal(self, want: Want, state: dict) -> tuple[float, float]:
         """What the engine should hold after the control, and how far off its steps may leave it."""
@@ -653,6 +712,8 @@ class TransportAdapter:
             rest = float(spec.get("rest", 0.0))
             low, high = spec.get("range", (-math.inf, math.inf))
             goal = min(float(high), max(float(low), value))
+            if abs(goal - value) > rounding:
+                self.ledger.beyond(self.name_of(want.param_id), f"{value:g}, the control ends at {goal:g}")
             if abs(goal - rest) < float(spec.get("snap", 0.0)):
                 goal = rest
             unit = abs(float(state.get("unit") or 0.0))  # pixels; one that does not say has no tolerance, and is not dragged
@@ -664,6 +725,14 @@ class TransportAdapter:
         if abs(goal - value) > near:
             self.ledger.beyond(self.name_of(want.param_id), f"{value:g}, the control ends at {goal:g}")
         return goal, near
+
+    def _ends_early(self, want: Want, value: float, goal: float, near: float) -> str | None:
+        """Why a control that stops at `goal` is one of its own making: the engine takes the value, and the fixture
+        has no reason for the window to end there. A value the engine does not take either is only named (`beyond`)."""
+        least, most = self._ranges().get(want.number, (math.inf, -math.inf))
+        if abs(goal - value) <= near or not least <= value <= most or want.number in (self.fixture.get("ui_ends_before_the_engine") or {}):
+            return None
+        return f"ends at {goal:g}, {value:g} asked for; the engine takes {least:g} to {most:g}"
 
     @staticmethod
     def _step(want: Want, state: dict) -> float:
@@ -885,7 +954,7 @@ class TransportAdapter:
                 if self._live():
                     # It takes two or three clicks: no move in time with a recording.
                     self.ledger.fail(self.name_of(param_id), f"{self.name_of(param_id)}: a route of the matrix is not set "
-                                     "by hand while something sounds", take=self._take_id if self._in_take() else None)
+                                     "by hand while something sounds", takes=(self._take_id,) if self._in_take() else ())
                     self._direct(param_id, value)
                     self._values[param_id] = float(value)
                 else:
@@ -911,7 +980,7 @@ class TransportAdapter:
                     time.sleep(0.02)
                 else:
                     want = Want(param_id, param_id % LAYER_STRIDE, value, control,
-                                take=self._take_id if self._in_take() else earlier.take if earlier else None)
+                                takes=tuple(dict.fromkeys([*(earlier.takes if earlier else ()), *([self._take_id] if self._in_take() else [])])))
                     if self._live():
                         self._move(want)
                     self._wants[param_id] = want
@@ -1114,5 +1183,5 @@ def run_until_valid(adapter: TransportAdapter, run):
     results = run()
     adapter.finish_ui()
     for take, message in adapter.ledger.take_invalid().items():
-        adapter.ledger.fail("course", f"no measurement, in the repeated run either: {message}", take=take)
+        adapter.ledger.fail("course", f"no measurement, in the repeated run either: {message}", takes=(take,))
     return results
