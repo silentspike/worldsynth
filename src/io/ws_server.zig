@@ -411,6 +411,25 @@ pub const WsApp = struct {
         conn: ?*Conn = null,
         /// In the list, but the answer to its handshake is still to be written: no frame may go out before it.
         unanswered: bool = false,
+        /// A descriptor of its own for the client's socket. The library closes the socket first and tells the list
+        /// after that; its number may belong to the next client by then, and a frame, or the shutdown of one that
+        /// takes no data, went to that one. This number is the list's until the client has left it.
+        fd: std.posix.fd_t = NO_FD,
+
+        const NO_FD: std.posix.fd_t = -1;
+        const ON_LINUX = @import("builtin").os.tag == .linux;
+
+        fn enter(conn: *Conn) !ClientSlot {
+            if (comptime !ON_LINUX) return .{ .conn = conn, .unanswered = true };
+            const F_DUPFD_CLOEXEC = 1030; // linux/fcntl.h; std.posix.F has no name for it
+            const fd = try std.posix.fcntl(conn.stream.handle, F_DUPFD_CLOEXEC, 0);
+            return .{ .conn = conn, .unanswered = true, .fd = @intCast(fd) };
+        }
+
+        fn leave(slot: *ClientSlot) void {
+            if (slot.fd != NO_FD) std.posix.close(slot.fd);
+            slot.* = .{};
+        }
     };
 
     pub fn init(
@@ -720,11 +739,11 @@ pub const WsApp = struct {
     pub const METERING_BACKLOG_LIMIT: usize = 4 * METERING_FRAME_SIZE;
 
     /// Bytes the kernel still holds for this client, null if unknown.
-    fn unsentBytes(conn: *Conn) ?usize {
+    fn unsentBytes(fd: std.posix.fd_t) ?usize {
         if (@import("builtin").os.tag != .linux) return null;
         var queued: c_int = 0;
         const SIOCOUTQ: u32 = 0x5411;
-        const rc = std.os.linux.ioctl(conn.stream.handle, SIOCOUTQ, @intFromPtr(&queued));
+        const rc = std.os.linux.ioctl(fd, SIOCOUTQ, @intFromPtr(&queued));
         if (std.os.linux.E.init(rc) != .SUCCESS or queued < 0) return null;
         return @intCast(queued);
     }
@@ -778,7 +797,7 @@ pub const WsApp = struct {
     /// next. That was the capture of the test suites (every recording 21 %
     /// too long, a frame of 4140 bytes inserted every 50 ms); it could have
     /// been a preset.
-    fn sendFrame(conn: *Conn, kind: FrameKind, data: []const u8) SendError!void {
+    fn sendFrame(conn: *Conn, fd: std.posix.fd_t, kind: FrameKind, data: []const u8) SendError!void {
         if (comptime @import("builtin").os.tag != .linux) {
             if (conn.isClosed()) return error.Closed;
             (switch (kind) {
@@ -794,8 +813,8 @@ pub const WsApp = struct {
         conn.lock.lock();
         defer conn.lock.unlock();
         if (conn.isClosed()) return error.Closed;
-        try sendAll(conn.stream.handle, header);
-        try sendAll(conn.stream.handle, data);
+        try sendAll(fd, header);
+        try sendAll(fd, data);
     }
 
     /// Broadcast one frame to the client in `slot`; the caller holds the
@@ -814,18 +833,17 @@ pub const WsApp = struct {
     /// does not notice a close from another thread, so the entry would stay
     /// in the list while the descriptor number goes to the next file that is
     /// opened. The shutdown wakes the reader, and the reader closes the
-    /// socket where the library expects it.
+    /// socket where the library expects it. It goes to the descriptor of the
+    /// list, which no other socket can have got meanwhile.
     fn sendOrDrop(client_count: *std.atomic.Value(u32), slot: *ClientSlot, kind: FrameKind, data: []const u8) void {
         const conn = slot.conn orelse return;
         if (slot.unanswered) return;
-        sendFrame(conn, kind, data) catch |err| {
-            slot.conn = null;
+        sendFrame(conn, slot.fd, kind, data) catch |err| {
+            defer slot.leave();
             _ = client_count.fetchSub(1, .release);
             if (err == error.Closed or conn.isClosed()) return;
             log.warn("client does not take data ({s}), dropping it", .{@errorName(err)});
-            if (comptime @import("builtin").os.tag == .linux) {
-                _ = std.os.linux.shutdown(conn.stream.handle, std.os.linux.SHUT.RDWR);
-            }
+            if (comptime ClientSlot.ON_LINUX) _ = std.os.linux.shutdown(slot.fd, std.os.linux.SHUT.RDWR);
         };
     }
 
@@ -840,7 +858,10 @@ pub const WsApp = struct {
         defer self.mutex.unlock();
         for (&self.clients) |*slot| {
             if (slot.conn == null) {
-                slot.* = .{ .conn = conn, .unanswered = true };
+                slot.* = ClientSlot.enter(conn) catch |err| {
+                    log.warn("no descriptor for another client ({s}), rejecting connection", .{@errorName(err)});
+                    return false;
+                };
                 _ = self.client_count.fetchAdd(1, .release);
                 log.info("client connected ({d} total)", .{self.client_count.load(.acquire)});
                 return true;
@@ -867,7 +888,7 @@ pub const WsApp = struct {
         defer self.mutex.unlock();
         for (&self.clients) |*slot| {
             if (slot.conn == conn) {
-                slot.conn = null;
+                slot.leave();
                 _ = self.client_count.fetchSub(1, .release);
                 // What it had open in the history is a step (#535).
                 self.history.forget(conn);
@@ -1798,7 +1819,7 @@ pub const WsApp = struct {
             if (slot.conn) |conn| {
                 // Skip the frame for a client that is behind instead of queueing it.
                 if (!conn.isClosed()) {
-                    if (unsentBytes(conn)) |queued| {
+                    if (unsentBytes(slot.fd)) |queued| {
                         if (queued > METERING_BACKLOG_LIMIT) continue;
                     }
                 }
@@ -3048,8 +3069,8 @@ test "a broadcast frame reaches the client as one WebSocket frame" {
 
     var payload: [300]u8 = undefined;
     for (&payload, 0..) |*b, i| b.* = @truncate(i *% 7);
-    try WsApp.sendFrame(&conn, .binary, &payload);
-    try WsApp.sendFrame(&conn, .text, "ok");
+    try WsApp.sendFrame(&conn, conn.stream.handle, .binary, &payload);
+    try WsApp.sendFrame(&conn, conn.stream.handle, .text, "ok");
 
     var got: [400]u8 = undefined;
     var n: usize = 0;
@@ -3134,7 +3155,9 @@ test "a frame for a client never lands in a file" {
     defer file.close();
 
     var conn = testConn(file.handle);
-    var slot = WsApp.ClientSlot{ .conn = &conn };
+    var slot = try WsApp.ClientSlot.enter(&conn);
+    defer slot.leave();
+    slot.unanswered = false;
     var count = std.atomic.Value(u32).init(1);
     const frame = [_]u8{0xAB} ** 4136;
     WsApp.sendOrDrop(&count, &slot, .binary, &frame);
@@ -3142,6 +3165,44 @@ test "a frame for a client never lands in a file" {
     try std.testing.expectEqual(@as(u64, 0), (try file.stat()).size);
     try std.testing.expect(slot.conn == null);
     try std.testing.expectEqual(@as(u32, 0), count.load(.acquire));
+}
+
+test "a frame for a client, and its end, never reach the next one that got its number" {
+    // What the library does as a client goes: it closes the socket, and tells the list a moment later. In between
+    // the next client is accepted, with the number that has just become free.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const gone = try TestPair.open();
+    defer std.posix.close(gone.peer);
+    const next = try TestPair.open();
+    defer next.close();
+    var conn = testConn(gone.ours);
+    var slot = try WsApp.ClientSlot.enter(&conn);
+    defer slot.leave();
+    slot.unanswered = false;
+    // The number of the first is now a socket of the second client. In one step: a test running beside this one
+    // opens files of its own.
+    try std.posix.dup2(next.ours, gone.ours);
+    defer std.posix.close(gone.ours);
+
+    var count = std.atomic.Value(u32).init(1);
+    WsApp.sendOrDrop(&count, &slot, .text, "first");
+    var got: [64]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 0), waiting(next.peer, &got));
+    try std.testing.expectEqualStrings("\x81\x05first", got[0..waiting(gone.peer, &got)]);
+
+    // The first takes no more: it is dropped, and the second still hears and is heard.
+    try std.posix.shutdown(gone.peer, .both);
+    WsApp.sendOrDrop(&count, &slot, .text, "more");
+    try std.testing.expect(slot.conn == null);
+    try std.testing.expectEqual(@as(u32, 0), count.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 2), try std.posix.write(next.ours, "ok"));
+    try std.testing.expectEqualStrings("ok", got[0..waiting(next.peer, &got)]);
+}
+
+/// What has come for `fd`, without waiting for more.
+fn waiting(fd: std.posix.fd_t, into: []u8) usize {
+    const rc = std.os.linux.recvfrom(fd, into.ptr, into.len, std.os.linux.MSG.DONTWAIT, null, null);
+    return if (std.os.linux.E.init(rc) == .SUCCESS) rc else 0;
 }
 
 test "a client that stopped reading leaves the list and keeps its descriptor" {
@@ -3152,7 +3213,9 @@ test "a client that stopped reading leaves the list and keeps its descriptor" {
     try std.posix.setsockopt(pair.ours, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, std.mem.asBytes(&timeout));
 
     var conn = testConn(pair.ours);
-    var slot = WsApp.ClientSlot{ .conn = &conn };
+    var slot = try WsApp.ClientSlot.enter(&conn);
+    defer slot.leave();
+    slot.unanswered = false;
     var count = std.atomic.Value(u32).init(1);
     const frame = [_]u8{0x55} ** 4136;
     // Nobody reads the peer: the socket fills and a send times out.
