@@ -1154,7 +1154,6 @@ pub const WsApp = struct {
     }
 
     fn handleSetParam(self: *WsApp, cmd: WsCommand, buf: []u8, from: ?*const anyopaque) usize {
-        const id = cmd.id orelse return writeError(buf, "set_param requires 'id'");
         const val = cmd.val orelse return writeError(buf, "set_param requires 'val'");
 
         // id can be numeric (from UI bridge) or string name (from CLI)
@@ -1165,6 +1164,7 @@ pub const WsApp = struct {
 
         // Numeric ID path (UI bridge sends numeric IDs): layer * 1000 + the
         // number within the layer.
+        const id = cmd.id orelse return writeError(buf, "set_param requires 'id' or 'id_str'");
         const named = param_mod.numbered(id) orelse return writeError(buf, "param id out of range");
         const state = self.stateOf(named.layer) orelse return writeError(buf, "param id out of range");
         return self.setParamOf(named.layer, state, named.id, val, buf, from);
@@ -2759,6 +2759,22 @@ test "set_param: whatever number a client sends, every parameter stays within it
             try std.testing.expect(now >= s.min and now <= s.max);
         }
     }
+
+    // By its name alone, the whole name: nothing shorter, longer or written otherwise.
+    const detune = @intFromEnum(ParamID.osc1_detune);
+    _ = app.processCommand("{\"cmd\":\"set_param\",\"id_str\":\"osc1_detune\",\"val\":5}", &buf);
+    try std.testing.expectEqual(@as(f64, 5.0), state.latest_value(detune));
+    var long: [300]u8 = undefined;
+    @memset(&long, 'a');
+    @memcpy(long[0.."osc1_detune".len], "osc1_detune");
+    var named: [400]u8 = undefined;
+    for ([_][]const u8{ "osc1_detun", "osc1_detuneX", "OSC1_DETUNE", "", "osc1_detune\\u0000", &long }) |name| {
+        const len = app.processCommand(try std.fmt.bufPrint(&named, "{{\"cmd\":\"set_param\",\"id_str\":\"{s}\",\"val\":-50}}", .{name}), &buf);
+        try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "\"ok\":true") == null);
+        try std.testing.expectEqual(@as(f64, 5.0), state.latest_value(detune));
+    }
+    const neither = app.processCommand("{\"cmd\":\"set_param\",\"val\":1}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..neither], "requires 'id' or 'id_str'") != null);
 }
 
 test "mseg_set and seq_set are answered with what plays; get gives it back; too much is refused (#540)" {
