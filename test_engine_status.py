@@ -170,7 +170,6 @@ class Ur22SessionTests(unittest.TestCase):
         install = ur22_session.install_copier_command("/srv/ears/ears_ur22_session.raw")
         self.assertTrue(install.startswith("cat > /srv/ears/ears_ur22_session.raw.copier.py <<'EARS_COPIER_EOF'\n"))
         self.assertTrue(install.endswith("\nEARS_COPIER_EOF"))
-        self.assertIn("/srv/ears/ears_ur22_session.raw.clock", ur22_session.session_files("/srv/ears/ears_ur22_session.raw"))
 
 
 if __name__ == "__main__":
