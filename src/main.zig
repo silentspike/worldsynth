@@ -81,7 +81,8 @@ pub const dsp = struct {
         pub const output_stage = @import("dsp/effects/output_stage.zig");
         pub const stereo = @import("dsp/effects/stereo.zig");
         pub const phaser = @import("dsp/effects/phaser.zig");
-        pub const vocoder = @import("dsp/effects/vocoder.zig");
+        pub const vocoder_classic = @import("dsp/effects/vocoder_classic.zig");
+        pub const vocoder_clear = @import("dsp/effects/vocoder_clear.zig");
         pub const fx_chain = @import("dsp/effects/fx_chain.zig");
     };
     pub const utilities = struct {
@@ -90,6 +91,7 @@ pub const dsp = struct {
         pub const k_weighting = @import("dsp/utilities/k_weighting.zig");
         pub const glide = @import("dsp/utilities/glide.zig");
         pub const halfband = @import("dsp/utilities/halfband.zig");
+        pub const dispersion = @import("dsp/utilities/dispersion.zig");
         pub const spectrum = @import("dsp/utilities/spectrum.zig");
         pub const oversampling = @import("dsp/utilities/oversampling.zig");
         pub const fast_math = @import("dsp/utilities/fast_math.zig");
@@ -2463,7 +2465,8 @@ test {
     _ = dsp.effects.formant;
     _ = dsp.effects.stereo;
     _ = dsp.effects.phaser;
-    _ = dsp.effects.vocoder;
+    _ = dsp.effects.vocoder_classic;
+    _ = dsp.effects.vocoder_clear;
     _ = dsp.effects.fx_chain;
     _ = dsp.utilities.dc_blocker;
     _ = dsp.utilities.k_weighting;

@@ -5,7 +5,7 @@ The authoritative descriptions live in the code; this page points to them.
 
 | Topic | Source of truth |
 |---|---|
-| File format, version 2, migration rules | `src/presets/format.zig` (header comment) |
+| File format, version 3, migration rules | `src/presets/format.zig` (header comment) |
 | Older files (CLAP state `.wsp`, `.fb`) and their upgrade | `src/presets/convert.zig` |
 | Categories, tags, engine families, factory naming scheme | `src/presets/taxonomy.zig` |
 | User and factory banks, save, load, list, upgrade | `src/io/preset_library.zig` |
@@ -27,11 +27,32 @@ presets/
     phase-distortion/ formant/ sample/ neural/ genetic/
                       <code>-<category>-<name>-<nnn>.wsp, e.g. wt-pad-glass-choir-001.wsp
   legacy/             the WP-142 .fb init presets, kept as fixtures of the upgrade
+                      formant-filter-v3.fb holds bytes written as schema version 3, formant-filter-v2.wsp
+                      the same sound as format version 2: never write them anew
 ```
 
 User presets live in `$XDG_DATA_HOME/worldsynth/presets` (else
 `~/.local/share/worldsynth/presets`). `upgrade` rewrites older files there as
-version 2 and keeps each original in `.v1-backup/`.
+the current version and keeps each original in `.v1-backup/`. One that holds a
+parameter this build does not know stays as it is.
+
+A later version of the format can rename a parameter (`RENAMES` in
+`src/presets/format.zig`, by the version it came with) or change what its
+values mean (`VALUE_STEPS`: a function that turns every value of a layer,
+and of each scene laid over its layer, into today's). Loading applies both,
+so an older file plays as it did; `check` warns (`values_migrated`) and
+`worldsynth-presets upgrade --in-place FILE.wsp` writes it anew as today's,
+the original beside it as `FILE.wsp.vN` (N its version). A file holding a
+parameter this build does not know is not rewritten: that would lose it.
+
+Version 3 (WP-513, WP-444) is such a step: the voice's formant filter (filter
+type 3) now takes its vowel from the morph, its place from the cutoff and its
+sharpness from the resonance. A file of version 2 gets the vowel it
+played (its resonance plus 0.15 of its morph) as the morph, the resonance 0,
+the cutoff 1000 Hz with no key tracking or envelope, and a matrix slot onto
+the resonance goes to the morph with half its amount. The plugin's saved
+state is brought over by the same function (`preset_migration.zig`); it counts
+its versions by itself, and there the step is from 3 to 4.
 
 ## The tool
 
