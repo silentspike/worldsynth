@@ -5839,7 +5839,7 @@ pub const Engine = struct {
                                 const naive2 = naive_sync(osc2_sync, osc2_is_wt, osc2_is_pd, osc2_wave, osc2_warp_slots, xmod2_mode);
                                 if (osc2_sync and wrapped and !naive2) {
                                     const overshoot = if (osc1_is_wt) @as(f32, @floatCast(cold.wt_phase1[si])) else p1;
-                                    const frac = if (effective_phase_inc > 0) 1.0 - overshoot / effective_phase_inc else 0.0;
+                                    const frac = 1.0 - master_since;
                                     const pre_val = read_voice_sample(
                                         osc2_is_wt,
                                         osc2_is_pd,
@@ -5958,7 +5958,7 @@ pub const Engine = struct {
                                             if (osc2_sync and wrapped) {
                                                 const frame_u = std.math.clamp(wt_frame_pos + uv.table_offset, 0.0, 1.0);
                                                 const pre = apply_wave_warp_slots(osc2_warp_slots, read_voice_sample(osc2_is_wt, osc2_is_pd, osc2_wave, ub2.mip[u], apply_phase_warp_slots(osc2_warp_slots, sub_p), sub_inc, wt_now[1], frame_u, wt_along, wt_was[1], wt_swap));
-                                                const reset = unison_sync.table_reset(if (osc1_is_wt) @as(f32, @floatCast(cold.wt_phase1[si])) else p1, effective_phase_inc, sub_inc);
+                                                const reset = unison_sync.table_reset(if (osc1_is_wt) @as(f32, @floatCast(cold.wt_phase1[si])) else p1, master_since, effective_phase_inc, sub_inc);
                                                 sub_p = reset.phase;
                                                 const post = apply_wave_warp_slots(osc2_warp_slots, read_voice_sample(osc2_is_wt, osc2_is_pd, osc2_wave, ub2.mip[u], apply_phase_warp_slots(osc2_warp_slots, sub_p), sub_inc, wt_now[1], frame_u, wt_along, wt_was[1], wt_swap));
                                                 unison_sync.table_step(&self.side_blep[voice_idx][0], reset.frac, pre, post, uv.gain);
@@ -6029,7 +6029,7 @@ pub const Engine = struct {
                                 const naive3 = naive_sync(osc3_sync, osc3_is_wt, osc3_is_pd, osc3_wave, osc3_warp_slots, xmod3_mode);
                                 if (osc3_sync and wrapped and !naive3) {
                                     const overshoot3 = if (osc1_is_wt) @as(f32, @floatCast(cold.wt_phase1[si])) else p1;
-                                    const frac3 = if (effective_phase_inc > 0) 1.0 - overshoot3 / effective_phase_inc else 0.0;
+                                    const frac3 = 1.0 - master_since;
                                     const pre3 = read_voice_sample(
                                         osc3_is_wt,
                                         osc3_is_pd,
@@ -6145,7 +6145,7 @@ pub const Engine = struct {
                                             if (osc3_sync and wrapped) {
                                                 const frame_u = std.math.clamp(wt_frame_pos + uv.table_offset, 0.0, 1.0);
                                                 const pre = apply_wave_warp_slots(osc3_warp_slots, read_voice_sample(osc3_is_wt, osc3_is_pd, osc3_wave, ub3.mip[u], apply_phase_warp_slots(osc3_warp_slots, sub_p), sub_inc, wt_now[2], frame_u, wt_along, wt_was[2], wt_swap));
-                                                const reset = unison_sync.table_reset(if (osc1_is_wt) @as(f32, @floatCast(cold.wt_phase1[si])) else p1, effective_phase_inc, sub_inc);
+                                                const reset = unison_sync.table_reset(if (osc1_is_wt) @as(f32, @floatCast(cold.wt_phase1[si])) else p1, master_since, effective_phase_inc, sub_inc);
                                                 sub_p = reset.phase;
                                                 const post = apply_wave_warp_slots(osc3_warp_slots, read_voice_sample(osc3_is_wt, osc3_is_pd, osc3_wave, ub3.mip[u], apply_phase_warp_slots(osc3_warp_slots, sub_p), sub_inc, wt_now[2], frame_u, wt_along, wt_was[2], wt_swap));
                                                 unison_sync.table_step(&self.side_blep[voice_idx][1], reset.frac, pre, post, uv.gain);

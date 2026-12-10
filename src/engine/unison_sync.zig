@@ -35,14 +35,15 @@ pub inline fn naive_advance(wave: oscillator.WaveType, phase: f32, inc: f32, mas
 
 /// On the table path, where the master wrapped: the fraction of the sample
 /// the reset lies at, and the side voice's phase after it (where the
-/// master's overshoot puts it at its own pitch).
+/// master's overshoot puts it at its own pitch). `since` is how many samples
+/// ago that was, by the step the master made there: against the step at the
+/// end of the block a glide put the reset beside its place.
 pub const Reset = struct { frac: f32, phase: f32 };
 
-pub inline fn table_reset(overshoot: f32, master_inc: f32, side_inc: f32) Reset {
-    const frac = if (master_inc > 0) 1.0 - overshoot / master_inc else 0.0;
+pub inline fn table_reset(overshoot: f32, since: f32, master_inc: f32, side_inc: f32) Reset {
     var phase = overshoot * (side_inc / @max(master_inc, 1e-10));
     phase -= @floor(phase);
-    return .{ .frac = frac, .phase = phase };
+    return .{ .frac = 1.0 - since, .phase = phase };
 }
 
 /// The step of a reset from `pre` to `post`, at `gain`, band-limited.
