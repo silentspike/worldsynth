@@ -9,6 +9,7 @@ The authoritative descriptions live in the code; this page points to them.
 | Older files (CLAP state `.wsp`, `.fb`) and their upgrade | `src/presets/convert.zig` |
 | Categories, tags, engine families, factory naming scheme | `src/presets/taxonomy.zig` |
 | User and factory banks, save, load, list, upgrade | `src/io/preset_library.zig` |
+| The character of a saved or imported preset, measured beside the save | `src/io/preset_measure.zig` (header comment), `src/presets/sound_meta.zig` |
 | Loudness (ITU-R BS.1770-4) and true peak | `src/presets/loudness.zig` |
 | Checks, limits, comparison with a reference | `src/presets/check.zig` |
 | Offline rendering, phrases per category | `src/presets/render.zig` |
