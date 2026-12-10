@@ -30,6 +30,7 @@ const MeteringSource = ctl_socket.MeteringSource;
 
 const ws = if (build_options.enable_websocket) @import("websocket") else struct {};
 const ws_listener = @import("ws_listener.zig");
+const ServerMemory = @import("ws_memory.zig").ServerMemory;
 
 const log = std.log.scoped(.ws_server);
 
@@ -2169,7 +2170,7 @@ pub const WsServer = struct {
     server: ws.server.Server(WsHandler),
     app: *WsApp,
     metering_thread: ?std.Thread,
-    listener: ws_listener.Listener = .{},
+    listener: ws_listener.Listener,
 
     pub fn init(allocator: std.mem.Allocator, app: *WsApp, port: u16) !WsServer {
         return initAt(allocator, app, "0.0.0.0", port);
@@ -2178,7 +2179,9 @@ pub const WsServer = struct {
     /// `init` on one address: a plugin's server takes only its own machine
     /// (127.0.0.1), where its window runs (#524).
     pub fn initAt(allocator: std.mem.Allocator, app: *WsApp, address: []const u8, port: u16) !WsServer {
-        var server = try ws.server.Server(WsHandler).init(allocator, .{
+        const memory = try ServerMemory.create(allocator);
+        errdefer memory.destroy();
+        var server = try ws.server.Server(WsHandler).init(memory.allocator(), .{
             .port = port,
             .address = address,
             .max_conn = LIBRARY_MAX_CONN,
@@ -2198,6 +2201,7 @@ pub const WsServer = struct {
             .server = server,
             .app = app,
             .metering_thread = null,
+            .listener = .{ .memory = memory },
         };
     }
 
@@ -2234,7 +2238,7 @@ pub const WsServer = struct {
 
     pub fn deinit(self: *WsServer) void {
         self.stop();
-        self.server.deinit();
+        self.listener.deinit(&self.server);
     }
 };
 

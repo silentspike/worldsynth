@@ -1,18 +1,28 @@
 //! The life of a listener of the websocket library: started, known to be up and alone on its port, and ended before its server is freed. For the engine's server and for the window's control server.
 
 const std = @import("std");
+const ServerMemory = @import("ws_memory.zig").ServerMemory;
 
 const log = std.log.scoped(.ws_listener);
 
 /// No descriptor: the slot of a listener that is not up.
 pub const NOT_LISTENING: std.posix.fd_t = -1;
 
+/// How long `stop` waits for the connections to end. A client's message
+/// still being worked on may take longer: the library waits for it.
+const END_WAIT_NS: u64 = std.time.ns_per_s;
+
 pub const Listener = struct {
+    /// What the server was made with.
+    memory: *ServerMemory,
     thread: ?std.Thread = null,
     /// Set by the listener thread when it fails, under the library's lock.
     failed: bool = false,
     /// The reading ends of the library's stop pipes (findStopReaders).
     stop_readers: [MAX_STOP_PIPES]std.posix.fd_t = [_]std.posix.fd_t{NOT_LISTENING} ** MAX_STOP_PIPES,
+
+    /// The library's listening socket (findListening).
+    listening: std.posix.fd_t = NOT_LISTENING,
 
     const MAX_STOP_PIPES: usize = 16;
 
@@ -76,9 +86,12 @@ pub const Listener = struct {
         for (self.stop_readers) |fd| keepFromPrograms(fd);
         if (port != 0) if (listenersOn(address, port)) |n| if (n > 1) {
             log.warn("WebSocket port {d} is shared with another listener ({d}): another is taken", .{ port, n });
-            self.stop(server);
+            // Not `stop`: the port's connections are the other one's.
+            self.end(server);
             return error.ListenFailed;
         };
+        self.listening = findListening(address, port);
+        keepFromPrograms(self.listening);
     }
 
     /// End `server`'s listener and join it. After this nothing of it runs,
@@ -93,9 +106,42 @@ pub const Listener = struct {
     /// then hung in its shutdown with the audio device still open. So stop()
     /// runs in a thread of its own, the listener is joined here, and the
     /// condition is signalled until stop() has come back.
+    ///
+    /// The connections end before, while all they need still stands: the
+    /// library closes their sockets and frees them under the threads that
+    /// work on them. Such a thread read from a descriptor that was closed
+    /// (and may be another one of the host's by then), and from memory that
+    /// was gone; for the last of it the memory stays until they are joined.
     pub fn stop(self: *Listener, server: anytype) void {
+        if (self.thread == null) return;
+        if (!endConnections(self.listening, server.config.address, server.config.port))
+            log.warn("WebSocket port {d}: a connection is still at work, or could not be found; the stop waits for it", .{server.config.port});
+        self.end(server);
+    }
+
+    /// Stop `server` if it runs, and free it and its memory.
+    ///
+    /// Of a connection the library ends in the middle of its handshake (one
+    /// `stop` could not end: the process has as many files open as it may,
+    /// or every thread of the library is held longer than it waits) it does
+    /// not take the handshake's buffers back. Its list of them then holds
+    /// those of another connection twice, and its deinit frees them twice: a
+    /// crash. With one missing they are left where they are.
+    pub fn deinit(self: *Listener, server: anytype) void {
+        self.stop(server);
+        const buffers = server._state.handshake_pool;
+        if (buffers.available == buffers.states.len) {
+            server.deinit();
+        } else log.warn("WebSocket port {d}: {d} connections were in their handshake at the end, some memory is lost", .{ server.config.port, buffers.states.len - buffers.available });
+        self.memory.destroy();
+    }
+
+    fn end(self: *Listener, server: anytype) void {
         const listening = self.thread orelse return;
         self.thread = null;
+        self.listening = NOT_LISTENING;
+        self.memory.keep();
+        defer self.memory.give_back();
         var stopped = std.atomic.Value(bool).init(false);
         const stopper = std.Thread.spawn(.{}, stopLibrary, .{ server, &stopped }) catch null;
         if (stopper == null) server.stop();
@@ -155,6 +201,150 @@ pub const Listener = struct {
         }
     }
 };
+
+/// Take no new connections on the socket `listening`, and end those of the
+/// server on IPv4 `address` and `port` as if each client had left; false if
+/// one is still there after END_WAIT_NS, or they cannot be found.
+///
+/// Only those there are now: the port is free from here on, and the next
+/// server on it (a window opened again) has connections of its own.
+fn endConnections(listening: std.posix.fd_t, address: []const u8, port: u16) bool {
+    const ip = std.net.Ip4Address.parse(address, port) catch return true;
+    // A worker that could not watch its socket has ended, and the library
+    // has closed it: the number may be a file of the host by now.
+    if (listening == NOT_LISTENING or !Sockets.on(listening, ip, true)) return true;
+    var timer = std.time.Timer.start() catch return true;
+    deafen(listening);
+    var room: [MAX_ENDED]std.posix.ino_t = undefined;
+    const ours = connectionsOn(ip, &room) orelse return false;
+    while ((shutAll(ours) orelse return false) > 0) {
+        if (timer.read() >= END_WAIT_NS) return false;
+        std.Thread.sleep(std.time.ns_per_ms);
+    }
+    return true;
+}
+
+/// More than a server of ours lets in.
+const MAX_ENDED: usize = 256;
+
+/// Nobody listens on the socket `fd` any more, and its port is free: a
+/// socket no one knows takes its number, which the library still closes.
+/// Closing it here would leave the library to close a number that may be
+/// another's by then; shut down, it would wake the library's worker again
+/// and again, with an error in the log each time. From this one there is
+/// nothing to accept, and that is no error.
+fn deafen(fd: std.posix.fd_t) void {
+    const posix = std.posix;
+    const silent = posix.socket(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.NONBLOCK | posix.SOCK.CLOEXEC, 0) catch return;
+    defer posix.close(silent);
+    // A name of the kernel's choice: only a named one can listen.
+    const family: posix.sa_family_t = posix.AF.UNIX;
+    posix.bind(silent, @ptrCast(@alignCast(&posix.sockaddr.un{ .family = family, .path = undefined })), @sizeOf(posix.sa_family_t)) catch return;
+    posix.listen(silent, 0) catch return;
+    _ = std.os.linux.dup3(silent, fd, @as(u32, @bitCast(std.os.linux.O{ .CLOEXEC = true })));
+}
+
+/// The descriptors of this process that are sockets, as they stand in
+/// /proc/self/fd. What is asked of one may be told of another that took its
+/// number meanwhile. (The system calls themselves: those of std take a
+/// descriptor that is gone for a bug.)
+const Sockets = struct {
+    dir: std.fs.Dir,
+    it: std.fs.Dir.Iterator,
+
+    const Entry = struct { fd: std.posix.fd_t, inode: std.posix.ino_t };
+
+    fn open() ?Sockets {
+        const dir = std.fs.openDirAbsolute("/proc/self/fd", .{ .iterate = true }) catch return null;
+        return .{ .dir = dir, .it = dir.iterate() };
+    }
+
+    fn next(self: *Sockets) ?Entry {
+        while (self.it.next() catch null) |entry| {
+            const fd = std.fmt.parseInt(std.posix.fd_t, entry.name, 10) catch continue;
+            var buf: [64]u8 = undefined;
+            const name = self.dir.readLink(entry.name, &buf) catch continue;
+            if (!std.mem.startsWith(u8, name, "socket:[") or !std.mem.endsWith(u8, name, "]")) continue;
+            const inode = std.fmt.parseInt(std.posix.ino_t, name["socket:[".len .. name.len - 1], 10) catch continue;
+            return .{ .fd = fd, .inode = inode };
+        }
+        return null;
+    }
+
+    /// Whether `fd` stands on the IPv4 address and port `ip` (0.0.0.0: on
+    /// any address), listening or not.
+    fn on(fd: std.posix.fd_t, ip: std.net.Ip4Address, listening: bool) bool {
+        const linux = std.os.linux;
+        var at: std.posix.sockaddr.in = undefined;
+        var len: std.posix.socklen_t = @sizeOf(@TypeOf(at));
+        if (linux.E.init(linux.getsockname(fd, @ptrCast(&at), &len)) != .SUCCESS) return false;
+        if (at.family != linux.AF.INET or at.port != ip.sa.port) return false;
+        if (ip.sa.addr != 0 and at.addr != ip.sa.addr) return false;
+        var listens: c_int = 0;
+        len = @sizeOf(c_int);
+        if (linux.E.init(linux.getsockopt(fd, linux.SOL.SOCKET, linux.SO.ACCEPTCONN, @ptrCast(&listens), &len)) != .SUCCESS) return false;
+        return (listens != 0) == listening;
+    }
+};
+
+/// The socket of this process that listens on IPv4 `address` and `port`.
+fn findListening(address: []const u8, port: u16) std.posix.fd_t {
+    const ip = std.net.Ip4Address.parse(address, port) catch return NOT_LISTENING;
+    if (port == 0) return NOT_LISTENING;
+    var sockets = Sockets.open() orelse return NOT_LISTENING;
+    defer sockets.dir.close();
+    while (sockets.next()) |socket| if (Sockets.on(socket.fd, ip, true)) return socket.fd;
+    return NOT_LISTENING;
+}
+
+/// The connections this process holds on its end `ip`; null where its
+/// descriptors cannot be read (it has as many open as it may).
+fn connectionsOn(ip: std.net.Ip4Address, room: []std.posix.ino_t) ?[]const std.posix.ino_t {
+    var sockets = Sockets.open() orelse return null;
+    defer sockets.dir.close();
+    var count: usize = 0;
+    while (sockets.next()) |socket| {
+        if (count == room.len) break;
+        if (!Sockets.on(socket.fd, ip, false)) continue;
+        room[count] = socket.inode;
+        count += 1;
+    }
+    return room[0..count];
+}
+
+/// F_DUPFD_CLOEXEC of Linux, which std does not name.
+const DUPFD_CLOEXEC: i32 = 1030;
+
+/// Shut those of the sockets `ours` that are still open; how many are, null
+/// where the descriptors cannot be read.
+fn shutAll(ours: []const std.posix.ino_t) ?usize {
+    const linux = std.os.linux;
+    if (ours.len == 0) return 0;
+    var sockets = Sockets.open() orelse return null;
+    defer sockets.dir.close();
+    var count: usize = 0;
+    while (sockets.next()) |socket| {
+        if (std.mem.indexOfScalar(std.posix.ino_t, ours, socket.inode) == null) continue;
+        // A copy stays what it is, whatever becomes of the number.
+        const copied = linux.fcntl(socket.fd, DUPFD_CLOEXEC, 0);
+        switch (linux.E.init(copied)) {
+            .SUCCESS => {},
+            .BADF => continue,
+            else => return null,
+        }
+        const copy: std.posix.fd_t = @intCast(copied);
+        var stat: linux.Stat = undefined;
+        const known = linux.E.init(linux.fstat(copy, &stat)) == .SUCCESS;
+        // A file by now: left open, for to close it gives up the locks the
+        // process has on it.
+        if (!known or !linux.S.ISSOCK(stat.mode)) continue;
+        defer std.posix.close(copy);
+        if (stat.ino != socket.inode) continue;
+        _ = linux.shutdown(copy, linux.SHUT.RDWR);
+        count += 1;
+    }
+    return count;
+}
 
 /// Wait under `mutex` until the listener is up (its first slot holds a
 /// descriptor: true) or its thread has failed (false). A wake-up that
@@ -269,4 +459,249 @@ pub fn meets(hex: []const u8, six: bool, own: u32) bool {
     if (w2 == 0 and w3 == 0) return true;
     if (w2 != std.mem.readInt(u32, &[4]u8{ 0, 0, 0xff, 0xff }, .little)) return false;
     return w3 == own or own == 0;
+}
+
+// ── Tests ───────────────────────────────────────────────────────────
+
+/// A server whose program says when a connection may end.
+const Held = struct {
+    const ws = @import("websocket");
+
+    /// Connections ending, and the word that the first may.
+    ending: std.Thread.ResetEvent = .{},
+    go: std.Thread.ResetEvent = .{},
+    ends: std.atomic.Value(u32) = .init(0),
+
+    const Handler = struct {
+        app: *Held,
+
+        pub fn init(_: *const ws.Handshake, _: *ws.Conn, app: *Held) !Handler {
+            return .{ .app = app };
+        }
+
+        pub fn clientMessage(_: *Handler, _: []const u8) !void {
+            return error.Enough;
+        }
+
+        pub fn close(self: *Handler) void {
+            if (self.app.ends.fetchAdd(1, .acq_rel) > 0) return;
+            self.app.ending.set();
+            self.app.go.wait();
+        }
+    };
+    const Server = ws.Server(Handler);
+};
+
+const HELLO = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" ++
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" ++ // gitleaks:allow (the sample nonce of RFC 6455, no secret)
+    "Sec-WebSocket-Version: 13\r\n\r\n";
+
+/// Pages that are gone once they are freed, as a plugin's server has them;
+/// how many are out, and how often one was given back.
+const Pages = struct {
+    out: std.atomic.Value(usize) = .init(0),
+    frees: std.atomic.Value(usize) = .init(0),
+
+    fn allocator(self: *Pages) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = std.mem.Allocator.noResize, .remap = std.mem.Allocator.noRemap, .free = free } };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self: *Pages = @ptrCast(@alignCast(ctx));
+        const memory = std.heap.page_allocator.rawAlloc(len, alignment, ret_addr) orelse return null;
+        _ = self.out.fetchAdd(1, .acq_rel);
+        return memory;
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self: *Pages = @ptrCast(@alignCast(ctx));
+        std.heap.page_allocator.rawFree(memory, alignment, ret_addr);
+        _ = self.frees.fetchAdd(1, .acq_rel);
+        _ = self.out.fetchSub(1, .acq_rel);
+    }
+};
+
+/// A port nobody listens on.
+fn freePort() !u16 {
+    const probe = try std.posix.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, 0);
+    defer std.posix.close(probe);
+    var addr = std.net.Address.initIp4(.{ 127, 0, 0, 1 }, 0);
+    try std.posix.bind(probe, &addr.any, addr.getOsSockLen());
+    var len: std.posix.socklen_t = addr.getOsSockLen();
+    try std.posix.getsockname(probe, &addr.any, &len);
+    return addr.getPort();
+}
+
+fn ms(ns: u64) f64 {
+    return @as(f64, @floatFromInt(ns)) / std.time.ns_per_ms;
+}
+
+fn descriptors() !usize {
+    var dir = try std.fs.openDirAbsolute("/proc/self/fd", .{ .iterate = true });
+    defer dir.close();
+    var it = dir.iterate();
+    var count: usize = 0;
+    while (try it.next()) |_| count += 1;
+    return count;
+}
+
+test "ws listener: a thread still ending a connection when the server has stopped finds its memory" {
+    var pages: Pages = .{};
+    var app: Held = .{};
+    const port = try freePort();
+    {
+        const memory = try ServerMemory.create(pages.allocator());
+        var server = try Held.Server.init(memory.allocator(), .{ .port = port, .address = "127.0.0.1", .max_conn = 4 });
+        var listener = Listener{ .memory = memory };
+        defer listener.deinit(&server);
+        try listener.start(&server, &app);
+        const client = try std.net.tcpConnectToAddress(std.net.Address.initIp4(.{ 127, 0, 0, 1 }, port));
+        defer client.close();
+        try client.writeAll(HELLO);
+        var answer: [256]u8 = undefined;
+        const n = try client.read(&answer);
+        try std.testing.expect(std.mem.startsWith(u8, answer[0..n], "HTTP/1.1 101"));
+        // A message its program refuses: one of the library's threads ends
+        // the connection, and stands in the program's close.
+        try client.writeAll(&.{ 0x81, 0x81, 1, 2, 3, 4, 'x' ^ 1 });
+        try app.ending.timedWait(5 * std.time.ns_per_s);
+        const frees = pages.frees.load(.acquire);
+        const stopper = try std.Thread.spawn(.{}, struct {
+            fn run(l: *Listener, s: *Held.Server) void {
+                l.stop(s);
+            }
+        }.run, .{ &listener, &server });
+        // The library has freed the connections: kept, or (without) gone.
+        var timer = try std.time.Timer.start();
+        while (timer.read() < 5 * std.time.ns_per_s) {
+            if (pages.frees.load(.acquire) > frees) break;
+            memory.mutex.lock();
+            defer memory.mutex.unlock();
+            if (memory.kept.items.len > 0) break;
+        } else return error.NothingFreed;
+        std.Thread.sleep(20 * std.time.ns_per_ms);
+        app.go.set();
+        stopper.join();
+        // Ended by its thread and by the library.
+        try std.testing.expectEqual(@as(u32, 2), app.ends.load(.acquire));
+        try std.testing.expectEqual(@as(usize, 0), memory.kept.items.len);
+    }
+    try std.testing.expectEqual(@as(usize, 0), pages.out.load(.acquire));
+}
+
+test "ws listener: a thousand starts and stops, with clients in the middle of their handshake and without any, leave no memory and no descriptor" {
+    var pages: Pages = .{};
+    const before = try descriptors();
+    var took: [1000]u64 = undefined;
+    for (&took, 0..) |*ns, round| {
+        var app: Held = .{};
+        app.go.set();
+        const port = try freePort();
+        const memory = try ServerMemory.create(pages.allocator());
+        var server = try Held.Server.init(memory.allocator(), .{ .port = port, .address = "127.0.0.1", .max_conn = 8 });
+        var listener = Listener{ .memory = memory };
+        defer listener.deinit(&server);
+        try listener.start(&server, &app);
+        var clients: [6]std.net.Stream = undefined;
+        const count = if (round % 4 == 0) 0 else clients.len;
+        for (clients[0..count], 0..) |*client, i| {
+            client.* = try std.net.tcpConnectToAddress(std.net.Address.initIp4(.{ 127, 0, 0, 1 }, port));
+            // Nothing of the handshake, half of it, or all.
+            try client.writeAll(HELLO[0 .. HELLO.len * (i % 3) / 2]);
+        }
+        var timer = try std.time.Timer.start();
+        listener.stop(&server);
+        ns.* = timer.read();
+        for (clients[0..count]) |client| client.close();
+    }
+    std.mem.sort(u64, &took, {}, std.sort.asc(u64));
+    std.debug.print("[ws stop] 1000 stops: median {d:.2} ms, longest {d:.2} ms\n", .{ ms(took[500]), ms(took[999]) });
+    try std.testing.expectEqual(@as(usize, 0), pages.out.load(.acquire));
+    // Other tests run beside this one and hold some of their own; one lost
+    // a round would be a thousand.
+    try std.testing.expect(try descriptors() < before + 500);
+}
+
+test "ws listener: before it stops, its connections end as if their clients had left, those of others stay" {
+    var pages: Pages = .{};
+    var apps = [2]Held{ .{}, .{} };
+    var ports: [2]u16 = undefined;
+    var memories: [2]*ServerMemory = undefined;
+    var servers: [2]Held.Server = undefined;
+    var listeners: [2]Listener = undefined;
+    for (&apps, &ports, &memories, &servers, &listeners) |*app, *port, *memory, *server, *listener| {
+        app.go.set();
+        port.* = try freePort();
+        memory.* = try ServerMemory.create(pages.allocator());
+        server.* = try Held.Server.init(memory.*.allocator(), .{ .port = port.*, .address = "127.0.0.1", .max_conn = 8 });
+        listener.* = .{ .memory = memory.* };
+        try listener.start(server, app);
+    }
+    // Three with the first, one with the second; two have said hello.
+    var clients: [4]std.net.Stream = undefined;
+    for (&clients, [_]usize{ 0, 0, 0, 1 }, [_]usize{ 0, HELLO.len / 2, HELLO.len, HELLO.len }) |*client, which, said| {
+        client.* = try std.net.tcpConnectToAddress(std.net.Address.initIp4(.{ 127, 0, 0, 1 }, ports[which]));
+        try client.writeAll(HELLO[0..said]);
+        if (said < HELLO.len) continue;
+        var answer: [256]u8 = undefined;
+        try std.testing.expect(try client.read(&answer) > 0);
+    }
+    defer for (clients) |client| client.close();
+    // A number that is not the listening socket any more is left as it is.
+    const file = try std.fs.openFileAbsolute("/dev/null", .{});
+    defer file.close();
+    const was = try std.posix.fstat(file.handle);
+    try std.testing.expect(endConnections(file.handle, "127.0.0.1", ports[0]));
+    const is = try std.posix.fstat(file.handle);
+    try std.testing.expect(was.ino == is.ino and was.mode == is.mode);
+    try std.testing.expectEqual(@as(u32, 0), apps[0].ends.load(.acquire));
+    try std.testing.expect(endConnections(listeners[0].listening, "127.0.0.1", ports[0]));
+    var byte: [1]u8 = undefined;
+    for (clients[0..3]) |client| try std.testing.expectEqual(@as(usize, 0), client.read(&byte) catch 0);
+    try apps[0].ending.timedWait(5 * std.time.ns_per_s);
+    try std.testing.expectEqual(@as(u32, 0), apps[1].ends.load(.acquire));
+    // The first takes nobody in any more and its port is free; the second
+    // still listens, and its connection stands.
+    try std.testing.expectEqual(@as(?usize, 0), listenersOn("127.0.0.1", ports[0]));
+    try std.testing.expectEqual(@as(?usize, 1), listenersOn("127.0.0.1", ports[1]));
+    try std.testing.expectError(error.ConnectionRefused, std.net.tcpConnectToAddress(std.net.Address.initIp4(.{ 127, 0, 0, 1 }, ports[0])));
+    var room: [4]std.posix.ino_t = undefined;
+    try std.testing.expectEqual(@as(usize, 0), connectionsOn(try std.net.Ip4Address.parse("127.0.0.1", ports[0]), &room).?.len);
+    try std.testing.expectEqual(@as(usize, 1), connectionsOn(try std.net.Ip4Address.parse("127.0.0.1", ports[1]), &room).?.len);
+    for (&servers, &listeners) |*server, *listener| listener.deinit(server);
+    try std.testing.expectEqual(@as(usize, 0), pages.out.load(.acquire));
+}
+
+test "ws listener: connections it could not end, one of them in its handshake, end with the server and nothing is freed twice" {
+    var pages: Pages = .{};
+    var app: Held = .{};
+    app.go.set();
+    const port = try freePort();
+    const memory = try ServerMemory.create(pages.allocator());
+    var server = try Held.Server.init(memory.allocator(), .{ .port = port, .address = "127.0.0.1", .max_conn = 4 });
+    var listener = Listener{ .memory = memory };
+    try listener.start(&server, &app);
+    // Both in the handshake, then the first through it: the second keeps its
+    // buffers, and those of the first stand in the library's list twice.
+    var clients: [2]std.net.Stream = undefined;
+    for (&clients, 1..) |*client, said| {
+        client.* = try std.net.tcpConnectToAddress(std.net.Address.initIp4(.{ 127, 0, 0, 1 }, port));
+        try client.writeAll(HELLO[0 .. HELLO.len / 2]);
+        var timer = try std.time.Timer.start();
+        while (server._state.handshake_pool.available > 32 - said) {
+            if (timer.read() > 5 * std.time.ns_per_s) return error.NoHandshake;
+            std.Thread.sleep(std.time.ns_per_ms);
+        }
+    }
+    defer for (clients) |client| client.close();
+    try clients[0].writeAll(HELLO[HELLO.len / 2 ..]);
+    var answer: [256]u8 = undefined;
+    try std.testing.expect(try clients[0].read(&answer) > 0);
+    // As where the process's descriptors cannot be read.
+    listener.listening = NOT_LISTENING;
+    listener.deinit(&server);
+    var byte: [1]u8 = undefined;
+    for (clients) |client| try std.testing.expectEqual(@as(usize, 0), client.read(&byte) catch 0);
+    // Lost, as it says; not given back twice.
+    try std.testing.expect(pages.out.load(.acquire) > 0);
 }
