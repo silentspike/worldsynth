@@ -367,6 +367,21 @@ class UITestClient:
         cursor's way to it, here and in set_knob, select and key (a pass over every control)."""
         return self._send_and_wait("click", text=text, selector=selector, testid=testid, instant=instant)
 
+    def init(self) -> dict:
+        """Click INIT and wait until the window has taken the engine's whole state over. It builds its sections anew
+        then, with their first tabs open: on a machine that stood still that came after the answer to the click, and
+        shut the tab that was opened next. TimeoutError when it does not come; INIT may be clicked twice."""
+        before = self.get_state().get("full_sync_epoch", 0)
+        answer = self.click(testid="btn-header-init", instant=True)
+        last, deadline = before, time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            now = self.get_state().get("full_sync_epoch", 0)
+            if now > before and now == last:
+                return answer
+            last = now
+            time.sleep(0.05)
+        raise TimeoutError(f"the window did not take the engine's state over within {TIMEOUT}s of INIT")
+
     def fill(self, testid: str, text: str) -> dict:
         """Put text into a field as typing does (value, then an input event)."""
         return self._send_and_wait("fill", testid=testid, text=text)

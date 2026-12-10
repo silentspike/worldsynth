@@ -1113,11 +1113,10 @@ class TransportAdapter:
         if self.client:
             with self._lock:
                 self._forget()
-                # Wait for the acknowledgement: the UI sends loadPreset only after its
-                # cursor animation. Fired blindly, the preset load can arrive after
-                # the parameters that follow and wipe them.
-                self._ui_call("INIT click", lambda: self.client.click(testid="btn-header-init", instant=True))
-                time.sleep(0.3)  # engine applies the preset (~100 params)
+                # Until the engine holds the preset and the window shows it: fired
+                # blindly, the preset can arrive after the parameters that follow
+                # and wipe them, and the window shuts the tab that was opened next.
+                self._ui_call("INIT", self.client.init)
                 if self._ui_active():
                     state = {layer * LAYER_STRIDE + number: value for layer in range(4) for number, value in self._read_layer(layer).items()}
                     defaults = self._defaults()

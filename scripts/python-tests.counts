@@ -102,7 +102,7 @@
    2 test_transient.py
   14 test_transport.py
    9 test_turned_without_step.py
-  11 test_ui_client_frames.py
+  14 test_ui_client_frames.py
    2 test_ui_ctl_port.py
    7 test_ui_points.py
    4 test_ui_wav_import.py

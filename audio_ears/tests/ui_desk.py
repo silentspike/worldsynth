@@ -100,6 +100,9 @@ class Desk:
             raise RuntimeError("Element not found")
         return {"ok": True}
 
+    def init(self) -> dict:
+        return self.click(testid="btn-header-init")
+
     # ── the matrix, as ModMatrix.svelte does it ──
     def _slot(self, slot: int, values: tuple | None = None) -> tuple[float, float, float]:
         numbers = [1000 * self.layer + 220 + 3 * slot + field for field in range(3)]

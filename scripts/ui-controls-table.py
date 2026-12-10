@@ -59,15 +59,21 @@ def walk(client, read=lambda: _engine_layer(0)) -> list[dict]:
         try:
             client.click(testid=testid, instant=True)
         except TimeoutError as e:
-            # A tab or INIT may be clicked twice, a switch not.
-            if testid != "btn-header-init" and not any(re.fullmatch(group, testid) for group, _before in VIEWS):
+            # A tab may be clicked twice, a switch not.
+            if not any(re.fullmatch(group, testid) for group, _before in VIEWS):
                 raise
             print(f"{testid}: {e}; once more", flush=True)
             client.click(testid=testid, instant=True)
         time.sleep(0.2)
 
-    client.click(testid="btn-header-init")
-    time.sleep(0.5)
+    def init() -> None:
+        try:
+            client.init()
+        except TimeoutError as e:
+            print(f"INIT: {e}; once more", flush=True)
+            client.init()
+
+    init()
     # A drawer left open would pass for a part of the window, and the first click on its button would shut it.
     for entry in client.controls():
         if entry["testid"] in DRAWERS and entry.get("pressed"):
@@ -114,10 +120,10 @@ def walk(client, read=lambda: _engine_layer(0)) -> list[dict]:
             look([*via, testid if text is None else f"{testid}={text}"])
         for step in drawers:
             click(step)
-        click("btn-header-init")
+        init()
         for group, _before in VIEWS:
             click(firsts[group])
-    client.click(testid="btn-header-init")
+    init()
     return list(found.values())
 
 
