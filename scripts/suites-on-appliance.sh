@@ -34,7 +34,7 @@ chain_state() {
 grep -qs '^START' "$1/out/chain.log" || { echo none; exit; }
 ! grep -qs '^CHAIN DONE' "$1/out/chain.log" || { echo done; exit; }
 for p in $(pgrep -f '[c]hain\.sh|[a]udio_ears(_appliance)? --suite'); do
-  [ "$(readlink "/proc/$p/cwd")" != "$1/synth" ] || { echo running; exit; }
+  [ ! "/proc/$p/cwd" -ef "$1/synth" ] || { echo running; exit; }
 done
 echo died
 STATE

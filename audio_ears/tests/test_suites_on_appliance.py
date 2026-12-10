@@ -24,8 +24,8 @@ def there(tmp_path):
     (root / "out").mkdir(parents=True)
     (root / "synth").mkdir()
 
-    def run(*words):
-        env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", WS_APPLIANCE="there", WS_SUITES_DIR=str(root))
+    def run(*words, by=root):
+        env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", WS_APPLIANCE="there", WS_SUITES_DIR=str(by))
         done = subprocess.run(["bash", str(SCRIPT), *words], env=env, capture_output=True, text=True, timeout=30)
         return done.returncode, done.stdout + done.stderr
 
@@ -45,6 +45,10 @@ def test_a_chain_that_runs_keeps_the_next_one_out(there):
         rc, said = run("start", "--ui", "eq")
         assert rc == 2 and "A chain is running" in said and "COPIES" not in said
         assert "DIED" not in run("status")[1]
+        # The folder by another name: a link to it, as /tmp may be one.
+        other = root.with_name("link")
+        other.symlink_to(root)
+        assert run("start", "--ui", "eq", by=other)[0] == 2
     finally:
         subprocess.run(["pkill", "-P", str(chain.pid)], check=False)
         chain.kill()
