@@ -86,6 +86,7 @@ pub const dsp = struct {
         pub const dc_blocker = @import("dsp/utilities/dc_blocker.zig");
         pub const k_weighting = @import("dsp/utilities/k_weighting.zig");
         pub const glide = @import("dsp/utilities/glide.zig");
+        pub const dc_block = @import("dsp/utilities/dc_block.zig");
         pub const halfband = @import("dsp/utilities/halfband.zig");
         pub const dispersion = @import("dsp/utilities/dispersion.zig");
         pub const spectrum = @import("dsp/utilities/spectrum.zig");
@@ -132,6 +133,7 @@ pub const io = struct {
     pub const cuda = @import("io/cuda.zig");
     pub const tensorrt = @import("io/tensorrt.zig");
     pub const audio_backend = @import("io/audio_backend.zig");
+    pub const audio_period = @import("io/audio_period.zig");
     pub const osc = @import("io/osc.zig");
     pub const midi_learn = @import("io/midi_learn.zig");
     pub const meter_feed = @import("io/meter_feed.zig");
@@ -156,6 +158,7 @@ pub const io = struct {
     pub const io_uring = @import("io/io_uring.zig");
     pub const flatbuf = @import("io/flatbuf.zig");
     pub const cas = @import("io/cas.zig");
+    pub const build_info = @import("io/build_info.zig");
     pub const clap_plugin = @import("io/clap_plugin.zig");
     pub const clap_ports = @import("io/clap_ports.zig");
     pub const clap_params = @import("io/clap_params.zig");
@@ -1854,12 +1857,11 @@ pub fn main() void {
         }
     }
     if (buffer_size_override) |frames| {
-        if (comptime build_options.enable_alsa) {
-            if (io.alsa.AlsaClient.setPreferredPeriod(frames)) {
-                std.debug.print("ALSA: buffer-size override → {d} frames\n", .{frames});
-            } else {
-                std.debug.print("ALSA: --buffer-size takes 32, 64, 128, 256, 512 or 1024; keeping {d} frames\n", .{io.alsa.AlsaClient.preferredPeriod()});
-            }
+        if (std.mem.indexOfScalar(u32, &io.audio_period.SIZES, frames) == null) {
+            std.debug.print("--buffer-size takes one of {any} frames; {d} is left out\n", .{ io.audio_period.SIZES, frames });
+            buffer_size_override = null;
+        } else if (comptime build_options.enable_alsa) {
+            _ = io.alsa.AlsaClient.setPreferredPeriod(frames);
         }
     }
 
@@ -2072,6 +2074,9 @@ pub fn main() void {
         },
         .alsa => std.debug.print("Backend: ALSA hw: mmap @ {d}Hz\n", .{sample_rate}),
     }
+    if (buffer_size_override) |frames| {
+        std.debug.print("{s}: a buffer of {d} frames {s}\n", .{ @tagName(backend), frames, if (backend.begin_with(frames)) "is asked for" else "was refused" });
+    }
     // The modulator input (#451) is read beside the ALSA playback only.
     if (comptime build_options.enable_alsa) {
         if (io.alsa_capture.wanted and backend != .alsa) {
@@ -2158,14 +2163,8 @@ pub fn main() void {
     // The period in frames, for engine_info (#538).
     var audio_period_frames_val = std.atomic.Value(u32).init(period_size);
 
-    // Share latency atomic with ALSA backend for dynamic updates (XRun adaptation)
-    switch (backend) {
-        .alsa => {
-            io.alsa.AlsaClient.setLatencyAtomic(&audio_period_us_val);
-            io.alsa.AlsaClient.setPeriodAtomic(&audio_period_frames_val);
-        },
-        else => {},
-    }
+    // The backend keeps both as they change.
+    backend.show_period(.{ .frames = &audio_period_frames_val, .latency_us = &audio_period_us_val });
 
     // The engine's WebSocket token (#536), made on the first start.
     const engine_ws_token: ?io.ws_auth.Token = if (ws_port != 0) wsTokenOf(ws_token_file, .create) else null;
@@ -2202,6 +2201,7 @@ pub fn main() void {
         ws_app.allowed_origins = ws_allow_origins[0..ws_allow_origin_count];
         ws_app.sample_rate = sample_rate;
         ws_app.audio_period_frames = &audio_period_frames_val;
+        ws_app.period_control = backend.period_control();
     }
     var ws_srv: ?if (build_options.enable_websocket) io.ws_server.WsServer else void = if (comptime build_options.enable_websocket) blk: {
         if (ws_port == 0) {
@@ -2369,7 +2369,8 @@ pub fn main() void {
     mon_thread.join();
     if (test_thread) |t| t.join();
 
-    // Stop WebSocket server
+    // Stop the WebSocket server before the backend: it asks it for buffer
+    // sizes (period_control).
     if (comptime build_options.enable_websocket) {
         if (ws_srv) |*srv| {
             srv.deinit();
@@ -2413,6 +2414,7 @@ test {
     _ = engine.voice_mod;
     _ = engine.mono;
     _ = engine.mpe;
+    _ = io.build_info;
     _ = io.jack;
     _ = io.pipewire;
     _ = io.alsa;
@@ -2421,6 +2423,7 @@ test {
     _ = io.cuda;
     _ = io.tensorrt;
     _ = io.audio_backend;
+    _ = io.audio_period;
     _ = dsp.voice;
     _ = dsp.drift;
     _ = dsp.comb_filter;
@@ -2470,6 +2473,7 @@ test {
     _ = dsp.utilities.dc_blocker;
     _ = dsp.utilities.k_weighting;
     _ = dsp.utilities.glide;
+    _ = dsp.utilities.dc_block;
     _ = dsp.utilities.halfband;
     _ = dsp.utilities.spectrum;
     _ = dsp.utilities.oversampling;
