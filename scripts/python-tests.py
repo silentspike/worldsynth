@@ -31,8 +31,11 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BY_HAND = {
     "test_ui_engine_state.py": "needs the running UI and the engine",
     "test_ui_keyboard_expression.py": "needs the running UI and the engine",
-    "test_ui_sample.py": "needs the running UI and the engine",
+    "test_ui_vocoder.py": "needs the running UI and the engine",
     "test_ui_mod_shapes.py": "needs the running UI and the engine",
+    "test_ui_physical_color.py": "needs the running UI and the engine",
+    "test_ui_formant.py": "needs the running UI and the engine",
+    "test_ui_sample.py": "needs the running UI and the engine",
     "test_ui_eq_parametric.py": "needs the running UI and the engine",
     "test_ui_knob_steps.py": "needs the running UI and the engine",
     "test_ui_keyboard_fields.py": "needs the running UI and the engine",
