@@ -7420,6 +7420,7 @@ pub const Engine = struct {
         self.sustained = [_]bool{false} ** 128;
         for (&self.parts) |*part| {
             part.arp.reset();
+            part.driven_offset = .{};
             part.delay_stereo.clear();
             part.reverb.clear();
             part.chorus = chorus_mod.Chorus.init(.chorus);

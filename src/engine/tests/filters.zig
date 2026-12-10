@@ -839,6 +839,29 @@ test "filter offset: after a reset a driven note begins as the first one did, ho
     try std.testing.expectEqualSlices(f32, &S.first, &S.left);
 }
 
+test "filter offset: a host's reset leaves nothing of it ringing" {
+    const S = struct {
+        var left: [BLOCK_SIZE * 100]f32 = undefined;
+        var right: [BLOCK_SIZE * 100]f32 = undefined;
+    };
+    const eng = try lopsided_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_drive, 0.8);
+    test_support.render_bus(eng, &S.left, &S.right);
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    test_support.render_bus(eng, &S.left, &S.right);
+    try std.testing.expect(test_support.rms_of(&S.left) > 0.01);
+    const layer = &eng.parts[0];
+    const held = @reduce(.Max, @abs(layer.driven_offset.y_before));
+    try std.testing.expect(layer.driven_offset.awake and held > 1e-3);
+    eng.reset_processing();
+    test_support.render_bus(eng, &S.left, &S.right);
+    var loudest: f32 = 0.0;
+    for (S.left, S.right) |l, r| loudest = @max(loudest, @max(@abs(l), @abs(r)));
+    std.debug.print("\nreset on a value of {d:.6}: {d:.9} at most behind it\n", .{ held, loudest });
+    try std.testing.expectEqual(@as(f32, 0.0), loudest);
+}
+
 test "filter offset: once the drive has come and gone a note sounds as if it had never been there, bit for bit" {
     const S = struct {
         var notes: [2][BLOCK_SIZE * 100]f32 = undefined;
