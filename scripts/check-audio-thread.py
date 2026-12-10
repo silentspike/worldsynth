@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """What the audio thread can reach must not wait and must not be heavy.
 
-Reads the call graph out of a binary built without inlining (a Debug build:
-the test binary, or the program) and walks it from the functions the host or
-the driver calls on the audio thread. Reported is every way from there to
+Reads the call graph out of binaries built without inlining (Debug builds of
+the tests and of the program) and walks it from the functions the host or the
+driver calls on the audio thread. Reported is every way from there to
 
   * a system call (a lock that can wait, a file, a log line, memory),
   * a spin loop (the `pause` instruction: it waits for another thread),
@@ -11,10 +11,12 @@ the driver calls on the audio thread. Reported is every way from there to
   * a function whose own comment says it runs off the audio thread: a
     sentence or clause that begins "off the audio thread" above the `fn`.
 
-  scripts/check-audio-thread.py zig-out/bin/test
+  scripts/check-audio-thread.py zig-out/bin/test zig-out/bin/worldsynth
   scripts/check-audio-thread.py --self-test    # it finds what it looks for
 
-Not seen: calls through a function pointer (their number is printed), and
+Not seen: calls through a function pointer (their number is printed; what the
+drivers call that way is an entry of its own), the ALSA thread's own loop (it
+waits for the card and writes to it; what it calls for sound is an entry), and
 work that is heavy without saying so. Exit 0 clean, 1 with a finding, 2 when
 the check itself has nothing to stand on (an entry missing, no comment found).
 """
@@ -24,15 +26,22 @@ import re
 import subprocess
 import sys
 
-# Where the audio thread comes in. Each has to be in the binary: a renamed
-# entry must not turn the check blind.
+# Where the audio thread comes in. Each has to be in one of the binaries: a
+# renamed entry must not turn the check blind.
 ENTRIES = [
     r"engine\.engine\.Engine\.process",
     r"engine\.engine\.Engine\.reset_processing",
     r"io\.clap_process\.plugin_process",
     r"io\.clap_plugin\.plugin_reset",
+    r"io\.clap_plugin\.plugin_start_processing",
+    r"io\.clap_plugin\.plugin_stop_processing",
     r"io\.clap_params\.params_flush",
     r"io\.jack\..*processCallback",
+    r"io\.pipewire\..*processCallback",
+    # The program's own, which JACK, PipeWire and ALSA call through pointers.
+    r"main\.audioCallback",
+    r"main\.midiCallback",
+    r"main\.record_period",
 ]
 # Ways that are right, caller to callee, each with its reason.
 ALLOWED = [
@@ -205,18 +214,29 @@ def self_test():
 def main():
     if sys.argv[1:] == ["--self-test"]:
         return self_test()
-    if len(sys.argv) != 2:
+    if len(sys.argv) < 2 or sys.argv[1].startswith("-"):
         print(__doc__)
         return 2
     off = off_thread(pathlib.Path(__file__).resolve().parent.parent)
-    with subprocess.Popen(["objdump", "-d", "--no-show-raw-insn", "-j", ".text", sys.argv[1]], stdout=subprocess.PIPE, text=True, errors="replace") as p:
-        found, missing, came, pointers, known = check(p.stdout, off, ENTRIES)
-    if p.returncode or missing or not known:
-        print(f"check-audio-thread: nothing to stand on: objdump exit {p.returncode}, entries missing {missing}, marked functions in the binary {known}")
+    absent, seen, known, pointers = set(ENTRIES), set(), 0, 0
+    found = {}
+    for binary in sys.argv[1:]:
+        with subprocess.Popen(["objdump", "-d", "--no-show-raw-insn", "-j", ".text", binary], stdout=subprocess.PIPE, text=True, errors="replace") as p:
+            ways, missing, came, through, marked = check(p.stdout, off, ENTRIES)
+        if p.returncode:
+            print(f"check-audio-thread: objdump could not read {binary}")
+            return 2
+        absent &= set(missing)
+        seen |= set(came)
+        known, pointers = max(known, marked), pointers + through
+        for way, why in ways:  # the same place in two binaries is one finding
+            found.setdefault((next(f for f in reversed(way) if OURS.match(f)), why), way)
+    if absent or not known:
+        print(f"check-audio-thread: nothing to stand on: entries missing {sorted(absent)}, marked functions in the binaries {known}")
         return 2
-    for way, why in found:
-        print(f"FAIL {next(f for f in reversed(way) if OURS.match(f))}: {why}\n     " + "\n       > ".join(way))
-    print(f"check-audio-thread: {len(came)} functions reached from {len(ENTRIES)} entries, {known} marked functions known, {pointers} calls through pointers not followed, {len(found)} finding(s)")
+    for (place, why), way in found.items():
+        print(f"FAIL {place}: {why}\n     " + "\n       > ".join(way))
+    print(f"check-audio-thread: {len(seen)} functions reached from {len(ENTRIES)} entries, {known} marked functions known, {pointers} calls through pointers not followed, {len(found)} finding(s)")
     return bool(found)
 
 

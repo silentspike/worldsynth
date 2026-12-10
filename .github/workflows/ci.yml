@@ -226,13 +226,16 @@ jobs:
           grep -q "1 passed; 0 skipped; 0 failed" reference.log
 
       # No way from the audio thread to a lock, a system call, a spin loop or
-      # what is marked as off the audio thread. The self-test first: the
-      # check finds what it looks for.
+      # what is marked as off the audio thread. The program as well: the
+      # callbacks JACK, PipeWire and ALSA call are in no test. Into a folder
+      # of its own, the steps below use the binaries in zig-out. The self-test
+      # first: the check finds what it looks for.
       - name: What the audio thread can reach
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
           python3 scripts/check-audio-thread.py --self-test
-          python3 scripts/check-audio-thread.py zig-out/bin/test
+          zig build -Doptimize=Debug -Dcpu=native --prefix zig-out-debug
+          python3 scripts/check-audio-thread.py zig-out/bin/test zig-out-debug/bin/worldsynth
 
       # Compiled without a time limit and without leave to fail: until WP-499
       # a test that did not compile went by as one that timed out.
