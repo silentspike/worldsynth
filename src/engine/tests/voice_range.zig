@@ -576,7 +576,7 @@ test "voice range: a host's vibrato begins at the pitch and upwards, the second 
     // from there, downwards, were the place in the turn kept.
     const eng = try sine_engine();
     defer destroy_test_engine(eng);
-    eng.key_from_host(true, 84, 100, 7);
+    eng.key_from_host(true, 84, 100, 7, 0);
     var rec: [32 * BLOCK_SIZE]f32 = undefined;
     render(eng, &rec);
     for (0..2) |_| {
