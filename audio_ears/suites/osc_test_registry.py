@@ -715,7 +715,7 @@ for suffix, note, extra, desc in _perf_configs:
 _agg("O21-Perf", "quality",
      [f"osc_perf_{s}" for s, _, _, _ in _perf_configs],
      desc="Performance: CPU, 16-Voice, Denormal, Quality Tiers",
-     method="Health-Check + CPU-Load + Click-Detection")
+     method="Health-Check + CPU-Load; largest step between the partials where one note is held (cpu, quality_ultra)")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -874,8 +874,8 @@ _reg("osc_quantize_sweep", "O28-QuantizeMotion",
 _reg("osc_quantize_click", "O28-QuantizeMotion",
      dict(osc=WAVE_SAW), note=NOTE_C4, dur=2.0,
      extra={"osc1_warp1_mode": 5, "osc1_warp1_amount": 0.8},
-     desc="Quantize Warp hoher Amount — Zipper-Check",
-     scoring="Keine unkontrollierten Clicks")
+     desc="Quantize warp held at a high amount: no step in it",
+     scoring="the largest step, midway between the partials: 10 up to 0.5 % of the peak, red above")
 
 _agg("O28-QuantizeMotion", "quality",
      ["osc_quantize_sweep", "osc_quantize_click"],

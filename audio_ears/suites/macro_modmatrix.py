@@ -4,7 +4,7 @@ import time
 import numpy as np
 from ..core.capture import record_and_load, SAMPLE_RATE
 from ..core.transport import TransportAdapter
-from ..analyzers.objective import rms_db, detect_clicks
+from ..analyzers.objective import level_swing_db, rms_db, step_score, swept_without_step
 from ..analyzers.perceptual import measure_motion
 
 # The first parameter of the matrix's slots (src/engine/param.zig): source,
@@ -36,15 +36,16 @@ def run_macro_modmatrix_suite(adapter: TransportAdapter, calibration: dict) -> l
     fixture = adapter.fixture
     ws_send = adapter.ws_send
 
-    def record_during_ramps(name: str, record_s: float, ramps: list[tuple]):
+    def record_during_ramps(name: str, record_s: float, ramps: list[tuple], even_db: bool = False):
         """Record while the parameter moves. The ramps used to run before the
         recording started, so the recording held the settled sound and the
-        test could never see a zipper or a click."""
+        test could never see a zipper or a click. `even_db`: every step the
+        same in dB, as a hand or a fade moves a level."""
         def run():
             time.sleep(0.2)  # the recording has started
             for param_id, start, end, duration_s, steps in ramps:
                 for i in range(steps + 1):
-                    adapter.set_param(param_id, start + (end - start) * i / steps)
+                    adapter.set_param(param_id, start * (end / start) ** (i / steps) if even_db else start + (end - start) * i / steps)
                     time.sleep(duration_s / steps)
         mover = threading.Thread(target=run, daemon=True)
         mover.start()
@@ -71,7 +72,6 @@ def run_macro_modmatrix_suite(adapter: TransportAdapter, calibration: dict) -> l
     # measures read the edges of the saw, 135 clicks in every run, whatever
     # the filter did.)
     print("\n  [1/4] Cutoff swept under a held sine...")
-    from ..analyzers.objective import swept_without_step, step_score
     setup()
     sp(fixture.get("osc_engine", 10), 0)  # a sine: no edges of its own
     sp(fixture.get("filter_cutoff", 31), 200)
@@ -88,43 +88,50 @@ def run_macro_modmatrix_suite(adapter: TransportAdapter, calibration: dict) -> l
     results.append({"name": "1-CutoffSweep", "objective_score": score, "passed": ok,
                      "detail": f"200 Hz to 10 kHz in 40 steps under a 1047 Hz sine: bend against the level at that "
                                f"moment at most {swept['worst']:.2f} times what the sine itself does (at {swept['at_s']:.2f} s)"})
-    sp(fixture.get("osc_engine", 10), 1)
 
-    # 2: Resonance modulation smoothness
-    print("\n  [2/4] Resonance Modulation...")
+    def swept_sine(name: str, what: str, sig, sr):
+        """The score of a control moved under a held sine; 0 when it never reached the sound."""
+        swept, swing_db = swept_without_step(sig, sr, beside_s=0.05), level_swing_db(sig, sr)
+        score = step_score(swept["worst"]) if swing_db >= 1.0 else 0
+        detail = (f"{what}: level swings by {swing_db:.1f} dB, bend at most {swept['worst']:.2f} times what the sine "
+                  f"itself does (at {swept['at_s']:.2f} s)")
+        print(f"    {detail} {'PASS' if score >= 8 else 'FAIL'}")
+        results.append({"name": name, "objective_score": score, "passed": score >= 8, "detail": detail})
+
+    # 2 and 3 as 1: under a saw the click detector read the saw's edges or,
+    # blind to anything under 50 times the usual step, nothing at all.
+    print("\n  [2/4] Resonance swept under a held sine...")
     setup()
-    adapter.note_on(60, 100)
+    sp(fixture.get("osc_engine", 10), 0)
+    adapter.note_on(72, 100)  # 523 Hz under a cutoff of 1 kHz: the resonance lifts it by some dB
+    time.sleep(0.5)
     sig, sr = record_during_ramps("macro_reso_sweep", 2.5, [(fixture.get("filter_resonance", 32), 0.0, 0.9, 2.0, 40)])
-    adapter.note_off(60)
-    clicks = detect_clicks(sig, sr)
-    ok = not clicks["has_clicks"]
-    print(f"    Clicks during reso sweep: {clicks['click_count']} {'PASS' if ok else 'FAIL'}")
-    score = 10 if ok else 5
-    results.append({"name": "2-ResoSweep", "objective_score": score, "passed": ok,
-                     "detail": f"clicks={clicks['click_count']}"})
+    adapter.note_off(72)
+    swept_sine("2-ResoSweep", "resonance 0 to 0.9 in 40 steps under a 523 Hz sine", sig, sr)
 
-    # 3: Volume modulation (no clicks)
-    print("\n  [3/4] Volume Modulation...")
+    # Down to a tenth, not to nothing: where the level is zero there is no
+    # wave to hold a bend against. In steps of 1 dB: at equal steps of 0.045
+    # the first would be half the level itself, and bend the sine by itself.
+    # Not covered, for want of a measure: the way down to nothing and up again.
+    print("\n  [3/4] Volume swept under a held sine...")
     setup()
-    adapter.note_on(60, 100)
+    sp(fixture.get("osc_engine", 10), 0)
+    sp(fixture.get("osc_level", 13), 0.1)
+    adapter.note_on(72, 100)
+    time.sleep(0.5)
     sig, sr = record_during_ramps("macro_vol_sweep", 2.5, [
-        (fixture.get("osc_level", 13), 0.0, 1.0, 1.0, 20),
-        (fixture.get("osc_level", 13), 1.0, 0.0, 1.0, 20),
-    ])
-    adapter.note_off(60)
-    clicks = detect_clicks(sig, sr)
-    ok = not clicks["has_clicks"]
-    print(f"    Clicks during volume sweep: {clicks['click_count']} {'PASS' if ok else 'FAIL'}")
-    score = 10 if ok else 5
-    results.append({"name": "3-VolSweep", "objective_score": score, "passed": ok,
-                     "detail": f"clicks={clicks['click_count']}"})
+        (fixture.get("osc_level", 13), 0.1, 1.0, 1.0, 20),
+        (fixture.get("osc_level", 13), 1.0, 0.1, 1.0, 20),
+    ], even_db=True)
+    adapter.note_off(72)
+    swept_sine("3-VolSweep", "level 0.1 to 1 and back in 40 steps of 1 dB under a 523 Hz sine", sig, sr)
+    sp(fixture.get("osc_engine", 10), 1)
 
     # 4: An LFO through the matrix on the cutoff leaves no steps. The matrix
     # gave its targets once a block, and the cutoff stepped every 2.7 ms
     # where the LFO's own route to it (lfo_env, 3-Smoothness) runs per sample
     # (#532). Slot 0: LFO 1 (source 0) to the cutoff (target 0).
     print("\n  [4/4] LFO through the matrix on the cutoff under a held sine...")
-    from ..analyzers.objective import swept_without_step, step_score
     from .lfo_env import envelope_of
     setup()
     sp(fixture.get("osc_engine", 10), 0)  # sine

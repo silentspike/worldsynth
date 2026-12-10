@@ -3,13 +3,14 @@ import time
 import numpy as np
 from ..core.capture import record_and_load, SAMPLE_RATE
 from ..core.transport import TransportAdapter
-from ..analyzers.objective import rms_db, detect_clicks
+from ..analyzers.objective import hf_bursts, rms_db
 
 
 def get_result_recording_map() -> dict[str, list[str]]:
     """The recording of each test, for the judgement of its UR22 copy (gate D, #538). Every test of this
     suite makes sound (8, 32, 64 voices held): none of them measures time alone."""
-    return {f"{count}v-Stability": [f"perf_{count}v"] for count in VOICE_COUNTS}
+    return ({f"{count}v-Stability": [f"perf_{count}v"] for count in VOICE_COUNTS}
+            | {f"{count}v-ClickFree": [f"perf_{count}v_sine"] for count in VOICE_COUNTS})
 
 
 VOICE_COUNTS = (8, 32, 64)
@@ -25,8 +26,8 @@ def run_performance_suite(adapter: TransportAdapter, calibration: dict) -> list[
         """Send param via raw WS."""
         adapter.set_param(param_id, value)
 
-    def setup():
-        sp(fixture.get("osc_engine", 10), 1)
+    def setup(wave: int):
+        sp(fixture.get("osc_engine", 10), wave)
         sp(fixture.get("osc_level", 13), 1.0)
         sp(fixture.get("filter_cutoff", 31), 1000)
         sp(fixture.get("filter_resonance", 32), 0.3)
@@ -38,7 +39,6 @@ def run_performance_suite(adapter: TransportAdapter, calibration: dict) -> list[
 
     for count in voice_counts:
         print(f"\n  [{voice_counts.index(count)+1}/{len(voice_counts)}] {count} Voices...")
-        setup()
         # The volume goes down with the root of the number of voices, as a
         # player turns it down for a chord this large. The engine used to do
         # that by itself for every voice; it no longer does (#444), and at
@@ -49,30 +49,40 @@ def run_performance_suite(adapter: TransportAdapter, calibration: dict) -> list[
         # The levels are within 2 dB of what they were.
         volume = min(1.0, 2.0 / np.sqrt(count))
         sp(fixture.get("master_volume", 5), volume)
-        # Play N voices
-        base = 36
-        for n in range(count):
-            adapter.note_on(base + (n % 48), 80)
-            time.sleep(0.005)
-        time.sleep(1.0)
 
-        sig, sr = record_and_load(ws_send, f"perf_{count}v", 2.0)
+        def held(wave: int, name: str):
+            """That many notes held, then let go."""
+            setup(wave)
+            base = 36
+            for n in range(count):
+                adapter.note_on(base + (n % 48), 80)
+                time.sleep(0.005)
+            time.sleep(1.0)
+            recorded = record_and_load(ws_send, name, 2.0)
+            for n in range(count):
+                adapter.note_off(base + (n % 48))
+                time.sleep(0.005)
+            return recorded
 
-        # All notes off
-        for n in range(count):
-            adapter.note_off(base + (n % 48))
-            time.sleep(0.005)
-
+        # Saws: what the voices cost is asked of the dearer wave.
+        sig, _sr = held(1, f"perf_{count}v")
         rms = rms_db(sig)
         has_nan = bool(np.any(np.isnan(sig)))
         has_inf = bool(np.any(np.isinf(sig)))
-        clicks = detect_clicks(sig, sr)
-
         stable = not has_nan and not has_inf and rms > -60
-        print(f"    RMS={rms:.1f}dB, NaN={has_nan}, Inf={has_inf}, clicks={clicks['click_count']}")
-        score = 10 if stable and not clicks["has_clicks"] else 7 if stable else 3
-        results.append({"name": f"{count}v-Stability", "objective_score": score,
-                         "passed": stable, "gate": "quality", "detail": f"RMS={rms:.1f}dB clicks={clicks['click_count']} at volume {volume:.2f}"})
+        print(f"    RMS={rms:.1f}dB, NaN={has_nan}, Inf={has_inf}")
+        results.append({"name": f"{count}v-Stability", "objective_score": 10 if stable else 3,
+                         "passed": stable, "gate": "quality", "detail": f"RMS={rms:.1f}dB at volume {volume:.2f}"})
+
+        # Sines, the highest at 988 Hz: above 6 kHz there is nothing but what a
+        # jump puts there. Among the edges of 48 saws none can be told.
+        time.sleep(0.5)  # the saws have died away
+        sig, sr = held(0, f"perf_{count}v_sine")
+        clicks, rms = len(hf_bursts(sig, sr)), rms_db(sig)
+        clean = clicks == 0 and rms > -60
+        print(f"    {count} sines: RMS={rms:.1f}dB, clicks={clicks} {'PASS' if clean else 'FAIL'}")
+        results.append({"name": f"{count}v-ClickFree", "objective_score": 10 if clean else 5, "passed": clean, "gate": "quality",
+                         "detail": f"{count} sines held: {clicks} clicks, RMS={rms:.1f}dB at volume {volume:.2f}"})
 
     sp(fixture.get("master_volume", 5), 1.0)
 

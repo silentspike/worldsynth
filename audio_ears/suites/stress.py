@@ -13,7 +13,7 @@ import numpy as np
 
 from ..core.calibrate import _record_with_action
 from ..core.capture import record_and_load
-from ..analyzers.objective import rms_db, detect_clicks, audio_health_check, hf_bursts
+from ..analyzers.objective import rms_db, audio_health_check, hf_bursts, level_swing_db, step_score, swept_without_step
 
 
 # S4: four segments of 15 s, one minute in all, each with the same cycle of
@@ -92,10 +92,12 @@ def run_stress_suite(
     steady = sig[int(sr * 0.3):]
     h = audio_health_check(steady, sr, "S1-HighVoice")
     rms = rms_db(steady)
-    clicks = detect_clicks(steady, sr)
-    click_count = clicks.get("click_count", 0)
-    voice_ok = rms > -40 and click_count < 10 and h["healthy"]
-    score = 10 if (rms > -30 and click_count < 3 and h["healthy"]) else 8 if voice_ok else 3 if not h["healthy"] else 5
+    # Sixteen sines, the highest at 2093 Hz: above 6 kHz there is nothing but
+    # what a jump puts there. (The step detector wanted a jump of about the
+    # whole height of the sound, and ten of them were let through.)
+    click_count = len(hf_bursts(steady, sr))
+    voice_ok = rms > -40 and click_count == 0 and h["healthy"]
+    score = 3 if not h["healthy"] else 10 if voice_ok and rms > -30 else 8 if rms > -40 and click_count <= 1 else 5
     detail = f"16 voices, RMS={rms:.1f}dB, {click_count} clicks"
     if not h["healthy"]:
         detail += f" | HEALTH: {', '.join(h['issues'])}"
@@ -129,13 +131,13 @@ def run_stress_suite(
     steady = sig[int(sr * 0.3):]
     h = audio_health_check(steady, sr, "S2-Automation")
     rms = rms_db(steady)
-    clicks = detect_clicks(steady, sr)
-    click_count = clicks.get("click_count", 0)
-    auto_ok = rms > -40 and click_count < 3 and h["healthy"]  # Weltklasse: max 2 clicks
-    score = 10 if (click_count == 0 and h["healthy"]) else 9 if (click_count <= 1) else 8 if auto_ok else 3 if not h["healthy"] else 5
-    detail = f"100 param changes, {click_count} clicks"
+    swept, swing_db = swept_without_step(sig, sr, beside_s=0.05), level_swing_db(sig, sr)
+    score = 3 if not h["healthy"] else step_score(swept["worst"]) if rms > -40 and swing_db >= 1.0 else 0
+    auto_ok = score >= 8
+    detail = (f"100 changes of cutoff and resonance under a 262 Hz sine: level swings by {swing_db:.1f} dB, bend at most "
+              f"{swept['worst']:.2f} times what the sine itself does (at {swept['at_s']:.2f} s)")
     if not h["healthy"]: detail += f" | HEALTH: {', '.join(h['issues'])}"
-    print(f"    RMS={rms:.1f}dB clicks={click_count} health={'OK' if h['healthy'] else 'FAIL'} {'PASS' if auto_ok else 'FAIL'}")
+    print(f"    RMS={rms:.1f}dB {detail} {'PASS' if auto_ok else 'FAIL'}")
     results.append({"name": "S2-Automation", "objective_score": score, "passed": auto_ok,
                      "gate": "rt_safety", "detail": detail})
 
@@ -210,7 +212,7 @@ def run_stress_suite(
 
     modulator = threading.Thread(target=_modulate, daemon=True)
     modulator.start()
-    rms_values, seg_issues, seg_clicks, seg_moved = [], [], [], []
+    rms_values, seg_issues, seg_bends, seg_moved = [], [], [], []
     try:
         for seg in range(LONG_RUN_SEGMENTS):
             sig, sr = record_and_load(adapter.ws_send, f"stress_long_{seg}", LONG_RUN_SEGMENT_S)
@@ -220,7 +222,7 @@ def run_stress_suite(
             hs = audio_health_check(steady, sr, f"S4-LongRun-{seg}")
             if not hs["healthy"]:
                 seg_issues.append(f"segment {seg}: {', '.join(hs['issues'])}")
-            seg_clicks.append(len(detect_clicks(steady, sr).get("clicks", [])))
+            seg_bends.append(swept_without_step(steady, sr, beside_s=0.05)["worst"])
     finally:
         stop.set()
         modulator.join(timeout=2.0)
@@ -231,10 +233,11 @@ def run_stress_suite(
     healthy = not seg_issues
     modulated = all(m >= LONG_RUN_MOVED_DB for m in seg_moved)
     long_ok = (rms_spread < LONG_RUN_SPREAD_DB and all(r > -40 for r in rms_values) and healthy
-               and not any(seg_clicks) and modulated)
-    score = 10 if long_ok else 3 if not healthy else 5
+               and modulated)
+    score = 3 if not healthy else step_score(max(seg_bends)) if long_ok else 5
+    long_ok = long_ok and score >= 8
     detail = (f"{LONG_RUN_SEGMENTS * LONG_RUN_SEGMENT_S:.0f}s, spread={rms_spread:.2f}dB over "
-              f"{len(rms_values)} segments, clicks {seg_clicks}, "
+              f"{len(rms_values)} segments, bend at most {', '.join(f'{b:.2f}' for b in seg_bends)} times what the sine itself does, "
               f"level moved {', '.join(f'{m:.1f}' for m in seg_moved)} dB")
     if seg_issues: detail += f" | HEALTH: {'; '.join(seg_issues)}"
     print(f"    {detail} {'PASS' if long_ok else 'FAIL'}")

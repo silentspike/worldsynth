@@ -395,20 +395,31 @@ class TransientAtomicAnalyzer(BaseAnalyzer):
                 else 8 if c >= metrics["target_min"] else 5)
 
 
+def _swept(signal: np.ndarray, sr: int, beside_s: float | None = None) -> dict:
+    """A sine under a moving control: its sharpest bend against its own, and how far its level went.
+
+    The click detector looks for a step of 50 times the usual one. In a sine of
+    261 Hz that is a jump of about its whole height, so every one of these
+    tests found 0 clicks whatever the filter did. A jump of a hundredth bends
+    the sine eight times as sharply as it bends by itself.
+    """
+    from ..analyzers.objective import level_swing_db, swept_without_step
+    swept = swept_without_step(signal, sr, beside_s=beside_s)
+    swing = level_swing_db(signal, sr)
+    return {"worst_bend": swept["worst"], "bend_at_s": swept["at_s"], "swing_db": swing,
+            "detail": f"sharpest bend {swept['worst']:.2f} times the sine's own (at {swept['at_s']:.2f} s), level swings by {swing:.1f} dB"}
+
+
 class ZipperAtomicAnalyzer(BaseAnalyzer):
-    """Analyze zipper noise (click detection)."""
+    """The cutoff in 80 steps under a held sine: no step of it is in the sound."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import detect_clicks
-        steady = _steady(signal, sr)
-        clicks = detect_clicks(steady, sr)
-        cc = clicks.get("click_count", 0)
-        return {"click_count": cc, "clicks_per_step": cc / 80,
-                "detail": f"clicks={cc} ({cc/80:.2f}/step)"}
+        return _swept(signal, sr)
 
     def score(self, metrics: dict) -> int:
-        c = metrics.get("click_count", 99)
-        return 9 if c == 0 else 8 if c <= 2 else 5
+        from ..analyzers.objective import step_score
+        # A level that stands still says the cutoff never moved: nothing was tested.
+        return step_score(metrics.get("worst_bend", float("inf"))) if metrics.get("swing_db", 0.0) >= 1.0 else 0
 
 
 class GainMatchAtomicAnalyzer(BaseAnalyzer):
@@ -463,19 +474,15 @@ class CutModAtomicAnalyzer(BaseAnalyzer):
     """Analyze cutoff modulation quality."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        import librosa
-        from ..analyzers.objective import detect_clicks
-        steady = _steady(signal, sr)
-        clicks = detect_clicks(steady, sr).get("click_count", 0)
-        cent = librosa.feature.spectral_centroid(y=steady, sr=sr)[0]
-        cent_std = float(np.std(cent))
-        rms = _rms_db(steady)
-        return {"click_count": clicks, "centroid_std_hz": cent_std, "rms_db": rms,
-                "detail": f"clicks={clicks} centroid_std={cent_std:.0f}Hz RMS={rms:.1f}dB"}
+        swept = _swept(signal, sr)
+        rms = _rms_db(_steady(signal, sr))
+        return {**swept, "rms_db": rms, "detail": f"{swept['detail']}, RMS={rms:.1f}dB"}
 
     def score(self, metrics: dict) -> int:
-        c = metrics.get("click_count", 99)
-        return 9 if c == 0 else 8 if c <= 1 else 5
+        from ..analyzers.objective import step_score
+        if metrics.get("rms_db", -200.0) <= -30 or metrics.get("swing_db", 0.0) < 1.0:
+            return 0  # silent, or the LFO never reached the cutoff
+        return step_score(metrics.get("worst_bend", float("inf")))
 
 
 class NoiseFloorAtomicAnalyzer(BaseAnalyzer):
@@ -544,22 +551,21 @@ class AliasingAtomicAnalyzer(BaseAnalyzer):
 
 
 class SmoothnessAtomicAnalyzer(BaseAnalyzer):
-    """Analyze sweep smoothness (clicks + RMS variation)."""
+    """A control swept under a held sine: no steps, and how much the level varies."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import detect_clicks
+        # Drive and resonance change the waveform on the way: a window is held against its neighbours.
+        swept = _swept(signal, sr, beside_s=0.05)
         steady = _steady(signal, sr)
-        clicks = detect_clicks(steady, sr).get("click_count", 0)
         chunks = np.array_split(steady, 10)
         rms_chunks = [_rms_db(c) for c in chunks if len(c) > 100]
         spread = (max(rms_chunks) - min(rms_chunks)) if rms_chunks else 0
-        return {"click_count": clicks, "rms_spread_db": spread,
-                "detail": f"clicks={clicks} var={spread:.1f}dB"}
+        return {**swept, "rms_spread_db": spread, "detail": f"{swept['detail']}, var={spread:.1f}dB"}
 
     def score(self, metrics: dict) -> int:
-        c = metrics.get("click_count", 99)
+        from ..analyzers.objective import step_score
         v = metrics.get("rms_spread_db", 99)
-        return 9 if c == 0 and v < 2 else 8 if c <= 1 and v < 4 else 5
+        return min(step_score(metrics.get("worst_bend", float("inf"))), 10 if v < 1 else 9 if v < 2 else 8 if v < 4 else 5)
 
 
 class BassRetainAtomicAnalyzer(BaseAnalyzer):
@@ -678,11 +684,14 @@ class PerformanceAtomicAnalyzer(BaseAnalyzer):
     """Analyze performance under polyphonic load."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import audio_health_check, detect_clicks
+        from ..analyzers.objective import audio_health_check, hf_bursts
         steady = _steady(signal, sr)
         h = audio_health_check(signal, sr, "perf")
         rms = _rms_db(steady)
-        clicks = detect_clicks(steady, sr).get("click_count", 0)
+        # A chord of sines, the highest at 784 Hz: above 2 kHz there is nothing
+        # but what a jump or a step of the cutoff puts there. The step detector
+        # sees neither; above 6 kHz a cutoff in steps is 70 dB under the chord.
+        clicks = len(hf_bursts(signal, sr, hp_hz=2000.0))
         min_rms = ctx.get("min_rms", -40)
         ok = h["healthy"] and rms > min_rms and clicks < 3
         return {"rms_db": rms, "peak": h["clipping"]["peak"], "click_count": clicks,
@@ -690,7 +699,8 @@ class PerformanceAtomicAnalyzer(BaseAnalyzer):
                 "detail": f"RMS={rms:.1f}dB peak={h['clipping']['peak']:.3f} clicks={clicks}"}
 
     def score(self, metrics: dict) -> int:
-        return 9 if metrics.get("perf_ok") and metrics.get("healthy") else 8 if metrics.get("perf_ok") else 3
+        # A click is a click: one of them and it is no 9 any more.
+        return 3 if not metrics.get("perf_ok") else 10 if metrics.get("click_count") == 0 else 8
 
 
 class VoiceCharAtomicAnalyzer(BaseAnalyzer):

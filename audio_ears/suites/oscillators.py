@@ -425,6 +425,8 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         ctx["expected_freq"] = _note_to_freq(spec.note)
         if rec_name == "osc_perf_denormal":
             ctx["denormal_check"] = True
+        elif not isinstance(spec.note, list):  # sixteen pitches leave no middle between their partials
+            ctx["held_hz"] = _note_to_freq(spec.note)
     elif group == "O23-EngineSwitch":
         ctx["switch_time_s"] = float(spec.dur) * 0.5
     elif group == "O24-MPECombo":
@@ -446,6 +448,8 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O27-SampleRateSens":
         ctx["expected_freq"] = _note_to_freq(spec.note)
     elif group == "O28-QuantizeMotion":
+        if rec_name == "osc_quantize_click":
+            ctx["held_hz"] = _note_to_freq(spec.note)
         ctx["ignore_onset_only"] = True
         ctx["allow_periodic_spikes"] = True
         ctx["expected_freq"] = _note_to_freq(spec.note)
@@ -754,7 +758,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
             sweep_interval = spec.dur / max(1, steps)
             for i in range(steps + 1):
                 t = i / steps
-                adapter.set_param("osc1_detune", 600.0 * t)
+                adapter.set_param("osc1_detune", 100.0 * t)  # the whole way of the parameter (param.zig)
                 time.sleep(sweep_interval)
             rec_thread.join()
             adapter.note_off(note)

@@ -247,7 +247,7 @@ def step_score(worst: float) -> int:
     return 10 if worst <= 1.15 else 9 if worst <= 1.5 else 8 if worst <= 2.5 else 5 if worst <= 10.0 else 0
 
 
-def swept_without_step(signal: np.ndarray, sr: int, window_s: float = 0.004) -> dict:
+def swept_without_step(signal: np.ndarray, sr: int, window_s: float = 0.004, beside_s: float | None = None) -> dict:
     """A control swept under a held sine: how sharply the sound bends against its level at that moment.
 
     While a filter is swept the level of the sine changes by tens of dB, and
@@ -259,6 +259,11 @@ def swept_without_step(signal: np.ndarray, sr: int, window_s: float = 0.004) -> 
     does; the middle of what windows of 4 ms show is that square, and a step
     stands out of it. Returns that middle, the worst window against it, and
     where it lies.
+
+    `beside_s`: hold each window against the middle of those this close to it
+    on both sides, not against that of the whole recording. For a control that
+    changes the waveform itself (a drive): partials bend with the square of
+    their number, and the middle of the recording is right for none of it.
     """
     from scipy.signal import hilbert
 
@@ -275,9 +280,23 @@ def swept_without_step(signal: np.ndarray, sr: int, window_s: float = 0.004) -> 
     if not tops:
         return {"middle": 0.0, "worst": float("inf"), "at_s": 0.0}
     middle = float(np.median(tops))
-    worst_i = int(np.argmax(tops))
-    return {"middle": middle, "worst": float(tops[worst_i] / middle) if middle > 0.0 else float("inf"),
-            "at_s": (edge + worst_i * size) / sr}
+    if middle <= 0.0:
+        return {"middle": middle, "worst": float("inf"), "at_s": (edge + int(np.argmax(tops)) * size) / sr}
+    if beside_s is None:
+        against = np.full(len(tops), middle)
+    else:
+        reach = max(2, int(round(beside_s / window_s)))
+        against = np.array([np.median(tops[max(0, i - reach):i + reach + 1]) for i in range(len(tops))])
+    off = np.array(tops) / np.maximum(against, 1e-12)
+    worst_i = int(np.argmax(off))
+    return {"middle": middle, "worst": float(off[worst_i]), "at_s": (edge + worst_i * size) / sr}
+
+
+def level_swing_db(signal: np.ndarray, sr: int) -> float:
+    """How far the level of a held sine goes up and down: whether a sweep reached the sound at all."""
+    from scipy.signal import hilbert
+    level = np.abs(hilbert(np.asarray(signal, dtype=np.float64)))[int(0.1 * sr):-int(0.1 * sr)]
+    return float(20.0 * np.log10(level.max() / max(level.min(), 1e-9))) if len(level) else 0.0
 
 
 # A burst counts as a click when it stands this far over the level above
