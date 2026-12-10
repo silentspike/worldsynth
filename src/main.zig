@@ -152,6 +152,7 @@ pub const io = struct {
     pub const webkit_bridge = if (build_options.enable_webkit) @import("io/webkit_bridge.zig") else struct {};
     pub const ui_control_server = if (build_options.enable_websocket and build_options.enable_webkit) @import("io/ui_control_server.zig") else struct {};
     pub const midi_forward = @import("io/midi_forward.zig");
+    pub const midi_clock = @import("io/midi_clock.zig");
     pub const io_uring = @import("io/io_uring.zig");
     pub const flatbuf = @import("io/flatbuf.zig");
     pub const cas = @import("io/cas.zig");
@@ -520,6 +521,9 @@ fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
                 mon_midi_arrival_ns.store(0, .release); // consumed
             }
         }
+
+        // 1b. The MIDI clock that comes in: its ticks since the last block.
+        io.midi_clock.receive();
 
         // 2. Process audio in chunks.
         var block = BlockRender{ .eng = eng, .out_l = out_l, .out_r = out_r };
@@ -2251,6 +2255,7 @@ pub fn main() void {
         ws_app.block_max_ns = &mon_cb_max_ns;
         ws_app.grain_scope = &eng.grain_scope;
         ws_app.input_pitch = &eng.input_pitch;
+        ws_app.clock = .{};
         ws_app.audio_in = &eng.audio_in;
         ws_app.binary_written = binaryWritten();
         ws_app.sample_loader = .{ .ctx = eng, .load = loadSampleFile };
@@ -2485,6 +2490,7 @@ test {
     _ = io.ui_control_server;
     _ = io.x11_embed;
     _ = io.midi;
+    _ = io.midi_clock;
     _ = io.ableton_link;
     _ = io.triple_buffer;
     _ = io.ws_shapes;

@@ -193,7 +193,7 @@
   let delayDivision = $state(readDelayDivision());
   let distortionMode = $state(readDistortionMode());
   let vocoderMode = $state(readVocoderMode());
-  let vocoderFile = $state(vocoderInputStore.file);
+  let vocoderFile = $state(vocoderInputStore.path);
   let delayTimeL = $state(readDelayTimeL());
   let delayTimeR = $state(readDelayTimeR());
   follow(readReverbType, (v) => (reverbType = v));
