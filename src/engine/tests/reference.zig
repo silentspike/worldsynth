@@ -3,6 +3,7 @@
 //! the engine, so that work on different parts does not meet at the end of
 //! one file. A new test goes into the file of its part.
 
+const arp_mod = @import("../../dsp/arpeggiator.zig");
 const param = @import("../param.zig");
 const std = @import("std");
 const voice = @import("../../dsp/voice.zig");
@@ -254,29 +255,39 @@ fn reference_modulation(r: *Reference) void {
     }
 }
 
-/// Arpeggiator and chord memory, switched under held keys: the first and the
-/// last mode, at the fastest rate (both go from 0 to 1).
+/// Arpeggiator and chord memory, switched under held keys: each of the four
+/// modes twice, every rate, and every number of repeats and octaves. The
+/// keys are down for three steps of the rate, so that the order the mode
+/// plays them in is heard.
 fn reference_arp_and_chords(r: *Reference) void {
     r.all(.{
-        .{ .arp_on, 1.0 },       .{ .arp_octaves, 2.0 },      .{ .arp_rate, 1.0 },         .{ .arp_gate, 0.5 },
-        .{ .tempo, 140.0 },      .{ .chord_interval_1, 4.0 }, .{ .chord_interval_2, 7.0 }, .{ .chord_interval_3, 11.0 },
-        .{ .env_release, 0.05 }, .{ .env_attack, 0.002 },
+        .{ .arp_on, 1.0 },           .{ .arp_gate, 0.5 },         .{ .env_release, 0.05 },      .{ .env_attack, 0.002 },
+        .{ .chord_interval_1, 4.0 }, .{ .chord_interval_2, 7.0 }, .{ .chord_interval_3, 11.0 },
     });
+    const third = struct {
+        fn of(step: usize) f64 {
+            return @as(f64, @floatFromInt(step % 4)) / 3.0;
+        }
+    }.of;
+    const rates = arp_mod.Arpeggiator.STEP_BEATS;
     for (0..8) |round| {
         const k: f64 = @floatFromInt(round);
+        const rate = (rates.len - 1 + round) % rates.len;
         r.all(.{
-            .{ .arp_mode, @min(k, 1.0) },                              .{ .arp_ratchet, @as(f64, @floatFromInt(1 + round % 3)) },
-            .{ .arp_swing, 0.08 * k },                                 .{ .arp_probability, 1.0 - 0.07 * k },
-            .{ .arp_rate, 1.0 },                                       .{ .chord_on, @as(f64, @floatFromInt(round & 1)) },
-            .{ .arp_octaves, @as(f64, @floatFromInt(1 + round % 3)) },
+            .{ .arp_mode, third(round) },                                                           .{ .arp_ratchet, third(round / 2) },
+            .{ .arp_swing, 0.08 * k },                                                              .{ .arp_probability, 1.0 - 0.07 * k },
+            .{ .arp_rate, @as(f64, @floatFromInt(rate)) / @as(f64, @floatFromInt(rates.len - 1)) }, .{ .chord_on, @as(f64, @floatFromInt(round & 1)) },
+            .{ .arp_octaves, third(1 + round % 3) },                                                .{ .tempo, 300.0 },
         });
         r.on(48 + round, 100);
         r.on(52 + round, 90);
-        r.run(18);
+        // A beat at 300 a minute is 0.2 s.
+        const blocks = 3.0 * rates[rate] * 0.2 * r.eng.sample_rate / @as(f64, BLOCK_SIZE);
+        r.run(@intFromFloat(@ceil(blocks)));
         // Under held keys: the chord goes or comes, the arpeggiator stops.
         r.set(.chord_on, @floatFromInt((round + 1) & 1));
-        r.set(.tempo, 140.0 - 8.0 * k);
-        r.run(8);
+        r.set(.tempo, 300.0 - 8.0 * k);
+        r.run(18);
         if (round % 3 == 2) r.set(.arp_on, 0.0);
         r.run(6);
         r.off(48 + round);
@@ -540,9 +551,12 @@ const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modu
 /// now; LFO 2 draws values of its own and not those of LFO 1; a retrigger
 /// draws a new one; and the morph of the square moves toward the held value.
 /// It was 0xcee6a1557cbb3144. The other seven do not change.
+/// "arp and chords" anew: the run plays every mode, rate, number of repeats
+/// and of octaves, where it played the first and the last mode at the fastest
+/// rate. Only the run changed, not the engine; the other seven do not change.
 const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     0x7addc4fca068d96f, 0x477ce0d1b336e727, 0xd50e8f9f75870cfc,                               0xdae3bb98b5769c79,
-    0x32bab89cd7401ce5, 0x091ba82329392596, voices_reference_hash(voice.MAX_VOICES) orelse 0, 0x09c70db7a0d59a7a,
+    0x3420dfd95a9e14fa, 0x091ba82329392596, voices_reference_hash(voice.MAX_VOICES) orelse 0, 0x09c70db7a0d59a7a,
 };
 
 fn voices_reference_hash(pool: usize) ?u64 {
