@@ -11,8 +11,8 @@
   // bars that point up or down (a signed sine series), the five control
   // genes below them, and over the bars what the engine plays of them in a
   // key frame (genome.ts keyFrames, the formula of engine/genome.zig). The
-  // genes are the layer's parameters: a preset
-  // or another client changes them, and this follows (follow.svelte.ts).
+  // genes are the layer's parameters: a preset or another client changes
+  // them, and this follows (follow.svelte.ts).
   const readGenes = (): number[] => GENE_PARAMS.map((m) => paramStore.stored(m.id, m.defaultValue));
   let genes = $state<number[]>(readGenes());
   follow(readGenes, (v) => (genes = v));
@@ -49,6 +49,18 @@
 
   function nudge(n: number, by: number): void {
     setGene(n, Math.round((genes[n] + by) * 100) / 100);
+  }
+
+  /** Test harness (set_knob): the value of one bar, as fine as a drag sets it. */
+  function settable(node: HTMLElement, n: number) {
+    const handler = (e: Event) => {
+      const asked = (e as CustomEvent<number>).detail;
+      if (typeof asked !== 'number' || !Number.isFinite(asked)) return;
+      setGene(n, Math.round(asked * 100) / 100);
+      e.preventDefault(); // taken
+    };
+    node.addEventListener('testsetvalue', handler);
+    return { destroy: () => node.removeEventListener('testsetvalue', handler) };
   }
 
   /** The genome a layer starts with (param.zig init_defaults). */
@@ -105,6 +117,7 @@
     aria-label="Partial genes: drag up or down, the arrow keys on a bar"
     title="The 32 partial genes, -1 to 1 (below the middle an inverted partial): drag across the bars to draw them; the arrow keys move the bar in focus"
     data-testid="genome-partials"
+    data-param-id={GENE_PARAMS.slice(0, GENOME_PARTIALS).map((m) => m.id).join(' ')} data-shown={genes.slice(0, GENOME_PARTIALS).join(' ')}
     onpointerdown={onBarsDown}
     onpointermove={partialAt}
     onpointerup={() => (dragging = null)}
@@ -119,9 +132,13 @@
           role="slider"
           tabindex="0"
           aria-label="Partial {n + 1}"
-          aria-valuenow={Math.round(g * 100)}
-          aria-valuemin="-100"
-          aria-valuemax="100"
+          aria-valuenow={g}
+          aria-valuemin="-1"
+          aria-valuemax="1"
+          aria-valuetext={g.toFixed(2)}
+          data-step="0.01"
+          data-param-id={GENE_PARAMS[n].id}
+          use:settable={n}
           title="Partial {n + 1}: gene {g.toFixed(2)}, plays {shown[n].toFixed(2)}"
           data-testid="handle-genome-partial-{n}"
           style:height="{pct(g) / 2}%"
@@ -150,6 +167,7 @@
         label={c.label.toUpperCase()}
         defaultValue={c.def}
         title={c.title}
+        paramId={GENE_PARAMS[GENOME_PARTIALS + i].id}
         testid="field-genome-{c.key.replace('_', '-')}"
         onchange={(v) => setGene(GENOME_PARTIALS + i, v)}
       />

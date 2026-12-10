@@ -2,12 +2,11 @@
 """Does the genome editor play the engine's genome?
 
 End-to-end: needs the engine and one UI window with the test harness
-(WORLDSYNTH_WS_HOST). The genetic oscillator
-plays a genome of 32 partial genes and five control genes, the parameters
-830 to 866 of a layer. Each step is done in the UI (keys on a bar, a field,
-the buttons of the editor) and read back from
-the engine over a second, raw WebSocket; genes another client sends have to
-show in the editor.
+(WORLDSYNTH_WS_HOST). The genetic oscillator plays a genome of 32 partial
+genes and five control genes, the parameters 830 to 866 of a layer. Each step
+is done in the UI (keys on a bar, a field, the buttons of the editor) and read
+back from the engine over a second, raw WebSocket; genes another client sends
+have to show in the editor.
 
 Run: WORLDSYNTH_WS_HOST=127.0.0.1 python3 -m unittest test_ui_genome -v
 """
@@ -107,9 +106,9 @@ class GenomeInTheUi(unittest.TestCase):
         time.sleep(1.0)
         st = c.control_state(["genome-editor", "handle-genome-partial-0", "handle-genome-partial-2"])
         self.check("the genome editor appears when oscillator 1 is Genetic", st["genome-editor"] is not None, str(st))
-        self.check("it shows the engine's genes (partial 1 at 100, partial 3 at 33)",
-                   st["handle-genome-partial-0"] and st["handle-genome-partial-0"]["value"] == 100
-                   and st["handle-genome-partial-2"]["value"] == 33, str(st))
+        self.check("it shows the engine's genes (partial 1 at 1, partial 3 at 1/3)",
+                   st["handle-genome-partial-0"] and st["handle-genome-partial-0"]["value"] == 1
+                   and abs(st["handle-genome-partial-2"]["value"] - 1 / 3) < 1e-6, str(st))
 
         # Genetic reads its table the wavetable's way: frame, spread and Fade/Travel act on it.
         st = c.control_state(["select-wt-morph"])
@@ -118,6 +117,9 @@ class GenomeInTheUi(unittest.TestCase):
         c.key("ArrowUp", testid="handle-genome-partial-2"); time.sleep(0.5)
         v = engine_param_values([BASE + 2])
         self.check("arrow up on partial 3 raises its gene by 0.05 in the engine", abs(v[BASE + 2] - 0.38) < 1e-6, str(v))
+        c.set_knob(testid="handle-genome-partial-7", value=-0.42); time.sleep(0.5)
+        v = engine_param_values([BASE + 7])
+        self.check("a bar takes a value as a drag sets it", abs(v[BASE + 7] + 0.42) < 1e-6, str(v))
         for _ in range(9):
             c.key("ArrowDown", testid="handle-genome-partial-5")
         time.sleep(0.5)
@@ -136,7 +138,7 @@ class GenomeInTheUi(unittest.TestCase):
         other_client((BASE + 9, -0.7))
         time.sleep(0.8)
         st = c.control_state(["handle-genome-partial-9"])
-        self.check("a gene another client sends shows in the editor (partial 10 at -70)", st["handle-genome-partial-9"]["value"] == -70, str(st))
+        self.check("a gene another client sends shows in the editor (partial 10 at -0.7)", abs(st["handle-genome-partial-9"]["value"] + 0.7) < 1e-6, str(st))
 
         c.click(testid="btn-genome-reset"); time.sleep(0.8)
         v = engine_param_values(GENES)

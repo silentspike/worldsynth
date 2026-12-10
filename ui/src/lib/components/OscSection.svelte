@@ -15,7 +15,6 @@
   ] as const;
   const NOT_WHOLE: Partial<Record<(typeof ENGINES)[number], { label: string; title: string }>> = {
     Neural: { label: 'Neural (not connected)', title: 'Not connected yet: the neural engine has no model to play; it stays selectable' },
-    Genetic: { label: 'Genetic (editor not connected)', title: 'Plays the genome of the preset, or the default one. Its genes have no controls here yet' },
   };
   // What an engine takes of the oscillator's shaping (engine.zig, the
   // branches of the voice loop): the engines that make their own sound go
