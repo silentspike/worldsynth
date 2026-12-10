@@ -612,14 +612,43 @@ const RANGES: [PARAM_COUNT][2]f64 = blk: {
     break :blk ranges;
 };
 
+/// Whether the numbers of a parameter name one thing out of a list (an
+/// engine, a filter type, an output) and do not count or measure one. The
+/// number next to a name is another thing, not nearly the same. A switch
+/// is none: it is on from one half up, whatever the number.
+pub fn is_choice(id: ParamID) bool {
+    const s = spec(id);
+    return switch (id) {
+        // Whole, and yet more or less of something.
+        .osc1_octave, .osc2_octave, .osc3_octave, .sub_octave => false,
+        .osc1_uni_count, .osc2_uni_count, .osc3_uni_count => false,
+        .chord_interval_1, .chord_interval_2, .chord_interval_3, .chord_interval_4, .chord_interval_5 => false,
+        .layer_key_low, .layer_key_high, .layer_vel_low, .layer_vel_high => false,
+        .osc1_smp_root, .osc2_smp_root, .osc3_smp_root, .tuning_root, .tuning_ref_note => false,
+        .lfo_step_count, .fx_vocoder_bands, .wt_user_keys, .rec_beats, .pitch_bend_range, .mpe_bend_range => false,
+        // Kept as 0 to 1.
+        .arp_mode, .arp_rate => true,
+        else => s.whole and s.max - s.min > 1.0,
+    };
+}
+
+const CHOICES: [PARAM_COUNT]bool = blk: {
+    @setEvalBranchQuota(400_000);
+    var choices = [_]bool{false} ** PARAM_COUNT;
+    for (@typeInfo(ParamID).@"enum".fields) |field| choices[field.value] = is_choice(@enumFromInt(field.value));
+    break :blk choices;
+};
+
 /// A value from outside (the window, a host, OSC, a lock of the sequencer)
-/// as parameter `id` takes it, within its range; null for what is no number,
-/// the parameter then keeps what it has. Every way into the parameters goes
+/// as parameter `id` takes it: held within its range, and null for what is
+/// no number and for a choice there is not (is_choice); the parameter then
+/// keeps what it has. Every way into the parameters goes
 /// through here. A detune that was not a number stayed in the phase of the
 /// oscillator after the parameter was back at its default, and an infinite
 /// one was read behind the end of a table.
 pub fn within_range(id: usize, value: f64) ?f64 {
     if (std.math.isNan(value)) return null;
+    if (CHOICES[id] and (value < RANGES[id][0] or value > RANGES[id][1])) return null;
     return @max(RANGES[id][0], @min(RANGES[id][1], value));
 }
 
@@ -1828,7 +1857,8 @@ test "set_param_batch: 56 ids atomic (full scene batch size)" {
     }
     inline for (discrete_ids, 0..) |id, i| {
         ids[29 + i] = id;
-        vals[29 + i] = within_range(@intFromEnum(id), @floatFromInt(i)).?;
+        // Within their ranges: the choices go round, the counts are held.
+        vals[29 + i] = within_range(@intFromEnum(id), @mod(@as(f64, @floatFromInt(i)), spec(id).max + 1.0)).?;
     }
 
     const before = state.read_snapshot().version;
@@ -1841,7 +1871,7 @@ test "set_param_batch: 56 ids atomic (full scene batch size)" {
     try std.testing.expectEqual(@as(f64, 0.0), snap.values[@intFromEnum(ParamID.osc1_detune)]);
     try std.testing.expectEqual(@as(f64, 0.28), snap.values[@intFromEnum(ParamID.osc3_uni_blend)]);
     try std.testing.expectEqual(@as(f64, 0.0), snap.values[@intFromEnum(ParamID.osc1_engine)]);
-    try std.testing.expectEqual(spec(.osc3_warp2_mode).max, snap.values[@intFromEnum(ParamID.osc3_warp2_mode)]);
+    try std.testing.expectEqual(@as(f64, 6.0), snap.values[@intFromEnum(ParamID.osc3_warp2_mode)]);
 }
 
 test "batch multi-thread stress: writer + reader, no torn reads" {
@@ -2028,7 +2058,7 @@ test "the number of a parameter of a layer, and what has no number (WP-499)" {
     }
 }
 
-test "a value from outside: every way in holds it within the parameter's range, and what is no number changes nothing" {
+test "a value from outside: every way in holds it within the parameter's range, and what is no number or no choice changes nothing" {
     var state: ParamState = undefined;
     state.init();
     for (std.enums.values(ParamID)) |id| {
@@ -2036,7 +2066,8 @@ test "a value from outside: every way in holds it within the parameter's range, 
         const at: u16 = @intFromEnum(id);
         const before = s.min + (s.max - s.min) * 0.5;
         for ([_]f64{ std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64), s.max + 1e9, s.min - 1e9, s.min, s.max }) |value| {
-            const want = if (std.math.isNan(value)) before else std.math.clamp(value, s.min, s.max);
+            const none = std.math.isNan(value) or (is_choice(id) and (value < s.min or value > s.max));
+            const want = if (none) before else std.math.clamp(value, s.min, s.max);
             state.set_param(id, before);
             state.set_param(id, value);
             try std.testing.expectEqual(want, state.latest_value(at));
@@ -2048,6 +2079,15 @@ test "a value from outside: every way in holds it within the parameter's range, 
             try std.testing.expectEqual(want, state.latest_value(at));
         }
     }
+    // The two kinds told apart, at one of each.
+    state.set_param(.layer_output, 3.0);
+    state.set_param(.layer_output, 99.0);
+    try std.testing.expectEqual(@as(f64, 3.0), state.latest_value(@intFromEnum(ParamID.layer_output)));
+    state.set_param(.osc1_uni_count, 99.0);
+    try std.testing.expectEqual(@as(f64, 16.0), state.latest_value(@intFromEnum(ParamID.osc1_uni_count)));
+    state.set_param(.layer_on, 0.0);
+    state.set_param(.layer_on, 127.0);
+    try std.testing.expectEqual(@as(f64, 1.0), state.latest_value(@intFromEnum(ParamID.layer_on)));
     // Without a name: nothing that is no number, the amount of a route as far as a control takes it.
     const amount: ParamID = @enumFromInt(MOD_MATRIX_BASE + 2);
     state.set_param(amount, std.math.inf(f64));

@@ -806,11 +806,12 @@ test "handle_event PARAM_VALUE: whatever a host sends, every parameter stays wit
         const s = param.spec(id);
         const number: u32 = @intFromEnum(id);
         const held = &engine.part_at(0).params_local.values[number];
-        // What is no number changes nothing.
+        // What is no number changes nothing, nor does a choice there is not.
+        const before = held.*;
         for ([_][2]f64{ .{ inf, s.max }, .{ std.math.nan(f64), s.max }, .{ -inf, s.min }, .{ std.math.nan(f64), s.min }, .{ 1e30, s.max }, .{ -1e30, s.min } }) |sent| {
             var event = make_param_event(0, number, sent[0]);
             handle_event(engine, &event.header);
-            try std.testing.expectEqual(sent[1], held.*);
+            try std.testing.expectEqual(if (param.is_choice(id)) before else sent[1], held.*);
         }
     }
 }

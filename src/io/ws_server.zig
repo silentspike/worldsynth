@@ -1174,7 +1174,7 @@ pub const WsApp = struct {
     /// and the one that asked for another gets it too.
     fn setParamOf(self: *WsApp, layer: usize, state: *ParamState, id: param_mod.ParamID, asked: f64, buf: []u8, from: ?*const anyopaque) usize {
         const number = @intFromEnum(id);
-        const val = param_mod.within_range(number, asked) orelse return writeError(buf, "val is not a number");
+        const val = param_mod.within_range(number, asked) orelse return writeError(buf, if (std.math.isNan(asked)) "val is not a number" else "val is none of the parameter's choices");
         const before = state.latest_value(number);
         state.set_param(id, val);
         self.echoes.note(layer, number, val, if (val == asked) from else null);
@@ -2728,7 +2728,7 @@ test "a plugin's window: a command that changes the state tells the host, once; 
     try std.testing.expectEqual(@as(u32, 1), count.dirty);
 }
 
-test "set_param: whatever number a client sends, every parameter stays within its range, and what is no number changes nothing" {
+test "set_param: whatever number a client sends, every parameter stays within its range, and what is no number or no choice changes nothing" {
     var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
     state.init();
     var learn = midi_learn_mod.MidiLearn{};
@@ -2749,13 +2749,15 @@ test "set_param: whatever number a client sends, every parameter stays within it
     for (std.enums.values(param_mod.ParamID)) |id| {
         const s = param_mod.spec(id);
         for ([_]struct { text: []const u8, want: f64 }{ .{ .text = "1e999", .want = s.max }, .{ .text = "-1e999", .want = s.min }, .{ .text = "1e30", .want = s.max }, .{ .text = "-1e30", .want = s.min } }) |sent| {
+            const before = state.latest_value(@intFromEnum(id));
             const cmd = try std.fmt.bufPrint(&line, "{{\"cmd\":\"set_param\",\"id\":{d},\"val\":{s}}}", .{ @intFromEnum(id), sent.text });
             const len = app.processCommandFrom(&client, cmd, &buf);
             const taken = std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null;
             const now = state.read_snapshot().values[@intFromEnum(id)];
             // A number too large for the reader of the command may be refused;
             // then the parameter keeps what it has.
-            if (taken) try std.testing.expectEqual(sent.want, now);
+            if (param_mod.is_choice(id)) try std.testing.expect(!taken);
+            try std.testing.expectEqual(if (taken) sent.want else before, now);
             try std.testing.expect(now >= s.min and now <= s.max);
         }
     }
