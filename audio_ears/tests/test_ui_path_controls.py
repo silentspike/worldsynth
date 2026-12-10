@@ -594,7 +594,7 @@ def test_a_window_that_stands_still_in_every_run_is_not_measured_and_every_time_
     began = time.time()
     run_until_valid(adapter, lambda: led(adapter, desk, late_s=1.0))
     ledger = adapter.ledger
-    assert ledger.errors == [] and list(ledger.unmeasured) == ["all"] and len(ledger.repeats) == REPEATS
+    assert ledger.errors == [] and list(ledger.unmeasured) == [("", "all")] and len(ledger.repeats) == REPEATS
     assert [take for take, *_ in ledger.late] == ["run_1"] * (1 + REPEATS)
     # By the clock of the window's machine, for who watched that one.
     assert all(began + 1000.0 <= begin < end <= time.time() + 1001.0 for _take, begin, end, _what in ledger.late)

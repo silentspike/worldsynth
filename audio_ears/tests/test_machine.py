@@ -12,6 +12,7 @@ from audio_ears.__main__ import _open_code
 from audio_ears.core import machine
 from audio_ears.core.gates import GateID, GateResult
 from audio_ears.core.machine import Machine, stalls
+from audio_ears.core.path_scoring import ui_path_summary
 from audio_ears.core.transport import REPEATS, TransportAdapter, run_until_valid
 from audio_ears.core.ui_ledger import UiLedger
 from audio_ears.tests.ui_desk import Desk, Ran
@@ -158,7 +159,7 @@ def test_what_is_spoilt_every_time_is_not_measured_and_not_failed():
     results = suite.until_valid()
     ledger = suite.adapter.ledger
     assert suite.runs == 1 + REPEATS == 4 and len(ledger.repeats) == REPEATS
-    assert list(ledger.unmeasured) == ["Sweep"] and ledger.errors == []
+    assert list(ledger.unmeasured) == [("", "Sweep")] and ledger.errors == []
     ledger.charge(results, RECORDINGS, suite.ids.get)
     assert "ui_not_measured" not in results[0] and "the machine stood still" in results[1]["ui_not_measured"]
     assert any(line.startswith("NOT MEASURED Sweep: b4") for line in ledger.lines())
@@ -185,15 +186,21 @@ def run_again(runs, spoilt, recordings):
 @pytest.mark.parametrize("what, runs, spoilt", [
     ("the next run does not name it", [{"A": False, "B": True}, {"B": True}], ["b", ""]),
     ("a recording of no test was spoilt beside it", [{"A": False, "B": True}, {"A": True, "B": True}], ["x", ""]),
-    ("the next run passes it", [{"A": False, "B": True}, {"A": True, "B": True}], ["b", ""])])
+    ("the next run passes it", [{"A": False, "B": True}, {"A": True, "B": True}], ["b", ""]),
+    ("only the next run fails it", [{"A": True, "B": True}, {"A": False, "B": True}], ["b", ""])])
 def test_a_test_that_failed_on_good_recordings_has_failed(what, runs, spoilt):
     results, ledger = run_again(runs, spoilt, {"A": ["a"], "B": ["b"]})
     assert results == {"A": False, "B": True} and ledger.unmeasured == {}
 
 
+def test_a_test_that_fails_later_on_a_spoilt_recording_keeps_what_it_had():
+    results, ledger = run_again([{"A": True, "B": True}, {"A": False, "B": True}, {"A": True, "B": True}], ["b", "ab", ""], {"A": ["a"], "B": ["b"]})
+    assert results == {"A": True, "B": True} and ledger.unmeasured == {}
+
+
 def test_a_test_never_good_and_gone_in_the_last_run_is_not_measured():
     results, ledger = run_again([{"A": False, "B": True}, {"B": True}], ["a", ""], {"A": ["a"], "B": ["b"]})
-    assert results["B"] is True and list(ledger.unmeasured) == ["A"]
+    assert results["B"] is True and list(ledger.unmeasured) == [("", "A")]
     # It was red in a run that does not count: that is said.
     assert "failed in that run and judged anew: A" in ledger.repeats[0]
 
@@ -209,17 +216,35 @@ def test_a_test_never_good_and_gone_in_the_last_run_is_not_measured():
     ([{"name": "A", "passed": False}], [], {"all": "stood still"}, 0, 76)])
 def test_what_was_not_measured_hides_nothing_that_failed(results, errors, unmeasured, unjudged, code):
     ledger = UiLedger()
-    ledger.errors, ledger.unmeasured, ledger.unjudged = errors, unmeasured, unjudged
+    ledger.errors, ledger.unjudged = errors, unjudged
+    for test, why in unmeasured.items():
+        ledger.not_measured([test], why)
     assert _open_code(results, ledger) == code
+
+
+@pytest.mark.parametrize("test", ["all", "Level"])
+def test_a_suite_that_was_not_measured_hides_nothing_of_another(test):
+    ledger = UiLedger()
+    ledger.suite = "lfo_env"
+    ledger.not_measured([test], "stood still")
+    ledger.suite = ""
+    of = lambda suite, passed: {"suite": suite, "name": "Level", "passed": passed, "ui_score": 10.0 if passed else 3.0}  # noqa: E731
+    assert _open_code([of("lfo_env", False), of("eq", True)], ledger) == 76
+    assert _open_code([of("lfo_env", False), of("eq", False)], ledger) == 1
+    summary = ui_path_summary([of("lfo_env", False), of("eq", False)], ledger.why_unmeasured)
+    assert len(summary["failed"]) == 1 and summary["unmeasured"] == ["Level"]
+    assert ledger.lines()[-1] == f"NOT MEASURED lfo_env: {test}: stood still"
 
 
 def test_a_gate_shut_by_an_unmeasured_test_alone_is_open():
     ledger = UiLedger()
-    ledger.unmeasured = {"B": "stood still"}
+    ledger.not_measured(["B"], "stood still")
     red = {"name": "B", "passed": False}
     assert _open_code([], ledger, [GateResult(GateID.C, False, [red])]) == 76
     assert _open_code([], ledger, [GateResult(GateID.C, False, [red, {"name": "A", "passed": False}])]) == 1
     assert _open_code([], ledger, [GateResult(GateID.C, False, [])]) == 1
+    # The gate of the loopback names the test it judges anew.
+    assert _open_code([], ledger, [GateResult(GateID.D, False, [{"name": "D-UR22-B", "judges": "B", "passed": False}])]) == 76
 
 
 def test_a_spoilt_recording_of_no_test_spoils_the_run():

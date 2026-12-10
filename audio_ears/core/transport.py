@@ -1322,7 +1322,7 @@ def run_until_valid(adapter: TransportAdapter, run, takes=None):
 
     That is one during which the machine did not run (core/machine.py), or the window did not: up to REPEATS times
     more. A test keeps its result from the first run in which all its recordings were good, so a long suite gets
-    through on a machine that is disturbed now and then. What is spoilt each time is entered as not measured:
+    through on a machine that is disturbed now and then; but one that fails on good recordings of a later run has failed. What is spoilt each time is entered as not measured:
     neither passed nor failed. A window that is slow of itself would pass for a disturbed one here: every time it was
     late is in the closing lines, and is judged by the stalls of its machine (scripts/ui-lateness.py).
 
@@ -1345,7 +1345,7 @@ def run_until_valid(adapter: TransportAdapter, run, takes=None):
         for test, result in tests.items():
             mine = set(used[test].values())
             spoils = [take for take in spoilt if take in mine] or ([] if mine and is_red(result) else list(stray))
-            if test in good:
+            if test in good and (spoils or is_red(good[test][0]) or not is_red(result)):
                 continue
             if spoils:
                 why[test] = spoilt[spoils[0]]

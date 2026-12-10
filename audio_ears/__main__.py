@@ -37,9 +37,7 @@ def _open_code(results, ledger, gates=()) -> int | None:
 
 
     def failed(test) -> bool:
-        if not isinstance(test, dict) or "all" in ledger.unmeasured or str(test.get("name")) in ledger.unmeasured:
-            return False
-        return is_red(test)
+        return isinstance(test, dict) and ledger.why_unmeasured(test) is None and is_red(test)
 
     # A gate that is shut for no test of its own (nothing was run for it) is shut for what was measured.
     shut = any(not gate.passed and not gate.undecided and (not gate.tests or any(failed(test) for test in gate.tests))
@@ -252,6 +250,7 @@ def main():
             # Active when: --via-ui flag OR --path ui
             do_ui = args.via_ui or (path_mode in ("all", "ui"))  # WP-185: --path all must include UI
             adapter.ui_asked = do_ui and client is not None
+            adapter.ledger.suite = single_suite
 
             if single_suite == "oscillators":
                 from .suites.oscillators import run_oscillator_suite
@@ -600,6 +599,7 @@ def main():
             mod_name, func_name = SUITE_RUNNERS[suite_name]
             mod = importlib.import_module(f".{mod_name}", package="audio_ears")
             runner = getattr(mod, func_name)
+            adapter.ledger.suite = suite_name
             suite_ur22_semantic[suite_name] = getattr(mod, "score_ur22_semantic", None)
             result_recording_map = getattr(mod, "get_result_recording_map", lambda: {})()
             suite_recording_maps[suite_name] = result_recording_map
@@ -665,6 +665,7 @@ def main():
             if charged:
                 print(f"  UI path: {charged} tests of {suite_name} heard values that their control did not set")
             all_results.extend(results)
+        adapter.ledger.suite = ""  # from here on every result says its own
 
         # Stop UR22 (safety — filters_v2 already stops it internally,
         # but if suite crashed before reaching that point, clean up here)
@@ -777,7 +778,7 @@ def main():
             print(f"  Gate E (Premium): {'PASS' if gate_e.passed else 'FAIL'} — {gate_e.summary}")
 
         # The pass through the UI: no gate reads it, so it is read here.
-        ui_path = ui_path_summary(all_results, adapter.ledger.unmeasured)
+        ui_path = ui_path_summary(all_results, adapter.ledger.why_unmeasured)
         if ui_path is not None:
             state = "FAIL" if ui_path["failed"] else "NOT MEASURED" if ui_path["unmeasured"] else "PASS"
             print(f"  UI path:          {state} — {ui_path_line(ui_path)}")
@@ -855,7 +856,7 @@ def main():
         if adapter.ledger.errors:
             decision.path_blockers.append(f"UI controls: {controls[0]}")
         if adapter.ledger.unmeasured:
-            decision.path_blockers.append(f"UI path: not measured: {', '.join(sorted(adapter.ledger.unmeasured))}")
+            decision.path_blockers.append(f"UI path: not measured: {', '.join(adapter.ledger.without_result())}")
 
         save_json_report(output_dir, suite_label, cal, metadata, all_results, [], decision=decision)
         html_path = save_html_report_v2(

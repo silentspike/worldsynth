@@ -317,7 +317,7 @@ def merge_path_results(base_results: list[dict], ui_results: list[dict]) -> list
 UI_PASS_SCORE = 9.0
 
 
-def ui_path_summary(results: list[dict], unmeasured=()) -> dict | None:
+def ui_path_summary(results: list[dict], why_unmeasured=lambda result: None) -> dict | None:
     """What the pass through the UI found, for the closing lines of a run.
 
     A run with the UI plays every suite twice, on the engine alone and
@@ -326,16 +326,16 @@ def ui_path_summary(results: list[dict], unmeasured=()) -> dict | None:
     did, for as long as the run was read by that line). None when no test
     went through the UI.
 
-    `unmeasured`: the tests without a good recording, "all" for a whole run.
-    They have a score all the same, of the spoilt recording: it counts
-    neither as passed nor as failed.
+    `why_unmeasured`: says of a result why it is none (UiLedger), because it
+    had no good recording. It has a score all the same, of the spoilt
+    recording: it counts neither as passed nor as failed.
     """
     through = [r for r in results
                if isinstance(r, dict) and not r.get("informational") and r.get("ui_score") is not None]
     if not through:
         return None
-    void = [str(r.get("name")) for r in through if "all" in unmeasured or str(r.get("name")) in unmeasured]
-    through = [r for r in through if str(r.get("name")) not in void]
+    void = [str(r.get("name")) for r in through if why_unmeasured(r) is not None]
+    through = [r for r in through if why_unmeasured(r) is None]
 
     def passed(result: dict) -> bool:
         # The suites that score the UI themselves (filters, oscillators) give a score and no verdict.

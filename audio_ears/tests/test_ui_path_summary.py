@@ -1,6 +1,7 @@
 """The closing lines of a run count what the pass through the UI found."""
 from audio_ears.core.gates import GateID, GateResult, ReleaseDecision
 from audio_ears.core.path_scoring import merge_path_results, ui_path_line, ui_path_summary
+from audio_ears.core.ui_ledger import UiLedger
 
 
 def internal(name, score=10):
@@ -54,11 +55,14 @@ def test_what_was_not_measured_is_neither_passed_nor_failed():
     # A trial on a disturbed machine said "5/6 passed through the UI" with five tests that had no good recording.
     results = [internal("1-ADSR"), internal("2-Retrigger"), internal("6-Random")]
     merge_path_results(results, [internal("1-ADSR"), internal("2-Retrigger"), internal("6-Random", 3)])
-    summary = ui_path_summary(results, {"1-ADSR": "the host took 20 % of the processors' time", "6-Random": "the same"})
+    ledger = UiLedger()
+    ledger.not_measured(["1-ADSR", "6-Random"], "the host took 20 % of the processors' time")
+    summary = ui_path_summary(results, ledger.why_unmeasured)
     assert (summary["passed"], summary["count"], summary["points"], summary["max"]) == (1, 1, 10.0, 10)
     assert summary["failed"] == [] and summary["unmeasured"] == ["1-ADSR", "6-Random"]
     assert ui_path_line(summary) == "1/1 passed through the UI; not measured: 2"
-    everything = ui_path_summary(results, {"all": "the window stood still"})
+    ledger.not_measured([], "the window stood still")
+    everything = ui_path_summary(results, ledger.why_unmeasured)
     assert ui_path_line(everything) == "0/0 passed through the UI; not measured: 3"
 
 

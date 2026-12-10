@@ -53,7 +53,8 @@ class UiLedger:
         self.late: list[tuple[str, float, float, str]] = []  # every time the window was late in a recording
         self.unjudged = 0  # how many of them on another machine, whose stalls nobody here knows
         self.repeats: list[str] = []  # why a suite ran again, once for each time
-        self.unmeasured: dict[str, str] = {}  # test → why it has no result
+        self.suite = ""  # the one that runs now, in a run of several
+        self.unmeasured: dict[tuple[str, str], str] = {}  # (suite, test) → why it has no result; "all": the whole suite
         self.errors: list[str] = []  # every failure of the run, in order
 
     # ── entries ──────────────────────────────────────────────────────
@@ -116,7 +117,16 @@ class UiLedger:
         self.repeats.append(f"{recordings} recordings, the first {why}" + (f" (failed in that run and judged anew: {red})" if red else ""))
 
     def not_measured(self, tests: Iterable[str], why: str) -> None:
-        self.unmeasured.update({test or "all": why for test in tests} or {"all": why})
+        self.unmeasured.update({(self.suite, test or "all"): why for test in tests} or {(self.suite, "all"): why})
+
+    def why_unmeasured(self, result: dict) -> str | None:
+        """Why this result is none; None when it is one. Two suites may name a test alike: it goes by the suite, too."""
+        suite = str(result.get("suite") or self.suite)
+        return self.unmeasured.get((suite, str(result.get("judges") or result.get("name"))), self.unmeasured.get((suite, "all")))
+
+    def without_result(self) -> dict[str, str]:
+        """"suite: test" → why, for what a reader is told."""
+        return dict(sorted((f"{suite}: {test}" if suite else test, why) for (suite, test), why in self.unmeasured.items()))
 
     def reset(self) -> None:
         """The synth is at its defaults again: what failed before is no longer in what is recorded next."""
@@ -171,8 +181,8 @@ class UiLedger:
                 idle.update(notes[2])
                 # Tried alone in another part of the run, it is proved for this one too.
                 idle.update({key: why for key, why in self._unproved.get(run_id, {}).items() if key not in self._through})
-            if str(result.get("name")) in self.unmeasured:
-                result["ui_not_measured"] = self.unmeasured[str(result.get("name"))]
+            if (why := self.why_unmeasured(result)) is not None:
+                result["ui_not_measured"] = why
             if off:
                 result["ui_rounded"] = [f"{key}: {what}" for key, what in sorted(off.items())]
             if past:
@@ -218,6 +228,6 @@ class UiLedger:
         if self.unjudged:
             lines.append(f"the window was late {self.unjudged} times on another machine: whether of itself says scripts/ui-lateness.py, "
                          "with the stalls of that machine")
-        lines += [f"NOT MEASURED {test}: {why}" for test, why in sorted(self.unmeasured.items())]
+        lines += [f"NOT MEASURED {name}: {why}" for name, why in self.without_result().items()]
         lines += [f"FAIL {message}" for message in self._failed.values()]
         return lines
