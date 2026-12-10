@@ -59,6 +59,7 @@
    5 audio_ears/tests/test_tones.py
   11 audio_ears/tests/test_true_peak.py
    6 audio_ears/tests/test_ui_path_summary.py
+ 114 audio_ears/tests/test_unison_voices.py
   16 audio_ears/tests/test_voice_range_courses.py
   21 audio_ears/tests/test_voice_range_suite.py
   13 tools/presets/test_bank_gate.py
