@@ -276,21 +276,22 @@
     if (!el) return sendError('set_knob', `Knob not found: "${cmd.testid || cmd.label}"`, cmd.seq);
     await moveCursorTo(el);
 
-    // Read paramId from the knob's rendered output (data attribute or aria)
-    // The knob's paramId is in the DOM as part of the component — we use the testsetvalue event
-    // which calls updateValue() → paramStore.send(paramId, value)
-    el.dispatchEvent(new CustomEvent('testsetvalue', { detail: cmd.value, bubbles: false }));
-
-    // Also update the paramStore directly to prevent reactivity race
-    // Find paramId from the knob — it's embedded as a data attribute
-    const paramIdAttr = el.getAttribute('data-param-id');
-    if (paramIdAttr) {
-      paramStore.send(parseInt(paramIdAttr), cmd.value);
+    // The control sets it, as a turn of it would: its own range, its own steps, its own parameter. The value used to
+    // be sent from here as well, to the parameter the control names, and what the control itself sent was never seen.
+    let taken = !el.dispatchEvent(new CustomEvent('testsetvalue', { detail: cmd.value, bubbles: false, cancelable: true }));
+    if (!taken && el instanceof HTMLInputElement && el.type === 'range' && !el.disabled) {
+      // A plain slider (the amount of a mod route): the browser holds it to its range and steps, as under the hand.
+      el.value = String(cmd.value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      taken = true;
     }
+    if (!taken) return sendError('set_knob', `Takes no value: "${cmd.testid || cmd.label}"`, cmd.seq);
 
     await waitForDom();
     recordEvent({ action: 'set_knob', label: cmd.label, value: cmd.value });
-    sendOk('set_knob', { label: cmd.label, value: cmd.value }, cmd.seq);
+    // What the control made of it, within its range and steps, is the engine's to say (sync_params).
+    sendOk('set_knob', { label: cmd.label, asked: cmd.value }, cmd.seq);
   }
 
   async function handleSelect(cmd: TestCommand): Promise<void> {

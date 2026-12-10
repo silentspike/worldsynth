@@ -196,6 +196,7 @@
       aria-label="Morph Enable Toggle"
       title={enableTitle}
       data-testid="btn-morph-enable"
+      data-param-id={PARAM_MORPH_ENABLE} data-value={1} data-off={0}
     >
       {enable ? 'MORPH ON' : 'MORPH OFF'}
     </button>
@@ -225,6 +226,7 @@
     aria-label="Scene Morph XY Pad"
     aria-disabled={!padEnabled}
     data-testid="canvas-scene-morph-pad"
+    data-param-id="{PARAM_MORPH_X} {PARAM_MORPH_Y}" data-shown="{cursorX} {cursorY}"
   >
     <!-- Alias-Layer fuer Rueckwaertskompat: bestehende Tests referenzieren canvas-morph-space -->
     <div class="canvas-alias" aria-hidden="true" data-testid="canvas-morph-space"></div>
