@@ -51,6 +51,19 @@ def test_every_take_is_long_enough_to_tell_its_voices_apart():
         assert unison_voices.needed_s(ctx["voice_hz"], SR, ctx["voices"]) < held, name
 
 
+@pytest.mark.parametrize("hz, apart", [(4000.0, 0.0), (4000.0, 3.0), (18500.0, 90.0)])
+def test_lines_are_read_as_they_were_put_there(hz, apart):
+    # Looked for a tenth of a width beside their place; the last sample falls inside a block.
+    n, rng = 2 * SR + 7, np.random.default_rng(3)
+    t = np.arange(n) / SR - n / (2.0 * SR)
+    freqs = hz + apart * np.arange(-2, 3) if apart else np.array([hz])
+    put = rng.uniform(0.1, 1.0, (freqs.size, 2)) * np.exp(2j * np.pi * rng.uniform(size=(freqs.size, 2)) * [1, 0])
+    x = np.einsum("ft,fc->tc", np.exp(2j * np.pi * freqs[:, None] * t), put).real
+    found, lines = unison_voices._lines(x, SR, freqs + 0.1 * SR / n)
+    assert np.abs(found - freqs).max() < 1e-6
+    assert np.abs(lines - put).max() < 1e-6
+
+
 @pytest.mark.parametrize("name", TAKES)
 def test_the_unison_gets_the_full_score_whatever_the_phases(name):
     for seed in range(10 if name == "osc_supersaw_C2_narrow" else 2):
