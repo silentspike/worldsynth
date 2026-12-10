@@ -6999,8 +6999,13 @@ pub const Engine = struct {
             const go = p == 0 or on or sounding & bit != 0 or part.rings or part.fx_switch != .none;
             if (!go) continue;
             running |= bit;
-            // Back after a pause: what glides starts on its value.
-            if (!part.ran) part.rest_snap_pending = true;
+            // Back after a pause: what glides starts on its value, and
+            // nothing is left of the offset it had when it stopped (a layer
+            // at level 0 is not waited for).
+            if (!part.ran) {
+                part.rest_snap_pending = true;
+                part.driven_offset = .{};
+            }
         }
         for (&self.parts, 0..) |*part, p| {
             part.ran = runs(running, p);

@@ -11,6 +11,9 @@
 //!
 //! The distortion and the reverb have a blocker of their own for what they
 //! make and take in.
+//!
+//! It asks the two drive parameters whether a filter is driven. A modulation
+//! that drives a filter whose parameter is 0 has to be asked in `driven` too.
 
 const std = @import("std");
 const param = @import("param.zig");

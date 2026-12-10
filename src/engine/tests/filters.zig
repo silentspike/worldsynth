@@ -714,12 +714,50 @@ test "SOTA A11: filter 2 serial creates bandpass" {
 /// An engine on a wave whose halves differ, what the drive makes a mean of, through a low pass at 900 Hz.
 fn lopsided_engine() !*Engine {
     const eng = try create_test_engine();
+    make_lopsided(&eng.param_state);
+    return eng;
+}
+
+fn make_lopsided(state: *param.ParamState) void {
     for ([_]struct { param.ParamID, f64 }{
         .{ .osc1_engine, 2.0 },     .{ .osc1_level, 0.9 },         .{ .osc2_level, 0.0 },    .{ .osc3_level, 0.0 },  .{ .sub_level, 0.0 },
         .{ .osc1_warp1_mode, 4.0 }, .{ .osc1_warp1_amount, 0.35 }, .{ .drift_amount, 0.0 },  .{ .env_sustain, 1.0 }, .{ .env_release, 0.005 },
         .{ .filter_cutoff, 900.0 }, .{ .filter2_cutoff, 20000.0 }, .{ .master_volume, 1.0 },
-    }) |set| eng.param_state.set_param(set[0], set[1]);
-    return eng;
+    }) |set| state.set_param(set[0], set[1]);
+}
+
+test "filter offset: a layer at level 0, switched off while its offset dies away, comes back without it" {
+    const S = struct {
+        var left: [BLOCK_SIZE * 100]f32 = undefined;
+        var right: [BLOCK_SIZE * 100]f32 = undefined;
+    };
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const state = eng.layer_state(1);
+    make_lopsided(state);
+    for ([_]struct { param.ParamID, f64 }{ .{ .filter_drive, 0.8 }, .{ .layer_level, 0.0 }, .{ .layer_on, 1.0 } }) |set| state.set_param(set[0], set[1]);
+    test_support.render_bus(eng, &S.left, &S.right);
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    test_support.render_bus(eng, &S.left, &S.right);
+    eng.handle_midi_event(&[_]u8{ 0x80, 36, 0 });
+    const layer = &eng.parts[1];
+    var blocks: usize = 0;
+    // Until no voice of layer B sounds; those of layer A ring on longer.
+    while (eng.voice_manager.layers_active() & 2 != 0) : (blocks += 1) {
+        try std.testing.expect(blocks < 100);
+        test_support.render_bus(eng, S.left[0..BLOCK_SIZE], S.right[0..BLOCK_SIZE]);
+    }
+    state.set_param(.layer_on, 0.0);
+    blocks = 0;
+    while (layer.ran) : (blocks += 1) {
+        try std.testing.expect(blocks < 20);
+        test_support.render_bus(eng, S.left[0..BLOCK_SIZE], S.right[0..BLOCK_SIZE]);
+    }
+    // It stopped on what was left.
+    try std.testing.expect(layer.driven_offset.awake);
+    state.set_param(.layer_on, 1.0);
+    test_support.render_bus(eng, S.left[0..BLOCK_SIZE], S.right[0..BLOCK_SIZE]);
+    try std.testing.expect(layer.ran and !layer.driven_offset.awake);
 }
 
 test "filter offset: a driven filter of any type leaves no offset under a note, filter 2 neither" {
