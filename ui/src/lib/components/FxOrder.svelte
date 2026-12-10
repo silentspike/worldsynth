@@ -131,6 +131,7 @@
   role="group"
   aria-label="Order of the effects"
   data-testid="strip-fx-order"
+  data-param-id={P.fx_order} data-shown={fxOrderNumber(shown)}
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
   onpointerup={onPointerUp}
@@ -147,6 +148,7 @@
       class:moved={moved === kind}
       data-kind={kind}
       data-testid="chip-fx-order-{KINDS[kind].slug}"
+      data-param-id={P.fx_order} data-shown={fxOrderNumber(shown)} data-place={at}
       aria-label="{KINDS[kind].label}, place {at + 1} of {COUNT}. Drag, or move with the arrow keys."
       title="{KINDS[kind].label}: place {at + 1} of {COUNT} in the chain. Drag it, or move it with the arrow keys."
       onkeydown={(e) => onKeyDown(e, kind)}
