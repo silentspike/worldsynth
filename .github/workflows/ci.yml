@@ -18,8 +18,8 @@ concurrency:
 jobs:
   # ── Gate: Changes Detection + File Existence ────────────────────
   # Every job has a limit: GitHub's own is six hours, and a job that hangs
-  # looks like one that computes. Usual times: build-zig 9 minutes,
-  # test-python 7, the others under 1.
+  # looks like one that computes. Usual times: zig-tests and
+  # zig-programs 5 minutes each, test-python 7, the others under 1.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -30,6 +30,11 @@ jobs:
       ci: ${{ steps.first.outputs.push == 'true' || steps.filter.outputs.ci }}
       has_zig: ${{ steps.exists.outputs.has_zig }}
       has_ui: ${{ steps.exists.outputs.has_ui }}
+      # Asked by the two Zig jobs and by build-zig, which answers for them.
+      build_zig: >-
+        ${{ steps.exists.outputs.has_zig == 'true' &&
+        (steps.first.outputs.push == 'true' || steps.filter.outputs.zig == 'true' ||
+        steps.filter.outputs.ci == 'true') }}
     steps:
       # With the whole history: on a push the filter below compares with the
       # commit main stood at before. A shallow checkout does not hold it, and
@@ -62,7 +67,11 @@ jobs:
               - 'presets/**'
               - 'build.zig'
               - 'build.zig.zon'
+              - 'scripts/check-audio-thread.py'
+              - 'scripts/check-isa.sh'
               - 'scripts/clap-load-check.py'
+              - 'scripts/ubuntu-sources.py'
+              - 'scripts/apt-packages.sh'
             ui:
               - 'ui/**'
             python:
@@ -131,86 +140,26 @@ jobs:
             echo "::notice::src/ directory not found, skipping zig fmt check"
           fi
 
-  # ── PR Gate: Zig Build + Test ────────────────────────────────────
-  build-zig:
+  # ── PR Gate: Zig ─────────────────────────────────────────────────
+  # Two jobs side by side, about as long as each other, and build-zig, which
+  # says whether both went well. Branch protection asks for build-zig alone.
+
+  # The functional tests.
+  zig-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    if: >-
-      needs.changes.outputs.has_zig == 'true' &&
-      (needs.changes.outputs.zig == 'true' ||
-      needs.changes.outputs.ci == 'true')
+    if: needs.changes.outputs.build_zig == 'true'
     needs: [changes]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.15.2
-          use-cache: false
+      - uses: ./.github/actions/zig
 
-      # No cache for the Zig build. The compiler's cache names its inputs by
-      # absolute path, and a cache restored from another runner instance of
-      # this machine named the sources in that instance's workspace: they
-      # were still there, unchanged, so the build was "cached" in 0 s and the
-      # job tested the binary of another commit (1393 tests instead of 1399,
-      # and green). The checkout cleans the workspace, so every run builds
-      # from nothing; that takes two minutes.
-
-      # The system libraries the build links (build.zig): ALSA, JACK, PipeWire,
-      # GTK 3, WebKitGTK 4.1, Cairo, X11. CUDA, TensorRT and ONNX stay off.
-      - name: Install system libraries
-        run: |
-          # A runner can come up without its package sources. apt-get update
-          # may then only warn and return 0, so the installation decides
-          # whether to try again.
-          # Some runners have no Ubuntu source at all, which no second attempt
-          # finds: they are given the official archive.
-          sudo python3 scripts/ubuntu-sources.py
-          for try in 1 2 3; do
-            sudo apt-get update || true
-            if sudo apt-get install -y pkg-config libasound2-dev libjack-jackd2-dev libpipewire-0.3-dev \
-              libgtk-3-dev libwebkit2gtk-4.1-dev libcairo2-dev libx11-dev; then
-              exit 0
-            fi
-            [ "$try" = 3 ] || { echo "package sources not usable (attempt $try of 3), next attempt in 15 s"; sleep 15; }
-          done
-          echo "::error::The Ubuntu package sources were not usable in 3 attempts. Nothing was built or tested; re-run this job."
-          exit 1
-
-      # The dependency alone, before anything is compiled: a server that
-      # answers 504 once is asked again, and a build that fails is never
-      # tried twice. The hash in build.zig.zon is checked on every attempt.
-      - name: Fetch the Zig dependency
-        run: |
-          for try in 1 2 3; do
-            if zig build --fetch; then exit 0; fi
-            [ "$try" = 3 ] || { echo "dependency not fetched (attempt $try of 3), next attempt in 15 s"; sleep 15; }
-          done
-          echo "::error::The dependency in build.zig.zon could not be fetched in 3 attempts (reason above). Nothing was built or tested; re-run this job."
-          exit 1
-
-      - name: Build
+      - name: Build the test program
         run: |
           touch .ci-build-started
-          # The binaries are built for x86-64-v3 (#546); the test binaries
-          # below for this runner (-Dcpu=native), as they run here.
-          zig build
-          # The start guard: on a CPU without x86-64-v3 the standalone says
-          # what it lacks and ends, instead of dying of SIGILL.
-          if grep -qw avx2 /proc/cpuinfo && grep -qw fma /proc/cpuinfo && grep -qw bmi2 /proc/cpuinfo; then
-            echo "::notice::runner has x86-64-v3: the guard has nothing to stop here"
-          else
-            set +e
-            out=$(./zig-out/bin/worldsynth --help 2>&1); rc=$?
-            set -e
-            echo "$out" | head -3
-            if [ "$rc" -ne 1 ] || ! echo "$out" | grep -q "needs an x86-64-v3 CPU"; then
-              echo "::error::the start guard did not stop the standalone on a CPU without x86-64-v3 (rc $rc)"
-              exit 1
-            fi
-          fi
           # The tests are built with optimization and with the safety checks
           # left in (bounds, overflow, unreachable). In a debug build four
           # tests that run delay and reverb over hundreds of thousands of
@@ -234,6 +183,39 @@ jobs:
           ./zig-out/bin/test --skip-benchmarks
           echo "tests in the binary: $(./zig-out/bin/test --list-tests | wc -l)"
 
+  # What ships, and what is read out of a build: the reference runs, the calls
+  # of the audio thread, the instruction set. With the tests of WebKit's IPC.
+  zig-programs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    if: needs.changes.outputs.build_zig == 'true'
+    needs: [changes]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/zig
+
+      - name: Build the programs
+        run: |
+          # The binaries are built for x86-64-v3 (#546); the test binaries
+          # for this runner (-Dcpu=native), as they run here.
+          zig build
+          # The start guard: on a CPU without x86-64-v3 the standalone says
+          # what it lacks and ends, instead of dying of SIGILL.
+          if grep -qw avx2 /proc/cpuinfo && grep -qw fma /proc/cpuinfo && grep -qw bmi2 /proc/cpuinfo; then
+            echo "::notice::runner has x86-64-v3: the guard has nothing to stop here"
+          else
+            set +e
+            out=$(./zig-out/bin/worldsynth --help 2>&1); rc=$?
+            set -e
+            echo "$out" | head -3
+            if [ "$rc" -ne 1 ] || ! echo "$out" | grep -q "needs an x86-64-v3 CPU"; then
+              echo "::error::the start guard did not stop the standalone on a CPU without x86-64-v3 (rc $rc)"
+              exit 1
+            fi
+          fi
       # The reference runs compare their numbers only in a debug build (with
       # optimisation the compiler orders the arithmetic of the DSP as it sees
       # fit). The tests above are ReleaseSafe, where the comparison is not
@@ -307,6 +289,29 @@ jobs:
       # the host dying of SIGILL (#546).
       - name: The shipped plugin on this CPU
         run: python3 scripts/clap-load-check.py zig-out/lib/worldsynth.clap --expect cpu
+
+  # A skipped job counts as passed for branch protection, so this one always
+  # runs and looks at the others itself: red unless both went well, or
+  # `changes` went well and said that there is no Zig to build.
+  build-zig:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [changes, zig-tests, zig-programs]
+    steps:
+      - name: Both Zig jobs
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          BUILD: ${{ needs.changes.outputs.build_zig }}
+          TESTS: ${{ needs.zig-tests.result }}
+          PROGRAMS: ${{ needs.zig-programs.result }}
+        run: |
+          echo "changes: $CHANGES, Zig to build: $BUILD, zig-tests: $TESTS, zig-programs: $PROGRAMS"
+          case "$CHANGES $BUILD $TESTS $PROGRAMS" in
+            "success true success success") echo "built and tested" ;;
+            "success false skipped skipped") echo "no Zig in this change: nothing to build" ;;
+            *) echo "::error::zig-tests: $TESTS, zig-programs: $PROGRAMS (changes: $CHANGES, Zig to build: $BUILD)"; exit 1 ;;
+          esac
 
   # ── PR Gate: UI Build + TypeCheck ────────────────────────────────
   build-ui:
