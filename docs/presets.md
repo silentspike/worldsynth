@@ -115,7 +115,8 @@ own has two of 20 MB, built one after the other.
 Each key frame peaks at 1.0, as the factory wavetable's frames do: the genes
 shape the spectrum, not the level (32 equal partials would otherwise peak
 twenty times higher than a saw and clip at the output).
-The genes are saved with a preset; the window's breeder does not vary them.
+The genes are saved with a preset. The window has an editor for them; its breeder
+and randomizer do not vary them yet.
 
 `$T genome PRESET` plays a held C3 with the genome of layer 1 alone (every
 other parameter at its default, the filter bypassed) and sets its 32
