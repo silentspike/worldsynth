@@ -23,9 +23,28 @@ def _suite_names() -> list[str]:
     return list(SUITE_RUNNERS)
 
 
-# The run ends with this when the machine did not run during recordings, however often they were repeated: neither
-# passed nor failed.
+# The run ends with this when the machine did not run during recordings, however often they were repeated, and nothing
+# that was measured failed: neither passed nor failed.
 NOT_MEASURED = 76
+
+
+def _open_code(results, ledger, gates=()) -> int | None:
+    """What a run ends with in which not everything was measured, or a late window is not judged yet: 1 when something
+    that was measured has failed, however much else was not, else NOT_MEASURED. None when nothing is open."""
+    if not (ledger.unmeasured or ledger.unjudged):
+        return None
+    from .core.transport import is_red
+
+
+    def failed(test) -> bool:
+        if not isinstance(test, dict) or "all" in ledger.unmeasured or str(test.get("name")) in ledger.unmeasured:
+            return False
+        return is_red(test)
+
+    # A gate that is shut for no test of its own (nothing was run for it) is shut for what was measured.
+    shut = any(not gate.passed and not gate.undecided and (not gate.tests or any(failed(test) for test in gate.tests))
+               for gate in gates)
+    return 1 if ledger.errors or shut or any(failed(test) for test in results) else NOT_MEASURED
 
 
 def _judged_on(module) -> dict[str, list[str]]:
@@ -305,9 +324,8 @@ def main():
             except: pass
             print("  Connections closed.")
         all_passed = all(r.get("passed") for r in results) and not adapter.ledger.errors if results else False
-        if adapter.ledger.unmeasured:
-            sys.exit(NOT_MEASURED)
-        sys.exit(0 if all_passed else 1)
+        code = _open_code(results or [], adapter.ledger)
+        sys.exit(code if code is not None else 0 if all_passed else 1)
 
     # ── Standalone validators (no audio connection needed) ──
     standalone_validation = not args.suite and not args.tier
@@ -861,9 +879,10 @@ def main():
             # Not a result: what was measured is not known (#547).
             print(f"  RUN ERROR: {len(run_problems)} problem(s) with what was measured, see above")
             outcome_code = 2
-        elif adapter.ledger.unmeasured:
-            print(f"  NOT MEASURED: {len(adapter.ledger.unmeasured)} test(s), the machine did not run during their recordings")
-            outcome_code = NOT_MEASURED
+        elif (code := _open_code(all_results, adapter.ledger, decision.gates.values())) is not None:
+            print(f"  NOT MEASURED: {len(adapter.ledger.unmeasured)} test(s), the machine did not run during their recordings; "
+                  f"{adapter.ledger.unjudged} times a late window is to be judged (scripts/ui-lateness.py)")
+            outcome_code = code
         if verdict == "NO-GO":
             for b in decision.blockers:
                 print(f"    BLOCKER: {b}")

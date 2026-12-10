@@ -20,7 +20,7 @@
    4 audio_ears/tests/test_levels.py
    2 audio_ears/tests/test_lfo_env_times.py
    4 audio_ears/tests/test_loudness.py
-  16 audio_ears/tests/test_machine.py
+  35 audio_ears/tests/test_machine.py
    2 audio_ears/tests/test_measure_aliasing.py
    3 audio_ears/tests/test_measure_thd.py
    4 audio_ears/tests/test_mod_shapes_suite.py
@@ -62,7 +62,7 @@
   11 audio_ears/tests/test_true_peak.py
    8 audio_ears/tests/test_ui_controls_table.py
    8 audio_ears/tests/test_ui_lateness.py
- 140 audio_ears/tests/test_ui_path_controls.py
+ 142 audio_ears/tests/test_ui_path_controls.py
   10 audio_ears/tests/test_ui_path_matrix.py
    7 audio_ears/tests/test_ui_path_summary.py
  117 audio_ears/tests/test_unison_voices.py

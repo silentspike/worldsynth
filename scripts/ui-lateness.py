@@ -22,8 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from audio_ears.core.arrivals import COURSE_GAP_S  # noqa: E402
-from audio_ears.core.machine import stalls  # noqa: E402
+from audio_ears.core.machine import own_lateness, stalls  # noqa: E402
 
 LATE = re.compile(r"WINDOW LATE (\S+) ([\d.]+) ([\d.]+) (.*)")
 
@@ -43,11 +42,9 @@ def judge(stood: list[tuple[float, float]], logs: str) -> tuple[int, list[str]]:
     findings, says = 0, []
     for take, begin, end, what in dict.fromkeys(LATE.findall(logs)):
         since, until = float(begin), float(end)
-        still = sum(max(0.0, min(b, until) - max(a, since)) for a, b in stood)
-        own = until - since - still
-        excused = still > 0 and own <= COURSE_GAP_S
+        still, excused = own_lateness(since, until, stood)
         findings += not excused
-        says.append(f"{take}: {what}: its machine stood still for {still:.2f} s of it, {own:.2f} s are the window's own"
+        says.append(f"{take}: {what}: its machine stood still for {still:.2f} s of it, {until - since - still:.2f} s are the window's own"
                     f"{'' if excused else ': FINDING'}")
     return int(findings > 0), says
 

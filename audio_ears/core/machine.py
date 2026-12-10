@@ -13,6 +13,8 @@ import sys
 import threading
 import time
 
+from .arrivals import COURSE_GAP_S
+
 # More than this share of the processors' time taken by the host during a recording: it is no measurement.
 STEAL_MAX = 0.05
 # All processors late at once for longer than this: the machine stood still.
@@ -56,6 +58,13 @@ def stalls(late: dict[int, list[tuple[float, float]]], cpus: int, longer: float 
     for gaps in others:
         common = [(max(a, c), min(b, d)) for a, b in common for c, d in gaps if min(b, d) - max(a, c) > longer]
     return [(a, b) for a, b in common if b - a > longer]
+
+
+def own_lateness(begin: float, end: float, stood: list[tuple[float, float]]) -> tuple[float, bool]:
+    """Of a time the window was late: how long its machine stood still in it, and whether that excuses the window. It
+    does when, without the stalls, the window would not have counted as late: a short stall does not excuse a long wait."""
+    still = sum(max(0.0, min(b, end) - max(a, begin)) for a, b in stood)
+    return still, still > 0 and end - begin - still <= COURSE_GAP_S
 
 
 class Machine:
@@ -103,6 +112,26 @@ class Machine:
         with self._news:
             return self._news.wait_for(came, timeout=CLOSES_S)
 
+    def excuses(self, begin: float, end: float) -> bool:
+        """Whether the machine is why a window on it was late then; nobody's watch excuses nothing."""
+        self._until(lambda: self._all_heard() and min(self._awake.values()) >= end)
+        with self._news:
+            return own_lateness(begin, end, self._stood(begin, end))[1] or self._taken(begin, end) > STEAL_MAX
+
+    def _stood(self, start: float, end: float) -> list[tuple[float, float]]:
+        # One that has not been heard since is held up still, as far as anybody knows.
+        late = {cpu: self._late.get(cpu, []) + ([(last, end)] if last < end else []) for cpu, last in self._awake.items()}
+        return [(a, b) for a, b in stalls(late, self._cpus) if a < end and b > start]
+
+    def _taken(self, start: float, end: float) -> float:
+        """The share of the processors' time that the host took, from the sample before `start` to the one after `end`."""
+        before = [sample for sample in self._spent if sample[0] <= start]
+        after = [sample for sample in self._spent if sample[0] >= end]
+        if not before or not after:
+            return 0.0
+        (_, stolen, spent), (_, stolen_then, spent_then) = before[-1], after[0]
+        return (stolen_then - stolen) / max(1, spent_then - spent)
+
     def verdict(self, start: float, end: float) -> str | None:
         """`start`, `end`: time.monotonic()."""
         if not self._until(lambda: self._spent and self._spent[-1][0] >= end):
@@ -111,17 +140,11 @@ class Machine:
         # was waited here, and a stall at the end of a recording passed for none.
         self._until(lambda: self._all_heard() and min(self._awake.values()) >= end)
         with self._news:
-            before = [sample for sample in self._spent if sample[0] <= start]
-            if not before or not self._all_heard():
+            if self._spent[0][0] > start or not self._all_heard():
                 return "the machine was not watched from its beginning"
-            _, stolen, spent = before[-1]
-            _, stolen_then, spent_then = next(sample for sample in self._spent if sample[0] >= end)
-            # One that has not been heard since is held up still, as far as anybody knows.
-            late = {cpu: self._late.get(cpu, []) + ([(last, end)] if last < end else []) for cpu, last in self._awake.items()}
-            still = [(a, b) for a, b in stalls(late, self._cpus) if a < end and b > start]
+            still, share = self._stood(start, end), self._taken(start, end)
         if still:
             return f"the machine stood still for {max(b - a for a, b in still):.2f} s"
-        share = (stolen_then - stolen) / max(1, spent_then - spent)
         if share > STEAL_MAX:
             return f"the host took {share:.0%} of the processors' time"
         return None

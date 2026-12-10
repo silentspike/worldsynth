@@ -4,10 +4,11 @@ import time
 
 
 class Ran:
-    """The machine as it runs when nothing disturbs it; `spoils`: recording times (the how many-th) it did not run in."""
+    """The machine as it runs when nothing disturbs it; `spoils`: recording times (the how many-th) it did not run in;
+    `at_fault`: it is why a window on it was late."""
 
-    def __init__(self, spoils=lambda nth: False):
-        self.spoils, self.asked = spoils, 0
+    def __init__(self, spoils=lambda nth: False, at_fault=True):
+        self.spoils, self.asked, self.at_fault = spoils, 0, at_fault
 
     def start(self):
         pass
@@ -15,6 +16,9 @@ class Ran:
     def verdict(self, start, end):
         self.asked += 1
         return "the machine stood still for 1.00 s" if self.spoils(self.asked) else None
+
+    def excuses(self, begin, end):
+        return self.at_fault
 
 
 class Desk:

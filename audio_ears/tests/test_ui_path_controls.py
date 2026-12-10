@@ -601,6 +601,26 @@ def test_a_window_that_stands_still_in_every_run_is_not_measured_and_every_time_
     assert sum(line.startswith("WINDOW LATE run_1 ") for line in ledger.lines()) == 1 + REPEATS
 
 
+def test_a_window_that_was_late_while_its_machine_ran_has_failed():
+    adapter, desk = rig()
+    desk.machine.at_fault = False
+    runs = []
+    run_until_valid(adapter, lambda: led(adapter, desk, late_s=0.0 if runs or runs.append(1) else 1.0))
+    (error,) = adapter.ledger.errors
+    assert error.startswith("run_1: ") and error.endswith("and its machine ran")
+    assert adapter.ledger.unjudged == 0
+
+
+def test_a_window_on_another_machine_is_judged_where_that_one_was_watched(monkeypatch):
+    monkeypatch.setenv("WORLDSYNTH_WINDOW_ELSEWHERE", "1")
+    adapter, desk = rig()
+    desk.machine.at_fault = False  # this machine's watch says nothing about the window's
+    runs = []
+    run_until_valid(adapter, lambda: led(adapter, desk, late_s=0.0 if runs or runs.append(1) else 1.0))
+    assert adapter.ledger.errors == [] and adapter.ledger.unjudged == 1
+    assert any("late 1 times on another machine" in line for line in adapter.ledger.lines())
+
+
 @pytest.mark.parametrize("from_s, for_s, spoils", [(-2.0, 1.0, False), (-0.5, 1.0, True), (0.5, 0.2, False), (0.5, 0.3, True)])
 def test_a_page_that_stood_still_in_a_take_spoils_it(from_s, for_s, spoils):
     # A note played through the window comes late then, and nobody else would say so.

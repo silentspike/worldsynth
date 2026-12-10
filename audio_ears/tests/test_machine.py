@@ -8,9 +8,12 @@ from pathlib import Path
 
 import pytest
 
+from audio_ears.__main__ import _open_code
 from audio_ears.core import machine
+from audio_ears.core.gates import GateID, GateResult
 from audio_ears.core.machine import Machine, stalls
 from audio_ears.core.transport import REPEATS, TransportAdapter, run_until_valid
+from audio_ears.core.ui_ledger import UiLedger
 from audio_ears.tests.ui_desk import Desk, Ran
 
 
@@ -64,6 +67,19 @@ def test_the_verdict_waits_for_the_sleepers_that_tell_late():
     late = ("late 0 2.0 2.9", "late 1 2.1 2.9", "awake 0 3.0", "awake 1 3.0")
     threading.Timer(0.3, lambda: [told.note(line) for line in late]).start()
     assert told.verdict(1.0, 3.0) == "the machine stood still for 0.80 s"
+
+
+@pytest.mark.parametrize("begin, end, excused", [(1.2, 2.5, True), (1.1, 2.5, True), (1.0, 2.5, False),  # 0.10, 0.20 and 0.30 s of its own
+                                                 (4.0, 5.0, False)])
+def test_only_a_stall_that_explains_the_whole_wait_excuses_a_late_window(at_once, begin, end, excused):
+    told = watched("cpus 2", "stat 0.0 0 0", "late 0 1.2 2.45", "late 1 1.25 2.5", "stat 9.0 0 1800")
+    assert told.excuses(begin, end) is excused
+
+
+def test_a_host_that_took_time_excuses_a_late_window_and_a_watch_that_says_nothing_does_not(at_once):
+    assert watched("cpus 2", "stat 0.9 0 100", "stat 3.1 60 600").excuses(1.0, 3.0) is True
+    assert watched("cpus 2", "stat 0.9 0 100", "stat 3.1 10 600").excuses(1.0, 3.0) is False
+    assert watched("cpus 2").excuses(1.0, 3.0) is False
 
 
 def test_a_recording_nobody_watched_is_none(at_once):
@@ -146,6 +162,64 @@ def test_what_is_spoilt_every_time_is_not_measured_and_not_failed():
     ledger.charge(results, RECORDINGS, suite.ids.get)
     assert "ui_not_measured" not in results[0] and "the machine stood still" in results[1]["ui_not_measured"]
     assert any(line.startswith("NOT MEASURED Sweep: b4") for line in ledger.lines())
+
+
+# ── what failed on good recordings stays, whatever a later run brings ─
+
+def run_again(runs, spoilt, recordings):
+    """The results of `runs` (one list each), with the recordings `spoilt` names in each run."""
+    class Adapter:
+        ledger = UiLedger()
+        finish_ui = staticmethod(lambda: None)
+        spoilt = staticmethod(lambda: {f"{name}{len(made)}": "stood still" for name in spoilt[len(made) - 1]})
+    made = []
+
+    def run():
+        made.append(1)
+        return [{"name": name, "passed": passed} for name, passed in runs[len(made) - 1].items()]
+
+    results = run_until_valid(Adapter, run, lambda: (recordings, lambda name: f"{name}{len(made)}", lambda name, take: None))
+    return {result["name"]: result["passed"] for result in results}, Adapter.ledger
+
+
+@pytest.mark.parametrize("what, runs, spoilt", [
+    ("the next run does not name it", [{"A": False, "B": True}, {"B": True}], ["b", ""]),
+    ("a recording of no test was spoilt beside it", [{"A": False, "B": True}, {"A": True, "B": True}], ["x", ""]),
+    ("the next run passes it", [{"A": False, "B": True}, {"A": True, "B": True}], ["b", ""])])
+def test_a_test_that_failed_on_good_recordings_has_failed(what, runs, spoilt):
+    results, ledger = run_again(runs, spoilt, {"A": ["a"], "B": ["b"]})
+    assert results == {"A": False, "B": True} and ledger.unmeasured == {}
+
+
+def test_a_test_never_good_and_gone_in_the_last_run_is_not_measured():
+    results, ledger = run_again([{"A": False, "B": True}, {"B": True}], ["a", ""], {"A": ["a"], "B": ["b"]})
+    assert results["B"] is True and list(ledger.unmeasured) == ["A"]
+    # It was red in a run that does not count: that is said.
+    assert "failed in that run and judged anew: A" in ledger.repeats[0]
+
+
+@pytest.mark.parametrize("results, errors, unmeasured, unjudged, code", [
+    ([{"name": "A", "passed": True}], [], {}, 0, None),
+    ([{"name": "A", "passed": False}], [], {}, 0, None),  # nothing is open: the run ends as it always did
+    ([{"name": "A", "passed": True}, {"name": "B", "passed": False}], [], {"B": "stood still"}, 0, 76),
+    ([{"name": "A", "passed": False}, {"name": "B", "passed": True}], [], {"B": "stood still"}, 0, 1),
+    ([{"name": "A", "ui_score": 8.9, "passed": True}], [], {"B": "stood still"}, 0, 1),
+    ([{"name": "A", "passed": True}], ["a control did not set"], {"B": "stood still"}, 0, 1),
+    ([{"name": "A", "passed": True}], [], {}, 1, 76), ([{"name": "A", "passed": False}], [], {}, 1, 1),
+    ([{"name": "A", "passed": False}], [], {"all": "stood still"}, 0, 76)])
+def test_what_was_not_measured_hides_nothing_that_failed(results, errors, unmeasured, unjudged, code):
+    ledger = UiLedger()
+    ledger.errors, ledger.unmeasured, ledger.unjudged = errors, unmeasured, unjudged
+    assert _open_code(results, ledger) == code
+
+
+def test_a_gate_shut_by_an_unmeasured_test_alone_is_open():
+    ledger = UiLedger()
+    ledger.unmeasured = {"B": "stood still"}
+    red = {"name": "B", "passed": False}
+    assert _open_code([], ledger, [GateResult(GateID.C, False, [red])]) == 76
+    assert _open_code([], ledger, [GateResult(GateID.C, False, [red, {"name": "A", "passed": False}])]) == 1
+    assert _open_code([], ledger, [GateResult(GateID.C, False, [])]) == 1
 
 
 def test_a_spoilt_recording_of_no_test_spoils_the_run():

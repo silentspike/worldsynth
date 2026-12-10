@@ -51,6 +51,7 @@ class UiLedger:
         self._courses: dict[str, list[tuple[int, int]]] = {}
         self._invalid: dict[str, str] = {}
         self.late: list[tuple[str, float, float, str]] = []  # every time the window was late in a recording
+        self.unjudged = 0  # how many of them on another machine, whose stalls nobody here knows
         self.repeats: list[str] = []  # why a suite ran again, once for each time
         self.unmeasured: dict[str, str] = {}  # test → why it has no result
         self.errors: list[str] = []  # every failure of the run, in order
@@ -106,11 +107,13 @@ class UiLedger:
         invalid, self._invalid = self._invalid, {}
         return invalid
 
-    def window_late(self, run_id: str, begin: float, end: float, what: str) -> None:
+    def window_late(self, run_id: str, begin: float, end: float, what: str, judged: bool = True) -> None:
         self.late.append((run_id, begin, end, what))
+        self.unjudged += not judged
 
-    def repeated(self, recordings: int, why: str) -> None:
-        self.repeats.append(f"{recordings} recordings, the first {why}")
+    def repeated(self, recordings: int, why: str, red: Iterable[str] = ()) -> None:
+        red = ", ".join(red)
+        self.repeats.append(f"{recordings} recordings, the first {why}" + (f" (failed in that run and judged anew: {red})" if red else ""))
 
     def not_measured(self, tests: Iterable[str], why: str) -> None:
         self.unmeasured.update({test or "all": why for test in tests} or {"all": why})
@@ -188,7 +191,7 @@ class UiLedger:
     def lines(self) -> list[str]:
         """The closing lines of a run; none when nothing went to the UI."""
         through, direct = self.counts()
-        if not (through or direct or self.errors or self._stood or self.repeats or self.unmeasured):
+        if not (through or direct or self.errors or self._stood or self.repeats or self.late or self.unmeasured):
             return []
         lines = [f"{through} through the UI and read back, {direct} only directly, {len(self._failed)} not set by their control"]
         by_reason: dict[str, list[str]] = {}
@@ -212,6 +215,9 @@ class UiLedger:
         if self.repeats:
             lines.append(f"ran again {len(self.repeats)} times for recordings that are no measurement: {'; '.join(self.repeats)}")
         lines += [f"WINDOW LATE {run_id} {begin:.3f} {end:.3f} {what}" for run_id, begin, end, what in self.late]
+        if self.unjudged:
+            lines.append(f"the window was late {self.unjudged} times on another machine: whether of itself says scripts/ui-lateness.py, "
+                         "with the stalls of that machine")
         lines += [f"NOT MEASURED {test}: {why}" for test, why in sorted(self.unmeasured.items())]
         lines += [f"FAIL {message}" for message in self._failed.values()]
         return lines
