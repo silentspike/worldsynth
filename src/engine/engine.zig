@@ -353,10 +353,16 @@ fn mod_sources_in_use(snap: anytype) u16 {
 /// the 262144 samples was the bulk of Engine.create.
 pub fn seed_granular_source(buf: *[granular_mod.SOURCE_SIZE]f32, sample_rate: f32) void {
     const two_pi: f64 = 2.0 * std.math.pi;
-    const sr: f64 = sample_rate;
-    var partial_a = SeedPhasor.init(two_pi * 110.0 / sr, 0.0);
-    var partial_b = SeedPhasor.init(two_pi * 220.0 / sr, 0.37);
-    var partial_c = SeedPhasor.init(two_pi * 329.63 / sr, 1.11);
+    // Whole turns of each partial in the material, which is played round and
+    // round: its end goes on into its start. With 110, 220 and 329.63 Hz as
+    // they are it stepped by 0.86 there, a click every 5.9 s of a held note.
+    // The nearest are within 1 cent at 44.1 and 48 kHz and 2.2 at 192.
+    const size: f64 = granular_mod.SOURCE_SIZE;
+    const turns_a = @round(110.0 * size / sample_rate);
+    const turns_c = @round(329.63 * size / sample_rate);
+    var partial_a = SeedPhasor.init(two_pi * turns_a / size, 0.0);
+    var partial_b = SeedPhasor.init(two_pi * 2.0 * turns_a / size, 0.37);
+    var partial_c = SeedPhasor.init(two_pi * turns_c / size, 1.11);
     var drift_osc = SeedPhasor.init(two_pi / 4096.0, 0.0);
 
     for (buf) |*out| {
@@ -1065,6 +1071,9 @@ const PartBlock = struct {
     any_wt: bool,
     any_granular: bool,
     any_spectral: bool,
+    /// Nothing sounds in the layer but oscillators that play back a source:
+    /// its output would be what they read, quieter from turn to turn.
+    readers_alone: bool,
     any_physical: bool,
     any_formant_engine: bool,
     any_neural: bool,
@@ -1703,6 +1712,14 @@ pub const Engine = struct {
     /// Where the live source stood when the note of the voice began: its
     /// grains start there.
     note_source_pos: [voice.MAX_VOICES]u32 = [_]u32{0} ** voice.MAX_VOICES,
+    /// The spectral oscillators of the voice's note play the built-in
+    /// material, not the output of their layer (see `readers_alone`). Held until it ends: another source
+    /// in the middle of a note would be a step.
+    note_on_material: [voice.MAX_VOICES]bool = [_]bool{false} ** voice.MAX_VOICES,
+    /// How far into the built-in material the voice's note has come. It goes
+    /// on with the time; `live_write_pos` stands still where the layer is
+    /// next to silent, and a quiet note read from there was flat.
+    material_pos: [voice.MAX_VOICES]u32 = [_]u32{0} ** voice.MAX_VOICES,
     /// How far the fade of a voice that has to end now has come: 0, it is
     /// not fading; 1, the fade is over (see envelope.choke_gain). A key
     /// struck again, a voice that gives way to a new note and a choke end a
@@ -4880,6 +4897,10 @@ pub const Engine = struct {
         pb.any_wt = any_wt;
         pb.any_granular = any_granular;
         pb.any_spectral = any_spectral;
+        pb.readers_alone = live_source_capture_enabled and sub_level_val <= 0.001 and
+            (osc1_is_granular or osc1_is_spectral or osc1_level <= 0.001) and
+            (osc2_is_granular or osc2_is_spectral or osc2_level <= 0.001) and
+            (osc3_is_granular or osc3_is_spectral or osc3_level <= 0.001);
         pb.any_physical = any_physical;
         pb.any_formant_engine = any_formant_engine;
         pb.any_neural = any_neural;
@@ -5171,6 +5192,8 @@ pub const Engine = struct {
                     // behind the oscillators, the oversampler) returns to its
                     // start state when this note first uses it; see `Gear`.
                     self.note_source_pos[voice_idx] = part.live_write_pos;
+                    self.note_on_material[voice_idx] = pb.readers_alone;
+                    self.material_pos[voice_idx] = 0;
                     self.gear_fresh[voice_idx] = 0;
                     if (self.eager_gear) self.refresh_all_gear(voice_idx);
                     // #545: the latency of the note, kept until it ends: a
@@ -5291,6 +5314,11 @@ pub const Engine = struct {
                         self.osc_scope.set_pitch(1, if (osc2_wave == .noise and !osc2_is_dedicated_engine) 0.0 else osc2_phase_inc);
                         self.osc_scope.set_pitch(2, if (osc3_wave == .noise and !osc3_is_dedicated_engine) 0.0 else osc3_phase_inc);
                     }
+                    const spectral_source = block_engines.LiveSource{
+                        .samples = if (self.note_on_material[voice_idx]) &self.granular_seed else &part.live_source,
+                        .write_pos = if (self.note_on_material[voice_idx]) self.material_pos[voice_idx] else part.live_write_pos,
+                    };
+                    self.material_pos[voice_idx] = (self.material_pos[voice_idx] + @as(u32, @intCast(frames))) % granular_mod.SOURCE_SIZE;
                     if (any_granular) {
                         // The grains follow the key, the source sounding as it is
                         // at C4 (#530: every key played the same pitch).
@@ -5497,15 +5525,15 @@ pub const Engine = struct {
                     }
                     if (osc1_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 0);
-                        block_engines.render_spectral_block(.{ .samples = &part.live_source, .write_pos = part.live_write_pos }, &self.spectral_pool[voice_idx][0], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(effective_phase_inc, self.sample_rate), &spectral_buf1);
+                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][0], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(effective_phase_inc, self.sample_rate), &spectral_buf1);
                     }
                     if (osc2_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 1);
-                        block_engines.render_spectral_block(.{ .samples = &part.live_source, .write_pos = part.live_write_pos }, &self.spectral_pool[voice_idx][1], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc2_phase_inc, self.sample_rate), &spectral_buf2);
+                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][1], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc2_phase_inc, self.sample_rate), &spectral_buf2);
                     }
                     if (osc3_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 2);
-                        block_engines.render_spectral_block(.{ .samples = &part.live_source, .write_pos = part.live_write_pos }, &self.spectral_pool[voice_idx][2], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc3_phase_inc, self.sample_rate), &spectral_buf3);
+                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][2], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc3_phase_inc, self.sample_rate), &spectral_buf3);
                     }
                     if (osc1_is_physical) {
                         self.gear(voice_idx, Gear.physical << 0);
