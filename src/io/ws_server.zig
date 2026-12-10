@@ -1323,13 +1323,13 @@ pub const WsApp = struct {
         return writePresetOk(buf, "preset_saved", name);
     }
 
-    /// `preset_upgrade`: the user's older presets rewritten as version 2
+    /// `preset_upgrade`: the user's older presets rewritten as the current version
     /// (the originals kept in the folder's `.v1-backup`).
     fn handlePresetUpgrade(self: *WsApp, buf: []u8) usize {
         const library = self.presets orelse return writeError(buf, "presets: none in this engine");
         const result = library.upgrade() catch |err| return writeError(buf, presetError(err));
         self.sendPresetList(null);
-        const text = std.fmt.bufPrint(buf, "{{\"ok\":true,\"action\":\"preset_upgraded\",\"name\":\"\",\"converted\":{d},\"current\":{d},\"unreadable\":{d}}}", .{ result.converted, result.current, result.unreadable }) catch return writeError(buf, "preset: reply too long");
+        const text = std.fmt.bufPrint(buf, "{{\"ok\":true,\"action\":\"preset_upgraded\",\"name\":\"\",\"converted\":{d},\"current\":{d},\"unreadable\":{d},\"kept\":{d}}}", .{ result.converted, result.current, result.unreadable, result.kept }) catch return writeError(buf, "preset: reply too long");
         return text.len;
     }
 
@@ -3103,7 +3103,7 @@ test "preset commands: save with what the sound is, load from either bank, upgra
     const old = @import("clap_state.zig").encode_state(host.states, host.managers, null, &state_bytes).?;
     try tmp.dir.writeFile(.{ .sub_path = "user/Old.wsp", .data = old });
     len = app.processCommand("{\"cmd\":\"preset_upgrade\"}", &buf);
-    try std.testing.expectEqualStrings("{\"ok\":true,\"action\":\"preset_upgraded\",\"name\":\"\",\"converted\":1,\"current\":1,\"unreadable\":0}", buf[0..len]);
+    try std.testing.expectEqualStrings("{\"ok\":true,\"action\":\"preset_upgraded\",\"name\":\"\",\"converted\":1,\"current\":1,\"unreadable\":0,\"kept\":0}", buf[0..len]);
 }
 
 test "set_param takes the number of a layer, reset puts every layer back, and the state of each layer is its own message (WP-499)" {

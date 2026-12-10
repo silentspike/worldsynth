@@ -4,10 +4,29 @@ import time
 import numpy as np
 from ..core.capture import record_and_load, SAMPLE_RATE
 from ..core.transport import TransportAdapter
-from ..analyzers.objective import rms_db, find_spectral_peaks, detect_clicks
+from ..analyzers.objective import rms_db, detect_clicks, smoothed_psd
 from ..analyzers.perceptual import measure_harshness
 from ..analyzers.musical import measure_intelligibility
-from ..core.levels import at_voice_level
+
+
+# F1 of a vowel lies between 150 Hz and 1 kHz for every vowel the filter has
+# (I 270, U 300, E 530, O 570, A 730). It was read as the lowest peak of one
+# unsmoothed FFT of noise over an absolute level: noise's bins scatter by
+# 5 dB and more, and the level was set against a voice of earlier days, so
+# E and U had no peak over it (0 Hz) and I gave its F2 (2299 Hz). Now: the
+# power spectrum averaged over segments (Welch), smoothed over a sixth of an
+# octave, and in that range F1 by the rule every suite uses (core/formants.py:
+# the lowest peak that stands out of the spectrum around it, not the highest
+# point, which for an O or a U with the louder F2 is F2).
+F1_RANGE = (150.0, 1000.0)
+
+
+def first_formant(x: np.ndarray, sr: int) -> float:
+    f, db = smoothed_psd(x, sr, *F1_RANGE)
+    if not len(f):
+        return 0.0
+    from ..core.formants import lowest_prominent_peak
+    return lowest_prominent_peak(f, db, *F1_RANGE)
 
 
 def run_vocoder_formant_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]:
@@ -25,7 +44,10 @@ def run_vocoder_formant_suite(adapter: TransportAdapter, calibration: dict) -> l
         sp(fixture.get("osc_level", 13), 1.0)
         sp(fixture.get("filter_type", 30), 3)  # formant
         sp(fixture.get("filter_cutoff", 31), 1000)
-        sp(fixture.get("filter_resonance", 32), reso)
+        # The vowel is the formant filter's morph (A 0 to U 1); the resonance,
+        # its sharpness, stays at the width as sung (WP-444/WP-513).
+        sp(fixture.get("filter_resonance", 32), 0.0)
+        sp(fixture.get("filter_morph", 39), reso)
         for pid in fixture.get("fx_bypass_params", []):
             sp(pid, 0.0)
         time.sleep(0.02)
@@ -39,9 +61,7 @@ def run_vocoder_formant_suite(adapter: TransportAdapter, calibration: dict) -> l
         adapter.note_on(60, 100)
         sig, sr = record_and_load(ws_send, f"vocoder_vowel_{vowel}", 1.5)
         adapter.note_off(60)
-        # Noise of a single voice through the formant filter: the peaks that count sit where they sat against the voice.
-        peaks = find_spectral_peaks(sig[int(sr*0.2):], sr, min_height_dB=at_voice_level(-30), min_distance_hz=200)
-        f1 = peaks[0][0] if peaks else 0
+        f1 = first_formant(sig[int(sr*0.2):], sr)
         ok = abs(f1 - exp_f1) < 250 if f1 > 0 else False
         if ok: vowel_pass += 1
         print(f"    {vowel}: F1={f1:.0f}Hz (exp ~{exp_f1}Hz) {'PASS' if ok else 'FAIL'}")

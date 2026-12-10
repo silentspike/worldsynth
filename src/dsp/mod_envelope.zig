@@ -20,7 +20,7 @@ const std = @import("std");
 // Within a block the curve is v = A + B u with u multiplied by e^(-c/len)
 // each sample: two operations a sample. u is set from its closed form at
 // the start of every block, so no error builds up over a long segment (the
-// rounding of 128 steps in f32 stays below 1e-5, a numpy model of #541).
+// rounding of 128 steps in f32 stays below 1e-5, the model in WP-541).
 //
 // Struck again (a mono voice, a retrigger), the attack starts where the
 // envelope is: at the point of its curve that has that value, so nothing
