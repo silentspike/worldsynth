@@ -553,7 +553,8 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // Anew: the run has a key tracking of 0.6, which moves the cutoff by 0.6
     // octaves an octave of the keys now. And for the SVF's drive: it saturates
     // what goes into the filter, not the state in its loop.
-    0x9db03292acae6951,
+    // And for the blocker behind driven filters (driven_offset.zig).
+    0x7476894f4f81e1d6,
     // oscillators
     0x477ce0d1b336e727,
     // engines
