@@ -70,6 +70,9 @@ T=zig-out/bin/worldsynth-presets
 $T check --factory presets/factory          # every parameter, meta, loudness, peaks, DC, silence
 $T lint --factory presets/factory           # the file checks alone
 $T render PRESET --out take.wav             # 44.1 kHz, 32-bit float stereo, no sound card
+$T render PRESET --out take.wav --output-stage off --seed 3 --key 60 --tail 8
+                                            # as the plugin plays by default, oscillators standing anywhere, from C4, 8 s after the last key
+$T info                                     # how the tool was built: mode, CPU, commit
 $T compare PRESET --ref take.wav            # same samples / same sound / different
 $T new --name "Glass Choir" --category pad --tags airy,evolving --set osc1_engine=7 --out x.wsp
 $T index presets/factory --out presets/preset_index.json
