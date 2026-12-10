@@ -13,6 +13,7 @@ const midi_map_file = @import("midi_map_file.zig");
 const grain_scope_mod = @import("../engine/grain_scope.zig");
 const input_pitch_mod = @import("../engine/input_pitch.zig");
 const ws_input_pitch = @import("ws_input_pitch.zig");
+const ws_clock = @import("ws_clock.zig");
 const osc_scope_mod = @import("../engine/osc_scope.zig");
 const midi_learn_mod = @import("midi_learn.zig");
 const ws_shapes = @import("ws_shapes.zig");
@@ -260,7 +261,9 @@ pub const COMMAND_EFFECTS = [_]struct { name: []const u8, effect: Effect }{
     .{ .name = "mseg_get", .effect = .none },
     .{ .name = "seq_get", .effect = .none },
     .{ .name = "sample_state", .effect = .none },
+    .{ .name = "audio_in_state", .effect = .none },
     .{ .name = "tuning_get", .effect = .none },
+    .{ .name = "clock_get", .effect = .none },
     .{ .name = "undo_get", .effect = .none },
     // The test harness.
     .{ .name = "ui_test", .effect = .none },
@@ -317,6 +320,15 @@ pub const WsApp = struct {
     /// What each oscillator's sample engine holds, for every client: one
     /// that connects later, or a second UI, sees the files loaded (#530).
     samples_shown: SamplesShown = .{},
+    /// The file the vocoders hear, as `audio_in_state` names it.
+    audio_in_shown: AudioInShown = .{},
+    /// Commands come on several threads. `files_loading` is held while a
+    /// file is loaded and noted: what is shown is what plays. `files_shown`
+    /// is held while one of the two above is written, or read and sent:
+    /// whole names, and every window is told the changes in their order.
+    /// Taken in this order, and both before `mutex`.
+    files_loading: std.Thread.Mutex = .{},
+    files_shown: std.Thread.Mutex = .{},
     /// Where the controller mappings are kept (#540); null: not kept.
     midi_map_path: ?[]const u8 = null,
     /// What the clients were last told of the mappings (`shown_seq` and
@@ -404,11 +416,36 @@ pub const WsApp = struct {
     /// The pitch of the audio input (#535); the metering thread reads it.
     input_pitch: ?*const input_pitch_mod.InputPitch = null,
     input_pitch_pusher: ws_input_pitch.Pusher = .{},
+    /// The MIDI clock that comes into the standalone; null in a plugin,
+    /// where the host's transport is the clock.
+    clock: ?ws_clock.Source = null,
+    clock_pusher: ws_clock.Pusher = .{},
 
     const Conn = ws.server.Conn;
 
     const ClientSlot = struct {
         conn: ?*Conn = null,
+        /// In the list, but the answer to its handshake is still to be written: no frame may go out before it.
+        unanswered: bool = false,
+        /// A descriptor of its own for the client's socket. The library closes the socket first and tells the list
+        /// after that; its number may belong to the next client by then, and a frame, or the shutdown of one that
+        /// takes no data, went to that one. This number is the list's until the client has left it.
+        fd: std.posix.fd_t = NO_FD,
+
+        const NO_FD: std.posix.fd_t = -1;
+        const ON_LINUX = @import("builtin").os.tag == .linux;
+
+        fn enter(conn: *Conn) !ClientSlot {
+            if (comptime !ON_LINUX) return .{ .conn = conn, .unanswered = true };
+            const F_DUPFD_CLOEXEC = 1030; // linux/fcntl.h; std.posix.F has no name for it
+            const fd = try std.posix.fcntl(conn.stream.handle, F_DUPFD_CLOEXEC, 0);
+            return .{ .conn = conn, .unanswered = true, .fd = @intCast(fd) };
+        }
+
+        fn leave(slot: *ClientSlot) void {
+            if (slot.fd != NO_FD) std.posix.close(slot.fd);
+            slot.* = .{};
+        }
     };
 
     pub fn init(
@@ -718,11 +755,11 @@ pub const WsApp = struct {
     pub const METERING_BACKLOG_LIMIT: usize = 4 * METERING_FRAME_SIZE;
 
     /// Bytes the kernel still holds for this client, null if unknown.
-    fn unsentBytes(conn: *Conn) ?usize {
+    fn unsentBytes(fd: std.posix.fd_t) ?usize {
         if (@import("builtin").os.tag != .linux) return null;
         var queued: c_int = 0;
         const SIOCOUTQ: u32 = 0x5411;
-        const rc = std.os.linux.ioctl(conn.stream.handle, SIOCOUTQ, @intFromPtr(&queued));
+        const rc = std.os.linux.ioctl(fd, SIOCOUTQ, @intFromPtr(&queued));
         if (std.os.linux.E.init(rc) != .SUCCESS or queued < 0) return null;
         return @intCast(queued);
     }
@@ -776,7 +813,7 @@ pub const WsApp = struct {
     /// next. That was the capture of the test suites (every recording 21 %
     /// too long, a frame of 4140 bytes inserted every 50 ms); it could have
     /// been a preset.
-    fn sendFrame(conn: *Conn, kind: FrameKind, data: []const u8) SendError!void {
+    fn sendFrame(conn: *Conn, fd: std.posix.fd_t, kind: FrameKind, data: []const u8) SendError!void {
         if (comptime @import("builtin").os.tag != .linux) {
             if (conn.isClosed()) return error.Closed;
             (switch (kind) {
@@ -792,8 +829,8 @@ pub const WsApp = struct {
         conn.lock.lock();
         defer conn.lock.unlock();
         if (conn.isClosed()) return error.Closed;
-        try sendAll(conn.stream.handle, header);
-        try sendAll(conn.stream.handle, data);
+        try sendAll(fd, header);
+        try sendAll(fd, data);
     }
 
     /// Broadcast one frame to the client in `slot`; the caller holds the
@@ -812,17 +849,17 @@ pub const WsApp = struct {
     /// does not notice a close from another thread, so the entry would stay
     /// in the list while the descriptor number goes to the next file that is
     /// opened. The shutdown wakes the reader, and the reader closes the
-    /// socket where the library expects it.
+    /// socket where the library expects it. It goes to the descriptor of the
+    /// list, which no other socket can have got meanwhile.
     fn sendOrDrop(client_count: *std.atomic.Value(u32), slot: *ClientSlot, kind: FrameKind, data: []const u8) void {
         const conn = slot.conn orelse return;
-        sendFrame(conn, kind, data) catch |err| {
-            slot.conn = null;
+        if (slot.unanswered) return;
+        sendFrame(conn, slot.fd, kind, data) catch |err| {
+            defer slot.leave();
             _ = client_count.fetchSub(1, .release);
             if (err == error.Closed or conn.isClosed()) return;
             log.warn("client does not take data ({s}), dropping it", .{@errorName(err)});
-            if (comptime @import("builtin").os.tag == .linux) {
-                _ = std.os.linux.shutdown(conn.stream.handle, std.os.linux.SHUT.RDWR);
-            }
+            if (comptime ClientSlot.ON_LINUX) _ = std.os.linux.shutdown(slot.fd, std.os.linux.SHUT.RDWR);
         };
     }
 
@@ -837,7 +874,10 @@ pub const WsApp = struct {
         defer self.mutex.unlock();
         for (&self.clients) |*slot| {
             if (slot.conn == null) {
-                slot.conn = conn;
+                slot.* = ClientSlot.enter(conn) catch |err| {
+                    log.warn("no descriptor for another client ({s}), rejecting connection", .{@errorName(err)});
+                    return false;
+                };
                 _ = self.client_count.fetchAdd(1, .release);
                 log.info("client connected ({d} total)", .{self.client_count.load(.acquire)});
                 return true;
@@ -847,12 +887,24 @@ pub const WsApp = struct {
         return false;
     }
 
+    /// The answer to the handshake of `conn` is written: from now on it gets what goes to all.
+    ///
+    /// The list takes a client before that answer, because a full list has to refuse the handshake. A metering frame
+    /// sent in between arrived in front of the HTTP answer, and a browser gives such a connection up.
+    fn clientAnswered(self: *WsApp, conn: *Conn) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        for (&self.clients) |*slot| {
+            if (slot.conn == conn) slot.unanswered = false;
+        }
+    }
+
     pub fn removeClient(self: *WsApp, conn: *Conn) void {
         self.mutex.lock();
         defer self.mutex.unlock();
         for (&self.clients) |*slot| {
             if (slot.conn == conn) {
-                slot.conn = null;
+                slot.leave();
                 _ = self.client_count.fetchSub(1, .release);
                 // What it had open in the history is a step (#535).
                 self.history.forget(conn);
@@ -866,7 +918,18 @@ pub const WsApp = struct {
     /// Binary frames ≤3 bytes are treated as raw MIDI (zero-overhead forwarding).
     /// Text frames (starting with '{') are parsed as JSON commands.
     fn handleAudioInFile(self: *WsApp, cmd: WsCommand, buf: []u8) usize {
-        return audioInFileReply(self.audio_in, self.sample_rate, cmd, buf);
+        self.files_loading.lock();
+        defer self.files_loading.unlock();
+        const len = audioInFileReply(self.audio_in, self.sample_rate, cmd, buf);
+        if (std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null) {
+            {
+                self.files_shown.lock();
+                defer self.files_shown.unlock();
+                self.audio_in_shown.note(cmd.path);
+            }
+            self.sendAudioInState(null);
+        }
+        return len;
     }
 
     pub fn processCommand(self: *WsApp, data: []const u8, buf: []u8) usize {
@@ -895,6 +958,9 @@ pub const WsApp = struct {
             var midi3: [3]u8 = .{ data[0], 0, 0 };
             if (data.len >= 2) midi3[1] = data[1];
             if (data.len >= 3) midi3[2] = data[2];
+            // A MIDI clock from a client (the forwarder, a tool) as from the
+            // device: with the time it came at.
+            if (self.clock) |clock| if (data[0] >= 0xF2) clock.clients.offer_shared(data, midi_timing.nowNs());
             self.injectMidi(&midi3);
             return 0; // no response for binary MIDI (minimal latency)
         }
@@ -952,12 +1018,21 @@ pub const WsApp = struct {
             return self.handleNoteOff(cmd, buf);
         } else if (std.mem.eql(u8, cmd.cmd, "audio_in_file")) {
             return self.handleAudioInFile(cmd, buf);
+        } else if (std.mem.eql(u8, cmd.cmd, "audio_in_state")) {
+            self.sendAudioInState(from);
+            return 0;
         } else if (std.mem.eql(u8, cmd.cmd, "sample_file")) {
+            self.files_loading.lock();
+            defer self.files_loading.unlock();
             var info: SampleInfo = .{ .frames = 0, .rate = 0 };
             const len = sampleFileReplyInfo(self.sample_loader, cmd, buf, &info);
             if (len > 0 and std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null) {
-                self.samples_shown.note(cmd);
-                self.samples_shown.set_info(cmd.layer orelse 0, cmd.osc orelse 0, info.frames, info.rate);
+                {
+                    self.files_shown.lock();
+                    defer self.files_shown.unlock();
+                    self.samples_shown.note(cmd);
+                    self.samples_shown.set_info(cmd.layer orelse 0, cmd.osc orelse 0, info.frames, info.rate);
+                }
                 self.sendSampleState(null);
             }
             return len;
@@ -1021,6 +1096,11 @@ pub const WsApp = struct {
             // and what the history holds (a UI loaded anew shows its arrows).
             self.sendTuningTo(from);
             self.sendUndoStateTo(from);
+            // And the files it plays: a window opened while one played took
+            // the vocoders to hear the live input and the sample engines to
+            // hold nothing.
+            self.sendAudioInState(from);
+            self.sendSampleState(from);
             return writeOk(buf, "sync_params");
         } else if (std.mem.eql(u8, cmd.cmd, "preset_load")) {
             return self.handlePresetLoad(cmd, buf);
@@ -1056,6 +1136,8 @@ pub const WsApp = struct {
             return 0; // Response handled by broadcastText in clientMessage
         } else if (std.mem.eql(u8, cmd.cmd, "tuning_load") or std.mem.eql(u8, cmd.cmd, "tuning_off")) {
             return self.handleTuning(data, buf);
+        } else if (std.mem.eql(u8, cmd.cmd, "clock_get")) {
+            return ws_clock.format_state(self.clock, midi_timing.nowNs(), buf);
         } else if (std.mem.eql(u8, cmd.cmd, "tuning_get")) {
             self.sendTuningTo(from);
             return 0;
@@ -1342,9 +1424,21 @@ pub const WsApp = struct {
         return writePresetOk(buf, "preset_deleted", name);
     }
 
+    /// The file the vocoders hear to client `to`, or to all of them: a window
+    /// opened while one played took it for the live input.
+    fn sendAudioInState(self: *WsApp, to: ?*const anyopaque) void {
+        var buf: [SamplesShown.NAME_ROOM * 6 + 64]u8 = undefined;
+        self.files_shown.lock();
+        defer self.files_shown.unlock();
+        const text = self.audio_in_shown.format(&buf);
+        if (text.len > 0) self.sendTextTo(to, text);
+    }
+
     /// The sample engines' files to client `to`, or to all of them (#530).
     fn sendSampleState(self: *WsApp, to: ?*const anyopaque) void {
         var buf: [3 * param_mod.LAYER_COUNT * (SamplesShown.NAME_ROOM * 2 + 96) + 64]u8 = undefined;
+        self.files_shown.lock();
+        defer self.files_shown.unlock();
         const text = self.samples_shown.format(&buf);
         if (text.len > 0) self.sendTextTo(to, text);
     }
@@ -1783,7 +1877,7 @@ pub const WsApp = struct {
             if (slot.conn) |conn| {
                 // Skip the frame for a client that is behind instead of queueing it.
                 if (!conn.isClosed()) {
-                    if (unsentBytes(conn)) |queued| {
+                    if (unsentBytes(slot.fd)) |queued| {
                         if (queued > METERING_BACKLOG_LIMIT) continue;
                     }
                 }
@@ -2021,6 +2115,11 @@ pub const WsHandler = struct {
         return .{ .conn = conn, .app = app };
     }
 
+    /// Called by the library right after its answer to the handshake.
+    pub fn afterInit(self: *WsHandler) !void {
+        self.app.clientAnswered(self.conn);
+    }
+
     /// Answer a refused handshake and let the library close without one.
     /// The library's own way (a handler's handshakeErrorResponse) does not
     /// compile in the version we use (it calls preHandOffWrite without the
@@ -2156,6 +2255,8 @@ fn meteringLoop(app: *WsApp) void {
         if (app.tuning) |store| app.tuning_pusher.tick(store, app.param_state, app, WsApp.broadcastTextToAll);
         // The pitch of the audio input, while something uses it (#535).
         if (app.input_pitch) |ip| app.input_pitch_pusher.tick(ip, app, WsApp.broadcastTextToAll);
+        // The MIDI clock: one came or went, started or stopped, its tempo.
+        if (app.clock) |clock| app.clock_pusher.tick(clock, midi_timing.nowNs(), app, WsApp.broadcastTextToAll);
         // The history: idle steps close, and what it holds when that changed (#535).
         app.history.tick(nowMs());
         const undo_version = app.history.version.load(.acquire);
@@ -2403,6 +2504,49 @@ fn presetError(err: preset_library.Error) []const u8 {
         error.NotAState => "preset: the file holds no state this engine reads",
         error.Io => "preset: the preset folder cannot be read or written",
     };
+}
+
+/// The file the vocoders hear, by its name without its folder; none: the
+/// live input, or silence.
+pub const AudioInShown = struct {
+    name: [SamplesShown.NAME_ROOM]u8 = undefined,
+    name_len: usize = 0,
+
+    /// After a successful `audio_in_file`.
+    pub fn note(self: *AudioInShown, path: ?[]const u8) void {
+        const p = path orelse "off";
+        self.name_len = 0;
+        if (std.mem.eql(u8, p, "off")) return;
+        const name = std.fs.path.basename(p);
+        self.name_len = @min(name.len, self.name.len);
+        // Not within a letter of more than one byte.
+        while (self.name_len < name.len and self.name_len > 0 and name[self.name_len] & 0xC0 == 0x80) self.name_len -= 1;
+        @memcpy(self.name[0..self.name_len], name[0..self.name_len]);
+    }
+
+    /// `{"type":"audio_in_state","file":"speech.wav"}`, or null for none.
+    pub fn format(self: *const AudioInShown, buf: []u8) []const u8 {
+        const file: ?[]const u8 = if (self.name_len > 0) self.name[0..self.name_len] else null;
+        return std.fmt.bufPrint(buf, "{{\"type\":\"audio_in_state\",\"file\":{f}}}", .{std.json.fmt(file, .{})}) catch "";
+    }
+};
+
+test "audio in state: the name of the file the vocoders hear, null without one, whole letters at the longest" {
+    var shown = AudioInShown{};
+    var buf: [SamplesShown.NAME_ROOM * 6 + 64]u8 = undefined;
+    try std.testing.expectEqualStrings("{\"type\":\"audio_in_state\",\"file\":null}", shown.format(&buf));
+    shown.note("/x/y/speech \"a\".wav");
+    try std.testing.expectEqualStrings("{\"type\":\"audio_in_state\",\"file\":\"speech \\\"a\\\".wav\"}", shown.format(&buf));
+    shown.note("off");
+    try std.testing.expectEqualStrings("{\"type\":\"audio_in_state\",\"file\":null}", shown.format(&buf));
+    shown.note("/x/a" ++ "\u{e4}" ** SamplesShown.NAME_ROOM);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(shown.name[0..shown.name_len]));
+    try std.testing.expectEqual(SamplesShown.NAME_ROOM - 1, shown.name_len);
+    // A name of letters that JSON writes in six bytes each still fits.
+    shown.note("/x/" ++ "\x01" ** SamplesShown.NAME_ROOM);
+    try std.testing.expect(shown.format(&buf).len > 0);
+    shown.note(null);
+    try std.testing.expectEqualStrings("{\"type\":\"audio_in_state\",\"file\":null}", shown.format(&buf));
 }
 
 /// The files the sample engines hold, by layer and oscillator.
@@ -3020,6 +3164,125 @@ fn testConn(fd: std.posix.fd_t) WsApp.Conn {
     return .{ ._closed = false, .started = 0, .stream = .{ .handle = fd }, .address = undefined };
 }
 
+/// What has come for the client since the last call.
+fn came(peer: std.posix.fd_t, into: []u8) []const u8 {
+    var n: usize = 0;
+    while (n < into.len) {
+        const rc = std.os.linux.recvfrom(peer, into[n..].ptr, into.len - n, std.os.linux.MSG.DONTWAIT, null, null);
+        if (std.os.linux.E.init(rc) != .SUCCESS or rc == 0) break;
+        n += rc;
+    }
+    return into[0..n];
+}
+
+test "a window that connects while a file plays is told its name, and every window when it changes" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const wav = [_]u8{ 'R', 'I', 'F', 'F', 44, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 1, 0, 0x80, 0xBB, 0, 0, 0, 0x77, 1, 0, 2, 0, 16, 0, 'd', 'a', 't', 'a', 8, 0, 0, 0, 0, 0x40, 0, 0xC0, 0, 0x20, 0, 0 };
+    try tmp.dir.writeFile(.{ .sub_path = "speech.wav", .data = &wav });
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &dir_buf);
+
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(2667);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    defer app.history.deinit();
+    var in = audio_in_mod.AudioIn{};
+    defer in.deinit(std.heap.page_allocator);
+    app.audio_in = &in;
+    app.sample_rate = 48_000;
+    app.samples_shown.note(.{ .cmd = "sample_file", .layer = 0, .osc = 1, .path = "/x/piano.wav" });
+
+    const first = try TestPair.open();
+    defer first.close();
+    var first_conn = testConn(first.ours);
+    try std.testing.expect(app.addClient(&first_conn));
+    const got = try allocator.alloc(u8, 1 << 18);
+    defer allocator.free(got);
+    const reply = try allocator.alloc(u8, RESP_BUF_SIZE);
+    defer allocator.free(reply);
+    const playing = "{\"type\":\"audio_in_state\",\"file\":\"speech.wav\"}";
+    const none = "{\"type\":\"audio_in_state\",\"file\":null}";
+
+    var cmd_buf: [std.fs.max_path_bytes + 64]u8 = undefined;
+    const load = try std.fmt.bufPrint(&cmd_buf, "{{\"cmd\":\"audio_in_file\",\"path\":\"{s}/speech.wav\"}}", .{dir});
+    const len = app.processCommandFrom(&first_conn, load, reply);
+    try std.testing.expect(std.mem.indexOf(u8, reply[0..len], "\"ok\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, came(first.peer, got), playing) != null);
+
+    // Another window, opened while it plays: what it asks for as it connects.
+    const second = try TestPair.open();
+    defer second.close();
+    var second_conn = testConn(second.ours);
+    try std.testing.expect(app.addClient(&second_conn));
+    _ = app.processCommandFrom(&second_conn, "{\"cmd\":\"sync_params\"}", reply);
+    const told = came(second.peer, got);
+    try std.testing.expect(std.mem.indexOf(u8, told, playing) != null);
+    try std.testing.expect(std.mem.indexOf(u8, told, "\"osc\":1,\"name\":\"piano.wav\"") != null);
+    // Asked for alone, it is the asker's.
+    _ = came(first.peer, got);
+    _ = app.processCommandFrom(&second_conn, "{\"cmd\":\"audio_in_state\"}", reply);
+    try std.testing.expect(std.mem.indexOf(u8, came(second.peer, got), playing) != null);
+    try std.testing.expectEqual(@as(usize, 0), came(first.peer, got).len);
+
+    // A file that is refused changes nothing; none, and both are told.
+    _ = app.processCommandFrom(&first_conn, "{\"cmd\":\"audio_in_file\",\"path\":\"/nonexistent/x.wav\"}", reply);
+    try std.testing.expectEqual(@as(usize, 0), came(second.peer, got).len);
+    _ = app.processCommandFrom(&first_conn, "{\"cmd\":\"audio_in_file\",\"path\":\"off\"}", reply);
+    try std.testing.expect(std.mem.indexOf(u8, came(first.peer, got), none) != null);
+    try std.testing.expect(std.mem.indexOf(u8, came(second.peer, got), none) != null);
+    // Two windows load in turns, each on its thread: no name is put together
+    // from two, and what is told last is what is shown.
+    var long: [2][SamplesShown.NAME_ROOM - 4]u8 = undefined;
+    var loads: [2][]const u8 = undefined;
+    var load_bufs: [2][std.fs.max_path_bytes + 256]u8 = undefined;
+    for (&long, &loads, &load_bufs, "ab") |*name, *cmd, *cmd_room, letter| {
+        @memset(name, letter);
+        var file_buf: [SamplesShown.NAME_ROOM]u8 = undefined;
+        try tmp.dir.writeFile(.{ .sub_path = try std.fmt.bufPrint(&file_buf, "{s}.wav", .{name}), .data = &wav });
+        cmd.* = try std.fmt.bufPrint(cmd_room, "{{\"cmd\":\"audio_in_file\",\"path\":\"{s}/{s}.wav\"}}", .{ dir, name });
+    }
+    const Window = struct {
+        fn run(a: *WsApp, conn: *WsApp.Conn, cmd: []const u8, out: []u8) void {
+            for (0..40) |_| _ = a.processCommandFrom(conn, cmd, out);
+        }
+    };
+    const other_reply = try allocator.alloc(u8, RESP_BUF_SIZE);
+    defer allocator.free(other_reply);
+    {
+        const other = try std.Thread.spawn(.{}, Window.run, .{ &app, &second_conn, loads[1], other_reply });
+        defer other.join();
+        Window.run(&app, &first_conn, loads[0], reply);
+    }
+    const heard = came(first.peer, got);
+    var state_buf: [SamplesShown.NAME_ROOM * 6 + 64]u8 = undefined;
+    var told_of: usize = 0;
+    var told_last: usize = 0;
+    for (&long) |*name| {
+        const one = try std.fmt.bufPrint(&state_buf, "{{\"type\":\"audio_in_state\",\"file\":\"{s}.wav\"}}", .{name});
+        told_of += std.mem.count(u8, heard, one);
+        if (std.mem.endsWith(u8, heard, one)) told_last += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 80), told_of);
+    try std.testing.expectEqual(@as(usize, 1), told_last);
+    try std.testing.expect(std.mem.endsWith(u8, heard, app.audio_in_shown.format(&state_buf)));
+    app.removeClient(&first_conn);
+    app.removeClient(&second_conn);
+}
+
 test "a broadcast frame reaches the client as one WebSocket frame" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const pair = try TestPair.open();
@@ -3028,8 +3291,8 @@ test "a broadcast frame reaches the client as one WebSocket frame" {
 
     var payload: [300]u8 = undefined;
     for (&payload, 0..) |*b, i| b.* = @truncate(i *% 7);
-    try WsApp.sendFrame(&conn, .binary, &payload);
-    try WsApp.sendFrame(&conn, .text, "ok");
+    try WsApp.sendFrame(&conn, conn.stream.handle, .binary, &payload);
+    try WsApp.sendFrame(&conn, conn.stream.handle, .text, "ok");
 
     var got: [400]u8 = undefined;
     var n: usize = 0;
@@ -3044,6 +3307,65 @@ test "a broadcast frame reaches the client as one WebSocket frame" {
     try std.testing.expectEqualSlices(u8, &.{ 0x82, 127, 0, 0, 0, 0, 0, 1, 0, 0 }, WsApp.frameHeader(&header, .binary, 65536));
 }
 
+test "ws server: the answer to the handshake is the first thing a client gets, however much goes to all clients meanwhile" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(0);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    const token = [_]u8{'a'} ** ws_auth.TOKEN_LEN;
+    app.token = &token;
+    const probe = try std.posix.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, 0);
+    var addr = std.net.Address.initIp4(.{ 127, 0, 0, 1 }, 0);
+    try std.posix.bind(probe, &addr.any, addr.getOsSockLen());
+    var len: std.posix.socklen_t = addr.getOsSockLen();
+    try std.posix.getsockname(probe, &addr.any, &len);
+    std.posix.close(probe);
+    var server = try WsServer.initAt(std.testing.allocator, &app, "127.0.0.1", addr.getPort());
+    defer server.deinit();
+    try server.start();
+
+    var done = std.atomic.Value(bool).init(false);
+    const sender = try std.Thread.spawn(.{}, struct {
+        fn run(a: *WsApp, stop: *std.atomic.Value(bool)) void {
+            while (!stop.load(.acquire)) a.broadcastTextToAll("to all");
+        }
+    }.run, .{ &app, &done });
+    defer {
+        done.store(true, .release);
+        sender.join();
+    }
+    const asked = "GET /?token=" ++ token ++ " HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" ++
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" ++ // gitleaks:allow (the sample nonce of RFC 6455, no secret)
+        "Sec-WebSocket-Version: 13\r\n\r\n";
+    for (0..50) |_| {
+        const client = try std.net.tcpConnectToAddress(addr);
+        defer client.close();
+        try client.writeAll(asked);
+        // The end of the answer, and the frame behind it: it is in the list for good.
+        var got: [512]u8 = undefined;
+        var n: usize = 0;
+        while (std.mem.indexOf(u8, got[0..n], "to all") == null) {
+            const more = try client.read(got[n..]);
+            if (more == 0) return error.ConnectionClosed;
+            n += more;
+        }
+        try std.testing.expectStringStartsWith(got[0..n], "HTTP/1.1 101 ");
+        const end = std.mem.indexOf(u8, got[0..n], "\r\n\r\n").? + 4;
+        try std.testing.expectStringStartsWith(got[end..n], "\x81\x06to all"[0..@min(8, n - end)]);
+    }
+}
+
 test "a frame for a client never lands in a file" {
     // The descriptor of a closed client socket is handed to the next file
     // that is opened. Metering frames of a client that was still in the list
@@ -3055,7 +3377,9 @@ test "a frame for a client never lands in a file" {
     defer file.close();
 
     var conn = testConn(file.handle);
-    var slot = WsApp.ClientSlot{ .conn = &conn };
+    var slot = try WsApp.ClientSlot.enter(&conn);
+    defer slot.leave();
+    slot.unanswered = false;
     var count = std.atomic.Value(u32).init(1);
     const frame = [_]u8{0xAB} ** 4136;
     WsApp.sendOrDrop(&count, &slot, .binary, &frame);
@@ -3063,6 +3387,44 @@ test "a frame for a client never lands in a file" {
     try std.testing.expectEqual(@as(u64, 0), (try file.stat()).size);
     try std.testing.expect(slot.conn == null);
     try std.testing.expectEqual(@as(u32, 0), count.load(.acquire));
+}
+
+test "a frame for a client, and its end, never reach the next one that got its number" {
+    // What the library does as a client goes: it closes the socket, and tells the list a moment later. In between
+    // the next client is accepted, with the number that has just become free.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const gone = try TestPair.open();
+    defer std.posix.close(gone.peer);
+    const next = try TestPair.open();
+    defer next.close();
+    var conn = testConn(gone.ours);
+    var slot = try WsApp.ClientSlot.enter(&conn);
+    defer slot.leave();
+    slot.unanswered = false;
+    // The number of the first is now a socket of the second client. In one step: a test running beside this one
+    // opens files of its own.
+    try std.posix.dup2(next.ours, gone.ours);
+    defer std.posix.close(gone.ours);
+
+    var count = std.atomic.Value(u32).init(1);
+    WsApp.sendOrDrop(&count, &slot, .text, "first");
+    var got: [64]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 0), waiting(next.peer, &got));
+    try std.testing.expectEqualStrings("\x81\x05first", got[0..waiting(gone.peer, &got)]);
+
+    // The first takes no more: it is dropped, and the second still hears and is heard.
+    try std.posix.shutdown(gone.peer, .both);
+    WsApp.sendOrDrop(&count, &slot, .text, "more");
+    try std.testing.expect(slot.conn == null);
+    try std.testing.expectEqual(@as(u32, 0), count.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 2), try std.posix.write(next.ours, "ok"));
+    try std.testing.expectEqualStrings("ok", got[0..waiting(next.peer, &got)]);
+}
+
+/// What has come for `fd`, without waiting for more.
+fn waiting(fd: std.posix.fd_t, into: []u8) usize {
+    const rc = std.os.linux.recvfrom(fd, into.ptr, into.len, std.os.linux.MSG.DONTWAIT, null, null);
+    return if (std.os.linux.E.init(rc) == .SUCCESS) rc else 0;
 }
 
 test "a client that stopped reading leaves the list and keeps its descriptor" {
@@ -3073,7 +3435,9 @@ test "a client that stopped reading leaves the list and keeps its descriptor" {
     try std.posix.setsockopt(pair.ours, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, std.mem.asBytes(&timeout));
 
     var conn = testConn(pair.ours);
-    var slot = WsApp.ClientSlot{ .conn = &conn };
+    var slot = try WsApp.ClientSlot.enter(&conn);
+    defer slot.leave();
+    slot.unanswered = false;
     var count = std.atomic.Value(u32).init(1);
     const frame = [_]u8{0x55} ** 4136;
     // Nobody reads the peer: the socket fills and a send times out.
@@ -3345,6 +3709,7 @@ test "audio_in_file: a WAV at the engine's rate is the modulator from then on, '
 test {
     _ = ws_tuning;
     _ = ws_input_pitch;
+    _ = ws_clock;
 }
 
 test "undo and redo through the commands: a value, a gesture of two values, an MSEG shape, INIT and a tuning, each one step (#535)" {
