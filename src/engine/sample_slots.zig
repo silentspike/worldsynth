@@ -96,7 +96,7 @@ pub fn load(slot: *Slot, paths: *sample_paths_mod.PathStore, layer: usize, osc: 
     const allocator = std.heap.page_allocator;
     const p = path orelse {
         slot.set(allocator, null);
-        paths.set(layer, osc, null);
+        paths.set(layer, osc, null, .{});
         return .{ .frames = 0, .rate = 0 };
     };
     const clip = try audio_in_mod.load_wav(allocator, p, null);
@@ -106,24 +106,27 @@ pub fn load(slot: *Slot, paths: *sample_paths_mod.PathStore, layer: usize, osc: 
         error.Empty => return error.Empty,
     };
     slot.set(allocator, sample);
-    paths.set(layer, osc, p);
+    paths.set(layer, osc, p, .{ .frames = sample.frames, .rate = clip.rate });
     return .{ .frames = sample.frames, .rate = clip.rate };
 }
 
 /// Off the audio thread: the files of a saved state into the sample engines
 /// of `eng` (its `set_sample_file`), every oscillator the state names none
-/// for emptied. A file that cannot be read leaves its oscillator empty and
-/// is said so.
+/// for emptied.
 pub fn load_paths(eng: anytype, paths: *const sample_paths_mod.Paths) void {
-    for (paths, 0..) |row, layer| for (row, 0..) |p, osc| {
-        if (p.len == 0) {
-            _ = eng.set_sample_file(layer, osc, null) catch {};
-            continue;
-        }
-        _ = eng.set_sample_file(layer, osc, p.text()) catch |err| {
-            std.debug.print("sample engine: {s} (layer {d}, oscillator {d}) not loaded: {s}\n", .{ p.text(), layer, osc, @errorName(err) });
-            _ = eng.set_sample_file(layer, osc, null) catch {};
-        };
+    for (paths, 0..) |row, layer| for (row, 0..) |p, osc| restore(eng, layer, osc, p.text());
+}
+
+/// Off the audio thread: the file a state or a step of the history names
+/// for one oscillator (empty: none). One that cannot be read leaves its
+/// oscillator silent, is said so and keeps its path as missing: a project
+/// opened without its drive and saved again lost the path before (#644).
+pub fn restore(eng: anytype, layer: usize, osc: usize, path: []const u8) void {
+    const wanted: ?[]const u8 = if (path.len == 0) null else path;
+    _ = eng.set_sample_file(layer, osc, wanted) catch |err| {
+        std.debug.print("sample engine: {s} (layer {d}, oscillator {d}) not loaded: {s}\n", .{ path, layer, osc, @errorName(err) });
+        _ = eng.set_sample_file(layer, osc, null) catch {};
+        eng.sample_paths.set(layer, osc, path, .{ .missing = true });
     };
 }
 

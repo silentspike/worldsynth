@@ -23,6 +23,8 @@ const ctl_socket = @import("ctl_socket.zig");
 const audio_in_mod = @import("../engine/audio_in.zig");
 const microtuning_mod = @import("../engine/microtuning.zig");
 const ws_tuning = @import("ws_tuning.zig");
+const ws_samples = @import("ws_samples.zig");
+const sample_paths_mod = @import("../engine/sample_paths.zig");
 const undo_mod = @import("../engine/undo.zig");
 const mseg_mod = @import("../dsp/mseg.zig");
 const MeteringSource = ctl_socket.MeteringSource;
@@ -311,11 +313,10 @@ pub const WsApp = struct {
     /// When the running binary was written (Unix seconds; 0: unknown),
     /// for engine_info.
     binary_written: i64 = 0,
-    /// Loads a file into the sample engine of an oscillator (#530).
-    sample_loader: ?SampleLoader = null,
-    /// What each oscillator's sample engine holds, for every client: one
-    /// that connects later, or a second UI, sees the files loaded (#530).
-    samples_shown: SamplesShown = .{},
+    /// Loads a file into the sample engine of an oscillator and holds what
+    /// each has (#530, ws_samples.zig); null: none (tests).
+    sample_loader: ?ws_samples.Loader = null,
+    sample_pusher: ws_samples.Pusher = .{},
     /// Where the controller mappings are kept (#540); null: not kept.
     midi_map_path: ?[]const u8 = null,
     /// What the clients were last told of the mappings (`shown_seq` and
@@ -458,12 +459,15 @@ pub const WsApp = struct {
     // ── The history (#535, engine/undo.zig) ──
 
     /// Everything a step of the history can hold, as it stands: the
-    /// parameters of every layer, the MSEG shapes, the patterns, the tuning.
+    /// parameters of every layer, the MSEG shapes, the patterns, the tuning
+    /// and the files of the sample engines (a preset brings its own: root,
+    /// start and loop came back over the preset's file).
     const Whole = struct {
         snaps: [param_mod.LAYER_COUNT]param_mod.ParamSnapshot,
         shapes: mod_shapes_mod.Shapes,
         patterns: seq_patterns_mod.Patterns,
         tuning: microtuning_mod.Definition,
+        samples: sample_paths_mod.Paths,
     };
 
     /// The state before a change of the whole (on the heap: some 200 KB).
@@ -480,6 +484,7 @@ pub const WsApp = struct {
             w.patterns[l][k] = if (self.seq_patterns) |store| store.get(l, k).? else std.mem.zeroes(@TypeOf(w.patterns[l][k]));
         };
         if (self.tuning) |store| store.get(&w.tuning) else w.tuning = .{};
+        w.samples = if (self.sample_loader) |l| l.paths.snapshot() else [_][sample_paths_mod.OSCS]sample_paths_mod.Path{[_]sample_paths_mod.Path{.{}} ** sample_paths_mod.OSCS} ** sample_paths_mod.LAYERS;
         return w;
     }
 
@@ -511,6 +516,9 @@ pub const WsApp = struct {
         };
         if (!microtuning_mod.same(&before.tuning, &after.tuning))
             step.add_object(alloc, .tuning, 0, 0, std.mem.asBytes(&before.tuning), std.mem.asBytes(&after.tuning)) catch return step.deinit(alloc);
+        for (&before.samples, &after.samples, 0..) |*was, *is, l| for (was, is, 0..) |*x, *y, o| {
+            if (!std.mem.eql(u8, x.text(), y.text())) step.add_object(alloc, .sample, @intCast(l), @intCast(o), x.text(), y.text()) catch return step.deinit(alloc);
+        };
         self.history.commit(&step);
     }
 
@@ -548,6 +556,7 @@ pub const WsApp = struct {
                 @memcpy(std.mem.asBytes(&def), bytes);
                 store.set(&def);
             },
+            .sample => if (self.sample_loader) |l| l.restore(l.ctx, layer, idx, bytes),
         }
     }
 
@@ -948,14 +957,7 @@ pub const WsApp = struct {
         } else if (std.mem.eql(u8, cmd.cmd, "audio_in_file")) {
             return self.handleAudioInFile(cmd, buf);
         } else if (std.mem.eql(u8, cmd.cmd, "sample_file")) {
-            var info: SampleInfo = .{ .frames = 0, .rate = 0 };
-            const len = sampleFileReplyInfo(self.sample_loader, cmd, buf, &info);
-            if (len > 0 and std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null) {
-                self.samples_shown.note(cmd);
-                self.samples_shown.set_info(cmd.layer orelse 0, cmd.osc orelse 0, info.frames, info.rate);
-                self.sendSampleState(null);
-            }
-            return len;
+            return self.handleSampleFile(cmd, buf, from);
         } else if (std.mem.eql(u8, cmd.cmd, "sample_state")) {
             self.sendSampleState(from);
             return 0;
@@ -1267,6 +1269,9 @@ pub const WsApp = struct {
         };
         // And standard tuning (#535); the UIs hear of it from the pusher.
         if (self.tuning) |store| store.set(null);
+        // And no file in the sample engines (#644): the next sound that
+        // chose one played the last one's file.
+        if (self.sample_loader) |l| for (0..sample_paths_mod.LAYERS) |layer| for (0..sample_paths_mod.OSCS) |osc| l.restore(l.ctx, layer, osc, "");
         self.broadcastParamValues();
         return writeOk(buf, ack);
     }
@@ -1337,10 +1342,28 @@ pub const WsApp = struct {
         return writePresetOk(buf, "preset_deleted", name);
     }
 
+    /// `sample_file`: a file loaded or emptied is a step of the history
+    /// (#644); every client hears of it from the pusher.
+    fn handleSampleFile(self: *WsApp, cmd: WsCommand, buf: []u8, from: ?*const anyopaque) usize {
+        const l = self.sample_loader orelse return ws_samples.command(null, null, null, null, buf);
+        const layer: usize = cmd.layer orelse 0;
+        const osc: usize = cmd.osc orelse 0;
+        const version = l.paths.version.load(.acquire);
+        const before = l.paths.path_of(layer, osc);
+        const len = ws_samples.command(l, cmd.layer, cmd.osc, cmd.path, buf);
+        if (l.paths.version.load(.acquire) == version) return len;
+        const after = l.paths.path_of(layer, osc);
+        if (!std.mem.eql(u8, before.text(), after.text()))
+            self.history.object(from, .sample, @intCast(layer), @intCast(osc), before.text(), after.text(), nowMs());
+        return len;
+    }
+
     /// The sample engines' files to client `to`, or to all of them (#530).
     fn sendSampleState(self: *WsApp, to: ?*const anyopaque) void {
-        var buf: [3 * param_mod.LAYER_COUNT * (SamplesShown.NAME_ROOM * 2 + 96) + 64]u8 = undefined;
-        const text = self.samples_shown.format(&buf);
+        const l = self.sample_loader orelse return;
+        const buf = std.heap.page_allocator.alloc(u8, ws_samples.STATE_ROOM) catch return;
+        defer std.heap.page_allocator.free(buf);
+        const text = ws_samples.format_state(l.paths, buf);
         if (text.len > 0) self.sendTextTo(to, text);
     }
 
@@ -2406,6 +2429,8 @@ fn meteringLoop(app: *WsApp) void {
         if (app.seq_patterns) |store| app.shape_pusher.tick_patterns(store, app, WsApp.broadcastTextToAll);
         // The tuning, when it or its reference changed (#535).
         if (app.tuning) |store| app.tuning_pusher.tick(store, app.param_state, app, WsApp.broadcastTextToAll);
+        // The files of the sample engines, when one changed (#530, #644).
+        if (app.sample_loader) |l| app.sample_pusher.tick(l.paths, app, WsApp.broadcastTextToAll);
         // The pitch of the audio input, while something uses it (#535).
         if (app.input_pitch) |ip| app.input_pitch_pusher.tick(ip, app, WsApp.broadcastTextToAll);
         // The history: idle steps close, and what it holds when that changed (#535).
@@ -2655,104 +2680,6 @@ fn presetError(err: preset_library.Error) []const u8 {
         error.NotAState => "preset: the file holds no state this engine reads",
         error.Io => "preset: the preset folder cannot be read or written",
     };
-}
-
-/// The files the sample engines hold, by layer and oscillator.
-pub const SamplesShown = struct {
-    pub const NAME_ROOM: usize = 128;
-    const Entry = struct { name: [NAME_ROOM]u8 = undefined, name_len: usize = 0, frames: usize = 0, rate: u32 = 0 };
-    entries: [param_mod.LAYER_COUNT][3]Entry = [_][3]Entry{[_]Entry{.{}} ** 3} ** param_mod.LAYER_COUNT,
-
-    /// After a successful `sample_file`: what it loaded, or none.
-    pub fn note(self: *SamplesShown, cmd: WsCommand) void {
-        const layer = cmd.layer orelse 0;
-        const osc = cmd.osc orelse return;
-        if (layer >= param_mod.LAYER_COUNT or osc >= 3) return;
-        const e = &self.entries[layer][osc];
-        const path = cmd.path orelse "off";
-        if (std.mem.eql(u8, path, "off")) {
-            e.* = .{};
-            return;
-        }
-        const name = std.fs.path.basename(path);
-        e.name_len = @min(name.len, NAME_ROOM);
-        @memcpy(e.name[0..e.name_len], name[0..e.name_len]);
-    }
-
-    pub fn set_info(self: *SamplesShown, layer: usize, osc: usize, frames: usize, rate: u32) void {
-        if (layer >= param_mod.LAYER_COUNT or osc >= 3) return;
-        self.entries[layer][osc].frames = frames;
-        self.entries[layer][osc].rate = rate;
-    }
-
-    /// `{"type":"sample_state","files":[{"layer":0,"osc":0,"name":"…","frames":N,"rate":R},…]}`,
-    /// without the oscillators that hold none.
-    pub fn format(self: *const SamplesShown, buf: []u8) []const u8 {
-        var w = std.Io.Writer.fixed(buf);
-        w.writeAll("{\"type\":\"sample_state\",\"files\":[") catch return "";
-        var first = true;
-        for (self.entries, 0..) |row, layer| for (row, 0..) |e, osc| {
-            if (e.name_len == 0) continue;
-            if (!first) w.writeByte(',') catch return "";
-            first = false;
-            w.print("{{\"layer\":{d},\"osc\":{d},\"name\":{f},\"frames\":{d},\"rate\":{d}}}", .{ layer, osc, std.json.fmt(e.name[0..e.name_len], .{}), e.frames, e.rate }) catch return "";
-        };
-        w.writeAll("]}") catch return "";
-        return w.buffered();
-    }
-};
-
-test "sample state: what the sample engines hold, for every client, without the empty ones (#530)" {
-    var shown = SamplesShown{};
-    var buf: [512]u8 = undefined;
-    try std.testing.expectEqualStrings("{\"type\":\"sample_state\",\"files\":[]}", shown.format(&buf));
-    shown.note(.{ .cmd = "sample_file", .layer = 1, .osc = 2, .path = "/x/y/piano \"a\".wav" });
-    shown.set_info(1, 2, 96000, 48000);
-    try std.testing.expectEqualStrings("{\"type\":\"sample_state\",\"files\":[{\"layer\":1,\"osc\":2,\"name\":\"piano \\\"a\\\".wav\",\"frames\":96000,\"rate\":48000}]}", shown.format(&buf));
-    shown.note(.{ .cmd = "sample_file", .layer = 1, .osc = 2, .path = "off" });
-    try std.testing.expectEqualStrings("{\"type\":\"sample_state\",\"files\":[]}", shown.format(&buf));
-}
-
-/// How the server reaches the engine's sample engine without knowing the
-/// engine: `load(ctx, layer, osc, path)`, null to empty it.
-pub const SampleLoader = struct {
-    ctx: *anyopaque,
-    load: *const fn (ctx: *anyopaque, layer: usize, osc: usize, path: ?[]const u8) anyerror!SampleInfo,
-};
-pub const SampleInfo = struct { frames: usize, rate: u32 };
-
-/// `{"cmd":"sample_file","layer":0,"osc":0,"path":"/abs/piano.wav"}`: the
-/// file for the sample engine of oscillator `osc` (0 to 2) of `layer` (A
-/// when not given), WAV of 16 or 24-bit PCM or 32-bit float at any rate;
-/// `"path":"off"` or none empties it. The reply names it with its length
-/// and rate (#530).
-fn sampleFileReply(loader: ?SampleLoader, cmd: WsCommand, buf: []u8) usize {
-    return sampleFileReplyInfo(loader, cmd, buf, null);
-}
-
-fn sampleFileReplyInfo(loader: ?SampleLoader, cmd: WsCommand, buf: []u8, info_out: ?*SampleInfo) usize {
-    const l = loader orelse return writeError(buf, "sample_file: this engine has no sample engine");
-    const layer = cmd.layer orelse 0;
-    const osc = cmd.osc orelse return writeError(buf, "sample_file requires 'osc' (0 to 2)");
-    const off = cmd.path == null or std.mem.eql(u8, cmd.path.?, "off");
-    const path = if (off) null else cmd.path;
-    const info = l.load(l.ctx, layer, osc, path) catch |err| return writeError(buf, switch (err) {
-        error.OutOfRange => "sample_file: 'layer' is 0 to 3 and 'osc' 0 to 2",
-        error.FileNotFound => "sample_file: no such file",
-        error.UnsupportedFormat => "sample_file: only 16 or 24-bit PCM or 32-bit float WAV",
-        error.NotWave => "sample_file: not a WAV file",
-        error.Empty => "sample_file: the file holds no samples",
-        error.OutOfMemory => "sample_file: out of memory",
-        else => "sample_file: the file could not be read",
-    });
-    if (info_out) |o| o.* = info;
-    if (off) {
-        const r = std.fmt.bufPrint(buf, "{{\"ok\":true,\"action\":\"sample_file off\",\"layer\":{d},\"osc\":{d}}}", .{ layer, osc }) catch return 0;
-        return r.len;
-    }
-    const name = std.fs.path.basename(path.?);
-    const r = std.fmt.bufPrint(buf, "{{\"ok\":true,\"action\":\"sample_file\",\"layer\":{d},\"osc\":{d},\"name\":{f},\"frames\":{d},\"rate\":{d}}}", .{ layer, osc, std.json.fmt(name, .{}), info.frames, info.rate }) catch return 0;
-    return r.len;
 }
 
 fn writeOk(buf: []u8, action: []const u8) usize {
@@ -3596,6 +3523,7 @@ test "audio_in_file: a WAV at the engine's rate is the modulator from then on, '
 
 test {
     _ = ws_tuning;
+    _ = ws_samples;
     _ = ws_input_pitch;
 }
 
@@ -3708,6 +3636,191 @@ test "undo and redo through the commands: a value, a gesture of two values, an M
     var msg: [1024]u8 = undefined;
     const n = undo_mod.format_status(app.history.status(), &msg);
     try std.testing.expect(std.mem.startsWith(u8, msg[0..n], "{\"type\":\"undo_state\",\"undo\":5,\"redo\":0,\"next_undo\":{\"kind\":\"init\",\"label\":\"INIT\""));
+}
+
+/// The sample engines of a test: the slots and paths of `Engine`, without it.
+const TestSampler = struct {
+    const sample_slots = @import("../engine/sample_slots.zig");
+    slots: [sample_paths_mod.LAYERS]sample_slots.Slots = [_]sample_slots.Slots{.{ .{}, .{}, .{} }} ** sample_paths_mod.LAYERS,
+    sample_paths: sample_paths_mod.PathStore = .{},
+
+    pub fn set_sample_file(self: *TestSampler, layer: usize, osc: usize, path: ?[]const u8) !sample_slots.Loaded {
+        if (layer >= sample_paths_mod.LAYERS or osc >= sample_paths_mod.OSCS) return error.OutOfRange;
+        return sample_slots.load(&self.slots[layer][osc], &self.sample_paths, layer, osc, path);
+    }
+
+    /// The length of what the oscillator plays (0: nothing).
+    fn plays(self: *TestSampler, layer: usize, osc: usize) usize {
+        return if (self.slots[layer][osc].current.load(.seq_cst)) |sample| sample.frames else 0;
+    }
+
+    // The part of a state this test needs, as engine/state_tail.zig reads it.
+    fn write_tail(ctx: *anyopaque, out: []u8) usize {
+        const self: *TestSampler = @ptrCast(@alignCast(ctx));
+        return self.sample_paths.write_section(out);
+    }
+    fn read_tail(ctx: *anyopaque, bytes: []const u8) void {
+        const self: *TestSampler = @ptrCast(@alignCast(ctx));
+        var paths: sample_paths_mod.Paths = undefined;
+        _ = sample_paths_mod.read_paths(bytes, &paths);
+        sample_slots.load_paths(self, &paths);
+    }
+};
+
+/// A mono 16-bit WAV of `frames` samples; its whole path, the caller's.
+fn write_test_wav(dir: std.fs.Dir, name: []const u8, comptime frames: u32) ![]u8 {
+    var bytes = [_]u8{0} ** (44 + 2 * frames);
+    @memcpy(bytes[0..4], "RIFF");
+    std.mem.writeInt(u32, bytes[4..8], 36 + 2 * frames, .little);
+    @memcpy(bytes[8..16], "WAVEfmt ");
+    std.mem.writeInt(u32, bytes[16..20], 16, .little);
+    std.mem.writeInt(u16, bytes[20..22], 1, .little);
+    std.mem.writeInt(u16, bytes[22..24], 1, .little);
+    std.mem.writeInt(u32, bytes[24..28], 48_000, .little);
+    std.mem.writeInt(u32, bytes[28..32], 96_000, .little);
+    std.mem.writeInt(u16, bytes[32..34], 2, .little);
+    std.mem.writeInt(u16, bytes[34..36], 16, .little);
+    @memcpy(bytes[36..40], "data");
+    std.mem.writeInt(u32, bytes[40..44], 2 * frames, .little);
+    for (0..frames) |i| std.mem.writeInt(i16, bytes[44 + 2 * i ..][0..2], if (i % 2 == 0) 8000 else -8000, .little);
+    try dir.writeFile(.{ .sub_path = name, .data = &bytes });
+    return dir.realpathAlloc(std.testing.allocator, name);
+}
+
+test "the files of the sample engines go with a preset, INIT and undo, and every client is told which play now (#644, #648 review)" {
+    const allocator = std.testing.allocator;
+    const layers = try allocator.create([param_mod.LAYER_COUNT]ParamState);
+    defer allocator.destroy(layers);
+    const managers = try allocator.create([param_mod.LAYER_COUNT]scenes_mod.SceneManager);
+    defer allocator.destroy(managers);
+    const sampler = try allocator.create(TestSampler);
+    defer allocator.destroy(sampler);
+    sampler.* = .{};
+    defer for (&sampler.slots) |*s| TestSampler.sample_slots.deinit(s);
+    var host = preset_library.Host{ .states = undefined, .managers = undefined, .tail = .{ .ctx = sampler, .write = TestSampler.write_tail, .read = TestSampler.read_tail } };
+    for (layers, managers, &host.states, &host.managers, 0..) |*s, *m, *sp, *mp, i| {
+        s.* = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+        s.init_of(i);
+        m.* = .{};
+        sp.* = s;
+        mp.* = m;
+    }
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(0);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&layers[0], &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    app.history = undo_mod.History.init(allocator);
+    defer app.history.deinit();
+    app.set_layer_states(host.states);
+    app.set_scene_managers(host.managers);
+    app.sample_loader = ws_samples.Loader.of(sampler);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.makePath("user");
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmp.dir.realpath(".", &root_buf);
+    var user_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const library = try preset_library.PresetLibrary.init(allocator, host, try std.fmt.bufPrint(&user_buf, "{s}/user", .{root}));
+    defer library.deinit();
+    app.presets = library;
+    const piano = try write_test_wav(tmp.dir, "piano.wav", 300);
+    defer allocator.free(piano);
+    const drum = try write_test_wav(tmp.dir, "drum.wav", 120);
+    defer allocator.free(drum);
+
+    // What the clients are told, by the thread that tells them.
+    const Told = struct {
+        text: [8192]u8 = undefined,
+        len: usize = 0,
+        count: usize = 0,
+        fn send(self: *@This(), data: []const u8) void {
+            self.len = @min(data.len, self.text.len);
+            @memcpy(self.text[0..self.len], data[0..self.len]);
+            self.count += 1;
+        }
+        fn holds(self: *const @This(), what: []const u8) bool {
+            return std.mem.indexOf(u8, self.text[0..self.len], what) != null;
+        }
+    };
+    var told = Told{};
+    const tick = struct {
+        fn run(a: *WsApp, t: *Told) void {
+            a.sample_pusher.tick(a.sample_loader.?.paths, t, Told.send);
+        }
+    }.run;
+    const ok = "\"ok\":true";
+    var buf: [RESP_BUF_SIZE]u8 = undefined;
+    var cmd_buf: [2 * std.fs.max_path_bytes]u8 = undefined;
+
+    // A file loaded by hand: a step of its own, answered with its path, told to all.
+    var len = app.processCommand(try std.fmt.bufPrint(&cmd_buf, "{{\"cmd\":\"sample_file\",\"osc\":0,\"path\":\"{s}\"}}", .{piano}), &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], ok) != null);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], piano) != null);
+    try std.testing.expectEqual(@as(usize, 300), sampler.plays(0, 0));
+    tick(&app, &told);
+    try std.testing.expect(told.holds(piano) and told.holds("\"frames\":300,\"rate\":48000,\"missing\":false"));
+    app.history.tick(nowMs() + 10 * undo_mod.IDLE_MS);
+    try std.testing.expectEqual(@as(usize, 1), app.history.status().undo);
+    try std.testing.expectEqual(undo_mod.ObjectKind.sample, app.history.status().next_undo.?.object_kind.?);
+    // Nothing changed: nothing told. A refused file is no step and no change.
+    tick(&app, &told);
+    len = app.processCommand("{\"cmd\":\"sample_file\",\"osc\":0,\"path\":\"/nonexistent/x.wav\"}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "no such file") != null);
+    tick(&app, &told);
+    try std.testing.expectEqual(@as(usize, 1), told.count);
+
+    // A preset with the piano; then the drum on layer B and none on A.
+    len = app.processCommand("{\"cmd\":\"preset_save\",\"id_str\":\"Piano\",\"category\":\"keys\"}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], ok) != null);
+    len = app.processCommand("{\"cmd\":\"sample_file\",\"osc\":0,\"path\":\"off\"}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "sample_file off") != null);
+    len = app.processCommand(try std.fmt.bufPrint(&cmd_buf, "{{\"cmd\":\"sample_file\",\"layer\":1,\"osc\":2,\"path\":\"{s}\"}}", .{drum}), &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], ok) != null);
+    tick(&app, &told);
+    try std.testing.expect(told.holds("drum.wav") and !told.holds("piano.wav"));
+
+    // The preset: its file plays and is told, the drum is gone. One undo: the other way round.
+    len = app.processCommand("{\"cmd\":\"preset_load\",\"id_str\":\"Piano\"}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], ok) != null);
+    tick(&app, &told);
+    try std.testing.expectEqual(@as(usize, 300), sampler.plays(0, 0));
+    try std.testing.expectEqual(@as(usize, 0), sampler.plays(1, 2));
+    try std.testing.expect(told.holds("piano.wav") and !told.holds("drum.wav"));
+    _ = app.processCommand("{\"cmd\":\"undo\"}", &buf);
+    tick(&app, &told);
+    try std.testing.expectEqual(@as(usize, 0), sampler.plays(0, 0));
+    try std.testing.expectEqual(@as(usize, 120), sampler.plays(1, 2));
+    try std.testing.expect(told.holds("drum.wav") and !told.holds("piano.wav"));
+    _ = app.processCommand("{\"cmd\":\"redo\"}", &buf);
+    try std.testing.expectEqual(@as(usize, 300), sampler.plays(0, 0));
+    try std.testing.expectEqual(@as(usize, 0), sampler.plays(1, 2));
+
+    // INIT holds no file; its undo brings the preset's back.
+    _ = app.processCommand("{\"cmd\":\"reset\"}", &buf);
+    tick(&app, &told);
+    try std.testing.expectEqual(@as(usize, 0), sampler.plays(0, 0));
+    try std.testing.expect(told.holds("\"files\":[]"));
+    // The file moved away meanwhile: silent, but named as missing, and saved so.
+    try tmp.dir.rename("piano.wav", "elsewhere.wav");
+    _ = app.processCommand("{\"cmd\":\"undo\"}", &buf);
+    tick(&app, &told);
+    try std.testing.expectEqual(@as(usize, 0), sampler.plays(0, 0));
+    try std.testing.expect(told.holds(piano) and told.holds("\"missing\":true"));
+    try std.testing.expectEqualStrings(piano, sampler.sample_paths.path_of(0, 0).text());
+    // Back in its place, the preset plays it again.
+    try tmp.dir.rename("elsewhere.wav", "piano.wav");
+    _ = app.processCommand("{\"cmd\":\"preset_load\",\"id_str\":\"Piano\"}", &buf);
+    tick(&app, &told);
+    try std.testing.expectEqual(@as(usize, 300), sampler.plays(0, 0));
+    try std.testing.expect(told.holds("\"missing\":false"));
 }
 
 test "undo pressed with the mouse: the gesture its click opens is empty and no step; one undo takes exactly one step back (#535)" {

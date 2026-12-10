@@ -35,7 +35,9 @@ pub const MAX_OPEN: usize = 16;
 pub const IDLE_MS: i64 = 400;
 pub const LABEL_MAX: usize = 64;
 
-pub const ObjectKind = enum(u8) { mseg = 0, pattern = 1, tuning = 2 };
+/// `sample`: the path of the file of one oscillator's sample engine (`idx`:
+/// the oscillator; empty: none), loaded again when it is put back.
+pub const ObjectKind = enum(u8) { mseg = 0, pattern = 1, tuning = 2, sample = 3 };
 
 pub const Kind = enum(u8) { edit = 0, init = 1, preset = 2, scene = 3, tuning = 4 };
 
