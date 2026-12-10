@@ -13,6 +13,7 @@ const midi_map_file = @import("midi_map_file.zig");
 const grain_scope_mod = @import("../engine/grain_scope.zig");
 const input_pitch_mod = @import("../engine/input_pitch.zig");
 const ws_input_pitch = @import("ws_input_pitch.zig");
+const ws_clock = @import("ws_clock.zig");
 const osc_scope_mod = @import("../engine/osc_scope.zig");
 const midi_learn_mod = @import("midi_learn.zig");
 const ws_shapes = @import("ws_shapes.zig");
@@ -262,6 +263,7 @@ pub const COMMAND_EFFECTS = [_]struct { name: []const u8, effect: Effect }{
     .{ .name = "sample_state", .effect = .none },
     .{ .name = "audio_in_state", .effect = .none },
     .{ .name = "tuning_get", .effect = .none },
+    .{ .name = "clock_get", .effect = .none },
     .{ .name = "undo_get", .effect = .none },
     // The test harness.
     .{ .name = "ui_test", .effect = .none },
@@ -414,6 +416,10 @@ pub const WsApp = struct {
     /// The pitch of the audio input (#535); the metering thread reads it.
     input_pitch: ?*const input_pitch_mod.InputPitch = null,
     input_pitch_pusher: ws_input_pitch.Pusher = .{},
+    /// The MIDI clock that comes into the standalone; null in a plugin,
+    /// where the host's transport is the clock.
+    clock: ?ws_clock.Source = null,
+    clock_pusher: ws_clock.Pusher = .{},
 
     const Conn = ws.server.Conn;
 
@@ -916,6 +922,9 @@ pub const WsApp = struct {
             var midi3: [3]u8 = .{ data[0], 0, 0 };
             if (data.len >= 2) midi3[1] = data[1];
             if (data.len >= 3) midi3[2] = data[2];
+            // A MIDI clock from a client (the forwarder, a tool) as from the
+            // device: with the time it came at.
+            if (self.clock) |clock| if (data[0] >= 0xF2) clock.clients.offer_shared(data, midi_timing.nowNs());
             self.injectMidi(&midi3);
             return 0; // no response for binary MIDI (minimal latency)
         }
@@ -1091,6 +1100,8 @@ pub const WsApp = struct {
             return 0; // Response handled by broadcastText in clientMessage
         } else if (std.mem.eql(u8, cmd.cmd, "tuning_load") or std.mem.eql(u8, cmd.cmd, "tuning_off")) {
             return self.handleTuning(data, buf);
+        } else if (std.mem.eql(u8, cmd.cmd, "clock_get")) {
+            return ws_clock.format_state(self.clock, midi_timing.nowNs(), buf);
         } else if (std.mem.eql(u8, cmd.cmd, "tuning_get")) {
             self.sendTuningTo(from);
             return 0;
@@ -2203,6 +2214,8 @@ fn meteringLoop(app: *WsApp) void {
         if (app.tuning) |store| app.tuning_pusher.tick(store, app.param_state, app, WsApp.broadcastTextToAll);
         // The pitch of the audio input, while something uses it (#535).
         if (app.input_pitch) |ip| app.input_pitch_pusher.tick(ip, app, WsApp.broadcastTextToAll);
+        // The MIDI clock: one came or went, started or stopped, its tempo.
+        if (app.clock) |clock| app.clock_pusher.tick(clock, midi_timing.nowNs(), app, WsApp.broadcastTextToAll);
         // The history: idle steps close, and what it holds when that changed (#535).
         app.history.tick(nowMs());
         const undo_version = app.history.version.load(.acquire);
@@ -3554,6 +3567,7 @@ test "audio_in_file: a WAV at the engine's rate is the modulator from then on, '
 test {
     _ = ws_tuning;
     _ = ws_input_pitch;
+    _ = ws_clock;
 }
 
 test "undo and redo through the commands: a value, a gesture of two values, an MSEG shape, INIT and a tuning, each one step (#535)" {
