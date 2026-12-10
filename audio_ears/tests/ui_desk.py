@@ -12,7 +12,7 @@ class Desk:
     def __init__(self, controls: dict, values: dict | None = None):
         self.controls = controls
         self.engine: dict[int, float] = dict(values or {})
-        self.init: dict[int, float] = dict(self.engine)  # what INIT brings
+        self.init_state: dict[int, float] = dict(self.engine)  # what INIT brings
         self.defaults: dict[int, float] = dict(self.engine)  # what INIT has to bring
         self.init_works = True
         self.log: list[tuple] = []  # what reached the engine: ("ui" or "raw", what, number, value)
@@ -38,7 +38,7 @@ class Desk:
         if message["cmd"] == "set_param":
             self.engine[message["id"]] = float(message["val"])
         elif message["cmd"] in ("reset", "preset_load"):
-            self.engine = dict(self.init)
+            self.engine = dict(self.init_state)
         self.log.append(("raw", message["cmd"], message.get("id"), message.get("val")))
 
     def read(self, layer: int) -> dict[int, float]:
@@ -83,7 +83,7 @@ class Desk:
         if testid and testid.startswith("radio-layer-"):
             self.layer = "abcd".index(testid[-1])
         if testid == "btn-header-init" and self.init_works:
-            self.engine = dict(self.init)
+            self.engine = dict(self.init_state)
         if testid and testid.startswith("tab-"):
             self.tab = testid
         if testid in self.cells or testid == "btn-mod-delete":

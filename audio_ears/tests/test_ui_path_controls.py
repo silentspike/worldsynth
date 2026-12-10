@@ -325,7 +325,7 @@ def test_an_init_button_that_does_nothing_fails():
 def test_the_first_init_is_compared_as_well():
     # Compared with the one before it, a wrong INIT would be right from then on.
     adapter, desk = rig()
-    desk.init[CUTOFF] = 900.0
+    desk.init_state[CUTOFF] = 900.0
     adapter.reset()
     assert adapter.ledger.errors == ["INIT: btn-header-init left filter_cutoff (31) at 900, not 1000"]
 
@@ -336,7 +336,7 @@ def test_what_the_layers_share_is_compared_with_the_value_of_layer_a():
     desk.shared = {SUB}
     adapter.reset()
     assert adapter.ledger.errors == []
-    desk.init[SUB] = 0.5
+    desk.init_state[SUB] = 0.5
     adapter.reset()
     (error,) = adapter.ledger.errors
     assert "sub_level (34) at 0.5, not 0" in error

@@ -105,6 +105,21 @@ def test_the_walk_is_the_same_with_a_drawer_left_open(made, monkeypatch, drawer_
     assert not window.drawer_open
 
 
+def test_the_engine_is_asked_again_when_it_does_not_answer(made):
+    asked = []
+
+    def read(silent: int) -> dict:
+        asked.append(1)
+        if len(asked) <= silent:
+            raise TimeoutError("the engine did not answer")
+        return {1: 0.5}
+
+    assert made.engine_values(lambda: read(3)) == {1: 0.5} and len(asked) == 4
+    asked.clear()
+    with pytest.raises(TimeoutError):
+        made.engine_values(lambda: read(4))
+
+
 def test_every_parameter_has_a_control_or_a_reason_for_none():
     fixture = load_fixture("worldsynth")
     window, without = set(fixture["ui_window"]), set(fixture["ui_without_control"])
