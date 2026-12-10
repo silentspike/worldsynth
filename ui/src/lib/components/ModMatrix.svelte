@@ -253,12 +253,12 @@
     <!-- LFO Draw Canvas — replaces matrix grid when DRAW tab active -->
     <div class="draw-body">
       <div class="draw-toolbar">
-        <button class="nav-label" aria-label="Draw Clear" data-testid="btn-mod-draw-clear" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.clear.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.clear)}>Clear</button>
-        <button class="nav-label" aria-label="Draw Sine" data-testid="btn-mod-draw-sine" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.sine.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.sine)}>Sine</button>
-        <button class="nav-label" aria-label="Draw Saw" data-testid="btn-mod-draw-saw" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.saw.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.saw)}>Saw</button>
+        <button class="nav-label" aria-label="Draw Clear" data-testid="btn-mod-draw-clear" data-param-id={DRAW_PARAMS} data-moves={P.lfo_waveform} data-value={DRAW_SHAPES.clear.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.clear)}>Clear</button>
+        <button class="nav-label" aria-label="Draw Sine" data-testid="btn-mod-draw-sine" data-param-id={DRAW_PARAMS} data-moves={P.lfo_waveform} data-value={DRAW_SHAPES.sine.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.sine)}>Sine</button>
+        <button class="nav-label" aria-label="Draw Saw" data-testid="btn-mod-draw-saw" data-param-id={DRAW_PARAMS} data-moves={P.lfo_waveform} data-value={DRAW_SHAPES.saw.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.saw)}>Saw</button>
       </div>
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="draw-canvas-body" aria-label="Draw Canvas Large" data-testid="canvas-mod-draw" data-param-id={DRAW_PARAMS} data-shown={largeDrawPoints.join(' ')}
+      <div class="draw-canvas-body" aria-label="Draw Canvas Large" data-testid="canvas-mod-draw" data-param-id={DRAW_PARAMS} data-moves={P.lfo_waveform} data-shown={largeDrawPoints.join(' ')}
         onpointerdown={(e) => {
           drawing = true;
           useDrawWaveform();
@@ -365,7 +365,7 @@
         class="delete-btn"
         aria-label="Delete modulation slot"
         data-testid="btn-mod-delete"
-        data-param-id={slotBase(editingSlot) + 2} data-value={0}
+        data-param-id={slotBase(editingSlot) + 2} data-value={0} data-moves="{slotBase(editingSlot)} {slotBase(editingSlot) + 1}"
         onclick={() => {
           if (editingSlot) {
             removeSlot(editingSlot.source, editingSlot.destination);

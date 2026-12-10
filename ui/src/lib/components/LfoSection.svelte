@@ -58,7 +58,7 @@
   // as source, this destination as target and an amount: read from the
   // parameter store, so the dots show what the engine does.
   // With no slot in use the engine sends the LFO to the cutoff by itself:
-  // that is the first dot as well.
+  // the first dot shows that as a state of its own, until a route is written.
   const MATRIX_SLOTS = 8;
   let matrixEmpty = $derived(
     Array.from({ length: MATRIX_SLOTS }, (_, slot) =>
@@ -66,12 +66,13 @@
     ).every(Boolean),
   );
   let destActive = $derived(DESTINATIONS.map((_, i) => {
-    if (i === 0 && matrixEmpty) return true;
     const base = MOD_MATRIX_RAW_BASE + i * MOD_MATRIX_SLOT_STRIDE;
     return Math.round(paramStore.stored(base, -1)) === 0
       && Math.round(paramStore.stored(base + 1, -1)) === i
       && Math.abs(paramStore.stored(base + 2, 0)) > 0.001;
   }));
+  const destState = (i: number): 'on' | 'default' | 'off' =>
+    activeLfo !== 0 ? 'off' : destActive[i] ? 'on' : i === 0 && matrixEmpty ? 'default' : 'off';
   // The steps and their count are the engine's, of the layer shown (#527):
   // read from the parameter store, so a layer, a preset or a scene shows
   // what the LFO runs through, and sent on every change. They were copied
@@ -125,16 +126,13 @@
     }
     return -1;
   });
+  const CHAOS_ROUTE = [CHAOS_SOURCE, CUTOFF_TARGET, 2.0];
+  /** The first slot of the matrix without an amount is free; -1 when none is. */
+  let freeSlot = $derived(
+    Array.from({ length: MOD_MATRIX_SLOT_COUNT }, (_, slot) => Math.abs(paramStore.stored(slotParam(slot, 2), 0))).findIndex((amount) => amount <= 0.001));
+  let freeSlotParams = $derived(freeSlot < 0 ? [] : [0, 1, 2].map((field) => slotParam(freeSlot, field)));
   function routeChaosToCutoff(): void {
-    // The first slot without an amount is free.
-    for (let slot = 0; slot < MOD_MATRIX_SLOT_COUNT; slot++) {
-      if (Math.abs(paramStore.get(slotParam(slot, 2))) <= 0.001) {
-        paramStore.send(slotParam(slot, 0), CHAOS_SOURCE);
-        paramStore.send(slotParam(slot, 1), CUTOFF_TARGET);
-        paramStore.send(slotParam(slot, 2), 2.0);
-        return;
-      }
-    }
+    freeSlotParams.forEach((id, field) => paramStore.send(id, CHAOS_ROUTE[field]));
   }
   const readChaosType = () => Math.min(3, Math.max(0, Math.round(paramStore.stored(P.chaos_type, 0)))); // 0=Lorenz, 1=Roessler, 2=Henon, 3=RandomWalk
   let chaosType = $state(readChaosType());
@@ -553,9 +551,12 @@
           <div class="lfo-bottom-row">
             <div class="dest-matrix" role="group" aria-label="LFO Destinations">
               {#each DESTINATIONS as dest, i}
-                <button class="dest-dot" class:active={destActive[i] && activeLfo === 0} aria-pressed={destActive[i] && activeLfo === 0}
+                <button class="dest-dot" class:active={destState(i) === 'on'} class:default={destState(i) === 'default'}
+                  aria-pressed={destState(i) === 'default' ? 'mixed' : destState(i) === 'on'}
                   disabled={activeLfo !== 0}
-                  title={activeLfo === 0 ? `LFO 1 to ${dest}` : 'These are the routes of LFO 1. LFO 2 is routed in the matrix (row LFO 2).'}
+                  title={destState(i) === 'default'
+                    ? `LFO 1 to ${dest} by itself, as long as the matrix is empty. Click to write the route, and it stays beside others.`
+                    : activeLfo === 0 ? `LFO 1 to ${dest}` : 'These are the routes of LFO 1. LFO 2 is routed in the matrix (row LFO 2).'}
                   data-testid="btn-lfo-dest-{dest.toLowerCase()}"
                   data-param-id="{slotParam(i, 0)} {slotParam(i, 1)} {slotParam(i, 2)}" data-value="0 {i} on" data-off="-1 {i} 0"
                   onclick={() => {
@@ -619,12 +620,12 @@
         <div class="drawer-content">
           <div class="draw-header">
             <h3 class="section-title" data-section="mod">DRAW LFO</h3>
-            <button class="mini-btn" data-testid="btn-draw-clear" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.clear.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.clear)}>Clear</button>
-            <button class="mini-btn" data-testid="btn-draw-sine" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.sine.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.sine)}>Sine</button>
-            <button class="mini-btn" data-testid="btn-draw-saw" data-param-id={DRAW_PARAMS} data-value={DRAW_SHAPES.saw.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.saw)}>Saw</button>
+            <button class="mini-btn" data-testid="btn-draw-clear" data-param-id={DRAW_PARAMS} data-moves={ids.waveform} data-value={DRAW_SHAPES.clear.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.clear)}>Clear</button>
+            <button class="mini-btn" data-testid="btn-draw-sine" data-param-id={DRAW_PARAMS} data-moves={ids.waveform} data-value={DRAW_SHAPES.sine.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.sine)}>Sine</button>
+            <button class="mini-btn" data-testid="btn-draw-saw" data-param-id={DRAW_PARAMS} data-moves={ids.waveform} data-value={DRAW_SHAPES.saw.join(' ')} onclick={() => drawPreset(DRAW_SHAPES.saw)}>Saw</button>
           </div>
           <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="draw-canvas" data-testid="canvas-lfo-draw" data-param-id={DRAW_PARAMS} data-shown={drawPoints.join(' ')}
+          <div class="draw-canvas" data-testid="canvas-lfo-draw" data-param-id={DRAW_PARAMS} data-moves={ids.waveform} data-shown={drawPoints.join(' ')}
             onpointerdown={(e) => {
               drawing = true;
               useDrawWaveform();
@@ -667,7 +668,10 @@
             {#if chaosSlot >= 0}
               <Knob label="Chaos Amount" displayLabel="Amount" paramId={slotParam(chaosSlot, 2)} min={0} max={4} bind:value={chaosAmount} color="var(--color-mod)" defaultValue={2} />
             {:else}
-              <button class="mini-btn" data-testid="btn-chaos-route-cutoff" aria-label="Route chaos to the cutoff" onclick={routeChaosToCutoff}>→ CUTOFF</button>
+              <button class="mini-btn" data-testid="btn-chaos-route-cutoff" aria-label="Route chaos to the cutoff"
+                data-param-id={freeSlotParams.join(' ') || undefined} data-value={CHAOS_ROUTE.join(' ')} disabled={freeSlot < 0}
+                title={freeSlot < 0 ? 'The matrix is full' : 'Route chaos to the cutoff'}
+                onclick={routeChaosToCutoff}>→ CUTOFF</button>
             {/if}
           </div>
         </div>
@@ -966,6 +970,12 @@
     background: var(--color-mod);
     color: var(--bg-base);
     border-color: var(--color-mod);
+  }
+
+  /* On by itself, not by a route. */
+  .dest-dot.default {
+    color: var(--color-mod);
+    border: 1px dashed var(--color-mod);
   }
 
   .lfo-bus {

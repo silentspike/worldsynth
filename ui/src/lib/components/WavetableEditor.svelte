@@ -262,6 +262,7 @@
           aria-pressed={currentKey === key}
           aria-label="Key frame {key + 1}{key >= keyCount ? ' (not in use)' : ''}"
           data-testid="btn-wavetable-key-{key + 1}"
+          data-param-id={key >= keyCount ? P.wt_user_keys : undefined} data-value={key + 1}
           onclick={() => useKey(key)}
         >{key + 1}</button>
       {/each}
