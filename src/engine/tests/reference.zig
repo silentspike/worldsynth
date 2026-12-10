@@ -556,8 +556,11 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at
-    // their own places and levels now; they were one signal, panned.
-    0xe8b1001ac4253569,
+    // their own places and levels now; they were one signal, panned. And the
+    // blocker of a ring or amplitude modulated one goes on where it is when
+    // the count is turned under the notes; without that the run is
+    // 0xe8b1001ac4253569.
+    0x74bdfcacccf5301a,
     // engines
     // Anew for the formant oscillator's level summed in f32, within 0.00003 dB
     // of the one in f64.
