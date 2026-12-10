@@ -5,8 +5,7 @@ This provides objective proxies: formant clarity, spectral contrast,
 temporal modulation depth.
 """
 import numpy as np
-from ..objective.spectrum import find_spectral_peaks, measure_band_rms, rms_db
-from ...core.levels import at_voice_level
+from ..objective.spectrum import formant_peaks, measure_band_rms, rms_db
 
 
 def measure_intelligibility(signal: np.ndarray, sr: int) -> dict:
@@ -34,9 +33,11 @@ def measure_intelligibility(signal: np.ndarray, sr: int) -> dict:
     else:
         mod_ratio = 0
 
-    # Formant peak count in speech range (200-4000 Hz)
-    peaks = find_spectral_peaks(signal, sr, min_height_dB=at_voice_level(-30), min_distance_hz=200)
-    speech_peaks = [p for p in peaks if 200 <= p[0] <= 4000]
+    # Formant peak count in speech range (200-4000 Hz): peaks of the averaged,
+    # smoothed spectrum that stand 6 dB over their surroundings. (Counted as
+    # bins of one FFT over an absolute level, the noise's own scatter and a
+    # level of earlier days decided: the vowel A's F1 and F2 read as one.)
+    speech_peaks = formant_peaks(signal, sr, 200.0, 4000.0)
 
     # Band energy distribution
     low = measure_band_rms(signal, sr, 200, 800)

@@ -19,8 +19,10 @@ import { presetStore } from './stores/presets.svelte';
 import { tuningStore } from './stores/tuning.svelte';
 import { sampleFilesStore } from './stores/sample-files.svelte';
 import { undoStore } from './stores/undo.svelte';
+import { vocoderInputStore } from './stores/vocoder-input.svelte';
 import { midiMappingStore } from './stores/midi-mapping.svelte';
 import { inputPitchStore } from './stores/input-pitch.svelte';
+import { clockStore } from './stores/clock.svelte';
 import { modShapesStore } from './stores/mod-shapes.svelte';
 
 // ── Commands (UI → DSP) ────────────────────────────────────────────
@@ -340,6 +342,8 @@ export class SynthBridge {
       // And the shapes of the MSEGs and the sequencer's patterns: the engine
       // sends them only when they change (#29).
       modShapesStore.requestAll();
+      // And whether a MIDI clock comes in: sent only when that changes.
+      this.ws?.send(JSON.stringify({ cmd: 'clock_get' }));
       // Start ping/pong RTT measurement every 2 seconds
       this.wsPingTimer = setInterval(() => this.sendPing(), 2000);
     };
@@ -467,6 +471,8 @@ export class SynthBridge {
           modShapesStore.receivePattern(msg);
         } else if (msg.type === 'input_pitch') {
           inputPitchStore.receive(msg);
+        } else if (msg.type === 'clock_state') {
+          clockStore.receive(msg);
         } else if (msg.type === 'midi_map') {
           midiMappingStore.receive(msg);
         } else if (msg.type === 'preset_list') {
@@ -485,6 +491,12 @@ export class SynthBridge {
           tuningStore.receiveDone();
         } else if (msg.ok === false && typeof msg.error === 'string' && (msg.error.startsWith('tuning') || msg.error === 'no tuning here')) {
           tuningStore.receiveError(msg.error);
+        } else if (msg.type === 'audio_in_state') {
+          vocoderInputStore.receiveState(typeof msg.file === 'string' ? msg.file : null);
+        } else if (typeof msg.action === 'string' && msg.action.startsWith('audio_in_file') && msg.ok === true) {
+          vocoderInputStore.receiveDone(msg.action);
+        } else if (msg.ok === false && typeof msg.error === 'string' && msg.error.startsWith('audio_in_file')) {
+          vocoderInputStore.receiveError(msg.error);
         } else if (msg.type === 'sample_state' && Array.isArray(msg.files)) {
           sampleFilesStore.receiveState(msg.files);
         } else if (typeof msg.action === 'string' && msg.action.startsWith('sample_file') && msg.ok === true) {

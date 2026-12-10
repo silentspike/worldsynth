@@ -9,9 +9,10 @@
                                                      (a pull request's title and description)
 
 General forms only: keys and tokens, addresses of private networks, paths of
-somebody's home or work directory, e-mail addresses. A finding names the rule,
-the file and the line, never the text that was found: the log of a check is
-public as well. Exit 1 with findings, 0 without.
+somebody's home or work directory, e-mail addresses, links to the session a
+commit was written in. A finding names the rule, the file and the line, never
+the text that was found: the log of a check is public as well. Exit 1 with
+findings, 0 without.
 
 The rules are written so that they do not match themselves ([e] for e).
 
@@ -34,6 +35,8 @@ RULES = {
                                rf"\.{OCTET}\.{OCTET}(?![\d.]*\d)",
     "home or work path": r"(?<![\w.-])(?:/hom[e]/(?!runner\b|user\b|\$|<)[A-Za-z0-9_][\w.-]*|/Users/(?!runner\b|user\b|\$|<)[A-Za-z0-9_][\w.-]*|/wor[k]/)"
                          r"|[A-Z]:\\Users\\[A-Za-z0-9_]",
+    # Of whatever tool: the link alone, and the line that names it at the end of a commit message.
+    "link to a session": r"https?://[\w.-]+/code/session[_-]\w|^\s*[A-Z]\w*-Session:\s*\S",
 }
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})\b")
 # In a binary file chance forms an address out of compressed pixels: there only what looks written.

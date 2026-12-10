@@ -2,6 +2,7 @@
   import { P } from '$lib/params/engine';
   import { untrack } from 'svelte';
   import Knob from './Knob.svelte';
+  import { formantShape, formantLevelDb, vowelAt } from '$lib/utils/formant';
   import { paramStore } from '$lib/stores/params.svelte';
   import { follow } from '$lib/stores/follow.svelte';
   import { layerStore, LAYER_COUNT, LAYER_STRIDE } from '$lib/stores/layer.svelte';
@@ -78,6 +79,14 @@
   // knob used to exist for the SVF only, so the other two could not be reached.
   let usesMorph = $derived(filterTab === 1 && (filterType === 'SVF' || filterType === 'Comb' || filterType === 'Formant'));
   let morphLabel = $derived(filterType === 'Comb' ? 'Damp' : filterType === 'Formant' ? 'Vowel' : 'Morph');
+  // The formant filter's cutoff is where its formants stand and its resonance
+  // how sharp they are (WP-444, formant_filter.zig): named as what they do.
+  let isFormant = $derived(filterTab === 1 && filterType === 'Formant');
+  let cutoffLabel = $derived(isFormant ? 'Place' : 'Cutoff');
+  let resoLabel = $derived(isFormant ? 'Sharp' : 'Reso');
+  let cutoffHint = $derived(isFormant ? 'Where the formants stand: at 1000 Hz as sung, each moved by the cube root of the ratio (Hz)' : '');
+  let resoHint = $derived(isFormant ? 'How sharp the formants are: 0 as sung, 1 a quarter of their width' : '');
+  let morphHint = $derived(isFormant ? 'The vowel: A 0, E 0.25, I 0.5, O 0.75, U 1, glided between' : '');
 
   // Dynamic ParamIDs
   let typeParamId = $derived(filterTab === 1 ? 30 + layerOffset : 44 + layerOffset);
@@ -87,6 +96,8 @@
   let subModeParamId = $derived(38 + layerOffset);
   let morphParamId = $derived(39 + layerOffset);
   let keyTrackParamId = $derived(48 + layerOffset);
+  // The morph as the engine holds it: the formant curve shows its vowel.
+  let morph = $derived(paramStore.stored(morphParamId, 0));
 
   let currentTypes = $derived(filterTab === 1 ? FILTER_TYPES : FILTER2_TYPES);
 
@@ -143,6 +154,9 @@
   const CURVE_DB_BOTTOM = -48;
   /** The damping the display stops at: the engine's k reaches 0 at full resonance. */
   const CURVE_K_MIN = 0.02;
+  /** The formant curve's scale: its bands lift up to 35 dB (formant.ts). */
+  const FORMANT_DB_TOP = 36;
+  const FORMANT_DB_BOTTOM = -36;
 
   /**
    * The level in dB of the state-variable filter at `x` = frequency / cutoff,
@@ -251,20 +265,32 @@
       }
       ctx.stroke();
     } else if (ft === 'Formant') {
-      // Formant: 5 peaks at vowel frequencies
-      const formants = [730, 1090, 2440, 3400, 4500];
+      // The five band-passes of formant_filter.zig, computed (formant.ts):
+      // the vowel of the morph, placed by the cutoff, as sharp as the
+      // resonance says. Their bands lift up to 35 dB, so this curve has its
+      // own scale of the same 72 dB, 0 dB at its middle.
+      const shape = formantShape(morph, cutoff, resonance);
+      const fToY = (db: number): number =>
+        ((FORMANT_DB_TOP - db) / (FORMANT_DB_TOP - FORMANT_DB_BOTTOM)) * h;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+      ctx.lineWidth = dpr;
       ctx.beginPath();
-      for (let x = 0; x < w; x++) {
+      ctx.moveTo(0, fToY(0));
+      ctx.lineTo(w, fToY(0));
+      ctx.stroke();
+      ctx.restore();
+      ctx.beginPath();
+      for (let x = 0; x <= w; x++) {
         const freq = 20 * Math.pow(1000, x / w);
-        let mag = 0;
-        for (const f of formants) {
-          const dist = Math.log2(freq / f);
-          mag += Math.exp(-dist * dist * 8) * (0.3 + resonance * 0.7);
-        }
-        const y = h - mag * h * 0.8;
+        const y = Math.max(dpr, Math.min(h, fToY(formantLevelDb(shape, freq))));
         x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
       }
       ctx.stroke();
+      ctx.lineTo(w, h);
+      ctx.lineTo(0, h);
+      ctx.closePath();
+      ctx.fill();
     } else if (ft === 'Phaser') {
       // Phaser: notch-comb pattern
       ctx.beginPath();
@@ -325,7 +351,7 @@
   }
 
   $effect(() => {
-    cutoff; resonance; filterType;
+    cutoff; resonance; filterType; morph;
     drawCurve();
   });
 
@@ -343,6 +369,7 @@
     <button
       class="tab-btn power-btn"
       data-testid="btn-filter-power"
+      data-param-id={FILTER_BYPASS_PARAM_ID} data-value={0} data-off={1}
       class:active={!filterBypassed}
       aria-pressed={!filterBypassed}
       aria-label="Filter On"
@@ -370,24 +397,26 @@
     <select
       class="type-select"
       data-testid="select-filter-{filterTab}-type"
+      data-param-id={typeParamId}
       value={filterType}
       aria-label="Filter {filterTab} Type"
       onchange={(e) => onTypeChange((e.target as HTMLSelectElement).value)}
     >
-      {#each currentTypes as ft}
-        <option value={ft}>{ft}</option>
+      {#each currentTypes as ft, t}
+        <option data-value={t} value={ft}>{ft}</option>
       {/each}
     </select>
     {#if isSvf}
       <select
         class="type-select sub-mode-select"
         data-testid="select-filter-{filterTab}-submode"
+        data-param-id={subModeParamId}
         value={SVF_MODES[allFilters[layerStore.active]?.subMode ?? 0]}
         aria-label="SVF Sub-Mode"
         onchange={(e) => onSubModeChange(SVF_MODES.indexOf((e.target as HTMLSelectElement).value as typeof SVF_MODES[number]))}
       >
-        {#each SVF_MODES as mode}
-          <option value={mode}>{mode}</option>
+        {#each SVF_MODES as mode, m}
+          <option data-value={m} value={mode}>{mode}</option>
         {/each}
       </select>
     {/if}
@@ -399,6 +428,7 @@
           class="routing-btn"
           class:active={paramStore.get(49 + layerOffset) === idx}
           data-testid="radio-filter-routing-{mode.toLowerCase()}"
+          data-param-id={P.filter_routing + layerOffset} data-value={idx}
           aria-label="Routing {mode}"
           aria-pressed={paramStore.get(49 + layerOffset) === idx}
           onclick={() => paramStore.send(P.filter_routing + layerOffset, idx)}
@@ -408,19 +438,25 @@
     {/if}
   </div>
 
-  <canvas
-    bind:this={curveCanvas}
-    class="filter-curve"
-    data-testid="canvas-filter-curve"
-    aria-label="Filter Response Curve"
-  ></canvas>
+  <div class="curve-wrap">
+    <canvas
+      bind:this={curveCanvas}
+      class="filter-curve"
+      data-testid="canvas-filter-curve"
+      aria-label="Filter Response Curve"
+    ></canvas>
+    {#if isFormant}
+      <!-- The vowel the morph stands nearest to: the knob says 0..1, this says which. -->
+      <span class="curve-vowel" data-testid="label-filter-vowel" data-test-text title="The vowel of the formant filter: Vowel (morph) A 0, E 0.25, I 0.5, O 0.75, U 1; Place moves the formants, Sharp narrows them">VOWEL {vowelAt(morph)}</span>
+    {/if}
+  </div>
 
   <div class="knob-row">
-    <Knob label="Filter Cutoff" displayLabel="Cutoff" paramId={cutoffParamId} min={20} max={20000} scale="log" bind:value={cutoff} unit="Hz" color="var(--color-filter)" defaultValue={1000} />
-    <Knob label="Filter Reso" displayLabel="Reso" paramId={resoParamId} min={0} max={1} bind:value={resonance} color="var(--color-filter)" defaultValue={0} />
+    <Knob label="Filter Cutoff" displayLabel={cutoffLabel} hint={cutoffHint} paramId={cutoffParamId} min={20} max={20000} scale="log" bind:value={cutoff} unit="Hz" color="var(--color-filter)" defaultValue={1000} />
+    <Knob label="Filter Reso" displayLabel={resoLabel} hint={resoHint} paramId={resoParamId} min={0} max={1} bind:value={resonance} color="var(--color-filter)" defaultValue={0} />
     <Knob label="Filter Drive" displayLabel="Drive" paramId={driveParamId} min={0} max={1} value={0} color="var(--color-filter)" defaultValue={0} />
     {#if usesMorph}
-      <Knob label="Filter Morph" displayLabel={morphLabel} paramId={morphParamId} min={0} max={1} value={0} color="var(--color-filter)" defaultValue={0} />
+      <Knob label="Filter Morph" displayLabel={morphLabel} hint={morphHint} paramId={morphParamId} min={0} max={1} value={0} color="var(--color-filter)" defaultValue={0} />
     {/if}
     {#if filterTab === 1}
       <Knob label="Filter Key Track" displayLabel="KeyTrk" paramId={keyTrackParamId} min={0} max={1} value={0} color="var(--color-filter)" defaultValue={0} />
@@ -533,6 +569,18 @@
     color: var(--text-primary);
   }
 
+  .curve-wrap {
+    position: relative;
+  }
+  .curve-vowel {
+    position: absolute;
+    top: 2px;
+    right: 5px;
+    font-size: 0.625rem;
+    font-weight: 700;
+    color: var(--text-dim);
+    pointer-events: none;
+  }
   .filter-curve {
     width: 100%;
     height: 3.5rem;
