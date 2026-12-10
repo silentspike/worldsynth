@@ -3,6 +3,7 @@ const param = @import("param.zig");
 const audio_in = @import("audio_in.zig");
 const classic_mod = @import("../dsp/effects/vocoder_classic.zig");
 const clear_mod = @import("../dsp/effects/vocoder_clear.zig");
+const dispersion = @import("../dsp/utilities/dispersion.zig");
 
 // ── The vocoder of a layer's effect chain (WP-451) ───────────────────────
 // The carrier is the layer's sound where the vocoder stands in the chain;
@@ -153,11 +154,12 @@ pub const VocoderFx = struct {
     old_l: [clear_mod.BLOCK]f32 = undefined,
     old_r: [clear_mod.BLOCK]f32 = undefined,
 
-    pub fn init(self: *Self, rate: f32) void {
+    /// `taps`: dispersion.for_rate(rate), worked out off the audio thread.
+    pub fn init(self: *Self, rate: f32, taps: *const dispersion.Taps) void {
         self.rate = rate;
         self.classic = classic_mod.ClassicVocoder.init(rate);
         self.classic_old = self.classic;
-        self.clear.init_in(rate);
+        self.clear.init_in(rate, taps);
         self.fade_len = @max(1, @as(u32, @intFromFloat(SWITCH_S * rate)));
         self.mix_coef = 1.0 - @exp(-1.0 / (MIX_GLIDE_S * rate));
         self.mix_now = 0.0;
@@ -169,8 +171,7 @@ pub const VocoderFx = struct {
 
     /// Out of the signal at once, on the audio thread: what has sounded is
     /// gone when the mix is turned up again (`wake` starts both kinds from
-    /// rest). What the rate sets stays: working it out anew is millions of
-    /// products (`init`).
+    /// rest). What the rate sets stays (`init`).
     pub fn halt(self: *Self) void {
         self.mix_now = 0.0;
         self.fading = null;
@@ -417,7 +418,7 @@ test "vocoder mix: the dry sound at 0 and the wet one at 1 to the bit, and in be
     for ([_]f32{ 1.0, 0.7, 0.0, -0.4 }) |common| {
         for ([_]f32{ 0.0, 0.25, 0.5, 0.75, 1.0 }) |m| {
             fx.* = .{};
-            fx.init(44100.0);
+            fx.init(44100.0, try dispersion.for_rate(44100.0));
             fx.mix_now = m;
             var power = [_]f64{0.0} ** 3;
             for (0..400) |_| {

@@ -535,6 +535,9 @@ const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modu
 /// no other run changes.
 /// The effects anew for #513 (2026-12-02): the chorus holds after waking
 /// and settles its glides sample by sample, not per call.
+/// The engines anew for the genetic oscillator: oscillator 1 on engine 15 plays
+/// its genome (it was silent); the user's wavetable is built as before.
+/// The other seven runs do not change.
 /// The filters anew for #513 (2026-12-02): the phaser filter follows a
 /// cutoff that moves under the note sample by sample, as the SVF does,
 /// not once a block. The other seven runs did not change.
@@ -555,7 +558,7 @@ const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modu
 /// and of octaves, where it played the first and the last mode at the fastest
 /// rate. Only the run changed, not the engine; the other seven do not change.
 const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
-    0x7addc4fca068d96f, 0x477ce0d1b336e727, 0xd50e8f9f75870cfc,                               0xdae3bb98b5769c79,
+    0x7addc4fca068d96f, 0x477ce0d1b336e727, 0xe052938e7441fde7,                               0xdae3bb98b5769c79,
     0x3420dfd95a9e14fa, 0x091ba82329392596, voices_reference_hash(voice.MAX_VOICES) orelse 0, 0x09c70db7a0d59a7a,
 };
 
