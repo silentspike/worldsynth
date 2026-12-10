@@ -19,6 +19,9 @@
     defaultValue?: number;
     title?: string;
     testid: string;
+    /** The engine parameter it sets, where it is one (an MSEG point is none); `exact`: the number as it is, not the shown layer's. */
+    paramId?: number;
+    exact?: boolean;
     disabled?: boolean;
     /** Dragged and stepped on a logarithmic scale (a time from 1 ms to 60 s); min above 0. */
     log?: boolean;
@@ -44,6 +47,8 @@
     log = false,
     onchange,
     oncommit,
+    paramId,
+    exact = false,
   }: Props = $props();
 
   /** A drag over this many pixels goes through the whole range. */
@@ -64,10 +69,12 @@
     return Math.min(max, Math.max(min, Number(snapped.toFixed(6))));
   }
 
-  function set(next: number): void {
-    if (disabled || !Number.isFinite(next)) return;
+  /** False when it takes no value: it is disabled. */
+  function set(next: number): boolean {
+    if (disabled || !Number.isFinite(next)) return false;
     const v = held(next);
     if (v !== value) onchange(v);
+    return true;
   }
 
   // Test harness (set_knob): the value directly.
@@ -76,9 +83,9 @@
     const node = el;
     const handler = (e: Event) => {
       const asked = (e as CustomEvent<number>).detail;
-      if (typeof asked === 'number') {
-        set(asked);
+      if (typeof asked === 'number' && set(asked)) {
         oncommit?.();
+        e.preventDefault(); // taken
       }
     };
     node.addEventListener('testsetvalue', handler);
@@ -177,6 +184,7 @@
   role="slider"
   tabindex={disabled ? -1 : 0}
   aria-label={label}
+  data-step={step}
   aria-valuemin={min}
   aria-valuemax={max}
   aria-valuenow={value}
@@ -184,6 +192,7 @@
   aria-disabled={disabled}
   title={title || label}
   data-testid={testid}
+  data-param-id={paramId} data-param-exact={exact ? '' : undefined}
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
   onpointerup={onPointerUp}
@@ -196,6 +205,7 @@
   {#if editing}
     <input
       class="typed"
+      data-testid="{testid}-typed"
       aria-label="{label} (typed)"
       bind:value={typed}
       use:focusInput

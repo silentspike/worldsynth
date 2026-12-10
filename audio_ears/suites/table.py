@@ -48,6 +48,8 @@ SUITE_RUNNERS = {
     "mix_context": ("suites.mix_context", "run_mix_context_suite"),
     "colored_noise": ("suites.colored_noise", "run_colored_noise_suite"),
     "mod_shapes": ("suites.mod_shapes", "run_mod_shapes_suite"),
+    # The vocoder of the effect chain (WP-451): Classic and Clear, the modulator from a file.
+    "vocoder": ("suites.vocoder", "run_vocoder_suite"),
     "quality_tiers": ("suites.quality_tiers", "run_quality_tiers_suite"),
     # The alias map the quality meter reads, against the engine.
     "alias_map": ("suites.alias_map", "run_alias_map_suite"),

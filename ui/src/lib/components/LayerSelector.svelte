@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { layerStore, LAYER_NAMES } from '$lib/stores/layer.svelte';
+  import { layerStore, LAYER_NAMES, LAYER_STRIDE } from '$lib/stores/layer.svelte';
+  import { P } from '$lib/params/engine';
   import { a11yStore } from '$lib/stores/accessibility.svelte';
 </script>
 
@@ -16,6 +17,7 @@
         aria-label="Layer {name} on"
         title="Layer {name} {layerStore.enabled[i] ? 'on: click to switch it off' : 'off: click to switch it on'}"
         data-testid="btn-layer-{name.toLowerCase()}-on"
+        data-param-id={P.layer_on + i * LAYER_STRIDE} data-value={1} data-off={0} data-param-exact
         onclick={() => {
           layerStore.toggleEnabled(i);
           a11yStore.announce(`Layer ${name} ${layerStore.enabled[i] ? 'on' : 'off'}`);

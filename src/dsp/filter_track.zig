@@ -10,8 +10,8 @@ const fast_math = @import("utilities/fast_math.zig");
 // the part's cutoff cost 17 % of a block of 8 voices (engine.zig), and
 // stepping it every 8 to 32 samples is far off under a fast envelope (a
 // decay of 1 ms is 10 samples a time constant: thousands of cents between
-// the steps, the output 6 to 13 dB under the signal; model m2 of
-// a numpy model of #541, not in the repository).
+// the steps, the output 6 to 13 dB under the signal; the model
+// in WP-541).
 //
 // So the cutoff stays exact for every sample, and what costs is made cheap:
 // 2^x as a polynomial (fast_math, 3e-7) and tan from its half angle, a
