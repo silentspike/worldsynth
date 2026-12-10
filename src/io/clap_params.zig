@@ -201,6 +201,21 @@ pub const HostView = struct {
         if (index_of(number)) |i| self.known[i] = value;
     }
 
+    /// Whether no value differs from what the host knows: most callbacks.
+    /// All of them compared without a branch between, where `source` can
+    /// give a layer's values as they lie (the audio thread's, #442 AC-B1).
+    inline fn knows_all(self: *const HostView, source: anytype) bool {
+        if (comptime !@hasDecl(@TypeOf(source), "values_of")) return false;
+        var layers: [param.LAYER_COUNT]*const [param.PARAM_COUNT]f64 = undefined;
+        for (&layers, 0..) |*values, layer| values.* = source.values_of(layer);
+        var differs: u8 = 0;
+        inline for (exported, 0..) |entry, i| {
+            // A value that is no number differs from itself, as below.
+            differs |= @intFromBool(layers[entry.layer][@intFromEnum(entry.meta.id)] != self.known[i]);
+        }
+        return differs == 0;
+    }
+
     /// Report every parameter whose value in `source` differs from what the
     /// host knows. `source.value(layer, id)` gives the value. Returns the
     /// events pushed; what the host's queue does not take is reported the
@@ -212,6 +227,7 @@ pub const HostView = struct {
             return 0;
         }
         const events = out orelse return 0;
+        if (self.knows_all(source)) return 0;
         var pushed: usize = 0;
         for (exported, 0..) |entry, i| {
             const value = source.value(entry.layer, entry.meta.id);
@@ -245,6 +261,9 @@ pub const EngineValues = struct {
     engine: *Engine,
     pub inline fn value(self: EngineValues, layer: u8, id: param.ParamID) f64 {
         return self.engine.part_at(layer).params_local.values[@intFromEnum(id)];
+    }
+    pub inline fn values_of(self: EngineValues, layer: usize) *const [param.PARAM_COUNT]f64 {
+        return &self.engine.part_at(layer).params_local.values;
     }
 };
 

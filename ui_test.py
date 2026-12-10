@@ -7,6 +7,7 @@ import functools, threading
 # WORLDSYNTH_WS_HOST / WORLDSYNTH_WS_PORT name another one (127.0.0.1 for an
 # engine on the machine the UI runs on, e.g. functional UI tests without the appliance).
 from audio_ears.core.site import APPLIANCE_ENGINE_HOST as _APPLIANCE_ENGINE_HOST
+from audio_ears.core.ws import holds_a_frame, take_frame
 WS_HOST = os.environ.get("WORLDSYNTH_WS_HOST") or _APPLIANCE_ENGINE_HOST
 WS_PORT = int(os.environ.get("WORLDSYNTH_WS_PORT") or 9090)
 TIMEOUT = 5.0  # Seconds to wait for response
@@ -51,6 +52,17 @@ def picture_of_another_engine(ws_url, engine_port: int) -> str:
                 f"WORLDSYNTH_UI_CTL_PORT")
     return ""
 
+def held_up(answer: dict, sent: float) -> str:
+    """Where a late answer was held up: on the way to the window, in it or on the way back. `sent`: time.time() of the command."""
+    times = answer.get("times") or {}
+    came, answered = times.get("came"), times.get("answered")
+    if came is None or answered is None:
+        return ""
+    still = [f"{gap['ms'] / 1000:.1f} s until {gap['until'] / 1000 - sent:.1f} s" for gap in times.get("stood", ()) if gap["until"] / 1000 >= sent]
+    return (f": the window had it after {came / 1000 - sent:.1f} s and answered after {answered / 1000 - sent:.1f} s"
+            + (f"; its page stood still for {', '.join(still)}" if still else "; its page did not stand still"))
+
+
 class UITestClient:
     """Client for the WorldSynth in-app TestHarness (WP-163)."""
 
@@ -67,6 +79,7 @@ class UITestClient:
         # cannot accidentally match this client's first commands.
         self._seq = secrets.randbelow(1_000_000_000)
         self._event_log: list[tuple] = []
+        self._unanswered = {}
         self._io_lock = threading.RLock()
         self._stop_reader = threading.Event()
         self._sock = self._ws_connect()
@@ -118,9 +131,17 @@ class UITestClient:
             f"Sec-WebSocket-Version: 13\r\n"
             f"\r\n".encode()
         )
-        resp = s.recv(4096)
-        if b"101" not in resp:
-            raise ConnectionError(f"WebSocket handshake failed: {resp[:200]}")
+        resp = bytearray()
+        while b"\r\n\r\n" not in resp:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            resp.extend(chunk)
+        head, _, rest = bytes(resp).partition(b"\r\n\r\n")
+        if b"101" not in head:
+            raise ConnectionError(f"WebSocket handshake failed: {head[:200]}")
+        # The engine may send its first frames with the answer.
+        self._unread = bytearray(rest)
         return s
 
     @_locked
@@ -140,47 +161,34 @@ class UITestClient:
         frame.extend(bytearray(b ^ mask_key[i % 4] for i, b in enumerate(data)))
         self._sock.sendall(frame)
 
-    def _recv_exact(self, count: int) -> bytes | None:
-        """Exactly `count` bytes of the stream, or None if it ended.
+    _unanswered: dict[int, tuple[str, float]] = {}  # commands given up on: an answer that still comes is told
+    _unread = bytearray()  # what came off the socket and is not a whole frame yet; each connection has its own
 
-        One recv() may bring fewer bytes than asked for. A frame header read
-        short puts every frame after it out of step: what is then taken for a
-        payload can be anything, also valid JSON that is not a message.
+    def _next_frame(self):
+        """The next whole frame of the stream. Raises socket.timeout where the rest of it has not come yet.
+
+        What has come stays for the next call: a command waits in pieces of
+        0.1 s, and where one ended inside a frame, its first bytes used to be
+        thrown away. The next header was then read out of the middle of a
+        payload, and answers were missed until the command gave up (6 s).
         """
-        data = bytearray()
-        while len(data) < count:
-            chunk = self._sock.recv(count - len(data))
+        while True:
+            frame = take_frame(self._unread)
+            if frame is not None:
+                return frame
+            chunk = self._sock.recv(65536)
             if not chunk:
                 # The stream ended. This used to be told as None, the same as
                 # "a frame that is not a message": whoever drained the socket
                 # then read "nothing" from it for ever.
                 raise ConnectionError("the engine closed the connection of the UI test client")
-            data.extend(chunk)
-        return bytes(data)
+            self._unread.extend(chunk)
 
+    @_locked
     def _ws_recv(self) -> dict | None:
         """Receive a WS text frame, skip binary frames. Returns a message (a JSON object) or None."""
         try:
-            header = self._recv_exact(2)
-            if header is None:
-                return None
-            opcode = header[0] & 0x0F
-            length = header[1] & 0x7F
-            if length == 126:
-                extended = self._recv_exact(2)
-                if extended is None:
-                    return None
-                length = struct.unpack(">H", extended)[0]
-            elif length == 127:
-                extended = self._recv_exact(8)
-                if extended is None:
-                    return None
-                length = struct.unpack(">Q", extended)[0]
-
-            payload = self._recv_exact(length) if length else b""
-            if payload is None:
-                return None
-
+            opcode, payload, _size = self._next_frame()
             if opcode == 0x02:  # binary — skip (metering frames)
                 return None
             if opcode == 0x01:  # text
@@ -189,7 +197,13 @@ class UITestClient:
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     return None
                 # A message is an object. A bare number or string is not one.
-                return message if isinstance(message, dict) else None
+                if not isinstance(message, dict):
+                    return None
+                if message.get("cmd") == "ui_test_result" and message.get("seq") in self._unanswered:
+                    action, sent = self._unanswered.pop(message["seq"])
+                    took = time.monotonic() - sent
+                    print(f"  [ui-test] the answer to '{action}' came after {took:.1f} s{held_up(message, time.time() - took)}", flush=True)
+                return message
             return None
         except socket.timeout:
             return None
@@ -238,7 +252,7 @@ class UITestClient:
         deadline = time.monotonic_ns() + DRAIN_LIMIT_NS
         while time.monotonic_ns() < deadline:
             readable, _, _ = select.select([self._sock], [], [], 0)
-            if not readable:
+            if not readable and not holds_a_frame(self._unread):
                 break
             try:
                 self._ws_recv()
@@ -261,7 +275,9 @@ class UITestClient:
         self._ws_send(cmd)
 
         wait = timeout or TIMEOUT
-        deadline = time.monotonic() + wait
+        sent = time.monotonic()
+        deadline = sent + wait
+        handed_on = None  # the engine sends every command to all its clients, the one that gave it too
         # Short socket timeout to quickly drain binary metering frames (4KB each, 20Hz)
         old_timeout = self._sock.gettimeout()
         self._sock.settimeout(0.1)
@@ -270,6 +286,8 @@ class UITestClient:
                 msg = self._ws_recv()
                 if msg is None:
                     continue
+                if msg.get("cmd") == "ui_test" and msg.get("seq") == seq:
+                    handed_on = time.monotonic() - sent
                 if (
                     msg.get("cmd") == "ui_test_result"
                     and msg.get("seq") == seq
@@ -284,7 +302,9 @@ class UITestClient:
                     return msg
         finally:
             self._sock.settimeout(old_timeout)
-        raise TimeoutError(f"No response for '{action}' within {wait}s")
+        self._unanswered[seq] = (action, sent)
+        raise TimeoutError(f"No response for '{action}' within {wait}s; the engine "
+                           + ("did not hand it on" if handed_on is None else f"handed it on after {handed_on:.2f} s"))
 
     @_locked
     def run_batch(self, commands: list[dict], timeout: float = 20.0) -> dict:
@@ -341,32 +361,56 @@ class UITestClient:
 
     # ── Public API ─────────────────────────────────────────────
 
-    def click(self, text: str | None = None, selector: str | None = None, *, testid: str | None = None) -> dict:
-        """Click an element by data-testid (preferred), text content, or CSS selector."""
-        return self._send_and_wait("click", text=text, selector=selector, testid=testid)
+    def click(self, text: str | None = None, selector: str | None = None, *, testid: str | None = None,
+              instant: bool = False) -> dict:
+        """Click an element by data-testid (preferred), text content, or CSS selector. `instant`: without the
+        cursor's way to it, here and in set_knob, select and key (a pass over every control)."""
+        return self._send_and_wait("click", text=text, selector=selector, testid=testid, instant=instant)
+
+    def init(self) -> dict:
+        """Click INIT and wait until the window has taken the engine's whole state over. It builds its sections anew
+        then, with their first tabs open: on a machine that stood still that came after the answer to the click, and
+        shut the tab that was opened next. TimeoutError when it does not come; INIT may be clicked twice."""
+        before = self.get_state().get("full_sync_epoch", 0)
+        answer = self.click(testid="btn-header-init", instant=True)
+        last, deadline = before, time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            now = self.get_state().get("full_sync_epoch", 0)
+            if now > before and now == last:
+                return answer
+            last = now
+            time.sleep(0.05)
+        raise TimeoutError(f"the window did not take the engine's state over within {TIMEOUT}s of INIT")
 
     def fill(self, testid: str, text: str) -> dict:
         """Put text into a field as typing does (value, then an input event)."""
         return self._send_and_wait("fill", testid=testid, text=text)
 
+    def put_file(self, testid: str, name: str, text: str = "", *, base64: str | None = None) -> dict:
+        """Give a file field (an <input type=file>) or a place to drop files on a file of this name; `base64`: a binary one."""
+        content = {"text": text} if base64 is None else {"base64": base64}
+        return self._send_and_wait("put_file", testid=testid, name=name, **content)
+
     def dblclick(self, testid: str | None = None, selector: str | None = None) -> dict:
         """Double-click an element (knobs and sliders go to the engine's default)."""
         return self._send_and_wait("dblclick", testid=testid, selector=selector)
 
-    def set_knob(self, label: str | None = None, value: float = 0, *, testid: str | None = None) -> dict:
+    def set_knob(self, label: str | None = None, value: float = 0, *, testid: str | None = None,
+                 instant: bool = False) -> dict:
         """Set a knob to a specific value by data-testid (preferred) or aria-label."""
-        return self._send_and_wait("set_knob", label=label, value=value, testid=testid)
+        return self._send_and_wait("set_knob", label=label, value=value, testid=testid, instant=instant)
 
-    def select(self, label: str | None = None, value: str = "", *, testid: str | None = None) -> dict:
+    def select(self, label: str | None = None, value: str = "", *, testid: str | None = None,
+               instant: bool = False) -> dict:
         """Set a dropdown/select value by data-testid (preferred) or aria-label."""
-        return self._send_and_wait("select", label=label, value=value, testid=testid)
+        return self._send_and_wait("select", label=label, value=value, testid=testid, instant=instant)
 
     def draw(self, points: list[list[float]], *, testid: str | None = None) -> dict:
         """Draw on the LFO draw canvas. Points are [[x,y], ...] in 0-1 range."""
         return self._send_and_wait("draw", points=points, testid=testid)
 
     def key(self, key: str, *, testid: str | None = None, phase: str | None = None,
-            modifiers: list[str] | None = None) -> dict:
+            modifiers: list[str] | None = None, instant: bool = False) -> dict:
         """Press a key. With a testid that control is given the keyboard first and gets the key.
 
         phase "down" only presses it, "up" only releases it (a key held
@@ -374,6 +418,8 @@ class UITestClient:
         are held with it: "ctrl", "shift", "alt", "meta".
         """
         extra = {} if phase is None else {"phase": phase}
+        if instant:
+            extra["instant"] = True
         if modifiers:
             extra["modifiers"] = list(modifiers)
         if testid is None:
@@ -434,13 +480,41 @@ class UITestClient:
         finally:
             self._sock.settimeout(old_timeout)
 
-    def control_state(self, testids: list[str], valuetext: bool = False) -> dict:
+    def control_state(self, testids: list[str], valuetext: bool = False, reach: bool = False) -> dict:
         """What the named controls show: selects give value/index/text, buttons
         and radios give `on`, knobs and sliders give `value` (and, asked for,
         `valuetext`: what they say of it, 1/8T or 2x). Unknown ids map to
-        None. Unlike get_layout this reaches every control, however deep."""
-        result = self._send_and_wait("control_state", testids=list(testids), valuetext=valuetext, timeout=10.0)
+        None. Unlike get_layout this reaches every control, however deep. With
+        `reach` also how far each goes and how finely: `min`, `max`, `step` (0:
+        no steps, None: the control does not say), its `height` in pixels and, for
+        a point that is dragged, its `unit`: the pixels down for one unit of its value."""
+        result = self._send_and_wait("control_state", testids=list(testids), valuetext=valuetext, reach=reach, timeout=10.0)
         return result.get("states", {})
+
+    def controls(self) -> list[dict]:
+        """Every control in the window, with what it SHOWS (never what the store holds). Each has `testid`, `tag`,
+        `role`, `label`, `kind`, `visible`, `disabled`, its middle `x`/`y` and size `w`/`h`, and:
+
+        - `params`: the engine parameters it sets, [] for a command, a view button or an object (a shape, a pattern).
+        - `kind`: "value" (knob, slider, field, drawn point), "select", "choice" (one of a group: stays when pressed
+          again), "toggle" (there and back), "set" (a button without a state), "route" (a cell of the matrix),
+          "surface" (a pad, a canvas, the effect order), "field", "button".
+        - `sets`: what each of `params` holds once it is chosen or on, "on" for anything but 0; `off`: once it is off.
+          A select has them in its `options`.
+        - `shows`: the value of each of `params` as the window shows it, where it shows one; `pressed`: a button's.
+        - `min`, `max`, `step` of a value (step 0: none, None: the control does not say).
+
+        Raises if two controls share a testid: the second could never be reached."""
+        found: list[dict] = []
+        while True:
+            page = self._send_and_wait("controls", offset=len(found), timeout=15.0)
+            if page.get("twice"):
+                raise RuntimeError(f"testids given twice: {', '.join(page['twice'])}")
+            if not page.get("controls") and len(found) < page.get("total", 0):
+                raise RuntimeError(f"the window gave {len(found)} of {page['total']} controls")
+            found += page.get("controls", [])
+            if len(found) >= page.get("total", 0):
+                return found
 
     def find_element(self, label: str, layout: dict | None = None) -> dict | None:
         """Find an element by aria-label in the flattened layout. Returns its properties."""

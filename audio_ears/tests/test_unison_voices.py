@@ -1,4 +1,6 @@
 """The reading of a unison's voices (analyzers/unison_voices.py), on unisons computed as the engine plays them."""
+from functools import lru_cache
+
 import numpy as np
 import pytest
 
@@ -9,6 +11,7 @@ from audio_ears.suites.osc_test_registry import RECORDINGS
 from audio_ears.suites.oscillators import _build_context
 
 SR = 48000
+CYCLE = 1 << 17  # points of the cycle a voice is read from: the steps between them lie 90 dB down
 TAKES = [name for name, spec in RECORDINGS.items() if spec.group in ("O14-Unison", "O6-Supersaw")]
 STACKS = [name for name in TAKES if len(_build_context(name)["voices"]) > 1]
 
@@ -20,22 +23,30 @@ def law(name, **changed):
     return unison_voices.voices(**{**args, **changed})
 
 
-def play(name, voices, gains=None, seed=0):
-    """The take `name` with these voices, each from a phase of its own; `gains` by voice."""
+@lru_cache(maxsize=64)
+def wave(f, phase, samples, without):
+    """A saw on `f` Hz from `phase` on, without the partials named: what a voice plays before its gain and place.
+
+    Kept, for the same voices come back in take after take: softer, missing, on the other side.
+    """
+    partials = np.zeros(CYCLE // 2 + 1, dtype=complex)
+    m = np.array([m for m in range(1, int(0.49 * SR / f) + 1) if m not in without])
+    partials[m] = 0.5j * CYCLE / m
+    cycle = np.fft.irfft(partials, CYCLE)
+    t = np.arange(samples) / SR
+    return np.interp((f * t + phase) % 1.0, np.arange(CYCLE + 1) / CYCLE, np.append(cycle, cycle[0]))
+
+
+def play(name, voices, gains=None, seed=0, without=()):
+    """The take `name` with these voices, each from a phase of its own; `gains` by voice, `without` these partials."""
     ctx = _build_context(name)
     rng = np.random.default_rng(seed)
-    t = np.arange(int(RECORDINGS[name].dur * SR)) / SR
-    read = unison_voices._partials(ctx["voice_hz"], SR, ctx["voices"])
-    out = np.zeros((t.size, 2))
+    samples = int(RECORDINGS[name].dur * SR)
+    out = np.zeros((samples, 2))
     for i, v in enumerate(voices):
         f = ctx["voice_hz"] * 2.0 ** (v["cents"] / 1200.0)
-        phase = rng.uniform()
-        wave = np.zeros(t.size)
-        for m in {1, 2, 3, *range(max(1, read[0] - 2), read[-1] + 3)}:
-            if m * f < 0.49 * SR:
-                wave -= np.sin(2 * np.pi * m * (f * t + phase)) / m
-        wave *= VOICE_PEAK * ctx["voice_gain"] * 2.0 / np.pi * (gains or {}).get(i, 1.0)
-        out += wave[:, None] * np.array([v["left"], v["right"]])
+        gain = VOICE_PEAK * ctx["voice_gain"] * 2.0 / np.pi * (gains or {}).get(i, 1.0)
+        out += wave(f, rng.uniform(), samples, frozenset(without))[:, None] * (gain * np.array([v["left"], v["right"]]))
     return out
 
 
@@ -48,6 +59,19 @@ def test_every_take_is_long_enough_to_tell_its_voices_apart():
         ctx = _build_context(name)
         held = RECORDINGS[name].dur - unison_voices.SKIP_S
         assert unison_voices.needed_s(ctx["voice_hz"], SR, ctx["voices"]) < held, name
+
+
+@pytest.mark.parametrize("hz, apart", [(4000.0, 0.0), (4000.0, 3.0), (18500.0, 90.0)])
+def test_lines_are_read_as_they_were_put_there(hz, apart):
+    # Looked for a tenth of a width beside their place; the last sample falls inside a block.
+    n, rng = 2 * SR + 7, np.random.default_rng(3)
+    t = np.arange(n) / SR - n / (2.0 * SR)
+    freqs = hz + apart * np.arange(-2, 3) if apart else np.array([hz])
+    put = rng.uniform(0.1, 1.0, (freqs.size, 2)) * np.exp(2j * np.pi * rng.uniform(size=(freqs.size, 2)) * [1, 0])
+    x = np.einsum("ft,fc->tc", np.exp(2j * np.pi * freqs[:, None] * t), put).real
+    found, lines = unison_voices._lines(x, SR, freqs + 0.1 * SR / n)
+    assert np.abs(found - freqs).max() < 1e-6
+    assert np.abs(lines - put).max() < 1e-6
 
 
 @pytest.mark.parametrize("name", TAKES)
@@ -114,3 +138,27 @@ def test_over_a_loop_the_voices_are_held_against_each_other():
 def test_silence_and_one_channel_fail():
     assert judged("osc_uni_8_default", np.zeros((SR * 2, 2)))["score"] == 3
     assert judged("osc_uni_8_default", play("osc_uni_8_default", law("osc_uni_8_default"))[:, 0])["score"] == 3
+
+
+@pytest.mark.parametrize("name", TAKES)
+def test_a_side_turned_over_fails(name):
+    # Level, pitch and side of every voice stay as they were; in mono the note is gone.
+    assert judged(name, play(name, law(name)) * [1.0, -1.0])["score"] == 3
+
+
+@pytest.mark.parametrize("name", TAKES)
+def test_a_voice_too_many_fails(name):
+    voices = law(name)
+    cents = sorted(v["cents"] for v in voices)
+    # Between two voices, and alone beside the only one.
+    between = (cents[-1] + cents[-2]) / 2.0 if len(cents) > 1 else 15.0
+    stranger = dict(min(voices, key=lambda v: np.hypot(v["left"], v["right"])), cents=between)
+    assert judged(name, play(name, [*voices, stranger]))["score"] == 3
+
+
+@pytest.mark.parametrize("name", TAKES)
+def test_the_partials_below_the_ones_read_count_too(name):
+    ctx = _build_context(name)
+    first = unison_voices._partials(ctx["voice_hz"], SR, ctx["voices"])[0]
+    for without in (range(1, first), [1], [2], [first // 2]):
+        assert judged(name, play(name, law(name), without=without))["score"] == 3, without
