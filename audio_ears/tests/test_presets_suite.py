@@ -181,7 +181,7 @@ def test_a_drum_or_an_effect_without_a_key_is_named_and_not_judged(wav, stem):
         of_c4(wav, stem, NOISE)
 
 
-@pytest.mark.parametrize("stem", ["fm-bass-hit-001", "init-fm", "sub-pad-percussion-003"])
+@pytest.mark.parametrize("stem", ["fm-bass-example-001", "init-fm", "sub-pad-example-percussion-003"])
 def test_any_other_sound_has_to_have_its_key(wav, stem):
     assert of_c4(wav, stem, NOISE)["objective_score"] < 9
     t = np.arange(int(1.8 * SR)) / SR
@@ -603,7 +603,7 @@ def test_a_slow_attack_rises_in_both_takes_and_is_no_finding():
 
 
 def test_an_own_output_that_feeds_back_fails_even_below_full_scale():
-    # Counter-proof: +6 dB every 0.15 s from 0.001, as init-spectral rose (pkg8f4/measure.log),
+    # Counter-proof: +6 dB every 0.15 s from 0.001, as init-spectral rose,
     # cut at 0.5: no true peak above -1 dBTP, the growth alone fails it.
     material = _full_take(lambda t: 0.2 + 0 * t)
     own = _full_take(lambda t: np.minimum(0.5, 0.001 * 2 ** ((t - 0.1) / 0.15)))
