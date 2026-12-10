@@ -87,7 +87,7 @@
   14 test_fx_order_suite.py
    5 test_gesture_corners.py
   21 test_layers_suite.py
-   6 test_lfo_env_steps.py
+  12 test_lfo_env_steps.py
    3 test_lfo_env_suite.py
    5 test_listening_workflow.py
   10 test_midi_timing_suite.py
