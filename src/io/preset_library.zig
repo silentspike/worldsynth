@@ -212,10 +212,10 @@ pub const FactoryDirs = struct {
     }
 
     /// The folders this build looks for: `$WORLDSYNTH_FACTORY_PRESETS`
-    /// (folders separated by colons), `share/worldsynth/presets/factory`
-    /// beside the program's `bin`, `worldsynth/factory` in the data home
-    /// (a user's own install), and `worldsynth/presets/factory` in
-    /// `$XDG_DATA_DIRS` (else /usr/local/share and /usr/share). Returns how
+    /// (folders separated by colons), `factory` beside the program,
+    /// `share/worldsynth/presets/factory` beside the program's `bin`,
+    /// `worldsynth/factory` in the data home (a user's own install), and
+    /// `worldsynth/presets/factory` in `$XDG_DATA_DIRS` (else /usr/local/share and /usr/share). Returns how
     /// many exist. In the plugin the program is the host: the folder beside
     /// the `.clap` comes from `addBeside`.
     pub fn findDefaults(self: *FactoryDirs) usize {
@@ -240,8 +240,27 @@ pub const FactoryDirs = struct {
         return self.count;
     }
 
-    /// `../share/worldsynth/presets/factory` of a folder of programs.
+    /// The bank of a folder of programs: `factory` in it (an unpacked
+    /// release: the program, the `.clap` and `factory/` side by side), or
+    /// the one of its prefix. `factory` is a common name, and in a plugin
+    /// the program is the host: the folder counts only with the `init/`
+    /// that every bank of this project holds, else a stranger's folder
+    /// would be listed as factory presets and take one of the places.
     pub fn addBeside(self: *FactoryDirs, bin_dir: []const u8) void {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{s}/factory/init", .{bin_dir})) |init_dir| {
+            if (std.fs.cwd().openDir(init_dir, .{})) |found| {
+                var dir = found;
+                dir.close();
+                _ = self.add(std.fs.path.dirname(init_dir).?);
+            } else |_| {}
+        } else |_| {}
+        self.addPrefix(bin_dir);
+    }
+
+    /// `../share/worldsynth/presets/factory` of a folder of programs (an
+    /// install under a prefix).
+    pub fn addPrefix(self: *FactoryDirs, bin_dir: []const u8) void {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         if (std.fmt.bufPrint(&buf, "{s}/../share/worldsynth/presets/factory", .{bin_dir})) |d| _ = self.add(d) else |_| {}
     }
@@ -844,6 +863,33 @@ fn testLibrary(tmp: *testing.TmpDir, engine: *TestEngine) !*PresetLibrary {
     engine.* = .{};
     engine.init();
     return PresetLibrary.init(testing.allocator, engine.host(), dir);
+}
+
+test "presets: the factory bank beside the program (an unpacked release) and under its prefix is found, once each" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.makePath("pkg/factory/init");
+    try tmp.dir.makePath("prefix/bin");
+    try tmp.dir.makePath("prefix/share/worldsynth/presets/factory");
+    try tmp.dir.makePath("other/factory/presets");
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmp.dir.realpath(".", &root_buf);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var dirs = FactoryDirs{};
+    dirs.addBeside(try std.fmt.bufPrint(&buf, "{s}/pkg", .{root}));
+    try testing.expectEqual(@as(usize, 1), dirs.count);
+    try testing.expect(std.mem.endsWith(u8, dirs.path(0), "/pkg/factory"));
+    dirs.addBeside(try std.fmt.bufPrint(&buf, "{s}/prefix/bin", .{root}));
+    try testing.expectEqual(@as(usize, 2), dirs.count);
+    try testing.expect(std.mem.endsWith(u8, dirs.path(1), "/prefix/share/worldsynth/presets/factory"));
+    // Named twice, taken once; a folder without a bank adds nothing.
+    dirs.addBeside(try std.fmt.bufPrint(&buf, "{s}/pkg", .{root}));
+    dirs.addBeside(root);
+    // A folder of that name that is not ours, and ours seen from the folder
+    // above the plugin's, where only a prefix is looked for.
+    dirs.addBeside(try std.fmt.bufPrint(&buf, "{s}/other", .{root}));
+    dirs.addPrefix(try std.fmt.bufPrint(&buf, "{s}/pkg", .{root}));
+    try testing.expectEqual(@as(usize, 2), dirs.count);
 }
 
 test "presets: a saved sound comes back whole on every layer, with its scenes (#540)" {

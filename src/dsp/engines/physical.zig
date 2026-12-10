@@ -115,7 +115,7 @@ pub const KarplusStrong = struct {
     noise_state: u64,
     excited: bool,
     /// The make-up the string's output is taken at for the burst of the
-    /// last excite: its first period at the burst's RMS (#44).
+    /// last excite: its first period at the burst's RMS.
     level: f32 = PLUCK_LEVEL,
 
     pub fn init(sample_rate: f32) Self {
@@ -673,7 +673,7 @@ pub const PhysicalEngine = union(enum) {
         }
     }
 
-    /// The make-up of the string's output (#44): the last burst's for the
+    /// The make-up of the string's output: the last burst's for the
     /// plucked string, PLUCK_LEVEL for the others.
     pub fn level(self: *const PhysicalEngine) f32 {
         return switch (self.*) {
@@ -1241,7 +1241,7 @@ test "physical: the pluck's first period at the RMS of a saw (the engine's pluck
         }
         const rms = @sqrt(p / @as(f64, @floatFromInt(period)));
         const db = 20.0 * std.math.log10(rms * @sqrt(3.0));
-        std.debug.print("\n[#44] physical at {d:.0} Hz, color {d:.2}: first period {d:.2} dB against a saw's RMS, make-up {d:.4}\n", .{ hz, color, db, ks.level });
+        std.debug.print("\n[physical] at {d:.0} Hz, color {d:.2}: first period {d:.2} dB against a saw's RMS, make-up {d:.4}\n", .{ hz, color, db, ks.level });
         try std.testing.expect(@abs(db) < 1.0);
     };
 }

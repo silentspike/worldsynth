@@ -39,7 +39,7 @@ pub fn render_physical_block(
     engine.set_frequency(if (pitch) |p| frequency_hz * p[@min(PITCH_STEP / 2, p.len - 1)] else frequency_hz);
     engine.set_damping(0.9975);
     if (note_started) excite_physical_engine(engine, physical_engine_mod.PLUCK_AMPLITUDE, color);
-    // At the saw's loudness (#44): the make-up of the burst it was plucked
+    // At the saw's loudness: the make-up of the burst it was plucked
     // with (PLUCK_LEVEL for a white one).
     const level = engine.level();
     defer for (out) |*v| {
