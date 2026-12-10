@@ -235,6 +235,52 @@ pub inline fn process_sample_morph(input: f32, z1: *f64, z2: *f64, given: SvfCoe
     return @floatCast(raw_output * comp);
 }
 
+/// The first hundredth of the morph and of the drive: over it the filter goes
+/// from what it is without them (its mode, linear) to what it is with them.
+pub const START: f32 = 0.01;
+
+/// Below this the morph or the drive is at rest (a smoother on its way to
+/// nothing comes by here; of what they change, 140 dB down).
+pub const START_REST: f32 = 1e-9;
+
+/// One sample while the morph or the drive is in its first hundredth. The
+/// morph plays the low pass at its start, whatever the mode, and the drive a
+/// tanh: taken at once where they began, the first move of the knob was a
+/// step, with the high pass from the one filter to the other. The ways start
+/// from the same state, and what they leave there is blended as their sound
+/// is, so the filter stays one filter.
+pub inline fn process_sample_start(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs, mode: Mode, drive_amt: f32, morph: f32) f32 {
+    var at = [2]f64{ z1.*, z2.* };
+    var out = process_sample(input, &at[0], &at[1], given, mode);
+    if (drive_amt > START_REST) {
+        const by = @min(1.0, drive_amt / START);
+        var to = [2]f64{ z1.*, z2.* };
+        // Never below START: there process_sample_driven is the linear filter.
+        const driven = process_sample_driven(input, &to[0], &to[1], given, mode, @max(drive_amt, START * 1.0001));
+        out += (driven - out) * by;
+        for (&at, to) |*a, b| a.* += (b - a.*) * by;
+    }
+    if (morph > START_REST) {
+        const by = @min(1.0, morph / START);
+        var to = [2]f64{ z1.*, z2.* };
+        const morphed = process_sample_morph(input, &to[0], &to[1], given, morph);
+        out += (morphed - out) * by;
+        for (&at, to) |*a, b| a.* += (b - a.*) * by;
+    }
+    z1.* = at[0];
+    z2.* = at[1];
+    return out;
+}
+
+/// One sample of the filter with its drive and its morph where they stand.
+/// The morph has the say over the mode, and no tanh in its loop.
+pub inline fn process_sample_at(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs, mode: Mode, drive_amt: f32, morph: f32) f32 {
+    if (morph <= START_REST and drive_amt <= START_REST) return process_sample(input, z1, z2, given, mode);
+    if (morph > START) return process_sample_morph(input, z1, z2, given, morph);
+    if (morph <= START_REST and drive_amt > START) return process_sample_driven(input, z1, z2, given, mode, drive_amt);
+    return process_sample_start(input, z1, z2, given, mode, drive_amt, morph);
+}
+
 /// Process a block of 128 samples through the SVF.
 pub fn process_block(
     in: *const [BLOCK_SIZE]f32,
@@ -465,6 +511,42 @@ test "driven SVF: drive=1.0 produces finite output" {
         try std.testing.expect(@abs(output) < 20.0);
         phase += 440.0 / 44100.0;
         if (phase >= 1.0) phase -= 1.0;
+    }
+}
+
+test "svf: the morph and the drive start without a step, in every mode" {
+    // The knob a hair to either side of where a way of its own takes over:
+    // the same sound, sample for sample. At once, the morph's first
+    // hundredth was the whole way from the high pass to the low pass. 90 dB
+    // is what two ways of one calculation are held to.
+    const rate = 48_000.0;
+    const coeffs = make_coeffs(800.0, 0.3, rate);
+    const Knobs = struct { drive: f32 = 0.0, morph: f32 = 0.0 };
+    const pairs = [_][2]Knobs{
+        .{ .{}, .{ .morph = START_REST * 2.0 } },
+        .{ .{ .morph = START }, .{ .morph = START * 1.0001 } },
+        .{ .{}, .{ .drive = START_REST * 2.0 } },
+        .{ .{ .drive = START }, .{ .drive = START * 1.0001 } },
+        .{ .{ .drive = 0.5 }, .{ .drive = 0.5, .morph = START_REST * 2.0 } },
+        .{ .{ .drive = 0.5, .morph = START }, .{ .drive = 0.5, .morph = START * 1.0001 } },
+    };
+    for (std.enums.values(Mode)) |mode| {
+        for (pairs, 0..) |pair, which| {
+            var state = [2][2]f64{ .{ 0.0, 0.0 }, .{ 0.0, 0.0 } };
+            var apart: f64 = 0.0;
+            var loudest: f64 = 0.0;
+            for (0..4800) |i| {
+                const x: f32 = @floatCast(@sin(2.0 * std.math.pi * 261.6 * @as(f64, @floatFromInt(i)) / rate));
+                var out: [2]f32 = undefined;
+                for (&out, &state, pair) |*o, *z, knobs| o.* = process_sample_at(x, &z[0], &z[1], coeffs, mode, knobs.drive, knobs.morph);
+                apart = @max(apart, @abs(@as(f64, out[0]) - out[1]));
+                loudest = @max(loudest, @abs(@as(f64, out[0])));
+            }
+            const db = 20.0 * std.math.log10(apart / loudest + 1e-20);
+            if (db > -90.0) std.debug.print("  {s}, pair {d}: {d:.1} dB apart\n", .{ @tagName(mode), which, db });
+            try std.testing.expect(loudest > 0.01);
+            try std.testing.expect(db < -90.0);
+        }
     }
 }
 
