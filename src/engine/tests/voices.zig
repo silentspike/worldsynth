@@ -2171,7 +2171,7 @@ test "the modulator: what the host routes in comes to the vocoders block by bloc
 /// The `reset` command as the WebSocket sends it (all notes and all sound
 /// off on every channel, System Reset, every layer's defaults), or with
 /// `chance_only` what loading a named preset sends.
-fn reset_like_ws(eng: *Engine, chance_only: bool) void {
+pub fn reset_like_ws(eng: *Engine, chance_only: bool) void {
     if (chance_only) {
         eng.handle_midi_event(&[_]u8{ engine_zig.MIDI_SYSTEM_RESET, engine_zig.CHANCE_ONLY, 0 });
         return;
@@ -2671,4 +2671,23 @@ test "voices: what a note reads when it starts is there after a change at rest" 
     eng.set_param_rt(@intFromEnum(param.ParamID.sub_octave), 2.0);
     eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(f32, 8.0), eng.voice_manager.sub_divs[0]);
+}
+
+test "voices: what was set at rest in a layer that was off is there when the layer is switched on at rest" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    for (0..64) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+    const b = &eng.parts[1];
+    eng.set_param_rt_of(b, @intFromEnum(param.ParamID.osc1_uni_count), 7.0);
+    eng.set_param_rt_of(b, @intFromEnum(param.ParamID.osc1_phase_mode), 1.0);
+    eng.set_param_rt_of(b, @intFromEnum(param.ParamID.lfo_rate), 7.5);
+    eng.process(&out_l, &out_r, BLOCK_SIZE);
+    eng.set_param_rt_of(b, @intFromEnum(param.ParamID.layer_on), 1.0);
+    eng.process(&out_l, &out_r, BLOCK_SIZE);
+    try std.testing.expect(eng.last_block_idle);
+    try std.testing.expectEqual(@as(usize, 7), eng.voice_manager.uni_count[1][0]);
+    try std.testing.expectEqual(@as(u2, 1), eng.voice_manager.phase_modes[1][0]);
+    try std.testing.expectEqual(@as(f32, 7.5), b.lfo_pool.lfos[0].rate);
 }

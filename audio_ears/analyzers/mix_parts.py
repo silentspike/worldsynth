@@ -4,20 +4,22 @@ What a part has to be is computed, not recorded: the level of one voice, the
 velocity, the master, the mixer's law (engine.zig, mixer_gain) and the Fourier
 series of its wave (src/dsp/mip_tables.zig, amplitude).
 
-Parts of one pitch share their partials. They start at the same phase (the
-oscillators' phase mode "fixed"), so for a phase p of the mix every partial is
-a real sum of the parts: p is searched, the levels follow from least squares.
-A square and a triangle have odd partials only, 1/m and 1/m^2, a saw has all.
+Parts of one pitch share their partials. In the phase mode "fixed" each
+oscillator leaves at a phase of its own, the same at every strike of a key
+(voice_manager.zig, fixed_phase_for): how far apart the parts stand is known,
+and one time is common to all of them. That time is searched, the levels
+follow from least squares. A square and a triangle have odd partials only, 1/m
+and 1/m^2, a saw has all.
 
-One thing a held note cannot tell. A saw and a square of the same level and
-phase ARE a saw half a period later, sample for sample:
+Parts that leave at the SAME phase would leave one thing open in a held note.
+A saw and a square of the same level and phase ARE a saw half a period later,
+sample for sample:
 
     a saw(p) + b square(p) + c triangle(p)
   = a saw(q) + (a - b) square(q) - c triangle(q),   q = p + 1/2
 
-A triangle in the mix settles it (no part is upside down); a saw and a square
-alone stay two readings. Only the start of the note does: the oscillators
-leave at phase 0. A take that does not hold it gets the worse reading.
+Then the start of the note settles it; a take that does not hold it gets the
+worse reading.
 
 Over a loop, its response is taken from the lone saw recorded over it against
 the engine's own, partial by partial.
@@ -46,6 +48,13 @@ def series(wave: str, m: int) -> float:
     if wave == "triangle":
         return (1.0 if (m // 2) % 2 == 0 else -1.0) * 8.0 / (np.pi * m) ** 2 if odd else 0.0
     return 1.0 if m == 1 else 0.0
+
+
+def start_phase(note: int, oscillator: int) -> float:
+    """Where oscillator 1, 2 or 3 leaves at each strike of this key in the phase mode "fixed", in periods."""
+    x = (note * 0x9E3779B9 + {1: 0x12345678, 2: 0x87654321, 3: 0xA5A5A5A5}[oscillator]) & 0xFFFFFFFF
+    x = ((x ^ (x >> 16)) * 0x85EBCA6B) & 0xFFFFFFFF
+    return ((x ^ (x >> 13)) >> 8) / 0xFFFFFF
 
 
 def mixer_gain(levels: list[float]) -> float:
@@ -84,33 +93,34 @@ class _Take:
         return np.linalg.solve(g, found) * np.exp(-2j * np.pi * np.array(freqs) * self.from_s)
 
 
-def _fit(lines: np.ndarray, waves: list[str], phase: float) -> tuple[float, np.ndarray]:
-    """(what is left of the lines' power, the level of each wave) with the mix at `phase`."""
+def _fit(lines: np.ndarray, parts: list[dict], phase: float) -> tuple[float, np.ndarray]:
+    """(what is left of the lines' power, the level of each part) with the mix `phase` periods on from its start."""
     m = np.arange(1, len(lines) + 1)
     turned = lines * 1j * np.exp(-2j * np.pi * m * phase)
-    s = np.array([[series(w, k) for w in waves] for k in m])
-    levels, *_ = np.linalg.lstsq(s, turned.real, rcond=None)
-    return float(np.sum((turned.real - s @ levels) ** 2) + np.sum(turned.imag ** 2)), levels
+    s = np.array([[series(p["wave"], k) * np.exp(2j * np.pi * k * p["start"]) for p in parts] for k in m])
+    s, turned = np.vstack([s.real, s.imag]), np.concatenate([turned.real, turned.imag])
+    levels, *_ = np.linalg.lstsq(s, turned, rcond=None)
+    return float(np.sum((turned - s @ levels) ** 2)), levels
 
 
-def _readings(lines: np.ndarray, waves: list[str]) -> list[tuple[float, np.ndarray]]:
+def _readings(lines: np.ndarray, parts: list[dict]) -> list[tuple[float, np.ndarray]]:
     """The phases (with their levels) that explain the lines: one, or two half a period apart."""
     def best(around: float, width: float) -> float:
         for _ in range(4):
             at = around + np.linspace(-width, width, 257)
-            around = float(at[np.argmin([_fit(lines, waves, p)[0] for p in at])])
+            around = float(at[np.argmin([_fit(lines, parts, p)[0] for p in at])])
             width /= 64.0
         return around
     first = best(0.5, 0.5)
     power = float(np.sum(np.abs(lines) ** 2))
-    found = [(p, *_fit(lines, waves, p)) for p in (first, best(first + 0.5, 1.0 / 256.0))]
+    found = [(p, *_fit(lines, parts, p)) for p in (first, best(first + 0.5, 1.0 / 256.0))]
     least = found[0][1]
     return [(p % 1.0, levels) for p, left, levels in found if left <= max(4.0 * least, 1e-4 * power)]
 
 
 def read(signal: np.ndarray, sr: int, hz: float, parts: list[dict], gain: float,
          loop: tuple[np.ndarray, np.ndarray] | None = None) -> dict:
-    """`parts`: name, wave, ratio (to `hz`), level (0 to 1). `gain`: of velocity and master together.
+    """`parts`: name, wave, ratio (to `hz`), level (0 to 1), start (the phase it leaves at, in periods). `gain`: of velocity and master together.
     `loop`: the lone saw at `hz` as the loop returns it, and as the engine made it."""
     take = _Take(signal, sr)
     if take.silent or len(take.x) < sr // 2:
@@ -137,13 +147,13 @@ def read(signal: np.ndarray, sr: int, hz: float, parts: list[dict], gain: float,
     open_question = False
     for ratio, group in pitches.items():
         mine = np.array([c for c, (r, _) in zip(lines, places) if r == ratio])
-        waves = [p["wave"] for p in group]
-        if waves == ["sine"]:
-            ways = [(float((np.angle(mine[0]) / (2 * np.pi) + 0.25) % 1.0), np.array([abs(mine[0])]))]
+        if [p["wave"] for p in group] == ["sine"]:
+            at = np.angle(mine[0]) / (2 * np.pi) + 0.25 - group[0]["start"]
+            ways = [(float(at % 1.0), np.array([abs(mine[0])]))]
         else:
-            ways = _readings(mine, waves)
+            ways = _readings(mine, group)
             if take.has_start:
-                # The oscillators leave at phase 0: the reading nearest to it.
+                # The take begins with the note: the reading nearest to its start.
                 ways = sorted(ways, key=lambda w: min(w[0], 1.0 - w[0]))[:1]
             else:
                 upright = [w for w in ways if all(a > -0.5 * wanted * p["level"] for a, p in zip(w[1], group))]
@@ -166,7 +176,7 @@ def read(signal: np.ndarray, sr: int, hz: float, parts: list[dict], gain: float,
         f = hz * part["ratio"]
         for m in range(1, int(0.42 * sr / f) + 1):
             if s := series(part["wave"], m):
-                computed += wanted * part["level"] * s * np.sin(2 * np.pi * m * (f * t + phase))
+                computed += wanted * part["level"] * s * np.sin(2 * np.pi * m * (f * t + phase + part["start"]))
     f = np.fft.rfftfreq(len(t), 1.0 / sr)
     w = np.blackman(len(t))
     have, want = np.abs(np.fft.rfft(take.x * w)) ** 2, np.abs(np.fft.rfft(computed * w)) ** 2

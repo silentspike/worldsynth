@@ -2,6 +2,7 @@
 import numpy as np
 import pytest
 
+from audio_ears.analyzers import mix_parts
 from audio_ears.analyzers.mix_parts import VOICE_PEAK, mixer_gain, series
 from audio_ears.suites.osc_analyzers import analyze_osc_recording
 from audio_ears.suites.osc_test_registry import RECORDINGS
@@ -14,7 +15,7 @@ PARTS = [(name, part["name"]) for name in MIXES for part in _build_context(name)
 
 
 def mix(name, gains=None, lead_s=0.1, skip_s=0.0):
-    """The take `name`: all oscillators leave at phase 0 after `lead_s`; `gains` by part. `skip_s`: cut off its start."""
+    """The take `name`: each oscillator leaves at its own phase after `lead_s`; `gains` by part. `skip_s`: cut off its start."""
     ctx = _build_context(name)
     t = np.arange(int(1.4 * SR) + int(skip_s * SR)) / SR
     x = np.zeros(t.size)
@@ -22,7 +23,7 @@ def mix(name, gains=None, lead_s=0.1, skip_s=0.0):
     for part in ctx["mix"]:
         f = ctx["mix_hz"] * part["ratio"]
         for m in range(1, int(20000 / f) + 1):
-            x += size * part["level"] * (gains or {}).get(part["name"], 1.0) * series(part["wave"], m) * np.sin(2 * np.pi * m * f * t)
+            x += size * part["level"] * (gains or {}).get(part["name"], 1.0) * series(part["wave"], m) * np.sin(2 * np.pi * m * (f * t + part["start"]))
     x *= np.clip(t / 0.005, 0.0, 1.0)
     return np.concatenate([np.zeros(int(lead_s * SR)), x[int(skip_s * SR):]])
 
@@ -61,13 +62,26 @@ def test_a_part_2_db_off_fails_and_0_7_db_costs_the_full_score(name, part):
     assert softer["score"] == (3 if (name, part) == ("osc_mix_2osc", "osc2") else 9), softer["detail"]
 
 
-def test_without_the_start_of_the_note_only_a_saw_and_a_square_alone_stay_open():
+def test_a_take_without_the_start_of_the_note_is_read_as_well():
     for name in MIXES:
         result = judged(name, mix(name, lead_s=0.0, skip_s=0.3137))
-        if name == "osc_mix_2osc":
-            assert result["two_readings"] and result["score"] == 3, result["detail"]
-        else:
-            assert not result["two_readings"] and result["score"] == 10, result["detail"]
+        assert not result["two_readings"] and result["score"] == 10, result["detail"]
+
+
+def test_a_saw_and_a_square_that_leave_at_one_phase_stay_open_without_the_start_of_the_note(monkeypatch):
+    monkeypatch.setattr(mix_parts, "start_phase", lambda note, oscillator: 0.0)
+    assert judged("osc_mix_2osc", mix("osc_mix_2osc"))["score"] == 10
+    result = judged("osc_mix_2osc", mix("osc_mix_2osc", lead_s=0.0, skip_s=0.3137))
+    assert result["two_readings"] and result["score"] == 3, result["detail"]
+
+
+def test_the_oscillators_leave_where_the_engine_lets_them():
+    # Seen in a take of the engine: the square 0.0329 periods behind the saw at C4.
+    assert mix_parts.start_phase(60, 2) - mix_parts.start_phase(60, 1) == pytest.approx(-0.0329, abs=1e-4)
+    # An oscillator somewhere else is not taken for one of another level that stands right.
+    ctx = _build_context("osc_mix_2osc")
+    ctx["mix"][1]["start"] += 0.1
+    assert analyze_osc_recording("osc_mix_2osc", mix("osc_mix_2osc"), SR, GROUP, **ctx)["score"] == 3
 
 
 def test_over_a_loop_its_response_is_taken_out():
