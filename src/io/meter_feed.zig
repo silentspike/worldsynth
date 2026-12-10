@@ -9,6 +9,7 @@
 //! spectrum of the last 1024.
 const std = @import("std");
 const ctl_socket = @import("ctl_socket.zig");
+const stereo_meter = @import("stereo_meter.zig");
 
 pub const RING: usize = 8192; // a power of two, more than one interval at 192 kHz in blocks
 const MASK: usize = RING - 1;
@@ -105,6 +106,10 @@ pub const MeterFeed = struct {
     xrun_count: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     true_peak: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     clip_count: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// [meter thread] The stereo image of the last intervals, see stereo_meter.zig, and its two figures.
+    image: stereo_meter.Image = .{},
+    stereo_correlation: std.atomic.Value(i32) = std.atomic.Value(i32).init(stereo_meter.SILENT),
+    stereo_width: std.atomic.Value(i32) = std.atomic.Value(i32).init(stereo_meter.SILENT),
 
     waveform: [512]f32 = [_]f32{0.0} ** 512,
     fft: [512]f32 = [_]f32{0.0} ** 512,
@@ -139,9 +144,11 @@ pub const MeterFeed = struct {
         var peak_r: f32 = 0.0;
         var sq_l: f64 = 0.0;
         var sq_r: f64 = 0.0;
+        var interval: stereo_meter.Accum = .{};
         while (self.read_pos != head) : (self.read_pos +%= 1) {
             const l = self.ring_l[self.read_pos & MASK];
             const r = self.ring_r[self.read_pos & MASK];
+            interval.add(l, r);
             peak_l = @max(peak_l, @abs(l));
             peak_r = @max(peak_r, @abs(r));
             sq_l += @as(f64, l) * l;
@@ -155,6 +162,7 @@ pub const MeterFeed = struct {
         self.level_l.store(scaled(lvl_l), .release);
         self.level_r.store(scaled(lvl_r), .release);
         self.rms.store(scaled(0.5 * (lvl_l + lvl_r)), .release);
+        self.image.publish(interval, &self.stereo_correlation, &self.stereo_width);
         const top = @max(peak_l, peak_r);
         if (top > @as(f32, @floatFromInt(self.true_peak.load(.monotonic))) / 10000.0) self.true_peak.store(scaled(top), .release);
         if (top >= 1.0) _ = self.clip_count.fetchAdd(1, .monotonic);
@@ -181,6 +189,8 @@ pub const MeterFeed = struct {
             .xrun_count = &self.xrun_count,
             .true_peak = &self.true_peak,
             .clip_count = &self.clip_count,
+            .stereo_correlation = &self.stereo_correlation,
+            .stereo_width = &self.stereo_width,
         };
     }
 };
@@ -238,4 +248,23 @@ test "a block's frames and the longest block reach the window's server (#524)" {
     try std.testing.expectEqual(@as(u32, 128), feed.frames.load(.acquire));
     try std.testing.expectEqual(@as(u64, 90_000), feed.max_ns.load(.monotonic));
     try std.testing.expectEqual(@as(u64, 30_000), feed.cb_last_ns.load(.acquire));
+}
+
+test "the meter thread measures the stereo image of what the plugin played" {
+    var feed: MeterFeed = .{};
+    var left = [_]f32{0.0} ** 128;
+    var right = [_]f32{0.0} ** 128;
+    for (&left, &right, 0..) |*l, *r, i| {
+        const ph = 2.0 * std.math.pi * @as(f32, @floatFromInt(i)) / 32.0;
+        l.* = 0.5 * @sin(ph);
+        r.* = -0.5 * @sin(ph);
+    }
+    feed.push(&left, &right, 1000, 1);
+    feed.publish();
+    const src = feed.source();
+    try std.testing.expectApproxEqAbs(@as(f32, -1.0), stereo_meter.unscaled(src.stereo_correlation.?.load(.acquire)), 1e-3);
+    try std.testing.expectEqual(stereo_meter.WIDTH_LIMIT_DB, stereo_meter.unscaled(src.stereo_width.?.load(.acquire)));
+    // Nothing new: the next interval is silent.
+    feed.publish();
+    try std.testing.expect(std.math.isNan(stereo_meter.unscaled(src.stereo_correlation.?.load(.acquire))));
 }

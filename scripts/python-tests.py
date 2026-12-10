@@ -32,6 +32,7 @@ BY_HAND = {
     "test_ui_engine_state.py": "needs the running UI and the engine",
     "test_ui_keyboard_expression.py": "needs the running UI and the engine",
     "test_ui_sample.py": "needs the running UI and the engine",
+    "test_ui_stereo_meter.py": "needs the running UI and the engine",
     "test_ui_mod_shapes.py": "needs the running UI and the engine",
     "test_ui_eq_parametric.py": "needs the running UI and the engine",
     "test_ui_knob_steps.py": "needs the running UI and the engine",
