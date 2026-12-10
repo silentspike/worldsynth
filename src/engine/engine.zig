@@ -5,6 +5,7 @@ const vm = @import("../dsp/voice_manager.zig");
 const param = @import("param.zig");
 const scenes = @import("scenes.zig");
 const fx_motion = @import("fx_motion.zig");
+const dc_block = @import("../dsp/utilities/dc_block.zig");
 const oscillator = @import("../dsp/oscillator.zig");
 const warp = @import("../dsp/warp.zig");
 const warp_edges = @import("../dsp/warp_edges.zig");
@@ -823,15 +824,16 @@ const GAIN_UP_S: f32 = 0.005;
 /// own glides, for all its controls: dsp/effects/distortion.zig.)
 const MixGlide = struct {
     target: f32 = 0.0,
-    smooth: glide_mod.TwoPole(f32) = .{},
-    now: f32 = 0.0,
-    step: f32 = 0.0,
+    /// The two lowpasses and the straight line between their steps:
+    /// glide.Line, as the distortion's controls (it stood written
+    /// out here a second time).
+    line: glide_mod.Line(f32, MIX_CONTROL_PERIOD) = .{},
     countdown: u32 = 0,
 
     /// Be at `value` at once: nothing sounds that could step.
     fn put(self: *MixGlide, value: f32) void {
-        self.* = .{ .target = value, .now = value };
-        self.smooth.put(value);
+        self.* = .{ .target = value };
+        self.line.put(value);
     }
 
     /// True while the effect is in the signal or on its way in or out.
@@ -841,22 +843,23 @@ const MixGlide = struct {
 
     /// True while it is anywhere but resting at `value`.
     fn active_off(self: *const MixGlide, value: f32) bool {
-        return self.target != value or self.now != value or !self.smooth.is_at(value);
+        return self.target != value or !self.line.is_at(value);
     }
 
     /// The mix for the next sample. `alpha` is the share of the way each
     /// lowpass goes in one control step.
     inline fn next(self: *MixGlide, alpha: f32) f32 {
         if (self.countdown == 0) {
-            const goal = self.smooth.step(self.target, alpha);
-            // Arrived: on the value itself, so that zero is zero.
-            if (self.smooth.is_at(self.target) and @abs(self.target - self.now) <= glide_mod.ARRIVED) self.now = self.target;
-            self.step = (goal - self.now) / @as(f32, MIX_CONTROL_PERIOD);
+            self.line.aim(self.target, alpha);
             self.countdown = MIX_CONTROL_PERIOD;
         }
         self.countdown -= 1;
-        self.now += self.step;
-        return self.now;
+        return self.line.advance();
+    }
+
+    /// Where the mix is now.
+    pub fn now(self: *const MixGlide) f32 {
+        return self.line.now;
     }
 };
 
@@ -1150,7 +1153,7 @@ pub const Part = struct {
     /// The output has been all the way round `live_source` since the last reset.
     live_wrapped: bool = false,
     /// The level and the place of the layer (layer_level, master_pan).
-    level_glide: MixGlide = .{ .target = 1.0, .now = 1.0, .smooth = .{ .first = 1.0, .now = 1.0 } },
+    level_glide: MixGlide = .{ .target = 1.0, .line = .{ .now = 1.0, .goal = .{ .first = 1.0, .now = 1.0 } } },
     balance_l: f32 = 1.0,
     balance_r: f32 = 1.0,
     /// The parameters as the audio thread sees them: the published state
@@ -1516,7 +1519,7 @@ pub const Engine = struct {
     scope_voice: usize = NO_SCOPE_VOICE,
     /// The gain on every bus (the master volume) on its way, and how fast
     /// it goes down and up.
-    gain_glide: MixGlide = .{ .target = 1.0, .now = 1.0, .smooth = .{ .first = 1.0, .now = 1.0 } },
+    gain_glide: MixGlide = .{ .target = 1.0, .line = .{ .now = 1.0, .goal = .{ .first = 1.0, .now = 1.0 } } },
     gain_down_alpha: f32 = 1.0,
     gain_up_alpha: f32 = 1.0,
     mix_alpha: f32 = 1.0,
@@ -2300,15 +2303,13 @@ pub const Engine = struct {
                 al.before_left = if (four) oversampling.UP_LATENCY_4X else oversampling.UP_LATENCY_2X;
             }
             self.oversample_warp(os, four, al, dry[t..][0..n], wet[0..n], use_ramp);
-            const dc_r = 1.0 - (2.0 * std.math.pi * 5.0 / self.sample_rate);
+            const dc_r = dc_block.keep_for(5.0, self.sample_rate);
             for (0..n) |i| {
                 // What the warp makes of oscillator 1, d samples ago as the mix.
                 var delta = wet[i] - dry[t + i - d];
                 // The guard of the block the sample comes from.
                 if (if (i < d) al.dc_guard else guard_now) {
-                    const hp = delta - al.dc_x + dc_r * al.dc_y;
-                    al.dc_x = delta;
-                    al.dc_y = hp;
+                    const hp = dc_block.step(f32, delta, &al.dc_x, &al.dc_y, dc_r);
                     delta = hp;
                 }
                 self.voice_buf[i] += delta * g_l;
@@ -5234,7 +5235,7 @@ pub const Engine = struct {
                     var osc1_warp_slots = cold.warp_slots[si][0];
                     var osc2_warp_slots = cold.warp_slots[si][1];
                     var osc3_warp_slots = cold.warp_slots[si][2];
-                    const rm_dc_r = 1.0 - (2.0 * std.math.pi * 5.0 / self.sample_rate);
+                    const rm_dc_r = dc_block.keep_for(5.0, self.sample_rate);
                     const mix_dc_guard = any_wave_warp or any_pwm_warp or
                         osc2_ring or osc3_ring or
                         xmod2_mode == .rm or xmod2_mode == .am or
@@ -5457,6 +5458,17 @@ pub const Engine = struct {
                         block_engines.render_formant_engine_block(&self.formant_engine_pool[voice_idx][2], osc3_phase_inc * self.sample_rate, if (pitch_moving) pitch_ramp[0..frames] else null, &formant_engine_buf3);
                     }
 
+                    // The DC blockers' state lives in registers for the block, written
+                    // back after it: read through cold.*[si], every sample has to load
+                    // and store it, as the loop's other stores could alias it.
+                    var xmod_dc_x2 = cold.xmod_dc_x2[si];
+                    var xmod_dc_y2 = cold.xmod_dc_y2[si];
+                    var xmod_dc_x3 = cold.xmod_dc_x3[si];
+                    var xmod_dc_y3 = cold.xmod_dc_y3[si];
+                    var mix_dc_x_l = cold.mix_dc_x_l[si];
+                    var mix_dc_y_l = cold.mix_dc_y_l[si];
+                    var mix_dc_x_r = cold.mix_dc_x_r[si];
+                    var mix_dc_y_r = cold.mix_dc_y_r[si];
                     // The loop twice: with the scopes' stores for the voice
                     // they take, and without for all others. Present but never
                     // run, the stores still cost the loop 2 % (#540).
@@ -6072,9 +6084,7 @@ pub const Engine = struct {
                                 var osc2_r: f32 = 0.0;
                                 var s2_sig = if (osc2_ring) mod1 * s2 else s2;
                                 if (osc2_ring or xmod2_mode == .rm or xmod2_mode == .am) {
-                                    const hp2 = s2_sig - cold.xmod_dc_x2[si] + rm_dc_r * cold.xmod_dc_y2[si];
-                                    cold.xmod_dc_x2[si] = s2_sig;
-                                    cold.xmod_dc_y2[si] = hp2;
+                                    const hp2 = dc_block.step(f32, s2_sig, &xmod_dc_x2, &xmod_dc_y2, rm_dc_r);
                                     s2_sig = hp2;
                                 }
                                 if (uni2_n > 1 and osc2_level > 0.001) {
@@ -6091,9 +6101,7 @@ pub const Engine = struct {
                                 var osc3_r: f32 = 0.0;
                                 var s3_sig = if (osc3_ring) mod1 * s3 else s3;
                                 if (osc3_ring or xmod3_mode == .rm or xmod3_mode == .am) {
-                                    const hp3 = s3_sig - cold.xmod_dc_x3[si] + rm_dc_r * cold.xmod_dc_y3[si];
-                                    cold.xmod_dc_x3[si] = s3_sig;
-                                    cold.xmod_dc_y3[si] = hp3;
+                                    const hp3 = dc_block.step(f32, s3_sig, &xmod_dc_x3, &xmod_dc_y3, rm_dc_r);
                                     s3_sig = hp3;
                                 }
                                 if (uni3_n > 1 and osc3_level > 0.001) {
@@ -6107,12 +6115,8 @@ pub const Engine = struct {
                                 var mix_l = osc1_l + osc2_l + osc3_l;
                                 var mix_r = osc1_r + osc2_r + osc3_r;
                                 if (mix_dc_guard) {
-                                    const hp_l = mix_l - cold.mix_dc_x_l[si] + rm_dc_r * cold.mix_dc_y_l[si];
-                                    const hp_r = mix_r - cold.mix_dc_x_r[si] + rm_dc_r * cold.mix_dc_y_r[si];
-                                    cold.mix_dc_x_l[si] = mix_l;
-                                    cold.mix_dc_y_l[si] = hp_l;
-                                    cold.mix_dc_x_r[si] = mix_r;
-                                    cold.mix_dc_y_r[si] = hp_r;
+                                    const hp_l = dc_block.step(f32, mix_l, &mix_dc_x_l, &mix_dc_y_l, rm_dc_r);
+                                    const hp_r = dc_block.step(f32, mix_r, &mix_dc_x_r, &mix_dc_y_r, rm_dc_r);
                                     mix_l = hp_l;
                                     mix_r = hp_r;
                                 }
@@ -6123,24 +6127,18 @@ pub const Engine = struct {
                                 var mixed = s1 * osc1_level;
                                 var s2_sig = if (osc2_ring) mod1 * s2 else s2;
                                 if (osc2_ring or xmod2_mode == .rm or xmod2_mode == .am) {
-                                    const hp2 = s2_sig - cold.xmod_dc_x2[si] + rm_dc_r * cold.xmod_dc_y2[si];
-                                    cold.xmod_dc_x2[si] = s2_sig;
-                                    cold.xmod_dc_y2[si] = hp2;
+                                    const hp2 = dc_block.step(f32, s2_sig, &xmod_dc_x2, &xmod_dc_y2, rm_dc_r);
                                     s2_sig = hp2;
                                 }
                                 mixed += s2_sig * osc2_level;
                                 var s3_sig = if (osc3_ring) mod1 * s3 else s3;
                                 if (osc3_ring or xmod3_mode == .rm or xmod3_mode == .am) {
-                                    const hp3 = s3_sig - cold.xmod_dc_x3[si] + rm_dc_r * cold.xmod_dc_y3[si];
-                                    cold.xmod_dc_x3[si] = s3_sig;
-                                    cold.xmod_dc_y3[si] = hp3;
+                                    const hp3 = dc_block.step(f32, s3_sig, &xmod_dc_x3, &xmod_dc_y3, rm_dc_r);
                                     s3_sig = hp3;
                                 }
                                 mixed += s3_sig * osc3_level;
                                 if (mix_dc_guard) {
-                                    const hp_m = mixed - cold.mix_dc_x_l[si] + rm_dc_r * cold.mix_dc_y_l[si];
-                                    cold.mix_dc_x_l[si] = mixed;
-                                    cold.mix_dc_y_l[si] = hp_m;
+                                    const hp_m = dc_block.step(f32, mixed, &mix_dc_x_l, &mix_dc_y_l, rm_dc_r);
                                     mixed = hp_m;
                                 }
                                 self.voice_buf[i] = mixed;
@@ -6150,6 +6148,14 @@ pub const Engine = struct {
                             cold.prev_osc1_out[si] = mod1;
                         }
                     };
+                    cold.xmod_dc_x2[si] = xmod_dc_x2;
+                    cold.xmod_dc_y2[si] = xmod_dc_y2;
+                    cold.xmod_dc_x3[si] = xmod_dc_x3;
+                    cold.xmod_dc_y3[si] = xmod_dc_y3;
+                    cold.mix_dc_x_l[si] = mix_dc_x_l;
+                    cold.mix_dc_y_l[si] = mix_dc_y_l;
+                    cold.mix_dc_x_r[si] = mix_dc_x_r;
+                    cold.mix_dc_y_r[si] = mix_dc_y_r;
                     if (fast1) sides1.store(&cold.uni_phases1[si]);
                     if (fast2) sides2.store(&cold.uni_phases2[si]);
                     if (fast3) sides3.store(&cold.uni_phases3[si]);
@@ -6825,7 +6831,7 @@ pub const Engine = struct {
         // own gets it where it joins that output.
         self.gain_glide.target = if (master_vol == master_vol) std.math.clamp(master_vol, 0.0, MASTER_VOLUME_MAX) else 1.0;
         if (self.quiet_before) self.gain_glide.put(self.gain_glide.target);
-        const gain_alpha = if (self.gain_glide.target < self.gain_glide.now) self.gain_down_alpha else self.gain_up_alpha;
+        const gain_alpha = if (self.gain_glide.target < self.gain_glide.now()) self.gain_down_alpha else self.gain_up_alpha;
         var gains: [BLOCK_SIZE]f32 = undefined;
         for (gains[0..frames]) |*g| g.* = self.gain_glide.next(gain_alpha);
 
@@ -7072,7 +7078,7 @@ pub const Engine = struct {
         part.level_glide.target = if (asked_level == asked_level) std.math.clamp(asked_level, 0.0, LAYER_LEVEL_MAX) else 1.0;
         if (part.quiet_before) part.level_glide.put(part.level_glide.target);
         if (part.level_glide.target != 1.0 or part.level_glide.active_off(1.0)) {
-            const alpha = if (part.level_glide.target < part.level_glide.now) self.gain_down_alpha else self.gain_up_alpha;
+            const alpha = if (part.level_glide.target < part.level_glide.now()) self.gain_down_alpha else self.gain_up_alpha;
             for (left, right) |*l, *r| {
                 const level = part.level_glide.next(alpha);
                 l.* *= level;

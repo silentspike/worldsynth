@@ -89,6 +89,7 @@ pub const dsp = struct {
         pub const dc_blocker = @import("dsp/utilities/dc_blocker.zig");
         pub const k_weighting = @import("dsp/utilities/k_weighting.zig");
         pub const glide = @import("dsp/utilities/glide.zig");
+        pub const dc_block = @import("dsp/utilities/dc_block.zig");
         pub const halfband = @import("dsp/utilities/halfband.zig");
         pub const spectrum = @import("dsp/utilities/spectrum.zig");
         pub const oversampling = @import("dsp/utilities/oversampling.zig");
@@ -2442,6 +2443,7 @@ test {
     _ = dsp.utilities.dc_blocker;
     _ = dsp.utilities.k_weighting;
     _ = dsp.utilities.glide;
+    _ = dsp.utilities.dc_block;
     _ = dsp.utilities.halfband;
     _ = dsp.utilities.spectrum;
     _ = dsp.utilities.oversampling;

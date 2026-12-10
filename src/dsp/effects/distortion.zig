@@ -1,4 +1,5 @@
 const std = @import("std");
+const dc_block = @import("../utilities/dc_block.zig");
 const fast_math = @import("../utilities/fast_math.zig");
 const halfband = @import("../utilities/halfband.zig");
 const glide_mod = @import("../utilities/glide.zig");
@@ -535,7 +536,7 @@ const SMOOTH_S: f64 = 0.004;
 
 /// A control on its way: its glide at the last control step and the
 /// straight line towards it.
-const Moving = glide_mod.Line(CONTROL_PERIOD);
+const Moving = glide_mod.Line(f64, CONTROL_PERIOD);
 
 pub const Distortion = struct {
     const Self = @This();
@@ -743,9 +744,7 @@ pub const Distortion = struct {
             const out = self.stage.process(mode, factor, x, self.gain.advance());
             // DC blocker: y = x - x_before + keep * y_before.
             if (self.dc_hz > DC_HZ) self.dc_hz = @max(DC_HZ, self.dc_hz * dc_fall);
-            const blocked = out.wet - self.dc_in + splat(1.0 - dc_turn * self.dc_hz) * self.dc_out;
-            self.dc_in = out.wet;
-            self.dc_out = blocked;
+            const blocked = dc_block.step(V2, out.wet, &self.dc_in, &self.dc_out, splat(1.0 - dc_turn * self.dc_hz));
             self.toned += splat(self.bright.advance()) * (blocked - self.toned);
             const wet_share = self.amount.advance() * self.shaper_in.advance();
             const mixed = out.dry + splat(wet_share) * (self.toned - out.dry);
@@ -789,9 +788,7 @@ pub const Distortion = struct {
             const out = DryWet{ .dry = was.dry + share * (will.dry - was.dry), .wet = was.wet + share * (will.wet - was.wet) };
             const x = V2{ l.*, r.* };
             if (self.dc_hz > DC_HZ) self.dc_hz = @max(DC_HZ, self.dc_hz * dc_fall);
-            const blocked = out.wet - self.dc_in + splat(1.0 - dc_turn * self.dc_hz) * self.dc_out;
-            self.dc_in = out.wet;
-            self.dc_out = blocked;
+            const blocked = dc_block.step(V2, out.wet, &self.dc_in, &self.dc_out, splat(1.0 - dc_turn * self.dc_hz));
             self.toned += splat(self.bright.advance()) * (blocked - self.toned);
             const wet_share = self.amount.advance() * self.shaper_in.advance();
             const mixed = out.dry + splat(wet_share) * (self.toned - out.dry);
