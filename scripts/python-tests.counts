@@ -60,6 +60,9 @@
    5 audio_ears/tests/test_tones.py
   11 audio_ears/tests/test_true_peak.py
   11 audio_ears/tests/test_ubuntu_sources.py
+   8 audio_ears/tests/test_ui_controls_table.py
+ 142 audio_ears/tests/test_ui_path_controls.py
+  10 audio_ears/tests/test_ui_path_matrix.py
    6 audio_ears/tests/test_ui_path_summary.py
  117 audio_ears/tests/test_unison_voices.py
    8 audio_ears/tests/test_vocoder_formant_suite.py
@@ -99,11 +102,11 @@
    1 test_spectrum_bins.py
    5 test_sub_osc_analyzer.py
    2 test_transient.py
-  15 test_transport.py
+  14 test_transport.py
    9 test_turned_without_step.py
-   6 test_ui_client_frames.py
+  14 test_ui_client_frames.py
    2 test_ui_ctl_port.py
-   6 test_ui_points.py
+   7 test_ui_points.py
    4 test_ui_wav_import.py
   34 test_ur22_align.py
    2 test_ur22_copier.py
