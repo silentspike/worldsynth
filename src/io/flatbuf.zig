@@ -7,7 +7,9 @@ const param = @import("../engine/param.zig");
 // deterministic field placement. Serialize = header + memcpy. Deserialize =
 // validate header + memcpy back. <10KB per preset.
 
-pub const SCHEMA_VERSION: u16 = 3;
+// 4 (WP-513): the voice's formant filter takes its vowel from the morph;
+// the layout is that of 3 (preset_migration.FORMANT_SCHEMA).
+pub const SCHEMA_VERSION: u16 = 4;
 pub const HEADER_MAGIC = [4]u8{ 'W', 'S', 'P', 'R' };
 pub const HEADER_SIZE: usize = 16; // magic(4) + version(2) + reserved(2) + payload_size(4) + crc32(4)
 

@@ -19,6 +19,7 @@ import { presetStore } from './stores/presets.svelte';
 import { tuningStore } from './stores/tuning.svelte';
 import { sampleFilesStore } from './stores/sample-files.svelte';
 import { undoStore } from './stores/undo.svelte';
+import { vocoderInputStore } from './stores/vocoder-input.svelte';
 import { midiMappingStore } from './stores/midi-mapping.svelte';
 import { inputPitchStore } from './stores/input-pitch.svelte';
 import { clockStore } from './stores/clock.svelte';
@@ -490,6 +491,12 @@ export class SynthBridge {
           tuningStore.receiveDone();
         } else if (msg.ok === false && typeof msg.error === 'string' && (msg.error.startsWith('tuning') || msg.error === 'no tuning here')) {
           tuningStore.receiveError(msg.error);
+        } else if (msg.type === 'audio_in_state') {
+          vocoderInputStore.receiveState(typeof msg.file === 'string' ? msg.file : null);
+        } else if (typeof msg.action === 'string' && msg.action.startsWith('audio_in_file') && msg.ok === true) {
+          vocoderInputStore.receiveDone(msg.action);
+        } else if (msg.ok === false && typeof msg.error === 'string' && msg.error.startsWith('audio_in_file')) {
+          vocoderInputStore.receiveError(msg.error);
         } else if (msg.type === 'sample_state' && Array.isArray(msg.files)) {
           sampleFilesStore.receiveState(msg.files);
         } else if (typeof msg.action === 'string' && msg.action.startsWith('sample_file') && msg.ok === true) {

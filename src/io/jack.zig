@@ -1,6 +1,7 @@
 const std = @import("std");
 const midi_clock = @import("midi_clock.zig");
 const midi_timing = @import("midi_timing.zig");
+const rt_stats = @import("rt_stats.zig");
 
 // ── JACK Audio + MIDI Client (WP-009, WP-010) ───────────────────────
 // Hand-written JACK C-Bindings fuer Audio-Output (Stereo) + MIDI-Input.
@@ -286,6 +287,7 @@ pub const JackAudioClient = struct {
     /// Only: read/write audio buffers, parse MIDI, call DSP functions.
     fn processCallback(nframes: JackNframes, arg: ?*anyopaque) callconv(.c) c_int {
         const self: *JackAudioClient = @ptrCast(@alignCast(arg orelse return 0));
+        const begun_ns = rt_stats.nowNs();
 
         // ── MIDI input ──────────────────────────────────────────
         if (self.midi_fn) |midi_handler| {
@@ -323,6 +325,9 @@ pub const JackAudioClient = struct {
                 out_r[i] = 0.0;
             }
         }
+        const rate = jack_get_sample_rate(self.client);
+        // The period's work in this callback, MIDI to output.
+        rt_stats.periodDone(rt_stats.nowNs() -| begun_ns, nframes, nframes, rate);
         return 0;
     }
 };

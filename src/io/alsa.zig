@@ -926,6 +926,12 @@ pub const AlsaClient = struct {
                 continue;
             }
 
+            // The period's work starts here, at the wake: what follows
+            // until the last write is the thread's work, the wait above is not.
+            const woke = rt_stats.nowNs();
+            var frames_done: u64 = 0;
+            defer if (frames_done > 0) rt_stats.periodDone(rt_stats.nowNs() -| woke, frames_done, self.period_size, self.sample_rate);
+
             // The status page just before and after the look at the pointer:
             // the stamp of the pointer avail_update saw (#543).
             const probe_start = midi_timing.nowNs();
@@ -990,6 +996,7 @@ pub const AlsaClient = struct {
                     self.handleXrun();
                     break; // re-enter outer loop (wait + avail_update)
                 }
+                frames_done += @intCast(ret);
                 avail -|= @intCast(ret);
             }
         }
