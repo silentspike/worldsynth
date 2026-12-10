@@ -117,8 +117,8 @@ shape the spectrum, not the level (32 equal partials would otherwise peak
 twenty times higher than a saw and clip at the output).
 The genes are saved with a preset; the window's breeder does not vary them.
 
-`$T genome PRESET` plays a held C3 through oscillator 1 of layer 1 alone (the
-filter, effects, warps, unison and matrix taken away) and sets its 32
+`$T genome PRESET` plays a held C3 with the genome of layer 1 alone (every
+other parameter at its default, the filter bypassed) and sets its 32
 partials against the genome's first key frame: a partial the genome holds
 above -40 dB within 0.5 dB, none it holds below -60 dB louder than -60 dB.
 The offline renderer builds the tables before the first block, so a take of
