@@ -792,7 +792,9 @@ test "filter offset: after a reset a driven note begins as the first one did, ho
         try std.testing.expect(blocks < 20);
         test_support.render_bus(eng, S.left[0..BLOCK_SIZE], S.right[0..BLOCK_SIZE]);
     }
-    try std.testing.expect(eng.parts[0].driven_offset.awake);
+    // Through a pointer: a debug build copies the whole layer to the stack otherwise.
+    const layer = &eng.parts[0];
+    try std.testing.expect(layer.driven_offset.awake);
     eng.handle_midi_event(&[_]u8{0xFF});
     eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
     test_support.render_bus(eng, &S.left, &S.right);
