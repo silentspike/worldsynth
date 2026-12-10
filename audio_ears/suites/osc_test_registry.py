@@ -215,12 +215,12 @@ for note, note_name in [(NOTE_C2, "C2"), (NOTE_C4, "C4")]:
              extra={"osc1_uni_count": 8, "osc1_uni_detune": 50,
                     "osc1_uni_spread": spread},
              desc=f"Supersaw {spread_name} bei {note_name} (8 Voices, Detune=50ct)",
-             scoring="Width >0.5=9, Mono-Loss >-3dB")
+             scoring="Jede Stimme einzeln gegen das Unison-Gesetz: höchstens 1 dB in Pegel und Seite, ein Zehntel des Abstands zur Nachbarstimme in der Tonhöhe (10 Punkte: 0,5 dB, ein Zwanzigstel)")
 
 _agg("O6-Supersaw", "quality",
      [f"osc_supersaw_{n}_{s}" for n in ["C2", "C4"] for s in ["wide", "narrow"]],
-     desc="Supersaw-Qualität: Breite, Mono-Kompatibilität, Fatness",
-     method="Stereo-Width + Mono-Summe + Pitch-Spread messen")
+     desc="Supersaw: jede der acht Stimmen an ihrem Platz in Pegel, Tonhöhe und Panorama",
+     method="unison_voices: Linien der Stimmen an den höchsten trennbaren Teiltönen, links und rechts; Breite und Mono-Verlust nur als Anzeige")
 
 # ── O7-ClickFree (6) ────────────────────────────────────────
 for wave_idx, wave_name in [(WAVE_SAW, "saw"), (WAVE_SQUARE, "sq")]:
@@ -341,12 +341,12 @@ _mix_configs = [
 for suffix, setup, extra, desc in _mix_configs:
     _reg(f"osc_mix_{suffix}", "O12-MultiOsc",
          setup, note=NOTE_C4, dur=1.5, extra=extra,
-         desc=desc, scoring="Band-Balance, Mix-Klarheit, kein Matsch")
+         desc=desc, scoring="Jeder Oszillator einzeln gegen Reihe und Mischgesetz: höchstens 1 dB daneben (10 Punkte: 0,5 dB)")
 
 _agg("O12-MultiOsc", "quality",
      [f"osc_mix_{s}" for s, _, _, _ in _mix_configs],
-     desc="Multi-OSC Mischqualität: Klarheit, Band-Balance, Sub-Integration",
-     method="measure_band_rms() Bass/Mid/Treble + Spectral Flatness")
+     desc="Multi-OSC Mischung: jeder Oszillator und der Sub mit dem Pegel des Mischgesetzes",
+     method="mix_parts: Teiltöne nach Betrag und Phase, jeder Teil und drei Bänder gegen den gerechneten Mix")
 
 # ── O13-Warp (12) ───────────────────────────────────────────
 _warp_modes = [
@@ -425,7 +425,7 @@ _agg("O13-Warp", "quality",
 _reg("osc_chord_4note", "O22-ChordPoly",
      dict(osc=WAVE_SAW), note=[60, 64, 67, 72], dur=2.0, est=5.0,
      desc="4-stimmiger Akkord (C-E-G-C) — Polyphonie-Health-Check",
-     scoring="Band-Balance, keine Dropouts, kein Matsch")
+     scoring="jede Note einzeln gelesen: höchstens 1 dB neben den anderen (10 Punkte: 0,5 dB), keine fremde Note; Band-Balance")
 
 _reg("osc_voicesteal", "O22-ChordPoly",
      dict(osc=WAVE_SAW), note=[60, 64, 67, 72, 76, 79], dur=2.0, est=5.0,
@@ -488,12 +488,12 @@ for suffix, count, detune, spread, curve, note, desc in _uni_configs:
          extra={"osc1_uni_count": count, "osc1_uni_detune": detune,
                 "osc1_uni_spread": spread, "osc1_uni_curve": curve},
          desc=desc,
-         scoring="Width, Mono-Loss, Headroom, Beating-Qualität")
+         scoring="Jede Stimme einzeln gegen das Unison-Gesetz: höchstens 1 dB in Pegel und Seite, ein Zehntel des Abstands zur Nachbarstimme in der Tonhöhe (10 Punkte: 0,5 dB, ein Zwanzigstel)")
 
 _agg("O14-Unison", "quality",
      [f"osc_uni_{s}" for s, *_ in _uni_configs],
-     desc="Unison-Qualität: 1-16 Voices, Spread, Kurven, Mono-Compat, High-Note",
-     method="Stereo-Width + Mono-Loss + Pitch-Spread + Crest-Faktor")
+     desc="Unison mit 1 bis 16 Stimmen: jede an ihrem Platz in Pegel, Tonhöhe und Panorama, drei Kurven, hohe Note",
+     method="unison_voices: Linien der Stimmen an den höchsten trennbaren Teiltönen, links und rechts; Breite und Mono-Verlust nur als Anzeige")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -728,7 +728,7 @@ _reg("osc_chord_8note", "O22-ChordPoly",
      dict(osc=WAVE_SAW), note=[48, 52, 55, 60, 64, 67, 72, 76], dur=2.0, est=5.0,
      extra={"master_volume": _volume_for(8)},
      desc="8-stimmiger Akkord — Polyphonie-Stress",
-     scoring="Band-Balance, keine Dropouts")
+     scoring="jede Note einzeln gelesen: höchstens 1 dB neben den anderen (10 Punkte: 0,5 dB), keine fremde Note; Band-Balance")
 
 _reg("osc_chord_uni_chord", "O22-ChordPoly",
      dict(osc=WAVE_SAW), note=[60, 64, 67, 72], dur=2.0, est=5.0,
@@ -754,7 +754,7 @@ _agg("O22-ChordPoly", "quality",
      ["osc_chord_4note", "osc_voicesteal", "osc_chord_8note",
       "osc_chord_uni_chord", "osc_chord_steal_fast", "osc_chord_legato"],
      desc="Polyphonie und Akkord-Qualität: 4/8-stimmig, Unison, Voice-Steal, Legato",
-     method="Band-Balance + Click-Detection + Health-Check")
+     method="Jede Note einzeln (chord_notes) + Band-Balance + Click-Detection + Health-Check")
 
 # ── O23-EngineSwitch (3) ────────────────────────────────────
 # Use a stable carrier patch so the metric measures the runtime engine switch

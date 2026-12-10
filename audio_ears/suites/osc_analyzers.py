@@ -403,6 +403,96 @@ class OscAliasingAnalyzer(BaseAnalyzer):
         return 9 if r > 65 else 8 if r > 40 else 5 if r > 20 else 3
 
 
+class OscRateAnalyzer(OscAliasingAnalyzer):
+    """O27: the aliasing within budget at each rate, and the same sound at each.
+
+    Every harmonic below 16 kHz (the band 44.1 kHz carries with room to
+    spare) is compared as an amplitude in dBFS, which does not depend on
+    the rate: the largest difference.
+
+    Internal: against the engine's take at 48 kHz, within RATE_PASS_DB.
+    UR22: the loop's take minus the loop's response at its rate
+    (ur22_response, measured in the same run) against the engine's take at
+    the same rate, within RATE_UR22_PASS_DB. Its take at 48 kHz is no
+    reference: the converters answer each rate differently. Without a
+    measured response the comparison is OFFEN (UR22), not judged.
+    """
+
+    # Derived, not measured plus a margin: what
+    # depends on the rate in this path is the band-limited table (dsp/
+    # mip_tables.zig, each partial within 0.05 dB of its series), so two rates differ by at most 2 x 0.05 dB; the halfbands
+    # (pass band within 1.6e-9 dB) and the DC blocker (under 1e-5 dB between
+    # rates) add nothing. The analyzer adds under 0.001 dB: 1 Hz a bin at
+    # every rate (the same place of each harmonic, so the scalloping
+    # cancels), the pitch's rounding 2e-4 dB, leakage and noise under
+    # 1e-6 dB. Measured: 0.00063 dB at 44.1 kHz.
+    RATE_PASS_DB = 0.1
+    # Like O26 on the loop: the take, corrected by the loop's response,
+    # is what the engine sent.
+    RATE_UR22_PASS_DB = 0.1
+
+    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        out = super().analyze(signal, sr, **ctx)
+        ref = ctx.get("ref_signal")
+        ref_sr = int(ctx.get("ref_sr", 0) or 0)
+        f0 = float(ctx.get("expected_freq", 0.0))
+        loop = ctx.get("path") == "ur22"
+        out["rate_bound_db"] = self.RATE_UR22_PASS_DB if loop else self.RATE_PASS_DB
+        if ref is None or ref_sr <= 0:
+            if not loop and ctx.get("rate_reference"):
+                # The take at 48 kHz itself: the one the others compare with.
+                out["rate_harmonic_diff_db"] = 0.0
+                out["detail"] = out["detail"] + " (the reference take)"
+                return out
+            # A take to compare with that is missing is a failure with its
+            # reason, never a pass: without the 48 kHz take the others came
+            # out 0.0.
+            out["rate_harmonic_diff_db"] = None
+            out["rate_error"] = (f"no engine take at {sr} Hz to compare with" if loop
+                                 else "the reference take at 48 kHz is missing")
+            out["detail"] = out["detail"] + f" FEHLER: {out['rate_error']}, not compared"
+            return out
+        a = _harmonic_levels_db(signal, sr, f0, amplitude=True)
+        b = _harmonic_levels_db(ref, ref_sr, f0, amplitude=True)
+        m = min(len(a), len(b))
+        if m == 0:
+            out["rate_harmonic_diff_db"] = 99.0
+            out["detail"] = out["detail"] + " (too short to compare)"
+            return out
+        what = "harmonics_vs_48k"
+        if loop:
+            from ..core.ur22_response import gain_at
+            response = ctx.get("loop_response")
+            gain = gain_at(response, f0 * np.arange(1, m + 1)) if response else np.full(m, np.nan)
+            if np.isnan(gain).any():
+                out["rate_harmonic_diff_db"] = None
+                out["detail"] = out["detail"] + (
+                    f" OFFEN (UR22): the loop's response at {sr} Hz "
+                    f"{'not measured' if not response else 'not trusted at every harmonic'}")
+                return out
+            a = a[:m] - gain
+            what = "harmonics_vs_engine_same_rate (loop response removed)"
+        diff = np.abs(a[:m] - b[:m])
+        worst = int(np.argmax(diff))
+        out["rate_harmonic_diff_db"] = float(diff[worst])
+        out["detail"] = out["detail"] + (
+            f" {what}={diff[worst]:.4f}dB (bound {out['rate_bound_db']}, largest at harmonic {worst + 1}, "
+            f"{m} harmonics below 16 kHz)")
+        return out
+
+    def score(self, metrics: dict) -> int:
+        aliasing = super().score(metrics)
+        if metrics.get("rate_error"):
+            return 1
+        diff = metrics.get("rate_harmonic_diff_db", 99.0)
+        if diff is None:
+            # Not compared (OFFEN): the aliasing alone, the detail says why.
+            return aliasing
+        if diff > metrics.get("rate_bound_db", self.RATE_PASS_DB):
+            return min(aliasing, 5)
+        return aliasing
+
+
 class OscDCOffsetAnalyzer(BaseAnalyzer):
     """Analyze DC offset of an oscillator output."""
 
@@ -468,11 +558,13 @@ class OscClickAnalyzer(BaseAnalyzer):
 
 
 def _harmonic_levels_db(signal: np.ndarray, sr: int, f0: float, skip_s: float = 0.3, span_s: float = 1.0,
-                        top_hz: float = 16000.0) -> np.ndarray:
+                        top_hz: float = 16000.0, amplitude: bool = False) -> np.ndarray:
     """Level of every harmonic of f0 below top_hz, in dB, from a steady stretch of the signal.
 
     Blackman-Harris over span_s seconds after skip_s; each harmonic is the
-    largest bin within 3 bins of k * f0.
+    largest bin within 3 bins of k * f0. With `amplitude` each is the
+    sine's amplitude in dBFS (the bin divided by half the window's sum),
+    which does not depend on the rate: takes at different rates compare.
     """
     lo = int(skip_s * sr)
     hi = min(len(signal), lo + int(span_s * sr))
@@ -483,6 +575,8 @@ def _harmonic_levels_db(signal: np.ndarray, sr: int, f0: float, skip_s: float = 
     i = np.arange(n) / (n - 1)
     w = 0.35875 - 0.48829 * np.cos(2 * np.pi * i) + 0.14128 * np.cos(4 * np.pi * i) - 0.01168 * np.cos(6 * np.pi * i)
     mag = np.abs(np.fft.rfft(x * w))
+    if amplitude:
+        mag = mag / (0.5 * w.sum())
     bin_hz = sr / n
     levels = []
     k = 1
@@ -651,7 +745,12 @@ class OscSpectralCharAnalyzer(BaseAnalyzer):
 # ══════════════════════════════════════════════════════════════
 
 class OscUnisonAnalyzer(BaseAnalyzer):
-    """Analyze unison spread, stereo width, and mono compatibility."""
+    """Every voice of a unison on its own: level, pitch and side against the law of the unison.
+
+    The width and the loss in mono, by which these takes were scored, are told
+    and decide nothing: a stack of eight without one of its voices, on another
+    curve or at twice the detune kept its 9 points, and a narrow one as it has
+    to be could get 5, by the phases its voices started at (WP-470)."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
         steady = _steady(signal, sr)
@@ -683,37 +782,15 @@ class OscUnisonAnalyzer(BaseAnalyzer):
         stereo_rms = _rms_db(left) if np.std(left) > 1e-10 else -200
         mono_loss = mono_rms - stereo_rms
 
-        # Group scoring only uses width + mono loss.
-        # Avoid expensive pyin pitch-tracking here; it can dominate full-suite runtime.
-        drift = 0.0
-
-        return {"stereo_width": float(width), "mono_loss_db": float(mono_loss),
-                "spread_cts": float(drift), "correlation": float(corr),
-                "voice_count": int(ctx.get("voice_count", 1)),
-                "requested_spread": float(ctx.get("requested_spread", 0.0)),
-                "expect_mono": ctx.get("expect_mono", False),
-                "detail": f"width={width:.2f} mono_loss={mono_loss:.1f}dB spread={drift:.0f}¢"}
+        from ..analyzers.unison_voices import read
+        read_voices = read(signal, sr, ctx["voice_hz"], ctx["voices"], ctx["voice_gain"], relative=ctx.get("path") == "ur22")
+        return {**read_voices, "stereo_width": float(width), "mono_loss_db": float(mono_loss), "correlation": float(corr),
+                "detail": f"{read_voices['voices_detail']}; width={width:.2f} mono_loss={mono_loss:.1f}dB (told, not scored)"}
 
     def score(self, metrics: dict) -> int:
-        w = metrics.get("stereo_width", 0)
-        ml = metrics.get("mono_loss_db", -99)
-        # Tests with 1 voice or spread=0 expect mono — width=0 is correct
-        if metrics.get("expect_mono", False):
-            return 9 if w < 0.05 else 5  # mono correctness check
-        requested_spread = float(metrics.get("requested_spread", 0.0))
-        # Wide stacks should hit large stereo width; narrow stacks should not be
-        # forced to the same target, otherwise healthy "narrow" modes never score 9.
-        if requested_spread >= 0.7:
-            target_width = 0.45
-        elif requested_spread >= 0.35:
-            target_width = 0.25
-        else:
-            target_width = 0.15
-        if w >= target_width and ml > -3:
-            return 9
-        if w >= target_width * 0.6:
-            return 8
-        return 5  # no spread
+        if not metrics["voices_ok"]:
+            return 3
+        return 10 if metrics["voices_top"] else 9
 
 
 # Warps whose steps are what they are for: a quantized phase and a bitcrush
@@ -1193,6 +1270,44 @@ class OscMultiOscAnalyzer(BaseAnalyzer):
             if clicks == 1:
                 return 8
         return 9 if metrics.get("band_balance_ok") else 8 if metrics.get("band_spread_db", 99) < 18 else 5
+
+
+class OscMixAnalyzer(BaseAnalyzer):
+    """Every oscillator of a mix on its own, against the level and the series the mixer's law gives it.
+
+    The spread of three bands that stood here gave 9 points to most mixes with an oscillator missing."""
+
+    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        from ..analyzers.mix_parts import read
+        metrics = read(signal, sr, ctx["mix_hz"], ctx["mix"], ctx["mix_gain"], ctx.get("loop_saw"))
+        return {**metrics, "detail": metrics["parts_detail"]}
+
+    def score(self, metrics: dict) -> int:
+        from ..analyzers.mix_parts import TOP_DB
+        if not metrics["parts_ok"]:
+            return 3
+        return 10 if metrics["parts_off_db"] <= TOP_DB else 9
+
+
+class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
+    """Chords by their notes, each as loud as the others, and by their balance.
+
+    The balance alone gave 8 or 9 points to a chord with any one of its notes missing."""
+
+    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        metrics = super().analyze(signal, sr, **ctx)
+        if "chord" in ctx:
+            from ..analyzers.chord_notes import read
+            metrics.update(read(signal, sr, ctx["chord"], ctx["held_s"], ctx["voice_cents"], ctx.get("engine_signal")))
+            metrics["detail"] = f"{metrics['notes_detail']}; {metrics['detail']}"
+        return metrics
+
+    def score(self, metrics: dict) -> int:
+        if not metrics.get("notes_ok", True):
+            return 3
+        from ..analyzers.chord_notes import LEVEL_TOP_DB
+        score = super().score(metrics)
+        return 10 if score == 9 and metrics.get("notes_off_db", 99.0) <= LEVEL_TOP_DB else score
 
 
 class OscDriftAnalyzer(BaseAnalyzer):
@@ -2127,7 +2242,7 @@ OSC_ATOMIC_ANALYZERS = {
     # Phase 1 Features (O10-O13)
     "O10-HardSync": OscSyncAnalyzer(),
     "O11-CrossMod": OscCrossModAnalyzer(),
-    "O12-MultiOsc": OscMultiOscAnalyzer(),
+    "O12-MultiOsc": OscMixAnalyzer(),
     "O13-Warp": OscWarpAnalyzer(),
     # Phase 3 Unison (O14)
     "O14-Unison": OscUnisonAnalyzer(),
@@ -2144,12 +2259,12 @@ OSC_ATOMIC_ANALYZERS = {
     "O20-Stereo": OscStereoAnalyzer(),
     "O21-Perf": OscPerfAnalyzer(),
     # Phase 7 Robustheit (O22-O28)
-    "O22-ChordPoly": OscMultiOscAnalyzer(),
+    "O22-ChordPoly": OscChordPolyAnalyzer(),
     "O23-EngineSwitch": OscEngineSwitchAnalyzer(),
     "O24-MPECombo": OscMPEAnalyzer(),
     "O25-DCTrap": OscDCTrapAnalyzer(),
     "O26-BufSizeSens": OscBufSizeAnalyzer(),
-    "O27-SampleRateSens": OscAliasingAnalyzer(),
+    "O27-SampleRateSens": OscRateAnalyzer(),
     "O28-QuantizeMotion": OscClickAnalyzer(),
     "O29-MotionPWM": OscMotionAnalyzer(),
     "O30-MotionWarp": OscMotionAnalyzer(),
