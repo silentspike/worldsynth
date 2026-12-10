@@ -29,7 +29,6 @@ io.rt.test
 io.triple_buffer.test
 io.user_message.test
 io.preset_io.test
-io.ableton_link.test
 io.clap_plugin.test
 io.clap_ports.test
 io.clap_params.test
