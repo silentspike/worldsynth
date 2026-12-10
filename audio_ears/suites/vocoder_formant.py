@@ -4,7 +4,7 @@ import time
 import numpy as np
 from ..core.capture import record_and_load, SAMPLE_RATE
 from ..core.transport import TransportAdapter
-from ..analyzers.objective import rms_db, detect_clicks, smoothed_psd
+from ..analyzers.objective import level_swing_db, smoothed_psd, step_score, swept_without_step
 from ..analyzers.perceptual import measure_harshness
 from ..analyzers.musical import measure_intelligibility
 
@@ -95,7 +95,11 @@ def run_vocoder_formant_suite(adapter: TransportAdapter, calibration: dict) -> l
     # 4: Click-free vowel transitions
     print("\n  [4/4] Click-free Transitions...")
     setup_formant(reso=0.0)
-    adapter.note_on(60, 100)
+    # Under a held sine: in the noise of the other tests no step can be told
+    # from the noise, and the step detector found none whatever the filter did.
+    sp(fixture.get("osc_engine", 10), 0)
+    adapter.note_on(72, 100)
+    time.sleep(0.3)
     # Recorded while the vowels change: the sweep ran to its end before the
     # recording began, which then held one vowel at rest and could not fail
     # at any change (#538, A8).
@@ -108,13 +112,14 @@ def run_vocoder_formant_suite(adapter: TransportAdapter, calibration: dict) -> l
         time.sleep(0.15)
     recorder.join()
     sig, sr = box["got"]
-    adapter.note_off(60)
-    clicks = detect_clicks(sig, sr)
-    ok = not clicks["has_clicks"]
-    print(f"    Clicks during sweep: {clicks['click_count']} {'PASS' if ok else 'FAIL'}")
-    score = 10 if ok else 5
-    results.append({"name": "4-ClickFree", "objective_score": score, "passed": ok,
-                     "detail": f"clicks={clicks['click_count']}"})
+    adapter.note_off(72)
+    swept, swing_db = swept_without_step(sig, sr, beside_s=0.05), level_swing_db(sig, sr)
+    score = step_score(swept["worst"]) if swing_db >= 1.0 else 0
+    ok = score >= 8
+    detail = (f"ten vowels under a 523 Hz sine: level swings by {swing_db:.1f} dB, bend at most {swept['worst']:.2f} times "
+              f"what the sine itself does (at {swept['at_s']:.2f} s)")
+    print(f"    {detail} {'PASS' if ok else 'FAIL'}")
+    results.append({"name": "4-ClickFree", "objective_score": score, "passed": ok, "detail": detail})
 
     total = sum(r["objective_score"] for r in results)
     print(f"\n  Vocoder/Formant Suite: {total:.1f}/{len(results)*10}")

@@ -22,6 +22,7 @@ from ..core.capture import (
 )
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
+from .analyzers import CutModAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
 from ..analyzers.objective import rms_db, detect_clicks, find_spectral_peaks, measure_slope, pitch_track, audio_health_check
 
 FILTER_NAMES = ['SVF', 'Ladder', 'Comb', 'Formant', 'Phaser', 'Diode', 'K35', 'SallenKey']
@@ -440,51 +441,24 @@ def _steady(sig, sr, skip=0.3):
     return sig[int(sr * skip):]
 
 
+def _judged(name: str, gate: str, score: int, detail: str) -> dict:
+    return {"name": name, "objective_score": score, "passed": score >= 8, "gate": gate, "detail": detail}
+
+
 def _analyze_zipper(recordings):
-    sig, s = _load("zipper")
-    steady = _steady(sig, s)
-    cc = detect_clicks(steady, s).get("click_count", 0)
-    cps = cc / 80
-    ok = cps <= 0.2
-    score = 10 if cc == 0 else 9 if cps <= 0.05 else 8 if cps <= 0.1 else 7 if ok else 5 if cps <= 0.5 else 3
-    return {"name": "17-Zipper", "objective_score": score, "passed": ok,
-            "gate": "quality", "detail": f"clicks={cc} ({cps:.2f}/step)"}
+    found = ZipperAtomicAnalyzer().analyze_and_score(*_load("zipper"))
+    return _judged("17-Zipper", "quality", found["score"], found["detail"])
 
 
 def _analyze_cutmod(recordings):
-    import librosa
-    sig, s = _load("cutmod")
-    steady = _steady(sig, s)
-    mod_clicks = detect_clicks(steady, s).get("click_count", 0)
-    cent = librosa.feature.spectral_centroid(y=steady, sr=s)[0]
-    cent_std = float(np.std(cent))
-    cent_in_range = 30 <= cent_std <= 400
-    ok = rms_db(steady) > -30 and mod_clicks <= 3 and cent_in_range
-    score = 10 if (mod_clicks <= 1 and 40 <= cent_std <= 300) else 8 if ok else 5 if (mod_clicks <= 8 and 20 <= cent_std <= 500) else 3
-    return {"name": "20-CutMod", "objective_score": score, "passed": ok,
-            "gate": "quality", "detail": f"clicks={mod_clicks} cent_std={cent_std:.0f}Hz"}
+    found = CutModAtomicAnalyzer().analyze_and_score(*_load("cutmod"))
+    return _judged("20-CutMod", "quality", found["score"], found["detail"])
 
 
 def _analyze_smoothness(recordings):
-    total_clicks = 0
-    max_var = 0
-    sr = SAMPLE_RATE
-    for sweep_name in ["cutoff", "reso", "drive"]:
-        sig, s = _load(f"sweep_{sweep_name}")
-        steady = _steady(sig, s, 0.5)
-        cc = detect_clicks(steady, s).get("click_count", 0)
-        total_clicks += cc
-        seg_len = len(steady) // 4
-        var = 0
-        if seg_len > 100:
-            rms_segs = [rms_db(steady[i * seg_len:(i + 1) * seg_len]) for i in range(4)]
-            var = max(rms_segs) - min(rms_segs)
-            max_var = max(max_var, var)
-    avg_clicks = total_clicks / 3
-    ok = avg_clicks <= 5 and max_var < 6
-    score = 10 if (avg_clicks == 0 and max_var < 2) else 9 if (avg_clicks <= 1 and max_var < 3) else 8 if (avg_clicks <= 3 and max_var < 4) else 7 if ok else 5
-    return {"name": "P1-Smoothness", "objective_score": score, "passed": ok,
-            "gate": "premium", "detail": f"avg_clicks={avg_clicks:.1f} max_var={max_var:.1f}dB"}
+    sweeps = [SmoothnessAtomicAnalyzer().analyze_and_score(*_load(f"sweep_{name}")) for name in ("cutoff", "reso", "drive")]
+    score = 0 if sweeps[0]["swing_db"] < 1.0 else min(found["score"] for found in sweeps)  # 0: the cutoff never moved
+    return _judged("P1-Smoothness", "premium", score, max(sweeps, key=lambda found: found["worst_bend"])["detail"])
 
 
 def _analyze_highvoice(recordings):
