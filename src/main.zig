@@ -426,6 +426,12 @@ fn injectMidiStamped(bytes: *const [3]u8, t_ns: i64) void {
     _ = soft_midi.push(.{ .bytes = bytes.*, .t_ns = t_ns });
 }
 
+/// A message of a plan (notes_plan): the first of the plan by its time,
+/// the others at their distance in samples from it. False: no room.
+fn injectMidiPlanned(bytes: *const [3]u8, t_ns: i64, plan: u32, plan_at: u32) bool {
+    return soft_midi.push(.{ .bytes = bytes.*, .t_ns = t_ns, .plan = plan, .plan_at = plan_at });
+}
+
 /// A message at a sample of the next block (JACK's time in its cycle).
 fn injectMidiAt(bytes: *const [3]u8, sample: u32) void {
     _ = soft_midi.push(.{ .bytes = bytes.*, .at = sample });
@@ -2211,6 +2217,7 @@ pub fn main() void {
     if (comptime build_options.enable_websocket) {
         ws_app.set_scene_managers(eng.layer_scene_managers());
         ws_app.set_inject_midi_at_ns(injectMidiStamped);
+        ws_app.set_inject_midi_plan(injectMidiPlanned);
         ws_app.set_mod_shapes(&eng.mod_shapes, &eng.mseg_shown);
         ws_app.set_tuning(&eng.tuning.store);
         ws_app.set_seq_patterns(&eng.seq_patterns, &eng.seq_shown);

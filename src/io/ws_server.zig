@@ -333,6 +333,14 @@ pub const WsApp = struct {
     /// midi_timing.nowNs): the notes of a chord, stamped once, begin on one
     /// sample (#513). Null where messages are not stamped (the plugin).
     inject_midi_at_ns: ?*const fn (*const [3]u8, i64) void = null,
+    /// A message of a plan: its time, the plan's number and its distance in
+    /// samples from the plan's first message (the audio thread places the
+    /// first by its time and the others at that distance). False when the
+    /// queue to the audio thread is full.
+    inject_midi_plan: ?*const fn (*const [3]u8, i64, u32, u32) bool = null,
+    /// The number of the last plan (notes_plan), from 1 upward. Commands
+    /// come from several threads, and each plan needs a number of its own.
+    plan_number: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     /// The plugin's hooks (#524); the standalone leaves them null. A plugin
     /// runs one server for each instance, and what its window plays,
     /// begins and ends goes to that instance, not to a global.
@@ -447,6 +455,10 @@ pub const WsApp = struct {
     /// MIDI stamped with the time it came at (the standalone's audio callback places it by that).
     pub fn set_inject_midi_at_ns(self: *WsApp, f: *const fn (*const [3]u8, i64) void) void {
         self.inject_midi_at_ns = f;
+    }
+
+    pub fn set_inject_midi_plan(self: *WsApp, f: *const fn (*const [3]u8, i64, u32, u32) bool) void {
+        self.inject_midi_plan = f;
     }
 
     /// The engine's MSEG shapes and the positions it shows (#540).
@@ -1042,6 +1054,8 @@ pub const WsApp = struct {
             return self.handleMidiMapGet(buf);
         } else if (std.mem.eql(u8, cmd.cmd, "notes_on") or std.mem.eql(u8, cmd.cmd, "notes_off")) {
             return self.handleNotes(std.mem.eql(u8, cmd.cmd, "notes_on"), cmd, data, buf);
+        } else if (std.mem.eql(u8, cmd.cmd, "notes_plan")) {
+            return self.handleNotesPlan(data, buf);
         } else if (std.mem.eql(u8, cmd.cmd, "mseg_set") or std.mem.eql(u8, cmd.cmd, "mseg_get")) {
             return self.handleMseg(std.mem.eql(u8, cmd.cmd, "mseg_set"), data, buf, from);
         } else if (std.mem.eql(u8, cmd.cmd, "seq_set") or std.mem.eql(u8, cmd.cmd, "seq_get")) {
@@ -1214,6 +1228,98 @@ pub const WsApp = struct {
             self.injectMidi(&midi_bytes);
         }
         return writeOk(buf, if (on) "notes_on" else "notes_off");
+    }
+
+    /// The most messages of one plan: the engine holds what is due in a
+    /// later block in a list of 256 (`midi_timing.Held`), and played notes
+    /// need room in it next to a plan.
+    pub const NOTES_PLAN_MAX = 128;
+    const PLAN_WAIT_MS = 200;
+
+    /// `notes_plan`: the notes of a whole take in one message, each at its
+    /// time from one base, {"cmd":"notes_plan","events":[{"ms":0,"on":true,
+    /// "notes":[60],"val":100},{"ms":500,"on":false,"notes":[60]}]}. Sent
+    /// one by one in real time, every note after the first landed in a
+    /// block of its own each take, and two takes of the same patch parted
+    /// at the first note-off. Stamped ahead, the engine holds each
+    /// until its time and plays it on the same sample in every take. Not in
+    /// the plugin: the host's notes are the only ones with a time there.
+    fn handleNotesPlan(self: *WsApp, data: []const u8, buf: []u8) usize {
+        const at = self.inject_midi_at_ns orelse return writeError(buf, "notes_plan: no engine clock to plan against");
+        if (self.plugin != null) return writeError(buf, "notes_plan: not in the plugin, the host plays the notes");
+        const Event = struct { ms: f64 = 0.0, on: bool = true, notes: []const u32 = &.{}, val: f64 = 100.0 };
+        var fba_buf: [16384]u8 = undefined;
+        var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
+        const parsed = std.json.parseFromSlice(struct { events: []const Event = &.{} }, fba.allocator(), data, .{ .ignore_unknown_fields = true }) catch |err|
+            return writeError(buf, if (err == error.OutOfMemory) "notes_plan: 1 to 128 notes in all" else "notes_plan requires 'events' ({ms, on, notes, val})");
+        const events = parsed.value.events;
+        // All checked before anything is played: half a plan is no take.
+        var messages: usize = 0;
+        for (events) |e| {
+            if (e.notes.len == 0) return writeError(buf, "notes_plan: an event without notes");
+            if (!(e.ms >= 0.0 and e.ms <= 600_000.0)) return writeError(buf, "notes_plan: ms 0 to 600000");
+            for (e.notes) |n| if (n > 127) return writeError(buf, "note must be 0-127");
+            messages += e.notes.len;
+        }
+        if (events.len == 0 or messages > NOTES_PLAN_MAX) return writeError(buf, "notes_plan: 1 to 128 notes in all");
+        // In the order they sound (every event has a note, so at most 128):
+        // the engine places the first by its time and the others at their
+        // distance in samples from it, so the first has to come first.
+        var order: [NOTES_PLAN_MAX]u8 = undefined;
+        for (0..events.len) |i| order[i] = @intCast(i);
+        std.sort.insertion(u8, order[0..events.len], events, struct {
+            fn lessThan(evs: []const Event, a: u8, b: u8) bool {
+                return evs[a].ms < evs[b].ms;
+            }
+        }.lessThan);
+        const first_samples = planSamples(events[order[0]].ms, self.sample_rate);
+        var plan = self.plan_number.fetchAdd(1, .monotonic) +% 1;
+        if (plan == 0) plan = self.plan_number.fetchAdd(1, .monotonic) +% 1; // 0 is no plan
+        const base = midi_timing.nowNs();
+        for (order[0..events.len]) |i| {
+            const e = events[i];
+            const t_ns = base + planOffsetNs(e.ms, self.sample_rate);
+            const vel_u8 = noteVelocity(e.val);
+            for (e.notes) |n| {
+                const midi_bytes = if (e.on) [3]u8{ 0x90, @intCast(n), vel_u8 } else [3]u8{ 0x80, @intCast(n), 0 };
+                if (self.inject_midi_plan) |planned| {
+                    if (self.sample_rate != 0) {
+                        // The audio thread empties the queue every block. Full for
+                        // longer than this, it does not run, and nothing sounds.
+                        const plan_at: u32 = @intCast(planSamples(e.ms, self.sample_rate) - first_samples);
+                        var tries: u32 = 0;
+                        while (!planned(&midi_bytes, t_ns, plan, plan_at)) : (tries += 1) {
+                            if (tries == PLAN_WAIT_MS) return writeError(buf, "notes_plan: the engine takes no notes (is the audio running?)");
+                            std.Thread.sleep(std.time.ns_per_ms);
+                        }
+                        continue;
+                    }
+                }
+                at(&midi_bytes, t_ns);
+            }
+        }
+        return writeOk(buf, "notes_plan");
+    }
+
+    /// An event's time in whole samples of the engine's rate (0: no rate).
+    fn planSamples(ms: f64, rate: u32) u64 {
+        if (rate == 0) return 0;
+        return @intFromFloat(@round(ms * @as(f64, @floatFromInt(rate)) / 1000.0));
+    }
+
+    /// Where an event of a plan lies from its base, in ns: in whole samples
+    /// of the engine's rate. The engine places a message at the sample its
+    /// time falls in, counted from the block; the base lies elsewhere in a
+    /// block every take, and offsets in ns put a later note one sample
+    /// earlier or later each take (two takes of vocal_stab parted at the
+    /// second note, 247.85 ms in). Whole samples keep every note at the
+    /// same number of samples from the first. Without a rate (tests, a
+    /// host not started), ns as they are.
+    fn planOffsetNs(ms: f64, rate: u32) i64 {
+        if (rate == 0) return @intFromFloat(@round(ms * std.time.ns_per_ms));
+        const r: f64 = @floatFromInt(rate);
+        const samples = @round(ms * r / 1000.0);
+        return @intFromFloat(@round(samples * std.time.ns_per_s / r));
     }
 
     /// The MIDI velocity of a `note_on`'s `val`: a MIDI velocity 1..127, or a
@@ -4018,4 +4124,99 @@ test "ws server: a program started while a server listens holds none of its stop
     for (named[0..pipes]) |name| try std.testing.expectEqual(@as(usize, 2), try ends(table, name));
     server.stop();
     for (named[0..pipes]) |name| try std.testing.expectEqual(@as(usize, 0), try ends(table, name));
+}
+
+test "notes_plan stamps a take's notes ahead from one base; a plan with a bad event plays nothing" {
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(2667);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, atoms.source(), record_chord, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    var buf: [RESP_BUF_SIZE]u8 = undefined;
+    // Without the engine's clock there is nothing to plan against.
+    var len = app.processCommand("{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[60]}]}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "\"ok\":false") != null);
+    app.set_inject_midi_at_ns(record_chord_at);
+    chord_count = 0;
+    len = app.processCommand("{\"cmd\":\"notes_plan\",\"events\":[" ++
+        "{\"ms\":0,\"on\":true,\"notes\":[48,60],\"val\":90}," ++
+        "{\"ms\":250.5,\"on\":false,\"notes\":[48,60]}," ++
+        "{\"ms\":500,\"on\":true,\"notes\":[67]}]}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null);
+    try std.testing.expectEqual(@as(usize, 5), chord_count);
+    try std.testing.expectEqual([3]u8{ 0x90, 48, 90 }, chord_seen[0]);
+    try std.testing.expectEqual([3]u8{ 0x80, 60, 0 }, chord_seen[3]);
+    try std.testing.expectEqual([3]u8{ 0x90, 67, 100 }, chord_seen[4]);
+    // One base: the times apart are the plan's to the nanosecond.
+    try std.testing.expectEqual(chord_stamps[0], chord_stamps[1]);
+    try std.testing.expectEqual(@as(i64, 250_500_000), chord_stamps[2] - chord_stamps[0]);
+    try std.testing.expectEqual(chord_stamps[2], chord_stamps[3]);
+    try std.testing.expectEqual(@as(i64, 500_000_000), chord_stamps[4] - chord_stamps[0]);
+    // At the engine's rate an event lies a whole number of samples from the
+    // base: 250.51 ms at 48 kHz is 12024.48 samples, it goes at 12024, the
+    // same sample from the first note in every take.
+    app.sample_rate = 48_000;
+    chord_count = 0;
+    len = app.processCommand("{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[60]},{\"ms\":250.51,\"notes\":[62]},{\"ms\":1000.003,\"notes\":[64]}]}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null);
+    try std.testing.expectEqual(@as(i64, 250_500_000), chord_stamps[1] - chord_stamps[0]);
+    try std.testing.expectEqual(@as(i64, 1_000_000_000), chord_stamps[2] - chord_stamps[0]);
+    // As many events as a plan may have, each a note, all of them arrive; a full queue is tried again.
+    const planned = struct {
+        var count: usize = 0;
+        var refuse: usize = 0;
+        var numbers: [2]u32 = undefined;
+        fn take(_: *const [3]u8, _: i64, plan: u32, plan_at: u32) bool {
+            if (refuse > 0) {
+                refuse -= 1;
+                return false;
+            }
+            if (plan_at == 0) numbers = .{ numbers[1], plan };
+            count += 1;
+            return true;
+        }
+    };
+    app.set_inject_midi_plan(planned.take);
+    var many: [16384]u8 = undefined;
+    for ([_]usize{ 128, 129 }) |events| {
+        var w = std.Io.Writer.fixed(&many);
+        try w.writeAll("{\"cmd\":\"notes_plan\",\"events\":[");
+        for (0..events) |i| try w.print("{s}{{\"ms\":{d}.125,\"on\":{},\"notes\":[{d}],\"val\":100}}", .{ if (i == 0) "" else ",", i * 250, i % 2 == 0, 36 + i / 2 % 60 });
+        try w.writeAll("]}");
+        for (0..2) |_| {
+            planned.count = 0;
+            planned.refuse = 3;
+            len = app.processCommand(w.buffered(), &buf);
+            try std.testing.expectEqual(events == 128, std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null);
+            try std.testing.expectEqual(if (events == 128) @as(usize, 128) else 0, planned.count);
+        }
+    }
+    try std.testing.expectEqual(planned.numbers[0] + 1, planned.numbers[1]);
+    // The audio thread does not run: the answer says so.
+    planned.refuse = std.math.maxInt(usize);
+    len = app.processCommand("{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[60]}]}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "\"ok\":false") != null);
+    app.inject_midi_plan = null;
+    app.sample_rate = 0;
+    chord_count = 5;
+    // A bad event anywhere: nothing of the plan is played.
+    for ([_][]const u8{
+        "{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[60]},{\"ms\":10,\"notes\":[200]}]}",
+        "{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[60]},{\"ms\":-1,\"notes\":[61]}]}",
+        "{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[]}]}",
+        "{\"cmd\":\"notes_plan\",\"events\":[]}",
+    }) |bad| {
+        len = app.processCommand(bad, &buf);
+        try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "\"ok\":false") != null);
+    }
+    try std.testing.expectEqual(@as(usize, 5), chord_count);
 }

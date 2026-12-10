@@ -535,10 +535,28 @@
   function handleChord(cmd: TestCommand): void {
     if (!cmd.notes?.length) return sendError('chord', 'chord requires notes array', cmd.seq);
     const vel = cmd.velocity ?? 100;
-    for (const note of cmd.notes) {
-      bridge.sendNoteOn(note, vel);
-    }
+    // One message: the notes begin in the same block.
+    bridge.sendNotes(true, cmd.notes, vel);
+    recordEvent({ action: 'chord', notes: cmd.notes, velocity: vel });
     sendOk('chord', { notes: cmd.notes, velocity: vel }, cmd.seq);
+  }
+
+  /** A take's notes, each at its time from one base (ws_server
+   *  notes_plan): the UI hands the plan to the engine, as the engine path does,
+   *  and every note lands on the same sample in every take. */
+  function handleNotesPlan(cmd: TestCommand): void {
+    const events = (cmd as unknown as { events?: unknown[] }).events;
+    if (!Array.isArray(events) || events.length === 0) return sendError('notes_plan', 'notes_plan requires events', cmd.seq);
+    bridge.sendCommand({ cmd: 'notes_plan', events });
+    recordEvent({ action: 'notes_plan', count: events.length });
+    sendOk('notes_plan', { count: events.length }, cmd.seq);
+  }
+
+  function handleChordOff(cmd: TestCommand): void {
+    if (!cmd.notes?.length) return sendError('chord_off', 'chord_off requires notes array', cmd.seq);
+    bridge.sendNotes(false, cmd.notes);
+    recordEvent({ action: 'chord_off', notes: cmd.notes });
+    sendOk('chord_off', { notes: cmd.notes }, cmd.seq);
   }
 
   function handleNoteHold(cmd: TestCommand): void {
@@ -1357,6 +1375,8 @@
       case 'note_on': return handleNoteOn(cmd);
       case 'note_off': return handleNoteOff(cmd);
       case 'chord': return handleChord(cmd);
+      case 'chord_off': return handleChordOff(cmd);
+      case 'notes_plan': return handleNotesPlan(cmd);
       case 'note_hold': return handleNoteHold(cmd);
       case 'sequence': return handleSequence(cmd);
       case 'parallel': return handleParallel(cmd);

@@ -26,6 +26,9 @@ class FakeClient:
         # What the UI is told to play, it sends to the engine itself.
         if cmd.get("action") in ("note_on", "note_off"):
             self.timeline.append(("ui", cmd["action"], cmd.get("note")))
+        # A chord it strikes and lets go as one message.
+        if cmd.get("action") in ("chord", "chord_off"):
+            self.timeline.append(("ui", cmd["action"], tuple(cmd.get("notes", ()))))
 
     def click(self, text=None, selector=None, *, testid=None):
         if self.fail_clicks > 0:
@@ -113,14 +116,14 @@ class UiSyncBarrierTests(unittest.TestCase):
             adapter.note_off(60)
             adapter.note_on_many([48, 55], velocity=90, settle_s=0.0)
             adapter.note_off_many([48, 55], settle_s=0.0)
-        notes = [entry for entry in client.timeline if entry[1] in ("note_on", "note_off")]
+        # A chord goes as one message, so that its notes begin in one block.
+        notes = [entry for entry in client.timeline if entry[1] in ("note_on", "note_off", "chord", "chord_off")]
         self.assertEqual(notes, [
             ("ui", "note_on", 60), ("ui", "note_off", 60),
-            ("ui", "note_on", 48), ("ui", "note_on", 55),
-            ("ui", "note_off", 48), ("ui", "note_off", 55),
+            ("ui", "chord", (48, 55)), ("ui", "chord_off", (48, 55)),
         ])
-        struck = [command for command in client.commands if command.get("action") == "note_on"]
-        self.assertEqual([(c["note"], c["velocity"]) for c in struck], [(60, 100), (48, 90), (55, 90)])
+        struck = [command for command in client.commands if command.get("action") in ("note_on", "chord")]
+        self.assertEqual([(c.get("note") or tuple(c["notes"]), c["velocity"]) for c in struck], [(60, 100), ((48, 55), 90)])
 
     def test_selects_are_applied_before_knobs(self):
         adapter, client, fixture = self._adapter()

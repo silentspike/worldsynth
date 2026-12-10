@@ -374,6 +374,11 @@ class TransportAdapter:
             # milliseconds apart the partials they share met in another
             # phase every time, and a chord sounded different each take.
             self.ws_send(json.dumps({"cmd": "notes_on", "notes": notes, "val": velocity}))
+        elif len(notes) > 1:
+            # Through the UI as well: its harness strikes the chord as one
+            # message. Key by key the UI sent each note on its own, and the
+            # notes of a chord began in different blocks.
+            fire_and_forget(self.client, "chord", notes=notes, velocity=velocity)
         else:
             for note in notes:
                 self._note("note_on", note, velocity)
@@ -387,6 +392,8 @@ class TransportAdapter:
         notes = [int(n) for n in notes]
         if notes and not (self.client and not self.internal_mode):
             self.ws_send(json.dumps({"cmd": "notes_off", "notes": notes}))
+        elif len(notes) > 1:
+            fire_and_forget(self.client, "chord_off", notes=notes)
         else:
             for note in notes:
                 self._note("note_off", note)
@@ -394,6 +401,24 @@ class TransportAdapter:
             self._event_log.append((time.time(), "note_off_many", note, 0))
         if notes:
             time.sleep(settle_s)
+
+    def play_plan(self, groups) -> bool:
+        """Hand the engine a take's notes at once, each at its time from one
+        base (ws_server notes_plan): `groups` of (kind "on"/"off",
+        seconds, velocity, notes). Sent in real time, every note after the
+        first landed in a block of its own each take. Through the UI its
+        harness hands the plan to the engine (once, not as well raw)."""
+        self.flush_ui()
+        events = [{"ms": round(t_s * 1000.0, 3), "on": kind == "on", "notes": [int(n) for n in notes], "val": velocity}
+                  for kind, t_s, velocity, notes in groups]
+        if self.client and not self.internal_mode:
+            fire_and_forget(self.client, "notes_plan", events=events)
+        else:
+            self.ws_send(json.dumps({"cmd": "notes_plan", "events": events}))
+        for kind, t_s, velocity, notes in groups:
+            for note in notes:
+                self._event_log.append((time.time() + t_s, f"plan_{kind}", int(note), velocity))
+        return True
 
     def fx_bypass(self) -> None:
         """Bypass all FX (from fixture config)."""
