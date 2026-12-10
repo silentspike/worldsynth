@@ -2762,6 +2762,20 @@ test "set_param: whatever number a client sends, every parameter stays within it
         }
     }
 
+    // A choice, an amount and a switch, each from a value of its own: the
+    // output that is none is refused, the voices are held at the most there
+    // are, and what is over on is on.
+    for ([_]struct { id: ParamID, from: f64, ask: f64, taken: bool, want: f64 }{
+        .{ .id = .layer_output, .from = 3.0, .ask = 99.0, .taken = false, .want = 3.0 },
+        .{ .id = .osc1_uni_count, .from = 5.0, .ask = 99.0, .taken = true, .want = 16.0 },
+        .{ .id = .layer_on, .from = 0.0, .ask = 127.0, .taken = true, .want = 1.0 },
+    }) |case| {
+        state.set_param(case.id, case.from);
+        const len = app.processCommandFrom(&client, try std.fmt.bufPrint(&line, "{{\"cmd\":\"set_param\",\"id\":{d},\"val\":{d}}}", .{ @intFromEnum(case.id), case.ask }), &buf);
+        try std.testing.expectEqual(case.taken, std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null);
+        try std.testing.expectEqual(case.want, state.latest_value(@intFromEnum(case.id)));
+    }
+
     // By its name alone, the whole name: nothing shorter, longer or written otherwise.
     const detune = @intFromEnum(ParamID.osc1_detune);
     _ = app.processCommand("{\"cmd\":\"set_param\",\"id_str\":\"osc1_detune\",\"val\":5}", &buf);
