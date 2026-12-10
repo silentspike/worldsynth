@@ -38,7 +38,7 @@
    4 audio_ears/tests/test_patch_engine.py
    2 audio_ears/tests/test_power_centroid.py
    4 audio_ears/tests/test_preflight_ur22.py
-   9 audio_ears/tests/test_public_content.py
+  11 audio_ears/tests/test_public_content.py
    9 audio_ears/tests/test_read_cpu_timing.py
    9 audio_ears/tests/test_reading.py
    7 audio_ears/tests/test_regressions.py
@@ -62,7 +62,7 @@
   11 audio_ears/tests/test_true_peak.py
    8 audio_ears/tests/test_ui_controls_table.py
    8 audio_ears/tests/test_ui_lateness.py
- 142 audio_ears/tests/test_ui_path_controls.py
+ 149 audio_ears/tests/test_ui_path_controls.py
   10 audio_ears/tests/test_ui_path_matrix.py
    7 audio_ears/tests/test_ui_path_summary.py
  117 audio_ears/tests/test_unison_voices.py
