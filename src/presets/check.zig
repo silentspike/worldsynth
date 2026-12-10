@@ -12,6 +12,7 @@ const std = @import("std");
 const format = @import("format.zig");
 const taxonomy = @import("taxonomy.zig");
 const loudness = @import("loudness.zig");
+const spectrum = @import("../dsp/utilities/spectrum.zig");
 
 pub const Limits = struct {
     /// dBTP. Leaves a decibel for the lossy codecs and the converters of
@@ -243,39 +244,6 @@ pub const CompareLimits = struct {
 
 const FFT_SIZE = 8192;
 
-pub fn fft(re: []f64, im: []f64) void {
-    const n = re.len;
-    var j: usize = 0;
-    for (1..n) |i| {
-        var bit = n >> 1;
-        while (j & bit != 0) : (bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) {
-            std.mem.swap(f64, &re[i], &re[j]);
-            std.mem.swap(f64, &im[i], &im[j]);
-        }
-    }
-    var len: usize = 2;
-    while (len <= n) : (len <<= 1) {
-        const angle = -2.0 * std.math.pi / @as(f64, @floatFromInt(len));
-        var i: usize = 0;
-        while (i < n) : (i += len) {
-            for (0..len / 2) |k| {
-                const w_re = @cos(angle * @as(f64, @floatFromInt(k)));
-                const w_im = @sin(angle * @as(f64, @floatFromInt(k)));
-                const a = i + k;
-                const b = a + len / 2;
-                const t_re = re[b] * w_re - im[b] * w_im;
-                const t_im = re[b] * w_im + im[b] * w_re;
-                re[b] = re[a] - t_re;
-                im[b] = im[a] - t_im;
-                re[a] += t_re;
-                im[a] += t_im;
-            }
-        }
-    }
-}
-
 /// Energy of each third-octave band, dB, of the mid signal (Welch, Hann,
 /// half overlap).
 pub fn bandsOf(allocator: std.mem.Allocator, left: []const f32, right: []const f32, rate: u32) ![BANDS.len]f64 {
@@ -296,7 +264,7 @@ pub fn bandsOf(allocator: std.mem.Allocator, left: []const f32, right: []const f
             re[i] = x * w;
             im[i] = 0;
         }
-        fft(re, im);
+        spectrum.transform(re, im);
         for (power, 0..) |*p, i| p.* += re[i] * re[i] + im[i] * im[i];
         frames += 1;
         if (at + FFT_SIZE > left.len) break;

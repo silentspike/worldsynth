@@ -29,6 +29,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const tables = @import("tables.zig");
+const spectrum = @import("../dsp/utilities/spectrum.zig");
 const tables_approx = @import("tables_approx.zig");
 const voice = @import("../dsp/voice.zig");
 const param = @import("param.zig");
@@ -1109,9 +1110,9 @@ test "bench: WP-013 BL-WT saw THD+N [aliase < -80dB]" {
     }
 
     // Radix-2 Cooley-Tukey FFT (in-place, f64 precision)
-    var fft_re: [N]f64 = undefined;
-    var fft_im: [N]f64 = undefined;
-    fft_forward(&windowed, &fft_re, &fft_im);
+    var fft_re: [N]f64 = windowed;
+    var fft_im = [_]f64{0.0} ** N;
+    spectrum.transform(&fft_re, &fft_im);
 
     // Power spectrum in dB
     var power_db: [N / 2]f64 = undefined;
@@ -1905,9 +1906,9 @@ fn measure_thdn_at(wave: oscillator.WaveType, fund_bin: usize, bend: f32) ThdnRe
     }
 
     // FFT
-    var fft_re: [N]f64 = undefined;
-    var fft_im: [N]f64 = undefined;
-    fft_forward(&windowed, &fft_re, &fft_im);
+    var fft_re: [N]f64 = windowed;
+    var fft_im = [_]f64{0.0} ** N;
+    spectrum.transform(&fft_re, &fft_im);
 
     // Power spectrum in dB
     var power_db: [N / 2]f64 = undefined;
@@ -1962,55 +1963,6 @@ fn measure_thdn_at(wave: oscillator.WaveType, fund_bin: usize, bend: f32) ThdnRe
         .fund_db = fund_db,
         .max_alias_db = max_alias_db,
     };
-}
-
-// ── FFT Infrastructure (reusable for all wave quality tests) ────────
-
-/// Radix-2 Cooley-Tukey FFT. N must be power of 2.
-/// Input: real-valued signal. Output: complex spectrum (re, im arrays).
-fn fft_forward(input: []const f64, out_re: []f64, out_im: []f64) void {
-    const n = input.len;
-    std.debug.assert(n > 0 and (n & (n - 1)) == 0); // power of 2
-
-    // Bit-reversal permutation
-    for (0..n) |i| {
-        out_re[i] = input[bit_reverse(i, @ctz(n))];
-        out_im[i] = 0;
-    }
-
-    // Butterfly stages
-    var size: usize = 2;
-    while (size <= n) : (size *= 2) {
-        const half = size / 2;
-        const angle_step = -2.0 * std.math.pi / @as(f64, @floatFromInt(size));
-        var i: usize = 0;
-        while (i < n) : (i += size) {
-            for (0..half) |j| {
-                const angle = angle_step * @as(f64, @floatFromInt(j));
-                const wr = @cos(angle);
-                const wi = @sin(angle);
-                const idx_even = i + j;
-                const idx_odd = i + j + half;
-                const tr = wr * out_re[idx_odd] - wi * out_im[idx_odd];
-                const ti = wr * out_im[idx_odd] + wi * out_re[idx_odd];
-                out_re[idx_odd] = out_re[idx_even] - tr;
-                out_im[idx_odd] = out_im[idx_even] - ti;
-                out_re[idx_even] = out_re[idx_even] + tr;
-                out_im[idx_even] = out_im[idx_even] + ti;
-            }
-        }
-    }
-}
-
-/// Bit-reverse an index for FFT permutation.
-fn bit_reverse(x: usize, bits: usize) usize {
-    var val = x;
-    var result: usize = 0;
-    for (0..bits) |_| {
-        result = (result << 1) | (val & 1);
-        val >>= 1;
-    }
-    return result;
 }
 
 // ============================================================================

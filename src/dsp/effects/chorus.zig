@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const fractional_delay = @import("../utilities/fractional_delay.zig");
+const spectrum = @import("../utilities/spectrum.zig"); // tests only
 
 // ── Chorus/Phaser/Flanger (WP-044) ───────────────────────────────
 // Modulated delay effects in one module. Flanger: short feedback delay for
@@ -987,44 +988,6 @@ fn tone_quality(out: []const f64, tone: f64, sr: f64, width: usize) ToneQuality 
     };
 }
 
-fn fft_in_place(re: []f64, im: []f64) void {
-    const n = re.len;
-    var j: usize = 0;
-    for (1..n) |i| {
-        var bit = n >> 1;
-        while (j & bit != 0) : (bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) {
-            std.mem.swap(f64, &re[i], &re[j]);
-            std.mem.swap(f64, &im[i], &im[j]);
-        }
-    }
-    var len: usize = 2;
-    while (len <= n) : (len <<= 1) {
-        const angle = -2.0 * std.math.pi / @as(f64, @floatFromInt(len));
-        const step_re = @cos(angle);
-        const step_im = @sin(angle);
-        var start: usize = 0;
-        while (start < n) : (start += len) {
-            var turn_re: f64 = 1.0;
-            var turn_im: f64 = 0.0;
-            for (0..len / 2) |k| {
-                const a = start + k;
-                const b = a + len / 2;
-                const t_re = re[b] * turn_re - im[b] * turn_im;
-                const t_im = re[b] * turn_im + im[b] * turn_re;
-                re[b] = re[a] - t_re;
-                im[b] = im[a] - t_im;
-                re[a] += t_re;
-                im[a] += t_im;
-                const next_re = turn_re * step_re - turn_im * step_im;
-                turn_im = turn_re * step_im + turn_im * step_re;
-                turn_re = next_re;
-            }
-        }
-    }
-}
-
 /// Energy further than `guard_hz` from `tone`, relative to the whole, in dB.
 /// A vibrato stays near its tone however deep it is; a step or a click is
 /// everywhere. Spectrum of all of `out` (at most 131072 samples) under a
@@ -1045,7 +1008,7 @@ fn far_energy_db(out: []const f64, tone: f64, guard_hz: f64) f64 {
         const window = 0.355768 - 0.487396 * @cos(turn) + 0.144232 * @cos(2.0 * turn) - 0.012604 * @cos(3.0 * turn);
         re[i] = x * window;
     }
-    fft_in_place(re, im);
+    spectrum.transform(re, im);
     var far: f64 = 0.0;
     var whole: f64 = 0.0;
     for (1..n / 2) |k| {

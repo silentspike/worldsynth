@@ -52,7 +52,7 @@
 //! audio thread: it allocates (offline analysis).
 
 const std = @import("std");
-const check = @import("check.zig");
+const spectrum = @import("../dsp/utilities/spectrum.zig");
 const taxonomy = @import("taxonomy.zig");
 const format = @import("format.zig");
 
@@ -210,7 +210,7 @@ pub fn measure(allocator: std.mem.Allocator, left: []const f32, right: []const f
                 re[i] = channel[at + i] * hann(i);
                 im[i] = 0;
             }
-            check.fft(re, im);
+            spectrum.transform(re, im);
             for (lo_bin..hi_bin) |b| power[b] += 0.5 * (re[b] * re[b] + im[b] * im[b]);
         }
         var sum: f64 = 0;

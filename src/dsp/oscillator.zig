@@ -1331,39 +1331,6 @@ test "sine: within the rounding of f32 of the true sine at any phase and step, a
     }
 }
 
-/// In place, radix 2; `re.len` a power of two. For the tests.
-fn test_fft(re: []f64, im: []f64) void {
-    const n = re.len;
-    var j: usize = 0;
-    for (1..n) |i| {
-        var bit = n >> 1;
-        while (j & bit != 0) : (bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) {
-            std.mem.swap(f64, &re[i], &re[j]);
-            std.mem.swap(f64, &im[i], &im[j]);
-        }
-    }
-    var len: usize = 2;
-    while (len <= n) : (len <<= 1) {
-        const ang = -2.0 * std.math.pi / @as(f64, @floatFromInt(len));
-        var i: usize = 0;
-        while (i < n) : (i += len) {
-            for (0..len / 2) |k| {
-                const a = ang * @as(f64, @floatFromInt(k));
-                const wr = @cos(a);
-                const wi = @sin(a);
-                const xr = re[i + k + len / 2] * wr - im[i + k + len / 2] * wi;
-                const xi = re[i + k + len / 2] * wi + im[i + k + len / 2] * wr;
-                re[i + k + len / 2] = re[i + k] - xr;
-                im[i + k + len / 2] = im[i + k] - xi;
-                re[i + k] += xr;
-                im[i + k] += xi;
-            }
-        }
-    }
-}
-
 /// The power off the harmonics of `f0` (more than 4 bins away) against
 /// all, in dB, under a Blackman-Harris window (#538 B4's measure).
 fn folds_db(sig: []const f32, f0: f64, sr: f64) !f64 {
@@ -1379,7 +1346,7 @@ fn folds_db(sig: []const f32, f0: f64, sr: f64) !f64 {
         r.* = v * w;
         q.* = 0.0;
     }
-    test_fft(re, im);
+    @import("utilities/spectrum.zig").transform(re, im);
     const per_harmonic = f0 * @as(f64, @floatFromInt(n)) / sr;
     var off: f64 = 0.0;
     var all: f64 = 0.0;
