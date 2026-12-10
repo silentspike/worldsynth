@@ -1,24 +1,5 @@
-"""Modulation stimuli — ramps, LFO probes, envelope probes via synth commands."""
-import time
+"""Modulation stimuli — the LFO and the envelope as they ought to be, to compare with."""
 import numpy as np
-from ..core.transport import fire_and_forget
-
-
-def param_ramp(client, param_id: int, start: float, end: float,
-               duration_s: float = 1.0, steps: int = 20):
-    """Ramp a parameter from start to end over duration."""
-    dt = duration_s / steps
-    for i in range(steps + 1):
-        value = start + (end - start) * i / steps
-        fire_and_forget(client, "set_knob", param_id=param_id, value=value)
-        time.sleep(dt)
-
-
-def param_step(client, param_id: int, values: list[float], hold_s: float = 0.5):
-    """Step through discrete parameter values."""
-    for v in values:
-        fire_and_forget(client, "set_knob", param_id=param_id, value=v)
-        time.sleep(hold_s)
 
 
 def lfo_sine(duration_s: float, rate_hz: float, depth: float = 1.0,
