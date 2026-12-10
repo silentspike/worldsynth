@@ -126,7 +126,7 @@ pub fn load_paths(eng: anytype, paths: *const sample_paths_mod.Paths) void {
 /// Off the audio thread: the file a state or a step of the history names
 /// for one oscillator (empty: none). One that cannot be read leaves its
 /// oscillator silent, is said so and keeps its path as missing: a project
-/// opened without its drive and saved again lost the path before (#644).
+/// opened without its drive and saved again lost the path before.
 pub fn restore(eng: anytype, layer: usize, osc: usize, path: []const u8) void {
     const wanted: ?[]const u8 = if (path.len == 0) null else path;
     _ = eng.set_sample_file(layer, osc, wanted) catch |err| {

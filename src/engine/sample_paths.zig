@@ -44,7 +44,7 @@ pub const Infos = [LAYERS][OSCS]Info;
 /// thread: set when a file is loaded, read when a state is written). The
 /// one record of what the sample engines hold: the clients are shown it
 /// (io/ws_samples.zig), so a preset, a host's state, INIT and undo show as
-/// a file loaded by hand does (#644).
+/// a file loaded by hand does.
 pub const PathStore = struct {
     /// Held while an engine's file and its path change together: a command,
     /// a preset, an undo and the host load on threads of their own, and the

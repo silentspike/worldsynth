@@ -319,7 +319,7 @@ pub const WsApp = struct {
     /// for engine_info.
     binary_written: i64 = 0,
     /// Loads a file into the sample engine of an oscillator and holds what
-    /// each has (#530, ws_samples.zig); null: none (tests).
+    /// each has (ws_samples.zig); null: none (tests).
     sample_loader: ?ws_samples.Loader = null,
     sample_pusher: ws_samples.Pusher = .{},
     /// The file the vocoders hear, as `audio_in_state` names it.
@@ -1360,7 +1360,7 @@ pub const WsApp = struct {
         };
         // And standard tuning (#535); the UIs hear of it from the pusher.
         if (self.tuning) |store| store.set(null);
-        // And no file in the sample engines (#644): the next sound that
+        // And no file in the sample engines: the next sound that
         // chose one played the last one's file.
         if (self.sample_loader) |l| for (0..sample_paths_mod.LAYERS) |layer| for (0..sample_paths_mod.OSCS) |osc| l.restore(l.ctx, layer, osc, "");
         self.broadcastParamValues();
@@ -1434,7 +1434,7 @@ pub const WsApp = struct {
     }
 
     /// `sample_file`: a file loaded or emptied is a step of the history
-    /// (#644); every client hears of it from the pusher.
+    ///; every client hears of it from the pusher.
     fn handleSampleFile(self: *WsApp, cmd: WsCommand, buf: []u8, from: ?*const anyopaque) usize {
         const l = self.sample_loader orelse return ws_samples.command(null, null, null, null, buf);
         const layer: usize = cmd.layer orelse 0;
@@ -2282,7 +2282,7 @@ fn meteringLoop(app: *WsApp) void {
         if (app.seq_patterns) |store| app.shape_pusher.tick_patterns(store, app, WsApp.broadcastTextToAll);
         // The tuning, when it or its reference changed (#535).
         if (app.tuning) |store| app.tuning_pusher.tick(store, app.param_state, app, WsApp.broadcastTextToAll);
-        // The files of the sample engines, when one changed (#530, #644).
+        // The files of the sample engines, when one changed.
         if (app.sample_loader) |l| {
             app.files_shown.lock();
             defer app.files_shown.unlock();

@@ -2,7 +2,7 @@ const std = @import("std");
 const sample_paths = @import("../engine/sample_paths.zig");
 const sample_slots = @import("../engine/sample_slots.zig");
 
-// ── The files of the sample engines over the WebSocket (#530, #644) ──
+// ── The files of the sample engines over the WebSocket ──
 // Commands:
 //   {"cmd":"sample_file","layer":0,"osc":0,"path":"/abs/piano.wav"}
 //       the file for the sample engine of oscillator `osc` (0 to 2) of
@@ -124,7 +124,7 @@ fn write_error(buf: []u8, text: []const u8) usize {
 
 // ── Tests ─────────────────────────────────────────────────────────────
 
-test "sample state: what the sample engines hold, for every client, without the empty ones (#530)" {
+test "sample state: what the sample engines hold, for every client, without the empty ones" {
     var store = sample_paths.PathStore{};
     var buf: [1024]u8 = undefined;
     try std.testing.expectEqualStrings("{\"type\":\"sample_state\",\"files\":[]}", format_state(&store, &buf));
@@ -145,7 +145,7 @@ test "sample state: what the sample engines hold, for every client, without the 
     try std.testing.expect(text.len > 12 * 12 * sample_paths.PATH_MAX and std.mem.endsWith(u8, text, "]}"));
 }
 
-test "sample_file: refused without an engine, without 'osc' and with a path no state keeps (#644)" {
+test "sample_file: refused without an engine, without 'osc' and with a path no state keeps" {
     var buf: [256]u8 = undefined;
     try std.testing.expectEqualStrings("{\"ok\":false,\"error\":\"sample_file: this engine has no sample engine\"}", buf[0..command(null, 0, 0, "x", &buf)]);
     const none = struct {
