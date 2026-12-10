@@ -15,6 +15,7 @@
    5 audio_ears/tests/test_gate_b_desktop.py
    4 audio_ears/tests/test_gate_d_paths.py
    3 audio_ears/tests/test_gate_e_regression.py
+  15 audio_ears/tests/test_genome_model.py
    8 audio_ears/tests/test_harmonics.py
    2 audio_ears/tests/test_harshness_score.py
    3 audio_ears/tests/test_hf_bursts.py

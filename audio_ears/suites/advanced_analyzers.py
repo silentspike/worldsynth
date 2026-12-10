@@ -13,6 +13,7 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 
+from ..core import genome_model
 from ..core.levels import at_voice_level
 
 # From here a recording of a single voice holds a sound (and from the second, a faint one).
@@ -356,6 +357,24 @@ class AdvancedGateAnalyzer(AdvancedAnalyzer):
                 "diff_db": diff,
                 "passed": passed,
                 "detail": f"compare corr={corr:.3f} diff={diff:.2f} rms={metrics['rms_db']:.1f}dB",
+            })
+            return metrics
+
+        if kind == "genome":
+            expected = float(analysis.get("expected_hz", 0.0))
+            # At the pitch the note has to have; another note has no partials there.
+            steady = _steady(arr, sr)
+            apart, at, compared = genome_model.farthest(steady, sr, expected)
+            beside, beside_hz = genome_model.loudest_beside(steady, sr, expected)
+            passed = (metrics["is_finite"] and metrics["rms_db"] > SOUNDS_DB and apart <= genome_model.APART_DB
+                      and beside < genome_model.ABSENT_DB)
+            metrics.update({
+                "partial_apart_db": apart,
+                "partial_apart_at": at,
+                "beside_db": beside,
+                "passed": passed,
+                "detail": f"genome: of {compared} partials the {at}. lies farthest, {apart:.2f}dB; "
+                          f"beside them {beside:.1f}dB at {beside_hz:.0f}Hz; rms={metrics['rms_db']:.1f}dB",
             })
             return metrics
 
