@@ -317,7 +317,7 @@ jobs:
 
       # requirements-test.txt holds the wheels of Python 3.13; the runner's own
       # python3 is another version, and --only-binary/--require-hashes take none of them.
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
