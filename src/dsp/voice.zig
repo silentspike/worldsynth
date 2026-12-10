@@ -140,8 +140,6 @@ pub const VoiceCold = struct {
     note: [CHUNK_SIZE]u8,
     velocity: [CHUNK_SIZE]u8,
     note_id: [CHUNK_SIZE]i32,
-    /// The channel a host's note came on (-1: not known).
-    host_channel: [CHUNK_SIZE]i16,
     age: [CHUNK_SIZE]u32,
     unison_count: [CHUNK_SIZE]u8,
     // OSC2/3 BLEP states (WP-176: 3-oscillator voice loop)
@@ -202,6 +200,8 @@ pub const VoiceCold = struct {
     // where the fields it reads every sample lie.
     sync_blep2: [CHUNK_SIZE]blep.SyncBlep = [_]blep.SyncBlep{.{}} ** CHUNK_SIZE,
     sync_blep3: [CHUNK_SIZE]blep.SyncBlep = [_]blep.SyncBlep{.{}} ** CHUNK_SIZE,
+    /// The channel a host's note came on (-1: not known).
+    host_channel: [CHUNK_SIZE]i16,
 
     /// Whether a host that gives `key` (null: any), `note_id` and `channel`
     /// (each below 0: any) names the voice in slot `s`. CLAP: every field
