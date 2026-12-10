@@ -3890,17 +3890,22 @@ test "undo and redo through the commands: a value, a gesture of two values, an M
 /// The sample engines of a test: the slots and paths of `Engine`, without it.
 const TestSampler = struct {
     const sample_slots = @import("../engine/sample_slots.zig");
-    slots: [sample_paths_mod.LAYERS]sample_slots.Slots = [_]sample_slots.Slots{.{ .{}, .{}, .{} }} ** sample_paths_mod.LAYERS,
+    const Layer = struct { samples: sample_slots.Slots = .{ .{}, .{}, .{} } };
+    layers: [sample_paths_mod.LAYERS]Layer = [_]Layer{.{}} ** sample_paths_mod.LAYERS,
     sample_paths: sample_paths_mod.PathStore = .{},
+
+    pub fn part_at(self: *TestSampler, layer: usize) *Layer {
+        return &self.layers[layer];
+    }
 
     pub fn set_sample_file(self: *TestSampler, layer: usize, osc: usize, path: ?[]const u8) !sample_slots.Loaded {
         if (layer >= sample_paths_mod.LAYERS or osc >= sample_paths_mod.OSCS) return error.OutOfRange;
-        return sample_slots.load(&self.slots[layer][osc], &self.sample_paths, layer, osc, path);
+        return sample_slots.load(&self.part_at(layer).samples[osc], &self.sample_paths, layer, osc, path);
     }
 
     /// The length of what the oscillator plays (0: nothing).
     fn plays(self: *TestSampler, layer: usize, osc: usize) usize {
-        return if (self.slots[layer][osc].current.load(.seq_cst)) |sample| sample.frames else 0;
+        return if (self.part_at(layer).samples[osc].current.load(.seq_cst)) |sample| sample.frames else 0;
     }
 
     // The part of a state this test needs, as engine/state_tail.zig reads it.
@@ -3945,7 +3950,7 @@ test "the files of the sample engines go with a preset, INIT and undo, and every
     const sampler = try allocator.create(TestSampler);
     defer allocator.destroy(sampler);
     sampler.* = .{};
-    defer for (&sampler.slots) |*s| TestSampler.sample_slots.deinit(s);
+    defer for (&sampler.layers) |*s| TestSampler.sample_slots.deinit(&s.samples);
     var host = preset_library.Host{ .states = undefined, .managers = undefined, .tail = .{ .ctx = sampler, .write = TestSampler.write_tail, .read = TestSampler.read_tail } };
     for (layers, managers, &host.states, &host.managers, 0..) |*s, *m, *sp, *mp, i| {
         s.* = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
@@ -4077,7 +4082,7 @@ test "files loaded on two threads at once: the one that is named is the one that
     const sampler = try allocator.create(TestSampler);
     defer allocator.destroy(sampler);
     sampler.* = .{};
-    defer for (&sampler.slots) |*s| TestSampler.sample_slots.deinit(s);
+    defer for (&sampler.layers) |*s| TestSampler.sample_slots.deinit(&s.samples);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const piano = try write_test_wav(tmp.dir, "piano.wav", 300);
