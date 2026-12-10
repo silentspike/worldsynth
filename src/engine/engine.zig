@@ -5,6 +5,7 @@ const vm = @import("../dsp/voice_manager.zig");
 const param = @import("param.zig");
 const scenes = @import("scenes.zig");
 const fx_motion = @import("fx_motion.zig");
+const driven_offset = @import("driven_offset.zig");
 const oscillator = @import("../dsp/oscillator.zig");
 const warp = @import("../dsp/warp.zig");
 const warp_edges = @import("../dsp/warp_edges.zig");
@@ -1142,6 +1143,8 @@ pub const Part = struct {
     was_on: bool = false,
     /// What the layer gave last block was more than nothing (a tail).
     rings: bool = false,
+    /// The offset of driven filters, taken out in front of the chain.
+    driven_offset: driven_offset.DrivenOffset = .{},
     /// Every effect of the chain rested at the end of its last block.
     chain_rests: bool = true,
     /// Where the stereo width of the chain was heading in its last block.
@@ -6903,6 +6906,7 @@ pub const Engine = struct {
                     r.* *= FX_REFERENCE_GAIN;
                 }
             }
+            part.driven_offset.run(snaps[p], left, right, part.voice_on_bus, self.sample_rate);
             self.run_part_chain(part, snaps[p], left, right);
             follow_part(part, left, right);
             if (part.part_block.live_source_capture_enabled) capture_live_source(part, left, right);
@@ -6945,7 +6949,7 @@ pub const Engine = struct {
         var follower_used = false;
         for (&self.parts, 0..) |*part, p| {
             if (!runs(running, p)) continue;
-            chains_rest = chains_rest and part.chain_rests;
+            chains_rest = chains_rest and part.chain_rests and !part.driven_offset.awake;
             follower_used = follower_used or (part.mod_sources_used & MOD_SOURCE_ENV_FOLLOW_BIT) != 0;
         }
         self.idle_armed = !self.voice_manager.any_active() and chains_rest and

@@ -35,6 +35,8 @@ pub fn reset(part: anytype, sample_rate: f32) void {
     part.reverb_resting = true;
     part.rev_glide = .{};
     part.rev_onset = .{};
+    // It held the offset of the sound before; the next one would begin with it.
+    part.driven_offset = .{};
     part.motion_waits = true;
 }
 

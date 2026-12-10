@@ -522,8 +522,10 @@ const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modu
 /// cutoff moves the vowel as a whole.
 /// "effects" anew for WP-451: another shaper of the distortion comes in as a
 /// stage of its own over the one before, not with the wet signal taken out.
+/// "filters" anew for the blocker behind driven filters (driven_offset.zig):
+/// the run drives them. No other run changes.
 const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
-    0x892f77d4cf167e92, 0x477ce0d1b336e727, 0xd50e8f9f75870cfc,                               0xcee6a1557cbb3144,
+    0xcd21d548fc6b2329, 0x477ce0d1b336e727, 0xd50e8f9f75870cfc,                               0xcee6a1557cbb3144,
     0x32bab89cd7401ce5, 0x091ba82329392596, voices_reference_hash(voice.MAX_VOICES) orelse 0, 0x09c70db7a0d59a7a,
 };
 
