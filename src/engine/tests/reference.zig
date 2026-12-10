@@ -572,7 +572,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // arp and chords
     0x32bab89cd7401ce5,
     // effects
-    0x091ba82329392596,
+    // Anew for the distortion: its first way up closes at half the sample
+    // rate, and its shapers are averaged with a triangle around each sample.
+    0x9b80844bc905ca97,
     // voices
     voices_reference_hash(voice.MAX_VOICES) orelse 0,
     // rest
