@@ -1720,10 +1720,11 @@ pub const Engine = struct {
     /// plays, or in use by that note. Cleared when a note starts.
     gear_fresh: [voice.MAX_VOICES]u16 = [_]u16{0} ** voice.MAX_VOICES,
     /// Where the live source stood when the note of the voice began: its
-    /// grains start there.
+    /// grains start there (at the start of the built-in material, if the
+    /// note plays that).
     note_source_pos: [voice.MAX_VOICES]u32 = [_]u32{0} ** voice.MAX_VOICES,
-    /// The spectral oscillators of the voice's note play the built-in
-    /// material, not the output of their layer (see `readers_alone`). Held until it ends: another source
+    /// The note of the voice plays the built-in material, not the output of
+    /// its layer (see `readers_alone`). Held until it ends: another source
     /// in the middle of a note would be a step.
     note_on_material: [voice.MAX_VOICES]bool = [_]bool{false} ** voice.MAX_VOICES,
     /// How far into the built-in material the voice's note has come. It goes
@@ -5246,7 +5247,9 @@ pub const Engine = struct {
                     // The gear of the voice (comb, formant filter, the engines
                     // behind the oscillators, the oversampler) returns to its
                     // start state when this note first uses it; see `Gear`.
-                    self.note_source_pos[voice_idx] = part.live_write_pos;
+                    // The built-in material swells by 3 dB: a note on it
+                    // starts where every other does, to be as loud.
+                    self.note_source_pos[voice_idx] = if (pb.readers_alone) 0 else part.live_write_pos;
                     self.note_on_material[voice_idx] = pb.readers_alone;
                     self.material_pos[voice_idx] = 0;
                     self.gear_fresh[voice_idx] = 0;
@@ -5369,7 +5372,7 @@ pub const Engine = struct {
                         self.osc_scope.set_pitch(1, if (osc2_wave == .noise and !osc2_is_dedicated_engine) 0.0 else osc2_phase_inc);
                         self.osc_scope.set_pitch(2, if (osc3_wave == .noise and !osc3_is_dedicated_engine) 0.0 else osc3_phase_inc);
                     }
-                    const spectral_source = block_engines.LiveSource{
+                    const read_source = block_engines.LiveSource{
                         .samples = if (self.note_on_material[voice_idx]) &self.granular_seed else &part.live_source,
                         .write_pos = if (self.note_on_material[voice_idx]) self.material_pos[voice_idx] else part.live_write_pos,
                     };
@@ -5381,7 +5384,7 @@ pub const Engine = struct {
                         inline for (0..voice.OSC_COUNT) |osc_idx| {
                             self.gear(voice_idx, Gear.granular << osc_idx);
                             const gran = &self.granular_pool[voice_idx][osc_idx];
-                            gran.source = &part.live_source;
+                            gran.source = read_source.samples;
                             gran.source_len = granular_mod.SOURCE_SIZE;
                             gran.grain_rate = gran_density;
                             gran.grain_duration = gran_size;
@@ -5580,15 +5583,15 @@ pub const Engine = struct {
                     }
                     if (osc1_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 0);
-                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][0], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(effective_phase_inc, self.sample_rate), spectral_buf1[0..frames]);
+                        block_engines.render_spectral_block(read_source, &self.spectral_pool[voice_idx][0], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(effective_phase_inc, self.sample_rate), spectral_buf1[0..frames]);
                     }
                     if (osc2_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 1);
-                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][1], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc2_phase_inc, self.sample_rate), spectral_buf2[0..frames]);
+                        block_engines.render_spectral_block(read_source, &self.spectral_pool[voice_idx][1], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc2_phase_inc, self.sample_rate), spectral_buf2[0..frames]);
                     }
                     if (osc3_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 2);
-                        block_engines.render_spectral_block(spectral_source, &self.spectral_pool[voice_idx][2], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc3_phase_inc, self.sample_rate), spectral_buf3[0..frames]);
+                        block_engines.render_spectral_block(read_source, &self.spectral_pool[voice_idx][2], spec_freeze, spec_blur, spec_shift + block_engines.key_semitones(osc3_phase_inc, self.sample_rate), spectral_buf3[0..frames]);
                     }
                     if (osc1_is_physical) {
                         self.gear(voice_idx, Gear.physical << 0);

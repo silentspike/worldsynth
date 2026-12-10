@@ -2772,36 +2772,44 @@ test "spectral: blur 0.9 sounds at 44.1 and at 48 kHz alike" {
     try std.testing.expect(@abs(20.0 * std.math.log10(level[1] / level[0])) < 1.0);
 }
 
-test "spectral: alone in a layer every note sounds as the first, within 1 dB, with no reset between them" {
-    // Alone it played back its own output: it sounded on the first note
-    // after a reset and on no other.
-    const cases = [_]struct { name: []const u8, blur: f64 }{
-        .{ .name = "spectral", .blur = 0.0 },
-        .{ .name = "spectral, blur 0.9", .blur = 0.9 },
+test "granular and spectral alone in a layer: every note sounds as the first, within 1 dB, with no reset between them" {
+    // Alone they played back their own output: the spectral oscillator
+    // sounded on the first note after a reset and on no other.
+    const cases = [_]struct { name: []const u8, engine: f64, blur: f64 }{
+        .{ .name = "granular", .engine = GRANULAR_ENGINE_PARAM_VALUE, .blur = 0.0 },
+        .{ .name = "spectral", .engine = @floatFromInt(param.OSC_ENGINE_SPECTRAL), .blur = 0.0 },
+        .{ .name = "spectral, blur 0.9", .engine = @floatFromInt(param.OSC_ENGINE_SPECTRAL), .blur = 0.9 },
     };
     var held = true;
     for (cases) |c| for ([_]f32{ 44100.0, 48000.0 }) |rate| {
         const eng = try test_support.create_test_engine_at(rate);
         defer destroy_test_engine(eng);
-        eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_SPECTRAL));
+        eng.param_state.set_param(.osc1_engine, c.engine);
         eng.param_state.set_param(.spec_blur, c.blur);
         eng.param_state.set_param(.env_sustain, 1.0);
         eng.param_state.set_param(.env_release, 0.05);
         var first: f64 = 0.0;
-        for (0..3) |take| {
-            var out: [300 * BLOCK_SIZE]f32 = undefined;
-            note_take(eng, 60, &out);
-            // Let go, and silence before the next.
-            eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+        for (0..6) |take| {
             var l: [BLOCK_SIZE]f32 = undefined;
             var r: [BLOCK_SIZE]f32 = undefined;
-            for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
-            var level: [1]f64 = undefined;
-            window_levels(out[100 * BLOCK_SIZE ..], 200 * BLOCK_SIZE, &level);
-            if (take == 0) first = level[0];
-            const apart = 20.0 * std.math.log10(level[0] / first);
-            const good = level[0] > 0.01 and @abs(apart) < 1.0;
-            std.debug.print("\n  {s} at {d} Hz, note {d}: level {d:.4}, {d:.2} dB from the first: {s}\n", .{ c.name, rate, take + 1, level[0], apart, if (good) "held" else "FAILED" });
+            eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+            for (0..100) |_| eng.process(&l, &r, BLOCK_SIZE);
+            // Both channels: each grain has a place of its own between them,
+            // drawn anew, and one channel alone hears that as a level.
+            var energy: f64 = 0.0;
+            for (0..200) |_| {
+                eng.process(&l, &r, BLOCK_SIZE);
+                for (l, r) |x, y| energy += @as(f64, x) * x + @as(f64, y) * y;
+            }
+            const level = @sqrt(energy / @as(f64, 2 * 200 * BLOCK_SIZE));
+            // Let go, and silence before the next, of another length each
+            // time: no note begins at the same place of a turn of anything.
+            eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+            for (0..200 + 7 * take) |_| eng.process(&l, &r, BLOCK_SIZE);
+            if (take == 0) first = level;
+            const apart = 20.0 * std.math.log10(level / first);
+            const good = level > 0.01 and @abs(apart) < 1.0;
+            std.debug.print("\n  {s} at {d} Hz, note {d}: level {d:.4}, {d:.2} dB from the first: {s}\n", .{ c.name, rate, take + 1, level, apart, if (good) "held" else "FAILED" });
             held = held and good;
         }
     };
@@ -2859,6 +2867,46 @@ test "spectral: alone in a layer a quiet note has the pitch of a loud one" {
     const db = 10.0 * std.math.log10(apart / sound + 1e-20);
     std.debug.print("\n  spectral, a quiet note beside a loud one: {d:.1} dB apart\n", .{db});
     try std.testing.expect(sound / @as(f64, outs[0].len) > 1e-4 and db < -60.0);
+}
+
+/// The energy of the keys held together by a layer of a granular oscillator
+/// alone, both channels, after the attack.
+fn granular_energy(keys: []const u8, rate: f32) !f64 {
+    const eng = try test_support.create_test_engine_at(rate);
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_engine, GRANULAR_ENGINE_PARAM_VALUE);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    for (keys) |key| {
+        eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+        // One after the other, as hands do: 40 ms.
+        for (0..14) |_| test_support.render_bus(eng, &l, &r);
+    }
+    for (0..100) |_| test_support.render_bus(eng, &l, &r);
+    var energy: f64 = 0.0;
+    for (0..1000) |_| {
+        test_support.render_bus(eng, &l, &r);
+        for (l, r) |x, y| energy += @as(f64, x) * x + @as(f64, y) * y;
+    }
+    return energy;
+}
+
+test "granular alone in a layer: a chord has the energy of its notes, within 1 dB" {
+    // Every note on the built-in material starts at the same place of it.
+    // The keys play it at different speeds, so they do not cancel. It has
+    // three partials (seed_granular_source), and no two of these keys' are
+    // nearer than 26 Hz; an octave or a fifth has some in common, which add
+    // up in their level (1.3 dB for C, E and G over the C below).
+    const chord = [_]u8{ 57, 62, 66, 72 };
+    for ([_]f32{ 44100.0, 48000.0 }) |rate| {
+        var sum: f64 = 0.0;
+        for (chord) |key| sum += try granular_energy(&.{key}, rate);
+        const together = try granular_energy(&chord, rate);
+        const apart = 10.0 * std.math.log10(together / sum);
+        std.debug.print("\n  granular chord at {d} Hz: {d:.2} dB from the sum of its notes\n", .{ rate, apart });
+        try std.testing.expect(sum > 0.01 and @abs(apart) < 1.0);
+    }
 }
 
 /// What a white pluck (color 0) measured before there was a color, in the test below,
