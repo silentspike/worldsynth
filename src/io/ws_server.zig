@@ -914,12 +914,12 @@ pub const WsApp = struct {
     pub fn removeClient(self: *WsApp, conn: *Conn) void {
         self.mutex.lock();
         defer self.mutex.unlock();
+        // What it had open in the history is a step, also when a send that failed has taken it off the list before.
+        self.history.forget(conn);
         for (&self.clients) |*slot| {
             if (slot.conn == conn) {
                 slot.leave();
                 _ = self.client_count.fetchSub(1, .release);
-                // What it had open in the history is a step (#535).
-                self.history.forget(conn);
                 log.info("client disconnected ({d} remaining)", .{self.client_count.load(.acquire)});
                 return;
             }
@@ -1250,27 +1250,31 @@ pub const WsApp = struct {
     }
 
     fn handleSetParam(self: *WsApp, cmd: WsCommand, buf: []u8, from: ?*const anyopaque) usize {
-        const id = cmd.id orelse return writeError(buf, "set_param requires 'id'");
         const val = cmd.val orelse return writeError(buf, "set_param requires 'val'");
 
         // id can be numeric (from UI bridge) or string name (from CLI)
         if (cmd.id_str) |name| {
             const param_id = lookupParamId(name) orelse return writeError(buf, "unknown param name");
-            const before = self.param_state.latest_value(@intFromEnum(param_id));
-            self.param_state.set_param(param_id, val);
-            self.echoes.note(0, @intFromEnum(param_id), val, from);
-            self.history.param(from, 0, @intFromEnum(param_id), before, val, nowMs());
-            return writeOk(buf, "param_set");
+            return self.setParamOf(0, self.param_state, param_id, val, buf, from);
         }
 
         // Numeric ID path (UI bridge sends numeric IDs): layer * 1000 + the
         // number within the layer.
+        const id = cmd.id orelse return writeError(buf, "set_param requires 'id' or 'id_str'");
         const named = param_mod.numbered(id) orelse return writeError(buf, "param id out of range");
         const state = self.stateOf(named.layer) orelse return writeError(buf, "param id out of range");
-        const before = state.latest_value(@intFromEnum(named.id));
-        state.set_param(named.id, val);
-        self.echoes.note(named.layer, @intFromEnum(named.id), val, from);
-        self.history.param(from, @intCast(named.layer), @intFromEnum(named.id), before, val, nowMs());
+        return self.setParamOf(named.layer, state, named.id, val, buf, from);
+    }
+
+    /// The other clients and the history get the value the parameter took,
+    /// and the one that asked for another gets it too.
+    fn setParamOf(self: *WsApp, layer: usize, state: *ParamState, id: param_mod.ParamID, asked: f64, buf: []u8, from: ?*const anyopaque) usize {
+        const number = @intFromEnum(id);
+        const val = param_mod.within_range(number, asked) orelse return writeError(buf, if (std.math.isNan(asked)) "val is not a number" else "val is none of the parameter's choices");
+        const before = state.latest_value(number);
+        state.set_param(id, val);
+        self.echoes.note(layer, number, val, if (val == asked) from else null);
+        self.history.param(from, @intCast(layer), number, before, val, nowMs());
         return writeOk(buf, "param_set");
     }
 
@@ -2974,6 +2978,71 @@ test "a plugin's window: a command that changes the state tells the host, once; 
     try std.testing.expectEqual(@as(u32, 1), count.dirty);
 }
 
+test "set_param: whatever number a client sends, every parameter stays within its range, and what is no number or no choice changes nothing" {
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(2667);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    var buf: [RESP_BUF_SIZE]u8 = undefined;
+    var line: [96]u8 = undefined;
+    const client: u32 = 0;
+    for (std.enums.values(param_mod.ParamID)) |id| {
+        const s = param_mod.spec(id);
+        for ([_]struct { text: []const u8, want: f64 }{ .{ .text = "1e999", .want = s.max }, .{ .text = "-1e999", .want = s.min }, .{ .text = "1e30", .want = s.max }, .{ .text = "-1e30", .want = s.min } }) |sent| {
+            const before = state.latest_value(@intFromEnum(id));
+            const cmd = try std.fmt.bufPrint(&line, "{{\"cmd\":\"set_param\",\"id\":{d},\"val\":{s}}}", .{ @intFromEnum(id), sent.text });
+            const len = app.processCommandFrom(&client, cmd, &buf);
+            const taken = std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null;
+            const now = state.read_snapshot().values[@intFromEnum(id)];
+            // A number too large for the reader of the command may be refused;
+            // then the parameter keeps what it has.
+            if (param_mod.is_choice(id)) try std.testing.expect(!taken);
+            try std.testing.expectEqual(if (taken) sent.want else before, now);
+            try std.testing.expect(now >= s.min and now <= s.max);
+        }
+    }
+
+    // A choice, an amount and a switch, each from a value of its own: the
+    // output that is none is refused, the voices are held at the most there
+    // are, and what is over on is on.
+    for ([_]struct { id: ParamID, from: f64, ask: f64, taken: bool, want: f64 }{
+        .{ .id = .layer_output, .from = 3.0, .ask = 99.0, .taken = false, .want = 3.0 },
+        .{ .id = .osc1_uni_count, .from = 5.0, .ask = 99.0, .taken = true, .want = 16.0 },
+        .{ .id = .layer_on, .from = 0.0, .ask = 127.0, .taken = true, .want = 1.0 },
+    }) |case| {
+        state.set_param(case.id, case.from);
+        const len = app.processCommandFrom(&client, try std.fmt.bufPrint(&line, "{{\"cmd\":\"set_param\",\"id\":{d},\"val\":{d}}}", .{ @intFromEnum(case.id), case.ask }), &buf);
+        try std.testing.expectEqual(case.taken, std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null);
+        try std.testing.expectEqual(case.want, state.latest_value(@intFromEnum(case.id)));
+    }
+
+    // By its name alone, the whole name: nothing shorter, longer or written otherwise.
+    const detune = @intFromEnum(ParamID.osc1_detune);
+    _ = app.processCommand("{\"cmd\":\"set_param\",\"id_str\":\"osc1_detune\",\"val\":5}", &buf);
+    try std.testing.expectEqual(@as(f64, 5.0), state.latest_value(detune));
+    var long: [300]u8 = undefined;
+    @memset(&long, 'a');
+    @memcpy(long[0.."osc1_detune".len], "osc1_detune");
+    var named: [400]u8 = undefined;
+    for ([_][]const u8{ "osc1_detun", "osc1_detuneX", "OSC1_DETUNE", "", "osc1_detune\\u0000", &long }) |name| {
+        const len = app.processCommand(try std.fmt.bufPrint(&named, "{{\"cmd\":\"set_param\",\"id_str\":\"{s}\",\"val\":-50}}", .{name}), &buf);
+        try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "\"ok\":true") == null);
+        try std.testing.expectEqual(@as(f64, 5.0), state.latest_value(detune));
+    }
+    const neither = app.processCommand("{\"cmd\":\"set_param\",\"val\":1}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..neither], "requires 'id' or 'id_str'") != null);
+}
+
 test "mseg_set and seq_set are answered with what plays; get gives it back; too much is refused (#540)" {
     var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
     state.init();
@@ -3929,6 +3998,47 @@ test "undo and redo through the commands: a value, a gesture of two values, an M
     var msg: [1024]u8 = undefined;
     const n = undo_mod.format_status(app.history.status(), &msg);
     try std.testing.expect(std.mem.startsWith(u8, msg[0..n], "{\"type\":\"undo_state\",\"undo\":5,\"redo\":0,\"next_undo\":{\"kind\":\"init\",\"label\":\"INIT\""));
+}
+
+test "a client dropped for a send that failed leaves no gesture open in the history" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const state = try allocator.create(ParamState);
+    defer allocator.destroy(state);
+    state.* = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(0);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(state, &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    app.history = undo_mod.History.init(allocator);
+    defer app.history.deinit();
+
+    const pair = try TestPair.open();
+    var conn = testConn(pair.ours);
+    try std.testing.expect(app.addClient(&conn));
+    app.clientAnswered(&conn);
+    var buf: [RESP_BUF_SIZE]u8 = undefined;
+    _ = app.processCommandFrom(&conn, "{\"cmd\":\"undo_gesture\",\"val\":1}", &buf);
+    _ = app.processCommandFrom(&conn, "{\"cmd\":\"set_param\",\"id\":31,\"val\":500}", &buf);
+    // The window is gone: the next frame finds nobody and takes it off the list.
+    std.posix.close(pair.peer);
+    for (0..2) |_| WsApp.sendOrDrop(&app.client_count, &app.clients[0], .text, "x");
+    try std.testing.expect(app.clients[0].conn == null);
+    // Then the library's reader ends and says so.
+    app.removeClient(&conn);
+    std.posix.close(pair.ours);
+    try std.testing.expectEqual(@as(u32, 0), app.client_count.load(.acquire));
+    for (app.history.open) |open| try std.testing.expect(open == null);
+    try std.testing.expectEqual(@as(usize, 1), app.history.status().undo);
 }
 
 test "undo pressed with the mouse: the gesture its click opens is empty and no step; one undo takes exactly one step back (#535)" {

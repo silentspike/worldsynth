@@ -656,7 +656,7 @@ test "tempo: the parameter sets it, a host overrules it, and what runs with it f
     try std.testing.expectEqual(@as(f32, 150.0), eng.bpm);
     try std.testing.expect(at_150.count >= 9 and at_150.count <= 10);
 
-    // The host gives none any more: the parameter again. Out of range and not a number are held.
+    // The host gives none any more: the parameter again. Out of range it is held, and what is no number changes nothing.
     eng.set_host_tempo(0.0);
     _ = second_lfo_cycles(eng, 2);
     try std.testing.expectEqual(@as(f32, 90.0), eng.bpm);
@@ -665,7 +665,7 @@ test "tempo: the parameter sets it, a host overrules it, and what runs with it f
     try std.testing.expectEqual(@as(f32, 300.0), eng.bpm);
     eng.param_state.set_param(.tempo, std.math.nan(f64));
     _ = second_lfo_cycles(eng, 2);
-    try std.testing.expectEqual(@as(f32, 120.0), eng.bpm);
+    try std.testing.expectEqual(@as(f32, 300.0), eng.bpm);
     eng.set_host_tempo(std.math.nan(f64));
     try std.testing.expectEqual(@as(f32, 0.0), eng.host_bpm);
 
