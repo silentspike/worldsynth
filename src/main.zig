@@ -2010,12 +2010,7 @@ pub fn main() void {
                 &ui_ctl_app,
                 ui_ctl_port,
             ) catch |err| {
-                // Taken by another window: its pictures would come back for
-                // this one. Said plainly, the window goes on without it.
-                std.debug.print(
-                    "UI control port {d} is not free ({}): another UI window holds it, and this window takes no native screenshots. Start it with --ui-ctl-port <port> or WORLDSYNTH_UI_CTL_PORT.\n",
-                    .{ ui_ctl_port, err },
-                );
+                std.debug.print("UI control server: {}. This window takes no native screenshots.\n", .{err});
                 gtk_win.run();
                 gtk_running.store(false, .release);
                 if (midi_thread) |t| t.join();
@@ -2023,7 +2018,12 @@ pub fn main() void {
                 return;
             };
             ui_ctl_server.startInThread() catch |err| {
-                std.debug.print("UI Control Server thread failed: {}\n", .{err});
+                // Taken by another window: its pictures would come back for
+                // this one. Said plainly, the window goes on without it.
+                std.debug.print(
+                    "UI control port {d} is not free ({}): another UI window holds it, and this window takes no native screenshots. Start it with --ui-ctl-port <port> or WORLDSYNTH_UI_CTL_PORT.\n",
+                    .{ ui_ctl_port, err },
+                );
             };
 
             gtk_win.run();
@@ -2478,6 +2478,7 @@ test {
     _ = io.meter_feed;
     _ = io.window_io;
     _ = io.plugin_window;
+    _ = io.ui_control_server;
     _ = io.x11_embed;
     _ = io.midi;
     _ = io.ableton_link;
