@@ -1827,7 +1827,7 @@ test "set_param_batch: 56 ids atomic (full scene batch size)" {
     }
     inline for (discrete_ids, 0..) |id, i| {
         ids[29 + i] = id;
-        vals[29 + i] = @as(f64, @floatFromInt(i));
+        vals[29 + i] = within_range(@intFromEnum(id), @floatFromInt(i)).?;
     }
 
     const before = state.read_snapshot().version;
@@ -1840,7 +1840,7 @@ test "set_param_batch: 56 ids atomic (full scene batch size)" {
     try std.testing.expectEqual(@as(f64, 0.0), snap.values[@intFromEnum(ParamID.osc1_detune)]);
     try std.testing.expectEqual(@as(f64, 0.28), snap.values[@intFromEnum(ParamID.osc3_uni_blend)]);
     try std.testing.expectEqual(@as(f64, 0.0), snap.values[@intFromEnum(ParamID.osc1_engine)]);
-    try std.testing.expectEqual(@as(f64, 26.0), snap.values[@intFromEnum(ParamID.osc3_warp2_mode)]);
+    try std.testing.expectEqual(spec(.osc3_warp2_mode).max, snap.values[@intFromEnum(ParamID.osc3_warp2_mode)]);
 }
 
 test "batch multi-thread stress: writer + reader, no torn reads" {

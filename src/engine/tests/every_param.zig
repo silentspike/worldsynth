@@ -87,7 +87,8 @@ test "every parameter: sounds drawn from the whole range of all of them hold no 
         const random = prng.random();
         reset_like_ws(eng, false);
         // Every parameter anywhere in its range, one in four at an end. The
-        // sound stays on: volume, level and the engine of the oscillator.
+        // sound stays on: volume, level, the engine of the oscillator, every
+        // key and velocity in the layer, and no slow start.
         for (IDS) |id| {
             const at = random.float(f64);
             const end = random.uintLessThan(u8, 8);
@@ -96,6 +97,9 @@ test "every parameter: sounds drawn from the whole range of all of them hold no 
         eng.param_state.set_param(.master_volume, 1.0);
         eng.param_state.set_param(.osc1_level, 1.0);
         eng.param_state.set_param(.osc1_engine, @floatFromInt(seed % 16));
+        for ([_]param.ParamID{ .layer_on, .layer_level, .layer_key_low, .layer_key_high, .layer_vel_low, .layer_vel_high, .env_attack, .env_sustain }) |id| {
+            eng.param_state.set_param(id, param.spec(id).default);
+        }
         chord(eng, 100);
         var broken = false;
         const level = play(eng, &errors, 24, &broken);
@@ -107,6 +111,8 @@ test "every parameter: sounds drawn from the whole range of all of them hold no 
     }
     std.debug.print("every parameter: {d} sounds, {d} silent, {d} with a sample that is not a number\n", .{ SOUNDS, silent, wrong });
     try std.testing.expectEqual(@as(usize, 0), wrong);
+    // Two thirds have to sound, or the test says little.
+    try std.testing.expect(silent <= SOUNDS / 3);
 }
 
 test "every parameter: an engine told only what is no number plays sample for sample what it plays untouched" {

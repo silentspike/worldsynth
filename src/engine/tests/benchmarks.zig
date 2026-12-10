@@ -823,7 +823,9 @@ test "benchmark: engine.process, 16 voices with oscillator 2 synced to oscillato
         eng.param_state.set_param(.osc2_engine, wave); // 1 saw, 3 triangle
         eng.param_state.set_param(.osc2_level, 0.6);
         eng.param_state.set_param(.osc2_sync, 1.0);
-        eng.param_state.set_param(.osc2_detune, 700.0);
+        // Eleven semitones over the master.
+        eng.param_state.set_param(.osc2_octave, 1.0);
+        eng.param_state.set_param(.osc2_detune, -100.0);
         for (0..16) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(48 + i), 100 });
         const median_ns = bench_engine_process(eng);
         std.debug.print("\n  [#530] engine.process, 16 voices, oscillator 2 synced, {s}\n    median: {d}ns\n", .{ if (wave == 1.0) "saw" else "triangle", median_ns });
