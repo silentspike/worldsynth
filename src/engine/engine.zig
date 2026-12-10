@@ -5182,8 +5182,10 @@ pub const Engine = struct {
                 // Nothing of its own: the part's, as always.
                 // A voice with nothing of its own is not asked (its step of
                 // phase is its note's: the last block of its own put it back).
+                // The analog drift moves its cutoff on either way.
+                const drift_cutoff = self.drift.cutoff_offset(@intCast(voice_idx), drift_intensity);
                 const own: voice_mod_mod.Out = if (vm_active or self.voice_mod.live[voice_idx]) blk: {
-                    const out = self.voice_mod.block(voice_idx, part.index, &vm_ctx);
+                    const out = self.voice_mod.block(voice_idx, part.index, &vm_ctx, drift_cutoff / 12.0);
                     hot.phase_inc[si] = out.inc;
                     break :blk out;
                 } else .{ .inc = 0.0 };
@@ -6378,7 +6380,6 @@ pub const Engine = struct {
                 // Analog drift moves each voice's cutoff along the same walk
                 // as its pitch (up to 2 semitones; #530: it was worked out
                 // and never applied). A voice with either has its own cutoff.
-                const drift_cutoff = self.drift.cutoff_offset(@intCast(voice_idx), drift_intensity);
                 const voice_tracks = keytrack_amt > 0.0 or drift_cutoff != 0.0;
                 const keytrack_ratio = if (voice_tracks) blk: {
                     const note_f: f32 = self.tuning.keys.key_semis(@intCast(cold.note[si] & 0x7F));

@@ -1123,8 +1123,9 @@ pub const VoiceMods = struct {
 
     // ── The block of a voice ────────────────────────────────────────
 
-    /// What voice `v` of `part` has of its own in this block.
-    pub fn block(self: *VoiceMods, v: usize, part: usize, ctx: *const BlockCtx) Out {
+    /// What voice `v` of `part` has of its own in this block. `drift_oct`:
+    /// how far its drift moves its cutoff, in octaves.
+    pub fn block(self: *VoiceMods, v: usize, part: usize, ctx: *const BlockCtx, drift_oct: f32) Out {
         const st = &self.voices[v];
         const s = &self.parts[part].setup;
         var out = Out{ .inc = st.base_inc };
@@ -1208,7 +1209,7 @@ pub const VoiceMods = struct {
         var cut_moves = false;
         var pitch_moves = false;
         var level_moves = false;
-        var cut_const: f32 = 0.0;
+        var cut_const: f32 = drift_oct;
         var pitch_const: f32 = 0.0;
         var level_const: f32 = 0.0;
         var reso_end: f32 = 0.0;
@@ -1498,7 +1499,7 @@ test "voice mod: nothing of its own at the defaults, and the level is velocity /
     const amp = m.note_start(3, 0, 60, 100, 0.01);
     try testing.expectEqual(@as(f32, 100.0) / 127.0, amp);
     const ctx = Ctx{};
-    const out = m.block(3, 0, &ctx.of(0.0));
+    const out = m.block(3, 0, &ctx.of(0.0), 0.0);
     try testing.expectEqual(@as(f32, 0.01), out.inc);
     try testing.expect(out.pitch_ramp == null and !out.filter and out.level == null and !out.pan);
 }
@@ -1513,10 +1514,10 @@ test "voice mod: two voices of one part each have their velocity in the matrix (
     _ = m.note_start(0, 0, 48, 127, 0.01);
     _ = m.note_start(1, 0, 55, 1, 0.01);
     const ctx = Ctx{};
-    const loud = m.block(0, 0, &ctx.of(0.0));
+    const loud = m.block(0, 0, &ctx.of(0.0), 0.0);
     try testing.expect(loud.filter and loud.once);
     const hz_loud = loud.cutoff_end;
-    const soft = m.block(1, 0, &ctx.of(0.0));
+    const soft = m.block(1, 0, &ctx.of(0.0), 0.0);
     const hz_soft = soft.cutoff_end;
     // Velocity 127 → +2 octaves, velocity 1 → nearly -2 octaves.
     try testing.expectApproxEqRel(@as(f32, 4000.0), hz_loud, 1e-5);
@@ -1537,14 +1538,14 @@ test "voice mod: the filter envelope moves the cutoff of its voice sample by sam
     // Attack 48 samples to +3 octaves, then down to +1.5 in 480.
     var peak: f32 = 0.0;
     for (0..8) |_| {
-        const out = m.block(0, 0, &ctx.of(0.0));
+        const out = m.block(0, 0, &ctx.of(0.0), 0.0);
         try testing.expect(out.filter and !out.once);
         for (m.hz[0..BLOCK]) |h| peak = @max(peak, h);
         m.advance(BLOCK);
         _ = m.setup_part(0, &snap);
     }
     try testing.expectApproxEqRel(@as(f32, 8000.0), peak, 1e-4);
-    const settled = m.block(0, 0, &ctx.of(0.0));
+    const settled = m.block(0, 0, &ctx.of(0.0), 0.0);
     try testing.expectApproxEqRel(1000.0 * std.math.exp2(@as(f32, 1.5)), settled.cutoff_end, 1e-4);
 }
 
@@ -1558,7 +1559,7 @@ test "voice mod: each voice has a morph of its own, going in a line from block t
     _ = m.note_start(1, 0, 64, 0, 0.0125);
     const ctx = Ctx{}; // the part's morph at 0.3
     for ([_]usize{ 0, 1 }, [_]f32{ 0.8, 0.0 }) |v, want| {
-        const out = m.block(v, 0, &ctx.of(0.0));
+        const out = m.block(v, 0, &ctx.of(0.0), 0.0);
         try testing.expect(!out.filter);
         for (out.morph.?) |x| try testing.expectApproxEqAbs(want, x, 1e-6);
     }
@@ -1567,7 +1568,7 @@ test "voice mod: each voice has a morph of its own, going in a line from block t
     set_route(&snap, 0, SRC_VELOCITY, TGT_MORPH, 0.25);
     m.changed(0);
     _ = m.setup_part(0, &snap);
-    const out = m.block(0, 0, &ctx.of(0.0));
+    const out = m.block(0, 0, &ctx.of(0.0), 0.0);
     try testing.expectApproxEqAbs(@as(f32, 0.8 - 0.125), out.morph.?[BLOCK / 2 - 1], 1e-5);
     try testing.expectApproxEqAbs(@as(f32, 0.55), out.morph.?[BLOCK - 1], 1e-5);
 }
@@ -1582,14 +1583,14 @@ test "voice mod: a glide goes from the note before to the note in its time, and 
     m.assign(0, 0, 72, 100, .{ .glide_from = 60.0 });
     _ = m.note_start(0, 0, 72, 100, 0.02);
     const ctx = Ctx{};
-    const first = m.block(0, 0, &ctx.of(0.0));
+    const first = m.block(0, 0, &ctx.of(0.0), 0.0);
     // A straight line in octaves: after 128 of 480 samples, 1 - 128/480 of an octave below.
     try testing.expectApproxEqRel(0.02 * std.math.exp2(-(1.0 - 128.0 / 480.0)), first.inc, 1e-5);
     try testing.expect(first.pitch_ramp != null);
     m.advance(BLOCK);
     var last: Out = undefined;
     for (0..3) |_| {
-        last = m.block(0, 0, &ctx.of(0.0));
+        last = m.block(0, 0, &ctx.of(0.0), 0.0);
         m.advance(BLOCK);
     }
     try testing.expectEqual(@as(f32, 0.02), last.inc);
@@ -1607,11 +1608,11 @@ test "voice mod: a host's tuning bends its note only, and the bend glides there"
     const ctx = Ctx{};
     var out: Out = undefined;
     for (0..20) |_| {
-        out = m.block(0, 0, &ctx.of(0.0));
+        out = m.block(0, 0, &ctx.of(0.0), 0.0);
         m.advance(BLOCK);
     }
     try testing.expectApproxEqRel(0.01 * std.math.exp2(@as(f32, 2.0 / 12.0)), out.inc, 1e-5);
-    const other = m.block(1, 0, &ctx.of(0.0));
+    const other = m.block(1, 0, &ctx.of(0.0), 0.0);
     try testing.expectEqual(@as(f32, 0.0125), other.inc);
 }
 

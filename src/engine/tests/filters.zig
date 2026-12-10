@@ -1283,3 +1283,42 @@ test "filter: the key tracking starts without a step, in every filter" {
     }
     try std.testing.expect(last - 200.0 < -90.0);
 }
+
+/// A held saw through a filter, the drift of every voice standing at half its
+/// way: the first blocks of it, with an envelope of `envelope` octaves on the
+/// cutoff.
+fn drifted_take(kind: usize, drift: f64, envelope: f64, cutoff: f64, out: []f32) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_type, @floatFromInt(kind));
+    eng.param_state.set_param(.filter_cutoff, cutoff);
+    eng.param_state.set_param(.filter_resonance, 0.3);
+    eng.param_state.set_param(.drift_amount, drift);
+    eng.param_state.set_param(.fenv_amount, envelope);
+    var silence: [2][BLOCK_SIZE]f32 = undefined;
+    for (0..200) |_| eng.process(&silence[0], &silence[1], BLOCK_SIZE);
+    for (&eng.drift.states) |*st| st.value = 0.5;
+    eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+    for (0..out.len / BLOCK_SIZE) |block| render_bus(eng, out[block * BLOCK_SIZE ..][0..BLOCK_SIZE], &silence[1]);
+}
+
+test "filter: the drift moves the cutoff of a voice with a filter envelope as that of one without, in every filter" {
+    // An envelope of a millionth of an octave gives the voice a filter of
+    // its own and moves nothing: the two are the same sound, nearer to each
+    // other than a cutoff 3 cents off. The drift is at 100 cents here.
+    var held = true;
+    for (0..8) |kind| {
+        var shared: [10 * BLOCK_SIZE]f32 = undefined;
+        var own: [10 * BLOCK_SIZE]f32 = undefined;
+        var beside: [10 * BLOCK_SIZE]f32 = undefined;
+        try drifted_take(kind, 1.0, 0.0, 1000.0, &shared);
+        try drifted_take(kind, 1.0, 1e-6, 1000.0, &own);
+        try drifted_take(kind, 1.0, 0.0, 1000.0 * std.math.exp2(3.0 / 1200.0), &beside);
+        const off = off_by(&shared, &own);
+        const three_cents = off_by(&shared, &beside);
+        const good = rms_of(&shared) > 0.001 and rms_of(&own) > 0.001 and three_cents > 1e-5 and off < three_cents;
+        std.debug.print("\n  filter {d}: {d:.6} apart with an envelope, 3 cents are {d:.6}: {s}\n", .{ kind, off, three_cents, if (good) "held" else "FAILED" });
+        held = held and good;
+    }
+    try std.testing.expect(held);
+}
