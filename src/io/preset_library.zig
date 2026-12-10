@@ -704,10 +704,12 @@ pub const PresetLibrary = struct {
         return false;
     }
 
-    /// `{"type":"preset_list","dir":…,"factory_dirs":[…],"taxonomy":{"categories":…,
+    /// `{"type":"preset_list","format":…,"dir":…,"factory_dirs":[…],"taxonomy":{"categories":…,
     /// "facets":…,"families":…},"presets":[{"name":…,
     /// "bank":"user"|"factory","ref":…,"modified":…,"version":…,"category":…,
     /// "tags":[…],"author":…,"description":…,"engines":[…]},…],"more":…}`.
+    /// `format` is the version a preset is written in today: one of a lower
+    /// `version` is what `upgrade` rewrites.
     /// User presets first, each bank in alphabetical order; `modified` in
     /// seconds since 1970; `ref` names the preset for `loadFrom`; the
     /// description is cut to LIST_DESCRIPTION_MAX. `more` says that not
@@ -723,7 +725,7 @@ pub const PresetLibrary = struct {
         more = self.collectFactory(arena, &entries) or more;
         std.mem.sort(Entry, entries.items, {}, Entry.before);
 
-        try writer.print("{{\"type\":\"preset_list\",\"dir\":{f},\"factory_dirs\":[", .{std.json.fmt(self.dirPath(), .{})});
+        try writer.print("{{\"type\":\"preset_list\",\"format\":{d},\"dir\":{f},\"factory_dirs\":[", .{ format.VERSION, std.json.fmt(self.dirPath(), .{}) });
         for (0..self.factory.count) |i| {
             if (i > 0) try writer.writeByte(',');
             try writer.print("{f}", .{std.json.fmt(self.factoryPath(i), .{})});
@@ -1081,6 +1083,9 @@ test "presets: the list names both banks with what each preset is; deleted is go
     defer parsed.deinit();
     const presets = parsed.value.object.get("presets").?.array.items;
     try testing.expectEqual(@as(usize, 4), presets.len);
+    // Saved now they are of the format the list names: none is older.
+    try testing.expectEqual(@as(i64, format.VERSION), parsed.value.object.get("format").?.integer);
+    for (presets) |p| try testing.expectEqual(@as(i64, format.VERSION), p.object.get("version").?.integer);
     // The user's first, alphabetical; then the factory's.
     try testing.expectEqualStrings("arp", presets[0].object.get("name").?.string);
     try testing.expectEqualStrings("Bass", presets[1].object.get("name").?.string);
@@ -1265,6 +1270,18 @@ test "presets: a file of format version 2 in the user's folder is written anew a
     for (&engine.states, &before) |*s, *b| s.copy_latest(b);
     try testing.expectApproxEqAbs(@as(f64, 0.6), engine.value(0, .filter_morph), 1e-6);
     try testing.expectEqual(@as(f64, 0), engine.value(0, .filter_resonance));
+
+    // The list tells its age: a window offers the upgrade by it.
+    const list = try testing.allocator.alloc(u8, LIST_ROOM);
+    defer testing.allocator.free(list);
+    var w = std.Io.Writer.fixed(list);
+    try library.writeList(&w);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, w.buffered(), .{});
+    defer parsed.deinit();
+    for (parsed.value.object.get("presets").?.array.items) |p| {
+        try testing.expectEqual(@as(i64, 2), p.object.get("version").?.integer);
+        try testing.expect(p.object.get("version").?.integer < parsed.value.object.get("format").?.integer);
+    }
 
     const result = try library.upgrade();
     try testing.expectEqual(UpgradeResult{ .converted = 1, .kept = 1 }, result);

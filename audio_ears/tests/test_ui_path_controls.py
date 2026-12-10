@@ -1,14 +1,15 @@
 """On the UI path a value goes through its control and is read back from the engine."""
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
 
 from audio_ears.core import transport
-from audio_ears.core.arrivals import Arrivals, behind
+from audio_ears.core.arrivals import Arrivals, behind, caught_up
 from audio_ears.core.engine_defaults import engine_defaults
-from audio_ears.core.transport import TransportAdapter, run_until_valid
+from audio_ears.core.transport import REPEATS, TransportAdapter, run_until_valid
 from audio_ears.core.ui_ledger import UiLedger
 from audio_ears.tests.ui_desk import Desk
 
@@ -58,7 +59,8 @@ def quick(monkeypatch):
 def rig(page=None, values=None):
     desk = Desk(controls() if page is None else page,
                 {CUTOFF: 1000.0, RESO: 0.0, OSC: 1.0, SPAN: 1.0, BYPASS: 0.0, EQ: 0.0, CELL: 0.0, SUB: 0.0, **(values or {})})
-    adapter = TransportAdapter(desk.send, client=desk, fixture=FIXTURE, read_layer=desk.read, arrivals=desk, defaults=lambda: desk.defaults)
+    adapter = TransportAdapter(desk.send, client=desk, fixture=FIXTURE, read_layer=desk.read, arrivals=desk, defaults=lambda: desk.defaults,
+                               machine=desk.machine)
     adapter.build_param_map()
     adapter._ui_layer = 0
     return adapter, desk
@@ -296,7 +298,8 @@ def test_a_swapped_test_id_fails_without_the_map_being_built_first():
     # The table of the window knows the right knob; the one written by hand comes first and is wrong here.
     fixture = {**FIXTURE, "ui_knobs": {CUTOFF: "knob-reso"}, "ui_window": {CUTOFF: {"testid": "knob-cutoff", "kind": "knob"}}}
     desk = Desk(controls(), {CUTOFF: 1000.0, RESO: 0.0})
-    adapter = TransportAdapter(desk.send, client=desk, fixture=fixture, read_layer=desk.read, arrivals=desk, defaults=lambda: desk.defaults)
+    adapter = TransportAdapter(desk.send, client=desk, fixture=fixture, read_layer=desk.read, arrivals=desk, defaults=lambda: desk.defaults,
+                               machine=desk.machine)
     adapter._ui_layer = 0
     adapter.set_param("filter_cutoff", 0.5)
     adapter.flush_ui()
@@ -549,6 +552,14 @@ def test_a_course_to_and_fro_that_stays_at_one_end_is_found():
     assert behind(sent, [(0.01, 0.0)], None, same) == 0.3
 
 
+def test_a_late_course_lasts_until_the_engine_has_the_value():
+    sent = course(range(40))  # one each 50 ms, all of them 0.4 s late
+    assert caught_up(sent, [(at + 0.4, value) for at, value in sent], 0.0, same) == 0.4
+    assert caught_up(sent, [(2.0, 39.0)], 0.05, same) == 2.0  # only the last came
+    assert caught_up(sent, [(0.5, 39.0)], 0.05, same) is None  # a value before it was sent is another one's
+    assert caught_up(sent, [], 0.0, same) is None
+
+
 def led(adapter, desk, late_s=0.0):
     record(adapter, 60.0, "run_1")
     desk.late_s = late_s
@@ -578,13 +589,47 @@ def test_a_run_with_a_window_that_stood_still_is_repeated_once():
     assert len(runs) == 2 and adapter.ledger.errors == []
 
 
-def test_a_window_that_stands_still_in_both_runs_fails_the_take():
+def test_a_window_that_stands_still_in_every_run_is_not_measured_and_every_time_is_noted():
     adapter, desk = rig()
+    began = time.time()
     run_until_valid(adapter, lambda: led(adapter, desk, late_s=1.0))
+    ledger = adapter.ledger
+    assert ledger.errors == [] and list(ledger.unmeasured) == [("", "all")] and len(ledger.repeats) == REPEATS
+    assert [take for take, *_ in ledger.late] == ["run_1"] * (1 + REPEATS)
+    # By the clock of the window's machine, for who watched that one.
+    assert all(began + 1000.0 <= begin < end <= time.time() + 1001.0 for _take, begin, end, _what in ledger.late)
+    assert sum(line.startswith("WINDOW LATE run_1 ") for line in ledger.lines()) == 1 + REPEATS
+
+
+def test_a_window_that_was_late_while_its_machine_ran_has_failed():
+    adapter, desk = rig()
+    desk.machine.at_fault = False
+    runs = []
+    run_until_valid(adapter, lambda: led(adapter, desk, late_s=0.0 if runs or runs.append(1) else 1.0))
     (error,) = adapter.ledger.errors
-    assert "no measurement, in the repeated run either" in error
-    result = {"name": "Sweep", "ui_score": 10.0}
-    assert adapter.ledger.charge([result], {}, {"Sweep": "run_1"}.get) == 1 and result["ui_score"] == 0.0
+    assert error.startswith("run_1: ") and error.endswith("and its machine ran")
+    assert adapter.ledger.unjudged == 0
+
+
+def test_a_window_on_another_machine_is_judged_where_that_one_was_watched(monkeypatch):
+    monkeypatch.setenv("WORLDSYNTH_WINDOW_ELSEWHERE", "1")
+    adapter, desk = rig()
+    desk.machine.at_fault = False  # this machine's watch says nothing about the window's
+    runs = []
+    run_until_valid(adapter, lambda: led(adapter, desk, late_s=0.0 if runs or runs.append(1) else 1.0))
+    assert adapter.ledger.errors == [] and adapter.ledger.unjudged == 1
+    assert any("late 1 times on another machine" in line for line in adapter.ledger.lines())
+
+
+@pytest.mark.parametrize("from_s, for_s, spoils", [(-2.0, 1.0, False), (-0.5, 1.0, True), (0.5, 0.2, False), (0.5, 0.3, True)])
+def test_a_page_that_stood_still_in_a_take_spoils_it(from_s, for_s, spoils):
+    # A note played through the window comes late then, and nobody else would say so.
+    adapter, desk = rig()
+    now = time.time()
+    record(adapter, 60.0, "run_1")
+    desk.gaps = [(now + from_s, now + from_s + for_s)]
+    assert bool(adapter.spoilt()) == spoils == bool(adapter.ledger.late)
+    assert adapter.spoilt() == {}  # asked for once
 
 
 def test_a_lost_listener_is_no_proof():
