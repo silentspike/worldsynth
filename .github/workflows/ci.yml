@@ -27,9 +27,13 @@ jobs:
       has_zig: ${{ steps.exists.outputs.has_zig }}
       has_ui: ${{ steps.exists.outputs.has_ui }}
     steps:
+      # With the whole history: on a push the filter below compares with the
+      # commit main stood at before. A shallow checkout does not hold it, and
+      # this job has no credentials to fetch it.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       # The first push of a branch has nothing before it to compare with:
       # everything counts as changed, and every job runs.
