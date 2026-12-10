@@ -5,6 +5,10 @@ from audio_ears.core import patch_engine
 class Recorder:
     def __init__(self):
         self.sent = {}
+        self.sent_before_reset = None
+
+    def reset(self):
+        self.sent_before_reset = dict(self.sent)
 
     def set_param(self, param_id, value):
         self.sent[param_id] = value
@@ -35,6 +39,9 @@ def test_a_reset_takes_the_sub_and_the_noise_back():
     patch_engine.hard_reset(adapter)
     assert adapter.sent[27] == 0.0 and adapter.sent[23] == 0.0 and adapter.sent[20] == 1
     assert adapter.sent[26] == 0 and adapter.sent[194] == 0
+    # The engine's own reset before them all: it takes back the unison, the
+    # chorus and the filter envelope, which the defaults do not name.
+    assert adapter.sent_before_reset == {}
 
 
 def test_every_patch_of_the_pack_applies():

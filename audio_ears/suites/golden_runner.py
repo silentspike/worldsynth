@@ -43,6 +43,13 @@ def _play_midi_pattern(adapter, pattern: dict, record_name: str, warmup_ms: int 
     warmup_s = warmup_ms / 1000.0
     record_dur = total_dur_s + 0.5
 
+    # Every value of the take is in the engine before its clock starts. The
+    # recording let the window's controls work first, in a thread of its own:
+    # seconds in which the clock of the notes ran already, and the pattern
+    # was squeezed behind them.
+    for line in adapter.ready():
+        print(f"    {record_name}: {line}")
+
     # Start recording in background thread (record_raw is synchronous/blocking)
     from ..core.capture import record_raw
     rec_result = [None]

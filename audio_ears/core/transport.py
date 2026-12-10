@@ -367,6 +367,37 @@ class TransportAdapter:
             return self._read_layer(layer)[number]
         return self._values[param_id]
 
+    def ready(self) -> list[str]:
+        """What was set is in the engine: for a suite to call before it starts a recording with a clock of its own.
+
+        On the UI path every waiting value goes through its control now, not
+        in the recording's first seconds. On the other path each value went
+        out once, without an answer, and one that was lost made a take other
+        from its first sample: what the engine does not hold is sent again.
+        Returns a line for each of those.
+        """
+        self.flush_ui()
+        if self._ui_active():
+            return []
+        with self._lock:
+            lost = self._not_held()
+            for param_id in lost:
+                self._direct(param_id, self._values[param_id])
+            if not lost:
+                return []
+            time.sleep(0.1)
+            still = self._not_held()
+            return [f"{self.name_of(param_id)} was at {held:g}, not {self._values[param_id]:g}"
+                    + (f"; sent again, it is at {still[param_id]:g}" if param_id in still else "; sent again")
+                    for param_id, held in lost.items()]
+
+    def _not_held(self) -> dict[int, float]:
+        """{param_id: what the engine holds} where that is not what was set since the last reset."""
+        held = {layer * LAYER_STRIDE + number: value for layer in sorted({param_id // LAYER_STRIDE for param_id in self._values})
+                for number, value in self._read_layer(layer).items()}
+        return {param_id: held.get(param_id, math.nan) for param_id, value in self._values.items()
+                if not abs(held.get(param_id, math.nan) - value) <= READ_BACK_REL * max(1.0, abs(value))}
+
     def finish_ui(self) -> None:
         """The last values of a suite go through their controls as well. A key
         still down, or a recording that runs on, ends here: nothing is measured any more."""
