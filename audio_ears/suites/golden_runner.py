@@ -65,7 +65,17 @@ def _play_midi_pattern(adapter, pattern: dict, record_name: str, warmup_ms: int 
             groups[-1][3].append(note)
         else:
             groups.append((typ, t_s, vel, [note]))
-    for typ, t_s, vel, chord in groups:
+    # The whole take planned ahead from one base: sent in real time, every
+    # note after the first landed in another block each take, and two takes
+    # of vocal_stab parted at its first note-off, 248 ms in. Through
+    # the UI its harness hands the same plan to the engine.
+    play_plan = getattr(adapter, "play_plan", None)
+    planned = bool(groups) and play_plan is not None and play_plan(groups)
+    if planned:
+        rest = t0 + groups[-1][1] - time.time()
+        if rest > 0:
+            time.sleep(rest)
+    for typ, t_s, vel, chord in ([] if planned else groups):
         target = t0 + t_s
         now = time.time()
         if target > now:

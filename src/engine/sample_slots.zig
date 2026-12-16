@@ -25,18 +25,35 @@ pub const Voices = [OSCS]sampler_mod.Voice;
 pub const Block = struct {
     samples: [OSCS]?*const sampler_mod.Sample,
     settings: [OSCS]sampler_mod.Settings,
+    /// Another file than in the block before: a note that still plays goes
+    /// on in it from its start.
+    changed: [OSCS]bool = .{ false, false, false },
 
     /// The audio thread, once a block: the file of each oscillator whose
     /// engine is the sample engine, named as read until the next block
-    /// (handoff.zig); the others are left alone.
-    pub fn take(slots: *Slots, wanted: [OSCS]bool, snap: *const param.ParamSnapshot) Block {
+    /// (handoff.zig); the others are left alone. A file that has come since
+    /// is taken where `silent` says that no voice is heard; until then the
+    /// one before plays on.
+    pub fn take(slots: *Slots, wanted: [OSCS]bool, silent: bool, snap: *const param.ParamSnapshot) Block {
         var out: Block = .{ .samples = .{ null, null, null }, .settings = settings(snap) };
-        for (wanted, slots, &out.samples) |want, *h, *o| {
-            if (want) o.* = h.take();
+        for (wanted, slots, &out.samples, &out.changed) |want, *h, *o, *changed| {
+            if (!want) continue;
+            const before = h.held();
+            o.* = if (silent) h.take() else before;
+            changed.* = o.* != @as(?*const sampler_mod.Sample, before);
         }
         return out;
     }
 };
+
+/// The audio thread: whether a file waits for an oscillator that plays the
+/// sample engine.
+pub fn waiting(slots: *const Slots, plays: [OSCS]bool) bool {
+    for (plays, slots) |play, *h| {
+        if (play and h.waiting()) return true;
+    }
+    return false;
+}
 
 /// The controls of the sample engine of the three oscillators.
 pub fn settings(snap: *const param.ParamSnapshot) [OSCS]sampler_mod.Settings {
@@ -76,7 +93,7 @@ pub fn render(
         if (is_sample[o]) {
             const play = &voices[o];
             if (block.samples[o]) |sample| {
-                if (note_started) play.start(sample, block.settings[o]);
+                if (note_started or (block.changed[o] and !play.done)) play.start(sample, block.settings[o]);
                 const step = sampler_mod.step_for(sample, block.settings[o], incs[o], engine_rate);
                 sampler_mod.render(play, sample, block.settings[o], step, pitch, out[o][0..frames]);
             } else {
@@ -95,8 +112,10 @@ pub const Loaded = struct { frames: usize, rate: u32 };
 pub fn load(slot: *Slot, paths: *sample_paths_mod.PathStore, layer: usize, osc: usize, path: ?[]const u8) audio_in_mod.LoadError!Loaded {
     const allocator = std.heap.page_allocator;
     const p = path orelse {
+        paths.loading.lock();
+        defer paths.loading.unlock();
         slot.set(allocator, null);
-        paths.set(layer, osc, null);
+        paths.set(layer, osc, null, .{});
         return .{ .frames = 0, .rate = 0 };
     };
     const clip = try audio_in_mod.load_wav(allocator, p, null);
@@ -105,25 +124,36 @@ pub fn load(slot: *Slot, paths: *sample_paths_mod.PathStore, layer: usize, osc: 
         error.OutOfMemory => return error.OutOfMemory,
         error.Empty => return error.Empty,
     };
+    // Read before it is handed over: the next load may free it from there on.
+    const loaded: Loaded = .{ .frames = sample.frames, .rate = clip.rate };
+    paths.loading.lock();
+    defer paths.loading.unlock();
     slot.set(allocator, sample);
-    paths.set(layer, osc, p);
-    return .{ .frames = sample.frames, .rate = clip.rate };
+    paths.set(layer, osc, p, .{ .frames = loaded.frames, .rate = loaded.rate });
+    return loaded;
 }
 
 /// Off the audio thread: the files of a saved state into the sample engines
 /// of `eng` (its `set_sample_file`), every oscillator the state names none
-/// for emptied. A file that cannot be read leaves its oscillator empty and
-/// is said so.
+/// for emptied.
 pub fn load_paths(eng: anytype, paths: *const sample_paths_mod.Paths) void {
-    for (paths, 0..) |row, layer| for (row, 0..) |p, osc| {
-        if (p.len == 0) {
-            _ = eng.set_sample_file(layer, osc, null) catch {};
-            continue;
-        }
-        _ = eng.set_sample_file(layer, osc, p.text()) catch |err| {
-            std.debug.print("sample engine: {s} (layer {d}, oscillator {d}) not loaded: {s}\n", .{ p.text(), layer, osc, @errorName(err) });
-            _ = eng.set_sample_file(layer, osc, null) catch {};
-        };
+    for (paths, 0..) |row, layer| for (row, 0..) |p, osc| restore(eng, layer, osc, p.text());
+}
+
+/// Off the audio thread: the file a state or a step of the history names
+/// for one oscillator (empty: none). One that cannot be read leaves its
+/// oscillator silent, is said so and keeps its path as missing: a project
+/// opened without its drive and saved again lost the path before.
+pub fn restore(eng: anytype, layer: usize, osc: usize, path: []const u8) void {
+    const wanted: ?[]const u8 = if (path.len == 0) null else path;
+    _ = eng.set_sample_file(layer, osc, wanted) catch |err| {
+        std.debug.print("sample engine: {s} (layer {d}, oscillator {d}) not loaded: {s}\n", .{ path, layer, osc, @errorName(err) });
+        if (err == error.OutOfRange) return;
+        // Silent and named in one step: a file loaded meanwhile comes before it or after it, whole.
+        eng.sample_paths.loading.lock();
+        defer eng.sample_paths.loading.unlock();
+        eng.part_at(layer).samples[osc].set(std.heap.page_allocator, null);
+        eng.sample_paths.set(layer, osc, path, .{ .missing = true });
     };
 }
 
