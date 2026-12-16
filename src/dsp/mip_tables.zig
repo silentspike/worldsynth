@@ -29,6 +29,7 @@
 //! engine (init); before that they read silence.
 
 const std = @import("std");
+const turns = @import("turns.zig");
 
 pub const Wave = enum(u2) { saw, square, triangle };
 const WAVES = 3;
@@ -228,10 +229,33 @@ pub const Run = struct {
     table: [*]const f32,
     len: f32,
     last: i32,
+    /// Of a phase in turns (turns.zig): how far down the point is, and the
+    /// way from it to the next as a part of their distance.
+    down: u5,
+    way: f32,
 
     pub fn of(wave: Wave, level: usize) Run {
         const lv = LEVEL_OF[level];
-        return .{ .table = storage[@intFromEnum(wave)][lv.offset..].ptr, .len = lv.len_f, .last = @intCast(lv.len - 1) };
+        const bits = @ctz(lv.len);
+        return .{
+            .table = storage[@intFromEnum(wave)][lv.offset..].ptr,
+            .len = lv.len_f,
+            .last = @intCast(lv.len - 1),
+            .down = @intCast(32 - bits),
+            .way = lv.len_f / turns.TURN,
+        };
+    }
+
+    /// The wave at eight phases in turns. The point and the way to the next
+    /// are bits of the number: nothing is rounded but a way of more than 24.
+    pub inline fn turns8(self: Run, phase: @Vector(8, u32)) @Vector(8, f32) {
+        const V = @Vector(8, f32);
+        const below: @Vector(8, u32) = @splat((@as(u32, 1) << self.down) - 1);
+        // Below 2^31, as a table has at least two points: signed is the
+        // conversion there is an instruction for.
+        const rest: @Vector(8, i32) = @bitCast(phase & below);
+        const t = @as(V, @floatFromInt(rest)) * @as(V, @splat(self.way));
+        return self.curve(phase >> @as(@Vector(8, u5), @splat(self.down)), t);
     }
 
     /// The wave at eight phases in [0, 1): read's curve with its terms
@@ -239,13 +263,19 @@ pub const Run = struct {
     pub inline fn read8(self: Run, phase: @Vector(8, f32)) @Vector(8, f32) {
         const V = @Vector(8, f32);
         const I = @Vector(8, i32);
-        const Q = @Vector(4, f32);
         const x = phase * @as(V, @splat(self.len));
         const i: I = @min(@as(I, @intFromFloat(x)), @as(I, @splat(self.last)));
         const t = x - @as(V, @floatFromInt(i));
-        const at: [8]i32 = i;
+        return self.curve(@bitCast(i), t);
+    }
+
+    /// At eight points of the table, `t` of the way to the next.
+    inline fn curve(self: Run, points: @Vector(8, u32), t: @Vector(8, f32)) @Vector(8, f32) {
+        const V = @Vector(8, f32);
+        const Q = @Vector(4, f32);
+        const at: [8]u32 = points;
         var q: [8]Q = undefined;
-        inline for (0..8) |l| q[l] = self.table[2 * @as(usize, @intCast(at[l])) ..][0..4].*;
+        inline for (0..8) |l| q[l] = self.table[2 * @as(usize, at[l]) ..][0..4].*;
         // [y d y' d'] of lane l and of lane l + 4 side by side, then an
         // ordinary 4 by 4 transpose in each half: nothing crosses the halves.
         const pair = [8]i32{ 0, 1, 2, 3, ~@as(i32, 0), ~@as(i32, 1), ~@as(i32, 2), ~@as(i32, 3) };

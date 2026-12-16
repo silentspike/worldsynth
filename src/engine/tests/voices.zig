@@ -2455,11 +2455,50 @@ test "a note inside a block: the same take wherever in its block the note falls,
         }
         std.debug.print("\n  note at 37 against 91 in its block, {s}: peak {d:.3}, apart {e:.2} (first at {d}), in the second half {e:.2}", .{ v.name, peak, apart, first, late });
         try std.testing.expect(peak > 0.03);
-        // A unison rounds its phases at the end of a block, and here the ends
-        // lie elsewhere: two such takes are the same down to -120 dBFS, about
-        // 105 dB under the peak. That holds for the length of this take; how
-        // far the phase of a held note may go is unison_run.zig's minute.
-        try std.testing.expect(apart <= @as(f32, if (v.unison) 1e-6 else 0.0));
+        // Where the blocks end changes nothing, with a unison either: its
+        // phases are whole numbers (dsp/turns.zig).
+        try std.testing.expectEqual(@as(f32, 0.0), apart);
+    }
+}
+
+test "a note inside a block: a unison held for ten seconds is the same take wherever in its block the note falls" {
+    // Some 3450 blocks, which end elsewhere in the two takes: what a phase
+    // lost at each of them would add up.
+    const SAMPLES = 10 * 44_100;
+    const takes = [2][]f32{ try std.testing.allocator.alloc(f32, SAMPLES + BLOCK_SIZE), try std.testing.allocator.alloc(f32, SAMPLES + BLOCK_SIZE) };
+    defer for (takes) |take| std.testing.allocator.free(take);
+    for ([_]u8{ 24, 96 }) |key| {
+        for ([_]u32{ 37, 91 }, takes) |s, take| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            const ID = param.ParamID;
+            for ([_]ID{ .osc1_engine, .osc2_engine, .osc3_engine }) |id| eng.param_state.set_param(id, 1.0);
+            for ([_]ID{ .osc1_level, .osc2_level, .osc3_level }) |id| eng.param_state.set_param(id, 0.3);
+            for ([_]ID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count }, [_]f64{ 16.0, 7.0, 2.0 }) |id, n| eng.param_state.set_param(id, n);
+            eng.param_state.set_param(.env_sustain, 1.0);
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            run_blocks(eng, 40);
+            eng.process(l[0..s], r[0..s], s);
+            eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+            const runs = eng.test_unison_runs;
+            var at: usize = BLOCK_SIZE - s;
+            eng.process(take[0..at], r[0..at], @intCast(at));
+            while (at < SAMPLES) : (at += BLOCK_SIZE) eng.process(take[at..][0..BLOCK_SIZE], &r, BLOCK_SIZE);
+            try std.testing.expect(eng.test_unison_runs - runs > SAMPLES / BLOCK_SIZE);
+        }
+        var peak: f32 = 0.0;
+        var early: f32 = 0.0;
+        var late: f32 = 0.0;
+        for (takes[0][0..SAMPLES], takes[1][0..SAMPLES], 0..) |a, b, i| {
+            peak = @max(peak, @abs(a));
+            const most = if (i < SAMPLES / 10) &early else &late;
+            most.* = @max(most.*, @abs(a - b));
+        }
+        std.debug.print("\n  ten seconds of key {d}: peak {d:.3}, apart {e} in the first, {e} after it\n", .{ key, peak, early, late });
+        try std.testing.expect(peak > 0.03);
+        try std.testing.expectEqual(@as(f32, 0.0), early);
+        try std.testing.expectEqual(@as(f32, 0.0), late);
     }
 }
 
@@ -2643,11 +2682,15 @@ test "system reset: phaser_motion_pad as the golden run plays it, two takes in a
         }
         std.debug.print("\n  phaser_motion_pad {s}: peak {d:.3}, apart {e:.2} ({d:.3} of the peak), first at {d}", .{ name, peak, apart, apart / @max(peak, 1e-9), first });
         try std.testing.expect(peak > 0.01);
-        // The unison voices round their phase where a block ends (2^-25 of a
-        // cycle at most), and the modulation matrix works its amounts out
-        // once a block and ramps between them: both lie where the blocks
-        // fall. The phaser filter's own steps were 2.4e-3 of the peak.
-        try std.testing.expect(apart / peak < 1.0e-5);
+        // dry: to the bit. slow_mod: the modulation matrix works its amounts
+        // out once a block and ramps between them, and those corners lie
+        // where the blocks fall (1.2e-6 of the peak over this second); the
+        // phaser filter's own steps were 2.4e-3 of it.
+        if (std.mem.eql(u8, name, "dry")) {
+            try std.testing.expectEqual(@as(f32, 0.0), apart);
+        } else {
+            try std.testing.expect(apart / peak < 1.0e-5);
+        }
     }
 }
 

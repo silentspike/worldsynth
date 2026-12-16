@@ -5311,6 +5311,7 @@ pub const Engine = struct {
                     // Without this, reused voices can leak formant/comb history into
                     // the next note and create hard attack clicks.
                     hot.prev_output[si] = 0.0;
+                    cold.phase_rest[si] = std.mem.zeroes(@TypeOf(cold.phase_rest[si]));
                     cold.mix_dc_x_l[si] = 0.0;
                     cold.mix_dc_y_l[si] = 0.0;
                     cold.mix_dc_x_r[si] = 0.0;
@@ -6502,7 +6503,7 @@ pub const Engine = struct {
                         const mono: ?*[BLOCK_SIZE]f32 = if (record_dry) &self.os_raw_buf else if (scope_tap) &self.osc_buf else null;
                         if (mono) |m| @memset(m, 0.0);
                         // Not heard, it rests as the other two do.
-                        if (mono != null or uni_takes.sounds(0)) uni_takes.play(0, effective_phase_inc, &hot.phase[si], &cold.uni_phases1[si], &along, frames, &self.voice_buf, &self.voice_buf_r, mono);
+                        if (mono != null or uni_takes.sounds(0)) uni_takes.play(0, effective_phase_inc, &hot.phase[si], &cold.uni_phases1[si], &cold.phase_rest[si][0], &along, frames, &self.voice_buf, &self.voice_buf_r, mono);
                         if (scope_tap) {
                             self.osc_scope.put_block(0, mono.?[0..frames]);
                             self.osc_scope.set_pitch(0, effective_phase_inc);
@@ -6558,7 +6559,7 @@ pub const Engine = struct {
                         const osc2_phase_inc = hot.phase_inc[si] * osc2_pitch_mult * drift_pitch_mult;
                         const mono: ?*[BLOCK_SIZE]f32 = if (scope_tap) &self.osc_buf else null;
                         if (mono) |m| @memset(m, 0.0);
-                        uni_takes.play(1, osc2_phase_inc, &hot.osc2_phase[si], &cold.uni_phases2[si], &along, frames, &self.voice_buf, &self.voice_buf_r, mono);
+                        uni_takes.play(1, osc2_phase_inc, &hot.osc2_phase[si], &cold.uni_phases2[si], &cold.phase_rest[si][1], &along, frames, &self.voice_buf, &self.voice_buf_r, mono);
                         if (mono) |m| {
                             self.osc_scope.put_block(1, m[0..frames]);
                             self.osc_scope.set_pitch(1, osc2_phase_inc);
@@ -6594,7 +6595,7 @@ pub const Engine = struct {
                         const osc3_phase_inc = hot.phase_inc[si] * osc3_pitch_mult * drift_pitch_mult;
                         const mono: ?*[BLOCK_SIZE]f32 = if (scope_tap) &self.osc_buf else null;
                         if (mono) |m| @memset(m, 0.0);
-                        uni_takes.play(2, osc3_phase_inc, &hot.osc3_phase[si], &cold.uni_phases3[si], &along, frames, &self.voice_buf, &self.voice_buf_r, mono);
+                        uni_takes.play(2, osc3_phase_inc, &hot.osc3_phase[si], &cold.uni_phases3[si], &cold.phase_rest[si][2], &along, frames, &self.voice_buf, &self.voice_buf_r, mono);
                         if (mono) |m| {
                             self.osc_scope.put_block(2, m[0..frames]);
                             self.osc_scope.set_pitch(2, osc3_phase_inc);

@@ -7,15 +7,17 @@
 //! a straight or a bent line. Here one voice reads its whole block, eight
 //! samples at a time out of one level of one table, then the next.
 //!
-//! The phase is not added up sample by sample. How far the pitch has gone at
-//! each sample is worked out once for all voices (`Along`), and a voice's
-//! phase is where it began plus that times its own step. It is rounded once
-//! there instead of once a sample, and the phase at the end of the block is
-//! the one every other path goes on from.
+//! At rest the phase of a voice is a whole number (turns.zig) and its steps
+//! add up without rounding. Where the pitch or the detune moves, how far the
+//! pitch has gone at each sample is worked out once for all voices (`Along`),
+//! and a voice's phase is where it began plus that times its own step,
+//! rounded once there instead of once a sample. The phase at the end of the
+//! block is the one every other path goes on from.
 
 const std = @import("std");
 const mip = @import("mip_tables.zig");
 const oscillator = @import("oscillator.zig");
+const turns = @import("turns.zig");
 const unison = @import("unison.zig");
 
 pub const BLOCK = 128;
@@ -34,6 +36,8 @@ pub const Along = struct {
     bent_end: f64,
     /// The highest pitch in the block, at least 1.
     top: f32,
+    /// The pitch stands at 1 over the whole block.
+    still: bool,
 
     const REST: [BLOCK]f32 = blk: {
         var at: [BLOCK]f32 = undefined;
@@ -45,6 +49,7 @@ pub const Along = struct {
     /// `bends`: some detune moves, `bent` is needed.
     pub fn of(self: *Along, pitch: ?[]const f32, frames: usize, bends: bool) void {
         self.top = 1.0;
+        self.still = pitch == null;
         if (pitch) |ramp| {
             var sum: f64 = 0.0;
             for (self.at[0..frames], ramp[0..frames]) |*x, p| {
@@ -167,6 +172,7 @@ pub const Takes = struct {
         inc: f32,
         center: *f32,
         sides: *[unison.MAX_UNISON]f32,
+        rests: *[unison.MAX_UNISON]u8,
         along: *const Along,
         frames: usize,
         left: *[BLOCK]f32,
@@ -174,13 +180,14 @@ pub const Takes = struct {
         mono: ?*[BLOCK]f32,
     ) void {
         const n = self.now.count[k];
-        render(self.now.wave[k], inc, center, sides, along, self.now.takes[k][0..n], if (self.moves[k]) self.was.takes[k][0..n] else null, frames, left, right, mono);
+        render(self.now.wave[k], inc, center, sides, rests, along, self.now.takes[k][0..n], if (self.moves[k]) self.was.takes[k][0..n] else null, frames, left, right, mono);
     }
 };
 
 /// The voices of one oscillator over a block, added to `left` and `right`
 /// (and to `mono`): the one in the middle from `center`, the others from
-/// `sides`, each moved on to where it ends. `inc`: the oscillator's step.
+/// `sides`, each moved on to where it ends, `rests` what a phase has no room
+/// for (turns.zig). `inc`: the oscillator's step.
 /// `from`: what they took at the end of the block before, where any of it
 /// moves; it goes to `now` in a straight line (`along` has to have `bent`).
 pub fn render(
@@ -188,6 +195,7 @@ pub fn render(
     inc: f32,
     center: *f32,
     sides: []f32,
+    rests: []u8,
     along: *const Along,
     now: []const Take,
     from: ?[]const Take,
@@ -204,11 +212,47 @@ pub fn render(
         const run = mip.Run.of(wave, mip.level_at(up + @max(take.up, was.up)));
         // A slot that held noise before holds any bits.
         phase.* = oscillator.sanitize_phase(phase.*);
-        phase.* = if (from != null)
-            (if (mono) |m| voice(true, true, run, phase.*, inc, along, take, was, frames, left, right, m) else voice(true, false, run, phase.*, inc, along, take, was, frames, left, right, left))
+        const begin = turns.of(phase.*, rests[u]);
+        const end = turns.kept(if (along.still and from == null)
+            (if (mono) |m| straight(true, run, begin, inc, take, frames, left, right, m) else straight(false, run, begin, inc, take, frames, left, right, left))
+        else if (from != null)
+            (if (mono) |m| voice(true, true, run, begin, inc, along, take, was, frames, left, right, m) else voice(true, false, run, begin, inc, along, take, was, frames, left, right, left))
         else
-            (if (mono) |m| voice(false, true, run, phase.*, inc, along, take, was, frames, left, right, m) else voice(false, false, run, phase.*, inc, along, take, was, frames, left, right, left));
+            (if (mono) |m| voice(false, true, run, begin, inc, along, take, was, frames, left, right, m) else voice(false, false, run, begin, inc, along, take, was, frames, left, right, left)));
+        phase.* = end.phase;
+        rests[u] = end.rest;
     }
+}
+
+/// A voice at rest: its phases are whole numbers, and where the blocks end
+/// changes nothing. Not inlined, as `voice` below.
+noinline fn straight(
+    comptime with_mono: bool,
+    run: mip.Run,
+    begin: u32,
+    inc: f32,
+    take: Take,
+    frames: usize,
+    left: *[BLOCK]f32,
+    right: *[BLOCK]f32,
+    mono: *[BLOCK]f32,
+) u32 {
+    const U = @Vector(LANES, u32);
+    const step = turns.step(@as(f64, inc) * take.ratio);
+    const on: U = @splat(step *% LANES);
+    const l: V = @splat(take.left);
+    const r: V = @splat(take.right);
+    const g: V = @splat(take.gain);
+    var x = @as(U, @splat(begin)) +% @as(U, @splat(step)) *% U{ 0, 1, 2, 3, 4, 5, 6, 7 };
+    var k: usize = 0;
+    while (k < frames) : (k += LANES) {
+        const wave = run.turns8(x);
+        x +%= on;
+        left[k..][0..LANES].* = @mulAdd(V, wave, l, left[k..][0..LANES].*);
+        right[k..][0..LANES].* = @mulAdd(V, wave, r, right[k..][0..LANES].*);
+        if (with_mono) mono[k..][0..LANES].* = @mulAdd(V, wave, g, mono[k..][0..LANES].*);
+    }
+    return begin +% step *% @as(u32, @intCast(frames));
 }
 
 /// Not inlined: in the voice loop's function its values went through the stack.
@@ -216,7 +260,7 @@ noinline fn voice(
     comptime moves: bool,
     comptime with_mono: bool,
     run: mip.Run,
-    phase: f32,
+    begin: u32,
     inc: f32,
     along: *const Along,
     now: Take,
@@ -225,8 +269,9 @@ noinline fn voice(
     left: *[BLOCK]f32,
     right: *[BLOCK]f32,
     mono: *[BLOCK]f32,
-) f32 {
-    const start: V = @splat(phase);
+) u32 {
+    const phase = @as(f64, @floatFromInt(begin)) / turns.TURN;
+    const start: V = @splat(@floatCast(phase));
     const step: V = @splat(inc * from.ratio);
     const bend: V = @splat(inc * (now.ratio - from.ratio));
     const l: V = @splat(from.left);
@@ -257,7 +302,7 @@ noinline fn voice(
     // sample: a held note stays where its pitch puts it.
     var end = phase + @as(f64, inc) * from.ratio * along.end;
     if (moves) end += @as(f64, inc) * (@as(f64, now.ratio) - from.ratio) * along.bent_end;
-    return oscillator.sanitize_phase(@floatCast(end - @floor(end)));
+    return turns.step(end);
 }
 
 const testing = std.testing;
@@ -298,7 +343,8 @@ test "unison run: a voice is what it is sample by sample, at rest, bent, detuned
         var mono: [BLOCK]f32 = @splat(0.0);
         var end: f32 = 0.37;
         var none = [1]f32{0.0};
-        render(.saw, inc, &end, &none, &along, &.{now}, if (moves) &.{from} else null, frames, &left, &right, &mono);
+        var rests = [1]u8{0};
+        render(.saw, inc, &end, &none, &rests, &along, &.{now}, if (moves) &.{from} else null, frames, &left, &right, &mono);
         var want: [BLOCK]f32 = @splat(0.0);
         // The highest pitch on the way, from the ramp itself and not from `along`.
         var top: f32 = 1.0;
@@ -333,10 +379,11 @@ test "unison run: a note held for a minute stays on its pitch" {
         var phase: f32 = 0.2;
         var added: f32 = 0.2;
         var none = [1]f32{0.0};
+        var rests = [1]u8{0};
         const step = inc * take.ratio;
         const blocks = 60 * 44_100 / BLOCK;
         for (0..blocks) |_| {
-            render(.saw, inc, &phase, &none, &along, &.{take}, null, BLOCK, &left, &right, null);
+            render(.saw, inc, &phase, &none, &rests, &along, &.{take}, null, BLOCK, &left, &right, null);
             for (0..BLOCK) |_| added = oscillator.in_cycle(added + step);
         }
         // The loop's step is a 32-bit number, the run's the product itself.
@@ -347,8 +394,8 @@ test "unison run: a note held for a minute stays on its pitch" {
         }
     }
     std.debug.print("\n  after a minute: the phase of a run {e} cycles off, added up sample by sample {e}\n", .{ worst, worst_added });
-    // 20672 blocks, each rounded by 2^-25 of a cycle at most.
-    try testing.expect(worst < 7e-4);
+    // 2.6 million samples, the step of each rounded by 2^-33 of a cycle.
+    try testing.expect(worst < 3.2e-4);
     // 2.6 million samples rounded so: what the voice loop does.
     try testing.expect(worst_added < 0.08);
 }

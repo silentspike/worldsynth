@@ -108,6 +108,7 @@ pub const dsp = struct {
     pub const mip_tables = @import("dsp/mip_tables.zig");
     pub const unison_edges = @import("dsp/unison_edges.zig");
     pub const unison_run = @import("dsp/unison_run.zig");
+    pub const turns = @import("dsp/turns.zig");
     pub const unison = @import("dsp/unison.zig");
 };
 
@@ -2440,6 +2441,7 @@ test {
     _ = dsp.mip_tables;
     _ = dsp.unison_edges;
     _ = dsp.unison_run;
+    _ = dsp.turns;
     _ = dsp.osc_sine_noise;
     _ = dsp.noise_track;
     _ = dsp.filter;
