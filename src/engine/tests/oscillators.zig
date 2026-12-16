@@ -3217,3 +3217,52 @@ test "physical: a preset from before the pluck's color plays the white burst of 
     try std.testing.expectEqual(hashes[2], hashes[0]);
     try std.testing.expect(hashes[1] != hashes[0]);
 }
+
+test "a pitch above the sampling rate and back: every oscillator stays in its cycle and comes back as a fresh one" {
+    // Key 127 three octaves up goes round more than twice a sample. One turn
+    // a sample was taken off the phase, so it ran away, and back at a pitch
+    // that is heard the table was read far outside its cycle.
+    const Way = enum { plain, per_sample, unison, wavetable, vibrato };
+    var held = true;
+    for (std.enums.values(Way)) |way| for (0..3) |osc| {
+        // The same sound that was never up there.
+        var peaks: [2]f32 = undefined;
+        for (&peaks, [_]f64{ 3.0, 0.0 }) |*peak, octave| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            configure_osc1_engine_only(eng, 1.0);
+            eng.param_state.set_param(.filter_bypass, 1.0);
+            const engines = [_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine };
+            const levels = [_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level };
+            const octaves = [_]param.ParamID{ .osc1_octave, .osc2_octave, .osc3_octave };
+            const unisons = [_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count };
+            for (engines) |id| eng.param_state.set_param(id, if (way == .wavetable) param.OSC_ENGINE_WAVETABLE else 1.0);
+            for (levels, 0..) |id, k| eng.param_state.set_param(id, if (k == osc) 1.0 else 0.0);
+            switch (way) {
+                .plain, .wavetable => {},
+                // On the path that runs sample by sample: the other one is synced, silent.
+                .per_sample => eng.param_state.set_param(if (osc == 1) .osc3_sync else .osc2_sync, 1.0),
+                .unison => eng.param_state.set_param(unisons[osc], 5.0),
+                .vibrato => {
+                    eng.param_state.set_param(.lfo_rate, 6.0);
+                    eng.param_state.set_param(.lfo_depth, 1.0);
+                    for ([_]f64{ 0.0, 2.0, 0.1 }, 0..) |v, k| eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE + k), v);
+                },
+            }
+            eng.param_state.set_param(octaves[osc], octave);
+            eng.handle_midi_event(&[_]u8{ 0x90, 127, 100 });
+            var left: [100 * BLOCK_SIZE]f32 = undefined;
+            var right: [100 * BLOCK_SIZE]f32 = undefined;
+            test_support.render_bus(eng, &left, &right);
+            eng.param_state.set_param(octaves[osc], 0.0);
+            test_support.render_bus(eng, &left, &right);
+            peak.* = 0.0;
+            for (left, right) |l, r| peak.* = @max(peak.*, @abs(l), @abs(r));
+        }
+        std.debug.print("  {s}, oscillator {d}: peak {e:.3} after the way up, {e:.3} without\n", .{ @tagName(way), osc + 1, peaks[0], peaks[1] });
+        // The same voices at other phases to each other: a unison of five
+        // adds up to no more than twice its usual peak.
+        held = held and peaks[1] > 0.01 and peaks[0] > 0.5 * peaks[1] and peaks[0] < 2.0 * peaks[1];
+    };
+    try std.testing.expect(held);
+}
