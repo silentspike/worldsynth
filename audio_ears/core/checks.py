@@ -153,14 +153,28 @@ class Rig:
             if late > TOLERANCE_S:
                 self._late.append(f"MIDI planned at {self._waited_for:.3f} s went out {1000.0 * late:.1f} ms late")
 
-    def _plan(self, kind: str, note: int) -> None:
+    def press(self, note: int, velocity: int, held_s: float) -> None:
+        """A note held for `held_s`, both ends in one message to the engine: for a check that judges when it was let
+        go. Sent at its own time, the release came as late as the window took to hand it on (16 ms, a picture)."""
+        play_plan = getattr(self.adapter, "play_plan", None)
+        if play_plan is None:
+            self.note_on(note, velocity)
+            time.sleep(held_s)
+            self.note_off(note)
+            return
+        self._plan("note_on", note)
+        self._plan("note_off", note, later_s=held_s)
+        play_plan([("on", 0.0, velocity, [note]), ("off", held_s, 0, [note])])
+        time.sleep(held_s)
+
+    def _plan(self, kind: str, note: int, later_s: float = 0.0) -> None:
         """A note played while a take records: where the check means it, the offset it waited for with
         `at`, else the time since the take began."""
         if self._planned is None:
             return
         from .take_events import Planned
         at = self._waited_for if self._waited_for is not None else time.time() - self._started
-        self._planned.append(Planned(kind, int(note), float(at)))
+        self._planned.append(Planned(kind, int(note), float(at) + later_s))
 
     def record(self, name: str, seconds: float, during: Callable[[float], None] | None = None) -> None:
         """Record `seconds`; `during(started)` runs while the recording does (the time it began is passed)."""

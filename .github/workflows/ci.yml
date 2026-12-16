@@ -91,6 +91,8 @@ jobs:
               - 'ui/src/lib/audio/wav.ts'
               - 'ui/src/lib/components/WavetableEditor.svelte'
               - 'ui/src/lib/params/engine.ts'
+              - 'ui/src/lib/components/OscSection.svelte'
+              - 'ui/src/lib/components/FmMatrix.svelte'
             ci:
               - '.github/**'
 
