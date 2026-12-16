@@ -44,7 +44,7 @@
   </div>
   <span class="cpu-value" title={cpuTitle} data-testid="label-cpu" data-test-text>{cpuPercent}%</span>
   <span class="xrun-counter" class:bad={(xruns ?? 0) > 0} title={xrunTitle} data-testid="label-xruns" data-test-text>XR:{xruns ?? '–'}</span>
-  <span class="xrun-counter" class:bad={audioErrorStore.total > 0} title={audioErrorStore.text} data-testid="label-audio-errors" data-test-text>ERR:{audioErrorStore.total}</span>
+  <span class="xrun-counter" class:bad={audioErrorStore.total > 0} title={audioErrorStore.text} data-testid="label-audio-errors" data-test-text>ERR:{audioErrorStore.count}</span>
   <!-- The share of each module is not measured by the engine yet: shown as
        such, not as numbers made up from the total (#540). -->
   <div class="cpu-breakdown not-measured" title="Share of each module: not measured by the engine yet" data-testid="label-cpu-modules">

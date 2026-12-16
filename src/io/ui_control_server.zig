@@ -23,7 +23,7 @@ const RESP_BUF_SIZE: usize = 4096;
 const MAX_MESSAGE_SIZE: usize = 2 * 1024 * 1024;
 
 /// The longest name a file is saved under.
-const NAME_MAX: usize = 100;
+const NAME_MAX = @import("ui_control_client.zig").NAME_MAX;
 
 /// Whether `name` names a file in the directory it is saved to and nothing
 /// outside it: letters, digits, '_' and '-'. It comes from the connection
@@ -558,6 +558,9 @@ test "synth-ctl gets a picture from the window, its refusal of a name, and nothi
     try std.testing.expect(std.mem.indexOf(u8, taken.value.path, "/docs/screenshots/the-window") != null);
 
     try std.testing.expectEqualStrings(BAD_NAME, try client.screenshot(std.testing.allocator, free.port, &test_token, "../x\"", &out));
+    // As long as a name may be, every character six in JSON; one more is not asked for.
+    try std.testing.expectEqualStrings(BAD_NAME, try client.screenshot(std.testing.allocator, free.port, &test_token, "\x01" ** NAME_MAX, &out));
+    try std.testing.expectError(error.NameTooLong, client.screenshot(std.testing.allocator, free.port, &test_token, "a" ** (NAME_MAX + 1), &out));
     const wrong: ws_auth.Token = ("5b" ** 16).*;
     try std.testing.expect(std.meta.isError(client.screenshot(std.testing.allocator, free.port, &wrong, "x", &out)));
 }

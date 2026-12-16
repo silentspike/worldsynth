@@ -28,6 +28,8 @@ pub const CaptureWriter = struct {
     pub const State = enum(u32) {
         /// Nothing to do; `request()` is allowed.
         idle,
+        /// A request has the place and writes down what it asks for.
+        claimed,
         /// Requested; the audio thread starts with its next period.
         armed,
         /// The audio thread is pushing frames.
@@ -93,13 +95,14 @@ pub const CaptureWriter = struct {
         return @enumFromInt(self.last_result.load(.acquire));
     }
 
-    /// Request a capture of `duration_ms` into `path` (control thread).
-    /// Returns false while another capture is running, if the writer thread
-    /// is not running or if the arguments are unusable.
+    /// Request a capture of `duration_ms` into `path` (any thread but the
+    /// audio thread; of two at once one gets it). Returns false while another
+    /// capture is running, if the writer thread is not running or if the
+    /// arguments are unusable.
     pub fn request(self: *CaptureWriter, path: []const u8, duration_ms: u32) bool {
         if (!self.running.load(.acquire)) return false;
         if (duration_ms == 0 or path.len == 0 or path.len > PATH_MAX) return false;
-        if (self.currentState() != .idle) return false;
+        if (self.state.cmpxchgStrong(@intFromEnum(State.idle), @intFromEnum(State.claimed), .acquire, .monotonic) != null) return false;
         @memcpy(self.path_buf[0..path.len], path);
         self.path_len = path.len;
         self.dropped_frames.store(0, .release);
@@ -153,7 +156,8 @@ pub const CaptureWriter = struct {
     fn writerThreadFn(self: *CaptureWriter) void {
         while (self.running.load(.acquire)) {
             const seen = self.wake.load(.acquire);
-            if (self.currentState() == .idle) {
+            const state = self.currentState();
+            if (state == .idle or state == .claimed) {
                 std.Thread.Futex.timedWait(&self.wake, seen, IDLE_WAIT_NS) catch {};
                 continue;
             }
@@ -406,6 +410,57 @@ test "capture writer: a second request is refused until the first capture is wri
     for (0..10) |_| writer.push(&silence, &silence, 48_000);
     try waitForIdle(writer);
     try testing.expectEqual(CaptureWriter.Result.complete, writer.lastResult());
+}
+
+/// One of two that ask at the same moment, round after round.
+const Asker = struct {
+    writer: *CaptureWriter,
+    path: []const u8,
+    /// Counts up to begin a round; `done` counts those that have asked in it.
+    round: *std.atomic.Value(u32),
+    done: *std.atomic.Value(u32),
+    got: bool = false,
+
+    fn run(self: *Asker, rounds: u32) void {
+        for (1..rounds + 1) |n| {
+            while (self.round.load(.acquire) != n) std.atomic.spinLoopHint();
+            self.got = self.writer.request(self.path, 100);
+            _ = self.done.fetchAdd(1, .release);
+        }
+    }
+};
+
+test "capture writer: of two requests at once one is taken, with its own path" {
+    const ROUNDS = 20_000;
+    const writer = try testing.allocator.create(CaptureWriter);
+    defer testing.allocator.destroy(writer);
+    writer.* = .{};
+    // No writer thread: each round is ended here.
+    writer.running.store(true, .release);
+    var round = std.atomic.Value(u32).init(0);
+    var done = std.atomic.Value(u32).init(0);
+    var askers = [2]Asker{
+        .{ .writer = writer, .path = "/a/" ++ "a" ** 150, .round = &round, .done = &done },
+        .{ .writer = writer, .path = "/b/" ++ "b" ** 90, .round = &round, .done = &done },
+    };
+    var threads: [2]std.Thread = undefined;
+    for (&threads, &askers) |*thread, *asker| thread.* = try std.Thread.spawn(.{}, Asker.run, .{ asker, ROUNDS });
+
+    var both: u32 = 0;
+    var none: u32 = 0;
+    var mixed: u32 = 0;
+    for (1..ROUNDS + 1) |n| {
+        done.store(0, .release);
+        round.store(@intCast(n), .release);
+        while (done.load(.acquire) != 2) std.atomic.spinLoopHint();
+        if (askers[0].got and askers[1].got) both += 1;
+        if (!askers[0].got and !askers[1].got) none += 1;
+        const taken = askers[if (askers[0].got) 0 else 1].path;
+        if (!std.mem.eql(u8, taken, writer.path_buf[0..writer.path_len])) mixed += 1;
+        writer.state.store(@intFromEnum(CaptureWriter.State.idle), .release);
+    }
+    for (threads) |thread| thread.join();
+    try testing.expectEqual([3]u32{ 0, 0, 0 }, [3]u32{ both, none, mixed });
 }
 
 test "capture writer: the tests' wait calls a writer that never ends hung" {

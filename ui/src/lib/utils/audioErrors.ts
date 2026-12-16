@@ -23,8 +23,14 @@ export function totalReports(errors: AudioErrors): number {
   return Object.values(errors).reduce((sum, n) => sum + n, 0);
 }
 
+/** For the header line, whose width does not grow with a fault that stays; the text says how many. */
+export function countLabel(errors: AudioErrors): string {
+  const total = totalReports(errors);
+  return total > 999 ? '999+' : String(total);
+}
+
 /** One line a kind; with none it says so. A kind this page does not know goes by its name. */
 export function describeReports(errors: AudioErrors): string {
   const lines = Object.entries(errors).map(([code, n]) => `${n} ${MEANING[code] ?? code}`);
-  return lines.length ? lines.join('\n') : 'No fault reported by the audio thread since this window opened';
+  return lines.length ? lines.join('\n') : 'No fault reported by the audio thread';
 }

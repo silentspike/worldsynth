@@ -155,6 +155,9 @@ pub const io = struct {
     pub const gtk_window = if (build_options.enable_webkit) @import("io/gtk_window.zig") else struct {};
     pub const page_uri = @import("io/page_uri.zig");
     pub const webkit_bridge = if (build_options.enable_webkit) @import("io/webkit_bridge.zig") else struct {};
+    pub const ui_control_client = if (build_options.enable_websocket) @import("io/ui_control_client.zig") else struct {
+        pub const DEFAULT_PORT: u16 = 9099;
+    };
     pub const ui_control_server = if (build_options.enable_websocket and build_options.enable_webkit) @import("io/ui_control_server.zig") else struct {};
     pub const midi_forward = @import("io/midi_forward.zig");
     pub const midi_clock = @import("io/midi_clock.zig");
@@ -1680,7 +1683,7 @@ fn binaryWritten() i64 {
 }
 
 /// The control server's port when none is given (one window at a time).
-const UI_CTL_DEFAULT_PORT: u16 = 9099;
+const UI_CTL_DEFAULT_PORT = io.ui_control_client.DEFAULT_PORT;
 
 /// The audio thread's reports (a block with NaN in it), read by the
 /// WebSocket's metering thread.
@@ -2480,6 +2483,7 @@ test {
     _ = io.window_io;
     _ = io.plugin_window;
     _ = io.ui_control_server;
+    _ = io.ui_control_client;
     _ = io.x11_embed;
     _ = io.midi;
     _ = io.midi_clock;

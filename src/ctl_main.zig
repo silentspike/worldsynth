@@ -13,7 +13,7 @@ const ui_control_client = @import("io/ui_control_client.zig");
 //   synth-ctl param <name> [value]   Set or get a parameter
 //   synth-ctl metering               Read current metering levels
 //   synth-ctl state                  Dump all parameters as JSON
-//   synth-ctl screenshot [name]      Take a picture of the window
+//   synth-ctl screenshot [--port N] [name]   Take a picture of the window
 //   synth-ctl capture [id] [ms]      Record what the engine plays
 //   synth-ctl --instance NAME ...     The engine started with --instance NAME
 
@@ -42,7 +42,15 @@ pub fn main() !void {
         };
     }
     const cmd = first;
-    if (std.mem.eql(u8, cmd, "screenshot")) std.process.exit(if (screenshot(args.next() orelse "screenshot")) 0 else 1);
+    if (std.mem.eql(u8, cmd, "screenshot")) {
+        var name = args.next();
+        var port: ?[]const u8 = null;
+        if (name != null and std.mem.eql(u8, name.?, "--port")) {
+            port = args.next() orelse "";
+            name = args.next();
+        }
+        std.process.exit(if (screenshot(name orelse "screenshot", port, inst.name() != null)) 0 else 1);
+    }
 
     // Build JSON request from CLI arguments
     var req_buf: [BUF_SIZE]u8 = undefined;
@@ -130,13 +138,14 @@ fn buildRequest(cmd: []const u8, args: *std.process.ArgIterator, buf: []u8) !usi
     return stream.pos;
 }
 
-/// The port of the window's control server: WORLDSYNTH_UI_CTL_PORT, as the
-/// window takes it, else its default.
-fn windowPort() u16 {
-    return std.fmt.parseInt(u16, posix.getenv("WORLDSYNTH_UI_CTL_PORT") orelse "", 10) catch 9099;
-}
-
-fn screenshot(name: []const u8) bool {
+fn screenshot(name: []const u8, given_port: ?[]const u8, named: bool) bool {
+    const port = ui_control_client.port_of(given_port, posix.getenv("WORLDSYNTH_UI_CTL_PORT"), named) catch |err| {
+        std.debug.print("{s}\n", .{switch (err) {
+            error.BadPort => "--port takes a number from 1 to 65535",
+            error.PortNeeded => "Which window? With --instance a picture needs --port N (or WORLDSYNTH_UI_CTL_PORT): the port its window was given with --ui-ctl-port",
+        }});
+        return false;
+    };
     var file_buf: [std.fs.max_path_bytes]u8 = undefined;
     const file = ws_auth.default_path(&file_buf) orelse {
         std.debug.print("No place for the engine's token (neither $XDG_CONFIG_HOME nor $HOME)\n", .{});
@@ -147,8 +156,12 @@ fn screenshot(name: []const u8) bool {
         return false;
     };
     var answer_buf: [BUF_SIZE]u8 = undefined;
-    const answer = ui_control_client.screenshot(std.heap.page_allocator, windowPort(), &token, name, &answer_buf) catch |err| {
-        std.debug.print("No picture from the window at port {d} ({s}): is it open, and is it the one asked for (WORLDSYNTH_UI_CTL_PORT)?\n", .{ windowPort(), @errorName(err) });
+    const answer = ui_control_client.screenshot(std.heap.page_allocator, port, &token, name, &answer_buf) catch |err| {
+        if (err == error.NameTooLong) {
+            std.debug.print("The name of a picture has at most {d} characters, this one has {d}\n", .{ ui_control_client.NAME_MAX, name.len });
+            return false;
+        }
+        std.debug.print("No picture from the window at port {d} ({s}): is it open, and is this its port (--port N, WORLDSYNTH_UI_CTL_PORT)?\n", .{ port, @errorName(err) });
         return false;
     };
     _ = posix.write(posix.STDOUT_FILENO, answer) catch {};
@@ -164,7 +177,9 @@ fn printUsage() void {
         \\  param <name> [value]     Get or set a parameter
         \\  metering                 Read current metering levels
         \\  state                    Dump all parameters as JSON
-        \\  screenshot [name]        Take a picture of the window (docs/screenshots below its directory)
+        \\  screenshot [--port N] [name]
+        \\                           Take a picture of the window (docs/screenshots below its directory);
+        \\                           with --instance its port has to be named
         \\  capture [id] [ms]        Record what the engine plays (100 to 30000 ms); the answer names the file
         \\
         \\Examples:
