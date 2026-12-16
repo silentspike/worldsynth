@@ -21,6 +21,7 @@ import numpy as np
 from scipy import signal as sg
 from scipy.io import wavfile
 
+from ..core import reference_take
 from ..core.checks import Check, Rig, Takes, recording_map, run_checks
 from ..core.reading import Reading, at_least, at_most, near
 from ..core.transport import TransportAdapter
@@ -31,7 +32,7 @@ AMP_ATTACK, AMP_DECAY, AMP_SUSTAIN, AMP_RELEASE = 40, 41, 42, 43
 VOC_BANDS, VOC_MIX = 78, 79
 VOC_MODE, VOC_FORMANT, VOC_RESPONSE = 297, 298, 299
 VOC_SIBILANCE, VOC_FLATTEN = 370, 371
-WAVE_NOISE = 4
+WAVE_SINE, WAVE_NOISE = 0, 4
 CLASSIC, CLEAR = 0, 1
 NOTE = 48
 SECONDS = 2.0
@@ -588,6 +589,88 @@ def judge_sibilance(takes: Takes) -> list[Reading]:
     return readings
 
 
+# Switched off and on under a held tone, as the suites fx_mix and
+# chorus_flanger_phaser ask it of the other effects: a sine, with a sine at the
+# same pitch as the modulator, so that the vocoded sound is a sine too and
+# whatever lies far from it is a click.
+ONOFF_NOTE = 83
+ONOFF_HZ = 440.0 * 2.0 ** ((ONOFF_NOTE - 69) / 12.0)
+ONOFF_SECONDS = 5.0
+ONOFF_FROM_S = 1.0
+ONOFF_TURNS = (1.5, 2.3, 3.1, 3.9)  # off, on, off, on
+ONOFF_GUARD_HZ = 500.0
+# So far under the reference that off and on have levels of their own in either
+# kind: a take in which nothing was switched is not taken for a quiet one.
+ONOFF_MOD_DBFS = -30.0
+ONOFF_STEP_DB = 2.0
+
+
+def far_from_tone_db(x: np.ndarray, sr: int, hz: float) -> float:
+    """Energy further than ONOFF_GUARD_HZ from a tone against the whole from 20 Hz up, in dB, under a Nuttall window."""
+    turn = 2.0 * np.pi * np.arange(len(x)) / len(x)
+    window = 0.355768 - 0.487396 * np.cos(turn) + 0.144232 * np.cos(2 * turn) - 0.012604 * np.cos(3 * turn)
+    power = np.abs(np.fft.rfft(np.asarray(x, dtype=np.float64) * window)) ** 2
+    freqs = np.fft.rfftfreq(len(x), 1.0 / sr)
+    heard = freqs > 20.0
+    far = power[heard & (np.abs(freqs - hz) > ONOFF_GUARD_HZ)].sum()
+    return float(10.0 * np.log10(far / (power[heard].sum() + 1e-30) + 1e-30))
+
+
+def play_onoff(rig: Rig) -> None:
+    sr = engine_rate()
+    rig.set(OSC_WAVE, WAVE_SINE)
+    # The engine plays the file again from its start: long enough that this
+    # falls behind the take at a window too, and of the number of periods that
+    # comes closest to a whole number of samples.
+    least = math.ceil((ONOFF_SECONDS + 5.0) * ONOFF_HZ)
+    periods = min(range(least, least + 500), key=lambda k: abs(k * sr / ONOFF_HZ - round(k * sr / ONOFF_HZ)))
+    n = np.arange(int(round(periods * sr / ONOFF_HZ)))
+    mod = 10 ** (ONOFF_MOD_DBFS / 20) * math.sqrt(2.0) * np.sin(2.0 * np.pi * ONOFF_HZ * n / sr)
+    for mode, tag in ((CLASSIC, "classic"), (CLEAR, "clear")):
+        for switched in (False, True):
+            rig.set(VOC_MODE, mode)
+            rig.set(VOC_MIX, 1.0)
+            rig.settle(0.1)
+            name = f"voc_onoff_{tag}_{'switched' if switched else 'held'}"
+            feed(rig, modulator_file(f"{name}_mod", mod, sr))
+
+            def during(started: float, switched=switched) -> None:
+                rig.note_on(ONOFF_NOTE, 110)
+                if switched:
+                    for at, mix in zip(ONOFF_TURNS, (0.0, 1.0, 0.0, 1.0)):
+                        rig.at(started, at)
+                        rig.set(VOC_MIX, mix)
+
+            rig.record(name, ONOFF_SECONDS, during=during)
+            rig.note_off(ONOFF_NOTE)
+            feed(rig, None)
+    rig.set(VOC_MODE, CLASSIC)
+    rig.set(OSC_WAVE, WAVE_NOISE)
+
+
+def judge_onoff(takes: Takes) -> list[Reading]:
+    readings = []
+    level = lambda a: 10 * math.log10(float(np.mean(a ** 2)) + 1e-30)
+    for tag in ("classic", "clear"):
+        *held, sr = takes.stereo(f"voc_onoff_{tag}_held")
+        *switched, _ = takes.stereo(f"voc_onoff_{tag}_switched")
+        for side, at_rest, moving in zip(("left", "right"), held, switched):
+            part = lambda a, span: a[int(span[0] * sr):int(span[1] * sr)]
+            whole = (ONOFF_FROM_S, ONOFF_SECONDS)
+            steps = [abs(level(part(moving, (off + 0.2, on - 0.05))) - level(part(moving, (on + 0.4, on + 0.75))))
+                     for off, on in (ONOFF_TURNS[:2], ONOFF_TURNS[2:])]
+            readings.append(at_least(f"{tag}, {side}: the level while off against the level while on (it was switched)",
+                                     min(steps), nine=ONOFF_STEP_DB, ten=ONOFF_STEP_DB + 1.0, unit="dB", where="src/engine/fx_vocoder.zig"))
+            beside, rest = (far_from_tone_db(part(a, whole), sr, ONOFF_HZ) for a in (moving, at_rest))
+            why = reference_take.blind([(part(at_rest, whole), sr)], (part(moving, whole), sr), ONOFF_HZ, rest)
+            # The limit of the other effects' suites for the full score (reference_take.moved_score).
+            over = beside - max(rest + 3.0, -70.0) if why is None else 99.0
+            what = f"{tag}, {side}: switched off and on under a held tone, what lies far from it over the limit ({beside:.1f} dB, held {rest:.1f} dB)"
+            readings.append(at_most(what if why is None else f"{what}; no tone to judge by: {why}",
+                                    over, nine=0.0, ten=-3.0, unit="dB", where="src/engine/fx_vocoder.zig"))
+    return readings
+
+
 CHECKS = (
     Check("1-ShapeClassic", "quality", play_shape(CLASSIC, "classic"), judge_shape("classic", 6.0, 4.5, WHERE_CLASSIC),
           tuple(f"voc_classic_{v}_{int(f)}" for v, f in SHAPE_TAKES)),
@@ -601,6 +684,8 @@ CHECKS = (
     Check("7-Switch", "quality", play_switch, judge_switch, ("voc_switch_kind", "voc_switch_bands")),
     Check("8-Sibilance", "quality", play_sibilance, judge_sibilance,
           tuple(f"voc_sib_{tag}_{what}_{sib}" for tag in ("classic", "clear") for what in ("s", "a") for sib in (0, 1))),
+    Check("9-OnOff", "quality", play_onoff, judge_onoff,
+          tuple(f"voc_onoff_{tag}_{how}" for tag in ("classic", "clear") for how in ("held", "switched"))),
 )
 
 

@@ -4,6 +4,7 @@ const audio_in = @import("audio_in.zig");
 const classic_mod = @import("../dsp/effects/vocoder_classic.zig");
 const clear_mod = @import("../dsp/effects/vocoder_clear.zig");
 const dispersion = @import("../dsp/utilities/dispersion.zig");
+const glide = @import("../dsp/utilities/glide.zig");
 
 // ── The vocoder of a layer's effect chain (WP-451) ───────────────────────
 // The carrier is the layer's sound where the vocoder stands in the chain;
@@ -16,8 +17,14 @@ const dispersion = @import("../dsp/utilities/dispersion.zig");
 /// A change of kind or of the number of bands fades over this: longer than a
 /// frame of Clear (23 ms), whose analysis the incoming kind starts afresh.
 pub const SWITCH_S: f32 = 0.03;
-/// The mix glides to where it is set (a step at each block was a zipper).
-pub const MIX_GLIDE_S: f32 = 0.005;
+/// The mix glides to where it is set (a step at each block was a zipper),
+/// behind two lowpasses of this time each (behind one it set off at full
+/// speed, with a kink): nine tenths of the way in 31 ms, as a change of kind.
+/// Twice the time of the delay's and the reverb's mix: the wet sound here can
+/// have the opposite phase of the dry one, and what they cancel to on the way
+/// is 13 dB less of a click over twice the time.
+pub const MIX_GLIDE_S: f32 = 0.008;
+const MIX_CONTROL_PERIOD: u32 = 16;
 /// The powers of the dry and the wet sound and what they have in common, for
 /// the mix: over this while the wet one is on its way (a fade, the start),
 /// and over this while both stand (a low note's own beat stays out of it).
@@ -27,7 +34,9 @@ pub const POWER_SLOW_S: f32 = 0.2;
 /// level, then the fade starts (a fade from the first sample left a hole of
 /// up to 17 dB; after a fixed 25 ms Clear, whose gain and level match settle
 /// over about 60 ms, still stood 1.1 dB under). Clear: until its level match
-/// is set. Classic: until its bank and its followers have settled
+/// is set, has come in over a hop and has left its dispersion (begun in the
+/// hop that sets it, the fade let the last of a start 12 dB over through).
+/// Classic: until its bank and its followers have settled
 /// (classic_mod.settled_s), at least WARM_MIN_S. Never longer than WARM_MAX_S.
 /// The narrowest band there is, the lowest of 40, is 29.8 Hz wide and takes
 /// 110 ms of it, its followers 30.
@@ -47,6 +56,27 @@ fn fade_weights(left: u32, len: u32) [2]f32 {
     const t = @min(1.0, @as(f32, @floatFromInt(left)) / @as(f32, @floatFromInt(len)));
     return .{ @cos(0.5 * std.math.pi * t), @sin(0.5 * std.math.pi * t) };
 }
+
+/// The gain that brings a sum of two sounds from the power it has (`is`) to
+/// the power asked for (`want`). Two that cancel meet a zero on the way, and
+/// there no gain helps. Down to LEAST_SHARE of the power the gain is what is
+/// asked for; under it, it goes on as a cubic with the same value, slope and
+/// curvature, to 2 at the zero (2.4 at most on the way). Stopped hard at 2,
+/// it had a corner, and Clear going out of a held sine of nearly opposite
+/// phase clicked.
+fn level_gain(want: f32, is: f32) f32 {
+    if (!(want > 1e-12)) return 1.0;
+    const share = @max(is, 0.0) / want;
+    if (share >= LEAST_SHARE) return @sqrt(1.0 / share);
+    const value = 1.0 / @sqrt(LEAST_SHARE);
+    const slope = -0.5 * value / LEAST_SHARE;
+    const curvature = 0.75 * value / (LEAST_SHARE * LEAST_SHARE);
+    const cubic = (value - slope * LEAST_SHARE + 0.5 * curvature * LEAST_SHARE * LEAST_SHARE - 2.0) / (LEAST_SHARE * LEAST_SHARE * LEAST_SHARE);
+    const u = share - LEAST_SHARE;
+    return value + u * (slope + u * (0.5 * curvature + u * cubic));
+}
+/// Two sounds of one level and a correlation of -0.4 have 0.3 midway.
+const LEAST_SHARE = 0.28;
 
 /// The powers of two sounds and their cross power: the dry sound and the wet
 /// one, or what goes out in a fade (`dry`) and what comes in (`wet`).
@@ -68,8 +98,7 @@ const Powers = struct {
         const d = 1.0 - m;
         const want = d * p.dry + m * p.wet;
         const is = d * d * p.dry + m * m * p.wet + 2.0 * m * d * p.cross;
-        if (!(want > 1e-12)) return 1.0;
-        return if (is * 4.0 > want) @sqrt(want / is) else 2.0;
+        return level_gain(want, is);
     }
 
     /// The gain that brings the fade `out` dry + `in` wet to the power of its
@@ -77,8 +106,7 @@ const Powers = struct {
     fn fade_gain(p: Powers, in: f32, out: f32) f32 {
         const want = out * out * p.dry + in * in * p.wet;
         const is = want + 2.0 * in * out * p.cross;
-        if (!(want > 1e-12)) return 1.0;
-        return if (is * 4.0 > want) @sqrt(want / is) else 2.0;
+        return level_gain(want, is);
     }
 };
 
@@ -144,9 +172,17 @@ pub const VocoderFx = struct {
     rate: f32 = 44100.0,
     /// What goes out in a fade and what comes in, heard since the warming.
     pair: Follower = .{},
-    /// The mix as it glides (MIX_GLIDE_S), and its coefficient.
-    mix_now: f32 = 0.0,
-    mix_coef: f32 = 1.0,
+    /// Samples Clear has run with its level match set, while it warms.
+    settled_for: usize = 0,
+    /// As many until what it was before is out of it.
+    clear_arrives: usize = 0,
+    /// The mix as it glides (MIX_GLIDE_S), the samples until its next
+    /// control step, and the share of the way a lowpass goes in one. In f64:
+    /// in f32 the lowpasses stand still 1.3e-6 short of a mix of 1 (at 8 ms
+    /// and 44.1 kHz, more at higher rates), and it never was the wet sound.
+    mix_line: glide.Line(f64, MIX_CONTROL_PERIOD) = .{},
+    mix_countdown: u32 = 0,
+    mix_alpha: f64 = 1.0,
     /// What the mix knows of the dry sound and the wet one.
     powers: Follower = .{},
     dry_l: [clear_mod.BLOCK]f32 = undefined,
@@ -161,19 +197,26 @@ pub const VocoderFx = struct {
         self.classic_old = self.classic;
         self.clear.init_in(rate, taps);
         self.fade_len = @max(1, @as(u32, @intFromFloat(SWITCH_S * rate)));
-        self.mix_coef = 1.0 - @exp(-1.0 / (MIX_GLIDE_S * rate));
-        self.mix_now = 0.0;
+        self.clear_arrives = clear_mod.BLOCK + @as(usize, @intFromFloat(@ceil((dispersion.LEAD_S + dispersion.SPREAD_S) * rate)));
+        self.mix_alpha = glide.alpha(f64, MIX_CONTROL_PERIOD, MIX_GLIDE_S, rate);
+        self.put_mix(0.0);
         self.fading = null;
         self.awake = false;
         self.waking = false;
         self.warming = false;
     }
 
+    /// The mix at `value` at once.
+    fn put_mix(self: *Self, value: f32) void {
+        self.mix_line.put(value);
+        self.mix_countdown = 0;
+    }
+
     /// Out of the signal at once, on the audio thread: what has sounded is
     /// gone when the mix is turned up again (`wake` starts both kinds from
     /// rest). What the rate sets stays (`init`).
     pub fn halt(self: *Self) void {
-        self.mix_now = 0.0;
+        self.put_mix(0.0);
         self.fading = null;
         self.awake = false;
         self.waking = false;
@@ -223,6 +266,7 @@ pub const VocoderFx = struct {
             .clear => WARM_MAX_S,
         };
         self.warming = true;
+        self.settled_for = 0;
         self.pair = .{};
         self.warm_left = @intFromFloat(s * self.rate);
         self.fade_left = self.fade_len;
@@ -236,7 +280,7 @@ pub const VocoderFx = struct {
         self.clear.reset();
         self.kind = kind;
         self.fading = null;
-        self.mix_now = 0.0;
+        self.put_mix(0.0);
         self.powers = .{};
         self.awake = true;
         self.start_warm(classic.response_ms);
@@ -269,11 +313,25 @@ pub const VocoderFx = struct {
         const n = left.len;
         const nf: f32 = @floatFromInt(n);
         const before = self.powers.hear(self.dry_l[0..n], self.dry_r[0..n], left, right, (if (on_its_way) POWER_FAST_S else POWER_SLOW_S) * self.rate);
-        for (left, right, self.dry_l[0..n], self.dry_r[0..n], 1..) |*l, *r, dl, dr, i| {
-            self.mix_now += self.mix_coef * (heard - self.mix_now);
-            // There: the last -100 dB of the way would never end.
-            if (@abs(heard - self.mix_now) < 1e-5) self.mix_now = heard;
-            const m = self.mix_now;
+        // There: the wet sound as it is, or the dry one.
+        if (self.mix_line.is_at(heard)) {
+            if (heard == 1.0) return;
+            if (heard == 0.0) {
+                @memcpy(left, self.dry_l[0..n]);
+                @memcpy(right, self.dry_r[0..n]);
+                return;
+            }
+        }
+        var mixes: [clear_mod.BLOCK]f32 = undefined;
+        for (mixes[0..n]) |*m| {
+            if (self.mix_countdown == 0) {
+                self.mix_line.aim(heard, self.mix_alpha);
+                self.mix_countdown = MIX_CONTROL_PERIOD;
+            }
+            self.mix_countdown -= 1;
+            m.* = @floatCast(self.mix_line.advance());
+        }
+        for (left, right, self.dry_l[0..n], self.dry_r[0..n], mixes[0..n], 1..) |*l, *r, dl, dr, m, i| {
             const g = before.towards(self.powers.now, @as(f32, @floatFromInt(i)) / nf).mix_gain(m);
             l.* = g * ((1.0 - m) * dl + m * l.*);
             r.* = g * ((1.0 - m) * dr + m * r.*);
@@ -298,7 +356,7 @@ pub const VocoderFx = struct {
             self.warming = self.waking;
             // From silence it is there with the first sample: gliding in, it
             // let the attack of the first note through dry.
-            if (!self.waking) self.mix_now = target;
+            if (!self.waking) self.put_mix(target);
         } else if (self.waking and (s.kind != self.kind or (s.kind == .classic and bands != self.classic.count))) {
             // Nothing of it is heard yet: afresh with what is asked for now.
             self.wake(s.kind, s.classic, s.clear);
@@ -362,13 +420,17 @@ pub const VocoderFx = struct {
             @memcpy(self.old_r[0..n], right);
             self.run_source(old, self.old_l[0..n], self.old_r[0..n], m);
         }
+        const there = self.settled_for >= self.clear_arrives;
+        if (self.clear.agc_settled) self.settled_for +|= n;
         self.run_source(source_of(self.kind), left, right, m);
         if (self.warming) {
             const ready = switch (self.kind) {
-                .clear => self.clear.agc_settled,
+                .clear => there and self.clear.fade_len == 0.0,
                 .classic => false,
             };
             if (ready or self.warm_left <= n) {
+                // What it was while it woke says nothing about the mix.
+                if (self.waking) self.powers = .{};
                 self.warming = false;
                 self.waking = false;
                 self.fade_left = self.fade_len;
@@ -400,18 +462,45 @@ pub const VocoderFx = struct {
         self.mix(left, right, heard, self.waking or self.fading != null);
         if (self.fading != null and !self.warming and self.fade_left == 0) self.fading = null;
         // At rest only once the mix has glided down.
-        if (target == 0.0 and self.mix_now < 1e-4) {
-            self.mix_now = 0.0;
+        if (target == 0.0 and self.mix_line.now < 1e-4) {
+            self.put_mix(0.0);
             self.awake = false;
             self.waking = false;
             self.warming = false;
             self.fading = null;
         }
-        return @max(target, self.mix_now);
+        return @max(target, @as(f32, @floatCast(self.mix_line.now)));
     }
 };
 
 // ── Tests ─────────────────────────────────────────────────────────────
+
+test "vocoder mix: the gain is what the two powers ask for, and has no corner on the way there" {
+    // Two sounds of one level, halfway, from the same sound (a share of 1) to
+    // opposite ones (0): the share is what is left of the power.
+    var before: f64 = 0.0;
+    var slope: f64 = 0.0;
+    var bend: f64 = 0.0;
+    const STEPS = 2000;
+    for (0..STEPS + 1) |k| {
+        const share = 1.0 - @as(f32, @floatFromInt(k)) / STEPS;
+        const p: Powers = .{ .dry = 0.1, .wet = 0.1, .cross = 0.1 * (2.0 * share - 1.0) };
+        const g: f64 = p.mix_gain(0.5);
+        try std.testing.expect(g >= 1.0 - 1e-6 and g <= 2.4);
+        if (share >= LEAST_SHARE) try std.testing.expectApproxEqAbs(@as(f64, 0.0), 20.0 * std.math.log10(g * @sqrt(@as(f64, share))), 1e-4);
+        if (k > 1) bend = @max(bend, @abs((g - before) - slope));
+        slope = g - before;
+        before = g;
+    }
+    try std.testing.expectApproxEqAbs(@as(f64, 2.0), before, 1e-4);
+    // Stopped hard at 2 the slope breaks off by 4 per share there, in one
+    // step of 1 / 2000; here it turns over many.
+    try std.testing.expect(bend < 0.25 * 4.0 / @as(f64, STEPS));
+    // The ends: the sound as it is.
+    const p: Powers = .{ .dry = 0.07, .wet = 0.31, .cross = -0.1 };
+    try std.testing.expectEqual(@as(f32, 1.0), p.mix_gain(0.0));
+    try std.testing.expectEqual(@as(f32, 1.0), p.mix_gain(1.0));
+}
 
 test "vocoder mix: the dry sound at 0 and the wet one at 1 to the bit, and in between their power on a straight line, whatever they have in common (WP-451)" {
     const fx = try std.testing.allocator.create(VocoderFx);
@@ -422,7 +511,7 @@ test "vocoder mix: the dry sound at 0 and the wet one at 1 to the bit, and in be
         for ([_]f32{ 0.0, 0.25, 0.5, 0.75, 1.0 }) |m| {
             fx.* = .{};
             fx.init(44100.0, try dispersion.for_rate(44100.0));
-            fx.mix_now = m;
+            fx.put_mix(m);
             var power = [_]f64{0.0} ** 3;
             for (0..400) |_| {
                 var l: [clear_mod.BLOCK]f32 = undefined;
