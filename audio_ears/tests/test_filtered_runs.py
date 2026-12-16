@@ -85,3 +85,50 @@ def test_a_run_of_one_test_judges_its_recordings_too(takes):
     # In a run of the whole suite each recording has a line of its own; in one of a test by its name they had none.
     names = {r["name"] for r in filters_v2._analyze_all([], {}, test_filter={"12-Stability"})}
     assert names == {"12-Stability", *STABILITY}
+
+
+HELD = 0.2 * np.sin(2 * np.pi * 261.63 * np.arange(3 * SR) / SR)
+SWEPT = HELD * (1.0 + 0.1 * np.sin(np.pi * np.arange(3 * SR) / SR))  # the level goes up and down by 1.7 dB, without a step
+JUMPED = SWEPT.copy()
+JUMPED[SR:SR + 400] += 0.002 * np.exp(-np.arange(400) / 40.0)  # a hundredth of the peak
+
+
+@pytest.mark.parametrize("group", ["P1-Smoothness", "17-Zipper"])
+@pytest.mark.parametrize("signal, low, high", [(SWEPT, 9, 10), (JUMPED, 0, 7), (HELD, 0, 0)], ids=["glides", "jumps", "stands still"])
+def test_a_recording_of_a_sweep_is_judged_by_the_rule_of_its_test(takes, group, signal, low, high):
+    # Each recording had a 5 whatever was in it, beside a 10 of the test made of them.
+    names = AGGREGATES[group].recordings
+    for name in names:
+        write(takes, name, signal)
+    scores = {r["name"]: (r["objective_score"], r["passed"]) for r in filters_v2._analyze_all([], {}, test_filter={group})}
+    assert low <= scores[group][0] <= high and scores[group][1] is (low >= 9), scores
+    # That the level has to move is asked of the cutoff alone.
+    for name in names if signal is not HELD else [n for n in names if n in ("zipper", "sweep_cutoff")]:
+        assert scores[name] == scores[group], scores
+
+
+def test_every_rule_asks_for_what_its_analysis_measured(takes, monkeypatch):
+    asked, rule = {}, filters_v2.score_recording
+
+    def score(name, metrics):
+        asked[name] = rule(name, metrics)  # a measure that is not there ends the test here
+        return asked[name]
+
+    monkeypatch.setattr(filters_v2, "score_recording", lambda name, metrics: score(name, dict(metrics)))
+    results = filters_v2._analyze_all([], {}, test_filter=None)
+    assert not [r["name"] for r in results if "NO VERDICT" in r["detail"]]
+    # One recording has no measure of its own: the spectrum of the voices is judged as the test.
+    assert set(RECORDINGS) - set(asked) == {"voices"}
+    scored = [name for name, given in asked.items() if isinstance(given, int)]
+    assert len({RECORDINGS[name].group for name in scored}) >= 20, scored
+    for name in scored:
+        with pytest.raises(KeyError):
+            rule(name, {})
+
+
+def test_a_recording_without_its_measure_has_no_verdict_and_is_red(takes, monkeypatch):
+    rule = filters_v2.score_recording
+    monkeypatch.setattr(filters_v2, "score_recording", lambda name, metrics: rule(name, {"detail": "nothing"}))
+    results = {r["name"]: r for r in filters_v2._analyze_all([], {}, test_filter={"17-Zipper"})}
+    assert (results["zipper"]["objective_score"], results["zipper"]["passed"]) == (0, False)
+    assert results["zipper"]["detail"].startswith("NO VERDICT: its rule asks for 'worst_bend'")
