@@ -132,3 +132,23 @@ def test_a_recording_without_its_measure_has_no_verdict_and_is_red(takes, monkey
     results = {r["name"]: r for r in filters_v2._analyze_all([], {}, test_filter={"17-Zipper"})}
     assert (results["zipper"]["objective_score"], results["zipper"]["passed"]) == (0, False)
     assert results["zipper"]["detail"].startswith("NO VERDICT: its rule asks for 'worst_bend'")
+
+
+def triangle(cut, partials=40):
+    """Two seconds of one held triangle, or of its first partials, the take begun `cut` samples later."""
+    t = (np.arange(2 * SR) + cut) / SR
+    return (0.2 * sum((-1) ** ((k - 1) // 2) / k**2 * np.sin(2 * np.pi * k * 261.6256 * t) for k in range(1, partials, 2))).astype(np.float32)
+
+
+def test_one_sound_taken_at_three_moments_has_one_centroid_and_a_brighter_one_another(takes):
+    def morph(*sounds):
+        for place, sound in zip(("0.0", "0.5", "1.0"), sounds):
+            write(takes, f"morph_{place}", sound)
+        return next(r for r in filters_v2._analyze_all([], {}, test_filter={"7-Morph"}) if r["name"] == "7-Morph")
+
+    spreads = [abs(morph(triangle(0), triangle(a), triangle(b))["morph_spread_hz"]) for a, b in ((23, 46), (61, 92), (92, 138))]
+    assert max(spreads) < 1.0, spreads
+    dark, bright = triangle(0), SOUND
+    opened = morph(dark, 0.7 * dark + 0.3 * bright, bright)
+    assert opened["objective_score"] == 10 and opened["passed"], opened["detail"]
+    assert not morph(bright, 0.7 * dark + 0.3 * bright, dark)["passed"]

@@ -220,6 +220,15 @@ def held_centroid(signal: np.ndarray, sr: int) -> float:
     return float(np.mean(librosa.feature.spectral_centroid(S=_whole_frames(signal), sr=sr)[0]))
 
 
+def held_course(signal: np.ndarray, sr: int) -> dict:
+    """How a held sound lies and moves: its mean centroid, how far the centroid strays from it (as a share), its mean bandwidth."""
+    import librosa
+    frames = _whole_frames(signal)
+    centroid = librosa.feature.spectral_centroid(S=frames, sr=sr)
+    return {"centroid_hz": float(np.mean(centroid)), "centroid_cv": float(np.std(centroid) / max(1.0, np.mean(centroid))),
+            "bandwidth_hz": float(np.mean(librosa.feature.spectral_bandwidth(S=frames, sr=sr, centroid=centroid)))}
+
+
 def measure_spectral_centroid(signal: np.ndarray, sr: int) -> float:
     """Mean spectral centroid in Hz."""
     import librosa

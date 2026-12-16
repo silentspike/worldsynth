@@ -16,6 +16,7 @@ from ..core.capture import record_and_load, load_capture, record_raw, SAMPLE_RAT
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
 from ..core.reading import TARGET
+from ..analyzers.objective import held_centroid
 from .analyzers import CutModAtomicAnalyzer, PerformanceAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
 from ..analyzers.objective.timing import fit_svf_lowpass, svf_lowpass_minus3db_hz
 
@@ -1751,8 +1752,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         centroids = []
         for m in [0.0, 0.5, 1.0]:
             sig, s = _load(f"morph_{m}")
-            cent = librosa.feature.spectral_centroid(y=_steady(sig, s), sr=s)[0]
-            centroids.append(float(np.mean(cent)))
+            centroids.append(held_centroid(_steady(sig, s), s))
             _atomic_metrics[f"morph_{m}"] = {"spectral_centroid_hz": centroids[-1], "detail": f"Centroid={centroids[-1]:.0f}Hz (morph={m})"}
             print(f"    morph={m}: centroid={centroids[-1]:.0f}Hz")
         ok = len(centroids) == 3 and centroids[2] > centroids[1] > centroids[0]
