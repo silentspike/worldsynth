@@ -476,7 +476,7 @@ _reg(
 _agg(
     "AE5-Spectral",
     "quality",
-    ["ae_spectral_reference", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift"],
+    ["ae_spectral_reference", "ae_spectral_moving", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift"],
     desc="Spectral freeze, blur and shift parameter reachability",
     method="Stability plus reference comparison",
 )
