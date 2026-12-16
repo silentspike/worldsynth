@@ -733,6 +733,13 @@ const OLA_GAIN: f32 = 1.0 / 1.5;
 /// level of what it smears.
 const FREE_GAIN: f32 = 1.0 / @sqrt((4.0 * 35.0 / 128.0) / (1.5 * 1.5));
 
+/// How far beyond the half bin a peak keeps the way it went the frame before.
+/// On the half itself the last digit of its frequency decided anew in every
+/// frame: frames half a bin to this side and to that do not add up to a sine,
+/// and 12 dB under it lay a rattle at the rate of the frames.
+const MOVE_STAYS: f32 = 0.125;
+const NO_MOVE: i16 = std.math.maxInt(i16);
+
 fn wrap_pi(x: f32) f32 {
     return x - std.math.tau * @round(x / std.math.tau);
 }
@@ -746,6 +753,8 @@ pub const PhaseVocoder = struct {
     last_phase: [HALF_SIZE]f32,
     /// The phase of each bin as it is played.
     play_phase: [HALF_SIZE]f32,
+    /// The bins each bin was moved by in the frame before (NO_MOVE: none).
+    last_move: [HALF_SIZE]i16,
     /// What a frozen frame holds: magnitudes and frequencies (radians a hop).
     held_mag: [HALF_SIZE]f32,
     held_freq: [HALF_SIZE]f32,
@@ -778,6 +787,7 @@ pub const PhaseVocoder = struct {
         self.fft.reset();
         self.last_phase = .{0.0} ** HALF_SIZE;
         self.play_phase = .{0.0} ** HALF_SIZE;
+        self.last_move = .{NO_MOVE} ** HALF_SIZE;
         self.held_mag = .{0.0} ** HALF_SIZE;
         self.held_freq = .{0.0} ** HALF_SIZE;
         self.held_phase = .{0.0} ** HALF_SIZE;
@@ -935,7 +945,12 @@ pub const PhaseVocoder = struct {
         for (1..HALF_SIZE) |k| {
             if (owner[k] != k) continue;
             const at = freq[k] / expected_step;
-            const move: isize = @intFromFloat(@round(at * (ratio - 1.0)));
+            const way = at * (ratio - 1.0);
+            var move: isize = @intFromFloat(@round(way));
+            const before = self.last_move[k];
+            if (before != NO_MOVE) {
+                if (@abs(way - @as(f32, @floatFromInt(before))) < 0.5 + MOVE_STAYS) move = before;
+            }
             const dst = @as(isize, @intCast(k)) + move;
             if (at * ratio >= top or dst >= HALF_SIZE) {
                 peak_move[k] = std.math.maxInt(isize);
@@ -969,6 +984,11 @@ pub const PhaseVocoder = struct {
             }
         }
         self.play_phase = out_phase;
+        // The first frame went by the bins' centres: nothing to keep to.
+        for (&self.last_move, owner) |*last, p| {
+            const none = first or p == 0 or peak_move[p] == std.math.maxInt(isize);
+            last.* = if (none) NO_MOVE else @intCast(peak_move[p]);
+        }
         self.fft.rebuildComplexFromPolar(&out_mag, &out_phase);
         var y: [FFT_SIZE]f32 = undefined;
         self.fft.ifft(&y);
