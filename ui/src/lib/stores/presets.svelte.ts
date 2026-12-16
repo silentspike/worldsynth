@@ -62,6 +62,15 @@ let busy = $state(false);
 const ANSWER_MS = 4000;
 let answerTimer: ReturnType<typeof setTimeout> | null = null;
 
+/** A character that could not be measured is said, not hidden. */
+function noteFailed(msg: Record<string, unknown>, what: string): void {
+  const failed = text(msg.character_error);
+  if (!failed) return;
+  lastNote = msg.character === 'kept_after_error'
+    ? `${what}: its sound could not be measured (${failed}), the character it had is kept`
+    : `${what}: its sound could not be measured (${failed}), so it is left out of "similar"`;
+}
+
 function waitForAnswer(): void {
   lastError = '';
   lastNote = '';
@@ -233,13 +242,27 @@ export const presetStore = {
     if (action === 'preset_saved') {
       current = { name, bank: 'user', ref: name };
       dirty = false;
+      noteFailed(msg, 'saved');
     } else if (action === 'preset_deleted' && current.bank === 'user' && name === current.ref) {
       // The sound stays; it has no preset any more.
       dirty = true;
     } else if (action === 'preset_upgraded') {
       const kept = Number(msg.kept) || 0;
       lastNote = `${Number(msg.converted) || 0} older presets upgraded, the originals kept in .v1-backup`
-        + (kept > 0 ? `; ${kept} left as they are: they hold a value this version does not know` : '');
+        + (kept > 0 ? `; ${kept} left as they are: they hold a value this version does not know` : '')
+        + (msg.measuring === true ? '; their sound is being measured for "similar"' : '');
+    }
+  },
+
+  /** A preset measured after its save, or the folder after an upgrade
+   *  (`preset_measured`); the list with the characters follows. */
+  receiveMeasured(msg: Record<string, unknown>): void {
+    const name = text(msg.name);
+    if (name) {
+      noteFailed(msg, `"${name}"`);
+    } else {
+      const failed = Number(msg.failed) || 0;
+      lastNote = `${Number(msg.measured) || 0} presets measured for "similar"` + (failed ? `; ${failed} could not be measured and are left out of it` : '');
     }
   },
 

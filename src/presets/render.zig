@@ -217,9 +217,20 @@ fn buildTables(eng: *Engine) void {
     }
 }
 
+/// Set by another thread to give up what is being played.
+pub const Cancel = std.atomic.Value(bool);
+
 /// The preset played: a new engine (from `allocator` in tests, pages
 /// otherwise), the score, the take.
 pub fn render(allocator: std.mem.Allocator, doc: *const format.Document, score: Score) !Take {
+    const never = Cancel.init(false);
+    return renderUntil(allocator, doc, score, &never);
+}
+
+/// `render`, given up with error.Cancelled at the next block once `cancel`
+/// is set.
+pub fn renderUntil(allocator: std.mem.Allocator, doc: *const format.Document, score: Score, cancel: *const Cancel) !Take {
+    if (cancel.load(.acquire)) return error.Cancelled;
     const eng = try Engine.create(allocator, @floatFromInt(RATE));
     defer eng.destroy(allocator);
     // What the engine sets to zero because it is no number, it says here.
@@ -241,6 +252,7 @@ pub fn render(allocator: std.mem.Allocator, doc: *const format.Document, score: 
     };
     errdefer allocator.free(take.left);
     take.right = try allocator.alloc(f32, frames);
+    errdefer allocator.free(take.right);
     for (score.notes) |n| take.release_frame = @max(take.release_frame, frameOf(n.off_s));
     // The plugin's way plays every layer into the main output.
     if (!score.output_stage) eng.set_outputs_in_use(1);
@@ -248,6 +260,7 @@ pub fn render(allocator: std.mem.Allocator, doc: *const format.Document, score: 
     const block_ms = 1000.0 * @as(f64, BLOCK) / @as(f64, RATE);
     var at: usize = 0;
     while (at < frames) : (at += BLOCK) {
+        if (cancel.load(.acquire)) return error.Cancelled;
         // Note events fall on the block they start in.
         for (score.notes) |n| {
             const off = frameOf(n.off_s);

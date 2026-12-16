@@ -95,6 +95,9 @@ def main():
                         help="Audio path(s) to test: all (default), internal, ur22, ui")
     parser.add_argument("--list-tests", action="store_true", help="List all 134 atomic tests")
     parser.add_argument("--groups", metavar="GROUPS", help="Comma-separated group IDs to filter (e.g. O17-Noise,O18-SubOsc)")
+    parser.add_argument("--new-baselines", action="store_true",
+                        help="Keep the recordings of taste, golden and regression as their new baselines, with the "
+                             "engine's commit and the day (the engine alone: --path internal). Without it no run writes one")
     parser.add_argument("--via-ui", action="store_true", help="Route notes through UI TestHarness")
     parser.add_argument("--no-ui", action="store_true", help="Skip UI path even when UI is available")
     parser.add_argument("--profile", choices=[
@@ -486,6 +489,14 @@ def main():
     if _runtime:
         print(f"  RUN ERROR: {_runtime}")
         raise SystemExit(2)
+    if args.new_baselines:
+        from .core import baselines
+        _asked = baselines.refusal(suites_to_run, args.via_ui or want_ui, _info := _engine_info())
+        if _asked:
+            print(f"  ERROR: {_asked}")
+            raise SystemExit(2)
+        baselines.record_with(_info)
+        print(f"  NEW BASELINES: the recordings of {_info['commit']} are kept, nothing is compared")
 
     ws = ws_connect()
     start_drain(ws)  # send-only connection, see start_drain
@@ -892,6 +903,9 @@ def main():
 
         decisive_results = [r for r in all_results if not r.get("informational")]
         info_count = len(all_results) - len(decisive_results)
+        # What was compared with nothing has no score to count.
+        unchecked = sum(1 for r in decisive_results if r.get("not_checked"))
+        decisive_results = [r for r in decisive_results if not r.get("not_checked")]
         total = sum(r.get("objective_score", 0) for r in decisive_results)
         max_s = len(decisive_results) * 10
         pct = total / max(1, max_s) * 100
@@ -899,6 +913,7 @@ def main():
         print(
             f"\n  OVERALL: {total:.1f}/{max_s} ({pct:.0f}%) — "
             f"{passed}/{len(decisive_results)} passed, {info_count} informational"
+            + (f", {unchecked} NOT CHECKED (no baseline)" if unchecked else "")
         )
         if ui_path is not None:
             print(
