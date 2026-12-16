@@ -284,3 +284,37 @@ test "in single precision too a glide arrives, at every time and rate, and nothi
         try std.testing.expectEqual(to, line.now);
     };
 }
+
+test "in single precision a glide turned round on its way arrives where it is sent last" {
+    // A knob thrown up and taken back halfway while the value is still on its way, and thrown about four times.
+    const taus = [_]f32{ 0.001, 0.0025, 0.004, 0.005, 0.008 };
+    const rates = [_]f32{ 44_100.0, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0 };
+    const rides = [_][]const f32{ &.{ 0, 1, 0.5 }, &.{ 1, 0, 1 }, &.{ 0, 4, 1 }, &.{ 0.5, 2, 0 }, &.{ 0, -4, 3.3 }, &.{ 1, 0, 0.7, 0.2, 2, 1 } };
+    for (taus) |tau| for (rates) |rate| for (rides) |ride| {
+        const a = alpha(f32, 16.0, tau, rate);
+        const turn: usize = @intFromFloat(@round(3.0 * tau * rate / 16.0));
+        const longest: usize = @intFromFloat(@ceil(30.0 * tau * rate / 16.0));
+        const low, const high = std.mem.minMax(f32, ride);
+        const last = ride[ride.len - 1];
+        var line = Line(f32, 16){};
+        line.put(ride[0]);
+        for (ride[1 .. ride.len - 1]) |target| for (0..turn) |_| {
+            line.aim(target, a);
+            for (0..16) |_| _ = line.advance();
+            // Still on its way when it is turned round.
+            try std.testing.expect(!line.is_at(target));
+        };
+        var periods: usize = 0;
+        while (!line.is_at(last)) : (periods += 1) {
+            if (periods == longest) {
+                std.debug.print("{d} ms at {d} Hz, turned round to {d}: the lowpasses stand {e} before the target, the line {e}\n", .{ tau * 1000, rate, last, last - line.goal.now, last - line.now });
+                return error.NeverArrives;
+            }
+            line.aim(last, a);
+            // Never beyond the places it was sent to.
+            try std.testing.expect(line.goal.now >= low and line.goal.now <= high);
+            for (0..16) |_| _ = line.advance();
+        }
+        try std.testing.expectEqual(last, line.now);
+    };
+}
