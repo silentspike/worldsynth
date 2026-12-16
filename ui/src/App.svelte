@@ -34,6 +34,7 @@
   import MidiLearnPanel from '$lib/components/MidiLearnPanel.svelte';
   import Sequencer from '$lib/components/Sequencer.svelte';
   import WavetableEditor from '$lib/components/WavetableEditor.svelte';
+  import GenomeEditor from '$lib/components/GenomeEditor.svelte';
   import FmMatrix from '$lib/components/FmMatrix.svelte';
   import GrainCloud from '$lib/components/GrainCloud.svelte';
   import Arpeggiator from '$lib/components/Arpeggiator.svelte';
@@ -78,6 +79,7 @@
   import { paramStore } from '$lib/stores/params.svelte';
   import { onUserChange, onUserObjectChange } from '$lib/stores/changes';
   let hasWavetable = $state(false);
+  let hasGenetic = $state(false);
   let hasGranular = $state(false);
   let hasFm = $state(false);
 
@@ -139,9 +141,7 @@
     hasWavetable = false;
     hasGranular = false;
     hasFm = false;
-    showBreeder = false;
-    modDrawerView = 'lfo';
-    modLfo = 0;
+    // What the player has open stays open (stores/view.svelte.ts): INIT is for the sound.
     initEpoch += 1;
   }
   function onSubOctaveChange(e: Event): void {
@@ -241,10 +241,11 @@
          ════════════════════════════════════════════════════════════ -->
     <header class="top-bar">
       <span class="logo">WORLDSYNTH</span>
-      <button class="preset-btn" data-testid="btn-header-presets" aria-label="Open preset browser" aria-pressed={showPresets} onclick={() => showPresets = !showPresets}>
+      <button class="preset-btn" data-testid="btn-header-presets" aria-label={presetStore.currentNote ? `Open preset browser: ${presetStore.currentNote}` : 'Open preset browser'} aria-pressed={showPresets} onclick={() => showPresets = !showPresets}>
         <span class="preset-label">PRESETS</span>
-        <!-- The preset the sound came from; a dot when it was changed since (#540). -->
-        <span class="preset-active" data-testid="label-preset-current" data-test-text title={presetStore.current.name}><span class="preset-name">{presetStore.current.name}</span><span class="preset-dot">{presetStore.isDirty ? ' \u2022' : ''}</span></span>
+        <!-- The preset the sound came from; a dot when it was changed since (#540), a mark
+             when it does not sound as it was made: the browser behind the button says why. -->
+        <span class="preset-active" data-testid="label-preset-current" data-test-text title={presetStore.current.name}><span class="preset-name">{presetStore.current.name}</span><span class="preset-dot">{presetStore.isDirty ? ' \u2022' : ''}</span>{#if presetStore.currentNote}<span class="preset-warning" data-testid="label-preset-warning" data-test-text title={presetStore.currentNote}>&nbsp;!</span>{/if}</span>
       </button>
       <button class="view-btn" data-testid="btn-header-init" aria-label="Initialize preset" onclick={initPatch}>INIT</button>
       <button class="view-btn" data-testid="btn-header-undo" aria-label="Undo" aria-disabled={!undoStore.canUndo} title={undoStore.canUndo ? `Undo ${describeStep(undoStore.nextUndo)} (${undoStore.undoCount} steps, Ctrl+Z)` : 'Nothing to undo'} onclick={() => undoStore.undo()} disabled={!undoStore.canUndo}>&larr;</button>
@@ -481,6 +482,7 @@
             <OscSection onenginechange={(engines) => {
               hasNeural = engines.includes('Neural');
               hasWavetable = engines.includes('Wavetable');
+              hasGenetic = engines.includes('Genetic');
               hasGranular = engines.includes('Granular');
               hasFm = engines.includes('FM');
             }} />
@@ -499,6 +501,12 @@
             <!-- Its table is the layer's own: read again for another layer (WP-499). -->
             {#key sectionEpoch}
               <WavetableEditor />
+            {/key}
+          {/if}
+          {#if hasGenetic && !showNeural}
+            <!-- The genes are the layer's own: read again for another layer. -->
+            {#key sectionEpoch}
+              <GenomeEditor />
             {/key}
           {/if}
           {#if hasGranular && !showNeural}
@@ -747,7 +755,7 @@
 
   /* One line of one width under its label, whatever the name: the dot of a
      changed preset broke it in two and moved the whole bar. A long name is
-     shortened, the dot behind it never. */
+     shortened, the dot and the mark behind it never. */
   .preset-active {
     color: var(--color-master);
     display: flex;
@@ -765,6 +773,11 @@
   .preset-dot {
     flex: none;
     white-space: pre;
+  }
+
+  .preset-warning {
+    flex: none;
+    color: #ff5252;
   }
 
   .preset-btn:hover {

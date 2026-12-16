@@ -19,7 +19,7 @@ from typing import Callable
 
 import numpy as np
 
-from .reading import Reading, judge, not_built
+from .reading import NotApplicable, NotMeasured, Reading, judge, not_applicable, not_built
 
 INTERNAL = "internal"
 UR22 = "ur22"
@@ -113,14 +113,28 @@ class Rig:
         self._plan("note_off", note)
         self.adapter.note_off(note)
 
-    def _plan(self, kind: str, note: int) -> None:
+    def press(self, note: int, velocity: int, held_s: float) -> None:
+        """A note held for `held_s`, both ends in one message to the engine: for a check that judges when it was let
+        go. Sent at its own time, the release came as late as the window took to hand it on (16 ms, a picture)."""
+        play_plan = getattr(self.adapter, "play_plan", None)
+        if play_plan is None:
+            self.note_on(note, velocity)
+            time.sleep(held_s)
+            self.note_off(note)
+            return
+        self._plan("note_on", note)
+        self._plan("note_off", note, later_s=held_s)
+        play_plan([("on", 0.0, velocity, [note]), ("off", held_s, 0, [note])])
+        time.sleep(held_s)
+
+    def _plan(self, kind: str, note: int, later_s: float = 0.0) -> None:
         """A note played while a take records: where the check means it, the offset it waited for with
         `at`, else the time since the take began."""
         if self._planned is None:
             return
         from .take_events import Planned
         at = self._waited_for if self._waited_for is not None else time.time() - self._started
-        self._planned.append(Planned(kind, int(note), float(at)))
+        self._planned.append(Planned(kind, int(note), float(at) + later_s))
 
     def record(self, name: str, seconds: float, during: Callable[[float], None] | None = None) -> None:
         """Record `seconds`; `during(started)` runs while the recording does (the time it began is passed)."""
@@ -167,19 +181,22 @@ class Check:
     name: str
     gate: str
     play: Callable[[Rig], None] | None = None
-    judge: Callable[[Takes], list[Reading]] | None = None
+    judge: Callable[[Takes], list[Reading | NotMeasured]] | None = None
     takes: tuple[str, ...] = ()
     # (why, issue): the engine does not do this yet.
     not_built: tuple[str, int | None] | None = None
-    # False for a check whose question the loop cannot answer (a noise floor
-    # below the converter's, a bit-exact comparison).
-    over_ur22: bool = True
+    # Why the loop cannot answer this check's question (a noise floor below the
+    # converter's, a bit-exact comparison); "": it can, and the copy is judged.
+    not_over_the_loop: str = ""
     about: str = ""
     extra: dict = field(default_factory=dict)
 
 
 def _judged(check: Check, takes: Takes) -> dict:
-    readings = check.judge(takes)
+    try:
+        readings = check.judge(takes)
+    except NotApplicable as why:
+        return not_applicable(check.name, check.gate, str(why))
     return judge(check.name, check.gate, readings, health_issues=takes.health_issues)
 
 
@@ -217,14 +234,17 @@ def run_checks(adapter, calibration: dict, checks: list[Check], *, test_filter: 
         result["internal_detail"] = result["detail"]
         print(f"    {result['objective_score']:g}  {result['detail']}", flush=True)
         results.append(result)
-        played.append((check, result))
+        if check.not_over_the_loop:
+            result["not_over_the_loop"] = check.not_over_the_loop
+        if "not_run" not in result:
+            played.append((check, result))
 
     # The same judgement on the copies that came back through the UR22,
     # after all of them are on disk.
     from .ur22 import get_ur22_start_time
     if played and get_ur22_start_time() is not None:
         for check, result in played:
-            if not check.over_ur22:
+            if check.not_over_the_loop:
                 continue
             try:
                 analog = _judged(check, Takes(UR22, calibration))

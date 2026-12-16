@@ -57,6 +57,11 @@ READ_BACK_S = 2.0
 READ_AGAIN_S = 0.03
 UI_FOLLOWS_S = 2.0
 
+# What lies between two values at the least, on either path. Two that a suite
+# sets in a row are two to the engine: without it the window got them in one
+# moment, and a jump up and back was none.
+AFTER_A_VALUE_S = 0.02
+
 # The engine's numbers travel as JSON with 17 digits; this is the rounding on the way.
 READ_BACK_REL = 1e-6
 
@@ -65,7 +70,8 @@ REPLACES_THE_SOUND = {"reset", "preset_load"}
 
 # These leave every parameter where it is: what a control moved beside its own is still told apart after them. Any other
 # command (a scene, a MIDI controller) may set parameters of its own accord.
-LEAVES_THE_PARAMETERS = {"scene_save", "preset_save", "tuning_load", "tuning_off", "mseg_set", "seq_set", "audio_in_file", "pitch_bend"}
+LEAVES_THE_PARAMETERS = {"scene_save", "preset_save", "tuning_load", "tuning_off", "mseg_set", "seq_set", "audio_in_file", "pitch_bend",
+                         "notes_plan"}
 
 # What a suite asks or plays without changing what a control stands for: no
 # need to let the controls catch up first. Everything else (a preset, a scene,
@@ -97,9 +103,12 @@ class Want:
 
 @dataclass
 class Course:
-    """What was sent to one control during one recording."""
+    """What was sent to one control during one recording, and what went to it afterwards."""
     before: float | None  # what the engine held when it began
     sent: list[tuple[float, float]] = field(default_factory=list)  # (time.monotonic(), value)
+    # A sweep can go on when the recording is over. These are not judged, and have to be known: what the engine holds just
+    # after the end may be one of them.
+    after: list[tuple[float, float]] = field(default_factory=list)
 
 # Rows of tabs: one of a row is open, and a click on it opens it whatever is open now.
 TABS = ("tab-", "radio-", "btn-mseg-tab-", "btn-header-keys", "btn-header-seq", "btn-header-arp", "btn-header-chord", "btn-header-voice",
@@ -158,6 +167,7 @@ class TransportAdapter:
         self._lock = threading.RLock()  # a recording is started from a thread of its own
         self._held: set[int] = set()  # keys down
         self._take_until = 0.0  # time.monotonic() at which the running recording ends
+        self._plan_until = 0.0  # and the last event of a plan of notes
         self._take_id: str | None = None
         self._wants: dict[int, Want] = {}  # values that wait for their control
         self._values: dict[int, float] = {}  # what the engine holds of what was set, as read back
@@ -184,6 +194,7 @@ class TransportAdapter:
         self._param_map_built = False
         self._event_log: list[tuple] = []
         self._internal_mode = False
+        self.window_only = False  # the rerun of a suite through the window: its direct recordings are made already
         self.ui_sync_retries = 0  # batches resent after a missing acknowledgement
         self._ui_layer: int | None = None  # the layer the UI shows (WP-499); None: not known
 
@@ -259,6 +270,7 @@ class TransportAdapter:
                         want.takes = (*want.takes, self._take_id)
             elif command == "midi_panic":
                 self._held.clear()
+                self._plan_until = 0.0
             else:
                 if command in ("note_on", "notes_on"):
                     self._held |= {int(note) for note in message.get("notes", [message.get("id", -1)])}
@@ -274,7 +286,7 @@ class TransportAdapter:
         """Every value is replaced now: nothing waits, sounds or is known any more. Called before the engine is told."""
         self._compare_moved()
         self._held.clear()
-        self._take_until = 0.0
+        self._take_until = self._plan_until = 0.0
         self._wants.clear()
         self._routes.clear()
         self._opens.clear()
@@ -290,7 +302,7 @@ class TransportAdapter:
 
     def _live(self) -> bool:
         """Something sounds or is recorded: a control tried now, and turned away first, would be heard."""
-        return bool(self._held) or self._in_take()
+        return bool(self._held) or self._in_take() or time.monotonic() < self._plan_until
 
     def name_of(self, param_id: int) -> str:
         """The name a parameter has in the fixture, for what is reported of it."""
@@ -408,7 +420,7 @@ class TransportAdapter:
         still down, or a recording that runs on, ends here: nothing is measured any more."""
         with self._lock:
             self._held.clear()
-            self._take_until = 0.0
+            self._take_until = self._plan_until = 0.0
             self.flush_ui()
 
     def spoilt(self) -> dict[str, str]:
@@ -454,15 +466,20 @@ class TransportAdapter:
     def _through_controls(self, layer: int, wants: list[Want]) -> None:
         """Selects first (they decide which controls exist), then the switches (a time gives way to a note value with
         SYNC on), then the rest; points and cells one by one."""
-        # A list that a switch brings comes after it. What a list brings is written as "its test id=the text".
-        brought = [want for want in wants if want.control.kind == "select" and "=" not in want.control.spec.get("with", "=")]
-        selects = [want for want in wants if want.control.kind == "select" and want not in brought]
+        wants = self._with_the_engine_that_shows_it(layer, self._before_it_is_hidden(layer, wants))
+        # A list that a switch brings comes after it, and one that a list brings ("its test id=the text") or may hide after that one.
+        lists = [want for want in wants if want.control.kind == "select"]
+        hidden = {number for entries in (self.fixture.get("ui_hidden_by_engine") or {}).values() for entry in entries for number in entry["hides"]}
+        by_a_list = [want for want in lists if "=" in want.control.spec.get("with", "") or want.number in hidden]
+        selects = [want for want in lists if "with" not in want.control.spec and want not in by_a_list]
+        brought = [want for want in lists if want not in selects and want not in by_a_list]
         linked = [want for want in wants if want.control.kind != "select" and want.control.spec.get("moves")]
         if selects:
             before = self._read_layer(layer)
             self._leave_other_engines(layer, selects, before)
             self._by_view(layer, selects)
             self._bring_back(layer, wants, before)
+        self._by_view(layer, by_a_list)
         if linked:
             before = self._read_layer(layer)
             self._by_view(layer, linked)
@@ -472,6 +489,90 @@ class TransportAdapter:
         self._by_view(layer, brought)
         self._by_view(layer, [want for want in wants if want.control.kind == "knob"])
         self._by_view(layer, [want for want in wants if want.control.kind in ("point", "step")])
+
+    def _before_it_is_hidden(self, layer: int, wants: list[Want]) -> list[Want]:
+        """What an engine leaves out of the window (the warps for Phase Distortion, the unison for noise), or a type of the
+        filter (the morph, for the ladder), keeps its value there. A player sets it first and chooses the engine after it,
+        from one that shows it. What is left to set."""
+        hidden = self.fixture.get("ui_hidden_by_engine") or {}
+        for number, entry in ((number, entry) for number, entries in hidden.items() for entry in entries):
+            if not any(want.number in entry["hides"] for want in wants):
+                continue
+            held = self._read_layer(layer)
+            now = held.get(number, 0.0)
+            chosen = next((want for want in wants if want.number == number), None)
+            if round(now if chosen is None else float(chosen.value)) not in entry["engines"]:
+                continue
+            first = [want for want in wants if want.number in entry["hides"]]
+            if round(now) in entry["engines"]:
+                select = self.fixture["ui_selects"][number]
+                if all(self._near(held, want, float(want.value), READ_BACK_REL * max(1.0, abs(float(want.value)))) for want in first):
+                    # Nothing to set, and nothing proved either.
+                    for want in first:
+                        self._values[want.param_id] = held[want.number]
+                        self.ledger.stood(self.name_of(want.param_id), f"left out by the choice of {select['testid']}")
+                    wants = [want for want in wants if want not in first]
+                    continue
+                # The first type of the filter shows them all, the subtractive engine too, but for its noise: it comes with
+                # the waveform it had last.
+                waves = (self.fixture.get("ui_waveform_selects") or {}).get(number)
+                now_shown, rejected = held, {}
+                if (control := self._control_of(number, now)) is not None:
+                    self._show_via(Want(layer * LAYER_STRIDE + number, number, now, control))
+                for select in [select] if waves is None else [waves] if round(now) < len(waves["values"]) else [select, waves]:
+                    was = round(now_shown.get(number, 0.0))
+                    if rejected or was not in entry["engines"]:
+                        break
+                    rejected = self._batch([{"action": "select", "testid": select["testid"], "value": select["values"][0]}])
+                    now_shown = self._read_until(layer, lambda holds, number=number, was=was: round(holds.get(number, 0.0)) != was)
+                    chose = select
+                if rejected or round(now_shown.get(number, 0.0)) in entry["engines"]:
+                    self.ledger.fail(f"select {chose['testid']}", f"{chose['testid']} did not bring {chose['values'][0]} {rejected or ''}".rstrip())
+                    continue
+                # What this choice moved beside the engine: a failure unless it names it, and put back either way.
+                moves = {number, *self._control_of(number, 0.0).spec.get("moves", ())}
+                for other, value in now_shown.items():
+                    if other not in moves and value != held.get(other):
+                        name = self.name_of(layer * LAYER_STRIDE + other)
+                        self.ledger.fail(name, f"{name}: moved from {held.get(other)} to {value:g} by {chose['testid']}", moved=name)
+                wants = list(wants)
+                if chosen is None:
+                    wants.append(Want(layer * LAYER_STRIDE + number, number, now, self._control_of(number, now)))
+                self._bring_back(layer, wants, held)
+            self._through_controls(layer, first)
+            wants = [want for want in wants if want not in first]
+        return wants
+
+    def _with_the_engine_that_shows_it(self, layer: int, wants: list[Want]) -> list[Want]:
+        """What the window shows for one engine only (the operators, for FM) or one waveform (the colour, for noise) is set
+        by a player who wants another in the end too: choose that one, set it, and choose the other again. What is left to set."""
+        for number, select in ((number, self.fixture[lists][number]) for number in self.fixture.get("ui_hidden_by_engine") or {}
+                               for lists in ("ui_selects", "ui_waveform_selects") if number in self.fixture.get(lists, {})):
+            for text in dict.fromkeys(want.control.spec.get("with", "") for want in wants):
+                testid, _, engine = text.partition("=")
+                if testid != select["testid"] or engine not in select["values"]:
+                    continue
+                shows = select["values"].index(engine)
+                held = self._read_layer(layer)
+                last = next((want for want in wants if want.number == number), None)
+                if last is None:
+                    last = Want(layer * LAYER_STRIDE + number, number, held.get(number, 0.0), self._control_of(number, held.get(number, 0.0)))
+                if round(float(last.value)) == shows:
+                    continue
+                first = [want for want in wants if want.control.spec.get("with") == text
+                         and not self._near(held, want, float(want.value), READ_BACK_REL * max(1.0, abs(float(want.value))))]
+                there = self._states(first) if first else {}
+                if last in wants and (now := [want for want in first if there.get(want.control.testid) is not None]):
+                    # In the page as it stands, and the choice asked for may take it away.
+                    self._through_controls(layer, now)
+                    wants = [want for want in wants if want not in now]
+                first = [want for want in first if there.get(want.control.testid) is None]
+                if not first:
+                    continue
+                self._through_controls(layer, [Want(last.param_id, number, float(shows), self._control_of(number, float(shows))), *first])
+                self._through_controls(layer, [last])
+                wants = [want for want in wants if want not in first and want is not last]
+        return wants
 
     def _bring_back(self, layer: int, wants: list[Want], before: dict) -> None:
         """A choice may bring values of its own, those it names (`moves`; `_try` fails one that brings others). What
@@ -616,24 +717,24 @@ class TransportAdapter:
         name = self.name_of(want.param_id)
         for key in [key for key in self._courses if key[1] == want.param_id]:
             course = self._courses.pop(key)
-            goals = {value: self._goal(replace(want, value=value), state) for _at, value in course.sent}
+            goals = {value: self._goal(replace(want, value=value), state) for _at, value in [*course.sent, *course.after]}
             came = [entry for entry in self._arrivals.of(want.param_id) if entry[0] >= course.sent[0][0]]
             self.ledger.course(name, len(course.sent), len(came))
             if not self._arrivals.alive:
                 self.ledger.invalid(key[0], f"{name}: the connection that listens for its course was lost")
                 continue
             near = lambda sent, holds: abs(goals[sent][0] - holds) <= goals[sent][1]  # noqa: E731
-            early = next((why for value, (goal, near) in goals.items()
-                          if value != want.value and (why := self._ends_early(want, value, goal, near))), None)
+            early = next((why for value in dict.fromkeys(value for _at, value in course.sent)
+                          if value != want.value and (why := self._ends_early(want, value, *goals[value]))), None)
             if early is not None:
                 self._failed(want, f"{early}, on its way")
-            late = behind(course.sent, came, course.before, near)
+            late = behind(course.sent, came, course.before, near, course.after)
             if late is not None:
                 what = (f"{name}: {late - course.sent[0][0]:.2f} s into its course the engine was "
                         f"more than {COURSE_GAP_S} s behind {want.control.testid}")
                 self.ledger.invalid(key[0], what)
                 # It lasted until the engine had the value; one that never came, until now.
-                end = caught_up(course.sent, came, late, near)
+                end = caught_up([*course.sent, *course.after], came, late, near)
                 self._window_late(key[0], late, time.monotonic() if end is None else end, what)
 
     def _leave_other_engines(self, layer: int, selects: list[Want], held: dict) -> None:
@@ -718,7 +819,8 @@ class TransportAdapter:
                 if other is None:
                     self._failed(want, "has no other value to prove it by")
                 else:
-                    away.append((want, other, near))
+                    # As near as that value can be set: the one asked for may be exact, by a key.
+                    away.append((want, other, self._goal(replace(want, value=other), states[want.control.testid])[1]))
         turned_back = self._operate(layer, away, before) if away else before
         useless = [want for want, other, near in away if not self._near(turned_back, want, other, near)]
         shown = [entry for entry in shown if entry[0] not in useless]
@@ -826,6 +928,8 @@ class TransportAdapter:
                 self.ledger.beyond(self.name_of(want.param_id), f"{value:g}, the control ends at {goal:g}")
             if abs(goal - rest) < float(spec.get("snap", 0.0)):
                 goal = rest
+            if self._is_home(want, goal):
+                return float(spec["home"]), rounding  # by the key, exactly
             unit = abs(float(state.get("unit") or 0.0))  # pixels; one that does not say has no tolerance, and is not dragged
             return goal, (1.0 / unit if unit else 0.0) + rounding
         low, high = state.get("min"), state.get("max")
@@ -906,22 +1010,37 @@ class TransportAdapter:
             return {"action": "click", "testid": control.testid}
         return None  # dragged or pressed one after the other: the UI follows one pointer at a time
 
+    @staticmethod
+    def _is_home(want: Want, goal: float) -> bool:
+        """Whether the Home key puts this point where it is to go."""
+        home = want.control.spec.get("home")
+        return want.control.kind == "point" and home is not None and abs(goal - float(home)) <= READ_BACK_REL
+
     def _drag(self, want: Want, goal: float, stands: float | None) -> None:
-        """A point is dragged from where it stands, as far as its drawing says a unit is; a cell of the step LFO
-        is pressed at the height of its value (#527)."""
+        """A point is dragged from where it stands, as far as its drawing says a unit is, and put at the value of its
+        Home key with that key; a cell of the step LFO is pressed at the height of its value (#527)."""
+        if self._is_home(want, goal):
+            testid = want.control.testid
+            try:
+                self._ui_call(f"Home on {testid}", lambda: self.client.key("Home", testid=testid))
+            except TimeoutError:
+                raise
+            except Exception as error:  # the harness rejected it (not in the page)
+                raise NotSet(str(error)) from error
+            return
         if want.control.kind == "step":
             y = min(0.999, max(0.001, 1.0 - goal))
-            points = [[0.5, y], [0.5, y]]
+            points, pixels = [[0.5, y], [0.5, y]], False
         else:
             start = float(want.control.spec.get("rest", 0.0) if stands is None else stands)
-            # Asked for before each drag: the harness counts in heights of the point, and one that was touched is drawn larger.
+            # In pixels: a point that was touched is drawn larger, and one that is left shrinks while it is asked for its height.
             state = self._states([want]).get(want.control.testid) or {}
-            if not state.get("unit") or not state.get("height"):
+            if not state.get("unit"):
                 raise NotSet("does not say how far it is dragged for a unit")
-            travel = (goal - start) * float(state["unit"]) / float(state["height"])
-            points = [[0.5, 0.5], [0.5, 0.5 + 0.5 * travel], [0.5, 0.5 + travel]]
+            travel = (goal - start) * float(state["unit"])
+            points, pixels = [[0.0, 0.0], [0.0, 0.5 * travel], [0.0, travel]], True
         try:
-            self._ui_call(f"drag of {want.control.testid}", lambda: self.client.draw(points, testid=want.control.testid))
+            self._ui_call(f"drag of {want.control.testid}", lambda: self.client.draw(points, testid=want.control.testid, pixels=pixels))
         except TimeoutError:
             raise
         except Exception as error:  # the harness rejected it (not in the page)
@@ -951,9 +1070,13 @@ class TransportAdapter:
             self._stood = self._read_layers(range(LAYER_COUNT))
         self._movers[want.param_id] = want
         known = self._values.get(want.param_id)
-        if in_take:
-            course = self._courses.setdefault((self._take_id or "", want.param_id), Course(known))
-            course.sent.append((time.monotonic(), value))
+        current = self._courses.setdefault((self._take_id or "", want.param_id), Course(known)) if in_take else None
+        now = time.monotonic()
+        if current is not None:
+            current.sent.append((now, value))
+        for (_take, param_id), course in self._courses.items():
+            if param_id == want.param_id and course is not current:
+                course.after.append((now, value))
         if known is None and not in_take:
             known = self._read_layer(layer).get(want.number)
         if kind in ("point", "step"):
@@ -1026,6 +1149,11 @@ class TransportAdapter:
             return Control("step", cell)
         point = self.fixture.get("ui_points", {}).get(number)
         if point is not None:
+            field = self.fixture.get("ui_window", {}).get(number)
+            if field is not None and field["kind"] == "knob" and self._live():
+                # A drag takes half a second, a ride has a step every 25 ms: while something sounds the number beside
+                # the curve is turned, and the point is tried in the quiet.
+                return Control("knob", field["testid"])
             return Control("point", point["testid"], spec=point)
         # Switches, and what is in a panel that has to be opened (core/panels.py).
         entry = self.fixture.get("ui_panel", {}).get(number)
@@ -1061,7 +1189,7 @@ class TransportAdapter:
                     self.ledger.only_direct(self.name_of(param_id), "the suite sets it without the UI")
                 self._direct(param_id, value)
                 self._values[param_id] = float(value)
-                time.sleep(0.02)
+                time.sleep(AFTER_A_VALUE_S)
             elif param_id % LAYER_STRIDE in matrix.NUMBERS:
                 slot, field_of = divmod(param_id % LAYER_STRIDE - matrix.BASE, matrix.STRIDE)
                 if self._live():
@@ -1074,6 +1202,8 @@ class TransportAdapter:
                     self._routes.setdefault((param_id // LAYER_STRIDE, slot), {})[field_of] = float(value)
             else:
                 control = self._control_of(param_id % LAYER_STRIDE, value)
+                if (waiting := self._wants.get(param_id)) is not None and waiting.moved and not self._live():
+                    self.flush_ui()  # its course in the recording is judged before another value takes its place
                 earlier = self._wants.pop(param_id, None)
                 if control is None:
                     entry = self.fixture.get("ui_window", {}).get(param_id % LAYER_STRIDE)
@@ -1084,18 +1214,25 @@ class TransportAdapter:
                         # A control that names another parameter leaves its own without one.
                         self.ledger.fail(self.name_of(param_id), f"{self.name_of(param_id)}: no control of the window says it sets "
                                          "it, and it is not among those known to have none (ui_without_control)")
+                    elif not self._live() and abs(self._read_layer(param_id // LAYER_STRIDE).get(param_id % LAYER_STRIDE, math.nan)
+                                                  - float(value)) <= READ_BACK_REL * max(1.0, abs(float(value))):
+                        # A drawing that stands there already: nothing to set, and nothing proved either.
+                        self.ledger.stood(self.name_of(param_id), f"{entry['testid']} is drawn by hand, and it stands at that value")
                     else:
                         # It could be set by hand: sent past its control it would count for nothing and pass.
                         self.ledger.fail(self.name_of(param_id), f"{self.name_of(param_id)}: {entry['testid']} sets it in the "
                                          f"window, but not to {value:g} in a way the suites know")
                     self._direct(param_id, value)
                     self._values[param_id] = float(value)
-                    time.sleep(0.02)
+                    time.sleep(AFTER_A_VALUE_S)
                 else:
                     want = Want(param_id, param_id % LAYER_STRIDE, value, control,
                                 takes=tuple(dict.fromkeys([*(earlier.takes if earlier else ()), *([self._take_id] if self._in_take() else [])])))
                     if self._live():
+                        began = time.monotonic()
                         self._move(want)
+                        if self._in_take():
+                            time.sleep(max(0.0, began + AFTER_A_VALUE_S - time.monotonic()))
                     self._wants[param_id] = want
         self._event_log.append((time.time(), "set_param", param_id, value))
 
@@ -1176,6 +1313,12 @@ class TransportAdapter:
             # milliseconds apart the partials they share met in another
             # phase every time, and a chord sounded different each take.
             self.ws_send(json.dumps({"cmd": "notes_on", "notes": notes, "val": velocity}))
+        elif len(notes) > 1:
+            # Through the UI as well: its harness strikes the chord as one
+            # message. Key by key the UI sent each note on its own, and the
+            # notes of a chord began in different blocks.
+            self._held |= set(notes)
+            fire_and_forget(self.client, "chord", notes=notes, velocity=velocity)
         else:
             for note in notes:
                 self._note("note_on", note, velocity)
@@ -1189,6 +1332,9 @@ class TransportAdapter:
         notes = [int(n) for n in notes]
         if notes and not (self.client and not self.internal_mode):
             self.ws_send(json.dumps({"cmd": "notes_off", "notes": notes}))
+        elif len(notes) > 1:
+            self._held -= set(notes)
+            fire_and_forget(self.client, "chord_off", notes=notes)
         else:
             for note in notes:
                 self._note("note_off", note)
@@ -1196,6 +1342,26 @@ class TransportAdapter:
             self._event_log.append((time.time(), "note_off_many", note, 0))
         if notes:
             time.sleep(settle_s)
+
+    def play_plan(self, groups) -> bool:
+        """Hand the engine a take's notes at once, each at its time from one
+        base (ws_server notes_plan): `groups` of (kind "on"/"off",
+        seconds, velocity, notes). Sent in real time, every note after the
+        first landed in a block of its own each take. Through the UI its
+        harness hands the plan to the engine (once, not as well raw)."""
+        self.flush_ui()
+        events = [{"ms": round(t_s * 1000.0, 3), "on": kind == "on", "notes": [int(n) for n in notes], "val": velocity}
+                  for kind, t_s, velocity, notes in groups]
+        # Its notes sound from now to the last event: a control moved meanwhile is heard.
+        self._plan_until = time.monotonic() + max((t_s for _kind, t_s, *_ in groups), default=0.0)
+        if self.client and not self.internal_mode:
+            fire_and_forget(self.client, "notes_plan", events=events)
+        else:
+            self.ws_send(json.dumps({"cmd": "notes_plan", "events": events}))
+        for kind, t_s, velocity, notes in groups:
+            for note in notes:
+                self._event_log.append((time.time() + t_s, f"plan_{kind}", int(note), velocity))
+        return True
 
     def fx_bypass(self) -> None:
         """Bypass all FX (from fixture config)."""

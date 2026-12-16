@@ -21,6 +21,9 @@ class Ran:
         return self.at_fault
 
 
+TABS = ("tab-", "radio-eq-band-")  # what shows other controls in the place of those there
+
+
 class Desk:
     """`controls`: testid → {"param", "kind", and for a knob "min", "max", "step"}.
 
@@ -35,6 +38,7 @@ class Desk:
         self.init_works = True
         self.log: list[tuple] = []  # what reached the engine: ("ui" or "raw", what, number, value)
         self.drags: list[tuple] = []
+        self.keys: list[tuple] = []
         self.batches: list[list[dict]] = []
         self.clicks: list[str] = []
         self.seen: list[dict] = []
@@ -94,6 +98,8 @@ class Desk:
         self.seen.append(command)
         if command.get("action") in ("note_on", "note_off"):
             self.log.append(("ui", command["action"], command.get("note"), command.get("velocity")))
+        elif command.get("action") in ("chord", "chord_off"):
+            self.log.append(("ui", command["action"], tuple(command["notes"]), command.get("velocity")))
         elif command.get("action") in ("set_knob", "select", "click"):
             self._apply(command)
 
@@ -104,7 +110,7 @@ class Desk:
             self.layer = "abcd".index(testid[-1])
         if testid == "btn-header-init" and self.init_works:
             self.engine = dict(self.init_state)
-        if testid and testid.startswith("tab-"):
+        if testid and testid.startswith(TABS):
             self.tab = testid
         if testid in self.cells or testid == "btn-mod-delete":
             return self._matrix(testid)
@@ -116,7 +122,7 @@ class Desk:
             self._from_ui(control, off if self._holds(control) == on else on)
         elif control is not None and control["kind"] == "choice":
             self._from_ui(control, control["sets"])
-        elif control is None and not testid.startswith(("radio-layer-", "btn-header-init", "tab-")):
+        elif control is None and not testid.startswith(("radio-layer-", "btn-header-init", *TABS)):
             raise RuntimeError("Element not found")
         return {"ok": True}
 
@@ -153,6 +159,7 @@ class Desk:
         # One test id may stand behind two tabs, each time for a parameter of its own: then it is a list.
         here = self.controls.get(testid) or []
         return next((control for control in (here if isinstance(here, list) else [here]) if control.get("tab", self.tab) == self.tab
+                     and control.get("shown", lambda _engine: True)(self.read(self.layer))
                      and all(self.read(self.layer).get(number) == value for number, value in control.get("needs", {}).items())), None)
 
     def _holds(self, control: dict) -> float:
@@ -220,7 +227,16 @@ class Desk:
             self._from_ui(control, min(high, max(low, value)))
         return True
 
-    def draw(self, points, *, testid=None) -> dict:
+    def key(self, key, *, testid=None) -> dict:
+        control = self.controls.get(testid)
+        if control is None:
+            raise RuntimeError(f'Control not found: "{testid}"')
+        self.keys.append((testid, key))
+        if key == "Home" and "home" in control:
+            self._from_ui(control, control["home"])
+        return {"ok": True}
+
+    def draw(self, points, *, testid=None, pixels=False) -> dict:
         control = self.controls.get(testid)
         if control is None:
             raise RuntimeError("Draw canvas not found")
@@ -229,9 +245,10 @@ class Desk:
             self._from_ui(control, 1.0 - points[-1][1])
         else:
             # A pointer stands on whole pixels.
+            # It is drawn smaller here than when it was asked for its height: one chosen before shrinks meanwhile.
             height = control.get("height", 24.0)
-            pixels = round((points[-1][1] - points[0][1]) * height)
-            self._from_ui(control, self._holds(control) + pixels / control.get("drawn", control["unit"]))
+            travel = round((points[-1][1] - points[0][1]) * (1.0 if pixels else height / 1.2))
+            self._from_ui(control, self._holds(control) + travel / control.get("drawn", control["unit"]))
             control["height"] = 1.6 * control.get("at_rest", height)  # touched, it is drawn larger
         return {"ok": True}
 
@@ -245,7 +262,8 @@ def desk_of(fixture: dict, values: dict | None = None) -> Desk:
         for number, entry in fixture.get(table, {}).items():
             page[entry["testid"]] = {"param": int(number), "kind": "select", "values": entry["values"]}
     for number, entry in fixture.get("ui_points", {}).items():
-        page[entry["testid"]] = {"param": int(number), "kind": "point", "height": 10.0, "unit": -8.6}
+        page[entry["testid"]] = {"param": int(number), "kind": "point", "height": 10.0, "unit": -8.6,
+                                 **({"home": entry["home"]} if "home" in entry else {})}
     for number, testid in fixture.get("ui_step_cells", {}).items():
         page[testid] = {"param": int(number), "kind": "step", "height": 50.0}
     return Desk(page, {**{control["param"]: 0.0 for control in page.values()}, **(values or {})})

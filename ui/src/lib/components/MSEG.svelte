@@ -5,6 +5,7 @@
   import { paramStore } from '$lib/stores/params.svelte';
   import { layerStore, LAYER_STRIDE } from '$lib/stores/layer.svelte';
   import { P } from '$lib/params/engine';
+  import { pointIn } from '$lib/utils/drawing';
   import {
     modShapesStore,
     valueAt,
@@ -17,6 +18,7 @@
     type MsegPoint,
   } from '$lib/stores/mod-shapes.svelte';
   import ScrubField from './ScrubField.svelte';
+  import { view } from '$lib/stores/view.svelte';
 
   /** The parameters of an MSEG, in their order from mseg1_trigger (param.zig). */
   const PARAMS_PER_MSEG = P.mseg2_trigger - P.mseg1_trigger;
@@ -37,16 +39,14 @@
     'Letting go jumps to the loop’s end point',
   ];
 
-  let msegIdx = $state(0);
-  let selected = $state(1);
 
   let layer = $derived(layerStore.active);
-  let shape = $derived(modShapesStore.shape(layer, msegIdx));
+  let shape = $derived(modShapesStore.shape(layer, view.mseg));
   let points = $derived(shape.points);
-  let phase = $derived(modShapesStore.phase(layer, msegIdx));
+  let phase = $derived(modShapesStore.phase(layer, view.mseg));
 
   const paramBase = (k: number) => P.mseg1_trigger + k * PARAMS_PER_MSEG + layer * LAYER_STRIDE;
-  let base = $derived(paramBase(msegIdx));
+  let base = $derived(paramBase(view.mseg));
   let trigger = $derived(Math.round(paramStore.stored(base, 0)));
   let sync = $derived(paramStore.stored(base + 1, 0) >= 0.5);
   let time = $derived(paramStore.stored(base + 2, 1));
@@ -57,7 +57,7 @@
 
   // A selection past the points of another MSEG or of an answer of the engine.
   $effect(() => {
-    if (selected > points.length - 1) selected = points.length - 1;
+    if (view.msegPoint > points.length - 1) view.msegPoint = points.length - 1;
   });
 
   // ── Geometry: the drawing fills its box, 1 unit = 1 pixel ──────────
@@ -111,7 +111,7 @@
   let drag: Drag | null = null;
 
   function key(): string {
-    return modShapesStore.shapeKey(layer, msegIdx);
+    return modShapesStore.shapeKey(layer, view.mseg);
   }
 
   function copy(): MsegShape {
@@ -119,13 +119,7 @@
   }
 
   function commit(next: MsegShape, now = true): void {
-    modShapesStore.setShape(layer, msegIdx, next, now);
-  }
-
-  function svgPoint(e: PointerEvent | MouseEvent): { x: number; y: number } {
-    const ctm = svgEl?.getScreenCTM();
-    if (!ctm) return { x: 0, y: 0 };
-    return { x: (e.clientX - ctm.e) / ctm.a, y: (e.clientY - ctm.f) / ctm.d };
+    modShapesStore.setShape(layer, view.mseg, next, now);
   }
 
   function grab(e: PointerEvent, d: Drag): void {
@@ -141,12 +135,12 @@
   }
 
   function onPointDown(i: number, e: PointerEvent): void {
-    selected = i;
+    view.msegPoint = i;
     grab(e, { what: 'point', i });
   }
 
   function onBendDown(i: number, e: PointerEvent): void {
-    selected = i;
+    view.msegPoint = i;
     // Up bends the middle up, whichever way the segment goes.
     const sign = points[i].y >= points[i - 1].y ? 1 : -1;
     grab(e, { what: 'bend', i, y0: e.clientY, curve0: points[i].curve, sign });
@@ -164,13 +158,13 @@
     if (!drag) return;
     const s = copy();
     if (drag.what === 'point') {
-      const pt = svgPoint(e);
+      const pt = pointIn(svgEl, e);
       movePoint(s, drag.i, toX(pt.x), toY(pt.y));
     } else if (drag.what === 'bend') {
       const fine = e.shiftKey ? 0.25 : 1;
       s.points[drag.i].curve = Math.min(1, Math.max(-1, drag.curve0 - ((e.clientY - drag.y0) / 80) * drag.sign * fine));
     } else if (s.loop) {
-      const pt = svgPoint(e);
+      const pt = pointIn(svgEl, e);
       const nearest = nearestPoint(toX(pt.x));
       if (drag.end === 0) s.loop = [Math.min(nearest, s.loop[1]), s.loop[1]];
       else s.loop = [s.loop[0], Math.max(nearest, s.loop[0], 1)];
@@ -194,10 +188,10 @@
 
   /** A double click on a point removes it; elsewhere it adds one there. */
   function onDblClick(e: MouseEvent): void {
-    const pt = svgPoint(e);
+    const pt = pointIn(svgEl, e);
     const hit = points.findIndex((p) => Math.hypot(X(p.x) - pt.x, Y(p.y) - pt.y) < NODE_R * 2);
     if (hit >= 0) {
-      selected = hit;
+      view.msegPoint = hit;
       removePoint();
       return;
     }
@@ -212,13 +206,13 @@
     const kind = s.points[at].kind;
     s.points.splice(at, 0, { x, y, curve: 0, jitter: 0, kind });
     if (s.loop) s.loop = s.loop.map((k) => (k >= at ? k + 1 : k)) as [number, number];
-    selected = at;
+    view.msegPoint = at;
     commit(s);
   }
 
   /** A point in the middle of the segment that ends at the selected one. */
   function addPoint(): void {
-    const i = Math.max(1, selected);
+    const i = Math.max(1, view.msegPoint);
     const a = points[i - 1];
     const b = points[i];
     const x = (a.x + b.x) / 2;
@@ -227,7 +221,7 @@
 
   /** The selected point; the first and the last stay (they hold the ends). */
   function removePoint(): void {
-    const i = selected;
+    const i = view.msegPoint;
     if (i <= 0 || i >= points.length - 1 || points.length <= 2) return;
     const s = copy();
     s.points.splice(i, 1);
@@ -236,12 +230,12 @@
       const moved = s.loop.map((k) => (k > i ? k - 1 : k)) as [number, number];
       s.loop = s.loop.includes(i) || moved[1] < 1 ? null : moved;
     }
-    selected = Math.min(i, s.points.length - 2);
+    view.msegPoint = Math.min(i, s.points.length - 2);
     commit(s);
   }
 
   function setPointField(field: 'kind' | 'curve' | 'jitter', value: number, now = true): void {
-    const i = selected;
+    const i = view.msegPoint;
     if (i < 1 && field !== 'jitter') return;
     const s = copy();
     s.points[i][field] = value;
@@ -263,7 +257,7 @@
   /** The shape stops at the selected point while the key is held. */
   function toggleSustain(): void {
     const s = copy();
-    s.loop = sustain && s.loop?.[0] === selected ? null : [Math.max(1, selected), Math.max(1, selected)];
+    s.loop = sustain && s.loop?.[0] === view.msegPoint ? null : [Math.max(1, view.msegPoint), Math.max(1, view.msegPoint)];
     commit(s);
   }
 
@@ -284,13 +278,13 @@
     else if (e.key === 'ArrowUp') y += step;
     else if (e.key === 'ArrowDown') y -= step;
     else if (e.key === 'Delete' || e.key === 'Backspace') {
-      selected = i;
+      view.msegPoint = i;
       removePoint();
       e.preventDefault();
       return;
     } else return;
     e.preventDefault();
-    selected = i;
+    view.msegPoint = i;
     const s = copy();
     movePoint(s, i, Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y)));
     commit(s);
@@ -305,7 +299,7 @@
     else if (e.key === 'Home') c = 0;
     else return;
     e.preventDefault();
-    selected = i;
+    view.msegPoint = i;
     const s = copy();
     s.points[i].curve = Math.min(1, Math.max(-1, Number(c.toFixed(4))));
     commit(s);
@@ -317,7 +311,7 @@
 
   const fmtTime = (v: number) => (v < 1 ? `${Math.round(v * 1000)}ms` : `${v.toFixed(v < 10 ? 2 : 1)}s`);
   const parseTime = (t: string) => (t.trim().endsWith('ms') ? parseFloat(t) / 1000 : parseFloat(t.replace(',', '.')));
-  let point = $derived<MsegPoint | undefined>(points[selected]);
+  let point = $derived<MsegPoint | undefined>(points[view.msegPoint]);
 </script>
 
 <section class="mseg-section" aria-label="MSEG Editor">
@@ -327,44 +321,44 @@
       {#each Array(MSEG_COUNT) as _, k}
         <button
           class="mseg-tab"
-          class:active={msegIdx === k}
+          class:active={view.mseg === k}
           class:playing={modShapesStore.phase(layer, k) >= 0}
           role="tab"
-          aria-selected={msegIdx === k}
+          aria-selected={view.mseg === k}
           aria-label="MSEG {k + 1}"
           data-testid="btn-mseg-tab-{k + 1}"
-          onclick={() => (msegIdx = k)}
+          onclick={() => (view.mseg = k)}
         >{k + 1}</button>
       {/each}
     </div>
-    <div class="mseg-tools" role="group" aria-label="Point {selected + 1}">
-      <span class="mseg-node" data-testid="label-mseg-node" data-test-text title="The selected point">P{selected + 1}</span>
+    <div class="mseg-tools" role="group" aria-label="Point {view.msegPoint + 1}">
+      <span class="mseg-node" data-testid="label-mseg-node" data-test-text title="The selected point">P{view.msegPoint + 1}</span>
       {#each SEGMENT_KINDS as _, kind}
         <button
           class="mseg-tool"
-          class:active={selected > 0 && point?.kind === kind}
-          aria-pressed={selected > 0 && point?.kind === kind}
-          aria-label="Segment to point {selected + 1}: {KIND_NAMES[kind]}"
+          class:active={view.msegPoint > 0 && point?.kind === kind}
+          aria-pressed={view.msegPoint > 0 && point?.kind === kind}
+          aria-label="Segment to point {view.msegPoint + 1}: {KIND_NAMES[kind]}"
           data-testid="btn-mseg-kind-{KIND_NAMES[kind]}"
-          disabled={selected === 0}
+          disabled={view.msegPoint === 0}
           onclick={() => setPointField('kind', kind)}
         >{KIND_LABELS[kind]}</button>
       {/each}
       <ScrubField
-        label="MSEG bend of point {selected + 1}"
+        label="MSEG bend of point {view.msegPoint + 1}"
         caption="BEND"
         testid="field-mseg-bend"
         min={-1}
         max={1}
         step={0.01}
         defaultValue={0}
-        disabled={selected === 0 || point?.kind === 2}
+        disabled={view.msegPoint === 0 || point?.kind === 2}
         value={point?.curve ?? 0}
         onchange={(v) => setPointField('curve', v, false)}
         oncommit={() => modShapesStore.endEdit(key())}
       />
       <ScrubField
-        label="MSEG random range of point {selected + 1}"
+        label="MSEG random range of point {view.msegPoint + 1}"
         caption="RND"
         testid="field-mseg-jitter"
         min={0}
@@ -375,12 +369,12 @@
         onchange={(v) => setPointField('jitter', v, false)}
         oncommit={() => modShapesStore.endEdit(key())}
       />
-      <button class="mseg-tool" aria-label="Add a point before point {Math.max(1, selected) + 1}" data-testid="btn-mseg-node-add" disabled={points.length >= MSEG_MAX_POINTS} onclick={addPoint}>+</button>
+      <button class="mseg-tool" aria-label="Add a point before point {Math.max(1, view.msegPoint) + 1}" data-testid="btn-mseg-node-add" disabled={points.length >= MSEG_MAX_POINTS} onclick={addPoint}>+</button>
       <button
         class="mseg-tool"
-        aria-label="Remove point {selected + 1}"
+        aria-label="Remove point {view.msegPoint + 1}"
         data-testid="btn-mseg-node-remove"
-        disabled={selected <= 0 || selected >= points.length - 1}
+        disabled={view.msegPoint <= 0 || view.msegPoint >= points.length - 1}
         onclick={removePoint}
       >&minus;</button>
     </div>
@@ -394,7 +388,7 @@
         viewBox="0 0 {boxW} {boxH}"
         class="mseg-editor"
         data-testid="canvas-mseg"
-        aria-label="MSEG {msegIdx + 1} shape"
+        aria-label="MSEG {view.mseg + 1} shape"
         onpointermove={onPointerMove}
         onpointerup={onPointerUp}
         onlostpointercapture={onPointerUp}
@@ -470,7 +464,7 @@
             cy={Y(p.y)}
             r={NODE_R}
             class="node-handle"
-            class:selected={selected === i}
+            class:selected={view.msegPoint === i}
             class:sustain={sustain && shape.loop?.[0] === i}
             data-testid="handle-mseg-node-{i}"
             tabindex="0"
@@ -482,7 +476,7 @@
             aria-valuetext="time {p.x.toFixed(3)}, value {p.y.toFixed(3)}"
             onpointerdown={(e) => onPointDown(i, e)}
             onkeydown={(e) => onPointKey(i, e)}
-            onfocus={() => (selected = i)}
+            onfocus={() => (view.msegPoint = i)}
           />
         {/each}
 
@@ -494,10 +488,10 @@
       </svg>
     </div>
 
-    <div class="mseg-params" role="group" aria-label="MSEG {msegIdx + 1} settings">
+    <div class="mseg-params" role="group" aria-label="MSEG {view.mseg + 1} settings">
       <select
         class="mseg-select"
-        aria-label="MSEG {msegIdx + 1} trigger"
+        aria-label="MSEG {view.mseg + 1} trigger"
         title={TRIGGER_TITLES[trigger]}
         data-testid="select-mseg-trigger"
         data-param-id={base}
@@ -513,7 +507,7 @@
           class="mseg-tool"
           class:active={sync}
           aria-pressed={sync}
-          aria-label="MSEG {msegIdx + 1} tempo sync"
+          aria-label="MSEG {view.mseg + 1} tempo sync"
           title="Length in notes of the tempo"
           data-testid="btn-mseg-sync"
           data-param-id={base + 1} data-value={1} data-off={0}
@@ -523,7 +517,7 @@
           class="mseg-tool"
           class:active={bipolar}
           aria-pressed={bipolar}
-          aria-label="MSEG {msegIdx + 1} bipolar"
+          aria-label="MSEG {view.mseg + 1} bipolar"
           title="Bipolar: -1 to 1 (off: 0 to 1)"
           data-testid="btn-mseg-bipolar"
           data-param-id={base + 5} data-value={1} data-off={0}
@@ -533,7 +527,7 @@
       {#if sync}
         <select
           class="mseg-select"
-          aria-label="MSEG {msegIdx + 1} length in notes"
+          aria-label="MSEG {view.mseg + 1} length in notes"
           data-testid="select-mseg-beats"
           data-param-id={base + 3}
           value={String(beats)}
@@ -545,7 +539,7 @@
         </select>
       {:else}
         <ScrubField
-          label="MSEG {msegIdx + 1} time"
+          label="MSEG {view.mseg + 1} time"
           caption="TIME"
           testid="field-mseg-time" paramId={base + 2}
           min={0.001}
@@ -560,7 +554,7 @@
         />
       {/if}
       <ScrubField
-        label="MSEG {msegIdx + 1} smoothing"
+        label="MSEG {view.mseg + 1} smoothing"
         caption="SMTH"
         testid="field-mseg-smooth" paramId={base + 4}
         min={0}
@@ -573,7 +567,7 @@
         onchange={(v) => sendParam(4, v)}
       />
       <ScrubField
-        label="MSEG {msegIdx + 1} start phase"
+        label="MSEG {view.mseg + 1} start phase"
         caption="PHS"
         testid="field-mseg-phase" paramId={base + 6}
         min={0}
@@ -590,7 +584,7 @@
           class="mseg-tool"
           class:active={shape.loop !== null && !sustain}
           aria-pressed={shape.loop !== null && !sustain}
-          aria-label="MSEG {msegIdx + 1} loop"
+          aria-label="MSEG {view.mseg + 1} loop"
           title="Loop between two points while the key is held"
           data-testid="btn-mseg-loop"
           disabled={points.length < 3}
@@ -600,7 +594,7 @@
           class="mseg-tool"
           class:active={sustain}
           aria-pressed={sustain}
-          aria-label="MSEG {msegIdx + 1} sustain at point {Math.max(1, selected) + 1}"
+          aria-label="MSEG {view.mseg + 1} sustain at point {Math.max(1, view.msegPoint) + 1}"
           title="Stop at the selected point while the key is held"
           data-testid="btn-mseg-sustain"
           onclick={toggleSustain}
@@ -608,7 +602,7 @@
       </div>
       <select
         class="mseg-select"
-        aria-label="MSEG {msegIdx + 1} release"
+        aria-label="MSEG {view.mseg + 1} release"
         title={RELEASE_TITLES[shape.release] ?? ''}
         data-testid="select-mseg-release"
         disabled={shape.loop === null}

@@ -395,8 +395,8 @@ class UITestClient:
 
     def init(self) -> dict:
         """Click INIT and wait until the window has taken the engine's whole state over. It builds its sections anew
-        then, with their first tabs open: on a machine that stood still that came after the answer to the click, and
-        shut the tab that was opened next. TimeoutError when it does not come; INIT may be clicked twice."""
+        then: on a machine that stood still that came after the answer to the click, and a control that was touched
+        next was replaced under the hand. The open tabs stay. TimeoutError when it does not come; INIT may be clicked twice."""
         before = self.get_state().get("full_sync_epoch", 0)
         answer = self.click(testid="btn-header-init", instant=True)
         last, deadline = before, time.monotonic() + TIMEOUT
@@ -431,9 +431,10 @@ class UITestClient:
         """Set a dropdown/select value by data-testid (preferred) or aria-label."""
         return self._send_and_wait("select", label=label, value=value, testid=testid, instant=instant)
 
-    def draw(self, points: list[list[float]], *, testid: str | None = None) -> dict:
-        """Draw on the LFO draw canvas. Points are [[x,y], ...] in 0-1 range."""
-        return self._send_and_wait("draw", points=points, testid=testid)
+    def draw(self, points: list[list[float]], *, testid: str | None = None, pixels: bool = False) -> dict:
+        """Draw on the LFO draw canvas, or drag what has the testid. Points are [[x,y], ...] in 0-1 range,
+        or with `pixels` pixels from its middle, which holds also while it is drawn larger or smaller."""
+        return self._send_and_wait("draw", points=points, testid=testid, **({"pixels": True} if pixels else {}))
 
     def key(self, key: str, *, testid: str | None = None, phase: str | None = None,
             modifiers: list[str] | None = None, instant: bool = False) -> dict:
@@ -642,9 +643,11 @@ class UITestClient:
             # The window's own control port (one a window, #538): 9099 unless
             # the window was started with --ui-ctl-port / WORLDSYNTH_UI_CTL_PORT.
             ctl.connect(("127.0.0.1", ui_ctl_port()))
+            # It takes only who brings the token, as the engine does.
+            from audio_ears.core.engine_token import handshake_refused, ws_path
             key = base64.b64encode(os.urandom(16)).decode()
             ctl.sendall(
-                f"GET / HTTP/1.1\r\n"
+                f"GET {ws_path(self.host)} HTTP/1.1\r\n"
                 f"Host: 127.0.0.1:9091\r\n"
                 f"Upgrade: websocket\r\n"
                 f"Connection: Upgrade\r\n"
@@ -653,8 +656,8 @@ class UITestClient:
                 f"\r\n".encode()
             )
             resp = ctl.recv(4096)
-            if b"101" not in resp:
-                raise ConnectionError("UI Control WS handshake failed")
+            if refused := handshake_refused(resp):
+                raise ConnectionError(f"the window's control server refused the test client: {refused}")
 
             cmd = json.dumps({"cmd": "gtk_screenshot", "id_str": name}).encode()
             frame = bytearray([0x81])
@@ -743,7 +746,7 @@ class UITestClient:
         return self._send_and_wait("record_start")
 
     def record_stop(self, name: str = "recording") -> dict:
-        """Stop recording, save to tests/{name}.json. Returns recorded events."""
+        """Stop recording, save to tests/{name}_{time}.json (`path` in the answer). Returns recorded events."""
         return self._send_and_wait("record_stop", name=name)
 
     def replay(self, events: list[dict] | str) -> dict:

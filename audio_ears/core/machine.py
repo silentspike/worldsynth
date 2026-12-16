@@ -31,9 +31,9 @@ say(f"cpus {len(cpus)}")
 for cpu in cpus:
     if os.fork() == 0:
         os.sched_setaffinity(0, {cpu})
-        told = 0.0
+        told, woke = 0.0, time.monotonic()
         while os.getppid() == main:
-            due = time.monotonic() + 0.02
+            due = woke + 0.02  # from waking to waking: a second look at the clock hid what held it up in between
             time.sleep(0.02)
             woke = time.monotonic()
             if woke - due > LATE: say(f"late {cpu} {due:.4f} {woke:.4f}")

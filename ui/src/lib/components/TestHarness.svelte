@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { bridge } from '$lib/bridge';
+  import { bridge, withEngineToken } from '$lib/bridge';
   import { paramStore, inLayer, meteringStore } from '$lib/stores/params.svelte';
 
   // ── Types ──────────────────────────────────────────────────────
@@ -14,6 +14,8 @@
     label?: string;
     value?: number;
     points?: [number, number][];
+    /** The points of a draw are pixels from the middle of the element, not shares of its size. */
+    pixels?: boolean;
     key?: string;
     /** `key`: only press ('down') or only release ('up'); both without. */
     phase?: 'down' | 'up';
@@ -114,7 +116,8 @@
     sendResult({ action, ok: false, error, seq });
   }
 
-  // The window's control server: its port comes as ?ctl= (#623, one per
+  // The window's control server takes only who brings the window's token.
+  // Its port comes as ?ctl= (#623, one per
   // instance); 9099 when the page was not told.
   function localControlPort(): number {
     const port = Number(new URLSearchParams(window.location.search).get('ctl'));
@@ -123,7 +126,7 @@
 
   async function sendLocalControlCommand(command: Record<string, unknown>): Promise<Record<string, unknown>> {
     return await new Promise((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${localControlPort()}`);
+      const ws = new WebSocket(withEngineToken(`ws://127.0.0.1:${localControlPort()}/`, window.location.search));
       let settled = false;
       const timer = setTimeout(() => {
         if (settled) return;
@@ -403,7 +406,8 @@
         break;
       }
     }
-    if (!matched) found.value = String(cmd.value);
+    // A value the list does not have would leave it empty, and what listens to it would send no number at all.
+    if (!matched) return sendError('select', `No option "${cmd.value}" in "${cmd.testid || cmd.label}"`, cmd.seq);
     found.dispatchEvent(new Event('change', { bubbles: true }));
     if (!cmd.instant) await waitForDom();
     recordEvent({ action: 'select', label: cmd.label, value: cmd.value });
@@ -420,7 +424,10 @@
     if (!canvas) return sendError('draw', 'Draw canvas not found', cmd.seq);
 
     const rect = canvas.getBoundingClientRect();
-    const points = cmd.points;
+    // The middle of a point stays where it is while the point grows or shrinks; its size does not.
+    const points = cmd.pixels
+      ? cmd.points.map(([x, y]) => [0.5 + x / rect.width, 0.5 + y / rect.height])
+      : cmd.points;
 
     // pointerdown on first point + cursor
     const [x0, y0] = points[0];
@@ -582,10 +589,28 @@
   function handleChord(cmd: TestCommand): void {
     if (!cmd.notes?.length) return sendError('chord', 'chord requires notes array', cmd.seq);
     const vel = cmd.velocity ?? 100;
-    for (const note of cmd.notes) {
-      bridge.sendNoteOn(note, vel);
-    }
+    // One message: the notes begin in the same block.
+    bridge.sendNotes(true, cmd.notes, vel);
+    recordEvent({ action: 'chord', notes: cmd.notes, velocity: vel });
     sendOk('chord', { notes: cmd.notes, velocity: vel }, cmd.seq);
+  }
+
+  /** A take's notes, each at its time from one base (ws_server
+   *  notes_plan): the UI hands the plan to the engine, as the engine path does,
+   *  and every note lands on the same sample in every take. */
+  function handleNotesPlan(cmd: TestCommand): void {
+    const events = (cmd as unknown as { events?: unknown[] }).events;
+    if (!Array.isArray(events) || events.length === 0) return sendError('notes_plan', 'notes_plan requires events', cmd.seq);
+    bridge.sendCommand({ cmd: 'notes_plan', events });
+    recordEvent({ action: 'notes_plan', count: events.length });
+    sendOk('notes_plan', { count: events.length }, cmd.seq);
+  }
+
+  function handleChordOff(cmd: TestCommand): void {
+    if (!cmd.notes?.length) return sendError('chord_off', 'chord_off requires notes array', cmd.seq);
+    bridge.sendNotes(false, cmd.notes);
+    recordEvent({ action: 'chord_off', notes: cmd.notes });
+    sendOk('chord_off', { notes: cmd.notes }, cmd.seq);
   }
 
   function handleNoteHold(cmd: TestCommand): void {
@@ -1511,6 +1536,8 @@
       case 'note_on': return handleNoteOn(cmd);
       case 'note_off': return handleNoteOff(cmd);
       case 'chord': return handleChord(cmd);
+      case 'chord_off': return handleChordOff(cmd);
+      case 'notes_plan': return handleNotesPlan(cmd);
       case 'note_hold': return handleNoteHold(cmd);
       case 'sequence': return handleSequence(cmd);
       case 'parallel': return handleParallel(cmd);

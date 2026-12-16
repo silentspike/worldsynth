@@ -65,8 +65,8 @@ class UiSyncBarrierTests(unittest.TestCase):
         adapter.note_off_many([48, 55], settle_s=0.0)
         self.assertEqual(desk.log, [
             ("ui", "note_on", 60, 100), ("ui", "note_off", 60, None),
-            ("ui", "note_on", 48, 90), ("ui", "note_on", 55, 90),
-            ("ui", "note_off", 48, None), ("ui", "note_off", 55, None),
+            # A chord goes as one message, so that its notes begin in one block.
+            ("ui", "chord", (48, 55), 90), ("ui", "chord_off", (48, 55), None),
         ])
 
     def test_selects_are_applied_before_knobs(self):
@@ -170,15 +170,16 @@ class AdvancedEngineUiTransportTests(unittest.TestCase):
             },
         )
         commands = [(c["action"], c["testid"], c["value"]) for batch in desk.batches for c in batch]
+        # This small page shows the knobs of every engine. Those of the spectral one go first: the choice of another takes them away.
         self.assertEqual(commands, [
+            ("set_knob", "knob-spectral-freeze", 1.0),
+            ("set_knob", "knob-spectral-blur", 0.9),
+            ("set_knob", "knob-spectral-shift", 12.0),
             ("select", "select-osc-1-engine", "Granular"),
             ("set_knob", "knob-gran-density", 65.0),
             ("set_knob", "knob-gran-size", 0.14),
             ("set_knob", "knob-gran-scatter", 0.9),
-            ("set_knob", "knob-gran-pitch-rand", 0.35),
-            ("set_knob", "knob-spectral-freeze", 1.0),
-            ("set_knob", "knob-spectral-blur", 0.9),
-            ("set_knob", "knob-spectral-shift", 12.0)])
+            ("set_knob", "knob-gran-pitch-rand", 0.35)])
         self.assertEqual(adapter.ledger.errors, [])
 
     def test_advanced_engine_reset_keeps_ui_transport_mode(self):

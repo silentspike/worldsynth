@@ -29,6 +29,7 @@ OUT = ROOT / "audio_ears" / "data" / "ui_controls.json"
 # Rows of tabs, each with the tabs that show the row: the LFO's two rows stand one in the other.
 VIEWS = ((r"tab-filter-\d", []), (r"tab-env-\w+", []), (r"tab-lfo-\w+", []), (r"radio-lfo-\d", ["tab-lfo-lfo"]),
          (r"btn-mseg-tab-\d", []),
+         (r"radio-eq-band-\d", []),
          (r"btn-header-(?:keys|seq|arp|chord|voice)", []), (r"btn-header-(?:osc|neural)-view", []))
 # What opens over the rest of the window and closes by the same button.
 DRAWERS = {f"btn-header-{name}" for name in ("a11y", "input", "macros", "morph", "params", "presets", "rand", "tuning")}

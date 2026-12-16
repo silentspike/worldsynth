@@ -959,7 +959,9 @@ def save_html_report_v2(
     cal_display_order = [
         ("sample_rate", "Sample Rate"),
         ("engine_noise_floor_db", "Engine Noise Floor"),
-        ("ur22_noise_floor_db", "UR22 Noise Floor (global)"),
+        ("ur22_noise_floor_db", "UR22 Noise Floor above 20 Hz (mean of both sides)"),
+        ("ur22_noise_floor_l_db", "UR22 Noise Floor above 20 Hz L"),
+        ("ur22_noise_floor_r_db", "UR22 Noise Floor above 20 Hz R"),
         ("noise_floor_l_dbfs", "UR22 Noise Floor L"),
         ("noise_floor_r_dbfs", "UR22 Noise Floor R"),
         ("engine_ref_db", "Engine Reference Level"),
@@ -1146,7 +1148,12 @@ def save_html_report_v2(
 </div>
 
 <script>
-const RUNNER_URL = 'http://localhost:8891';
+// `./ear report` opens this page with the token of the runner it started.
+const RUNNER_URL = 'http://127.0.0.1:8891';
+const RUNNER_TOKEN = new URLSearchParams(location.hash.slice(1)).get('runner') ?? '';
+function askRunner(path, params) {{
+    return fetch(RUNNER_URL + path + '?' + new URLSearchParams({{ ...params, token: RUNNER_TOKEN }}));
+}}
 
 // Gate mapping: which test groups belong to which gate
 const GATE_MAP = {{
@@ -1259,7 +1266,7 @@ async function runTest(test, path) {{
     if (statusEl) {{ statusEl.textContent = '...'; statusEl.style.color = '#ff8'; }}
 
     try {{
-        const r = await fetch(RUNNER_URL + '/run?test=' + encodeURIComponent(test) + '&path=' + encodeURIComponent(path));
+        const r = await askRunner('/run', {{ test, path }});
         const j = await r.json();
         if (j.error) {{
             txt.style.color = '#f55';
@@ -1269,7 +1276,7 @@ async function runTest(test, path) {{
         }}
         const poll = setInterval(async () => {{
             try {{
-                const s = await fetch(RUNNER_URL + '/status');
+                const s = await askRunner('/status');
                 const st = await s.json();
                 if (!st.running) {{
                     clearInterval(poll);
@@ -1280,7 +1287,7 @@ async function runTest(test, path) {{
                         const score = scoreMatch ? parseFloat(scoreMatch[1]) : 0;
                         const dur = st.last_result.duration;
                         txt.style.color = pass ? '#0f8' : '#f55';
-                        txt.textContent = test + ': ' + score + '/10 ' + (pass?'PASS':'FAIL') + ' (' + dur.toFixed(1) + 's)';
+                        txt.textContent = test + ': ' + (scoreMatch ? score + '/10 ' : '') + (pass?'PASS':'FAIL') + ' (' + dur.toFixed(1) + 's)';
                         updateRow(test, score, pass, path, dur);
                         _testResults[test] = {{ score, passed: pass }};
                         updateGates();
@@ -1292,7 +1299,7 @@ async function runTest(test, path) {{
         }}, 1000);
     }} catch(e) {{
         txt.style.color = '#f55';
-        txt.textContent = 'Runner nicht aktiv. Starte: python3 audio_ears/test_runner_server.py';
+        txt.textContent = 'Runner nicht aktiv. Starte: ./ear report';
         if (statusEl) {{ statusEl.textContent = '---'; statusEl.style.color = '#666'; }}
     }}
 }}
@@ -1314,7 +1321,9 @@ function startListeningTest() {{
 function playListening(version) {{
     // Trigger test runner to render and play the patch
     const patch = _listeningPatches[_listeningPatch];
-    fetch(RUNNER_URL + '/run?test=listening_' + patch + '_' + version + '&path=internal').catch(() => {{}});
+    askRunner('/run', {{ test: 'listening_' + patch + '_' + version, path: 'internal' }}).then((r) => r.json())
+        .then((j) => {{ if (j.error) throw new Error(j.error); }})
+        .catch((e) => {{ document.getElementById('listening_results').textContent = patch + ' ' + version + ': ' + e.message; }});
 }}
 
 function voteListening(vote) {{

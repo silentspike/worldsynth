@@ -44,6 +44,8 @@ class KnobSteps(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.client = UITestClient()
+        for tab in ("tab-env-amp", "tab-filter-1", "tab-lfo-lfo"):  # a reset leaves open what is open
+            cls.client.click(testid=tab)
         engine_send([{"cmd": "reset"}])
         time.sleep(1.0)
         engine_send([{"cmd": "set_param", "id": OSC1_ENGINE, "val": ENGINE_FM}])  # the FM ratios show

@@ -22,7 +22,9 @@ from ..core.capture import (
 )
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
+from ..core.reading import TARGET
 from .analyzers import CutModAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
+from .test_registry import RECORDINGS
 from ..analyzers.objective import rms_db, detect_clicks, find_spectral_peaks, measure_slope, pitch_track, audio_health_check
 
 FILTER_NAMES = ['SVF', 'Ladder', 'Comb', 'Formant', 'Phaser', 'Diode', 'K35', 'SallenKey']
@@ -96,9 +98,9 @@ def _setup(adapter, osc=0, ftype=0, cutoff=1000, reso=0.0, drive=0.0,
     # FX bypass — essential for clean measurements!
     for fx_pid in [61, 65, 72, 88, 89, 90, 91, 92, 93, 94, 95]:
         adapter.set_param(fx_pid, 0.0)
-    adapter.set_param(68, 0.0)       # fx_reverb_enabled
-    adapter.set_param(69, 0.0)       # fx_delay_enabled
-    adapter.set_param(70, 0.0)       # fx_distortion_enabled
+    adapter.set_param(68, 0.0)       # fx_chorus_mix
+    adapter.set_param(69, 0.0)       # fx_chorus_rate
+    adapter.set_param(70, 0.0)       # fx_chorus_depth
     adapter.set_param(40, 0.005)     # env_attack
     adapter.set_param(41, 0.1)       # env_decay
     adapter.set_param(42, 1.0)       # env_sustain
@@ -153,7 +155,7 @@ def _capture_zipper(adapter):
 
 
 def _capture_cutmod(adapter):
-    _setup(adapter, osc=0, ftype=0, cutoff=1000, reso=0.5)
+    _setup(adapter, **RECORDINGS["cutmod"].setup)
     adapter.set_param(50, 0)
     adapter.set_param(51, 5.0)
     adapter.set_param(52, 0.8)
@@ -232,7 +234,6 @@ def _capture_automation(adapter):
 
 
 def _capture_dispatch(adapter):
-    from .test_registry import RECORDINGS
 
     for name in FILTER_NAMES:
         spec = RECORDINGS[f"dispatch_{name}"]
@@ -442,7 +443,7 @@ def _steady(sig, sr, skip=0.3):
 
 
 def _judged(name: str, gate: str, score: int, detail: str) -> dict:
-    return {"name": name, "objective_score": score, "passed": score >= 8, "gate": gate, "detail": detail}
+    return {"name": name, "objective_score": score, "passed": score >= TARGET, "gate": gate, "detail": detail}
 
 
 def _analyze_zipper(recordings):
