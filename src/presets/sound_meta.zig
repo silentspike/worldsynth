@@ -25,6 +25,9 @@ pub const Error = error{
     /// The held note is silent: no character to read (e.g. the genetic
     /// oscillator without a genome).
     Silent,
+    /// A sample file the preset names is not there: what it plays without it
+    /// is another sound. Measured when the file is back.
+    SampleMissing,
     OutOfMemory,
     /// The character could not be written into the file.
     Io,
@@ -45,7 +48,9 @@ pub fn measureText(allocator: std.mem.Allocator, text: []const u8, cancel: *cons
         else => error.NotAPreset,
     };
     defer doc.deinit();
-    var take = try render.renderUntil(allocator, doc, render.scoreOf(.held), cancel);
+    var score = render.scoreOf(.held);
+    score.whole = true;
+    var take = try render.renderUntil(allocator, doc, score, cancel);
     defer take.deinit(allocator);
     const c = character.measure(allocator, take.left, take.right, take.rate, take.release_frame) catch |err| return switch (err) {
         error.Silent => error.Silent,
@@ -107,12 +112,13 @@ pub fn unchanged(allocator: std.mem.Allocator, new_text: []const u8, old_text: ?
 }
 
 /// What the measurement of a changed sound decides: its character, else the
-/// one the preset had.
+/// one the preset had. Without its sample file neither: with the old one in
+/// it the file would pass for measured when the sample is back.
 pub fn measured(result: Error!Analysis, old_character: ?Analysis) Decision {
     if (result) |found| {
         return .{ .character = found, .outcome = .measured };
     } else |err| {
-        if (old_character) |c| return .{ .character = c, .outcome = .kept_after_error, .err = err };
+        if (err != error.SampleMissing) if (old_character) |c| return .{ .character = c, .outcome = .kept_after_error, .err = err };
         return .{ .outcome = .none_after_error, .err = err };
     }
 }
@@ -121,6 +127,7 @@ pub fn measured(result: Error!Analysis, old_character: ?Analysis) Decision {
 
 const testing = std.testing;
 const param = @import("../engine/param.zig");
+const sample_paths = @import("../engine/sample_paths.zig");
 
 fn defaultsText(allocator: std.mem.Allocator, set: ?struct { param.ParamID, f64 }) ![]u8 {
     var layers: [format.LAYERS][param.PARAM_COUNT]f64 = undefined;
@@ -158,6 +165,38 @@ test "sound_meta: a failed measurement keeps the old character, or none, and say
     const new = measured(.{ .axes = .{ 0.5, 0.5, 0.5, 0.5, 0.5 } }, old);
     try testing.expectEqual(Outcome.measured, new.outcome);
     try testing.expectEqual(@as(f64, 0.5), new.character.?.axes[0]);
+}
+
+test "sound_meta: a preset whose sample file is missing is measured when the file is there" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &dir_buf);
+    const file = try std.fmt.allocPrint(testing.allocator, "{s}/tone.wav", .{dir});
+    defer testing.allocator.free(file);
+    var paths: sample_paths.Paths = .{.{sample_paths.Path{}} ** sample_paths.OSCS} ** sample_paths.LAYERS;
+    @memcpy(paths[0][1].bytes[0..file.len], file);
+    paths[0][1].len = file.len;
+    const tail = try testing.allocator.alloc(u8, sample_paths.SECTION_MAX);
+    defer testing.allocator.free(tail);
+    var layers: [format.LAYERS][param.PARAM_COUNT]f64 = undefined;
+    for (&layers, 0..) |*l, i| l.* = param.ParamSnapshot.init_defaults_of(i).values;
+    var src = format.Source{ .layers = undefined, .scenes = .{.{null} ** format.SCENES} ** format.LAYERS, .tail = tail[0..sample_paths.write_paths(&paths, tail)], .meta = .{ .name = "t", .category = "pad" } };
+    for (&src.layers, &layers) |*to, *values| to.* = values;
+    const text = try format.writeAlloc(testing.allocator, &src);
+    defer testing.allocator.free(text);
+
+    // Oscillator 1 sounds without the file of oscillator 2, and is not
+    // taken for the preset; nor does it keep what it sounded like before.
+    var cancel = render.Cancel.init(false);
+    try testing.expectError(error.SampleMissing, measureText(testing.allocator, text, &cancel));
+    const old = Analysis{ .axes = .{ 0.1, 0.2, 0.3, 0.4, 0.5 }, .width = 0.25 };
+    try testing.expectEqual(Decision{ .outcome = .none_after_error, .err = error.SampleMissing }, measured(error.SampleMissing, old));
+
+    var tone: [4410]f32 = undefined;
+    for (&tone, 0..) |*s, i| s.* = 0.5 * @sin(2.0 * std.math.pi * 261.6 * @as(f32, @floatFromInt(i)) / 44100.0);
+    try @import("wav.zig").write(file, &tone, &tone, 44100);
+    _ = try measureText(testing.allocator, text, &cancel);
 }
 
 test "sound_meta: a real preset is measured as analyse measures it" {

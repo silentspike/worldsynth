@@ -9,6 +9,7 @@ const param = @import("../param.zig");
 const voice = @import("../../dsp/voice.zig");
 const quality_mod = @import("../../dsp/quality.zig");
 const spectrum_mod = @import("../../dsp/utilities/spectrum.zig");
+const unison = @import("../../dsp/unison.zig");
 const std = @import("std");
 const warp = @import("../../dsp/warp.zig");
 
@@ -1961,8 +1962,9 @@ test "SOTA A9: phase free-running preserves phase across note-off/on" {
 
 /// A saw at `note` on oscillator `osc` (0 to 2) alone, through a fold of
 /// `amount` at quality `tier`: the largest line below 20 kHz that is no
-/// partial, in dB under the strongest partial, and where it lies.
-const Folded = struct { db: f64, hz: f64, partial_hz: f64 };
+/// partial, in dB under the strongest partial, and where it lies; and how
+/// strong that partial is.
+const Folded = struct { db: f64, hz: f64, partial_hz: f64, strongest_db: f64 };
 
 fn folded_under_partials(tier: f64, osc: usize, note: u8, amount: f64) !Folded {
     return warped_under_partials(tier, osc, note, 1.0, @floatFromInt(@intFromEnum(warp.WaveWarpMode.fold) + 6), amount, 1);
@@ -2060,7 +2062,7 @@ fn warped_under_partials(tier: f64, osc: usize, note: u8, wave: f64, mode: f64, 
     }
     const at_hz = @as(f64, @floatFromInt(largest_at)) / lines_per_hz;
     const f0_hz = f0 / lines_per_hz;
-    return .{ .db = 10.0 * @log10(largest / strongest + 1e-30), .hz = at_hz, .partial_hz = @round(at_hz / f0_hz) * f0_hz };
+    return .{ .db = 10.0 * @log10(largest / strongest + 1e-30), .hz = at_hz, .partial_hz = @round(at_hz / f0_hz) * f0_hz, .strongest_db = 10.0 * @log10(strongest + 1e-30) };
 }
 
 test "wave warps on the naive wave: a saw at C7 folded hard keeps the promise of every tier, on each of the three oscillators (#530)" {
@@ -2107,7 +2109,10 @@ test "unison on the naive wave: eight and sixteen voices of a folded saw and of 
     // The side voices of a unison read the table and warped it: a fold on a
     // saw from the table folded back 17 dB under its strongest partial at
     // Eco (2026-11-25). Not detuned, the voices' partials lie on one
-    // another, their phases spread.
+    // another, their phases spread, and some of the partials cancel: the
+    // strongest of eight by 22 dB, while the folded line is 2 dB lower.
+    // Held against the strongest partial of one voice, which is what a
+    // unison at 1 / sqrt(voices) of its level comes to once it is detuned.
     const Case = struct { name: []const u8, wave: f64, mode: f64, amount: f64, voices: usize };
     const cases = [_]Case{
         .{ .name = "saw, fold 0.7", .wave = 1.0, .mode = @floatFromInt(@intFromEnum(warp.WaveWarpMode.fold) + 6), .amount = 0.7, .voices = 8 },
@@ -2118,9 +2123,11 @@ test "unison on the naive wave: eight and sixteen voices of a folded saw and of 
     for (cases) |case| {
         for ([_]f64{ 0.0, 1.0, 2.0 }, promised) |tier, promise| {
             for (0..3) |osc| {
+                const one = try warped_under_partials(tier, osc, 96, case.wave, case.mode, case.amount, 1);
                 const got = try warped_under_partials(tier, osc, 96, case.wave, case.mode, case.amount, case.voices);
-                std.debug.print("    [#530] unison of {d}, {s}, tier {d}, oscillator {d}: largest folded line {d:.1} dB under the strongest partial (promised {d}), at {d:.0} Hz\n", .{ case.voices, case.name, tier, osc + 1, got.db, promise, got.hz });
-                try std.testing.expect(got.db < promise - 5.0);
+                const db = got.db + got.strongest_db - one.strongest_db;
+                std.debug.print("    [#530] unison of {d}, {s}, tier {d}, oscillator {d}: largest folded line {d:.1} dB under the strongest partial of one voice (promised {d}), at {d:.0} Hz\n", .{ case.voices, case.name, tier, osc + 1, db, promise, got.hz });
+                try std.testing.expect(db < promise - 5.0);
             }
         }
     }
@@ -2170,6 +2177,73 @@ test "unison phase: in FIX two notes of a unison are alike to the sample, in RND
     try std.testing.expect(peak > 0.05);
     try std.testing.expectEqual(@as(f32, 0.0), fixed_diff);
     try std.testing.expect(random_diff > 0.1 * peak);
+}
+
+test "unison level: voices without detune are as loud as one voice, every wave and warp, 2 to 16 voices in turn" {
+    const Voices = struct {
+        eng: *Engine,
+
+        /// The power of a note's first 0.2 s, both sides together.
+        fn power(self: @This(), count: usize, width: f64, knob: f64) !f64 {
+            const eng = self.eng;
+            eng.param_state.set_param(.osc1_uni_count, @floatFromInt(count));
+            eng.param_state.set_param(.osc1_uni_spread, width);
+            eng.param_state.set_param(.osc1_uni_phase, knob);
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            eng.process(&l, &r, BLOCK_SIZE);
+            eng.handle_midi_event(&[_]u8{ 0x90, 84, 100 });
+            var sum: f64 = 0.0;
+            for (0..70) |_| {
+                eng.process(&l, &r, BLOCK_SIZE);
+                for (l, r) |x, y| sum += @as(f64, x) * x + @as(f64, y) * y;
+            }
+            eng.handle_midi_event(&[_]u8{ 0x80, 84, 0 });
+            for (0..12) |_| eng.process(&l, &r, BLOCK_SIZE);
+            return sum / @as(f64, 70 * 2 * BLOCK_SIZE);
+        }
+    };
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_level, 0.1); // under the knee of the output stage with all in step
+    eng.param_state.set_param(.osc1_uni_detune, 0.0); // with it they beat: two sines 2 ct apart at C6 run from 120 to 207 degrees in 0.2 s, 8.8 dB down
+    eng.param_state.set_param(.drift_amount, 0.0);
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    eng.param_state.set_param(.env_attack, 0.001);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    eng.param_state.set_param(.env_release, 0.005);
+    const voices = Voices{ .eng = eng };
+    const counts = [_]usize{ 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    std.debug.print("\n", .{});
+    var lowest: f64 = 100.0;
+    var turn: usize = 0;
+    for ([_]f64{ 0.0, 1.0, 2.0, 3.0 }) |wave| {
+        eng.param_state.set_param(.osc1_engine, wave);
+        for (0..10) |warp_mode| {
+            eng.param_state.set_param(.osc1_warp1_mode, @floatFromInt(warp_mode));
+            // The fold is sin(pi * 5 * amount * s): at 0.8 a square, s = +-1, is exactly zero.
+            eng.param_state.set_param(.osc1_warp1_amount, 0.7);
+            const one = try voices.power(1, 0.0, 0.5);
+            errdefer std.debug.print("wave {d}, warp {d}: one voice at {d:.1} dB\n", .{ wave, warp_mode, 10.0 * @log10(one) });
+            try std.testing.expect(10.0 * @log10(one) > -60.0);
+            // Every number of voices without a warp; with one, four of them in turn.
+            const tried: usize = if (warp_mode == 0) counts.len else 4;
+            for (0..tried) |_| {
+                const count = counts[turn % counts.len];
+                turn += 1;
+                for ([_][2]f64{ .{ 0.0, 0.5 }, .{ 1.0, 1.0 } }) |how| {
+                    const db = 10.0 * @log10(try voices.power(count, how[0], how[1]) / one);
+                    lowest = @min(lowest, db);
+                    errdefer std.debug.print("wave {d}, warp {d}, {d} voices, width {d}, knob {d}: {d:.2} dB of one voice\n", .{ wave, warp_mode, count, how[0], how[1], db });
+                    // Spread out, each side hears the voices weighed. A quarter of
+                    // the power: of partials with random phases 22 % fall below it
+                    // (1 - exp(-1/4)), of these, both sides together, none does.
+                    try std.testing.expect(db >= if (how[0] == 0.0) unison.START_FLOOR_DB else -6.0);
+                }
+            }
+        }
+    }
+    std.debug.print("    the quietest unison: {d:.2} dB of one voice\n", .{lowest});
 }
 
 const UnisonImage = struct {
@@ -3003,6 +3077,15 @@ test "sample engine: a saved state carries its files, and a new engine loading i
     defer destroy_test_engine(third);
     third.load_sample_paths(&paths);
     try std.testing.expect(third.part_at(1).samples[2].current.load(.seq_cst) == null);
+    // Its path stays, marked missing: saved again, the state still names it.
+    var infos: engine_zig.sample_paths_mod.Infos = undefined;
+    try std.testing.expectEqualStrings(path, third.sample_paths.snapshot_with(&infos)[1][2].text());
+    try std.testing.expect(infos[1][2].missing and !infos[0][0].missing);
+    var again: [engine_zig.sample_paths_mod.SECTION_MAX]u8 = undefined;
+    const m = third.sample_paths.write_section(&again);
+    var back: engine_zig.sample_paths_mod.Paths = undefined;
+    try std.testing.expectEqual(m, engine_zig.sample_paths_mod.read_paths(again[0..m], &back));
+    try std.testing.expectEqualStrings(path, back[1][2].text());
 }
 
 /// The level of `out` in windows of `w` samples.
@@ -3275,4 +3358,91 @@ test "physical: a preset from before the pluck's color plays the white burst of 
     }
     try std.testing.expectEqual(hashes[2], hashes[0]);
     try std.testing.expect(hashes[1] != hashes[0]);
+}
+
+const HighWay = enum { plain, per_sample, unison, unison_synced, wavetable, wavetable_unison };
+
+/// One oscillator on key 127, `octave` octaves up.
+fn high_key(way: HighWay, osc: usize, voices: f64, moving: bool, octave: f64) !*Engine {
+    const eng = try create_test_engine();
+    errdefer destroy_test_engine(eng);
+    // The unit tests start without it, and a wavetable oscillator silent.
+    eng.wt_factory = try shared_wavetables.factory();
+    for (&eng.parts) |*part| part.wt_engine = eng.wt_factory.?;
+    configure_osc1_engine_only(eng, 1.0);
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    const on_table = way == .wavetable or way == .wavetable_unison;
+    for ([_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine }) |id| eng.param_state.set_param(id, if (on_table) param.OSC_ENGINE_WAVETABLE else 1.0);
+    for ([_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level }, 0..) |id, k| eng.param_state.set_param(id, if (k == osc) 1.0 else 0.0);
+    eng.param_state.set_param(([_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count })[osc], voices);
+    // On the path that runs sample by sample: another one is synced, silent.
+    if (way == .per_sample or way == .unison_synced) eng.param_state.set_param(if (osc == 1) .osc3_sync else .osc2_sync, 1.0);
+    if (moving) {
+        eng.param_state.set_param(.lfo_rate, 6.0);
+        eng.param_state.set_param(.lfo_depth, 1.0);
+        for ([_]f64{ 0.0, 2.0, 0.1 }, 0..) |v, k| eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE + k), v);
+    }
+    eng.param_state.set_param(HIGH_OCTAVES[osc], octave);
+    eng.handle_midi_event(&[_]u8{ 0x90, 127, 100 });
+    return eng;
+}
+
+const HIGH_OCTAVES = [_]param.ParamID{ .osc1_octave, .osc2_octave, .osc3_octave };
+
+test "a pitch above the sampling rate and back: every oscillator stays in its cycle and comes back as a fresh one" {
+    // Key 127 three octaves up goes round more than twice a sample. One turn
+    // a sample was taken off the phase, so it ran away, and back at a pitch
+    // that is heard the table was read far outside its cycle.
+    const Case = struct { way: HighWay, voices: f64 = 1.0 };
+    const cases = [_]Case{
+        .{ .way = .plain },                        .{ .way = .per_sample },
+        .{ .way = .unison, .voices = 5.0 },        .{ .way = .unison, .voices = 16.0 },
+        .{ .way = .unison_synced, .voices = 5.0 }, .{ .way = .unison_synced, .voices = 16.0 },
+        .{ .way = .wavetable },                    .{ .way = .wavetable_unison, .voices = 5.0 },
+    };
+    var held = true;
+    for (cases) |c| for ([_]bool{ false, true }) |moving| for (0..3) |osc| {
+        // The same sound that was never up there.
+        var peaks: [2]f32 = undefined;
+        for (&peaks, [_]f64{ 3.0, 0.0 }) |*peak, octave| {
+            const eng = try high_key(c.way, osc, c.voices, moving, octave);
+            defer destroy_test_engine(eng);
+            var left: [100 * BLOCK_SIZE]f32 = undefined;
+            var right: [100 * BLOCK_SIZE]f32 = undefined;
+            test_support.render_bus(eng, &left, &right);
+            eng.param_state.set_param(HIGH_OCTAVES[osc], 0.0);
+            test_support.render_bus(eng, &left, &right);
+            peak.* = 0.0;
+            for (left, right) |l, r| peak.* = @max(peak.*, @abs(l), @abs(r));
+        }
+        std.debug.print("  {s}, {d} voices, {s}, oscillator {d}: peak {e:.3} after the way up, {e:.3} without\n", .{ @tagName(c.way), c.voices, if (moving) "pitch moving" else "pitch at rest", osc + 1, peaks[0], peaks[1] });
+        // The same voices at other phases to each other: a unison adds up
+        // to no more than twice its usual peak.
+        held = held and peaks[1] > 0.01 and peaks[0] > 0.5 * peaks[1] and peaks[0] < 2.0 * peaks[1];
+    };
+    try std.testing.expect(held);
+}
+
+test "a pitch above the sampling rate and back: what leaves the engine peaks within twice what it does without" {
+    var held = true;
+    for ([_]f64{ 0.0, 1.0 }) |stage| for ([_]f64{ 5.0, 16.0 }) |voices| {
+        // The peak of the first 0.3 s after the way up, and of the 0.3 s after those.
+        var peaks: [2][2]f32 = .{ .{ 0.0, 0.0 }, .{ 0.0, 0.0 } };
+        for (&peaks, [_]f64{ 3.0, 0.0 }) |*peak, octave| {
+            const eng = try high_key(.unison, 0, voices, false, octave);
+            defer destroy_test_engine(eng);
+            eng.param_state.set_param(.output_stage, stage);
+            var left: [BLOCK_SIZE]f32 = undefined;
+            var right: [BLOCK_SIZE]f32 = undefined;
+            for (0..100) |_| eng.process(&left, &right, BLOCK_SIZE);
+            eng.param_state.set_param(HIGH_OCTAVES[0], 0.0);
+            for (0..200) |b| {
+                eng.process(&left, &right, BLOCK_SIZE);
+                for (left, right) |l, r| peak[b / 100] = @max(peak[b / 100], @abs(l), @abs(r));
+            }
+        }
+        std.debug.print("  output stage {d}, {d} voices: peak {e:.3}, then {e:.3} after the way up, {e:.3} and {e:.3} without\n", .{ stage, voices, peaks[0][0], peaks[0][1], peaks[1][0], peaks[1][1] });
+        for (peaks[0], peaks[1]) |x, y| held = held and y > 0.01 and x > 0.5 * y and x < 2.0 * y;
+    };
+    try std.testing.expect(held);
 }

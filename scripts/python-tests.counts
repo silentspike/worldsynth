@@ -26,6 +26,7 @@
   79 audio_ears/tests/test_in_tune.py
    4 audio_ears/tests/test_levels.py
    2 audio_ears/tests/test_lfo_env_times.py
+ 113 audio_ears/tests/test_loop_verdicts.py
    4 audio_ears/tests/test_loudness.py
   39 audio_ears/tests/test_machine.py
    2 audio_ears/tests/test_measure_aliasing.py
@@ -71,6 +72,7 @@
    5 audio_ears/tests/test_tb303_profile.py
   21 audio_ears/tests/test_test_names.py
    5 audio_ears/tests/test_tones.py
+   4 audio_ears/tests/test_transport_chords.py
   11 audio_ears/tests/test_true_peak.py
   11 audio_ears/tests/test_ubuntu_sources.py
    8 audio_ears/tests/test_ui_controls_table.py
@@ -132,4 +134,4 @@
    9 test_wheels_suite.py
    7 test_wt_morph_suite.py
    5 test_wt_shape_measure.py
-  19 tools/presets/test_bank_gate.py
+  23 tools/presets/test_bank_gate.py
