@@ -626,10 +626,8 @@ const UnisonSides = struct {
             right_sum += heard * @as(UniV, self.right[at..][0..UNI_LANES].*);
             raw_sum += raw * g;
             warped_sum += warped * g;
-            var next = p + @as(UniV, self.inc[at..][0..UNI_LANES].*) * @as(UniV, @splat(ramp));
-            // Whole turns: above the sampling rate a step is more than one.
-            next -= @floor(next);
-            self.phase[at..][0..UNI_LANES].* = next;
+            const next = p + @as(UniV, self.inc[at..][0..UNI_LANES].*) * @as(UniV, @splat(ramp));
+            self.phase[at..][0..UNI_LANES].* = oscillator.in_cycle_v(UNI_LANES, next);
         }
         return .{
             .gain = @reduce(.Add, gain_sum),

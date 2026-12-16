@@ -404,7 +404,8 @@
         break;
       }
     }
-    if (!matched) found.value = String(cmd.value);
+    // A value the list does not have would leave it empty, and what listens to it would send no number at all.
+    if (!matched) return sendError('select', `No option "${cmd.value}" in "${cmd.testid || cmd.label}"`, cmd.seq);
     found.dispatchEvent(new Event('change', { bubbles: true }));
     if (!cmd.instant) await waitForDom();
     recordEvent({ action: 'select', label: cmd.label, value: cmd.value });
