@@ -937,11 +937,14 @@ pub const Follower = struct {
         }
         const on_clock = clock.beat_at(start_ns);
         const next_tick = @as(f64, @floatFromInt(clock.ticks + 1)) / TICKS_PER_BEAT;
+        // After the tick before the one awaited: that one was played, or is none of the song's.
+        const after_last = next_tick - 1.0 / TICKS_PER_BEAT + JUST_AFTER;
         if (clock.waiting) {
-            // Between the tick before, which was played (or is none of the
-            // song's), and the one awaited, which must not be reached.
-            const beat = if (self.have_beat) self.next_beat else std.math.clamp(on_clock, next_tick - 1.0 / TICKS_PER_BEAT + JUST_AFTER, next_tick - JUST_BEFORE);
-            return up_to(beat, next_tick, step);
+            // It stands a block before the tick awaited, so that the block
+            // the tick falls in plays it at the clock's time for it.
+            const stand = @max(after_last, next_tick - step - JUST_BEFORE);
+            const beat = std.math.clamp(if (self.have_beat) self.next_beat else on_clock, after_last, stand);
+            return .{ .beat = beat, .run = std.math.clamp((stand - beat) / step, 0.0, 1.0) };
         }
         if (self.entering) {
             // It came: the block plays it, at the clock's time for it, or at
@@ -950,8 +953,10 @@ pub const Follower = struct {
             const first = @as(f64, @floatFromInt(clock.entry)) / TICKS_PER_BEAT;
             // Or long ago: the clock is taken up while its song runs.
             if (on_clock - first > step + 1.0 / TICKS_PER_BEAT) return .{ .beat = on_clock };
-            const beat = @max(@min(on_clock, first), first - 1.0 / TICKS_PER_BEAT + JUST_AFTER);
-            return .{ .beat = if (self.have_beat) @max(beat, self.given_beat) else beat };
+            const from = @max(@min(on_clock, first), first - 1.0 / TICKS_PER_BEAT + JUST_AFTER, if (self.have_beat) self.given_beat else -std.math.inf(f64));
+            // A block longer than a tick begins later in the song than the
+            // clock has it: slower, it still plays the tick at its time.
+            return .{ .beat = from, .run = if (on_clock < from and from < first) (first - from) / (first - on_clock) else 1.0 };
         }
         if (!self.have_beat) return .{ .beat = @min(on_clock, next_tick) };
         // One tick came, its tempo is the next one's to say: on at the tempo
@@ -1558,7 +1563,9 @@ test "midi clock: from Start to the first tick the beat stands before the one an
             // (A block may end on it to the rounding; times are whole
             // nanoseconds, 2e-9 beats each.)
             if (to <= zero) try testing.expect(beat + span * eng.run <= 1e-8);
-            if (from <= zero and to > zero) try testing.expectApproxEqAbs(truth, beat, 1e-6);
+            // It plays the one at its time (a block longer than a tick begins
+            // after the tick before it, and runs slower).
+            if (from < zero and to > zero) try testing.expectApproxEqAbs(truth, beat / eng.run, 1e-6);
             if (from > zero) try testing.expectApproxEqAbs(truth, beat, 1e-3);
         }
         try testing.expect(last > 1.0);

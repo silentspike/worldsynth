@@ -854,6 +854,60 @@ test "benchmark: engine.process, the arpeggiator in thirty-seconds over four key
     std.debug.print("\n  [#537] engine.process, arpeggiator in thirty-seconds, 4 keys\n    mean: {d}ns\n", .{mean_ns});
 }
 
+test "benchmark: engine.process, the arpeggiator in thirty-seconds over four low keys, on its own tempo and led by a MIDI clock" {
+    const midi_clock = @import("../../io/midi_clock.zig");
+    const RELEASE = builtin.mode == .ReleaseFast;
+    const BLOCKS: usize = if (RELEASE) 6000 else 300;
+    const times = try std.testing.allocator.alloc(u64, 3 * BLOCKS);
+    defer std.testing.allocator.free(times);
+    var engines: [2]*Engine = undefined;
+    var made: usize = 0;
+    defer for (engines[0..made]) |eng| destroy_test_engine(eng);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    for (&engines) |*slot| {
+        const eng = try create_test_engine();
+        slot.* = eng;
+        made += 1;
+        eng.param_state.set_param(.arp_on, 1.0);
+        eng.param_state.set_param(.arp_rate, 1.0); // thirty-seconds
+        eng.param_state.set_param(.arp_gate, 0.5);
+        eng.param_state.set_param(.arp_probability, 1.0);
+        eng.process(&l, &r, BLOCK_SIZE);
+        for ([_]u8{ 28, 31, 35, 40 }) |n| eng.handle_midi_event(&[_]u8{ 0x90, n, 100 });
+    }
+    // 120 bpm as the engine's own, each tick up to a millisecond early or late.
+    var rig = midi_clock.TestRig{};
+    rig.setup();
+    var rng = std.Random.DefaultPrng.init(29);
+    const period = 60e9 / (24.0 * 120.0);
+    const span = @as(f64, BLOCK_SIZE) * 1e9 / 44100.0;
+    rig.device.offer(0xFA, 1_000_000_000);
+    var due: f64 = 1.002e9;
+    var tick: f64 = 0;
+    var to: f64 = 1e9;
+    const lone, const led, const lead = .{ times[0..BLOCKS], times[BLOCKS..][0..BLOCKS], times[2 * BLOCKS ..][0..BLOCKS] };
+    for (0..BLOCKS) |b| {
+        to += span;
+        while (due <= to) {
+            rig.device.offer(0xF8, @intFromFloat(due));
+            tick += 1;
+            due = 1.002e9 + tick * period + (rng.random().float(f64) * 2.0 - 1.0) * 1e6;
+        }
+        var timer = try std.time.Timer.start();
+        engines[0].process(&l, &r, BLOCK_SIZE);
+        std.mem.doNotOptimizeAway(&l);
+        lone[b] = timer.lap();
+        rig.follower.lead(engines[1], @intFromFloat(to), BLOCK_SIZE);
+        lead[b] = timer.lap();
+        engines[1].process(&l, &r, BLOCK_SIZE);
+        std.mem.doNotOptimizeAway(&l);
+        led[b] = timer.read();
+    }
+    const dropped: usize = if (RELEASE) 300 else 0;
+    std.debug.print("\n  engine.process, arpeggiator in thirty-seconds, 4 low keys\n    own tempo:    {f}\n    led by clock: {f}\n    the follower: {f}\n", .{ block_times(lone, dropped), block_times(led, dropped), block_times(lead, dropped) });
+}
+
 test "benchmark: engine.process, 16 voices with oscillator 2 synced to oscillator 1, saw and triangle (#530)" {
     for ([_]f64{ 1.0, 3.0 }) |wave| {
         const eng = try create_test_engine();
