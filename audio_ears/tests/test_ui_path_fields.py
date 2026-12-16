@@ -106,3 +106,23 @@ def test_each_band_of_the_eq_is_set_by_the_fields_after_it_is_chosen():
         adapter.set_param(number, value)
     adapter.flush_ui()
     assert adapter.ledger.errors == [] and desk.engine == pytest.approx(asked)
+
+
+def test_a_ride_of_a_band_turns_its_field_and_the_quiet_tries_its_point():
+    """The ride of the suite eq: 160 steps in 4 s. A point that is dragged takes half a second for one."""
+    band, number = 3, 91
+    page = {f"handle-eq-band-{band + 1}": {"param": number, "kind": "point", "unit": -6.0, "height": 12.0, "at_rest": 12.0},
+            "field-eq-gain": [{"param": number, "kind": "knob", "min": -12.0, "max": 12.0, "step": 0.01, "tab": f"radio-eq-band-{band + 1}"}]}
+    adapter, desk = rig(page, {number: 0.0})
+    adapter.set_param(number, 12.0)
+    adapter.flush_ui()
+    assert desk.drags, desk.log  # in the quiet: the point
+    desk.log.clear()
+    desk.drags.clear()
+    adapter.ws_send('{"cmd": "record", "val": 60.0, "id_str": "ride"}')
+    steps = [12.0 - 0.15 * step for step in range(161)]
+    for value in steps:
+        adapter.set_param(number, value)
+    assert not desk.drags
+    assert [entry[3] for entry in desk.log if entry[:3] == ("ui", "set_param", number)] == pytest.approx(steps)
+    assert desk.engine[number] == pytest.approx(steps[-1]) and adapter.ledger.errors == []

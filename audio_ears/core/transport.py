@@ -1107,6 +1107,11 @@ class TransportAdapter:
             return bar
         point = self.fixture.get("ui_points", {}).get(number)
         if point is not None:
+            field = self.fixture.get("ui_window", {}).get(number)
+            if field is not None and field["kind"] == "knob" and self._live():
+                # A drag takes half a second, a ride has a step every 25 ms: while something sounds the number beside
+                # the curve is turned, and the point is tried in the quiet.
+                return Control("knob", field["testid"])
             return Control("point", point["testid"], spec=point)
         order = self.fixture.get("ui_order", {}).get(number)
         if order is not None and fx_order.is_order(float(value)):
