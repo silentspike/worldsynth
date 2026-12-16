@@ -350,6 +350,7 @@ def ui_path_summary(results: list[dict], why_unmeasured=lambda result: None) -> 
         "passed": len(through) - len(failed),
         "points": float(sum(float(r["ui_score"]) for r in through)),
         "max": 10 * len(through),
+        "judged": [(str(r.get("name")), float(r["ui_score"]), passed(r)) for r in through],
         "failed": [{"name": r.get("name"), "score": r.get("ui_score"), "detail": r.get("ui_detail", "")} for r in failed],
         "unmeasured": void,
     }
