@@ -315,7 +315,36 @@ def test_a_hidden_value_that_stands_already_turns_no_engine():
     adapter, desk = warps({OSC: 7.0})
     adapter.set_param(WARP, 0)
     adapter.flush_ui()
-    assert chosen(desk) == []
+    assert chosen(desk) == [] and adapter.ledger.errors == []
+    assert any("left out by the choice of select-engine" in line for line in adapter.ledger.lines())
+
+
+def test_a_value_that_stands_is_proved_before_its_control_is_hidden():
+    adapter, desk = warps({OSC: 0.0})
+    adapter.set_param("osc1_engine", 7)
+    adapter.set_param(WARP, 0)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and desk.engine[OSC] == 7.0 and desk.engine[WARP] == 0.0
+    assert [testid for testid, _value in chosen(desk)] == ["select-warp", "select-warp", "select-engine"]
+
+
+def test_what_the_choice_on_the_way_moves_beside_the_engine_is_a_failure_and_comes_back():
+    adapter, desk = warps({OSC: 7.0, RESO: 0.0})
+    adapter.set_param("filter_resonance", 0.2)
+    adapter.flush_ui()
+    work = desk._from_ui
+
+    def leaks(control, value, *rest, **more):
+        result = work(control, value, *rest, **more)
+        if control.get("param") == OSC and desk.engine[OSC] == 0.0:
+            desk.engine[RESO] = 0.9
+        return result
+
+    desk._from_ui = leaks
+    adapter.set_param(WARP, 2)
+    adapter.flush_ui()
+    assert len(adapter.ledger.errors) == 1 and "moved from 0.2 to 0.9 by select-engine" in adapter.ledger.errors[0]
+    assert desk.engine[RESO] == 0.2 and desk.engine[WARP] == 2.0 and desk.engine[OSC] == 7.0
 
 
 def test_a_parameter_of_another_layer_is_set_on_its_tab():

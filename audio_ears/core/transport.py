@@ -487,22 +487,35 @@ class TransportAdapter:
             if not any(want.number in entry["hides"] for want in wants):
                 continue
             held = self._read_layer(layer)
-            # One that stands at its value already is none to set (_try_together says so).
-            first = [want for want in wants if want.number in entry["hides"]
-                     and not self._near(held, want, float(want.value), READ_BACK_REL * max(1.0, abs(float(want.value))))]
             now = held.get(number, 0.0)
             chosen = next((want for want in wants if want.number == number), None)
-            if not first or round(now if chosen is None else float(chosen.value)) not in entry["engines"]:
+            if round(now if chosen is None else float(chosen.value)) not in entry["engines"]:
                 continue
+            first = [want for want in wants if want.number in entry["hides"]]
             if round(now) in entry["engines"]:
                 select = self.fixture["ui_selects"][number]
+                if all(self._near(held, want, float(want.value), READ_BACK_REL * max(1.0, abs(float(want.value)))) for want in first):
+                    # Nothing to set, and nothing proved either.
+                    for want in first:
+                        self._values[want.param_id] = held[want.number]
+                        self.ledger.stood(self.name_of(want.param_id), f"left out by the choice of {select['testid']}")
+                    wants = [want for want in wants if want not in first]
+                    continue
                 rejected = self._batch([{"action": "select", "testid": select["testid"], "value": select["values"][0]}])
                 now_shown = self._read_until(layer, lambda holds, number=number, entry=entry: round(holds.get(number, 0.0)) not in entry["engines"])
                 if rejected or round(now_shown.get(number, 0.0)) in entry["engines"]:
                     self.ledger.fail(f"select {select['testid']}", f"{select['testid']} did not bring {select['values'][0]} {rejected or ''}".rstrip())
                     continue
+                # What this choice moved beside the engine: a failure unless it names it, and put back either way.
+                moves = {number, *self._control_of(number, 0.0).spec.get("moves", ())}
+                for other, value in now_shown.items():
+                    if other not in moves and value != held.get(other):
+                        name = self.name_of(layer * LAYER_STRIDE + other)
+                        self.ledger.fail(name, f"{name}: moved from {held.get(other)} to {value:g} by {select['testid']}", moved=name)
+                wants = list(wants)
                 if chosen is None:
-                    wants = [*wants, Want(layer * LAYER_STRIDE + number, number, now, self._control_of(number, now))]
+                    wants.append(Want(layer * LAYER_STRIDE + number, number, now, self._control_of(number, now)))
+                self._bring_back(layer, wants, held)
             self._through_controls(layer, first)
             wants = [want for want in wants if want not in first]
         return wants

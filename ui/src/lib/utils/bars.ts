@@ -21,6 +21,11 @@ export function barAt(e: { clientX: number; clientY: number }, field: { left: nu
   };
 }
 
+/** The partial of a bar of this size. Off is 0 and never -0, which has no direction to read back. */
+export function swinging(size: number, turned: boolean): number {
+  return size === 0 ? 0 : turned ? -size : size;
+}
+
 /** The bars a stroke passes from one place to the next: a quick hand skips none. Without the one it started from. */
 export function stroke(from: BarAt | null, to: BarAt): BarAt[] {
   if (from === null || from.index === to.index) return [to];

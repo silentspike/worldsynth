@@ -94,6 +94,10 @@ class WavetableBars(unittest.TestCase):
         self.press(2, 0.8)
         time.sleep(0.3)
         self.assertLess(self.partials()[2], -0.75)
+        # In one stroke down to the foot and up again: off in between, and the same way round after it.
+        self.client.draw([[0.5, 0.5], [0.5, 1.0], [0.5, 1.0], [0.5, 0.3]], testid="handle-wavetable-harmonic-2")
+        time.sleep(0.3)
+        self.assertAlmostEqual(self.partials()[2], -0.7, delta=0.02)
 
 
 if __name__ == "__main__":
