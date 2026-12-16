@@ -139,6 +139,7 @@
   "147": {"testid": "knob-osc-2-xmod-amt", "kind": "knob", "with": "select-osc-2-xmod-mode=PM"},
   "149": {"testid": "select-osc-3-xmod-mode", "kind": "select", "choices": {"0": "Cross-Mod", "1": "PM", "2": "RM", "3": "AM"}},
   "150": {"testid": "knob-osc-3-xmod-amt", "kind": "knob", "with": "select-osc-3-xmod-mode=PM"},
+  "152": {"testid": "knob-voice-drift", "kind": "knob", "via": ["btn-header-voice"]},
   "153": {"testid": "knob-phaser-mix", "kind": "knob"},
   "154": {"testid": "knob-phaser-feedback", "kind": "knob"},
   "155": {"testid": "knob-osc-1-uni", "kind": "knob"},

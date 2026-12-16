@@ -1,10 +1,11 @@
 <script lang="ts">
   /**
    * Voice — how the voices of the layer shown play (#541): poly, mono or
-   * legato and which key a mono layer plays; the glide between notes; how
+   * legato and which key a mono layer plays; how far each voice drifts on
+   * its own in pitch and cutoff; the glide between notes; how
    * the velocity is bent and what it moves; MPE on the MIDI input (one for
    * the engine). Every control is a parameter of the engine (param.zig
-   * 287 to 294, 278, 285, 286).
+   * 287 to 294, 278, 285, 286, 152).
    */
   import { P, SPEC } from '$lib/params/engine';
   import { paramStore } from '$lib/stores/params.svelte';
@@ -90,6 +91,12 @@
       {/each}
     </div>
   </div>
+
+  <div class="knobs">
+    <Knob label="Voice Drift" displayLabel="Drift" paramId={P.drift_amount} min={0} max={1} value={stored(P.drift_amount)} color="var(--color-osc)" defaultValue={SPEC[P.drift_amount].default} />
+  </div>
+
+  <div class="divider" aria-hidden="true"></div>
 
   <div class="group">
     <span class="group-title">GLIDE</span>

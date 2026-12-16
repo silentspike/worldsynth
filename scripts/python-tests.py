@@ -58,6 +58,7 @@ BY_HAND = {
     "test_ui_labels.py": "needs the running UI and the engine",
     "test_ui_genome.py": "needs the running UI and the engine",
     "test_ui_preset_search.py": "needs the running UI and the engine, with an empty preset folder",
+    "test_ui_voice_drift.py": "needs the running UI and the engine",
 }
 
 # Tests that need a package an environment may lack (the CI has them all:

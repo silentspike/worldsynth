@@ -313,7 +313,6 @@ worldsynth:
     125: "the length of a recorded gesture: REC sets it from what was played"
     148: "the engine does not read it"
     151: "the engine does not read it"
-    152: "the window has no control for the drift yet"
     209: "the window has no control for the grain source yet"
     271: "the window has no control for the output stage yet"
     "464-661": "a recorded gesture: REC sets it from the moves of the XY pad"
