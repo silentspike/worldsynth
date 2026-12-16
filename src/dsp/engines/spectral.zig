@@ -915,10 +915,14 @@ pub const PhaseVocoder = struct {
             }
         }
 
-        // Synthesis. Each peak with the bins it owns moves as a whole to the
-        // bin nearest its frequency times the ratio (the lobe keeps its
+        // Synthesis. Each peak with the bins it owns moves as a whole by the
+        // whole bins nearest the way its frequency goes (the lobe keeps its
         // shape: scaling every bin's index spread a lobe over every other
-        // bin, Laroche and Dolson's peak shifting). A peak's phase runs on
+        // bin, Laroche and Dolson's peak shifting). Its frequency, and not
+        // the bin it stands in: that is up to half a bin off, times the
+        // ratio, and from two bins off a partial sounded a hop's rate
+        // beside its pitch (1666 Hz for 1760, three octaves up at 48 kHz).
+        // A peak's phase runs on
         // at its frequency times the ratio from the phase it had where it
         // lands; the bins around it keep their phase against it as analysed
         // (identity phase locking), so a partial stays one partial.
@@ -930,14 +934,15 @@ pub const PhaseVocoder = struct {
         var peak_move: [HALF_SIZE]isize = undefined;
         for (1..HALF_SIZE) |k| {
             if (owner[k] != k) continue;
-            const dst_f = @as(f32, @floatFromInt(k)) * ratio;
-            if (dst_f >= top) {
+            const at = freq[k] / expected_step;
+            const move: isize = @intFromFloat(@round(at * (ratio - 1.0)));
+            const dst = @as(isize, @intCast(k)) + move;
+            if (at * ratio >= top or dst >= HALF_SIZE) {
                 peak_move[k] = std.math.maxInt(isize);
                 continue;
             }
-            const dst: usize = @intFromFloat(@round(dst_f));
-            peak_move[k] = @as(isize, @intCast(dst)) - @as(isize, @intCast(k));
-            peak_phase[k] = if (first) phase[k] else wrap_pi(self.play_phase[dst] + freq[k] * ratio);
+            peak_move[k] = move;
+            peak_phase[k] = if (first) phase[k] else wrap_pi(self.play_phase[@intCast(@max(dst, 0))] + freq[k] * ratio);
         }
         for (1..HALF_SIZE) |k| {
             const p = owner[k];
@@ -1058,6 +1063,77 @@ test "phase vocoder: a sine comes through at its level, held without a click whe
         try std.testing.expect(db < -50.0);
         try std.testing.expect(@abs(peak - 0.5) < 0.05);
     }
+}
+
+/// The frequency (cycles a sample) of a sine, from its first rising zero
+/// crossing to its last.
+fn pv_frequency(x: []const f32) f64 {
+    var first: f64 = 0.0;
+    var last: f64 = 0.0;
+    var cycles: f64 = -1.0;
+    for (x[0 .. x.len - 1], x[1..], 0..) |a, b, i| {
+        if (!(a < 0.0 and b >= 0.0)) continue;
+        last = @as(f64, @floatFromInt(i)) + @as(f64, a) / (@as(f64, a) - b);
+        if (cycles < 0.0) first = last;
+        cycles += 1.0;
+    }
+    return cycles / (last - first);
+}
+
+test "phase vocoder: a sine on a bin or between two is shifted to its pitch, at its level" {
+    // By the bin it stands in, a partial landed up to half a bin times the
+    // ratio beside its pitch. By its frequency, up to half a bin of the
+    // shift is left to the phase alone: each frame's lobe stands e bins
+    // beside the sine the frames add up to. Both windows make a Hann
+    // squared, whose transform at e bins is
+    //   G(e) = 3/8 D(e) + 1/4 (D(e-1) + D(e+1)) + 1/16 (D(e-2) + D(e+2)),
+    //   D(x) = sin(pi x) / (pi x),
+    // and frames a quarter of the window apart leave images of the sine 4
+    // bins (a hop's rate) apart, at G(e + 4 n). At e = 1/2 that is
+    //   the level lost:      G(1/2) / G(0) = -0.863 dB,
+    //   the images together:                 -47.05 dB under the sine.
+    const LEAST_LEVEL_DB = -0.87;
+    const MOST_BESIDE_DB = -47.0;
+    // The images move the crossings the pitch is read from: 0.0044 rad at
+    // each end, 0.03 cents over the 89 cycles of the lowest sine here.
+    const MOST_CENTS = 0.05;
+    const out = try std.testing.allocator.alloc(f32, 12 * FFT_SIZE);
+    defer std.testing.allocator.free(out);
+    const pv = try std.testing.allocator.create(PhaseVocoder);
+    defer std.testing.allocator.destroy(pv);
+    var held = true;
+    std.debug.print("\n", .{});
+    for ([_]f32{ 44_100.0, 48_000.0, 96_000.0 }) |rate| {
+        pv.* = PhaseVocoder.init(rate);
+        for ([_]f32{ -36.0, -24.0, 7.0, 36.0, 48.0 }) |shift| {
+            const ratio = std.math.exp2(@as(f64, shift) / 12.0);
+            var worst_cents: f64 = 0.0;
+            var worst_db: f64 = -300.0;
+            var lowest_db: f64 = 300.0;
+            var highest_db: f64 = -300.0;
+            // From the bin under A4 (C8 for a shift down), sixteen places to the next.
+            const low_bin = @floor((if (shift < 0.0) @as(f64, 4186.0) else 440.0) * FFT_SIZE / rate);
+            for (0..16) |place| {
+                const f = (low_bin + @as(f64, @floatFromInt(place)) / 16.0) / FFT_SIZE;
+                pv.reset();
+                var src = PvTestSource{ .freq = f };
+                pv.render(&src, PvTestSource.fill, false, 0.0, shift, out);
+                const tail = out[4 * FFT_SIZE ..];
+                var sum: f64 = 0.0;
+                for (tail) |v| sum += @as(f64, v) * v;
+                const level = 10.0 * std.math.log10(sum / @as(f64, @floatFromInt(tail.len)) / 0.125);
+                const cents = 1200.0 * std.math.log2(pv_frequency(tail) / (f * ratio));
+                if (@abs(cents) > @abs(worst_cents)) worst_cents = cents;
+                worst_db = @max(worst_db, pv_residue_db(tail, f * ratio));
+                lowest_db = @min(lowest_db, level);
+                highest_db = @max(highest_db, level);
+            }
+            const good = @abs(worst_cents) < MOST_CENTS and worst_db < MOST_BESIDE_DB and lowest_db > LEAST_LEVEL_DB and highest_db < 0.01;
+            std.debug.print("  rate {d:.0} shift {d}: {d:.4} cents off at most, beside the sine {d:.2} dB at most, its level {d:.3} to {d:.3} dB: {s}\n", .{ rate, shift, worst_cents, worst_db, lowest_db, highest_db, if (good) "held" else "FAILED" });
+            held = held and good;
+        }
+    }
+    try std.testing.expect(held);
 }
 
 test "phase vocoder: blur smears a sine into a wash around it, without blur it stays the sine (#530)" {
