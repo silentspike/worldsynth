@@ -24,7 +24,11 @@ pub fn midi_mpe(eng: *Engine, data: []const u8) bool {
     const range = shared[@intFromEnum(param.ParamID.mpe_bend_range)];
     eng.mpe.bend_range = if (range == range) @floatCast(std.math.clamp(range, 0.0, 96.0)) else 48.0;
     switch (eng.mpe.handle(data, shared[@intFromEnum(param.ParamID.mpe_on)] >= 0.5)) {
-        .pass => return false,
+        .pass => {
+            if (data.len >= 3 and (data[0] & 0xF0 == 0x90 or data[0] & 0xF0 == 0x80))
+                struck_plain(eng, data[0] & 0xF0 == 0x90 and data[2] & 0x7F > 0, @intCast(data[0] & 0x0F), @intCast(data[1] & 0x7F));
+            return false;
+        },
         .none => {},
         .note => |n| mpe_note(eng, n.on, n.channel, n.key, n.velocity, n.fine, n.member),
         .bend => |b| eng.voice_mod.channel_bend(&eng.voice_pool, b.channel, b.semitones),
@@ -42,13 +46,23 @@ pub fn midi_mpe(eng: *Engine, data: []const u8) bool {
     return true;
 }
 
+/// Which channel holds a key as an ordinary note: MPE may be switched on
+/// before it is let go.
+fn struck_plain(eng: *Engine, on: bool, channel: u4, key: u7) void {
+    const bit = @as(u16, 1) << channel;
+    if (on) eng.plain_keys[key] |= bit else eng.plain_keys[key] &= ~bit;
+}
+
 /// A note on an MPE member channel, or one with the low bits of its
 /// velocity (#541). Two channels may hold one key: the key stays held for
 /// the layers until the last of them lets go, each note ends by its id.
 pub fn mpe_note(eng: *Engine, on: bool, channel: u4, key: u7, velocity: u7, fine: f32, member: bool) void {
     eng.velocity_fine = fine;
     defer eng.velocity_fine = -1.0;
-    if (!member) return eng.key_event(on, key, velocity, -1);
+    if (!member) {
+        struck_plain(eng, on, channel, key);
+        return eng.key_event(on, key, velocity, -1);
+    }
     const id = vm.mpe_note_id(channel, key);
     const bit = @as(u16, 1) << channel;
     eng.pending_channel = channel;
@@ -58,8 +72,12 @@ pub fn mpe_note(eng: *Engine, on: bool, channel: u4, key: u7, velocity: u7, fine
         eng.mpe_keys[key] |= bit;
         return eng.key_event(true, key, velocity, id);
     }
-    // Struck while MPE was off (or never struck): an ordinary note-off.
     if (eng.mpe_keys[key] & bit == 0 and eng.mpe_sustained[key] & bit == 0) {
+        // Let go already, by "all notes off" or a new zone: the key may be
+        // another keyboard's by now, and its note is not this channel's to end.
+        if (eng.plain_keys[key] & bit == 0) return;
+        // Struck while MPE was off: an ordinary note-off.
+        eng.plain_keys[key] &= ~bit;
         eng.pending_channel = voice_mod_mod.NO_CHANNEL;
         return eng.key_event(false, key, 0, -1);
     }

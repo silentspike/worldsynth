@@ -1503,6 +1503,8 @@ pub const Engine = struct {
     mpe_keys: [128]u16,
     /// The member channels whose note on a key the pedal holds.
     mpe_sustained: [128]u16,
+    /// The channels that hold each key as an ordinary note (note_route.zig).
+    plain_keys: [128]u16,
     /// The velocity of the key being dispatched to its full resolution, 0 to
     /// 1 (a host's, or MIDI's with controller 88); below zero: none.
     velocity_fine: f32,
@@ -2985,6 +2987,7 @@ pub const Engine = struct {
         for (&self.parts) |*part| part.seq.keys.clear();
         self.mpe_keys = [_]u16{0} ** 128;
         self.mpe_sustained = [_]u16{0} ** 128;
+        self.plain_keys = [_]u16{0} ** 128;
     }
 
     /// A note of the host is to end now, without its release (CLAP note
