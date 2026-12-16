@@ -244,10 +244,11 @@
          ════════════════════════════════════════════════════════════ -->
     <header class="top-bar">
       <span class="logo">WORLDSYNTH</span>
-      <button class="preset-btn" data-testid="btn-header-presets" aria-label="Open preset browser" aria-pressed={showPresets} onclick={() => showPresets = !showPresets}>
+      <button class="preset-btn" data-testid="btn-header-presets" aria-label={presetStore.currentNote ? `Open preset browser: ${presetStore.currentNote}` : 'Open preset browser'} aria-pressed={showPresets} onclick={() => showPresets = !showPresets}>
         <span class="preset-label">PRESETS</span>
-        <!-- The preset the sound came from; a dot when it was changed since (#540). -->
-        <span class="preset-active" data-testid="label-preset-current" data-test-text title={presetStore.current.name}><span class="preset-name">{presetStore.current.name}</span><span class="preset-dot">{presetStore.isDirty ? ' \u2022' : ''}</span></span>
+        <!-- The preset the sound came from; a dot when it was changed since (#540), a mark
+             when it does not sound as it was made: the browser behind the button says why. -->
+        <span class="preset-active" data-testid="label-preset-current" data-test-text title={presetStore.current.name}><span class="preset-name">{presetStore.current.name}</span><span class="preset-dot">{presetStore.isDirty ? ' \u2022' : ''}</span>{#if presetStore.currentNote}<span class="preset-warning" data-testid="label-preset-warning" data-test-text title={presetStore.currentNote}>&nbsp;!</span>{/if}</span>
       </button>
       <button class="view-btn" data-testid="btn-header-init" aria-label="Initialize preset" onclick={initPatch}>INIT</button>
       <button class="view-btn" data-testid="btn-header-undo" aria-label="Undo" aria-disabled={!undoStore.canUndo} title={undoStore.canUndo ? `Undo ${describeStep(undoStore.nextUndo)} (${undoStore.undoCount} steps, Ctrl+Z)` : 'Nothing to undo'} onclick={() => undoStore.undo()} disabled={!undoStore.canUndo}>&larr;</button>
@@ -758,7 +759,7 @@
 
   /* One line of one width under its label, whatever the name: the dot of a
      changed preset broke it in two and moved the whole bar. A long name is
-     shortened, the dot behind it never. */
+     shortened, the dot and the mark behind it never. */
   .preset-active {
     color: var(--color-master);
     display: flex;
@@ -776,6 +777,11 @@
   .preset-dot {
     flex: none;
     white-space: pre;
+  }
+
+  .preset-warning {
+    flex: none;
+    color: #ff5252;
   }
 
   .preset-btn:hover {

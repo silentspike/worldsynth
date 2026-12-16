@@ -261,6 +261,8 @@ def _reference_of(rec_name: str, group: str) -> str | None:
         return "osc_noise_white"
     if group == "O26-BufSizeSens" and rec_name != f"osc_bufsz_{ENGINE_PERIOD}":
         return f"osc_bufsz_{ENGINE_PERIOD}"
+    if group == "O27-SampleRateSens" and rec_name != f"osc_sr_{SAMPLE_RATE}":
+        return f"osc_sr_{SAMPLE_RATE}"
     return WT_SHAPE_REFERENCES.get(rec_name)
 
 
@@ -297,6 +299,31 @@ def _unison_of(spec) -> dict:
     return {"voice_hz": _note_to_freq(spec.note), "voice_gain": 100.0 / 127.0 * extra.get("master_volume", 0.8),
             "voices": voices(int(extra.get("osc1_uni_count", 1)), float(extra.get("osc1_uni_detune", 0.0)),
                              float(extra.get("osc1_uni_spread", 0.0)), int(extra.get("osc1_uni_curve", 1)))}
+
+
+def _mix_of(spec) -> tuple[list[dict], float]:
+    """The oscillators a take of O12 plays, and the gain of its velocity and its master."""
+    from .osc_test_registry import WAVE_SAW, WAVE_SQUARE, WAVE_TRIANGLE
+    waves = {WAVE_SAW: "saw", WAVE_SQUARE: "square", WAVE_TRIANGLE: "triangle"}
+    extra = spec.extra_setup or {}
+    from ..analyzers.mix_parts import start_phase
+    first = start_phase(spec.note, 1)
+    parts = [dict(name="osc1", wave=waves[spec.setup["osc"]], ratio=1.0, level=1.0, start=first)]
+    for n in (2, 3):
+        if extra.get(f"osc{n}_level"):
+            parts.append(dict(name=f"osc{n}", wave=waves[extra[f"osc{n}_waveform"]], level=extra[f"osc{n}_level"],
+                              ratio=2.0 ** (extra.get(f"osc{n}_detune", 0.0) / 1200.0), start=start_phase(spec.note, n)))
+    if extra.get("sub_level"):
+        # The sub leaves in step with oscillator 1, an octave down.
+        parts.append(dict(name="sub", wave="sine", ratio=0.5, level=extra["sub_level"], start=first / 2.0))
+    # Every take of the suite strikes 100 of 127 (rec) at a master of 0.8 (_apply_setup).
+    return parts, 100.0 / 127.0 * extra.get("master_volume", 0.8)
+
+
+def _unison_cents(count: int, detune: float) -> tuple[float, ...]:
+    """The voices of a unison of `count` in cents, on the suite's curve (exponential, src/dsp/unison.zig)."""
+    from ..analyzers.unison_voices import voices
+    return tuple(v["cents"] for v in voices(count, detune, 0.0, 1))
 
 
 def _held_with(rec_name: str, spec) -> tuple[str, bool]:
@@ -355,20 +382,10 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O23-EngineSwitch":
         ctx["expected_hz"] = _note_to_freq(spec.note)
     elif group == "O11-CrossMod":
-        ctx["carrier_freq"] = _note_to_freq(spec.note)
-        extra = spec.extra_setup or {}
-        detune = extra.get("osc2_detune", 0)
-        ctx["mod_freq"] = ctx["carrier_freq"] * (2 ** (detune / 1200)) if detune else ctx["carrier_freq"]
-        xmod = extra.get("osc2_xmod_mode", 0)
-        ctx["mod_type"] = {0: "none", 1: "PM", 2: "RM", 3: "AM"}.get(xmod, "none")
+        ctx.update(_cross_mod_of(spec))
     elif group == "O12-MultiOsc":
-        # A healthy single saw already shows ~12-13dB bass↔treble spread over
-        # these coarse bands. Sub-inclusive mixes need more headroom than the
-        # old flat 12dB target, otherwise valid mixes are scored down by design.
-        if rec_name in {"osc_mix_sub", "osc_mix_all"}:
-            ctx["band_spread_target_db"] = 19.0
-        else:
-            ctx["band_spread_target_db"] = 13.5
+        ctx["mix_hz"] = _note_to_freq(spec.note)
+        ctx["mix"], ctx["mix_gain"] = _mix_of(spec)
     elif group == "O13-Warp":
         # Load bypass recording as reference for spectral diff comparison
         ctx["warp_variant"] = rec_name.removeprefix("osc_warp_")
@@ -460,6 +477,15 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
                     ctx["ref_signal"] = ref_mono
     elif group == "O27-SampleRateSens":
         ctx["expected_freq"] = _note_to_freq(spec.note)
+        # The take at 48 kHz, at its own rate; that take itself is the
+        # reference (the analyzer fails the others without it).
+        reference = _reference_of(rec_name, group)
+        ctx["rate_reference"] = reference is None
+        if reference is not None:
+            ref_mono, ref_rate = _load(reference)
+            if len(ref_mono) > 100:
+                ctx["ref_signal"] = ref_mono
+                ctx["ref_sr"] = ref_rate
     elif group == "O28-QuantizeMotion":
         if rec_name == "osc_quantize_click":
             ctx["held_hz"] = _note_to_freq(spec.note)
@@ -476,6 +502,14 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         # Dense chord/unison patches need a slightly later sustain window so
         # the balance metric measures the settled spectrum, not the attack bloom.
         ctx["steady_skip_pct"] = 0.4
+        if isinstance(spec.note, (list, tuple)):
+            extra = spec.extra_setup or {}
+            ctx["chord"] = list(spec.note)
+            ctx["held_s"] = spec.dur
+            # The fundamental of a saw of one voice at the suite's velocity (_mix_of) and the take's master.
+            from ..analyzers.unison_voices import VOICE_PEAK
+            ctx["note_level"] = VOICE_PEAK * 100.0 / 127.0 * extra.get("master_volume", 0.8) * 2.0 / np.pi
+            ctx["voice_cents"] = _unison_cents(int(extra.get("osc1_uni_count", 1)), float(extra.get("osc1_uni_detune", 0.0)))
     elif group == "O29-MotionPWM":
         ctx["ignore_onset_only"] = True
         ctx["allow_periodic_spikes"] = True
@@ -862,9 +896,11 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         elif sp.group == "O23-EngineSwitch":
             rec_engine_switch(sp)
         else:
-            rec(sp.name, note=sp.note, dur=sp.dur, sync_note_on=(sp.group == "O19-Phase"))
+            rec(sp.name, note=sp.note, dur=sp.dur, sync_note_on=(sp.group in ("O12-MultiOsc", "O19-Phase")))
 
     prev_group = [None]
+    # The rates whose loop response this run has recorded (O27).
+    responded: set[int] = set()
 
     # Process recordings in group order
     seen_groups = []
@@ -907,6 +943,19 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
                 _plog(f"    Engine period → {target_period} frames")
                 active_period = _set_engine_period(adapter, target_period)
                 time.sleep(0.3)
+            if runtime_takes and sp.group == "O27-SampleRateSens" and active_sample_rate not in responded:
+                # The loop's frequency response at this rate, before O27's
+                # first take at it: the converters answer each rate a little
+                # differently, and O27 compares the loop's take with the
+                # engine's at the same rate through it (ur22_response).
+                import dataclasses
+                cal_name = f"cal_resp_{active_sample_rate}"
+                noise = dataclasses.replace(RECORDINGS["osc_noise_white"], name=cal_name, dur=RESPONSE_TAKE_S)
+                _plog(f"    {cal_name}: white noise {RESPONSE_TAKE_S:.0f} s for the loop's response")
+                osc_setup(noise)
+                with Ur22Take(f"{name_prefix}{cal_name}", active_sample_rate, WAV_DIR):
+                    rec(cal_name, note=noise.note, dur=noise.dur)
+                responded.add(active_sample_rate)
             osc_setup(sp)
             # The take starts once the engine runs at the recording's rate
             # and period; the UR22's capture takes both over (#538).
@@ -1069,6 +1118,7 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
     for recs in recording_map.values():
         all_recording_names.update(recs)
     ur22_scored = 0
+    responses: dict[int, dict | None] = {}
 
     for r in results:
         rec_name = r.get("name", "")
@@ -1081,6 +1131,7 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
 
         ur22_scores = []
         ur22_details = []
+        open_reasons = []
         for rn in recordings:
             seg = load_ur22_segment(rn, SAMPLE_RATE, calibration)
             if seg is None:
@@ -1105,7 +1156,26 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             ctx = _build_context(rn)
             # An analyzer with a limit for each path takes the loop's here.
             ctx["path"] = "ur22"
+            if "chord" in ctx:
+                # The levels of the notes without the response of the loop.
+                ctx["engine_signal"], _ = _load(rn)
+            if "mix" in ctx:
+                # What the loop makes of a lone saw, against the engine's.
+                alone = load_ur22_segment("osc_mix_1osc", SAMPLE_RATE, calibration)
+                if alone is not None:
+                    ctx["loop_saw"] = ((alone[0] * gain_l + alone[1] * gain_r) * 0.5, _load("osc_mix_1osc")[0])
             ur22_reference = _reference_of(rn, group)
+            if group == "O27-SampleRateSens":
+                # Not the loop's take at 48 kHz: that compares the
+                # converters' response at two rates (0.15 dB at 2 kHz),
+                # not the synth's. The engine's own take at
+                # this rate, and the loop's response at it.
+                ur22_reference = None
+                own, own_sr = _load(rn)
+                if len(own) > 100:
+                    ctx["ref_signal"] = own
+                    ctx["ref_sr"] = own_sr
+                ctx["loop_response"] = _loop_response(seg_sr, calibration, gain_l, gain_r, responses)
             if ur22_reference is not None:
                 ref_seg = load_ur22_segment(ur22_reference, SAMPLE_RATE, calibration)
                 if ref_seg is not None:
@@ -1113,8 +1183,16 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
                     ref_mono = ((ref_l * gain_l + ref_r * gain_r) * 0.5).astype(np.float32)
                     if len(ref_mono) > 100:
                         ctx["ref_signal"] = ref_mono
+                        ctx["ref_sr"] = SAMPLE_RATE
             # A take of its own runs at the recording's rate (O27, #538).
             m = analyze_osc_recording(rn, signal, seg_sr, group, **ctx)
+            if group == "O27-SampleRateSens" and m.get("rate_harmonic_diff_db", 0.0) is None and not m.get("rate_error"):
+                # Not compared: no score, so that nothing reads it as passed
+                # (Gate D counts it as not held, with this reason).
+                open_reasons.append(m["detail"])
+                continue
+            if group == "O9-WaveChar":
+                r["ur22_wave"] = {k: m[k] for k in WAVE_FEATURES if k in m}
             ur22_scores.append(m["score"])
             ur22_details.append(m["detail"])
 
@@ -1122,11 +1200,52 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             r["ur22_score"] = ur22_scores[0] if len(ur22_scores) == 1 else round(float(np.min(ur22_scores)), 1)
             r["ur22_detail"] = ur22_details[0] if len(ur22_details) == 1 else f"avg={np.mean(ur22_scores):.1f}"
             ur22_scored += 1
+        elif open_reasons:
+            r["ur22_score"] = None
+            r["ur22_detail"] = open_reasons[0]
+            ur22_scored += 1
         else:
             r["ur22_score"] = None
             r["ur22_detail"] = "no UR22 segments"
 
     print(f"  UR22 scoring: {ur22_scored}/{len(results)} OSC tests with analog data")
+    for rate, resp in sorted(responses.items()):
+        from ..core.ur22_response import summary
+        print(f"  UR22 response {summary(resp) if resp else f'{rate} Hz: not measured'}")
+    calibration["ur22_response"] = {str(k): v for k, v in responses.items() if v}
+
+
+# Seconds of white noise for the loop's response at a rate: 3 s give 34
+# Welch segments (0.17 s, half over each other) at every rate.
+RESPONSE_TAKE_S = 3.0
+
+
+def _loop_response(rate: int, calibration: dict, gain_l: float, gain_r: float,
+                   cache: dict) -> dict | None:
+    """The loop's response at `rate` from this run's `cal_resp_<rate>`, for the mono mix the analysis uses.
+
+    None when the run recorded none (no UR22 take, or the suite ran
+    without O27's rates): the comparison is then OFFEN (UR22), not judged.
+    """
+    if rate in cache:
+        return cache[rate]
+    from ..core.capture import load_ur22_segment
+    from ..core.ur22_response import measure
+    name = f"cal_resp_{rate}"
+    cache[rate] = None
+    seg = load_ur22_segment(name, SAMPLE_RATE, calibration)
+    sent, sent_sr = _load(name)
+    if seg is None or len(sent) < 100 or sent_sr != rate:
+        return None
+    left, right, seg_sr = seg
+    if seg_sr != rate:
+        return None
+    received = (left * gain_l + right * gain_r) * 0.5
+    try:
+        cache[rate] = measure(sent, received, rate)
+    except ValueError as e:
+        _plog(f"  UR22 response at {rate} Hz: {e}")
+    return cache[rate]
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1162,11 +1281,20 @@ def _add_ui_scores(results: list[dict], calibration: dict,
         ctx = _build_context(rec_name)
         ui_reference = _reference_of(rec_name, group)
         if ui_reference is not None:
-            ref_mono, _ = _load(f"ui_{ui_reference}")
+            # The take of this path or none: what _build_context put there is
+            # the internal path's.
+            ctx.pop("ref_signal", None)
+            ctx.pop("ref_sr", None)
+            ref_mono, ref_rate = _load(f"ui_{ui_reference}")
             if len(ref_mono) > 100:
                 ctx["ref_signal"] = ref_mono
-        m = analyze_osc_recording(rec_name, mono, SAMPLE_RATE, group, **ctx)
+                ctx["ref_sr"] = ref_rate
+        # At the rate it was recorded at: O27's takes run at 44.1 and 96 kHz
+        # too, and were taken for 48 kHz here before.
+        m = analyze_osc_recording(rec_name, mono, _read_capture_sr(f"ui_{rec_name}"), group, **ctx)
 
+        if group == "O9-WaveChar":
+            r["ui_wave"] = {k: m[k] for k in WAVE_FEATURES if k in m}
         r["ui_score"] = m["score"]
         r["ui_detail"] = m["detail"]
         ui_scored += 1
@@ -1177,6 +1305,49 @@ def _add_ui_scores(results: list[dict], calibration: dict,
 # ══════════════════════════════════════════════════════════════
 # AGGREGATE ATOMIC → GROUP-LEVEL RESULTS
 # ══════════════════════════════════════════════════════════════
+
+# What two waves are told apart by (O9): each path's takes against that path's.
+WAVE_FEATURES = ("centroid_hz", "flatness", "odd_even_db", "h2_h1_db", "h3_h1_db", "char_score")
+
+
+def _wave_distance(a: dict, b: dict) -> float:
+    """How far two waves lie from each other by the feature they differ most in; from 1.0 on they are two waves."""
+    log_cent = abs(np.log2(max(a.get("centroid_hz", 1.0), 1.0) / max(b.get("centroid_hz", 1.0), 1.0)))
+    log_flat = abs(np.log10(max(a.get("flatness", 1e-12), 1e-12) / max(b.get("flatness", 1e-12), 1e-12)))
+    odd_even = abs(float(a.get("odd_even_db", 0.0)) - float(b.get("odd_even_db", 0.0))) / 20.0
+    h2_h1 = abs(float(a.get("h2_h1_db", 0.0)) - float(b.get("h2_h1_db", 0.0))) / 12.0
+    h3_h1 = abs(float(a.get("h3_h1_db", 0.0)) - float(b.get("h3_h1_db", 0.0))) / 10.0
+    return float(max(log_cent / 0.35, log_flat / 0.25, odd_even, h2_h1, h3_h1))
+
+
+def _distinct_score(d: float) -> int:
+    return 9 if d >= 1.0 else 8 if d >= 0.7 else 5
+
+
+def _judge_waves_by_distance(atomics: list[dict], path: str) -> None:
+    """A wave without a series of its own (phase distortion) is judged over `path` ("ur22", "ui") as it is in the
+    engine's capture, by how far it lies from the nearest other wave of the same path; and it has to be the wave of
+    its own capture: nearer to it than to any other's, and by less than what makes two waves. Far from the others
+    is a hum too."""
+    taken = [(r, r[f"{path}_wave"]) for r in atomics if r.get(f"{path}_wave")]
+    for r, features in taken:
+        others = [(_wave_distance(features, other), q["name"]) for q, other in taken if q is not r]
+        if features.get("char_score", 0) is not None or not others:
+            continue
+        d, name = min(others)
+        score, detail = _distinct_score(d), f"nearest other wave {name} d={d:.2f} (9 from 1.0)"
+        if "centroid_hz" not in r:
+            score, detail = 0, "no capture of the engine to hold it against"
+        else:
+            captures = [(_wave_distance(features, q), q["name"]) for q in atomics if "centroid_hz" in q]
+            own = _wave_distance(features, r)
+            near, whose = min(captures)
+            detail += f", its own capture d={own:.2f} (under 1.0)"
+            if own >= 1.0 or near < own:
+                score, detail = min(score, 5), f"{detail}: another wave than the capture, nearest to {whose}"
+        r[f"{path}_score"] = score
+        r[f"{path}_detail"] = f"{r.get(f'{path}_detail', '')} | {detail}"
+
 
 def _aggregate_to_groups(atomic_results: list[dict], aggregates: dict) -> list[dict]:
     """Aggregate per-recording atomic results into group-level results.
@@ -1217,6 +1388,9 @@ def _aggregate_to_groups(atomic_results: list[dict], aggregates: dict) -> list[d
             })
             continue
 
+        if group_name == "O9-WaveChar":
+            for path in ("ur22", "ui"):
+                _judge_waves_by_distance(scoring_atomics, path)
         int_scores = [r["objective_score"] for r in scoring_atomics if "objective_score" in r]
         ur22_scores = [r["ur22_score"] for r in scoring_atomics if r.get("ur22_score") is not None]
         ui_scores = [r["ui_score"] for r in scoring_atomics if r.get("ui_score") is not None]
@@ -1226,12 +1400,7 @@ def _aggregate_to_groups(atomic_results: list[dict], aggregates: dict) -> list[d
             nearest = {r["name"]: float("inf") for r in scoring_atomics}
             for i, a in enumerate(scoring_atomics):
                 for b in scoring_atomics[i + 1:]:
-                    log_cent = abs(np.log2(max(a.get("centroid_hz", 1.0), 1.0) / max(b.get("centroid_hz", 1.0), 1.0)))
-                    log_flat = abs(np.log10(max(a.get("flatness", 1e-12), 1e-12) / max(b.get("flatness", 1e-12), 1e-12)))
-                    odd_even = abs(float(a.get("odd_even_db", 0.0)) - float(b.get("odd_even_db", 0.0))) / 20.0
-                    h2_h1 = abs(float(a.get("h2_h1_db", 0.0)) - float(b.get("h2_h1_db", 0.0))) / 12.0
-                    h3_h1 = abs(float(a.get("h3_h1_db", 0.0)) - float(b.get("h3_h1_db", 0.0))) / 10.0
-                    pair_score = max(log_cent / 0.35, log_flat / 0.25, odd_even, h2_h1, h3_h1)
+                    pair_score = _wave_distance(a, b)
                     nearest[a["name"]] = min(nearest[a["name"]], float(pair_score))
                     nearest[b["name"]] = min(nearest[b["name"]], float(pair_score))
                     if pair_score < closest_score:
@@ -1240,21 +1409,18 @@ def _aggregate_to_groups(atomic_results: list[dict], aggregates: dict) -> list[d
 
             from ..core.reading import TARGET
 
-            def distinct_score(d: float) -> int:
-                return 9 if d >= 1.0 else 8 if d >= 0.7 else 5
-
             # A wave without a series of its own (phase distortion) is judged
             # by how far it lies from the nearest other wave.
             for r in scoring_atomics:
                 if r.get("char_score", 0) is None:
                     d = nearest[r["name"]]
-                    r["objective_score"] = distinct_score(d)
+                    r["objective_score"] = _distinct_score(d)
                     r["internal_score"] = r["objective_score"]
                     r["passed"] = r["objective_score"] >= TARGET
                     r["detail"] = f"{r.get('detail', '')} | nearest other wave d={d:.2f} (9 from 1.0)"
             int_scores = [r["objective_score"] for r in scoring_atomics if "objective_score" in r]
             # The group: its waves apart from one another, and each as its series has it.
-            group_score = min(distinct_score(closest_score), round(float(np.min(int_scores)), 1))
+            group_score = min(_distinct_score(closest_score), round(float(np.min(int_scores)), 1))
         else:
             # The group is as good as its worst take. Not rounded to a whole
             # number: 8.6 is no 9.
@@ -1463,9 +1629,11 @@ def run_oscillator_suite(adapter: TransportAdapter, calibration: dict,
 
     # ── Phase 2b: UR22 ──
     try:
+        from ..core.path_scoring import fail_silent_copies
         from ..core.ur22 import get_ur22_start_time
         if get_ur22_start_time() is not None:
             _add_ur22_scores(results, calibration)
+            fail_silent_copies(results, {}, calibration)  # every result here is one recording
     except Exception as e:
         import traceback
         print(f"  UR22 scoring: {e}")
@@ -1512,3 +1680,15 @@ def run_oscillator_suite(adapter: TransportAdapter, calibration: dict,
         pass
 
     return results
+
+
+def _cross_mod_of(spec) -> dict:
+    """What a take of O11 plays: the pitch of the oscillator heard and of oscillator 1, the mode and its amount."""
+    extra = spec.extra_setup or {}
+    heard = next(n for n in (2, 3) if extra.get(f"osc{n}_level"))
+    note = _note_to_freq(spec.note)
+    return {"modulator_hz": note,
+            "carrier_hz": note * 2.0 ** (extra.get(f"osc{heard}_octave", 0) + extra.get(f"osc{heard}_detune", 0.0) / 1200.0),
+            "xmod_mode": int(extra.get(f"osc{heard}_xmod_mode", 0)), "xmod_amount": float(extra.get(f"osc{heard}_xmod_amount", 0.0)),
+            # Every take of the suite strikes 100 of 127 (rec) at a master of 0.8 (_apply_setup).
+            "voice_gain": 100.0 / 127.0 * extra.get("master_volume", 0.8)}
