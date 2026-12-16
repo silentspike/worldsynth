@@ -457,6 +457,7 @@ class TransportAdapter:
     def _through_controls(self, layer: int, wants: list[Want]) -> None:
         """Selects first (they decide which controls exist), then the switches (a time gives way to a note value with
         SYNC on), then the rest; points and cells one by one."""
+        wants = self._before_it_is_hidden(layer, wants)
         # A list that a switch brings comes after it. What a list brings is written as "its test id=the text".
         brought = [want for want in wants if want.control.kind == "select" and "=" not in want.control.spec.get("with", "=")]
         selects = [want for want in wants if want.control.kind == "select" and want not in brought]
@@ -475,6 +476,33 @@ class TransportAdapter:
         self._by_view(layer, brought)
         self._by_view(layer, [want for want in wants if want.control.kind == "knob"])
         self._by_view(layer, [want for want in wants if want.control.kind in ("point", "step")])
+
+    def _before_it_is_hidden(self, layer: int, wants: list[Want]) -> list[Want]:
+        """What an engine leaves out of the window (the warps, for Phase Distortion) keeps its value there. A player
+        sets it first and chooses the engine after it, from an engine that shows it. What is left to set."""
+        for number, entry in (self.fixture.get("ui_hidden_by_engine") or {}).items():
+            if not any(want.number in entry["hides"] for want in wants):
+                continue
+            held = self._read_layer(layer)
+            # One that stands at its value already is none to set (_try_together says so).
+            first = [want for want in wants if want.number in entry["hides"]
+                     and not self._near(held, want, float(want.value), READ_BACK_REL * max(1.0, abs(float(want.value))))]
+            now = held.get(number, 0.0)
+            chosen = next((want for want in wants if want.number == number), None)
+            if not first or round(now if chosen is None else float(chosen.value)) not in entry["engines"]:
+                continue
+            if round(now) in entry["engines"]:
+                select = self.fixture["ui_selects"][number]
+                rejected = self._batch([{"action": "select", "testid": select["testid"], "value": select["values"][0]}])
+                now_shown = self._read_until(layer, lambda holds, number=number, entry=entry: round(holds.get(number, 0.0)) not in entry["engines"])
+                if rejected or round(now_shown.get(number, 0.0)) in entry["engines"]:
+                    self.ledger.fail(f"select {select['testid']}", f"{select['testid']} did not bring {select['values'][0]} {rejected or ''}".rstrip())
+                    continue
+                if chosen is None:
+                    wants = [*wants, Want(layer * LAYER_STRIDE + number, number, now, self._control_of(number, now))]
+            self._through_controls(layer, first)
+            wants = [want for want in wants if want not in first]
+        return wants
 
     def _bring_back(self, layer: int, wants: list[Want], before: dict) -> None:
         """A choice may bring values of its own, those it names (`moves`; `_try` fails one that brings others). What

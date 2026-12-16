@@ -156,6 +156,7 @@ class Desk:
         # One test id may stand behind two tabs, each time for a parameter of its own: then it is a list.
         here = self.controls.get(testid) or []
         return next((control for control in (here if isinstance(here, list) else [here]) if control.get("tab", self.tab) == self.tab
+                     and control.get("shown", lambda _engine: True)(self.read(self.layer))
                      and all(self.read(self.layer).get(number) == value for number, value in control.get("needs", {}).items())), None)
 
     def _holds(self, control: dict) -> float:

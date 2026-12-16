@@ -13,7 +13,7 @@ from audio_ears.core.transport import REPEATS, TransportAdapter, run_until_valid
 from audio_ears.core.ui_ledger import UiLedger
 from audio_ears.tests.ui_desk import Desk
 
-CUTOFF, RESO, OSC, SPAN, BYPASS, EQ, CELL, SUB = 31, 32, 10, 195, 28, 88, 300, 34
+CUTOFF, RESO, OSC, SPAN, BYPASS, EQ, CELL, SUB, WARP = 31, 32, 10, 195, 28, 88, 300, 34, 140
 
 FIXTURE = {
     "filter_cutoff": CUTOFF, "filter_resonance": RESO, "osc1_engine": OSC, "sub_level": SUB,
@@ -255,6 +255,47 @@ def test_a_waveform_after_another_engine_goes_by_the_subtractive_engine():
     chosen = [(command["testid"], command["value"]) for batch in desk.batches for command in batch]
     assert chosen[0] == ("select-engine", "Subtractive") and chosen[-1] == ("select-wave", "Saw")
     assert adapter.ledger.errors == [] and desk.engine[OSC] == 1.0
+
+
+def warps(values):
+    """The window leaves the warp out for the engine 7, and the engine keeps its value."""
+    page = controls()
+    page["select-warp"] = {"param": WARP, "kind": "select", "values": ["Off", "Bend", "PWM"], "shown": lambda engine: round(engine[OSC]) != 7}
+    adapter, desk = rig(page, values={WARP: 0.0, **values})
+    adapter.fixture = {**FIXTURE, "ui_selects": {**FIXTURE["ui_selects"], WARP: {"testid": "select-warp", "values": ["Off", "Bend", "PWM"]}},
+                       "ui_hidden_by_engine": {OSC: {"engines": [7], "hides": [WARP]}}}
+    return adapter, desk
+
+
+def chosen(desk):
+    return [(command["testid"], command["value"]) for batch in desk.batches for command in batch]
+
+
+def test_what_an_engine_hides_is_set_before_it_is_chosen():
+    adapter, desk = warps({OSC: 0.0})
+    adapter.set_param("osc1_engine", 7)
+    adapter.set_param(WARP, 2)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and desk.engine[OSC] == 7.0 and desk.engine[WARP] == 2.0
+    assert chosen(desk) == [("select-warp", "PWM"), ("select-engine", "Wavetable")]
+
+
+def test_what_the_engine_hides_already_is_set_by_another_and_the_engine_chosen_again():
+    for also_asked in (False, True):
+        adapter, desk = warps({OSC: 7.0})
+        if also_asked:
+            adapter.set_param("osc1_engine", 7)
+        adapter.set_param(WARP, 2)
+        adapter.flush_ui()
+        assert adapter.ledger.errors == [] and desk.engine[OSC] == 7.0 and desk.engine[WARP] == 2.0
+        assert chosen(desk)[0] == ("select-engine", "Subtractive") and chosen(desk)[-1] == ("select-engine", "Wavetable")
+
+
+def test_a_hidden_value_that_stands_already_turns_no_engine():
+    adapter, desk = warps({OSC: 7.0})
+    adapter.set_param(WARP, 0)
+    adapter.flush_ui()
+    assert chosen(desk) == []
 
 
 def test_a_parameter_of_another_layer_is_set_on_its_tab():
