@@ -23,7 +23,7 @@ pub const LiveRecorder = struct {
     /// `mono` goes into `ring` at `at`, which goes on and round; true when it
     /// came round.
     pub fn take(self: *LiveRecorder, ring: []f32, at: *u32, sample_rate: f32, left: []const f32, right: []const f32) bool {
-        const pause: u32 = @intFromFloat(std.math.clamp(PAUSE_S * sample_rate, 1.0, ROOM));
+        const pause = pause_of(sample_rate);
         var round = false;
         for (left, right) |l, r| {
             const mono = 0.5 * (l + r);
@@ -43,6 +43,17 @@ pub const LiveRecorder = struct {
             round = push(ring, at, mono) or round;
         }
         return round;
+    }
+
+    /// `frames` of silence that nobody worked out: as `take` of zeros.
+    pub fn rest(self: *LiveRecorder, frames: usize, sample_rate: f32) void {
+        const pause = pause_of(sample_rate);
+        if (self.count < pause) @memset(self.waiting[self.count..@min(self.count + frames, pause)], 0.0);
+        self.count +|= @intCast(frames);
+    }
+
+    fn pause_of(sample_rate: f32) u32 {
+        return @intFromFloat(std.math.clamp(PAUSE_S * sample_rate, 1.0, ROOM));
     }
 
     fn push(ring: []f32, at: *u32, x: f32) bool {
@@ -82,6 +93,27 @@ test "live recorder: a soft tone goes in sample for sample, a pause does not" {
         for (ring[at..][0..4000]) |x| try std.testing.expectEqual(@as(f32, 0.5), x);
     }
     try std.testing.expectEqual(@as(f32, 0.0), ring[12_000]);
+}
+
+test "live recorder: a rest is the silence it stands for, however long" {
+    const silence = [_]f32{0.0} ** 8_000;
+    const sound = [_]f32{ 0.3, -0.2, 0.1 };
+    // Within a pause (3000 samples at 48 kHz), over its end, and after it.
+    for ([_]usize{ 0, 90, 2_990, 3_000, 7_900 }) |before| for ([_]usize{ 1, 10, 100 }) |frames| {
+        var rings = [_][8_000]f32{.{0.5} ** 8_000} ** 2;
+        var at = [_]u32{0} ** 2;
+        for (&rings, &at, 0..) |*ring, *a, k| {
+            var recorder = LiveRecorder{};
+            // Bits of an old sound must not come up in the rest.
+            @memset(&recorder.waiting, 0.7);
+            _ = recorder.take(ring, a, 48_000.0, &sound, &sound);
+            _ = recorder.take(ring, a, 48_000.0, silence[0..before], silence[0..before]);
+            if (k == 0) _ = recorder.take(ring, a, 48_000.0, silence[0..frames], silence[0..frames]) else recorder.rest(frames, 48_000.0);
+            _ = recorder.take(ring, a, 48_000.0, &sound, &sound);
+        }
+        try std.testing.expectEqual(at[0], at[1]);
+        try std.testing.expectEqualSlices(f32, &rings[0], &rings[1]);
+    };
 }
 
 test "live recorder: it goes round its ring and takes nothing that is infinite or no number" {

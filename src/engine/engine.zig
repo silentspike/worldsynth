@@ -7023,6 +7023,10 @@ pub const Engine = struct {
                 // No voice: the grain cloud gets an empty picture (#540).
                 if (self.grain_scope.wanted()) self.grain_scope.capture(null);
                 self.process_idle(output_buses, frames, running);
+                // The silence counts as the live source's pause too.
+                for (&self.parts, 0..) |*part, p| {
+                    if (runs(running, p) and snaps[p].values[@intFromEnum(param.ParamID.live_source_capture_enable)] > 0.5) part.live_recorder.rest(frames, self.sample_rate);
+                }
                 return frames;
             }
         }
