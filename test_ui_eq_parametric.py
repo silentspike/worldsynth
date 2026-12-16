@@ -34,7 +34,7 @@ import unittest
 import numpy as np
 
 from audio_ears.core.capture import record_and_load
-from audio_ears.core.ws import engine_param_values, ws_connect, ws_send_text
+from audio_ears.core.ws import engine_param_values, start_drain, ws_connect, ws_send_text
 from ui_bundle import node
 from ui_test import UITestClient
 
@@ -97,6 +97,7 @@ class ParametricEq(unittest.TestCase):
     def setUpClass(cls):
         cls.client = UITestClient()
         cls.sock = ws_connect()
+        start_drain(cls.sock)
 
     @classmethod
     def tearDownClass(cls):
