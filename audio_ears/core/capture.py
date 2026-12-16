@@ -41,7 +41,10 @@ from . import site
 APPLIANCE_HOST = site.APPLIANCE_HOST
 # The recordings of the engine measured (its instance's directory, see site.ears_dir).
 APPLIANCE_EARS_DIR = site.ears_dir()
-SSH_BASE_CMD = ["ssh", "-F", "/dev/null", APPLIANCE_HOST]
+# With the ssh settings of whoever measures: the key for the appliance may
+# be named there alone. Nobody sits there to type a password.
+SSH_OPTIONS = ("-o", "BatchMode=yes")
+SSH_BASE_CMD = ["ssh", *SSH_OPTIONS, APPLIANCE_HOST]
 # One ready check is a fresh SSH connection plus a Python start on the
 # appliance. On a slow link the handshake alone takes several seconds.
 READY_CHECK_TIMEOUT_S = 12.0
@@ -69,7 +72,9 @@ def _capture_state(run_id: str) -> str:
     show a new directory entry late). From elsewhere one SSH connection runs
     a shell test; it asked a script at /srv/ears/remote_analyze.py before,
     which is not deployed there, so every check failed, every recording
-    waited out its deadline and was copied as it was (#538).
+    waited out its deadline and was copied as it was (#538). Raises
+    CaptureError when the appliance was not asked: that was "pending" too,
+    and the engine was blamed for a recording it had finished.
     """
     if _is_local_appliance():
         ears = Path(APPLIANCE_EARS_DIR)
@@ -90,29 +95,41 @@ def _capture_state(run_id: str) -> str:
         r = subprocess.run([*SSH_BASE_CMD, script], capture_output=True, text=True,
                            timeout=READY_CHECK_TIMEOUT_S)
     except subprocess.TimeoutExpired:
-        return "pending"
+        raise CaptureError(f"the appliance did not answer within {READY_CHECK_TIMEOUT_S:.0f} s") from None
     state = r.stdout.strip()
-    return state if r.returncode == 0 and state in ("ready", "failed", "pending") else "pending"
+    if r.returncode != 0 or state not in ("ready", "failed", "pending"):
+        raise CaptureError(f"the appliance was not reached: {(r.stderr or state).strip()[-200:] or f'exit {r.returncode}'}")
+    return state
 
 
-def _copy_from_appliance(run_id: str, local_raw_path: Path, attempts: int = 3) -> None:
-    """Copy `{run_id}.raw` from the appliance; raises CaptureError with what
-    scp said if it does not arrive whole. A failed copy was passed over
-    before, and a suite went on with an empty file (#538)."""
+def copy_from_appliance(remote: str, local: Path, attempts: int = 3) -> None:
+    """Copy one file of the appliance. Raises FileNotFoundError when it is not there, CaptureError with what scp said
+    when it did not arrive."""
     import subprocess
-    remote_raw = f"{APPLIANCE_HOST}:{APPLIANCE_EARS_DIR}/{run_id}.raw"
     last = ""
     for attempt in range(attempts):
         try:
-            r = subprocess.run(["scp", "-q", "-F", "/dev/null", remote_raw, str(local_raw_path)],
+            r = subprocess.run(["scp", "-q", *SSH_OPTIONS, f"{APPLIANCE_HOST}:{remote}", str(local)],
                                timeout=30, capture_output=True, text=True)
-            if r.returncode == 0 and local_raw_path.exists() and local_raw_path.stat().st_size > 0:
+            if r.returncode == 0 and local.exists() and local.stat().st_size > 0:
                 return
             last = (r.stderr or "").strip()[-200:] or f"exit {r.returncode}"
+            if f"{Path(remote).name}: No such file" in last:  # of this file, not of a key ssh looked for
+                raise FileNotFoundError(remote)
         except subprocess.TimeoutExpired:
             last = "timed out after 30 s"
         time.sleep(1.0 + attempt)
-    raise CaptureError(f"{run_id}: copying from the appliance failed {attempts} times: {last}")
+    raise CaptureError(f"{Path(remote).name}: copying from the appliance failed {attempts} times: {last}")
+
+
+def _copy_from_appliance(run_id: str, local_raw_path: Path) -> None:
+    """Copy `{run_id}.raw` from the appliance; raises CaptureError if it does
+    not arrive whole. A failed copy was passed over before, and a suite went
+    on with an empty file (#538)."""
+    try:
+        copy_from_appliance(f"{APPLIANCE_EARS_DIR}/{run_id}.raw", local_raw_path)
+    except FileNotFoundError as missing:
+        raise CaptureError(f"{run_id}: marked whole, but {missing} is not on the appliance") from None
 
 
 def _resolve_ur22_session_file() -> Path | None:
@@ -196,13 +213,18 @@ def record_raw(ws_send: WsSender, name: str, duration_s: float) -> Path:
         # on the appliance a file whose size stood still was taken (#538).
         local_appliance = _is_local_appliance()
         deadline = time.time() + CAPTURE_READY_DEADLINE_S
-        state = _capture_state(run_id)
-        while state == "pending" and time.time() < deadline:
+        while True:
+            try:
+                state, unasked = _capture_state(run_id), ""
+            except CaptureError as error:  # one refused connection is no verdict: asked again until the deadline
+                state, unasked = "pending", str(error)
+            if state != "pending" or time.time() >= deadline:
+                break
             time.sleep(0.2 if local_appliance else 0.5)
-            state = _capture_state(run_id)
         if state != "ready":
-            what = ("the engine marked it failed (see 'capture: INCOMPLETE' in its log)"
-                    if state == "failed" else f"no .ready within {CAPTURE_READY_DEADLINE_S:.0f} s of its end")
+            what = ("the engine marked it failed (see 'capture: INCOMPLETE' in its log)" if state == "failed"
+                    else f"whether it is whole is not known: {unasked}" if unasked
+                    else f"no .ready within {CAPTURE_READY_DEADLINE_S:.0f} s of its end")
             raise CaptureError(f"recording {name} ({run_id}): {what}")
 
         # Store run_id→name mapping for later analysis

@@ -15,7 +15,7 @@ from datetime import datetime
 from ..core.capture import record_and_load, load_capture, SAMPLE_RATE, WAV_DIR
 from ..core import engine_status
 from ..core.transport import TransportAdapter
-from .osc_test_registry import WT_SHAPE_REFERENCES
+from .osc_test_registry import ENGINE_FM, ENGINE_WT, WT_SHAPE_REFERENCES
 from .osc_analyzers import is_clipped, is_finite
 
 
@@ -248,6 +248,12 @@ RUNTIME_SETTINGS = ("sample_rate", "buffer_size")
 # engine of O23 was switched before the note began, and the take held one
 # engine from its first sample to its last (audit 2026-11-25, K1).
 SET_DURING_THE_TAKE = ("engine_switch_to",)
+
+
+def played_engines(spec) -> set[int]:
+    """The engines an oscillator has at any time of a take, by their numbers."""
+    later = [(spec.extra_setup or {}).get(name) for name in ("osc2_engine", "osc3_engine", "engine_switch_to")]
+    return {int(engine) for engine in (spec.setup.get("osc", 1), *later) if engine is not None}
 
 # The engine's period outside O26.
 ENGINE_PERIOD = 128
@@ -609,18 +615,22 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         adapter.set_param("osc2_warp2_amount", 0.0)
         adapter.set_param("osc3_warp2_mode", 0)
         adapter.set_param("osc3_warp2_amount", 0.0)
-        adapter.set_param("wt_frame_pos", 0.0)
-        adapter.set_param("wt_table_spread", 0.0)
-        adapter.set_param("fm_ratio_1", 1.0)
-        adapter.set_param("fm_ratio_2", 1.0)
-        adapter.set_param("fm_ratio_3", 1.0)
-        adapter.set_param("fm_level_1", 0.0)
-        adapter.set_param("fm_level_2", 0.0)
-        adapter.set_param("fm_level_3", 0.0)
-        adapter.set_param("fm_feedback", 0.0)
-        for row in range(3):
-            for col in range(3):
-                adapter.set_param(f"fm_matrix_{row}{col}", 0.0)
+        # What only one engine reads, and the window shows for that engine alone, is set where it plays. Elsewhere the reset has put it at its default.
+        plays = played_engines(spec)
+        if ENGINE_WT in plays:
+            adapter.set_param("wt_frame_pos", 0.0)
+            adapter.set_param("wt_table_spread", 0.0)
+        if ENGINE_FM in plays:
+            adapter.set_param("fm_ratio_1", 1.0)
+            adapter.set_param("fm_ratio_2", 1.0)
+            adapter.set_param("fm_ratio_3", 1.0)
+            adapter.set_param("fm_level_1", 0.0)
+            adapter.set_param("fm_level_2", 0.0)
+            adapter.set_param("fm_level_3", 0.0)
+            adapter.set_param("fm_feedback", 0.0)
+            for row in range(3):
+                for col in range(3):
+                    adapter.set_param(f"fm_matrix_{row}{col}", 0.0)
         # Sub must default to OFF. Otherwise stale sub settings leak into
         # core oscillator tests and dominate pitch/THD at subharmonic ratios.
         adapter.set_param("sub_level", 0.0)
@@ -1045,6 +1055,8 @@ def _analyze_all(captures: list[dict], calibration: dict,
             continue
 
         ctx = _build_context(rec_name)
+        if "held_hz" in ctx:
+            ctx["held_sides"], _ = _load(rec_name, stereo=True)
 
         # Health check (needs mono)
         health_signal = mono[:, 0] if mono.ndim == 2 else mono
@@ -1159,6 +1171,14 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             if "chord" in ctx:
                 # The levels of the notes without the response of the loop.
                 ctx["engine_signal"], _ = _load(rn)
+            if "held_hz" in ctx:
+                ctx["held_sides"] = np.stack([left * gain_l, right * gain_r], axis=1).astype(np.float32)
+            if "held_stairs" in ctx:
+                # No converter keeps the edges of the stairs: the copy is held to the capture of the same take.
+                ctx["held_capture"], own_sr = _load(rn, stereo=True)
+                if len(ctx["held_capture"]) <= 100 or own_sr != seg_sr:
+                    open_reasons.append("not measured: no capture of the engine to hold the copy to")
+                    continue
             if "mix" in ctx:
                 # What the loop makes of a lone saw, against the engine's.
                 alone = load_ur22_segment("osc_mix_1osc", SAMPLE_RATE, calibration)
@@ -1289,6 +1309,8 @@ def _add_ui_scores(results: list[dict], calibration: dict,
             if len(ref_mono) > 100:
                 ctx["ref_signal"] = ref_mono
                 ctx["ref_sr"] = ref_rate
+        if "held_hz" in ctx:
+            ctx["held_sides"], _ = _load(f"ui_{rec_name}", stereo=True)
         # At the rate it was recorded at: O27's takes run at 44.1 and 96 kHz
         # too, and were taken for 48 kHz here before.
         m = analyze_osc_recording(rec_name, mono, _read_capture_sr(f"ui_{rec_name}"), group, **ctx)

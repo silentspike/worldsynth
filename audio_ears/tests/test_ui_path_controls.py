@@ -13,7 +13,7 @@ from audio_ears.core.transport import REPEATS, TransportAdapter, run_until_valid
 from audio_ears.core.ui_ledger import UiLedger
 from audio_ears.tests.ui_desk import Desk
 
-CUTOFF, RESO, OSC, SPAN, BYPASS, EQ, CELL, SUB = 31, 32, 10, 195, 28, 88, 300, 34
+CUTOFF, RESO, OSC, SPAN, BYPASS, EQ, CELL, SUB, WARP = 31, 32, 10, 195, 28, 88, 300, 34, 140
 
 FIXTURE = {
     "filter_cutoff": CUTOFF, "filter_resonance": RESO, "osc1_engine": OSC, "sub_level": SUB,
@@ -257,6 +257,143 @@ def test_a_waveform_after_another_engine_goes_by_the_subtractive_engine():
     assert adapter.ledger.errors == [] and desk.engine[OSC] == 1.0
 
 
+def warps(values):
+    """The window leaves the warp out for the engine 7, and the engine keeps its value."""
+    page = controls()
+    page["select-warp"] = {"param": WARP, "kind": "select", "values": ["Off", "Bend", "PWM"], "shown": lambda engine: round(engine[OSC]) != 7}
+    adapter, desk = rig(page, values={WARP: 0.0, **values})
+    adapter.fixture = {**FIXTURE, "ui_selects": {**FIXTURE["ui_selects"], WARP: {"testid": "select-warp", "values": ["Off", "Bend", "PWM"]}},
+                       "ui_hidden_by_engine": {OSC: {"engines": [7], "hides": [WARP]}}}
+    return adapter, desk
+
+
+def chosen(desk):
+    return [(command["testid"], command["value"]) for batch in desk.batches for command in batch]
+
+
+def test_what_an_engine_hides_is_set_before_it_is_chosen():
+    adapter, desk = warps({OSC: 0.0})
+    adapter.set_param("osc1_engine", 7)
+    adapter.set_param(WARP, 2)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and desk.engine[OSC] == 7.0 and desk.engine[WARP] == 2.0
+    assert chosen(desk) == [("select-warp", "PWM"), ("select-engine", "Wavetable")]
+
+
+def test_what_the_engine_hides_already_is_set_by_another_and_the_engine_chosen_again():
+    for also_asked in (False, True):
+        adapter, desk = warps({OSC: 7.0})
+        if also_asked:
+            adapter.set_param("osc1_engine", 7)
+        adapter.set_param(WARP, 2)
+        adapter.flush_ui()
+        assert adapter.ledger.errors == [] and desk.engine[OSC] == 7.0 and desk.engine[WARP] == 2.0
+        assert chosen(desk)[0] == ("select-engine", "Subtractive") and chosen(desk)[-1] == ("select-engine", "Wavetable")
+
+
+def test_a_control_that_no_engine_shows_is_still_an_error():
+    for engine in (0.0, 7.0):
+        adapter, desk = warps({OSC: engine})
+        del desk.controls["select-warp"]
+        adapter.set_param("osc1_engine", 7)
+        adapter.set_param(WARP, 2)
+        adapter.flush_ui()
+        assert len(adapter.ledger.errors) == 1 and "select-warp is not in the page" in adapter.ledger.errors[0]
+        assert desk.engine[WARP] == 0.0 and desk.engine[OSC] == 7.0
+
+
+def test_a_hidden_value_that_stands_already_turns_no_engine():
+    adapter, desk = warps({OSC: 7.0})
+    adapter.set_param(WARP, 0)
+    adapter.flush_ui()
+    assert chosen(desk) == [] and adapter.ledger.errors == []
+    assert any("left out by the choice of select-engine" in line for line in adapter.ledger.lines())
+
+
+def test_a_value_that_stands_is_proved_before_its_control_is_hidden():
+    adapter, desk = warps({OSC: 0.0})
+    adapter.set_param("osc1_engine", 7)
+    adapter.set_param(WARP, 0)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and desk.engine[OSC] == 7.0 and desk.engine[WARP] == 0.0
+    assert [testid for testid, _value in chosen(desk)] == ["select-warp", "select-warp", "select-engine"]
+
+
+def test_what_the_choice_on_the_way_moves_beside_the_engine_is_a_failure_and_comes_back():
+    adapter, desk = warps({OSC: 7.0, RESO: 0.0})
+    adapter.set_param("filter_resonance", 0.2)
+    adapter.flush_ui()
+    work = desk._from_ui
+
+    def leaks(control, value, *rest, **more):
+        result = work(control, value, *rest, **more)
+        if control.get("param") == OSC and desk.engine[OSC] == 0.0:
+            desk.engine[RESO] = 0.9
+        return result
+
+    desk._from_ui = leaks
+    adapter.set_param(WARP, 2)
+    adapter.flush_ui()
+    assert len(adapter.ledger.errors) == 1 and "moved from 0.2 to 0.9 by select-engine" in adapter.ledger.errors[0]
+    assert desk.engine[RESO] == 0.2 and desk.engine[WARP] == 2.0 and desk.engine[OSC] == 7.0
+
+
+LEVEL = 178
+
+
+def operators(values, shown_for=6):
+    """The window shows the level of an operator for one engine, FM."""
+    page = controls()
+    page["knob-level"] = {"param": LEVEL, "kind": "knob", "min": 0.0, "max": 1.0, "step": 0.01, "shown": lambda engine: round(engine[OSC]) == shown_for}
+    adapter, desk = rig(page, values={LEVEL: 1.0, **values})
+    adapter.fixture = {**FIXTURE, "ui_hidden_by_engine": {OSC: {"engines": [], "hides": []}},
+                       "ui_window": {LEVEL: {"testid": "knob-level", "kind": "knob", "with": "select-engine=FM"}}}
+    return adapter, desk
+
+
+@pytest.mark.parametrize("held, asked, last", [(1.0, None, ("select-wave", "Saw")), (1.0, 0, ("select-wave", "Sine")), (1.0, 7, ("select-engine", "Wavetable")),
+                                               (7.0, None, ("select-engine", "Wavetable"))])
+def test_what_one_engine_shows_is_set_with_it_and_the_engine_asked_for_chosen_again(held, asked, last):
+    adapter, desk = operators({OSC: held})
+    if asked is not None:
+        adapter.set_param("osc1_engine", asked)
+    adapter.set_param(LEVEL, 0.25)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == []
+    assert desk.engine[LEVEL] == 0.25 and desk.engine[OSC] == (held if asked is None else asked)
+    assert chosen(desk)[-1] == last and ("select-engine", "FM") in chosen(desk)
+
+
+def test_what_one_engine_shows_turns_no_engine_where_it_stands_already_or_plays():
+    adapter, desk = operators({OSC: 1.0})
+    adapter.set_param(LEVEL, 1.0)
+    adapter.flush_ui()
+    assert chosen(desk) == [] and adapter.ledger.errors == []
+    adapter, desk = operators({OSC: 1.0})
+    adapter.set_param("osc1_engine", 6)
+    adapter.set_param(LEVEL, 0.25)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and desk.engine[LEVEL] == 0.25 and desk.engine[OSC] == 6.0
+    assert [testid for testid, _value in chosen(desk)].count("select-engine") == 1
+
+
+def test_what_no_engine_shows_is_still_an_error_and_the_engine_comes_back():
+    adapter, desk = operators({OSC: 1.0}, shown_for=None)
+    adapter.set_param(LEVEL, 0.25)
+    adapter.flush_ui()
+    assert len(adapter.ledger.errors) == 1 and "knob-level is not in the page" in adapter.ledger.errors[0]
+    assert desk.engine[LEVEL] == 1.0 and desk.engine[OSC] == 1.0
+
+
+def test_the_oscillator_suite_sets_the_operators_where_fm_plays_and_nowhere_else():
+    from audio_ears.suites.osc_test_registry import RECORDINGS
+    from audio_ears.suites.oscillators import played_engines
+    fm = {name for name, spec in RECORDINGS.items() if 6 in played_engines(spec)}
+    assert {"osc_engswitch_wt_fm", "osc_engswitch_fm_va"} <= fm
+    assert all(name.startswith(("osc_fm_", "osc_engswitch_")) for name in fm), fm
+    assert 7 in played_engines(RECORDINGS["osc_engswitch_va_wt"])
+
+
 def test_a_parameter_of_another_layer_is_set_on_its_tab():
     adapter, desk = rig(values={1000 + CUTOFF: 1000.0})
     adapter.set_param(1000 + CUTOFF, 440.0)
@@ -401,6 +538,25 @@ def test_a_move_in_a_take_goes_by_its_control_step_by_step():
     assert all(command.get("instant") for command in desk.seen if command["action"] == "set_knob")
     adapter.finish_ui()
     assert adapter.ledger.errors == [] and adapter.ledger.counts() == (1, 0) and raw_sets(desk) == []
+
+
+@pytest.mark.parametrize("through_the_window", [True, False])
+def test_two_values_in_a_row_are_two_to_the_engine_on_either_path(through_the_window, monkeypatch):
+    """A volume thrown up and back while a limiter is recorded: the window got both in one moment, and the limiter
+    was never down."""
+    adapter, desk = rig()
+    adapter.internal_mode = not through_the_window
+    record(adapter, 60.0, "run_1")
+    left = []
+    name = "_move" if through_the_window else "_direct"
+    go = getattr(adapter, name)
+    monkeypatch.setattr(adapter, name, lambda *args: (left.append(time.monotonic()), go(*args)))
+    began = time.monotonic()
+    adapter.set_param("filter_cutoff", 5000.0)
+    adapter.set_param("filter_cutoff", 440.0)
+    assert left[1] - left[0] >= transport.AFTER_A_VALUE_S
+    assert time.monotonic() - began < 10 * transport.AFTER_A_VALUE_S
+    assert [entry[3] for entry in desk.log if entry[1] == "set_param"] == [5000.0, 440.0]
 
 
 def test_a_move_in_a_take_by_a_wrong_control_fails_that_take():
@@ -1190,3 +1346,54 @@ def test_a_course_is_judged_also_when_its_parameter_is_set_back_before_anything_
     assert adapter.ledger.errors == [] and adapter.held("filter_cutoff") == 1000.0
     assert list(adapter.ledger.take_invalid()) == (["run_1"] if late_s else [])
     assert any("filter_cutoff (31), 1 courses" in line for line in adapter.ledger.lines())
+
+
+def on_time(_sent_s):
+    return 0.12
+
+
+def late_all_the_way(_sent_s):
+    return 0.32
+
+
+def stands_at_the_end(sent_s):
+    """The window stands still from 0.2 s before the end of the recording, for 0.4 s, and then sends what waited."""
+    return 3.2 - sent_s if 2.8 <= sent_s < 3.2 else 0.0
+
+
+def stands_before_the_turn(sent_s):
+    """The same from 0.4 s before the end on."""
+    return 3.2 - sent_s if 2.6 <= sent_s < 3.2 else 0.0
+
+
+@pytest.mark.parametrize("delay, up_steps, invalid", [(on_time, 60, []), (late_all_the_way, 60, ["run_1"]), (stands_at_the_end, 60, ["run_1"]),
+                                                      (on_time, 93, []), (stands_before_the_turn, 93, ["run_1"])])
+def test_a_sweep_that_goes_on_after_the_recording_is_judged_by_what_was_sent_in_it(monkeypatch, delay, up_steps, invalid):
+    # A recording of 3 s, the sweep up and down again from 0.3 s on, a value every 30 ms. With 60 steps up it turns in the recording, with 93 just
+    # after the end: the values of the way back are those of the way there.
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    adapter, desk = rig()
+    adapter._held.add(60)
+    record(adapter, 3.0, "run_1")
+    began, up = clock[0], [200.0 + 7800.0 * i / (up_steps - 1) for i in range(up_steps)]
+    for i, value in enumerate([*up, *up[::-1]]):
+        clock[0] = began + 0.3 + 0.03 * i
+        desk.late_s = delay(clock[0] - began)
+        adapter.set_param("filter_cutoff", value)
+    clock[0] += 0.5
+    adapter._held.discard(60)
+    adapter.finish_ui()
+    assert adapter.ledger.errors == []
+    assert list(adapter.ledger.take_invalid()) == invalid
+
+
+def test_a_drawing_that_holds_the_value_already_is_no_failure_and_any_other_value_is():
+    for value, errors in ((0.0, 0), (0.5, 1)):
+        adapter, desk = rig()
+        adapter.fixture = {**FIXTURE, "ui_window": {SUB: {"testid": "canvas-sub", "kind": "surface"}}}
+        adapter.set_param("sub_level", value)
+        adapter.flush_ui()
+        assert len(adapter.ledger.errors) == errors, value
+        assert desk.engine[SUB] == value
+        assert any("drawn by hand, and it stands at that value" in line for line in adapter.ledger.lines()) == (errors == 0)
