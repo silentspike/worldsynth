@@ -2347,6 +2347,8 @@ pub const WsServer = struct {
     server: ws.server.Server(WsHandler),
     app: *WsApp,
     metering_thread: ?std.Thread,
+    /// Set: the metering thread ends, out of its sleep too.
+    metering_stop: std.Thread.ResetEvent = .{},
     listener: ws_listener.Listener = .{},
 
     pub fn init(allocator: std.mem.Allocator, app: *WsApp, port: u16) !WsServer {
@@ -2385,7 +2387,8 @@ pub const WsServer = struct {
         self.app.running.store(true, .release);
 
         // Start metering broadcast thread
-        self.metering_thread = try std.Thread.spawn(.{}, meteringLoop, .{self.app});
+        self.metering_stop.reset();
+        self.metering_thread = try std.Thread.spawn(.{}, meteringLoop, .{ self.app, &self.metering_stop });
 
         self.listener.start(&self.server, self.app) catch |err| {
             self.stopMetering();
@@ -2396,12 +2399,14 @@ pub const WsServer = struct {
 
     fn stopMetering(self: *WsServer) void {
         self.app.running.store(false, .release);
+        self.metering_stop.set();
         if (self.metering_thread) |t| t.join();
         self.metering_thread = null;
     }
 
     pub fn stop(self: *WsServer) void {
         self.app.running.store(false, .release);
+        self.metering_stop.set();
         // Back from here, no measured preset is told any more.
         self.app.listenToPresets(false);
         self.listener.stop(&self.server);
@@ -2421,10 +2426,10 @@ pub const WsServer = struct {
 
 // -- Metering broadcast loop (dedicated thread, 20 Hz) ------------------------
 
-fn meteringLoop(app: *WsApp) void {
+fn meteringLoop(app: *WsApp, stop: *std.Thread.ResetEvent) void {
     log.info("metering broadcast thread started ({}ms interval)", .{METERING_INTERVAL_MS});
-    while (app.running.load(.acquire)) {
-        std.Thread.sleep(METERING_INTERVAL_MS * std.time.ns_per_ms);
+    while (true) {
+        if (stop.timedWait(METERING_INTERVAL_MS * std.time.ns_per_ms)) break else |_| {}
         app.broadcastMetering();
         app.broadcastCc();
         // WP-193: Scene-Push-Queue leeren. Worker-Thread ist Producer,
