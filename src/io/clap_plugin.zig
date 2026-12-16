@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
+const build_info = @import("build_info.zig");
 const param = @import("../engine/param.zig");
 const scenes = @import("../engine/scenes.zig");
 const mod_shapes = @import("../engine/mod_shapes.zig");
@@ -195,6 +196,8 @@ pub const SynthPlugin = struct {
     gui: ?*anyopaque = null,
     /// What the plugin's window and the audio thread hand each other (#524).
     window_io: window_io.WindowIo = .{},
+    /// What the host loaded past the window, for the window to hear of.
+    host_load: @import("host_load.zig").Told = .{},
     /// The host's params extension, for request_flush (#524 AC-3).
     host_params: ?*const plugin_window.clap_host_params_t = null,
     /// The host's state extension, for mark_dirty (#535).
@@ -394,6 +397,14 @@ fn get_factory_fn(factory_id: [*:0]const u8) callconv(.c) ?*const anyopaque {
     // The presets in the host's own browser (#202).
     if (clap_presets.isDiscoveryFactory(id_span)) return @ptrCast(&clap_presets.discovery_factory);
     return null;
+}
+
+/// How the plugin was built: mode, CPU model and commit as one line of
+/// JSON. The ears suite reads it before it compares a preset through
+/// the plugin with the preset tool's render: only two binaries of one
+/// build compare sample for sample (audio_ears/core/clap_host.py).
+export fn worldsynth_build_info() callconv(.c) [*:0]const u8 {
+    return build_info.json.ptr;
 }
 
 pub const clap_entry = clap_plugin_entry_t{

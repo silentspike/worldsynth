@@ -18,6 +18,7 @@ import numpy as np
 
 from ..core.capture import SAMPLE_RATE, WAV_DIR, load_capture, record_and_load
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 from .advanced_test_registry import AGGREGATES, RECORDINGS, expand_test_filter
 from .osc_analyzers import is_clipped, is_finite
 
@@ -55,8 +56,8 @@ def get_result_recording_map() -> dict[str, list[str]]:
 
 def _reset_patch(adapter: TransportAdapter) -> None:
     """Reset to an isolated single-OSC patch for advanced-engine captures."""
-    # Keep the caller-selected transport. In --via-ui runs this intentionally
-    # exercises visible TestHarness selects/knobs before the raw WS guarantee.
+    # Keep the caller-selected transport: in --via-ui runs these values go
+    # through the controls of the UI and are read back from the engine.
     adapter.silence()
     time.sleep(0.1)
     adapter.reset()
@@ -90,7 +91,7 @@ def _reset_patch(adapter: TransportAdapter) -> None:
 
 def _apply_setup(adapter: TransportAdapter, setup: dict) -> None:
     # Same rule as _reset_patch: internal runs stay raw, --via-ui runs use
-    # TestHarness for mapped params while TransportAdapter still sends raw WS.
+    # the controls of the UI.
     for key, value in setup.items():
         adapter.set_param(key, value)
     adapter.flush_ui()
@@ -264,7 +265,7 @@ def _analyze_all(captures: list[dict], test_filter: set[str] | None = None, name
             "name": rec_name,
             "group": spec.group,
             "objective_score": score,
-            "passed": score >= 9,
+            "passed": score >= TARGET,
             "detail": detail,
             "suite": "advanced_engines",
             "gate": AGGREGATES.get(spec.group, None).gate if spec.group in AGGREGATES else "quality",
@@ -301,7 +302,7 @@ def _aggregate_to_groups(atomic_results: list[dict]) -> list[dict]:
         scores = [int(result.get("objective_score", 3)) for result in scoring]
         group_score = int(np.min(scores)) if scores else 3
         detail = ", ".join(f"{result['name']}={result.get('objective_score', 3)}" for result in atomics)
-        aggregate_passed = group_score >= 9 and all(result.get("passed", False) for result in scoring)
+        aggregate_passed = group_score >= TARGET and all(result.get("passed", False) for result in scoring)
         group_results.append({
             "name": group_name,
             "objective_score": group_score,

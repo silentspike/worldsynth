@@ -58,6 +58,13 @@ CASES = [
     ("phaser switch", [(153, 0.8)], "btn-fx-phaser-bypass", {"on": True}),
     ("phaser mix", [], "knob-phaser-mix", {"value": 0.8}),
     ("phaser rate", [(75, 2.5)], "knob-phaser-rate", {"value": 2.5}),
+    # The vocoder (WP-451): its card sets the engine's vocoder, not two free numbers.
+    ("vocoder mode", [(297, 1)], "select-fx-vocoder-mode", {"text": "CLEAR"}),
+    ("vocoder switch", [(79, 0.6)], "btn-fx-vocoder-bypass", {"on": True}),
+    ("vocoder mix", [], "knob-vocoder-mix", {"value": 0.6}),
+    ("vocoder bands", [(78, 32)], "knob-vocoder-bands", {"value": 32}),
+    ("vocoder formant", [(298, -5)], "knob-vocoder-formant", {"value": -5}),
+    ("vocoder response", [(299, 40)], "knob-vocoder-response", {"value": 40}),
     ("phaser stages", [(77, 7.5)], "knob-phaser-stages", {"value": 7.5}),
     ("phaser feedback", [(154, -0.5)], "knob-phaser-feedback", {"value": -0.5}),
     ("distortion switch", [(72, 0.5)], "btn-fx-distortion-bypass", {"on": True}),
@@ -86,6 +93,8 @@ class UiShowsEngineState(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.client = UITestClient()
+        for tab in ("tab-env-amp", "tab-filter-1", "tab-lfo-lfo"):  # a reset leaves open what is open
+            cls.client.click(testid=tab)
         engine_send([{"cmd": "reset"}])
         time.sleep(2.0)
         params = [{"cmd": "set_param", "id": pid, "val": val} for _, pairs, _, _ in CASES for pid, val in pairs]
@@ -134,14 +143,14 @@ class UiShowsEngineState(unittest.TestCase):
         self.assertEqual([], wrong, "\n" + "\n".join(wrong))
 
     def test_filter_routing_shows_the_engine_state(self):
-        self.assertEqual({"on": True}, self.routing.get("radio-filter-routing-par"))
-        self.assertEqual({"on": False}, self.routing.get("radio-filter-routing-ser"))
+        self.assertIs(True, (self.routing.get("radio-filter-routing-par") or {}).get("on"))
+        self.assertIs(False, (self.routing.get("radio-filter-routing-ser") or {}).get("on"))
         self.assertEqual(2, (self.filter2.get("select-filter-2-type") or {}).get("index"))
 
     def test_arpeggiator_shows_the_engine_state(self):
-        self.assertEqual({"on": True}, self.arp.get("radio-arp-mode-down"))
-        self.assertEqual({"on": False}, self.arp.get("radio-arp-mode-up"))
-        self.assertEqual({"on": True}, self.arp.get("radio-arp-octave-2"))
+        self.assertIs(True, (self.arp.get("radio-arp-mode-down") or {}).get("on"))
+        self.assertIs(False, (self.arp.get("radio-arp-mode-up") or {}).get("on"))
+        self.assertIs(True, (self.arp.get("radio-arp-octave-2") or {}).get("on"))
 
     def test_chaos_type_shows_the_engine_state(self):
         self.assertEqual(2, (self.chaos.get("select-chaos-type") or {}).get("index"))

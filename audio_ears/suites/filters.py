@@ -57,7 +57,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     ur22_results = []  # parallel UR22 verification
     sr = adapter.fixture.get("sample_rate", SAMPLE_RATE)
 
-    def setup(osc=1, ftype=0, cutoff=1000, reso=0.0, drive=0.0):
+    def setup(osc=1, ftype=0, cutoff=1000, reso=0.0, drive=0.0, morph=0.0):
         """Explicit param setup — no INIT (causes race conditions).
 
         Settle times are critical:
@@ -79,7 +79,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
         adapter.set_param("filter_cutoff", cutoff)
         adapter.set_param("filter_resonance", reso)
         adapter.set_param("filter_drive", drive)
-        adapter.set_param("filter_morph", 0.0)
+        adapter.set_param("filter_morph", morph)
         adapter.set_param("filter_keytrack", 0.0)
         # Filter 2 off, FX off
         adapter.set_param("filter2_type", 0)
@@ -99,11 +99,9 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     def play_and_record(name, note=60, dur=1.5):
         """Record only — NO analysis. Analysis happens in Phase 2.
 
-        Captures internal tier only (pure DSP, no UI overhead during recording).
         Returns (signal, sr) for backward compat, but callers should NOT
         run heavy analysis on the result — just store the name for Phase 2.
         """
-        adapter.internal_mode = True
         if isinstance(note, list):
             adapter.note_on_many(note, 100)
         else:
@@ -345,7 +343,8 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     print("\n  [11/20] Formant Detection (noise)...")
     formant_pass = 0
     for vowel, reso_val, exp_f1 in [("A", 0.0, 730), ("U", 1.0, 300)]:
-        setup(osc=4, ftype=3, cutoff=1000, reso=reso_val)
+        # The formant filter's vowel is its morph (A 0 to U 1), the resonance its sharpness.
+        setup(osc=4, ftype=3, cutoff=1000, morph=reso_val)
         sig, s = play_and_record(f"filter_formant_{vowel}")
         peaks = find_spectral_peaks(sig[int(s*0.3):], s, min_height_dB=-30, min_distance_hz=200)
         f1 = peaks[0][0] if peaks else 0
@@ -383,7 +382,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     f1_positions = []
     for step in range(5):
         morph_val = step / 4.0
-        setup(osc=4, ftype=3, cutoff=1000, reso=morph_val)
+        setup(osc=4, ftype=3, cutoff=1000, morph=morph_val)
         sig, s = play_and_record(f"filter_vowelmorph_{step}")
         peaks = find_spectral_peaks(sig[int(s*0.3):], s, min_height_dB=-30, min_distance_hz=200)
         f1 = peaks[0][0] if peaks else 0
@@ -946,7 +945,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
 # ══════════════════════════════════════════════════════════════════════
 # For releases/milestones. Tests the synth with real musical content
 # instead of test signals. Records A/B comparisons between filter types,
-# stores baselines as JSON for regression detection.
+# compares them with the baselines (JSON) for regression detection.
 
 # 3 Golden Patches: Bass, Lead, Pad — each with a short MIDI phrase.
 GOLDEN_PATCHES = {
@@ -1040,49 +1039,55 @@ def baseline_drift(fingerprint: dict, baseline: dict) -> dict:
     return {"level_db": level, "centroid_cents": cents, "shape_db": shape}
 
 
-def judge_against_baseline(fingerprint: dict, baseline_path) -> dict:
+def judge_against_baseline(fingerprint: dict, baseline_path, issues: list[str] = ()) -> dict:
     """What a recorded sound is against its baseline: {"passed", "score", "note"}.
 
     Passes within LEVEL_TOLERANCE_DB, CENTROID_TOLERANCE_CENTS and
     SHAPE_TOLERANCE_DB; 10 within half of each, 9 within them, 5 beyond.
-    A baseline without band levels gives no verdict: record a new one.
 
-    Without a baseline the recording becomes the baseline, unless it is not
-    a sound. On 2026-11-17 a run whose capture had failed stored silence as
-    the baseline of all three patches (RMS -200 dB), and every run after
-    that compared a patch with silence: a drift of 170 dB, 5 of 10, "DRIFT",
-    whatever the patches sounded like (#487).
+    Where there is nothing to compare with (no baseline, one of silence, one
+    without band levels) the verdict is `not_checked`, and nothing is
+    written: only a run with `--new-baselines` writes one (core/baselines.py).
+    It never keeps what is no sound: a failed capture stored as a baseline
+    (RMS -200 dB) made every later run a drift of 170 dB. Nor what is not a
+    number, nor a recording with `issues` (audio_health_check; the caller of
+    a held note names them, in a phrase a rest reads as a dropout).
     """
     import json
+    import math
 
+    from ..core import baselines
+
+    values = [v for v in fingerprint.values() if isinstance(v, (int, float))] + list(fingerprint.get("bands_db") or [])
+    if not all(math.isfinite(v) for v in values):
+        return {"passed": False, "score": 0,
+                "note": "the recording is not finite (NaN or Inf): no verdict, no baseline stored"}
     if fingerprint["rms"] < NOT_A_SOUND_DB:
         return {"passed": False, "score": 0,
                 "note": f"nothing was recorded (RMS {fingerprint['rms']:.1f} dB): no verdict, no baseline stored"}
-    if baseline_path.exists():
-        baseline = json.loads(baseline_path.read_text())
-        if baseline.get("rms", -200.0) < NOT_A_SOUND_DB:
-            return {"passed": False, "score": 0,
-                    "note": f"the baseline {baseline_path} is silence (RMS {baseline.get('rms')} dB): "
-                            f"remove it and record a new one"}
-        d = baseline_drift(fingerprint, baseline)
-        moved = (f"level {d['level_db']:.2f} dB, centroid {d['centroid_cents']:.0f} cents, shape "
-                 + (f"{d['shape_db']:.2f} dB" if d["shape_db"] is not None else "not in the baseline"))
-        if d["shape_db"] is None:
-            return {"passed": False, "score": 0, "drift": d,
-                    "note": f"vs baseline: {moved}; the baseline {baseline_path} has no band levels: "
-                            f"remove it and record a new one"}
-        ok = (d["level_db"] <= LEVEL_TOLERANCE_DB and d["centroid_cents"] <= CENTROID_TOLERANCE_CENTS
-              and d["shape_db"] <= SHAPE_TOLERANCE_DB)
-        close = (d["level_db"] <= LEVEL_TOLERANCE_DB / 2 and d["centroid_cents"] <= CENTROID_TOLERANCE_CENTS / 2
-                 and d["shape_db"] <= SHAPE_TOLERANCE_DB / 2)
-        score = 10 if close else 9 if ok else 5
-        return {"passed": ok, "score": score, "drift": d,
-                "note": f"vs baseline: {moved} {'PASS' if ok else 'DRIFT'}"}
-    baseline_path.write_text(json.dumps(fingerprint, indent=2))
-    # A first run has nothing to compare with: that is no verdict, and it
-    # does not pass. (It used to pass with 8 of 10.)
-    return {"passed": False, "score": 0,
-            "note": f"NEW BASELINE saved to {baseline_path}: nothing to compare with yet, run again"}
+    if baselines.recording() and issues:
+        return {"passed": False, "score": 0, "note": f"no baseline stored of a sick recording: {', '.join(issues)}"}
+    if baselines.recording():
+        baselines.store(baseline_path, fingerprint)
+        return baselines.not_checked(f"recorded as the new baseline {baseline_path}")
+    if not baseline_path.exists():
+        return baselines.not_checked(baselines.NO_BASELINE)
+    baseline = json.loads(baseline_path.read_text())
+    if baseline.get("rms", -200.0) < NOT_A_SOUND_DB:
+        return baselines.not_checked(f"the baseline {baseline_path} is silence (RMS {baseline.get('rms')} dB)")
+    d = baseline_drift(fingerprint, baseline)
+    moved = (f"level {d['level_db']:.2f} dB, centroid {d['centroid_cents']:.0f} cents, shape "
+             + (f"{d['shape_db']:.2f} dB" if d["shape_db"] is not None else "not in the baseline"))
+    if d["shape_db"] is None:
+        return baselines.not_checked(f"the baseline {baseline_path} has no band levels ({moved})", drift=d)
+    ok = (d["level_db"] <= LEVEL_TOLERANCE_DB and d["centroid_cents"] <= CENTROID_TOLERANCE_CENTS
+          and d["shape_db"] <= SHAPE_TOLERANCE_DB)
+    close = (d["level_db"] <= LEVEL_TOLERANCE_DB / 2 and d["centroid_cents"] <= CENTROID_TOLERANCE_CENTS / 2
+             and d["shape_db"] <= SHAPE_TOLERANCE_DB / 2)
+    score = 10 if close else 9 if ok else 5
+    of = f" of {baseline['engine_commit']}, {baseline.get('recorded')}" if baseline.get("engine_commit") else ""
+    return {"passed": ok, "score": score, "drift": d,
+            "note": f"vs baseline{of}: {moved} {'PASS' if ok else 'DRIFT'}"}
 
 
 def get_result_recording_map() -> dict[str, list[str]]:
@@ -1095,8 +1100,8 @@ def get_result_recording_map() -> dict[str, list[str]]:
 def run_taste_gate(adapter: TransportAdapter, calibration: dict) -> list[dict]:
     """Taste Gate: Golden Patches with musical phrases.
 
-    Records each patch, measures spectral fingerprint, compares against
-    baseline if available. Stores new baseline if none exists.
+    Records each patch, measures its spectral fingerprint and compares it
+    with the baseline; without one the patch is `not checked`.
     """
     import json
     import librosa
@@ -1106,7 +1111,6 @@ def run_taste_gate(adapter: TransportAdapter, calibration: dict) -> list[dict]:
     results = []
     sr = adapter.fixture.get("sample_rate", SAMPLE_RATE)
     baseline_dir = Path("quality_results/baselines")
-    baseline_dir.mkdir(parents=True, exist_ok=True)
 
     def play_phrase(phrase, simultaneous=False):
         """Play a MIDI phrase. List of (note, duration_ms).
@@ -1192,12 +1196,13 @@ def run_taste_gate(adapter: TransportAdapter, calibration: dict) -> list[dict]:
             # No recording is no silence (audit 2026-11-25, H1).
             raise RuntimeError(f"FAIL-FAST: no recording came back for '{name}'")
 
-        # Tier 1: Internal
+        # Tier 1: the patch is set (through the window, on the UI path), the notes go straight to the engine
+        before = adapter.internal_mode
         adapter.internal_mode = True
         sig_int, s = _record_with_phrase(f"taste_{patch_id}_int", total_dur)
 
-        # Tier 2: Via UI
-        adapter.internal_mode = False
+        # Tier 2: the notes by the way of this pass
+        adapter.internal_mode = before
         sig_ui, s = _record_with_phrase(f"taste_{patch_id}", total_dur)
 
         # Analyze
@@ -1223,17 +1228,18 @@ def run_taste_gate(adapter: TransportAdapter, calibration: dict) -> list[dict]:
 
         results.append({
             "name": f"T-{patch['name']}", "objective_score": score, "passed": ok,
-            "gate": "taste", "weight": 0,
+            "gate": "taste", "weight": 0, "not_checked": verdict.get("not_checked"),
             "detail": f"RMS={rms:.1f} cent={centroid:.0f} flat={flatness:.4f}; {verdict['note']}",
         })
 
     # Taste Gate summary
-    taste_scores = [r["objective_score"] for r in results]
-    avg = sum(taste_scores) / max(1, len(taste_scores))
-    all_pass = all(r["passed"] for r in results)
-    print(f"\n  TASTE GATE: {'PASS' if all_pass else 'DRIFT'} ({avg:.1f}/10)")
+    from ..core.baselines import tally
+    compared = [r for r in results if not r["not_checked"]]
+    state = ("NOT CHECKED" if len(compared) < len(results) and all(r["passed"] for r in compared)
+             else "PASS" if all(r["passed"] for r in compared) else "DRIFT")
+    print(f"\n  TASTE GATE: {state} ({tally(results)})")
     for r in results:
-        sym = "✓" if r["passed"] else "△"
+        sym = "✓" if r["passed"] else "?" if r["not_checked"] else "△"
         print(f"    {sym} {r['name']:20s} {r['objective_score']:.1f}/10  {r.get('detail','')}")
 
     return results
@@ -1255,10 +1261,9 @@ def run_premium_filter_tests(adapter: TransportAdapter, calibration: dict) -> li
     results = []
     sr = adapter.fixture.get("sample_rate", SAMPLE_RATE)
 
-    def setup(osc=1, ftype=0, cutoff=1000, reso=0.0, drive=0.0):
+    def setup(osc=1, ftype=0, cutoff=1000, reso=0.0, drive=0.0, morph=0.0):
         adapter.silence()
         time.sleep(0.1)
-        adapter.internal_mode = True  # premium tests = pure DSP, no UI noise
         adapter.set_param("osc_engine", osc)
         adapter.set_param("osc_level", 1.0)
         adapter.set_param("osc2_level", 0.0)
@@ -1267,7 +1272,7 @@ def run_premium_filter_tests(adapter: TransportAdapter, calibration: dict) -> li
         adapter.set_param("filter_cutoff", cutoff)
         adapter.set_param("filter_resonance", reso)
         adapter.set_param("filter_drive", drive)
-        adapter.set_param("filter_morph", 0.0)
+        adapter.set_param("filter_morph", morph)
         adapter.set_param("filter_keytrack", 0.0)
         adapter.set_param("filter2_type", 0)
         adapter.fx_bypass()
@@ -1570,7 +1575,7 @@ def run_premium_filter_tests(adapter: TransportAdapter, calibration: dict) -> li
     # Metric: F1/F2 peak ratio + bandwidth + "vowelness" (peaks above noise floor)
     vowel_quality = {}
     for vowel, reso_val in [("A", 0.0), ("E", 0.25), ("I", 0.5), ("O", 0.75), ("U", 1.0)]:
-        setup(osc=4, ftype=3, cutoff=1000, reso=reso_val)
+        setup(osc=4, ftype=3, cutoff=1000, morph=reso_val)
         adapter.note_on(60, 100)
         time.sleep(0.8)
         sig, s = record_and_load(adapter.ws_send, f"prem_vocal_{vowel}", 1.5)

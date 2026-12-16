@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from .reading import TARGET
+
 
 class GateID(str, Enum):
     A = "A"  # Format/Host/Compliance
@@ -261,9 +263,19 @@ def evaluate_gate_c(test_results: list[dict]) -> GateResult:
 
 # The kinds of test whose sound is judged on the UR22 copy too (the rule: every test on all three
 # paths). taste and regression (gate E) were left out, and the taste gate, the golden patches and
-# the regression suite were "digital-only" for gate D (#538, 2026-12-02). Not: rt_safety (gate B,
-# real-time counters) and timing (CPU time, measured on the appliance), digital and informational.
-ANALOG_GATES = ("hard", "quality", "premium", "taste", "regression")
+# the regression suite were "digital-only" for gate D (#538, 2026-12-02). So there is no list of the
+# kinds that need a verdict any more: every decisive test needs one, of whatever kind it says it is,
+# unless its kind stands here with the reason, or its result gives one in `not_over_the_loop`.
+NO_SOUND = {
+    "rt_safety": "counts late blocks and dropouts inside the engine: there is no sound to judge",
+    "timing": "the time the processor takes: there is no sound to judge",
+    "plugin": "the plugin renders to memory, by itself: nothing of it is played over the loop",
+}
+
+
+def why_not_over_the_loop(test: dict) -> str:
+    """The reason a decisive test needs no verdict on its copy, "" where it needs one."""
+    return str(test.get("not_over_the_loop") or "").strip() or NO_SOUND.get(str(test.get("gate")), "")
 
 
 def evaluate_gate_d(
@@ -300,7 +312,12 @@ def evaluate_gate_d(
                           summary="not measured (--path internal)", blocker="")
 
     decisive_tests = [t for t in (test_results or []) if not t.get("informational")]
-    analog_required = any(t.get("gate") in ANALOG_GATES for t in decisive_tests)
+    analog_tests = [t for t in decisive_tests if not why_not_over_the_loop(t)]
+    excused = [{
+        "name": f"D-NotOverTheLoop-{t.get('name')}", "suite": t.get("suite"), "objective_score": 0, "passed": True,
+        "informational": True, "gate": "analog", "detail": why_not_over_the_loop(t),
+    } for t in decisive_tests if why_not_over_the_loop(t)]
+    analog_required = bool(analog_tests)
 
     if test_results is not None and not analog_required:
         tests.append({
@@ -309,13 +326,14 @@ def evaluate_gate_d(
             "passed": True,
             "informational": True,
             "gate": "analog",
-            "detail": "digital-only/informational suite — no analog gate required",
+            "detail": "no decisive test with a sound to judge — no analog gate required",
         })
+        tests += excused
         return GateResult(
             gate=GateID.D,
             passed=True,
             tests=tests,
-            summary="skipped for digital-only/informational suite",
+            summary="skipped: no decisive test with a sound to judge",
             blocker="",
         )
 
@@ -344,10 +362,8 @@ def evaluate_gate_d(
         "detail": f"noise_floor={noise_floor:.1f}dB",
     })
 
-    analog_tests = [
-        t for t in decisive_tests
-        if t.get("gate") in ANALOG_GATES and t.get("name")
-    ]
+    tests += excused
+    beside = f" | {len(excused)} not over the loop, each with its reason" if excused else ""
     scored_analog_tests = [
         t for t in analog_tests
         if "ur22_verify_score" in t or "ur22_score" in t
@@ -355,8 +371,10 @@ def evaluate_gate_d(
     if scored_analog_tests:
         passed_scores = 0
         for result in scored_analog_tests:
-            raw_score = result.get("ur22_verify_score", result.get("ur22_score"))
-            score = None if raw_score is None else float(raw_score)
+            # What the copy is like beside the capture, and what the suite itself found in it: the lower one
+            # counts. The first alone was read, and a copy a suite had failed left the gate green.
+            found = [float(result[key]) for key in ("ur22_verify_score", "ur22_score") if result.get(key) is not None]
+            score = min(found, default=None)
             # Every recording of the group has to hold, not just their average.
             worst = result.get("ur22_verify_min")
             # The target of every test on every path (it was 8 here).
@@ -365,23 +383,34 @@ def evaluate_gate_d(
             passed_scores += 1 if passed else 0
             tests.append({
                 "name": f"D-UR22-{result.get('name')}",
+                "suite": result.get("suite"), "judges": result.get("name"),
                 "objective_score": score if score is not None else 0,
                 "passed": passed,
                 "gate": "analog",
                 "detail": (
                     f"worst recording {float(worst):.1f}: {result.get('ur22_verify_worst', '')}"
                     if not worst_ok
+                    else result.get("ur22_detail") if score is not None and score < QUALITY_TARGET and result.get("ur22_detail")
                     else result.get("ur22_verify_detail")
                     or result.get("ur22_detail")
                     or ("score unavailable" if score is None else f"score={score:.1f}")
                 ),
             })
 
+        # A test that needs a verdict on its copy and has none is no pass: one test with a verdict
+        # made the others of its suite disappear here ("5/5" where 21 needed one).
+        judged = {id(t) for t in scored_analog_tests}
+        without = [t for t in analog_tests if id(t) not in judged]
+        tests += [{
+            "name": f"D-UR22-{t.get('name')}", "suite": t.get("suite"), "judges": t.get("name"),
+            "objective_score": 0, "passed": False, "gate": "analog", "detail": "no verdict on its copy over the loop",
+        } for t in without]
+
         all_pass = all(t["passed"] for t in tests)
-        total_scores = len(scored_analog_tests)
+        total_scores = len(scored_analog_tests) + len(without)
         return GateResult(
             gate=GateID.D, passed=all_pass, tests=tests,
-            summary=f"Cal: {'valid' if cal_valid else 'INVALID'} | UR22 scores: {passed_scores}/{total_scores}",
+            summary=f"Cal: {'valid' if cal_valid else 'INVALID'} | UR22 scores: {passed_scores}/{total_scores}{beside}",
             blocker="" if all_pass else "Analog verification failed — run invalid",
         )
 
@@ -410,7 +439,7 @@ def evaluate_gate_d(
     needed = f" of {len(analog_tests)} test(s) needing it" if test_results is not None else ""
     return GateResult(
         gate=GateID.D, passed=all_pass, tests=tests,
-        summary=f"Cal: {'valid' if cal_valid else 'INVALID'} | UR22: {ur22_with_signal}/{ur22_total}{needed}",
+        summary=f"Cal: {'valid' if cal_valid else 'INVALID'} | UR22: {ur22_with_signal}/{ur22_total}{needed}{beside}",
         blocker="" if all_pass else "Analog verification failed — run invalid",
     )
 
@@ -441,6 +470,23 @@ def name_the_gate(results: list[dict]) -> list[str]:
     return unnamed
 
 
+def hold_to_target(results: list[dict]) -> list[str]:
+    """No judged test passes below TARGET, whatever its suite says; returns the names of those that had.
+
+    Suites count hits or compare with a limit of their own ("2 of 3 cutoffs"), and said "passed" beside a
+    score that the gates call a fail.
+    """
+    below = []
+    for result in results:
+        if not isinstance(result, dict) or result.get("informational") or not result.get("passed"):
+            continue
+        score = result.get("objective_score")
+        if result.get("gate") in ("hard", "quality", *GATE_E_KINDS) and score is not None and float(score) < TARGET:
+            result["passed"] = False
+            below.append(str(result.get("name")))
+    return below
+
+
 def gate_e_results(all_results: list[dict]) -> list[dict]:
     """The results gate E judges: not what is informational (the material of
     a test, which has no score of its own: objective_score None)."""
@@ -457,11 +503,19 @@ def evaluate_gate_e(premium_results: list[dict]) -> GateResult:
     below_min = [t for t in premium_results
                  if t.get("objective_score", 0) < min_score]
     all_pass = len(below_min) == 0 and len(premium_results) > 0
+    # What had no baseline to be compared with is not below anything: it
+    # holds the gate all the same, under its own name.
+    unchecked = [t["name"] for t in below_min if t.get("not_checked")]
+    low = [t["name"] for t in below_min if not t.get("not_checked")]
+    blockers = ([f"Premium below minimum: {', '.join(low)}"] if low or not unchecked else []) + (
+        [f"not checked: {', '.join(unchecked)}"] if unchecked else [])
+    compared = len(premium_results) - len(unchecked)
 
     return GateResult(
         gate=GateID.E, passed=all_pass, tests=premium_results,
-        summary=f"{sum(1 for t in premium_results if t.get('passed'))}/{len(premium_results)} premium tests",
-        blocker="" if all_pass else f"Premium below minimum: {', '.join(t['name'] for t in below_min)}",
+        summary=f"{sum(1 for t in premium_results if t.get('passed'))}/{compared} premium tests"
+                + (f", {len(unchecked)} not checked" if unchecked else ""),
+        blocker="" if all_pass else "; ".join(blockers),
     )
 
 

@@ -17,6 +17,7 @@
   import ModMatrix from '$lib/components/ModMatrix.svelte';
   import XYPad from '$lib/components/XYPad.svelte';
   import ModRecorder from '$lib/components/ModRecorder.svelte';
+  import ClockIn from '$lib/components/ClockIn.svelte';
   import TempoField from '$lib/components/TempoField.svelte';
   import PresetBrowser from '$lib/components/PresetBrowser.svelte';
   import SceneManager from '$lib/components/SceneManager.svelte';
@@ -33,6 +34,7 @@
   import MidiLearnPanel from '$lib/components/MidiLearnPanel.svelte';
   import Sequencer from '$lib/components/Sequencer.svelte';
   import WavetableEditor from '$lib/components/WavetableEditor.svelte';
+  import GenomeEditor from '$lib/components/GenomeEditor.svelte';
   import FmMatrix from '$lib/components/FmMatrix.svelte';
   import GrainCloud from '$lib/components/GrainCloud.svelte';
   import Arpeggiator from '$lib/components/Arpeggiator.svelte';
@@ -77,6 +79,7 @@
   import { paramStore } from '$lib/stores/params.svelte';
   import { onUserChange, onUserObjectChange } from '$lib/stores/changes';
   let hasWavetable = $state(false);
+  let hasGenetic = $state(false);
   let hasGranular = $state(false);
   let hasFm = $state(false);
 
@@ -138,9 +141,7 @@
     hasWavetable = false;
     hasGranular = false;
     hasFm = false;
-    showBreeder = false;
-    modDrawerView = 'lfo';
-    modLfo = 0;
+    // What the player has open stays open (stores/view.svelte.ts): INIT is for the sound.
     initEpoch += 1;
   }
   function onSubOctaveChange(e: Event): void {
@@ -240,10 +241,11 @@
          ════════════════════════════════════════════════════════════ -->
     <header class="top-bar">
       <span class="logo">WORLDSYNTH</span>
-      <button class="preset-btn" data-testid="btn-header-presets" aria-label="Open preset browser" onclick={() => showPresets = !showPresets}>
+      <button class="preset-btn" data-testid="btn-header-presets" aria-label={presetStore.currentNote ? `Open preset browser: ${presetStore.currentNote}` : 'Open preset browser'} aria-pressed={showPresets} onclick={() => showPresets = !showPresets}>
         <span class="preset-label">PRESETS</span>
-        <!-- The preset the sound came from; a dot when it was changed since (#540). -->
-        <span class="preset-active" data-testid="label-preset-current" data-test-text>{presetStore.current.name}{presetStore.isDirty ? ' \u2022' : ''}</span>
+        <!-- The preset the sound came from; a dot when it was changed since (#540), a mark
+             when it does not sound as it was made: the browser behind the button says why. -->
+        <span class="preset-active" data-testid="label-preset-current" data-test-text title={presetStore.current.name}><span class="preset-name">{presetStore.current.name}</span><span class="preset-dot">{presetStore.isDirty ? ' \u2022' : ''}</span>{#if presetStore.currentNote}<span class="preset-warning" data-testid="label-preset-warning" data-test-text title={presetStore.currentNote}>&nbsp;!</span>{/if}</span>
       </button>
       <button class="view-btn" data-testid="btn-header-init" aria-label="Initialize preset" onclick={initPatch}>INIT</button>
       <button class="view-btn" data-testid="btn-header-undo" aria-label="Undo" aria-disabled={!undoStore.canUndo} title={undoStore.canUndo ? `Undo ${describeStep(undoStore.nextUndo)} (${undoStore.undoCount} steps, Ctrl+Z)` : 'Nothing to undo'} onclick={() => undoStore.undo()} disabled={!undoStore.canUndo}>&larr;</button>
@@ -256,6 +258,7 @@
           class:active={!showNeural}
           data-testid="btn-header-osc-view"
           aria-label="Show Oscilloscope"
+          aria-pressed={!showNeural}
           onclick={() => showNeural = false}
         >OSC</button>
         <button
@@ -263,6 +266,7 @@
           class:active={showNeural}
           data-testid="btn-header-neural-view"
           aria-label="Show Neural Navigator"
+          aria-pressed={showNeural}
           onclick={() => showNeural = true}
         >NEURAL</button>
       </div>
@@ -314,6 +318,7 @@
         class:active={showMorph}
         data-testid="btn-header-morph"
         aria-label="Toggle Morph Space"
+        aria-pressed={showMorph}
         onclick={() => showMorph = !showMorph}
       >MORPH</button>
       <button
@@ -321,6 +326,7 @@
         class:active={showParams}
         data-testid="btn-header-params"
         aria-label="Toggle Parameter Table"
+        aria-pressed={showParams}
         onclick={() => showParams = !showParams}
       >PARAMS</button>
       <div class="popover-wrapper">
@@ -329,6 +335,7 @@
           class:active={showRandomizer}
           data-testid="btn-header-rand"
           aria-label="Toggle Randomizer"
+          aria-pressed={showRandomizer}
           onclick={() => { showRandomizer = !showRandomizer; showMacros = false; showTuning = false; showInput = false; }}
         >RAND</button>
         {#if showRandomizer}
@@ -343,6 +350,7 @@
           class:active={showMacros}
           data-testid="btn-header-macros"
           aria-label="Toggle Macros"
+          aria-pressed={showMacros}
           onclick={() => { showMacros = !showMacros; showRandomizer = false; showTuning = false; showInput = false; }}
         >MACROS</button>
         {#if showMacros}
@@ -397,6 +405,7 @@
           class:active={showA11y}
           data-testid="btn-header-a11y"
           aria-label="Accessibility settings"
+          aria-pressed={showA11y}
           onclick={() => showA11y = !showA11y}
         >ACCESS</button>
         {#if showA11y}
@@ -431,6 +440,7 @@
           class:active={layoutStore.active}
           data-testid="btn-header-layout"
           aria-label="Toggle Layout Editor"
+          aria-pressed={layoutStore.active}
           onclick={() => layoutStore.toggle()}
         >LAYOUT</button>
       {/if}
@@ -455,6 +465,7 @@
         <LayerStrip />
         <div class="master-strip-inline">
           <TempoField />
+          <ClockIn />
           <h3 class="master-title" data-section="master">OUT</h3>
           <Slider label="Volume" paramId={P.master_volume} max={MASTER_VOLUME_MAX} taper={volumeTaper} mark={1} value={1} unit="dB" format={gainToDb} color="var(--color-master)" defaultValue={1} />
         </div>
@@ -471,6 +482,7 @@
             <OscSection onenginechange={(engines) => {
               hasNeural = engines.includes('Neural');
               hasWavetable = engines.includes('Wavetable');
+              hasGenetic = engines.includes('Genetic');
               hasGranular = engines.includes('Granular');
               hasFm = engines.includes('FM');
             }} />
@@ -491,6 +503,12 @@
               <WavetableEditor />
             {/key}
           {/if}
+          {#if hasGenetic && !showNeural}
+            <!-- The genes are the layer's own: read again for another layer. -->
+            {#key sectionEpoch}
+              <GenomeEditor />
+            {/key}
+          {/if}
           {#if hasGranular && !showNeural}
             <GrainCloud />
           {/if}
@@ -509,23 +527,25 @@
           <select
             class="sub-shape-sel"
             data-testid="select-osc-sub-shape"
+            data-param-id={P.sub_shape}
             bind:value={subShape}
             aria-label="Sub Oscillator Shape"
             onchange={onSubShapeChange}
           >
-            {#each SUB_SHAPES as shape}
-              <option value={shape}>{shape}</option>
+            {#each SUB_SHAPES as shape, s}
+              <option data-value={s} value={shape}>{shape}</option>
             {/each}
           </select>
           <select
             class="sub-shape-sel"
             data-testid="select-osc-sub-octave"
+            data-param-id={P.sub_octave}
             bind:value={subOctave}
             aria-label="Sub Oscillator Octave"
             onchange={onSubOctaveChange}
           >
-            {#each SUB_OCTAVES as oct}
-              <option value={oct}>{oct}</option>
+            {#each SUB_OCTAVES as oct, o}
+              <option data-value={o} value={oct}>{oct}</option>
             {/each}
           </select>
           <Knob label="SUB Level" displayLabel="Level" paramId={P.sub_level + layerStore.active * LAYER_STRIDE} value={0.5} defaultValue={0} />
@@ -720,20 +740,44 @@
     font-size: 0.625rem;
     font-weight: 700;
     letter-spacing: 0.1em;
-    padding: 3px 10px;
+    padding: 2px 10px;
+    line-height: 13px;
     cursor: pointer;
     transition: all 0.15s ease;
     display: flex;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    align-items: flex-start;
   }
 
   .preset-label {
     color: var(--text-dim);
   }
 
+  /* One line of one width under its label, whatever the name: the dot of a
+     changed preset broke it in two and moved the whole bar. A long name is
+     shortened, the dot and the mark behind it never. */
   .preset-active {
     color: var(--color-master);
+    display: flex;
+    width: 98px; /* 14 letters: what the bar has left at 1600 */
+    text-align: left;
+  }
+
+  .preset-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .preset-dot {
+    flex: none;
+    white-space: pre;
+  }
+
+  .preset-warning {
+    flex: none;
+    color: #ff5252;
   }
 
   .preset-btn:hover {
@@ -981,7 +1025,7 @@
     align-items: center;
     gap: 4px;
     margin-left: auto;
-    min-width: 0;
+    flex-shrink: 0;
   }
 
   /* ══════════════════════════════════════════════════════════════════
