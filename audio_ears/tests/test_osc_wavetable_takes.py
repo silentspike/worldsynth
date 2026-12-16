@@ -1,0 +1,141 @@
+"""The wavetable takes whose sound is known before, on takes computed as the engine plays them: a table of the user's, an import, the position on its way."""
+import functools
+import json
+
+import numpy as np
+import pytest
+
+from scipy.signal import lfilter
+
+from audio_ears.analyzers import wt_way
+from audio_ears.core import wav_import
+from audio_ears.suites.osc_analyzers import analyze_osc_recording
+from audio_ears.suites.osc_test_registry import RECORDINGS, WT_COURSE_AT_S, WT_CUSTOM_SERIES, WT_IMPORT_SERIES
+from audio_ears.suites.oscillators import _build_context
+from audio_ears.suites.wt_morph import model_at
+
+SR, HZ, PARTIALS = 48000, 110.0, 60
+STRUCK_S = 0.15
+SERIES = {"osc_wt_custom": WT_CUSTOM_SERIES, "osc_wt_import": WT_IMPORT_SERIES}
+COURSES = ["osc_wt_morph_slow", "osc_wt_morph_fast"]
+
+
+def additive(sizes, seconds):
+    """Partial k at sizes[k] (a number, or one for each sample), struck at 0.15 s."""
+    t = np.arange(int(seconds * SR)) / SR - STRUCK_S
+    x = sum(size * np.sin(2 * np.pi * k * HZ * t) for k, size in enumerate(sizes) if k and k * HZ < SR / 2)
+    return 0.2 * np.clip(t / 0.005, 0.0, 1.0) * x
+
+
+@functools.cache
+def way():
+    """The partials at 301 positions through the factory table."""
+    grid = np.linspace(0.0, 1.0, 301)
+    return grid, np.array([model_at("travel", float(p))[:PARTIALS + 1] for p in grid])
+
+
+def course(name, late_s=0.0, moves=True, wrong=None):
+    """The factory table led from 0 to 1 as the take asks for it, `late_s` behind; `wrong`: a partial 10 % of the level too strong half way."""
+    seconds = RECORDINGS[name].wanted["course"][1]
+    length = RECORDINGS[name].dur
+    t = np.arange(int(length * SR)) / SR - STRUCK_S - WT_COURSE_AT_S - late_s
+    at = np.clip(t / seconds, 0.0, 1.0) if moves else np.zeros(len(t))
+    grid, model = way()
+    model = model.copy()
+    if wrong is not None:
+        there = (grid > 0.3) & (grid < 0.7)
+        model[there, wrong] += 0.1 * np.sqrt(np.sum(model[there] ** 2, axis=1))
+    return additive([np.interp(at, grid, model[:, k]) for k in range(model.shape[1])], length)
+
+
+@functools.cache
+def played(late_s=0.013, glide=True):
+    """The slow way as the engine plays it: the position set every 20 ms from outside, gliding in 20 ms, read from frame to frame, `late_s` behind."""
+    seconds, t = RECORDINGS["osc_wt_morph_slow"].wanted["course"][1], np.arange(int(RECORDINGS["osc_wt_morph_slow"].dur * SR)) / SR
+    since = t - STRUCK_S - WT_COURSE_AT_S - late_s
+    at = np.clip(np.floor(np.maximum(since, 0.0) / 0.02) * 0.02 / seconds, 0.0, 1.0)
+    if glide:
+        a = np.exp(-1.0 / (0.02 * SR))
+        at = lfilter([1 - a], [1, -a], at)
+    wave = wt_way._read(wt_way.waves(wt_way.way_table()[:, :129]), at, HZ * (t - STRUCK_S))[0]
+    return 0.2 * np.clip((t - STRUCK_S) / 0.005, 0.0, 1.0) * wave
+
+
+def judged(name, x):
+    return analyze_osc_recording(name, x, SR, RECORDINGS[name].group, **_build_context(name))
+
+
+@pytest.mark.parametrize("name", SERIES)
+def test_the_series_that_was_set_passes(name):
+    result = judged(name, additive([0.0, *SERIES[name]], RECORDINGS[name].dur))
+    assert result["score"] == 10.0, result["detail"]
+
+
+@pytest.mark.parametrize("name", SERIES)
+def test_the_factory_table_in_its_place_fails(name):
+    # What a take gets whose table was never switched over: position 0 of the factory table, a sine.
+    assert judged(name, additive(model_at("travel", 0.0)[:PARTIALS + 1], RECORDINGS[name].dur))["score"] < 9.0
+
+
+@pytest.mark.parametrize("name", SERIES)
+def test_one_partial_of_the_series_off_by_a_tenth_of_the_level_fails(name):
+    series = [0.0, *SERIES[name]]
+    series[4] += 0.1 * float(np.sqrt(np.sum(np.square(series))))
+    assert judged(name, additive(series, RECORDINGS[name].dur))["score"] < 9.0
+
+
+@pytest.mark.parametrize("name", COURSES)
+@pytest.mark.parametrize("late_s", [0.0, 0.009, 0.018, 0.02, 0.04])
+def test_the_position_on_its_way_passes_also_when_it_comes_a_little_late(name, late_s):
+    # On the slow way the whole wave is held against the take: it has to be the engine's, phases and all.
+    result = judged(name, played(late_s) if name == "osc_wt_morph_slow" else course(name, late_s))
+    assert result["score"] >= 9.0, result["detail"]
+
+
+@pytest.mark.parametrize("name", COURSES)
+def test_a_position_that_stands_fails(name):
+    assert judged(name, course(name, moves=False))["score"] < 9.0
+
+
+def test_a_partial_too_strong_on_the_way_fails():
+    assert judged("osc_wt_morph_slow", course("osc_wt_morph_slow", wrong=5))["score"] < 9.0
+
+
+def test_a_position_a_tenth_of_a_second_behind_fails():
+    # Between the key frames that is 5 % of the way: more than the time of the take leaves open.
+    assert judged("osc_wt_morph_slow", course("osc_wt_morph_slow", late_s=0.15))["score"] < 9.0
+
+
+def test_the_way_as_the_engine_plays_it_passes():
+    result = judged("osc_wt_morph_slow", played())
+    assert result["score"] == 10.0, result["detail"]
+
+
+# In the middle between two key frames, at a key frame, and near the ends.
+@pytest.mark.parametrize("place", [0.03, 1 / 6, 1 / 3, 0.45, 2 / 3, 0.97])
+def test_a_jump_of_a_hundredth_of_the_peak_fails_wherever_it_lies(place):
+    x = played().copy()
+    at = int((STRUCK_S + WT_COURSE_AT_S + place * 2.0) * SR)
+    x[at:at + 200] += 0.01 * np.max(np.abs(x)) * np.exp(-np.arange(200) / 40.0)
+    result = judged("osc_wt_morph_slow", x)
+    assert result["score"] < 9.0 and "not the wave on its way" in result["detail"], result["detail"]
+
+
+def test_a_position_that_goes_in_steps_fails():
+    result = judged("osc_wt_morph_slow", played(glide=False))
+    assert result["score"] < 9.0 and "not the wave on its way" in result["detail"], result["detail"]
+
+
+@pytest.mark.parametrize("name", [*SERIES, *COURSES])
+def test_silence_is_no_take(name):
+    assert judged(name, np.zeros(int(RECORDINGS[name].dur * SR)))["score"] < 5.0
+
+
+def test_the_import_of_the_ui_gives_back_the_series_of_the_file_or_the_take_says_why_not(tmp_path):
+    if wav_import.why_not():
+        assert RECORDINGS["osc_wt_import"].not_built == (wav_import.why_not(), None)
+        return
+    assert RECORDINGS["osc_wt_import"].not_built is None
+    wav_import.write_wav(tmp_path / "t.wav", WT_IMPORT_SERIES)
+    got = wav_import.read_as_the_ui_does(tmp_path / "t.wav")
+    assert np.allclose(got, np.pad(WT_IMPORT_SERIES, (0, 32 - len(WT_IMPORT_SERIES))), atol=1e-4), json.dumps(got)
