@@ -832,7 +832,8 @@ pub const VoiceMods = struct {
         st.slide.put(info.slide);
         self.live[v] = false;
         const ps = &self.parts[part];
-        ps.last_pitch = @as(f32, @floatFromInt(note)) + info.bend_st;
+        // As the tuning has the key: the next note glides from here to its own tuned pitch.
+        ps.last_pitch = st.note + info.bend_st;
         ps.last_voice = v;
     }
 
