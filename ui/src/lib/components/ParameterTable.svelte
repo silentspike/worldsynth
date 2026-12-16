@@ -110,7 +110,7 @@
 
   function commitEdit(): void {
     if (editing === null) return;
-    const val = parseFloat(editValue);
+    const val = parseFloat(editValue.replace(',', '.'));
     if (touched && !isNaN(val)) paramStore.sendExact(editing.id, Math.max(editing.min, Math.min(editing.max, val)));
     editing = null;
   }
@@ -236,7 +236,8 @@
             >
               {#if editing?.id === row.resolvedId}
                 <input
-                  type="number"
+                  type="text"
+                  inputmode="decimal"
                   class="value-edit"
                   data-testid="input-param-value"
                   bind:value={editValue}
@@ -244,9 +245,6 @@
                   onblur={commitEdit}
                   onkeydown={onFieldKeyDown}
                   use:takesKeys
-                  min={row.param.min}
-                  max={row.param.max}
-                  step={row.param.step}
                 />
               {:else}
                 {formatValue(row)}

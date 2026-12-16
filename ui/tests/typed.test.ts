@@ -12,6 +12,7 @@ test('every field that can be typed into sets a value only when something was ty
   assert.deepEqual(fields.map(([name]) => name).sort(), ['NumberField.svelte', 'ParameterTable.svelte', 'ScrubField.svelte', 'TempoField.svelte']);
   for (const [name, text] of fields) {
     assert.match(text, /oninput=\{\(\) => \(touched = true\)\}/, `${name}: typing is not noticed`);
+    assert.doesNotMatch(text, /type="number"/, `${name}: the wheel over the open field would set it`);
     assert.match(text, /touched = false;\n/, `${name}: the next edit begins as typed`);
     assert.match(text, /if \((accept && |keep && )?touched\b/, `${name}: it sets without asking`);
   }
