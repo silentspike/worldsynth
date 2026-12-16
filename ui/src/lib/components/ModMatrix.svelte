@@ -5,6 +5,7 @@
 
   import { P } from '$lib/params/engine';
   import { DRAW_PARAMS, DRAW_SHAPES, drawStroke, drawTable, pointAt, setDrawTable } from '$lib/params/lfoDraw';
+  import { view } from '$lib/stores/view.svelte';
 
   let { onswitch, drawMode = false }: {
     onswitch?: () => void;
@@ -88,16 +89,18 @@
   }
 
   let slots = $state<ModSlot[]>(slotsFromStore());
-  let editingSlot = $state<ModSlot | null>(null);
+  // The route whose amount is open, by its slot. Without its route it closes, and a new route in that slot does not open it.
+  let editingSlot = $derived(slots.find((slot) => slot.id === view.route) ?? null);
+  $effect(() => {
+    if (!editingSlot) view.route = null;
+  });
 
   // Follow the store: the LFO section and the engine change slots as well.
   $effect(() => {
     const next = slotsFromStore();
     untrack(() => {
       if (JSON.stringify(next) === JSON.stringify(slots)) return;
-      const editingId = editingSlot?.id;
       slots = next;
-      editingSlot = next.find((slot) => slot.id === editingId) ?? null;
     });
   });
   let dragSource = $state<string | null>(null);
@@ -127,7 +130,7 @@
     if (!slot) return;
     slots = slots.filter((s) => s !== slot);
     clearSlotParam(slot);
-    if (editingSlot === slot) editingSlot = null;
+    if (view.route === slot.id) view.route = null;
   }
 
   /** The three parameters of a route (source, destination, amount): its slot's, or of the slot a new route would take. */
@@ -159,7 +162,7 @@
   function onCellClick(source: string, destination: string): void {
     const existing = findSlot(source, destination);
     if (existing) {
-      editingSlot = existing;
+      view.route = existing.id;
     } else {
       addSlot(source, destination);
     }
