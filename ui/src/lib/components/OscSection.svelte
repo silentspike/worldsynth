@@ -15,13 +15,14 @@
   ] as const;
   const NOT_WHOLE: Partial<Record<(typeof ENGINES)[number], { label: string; title: string }>> = {
     Neural: { label: 'Neural (not connected)', title: 'Not connected yet: the neural engine has no model to play; it stays selectable' },
-    Genetic: { label: 'Genetic (editor not connected)', title: 'Plays the genome of the preset, or the default one. Its genes have no controls here yet' },
   };
   // What an engine takes of the oscillator's shaping (engine.zig, the
   // branches of the voice loop): the engines that make their own sound go
   // past warps and unison; Phase Distortion takes unison but no warps; noise
   // no unison. Their controls were shown and did nothing (#539).
-  const OWN_SOUND = new Set<string>(['FM', 'Granular', 'Spectral', 'Physical', 'Formant', 'Sample', 'Neural', 'Genetic']);
+  // Genetic reads its genome's table the wavetable's way (engine.zig
+  // osc*_is_wt): warps, unison and the WT controls act on it as on Wavetable.
+  const OWN_SOUND = new Set<string>(['FM', 'Granular', 'Spectral', 'Physical', 'Formant', 'Sample', 'Neural']);
   function takesWarps(i: number): boolean {
     return !OWN_SOUND.has(oscEngines[i]) && oscEngines[i] !== 'Phase Distortion';
   }
@@ -626,7 +627,7 @@
     {/each}
   </div>
 
-  {#if oscEngines.some(e => e === 'Wavetable')}
+  {#if oscEngines.some(e => e === 'Wavetable' || e === 'Genetic')}
     <div class="wt-section" role="group" aria-label="Wavetable Controls">
       <h3 class="osc-header" data-section="wt">WT</h3>
       <div class="wt-knobs">

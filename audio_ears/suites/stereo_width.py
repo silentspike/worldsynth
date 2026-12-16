@@ -28,6 +28,7 @@ import time
 import numpy as np
 
 from ..core.capture import record_raw, load_capture
+from ..core import reference_take
 from ..core.transport import TransportAdapter
 from .chorus_flanger_phaser import _note_hz, _rms_db, _steady, far_energy_db
 
@@ -129,13 +130,7 @@ def _judge(load) -> list[dict]:
     if static is not None:
         left, _, sr = static
         far_static = far_energy_db(_steady(left, sr), sr, tone_hz)
-
-        def step_score(far: float) -> int:
-            if far <= max(far_static + 3.0, -70.0):
-                return 10
-            if far <= max(far_static + 10.0, -60.0):
-                return 7
-            return 3
+        rest = _steady(left, sr), sr
 
         for name, recording, label in (("5-KnobRide", "ste_ride", "far_ride_db"),
                                        ("6-Jump", "ste_jump", "far_jump_db")):
@@ -143,8 +138,12 @@ def _judge(load) -> list[dict]:
             if moved is None:
                 continue
             left, _, sr = moved
+            blind = reference_take.blind([rest], (_steady(left, sr), sr), tone_hz, far_static)
+            if blind:
+                judged.append(reference_take.not_judged(name, blind))
+                continue
             far = far_energy_db(_steady(left, sr), sr, tone_hz)
-            add(name, step_score(far), f"far energy {far:.1f}dB (steady {far_static:.1f}dB)",
+            add(name, reference_take.moved_score(far, far_static), f"far energy {far:.1f}dB (steady {far_static:.1f}dB)",
                 **{"far_static_db": far_static, label: far})
 
     return judged

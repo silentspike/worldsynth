@@ -243,8 +243,8 @@ pub fn renderUntil(allocator: std.mem.Allocator, doc: *const format.Document, sc
     // The whole tail, as the standalone and the plugin read it: the MSEG
     // shapes, the patterns, the sample engines' files and the tuning. Without the
     // tuning a tuned preset is checked, compared and measured untuned.
-    state_tail.read(eng, doc.tail);
-    if (score.whole and state_tail.lacksFile(eng, doc.tail)) return error.SampleMissing;
+    state_tail.read(eng, doc.engine_tail);
+    if (score.whole and state_tail.lacksFile(eng, doc.engine_tail)) return error.SampleMissing;
     buildTables(eng);
     if (score.seed != 0) playedBefore(eng, score.seed);
 
