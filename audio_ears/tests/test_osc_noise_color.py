@@ -44,6 +44,9 @@ def test_white_noise_needs_no_fit_to_a_line_it_does_not_have():
     for seed in range(5):
         got = _score(_noise(0.0, seed=seed), 0)
         assert got["score"] >= 9, got["detail"]
+    # Pink noise passed off as white.
+    pink = _score(_noise(-3.0103), 0)
+    assert pink["score"] < 9, pink["detail"]
 
 
 def test_stereo_noise_by_the_decorrelation_of_its_channels():

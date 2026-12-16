@@ -61,8 +61,15 @@ def test_a_sine_needs_its_second_and_third_partials_absent():
 
 def test_white_noise_by_its_flatness():
     rng = np.random.default_rng(7)
-    got = _judge(0.2 * rng.standard_normal(int(1.5 * SR)), "noise")
+    white = rng.standard_normal(int(1.5 * SR))
+    got = _judge(0.2 * white, "noise")
     assert got["score"] >= 9, got["char_detail"]
+    # Pink noise passed off as white: 3 dB less with every octave.
+    spectrum = np.fft.rfft(white)
+    spectrum[1:] /= np.sqrt(np.arange(1, spectrum.size))
+    pink = np.fft.irfft(spectrum, white.size)
+    got = _judge(0.2 * pink / np.std(pink), "noise")
+    assert got["score"] < 9, got["char_detail"]
 
 
 def test_phase_distortion_is_left_to_the_group_and_silence_scores_three():
