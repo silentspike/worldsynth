@@ -1,5 +1,5 @@
 # Tests in each file (scripts/python-tests.py --write-counts).
-  35 audio_ears/tests/test_advanced_engines_over_the_loop.py
+  37 audio_ears/tests/test_advanced_engines_over_the_loop.py
    9 audio_ears/tests/test_analyzers.py
    5 audio_ears/tests/test_apt_packages.py
    8 audio_ears/tests/test_bands.py
@@ -35,7 +35,7 @@
   39 audio_ears/tests/test_machine.py
    2 audio_ears/tests/test_measure_aliasing.py
    3 audio_ears/tests/test_measure_thd.py
-  38 audio_ears/tests/test_mix_parts.py
+  40 audio_ears/tests/test_mix_parts.py
    4 audio_ears/tests/test_mod_shapes_suite.py
    8 audio_ears/tests/test_noise_and_tier_checks.py
   58 audio_ears/tests/test_off_course.py
