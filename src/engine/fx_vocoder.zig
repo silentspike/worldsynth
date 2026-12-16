@@ -22,7 +22,7 @@ pub const SWITCH_S: f32 = 0.03;
 /// speed, with a kink): nine tenths of the way in 31 ms, as a change of kind.
 /// Twice the time of the delay's and the reverb's mix: the wet sound here can
 /// have the opposite phase of the dry one, and what they cancel to on the way
-/// is 13 dB less of a click over twice the time.
+/// is 15 dB less of a click (computed) over twice the time.
 pub const MIX_GLIDE_S: f32 = 0.008;
 const MIX_CONTROL_PERIOD: u32 = 16;
 /// The powers of the dry and the wet sound and what they have in common, for
