@@ -249,19 +249,20 @@ jobs:
         run: |
           zig build presets-tool -Doptimize=ReleaseFast -Dcpu=native
           mapfile -t bank < <(find presets/factory -name '*.wsp' -not -path '*/init/*' | sort)
-          echo "${#bank[@]} factory presets"
-          if [ "${#bank[@]}" -gt 0 ]; then
-            ./zig-out/bin/worldsynth-presets check --factory "${bank[@]}"
-            ./zig-out/bin/worldsynth-presets check --factory --phrase full "${bank[@]}"
-          fi
           mapfile -t genomes < <(find presets/factory/genetic -name '*.wsp' | sort)
-          if [ "${#genomes[@]}" -gt 0 ]; then
-            # Into a file first: behind a pipe its exit code would be lost.
-            rc=0
-            ./zig-out/bin/worldsynth-presets genome "${genomes[@]}" > genomes.txt || rc=$?
-            cut -c1-160 genomes.txt
-            [ "$rc" -eq 0 ]
+          echo "${#bank[@]} factory presets, ${#genomes[@]} of them genetic"
+          # A folder that moved would leave nothing to check, and pass.
+          if [ "${#genomes[@]}" -lt 10 ]; then
+            echo "::error::fewer than ten genetic presets under presets/factory/genetic"
+            exit 1
           fi
+          ./zig-out/bin/worldsynth-presets check --factory "${bank[@]}"
+          ./zig-out/bin/worldsynth-presets check --factory --phrase full "${bank[@]}"
+          # Into a file first: behind a pipe its exit code would be lost.
+          rc=0
+          ./zig-out/bin/worldsynth-presets genome "${genomes[@]}" > genomes.txt || rc=$?
+          cut -c1-160 genomes.txt
+          [ "$rc" -eq 0 ]
 
       # No way from the audio thread to a lock, a system call, a spin loop or
       # what is marked as off the audio thread. The program as well: the
