@@ -84,8 +84,10 @@ export function grade(db: number | null): AliasRisk['grade'] {
   return db <= CLEAN_DB ? 'clean' : db <= AUDIBLE_DB ? 'audible' : 'harsh';
 }
 
-/** The risk of the stages that are active, at the highest note that sounds (null: none sounds). */
-/** `plainSaw`: a basic waveform sounds (its figure without a stage is the saw's); without one there is no figure. */
+/**
+ * The risk of the stages that are active, at the highest note that sounds (null: none sounds).
+ * `plainSaw`: a basic waveform sounds (its figure without a stage is the saw's); without one there is no figure.
+ */
 export function aliasRisk(m: AliasMap | null, stages: Stage[], tier: string, highestNote: number | null, unmeasured: string[] = [], plainSaw = true): AliasRisk {
   if (highestNote === null || m === null) return { db: null, grade: 'none', worst: null, unmeasured };
   let db: number | null = null;
