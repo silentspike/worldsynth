@@ -465,7 +465,7 @@ _agg(
 
 
 # ══════════════════════════════════════════════════════════════
-# AE6/AE7: Neural and Genetic policy tests
+# AE6: Neural without a model, AE7: Genetic
 # ══════════════════════════════════════════════════════════════
 
 _reg(
@@ -500,21 +500,20 @@ _agg(
 )
 
 _reg(
-    "ae_genetic_no_va_fallback",
+    "ae_genetic_partials",
     "AE7-Genetic",
-    _setup(ENGINE_GENETIC),
+    _setup(ENGINE_GENETIC, filter_bypass=1.0),
     note=NOTE_C4,
     dur=1.0,
-    desc="Genetic placeholder does not produce fake VA audio",
-    scoring="No audible VA fallback signal; Genetic is non-audio scope on current main",
-    analysis={"kind": "expected_silence", "max_rms_db": -90.0},
+    desc="Genetic plays the partials of the genome a layer starts with",
+    scoring="Every partial the genome holds above -40 dB lies within 0.5 dB of it",
+    analysis={"kind": "genome", "expected_hz": FREQ_A4 * 2.0 ** (-9.0 / 12.0)},
 )
 
 _agg(
     "AE7-Genetic",
-    "digital",
-    ["ae_genetic_no_va_fallback"],
-    desc="Genetic placeholder no-fake-signal guard",
-    method="Expected silence; informational until a real Genetic audio engine exists",
-    info=True,
+    "quality",
+    ["ae_genetic_partials"],
+    desc="Genetic plays its genome",
+    method="Partial levels against the rule from genes to partials (core/genome_model.py)",
 )

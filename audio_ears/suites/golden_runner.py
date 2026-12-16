@@ -65,7 +65,17 @@ def _play_midi_pattern(adapter, pattern: dict, record_name: str, warmup_ms: int 
             groups[-1][3].append(note)
         else:
             groups.append((typ, t_s, vel, [note]))
-    for typ, t_s, vel, chord in groups:
+    # The whole take planned ahead from one base: sent in real time, every
+    # note after the first landed in another block each take, and two takes
+    # of vocal_stab parted at its first note-off, 248 ms in. Through
+    # the UI its harness hands the same plan to the engine.
+    play_plan = getattr(adapter, "play_plan", None)
+    planned = bool(groups) and play_plan is not None and play_plan(groups)
+    if planned:
+        rest = t0 + groups[-1][1] - time.time()
+        if rest > 0:
+            time.sleep(rest)
+    for typ, t_s, vel, chord in ([] if planned else groups):
         target = t0 + t_s
         now = time.time()
         if target > now:
@@ -171,7 +181,6 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
     variant_ids = list(variant_defs.keys())  # ['dry', 'slow_mod', 'extreme_mod']
 
     baseline_dir = Path("quality_results/baselines")
-    baseline_dir.mkdir(parents=True, exist_ok=True)
 
     results = []
     total = len(patches) * len(variant_ids)
@@ -225,10 +234,9 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
                     profile = None
 
                 # Against its baseline, by the rule of the taste gate: a
-                # recording that failed is never stored and never compared
-                # with, and a first run stores its baseline and does not
-                # pass. (A first run passed with 8 of 10 here, a recording of
-                # nothing included: `fp` above is RMS -200 dB then.)
+                # recording that failed is never compared with (`fp` above is
+                # RMS -200 dB then), and without a baseline the render is
+                # `not checked`.
                 from .filters import judge_against_baseline
                 fp_clean = {k: float(v) if hasattr(v, 'item') else v for k, v in fp.items()}
                 verdict = judge_against_baseline(fp_clean, baseline_dir / f"{render_name}.json")
@@ -241,6 +249,7 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
                     "passed": ok,
                     "gate": "taste",
                     "detail": detail,
+                    "not_checked": verdict.get("not_checked"),
                     "patch_id": patch_id,
                     "variant": var_id,
                     "fingerprint": fp,
@@ -265,7 +274,7 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
                 })
 
     # Summary
-    passed = sum(1 for r in results if r["passed"])
-    print(f"\n  Golden Patches: {passed}/{len(results)} passed")
+    from ..core.baselines import tally
+    print(f"\n  Golden Patches: {tally(results)}")
 
     return results

@@ -831,7 +831,7 @@ pub const WarpEdges = struct {
                 w.* = 0.0;
             }
             phase += inc;
-            if (phase >= 1.0) phase -= 1.0;
+            phase = oscillator.in_cycle(phase);
         }
         self.offset = wrapped(hot.offset);
         self.last = hot.last;
@@ -875,7 +875,7 @@ pub const WarpEdges = struct {
             const offset = self.offset + @as(f32, @floatFromInt(i)) * slope;
             high[f * i ..][0..f].* = self.generate(f, probe, &hot, &shape, phase + offset, d);
             phase += b.inc;
-            if (phase >= 1.0) phase -= 1.0;
+            phase = oscillator.in_cycle(phase);
         }
         self.decimate_block(f, high[0 .. f * out.len], out);
         self.offset = wrapped(self.offset + @as(f32, @floatFromInt(out.len)) * slope);

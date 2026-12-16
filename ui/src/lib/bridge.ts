@@ -33,6 +33,13 @@ export interface ParamCommand {
   val: number;
 }
 
+/** A chord in one message (ws_server notes_on / notes_off). */
+export interface NotesCommand {
+  cmd: 'notes_on' | 'notes_off';
+  notes: number[];
+  val: number;
+}
+
 export interface SceneCommand {
   cmd: 'scene_save' | 'scene_recall';
   idx: 0 | 1 | 2 | 3;
@@ -88,7 +95,7 @@ declare global {
     webkit?: {
       messageHandlers: {
         synth?: {
-          postMessage(msg: ParamCommand): void;
+          postMessage(msg: ParamCommand | NotesCommand): void;
         };
         // WP-193: Scene-Commands (registered in gtk_window.zig via
         // webkit_user_content_manager_register_script_message_handler).
@@ -221,6 +228,20 @@ export class SynthBridge {
     this.postMessage({ cmd: 'note_off', id: note, val: 0 });
   }
 
+  /** A chord struck or let go at once: one message, and the engine begins
+   *  or ends its notes in the same block. As single notes a few milliseconds
+   *  apart they fell into different blocks, and a chord sounded different
+   *  every time it was played. */
+  sendNotes(on: boolean, notes: number[], velocity = 100): void {
+    if (notes.length === 0) return;
+    const msg: NotesCommand = {
+      cmd: on ? 'notes_on' : 'notes_off',
+      notes: notes.map((n) => Math.round(n)),
+      val: on ? Math.round(Math.min(127, Math.max(1, velocity))) : 0,
+    };
+    this.postMessage(msg);
+  }
+
   loadPreset(id: number): void {
     this.postMessage({ cmd: 'preset_load', id, val: 0 });
   }
@@ -284,7 +305,7 @@ export class SynthBridge {
     );
   }
 
-  private postMessage(msg: ParamCommand): void {
+  private postMessage(msg: ParamCommand | NotesCommand): void {
     if (this.shouldUseWebSocketTransport()) {
       if (this.ws?.readyState === WebSocket.OPEN) {
         this.ws.send(JSON.stringify(msg));
@@ -319,7 +340,8 @@ export class SynthBridge {
     //           2) window.__SYNTH_WS_URL (injected via JS, may arrive late)
     //           3) VITE_SYNTH_WS_URL env var
     //           4) localhost fallback
-    const url = withEngineToken(this.resolveWsUrl() ?? 'ws://localhost:9090', window.location.search);
+    const engine = this.resolveWsUrl() ?? 'ws://localhost:9090';
+    const url = withEngineToken(engine, window.location.search);
 
     try {
       this.ws = new WebSocket(url);
@@ -331,7 +353,7 @@ export class SynthBridge {
 
     this.ws.onopen = () => {
       this.connected = true;
-      console.info('[bridge] WebSocket connected to engine at', url);
+      console.info('[bridge] WebSocket connected to engine at', engine);  // not `url`: the token is in it
       // The engine keeps running while the UI comes and goes: ask for the
       // values the controls have to show (answered as `param_values`).
       this.ws?.send(JSON.stringify({ cmd: 'sync_params' }));
@@ -481,6 +503,8 @@ export class SynthBridge {
           presetStore.receiveDone(msg);
         } else if (msg.ok === false && typeof msg.error === 'string' && msg.error.startsWith('preset')) {
           presetStore.receiveError(msg.error);
+        } else if (msg.type === 'preset_measured') {
+          presetStore.receiveMeasured(msg);
         } else if (msg.type === 'preset_current') {
           presetStore.receiveCurrent(msg);
         } else if (msg.type === 'undo_state') {

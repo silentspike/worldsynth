@@ -35,7 +35,8 @@ def test_a_taste_test_with_its_ur22_copy_judged_passes():
 def test_the_three_suites_map_their_tests_to_their_recordings():
     from audio_ears.suites import filters, golden_runner, performance
     assert performance.get_result_recording_map() == {
-        "8v-Stability": ["perf_8v"], "32v-Stability": ["perf_32v"], "64v-Stability": ["perf_64v"]}
+        "8v-Stability": ["perf_8v"], "32v-Stability": ["perf_32v"], "64v-Stability": ["perf_64v"],
+        "8v-ClickFree": ["perf_8v_sine"], "32v-ClickFree": ["perf_32v_sine"], "64v-ClickFree": ["perf_64v_sine"]}
     taste = filters.get_result_recording_map()
     assert taste and all(len(takes) == 2 and takes[0].endswith("_int") for takes in taste.values())
     golden_runner._RENDERS[:] = ["gp_silky_pad_dry"]
