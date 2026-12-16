@@ -1524,6 +1524,10 @@ pub const Engine = struct {
     host_playing: bool = false,
     host_beat: f64 = 0.0,
     host_beat_fresh: bool = false,
+    /// The share of the tempo the host's song runs on with (set_host_run).
+    host_run: f64 = 1.0,
+    /// The clock that led was stopped and is gone (set_host_stopped).
+    host_stopped: bool = false,
     /// How many stereo outputs the host uses, the main one included (the
     /// plugin sets it each call; 1 in the standalone). A layer on an output
     /// beyond them stays on the main one.
@@ -1964,6 +1968,7 @@ pub const Engine = struct {
         // (learned controllers, automation) with this left at false.
         self.publish_each_block = true;
         self.bpm = 120.0;
+        self.host_run = 1.0;
         // The engine's memory comes zeroed: what does not begin at zero is set here.
         self.rec_phase_shown.store(@bitCast(@as(f32, -1.0)), .release);
         for (&self.layer_rec_phases) |*phase| phase.* = std.atomic.Value(u32).init(@bitCast(@as(f32, -1.0)));
@@ -2845,11 +2850,36 @@ pub const Engine = struct {
                 self.host_playing = true;
                 self.host_beat = b;
                 self.host_beat_fresh = true;
+                self.host_run = 1.0;
                 return;
             }
         }
         self.host_playing = false;
         self.host_beat_fresh = false;
+        self.host_run = 1.0;
+    }
+
+    /// How fast the host's song runs until it says where it stands again
+    /// (set_host_position, called before this, sets it to 1), as a share of
+    /// the tempo: 1 with it, 0 it stands. A MIDI clock whose next
+    /// tick is late, or whose new tempo is known a tick after it began, is
+    /// met this way: the steps of the arpeggiator and the sequencer go on
+    /// from where they are, while the LFOs and the delay keep the tempo.
+    pub fn set_host_run(self: *Engine, share: f64) void {
+        // Not quite 0: what is divided by it stays a number.
+        self.host_run = if (share == share) std.math.clamp(share, 1e-9, 4.0) else 1.0;
+    }
+
+    /// Whether the clock that led the engine was stopped before it went away:
+    /// a sequencer that plays without keys waits for the next Start, or to be
+    /// switched on anew.
+    pub fn set_host_stopped(self: *Engine, stopped: bool) void {
+        self.host_stopped = stopped;
+    }
+
+    /// The beats a minute the arpeggiator and the sequencer count.
+    pub fn song_bpm(self: *const Engine) f64 {
+        return @as(f64, self.bpm) * (if (self.host_playing) self.host_run else 1.0);
     }
 
     pub fn set_host_tempo(self: *Engine, bpm: f64) void {
@@ -3597,7 +3627,7 @@ pub const Engine = struct {
         part.arp.gate = @floatCast(unit.of(v[@intFromEnum(param.ParamID.arp_gate)]));
 
         // A frame owns the beats from its own up to the next frame's.
-        const frames_per_beat = 60.0 * @as(f64, self.sample_rate) / @as(f64, self.bpm);
+        const frames_per_beat = 60.0 * @as(f64, self.sample_rate) / self.song_bpm();
         var events: [arp_mod.Arpeggiator.MAX_EVENTS]arp_mod.Arpeggiator.TimedEvent = undefined;
         const count = part.arp.advance(part.arp_beat, part.arp_beat + 1.0 / frames_per_beat, &events);
         for (events[0..count]) |event| {
@@ -6992,9 +7022,10 @@ pub const Engine = struct {
         // The MSEGs: a shape set since the last stretch, and the tempo and the host's position (#540).
         self.take_mod_shapes();
         self.take_seq_patterns();
+        self.voice_mod.song_run = self.host_run;
         self.voice_mod.set_time(self.bpm, self.host_playing, if (self.host_beat_fresh) self.host_beat else null);
         self.host_beat_fresh = false;
-        const beats = @as(f64, @floatFromInt(frames)) * @as(f64, self.bpm) / (60.0 * @as(f64, self.sample_rate));
+        const beats = @as(f64, @floatFromInt(frames)) * self.song_bpm() / (60.0 * @as(f64, self.sample_rate));
         if (builtin.is_test) self.test_notes.frame += frames;
         for (&self.parts, 0..) |*part, p| {
             if (!runs(running, p)) continue;

@@ -5,6 +5,8 @@
 //! main as it was: there the sequencer was not in the engine.
 
 const std = @import("std");
+const clock_tape = @import("clock_tape.zig");
+const midi_clock = @import("../../io/midi_clock.zig");
 const param = @import("../param.zig");
 const sequencer = @import("../../dsp/sequencer.zig");
 
@@ -261,4 +263,62 @@ test "sequencer in the engine: a locked cutoff stands at its value within 3 ms o
     try std.testing.expectApproxEqAbs(std.math.log2(@as(f32, 8000.0)), part.cutoff_smoother.current, 0.01);
     // And the smoother is at its own pace again (48 ms).
     try std.testing.expect(part.cutoff_smoother.coeff < 0.001);
+}
+
+test "sequencer in the engine: a MIDI clock that is stopped and sends no more: it waits for the next Start, or to be switched on anew" {
+    const eng = try seq_engine(pattern_of(&.{ 0, 1, 2, 3 }));
+    defer destroy_test_engine(eng);
+    set(eng, .seq_play, 1.0);
+    blocks(eng, 1);
+    var rig = midi_clock.TestRig{};
+    rig.setup();
+    var tape = clock_tape.Tape{};
+    tape.now += 50e6;
+    tape.add(clock_tape.START, tape.now - 1e6);
+    tape.ticks(24, 120.0);
+    const stop = tape.now - 5e6;
+    tape.add(clock_tape.STOP, stop);
+    tape.play(&rig, eng, 128, stop + 1e9);
+    var after: usize = 0;
+    var during: usize = 0;
+    for (eng.test_notes.entries[0..eng.test_notes.count]) |e| {
+        if (!e.on) continue;
+        if (clock_tape.Tape.time_of(eng, e.frame) > stop) after += 1 else during += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 4), during);
+    try std.testing.expectEqual(@as(usize, 0), after);
+    // Switched off and on by hand, it plays without the clock.
+    set(eng, .seq_on, 0.0);
+    blocks(eng, 2);
+    set(eng, .seq_on, 1.0);
+    const logged = eng.test_notes.count;
+    blocks(eng, 200);
+    var notes: [16]u7 = undefined;
+    var frames: [16]u64 = undefined;
+    try std.testing.expect(note_ons(eng, logged, &notes, &frames) >= 4);
+}
+
+test "sequencer in the engine: a MIDI clock whose tempo jumps: every step of the pattern once, in order" {
+    for ([_]f64{ 80.0, 100.0, 180.0 }) |to| for (0..6) |phase| {
+        const eng = try seq_engine(pattern_of(&.{ 0, 1, 2, 3 }));
+        defer destroy_test_engine(eng);
+        set(eng, .seq_play, 1.0);
+        blocks(eng, 1);
+        var rig = midi_clock.TestRig{};
+        rig.setup();
+        var tape = clock_tape.Tape{};
+        tape.now += 50e6;
+        tape.add(clock_tape.START, tape.now - 1e6);
+        tape.ticks(24 + phase, 120.0);
+        tape.ticks(27 - phase, to);
+        tape.play(&rig, eng, 128, tape.now);
+        var n: u7 = 0;
+        for (eng.test_notes.entries[0..eng.test_notes.count]) |e| {
+            if (!e.on) continue;
+            errdefer std.debug.print("\n  to {d} bpm, {d} ticks after the beat: note {d} is {d}\n", .{ to, phase, n, e.note });
+            try std.testing.expectEqual(60 + (n & 3), e.note);
+            n += 1;
+        }
+        try std.testing.expectEqual(@as(u7, 9), n);
+    };
 }

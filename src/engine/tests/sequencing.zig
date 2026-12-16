@@ -4,6 +4,8 @@
 //! one file. A new test goes into the file of its part.
 
 const std = @import("std");
+const clock_tape = @import("clock_tape.zig");
+const midi_clock = @import("../../io/midi_clock.zig");
 const voice = @import("../../dsp/voice.zig");
 
 const engine_zig = @import("../engine.zig");
@@ -347,7 +349,6 @@ test "arpeggiator synced to the host: the steps lie on its grid, and a loop that
 }
 
 test "arpeggiator on a MIDI clock: one first step, on the one, wherever between two ticks Start comes, and where the clock begins with it" {
-    const midi_clock = @import("../../io/midi_clock.zig");
     const FS = 44100.0;
     const Case = struct { share: f64, ran: bool, bpm: f64 = 120.0, frames: u32 = BLOCK_SIZE };
     for ([_]Case{
@@ -418,4 +419,74 @@ test "arpeggiator on a MIDI clock: one first step, on the one, wherever between 
         }
         try std.testing.expectEqual(@as(usize, 5), n);
     }
+}
+
+/// The arpeggiator plays sixteenths of one key on a tape of a clock: every
+/// step once, in order, each nearer to its own sixteenth than to another.
+fn expect_each_step_once(eng: *const Engine, tape: *const clock_tape.Tape, steps: usize) !void {
+    var n: usize = 0;
+    for (eng.test_notes.entries[0..eng.test_notes.count]) |e| {
+        if (!e.on) continue;
+        const tick = tape.tick_at(clock_tape.Tape.time_of(eng, e.frame));
+        if (@abs(tick - 6.0 * @as(f64, @floatFromInt(n))) >= 3.0) {
+            std.debug.print("\n  note {d} began at tick {d:.2}, its step is tick {d}\n", .{ n, tick, 6 * n });
+            return error.StepTwiceOrLeftOut;
+        }
+        n += 1;
+    }
+    try std.testing.expectEqual(steps, n);
+}
+
+/// An engine whose arpeggiator plays sixteenths, a key held.
+fn arp_on_a_key() !*Engine {
+    const eng = try create_test_engine();
+    set_arp_sixteenths(eng, 0.5);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    eng.process(&l, &r, BLOCK_SIZE); // on before the key comes
+    eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+    return eng;
+}
+
+test "arpeggiator on a MIDI clock that begins with Start: the one plays once and for its whole length, in small blocks and in ones longer than a tick" {
+    for ([_]u32{ 128, 512, 1024 }) |frames| for ([_]f64{ 60.0, 90.0, 100.0, 174.0 }) |bpm| for (0..8) |lag| {
+        var rig = midi_clock.TestRig{};
+        rig.setup();
+        const eng = try arp_on_a_key();
+        defer destroy_test_engine(eng);
+        // Nothing before: 120 bpm is held until the second tick says more.
+        var tape = clock_tape.Tape{};
+        tape.now += 60e6 + 2.9e6 * @as(f64, @floatFromInt(lag));
+        tape.add(clock_tape.START, tape.now - 1e6);
+        tape.ticks(27, bpm);
+        tape.play(&rig, eng, frames, tape.now);
+        errdefer std.debug.print("\n  {d} frames, {d} bpm, lag {d}\n", .{ frames, bpm, lag });
+        try expect_each_step_once(eng, &tape, 5);
+        // Half a sixteenth long, to within half a tick or a block.
+        var began: ?u64 = null;
+        const first_len = for (eng.test_notes.entries[0..eng.test_notes.count]) |e| {
+            if (e.on) began = began orelse e.frame else if (began) |b| break clock_tape.Tape.time_of(eng, e.frame) - clock_tape.Tape.time_of(eng, b);
+        } else return error.NoEnd;
+        const tick = 60e9 / (24.0 * bpm);
+        const block = @as(f64, @floatFromInt(frames)) * 1e9 / 44100.0;
+        try std.testing.expectApproxEqAbs(3.0 * tick, first_len, @max(0.5 * tick, block));
+    };
+}
+
+test "arpeggiator on a MIDI clock whose tempo jumps: no step twice, none left out, wherever between two steps it jumps" {
+    const Jump = struct { from: f64, to: f64 };
+    for ([_]u32{ 128, 1024 }) |frames| for ([_]Jump{ .{ .from = 120, .to = 100 }, .{ .from = 120, .to = 80 }, .{ .from = 90, .to = 180 }, .{ .from = 174, .to = 87 } }) |jump| for (0..12) |phase| {
+        var rig = midi_clock.TestRig{};
+        rig.setup();
+        const eng = try arp_on_a_key();
+        defer destroy_test_engine(eng);
+        var tape = clock_tape.Tape{};
+        tape.now += 50e6;
+        tape.add(clock_tape.START, tape.now - 1e6);
+        tape.ticks(48 + phase, jump.from);
+        tape.ticks(48 - phase + 3, jump.to);
+        tape.play(&rig, eng, frames, tape.now);
+        errdefer std.debug.print("\n  {d} frames, {d} to {d} bpm {d} ticks after the beat\n", .{ frames, jump.from, jump.to, phase });
+        try expect_each_step_once(eng, &tape, 17);
+    };
 }

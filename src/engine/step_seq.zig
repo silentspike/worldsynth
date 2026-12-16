@@ -27,6 +27,9 @@ pub const PartSeq = struct {
     patterns: [sequencer.PATTERNS]sequencer.Pattern = std.mem.zeroes([sequencer.PATTERNS]sequencer.Pattern),
     keys: mono.KeyStack = .{},
     on: bool = false,
+    /// It was switched on (or to play without keys) since a clock last led:
+    /// it plays, also where that clock was stopped.
+    by_hand: bool = false,
     /// The sequencer's time, in beats (the host's while its transport plays).
     beat: f64 = 0.0,
     // The locks written into the layer's parameters, and what was there.
@@ -104,6 +107,7 @@ pub fn run(eng: anytype, part: anytype, frames: usize, jump_beats: f64) usize {
     if (mode != s.mode) {
         s.stop(ps.beat);
         s.mode = mode;
+        ps.by_hand = true;
         // The keys it held from now on sound as they are (it plays from C3
         // without them, and their note-offs go to the voices).
         hand_over = true;
@@ -117,6 +121,7 @@ pub fn run(eng: anytype, part: anytype, frames: usize, jump_beats: f64) usize {
 
     if (on != ps.on) {
         ps.on = on;
+        ps.by_hand = on;
         if (!on) {
             s.stop(ps.beat);
             // The keys it held sound as they are.
@@ -134,8 +139,11 @@ pub fn run(eng: anytype, part: anytype, frames: usize, jump_beats: f64) usize {
             }
         } else {
             s.root = sequencer.ROOT_NOTE;
-            // With the host: while it plays, from the song's position; without one: while on.
-            const should = eng.host_playing or !(eng.host_bpm > 0.0);
+            // With the host: while it plays, from the song's position;
+            // without one: while on, unless it was a clock and its last word was Stop.
+            const led = eng.host_bpm > 0.0;
+            if (led) ps.by_hand = false;
+            const should = eng.host_playing or (!led and (ps.by_hand or !eng.host_stopped));
             if (should and !s.running) {
                 s.start(ps.beat, eng.host_playing);
                 if (eng.host_playing) s.relocate(&ps.patterns, ps.beat);
@@ -145,7 +153,7 @@ pub fn run(eng: anytype, part: anytype, frames: usize, jump_beats: f64) usize {
         }
     }
 
-    const frames_per_beat = 60.0 * @as(f64, eng.sample_rate) / @as(f64, eng.bpm);
+    const frames_per_beat = 60.0 * @as(f64, eng.sample_rate) / eng.song_bpm();
     var events: [sequencer.MAX_EVENTS]sequencer.Event = undefined;
     const count = s.advance(&ps.patterns, ps.beat, ps.beat + 1.0 / frames_per_beat, &events);
     const slide_s: f32 = @floatCast(std.math.clamp(if (v[@intFromEnum(P.seq_slide_time)] == v[@intFromEnum(P.seq_slide_time)]) v[@intFromEnum(P.seq_slide_time)] else 0.05, 0.001, 2.0));
