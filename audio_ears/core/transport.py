@@ -829,6 +829,8 @@ class TransportAdapter:
                 self.ledger.beyond(self.name_of(want.param_id), f"{value:g}, the control ends at {goal:g}")
             if abs(goal - rest) < float(spec.get("snap", 0.0)):
                 goal = rest
+            if self._is_home(want, goal):
+                return float(spec["home"]), rounding  # by the key, exactly
             unit = abs(float(state.get("unit") or 0.0))  # pixels; one that does not say has no tolerance, and is not dragged
             return goal, (1.0 / unit if unit else 0.0) + rounding
         low, high = state.get("min"), state.get("max")
@@ -909,9 +911,24 @@ class TransportAdapter:
             return {"action": "click", "testid": control.testid}
         return None  # dragged or pressed one after the other: the UI follows one pointer at a time
 
+    @staticmethod
+    def _is_home(want: Want, goal: float) -> bool:
+        """Whether the Home key puts this point where it is to go."""
+        home = want.control.spec.get("home")
+        return want.control.kind == "point" and home is not None and abs(goal - float(home)) <= READ_BACK_REL
+
     def _drag(self, want: Want, goal: float, stands: float | None) -> None:
-        """A point is dragged from where it stands, as far as its drawing says a unit is; a cell of the step LFO
-        is pressed at the height of its value (#527)."""
+        """A point is dragged from where it stands, as far as its drawing says a unit is, and put at the value of its
+        Home key with that key; a cell of the step LFO is pressed at the height of its value (#527)."""
+        if self._is_home(want, goal):
+            testid = want.control.testid
+            try:
+                self._ui_call(f"Home on {testid}", lambda: self.client.key("Home", testid=testid))
+            except TimeoutError:
+                raise
+            except Exception as error:  # the harness rejected it (not in the page)
+                raise NotSet(str(error)) from error
+            return
         if want.control.kind == "step":
             y = min(0.999, max(0.001, 1.0 - goal))
             points = [[0.5, y], [0.5, y]]
