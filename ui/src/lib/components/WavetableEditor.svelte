@@ -3,7 +3,7 @@
   import { P, WT_USER_BASE, WT_USER_HARMONICS, WT_USER_KEYS } from '$lib/params/engine';
   import { paramStore } from '$lib/stores/params.svelte';
   import { follow } from '$lib/stores/follow.svelte';
-  import { barAt, stroke, type BarAt } from '$lib/utils/bars';
+  import { barAt, stroke, swinging, type BarAt } from '$lib/utils/bars';
 
   // The user's own wavetable. Its key frames are engine parameters: each a
   // sine series of WT_USER_HARMONICS partials, from WT_USER_BASE on. The
@@ -147,9 +147,13 @@
     takeWave(wave);
   }
 
+  /** Which partials swing the other way round: as they did when the stroke began, or one through the foot would turn them. */
+  let turned: boolean[] = [];
+  const readTurned = () => keys[currentKey].map((partial) => partial < 0);
+
   /** A bar is the size of its partial; which way round the partial swings stays as it is. */
   function setSize(n: number, size: number): void {
-    setPartial(currentKey, n, keys[currentKey][n] < 0 ? -size : size);
+    setPartial(currentKey, n, swinging(size, turned[n]));
   }
 
   /** The bars are drawn like a curve: each takes the height of the pointer that passes over it. */
@@ -164,6 +168,7 @@
 
   function onBarsPointerDown(e: PointerEvent): void {
     lastBar = null;
+    turned = readTurned();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     drawBars(e);
   }
@@ -175,6 +180,7 @@
   // A bar by the keys: up and down by a twentieth, Home to what a new sound has.
   function onBarKey(n: number, e: KeyboardEvent): void {
     const now = harmonics[n];
+    turned = readTurned();
     if (e.key === 'Home') setPartial(currentKey, n, fallback(currentKey, n));
     else if (e.key === 'ArrowUp' || e.key === 'ArrowRight') setSize(n, Math.min(1, now + 0.05));
     else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') setSize(n, Math.max(0, now - 0.05));

@@ -298,9 +298,9 @@ worldsynth:
   # What an oscillator's engine leaves out of the window because it does not use it (OscSection.svelte, takesWarps), by
   # the engine's parameter: the engines, and the parameters. The engine keeps their values, so a player sets them first.
   ui_hidden_by_engine:
-    10: {engines: [6, 8, 9, 10, 11, 12, 13, 14, 15], hides: [140, 141, 196, 197]}
-    15: {engines: [6, 8, 9, 10, 11, 12, 13, 14, 15], hides: [142, 143, 198, 199]}
-    20: {engines: [6, 8, 9, 10, 11, 12, 13, 14, 15], hides: [144, 145, 200, 201]}
+    10: {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [140, 141, 196, 197]}
+    15: {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [142, 143, 198, 199]}
+    20: {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [144, 145, 200, 201]}
 
   # What the window has no control for, and why. A suite that sets one of
   # these sends it to the engine, and the report names it as not tested

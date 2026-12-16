@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { barAt, stroke } from '../src/lib/utils/bars.ts';
+import { barAt, stroke, swinging } from '../src/lib/utils/bars.ts';
 
 const FIELD = { left: 40, top: 100, width: 224, height: 150 };
 const at = (x: number, y: number) => barAt({ clientX: x, clientY: y }, FIELD, 32);
@@ -35,6 +35,12 @@ test('a quick stroke skips no bar, in either direction', () => {
     { index: 3, size: 0.25 }, { index: 4, size: 0.5 }, { index: 5, size: 0.75 }, { index: 6, size: 1 },
   ]);
   assert.deepEqual(stroke({ index: 6, size: 1 }, { index: 4, size: 0 }).map(({ index }) => index), [5, 4]);
+});
+
+test('a bar keeps the way its partial swings, and off is a plain 0', () => {
+  assert.equal(swinging(0.4, true), -0.4);
+  assert.equal(swinging(0.4, false), 0.4);
+  assert.ok(Object.is(swinging(0, true), 0));
 });
 
 // The editor itself, read as text: what it draws is tested in a window (test_ui_wavetable_bars.py).
