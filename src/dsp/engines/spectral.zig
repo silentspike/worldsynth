@@ -1120,7 +1120,19 @@ test "phase vocoder: a sine on a bin or between two is shifted to its pitch, at 
     //   the level lost:      G(1/2) / G(0) = -0.863 dB,
     //   the images together:                 -47.05 dB under the sine.
     const LEAST_LEVEL_DB = -0.87;
-    const MOST_BESIDE_DB = -47.0;
+    // A real sine has a mirror at the negative frequency, and near the bottom
+    // of the spectrum the window lets some of it into the phase measured,
+    // times the ratio: 9 bins up and +48 semitones the images are 44.56 dB
+    // under the sine, 18 bins up 46.96, 37 up 47.04 (this vocoder in double
+    // precision, of one sine). So the tones stand 37 bins up and more, and
+    // the fourth row holds the low one to its own limit.
+    const Row = struct { rate: f32, up_from: f64, most_beside_db: f64 };
+    const rows = [_]Row{
+        .{ .rate = 44_100.0, .up_from = 880.0, .most_beside_db = -47.0 },
+        .{ .rate = 48_000.0, .up_from = 880.0, .most_beside_db = -47.0 },
+        .{ .rate = 96_000.0, .up_from = 1760.0, .most_beside_db = -47.0 },
+        .{ .rate = 96_000.0, .up_from = 440.0, .most_beside_db = -44.5 },
+    };
     // The images move the crossings the pitch is read from: 0.0044 rad at
     // each end, 0.03 cents over the 89 cycles of the lowest sine here.
     const MOST_CENTS = 0.05;
@@ -1130,7 +1142,8 @@ test "phase vocoder: a sine on a bin or between two is shifted to its pitch, at 
     defer std.testing.allocator.destroy(pv);
     var held = true;
     std.debug.print("\n", .{});
-    for ([_]f32{ 44_100.0, 48_000.0, 96_000.0 }) |rate| {
+    for (rows) |row| {
+        const rate = row.rate;
         pv.* = PhaseVocoder.init(rate);
         for ([_]f32{ -36.0, -24.0, 7.0, 36.0, 48.0 }) |shift| {
             const ratio = std.math.exp2(@as(f64, shift) / 12.0);
@@ -1138,8 +1151,8 @@ test "phase vocoder: a sine on a bin or between two is shifted to its pitch, at 
             var worst_db: f64 = -300.0;
             var lowest_db: f64 = 300.0;
             var highest_db: f64 = -300.0;
-            // From the bin under A4 (C8 for a shift down), sixteen places to the next.
-            const low_bin = @floor((if (shift < 0.0) @as(f64, 4186.0) else 440.0) * FFT_SIZE / rate);
+            // From the bin under the tone (C8 for a shift down), sixteen places to the next.
+            const low_bin = @floor((if (shift < 0.0) @as(f64, 4186.0) else row.up_from) * FFT_SIZE / rate);
             for (0..16) |place| {
                 const f = (low_bin + @as(f64, @floatFromInt(place)) / 16.0) / FFT_SIZE;
                 pv.reset();
@@ -1155,8 +1168,8 @@ test "phase vocoder: a sine on a bin or between two is shifted to its pitch, at 
                 lowest_db = @min(lowest_db, level);
                 highest_db = @max(highest_db, level);
             }
-            const good = @abs(worst_cents) < MOST_CENTS and worst_db < MOST_BESIDE_DB and lowest_db > LEAST_LEVEL_DB and highest_db < 0.01;
-            std.debug.print("  rate {d:.0} shift {d}: {d:.4} cents off at most, beside the sine {d:.2} dB at most, its level {d:.3} to {d:.3} dB: {s}\n", .{ rate, shift, worst_cents, worst_db, lowest_db, highest_db, if (good) "held" else "FAILED" });
+            const good = @abs(worst_cents) < MOST_CENTS and worst_db < row.most_beside_db and lowest_db > LEAST_LEVEL_DB and highest_db < 0.01;
+            std.debug.print("  rate {d:.0}, from bin {d:.0}, shift {d}: {d:.4} cents off at most, beside the sine {d:.2} dB at most, its level {d:.3} to {d:.3} dB: {s}\n", .{ rate, low_bin, shift, worst_cents, worst_db, lowest_db, highest_db, if (good) "held" else "FAILED" });
             held = held and good;
         }
     }
