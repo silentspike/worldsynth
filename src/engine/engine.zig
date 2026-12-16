@@ -7187,6 +7187,8 @@ pub const Engine = struct {
                     r.* *= FX_REFERENCE_GAIN;
                 }
             }
+            // The engine rests from the block the last voice ends in: it is not told of the silence.
+            if (part.quiet_before) part.driven_offset.heard = false;
             part.driven_offset.run(snaps[p], left, right, part.voice_on_bus, self.sample_rate);
             self.run_part_chain(part, snaps[p], left, right);
             follow_part(part, left, right);
