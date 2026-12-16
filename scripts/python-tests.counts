@@ -8,6 +8,7 @@
    4 audio_ears/tests/test_channel_residual.py
    5 audio_ears/tests/test_checks.py
    2 audio_ears/tests/test_chord_balance.py
+  19 audio_ears/tests/test_chord_notes.py
    7 audio_ears/tests/test_clap_host.py
    7 audio_ears/tests/test_compare_partials.py
    5 audio_ears/tests/test_cutoff_accuracy.py
@@ -31,6 +32,7 @@
   39 audio_ears/tests/test_machine.py
    2 audio_ears/tests/test_measure_aliasing.py
    3 audio_ears/tests/test_measure_thd.py
+  38 audio_ears/tests/test_mix_parts.py
    4 audio_ears/tests/test_mod_shapes_suite.py
    8 audio_ears/tests/test_noise_and_tier_checks.py
   58 audio_ears/tests/test_off_course.py
@@ -54,6 +56,7 @@
   10 audio_ears/tests/test_reading.py
   95 audio_ears/tests/test_reference_take.py
    7 audio_ears/tests/test_regressions.py
+  54 audio_ears/tests/test_report_runner.py
    2 audio_ears/tests/test_retrigger_shape.py
   10 audio_ears/tests/test_reverb_suite.py
   16 audio_ears/tests/test_room.py
