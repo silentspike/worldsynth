@@ -313,9 +313,11 @@ def _record_static(
 SCN2_CENTS = 1.0
 # How far a partial of the center may be off the same sound set without a morph.
 SCN2_PARTIAL_DB = 0.5
-# Where the middle is heard. Not at (0.5, 0.5): the detunes cancel there to the 0 cents of a pitch that was reset, and
-# the kind of the warp is a draw of two corners each, decided by the corner played before.
-SCN2_MIDDLE = (0.6, 0.7)
+# Where the middle is heard. Not at (0.5, 0.5): the detunes cancel there to the 0 cents of a pitch that was reset. And
+# where one corner weighs more than KIND_CHANGES_AT: under that the engine keeps the kind of warp of the corner played
+# before, as it should (SCN3). Here D weighs 0.6, the pitch is 3 cents off that of D and 9 off a reset one.
+SCN2_MIDDLE = (0.8, 0.75)
+KIND_CHANGES_AT = 0.55  # scenes.zig, tick_once
 # The pitch, the kind of the warp and its amount: what the four scenes differ in.
 SCN2_PARAMS = [11, 140, 141]
 

@@ -1,7 +1,7 @@
 """SCN2 checks the morph's parameters against the corners weighted bilinearly (#538, A12)."""
 import numpy as np
 
-from audio_ears.suites.scene_morph import NOTE_HZ, SCN2_MIDDLE, bilinear_expected, scenes_heard
+from audio_ears.suites.scene_morph import KIND_CHANGES_AT, NOTE_HZ, SCN2_MIDDLE, bilinear_expected, scenes_heard
 
 
 def test_the_corners_weighted_as_the_engine_weights_them():
@@ -70,6 +70,12 @@ def test_a_middle_that_fell_back_to_the_defaults_is_heard():
     assert reset["corners_distinct"] and not reset["center_is_mix"] and reset["center_off_db"] < 0.5, reset
     off = scenes(lambda d, w, x, y: (bilinear_expected(d, x, y), bilinear_expected(w, x, y)), kind=0)
     assert off["corners_distinct"] and not off["center_is_mix"] and off["center_off_db"] < 0.5, off
+
+
+def test_the_middle_is_where_the_engine_takes_the_kind_of_the_heaviest_corner():
+    # Under this weight a kind stays with the corner played before, and a sound engine would fail.
+    x, y = SCN2_MIDDLE
+    assert max((1 - x) * (1 - y), x * (1 - y), (1 - x) * y, x * y) > KIND_CHANGES_AT + 0.04
 
 
 def test_silence_is_no_scene():
