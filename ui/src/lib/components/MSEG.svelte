@@ -5,6 +5,7 @@
   import { paramStore } from '$lib/stores/params.svelte';
   import { layerStore, LAYER_STRIDE } from '$lib/stores/layer.svelte';
   import { P } from '$lib/params/engine';
+  import { pointIn } from '$lib/utils/drawing';
   import {
     modShapesStore,
     valueAt,
@@ -122,12 +123,6 @@
     modShapesStore.setShape(layer, msegIdx, next, now);
   }
 
-  function svgPoint(e: PointerEvent | MouseEvent): { x: number; y: number } {
-    const ctm = svgEl?.getScreenCTM();
-    if (!ctm) return { x: 0, y: 0 };
-    return { x: (e.clientX - ctm.e) / ctm.a, y: (e.clientY - ctm.f) / ctm.d };
-  }
-
   function grab(e: PointerEvent, d: Drag): void {
     drag = d;
     modShapesStore.beginEdit(key());
@@ -164,13 +159,13 @@
     if (!drag) return;
     const s = copy();
     if (drag.what === 'point') {
-      const pt = svgPoint(e);
+      const pt = pointIn(svgEl, e);
       movePoint(s, drag.i, toX(pt.x), toY(pt.y));
     } else if (drag.what === 'bend') {
       const fine = e.shiftKey ? 0.25 : 1;
       s.points[drag.i].curve = Math.min(1, Math.max(-1, drag.curve0 - ((e.clientY - drag.y0) / 80) * drag.sign * fine));
     } else if (s.loop) {
-      const pt = svgPoint(e);
+      const pt = pointIn(svgEl, e);
       const nearest = nearestPoint(toX(pt.x));
       if (drag.end === 0) s.loop = [Math.min(nearest, s.loop[1]), s.loop[1]];
       else s.loop = [s.loop[0], Math.max(nearest, s.loop[0], 1)];
@@ -194,7 +189,7 @@
 
   /** A double click on a point removes it; elsewhere it adds one there. */
   function onDblClick(e: MouseEvent): void {
-    const pt = svgPoint(e);
+    const pt = pointIn(svgEl, e);
     const hit = points.findIndex((p) => Math.hypot(X(p.x) - pt.x, Y(p.y) - pt.y) < NODE_R * 2);
     if (hit >= 0) {
       selected = hit;

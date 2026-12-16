@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const clap_plugin = @import("clap_plugin.zig");
+const host_load = @import("host_load.zig");
 const param = @import("../engine/param.zig");
 const Engine = @import("../engine/engine.zig").Engine;
 const flatbuf = @import("flatbuf.zig");
@@ -600,7 +601,8 @@ fn state_load(plugin: *const clap_plugin.clap_plugin_t, stream: *const clap_istr
     if (synth.engine) |engine| {
         for (states, engine.layer_states()) |from, to| to.replace_with(from);
     }
-    tellHostValuesChanged(synth);
+    tell_host_values_changed(synth);
+    host_load.project(synth);
     return true;
 }
 
@@ -612,7 +614,7 @@ fn state_load(plugin: *const clap_plugin.clap_plugin_t, stream: *const clap_istr
 const CLAP_PARAM_RESCAN_VALUES: u32 = 1 << 0;
 const CLAP_PARAM_RESCAN_TEXT: u32 = 1 << 1;
 
-fn tellHostValuesChanged(synth: *clap_plugin.SynthPlugin) void {
+pub fn tell_host_values_changed(synth: *clap_plugin.SynthPlugin) void {
     const params = synth.host_params orelse return;
     if (params.rescan) |rescan| rescan(synth.host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
 }
