@@ -14,6 +14,7 @@
   let kind = $state<'amp' | 'flt' | 'mod'>('amp');
   import { paramStore } from '$lib/stores/params.svelte';
   import { layerStore, LAYER_COUNT, LAYER_STRIDE } from '$lib/stores/layer.svelte';
+  import { pointIn } from '$lib/utils/drawing';
 
   // Per-layer ADSR state
   interface EnvState {
@@ -121,15 +122,6 @@
 
   const fillPath = $derived(`${fullPath} L ${releaseX},${H - PAD} L ${PAD},${H - PAD} Z`);
 
-  function svgPoint(e: PointerEvent): { x: number; y: number } {
-    if (!svgEl) return { x: 0, y: 0 };
-    const rect = svgEl.getBoundingClientRect();
-    return {
-      x: ((e.clientX - rect.left) / rect.width) * W,
-      y: ((e.clientY - rect.top) / rect.height) * H,
-    };
-  }
-
   // A handle from the keyboard: they took the focus (role slider, tabindex
   // 0) and then did nothing (#539 A21). Left and right move the time by a
   // fortieth of its scale (with shift a tenth of that), up and down the
@@ -169,7 +161,7 @@
 
   function onPointerMove(e: PointerEvent): void {
     if (!dragging) return;
-    const pt = svgPoint(e);
+    const pt = pointIn(svgEl, e);
 
     if (dragging === 'attack') {
       const t = widthToTime(pt.x - PAD);
