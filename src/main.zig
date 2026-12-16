@@ -2502,6 +2502,32 @@ test {
 
 const displaySpectrum = io.meter_feed.displaySpectrum;
 
+test "main: a captured wave is written at the engine's rate, 44.1 and 96 kHz as well [serial]" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &dir_buf);
+    var path_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    const path = try std.fmt.bufPrintZ(&path_buf, "{s}/cap.wav", .{dir});
+    const eng = try std.testing.allocator.create(EngineModule.Engine);
+    defer std.testing.allocator.destroy(eng);
+    const kept = global_engine;
+    defer global_engine = kept;
+    for ([_]f32{ 44_100.0, 48_000.0, 96_000.0 }) |rate| {
+        eng.sample_rate = rate;
+        global_engine = eng;
+        const silence = [_]f32{0.0} ** 8;
+        writeWav(path.ptr, &silence, &silence, silence.len, waveCapRate());
+        var file_buf: [44 + 8 * 2 * 4 + 1]u8 = undefined;
+        const wav = try tmp.dir.readFile("cap.wav", &file_buf);
+        try std.testing.expectEqual(@as(usize, 44 + 8 * 2 * 4), wav.len);
+        // The rate, and the bytes a second: two channels of four bytes.
+        const want: u32 = @intFromFloat(rate);
+        try std.testing.expectEqual(want, std.mem.readInt(u32, wav[24..28], .little));
+        try std.testing.expectEqual(want * 8, std.mem.readInt(u32, wav[28..32], .little));
+    }
+}
+
 test "the spectrum of the UI reads a sine at its amplitude (#539)" {
     // A sine on bin 64 (64 * fs / 1024), at full scale and at -6 dB.
     for ([_]f32{ 1.0, 0.5 }) |amplitude| {

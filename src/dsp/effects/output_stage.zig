@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const denormals = @import("../denormals.zig");
 const halfband = @import("../utilities/halfband.zig");
 const spectrum_mod = @import("../utilities/spectrum.zig");
 
@@ -56,6 +57,18 @@ const spectrum_mod = @import("../utilities/spectrum.zig");
 // sample above 0.985.
 
 pub const BLOCK_SIZE: u32 = 128;
+
+/// Tests only: how often the stage ran on this thread, and how often with
+/// denormals not flushed. The stage is called after the engine's
+/// block has put the floating point mode back, so each call sets it itself.
+pub const TestSeen = struct { calls: u32 = 0, unflushed: u32 = 0 };
+pub threadlocal var test_seen: TestSeen = .{};
+
+inline fn note_mode() void {
+    if (!builtin.is_test) return;
+    test_seen.calls += 1;
+    if (!denormals.enabled()) test_seen.unflushed += 1;
+}
 
 /// Up to here the curve is a straight line, and below it the stage is not
 /// in the signal at all.
@@ -429,6 +442,7 @@ pub const OutputStage = struct {
     /// and in the stage if it is in, comes out; after that this costs a
     /// look at the line.
     pub fn idle(self: *Self, left: []f32, right: []f32, sample_rate: f32) void {
+        note_mode();
         if (self.resting and self.silent()) return;
         self.process(left, right, sample_rate);
     }
@@ -438,6 +452,7 @@ pub const OutputStage = struct {
     /// not touched. They have to be numbers: the stage has a memory and
     /// would keep what is not one.
     pub fn process(self: *Self, left: []f32, right: []f32, sample_rate: f32) void {
+        note_mode();
         std.debug.assert(left.len == right.len);
         const rate: f64 = sample_rate;
         if (self.resting) {

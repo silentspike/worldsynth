@@ -1714,6 +1714,37 @@ test "device opens with 128 frames unless another supported period is asked for"
     try std.testing.expect(AlsaClient.setPreferredPeriod(AlsaClient.DEFAULT_PERIOD_FRAMES));
 }
 
+test "device: its period stays what it is however many xruns come, and nothing asks for another [serial]" {
+    // It was grown after 999 xruns, for good, by an adaptation meant to be
+    // off, and with it the latency of everything measured after.
+    const client = try std.testing.allocator.create(AlsaClient);
+    defer std.testing.allocator.destroy(client);
+    // ALSA's own device without hardware takes every period: one that asked
+    // for another would get it.
+    var pcm: ?*snd_pcm_t = null;
+    try std.testing.expectEqual(@as(c_int, 0), snd_pcm_open(&pcm, "null", SND_PCM_STREAM_PLAYBACK, 0));
+    defer _ = snd_pcm_close(pcm.?);
+    const active_before = AlsaClient.active_period_size.load(.acquire);
+    defer AlsaClient.active_period_size.store(active_before, .release);
+    client.pcm = pcm.?;
+    client.format = .float_le;
+    client.sample_rate = 48_000;
+    client.xrun_count = 0;
+    AlsaClient.requested_period_size.store(0, .release);
+    try std.testing.expect(client.reconfigurePcm(256));
+    try std.testing.expectEqual(@as(u32, 256), client.period_size);
+    try std.testing.expect(client.reconfigurePcm(128));
+    try std.testing.expectEqual(@as(u32, 128), client.period_size);
+    const before = AlsaClient.device_xruns.load(.monotonic);
+    for (0..3000) |_| client.handleXrun();
+    try std.testing.expectEqual(@as(u32, 128), client.period_size);
+    try std.testing.expectEqual(@as(u32, 256), client.buffer_size);
+    try std.testing.expectEqual(@as(u32, 0), AlsaClient.requested_period_size.load(.acquire));
+    // Every one is counted, for the thread and for engine_info.
+    try std.testing.expectEqual(@as(u32, 3000), client.xrun_count);
+    try std.testing.expectEqual(@as(u32, 3000), @as(u32, @intCast(AlsaClient.device_xruns.load(.monotonic) - before)));
+}
+
 test "recordFrames converts milliseconds exactly" {
     try std.testing.expectEqual(@as(u32, 86_400), AlsaClient.recordFrames(1800, 48_000));
     try std.testing.expectEqual(@as(u32, 48_000), AlsaClient.recordFrames(1000, 48_000));
