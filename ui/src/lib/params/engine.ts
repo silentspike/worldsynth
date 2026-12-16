@@ -362,6 +362,8 @@ export const WT_USER_KEYS = 4;
 export const WT_USER_HARMONICS = 32;
 export const MOD_REC_BASE = 464;
 export const MOD_REC_KNOTS = 66;
+export const GENOME_BASE = 830;
+export const GENOME_PARTIALS = 32;
 export const LAYER_COUNT = 4;
 export const LAYER_STRIDE = 1000;
 
