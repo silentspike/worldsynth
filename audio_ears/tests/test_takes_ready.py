@@ -10,7 +10,7 @@ from audio_ears.core import baselines
 from audio_ears.core.capture import CaptureError
 from audio_ears.core.transport import NotHeld, TransportAdapter
 from audio_ears.suites import golden_runner
-from audio_ears.tests.test_ui_path_controls import RESO, SUB, raw_sets, rig
+from audio_ears.tests.test_ui_path_controls import RESO, SPAN, SUB, controls, raw_sets, rig
 
 
 class Engine:
@@ -192,3 +192,13 @@ def test_in_the_window_a_value_without_a_control_is_read_back_too(monkeypatch):
     # What has a control is never put right past it: that would hide that the control does not work.
     desk.engine[RESO] = 0.9
     assert adapter.ready() == [] and raw_sets(desk) == [(SUB, 0.5)]
+
+
+def test_a_value_sent_past_the_window_is_forgotten_once_its_control_is_asked():
+    # The list has no fifth entry, so 5 goes past it. Then it is asked for 2 and brings 0: its failure, and no loss of the 5.
+    adapter, desk = rig(controls(select_tier={"param": 99, "brings": {SPAN: 0.0}}))
+    adapter.set_param(SPAN, 5)
+    adapter.set_param(SPAN, 2)
+    assert adapter.ready() == []
+    assert raw_sets(desk) == [(SPAN, 5)] and desk.engine[SPAN] == 0.0
+    assert any("select-tier" in error and "moved parameter 99" in error for error in adapter.ledger.errors)

@@ -1265,6 +1265,7 @@ class TransportAdapter:
                     self._past_the_window.add(param_id)
                     time.sleep(AFTER_A_VALUE_S)
                 else:
+                    self._past_the_window.discard(param_id)
                     want = Want(param_id, param_id % LAYER_STRIDE, value, control,
                                 takes=tuple(dict.fromkeys([*(earlier.takes if earlier else ()), *([self._take_id] if self._in_take() else [])])))
                     if self._live():
