@@ -16,6 +16,7 @@ from typing import Callable, Iterable
 import numpy as np
 
 from . import capture
+from .reading import TARGET
 
 PREFIX = "ui_"
 
@@ -112,7 +113,8 @@ def judge(results: list[dict], recordings_of: Callable[[str], Iterable[str]],
         found = [("", both[r["name"]])]
         found += [(f"{side} side alone: ", one[r["name"]]) for side, one in sides if r["name"] in sided and r["name"] in one]
         where, worst = min(found, key=lambda f: (f[1].get("objective_score") is not None, f[1].get("objective_score") or 0.0))
-        r.update(ui_score=worst.get("objective_score"), ui_passed=all(bool(f.get("passed")) for _, f in found),
+        score = worst.get("objective_score")
+        r.update(ui_score=score, ui_passed=all(bool(f.get("passed")) for _, f in found) and (score is None or score >= TARGET),
                  ui_detail=f"{where}{worst.get('detail', '')}")
         faults = [wrong[n] for n in names if n in wrong]
         if not faults:

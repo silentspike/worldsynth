@@ -12,8 +12,8 @@ from audio_ears.suites.osc_test_registry import AGGREGATES as OSC_GROUPS
 
 SR = 48000
 T = np.arange(int(1.5 * SR)) / SR
-CLEAN = 0.2 * np.sin(2 * np.pi * 261.63 * T)
-DRIVEN = 0.15 * np.tanh(6.0 * np.sin(2 * np.pi * 261.63 * T))
+CLEAN = 0.2 * np.sin(2 * np.pi * 440.0 * T)
+DRIVEN = 0.15 * np.tanh(6.0 * np.sin(2 * np.pi * 440.0 * T))
 
 
 def write(folder, name, left, right=None, run=None):
@@ -65,18 +65,20 @@ def test_one_side_silent_through_the_window_is_red(takes, side):
 
 @pytest.mark.parametrize("side", [0, 1])
 def test_one_side_spoilt_through_the_window_is_judged_by_that_side(takes, side):
-    # 1.6 % of an octave on one side: 0.8 % in the mean, which passes the limit of 1 % the side does not.
-    both = [CLEAN, CLEAN]
-    both[side] = CLEAN + 0.2 * 0.016 * np.sin(2 * np.pi * 523.26 * T)
-    write(takes, "ui_drive_clean", *both)
-    mean = [0.5 * (both[0] + both[1])]
-    alone = {}
-    for name, signal in (("mean", mean[0]), ("side", both[side])):
+    # The clean recording with an octave of 20 % on one side: 10 % in the mean of both, which the test lets pass.
+    spoilt = CLEAN + 0.2 * 0.2 * np.sin(2 * np.pi * 880.0 * T)
+    scores = {}
+    for what, signal in (("mean", 0.5 * (CLEAN + spoilt)), ("side", spoilt)):
         write(takes, "drive_clean", signal)
-        alone[name] = filters_v2._analyze_all([], {}, test_filter={"6-Drive"})[-1]["objective_score"]
+        scores[what] = filters_v2._analyze_all([], {}, test_filter={"6-Drive"})[-1]["objective_score"]
+    assert scores["side"] < 9 <= scores["mean"], scores
     write(takes, "drive_clean", CLEAN)
+    both = [CLEAN, CLEAN]
+    both[side] = spoilt
+    write(takes, "ui_drive_clean", *both)
     r = through_the_window()
-    assert r["ui_score"] == min(alone.values()), (r, alone)
+    assert r["ui_score"] == scores["side"] and r["ui_passed"] is False, r
+    assert r["ui_detail"].startswith(f"{('left', 'right')[side]} side alone: "), r
 
 
 def test_a_missing_recording_is_no_verdict_and_the_run_is_not_green(takes):
@@ -155,7 +157,7 @@ def test_a_group_of_oscillators_without_one_of_its_recordings_has_no_verdict():
 
 def test_a_wave_that_is_no_recording_of_the_window_is_not_scored_by_its_distance_from_the_others(takes):
     # Phase distortion has no series of its own: told apart from the other waves, it got a 9 again.
-    group, saw = "O9-WaveChar", 0.2 * (2 * ((261.63 * T) % 1.0) - 1)
+    group, saw = "O9-WaveChar", 0.2 * (2 * ((440.0 * T) % 1.0) - 1)
     waves = {"osc_char_sine": CLEAN, "osc_char_saw": saw, "osc_char_pd": DRIVEN}
     assert set(waves) <= set(OSC_GROUPS[group].recordings), OSC_GROUPS[group].recordings
     for name, signal in waves.items():
