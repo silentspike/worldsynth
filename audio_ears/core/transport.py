@@ -57,6 +57,11 @@ READ_BACK_S = 2.0
 READ_AGAIN_S = 0.03
 UI_FOLLOWS_S = 2.0
 
+# What lies between two values at the least, on either path. Two that a suite
+# sets in a row are two to the engine: without it the window got them in one
+# moment, and a jump up and back was none.
+AFTER_A_VALUE_S = 0.02
+
 # The engine's numbers travel as JSON with 17 digits; this is the rounding on the way.
 READ_BACK_REL = 1e-6
 
@@ -489,7 +494,8 @@ class TransportAdapter:
 
     def _before_it_is_hidden(self, layer: int, wants: list[Want]) -> list[Want]:
         """What an engine leaves out of the window (the warps for Phase Distortion, the unison for noise), or a type of the
-        filter (the morph, for the ladder), keeps its value there. A player sets it first and chooses the engine after it, from one that shows it. What is left to set."""
+        filter (the morph, for the ladder), keeps its value there. A player sets it first and chooses the engine after it,
+        from one that shows it. What is left to set."""
         hidden = self.fixture.get("ui_hidden_by_engine") or {}
         for number, entry in ((number, entry) for number, entries in hidden.items() for entry in entries):
             if not any(want.number in entry["hides"] for want in wants):
@@ -1039,23 +1045,23 @@ class TransportAdapter:
             return
         if want.control.kind == "step":
             y = min(0.999, max(0.001, 1.0 - goal))
-            points = [[0.5, y], [0.5, y]]
+            points, pixels = [[0.5, y], [0.5, y]], False
             if stands is not None and stands < 0.0:
                 # A bar keeps the way its partial swings; off and let go, it forgets it.
                 self._pressed(want, [[0.5, 0.999], [0.5, 0.999]])
         else:
             start = float(want.control.spec.get("rest", 0.0) if stands is None else stands)
-            # Asked for before each drag: the harness counts in heights of the point, and one that was touched is drawn larger.
+            # In pixels: a point that was touched is drawn larger, and one that is left shrinks while it is asked for its height.
             state = self._states([want]).get(want.control.testid) or {}
-            if not state.get("unit") or not state.get("height"):
+            if not state.get("unit"):
                 raise NotSet("does not say how far it is dragged for a unit")
-            travel = (goal - start) * float(state["unit"]) / float(state["height"])
-            points = [[0.5, 0.5], [0.5, 0.5 + 0.5 * travel], [0.5, 0.5 + travel]]
-        self._pressed(want, points)
+            travel = (goal - start) * float(state["unit"])
+            points, pixels = [[0.0, 0.0], [0.0, 0.5 * travel], [0.0, travel]], True
+        self._pressed(want, points, pixels)
 
-    def _pressed(self, want: Want, points: list[list[float]]) -> None:
+    def _pressed(self, want: Want, points: list[list[float]], pixels: bool = False) -> None:
         try:
-            self._ui_call(f"drag of {want.control.testid}", lambda: self.client.draw(points, testid=want.control.testid))
+            self._ui_call(f"drag of {want.control.testid}", lambda: self.client.draw(points, testid=want.control.testid, pixels=pixels))
         except TimeoutError:
             raise
         except Exception as error:  # the harness rejected it (not in the page)
@@ -1219,7 +1225,7 @@ class TransportAdapter:
                     self.ledger.only_direct(self.name_of(param_id), "the suite sets it without the UI")
                 self._direct(param_id, value)
                 self._values[param_id] = float(value)
-                time.sleep(0.02)
+                time.sleep(AFTER_A_VALUE_S)
             elif param_id % LAYER_STRIDE in matrix.NUMBERS:
                 slot, field_of = divmod(param_id % LAYER_STRIDE - matrix.BASE, matrix.STRIDE)
                 if self._live():
@@ -1259,12 +1265,15 @@ class TransportAdapter:
                                          f"window, but not to {value:g} in a way the suites know")
                     self._direct(param_id, value)
                     self._values[param_id] = float(value)
-                    time.sleep(0.02)
+                    time.sleep(AFTER_A_VALUE_S)
                 else:
                     want = Want(param_id, param_id % LAYER_STRIDE, value, control,
                                 takes=tuple(dict.fromkeys([*(earlier.takes if earlier else ()), *([self._take_id] if self._in_take() else [])])))
                     if self._live():
+                        began = time.monotonic()
                         self._move(want)
+                        if self._in_take():
+                            time.sleep(max(0.0, began + AFTER_A_VALUE_S - time.monotonic()))
                     self._wants[param_id] = want
         self._event_log.append((time.time(), "set_param", param_id, value))
 
