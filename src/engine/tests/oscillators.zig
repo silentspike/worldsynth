@@ -2179,15 +2179,14 @@ test "unison phase: in FIX two notes of a unison are alike to the sample, in RND
     try std.testing.expect(random_diff > 0.1 * peak);
 }
 
-test "unison level: voices without detune, and with little, are as loud as one voice, every wave and warp, 2 to 16 voices in turn" {
+test "unison level: voices without detune are as loud as one voice, every wave and warp, 2 to 16 voices in turn" {
     const Voices = struct {
         eng: *Engine,
 
         /// The power of a note's first 0.2 s, both sides together.
-        fn power(self: @This(), count: usize, detune: f64, width: f64, knob: f64) !f64 {
+        fn power(self: @This(), count: usize, width: f64, knob: f64) !f64 {
             const eng = self.eng;
             eng.param_state.set_param(.osc1_uni_count, @floatFromInt(count));
-            eng.param_state.set_param(.osc1_uni_detune, detune);
             eng.param_state.set_param(.osc1_uni_spread, width);
             eng.param_state.set_param(.osc1_uni_phase, knob);
             var l: [BLOCK_SIZE]f32 = undefined;
@@ -2201,12 +2200,13 @@ test "unison level: voices without detune, and with little, are as loud as one v
             }
             eng.handle_midi_event(&[_]u8{ 0x80, 84, 0 });
             for (0..12) |_| eng.process(&l, &r, BLOCK_SIZE);
-            return sum / (70.0 * 2.0 * BLOCK_SIZE);
+            return sum / @as(f64, 70 * 2 * BLOCK_SIZE);
         }
     };
     const eng = try create_test_engine();
     defer destroy_test_engine(eng);
     eng.param_state.set_param(.osc1_level, 0.1); // under the knee of the output stage with all in step
+    eng.param_state.set_param(.osc1_uni_detune, 0.0); // with it they beat: two sines 2 ct apart at C6 run from 120 to 207 degrees in 0.2 s, 8.8 dB down
     eng.param_state.set_param(.drift_amount, 0.0);
     eng.param_state.set_param(.filter_bypass, 1.0);
     eng.param_state.set_param(.env_attack, 0.001);
@@ -2221,19 +2221,24 @@ test "unison level: voices without detune, and with little, are as loud as one v
         eng.param_state.set_param(.osc1_engine, wave);
         for (0..10) |warp_mode| {
             eng.param_state.set_param(.osc1_warp1_mode, @floatFromInt(warp_mode));
-            eng.param_state.set_param(.osc1_warp1_amount, 0.8);
-            const one = try voices.power(1, 0.0, 0.0, 0.5);
+            // The fold is sin(pi * 5 * amount * s): at 0.8 a square, s = +-1, is exactly zero.
+            eng.param_state.set_param(.osc1_warp1_amount, 0.7);
+            const one = try voices.power(1, 0.0, 0.5);
+            errdefer std.debug.print("wave {d}, warp {d}: one voice at {d:.1} dB\n", .{ wave, warp_mode, 10.0 * @log10(one) });
             try std.testing.expect(10.0 * @log10(one) > -60.0);
             // Every number of voices without a warp; with one, four of them in turn.
             const tried: usize = if (warp_mode == 0) counts.len else 4;
             for (0..tried) |_| {
                 const count = counts[turn % counts.len];
                 turn += 1;
-                for ([_][3]f64{ .{ 0.0, 0.0, 0.5 }, .{ 0.0, 1.0, 1.0 }, .{ 2.0, 0.0, 0.5 } }) |how| {
-                    const db = 10.0 * @log10(try voices.power(count, how[0], how[1], how[2]) / one);
+                for ([_][2]f64{ .{ 0.0, 0.5 }, .{ 1.0, 1.0 } }) |how| {
+                    const db = 10.0 * @log10(try voices.power(count, how[0], how[1]) / one);
                     lowest = @min(lowest, db);
-                    errdefer std.debug.print("wave {d}, warp {d}, {d} voices, detune {d} ct, width {d}, knob {d}: {d:.2} dB of one voice\n", .{ wave, warp_mode, count, how[0], how[1], how[2], db });
-                    try std.testing.expect(db >= unison.START_FLOOR_DB);
+                    errdefer std.debug.print("wave {d}, warp {d}, {d} voices, width {d}, knob {d}: {d:.2} dB of one voice\n", .{ wave, warp_mode, count, how[0], how[1], db });
+                    // Spread out, each side hears the voices weighed. A quarter of
+                    // the power: of partials with random phases 22 % fall below it
+                    // (1 - exp(-1/4)), of these, both sides together, none does.
+                    try std.testing.expect(db >= if (how[0] == 0.0) unison.START_FLOOR_DB else -6.0);
                 }
             }
         }

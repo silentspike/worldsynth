@@ -89,7 +89,7 @@ pub const UnisonConfig = struct {
             self.voices[i].pan = compute_pan(i, n, self.stereo_spread, blend);
 
             // Phase spread
-            self.voices[i].phase_offset = fixed_offset(i, n, self.phase_spread);
+            self.voices[i].phase_offset = wrap_phase(fixed_offset(i, n, self.phase_spread));
 
             // Gain (blend + compensation)
             const raw: f32 = if (i == 0) 1.0 else blend;
@@ -123,26 +123,28 @@ pub const UnisonConfig = struct {
 /// A multiple and a shift of a set is as good a set, and which voice stands
 /// at which place is free: those were searched whose partials are strongest
 /// on the left and on the right, half and fully spread, and whose first four
-/// partials hold between the quarters of the knob.
-const StartPlaces = struct { cycle: u16, places: []const u16 };
+/// partials hold between the quarters of the knob. Of a set and its mirror
+/// image (the places below 0), alike without detune, the one was taken with which a detuned note
+/// starts louder: its voices run together first, and apart after.
+const StartPlaces = struct { cycle: u16, places: []const i16 };
 const START_PLACES = [MAX_UNISON + 1]StartPlaces{
     .{ .cycle = 1, .places = &.{0} }, // none
     .{ .cycle = 1, .places = &.{0} }, // the center alone
     .{ .cycle = 3, .places = &.{ 0, 1 } }, // two: see fixed_offset
-    .{ .cycle = 7, .places = &.{ 0, 2, 3 } },
-    .{ .cycle = 7, .places = &.{ 0, 4, 1, 2 } },
+    .{ .cycle = 7, .places = &.{ 0, -2, -3 } },
+    .{ .cycle = 7, .places = &.{ 0, -4, -1, -2 } },
     .{ .cycle = 21, .places = &.{ 0, 12, 18, 10, 17 } },
     .{ .cycle = 31, .places = &.{ 0, 6, 16, 5, 24, 2 } },
     .{ .cycle = 15, .places = &.{ 0, 1, 4, 3, 5, 12, 10 } },
     .{ .cycle = 57, .places = &.{ 0, 34, 25, 14, 33, 12, 30, 40 } },
-    .{ .cycle = 73, .places = &.{ 0, 40, 27, 52, 38, 37, 18, 44, 68 } },
+    .{ .cycle = 73, .places = &.{ 0, -40, -27, -52, -38, -37, -18, -44, -68 } },
     .{ .cycle = 91, .places = &.{ 0, 84, 28, 72, 8, 34, 33, 24, 70, 11 } },
     .{ .cycle = 23, .places = &.{ 0, 19, 3, 22, 8, 11, 6, 17, 10, 4, 9 } },
     .{ .cycle = 133, .places = &.{ 0, 58, 110, 3, 80, 37, 12, 19, 48, 17, 86, 4 } },
-    .{ .cycle = 40, .places = &.{ 0, 38, 17, 16, 9, 33, 13, 12, 15, 4, 31, 23, 3 } },
+    .{ .cycle = 40, .places = &.{ 0, -38, -17, -16, -9, -33, -13, -12, -15, -4, -31, -23, -3 } },
     .{ .cycle = 183, .places = &.{ 0, 107, 18, 20, 59, 132, 167, 26, 64, 50, 49, 104, 111, 37 } },
-    .{ .cycle = 31, .places = &.{ 0, 13, 9, 19, 8, 15, 24, 17, 18, 3, 1, 6, 27, 4, 7 } },
-    .{ .cycle = 31, .places = &.{ 0, 21, 23, 7, 28, 16, 6, 17, 20, 24, 5, 15, 9, 11, 18, 25 } },
+    .{ .cycle = 31, .places = &.{ 0, -13, -9, -19, -8, -15, -24, -17, -18, -3, -1, -6, -27, -4, -7 } },
+    .{ .cycle = 31, .places = &.{ 0, -21, -23, -7, -28, -16, -6, -17, -20, -24, -5, -15, -9, -11, -18, -25 } },
 };
 /// How far under the power of the voices together, which is the level of one
 /// voice, a partial of a unison without detune may lie at the quarters of the
@@ -161,16 +163,18 @@ const START_SIDE_FLOOR_FEW_DB: f32 = -12.0;
 const START_SINE_FLOOR_DB: f32 = -12.0;
 
 /// Where voice `i` of `n` starts with the phase mode FIX, after the center
-/// voice, in cycles; `spread` 0: all in phase.
+/// voice, in cycles; `spread` 0: all in phase. In f64: the offset is several
+/// cycles long, and partial 2400 hears an error of its last place 2400 times.
 ///
 /// Two voices cancel a partial wherever they stand half a cycle of it apart.
 /// They go to a third of a cycle at half the knob, where no partial cancels,
-/// and stay there: half a cycle apart a sine was silent.
-pub fn fixed_offset(i: usize, n: usize, spread: f32) f32 {
+/// and stay there: half a cycle apart a sine was silent. The second voice
+/// stands behind: it is the one tuned up, and comes up to the first.
+pub fn fixed_offset(i: usize, n: usize, spread: f32) f64 {
     if (i == 0 or n <= 1) return 0.0;
-    if (n == 2) return @min(spread, 0.5) * (2.0 / 3.0);
+    if (n == 2) return @as(f64, @min(spread, 0.5)) * -(2.0 / 3.0);
     const start = &START_PLACES[n];
-    return 4.0 * @as(f32, @floatFromInt(start.places[i])) / @as(f32, @floatFromInt(start.cycle)) * spread;
+    return 4.0 * @as(f64, @floatFromInt(start.places[i])) / @as(f64, @floatFromInt(start.cycle)) * spread;
 }
 
 /// The phases of the side voices of a unison at the start of a note, by
@@ -189,14 +193,16 @@ pub fn start_phases(mode: u2, spread: f32, n: usize, center: f32, phases: *[MAX_
             p.* = wrap_phase(center + spread * rng.random_phase());
         },
         else => for (phases[1..], 1..) |*p, i| {
-            p.* = wrap_phase(center + fixed_offset(i, n, spread));
+            // A voice past the `n` of now, heard if the number grows while the
+            // note sounds: where the last one of a unison with it stands.
+            p.* = wrap_phase(center + fixed_offset(i, @max(n, i + 1), spread));
         },
     }
     phases[0] = center;
 }
 
-inline fn wrap_phase(x: f32) f32 {
-    const w = x - @floor(x);
+inline fn wrap_phase(x: f64) f32 {
+    const w: f32 = @floatCast(x - @floor(x));
     return if (w >= 1.0 or !(w >= 0.0)) 0.0 else w;
 }
 
@@ -635,7 +641,7 @@ test "start phases: no partial of a unison in FIX cancels, up to 20 kHz on the l
         var middle: f64 = 0.0;
         var sides: f64 = 0.0;
         try std.testing.expectEqual(n, START_PLACES[n].places.len);
-        try std.testing.expectEqual(@as(u16, 0), START_PLACES[n].places[0]);
+        try std.testing.expectEqual(@as(i16, 0), START_PLACES[n].places[0]);
         for ([_]f32{ 0.25, 0.5, 0.75, 1.0 }) |knob| {
             // Two voices on their way to a third of a cycle (fixed_offset).
             if (n == 2 and knob < 0.5) continue;
@@ -652,10 +658,47 @@ test "start phases: no partial of a unison in FIX cancels, up to 20 kHz on the l
         for (0..201) |step| sine = @min(sine, weakest_partial(n, @as(f32, @floatFromInt(step)) / 200.0, &.{0.0}, 1, 1).db);
         // With the knob at its end: the partials in which every voice is in phase.
         const cycle = START_PLACES[n].cycle;
-        const together = cycle / std.math.gcd(cycle, if (n == 2) 1 else 4);
+        const turns: u16 = if (n == 2) 1 else 4;
+        const together = cycle / std.math.gcd(cycle, turns);
         const loud = weakest_partial(n, 1.0, &.{0.0}, together, together).db;
         std.debug.print("    unison of {d}: weakest partial {d:.2} dB in the middle, {d:.2} dB on a side at the quarters of the knob; the fundamental {d:.2} dB anywhere in the middle; at the end of the knob every {d}th partial {d:.2} dB over\n", .{ n, middle, sides, sine, together, loud });
         try std.testing.expect(sine >= START_SINE_FLOOR_DB);
+    }
+}
+
+test "start phases: a detuned unison is at no number of voices quieter than from the mirror image of its places" {
+    for (2..MAX_UNISON + 1) |n| {
+        // The power of the first 0.2 s, of one sign of the places and the other.
+        var power = [2]f64{ 0.0, 0.0 };
+        for ([_]DetuneCurve{ .linear, .exponential }) |curve| for ([_]f64{ 65.4, 130.8, 261.6, 523.3, 1046.5 }) |hz| for ([_]f32{ 0.02, 0.05, 0.1, 0.2 }) |semitones| for ([_]f32{ 0.25, 0.5, 1.0 }) |knob| {
+            var cfg = UnisonConfig.init();
+            cfg.count = @intCast(n);
+            cfg.curve = curve;
+            cfg.detune = semitones;
+            cfg.phase_spread = knob;
+            cfg.recalculate();
+            // Each voice with itself, then each pair (twice: the sum is halved).
+            for (1..9) |k| for (&power) |*sum| {
+                sum.* += 0.5 * @as(f64, @floatFromInt(n)) / @as(f64, @floatFromInt(k * k));
+            };
+            for (1..n) |i| for (0..i) |other| {
+                const a = cfg.get_voice(i);
+                const b = cfg.get_voice(other);
+                const turns = 0.2 * hz * (std.math.exp2(@as(f64, a.detune_offset) / 12.0) - std.math.exp2(@as(f64, b.detune_offset) / 12.0));
+                const apart: f64 = a.phase_offset - b.phase_offset;
+                for (1..9) |k| {
+                    const of: f64 = @floatFromInt(k);
+                    // The mean of cos over the way the two voices go.
+                    const half = std.math.pi * of * turns;
+                    const mean = if (@abs(half) < 1e-9) 1.0 else @sin(half) / half;
+                    for ([_]f64{ 1.0, -1.0 }, &power) |sign, *sum| sum.* += mean * @cos(2.0 * std.math.pi * of * sign * apart + half) / (of * of);
+                }
+            };
+        };
+        const louder = 10.0 * @log10(power[0] / power[1]);
+        std.debug.print("    unison of {d}, detuned: {d:.2} dB over the mirror image\n", .{ n, louder });
+        // Less than half of the 0.5 dB or so from which a level is heard as another.
+        try std.testing.expect(louder > -0.2);
     }
 }
 
@@ -686,10 +729,13 @@ test "start phases: FIX the same at every note, as far after the center as the k
     // FIX at 0: all in phase. Two voices: a third of a cycle from half the knob up.
     start_phases(0, 0.0, 8, 0.3, &a, &rng);
     for (a) |p| try std.testing.expectApproxEqAbs(@as(f32, 0.3), p, 1e-7);
-    for ([_]f32{ 0.25, 0.5, 1.0 }, [_]f32{ 1.0 / 6.0, 1.0 / 3.0, 1.0 / 3.0 }) |knob, at| {
+    for ([_]f32{ 0.25, 0.5, 1.0 }, [_]f32{ 5.0 / 6.0, 2.0 / 3.0, 2.0 / 3.0 }) |knob, at| {
         start_phases(0, knob, 2, 0.0, &a, &rng);
         try std.testing.expectApproxEqAbs(at, a[1], 1e-7);
     }
+    // Voices past the number of now have a place too: of a unison with them.
+    start_phases(0, 1.0, 1, 0.0, &a, &rng);
+    for (a[1..], 1..) |p, i| try std.testing.expectApproxEqAbs(@mod(fixed_offset(i, i + 1, 1.0), 1.0), p, 1e-6);
     // RND: within spread of a cycle after the center, and not all alike.
     for ([_]f32{ 0.0, 0.2, 1.0 }) |spread| {
         start_phases(1, spread, 16, 0.6, &a, &rng);

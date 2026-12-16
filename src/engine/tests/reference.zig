@@ -567,7 +567,7 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // 0xe8b1001ac4253569.
     // And for a note that starts with the unison and the phases set right before
     // it, and for where a unison's voices start (unison.START_PLACES).
-    0x74bdfcacccf5301a,
+    0x3f9acb0cd6be9da0,
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
@@ -576,7 +576,7 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
     // And for a note that starts with the LFO's retrigger set right before it.
-    0x9b7dfaed48144d9b,
+    0xa97bdfb1de17d95e,
     // arp and chords
     // Anew for a note that starts with the chord memory and the arpeggiator set
     // right before it.
