@@ -149,7 +149,8 @@ pub const SceneManager = struct {
     notifier: SceneStateNotifier = .{},
 
     worker_thread: ?std.Thread = null,
-    worker_stop: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Set: the worker ends, out of its sleep too.
+    worker_stop: std.Thread.ResetEvent = .{},
 
     /// Speichert die aktuellen Whitelist-Werte aus state in scenes[idx].
     /// Lock-free via read_snapshot. Setzt saved[idx]=true, scenes[idx].active=true.
@@ -220,16 +221,17 @@ pub const SceneManager = struct {
     ) !void {
         if (self.worker_thread != null) return error.WorkerAlreadyRunning;
         self.notifier = notifier;
-        self.worker_stop.store(false, .monotonic);
+        self.worker_stop.reset();
         const ctx = WorkerCtx{ .sm = self, .state = state };
         self.worker_thread = try std.Thread.spawn(.{ .stack_size = rt.WORKER_STACK_SIZE }, worker_entry, .{ctx});
     }
 
-    /// Stoppt den Worker synchron (join). Timeout wird über Atomic-Flag +
-    /// natürlichen 2-ms-Tick erreicht — bleibt im Mittel <5 ms.
+    /// Ends the worker and joins it. It wakes for this at once: sleeping its
+    /// tick out, up to 20 ms for each of four layers one after the other, it
+    /// held the host in deactivate.
     pub fn stop_worker(self: *Self) void {
         if (self.worker_thread) |t| {
-            self.worker_stop.store(true, .monotonic);
+            self.worker_stop.set();
             t.join();
             self.worker_thread = null;
         }
@@ -393,8 +395,9 @@ fn worker_entry(ctx: WorkerCtx) void {
 
 fn worker_loop(sm: *SceneManager, state: *param.ParamState) void {
     var last_ns: i128 = std.time.nanoTimestamp();
-    while (!sm.worker_stop.load(.monotonic)) {
-        std.Thread.sleep((if (sm.busy) @as(u64, 2) else 20) * std.time.ns_per_ms);
+    while (true) {
+        const tick: u64 = if (sm.busy) 2 else 20;
+        if (sm.worker_stop.timedWait(tick * std.time.ns_per_ms)) return else |_| {}
 
         const now_ns = std.time.nanoTimestamp();
         const dt_ms: f64 = @as(f64, @floatFromInt(now_ns - last_ns)) / 1_000_000.0;
@@ -953,6 +956,28 @@ test "start_worker + stop_worker: lifecycle clean" {
 
     sm.stop_worker();
     try std.testing.expect(sm.worker_thread == null);
+}
+
+test "stop_worker: a worker ends out of its sleep, four of them one after the other in a fraction of a tick" {
+    // At rest a worker sleeps 20 ms a tick. Told 5 ms into it, the first
+    // alone took the 15 ms that were left. The quickest of five tries: a
+    // loaded machine may wake a thread late, never early.
+    var states: [4]param.ParamState = undefined;
+    var managers: [4]SceneManager = undefined;
+    var quickest: u64 = std.math.maxInt(u64);
+    for (0..5) |_| {
+        for (&states, &managers) |*state, *sm| {
+            state.init();
+            sm.* = .{};
+            try sm.start_worker(state, .{});
+        }
+        std.Thread.sleep(5 * std.time.ns_per_ms);
+        var timer = try std.time.Timer.start();
+        for (&managers) |*sm| sm.stop_worker();
+        quickest = @min(quickest, timer.read());
+    }
+    std.debug.print("[scenes] four sleeping workers ended in {d:.3} ms\n", .{@as(f64, @floatFromInt(quickest)) / 1e6});
+    try std.testing.expect(quickest < 10 * std.time.ns_per_ms);
 }
 
 test "start_worker: double-start is error" {
