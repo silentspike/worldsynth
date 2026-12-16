@@ -110,20 +110,23 @@ def all_held(movement: dict) -> bool:
 
 
 def range_verdict(character: dict, ranges: dict | None) -> tuple[bool | None, list[str]]:
-    """(pass, the axes outside) against the ranges of a category; None when it has none."""
+    """(pass, the axes outside) against the ranges of a category; None when it has none.
+    The tool writes every axis, null where a sound has none: one that is not there was not measured, and that is no pass."""
     axes = (ranges or {}).get("axes", {})
     if not axes:
         return None, []
     outside = []
     for axis, t in axes.items():
         v = character.get(axis)
-        if axis == "mod_rate" and not (character.get("mod_rate_hz") or 0) > 0:
+        if axis == "mod_rate" and "mod_rate_hz" in character and not (character["mod_rate_hz"] or 0) > 0:
             continue  # it does not modulate
         if v is None:
-            if axis == "movement_hold" and all_held(t):
-                outside.append(f"held for under half a second, as {t.get('without', 0)} of {t['n'] + t.get('without', 0)} recordings are")
-            elif axis == "fundamental":
+            if axis == "fundamental":
                 outside.append("no fundamental measured: silent on its low key")
+            elif axis != "movement_hold" or axis not in character:
+                outside.append(f"{axis} was not measured")
+            elif all_held(t):
+                outside.append(f"held for under half a second, as {t.get('without', 0)} of {t['n'] + t.get('without', 0)} recordings are")
         elif not t["lo"] <= v <= t["hi"]:
             outside.append(f"{axis} {v:.2f} outside {t['lo']:.2f} to {t['hi']:.2f}")
     return not outside, outside
@@ -133,15 +136,18 @@ def not_applicable(character: dict, ranges: dict) -> dict[str, str]:
     """The axes a preset was not held to, each with the reason."""
     out = {axis: f"no range: {why}" for axis, why in ranges.get("without_range", {}).items()}
     held = ranges["axes"].get("movement_hold")
-    if held and character.get("movement_hold") is None and not all_held(held):
+    if held and character.get("movement_hold", 0) is None and not all_held(held):
         out["movement_hold"] = "held for under half a second"
     return out
 
 
 def mono_verdict(character: dict) -> list[str]:
-    """What of the sound is gone when left and right are added."""
-    return [f"{where}: left and right correlate by {character[k]:.2f}, a loss of {-10 * math.log10(max(1 + character[k], 1e-6) / 2):.1f} dB in mono"
-            for k, where in (("correlation", "the whole sound"), ("correlation_low", "below 150 Hz")) if (character.get(k) or 0) < 0]
+    """What of the sound is gone when left and right are added, or was not measured (below 150 Hz null says that hardly
+    anything sounds there)."""
+    sides = (("correlation", "the whole sound"), ("correlation_low", "below 150 Hz"))
+    unknown = [f"{where}: {k} was not measured" for k, where in sides if k not in character or (k == "correlation" and character[k] is None)]
+    return unknown + [f"{where}: left and right correlate by {character[k]:.2f}, a loss of {-10 * math.log10(max(1 + character[k], 1e-6) / 2):.1f} dB in mono"
+            for k, where in sides if (character.get(k) or 0) < 0]
 
 
 def fingerprint(it: dict) -> tuple:

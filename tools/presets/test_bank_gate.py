@@ -14,10 +14,10 @@ TMP_ROOT = None  # the system's temp directory (TMPDIR)
 
 
 def char(b=0.5, w=0.5, m=0.2, r=0.5, a=0.8, hz=800.0, ms=10.0, flat=0.01, width=0.4, rate=0.0, rate_hz=0.0,
-         hold=None, both=0.5, low=None):
+         hold=None, both=0.5, low=None, decay=0.3):
     return {"brightness": b, "warmth": w, "movement": m, "richness": r, "attack": a,
             "centroid_hz": hz, "attack_ms": ms, "flatness": flat, "width": width, "correlation": both, "correlation_low": low,
-            "mod_rate": rate, "mod_rate_hz": rate_hz, "movement_hold": hold}
+            "mod_rate": rate, "mod_rate_hz": rate_hz, "movement_hold": hold, "decay": decay}
 
 
 ASKED_OF_ALL = ("1-Note", "2-Chord", "3-Again", "4-FullChord", "5-DiesAway")
@@ -107,6 +107,23 @@ class Gate(unittest.TestCase):
         self.assertEqual([r["presets"][p]["failed"] for p in (fine, none, whole, bass)], [[], [], ["mono"], ["mono"]])
         self.assertEqual(r["presets"][whole]["gates"]["mono"]["lost"], ["the whole sound: left and right correlate by -0.20, a loss of 4.0 dB in mono"])
         self.assertEqual(r["presets"][bass]["gates"]["mono"]["lost"], ["below 150 Hz: left and right correlate by -0.90, a loss of 13.0 dB in mono"])
+
+    def test_a_value_the_tool_does_not_give_fails_by_its_name(self):
+        # An older tool gave no decay: the sound counted as inside its ranges.
+        whole = char(b=0.4, w=0.4, r=0.4, a=0.4, rate=0.5, rate_hz=4.0, hold=0.3, low=0.5)
+        ranges = self.ranges(decay={"lo": 0.1, "hi": 0.6}, mod_rate={"lo": 0.2, "hi": 0.8}, movement_hold={"lo": 0.0, "hi": 0.6})
+        self.assertEqual((bank_gate.range_verdict(whole, ranges), bank_gate.mono_verdict(whole)), ((True, []), []))
+        for axis in ranges["axes"]:
+            without = {k: v for k, v in whole.items() if k != axis}
+            self.assertEqual(bank_gate.range_verdict(without, ranges), (False, [f"{axis} was not measured"]))
+            self.assertNotIn(axis, bank_gate.not_applicable(without, ranges))
+        self.assertEqual(bank_gate.range_verdict({k: v for k, v in whole.items() if not k.startswith("mod_rate")}, ranges), (False, ["mod_rate was not measured"]))
+        for side, where in (("correlation", "the whole sound"), ("correlation_low", "below 150 Hz")):
+            self.assertEqual(bank_gate.mono_verdict({k: v for k, v in whole.items() if k != side}), [f"{where}: {side} was not measured"])
+        # In the whole gate: one preset of an older tool among the bank.
+        old = self.preset("fm", "old", c={k: v for k, v in whole.items() if k not in ("decay", "correlation")})
+        r = self.run_gate({"bass": ranges})
+        self.assertEqual(r["presets"][old]["failed"], ["range", "mono"])
 
     def test_duplicates_need_near_characters_and_the_comparison(self):
         a = self.preset("fm", "a", c=char(b=0.40))
