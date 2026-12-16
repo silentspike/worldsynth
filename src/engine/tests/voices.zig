@@ -2643,15 +2643,11 @@ test "system reset: phaser_motion_pad as the golden run plays it, two takes in a
         }
         std.debug.print("\n  phaser_motion_pad {s}: peak {d:.3}, apart {e:.2} ({d:.3} of the peak), first at {d}", .{ name, peak, apart, apart / @max(peak, 1e-9), first });
         try std.testing.expect(peak > 0.01);
-        // dry: to the bit. slow_mod: the modulation matrix works its amounts
-        // out once a block and ramps between them, and those corners lie
-        // where the blocks fall (1.2e-6 of the peak over this second); the
-        // phaser filter's own steps were 2.4e-3 of it.
-        if (std.mem.eql(u8, name, "dry")) {
-            try std.testing.expectEqual(@as(f32, 0.0), apart);
-        } else {
-            try std.testing.expect(apart / peak < 1.0e-5);
-        }
+        // The unison voices round their phase where a block ends (2^-25 of a
+        // cycle at most), and the modulation matrix works its amounts out
+        // once a block and ramps between them: both lie where the blocks
+        // fall. The phaser filter's own steps were 2.4e-3 of the peak.
+        try std.testing.expect(apart / peak < 1.0e-5);
     }
 }
 

@@ -1,5 +1,4 @@
 const std = @import("std");
-const in_cycle = @import("../oscillator.zig").in_cycle;
 const builtin = @import("builtin");
 const tables = @import("../../engine/tables.zig");
 
@@ -61,7 +60,7 @@ pub const PdEngine = struct {
 
         const phase_inc: f64 = @as(f64, self.note_freq) / @as(f64, self.sample_rate);
         self.phase += phase_inc;
-        self.phase = in_cycle(self.phase);
+        if (self.phase >= 1.0) self.phase -= @floor(self.phase);
 
         return output;
     }
