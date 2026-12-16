@@ -34,7 +34,7 @@ import unittest
 import numpy as np
 
 from audio_ears.core.capture import record_and_load
-from audio_ears.core.ws import engine_param_values, ws_connect, ws_send_text
+from audio_ears.core.ws import engine_param_values, start_drain, ws_connect, ws_send_text
 from ui_bundle import node
 from ui_test import UITestClient
 
@@ -97,6 +97,7 @@ class ParametricEq(unittest.TestCase):
     def setUpClass(cls):
         cls.client = UITestClient()
         cls.sock = ws_connect()
+        start_drain(cls.sock)
 
     @classmethod
     def tearDownClass(cls):
@@ -107,11 +108,15 @@ class ParametricEq(unittest.TestCase):
             cls.client.close()
 
     def setUp(self):
-        ws_send_text(self.sock, json.dumps({"cmd": "reset"}))
-        time.sleep(0.6)
+        # Waits until the page has taken the whole state over. With a reset and a fixed pause it came later on a busy
+        # machine, while a number was being typed: the page builds the section anew on it, and the open field was gone.
+        self.client.init()
         # Frequency, Q and the shelves act in Analog; the tests of them set it (the default is Classic).
         self.engine(DESIGN, 1)
-        time.sleep(0.3)
+        end = time.monotonic() + 5
+        while self.client.control_state(["field-eq-freq"])["field-eq-freq"]["disabled"]:
+            self.assertLess(time.monotonic(), end, "the window does not show Analog")
+            time.sleep(0.05)
 
     def engine(self, pid, val):
         ws_send_text(self.sock, json.dumps({"cmd": "set_param", "id": pid, "val": val}))
