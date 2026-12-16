@@ -57,6 +57,7 @@
   let el: HTMLDivElement | undefined = $state();
   let editing = $state(false);
   let typed = $state('');
+  let touched = false; // whether anything was typed: a field left as it opened sets nothing
   let drag: { y: number; value: number } | null = null;
 
   // The scale a drag and a step move on: the value, or its logarithm.
@@ -158,13 +159,14 @@
   function startEdit(): void {
     if (disabled) return;
     typed = format(value);
+    touched = false;
     editing = true;
   }
 
   function finishEdit(accept: boolean): void {
     if (!editing) return;
     editing = false;
-    if (accept) {
+    if (accept && touched) {
       set(parse(typed));
       oncommit?.();
     }
@@ -208,6 +210,7 @@
       data-testid="{testid}-typed"
       aria-label="{label} (typed)"
       bind:value={typed}
+      oninput={() => (touched = true)}
       use:focusInput
       onkeydown={(e) => {
         if (e.key === 'Enter') finishEdit(true);
