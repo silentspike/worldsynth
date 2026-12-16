@@ -14,9 +14,38 @@ const jack_mod = @import("jack.zig");
 const midi_clock = @import("midi_clock.zig");
 const midi_timing = @import("midi_timing.zig");
 
-/// How often MIDI came faster than it was read since the engine started, for
-/// the meters beside the xruns.
+/// How often MIDI was lost since the engine started, for the meters beside
+/// the xruns: a device ran over before it was read, or a message found no
+/// room on its way to the audio thread.
 pub var losses = std.atomic.Value(u32).init(0);
+
+/// How a reader hands its messages to the queue of the audio thread. That
+/// has room for a few hundred, the device behind the reader for thousands:
+/// the reader waits for room, and what comes waits in the device. One for
+/// each reader's thread.
+pub const Patience = struct {
+    /// Nobody took anything out for `LIMIT_MS`: the audio stands still. No
+    /// more waiting until there is room again, or the reader would not end.
+    given_up: bool = false,
+
+    /// Longer than the longest block (8192 frames at 44.1 kHz are 186 ms).
+    const LIMIT_MS = 500;
+
+    /// False, and counted as a loss, when the message found no room.
+    pub fn hand_over(self: *Patience, queue: anytype, item: anytype) bool {
+        var waited: usize = 0;
+        while (!queue.push(item)) : (waited += 1) {
+            if (self.given_up or waited == LIMIT_MS) {
+                self.given_up = true;
+                _ = losses.fetchAdd(1, .release);
+                return false;
+            }
+            std.Thread.sleep(std.time.ns_per_ms);
+        }
+        self.given_up = false;
+        return true;
+    }
+};
 
 const Answer = enum { bytes, nothing_yet, lost, gone };
 
@@ -32,14 +61,24 @@ fn meaning(answer: c_long) Answer {
     };
 }
 
-/// What a device holds: its keys, its sustain pedals and its bent pitch
-/// wheels, by channel. Nobody else lets go of them once it is gone.
+/// What a device holds: its keys, and by channel its sustain pedals, bent
+/// pitch wheels, the pressure on its keys and its modulation wheels. Nobody
+/// else lets go of them once it is gone.
 const Held = struct {
     keys: [16]u128 = @splat(0),
     pedals: u16 = 0,
     bent: u16 = 0,
+    pressed: u16 = 0,
+    modulated: u16 = 0,
 
+    const MOD_WHEEL = 1;
+    const MOD_WHEEL_FINE = 33;
     const PEDAL = 64;
+    const RESET_ALL_CONTROLLERS = 121;
+
+    fn mark(set: *u16, channel: u16, held: bool) void {
+        if (held) set.* |= channel else set.* &= ~channel;
+    }
 
     fn take(self: *Held, event: jack_mod.MidiEvent) void {
         const key = @as(u128, 1) << event.data1;
@@ -51,29 +90,36 @@ const Held = struct {
                 self.keys[event.channel] &= ~key;
             },
             .note_off => self.keys[event.channel] &= ~key,
-            .control_change => if (event.data1 == PEDAL) {
-                if (event.data2 >= 64) self.pedals |= channel else self.pedals &= ~channel;
+            .control_change => switch (event.data1) {
+                PEDAL => mark(&self.pedals, channel, event.data2 >= 64),
+                MOD_WHEEL => mark(&self.modulated, channel, event.data2 > 0),
+                MOD_WHEEL_FINE => if (event.data2 > 0) mark(&self.modulated, channel, true),
+                else => {},
             },
-            .pitch_bend => if (event.data1 != 0 or event.data2 != 64) {
-                self.bent |= channel;
-            } else {
-                self.bent &= ~channel;
-            },
+            .channel_aftertouch => mark(&self.pressed, channel, event.data1 > 0),
+            .pitch_bend => mark(&self.bent, channel, event.data1 != 0 or event.data2 != 64),
             else => {},
         }
     }
 
-    fn let_go(self: *Held, handler: jack_mod.MidiEventFn) void {
+    /// `gone`: nobody will turn its modulation wheel back either. After a
+    /// loss that stays, it is where the player has left it.
+    fn let_go(self: *Held, handler: jack_mod.MidiEventFn, gone: bool) void {
         for (&self.keys, 0..) |*keys, c| {
             const channel: u4 = @intCast(c);
             while (keys.* != 0) : (keys.* &= keys.* - 1) {
                 handler(.{ .time = 0, .status = .note_off, .channel = channel, .data1 = @intCast(@ctz(keys.*)), .data2 = 0 });
             }
             const bit = @as(u16, 1) << channel;
+            if (gone) {
+                if ((self.pedals | self.bent | self.pressed | self.modulated) & bit != 0) handler(.{ .time = 0, .status = .control_change, .channel = channel, .data1 = RESET_ALL_CONTROLLERS, .data2 = 0 });
+                continue;
+            }
             if (self.pedals & bit != 0) handler(.{ .time = 0, .status = .control_change, .channel = channel, .data1 = PEDAL, .data2 = 0 });
             if (self.bent & bit != 0) handler(.{ .time = 0, .status = .pitch_bend, .channel = channel, .data1 = 0, .data2 = 64 });
+            if (self.pressed & bit != 0) handler(.{ .time = 0, .status = .channel_aftertouch, .channel = channel, .data1 = 0, .data2 = 0 });
         }
-        self.* = .{};
+        self.* = .{ .modulated = if (gone) 0 else self.modulated };
     }
 };
 
@@ -110,14 +156,14 @@ pub fn read(port: anytype, handler: jack_mod.MidiEventFn, running: *const std.at
             // again, or the data of an exclusive message comes out as notes.
             // And a key let go: the note would sound on for good.
             parser = .{};
-            held.let_go(handler);
+            held.let_go(handler, false);
             _ = losses.fetchAdd(1, .release);
             std.debug.print("{s}: MIDI came faster than it was read, some of it is lost\n", .{who});
             continue;
         }
         if (is == .gone or failed) {
             std.debug.print("{s}: the MIDI device is gone ({d}), its keys are let go\n", .{ who, answer });
-            held.let_go(handler);
+            held.let_go(handler, true);
             return;
         }
         failed = port.wait();
@@ -226,14 +272,76 @@ test "raw MIDI: the reader of a device pulled out ends, whether the read says so
     try testing.expectEqualSlices([3]u8, &.{.{ 0xB0, 7, 90 }}, late.events);
 }
 
-test "raw MIDI: a device pulled out leaves no key down, no pedal and no bent pitch, and touches nothing it did not hold" {
+test "raw MIDI: a device pulled out leaves no key down, no pedal, no bent pitch, no pressure and no modulation" {
     const got = try Script.run(&.{
         .{ .bytes = &.{ 0x90, 60, 100, 64, 100, 64, 0 } }, // 64 let go by a velocity of 0
         .{ .bytes = &.{ 0x93, 127, 1, 0x93, 0, 1, 0x83, 0, 0 } },
-        .{ .bytes = &.{ 0xB0, 64, 127, 0xB3, 64, 127, 0xB3, 64, 0, 0xB0, 1, 90 } },
-        .{ .bytes = &.{ 0xE3, 0, 96, 0xE0, 5, 64, 0xE0, 0, 64 } },
+        .{ .bytes = &.{ 0xB0, 64, 127, 0xB1, 64, 127, 0xB1, 64, 0, 0xB1, 7, 90 } }, // 0 a pedal, 1 nothing
+        .{ .bytes = &.{ 0xE3, 0, 96, 0xE2, 5, 64, 0xE2, 0, 64 } }, // 3 a bent pitch, 2 nothing
+        .{ .bytes = &.{ 0xD4, 80, 0xD5, 80, 0xD5, 0 } }, // 4 pressure, 5 nothing
+        .{ .bytes = &.{ 0xB6, 1, 30, 0xB7, 1, 30, 0xB7, 1, 0 } }, // 6 modulation, 7 nothing
     }, -19);
-    try testing.expectEqualSlices([3]u8, &.{ .{ 0x80, 60, 0 }, .{ 0xB0, 64, 0 }, .{ 0x83, 127, 0 }, .{ 0xE3, 0, 64 } }, got.events[13..]);
+    try testing.expectEqualSlices([3]u8, &.{
+        .{ 0x80, 60, 0 },  .{ 0xB0, 121, 0 }, .{ 0x83, 127, 0 },
+        .{ 0xB3, 121, 0 }, .{ 0xB4, 121, 0 }, .{ 0xB6, 121, 0 },
+    }, got.events[19..]);
+}
+
+test "raw MIDI: after a loss the pedal, the pitch wheel and the pressure go to their rest, the modulation wheel stays" {
+    const got = try Script.run(&.{
+        .{ .bytes = &.{ 0xB0, 64, 127, 0xE0, 0, 96, 0xD0, 80, 0xB0, 1, 30 } },
+        .ran_over,
+        .{ .bytes = &.{ 0x90, 62, 100, 0x80, 62, 0 } },
+    }, -19);
+    try testing.expectEqualSlices([3]u8, &.{
+        .{ 0xB0, 64, 0 },   .{ 0xE0, 0, 64 }, .{ 0xD0, 0, 0 },
+        .{ 0x90, 62, 100 }, .{ 0x80, 62, 0 }, .{ 0xB0, 121, 0 },
+    }, got.events[4..]);
+}
+
+test "raw MIDI: more messages at once than the audio thread's queue holds all arrive, in order, and without an audio thread the reader does not wait for good" {
+    const Queue = @import("../platform/midi_inbox.zig").BoundedQueue(u32, 256);
+    const MESSAGES = 2000;
+    const queue = try testing.allocator.create(Queue);
+    defer testing.allocator.destroy(queue);
+    queue.* = .{};
+    const audio = struct {
+        /// Empties the queue once a block of 3 ms, as the callback does.
+        fn run(q: *Queue, in_order: *usize, end: *const std.atomic.Value(bool)) void {
+            while (true) {
+                const last = end.load(.acquire);
+                while (q.pop()) |n| {
+                    if (n == in_order.*) in_order.* += 1;
+                }
+                if (last) return;
+                std.Thread.sleep(3 * std.time.ns_per_ms);
+            }
+        }
+    };
+    var in_order: usize = 0;
+    var end = std.atomic.Value(bool).init(false);
+    var patience: Patience = .{};
+    {
+        const thread = try std.Thread.spawn(.{}, audio.run, .{ queue, &in_order, &end });
+        defer {
+            end.store(true, .release);
+            thread.join();
+        }
+        for (0..MESSAGES) |n| try testing.expect(patience.hand_over(queue, @as(u32, @intCast(n))));
+    }
+    try testing.expectEqual(@as(usize, MESSAGES), in_order);
+
+    // Nobody empties it: it waits once, not for each message.
+    for (0..256) |n| try testing.expect(patience.hand_over(queue, @as(u32, @intCast(n))));
+    try testing.expect(!patience.hand_over(queue, 256));
+    try testing.expect(patience.given_up);
+    var timer = try std.time.Timer.start();
+    for (0..20) |_| try testing.expect(!patience.hand_over(queue, 257));
+    try testing.expect(timer.read() < 20 * Patience.LIMIT_MS * std.time.ns_per_ms / 2);
+    // There is room again: it waits again.
+    _ = queue.pop();
+    try testing.expect(patience.hand_over(queue, 258));
+    try testing.expect(!patience.given_up);
 }
 
 test "raw MIDI: after a loss the rest of a broken exclusive message is no note, and the keys that were down are let go" {

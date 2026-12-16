@@ -427,13 +427,22 @@ var midi_from_jack = std.atomic.Value(bool).init(false);
 /// Inject a MIDI event from any thread. RT-safe on the read side. Stamped
 /// now: it sounds one period after it came, at the same place (#537).
 fn injectMidi(bytes: *const [3]u8) void {
-    _ = soft_midi.push(.{ .bytes = bytes.*, .t_ns = io.midi_timing.nowNs() });
+    push_midi(.{ .bytes = bytes.*, .t_ns = io.midi_timing.nowNs() });
 }
+
+/// Into the queue, or counted as lost.
+fn push_midi(message: io.midi_timing.Timed) void {
+    if (!soft_midi.push(message)) _ = io.raw_midi_in.losses.fetchAdd(1, .release);
+}
+
+/// What the reader of a device hands on: it waits for room, stamped with
+/// the time the message came. The reader's own.
+var reader_patience: io.raw_midi_in.Patience = .{};
 
 /// A message stamped with the time it counts as come at: the notes of a
 /// chord from the WebSocket, one stamp for all, begin on one sample (#513).
 fn injectMidiStamped(bytes: *const [3]u8, t_ns: i64) void {
-    _ = soft_midi.push(.{ .bytes = bytes.*, .t_ns = t_ns });
+    push_midi(.{ .bytes = bytes.*, .t_ns = t_ns });
 }
 
 /// A message of a plan (notes_plan): the first of the plan by its time,
@@ -444,7 +453,7 @@ fn injectMidiPlanned(bytes: *const [3]u8, t_ns: i64, plan: u32, plan_at: u32) bo
 
 /// A message at a sample of the next block (JACK's time in its cycle).
 fn injectMidiAt(bytes: *const [3]u8, sample: u32) void {
-    _ = soft_midi.push(.{ .bytes = bytes.*, .at = sample });
+    push_midi(.{ .bytes = bytes.*, .at = sample });
 }
 
 /// What the audio callback hands the engine between the messages of a block.
@@ -604,7 +613,9 @@ fn midiCallback(event: jack_mod.MidiEvent) void {
     buf[0] = (@as(u8, @intFromEnum(event.status)) << 4) | event.channel;
     buf[1] = event.data1;
     buf[2] = event.data2;
-    if (midi_from_jack.load(.monotonic)) injectMidiAt(&buf, event.time) else injectMidi(&buf);
+    // JACK calls this in its audio thread, which never waits.
+    if (midi_from_jack.load(.monotonic)) return injectMidiAt(&buf, event.time);
+    _ = reader_patience.hand_over(&soft_midi, io.midi_timing.Timed{ .bytes = buf, .t_ns = io.midi_timing.nowNs() });
 }
 
 // ── Monitor thread: reads ring buffer, performs ALL analysis ──────────
