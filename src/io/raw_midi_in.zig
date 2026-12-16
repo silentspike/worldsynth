@@ -182,9 +182,10 @@ const Script = struct {
         return wait_for(self.fds);
     }
 
+    /// Each test's own: they run beside each other.
     const heard = struct {
-        var events: [32][3]u8 = undefined;
-        var count: usize = 0;
+        threadlocal var events: [32][3]u8 = undefined;
+        threadlocal var count: usize = 0;
         fn take(event: jack_mod.MidiEvent) void {
             events[count] = .{ @as(u8, @intFromEnum(event.status)) << 4 | event.channel, event.data1, event.data2 };
             count += 1;
