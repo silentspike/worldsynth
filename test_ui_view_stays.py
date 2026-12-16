@@ -139,22 +139,31 @@ class ViewStays(unittest.TestCase):
         self.client.click(testid="btn-header-keys")
 
     def test_how_the_breeder_breeds(self):
+        """Its mode and its rate. What it bred starts over, and the rate is there only beside bred sounds: SEED first."""
         self.client.click(testid="btn-mod-breed")
         time.sleep(0.3)
-        rate = lambda: float((self.client.control_state(["input-breed-mutation"])["input-breed-mutation"] or {}).get("value", -1))
         try:
             self.client.click(testid="radio-breed-mode-deep")
+            self.client.click(testid="btn-breed-seed")
             self.client.fill("input-breed-mutation", "0.6")
             time.sleep(0.2)
-            self.assertEqual((True, 0.6), (self.is_on("radio-breed-mode-deep")["radio-breed-mode-deep"], rate()))
+            self.assertEqual((True, 0.6), self.breeds())
             for what, act in (("INIT", self.init), ("layer B", lambda: self.layer("b")), ("layer A", lambda: self.layer("a"))):
                 act()
-                self.assertEqual((True, 0.6), (self.is_on("radio-breed-mode-deep")["radio-breed-mode-deep"], rate()), f"after {what}")
+                self.assertIsNotNone(self.client.control_state(["btn-breed-seed"])["btn-breed-seed"], f"the breeder is closed after {what}")
+                self.client.click(testid="btn-breed-seed")
+                time.sleep(0.2)
+                self.assertEqual((True, 0.6), self.breeds(), f"after {what}")
+            self.client.click(testid="radio-breed-mode-quick")
+            self.client.fill("input-breed-mutation", "0.3")
         finally:
+            # Left open it stands where the matrix of the next test is.
             if self.client.control_state(["btn-breed-to-mod"])["btn-breed-to-mod"]:
-                self.client.click(testid="radio-breed-mode-quick")
-                self.client.fill("input-breed-mutation", "0.3")
                 self.client.click(testid="btn-breed-to-mod")
+
+    def breeds(self):
+        rate = self.client.control_state(["input-breed-mutation"])["input-breed-mutation"] or {}
+        return self.is_on("radio-breed-mode-deep")["radio-breed-mode-deep"], rate.get("value")
 
 
 if __name__ == "__main__":
