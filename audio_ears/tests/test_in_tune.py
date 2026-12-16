@@ -107,7 +107,12 @@ def bell(f, seconds=1.2, cents=0.0):
     return sum(a * np.sin(2 * np.pi * r * f * t) for r, a in ((1.0, 1.0), (1.76, 0.25), (3.76, 0.25), (6.52, 0.03), (0.5, 0.3)))
 
 
-SOUNDS = [saw, bell, lambda f, cents=0.0: saw(f, partials=3, cents=cents) + 0.02 * saw(f, cents=cents)]
+def two_oscillators(f, cents=0.0, apart=10.0, second=0.4):
+    """A saw and a quieter one `apart` cents over it: two peaks for each partial that the take is long enough to part."""
+    return saw(f, cents=cents) + second * saw(f, cents=cents + apart)
+
+
+SOUNDS = [saw, bell, two_oscillators, lambda f, cents=0.0: saw(f, partials=3, cents=cents) + 0.02 * saw(f, cents=cents)]
 
 
 def asked(sound, keys=CHORD, plays=lambda key: key, level=1.0, **of_a4):
@@ -125,6 +130,15 @@ def test_each_key_of_a_chord_is_heard_by_itself(sound):
     got = asked(sound, cents=8.0)
     assert right(got) == [True, True, False, True], got
     assert abs(got[2]["cents"] - 8.0) < 1.0
+
+
+@pytest.mark.parametrize("apart, second", [(10.0, 0.4), (28.0, 0.2), (-28.0, 0.2)])
+@pytest.mark.parametrize("cents", [0.0, -8.0, -15.0, 15.0, -28.0])
+def test_two_peaks_of_one_partial_are_asked_once(apart, second, cents):
+    """Each was asked for both: a chord that was the sum of its keys stood as far off as the two peaks are apart."""
+    got = asked(lambda f, cents=0.0: two_oscillators(f, cents, apart, second), cents=cents)
+    assert right(got) == [True, True, cents == 0.0, True], got
+    assert abs(got[2]["cents"] - cents) < 1.5
 
 
 @pytest.mark.parametrize("sound", SOUNDS)
