@@ -227,6 +227,7 @@
     <input
       class="typed"
       data-testid="{testid}-typed"
+      data-typing
       aria-label="{label} (typed)"
       bind:value={typed}
       oninput={() => (touched = true)}
