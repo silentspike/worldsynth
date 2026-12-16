@@ -490,6 +490,7 @@ test "noise keytrack: another colour has its own level from its first sample on,
                 @memset(&buf, 1.0);
                 if (v.block(note, amounts[0], change[0], rate, frames)) |b| v.filters[0].process(&b, &buf);
             }
+            @memset(&buf, 1.0);
             if (v.block(note, amounts[1], change[0], rate, frames)) |b| v.filters[0].process(&b, &buf);
             const corner = std.math.atan(v.now.g) * rate / std.math.pi;
             const old = v.now.gain;
