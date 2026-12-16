@@ -3003,6 +3003,15 @@ test "sample engine: a saved state carries its files, and a new engine loading i
     defer destroy_test_engine(third);
     third.load_sample_paths(&paths);
     try std.testing.expect(third.part_at(1).samples[2].current.load(.seq_cst) == null);
+    // Its path stays, marked missing: saved again, the state still names it.
+    var infos: engine_zig.sample_paths_mod.Infos = undefined;
+    try std.testing.expectEqualStrings(path, third.sample_paths.snapshot_with(&infos)[1][2].text());
+    try std.testing.expect(infos[1][2].missing and !infos[0][0].missing);
+    var again: [engine_zig.sample_paths_mod.SECTION_MAX]u8 = undefined;
+    const m = third.sample_paths.write_section(&again);
+    var back: engine_zig.sample_paths_mod.Paths = undefined;
+    try std.testing.expectEqual(m, engine_zig.sample_paths_mod.read_paths(again[0..m], &back));
+    try std.testing.expectEqualStrings(path, back[1][2].text());
 }
 
 /// The level of `out` in windows of `w` samples.
