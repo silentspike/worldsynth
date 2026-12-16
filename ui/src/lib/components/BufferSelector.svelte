@@ -1,7 +1,7 @@
 <script lang="ts">
   import { bridge } from '$lib/bridge';
   import { meteringStore } from '$lib/stores/params.svelte';
-  import { BUFFER_SIZES, bufferSizeForLatency, queuedFrames } from '$lib/utils/buffer';
+  import { BUFFER_SIZES, bufferNow, bufferSizeForLatency, queuedFrames } from '$lib/utils/buffer';
 
   const SIZES = BUFFER_SIZES;
 
@@ -41,12 +41,20 @@
       onclick={() => setSize(size)}
       title={fromHost
         ? 'The buffer size of the host. Set it there.'
-        : `${size} Frames je Periode, Ausgabepuffer ${latencyLabel(size)} ms bei ${rateKhz} kHz`}
+        : `${size} frames a period, ${latencyLabel(size)} ms queued in the device at ${rateKhz} kHz`}
     >
       {size}
     </button>
   {/each}
-  <span class="buf-ms">{audioMs.toFixed(1)}ms</span>
+  <span
+    class="buf-ms"
+    data-testid="label-buffer-now"
+    data-test-text
+    title={!fromHost
+      ? 'What the device keeps queued'
+      : activeSize > 0
+        ? `The host plays blocks of ${activeSize} samples, ${(activeSize / rateKhz).toFixed(1)} ms at ${rateKhz} kHz`
+        : 'The host has played nothing yet'}>{bufferNow(fromHost, activeSize, audioMs)}</span>
 </div>
 
 <style>

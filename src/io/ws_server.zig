@@ -1470,7 +1470,7 @@ pub const WsApp = struct {
         const system_reset = [3]u8{ 0xFF, 0, 0 };
         self.injectMidi(&system_reset);
         for (0..param_mod.LAYER_COUNT) |layer| {
-            if (self.stateOf(layer)) |state| state.reset_to_defaults();
+            if (self.stateOf(layer)) |state| state.reset_sound();
         }
         // The init patch has the default MSEG shapes and empty sequencer
         // patterns too (#540: INIT kept the old ones, and a new sound played
@@ -3422,10 +3422,12 @@ test "set_param takes the number of a layer, reset puts every layer back, and th
     while (app.push_queue.pop()) |ev| event = ev;
     try std.testing.expectEqual(@as(u8, 2), event.?.scene_state.layer);
 
-    // Reset: every layer its defaults, B to D off.
+    // Reset: every layer its defaults, B to D off; what the player set for the instrument stays.
+    states[0].set_param(.output_stage, 1);
     len = app.processCommand("{\"cmd\":\"reset\"}", &buf);
     for (states, 0..) |*state, layer| {
-        const defaults = param_mod.ParamSnapshot.init_defaults_of(layer);
+        var defaults = param_mod.ParamSnapshot.init_defaults_of(layer);
+        if (layer == 0) defaults.values[@intFromEnum(ParamID.output_stage)] = 1;
         for (state_param_ids) |id| try std.testing.expectEqual(defaults.values[id], state.read_snapshot().values[id]);
     }
     try std.testing.expectEqual(@as(f64, 0.0), states[1].read_snapshot().values[@intFromEnum(ParamID.layer_on)]);
@@ -4131,6 +4133,8 @@ test "undo and redo through the commands: a value, a gesture of two values, an M
     len = app.processCommandFrom(&client_a, "{\"cmd\":\"preset_load\",\"id\":0}", &buf);
     try std.testing.expect(std.mem.indexOf(u8, buf[0..len], ok) != null);
     try std.testing.expectEqual(cutoff_default, states[0].read_snapshot().values[cutoff]);
+    // Switched on after INIT, past the history: undoing INIT does not switch it off again.
+    states[0].set_param(.output_stage, 1);
     var def: microtuning_mod.Definition = undefined;
     tuning.get(&def);
     try std.testing.expect(!def.active);
@@ -4140,6 +4144,7 @@ test "undo and redo through the commands: a value, a gesture of two values, an M
     // Undo INIT: the values, the shape and the tuning are back, in one step.
     len = app.processCommandFrom(&client_a, "{\"cmd\":\"undo\"}", &buf);
     try std.testing.expect(std.mem.indexOf(u8, buf[0..len], ok) != null);
+    try std.testing.expectEqual(@as(f64, 1), states[0].read_snapshot().values[@intFromEnum(ParamID.output_stage)]);
     try std.testing.expectEqual(@as(f64, 600.0), states[0].read_snapshot().values[cutoff]);
     try std.testing.expectEqual(@as(f64, 777.0), states[1].read_snapshot().values[cutoff]);
     try std.testing.expect(mseg_mod.Shape.eql(&shapes.get(1, 2).?, &set_shape));

@@ -253,7 +253,7 @@ def main():
     in_size_fn, in_get_fn = InEvents._fields_[1][1](in_size), InEvents._fields_[2][1](in_get)
     in_events = InEvents(None, in_size_fn, in_get_fn)
     frames = 256
-    left, right = (C.c_float * frames)(), (C.c_float * frames)()
+    left, right = (C.c_float * 1024)(), (C.c_float * 1024)()
     chans = (C.POINTER(C.c_float) * 2)(C.cast(left, C.POINTER(C.c_float)), C.cast(right, C.POINTER(C.c_float)))
     audio = AudioBuffer(chans, None, 2, 0, 0)
     proc = Process(0, frames, None, None, C.pointer(audio), 0, 1, C.pointer(in_events), C.pointer(out))
@@ -262,7 +262,7 @@ def main():
     def audio_thread():
         while running[0]:
             plugin.contents.process(plugin, C.cast(C.pointer(proc), C.c_void_p))
-            proc.steady_time += frames
+            proc.steady_time += proc.frames_count
             time.sleep(0.005)
 
     t = threading.Thread(target=audio_thread, daemon=True)
@@ -397,11 +397,25 @@ def main():
         check("the buffer row shows the host's block", on == [f"btn-buffer-{frames}"], f"{on} of {len(row)}")
         check("and none of its buttons can be pressed", bool(row) and all(e["disabled"] for e in row.values()),
               f"open: {[name for name, e in row.items() if not e['disabled']]}")
+        # A host plays any size: none of the buttons is 480, and the number beside them says it.
+        now = lambda: (client.control_state(["label-buffer-now"])["label-buffer-now"] or {}).get("text")
+        check("the size stands beside it", now() == f"{frames} smp", f"{now()}")
+        proc.frames_count = 480
+        check("and a size that is none of the buttons as well", bool(until(lambda: now() == "480 smp", 5)), f"{now()}")
+        proc.frames_count = frames
         # The output stage is the player's choice here: off at first, the button switches it and the engine holds it.
-        from audio_ears.core.ws import engine_param_values
+        from audio_ears.core.ws import engine_param_values, ws_connect, ws_send_text
         for wanted in (1.0, 0.0):
             client.click(testid="btn-output-limit")
             time.sleep(0.5)
+            if wanted:  # INIT, as a preset that says off, leaves what the player switched on
+                engine = ws_connect()
+                ws_send_text(engine, '{"cmd":"set_param","id":31,"val":700}')
+                ws_send_text(engine, '{"cmd":"preset_load","id":0}')
+                time.sleep(0.5)
+                engine.close()
+                held = engine_param_values([31, 271])
+                check("INIT puts the cutoff back and leaves LIMIT on", held.get(271) == 1.0 and held.get(31) != 700, f"{held}")
             button = client.control_state(["btn-output-limit"])["btn-output-limit"] or {}
             check(f"LIMIT switches the plugin's output stage {'on' if wanted else 'off'}",
                   engine_param_values([271]).get(271) == wanted and button.get("on") == (wanted == 1.0), f"{button}")

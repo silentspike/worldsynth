@@ -915,7 +915,10 @@ pub const PresetLibrary = struct {
             format.apply(d, targets, self.host.managers);
             if (self.host.tail) |t| t.read(t.ctx, d.engine_tail);
         } else if (!clap_state.decode_state(targets, self.host.managers, self.host.tail, bytes)) return error.NotAState;
-        for (targets, self.host.states) |from, to| to.replace_with(from);
+        for (targets, self.host.states) |from, to| {
+            from.set_players_own(to.players_own());
+            to.replace_with(from);
+        }
     }
 
     pub fn delete(self: *PresetLibrary, name: []const u8) Error!void {
@@ -1348,8 +1351,11 @@ test "presets: a saved sound comes back whole on every layer, with its scenes (#
     engine.set(1, .filter_cutoff, 20000);
     engine.set(3, .env_attack, 0.01);
     engine.managers[2].saved[1] = false;
+    engine.set(0, .output_stage, 1); // the player's, not the preset's, which says off
     try library.load("Dark Pad");
 
+    try testing.expectEqual(@as(f64, 1), engine.value(0, .output_stage));
+    try testing.expectEqual(@as(f64, 0), engine.value(1, .output_stage));
     try testing.expectEqual(@as(f64, 1234.5), engine.value(0, .filter_cutoff));
     try testing.expectEqual(@as(f64, 321.0), engine.value(1, .filter_cutoff));
     try testing.expectEqual(@as(f64, 0.25), engine.value(3, .env_attack));

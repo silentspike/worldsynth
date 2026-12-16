@@ -670,10 +670,13 @@ pub fn load_into_plugin(synth: *clap_plugin.SynthPlugin, bytes: []const u8, bank
     const states = plugin_states(synth);
     const managers = scene_managers_of(synth);
     const tail = plugin_tail(synth);
+    var own: [param.LAYER_COUNT][param.OF_THE_PLAYER.len]f64 = undefined;
+    for (states_of(synth), &own) |state, *values| values.* = state.players_own();
     if (doc) |d| {
         preset_format.apply(d, states, managers);
         tail.read(tail.ctx, d.engine_tail);
     } else if (!decode_state(states, managers, tail, bytes)) return false;
+    for (states, own) |state, values| state.set_players_own(values);
     if (synth.engine) |engine| {
         for (states, engine.layer_states()) |from, to| to.replace_with(from);
     }
@@ -1832,10 +1835,12 @@ test "a preset file goes into the plugin as a state the host loads: version 2 an
     defer std.testing.allocator.free(text);
 
     var report = preset_format.Report{};
+    engine.layer_state(0).set_param(.output_stage, 1); // the player's, not the preset's, which says off
     try std.testing.expect(load_into_plugin(synth, text, &.{}, &report));
     try std.testing.expectEqual(@as(usize, 0), report.count);
     var snap: param.ParamSnapshot = undefined;
     engine.layer_state(0).copy_latest(&snap);
+    try std.testing.expectEqual(@as(f64, 1), snap.values[@intFromEnum(param.ParamID.output_stage)]);
     try std.testing.expectEqual(@as(f64, 1717), snap.values[@intFromEnum(param.ParamID.filter_cutoff)]);
     engine.layer_state(1).copy_latest(&snap);
     try std.testing.expectEqual(@as(f64, 1.25), snap.values[@intFromEnum(param.ParamID.env_release)]);
@@ -1848,10 +1853,16 @@ test "a preset file goes into the plugin as a state the host loads: version 2 an
     var state_buf: [STATE_SIZE]u8 = undefined;
     const state = encode_state(states_of(synth), scene_managers_of(synth), plugin_tail(synth), &state_buf).?;
     engine.layer_state(0).set_param(.filter_cutoff, 20000);
+    engine.layer_state(0).set_param(.output_stage, 0); // it was on when the state was written
     try std.testing.expect(holds_state(state));
     try std.testing.expect(load_into_plugin(synth, state, &.{}, &report));
     try std.testing.expectEqual(@as(usize, 0), report.count);
     engine.layer_state(0).copy_latest(&snap);
+    try std.testing.expectEqual(@as(f64, 0), snap.values[@intFromEnum(param.ParamID.output_stage)]);
+    // The same bytes as the project of a host: it is as it was when the project was saved.
+    try std.testing.expect(load_bytes(synth, state));
+    engine.layer_state(0).copy_latest(&snap);
+    try std.testing.expectEqual(@as(f64, 1), snap.values[@intFromEnum(param.ParamID.output_stage)]);
     try std.testing.expectEqual(@as(f64, 333), snap.values[@intFromEnum(param.ParamID.filter_cutoff)]);
 
     // No preset: nothing changes.
