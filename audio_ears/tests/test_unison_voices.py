@@ -1,4 +1,6 @@
 """The reading of a unison's voices (analyzers/unison_voices.py), on unisons computed as the engine plays them."""
+from functools import lru_cache
+
 import numpy as np
 import pytest
 
@@ -21,22 +23,30 @@ def law(name, **changed):
     return unison_voices.voices(**{**args, **changed})
 
 
+@lru_cache(maxsize=64)
+def wave(f, phase, samples, without):
+    """A saw on `f` Hz from `phase` on, without the partials named: what a voice plays before its gain and place.
+
+    Kept, for the same voices come back in take after take: softer, missing, on the other side.
+    """
+    partials = np.zeros(CYCLE // 2 + 1, dtype=complex)
+    m = np.array([m for m in range(1, int(0.49 * SR / f) + 1) if m not in without])
+    partials[m] = 0.5j * CYCLE / m
+    cycle = np.fft.irfft(partials, CYCLE)
+    t = np.arange(samples) / SR
+    return np.interp((f * t + phase) % 1.0, np.arange(CYCLE + 1) / CYCLE, np.append(cycle, cycle[0]))
+
+
 def play(name, voices, gains=None, seed=0, without=()):
     """The take `name` with these voices, each from a phase of its own; `gains` by voice, `without` these partials."""
     ctx = _build_context(name)
     rng = np.random.default_rng(seed)
-    t = np.arange(int(RECORDINGS[name].dur * SR)) / SR
-    out = np.zeros((t.size, 2))
-    place = np.arange(CYCLE + 1) / CYCLE
+    samples = int(RECORDINGS[name].dur * SR)
+    out = np.zeros((samples, 2))
     for i, v in enumerate(voices):
         f = ctx["voice_hz"] * 2.0 ** (v["cents"] / 1200.0)
-        partials = np.zeros(CYCLE // 2 + 1, dtype=complex)
-        m = np.array([m for m in range(1, int(0.49 * SR / f) + 1) if m not in without])
-        partials[m] = 0.5j * CYCLE / m
-        cycle = np.fft.irfft(partials, CYCLE)
-        wave = np.interp((f * t + rng.uniform()) % 1.0, place, np.append(cycle, cycle[0]))
-        wave *= VOICE_PEAK * ctx["voice_gain"] * 2.0 / np.pi * (gains or {}).get(i, 1.0)
-        out += wave[:, None] * np.array([v["left"], v["right"]])
+        gain = VOICE_PEAK * ctx["voice_gain"] * 2.0 / np.pi * (gains or {}).get(i, 1.0)
+        out += wave(f, rng.uniform(), samples, frozenset(without))[:, None] * (gain * np.array([v["left"], v["right"]]))
     return out
 
 

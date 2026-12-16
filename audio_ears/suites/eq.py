@@ -54,7 +54,9 @@ import time
 import numpy as np
 
 from ..core.capture import record_raw, load_capture
+from ..core import reference_take
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 from .chorus_flanger_phaser import _note_hz, _steady
 from .fx_distortion import tone_level_db, TOP_HZ
 from .fx_mix import between_harmonics_db
@@ -87,9 +89,14 @@ TOP_SHARE = 0.45
 OVERSAMPLE_BELOW_HZ = 80000.0
 SHELF_Q_PER_Q = 0.71 * np.sqrt(0.5)
 GAIN_DB = 12.0
-# A single voice peaks at 0.65 per unit of volume; four times that with a
-# band at +12 dB is 0.26 here, far under the knee of the output stage (0.90).
+# A voice struck at 100 peaks at 0.14 per unit of volume; with a band at
+# +12 dB that is 0.056 here, far under the knee of the output stage (0.90).
 VOLUME = 0.1
+# The note held under a moving band is 20 dB louder. A ride down to -12 dB
+# takes the tone 24 dB under its level at rest, and the noise of a loopback
+# stays: at 0.1 a ride without a fault read -55 dB there. At 1.0 the note
+# peaks at 0.57 (-5 dBFS), still under the knee, and the same noise lies 20 dB lower.
+HELD_VOLUME = 1.0
 KNEE = 0.90
 # The note nearest to the middle of each band.
 BAND_NOTES = tuple(int(min(127, round(69 + 12 * np.log2(hz / 440.0)))) for hz in EQ_BANDS_HZ)
@@ -301,7 +308,7 @@ def _judge(load, close_db: float = 0.1) -> list[dict]:
         worst = max(abs(up[0] - should_up), abs(down[0] - should_down))
         score = _level_score(worst, close_db)
         judged.append({
-            "name": f"Band-{band + 1}", "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": f"Band-{band + 1}", "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"{EQ_BANDS_HZ[band]}Hz band, tone at {hz:.0f}Hz: {up[0]:+.2f}dB (should be {should_up:+.2f}), "
                       f"{down[0]:+.2f}dB (should be {should_down:+.2f})",
             "up_db": up[0], "down_db": down[0], "error_db": worst,
@@ -313,7 +320,7 @@ def _judge(load, close_db: float = 0.1) -> list[dict]:
         should = bell_db(hz, EQ_BANDS_HZ[NEIGHBOUR_BAND], GAIN_DB, beside[1])
         score = _level_score(beside[0] - should, close_db)
         judged.append({
-            "name": "Neighbour", "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": "Neighbour", "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"{EQ_BANDS_HZ[NEIGHBOUR_BAND]}Hz band at +{GAIN_DB:.0f}dB lifts a tone at {hz:.0f}Hz by "
                       f"{beside[0]:+.2f}dB (should be {should:+.2f})",
             "lift_db": beside[0], "error_db": beside[0] - should,
@@ -328,7 +335,7 @@ def _judge(load, close_db: float = 0.1) -> list[dict]:
         worst = max(abs(up[0] - should_up), abs(down[0] - should_down))
         score = _level_score(worst, close_db)
         judged.append({
-            "name": "Skirt", "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": "Skirt", "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"{band_hz}Hz band, tone at {skirt_hz:.0f}Hz: {up[0]:+.2f}dB (should be {should_up:+.2f}), "
                       f"{down[0]:+.2f}dB (should be {should_down:+.2f}); the analog bell "
                       f"{analog_bell_db(skirt_hz, band_hz, GAIN_DB):+.2f}dB",
@@ -341,7 +348,7 @@ def _judge(load, close_db: float = 0.1) -> list[dict]:
         should = bell_db(moved_hz, MOVED_HZ, MOVED_DB, moved[1], MOVED_Q)
         score = _level_score(moved[0] - should, close_db)
         judged.append({
-            "name": "Moved-Band", "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": "Moved-Band", "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"band {MOVED_BAND + 1} at {MOVED_HZ:.0f}Hz, Q {MOVED_Q:g}, {MOVED_DB:+.0f}dB: a tone at "
                       f"{moved_hz:.0f}Hz {moved[0]:+.2f}dB (should be {should:+.2f})",
             "lift_db": moved[0], "error_db": moved[0] - should,
@@ -358,7 +365,7 @@ def _judge(load, close_db: float = 0.1) -> list[dict]:
         worst = max(abs(up[0] - should_up), abs(down[0] - should_down))
         score = _level_score(worst, close_db)
         judged.append({
-            "name": name, "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": name, "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"shelf at {corner_hz:.0f}Hz, tone at {tone_hz:.0f}Hz: {up[0]:+.2f}dB (should be {should_up:+.2f}), "
                       f"{down[0]:+.2f}dB (should be {should_down:+.2f}); the analog shelf "
                       f"{analog_shelf_db(tone_hz, corner_hz, SHELF_DB, high):+.2f}dB",
@@ -372,14 +379,18 @@ def _judge(load, close_db: float = 0.1) -> list[dict]:
         if steady is None or moved is None:
             continue
         steady_db = between_harmonics_db(steady[0], steady[1], hz, top_hz=TOP_HZ)
+        blind = reference_take.blind([steady], moved, hz, steady_db)
+        if blind:
+            judged.append(reference_take.not_judged(name, blind))
+            continue
         moved_db = between_harmonics_db(moved[0], moved[1], hz, top_hz=TOP_HZ)
         # A gain that moves is a tone whose level moves: that puts energy
-        # next to the tone by itself, the more the faster it moves. A jump
-        # that glides for 16 ms leaves it 60 dB down; one that steps, 30.
-        # A frequency or Q that moves moves the tone's level the same way.
-        score = 10 if moved_db <= max(steady_db + 3.0, -60.0) else 8 if moved_db <= -50.0 else 6 if moved_db <= -40.0 else 3
+        # next to the tone by itself, the more the faster it moves. The
+        # engine glides and leaves 86 dB and more; a gain that steps by 1 dB
+        # leaves 53 to 68 (where in the period it falls makes the difference).
+        score = reference_take.moved_score(moved_db, steady_db)
         judged.append({
-            "name": name, "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": name, "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"between the harmonics {moved_db:.1f}dB (gain at rest {steady_db:.1f}dB)",
             "between_db": moved_db, "between_steady_db": steady_db,
         })
@@ -538,6 +549,7 @@ def run_eq_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]:
         home()
 
     print("\n  [14/16] A gain at rest, turned and set in jumps under a held note...")
+    sp(MASTER_VOLUME, HELD_VOLUME)
     set_band(HELD_BAND, GAIN_DB)
     record("eq_held_steady", held, 4.0)
 

@@ -30,6 +30,7 @@ import numpy as np
 
 from ..core.capture import record_raw, load_capture
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 
 _RECORDING_MAP: dict[str, list[str]] = {}
 
@@ -179,7 +180,7 @@ def judge_way(way: str, signal: np.ndarray, sr: int, hz: float) -> list[dict]:
         detail += f"; fundamental at least {lowest:.2f} of the weakest key frame's"
         if lowest < 0.95:
             score = 0
-    results = [{"name": f"{title}-Level", "gate": "quality", "objective_score": score, "passed": score >= 8, "detail": detail,
+    results = [{"name": f"{title}-Level", "gate": "quality", "objective_score": score, "passed": score >= TARGET, "detail": detail,
                 "level_off_db": float(off_db[worst])}]
 
     # The shape of the spectrum at every place against the model, each brought to its own level.
@@ -193,7 +194,7 @@ def judge_way(way: str, signal: np.ndarray, sr: int, hz: float) -> list[dict]:
         if distance > off:
             off, off_place = distance, place
     score = spectrum_score(off)
-    results.append({"name": f"{title}-Spectrum", "gate": "quality", "objective_score": score, "passed": score >= 8,
+    results.append({"name": f"{title}-Spectrum", "gate": "quality", "objective_score": score, "passed": score >= TARGET,
                     "detail": f"first {PARTIALS} partials off the {'crossfade' if way == 'fade' else 'transport'} of the key frames by "
                               f"{100 * off:.1f} % of the level at most (place {off_place})",
                     "spectrum_off": off})
@@ -230,7 +231,7 @@ def judge_user(signal: np.ndarray, sr: int, hz: float) -> dict:
     ends = float(20.0 * np.log10(levels[-1] / levels[0]))
     asked = float(20.0 * np.log10(USER_KEYS[1][1] / USER_KEYS[0][1]))
     score = min(spectrum_score(off), level_score(level_off, (0.3, 0.5, 1.0)), level_score(abs(ends - asked), (0.3, 0.5, 1.0)))
-    return {**result, "objective_score": score, "passed": score >= 8, "spectrum_off": off,
+    return {**result, "objective_score": score, "passed": score >= TARGET, "spectrum_off": off,
             "detail": f"the user's key frames: partials off the transport between them by {100 * off:.1f} % of the level at most (place {off_place}), "
                       f"level off the straight line by {level_off:.2f} dB, second key frame {ends:.2f} dB against the first ({asked:.2f} asked)"}
 

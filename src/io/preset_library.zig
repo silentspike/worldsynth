@@ -23,7 +23,10 @@ const clap_state = @import("clap_state.zig");
 const format = @import("../presets/format.zig");
 const convert = @import("../presets/convert.zig");
 const taxonomy = @import("../presets/taxonomy.zig");
+const sample_names = @import("../presets/sample_names.zig");
+const sample_paths = @import("../engine/sample_paths.zig");
 const sound_meta = @import("../presets/sound_meta.zig");
+const build_options = @import("build_options");
 const preset_measure = @import("preset_measure.zig");
 const Cancel = @import("../presets/render.zig").Cancel;
 
@@ -98,9 +101,10 @@ pub const Host = struct {
     resolve: ?*const fn (?*anyopaque) Host = null,
     /// The plugin: a preset goes in as a state the host loads does
     /// (clap_state.load_into_plugin), into its own layers and then the
-    /// engine's. Returns how many values of the file were not taken as they
-    /// stand; null when the bytes hold no preset.
-    load_bytes: ?*const fn (?*anyopaque, []const u8) ?usize = null,
+    /// engine's; its sound files are looked for in the folders given. The
+    /// report is told what of the file was not taken as it stands. False
+    /// when the bytes hold no preset.
+    load_bytes: ?*const fn (?*anyopaque, []const u8, []const []const u8, *format.Report) bool = null,
 };
 
 /// `$XDG_DATA_HOME`, else `~/.local/share`, in `buf`; null without a home.
@@ -283,6 +287,15 @@ pub const FactoryDirs = struct {
 /// a second stands still.
 pub const FOLDER_WAIT_MS: u32 = 1000;
 
+/// The build a preset silent in it is marked with: the commit, and whether
+/// the neural oscillator sounds in it. Empty, and then nothing is marked,
+/// when another build may have the same name: one of changes not committed,
+/// or of a commit not known.
+const THIS_BUILD: []const u8 = if (std.mem.endsWith(u8, build_options.commit, "-dirty") or std.mem.eql(u8, build_options.commit, "unknown"))
+    ""
+else
+    build_options.commit ++ (if (build_options.enable_neural) "+neural" else "");
+
 /// An older analysis did not know the width and the rate.
 fn isComplete(a: sound_meta.Analysis) bool {
     return a.width != null and a.mod_rate_hz != null;
@@ -305,6 +318,7 @@ pub const PresetLibrary = struct {
     /// replace it): one held note on an engine of its own, off the audio
     /// thread.
     measure: sound_meta.Measure = sound_meta.measureText,
+    build: []const u8 = THIS_BUILD,
     /// Measures beside the saving: a save does not wait for it.
     measurer: preset_measure.Worker = .{},
     /// How long another engine or plugin may keep the folder (FolderLock).
@@ -359,6 +373,22 @@ pub const PresetLibrary = struct {
 
     pub fn factoryPath(self: *const PresetLibrary, i: usize) []const u8 {
         return self.factory.path(i);
+    }
+
+    /// The folders a preset of `bank` has its sound files in, the first
+    /// that has one counts: the factory its own; the user the user's own and
+    /// then the factory's (a factory sound changed and saved).
+    fn banksOf(self: *const PresetLibrary, bank: Bank, buf: *[1 + FACTORY_DIRS_MAX][]const u8) []const []const u8 {
+        var n: usize = 0;
+        if (bank == .user) {
+            buf[0] = self.dirPath();
+            n = 1;
+        }
+        for (0..self.factory.count) |i| {
+            buf[n] = self.factoryPath(i);
+            n += 1;
+        }
+        return buf[0..n];
     }
 
     fn openDir(self: *PresetLibrary) Error!std.fs.Dir {
@@ -580,10 +610,19 @@ pub const PresetLibrary = struct {
         _ = try self.saveFound(name, input);
     }
 
-    /// `saveWith`, returning how the preset's character was found:
+    pub const Saved = struct {
+        character: sound_meta.Decision,
+        /// Sound files of the preset that lie in no bank: it has their
+        /// paths and plays them on this machine alone.
+        outside: usize,
+        /// Sound files it names that no bank has: what loading it says.
+        lacks: format.Report = .{},
+    };
+
+    /// `saveWith`, returning what there is to say about it:
     /// returned rather than kept, so that a save from another thread (the
     /// plugin's) cannot change what this caller reports.
-    pub fn saveFound(self: *PresetLibrary, name: []const u8, input: MetaInput) Error!sound_meta.Decision {
+    pub fn saveFound(self: *PresetLibrary, name: []const u8, input: MetaInput) Error!Saved {
         self.mutex.lock();
         defer self.mutex.unlock();
         if (!validMeta(input)) return error.InvalidMeta;
@@ -619,25 +658,42 @@ pub const PresetLibrary = struct {
         const tail_len = if (host.tail) |t| t.write(t.ctx, self.tail_buf) else 0;
         var managers: [param.LAYER_COUNT]*const scenes_mod.SceneManager = undefined;
         for (&managers, host.managers) |*to, m| to.* = m;
-        const plain_src = convert.sourceOf(self.snaps, managers, self.tail_buf[0..tail_len], meta);
+        // Its sound files by their names where a bank has them.
+        var bank_buf: [1 + FACTORY_DIRS_MAX][]const u8 = undefined;
+        const banks = self.banksOf(.user, &bank_buf);
+        var paths: sample_names.Paths = undefined;
+        var samples: sample_names.Names = undefined;
+        const tail = sample_names.outOfTail(self.allocator, self.tail_buf[0..tail_len], banks, &paths, &samples) catch return error.Io;
+        defer self.allocator.free(tail);
+        var lacks = format.Report{};
+        for (samples, 0..) |row, layer| for (row, 0..) |maybe, osc| {
+            var at: [sample_paths.PATH_MAX]u8 = undefined;
+            const file = maybe orelse continue;
+            if (sample_names.firstPath(banks, file, &at) == null) lacks.add(.missing_sample, layer, file, @floatFromInt(osc));
+        };
+        var plain_src = convert.sourceOf(self.snaps, managers, tail, meta);
+        plain_src.samples = samples;
         const plain = format.writeAlloc(self.allocator, &plain_src) catch return error.Io;
         defer self.allocator.free(plain);
         // What it sounds like: kept when the sound is the same,
         // otherwise measured beside the save and written into the file
         // after it (preset_measure.zig). Without a thread for it, here.
         const old_text: ?[]const u8 = if (old_bytes) |b| (if (format.looksLikeJson(b)) b else null) else null;
-        // One from before the width and the rate were measured is not whole.
-        const same = if (sound_meta.unchanged(self.allocator, plain, old_text, old.analysis())) |c| (if (isComplete(c)) c else null) else null;
+        // One from before the width and the rate were measured is not whole,
+        // and one beside a mark of silence is that of an earlier sound.
+        const same = if (old.silent_in.len > 0) null else if (sound_meta.unchanged(self.allocator, plain, old_text, old.analysis())) |c| (if (isComplete(c)) c else null) else null;
         const beside = same == null and self.measurer.start(self);
         const found: sound_meta.Decision = if (same) |c|
             .{ .character = c, .outcome = .kept }
         else if (beside)
             .{ .outcome = .measuring }
         else
-            sound_meta.measured(self.measure(self.allocator, plain, &self.measurer.stopping), old.analysis());
+            sound_meta.measured(self.measure(self.allocator, plain, banks, &self.measurer.stopping), old.analysis());
         var with_character = meta;
         with_character.setAnalysis(found.character);
-        const src = convert.sourceOf(self.snaps, managers, self.tail_buf[0..tail_len], with_character);
+        with_character.silent_in = self.markOf(&found);
+        var src = convert.sourceOf(self.snaps, managers, tail, with_character);
+        src.samples = samples;
         const text = format.writeAlloc(self.allocator, &src) catch return error.Io;
         defer self.allocator.free(text);
         {
@@ -649,7 +705,13 @@ pub const PresetLibrary = struct {
         }
         // Under the library's lock: a later save of the name comes later.
         if (beside) self.measurer.add(.of(name, preset_measure.digestOf(text), old.analysis()));
-        return found;
+        return .{ .character = found, .outside = sample_names.pathCount(tail), .lacks = lacks };
+    }
+
+    /// What a file says of a measurement that found it silent: in this
+    /// build there is nothing to measure.
+    fn markOf(self: *const PresetLibrary, found: *const sound_meta.Decision) []const u8 {
+        return if (found.err) |err| (if (err == error.Silent) self.build else "") else "";
     }
 
     /// The file of `job` while it is still the one its save wrote, else null.
@@ -672,35 +734,37 @@ pub const PresetLibrary = struct {
         defer dir.close();
         const text = self.readUnchanged(dir, job) orelse return self.measuredElsewhere(dir, job);
         defer self.allocator.free(text);
-        const result = self.measure(self.allocator, text, &self.measurer.stopping);
+        var bank_buf: [1 + FACTORY_DIRS_MAX][]const u8 = undefined;
+        const result = self.measure(self.allocator, text, self.banksOf(.user, &bank_buf), &self.measurer.stopping);
         // Given up at the end: without a character the next start finds it.
         if (result) |_| {} else |err| if (err == error.Cancelled) return null;
         const found = sound_meta.measured(result, job.old);
         // Nothing new for the file: it keeps the character it has, or none.
-        const character = if (found.outcome == .kept_after_error and job.in_file) null else found.character;
+        const silent_in = self.markOf(&found);
+        const writes = silent_in.len > 0 or (found.character != null and !(found.outcome == .kept_after_error and job.in_file));
 
         var file_buf: [NAME_MAX + EXTENSION.len + 8]u8 = undefined;
         const file_name = fileName(job.name(), &file_buf) catch return null;
         var new: Beside = undefined;
-        if (character) |c| self.writeBeside(dir, file_name, text, c, &new) catch |err| return .{ .outcome = .none_after_error, .err = err };
+        if (writes) self.writeBeside(dir, file_name, text, found.character, silent_in, &new) catch |err| return .{ .outcome = .none_after_error, .err = err };
 
         self.mutex.lock();
         defer self.mutex.unlock();
         const folder = self.takeFolder(dir, &self.measurer.stopping);
         defer folder.release();
         if (folder.busy) {
-            if (character != null) new.drop(dir);
+            if (writes) new.drop(dir);
             if (self.measurer.stopping.load(.acquire)) return null;
             log.warn("the preset folder is held by another program: \"{s}\" is measured again at the next start", .{job.name()});
             // Not null: the windows were told that it is being measured.
             return sound_meta.measured(error.Io, if (job.in_file) job.old else null);
         }
         const now = self.readUnchanged(dir, job) orelse {
-            if (character != null) new.drop(dir);
+            if (writes) new.drop(dir);
             return self.measuredElsewhere(dir, job);
         };
         self.allocator.free(now);
-        if (character != null) {
+        if (writes) {
             const placed = new.replace(self.allocator, dir, file_name, job.digest, self.before_exchange) catch return .{ .outcome = .none_after_error, .err = error.Io };
             if (!placed) return self.measuredElsewhere(dir, job);
         }
@@ -709,8 +773,8 @@ pub const PresetLibrary = struct {
 
     /// `text` with its character beside the preset, dated as it is: what it
     /// sounds like was found, the preset was not changed.
-    fn writeBeside(self: *PresetLibrary, dir: std.fs.Dir, file_name: []const u8, text: []const u8, character: sound_meta.Analysis, new: *Beside) sound_meta.Error!void {
-        const with = format.withCharacter(self.allocator, text, character) catch |err| return switch (err) {
+    fn writeBeside(self: *PresetLibrary, dir: std.fs.Dir, file_name: []const u8, text: []const u8, character: ?sound_meta.Analysis, silent_in: []const u8, new: *Beside) sound_meta.Error!void {
+        const with = format.withCharacter(self.allocator, text, character, silent_in) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.NotAPreset,
         };
@@ -718,9 +782,9 @@ pub const PresetLibrary = struct {
         new.write(dir, file_name, with, dir.statFile(file_name) catch null) catch return error.Io;
     }
 
-    /// The file of `job` is another one now. One with a whole character was
-    /// measured by another engine on the same folder: its windows were told,
-    /// this one's wait for it. Else null: changed by hand or deleted, or
+    /// The file of `job` is another one now. One with a whole character, or
+    /// found silent, was measured by another engine on the same folder: its
+    /// windows were told, this one's wait for it. Else null: changed by hand or deleted, or
     /// saved again, and then that save's job reports.
     fn measuredElsewhere(self: *PresetLibrary, dir: std.fs.Dir, job: *const preset_measure.Job) ?sound_meta.Decision {
         var file_buf: [NAME_MAX + EXTENSION.len + 8]u8 = undefined;
@@ -730,6 +794,7 @@ pub const PresetLibrary = struct {
         if (!format.looksLikeJson(bytes)) return null;
         var meta = format.readMeta(self.allocator, bytes) catch return null;
         defer meta.deinit();
+        if (meta.meta.silent_in.len > 0) return sound_meta.measured(error.Silent, meta.meta.analysis());
         const character = meta.meta.analysis() orelse return null;
         return if (isComplete(character)) .{ .character = character, .outcome = .measured } else null;
     }
@@ -742,7 +807,8 @@ pub const PresetLibrary = struct {
     }
 
     /// A job for each preset of the user's folder that has no character,
-    /// or one from before the width and the rate were measured
+    /// or one from before the width and the rate were measured, or that was
+    /// silent in another build than this
     /// (older ones stay until they are upgraded). Without the library's
     /// lock: a file is replaced whole, and each job checks its own again.
     pub fn unmeasuredJobs(self: *PresetLibrary, arena: std.mem.Allocator) ![]preset_measure.Job {
@@ -767,7 +833,9 @@ pub const PresetLibrary = struct {
             // One of a later build may sound otherwise there than here.
             if (meta.version > format.VERSION) continue;
             const had = meta.meta.analysis();
-            if (had) |a| if (isComplete(a)) continue;
+            if (meta.meta.silent_in.len > 0) {
+                if (std.mem.eql(u8, meta.meta.silent_in, self.build)) continue;
+            } else if (had) |a| if (isComplete(a)) continue;
             var job = preset_measure.Job.of(name, preset_measure.digestOf(bytes), had);
             job.in_file = had != null;
             try jobs.append(arena, job);
@@ -797,7 +865,7 @@ pub const PresetLibrary = struct {
             .factory => try self.readFactory(ref),
         };
         defer self.allocator.free(bytes);
-        try self.applyLocked(bytes);
+        try self.applyLocked(bytes, bank);
     }
 
     fn readFactory(self: *PresetLibrary, ref: []const u8) Error![]u8 {
@@ -818,13 +886,15 @@ pub const PresetLibrary = struct {
     pub fn apply(self: *PresetLibrary, bytes: []const u8) Error!void {
         self.mutex.lock();
         defer self.mutex.unlock();
-        return self.applyLocked(bytes);
+        return self.applyLocked(bytes, .user);
     }
 
-    fn applyLocked(self: *PresetLibrary, bytes: []const u8) Error!void {
+    fn applyLocked(self: *PresetLibrary, bytes: []const u8, bank: Bank) Error!void {
         self.last_report = .{};
+        var bank_buf: [1 + FACTORY_DIRS_MAX][]const u8 = undefined;
+        const banks = self.banksOf(bank, &bank_buf);
         if (self.host.load_bytes) |load_into| {
-            self.last_report.count = load_into(self.host.ctx, bytes) orelse return error.NotAState;
+            if (!load_into(self.host.ctx, bytes, banks, &self.last_report)) return error.NotAState;
             return;
         }
         var targets: [param.LAYER_COUNT]*param.ParamState = undefined;
@@ -835,6 +905,7 @@ pub const PresetLibrary = struct {
         const json = format.looksLikeJson(bytes);
         const doc: ?*format.Document = if (json) format.parse(self.allocator, bytes, &self.last_report) catch return error.NotAState else null;
         defer if (doc) |d| d.deinit();
+        if (doc) |d| d.placeSamples(banks, &self.last_report) catch return error.Io;
         // The scene workers stand still until every layer has its new state:
         // started before, a tick would morph the new scenes into the old
         // values (and keep that it wrote them).
@@ -842,7 +913,7 @@ pub const PresetLibrary = struct {
         defer if (self.host.resume_scenes) |start| start(self.host.ctx, ran);
         if (doc) |d| {
             format.apply(d, targets, self.host.managers);
-            if (self.host.tail) |t| t.read(t.ctx, d.tail);
+            if (self.host.tail) |t| t.read(t.ctx, d.engine_tail);
         } else if (!clap_state.decode_state(targets, self.host.managers, self.host.tail, bytes)) return error.NotAState;
         for (targets, self.host.states) |from, to| to.replace_with(from);
     }
@@ -1163,6 +1234,7 @@ test {
     _ = @import("../presets/render.zig");
     _ = @import("../presets/character.zig");
     _ = @import("../presets/sound_meta.zig");
+    _ = @import("../presets/sample_names.zig");
     _ = preset_measure;
     _ = @import("../presets/tests.zig");
     _ = @import("../presets/genome_check.zig");
@@ -1345,11 +1417,12 @@ test "presets: a host that says where its layers are and loads presets itself (t
             return self.engines[self.now].host();
         }
 
-        fn load(ctx: ?*anyopaque, bytes: []const u8) ?usize {
+        fn load(ctx: ?*anyopaque, bytes: []const u8, _: []const []const u8, report: *format.Report) bool {
             const self: *@This() = @ptrCast(@alignCast(ctx.?));
-            if (!format.looksLikeJson(bytes)) return null;
+            if (!format.looksLikeJson(bytes)) return false;
             self.loaded += 1;
-            return 7;
+            report.count = 7;
+            return true;
         }
     };
     var plugin = Plugin{ .engines = engines };
@@ -1610,7 +1683,7 @@ fn HeldMeasure(comptime tag: []const u8) type {
 
         /// The cutoff of layer A over 20 kHz as the brightness: what was
         /// measured shows in the file.
-        fn measure(allocator: std.mem.Allocator, text: []const u8, cancel: *const std.atomic.Value(bool)) sound_meta.Error!sound_meta.Analysis {
+        fn measure(allocator: std.mem.Allocator, text: []const u8, _: []const []const u8, cancel: *const std.atomic.Value(bool)) sound_meta.Error!sound_meta.Analysis {
             const mine = entered.fetchAdd(1, .acq_rel);
             while (allowed.load(.acquire) <= mine) {
                 if (cancel.load(.acquire)) return error.Cancelled;
@@ -1691,7 +1764,7 @@ test "presets: a save measures what the sound is beside it, one held note on an 
     const library = try testLibrary(&tmp, engine);
     defer library.deinit();
     const found = try library.saveFound("Warm", .{ .category = "pad" });
-    try testing.expectEqual(sound_meta.Outcome.measuring, found.outcome);
+    try testing.expectEqual(sound_meta.Outcome.measuring, found.character.outcome);
     library.measurer.waitIdle();
     const c = (try characterOfFile(tmp.dir, "Warm.wsp")).?;
     for (c.axes) |v| try testing.expect(std.math.isFinite(v) and v >= 0 and v <= 1);
@@ -1699,7 +1772,7 @@ test "presets: a save measures what the sound is beside it, one held note on an 
     // keeps (format.zig writes the character with {d:.4}).
     const text = try tmp.dir.readFileAlloc(testing.allocator, "Warm.wsp", FILE_MAX);
     defer testing.allocator.free(text);
-    const again = try sound_meta.measureText(testing.allocator, text, &library.measurer.stopping);
+    const again = try sound_meta.measureText(testing.allocator, text, &.{}, &library.measurer.stopping);
     for (again.axes, c.axes) |a, b| try testing.expectApproxEqAbs(a, b, 0.5e-4);
     try testing.expectApproxEqAbs(again.width.?, c.width.?, 0.5e-4);
     try testing.expectApproxEqAbs(again.mod_rate_hz.?, c.mod_rate_hz.?, 0.5e-4);
@@ -1719,7 +1792,7 @@ test "presets: a save does not wait for its measurement, and only the character 
     library.measure = held.measure;
     engine.set(0, .filter_cutoff, 5000);
     // Back while the measurement is held: the file is there, without one.
-    try testing.expectEqual(sound_meta.Outcome.measuring, (try library.saveFound("Warm", .{})).outcome);
+    try testing.expectEqual(sound_meta.Outcome.measuring, (try library.saveFound("Warm", .{})).character.outcome);
     try held.waitEntered(1);
     const saved = try tmp.dir.readFileAlloc(testing.allocator, "Warm.wsp", FILE_MAX);
     defer testing.allocator.free(saved);
@@ -1823,11 +1896,11 @@ test "presets: saving the same sound again keeps its character; a changed sound 
     const kept = try library.saveFound("Keep", .{ .tags = &.{"warm"} });
     library.measurer.waitIdle();
     try testing.expectEqual(@as(usize, 1), held.entered.load(.acquire));
-    try testing.expectEqual(sound_meta.Outcome.kept, kept.outcome);
+    try testing.expectEqual(sound_meta.Outcome.kept, kept.character.outcome);
     try testing.expectEqual(@as(f64, 0.25), (try characterOfFile(tmp.dir, "Keep.wsp")).?.axes[0]);
     // The sound changes: measured again.
     engine.set(0, .filter_cutoff, 10000);
-    try testing.expectEqual(sound_meta.Outcome.measuring, (try library.saveFound("Keep", .{})).outcome);
+    try testing.expectEqual(sound_meta.Outcome.measuring, (try library.saveFound("Keep", .{})).character.outcome);
     library.measurer.waitIdle();
     try testing.expectEqual(@as(usize, 2), held.entered.load(.acquire));
     try testing.expectEqual(@as(f64, 0.5), (try characterOfFile(tmp.dir, "Keep.wsp")).?.axes[0]);
@@ -1984,6 +2057,70 @@ test "presets: the end gives up the measurements, and the next start makes up fo
     try testing.expectEqual(@as(usize, 2), heard.folders);
 }
 
+test "presets: a silent preset is measured once in a build, and again in the next" {
+    const held = HeldMeasure("silent");
+    held.letAll();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const engine = try testing.allocator.create(TestEngine);
+    defer testing.allocator.destroy(engine);
+    var heard = Heard{};
+    {
+        const library = try testLibrary(&tmp, engine);
+        defer library.deinit();
+        library.measurer.setListener(heard.listener());
+        library.measure = held.measure;
+        library.build = "first";
+        engine.set(0, .filter_cutoff, 5000);
+        try library.save("Changed");
+        library.measurer.waitIdle();
+        held.fails.store(true, .release);
+        engine.set(0, .filter_cutoff, 4000);
+        try library.save("Changed");
+        try library.save("Never");
+        library.measurer.waitIdle();
+        try testing.expectEqual(sound_meta.Decision{ .outcome = .none_after_error, .err = error.Silent }, heard.last.?);
+        try testing.expectEqual(@as(usize, 3), held.entered.load(.acquire));
+        // The character its sound had before stays beside the mark.
+        try testing.expectEqual(@as(f64, 0.25), (try characterOfFile(tmp.dir, "Changed.wsp")).?.axes[0]);
+        // Nor does it pass for the silent sound's when that is saved again.
+        engine.set(0, .filter_cutoff, 4000);
+        try testing.expectEqual(sound_meta.Outcome.measuring, (try library.saveFound("Changed", .{})).character.outcome);
+        library.measurer.waitIdle();
+        library.catchUp();
+        library.measurer.waitIdle();
+        try testing.expectEqual(@as(usize, 4), held.entered.load(.acquire));
+    }
+    const Start = struct { build: []const u8, silent: bool, measured: usize };
+    // The same build asks no more; another does, as often as it finds them
+    // silent without a name of its own, and once when they sound.
+    for ([_]Start{
+        .{ .build = "first", .silent = true, .measured = 0 },
+        .{ .build = "second", .silent = true, .measured = 2 },
+        .{ .build = "second", .silent = true, .measured = 0 },
+        .{ .build = "", .silent = true, .measured = 2 },
+        .{ .build = "", .silent = false, .measured = 2 },
+        .{ .build = "third", .silent = false, .measured = 0 },
+    }) |start| {
+        held.fails.store(start.silent, .release);
+        const before = held.entered.load(.acquire);
+        const library = try testLibrary(&tmp, engine);
+        defer library.deinit();
+        library.measure = held.measure;
+        library.build = start.build;
+        library.catchUp();
+        library.measurer.waitIdle();
+        try testing.expectEqual(start.measured, held.entered.load(.acquire) - before);
+    }
+    for ([_][]const u8{ "Changed.wsp", "Never.wsp" }) |file| {
+        try testing.expectEqual(@as(f64, 0.2), (try characterOfFile(tmp.dir, file)).?.axes[0]);
+        const text = try tmp.dir.readFileAlloc(testing.allocator, file, FILE_MAX);
+        defer testing.allocator.free(text);
+        try testing.expect(std.mem.indexOf(u8, text, "silent_in") == null);
+    }
+    try testing.expectEqual(@as(usize, 0), try strayFiles(tmp.dir));
+}
+
 test "presets: the end does not wait for another program that holds the folder" {
     const held = HeldMeasure("held end");
     var tmp = testing.tmpDir(.{});
@@ -2121,7 +2258,7 @@ test "presets: measured first by another engine on the same folder, the windows 
     const saved = try tmp.dir.readFileAlloc(testing.allocator, "Both.wsp", FILE_MAX);
     defer testing.allocator.free(saved);
     const theirs = sound_meta.Analysis{ .axes = .{ 0.125, 0.25, 0.375, 0.5, 0.625 }, .width = 0.5, .mod_rate_hz = 2 };
-    const measured = try format.withCharacter(testing.allocator, saved, theirs);
+    const measured = try format.withCharacter(testing.allocator, saved, theirs, "");
     defer testing.allocator.free(measured);
     try tmp.dir.writeFile(.{ .sub_path = "Both.wsp", .data = measured });
     held.letAll();
@@ -2185,7 +2322,7 @@ test "presets: the same sound saved again over an analysis without the width and
     defer testing.allocator.free(older);
     try testing.expect(older.len < text.len);
     try tmp.dir.writeFile(.{ .sub_path = "Older.wsp", .data = older });
-    try testing.expectEqual(sound_meta.Outcome.measuring, (try library.saveFound("Older", .{})).outcome);
+    try testing.expectEqual(sound_meta.Outcome.measuring, (try library.saveFound("Older", .{})).character.outcome);
     library.measurer.waitIdle();
     try testing.expectEqual(@as(?f64, 0.25), (try characterOfFile(tmp.dir, "Older.wsp")).?.width);
 }

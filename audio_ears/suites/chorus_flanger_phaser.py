@@ -28,7 +28,9 @@ import time
 import numpy as np
 
 from ..core.capture import record_raw, load_capture
+from ..core import reference_take
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 
 _RECORDING_MAP: dict[str, list[str]] = {}
 
@@ -148,7 +150,7 @@ def _judge(load) -> list[dict]:
     judged: list[dict] = []
 
     def add(name: str, score: float, detail: str, **values):
-        judged.append({"name": name, "objective_score": score, "passed": score >= 8,
+        judged.append({"name": name, "objective_score": score, "passed": score >= TARGET,
                        "detail": detail, "gate": "quality", **values})
 
     saw = pair("cho_off", "cho_on")
@@ -201,13 +203,7 @@ def _judge(load) -> list[dict]:
     if static is not None:
         left, right, sr = static
         far_static = far_energy_db(_steady(left + right, sr), sr, ride_hz)
-
-        def step_score(far: float) -> int:
-            if far <= max(far_static + 3.0, -70.0):
-                return 10
-            if far <= max(far_static + 10.0, -60.0):
-                return 7
-            return 3
+        rest = _steady(left + right, sr), sr
 
         for name, recording, label in (("5-KnobRide", "cho_ride", "far_ride_db"),
                                        ("6-OnOff", "cho_onoff", "far_onoff_db")):
@@ -215,8 +211,12 @@ def _judge(load) -> list[dict]:
             if moved is None:
                 continue
             left, right, sr = moved
+            blind = reference_take.blind([rest], (_steady(left + right, sr), sr), ride_hz, far_static)
+            if blind:
+                judged.append(reference_take.not_judged(name, blind))
+                continue
             far = far_energy_db(_steady(left + right, sr), sr, ride_hz)
-            add(name, step_score(far), f"far energy {far:.1f}dB (steady {far_static:.1f}dB)",
+            add(name, reference_take.moved_score(far, far_static), f"far energy {far:.1f}dB (steady {far_static:.1f}dB)",
                 **{"far_static_db": far_static, label: far})
 
     return judged
