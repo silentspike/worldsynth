@@ -1397,6 +1397,14 @@ pub const Part = struct {
     /// enough that the edge of the dip stays out of the top of the band.
     pub const ENGINE_FADE_S: f32 = 0.001;
 
+    /// The recording begins anew at its start, as in a fresh engine.
+    fn rewind_live_source(self: *Part) void {
+        self.live_write_pos = 0;
+        self.live_held_pos = 0;
+        self.live_moves = false;
+        self.live_wrapped = false;
+    }
+
     /// A file has come for an oscillator that is heard on the sample engine.
     fn files_wait(self: *const Part) bool {
         const shown = self.engines_shown orelse return false;
@@ -2605,10 +2613,7 @@ pub const Engine = struct {
             // Never seeded: all of every source takes the seed, what the
             // output wrote as well. It computed the seed and copied it back
             // only where the output had written, the rest stayed zero.
-            for (&self.parts) |*part| {
-                part.live_write_pos = 0;
-                part.live_wrapped = false;
-            }
+            for (&self.parts) |*part| part.rewind_live_source();
             self.seed_granular();
             return;
         }
@@ -2619,8 +2624,7 @@ pub const Engine = struct {
             // thread at every reset between two tests (#537).
             const written: usize = if (part.live_wrapped) granular_mod.SOURCE_SIZE else part.live_write_pos;
             @memcpy(part.live_source[0..written], self.granular_seed[0..written]);
-            part.live_write_pos = 0;
-            part.live_wrapped = false;
+            part.rewind_live_source();
         }
     }
 
@@ -5492,7 +5496,7 @@ pub const Engine = struct {
                     }
                     const read_source = block_engines.LiveSource{
                         .samples = if (self.spectrum_on_material[voice_idx]) &self.granular_seed else &part.live_source,
-                        .write_pos = if (self.spectrum_on_material[voice_idx]) self.material_pos[voice_idx] else (part.live_write_pos + part.live_held_pos) % granular_mod.SOURCE_SIZE,
+                        .write_pos = if (self.spectrum_on_material[voice_idx]) self.material_pos[voice_idx] else if (pb.live_source_capture_enabled) part.live_write_pos else (part.live_write_pos + part.live_held_pos) % granular_mod.SOURCE_SIZE,
                         .moves = self.spectrum_on_material[voice_idx] or part.live_moves,
                         .late = if (self.spectrum_on_material[voice_idx]) 0 else BLOCK_SIZE,
                     };

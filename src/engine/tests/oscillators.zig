@@ -493,10 +493,16 @@ test "wp-191: MIDI system reset restores the granular source" {
         if (live != seed) changed = true;
     }
     try std.testing.expect(changed);
+    // With the live input off a reader goes on through the recording.
+    eng.param_state.set_param(.live_source_capture_enable, 0.0);
+    for (0..3) |_| eng.process(buf[0..BLOCK_SIZE], buf[BLOCK_SIZE..][0..BLOCK_SIZE], BLOCK_SIZE);
+    try std.testing.expectEqual(@as(u32, 3 * BLOCK_SIZE), eng.part_at(0).live_held_pos);
 
     eng.handle_midi_event(&[_]u8{ MIDI_SYSTEM_RESET, 0, 0 });
 
     try std.testing.expectEqual(@as(u32, 0), eng.part_at(0).live_write_pos);
+    try std.testing.expectEqual(@as(u32, 0), eng.part_at(0).live_held_pos);
+    try std.testing.expect(!eng.part_at(0).live_moves);
     try std.testing.expectEqualSlices(f32, &eng.granular_seed, &eng.part_at(0).live_source);
 }
 
@@ -3609,6 +3615,41 @@ test "spectral: with the live input off a key sounds at its pitch, whatever the 
         for (INTO_THE_BLOCK) |into| held = try spectral_at_its_material(rate, false, false, into) and held;
     }
     try std.testing.expect(held);
+}
+
+test "spectral: a note that begins as the live input comes on sounds the same however long it was off" {
+    // While it is off a note on the recording reads on through it. How far
+    // that went was still added in the first block with the input on again:
+    // the first frame was read there, the second one was not.
+    var out: [2][40 * BLOCK_SIZE]f32 = undefined;
+    for (&out, [_]usize{ 10, 51 }) |*o, off| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        for ([_]param.ParamID{ .osc1_engine, .osc2_engine, .osc2_level, .env_attack, .env_release, .drift_amount }, [_]f64{ param.OSC_ENGINE_SPECTRAL, 1.0, 0.5, 0.001, 0.01, 0.0 }) |id, value| eng.param_state.set_param(id, value);
+        eng.param_state.set_param(.live_source_capture_enable, 1.0);
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+        for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
+        eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+        for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
+        eng.param_state.set_param(.live_source_capture_enable, 0.0);
+        for (0..off) |_| eng.process(&l, &r, BLOCK_SIZE);
+        eng.param_state.set_param(.live_source_capture_enable, 1.0);
+        // Oscillator 2 only keeps the layer from playing back itself.
+        eng.param_state.set_param(.osc2_level, 0.01);
+        eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+        var at: usize = 0;
+        while (at < o.len) : (at += BLOCK_SIZE) {
+            eng.process(&l, &r, BLOCK_SIZE);
+            @memcpy(o[at..][0..BLOCK_SIZE], &l);
+        }
+    }
+    const peak = peak_from(&out[0], 0);
+    const worst = diff_against_late(&out[0], &out[1], 0, 0);
+    std.debug.print("\n  live input off for 10 and for 51 blocks before a note: {e:.1} apart of a peak {d:.3}\n", .{ worst, peak });
+    try std.testing.expect(peak > 0.01);
+    try std.testing.expect(worst < 1e-4 * peak);
 }
 
 test "spectral: a frozen note sounds at its key's pitch, wherever in the block it begins" {
