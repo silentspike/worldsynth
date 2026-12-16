@@ -55,6 +55,7 @@ import numpy as np
 from ..core.capture import record_raw, load_capture
 from ..core import reference_take
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 from .chorus_flanger_phaser import _note_hz, _steady
 from .fx_mix import between_harmonics_db
 
@@ -188,7 +189,7 @@ def _judge(load) -> list[dict]:
         worst = max(found)
         score = _alias_score(worst)
         judged.append({
-            "name": f"{name}-Alias", "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": f"{name}-Alias", "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": "off the harmonics " + ", ".join(
                 f"{db:.1f}dB at {_note_hz(note):.0f}Hz" for db, note in zip(found, ALIAS_NOTES)),
             "alias_db": worst,
@@ -207,7 +208,7 @@ def _judge(load) -> list[dict]:
         score = _alias_score(found[worst])
         by_shaper = {name: max(db for (shaper, _), db in found.items() if shaper == name) for name, _ in SHAPERS}
         judged.append({
-            "name": f"{tier}-Alias", "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": f"{tier}-Alias", "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"worst of {len(found)}: {worst[0]} {found[worst]:.1f}dB at {_note_hz(worst[1]):.0f}Hz; by shaper "
             + ", ".join(f"{name} {db:.1f}" for name, db in by_shaper.items()),
             "alias_db": found[worst],
@@ -241,7 +242,7 @@ def _judge(load) -> list[dict]:
         total = len(SHAPERS) * len(TIERS)
         score = 10 if not broken else 6 if len(broken) <= 2 else 3
         judged.append({
-            "name": "Tier-Promise", "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": "Tier-Promise", "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"{total - len(broken)}/{total} kept at C8; " + "; ".join(parts)
             + (f"; broken: {', '.join(broken)}" if broken else "")
             + f"; the path resolves {highest_floor:.1f}dB for the quietest of them",
@@ -260,7 +261,7 @@ def _judge(load) -> list[dict]:
         worst = max(abs(value) for value in off_by)
         score = 10 if worst <= 0.1 else 9 if worst <= 0.25 else 8 if worst <= 0.5 else 6 if worst <= 1.0 else 3
         judged.append({
-            "name": "Clean-Level", "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": "Clean-Level", "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": "off its level by " + ", ".join(
                 f"{value:+.2f}dB at {_note_hz(note):.0f}Hz" for value, note in zip(off_by, CLEAN_NOTES)),
             "level_error_db": worst,
@@ -288,7 +289,7 @@ def _judge(load) -> list[dict]:
             continue
         score = reference_take.moved_score(moved, steady)
         judged.append({
-            "name": test, "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": test, "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"between the harmonics {moved:.1f}dB (steady {steady:.1f}dB)",
             "between_db": moved, "between_steady_db": steady,
         })

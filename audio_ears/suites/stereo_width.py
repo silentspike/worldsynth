@@ -30,6 +30,7 @@ import numpy as np
 from ..core.capture import record_raw, load_capture
 from ..core import reference_take
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 from .chorus_flanger_phaser import _note_hz, _rms_db, _steady, far_energy_db
 
 _RECORDING_MAP: dict[str, list[str]] = {}
@@ -77,7 +78,7 @@ def _judge(load) -> list[dict]:
     judged: list[dict] = []
 
     def add(name: str, score: float, detail: str, **values):
-        judged.append({"name": name, "objective_score": score, "passed": score >= 8,
+        judged.append({"name": name, "objective_score": score, "passed": score >= TARGET,
                        "detail": detail, "gate": "quality", **values})
 
     centre, plain = load("ste_centre"), load("ste_plain")
