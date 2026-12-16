@@ -15,6 +15,10 @@ A preset passes when
 |-----------|-------------------------------------------------------------------------|
 | check     | `worldsynth-presets check --factory` fails it (every parameter, meta,   |
 |           | loudness, true peak, DC, silence of its take)                           |
+| sound     | a test of the ears suite `presets` (audio_ears/suites/presets.py)       |
+|           | scores below 9, or fewer than SOUND_MIN_TESTS judged it; `--clap` adds  |
+|           | the tests in the plugin. Each failed test is reported with its detail,  |
+|           | each that does not fit the sound (the pitch of a drum) with its reason  |
 | profile   | an axis of its character (brightness, warmth, movement, richness,       |
 |           | attack; and the stereo width, measured on one held note) lies outside   |
 |           | the target of its category: the 10th to 90th percentile of what the     |
@@ -65,6 +69,7 @@ import json
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -83,6 +88,8 @@ PROFILE_MIN_N = 5
 # Of fewer references a single one would decide whether a tenth is not held.
 HELD_MIN_N = 20
 PROFILE_MARGIN = 0.10
+# Five tests of the ears suite ask of every sound (1-Note to 5-DiesAway): fewer results, and nobody judged it.
+SOUND_MIN_TESTS = 5
 DUPLICATE_AXIS = 0.02
 
 
@@ -207,11 +214,12 @@ def with_slow_movement(items: dict[str, dict], categories: dict[str, str], measu
 
 
 def gate(tool: str, bank: Path, profiles: dict, compare=same_sound, check_fn=None, analyse_fn=analyse,
-         quotas: dict | None = None) -> dict:
+         sound_fn=None, clap: str | None = None, quotas: dict | None = None) -> dict:
     files = sorted(p for p in bank.rglob("*.wsp") if p.parent.name != "init")
     if not files:
         return {"presets": {}, "coverage": [], "summary": {"presets": 0}}
     checked = check_fn(files) if check_fn else run_check(tool, files)
+    sounded = sound_fn(files) if sound_fn else run_sound(tool, files, bank, clap)
     chars = {str(Path(it["path"])): it for it in analyse_fn(tool, files)}
     with_slow_movement(chars, {str(f): json.loads(f.read_text()).get("meta", {}).get("category") for f in files},
                        lambda some: analyse_fn(tool, some, "sustain"))
@@ -224,6 +232,9 @@ def gate(tool: str, bank: Path, profiles: dict, compare=same_sound, check_fn=Non
         c = checked.get(str(f), {})
         it = chars.get(str(f))
         gates = {"check": {"pass": bool(c.get("passed")), "findings": c.get("findings", [])}}
+        snd = sounded.get(str(f), {})
+        gates["sound"] = {"pass": bool(snd.get("passed")), "findings": snd.get("findings", [])}
+        gates["sound"] |= {k: snd[k] for k in ("scores", "not_applicable") if snd.get(k)}
         if it is None or any(it.get(a) is None for a in AXES):
             gates["profile"] = {"pass": False, "note": "no character measured"}
         else:
@@ -265,7 +276,8 @@ def gate(tool: str, bank: Path, profiles: dict, compare=same_sound, check_fn=Non
     passed = sum(1 for p in presets.values() if p["pass"])
     summary = {"presets": len(presets), "passed": passed, "failed": len(presets) - passed, "failures_by_gate": by_gate,
                "not_applicable": {"movement": sum(1 for p in presets.values()
-                                               if "movement" in p["gates"]["profile"].get("not_applicable", {}))},
+                                               if "movement" in p["gates"]["profile"].get("not_applicable", {})),
+                                  **Counter(t for p in presets.values() for t in p["gates"]["sound"].get("not_applicable", {}))},
                "coverage_short": [r for r in cov if not r["pass"]],
                "without_target": sorted({p["category"] for p in presets.values() if p["gates"]["profile"]["pass"] is None}),
                # These passed every other gate, but nobody compared their sound with a target.
@@ -294,6 +306,49 @@ def run_check(tool: str, files: list[Path]) -> dict[str, dict]:
         return {str(Path(p["path"])): p for p in json.loads(out.read_text())["presets"]}
 
 
+def sound_of(results: list[dict], files: list[Path], bank: Path) -> dict[str, dict]:
+    """The ears suite's results (`<preset>:<test>`, the preset relative to
+    `bank`) as each file's verdict: passed when it has tests and every one
+    passed; the failed ones as findings; the score of every test. A test that
+    has no question to ask of the sound is neither, as in the suite, and named
+    with its reason: the suite allows it by the sound's category, never by the
+    measurement alone. Fewer than SOUND_MIN_TESTS that judged it: not judged."""
+    by_ref: dict[str, list[dict]] = {}
+    for r in results:
+        by_ref.setdefault(r.get("preset") or r["name"].rsplit(":", 1)[0], []).append(r)
+    out = {}
+    for f in files:
+        ref = f.resolve().relative_to(bank.resolve()).as_posix()
+        own = by_ref.get(ref, [])
+        mine = [r for r in own if "not_run" not in r]
+        findings = [{"code": r["name"].rsplit(":", 1)[-1], "score": r["objective_score"], "detail": r.get("detail", "")}
+                    for r in mine if not r["passed"]]
+        if len(mine) < SOUND_MIN_TESTS:
+            findings.append({"code": "not judged", "score": 0.0,
+                             "detail": f"{len(mine)} tests of the ears suite judged it, at least {SOUND_MIN_TESTS} have to"})
+        out[str(f)] = {"path": str(f), "passed": not findings, "findings": findings,
+                       "scores": {r["name"].rsplit(":", 1)[-1]: r["objective_score"] for r in mine},
+                       "not_applicable": {r["name"].rsplit(":", 1)[-1]: r["not_run"] for r in own if "not_run" in r}}
+    return out
+
+
+def run_sound(tool: str, files: list[Path], bank: Path, clap: str | None = None) -> dict[str, dict]:
+    """The ears suite `presets` (audio_ears/suites/presets.py) offline on the
+    files, every test at least 9; with `clap` those in the plugin too."""
+    root = HERE.parent.parent
+    with tempfile.TemporaryDirectory(dir=None) as tmp:
+        out = Path(tmp) / "sound.json"
+        extra = ["--clap", clap] if clap else []
+        # Exit 1 when a test is below 9: the report is read, not the exit code.
+        run = subprocess.run([sys.executable, "-m", "audio_ears.suites.presets", "--tool", tool, "--root", str(bank),
+                              "--out", str(Path(tmp) / "takes"), "--json", str(out), *extra, *map(str, files)],
+                             cwd=root, capture_output=True, text=True)
+        if not out.exists():
+            said = (run.stderr.strip() or run.stdout.strip())[-400:]
+            raise SystemExit(f"bank_gate: the ears suite wrote no report (exit {run.returncode}): {said}")
+        return sound_of(json.loads(out.read_text()), files, bank)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -308,6 +363,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--bank", required=True)
     g.add_argument("--profiles", required=True)
     g.add_argument("--report", required=True)
+    g.add_argument("--clap", help="the built worldsynth.clap: the gate sound judges the tests in the plugin too")
     g.add_argument("--quotas", help="how many presets each family and the bank are to have (see above)")
     g.add_argument("--partial", action="store_true", help="report a shortfall of the coverage without failing on it")
     args = ap.parse_args(argv)
@@ -338,7 +394,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     profiles = json.loads(Path(args.profiles).read_text())["categories"] if Path(args.profiles).exists() else {}
     quotas = json.loads(Path(args.quotas).read_text()) if args.quotas else None
-    report = gate(args.tool, bank, profiles, quotas=quotas)
+    report = gate(args.tool, bank, profiles, clap=args.clap, quotas=quotas)
     if report["summary"]["presets"] == 0:
         print(f"bank_gate: no preset in {bank}", file=sys.stderr)
         return 2
@@ -349,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{'ok  ' if row['pass'] else 'SHORT'} {'+'.join(row['families']):28s} {row['have']:4d} of {row['want']}")
     print(f"bank_gate: {s['presets']} presets, {s['passed']} passed ({s['passed_without_target']} of them without a target), {s['failed']} failed {s['failures_by_gate'] or ''}; "
           f"no target for {', '.join(s['without_target']) or 'none'}; "
-          f"not applicable: movement {s['not_applicable']['movement']}; "
+          f"not applicable: {', '.join(f'{what} {n}' for what, n in s['not_applicable'].items())}; "
           f"report {args.report}")
     short = bool(s["coverage_short"]) and not args.partial
     return 1 if s["failed"] or short else 0
