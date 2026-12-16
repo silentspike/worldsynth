@@ -627,7 +627,7 @@ fn resident_pages(bytes: []align(std.heap.page_size_min) u8) !usize {
 }
 
 test "locked memory: what was resident stays, what nobody touched is not brought in, what is touched later is there" {
-    const SIZE = 1024 * 1024; // 256 pages, under the usual 8 MiB a user may lock
+    const SIZE = 1024 * 1024; // 256 pages
     const pages = SIZE / std.heap.pageSize();
     const map = struct {
         fn fresh() ![]align(std.heap.page_size_min) u8 {
@@ -639,7 +639,9 @@ test "locked memory: what was resident stays, what nobody touched is not brought
     const unused = try map(); // the rest of a stack
     defer std.posix.munmap(unused);
     @memset(used, 1);
-    if (!lockMemory()) return error.SkipZigTest; // RLIMIT_MEMLOCK
+    // The kernel counts the whole address space of the process against
+    // RLIMIT_MEMLOCK, not what is in memory: a limit of 8 MiB is too little.
+    if (!lockMemory()) return error.SkipZigTest;
     defer _ = posix.munlockall();
     const later = try map();
     defer std.posix.munmap(later);
