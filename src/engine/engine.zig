@@ -1804,6 +1804,16 @@ pub const Engine = struct {
     /// Tests: lets the test allocator notice an engine that is never destroyed.
     leak_canary: if (builtin.is_test) ?*u8 else void = if (builtin.is_test) null else {},
 
+    /// A voice comes to its filters, by a note that begins or out of a
+    /// bypass. A change of the part's filters may be fading already, and then
+    /// what fades out starts in this voice at rest as well: it went on from
+    /// where a fade of the note before had left it.
+    fn filter_fades_begin(self: *Engine, voice_idx: usize) void {
+        self.flt_fade_state[voice_idx] = .{0.0} ** 16;
+        self.flt_fade_state_r[voice_idx] = .{0.0} ** 16;
+        self.two_fades.note_begins(voice_idx);
+    }
+
     /// Allocate and initialize an engine.
     ///
     /// The memory comes from the kernel as zero pages and only what is not
@@ -5358,7 +5368,7 @@ pub const Engine = struct {
                     self.note_on_material[voice_idx] = pb.readers_alone;
                     self.material_pos[voice_idx] = 0;
                     self.gear_fresh[voice_idx] = 0;
-                    self.two_fades.note_begins(voice_idx);
+                    self.filter_fades_begin(voice_idx);
                     if (self.eager_gear) self.refresh_all_gear(voice_idx);
                     // #545: the latency of the note, kept until it ends: a
                     // quality chosen while it sounds is for the notes after.
@@ -6704,7 +6714,7 @@ pub const Engine = struct {
                             cold.flt2_state[si] = .{0.0} ** 4;
                             cold.flt_state_r[si] = .{0.0} ** 16;
                             cold.flt2_state_r[si] = .{0.0} ** 4;
-                            self.two_fades.note_begins(voice_idx);
+                            self.filter_fades_begin(voice_idx);
                             self.gear_fresh[voice_idx] &= ~(Gear.comb | Gear.formant_filter);
                         }
                     }

@@ -846,6 +846,59 @@ test "filter: forty changes of type at the pace of S3-FilterSwitch leave no burs
     try std.testing.expectEqual(@as(usize, 0), count);
 }
 
+test "filter: a voice that comes to a fade on its way hears nothing of an older one" {
+    // The filters change under a held note, and within the 8 ms of the fade a
+    // second note begins, or the filters come back out of a bypass. What the
+    // fades of the notes before left in the voices is put there by hand: 0.5
+    // in every place. It must not be heard, in filter 1 nor in filter 2.
+    const Way = enum { note, bypass };
+    var clean = true;
+    for ([_]Way{ .note, .bypass }) |way| {
+        var takes: [2][16 * BLOCK_SIZE]f32 = undefined;
+        for (&takes, [_]f64{ 0.0, 0.5 }) |*take, left_over| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            const ps = &eng.param_state;
+            ps.set_param(.filter_cutoff, 800.0);
+            ps.set_param(.filter_resonance, 0.6);
+            ps.set_param(.filter2_type, 1.0);
+            ps.set_param(.filter2_cutoff, 900.0);
+            ps.set_param(.filter2_resonance, 0.6);
+            if (way == .bypass) ps.set_param(.filter_bypass, 1.0);
+            eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            for (0..40) |_| eng.process(&l, &r, BLOCK_SIZE);
+            for (&eng.flt_fade_state, &eng.flt_fade_state_r, &eng.two_fades.state) |*one, *one_r, *two| {
+                one.* = .{left_over} ** 16;
+                one_r.* = .{left_over} ** 16;
+                two.* = .{.{left_over} ** 4} ** 2;
+            }
+            ps.set_param(.filter_type, 1.0);
+            ps.set_param(.filter2_type, 2.0);
+            var block: usize = 0;
+            while (block < take.len / BLOCK_SIZE) : (block += 1) {
+                if (block == 1) switch (way) {
+                    .note => eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 }),
+                    .bypass => ps.set_param(.filter_bypass, 0.0),
+                };
+                eng.process(&l, &r, BLOCK_SIZE);
+                @memcpy(take[block * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
+            }
+        }
+        var worst: f32 = 0.0;
+        var peak: f32 = 0.0;
+        for (takes[0], takes[1]) |x, y| {
+            worst = @max(worst, @abs(x - y));
+            peak = @max(peak, @abs(x));
+        }
+        std.debug.print("\n  {s} during a fade: what an older one left differs by {e:.2} of a peak {d:.3}\n", .{ @tagName(way), worst, peak });
+        try std.testing.expect(peak > 0.01);
+        clean = clean and worst == 0.0;
+    }
+    try std.testing.expect(clean);
+}
+
 test "param change affects filter" {
     const eng = try create_test_engine();
     defer destroy_test_engine(eng);
