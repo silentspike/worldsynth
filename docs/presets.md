@@ -58,9 +58,11 @@ preset only in its bank.
 A save names the files that lie there. One from elsewhere stays in the `tail` with its
 path: the preset plays whole on this machine only, the browser says so after the
 save, and `check` fails it (`sample_path`). A file the bank does not have is
-`missing_sample`: the rest of the preset plays, that oscillator is silent, the browser
-names the file, `check` fails, and saving the preset again keeps the name. The state a
-host saves in its project keeps the paths, as before.
+`missing_sample`: the rest of the preset plays, that oscillator is silent, the window
+marks the preset's name in the top bar and names the file in the browser, `check` fails,
+and saving the preset again keeps the name. A preset that the plugin's host loads from
+its own browser is told the same way, and the host's log names the file. The state a host
+saves in its project keeps the paths, as before.
 
 For a preset named by its path (the tool, a host) the bank is its folder, or the one
 above when that folder is a family's (`fm`, `init`).
