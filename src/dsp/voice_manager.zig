@@ -39,7 +39,8 @@ fn distinct_mpe_notes(a: i32, b: i32) bool {
 
 /// How far apart oscillators of one pitch start with the phase mode FIX, in
 /// cycles (-104 dB beside the wave): a noise oscillator takes its phase's bits
-/// for a seed, and from one seed two of them are one noise twice as loud.
+/// for a seed, and from one seed two of them are one noise twice as loud. The
+/// oscillators of the layers count on: 0 to 2 in the first, 3 to 5 in the next.
 const APART: f64 = 1.0 / @as(f64, 1 << 20);
 
 pub const VoiceManager = struct {
@@ -218,24 +219,22 @@ pub const VoiceManager = struct {
         // In double precision: 64 cycles on, six octaves up, a single has no
         // room for APART.
         const ratios = [2]f64{ self.pitch_ratios[layer][0], self.pitch_ratios[layer][1] };
-        const fixed = fixed_phase_for(note);
+        const fixed: f64 = fixed_phase_for(note);
+        const own = APART * @as(f64, @floatFromInt(3 * @as(u32, layer)));
         self.pool.hot[c].phase[s] = switch (modes[0]) {
-            0 => fixed,
             1 => self.random_phase(),
             2 => self.pool.hot[c].phase[s], // free-running: don't reset
-            else => fixed,
+            else => unison.wrap_phase(fixed + own),
         };
         self.pool.hot[c].osc2_phase[s] = switch (modes[1]) {
-            0 => unison.wrap_phase(fixed * ratios[0] + APART),
             1 => self.random_phase(),
             2 => self.pool.hot[c].osc2_phase[s],
-            else => unison.wrap_phase(fixed * ratios[0] + APART),
+            else => unison.wrap_phase(fixed * ratios[0] + own + APART),
         };
         self.pool.hot[c].osc3_phase[s] = switch (modes[2]) {
-            0 => unison.wrap_phase(fixed * ratios[1] + 2.0 * APART),
             1 => self.random_phase(),
             2 => self.pool.hot[c].osc3_phase[s],
-            else => unison.wrap_phase(fixed * ratios[1] + 2.0 * APART),
+            else => unison.wrap_phase(fixed * ratios[1] + own + 2.0 * APART),
         };
         self.pool.hot[c].prev_output[s] = 0.0;
         // The sub, by oscillator 1's mode (it plays oscillator 1's note an

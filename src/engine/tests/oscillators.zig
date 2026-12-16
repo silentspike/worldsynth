@@ -2769,6 +2769,36 @@ test "phase mode FIX: noise on two oscillators is two noises" {
     }
 }
 
+test "phase mode FIX: noise on the same oscillator of two layers is two noises" {
+    var one: [64 * BLOCK_SIZE]f32 = undefined;
+    var two: [64 * BLOCK_SIZE]f32 = undefined;
+    for (FIXED_OSCS) |osc| {
+        const alone = try create_test_engine();
+        defer destroy_test_engine(alone);
+        const both = try create_test_engine();
+        defer destroy_test_engine(both);
+        for ([_]*Engine{ alone, both }) |eng| for ([_]u2{ 0, 1 }) |layer| {
+            for (FIXED_OSCS) |each| test_support.set_layer(eng, layer, each.level, 0.0);
+            test_support.set_layer(eng, layer, osc.engine, 4.0);
+            test_support.set_layer(eng, layer, osc.level, 0.5);
+            test_support.set_layer(eng, layer, .filter_bypass, 1.0);
+            test_support.set_layer(eng, layer, .env_attack, 0.001);
+            test_support.set_layer(eng, layer, .env_decay, 0.001);
+            test_support.set_layer(eng, layer, .env_sustain, 1.0);
+            test_support.set_layer(eng, layer, .env_release, 0.001);
+        };
+        test_support.set_layer(both, 1, .layer_on, 1.0);
+        for (48..52) |key| {
+            fixed_phase_take(alone, @intCast(key), &one);
+            fixed_phase_take(both, @intCast(key), &two);
+            const over = rms_db(&two) - rms_db(&one);
+            std.debug.print("\n[fixed phase] noise on {s} of two layers, key {d}: {d:.2} dB over one layer\n", .{ @tagName(osc.engine), key, over });
+            // Two that have nothing in common: 3.01 dB. One twice: 6.02.
+            try std.testing.expect(@abs(over - 3.01) < 0.4);
+        }
+    }
+}
+
 test "phase mode FIX: the peak of a voice of all oscillators, over every key" {
     // A measurement beside the room of 12 dB each voice has, with three saws and the sub at full level.
     var take: [64 * BLOCK_SIZE]f32 = undefined;
