@@ -5,7 +5,7 @@ import pytest
 import audio_ears.core.capture as capture
 from audio_ears.core import genome_model
 from audio_ears.suites import advanced_engines as suite
-from audio_ears.suites.advanced_test_registry import AGGREGATES, RECORDINGS, SPECTRAL_PARTIALS_HZ
+from audio_ears.suites.advanced_test_registry import AGGREGATES, RECORDINGS, SPECTRAL_PARTIALS_HZ, expand_test_filter
 from audio_ears.suites.advanced_analyzers import difference_score_db, spectral_corr
 
 SR = 48000
@@ -66,6 +66,26 @@ def test_every_single_test_has_its_own_recordings_and_a_verdict(monkeypatch):
         assert found["ur22_score"] == 0.0 and name in found["ur22_detail"]
         quiet = judged(name, {r: np.random.default_rng(1).standard_normal(2 * SR) * 1e-5 for r in recordings[name]}, monkeypatch)
         assert quiet["ur22_score"] == 0.0 and "silent" in quiet["ur22_detail"]
+
+
+@pytest.mark.parametrize("group", AGGREGATES)
+def test_a_run_of_one_group_records_what_its_tests_are_compared_with(group):
+    # Without its reference a test is red whatever the engine does.
+    recorded = expand_test_filter({group})
+    references = {RECORDINGS[name].analysis["reference"] for name in recorded if "reference" in (RECORDINGS[name].analysis or {})}
+    assert references <= recorded
+
+
+@pytest.mark.parametrize("gap_at_s, score", [(None, 9.0), (0.31, 3.0), (1.02, 3.0), (1.77, 3.0)])
+def test_a_gap_in_the_copy_of_a_held_note_is_red(gap_at_s, score, monkeypatch):
+    # A tenth of a second of two is 0.2 dB of level, which a copy may be off: only the windows of the analysis see it.
+    name, whole = "ae_formant_stability", saw(130.813, 2.0)
+    played = whole.copy()
+    if gap_at_s is not None:
+        played[int(gap_at_s * SR):int((gap_at_s + 0.1) * SR)] = 0.0
+    found = judged(name, {name: copy_of(played)}, monkeypatch, captures={name: whole})
+    assert found["ur22_score"] == score, found["ur22_detail"]
+    assert ("dropouts=0" in found["ur22_detail"]) == (gap_at_s is None)
 
 
 def test_the_pitch_and_the_decay_of_a_string_on_the_copy(monkeypatch):
