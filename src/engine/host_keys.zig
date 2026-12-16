@@ -44,12 +44,12 @@ fn bit_of(channel: usize) u16 {
     return @as(u16, 1) << @intCast(channel);
 }
 
-/// The channels whose note on `key` the name fits. A choke wants the very
-/// id (`exact`); a note-off also lets a note go that has none.
-fn named(eng: *const Engine, key: u7, name: Name, exact: bool) u16 {
+/// The channels among `held` whose note on `key` the name fits. A choke
+/// wants the very id (`exact`); a note-off also lets a note go that has none.
+fn named(eng: *const Engine, key: u7, name: Name, exact: bool, held: u16) u16 {
     var fits: u16 = 0;
     for (0..CHANNELS) |c| {
-        if (eng.mpe_keys[key] & bit_of(c) == 0) continue;
+        if (held & bit_of(c) == 0) continue;
         if (name.channel >= 0 and name.channel != c) continue;
         if (!id_fits(name.id, eng.host_book.ids[key][c], exact)) continue;
         fits |= bit_of(c);
@@ -96,7 +96,8 @@ pub fn may_return(eng: *const Engine, key: u7) bool {
 /// A key struck or let go as one note, whatever its channel: by MIDI, or by
 /// a host that gives no channel. It takes the key from the notes that held it.
 pub fn plain_key(eng: *Engine, on: bool, key: u7, velocity: u7, name: Name) void {
-    eng.host_book.plain[key] = if (on) name else .{};
+    // What the pedal holds keeps its name: a choke may still end it.
+    if (on or !eng.sustain_down) eng.host_book.plain[key] = if (on) name else .{};
     if (on) {
         eng.mpe_keys[key] = 0;
         eng.mpe_sustained[key] = 0;
@@ -130,7 +131,7 @@ pub fn key_from_host(eng: *Engine, on: bool, key: u7, velocity: u7, note_id: i32
 /// after the note-on of the second.
 fn let_go(eng: *Engine, key: u7, name: Name, by_key: bool) void {
     const plain = plain_named(eng, key, name, !by_key, by_key);
-    let_go_of(eng, key, named(eng, key, name, !by_key));
+    let_go_of(eng, key, named(eng, key, name, !by_key, eng.mpe_keys[key]));
     if (plain) plain_key(eng, false, key, 0, .{});
 }
 
@@ -138,7 +139,7 @@ fn let_go_of(eng: *Engine, key: u7, channels: u16) void {
     var left = channels;
     while (left != 0) : (left &= left - 1) {
         const c: u4 = @intCast(@ctz(left));
-        eng.host_book.ids[key][c] = -1;
+        if (!eng.sustain_down) eng.host_book.ids[key][c] = -1;
         note_route.channel_off(eng, c, key);
     }
 }
@@ -190,7 +191,7 @@ fn choke_key(eng: *Engine, key: u7, name: Name, by_key: bool) void {
     for (&eng.parts) |*part| {
         if (Engine.keys_go_through(part, key)) through |= @as(u8, 1) << @intCast(part.index);
     }
-    const channels = named(eng, key, name, true);
+    const channels = named(eng, key, name, true, eng.mpe_keys[key] | eng.mpe_sustained[key]);
     const plain = plain_named(eng, key, name, true, by_key) and eng.key_layers[key] != 0;
     // The voices of the key that carry the name (a voice of another note of
     // the key is not let go either).
@@ -212,8 +213,16 @@ fn choke_key(eng: *Engine, key: u7, name: Name, by_key: bool) void {
         chord_notes[p] = part.chord_started[key];
         chord_counts[p] = part.chord_started_count[key];
     }
-    let_go_of(eng, key, channels);
-    if (plain) plain_key(eng, false, key, 0, .{});
+    // The pedal holds nothing that is to end now.
+    {
+        const pedal = eng.sustain_down;
+        eng.sustain_down = false;
+        defer eng.sustain_down = pedal;
+        eng.mpe_sustained[key] &= ~channels;
+        if (plain) eng.sustained[key] = false;
+        let_go_of(eng, key, channels);
+        if (plain) plain_key(eng, false, key, 0, .{});
+    }
     for (&eng.parts, 0..) |*part, p| {
         const layer: u2 = @intCast(part.index);
         // A key that went straight to the voices in this layer: they end.
@@ -221,9 +230,9 @@ fn choke_key(eng: *Engine, key: u7, name: Name, by_key: bool) void {
             eng.voice_manager.choke_in(key, name.id, name.channel, layer);
             continue;
         }
-        // Another channel holds the key: its chord, or the key in the
-        // arpeggiator, goes on.
-        if (eng.mpe_keys[key] != 0) continue;
+        // Another channel holds the key, or the pedal does for it: its
+        // chord, or the key in the arpeggiator, goes on.
+        if (eng.mpe_keys[key] | eng.mpe_sustained[key] != 0) continue;
         // The key's own note may be part of another chord that is still held.
         if (part.chord_asked[key] == 0) eng.voice_manager.choke_in(key, -1, -1, layer);
         for (chord_notes[p][0..chord_counts[p]]) |note| {
