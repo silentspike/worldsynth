@@ -13,6 +13,7 @@ const sample_names = @import("sample_names.zig");
 const format = @import("format.zig");
 const taxonomy = @import("taxonomy.zig");
 const loudness = @import("loudness.zig");
+const Phrase = @import("render.zig").Phrase;
 
 pub const Limits = struct {
     /// dBTP. Leaves a decibel for the lossy codecs and the converters of
@@ -23,10 +24,18 @@ pub const Limits = struct {
     /// on purpose: a bass and a bell are not equally loud by design.
     loudness_min: f64 = -26.0,
     loudness_max: f64 = -10.0,
+    /// The window is that of the phrase a category is played with. Eight keys
+    /// at full velocity (`Phrase.full`) are asked for their peak alone: how
+    /// much louder than a phrase they are says how many keys are down.
+    loudness_judged: bool = true,
     /// Mean of a channel (#189).
     dc_max: f64 = 0.01,
     /// dBFS RMS of the last quarter second: the take should have rung out.
     tail_max: f64 = -60.0,
+
+    pub fn of(phrase: Phrase) Limits {
+        return .{ .loudness_judged = phrase != .full };
+    }
 };
 
 pub const Severity = enum { fail, warn };
@@ -212,8 +221,8 @@ pub fn judgeTake(a: *const Analysis, limits: Limits, verdict: *Verdict) void {
         return;
     }
     if (m.true_peak > limits.true_peak_max) verdict.add(.fail, "true_peak", "true peak {d:.2} dBTP above {d:.1}", .{ m.true_peak, limits.true_peak_max });
-    if (m.integrated > limits.loudness_max) verdict.add(.fail, "loud", "{d:.1} LUFS above {d:.1}", .{ m.integrated, limits.loudness_max });
-    if (m.integrated < limits.loudness_min) verdict.add(.fail, "quiet", "{d:.1} LUFS below {d:.1}", .{ m.integrated, limits.loudness_min });
+    if (limits.loudness_judged and m.integrated > limits.loudness_max) verdict.add(.fail, "loud", "{d:.1} LUFS above {d:.1}", .{ m.integrated, limits.loudness_max });
+    if (limits.loudness_judged and m.integrated < limits.loudness_min) verdict.add(.fail, "quiet", "{d:.1} LUFS below {d:.1}", .{ m.integrated, limits.loudness_min });
     for (a.dc, 0..) |dc, c| {
         if (@abs(dc) > limits.dc_max) verdict.add(.fail, "dc", "channel {c}: DC offset {d:.4} above {d}", .{ "LR"[c], dc, limits.dc_max });
     }
@@ -409,6 +418,23 @@ test "check: a clean take passes; a clipping, a silent, an offset and a ringing 
     if (v.failed()) {
         for (v.list()) |f| std.debug.print("{s}: {s}\n", .{ f.code, f.text() });
         return error.TestUnexpectedResult;
+    }
+
+    // Loud and within the peak: a fault in the phrase of its category, none
+    // in eight keys at full velocity. The peak holds for both.
+    for (x, 0..) |*s, i| s.* = if (@mod(@as(f32, @floatFromInt(i)) * 220.0 / 44100.0, 1.0) < 0.5) 0.8 else -0.8;
+    a = try analyse(testing.allocator, x, x, rate, 0);
+    try testing.expect(a.loudness.integrated > -10.0);
+    for ([_]Phrase{ Phrase.forCategory("organ"), .full }) |phrase| {
+        var limits = Limits.of(phrase);
+        limits.true_peak_max = a.loudness.true_peak + 0.1;
+        v = .{};
+        judgeTake(&a, limits, &v);
+        try testing.expectEqual(phrase != .full, v.failed());
+        if (v.failed()) try testing.expectEqualStrings("loud", v.list()[0].code);
+        v = .{};
+        judgeTake(&a, Limits.of(phrase), &v);
+        try testing.expectEqualStrings("true_peak", v.list()[0].code);
     }
 
     // Too hot: the true peak.

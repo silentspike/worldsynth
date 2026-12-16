@@ -392,7 +392,7 @@ fn checkOne(job: *Job, index: usize) void {
         o.verdict.add(.fail, "analyse", "{s}", .{@errorName(err)});
         return;
     };
-    check.judgeTake(&o.analysis.?, .{}, &o.verdict);
+    check.judgeTake(&o.analysis.?, check.Limits.of(o.phrase), &o.verdict);
     // The take to its file now, not kept: a bank of pads is gigabytes.
     if (job.wav_dir) |dir| {
         const name = std.fmt.allocPrint(a, "{d:0>4}.wav", .{index + 1}) catch return;
