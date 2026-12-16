@@ -43,6 +43,7 @@ const std = @import("std");
 const param = @import("../engine/param.zig");
 const scenes_mod = @import("../engine/scenes.zig");
 const preset_migration = @import("../engine/preset_migration.zig");
+const sample_names = @import("sample_names.zig");
 const taxonomy = @import("taxonomy.zig");
 
 /// One more with each change of what a file says, in the order the changes
@@ -275,6 +276,12 @@ pub const IssueKind = enum {
     extra_layer,
     /// Written by a newer version of the format.
     newer_format,
+    /// A sound file whose name leaves the bank's folder or is none (left
+    /// out). `value` is the oscillator, 0 to 2.
+    bad_sample,
+    /// A sound file the bank does not have: the oscillator plays none.
+    /// `value` is the oscillator, 0 to 2.
+    missing_sample,
 };
 
 pub const Issue = struct {
@@ -305,7 +312,9 @@ pub const Report = struct {
         self.count += 1;
         if (self.kept == MAX) return;
         var issue = Issue{ .kind = kind, .layer = @intCast(@min(layer, 255)), .value = value };
-        const n = @min(name.len, issue.name_buf.len);
+        // A longer name is cut between two characters.
+        var n = @min(name.len, issue.name_buf.len);
+        while (n > 0 and n < name.len and name[n] & 0xC0 == 0x80) n -= 1;
         @memcpy(issue.name_buf[0..n], name[0..n]);
         issue.name_len = @intCast(n);
         self.issues[self.kept] = issue;
@@ -340,11 +349,34 @@ pub const Document = struct {
     version: u32,
     meta: Meta,
     layers: [LAYERS]Layer,
+    /// The sections behind the scenes, as the file has them.
     tail: []const u8,
+    /// The sound files it names, below the `samples` folder of its bank.
+    samples: sample_names.Names = sample_names.NONE,
+    /// What the engine reads: `tail`, and after `placeSamples` the paths of
+    /// the sound files in it. Those belong to this machine and are not
+    /// written back.
+    engine_tail: []const u8 = &.{},
 
     pub fn deinit(self: *Document) void {
         var arena = self.arena;
         arena.deinit();
+    }
+
+    /// Looks for the named sound files in `banks`, in their order, before
+    /// the engine is given `engine_tail`. `report` is told those that are
+    /// in none.
+    pub fn placeSamples(self: *Document, banks: []const []const u8, report: *Report) Error!void {
+        var named = false;
+        for (self.samples) |row| for (row) |name| {
+            named = named or name != null;
+        };
+        if (!named) return;
+        var missing: [LAYERS][sample_names.OSCS]bool = undefined;
+        self.engine_tail = try sample_names.intoTail(self.arena.allocator(), self.tail, &self.samples, banks, &missing);
+        for (missing, self.samples, 0..) |row, names, layer| for (row, names, 0..) |gone, name, osc| {
+            if (gone) report.add(.missing_sample, layer, name.?, @floatFromInt(osc));
+        };
     }
 };
 
@@ -401,6 +433,7 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, report: *Report) Er
             }
         } else if (std.mem.eql(u8, key, "tail")) {
             doc.tail = try readTail(a, value, report);
+            doc.engine_tail = doc.tail;
         } else {
             report.add(.unknown_field, 0, key, 0);
         }
@@ -588,6 +621,8 @@ fn readLayer(doc: *Document, layer: usize, value: std.json.Value, report: *Repor
                 }
                 if (checkedValue(id, layer, name, numberOf(p.value_ptr.*), report)) |checked| values[@intFromEnum(id)] = checked;
             }
+        } else if (std.mem.eql(u8, key, "samples")) {
+            readSamples(&doc.samples[layer], layer, v, report);
         } else if (std.mem.eql(u8, key, "scenes")) {
             // After the layer's own values, wherever it stands (below).
         } else if (rawBlockOf(key)) |block| {
@@ -614,6 +649,23 @@ fn readLayer(doc: *Document, layer: usize, value: std.json.Value, report: *Repor
     // A scene names what it changes; the rest is the layer's own value,
     // so the scenes are read after the values whatever the order of the file.
     if (value.object.get("scenes")) |scenes| readScenes(doc, layer, scenes, report);
+}
+
+/// The files of a layer's oscillators: a name or null each.
+fn readSamples(out: *[sample_names.OSCS]?[]const u8, layer: usize, v: std.json.Value, report: *Report) void {
+    if (v != .array) {
+        report.add(.bad_sample, layer, "samples", 0);
+        return;
+    }
+    for (v.array.items, 0..) |item, osc| {
+        if (item == .null) continue;
+        const name = if (item == .string) item.string else "samples";
+        if (osc >= out.len or item != .string or !sample_names.valid(name)) {
+            report.add(.bad_sample, layer, name, @floatFromInt(osc));
+            continue;
+        }
+        out[osc] = name;
+    }
 }
 
 fn rawBlockOf(name: []const u8) ?RawBlock {
@@ -748,6 +800,8 @@ pub const Source = struct {
     scenes: [LAYERS][SCENES]?*const [SCENE_VALUES]f64,
     /// The binary sections after the scenes (clap_state.Tail.write).
     tail: []const u8,
+    /// The sound files of each layer's oscillators that a bank has.
+    samples: sample_names.Names = sample_names.NONE,
     meta: Meta,
 };
 
@@ -850,6 +904,10 @@ pub fn write(w: *std.Io.Writer, src: *const Source) !void {
             }
             try w.writeByte(']');
         }
+        const samples = src.samples[layer];
+        if (samples[0] != null or samples[1] != null or samples[2] != null) {
+            try w.print(",\n      \"samples\": {f}", .{std.json.fmt(samples, .{})});
+        }
         const scenes = src.scenes[layer];
         var any_scene = false;
         for (scenes) |s| any_scene = any_scene or s != null;
@@ -888,7 +946,7 @@ pub fn write(w: *std.Io.Writer, src: *const Source) !void {
 
 /// A document as a Source, with `meta` (to write it back changed).
 pub fn sourceOfDocument(doc: *const Document, meta: Meta) Source {
-    var src = Source{ .layers = undefined, .scenes = undefined, .tail = doc.tail, .meta = meta };
+    var src = Source{ .layers = undefined, .scenes = undefined, .tail = doc.tail, .samples = doc.samples, .meta = meta };
     for (&src.layers, &src.scenes, &doc.layers) |*values, *scenes, *layer| {
         values.* = &layer.values;
         for (scenes, &layer.scenes) |*to, *scene| to.* = if (scene.*) |*s| s else null;

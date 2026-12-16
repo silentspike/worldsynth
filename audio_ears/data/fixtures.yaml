@@ -315,7 +315,6 @@ worldsynth:
     209: "the window has no control for the grain source yet"
     271: "the window has no control for the output stage yet"
     "464-661": "a recorded gesture: REC sets it from the moves of the XY pad"
-    "830-866": "the window has no control for the genome of the genetic oscillator yet"
 
   # Controls that end before the engine does, by parameter, and why. Any other
   # control that cannot reach a value the engine takes (the range in
