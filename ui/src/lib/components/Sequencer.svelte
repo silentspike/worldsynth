@@ -26,6 +26,7 @@
     type SeqStep,
   } from '$lib/stores/mod-shapes.svelte';
   import ScrubField from './ScrubField.svelte';
+  import { view } from '$lib/stores/view.svelte';
 
   const PATTERN_NAMES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] as const;
   const QUICK_LENGTHS = [16, 32, 64] as const;
@@ -48,12 +49,11 @@
   let position = $derived(modShapesStore.seqPosition(layer));
   let playingStep = $derived(position.pattern === current ? position.step : -1);
 
-  let focused = $state(0);
   $effect(() => {
-    if (focused >= pattern.length) focused = pattern.length - 1;
+    if (view.seqStep >= pattern.length) view.seqStep = pattern.length - 1;
   });
-  let step = $derived<SeqStep>(pattern.steps[focused] ?? emptyStep());
-  let stepLocks = $derived(pattern.locks.filter((l) => l.step === focused));
+  let step = $derived<SeqStep>(pattern.steps[view.seqStep] ?? emptyStep());
+  let stepLocks = $derived(pattern.locks.filter((l) => l.step === view.seqStep));
 
   // ── Names of the parameters a lock can hold ─────────────────────
   const NAMES = new Map<number, string>(Object.entries(P).map(([name, n]) => [n as number, name.replace(/_/g, ' ')]));
@@ -120,17 +120,17 @@
     const param = lastTouched;
     const value = paramStore.stored(id(param), 0);
     const p = copy();
-    const at = p.locks.findIndex((l) => l.step === focused && l.param === param);
+    const at = p.locks.findIndex((l) => l.step === view.seqStep && l.param === param);
     if (at >= 0) p.locks[at].value = value;
-    else if (p.locks.length < SEQ_MAX_LOCKS) p.locks.push({ step: focused, param, value });
+    else if (p.locks.length < SEQ_MAX_LOCKS) p.locks.push({ step: view.seqStep, param, value });
     // A step with locks and no note is a lock trig.
-    if (p.steps[focused].trig === TRIG_OFF) p.steps[focused].trig = TRIG_LOCK;
+    if (p.steps[view.seqStep].trig === TRIG_OFF) p.steps[view.seqStep].trig = TRIG_LOCK;
     commit(p);
   }
 
   function removeLock(param: number): void {
     const p = copy();
-    p.locks = p.locks.filter((l) => !(l.step === focused && l.param === param));
+    p.locks = p.locks.filter((l) => !(l.step === view.seqStep && l.param === param));
     commit(p);
   }
 
@@ -155,7 +155,7 @@
   let afterDrag = false;
 
   function onStepDown(i: number, e: PointerEvent): void {
-    focused = i;
+    view.seqStep = i;
     if (e.button !== 0 || pattern.steps[i].trig === TRIG_OFF) return;
     dragVel = { i, y: e.clientY, v: pattern.steps[i].velocity, moved: false };
     try {
@@ -181,7 +181,7 @@
   }
 
   function onStepClick(i: number): void {
-    focused = i;
+    view.seqStep = i;
     // The click that ends a drag of the velocity is not one.
     if (afterDrag) {
       afterDrag = false;
@@ -191,29 +191,29 @@
   }
 
   function onGridKeyDown(e: KeyboardEvent): void {
-    const s = pattern.steps[focused];
+    const s = pattern.steps[view.seqStep];
     switch (e.key) {
       case 'ArrowLeft':
-        focused = Math.max(0, focused - 1);
+        view.seqStep = Math.max(0, view.seqStep - 1);
         break;
       case 'ArrowRight':
-        focused = Math.min(pattern.length - 1, focused + 1);
+        view.seqStep = Math.min(pattern.length - 1, view.seqStep + 1);
         break;
       case 'ArrowUp':
-        if (s.trig !== TRIG_OFF) editStep(focused, { velocity: Math.min(127, s.velocity + (e.shiftKey ? 1 : 8)) });
+        if (s.trig !== TRIG_OFF) editStep(view.seqStep, { velocity: Math.min(127, s.velocity + (e.shiftKey ? 1 : 8)) });
         break;
       case 'ArrowDown':
-        if (s.trig !== TRIG_OFF) editStep(focused, { velocity: Math.max(1, s.velocity - (e.shiftKey ? 1 : 8)) });
+        if (s.trig !== TRIG_OFF) editStep(view.seqStep, { velocity: Math.max(1, s.velocity - (e.shiftKey ? 1 : 8)) });
         break;
       case ' ':
       case 'Enter':
-        toggle(focused);
+        toggle(view.seqStep);
         break;
       default:
         return;
     }
     e.preventDefault();
-    (document.querySelector(`[data-testid="cell-seq-step-${focused}"]`) as HTMLElement | null)?.focus();
+    (document.querySelector(`[data-testid="cell-seq-step-${view.seqStep}"]`) as HTMLElement | null)?.focus();
   }
 
   function sendParam(p: number, v: number): void {
@@ -349,16 +349,16 @@
         class:note={s.trig === TRIG_NOTE}
         class:lock={s.trig === TRIG_LOCK}
         class:playing={playingStep === i}
-        class:focused={focused === i}
+        class:focused={view.seqStep === i}
         class:beat={i % 4 === 0}
         role="gridcell"
         aria-label="Step {i + 1}, {TRIG_NAMES[s.trig] ?? 'Off'}{s.trig === TRIG_NOTE ? `, velocity ${s.velocity}` : ''}"
-        aria-selected={focused === i}
+        aria-selected={view.seqStep === i}
         data-testid="cell-seq-step-{i}"
-        tabindex={focused === i ? 0 : -1}
+        tabindex={view.seqStep === i ? 0 : -1}
         onpointerdown={(e) => onStepDown(i, e)}
         onclick={() => onStepClick(i)}
-        onfocus={() => (focused = i)}
+        onfocus={() => (view.seqStep = i)}
       >
         {#if s.trig === TRIG_NOTE}
           <span class="velocity-bar" style:height="{(s.velocity / 127) * 100}%"></span>
@@ -375,61 +375,61 @@
     {/each}
   </div>
 
-  <div class="inspector" role="group" aria-label="Step {focused + 1}">
-    <span class="step-label" data-testid="label-seq-step" data-test-text>S{focused + 1}</span>
+  <div class="inspector" role="group" aria-label="Step {view.seqStep + 1}">
+    <span class="step-label" data-testid="label-seq-step" data-test-text>S{view.seqStep + 1}</span>
     <select
       class="seq-select"
-      aria-label="Step {focused + 1} trig"
+      aria-label="Step {view.seqStep + 1} trig"
       data-testid="select-seq-trig"
       value={String(step.trig)}
-      onchange={(e) => editStep(focused, { trig: Number((e.target as HTMLSelectElement).value) })}
+      onchange={(e) => editStep(view.seqStep, { trig: Number((e.target as HTMLSelectElement).value) })}
     >
       {#each TRIG_NAMES as name, t}
         <option value={String(t)}>{name}</option>
       {/each}
     </select>
-    <ScrubField label="Step {focused + 1} note" caption="NOTE" testid="field-seq-note" min={-48} max={48} step={1} defaultValue={0} format={(v) => `${fmtSigned(v)}st`} parse={(t) => parseInt(t)} value={step.note} onchange={(v) => editStep(focused, { note: v }, false)} oncommit={endEdit} />
-    <ScrubField label="Step {focused + 1} velocity" caption="VEL" testid="field-seq-velocity" min={1} max={127} step={1} defaultValue={100} value={step.velocity} onchange={(v) => editStep(focused, { velocity: v }, false)} oncommit={endEdit} />
-    <ScrubField label="Step {focused + 1} length" caption="LEN" testid="field-seq-step-length" min={0.05} max={16} step={0.01} log defaultValue={0.5} format={(v) => v.toFixed(2)} value={step.length} title="In steps; over 1 it ties into the steps after" onchange={(v) => editStep(focused, { length: v }, false)} oncommit={endEdit} />
-    <ScrubField label="Step {focused + 1} chance" caption="PROB" testid="field-seq-chance" min={0} max={100} step={1} defaultValue={100} format={(v) => `${v}%`} parse={(t) => parseInt(t)} value={step.chance} onchange={(v) => editStep(focused, { chance: v }, false)} oncommit={endEdit} />
+    <ScrubField label="Step {view.seqStep + 1} note" caption="NOTE" testid="field-seq-note" min={-48} max={48} step={1} defaultValue={0} format={(v) => `${fmtSigned(v)}st`} parse={(t) => parseInt(t)} value={step.note} onchange={(v) => editStep(view.seqStep, { note: v }, false)} oncommit={endEdit} />
+    <ScrubField label="Step {view.seqStep + 1} velocity" caption="VEL" testid="field-seq-velocity" min={1} max={127} step={1} defaultValue={100} value={step.velocity} onchange={(v) => editStep(view.seqStep, { velocity: v }, false)} oncommit={endEdit} />
+    <ScrubField label="Step {view.seqStep + 1} length" caption="LEN" testid="field-seq-step-length" min={0.05} max={16} step={0.01} log defaultValue={0.5} format={(v) => v.toFixed(2)} value={step.length} title="In steps; over 1 it ties into the steps after" onchange={(v) => editStep(view.seqStep, { length: v }, false)} oncommit={endEdit} />
+    <ScrubField label="Step {view.seqStep + 1} chance" caption="PROB" testid="field-seq-chance" min={0} max={100} step={1} defaultValue={100} format={(v) => `${v}%`} parse={(t) => parseInt(t)} value={step.chance} onchange={(v) => editStep(view.seqStep, { chance: v }, false)} oncommit={endEdit} />
     <select
       class="seq-select"
-      aria-label="Step {focused + 1} condition"
+      aria-label="Step {view.seqStep + 1} condition"
       title="A:B plays on pass A of every B; FILL with the fill on; PRE when the last condition was true; 1ST on the first pass"
       data-testid="select-seq-cond"
       value={String(step.cond)}
-      onchange={(e) => editStep(focused, { cond: Number((e.target as HTMLSelectElement).value) })}
+      onchange={(e) => editStep(view.seqStep, { cond: Number((e.target as HTMLSelectElement).value) })}
     >
       {#each CONDITIONS as name, c}
         <option value={String(c)}>{name}</option>
       {/each}
     </select>
     {#if ratio}
-      <ScrubField label="Step {focused + 1} condition A" caption="A" testid="field-seq-cond-a" min={1} max={Math.max(1, step.b)} step={1} defaultValue={1} value={step.a} onchange={(v) => editStep(focused, { a: v })} />
-      <ScrubField label="Step {focused + 1} condition B" caption="B" testid="field-seq-cond-b" min={2} max={8} step={1} defaultValue={2} value={step.b} onchange={(v) => editStep(focused, { b: v, a: Math.min(step.a, v) })} />
+      <ScrubField label="Step {view.seqStep + 1} condition A" caption="A" testid="field-seq-cond-a" min={1} max={Math.max(1, step.b)} step={1} defaultValue={1} value={step.a} onchange={(v) => editStep(view.seqStep, { a: v })} />
+      <ScrubField label="Step {view.seqStep + 1} condition B" caption="B" testid="field-seq-cond-b" min={2} max={8} step={1} defaultValue={2} value={step.b} onchange={(v) => editStep(view.seqStep, { b: v, a: Math.min(step.a, v) })} />
     {/if}
-    <ScrubField label="Step {focused + 1} micro timing" caption="µ" testid="field-seq-micro" min={-64} max={63} step={1} defaultValue={0} format={(v) => `${fmtSigned(v)}/128`} parse={(t) => parseInt(t)} value={step.micro} title="Off the grid in 128ths of a step" onchange={(v) => editStep(focused, { micro: v }, false)} oncommit={endEdit} />
-    <ScrubField label="Step {focused + 1} ratchets" caption="RAT" testid="field-seq-ratchet" min={1} max={8} step={1} defaultValue={1} format={(v) => `×${v}`} parse={(t) => parseInt(t.replace('×', ''))} value={step.ratchet} onchange={(v) => editStep(focused, { ratchet: v }, false)} oncommit={endEdit} />
-    <ScrubField label="Step {focused + 1} ratchet velocity" caption="R.VEL" testid="field-seq-ratchet-velocity" min={-127} max={127} step={1} defaultValue={0} format={fmtSigned} parse={(t) => parseInt(t)} disabled={step.ratchet <= 1} value={step.ratchetVelocity} onchange={(v) => editStep(focused, { ratchetVelocity: v }, false)} oncommit={endEdit} />
+    <ScrubField label="Step {view.seqStep + 1} micro timing" caption="µ" testid="field-seq-micro" min={-64} max={63} step={1} defaultValue={0} format={(v) => `${fmtSigned(v)}/128`} parse={(t) => parseInt(t)} value={step.micro} title="Off the grid in 128ths of a step" onchange={(v) => editStep(view.seqStep, { micro: v }, false)} oncommit={endEdit} />
+    <ScrubField label="Step {view.seqStep + 1} ratchets" caption="RAT" testid="field-seq-ratchet" min={1} max={8} step={1} defaultValue={1} format={(v) => `×${v}`} parse={(t) => parseInt(t.replace('×', ''))} value={step.ratchet} onchange={(v) => editStep(view.seqStep, { ratchet: v }, false)} oncommit={endEdit} />
+    <ScrubField label="Step {view.seqStep + 1} ratchet velocity" caption="R.VEL" testid="field-seq-ratchet-velocity" min={-127} max={127} step={1} defaultValue={0} format={fmtSigned} parse={(t) => parseInt(t)} disabled={step.ratchet <= 1} value={step.ratchetVelocity} onchange={(v) => editStep(view.seqStep, { ratchetVelocity: v }, false)} oncommit={endEdit} />
     <button
       class="seq-btn"
       class:active={step.slide > 0}
       aria-pressed={step.slide > 0}
-      aria-label="Step {focused + 1} slide"
+      aria-label="Step {view.seqStep + 1} slide"
       title="The note glides from the one before"
       data-testid="btn-seq-slide"
-      onclick={() => editStep(focused, { slide: step.slide ? 0 : 1 })}
+      onclick={() => editStep(view.seqStep, { slide: step.slide ? 0 : 1 })}
     >SLIDE</button>
-    <span class="locks" role="list" aria-label="Locks of step {focused + 1}">
+    <span class="locks" role="list" aria-label="Locks of step {view.seqStep + 1}">
       {#each stepLocks as lk (lk.param)}
         <span class="lock-chip" role="listitem" data-testid="chip-seq-lock-{lk.param}">
           {lockName(lk.param)} {fmtLock(lk.value)}
-          <button class="chip-x" data-testid="btn-seq-unlock-{lk.param}" aria-label="Remove the lock of {lockName(lk.param)} from step {focused + 1}" onclick={() => removeLock(lk.param)}>&times;</button>
+          <button class="chip-x" data-testid="btn-seq-unlock-{lk.param}" aria-label="Remove the lock of {lockName(lk.param)} from step {view.seqStep + 1}" onclick={() => removeLock(lk.param)}>&times;</button>
         </span>
       {/each}
       <button
         class="seq-btn"
-        aria-label={lastTouched === null ? 'Lock: move a control first' : `Lock ${lockName(lastTouched)} at its value to step ${focused + 1}`}
+        aria-label={lastTouched === null ? 'Lock: move a control first' : `Lock ${lockName(lastTouched)} at its value to step ${view.seqStep + 1}`}
         title={lastTouched === null ? 'Move a control of the layer, then lock its value to this step' : `${lockName(lastTouched)} at ${fmtLock(paramStore.stored(id(lastTouched), 0))}`}
         data-testid="btn-seq-lock-add"
         disabled={lastTouched === null}

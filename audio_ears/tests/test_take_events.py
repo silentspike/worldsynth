@@ -4,6 +4,7 @@ The events file is the engine's (feat/wp-538-lag-frames): its example from the e
 as it is, and once with its note_on acknowledged 50 ms late.
 """
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -100,7 +101,41 @@ def test_rig_record_checks_the_notes_it_played_against_the_engine(monkeypatch):
     assert rig._planned is None
 
 
+def test_a_note_held_for_a_time_goes_as_one_message_with_both_its_ends(monkeypatch):
+    monkeypatch.setattr(capture, "record_raw", lambda send, name, seconds: f"/nowhere/{name}")
+    monkeypatch.setattr(capture, "get_run_id", lambda name: "run_x")
+    adapter, plans, seen = FakeAdapter(), [], []
+    adapter.play_plan = lambda groups: plans.append(groups)
+    rig = checks.Rig(adapter)
+    monkeypatch.setattr(rig, "settle", lambda seconds=0.05: None)
+    monkeypatch.setattr(take_events, "fetch", lambda *_: None)
+    monkeypatch.setattr(take_events, "check_take", lambda test, name, planned, events: seen.append(planned) or "")
+
+    def play(started):
+        rig.at(started, 0.05)
+        rig.press(60, 100, 0.1)
+
+    rig.record("held", 0.2, play)
+    assert plans == [[("on", 0.0, 100, [60]), ("off", 0.1, 0, [60])]] and adapter.sent == []
+    assert seen == [[Planned("note_on", 60, 0.05), Planned("note_off", 60, pytest.approx(0.15))]]
+
+
 def test_a_take_without_a_run_id_asks_nobody(tmp_path, monkeypatch):
     import subprocess
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no copy without a run id"))
     assert take_events.fetch("", tmp_path, "stand_in") is None
+
+
+@pytest.mark.parametrize("said, outcome", [("scp: /srv/run_x.events.json: No such file or directory", None),
+                                           ("no such identity: /keys/rig: No such file or directory\nrig: Permission denied (publickey).",
+                                            capture.CaptureError),
+                                           ("rig: Permission denied (publickey).", capture.CaptureError)])
+def test_an_events_file_that_did_not_arrive_is_not_one_the_engine_did_not_write(said, outcome, tmp_path, monkeypatch):
+    monkeypatch.setenv("WORLDSYNTH_EARS_SITE", "remote")
+    monkeypatch.setattr(capture.time, "sleep", lambda _s: None)
+    monkeypatch.setattr("subprocess.run", lambda *_a, **_k: SimpleNamespace(returncode=1, stdout="", stderr=said))
+    if outcome is None:
+        assert take_events.fetch("run_x", tmp_path, "take") is None
+    else:
+        with pytest.raises(outcome, match="Permission denied"):
+            take_events.fetch("run_x", tmp_path, "take")

@@ -11,6 +11,7 @@ import json
 import numpy as np
 from pathlib import Path
 from datetime import datetime
+from ..core import window_takes
 from ..core.capture import record_and_load, load_capture, record_raw, SAMPLE_RATE, WAV_DIR
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
@@ -132,7 +133,7 @@ def get_result_recording_map() -> dict[str, list[str]]:
         "20-CutMod": ["cutmod"],
         "22-NoiseFloor": [f"nf_{name}" for name in ["SVF", "Ladder", "Diode", "K35"]],
         "23-Jitter": [f"jitter_{name}" for name in ["SVF", "Ladder"]],
-        "24-DynRange": [f"dr_{name}" for name in ["SVF", "Ladder"]],
+        "24-DynRange": [f"dr_{name}" for name in ["SVF", "Ladder", "Diode", "K35"]],
         "25-Aliasing": [f"alias_{name}" for name in ["SVF", "Ladder", "Diode", "K35"]],
         "P1-Smoothness": [f"sweep_{name}" for name in ["cutoff", "reso", "drive"]],
         "P2-BassRetain": ["bass_base", "bass_reso08", "bass_drive08", "bass_both", "bass_modulated"],
@@ -143,6 +144,12 @@ def get_result_recording_map() -> dict[str, list[str]]:
         "P7-VoiceChar": ["voices"],
         "P8-VocalQual": [f"vocal_{vowel}" for vowel in ["A", "E", "I", "O", "U"]],
     }
+
+
+def get_judged_recordings() -> dict[str, list[str]]:
+    """Test -> every recording it is judged on: the load test's three too, which have no copy on the loopback scored."""
+    from .test_registry import AGGREGATES
+    return {name: list(spec.recordings) for name, spec in AGGREGATES.items()}
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -273,108 +280,6 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             r["ur22_detail"] = "no UR22 segments"
 
     print(f"  UR22 scoring: {ur22_scored}/{len(results)} tests with analog data")
-
-
-def _add_ui_scores(results: list[dict], calibration: dict, test_filter: set | None = None) -> None:
-    """Analyze UI recordings (ui_*.f32raw) with same analyzers as Internal.
-    Adds ui_score and ui_detail to each result."""
-    from .analyzers import analyze_recording
-    from .test_registry import RECORDINGS as _ALL_RECS
-    from ..core.capture import load_capture
-
-    recording_map = get_result_recording_map()
-    all_recording_names = set()
-    for recs in recording_map.values():
-        all_recording_names.update(recs)
-
-    _SLOPE_CTX = {"SVF": {"expected_slope": 12, "tolerance": 4},
-                  "Ladder": {"expected_slope": 24, "tolerance": 6},
-                  "Diode": {"expected_slope": 24, "tolerance": 6},
-                  "SallenKey": {"expected_slope": 12, "tolerance": 4}}
-    _FORMANT_CTX = {"A": {"f1_target": 730, "f2_target": 1100},
-                    "U": {"f1_target": 300, "f2_target": 870}}
-    _VOWEL_F1 = {'A': 730, 'E': 530, 'I': 270, 'O': 570, 'U': 300}
-
-    ui_scored = 0
-    for r in results:
-        test_name = r.get("name", "")
-        recordings = recording_map.get(test_name, [])
-        if not recordings and test_name in all_recording_names:
-            recordings = [test_name]
-        if not recordings:
-            r["ui_score"] = None
-            r["ui_detail"] = "no recordings mapped"
-            continue
-
-        ui_scores = []
-        ui_details = []
-        for rec_name in recordings:
-            ui_path = WAV_DIR / f"ui_{rec_name}.f32raw"
-            if not ui_path.exists():
-                continue
-            left, right, sr = load_capture(ui_path)
-            mono = ((left + right) * 0.5).astype(np.float32)
-            if len(mono) < 100:
-                continue
-
-            group = _ALL_RECS[rec_name].group if rec_name in _ALL_RECS else ""
-            ctx = {}
-            if group == "2-Slope":
-                filter_name = rec_name.replace("slope_", "")
-                ctx = _SLOPE_CTX.get(filter_name, {})
-            elif group == "11-Formant":
-                vowel = rec_name.replace("formant_", "")
-                ctx = _FORMANT_CTX.get(vowel, {})
-            elif group == "13-VowelMorph":
-                step = int(rec_name.replace("vowelmorph_", ""))
-                vowels = ['A', 'E', 'I', 'O', 'U']
-                ctx = {"expected_f1": _VOWEL_F1.get(vowels[step], 500)}
-            elif group == "9-CutoffAcc":
-                if "ref" in rec_name:
-                    ctx = {"is_reference": True}
-                else:
-                    fc_str = rec_name.replace("cutoff_", "")
-                    fc = int(fc_str) if fc_str.isdigit() else 0
-                    ctx = {"expected_hz": svf_lowpass_minus3db_hz(fc, 0.0, SAMPLE_RATE)}
-            elif group == "12-Stability":
-                rec_setup = _ALL_RECS[rec_name].setup if rec_name in _ALL_RECS else {}
-                ctx = {"silence_expected": rec_setup.get("cutoff", 9999) < 30 and rec_setup.get("reso", 1.0) < 0.1}
-            elif group == "P4-ChordStab":
-                # The open chord is the reference of the others, not judged.
-                open_path = WAV_DIR / "ui_chord_open.f32raw"
-                if rec_name == "chord_open" or not open_path.exists():
-                    continue
-                open_l, open_r, _ = load_capture(open_path)
-                ctx = {"filter_name": rec_name.replace("chord_", ""),
-                       "open": ((open_l + open_r) * 0.5).astype(np.float32)}
-            elif group == "16-Transient":
-                filter_name = rec_name.replace("transient_", "")
-                ctx = {"filter_name": filter_name}
-            elif group == "19-Stereo":
-                ctx = {"left": left, "right": right}
-            elif group == "5-BassComp":
-                ctx = {"recording_name": rec_name}
-            elif group == "P2-BassRetain":
-                ctx = {"is_reference": "base" in rec_name}
-
-            m = analyze_recording(rec_name, mono, SAMPLE_RATE, group, **ctx)
-            ui_scores.append(m["score"])
-            ui_details.append(m["detail"])
-
-        if ui_scores:
-            if len(ui_scores) == 1:
-                r["ui_score"] = ui_scores[0]
-                r["ui_detail"] = ui_details[0]
-            else:
-                avg = float(np.mean(ui_scores))
-                r["ui_score"] = round(avg)
-                r["ui_detail"] = f"avg={avg:.1f} ({len(ui_scores)} seg)"
-            ui_scored += 1
-        else:
-            r["ui_score"] = None
-            r["ui_detail"] = "no UI recordings"
-
-    print(f"  UI scoring: {ui_scored}/{len(results)} tests with UI data")
 
 
 def _load_engine_defaults() -> dict:
@@ -608,12 +513,12 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
         elif group == "17-Zipper":
             for rn in group_recs:
                 _cap(rn)
-                setup(osc=0, ftype=0, cutoff=200, reso=0.3)
+                setup(**RECORDINGS[rn].setup, extra=RECORDINGS[rn].extra_setup)
                 adapter.note_on(60, 100)
                 time.sleep(0.8)
                 zp = [None]
                 def _zrec():
-                    zp[0] = record_raw(adapter.ws_send, "zipper", 3.0)
+                    zp[0] = record_raw(adapter.ws_send, f"{name_prefix}zipper", 3.0)
                 zt = threading.Thread(target=_zrec)
                 zt.start()
                 time.sleep(0.3)
@@ -647,7 +552,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
         elif group == "20-CutMod":
             for rn in group_recs:
                 _cap(rn)
-                setup(**RECORDINGS["cutmod"].setup)
+                setup(**RECORDINGS[rn].setup, extra=RECORDINGS[rn].extra_setup)
                 adapter.set_param(50, 0)    # sine LFO
                 adapter.set_param(51, 5.0)  # 5Hz
                 adapter.set_param(52, 0.8)  # 80% depth
@@ -666,13 +571,13 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                 sweep_name = rn.replace("sweep_", "")
                 sweep_param, _, start, end = next(
                     (sp, sn, s, e) for sp, sn, s, e in sweep_configs if sn == sweep_name)
-                setup(osc=0, ftype=0, cutoff=1000, reso=0.3)
+                setup(**RECORDINGS[rn].setup, extra=RECORDINGS[rn].extra_setup)
                 if sweep_param == "filter_cutoff":
                     adapter.set_param("filter_cutoff", start)
                 adapter.note_on(60, 100)
                 time.sleep(0.8)
                 sp_path = [None]
-                def _srec(n=f"sweep_{sweep_name}"):
+                def _srec(n=f"{name_prefix}sweep_{sweep_name}"):
                     sp_path[0] = record_raw(adapter.ws_send, n, 3.0)
                 st = threading.Thread(target=_srec)
                 st.start()
@@ -719,7 +624,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                 for n in range(48, 64):
                     adapter.note_on(n, 80); time.sleep(0.01)
                 time.sleep(0.5)
-                record_and_load(adapter.ws_send, "perf_16v", 1.5)
+                record_and_load(adapter.ws_send, f"{name_prefix}perf_16v", 1.5)
                 captures.append({"name": "perf_16v", "sr": sr})
                 if len(group_recs) > 1:
                     _cap(group_recs[1])
@@ -728,13 +633,13 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                 for n in range(64, 80):
                     adapter.note_on(n, 80); time.sleep(0.01)
                 time.sleep(0.5)
-                record_and_load(adapter.ws_send, "perf_32v", 1.5)
+                record_and_load(adapter.ws_send, f"{name_prefix}perf_32v", 1.5)
                 captures.append({"name": "perf_32v", "sr": sr})
                 if len(group_recs) > 2:
                     _cap(group_recs[2])
                 # The cutoff moves WHILE it is recorded: set before, as it
                 # was, this is the second recording once more, only darker.
-                running = threading.Thread(target=record_raw, args=(adapter.ws_send, "perf_32v_auto", 1.5))
+                running = threading.Thread(target=record_raw, args=(adapter.ws_send, f"{name_prefix}perf_32v_auto", 1.5))
                 running.start()
                 time.sleep(0.2)
                 for cutoff in np.concatenate([np.geomspace(2000.0, 500.0, 30), np.geomspace(500.0, 2000.0, 30)]):
@@ -792,20 +697,33 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
 _UR22_SOURCE: dict = {"calibration": None}
 
 
+def _capture_path(name: str) -> Path:
+    """Where the recording lies on the path being judged: the engine's, or the window's (core/window_takes.py)."""
+    return WAV_DIR / f"{window_takes.file_name(name)}.f32raw"
+
+
+def _is_there(name: str) -> bool:
+    path = _capture_path(name)
+    return path.exists() and path.stat().st_size > 0
+
+
 def _load(name: str) -> tuple[np.ndarray, int]:
     """Load a recording by name, return (mono_signal, sr).
     Fail-fast: raises if recording contains all-NaN (A.3g)."""
     calibration = _UR22_SOURCE["calibration"]
     if calibration is not None:
         return _load_ur22_copy(name, calibration)
-    path = WAV_DIR / f"{name}.f32raw"
-    if not path.exists() or path.stat().st_size == 0:
+    path = _capture_path(name)
+    if not _is_there(name):
+        if window_takes.active():
+            # The analysis goes on, as for a missing UR22 copy; its test gets no score.
+            return np.zeros(100, dtype=np.float32), SAMPLE_RATE
         # No recording is no silence: 100 zeros have no clicks and no
         # instability, and a test that counts those gave them a 10
         # (audit 2026-11-25, H1).
         raise RuntimeError(f"FAIL-FAST: recording '{name}' is missing or empty ({path})")
     left, right, sr = load_capture(path)
-    mono = ((left + right) * 0.5).astype(np.float32)
+    mono = window_takes.mono(left, right)
     if np.all(np.isnan(mono)):
         raise RuntimeError(
             f"FAIL-FAST: Recording '{name}' is all-NaN. "
@@ -834,10 +752,9 @@ def _load_stereo(name: str) -> tuple[np.ndarray, np.ndarray, int] | None:
         if gains is not None:
             left, right = left / gains[0], right / gains[1]
         return np.asarray(left, dtype=np.float32), np.asarray(right, dtype=np.float32), sr
-    path = WAV_DIR / f"{name}.f32raw"
-    if not path.exists() or path.stat().st_size == 0:
+    if not _is_there(name):
         return None
-    left, right, sr = load_capture(path)
+    left, right, sr = load_capture(_capture_path(name))
     return left, right, sr
 
 
@@ -932,6 +849,24 @@ def _add_ur22_same_analysis(results: list[dict], captures: list[dict], calibrati
     return scored
 
 
+def _add_ui_same_analysis(results: list[dict], calibration: dict, test_filter: set | None = None) -> None:
+    """Each test's score through the window from the same analysis as its internal one."""
+    from .test_registry import AGGREGATES
+
+    def sides(file_name: str):
+        path = WAV_DIR / f"{file_name}.f32raw"
+        return load_capture(path)[:2] if path.exists() and path.stat().st_size else None
+
+    saved_idx = _progress_state["ana_idx"]
+    _progress_state["ana_idx"] = 0
+    try:
+        # No captures named: the analysis only counts their UR22 copies, and the window's recordings have none.
+        window_takes.judge(results, lambda test: AGGREGATES[test].recordings if test in AGGREGATES else [test], sides,
+                           lambda only: _analyze_all([], calibration, test_filter=only or test_filter))
+    finally:
+        _progress_state["ana_idx"] = saved_idx
+
+
 UR22_SAME_ANALYSIS_PREFIX = "same analysis on the UR22 copies: "
 
 
@@ -985,6 +920,157 @@ def _make_result(name: str, score: float, passed: bool, gate: str, detail: str =
     return r
 
 
+GROUP = "group"  # the score of a recording that is material for its group's test alone
+
+
+def score_recording(name: str, m: dict) -> int | str | None:
+    """The score of one recording by what its group's analysis measured of it. None if no rule applies, GROUP for one
+    that takes the score of its group's test.
+
+    A measure the rule asks for has to be there (KeyError): with a default in its place the sweeps had a 5 whatever
+    was in them, for their rule went on asking for the clicks when the analysis had turned to the bend.
+    """
+    from .test_registry import RECORDINGS
+    group = RECORDINGS[name].group if name in RECORDINGS else ""
+    # Slope: R² + slope accuracy
+    if group == "2-Slope":
+        return 9 if m["fit_r2"] > 0.95 else 8 if m["slope_ok"] else 5
+    # SelfOsc: drift + THD
+    if group == "3-SelfOsc":
+        if not m["oscillates"]: return 3
+        d, t = m["pitch_drift_cents"], m["thd_percent"]
+        return 9 if d < 5 and t < 0.5 else 8 if d < 20 and t < 2 else 5
+    # CutoffAcc
+    if group == "9-CutoffAcc":
+        if m.get("is_reference"): return GROUP  # the open reference: no measure of its own
+        return 9 if m["cutoff_ok"] and m["error_pct"] < 5 else 8 if m["cutoff_ok"] else 5
+    # CombPitch
+    if group == "10-CombPitch":
+        c = abs(m["cents_error"])
+        return 10 if c < 1 else 9 if c < 2 else 8 if c < 5 else 5
+    # Formant
+    if group == "11-Formant":
+        return 9 if m["f1_ok"] else 5
+    # Stability: binary
+    if group == "12-Stability":
+        return 9 if m["health_ok"] else 3
+    # DualRouting
+    if group == "15-DualRouting":
+        return 9 if m["mid_dominant" if name == "dual_serial" else "bandshape_correct"] else 5
+    # ResoChar
+    if group == "4-ResoChar":
+        return GROUP  # THD ordering is group-level
+    # BassComp
+    if group == "5-BassComp":
+        # The recording without resonance is what the other is compared
+        # with: it has no loss of its own. (It was scored by the rule
+        # for the loss, found none, and failed with 5 in every run.)
+        if name.endswith("_r0"): return GROUP
+        d = m["bass_diff_db"]
+        # The limits of the group (tests_catalog.yaml, 5-BassComp): 10
+        # within 1 dB, 9 within 2 dB; a pass within 3 dB, the ladder 4.
+        # (This row had asked 1 dB for a 9 and judged the same loss as
+        # its group differently: the ladder's -1.5 dB 8 here, 9 there.)
+        floor = -4 if "Ladder" in name else -3
+        return 10 if d > -1 else 9 if d > -2 else 8 if d > floor else 5
+    # Drive
+    if group == "6-Drive":
+        # The clean recording is the reference of the driven one: what
+        # can be asked of it is that it is clean. (It was scored by the
+        # ratio to itself, which it does not have: 5 in every run.)
+        if name == "drive_clean":
+            t = m["thd_percent"]
+            return 9 if t < 0.1 else 8 if t < 1.0 else 5
+        r = m["thd_ratio"]
+        return 9 if r > 3 else 8 if r > 1.5 else 5
+    # Morph
+    if group == "7-Morph":
+        return GROUP  # centroid monotonic is group-level
+    # KeyTrack: each note's cutoff against where it belongs; the open
+    # reference has no measure of its own.
+    if group == "8-KeyTrack":
+        if m.get("is_reference"): return GROUP
+        e = m["error_pct"]
+        return 10 if e < 2 else 9 if e < 5 else 8 if e < 10 else 5
+    # VowelMorph: each vowel's F1 against Peterson & Barney
+    if group == "13-VowelMorph":
+        e = m["f1_error_rel"]
+        return 10 if e <= 0.10 else 9 if e <= 0.15 else 8 if e <= 0.25 else 5
+    # CombChar
+    if group == "14-CombChar":
+        return GROUP  # flatness diff is group-level
+    # Transient
+    if group == "16-Transient":
+        # The targets of the type, as its group judges it (CREST_TARGETS):
+        # this row had asked 5 dB of every type for a 9, the K35's
+        # 4.8 dB 8 here and "good" (9) in its group.
+        c = m["crest_factor_db"]
+        return 10 if c >= m["target_world"] else 9 if c >= m["target_good"] else 8 if c >= m["target_min"] else 5
+    # Zipper
+    if group == "17-Zipper":
+        return ZipperAtomicAnalyzer().score({key: m[key] for key in ("worst_bend", "swing_db")})
+    # GainMatch
+    if group == "18-GainMatch":
+        return GROUP  # spread is group-level
+    # Stereo
+    if group == "19-Stereo":
+        return 9 if m["width"] > 0.3 else 8 if m["width"] > 0.01 else 5
+    # CutMod: its one recording is the test's whole measure
+    if group == "20-CutMod":
+        return GROUP
+    # NoiseFloor
+    # NoiseFloor and Jitter: informational groups (tests_catalog.yaml,
+    # informational_tests); their takes are the group's material. They
+    # had a score of 8 each, the floors for "not measurable" too.
+    if group in ("22-NoiseFloor", "23-Jitter"):
+        if group == "23-Jitter" and m.get("no_tone"): return 3
+        return GROUP
+    # DynRange
+    if group == "24-DynRange":
+        return GROUP  # digital informational
+    # Aliasing
+    if group == "25-Aliasing":
+        r = m["rejection_db"]
+        return 9 if r > 80 else 8 if r > 60 else 5
+    # Smoothness
+    if group == "P1-Smoothness":
+        if name == "sweep_cutoff" and m["swing_db"] < 1.0: return 0  # the cutoff never moved
+        return SmoothnessAtomicAnalyzer().score({key: m[key] for key in ("worst_bend", "rms_spread_db")})
+    # BassRetain
+    if group == "P2-BassRetain":
+        if m.get("is_reference"): return GROUP
+        d = m["bass_loss_db"]
+        return 9 if d >= -1.5 else 8 if d >= -3 else 5
+    # ResoBeauty
+    if group == "P3-ResoBeauty":
+        h = m["harsh_db"]
+        return 9 if h < -3 else 8 if h < 3 else 5
+    # ChordStab — per-topology targets (2-pole allows more low-mid than 4-pole)
+    if group == "P4-ChordStab":
+        # Each take is the material of the comparison (the open one its
+        # reference): the group judges them together.
+        return GROUP
+    # SweetSpot
+    if group == "P5-SweetSpot":
+        return 9 if m["sweet"] else 5
+    # TopoMorph
+    if group == "P6-TopoMorph":
+        return GROUP  # spread is group-level
+    # VocalQual
+    if group == "P8-VocalQual":
+        p = m["peak_count"]
+        pr = m["prominence_db"]
+        return 9 if p >= 3 and pr > 5 else 8 if p >= 2 else 5
+    # Performance
+    if group == "21-Performance":
+        return 9 if m["perf_ok"] and m["healthy"] else 8 if m["perf_ok"] else 3
+    # Dispatch: signal presence + spectral distinction
+    if group == "1-Dispatch":
+        if not m["has_signal"]: return 3
+        return 9 if m["spectrally_distinct"] else 8
+    return None  # no rule → keep existing score
+
+
 def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | None = None) -> list[dict]:
     """Analyze all recordings. Engine must be idle.
     If test_filter is set, only analyze those specific tests."""
@@ -999,26 +1085,22 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     results = []
     sr = SAMPLE_RATE
 
-    from .test_registry import AGGREGATES as _AGG_ANA
+    from .test_registry import AGGREGATES as _AGG_ANA, RECORDINGS as _REC_ANA, expand_test_filter
+
+    # The recordings this run is asked about. The filter holds names of tests or of recordings: taken as it stood, a run
+    # of `12-Stability` looked at no recording, and no fault in none of them was a 10.
+    # The same list as the capture's: a part of a name (`Stability`) was recorded and not judged.
+    needed = set(_REC_ANA) if test_filter is None else expand_test_filter(test_filter)
 
     def _need(test_id: str) -> bool:
-        """True if this group or any of its recordings should be analyzed."""
-        if test_filter is None:
-            ok = True
-        elif test_id in test_filter:
-            ok = True
-        else:
-            agg = _AGG_ANA.get(test_id)
-            ok = agg is not None and any(r in test_filter for r in agg.recordings)
+        """True if any recording of this group should be analyzed. No recording belongs to two groups."""
+        ok = any(r in needed for r in _AGG_ANA[test_id].recordings)
         if ok:
             _progress_state["ana_idx"] += 1
             idx = _progress_state["ana_idx"]
             total = _progress_state["total"]
             _plog(f"  ANA {idx}/{total} {test_id}")
         return ok
-
-    # Which atomic recordings are needed (for atomic analysis blocks)
-    needed = set(test_filter) if test_filter else set()
 
     def _done(test_id: str, extra: str = ""):
         pass  # _cap_score logs result
@@ -1035,7 +1117,8 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
             from ..core.capture import load_ur22_segment
             ur22_mono = None
             # Raw, as the converter gave it: it is checked for analog clipping.
-            ur22_seg = load_ur22_segment(name, sr)
+            # The copy is one of the direct recording, not of the window's.
+            ur22_seg = None if window_takes.active() else load_ur22_segment(name, sr)
             if ur22_seg is not None:
                 left, right, _ = ur22_seg
                 ur22_mono = ((left + right) * 0.5).astype(np.float32)
@@ -1130,7 +1213,6 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     # counts as "quality below 9" since #574 and blocked the gate with 35
     # recordings of tests at 10 (Tageskette 2026-11-26). Its test's score is
     # not copied to it: that would be a point nothing measured.
-    GROUP = "group"
 
     def _material_only(r: dict, rec_name: str) -> None:
         """A recording that is material for its group's test: no score of its own.
@@ -1146,165 +1228,14 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
                 r[path] = None
         r["detail"] = f"material of {r['material_of']} ({r.get('detail', '')})"
 
-    def _score_atomic(name: str, m: dict) -> int | str | None:
-        """Score an atomic recording based on its real metrics. Returns None if no scoring
-        rule applies, GROUP for one that takes the score of its group's test."""
-        group = _ALL_RECS[name].group if name in _ALL_RECS else ""
-        # Slope: R² + slope accuracy
-        if group == "2-Slope":
-            r2 = m.get("fit_r2", 0)
-            return 9 if r2 > 0.95 else 8 if m.get("slope_ok") else 5
-        # SelfOsc: drift + THD
-        if group == "3-SelfOsc":
-            if not m.get("oscillates"): return 3
-            d = m.get("pitch_drift_cents", 999)
-            t = m.get("thd_percent", 100)
-            return 9 if d < 5 and t < 0.5 else 8 if d < 20 and t < 2 else 5
-        # CutoffAcc
-        if group == "9-CutoffAcc":
-            if m.get("is_reference"): return GROUP  # the open reference: no measure of its own
-            return 9 if m.get("cutoff_ok") and m.get("error_pct", 99) < 5 else 8 if m.get("cutoff_ok") else 5
-        # CombPitch
-        if group == "10-CombPitch":
-            c = abs(m.get("cents_error", 999))
-            return 10 if c < 1 else 9 if c < 2 else 8 if c < 5 else 5
-        # Formant
-        if group == "11-Formant":
-            return 9 if m.get("f1_ok") else 5
-        # Stability: binary
-        if group == "12-Stability":
-            return 9 if m.get("health_ok") else 3
-        # DualRouting
-        if group == "15-DualRouting":
-            return 9 if m.get("bandshape_correct") or m.get("mid_dominant") else 5
-        # ResoChar
-        if group == "4-ResoChar":
-            return GROUP  # THD ordering is group-level
-        # BassComp
-        if group == "5-BassComp":
-            # The recording without resonance is what the other is compared
-            # with: it has no loss of its own. (It was scored by the rule
-            # for the loss, found none, and failed with 5 in every run.)
-            if "bass_diff_db" not in m: return GROUP
-            d = m["bass_diff_db"]
-            # The limits of the group (tests_catalog.yaml, 5-BassComp): 10
-            # within 1 dB, 9 within 2 dB; a pass within 3 dB, the ladder 4.
-            # (This row had asked 1 dB for a 9 and judged the same loss as
-            # its group differently: the ladder's -1.5 dB 8 here, 9 there.)
-            floor = -4 if "Ladder" in name else -3
-            return 10 if d > -1 else 9 if d > -2 else 8 if d > floor else 5
-        # Drive
-        if group == "6-Drive":
-            # The clean recording is the reference of the driven one: what
-            # can be asked of it is that it is clean. (It was scored by the
-            # ratio to itself, which it does not have: 5 in every run.)
-            if "thd_ratio" not in m:
-                t = m.get("thd_percent", 100.0)
-                return 9 if t < 0.1 else 8 if t < 1.0 else 5
-            r = m["thd_ratio"]
-            return 9 if r > 3 else 8 if r > 1.5 else 5
-        # Morph
-        if group == "7-Morph":
-            return GROUP  # centroid monotonic is group-level
-        # KeyTrack: each note's cutoff against where it belongs; the open
-        # reference has no measure of its own.
-        if group == "8-KeyTrack":
-            if m.get("is_reference") or "error_pct" not in m: return GROUP
-            e = m["error_pct"]
-            return 10 if e < 2 else 9 if e < 5 else 8 if e < 10 else 5
-        # VowelMorph: each vowel's F1 against Peterson & Barney
-        if group == "13-VowelMorph":
-            e = m.get("f1_error_rel", 9.9)
-            return 10 if e <= 0.10 else 9 if e <= 0.15 else 8 if e <= 0.25 else 5
-        # CombChar
-        if group == "14-CombChar":
-            return GROUP  # flatness diff is group-level
-        # Transient
-        if group == "16-Transient":
-            # The targets of the type, as its group judges it (CREST_TARGETS):
-            # this row had asked 5 dB of every type for a 9, the K35's
-            # 4.8 dB 8 here and "good" (9) in its group.
-            c = m.get("crest_factor_db", 0)
-            if "target_world" in m:
-                return 10 if c >= m["target_world"] else 9 if c >= m["target_good"] else 8 if c >= m["target_min"] else 5
-            return 9 if c > 5 else 8 if c > 3 else 5
-        # Zipper
-        if group == "17-Zipper":
-            c = m.get("click_count", 99)
-            return 9 if c == 0 else 8 if c <= 2 else 5
-        # GainMatch
-        if group == "18-GainMatch":
-            return GROUP  # spread is group-level
-        # Stereo
-        if group == "19-Stereo":
-            return 9 if m.get("width", 0) > 0.3 else 8 if m.get("width", 0) > 0.01 else 5
-        # CutMod: its one recording is the test's whole measure
-        if group == "20-CutMod":
-            return GROUP
-        # NoiseFloor
-        # NoiseFloor and Jitter: informational groups (tests_catalog.yaml,
-        # informational_tests); their takes are the group's material. They
-        # had a score of 8 each, the floors for "not measurable" too.
-        if group in ("22-NoiseFloor", "23-Jitter"):
-            if group == "23-Jitter" and m.get("no_tone"): return 3
-            return GROUP
-        # DynRange
-        if group == "24-DynRange":
-            return GROUP  # digital informational
-        # Aliasing
-        if group == "25-Aliasing":
-            r = m.get("rejection_db", 0)
-            return 9 if r > 80 else 8 if r > 60 else 5
-        # Smoothness
-        if group == "P1-Smoothness":
-            c = m.get("click_count", 99)
-            v = m.get("rms_spread_db", 99)
-            return 9 if c == 0 and v < 2 else 8 if c <= 1 and v < 4 else 5
-        # BassRetain
-        if group == "P2-BassRetain":
-            if m.get("is_reference"): return GROUP
-            d = m.get("bass_loss_db", -99)
-            return 9 if d >= -1.5 else 8 if d >= -3 else 5
-        # ResoBeauty
-        if group == "P3-ResoBeauty":
-            h = m.get("harsh_db", 99)
-            return 9 if h < -3 else 8 if h < 3 else 5
-        # ChordStab — per-topology targets (2-pole allows more low-mid than 4-pole)
-        if group == "P4-ChordStab":
-            # Each take is the material of the comparison (the open one its
-            # reference): the group judges them together.
-            return GROUP
-        # SweetSpot
-        if group == "P5-SweetSpot":
-            return 9 if m.get("sweet") else 5
-        # TopoMorph
-        if group == "P6-TopoMorph":
-            return GROUP  # spread is group-level
-        # VocalQual
-        if group == "P8-VocalQual":
-            p = m.get("peak_count", 0)
-            pr = m.get("prominence_db", 0)
-            return 9 if p >= 3 and pr > 5 else 8 if p >= 2 else 5
-        # Performance
-        if group == "21-Performance":
-            return 9 if m.get("perf_ok") and m.get("healthy") else 8 if m.get("perf_ok") else 3
-        # Dispatch: signal presence + spectral distinction
-        if group == "1-Dispatch":
-            if not m.get("has_signal"): return 3
-            return 9 if m.get("spectrally_distinct") else 8
-        return None  # no rule → keep existing score
-
     # ── Atomic per-recording health scores ──
     # Every recording that was captured gets its own health score FIRST.
     # Group-level analysis happens AFTER and adds aggregate scores.
     from .test_registry import RECORDINGS as _ALL_RECS, AGGREGATES as _ALL_AGGS
     _atomic_health = {}
     _atomic_metrics = {}  # Per-recording metrics collected during group analysis
-    for rec_name in (needed if needed else set(_ALL_RECS.keys())):
-        if rec_name not in _ALL_RECS:
-            continue
-        path = WAV_DIR / f"{rec_name}.f32raw"
-        if not path.exists() or path.stat().st_size == 0:
+    for rec_name in sorted(needed):
+        if not _is_there(rec_name):
             continue
         sig, s = _load(rec_name)
         has_nan = bool(np.any(np.isnan(sig)))
@@ -1627,7 +1558,9 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     # ── 12-Stability (atomic scores already computed above, just aggregate) ──
     if _need("12-Stability"):
         stab_all = [f"stab_{FILTER_NAMES[fi]}_{cv}_{rv}" for fi in range(8) for cv, rv in [(20,0),(20000,1.0)]]
-        stab_present = [n for n in stab_all if n in _atomic_health]
+        stab_asked = [n for n in stab_all if n in needed]
+        stab_present = [n for n in stab_asked if n in _atomic_health]
+        stab_missing = [n for n in stab_asked if n not in _atomic_health]
         stab_pass = sum(1 for n in stab_present if _atomic_health[n]["ok"])
         stab_total = len(stab_present)
         for n in stab_present:
@@ -1645,10 +1578,13 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         else:
             score = 3
         r = {"name": "12-Stability", "objective_score": score, "passed": fail_count == 0,
-             "gate": "hard", "detail": f"{stab_pass}/{stab_total}",
-             "stability_pass_count": stab_pass,
-             "stability_total_count": stab_total,
-             "stability_fail_count": fail_count}
+             "gate": "hard", "detail": f"{stab_pass}/{stab_total}"}
+        if stab_missing:
+            # No verdict, and red: without the counts the catalog's "no fault" is not met. (Without a score the test
+            # would leave the hard gate, which then passes.)
+            r.update(objective_score=0, passed=False, detail=f"no verdict, no recording of: {', '.join(stab_missing)}")
+        else:
+            r.update(stability_pass_count=stab_pass, stability_total_count=stab_total, stability_fail_count=fail_count)
         results.append(_simple_result(r))
 
     # ── 15-DualRouting ──
@@ -1679,8 +1615,8 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         # Parallel and split (#529): the same pair (LP 3 kHz, HP 500 Hz).
         # Beside each other the bass of the LP and the highs of the HP stay,
         # which the chain takes both; split puts the LP left, the HP right.
-        par_path = WAV_DIR / "dual_parallel.f32raw"
-        split_path = WAV_DIR / "dual_split.f32raw"
+        par_path = _capture_path("dual_parallel")
+        split_path = _capture_path("dual_split")
         split = _load_stereo("dual_split") if par_path.exists() and split_path.exists() else None
         if split is not None:
             recordings += ["dual_parallel", "dual_split"]
@@ -2140,7 +2076,8 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     if _need("24-DynRange"):
         print("  [24] DynRange...")
         dr_vals = {}
-        for name in ["SVF","Ladder"]:
+        # All four that are recorded: Diode and K35 were, and nothing read them.
+        for name in ["SVF","Ladder","Diode","K35"]:
             sig, s = _load(f"dr_{name}")
             dr = measure_dynamic_range(sig, s)
             dr_vals[name] = dr["dynamic_range_db"]
@@ -2546,7 +2483,10 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
                 r["detail"] = metrics["detail"]
             # Update score based on real metrics (not just health)
             if r.get("passed"):
-                score = _score_atomic(rec_name, metrics)
+                try:
+                    score = score_recording(rec_name, metrics)
+                except KeyError as missing:
+                    score, r["detail"] = 0, f"NO VERDICT: its rule asks for {missing}, which the analysis did not measure"
                 if score == GROUP:
                     _material_only(r, rec_name)
                 elif score is not None:
@@ -2701,13 +2641,17 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict, use_ui: bool 
         pass  # SSH issue — continue, will fail at first recording if disk full
 
     # ── Phase 1a: INT Capture + UR22 parallel ──
-    print(f"\n  ═══ PHASE 1a: CAPTURE (Internal + UR22 parallel) ═══")
-    captures = _capture_all(adapter, use_ui=False, test_filter=test_filter)
+    # The rerun through the window keeps the direct recordings of the first pass: its scores of them are not read.
+    window_only = use_ui and getattr(adapter, "window_only", False)
+    captures = []
+    if not window_only:
+        print(f"\n  ═══ PHASE 1a: CAPTURE (Internal + UR22 parallel) ═══")
+        captures = _capture_all(adapter, use_ui=False, test_filter=test_filter)
 
     # UR22 stop + SCP after INT captures (before UI captures)
     try:
         from ..core.ur22 import ur22_capture_stop, get_ur22_start_time
-        if get_ur22_start_time() is not None:
+        if get_ur22_start_time() is not None and not window_only:
             ur22_capture_stop()
             from ..core.calibrate import recalibrate_ur22
             recalibrate_ur22(calibration)
@@ -2764,7 +2708,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict, use_ui: bool 
     try:
         from ..core.path_scoring import fail_silent_copies
         from ..core.ur22 import get_ur22_start_time
-        if get_ur22_start_time() is not None:
+        if get_ur22_start_time() is not None and not window_only:
             # The atomic analyzers first (a test the second pass does not
             # give stays with them), then the same analysis as internal.
             _add_ur22_scores(results, calibration)
@@ -2778,7 +2722,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict, use_ui: bool 
 
     # ── Phase 2c: UI analysis (same analyzers on UI recordings) ──
     if ui_captures:
-        _add_ui_scores(results, calibration, test_filter=test_filter)
+        _add_ui_same_analysis(results, calibration, test_filter=test_filter)
 
     # ── Gate Summary ──
     _gate_config = {

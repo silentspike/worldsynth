@@ -15,7 +15,7 @@ import json
 import time
 import unittest
 
-from audio_ears.core.ws import notes_playing, ws_connect, ws_recv_metering, ws_send_text
+from audio_ears.core.ws import notes_playing, start_drain, ws_connect, ws_recv_metering, ws_send_text
 from ui_test import UITestClient
 
 
@@ -24,6 +24,7 @@ class KeyboardFields(unittest.TestCase):
     def setUpClass(cls):
         cls.client = UITestClient()
         cls.sock = ws_connect()
+        start_drain(cls.sock)
 
     @classmethod
     def tearDownClass(cls):
@@ -35,7 +36,11 @@ class KeyboardFields(unittest.TestCase):
 
     def playing(self):
         time.sleep(0.3)
-        return notes_playing(ws_recv_metering(self.sock))
+        listening = ws_connect()
+        try:
+            return notes_playing(ws_recv_metering(listening))
+        finally:
+            listening.close()
 
     def setUp(self):
         ws_send_text(self.sock, json.dumps({"cmd": "midi_panic"}))

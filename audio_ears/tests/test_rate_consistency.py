@@ -132,14 +132,14 @@ def test_through_the_window_a_missing_take_at_48_khz_is_not_replaced_by_the_inte
     from audio_ears.suites import oscillators
     saw = _saw(96000)
     np.column_stack([saw, saw]).astype(np.float32).tofile(tmp_path / "ui_osc_sr_96000.f32raw")
+    reference = _saw(48000)
+    np.column_stack([reference, reference]).astype(np.float32).tofile(tmp_path / "osc_sr_48000.f32raw")
     monkeypatch.setattr(oscillators, "WAV_DIR", tmp_path)
-    monkeypatch.setattr(oscillators, "_read_capture_sr", lambda name: 96000)
-    internal = {"osc_sr_48000": (_saw(48000), 48000)}
-    monkeypatch.setattr(oscillators, "_load", lambda name: internal.get(name, (np.zeros(0, np.float32), 48000)))
+    monkeypatch.setattr(oscillators, "_read_capture_sr", lambda name: 96000 if name.endswith("96000") else 48000)
     result = [{"name": "osc_sr_96000"}]
-    oscillators._add_ui_scores(result, {})
-    assert result[0]["ui_score"] <= 1, result[0]
-    assert "48 kHz is missing" in result[0]["ui_detail"], result[0]
+    oscillators._add_ui_scores(result, {}, {"osc_sr_96000"})
+    assert result[0]["ui_score"] is None and result[0]["ui_passed"] is False, result[0]
+    assert "no recording through the window of: osc_sr_48000" in result[0]["ui_detail"], result[0]
 
 
 def test_internal_the_same_saw_at_each_rate_holds_and_0_3_db_more_does_not():

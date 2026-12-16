@@ -100,14 +100,18 @@ fn drain_callback(data: ?*anyopaque) callconv(.c) c_int {
             null,
         );
     }
+    return if (run_again(self)) G_SOURCE_CONTINUE else G_SOURCE_REMOVE;
+}
+
+/// After the queue was found empty: whether the drain runs once more.
+fn run_again(self: *WebkitBridge) bool {
     // The flag goes back only after the queue is empty. A push between the
     // last pop and this store found the flag still set and scheduled no
     // drain: its event waited for the next push (#537). Look once more; if
     // something came, run again unless another push scheduled a drain.
     self.drain_scheduled.store(false, .seq_cst);
-    if (!self.queue.ready()) return G_SOURCE_REMOVE;
-    if (self.drain_scheduled.cmpxchgStrong(false, true, .seq_cst, .seq_cst) != null) return G_SOURCE_REMOVE;
-    return G_SOURCE_CONTINUE;
+    if (!self.queue.ready()) return false;
+    return self.drain_scheduled.cmpxchgStrong(false, true, .seq_cst, .seq_cst) == null;
 }
 
 // ── JS-Payload-Builder ────────────────────────────────────────────────
@@ -289,6 +293,23 @@ test "JsEventQueue: five threads push at once, nothing is torn or lost (#537)" {
     for (&threads) |*t| t.join();
     for (seen) |count| try std.testing.expectEqual(@as(u32, per_writer), count);
     try std.testing.expect(!q.ready());
+}
+
+test "the drain runs again for an event pushed after its last look at the queue, and not without one" {
+    const bridge = try std.testing.allocator.create(WebkitBridge);
+    defer std.testing.allocator.destroy(bridge);
+    bridge.* = .{ .view = undefined };
+    const ev = JsEvent{ .scene_state = .{ .layer = 1, .saved = .{ true, true, false, true }, .dominant = 0, .all_saved = false } };
+    // A drain runs and has found the queue empty. A push now finds the flag
+    // set and schedules nothing: the event is the running drain's to take.
+    bridge.drain_scheduled.store(true, .seq_cst);
+    bridge.push(ev);
+    try std.testing.expect(run_again(bridge));
+    try std.testing.expect(bridge.drain_scheduled.load(.seq_cst));
+    try std.testing.expect(bridge.queue.pop() != null);
+    // Nothing more came: it ends, and the next push schedules anew.
+    try std.testing.expect(!run_again(bridge));
+    try std.testing.expect(!bridge.drain_scheduled.load(.seq_cst));
 }
 
 test "build_js: scene_state JSON format" {
