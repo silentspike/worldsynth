@@ -919,7 +919,7 @@ fn cmdAnalyse(allocator: std.mem.Allocator, args: []const []const u8) !void {
         if (o.key) |k| score = try score.from(k);
         var take = try render_mod.render(allocator, doc, score);
         defer take.deinit(allocator);
-        var c = character.measure(allocator, take.left, take.right, take.rate, take.release_frame) catch |err| {
+        var c = take.character(allocator) catch |err| {
             try out.print("{s}: {s} (no character)\n", .{ path, @errorName(err) });
             try writeCharacterItem(jw, &json_items, path, null, @errorName(err));
             failed += 1;

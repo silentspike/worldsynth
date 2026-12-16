@@ -13,8 +13,8 @@ A preset passes when
 | check     | `worldsynth-presets check --factory` fails it (every parameter, meta,   |
 |           | loudness, true peak, DC, silence of its take)                           |
 | sound     | a test of the ears suite `presets` (audio_ears/suites/presets.py)       |
-|           | scores below 9, or fewer than SOUND_MIN_TESTS judged it; `--clap` adds  |
-|           | the tests in the plugin. Each failed test is reported with its detail,  |
+|           | scores below 9, or one of SOUND_TESTS gave no result; `--clap` adds the |
+|           | tests in the plugin. Each failed test is reported with its detail,      |
 |           | each that does not fit the sound (the pitch of a drum) with its reason  |
 | range     | an axis of its character (brightness, warmth, richness, attack, decay,   |
 |           | movement and the rate of a periodic modulation, measured on one held    |
@@ -42,7 +42,8 @@ A preset passes when
 | duplicate | another preset of the bank sounds the same: characters within           |
 |           | DUPLICATE_AXIS on every axis (width and modulation rate included),      |
 |           | confirmed by `compare --with` (same samples or same sound); the later   |
-|           | one in name order fails                                                 |
+|           | one in name order fails. So does one that could not be compared: an     |
+|           | axis was not measured, or `compare` gave no verdict                     |
 | name      | another preset of the bank has the same name (case and spacing aside):  |
 |           | the browser could not tell them apart; the later one fails              |
 | identical | presets of different engine families measure exactly alike (to four     |
@@ -55,6 +56,8 @@ presets a family, or several together, and the whole bank are to have) the
 bank fails as a whole (`coverage`) when it has fewer; `--partial` reports the
 shortfall without failing on it, for a bank still being made. Without the
 file the coverage is not judged.
+
+What was not measured is never a pass: the gate that asks for it fails, and says what is missing.
 
 The recordings were cut to the 2.5 s a preset is held for and measured by the
 same `character.zig` (`analyse` on a WAV). Exit 1 when a preset or the coverage
@@ -76,6 +79,9 @@ HERE = Path(__file__).resolve().parent
 AXES = ["brightness", "warmth", "movement", "richness", "attack"]
 # Two presets alike on all of these are compared sample by sample.
 NEAR_AXES = AXES + ["width", "mod_rate"]
+# What two presets are compared by (near, fingerprint). The rate in Hz is there because the tool writes it as null where it
+# could not be measured; a sound that does not modulate has 0.
+COMPARED = NEAR_AXES + ["centroid_hz", "attack_ms", "flatness", "mod_rate_hz"]
 # Struck and over: measured over the whole note, not its held part.
 WHOLE_NOTE = {"pluck", "percussion", "bell"}
 # Moves slowly: the movement is also measured on one note of five seconds (the
@@ -85,8 +91,10 @@ SLOW = {"pad", "strings", "ambient", "texture"}
 LOW_KEY = {"bass": 36}
 # Of fewer recordings a single one would decide whether a tenth is not held.
 HELD_MIN_N = 20
-# Five tests of the ears suite ask of every sound (1-Note to 5-DiesAway): fewer results, and nobody judged it.
-SOUND_MIN_TESTS = 5
+# The tests of the ears suite every sound has a result of. The last may say that the sound has no key; the others judge.
+SOUND_TESTS = ("1-Note", "2-Chord", "3-Again", "4-FullChord", "5-DiesAway", "8-InTune")
+SOUND_TESTS_PLUGIN = ("6-Plugin", "7-OwnOutput")  # with --clap
+NO_QUESTION = {"8-InTune"}
 DUPLICATE_AXIS = 0.02
 
 
@@ -101,6 +109,15 @@ def analyse(tool: str, paths: list[Path], phrase: str | None = None, key: int | 
         return json.loads(out.read_text())["items"]
 
 
+class NotCompared(Exception):
+    """Nobody knows whether two presets sound the same: the tool gave no verdict."""
+
+
+def unmeasured(character: dict, axes: list[str]) -> list[str]:
+    """Which of the axes have no number."""
+    return [a for a in axes if character.get(a) is None or math.isnan(character[a])]
+
+
 def all_held(movement: dict) -> bool:
     """Whether the recordings of a category are held, as good as all: not being
     held lies under their 10th percentile, where every other range ends."""
@@ -111,22 +128,26 @@ def all_held(movement: dict) -> bool:
 
 def range_verdict(character: dict, ranges: dict | None) -> tuple[bool | None, list[str]]:
     """(pass, the axes outside) against the ranges of a category; None when it has none.
-    The tool writes every axis, null where a sound has none: one that is not there was not measured, and that is no pass."""
+    An axis without a number was not measured, and that is no pass. Two of them say something by null: a sound that is held
+    for under half a second, and one without a fundamental. A sound that does not modulate has a rate of 0, not null."""
     axes = (ranges or {}).get("axes", {})
     if not axes:
         return None, []
     outside = []
     for axis, t in axes.items():
-        v = character.get(axis)
-        if axis == "mod_rate" and "mod_rate_hz" in character and not (character["mod_rate_hz"] or 0) > 0:
-            continue  # it does not modulate
-        if v is None:
-            if axis == "fundamental" and axis in character:
-                outside.append("no fundamental measured: silent on its low key")
-            elif axis != "movement_hold" or axis not in character:
-                outside.append(f"{axis} was not measured")
-            elif all_held(t):
+        v = character.get(axis, math.nan)
+        if axis == "mod_rate":
+            if unmeasured(character, ["mod_rate_hz"]):
+                v = math.nan
+            elif not character["mod_rate_hz"] > 0:
+                continue  # it does not modulate
+        if v is None and axis == "fundamental":
+            outside.append("no fundamental measured: silent on its low key")
+        elif v is None and axis == "movement_hold":
+            if all_held(t):
                 outside.append(f"held for under half a second, as {t.get('without', 0)} of {t['n'] + t.get('without', 0)} recordings are")
+        elif v is None or math.isnan(v):
+            outside.append(f"{axis} was not measured")
         elif not t["lo"] <= v <= t["hi"]:
             outside.append(f"{axis} {v:.2f} outside {t['lo']:.2f} to {t['hi']:.2f}")
     return not outside, outside
@@ -152,17 +173,21 @@ def mono_verdict(character: dict) -> list[str]:
 
 
 def fingerprint(it: dict) -> tuple:
-    return tuple(round(float(it.get(k) or 0), 4) for k in AXES + ["centroid_hz", "attack_ms", "flatness", "width", "mod_rate"])
+    return tuple(round(float(it[k]), 4) for k in AXES + ["centroid_hz", "attack_ms", "flatness", "width", "mod_rate"])
 
 
 def near(a: dict, b: dict) -> bool:
-    return all(abs((a.get(k) or 0) - (b.get(k) or 0)) <= DUPLICATE_AXIS for k in NEAR_AXES)
+    return all(abs(a[k] - b[k]) <= DUPLICATE_AXIS for k in NEAR_AXES)
 
 
 def same_sound(tool: str, a: str, b: str) -> bool:
+    """Whether the tool finds that the two sound alike. `different` ends with an exit code of 1, as a run that broke off
+    does: only the word is a verdict."""
     r = subprocess.run([tool, "compare", a, "--with", b], capture_output=True, text=True)
     first = (r.stdout.split() or [""])[0]
-    return first in ("same_samples", "same_sound")
+    if first not in ("same_samples", "same_sound", "different"):
+        raise NotCompared(f"compare gave no verdict (exit {r.returncode}): {r.stderr.strip()[:200]}")
+    return first != "different"
 
 
 def coverage(families: dict[str, int], quotas: dict | None) -> list[dict]:
@@ -179,15 +204,22 @@ def coverage(families: dict[str, int], quotas: dict | None) -> list[dict]:
 
 def with_slow_movement(items: dict[str, dict], categories: dict[str, str], measure) -> None:
     """The movement of the slow categories from the held note or from five
-    seconds of it, whichever is larger (`movement_held` keeps the former)."""
+    seconds of it, whichever is larger (`movement_held` keeps the former).
+    Without a number from the five seconds there is none at all: the short
+    note alone does not tell whether a slow sound moves."""
     slow = [p for p in items if categories.get(p) in SLOW]
     if not slow:
         return
-    for it in measure([Path(p) for p in slow]):
-        mine, long = items[str(Path(it["path"]))], it.get("movement_hold")
-        mine["movement_held"] = mine.get("movement_hold")
-        if long is not None:
-            mine["movement_hold"] = max(long, mine["movement_held"] or 0.0)
+    longer = {str(Path(it["path"])): it for it in measure([Path(p) for p in slow])}
+    for p in slow:
+        short, long = (it.get("movement_hold", math.nan) for it in (items[p], longer.get(p, {})))
+        items[p]["movement_held"] = items[p].get("movement_hold")
+        if short is None and long is None:
+            continue  # held for under half a second, however long the key is down
+        if long is None or math.isnan(long) or math.isnan(short or 0.0):
+            items[p].pop("movement_hold", None)
+        else:
+            items[p]["movement_hold"] = max(long, short or 0.0)
 
 
 def with_fundamental(items: dict[str, dict], categories: dict[str, str], measure) -> None:
@@ -224,8 +256,9 @@ def gate(tool: str, bank: Path, ranges: dict, compare=same_sound, check_fn=None,
         snd = sounded.get(str(f), {})
         gates["sound"] = {"pass": bool(snd.get("passed")), "findings": snd.get("findings", [])}
         gates["sound"] |= {k: snd[k] for k in ("scores", "not_applicable", "not_measured") if snd.get(k)}
-        if it is None or any(it.get(a) is None for a in AXES):
-            gates["range"] = gates["mono"] = {"pass": False, "note": "no character measured"}
+        if it is None or unmeasured(it, AXES):
+            why = f": {it['error']}" if it and it.get("error") else ""
+            gates["range"] = gates["mono"] = {"pass": False, "note": f"no character measured{why}"}
         else:
             mine = ranges.get(meta.get("category"))
             ok, outside = range_verdict(it, mine)
@@ -249,12 +282,21 @@ def gate(tool: str, bank: Path, ranges: dict, compare=same_sound, check_fn=None,
             named[key] = path
             p["gates"]["name"] = {"pass": True}
     # Duplicates within a category, and identical takes across families.
-    keys = [k for k in presets if k in chars and all(chars[k].get(a) is not None for a in AXES)]
+    lacks = {k: unmeasured(chars.get(k, {}), COMPARED) for k in presets}
+    for k, axes in lacks.items():
+        if axes:
+            presets[k]["gates"]["duplicate"] = {"pass": False, "of": [], "unknown": [f"not compared: {', '.join(axes)} not measured"]}
+    keys = [k for k in presets if not lacks[k]]
     for i, a in enumerate(keys):
         for b in keys[i + 1:]:
             pa, pb = presets[a], presets[b]
-            if pa["category"] == pb["category"] and near(chars[a], chars[b]) and compare(tool, a, b):
-                pb["gates"].setdefault("duplicate", {"pass": False, "of": []})["of"].append(a)
+            if pa["category"] == pb["category"] and near(chars[a], chars[b]):
+                try:
+                    found = ("of", a) if compare(tool, a, b) else None
+                except NotCompared as why:
+                    found = ("unknown", f"{a}: {why}")
+                if found:
+                    pb["gates"].setdefault("duplicate", {"pass": False, "of": [], "unknown": []})[found[0]].append(found[1])
             if pa["family"] != pb["family"] and fingerprint(chars[a]) == fingerprint(chars[b]):
                 for x, y in ((a, b), (b, a)):
                     presets[x]["gates"].setdefault("identical", {"pass": False, "with": []})["with"].append(y)
@@ -269,7 +311,7 @@ def gate(tool: str, bank: Path, ranges: dict, compare=same_sound, check_fn=None,
         for g in p["failed"]:
             by_gate[g] = by_gate.get(g, 0) + 1
     passed = sum(1 for p in presets.values() if p["pass"])
-    summary = {"presets": len(presets), "passed": passed, "failed": len(presets) - passed, "failures_by_gate": by_gate,
+    summary = {"presets": len(presets), "passed": passed, "failed": len(presets) - passed, "failures_by_gate": by_gate, "plugin_judged": bool(clap),
                "not_applicable": dict(Counter(t for p in presets.values() for g in ("range", "sound") for t in p["gates"][g].get("not_applicable", {}))),
                "not_measured": dict(Counter(t for p in presets.values() for t in p["gates"]["sound"].get("not_measured", {}))),
                "coverage_short": [r for r in cov if not r["pass"]],
@@ -282,12 +324,14 @@ def gate(tool: str, bank: Path, ranges: dict, compare=same_sound, check_fn=None,
 
 
 def preset_lines(report: dict) -> list[str]:
-    """A line for each preset that fails, for each whose sound no range was there to judge, and for each test that
-    left a question about the sound open."""
+    """A line for each preset that fails, with what was outside, cancelled or not measured, for each whose sound no range
+    was there to judge, and for each test that left a question about the sound open."""
     lines = []
     for path, p in report["presets"].items():
         if not p["pass"]:
-            lines.append(f"FAIL  {path}  {' '.join(p['failed'])}")
+            said = [p["gates"][g].get(k) or [p["gates"][g].get("note")] for g, k in (("range", "outside"), ("mono", "lost"), ("duplicate", "unknown")) if g in p["failed"]]
+            why = list(dict.fromkeys(w for some in said for w in some if w))
+            lines.append(f"FAIL  {path}  {' '.join(p['failed'])}{': ' if why else ''}{'; '.join(why)}")
         if p["gates"]["range"]["pass"] is None:
             word = "NOT SHOWN" if "outside" in p["gates"]["range"] else "NO RANGE"
             lines.append(f"{word}  {path}  {'' if word == 'NOT SHOWN' else 'not judged: '}{p['gates']['range']['note']}")
@@ -304,13 +348,14 @@ def run_check(tool: str, files: list[Path]) -> dict[str, dict]:
         return {str(Path(p["path"])): p for p in json.loads(out.read_text())["presets"]}
 
 
-def sound_of(results: list[dict], files: list[Path], bank: Path) -> dict[str, dict]:
+def sound_of(results: list[dict], files: list[Path], bank: Path, plugin: bool = False) -> dict[str, dict]:
     """The ears suite's results (`<preset>:<test>`, the preset relative to
     `bank`) as each file's verdict: passed when it has tests and every one
     passed; the failed ones as findings; the score of every test. A test that
     has no question to ask of the sound is neither, as in the suite, and named
     with its reason: the suite allows it by the sound's category, never by the
-    measurement alone. Fewer than SOUND_MIN_TESTS that judged it: not judged.
+    measurement alone. One of SOUND_TESTS (with `plugin` SOUND_TESTS_PLUGIN
+    too) without a result: not judged.
     What a test could not measure of the sound is named and changes no verdict."""
     by_ref: dict[str, list[dict]] = {}
     for r in results:
@@ -322,9 +367,10 @@ def sound_of(results: list[dict], files: list[Path], bank: Path) -> dict[str, di
         mine = [r for r in own if "not_run" not in r]
         findings = [{"code": r["name"].rsplit(":", 1)[-1], "score": r["objective_score"], "detail": r.get("detail", "")}
                     for r in mine if not r["passed"]]
-        if len(mine) < SOUND_MIN_TESTS:
-            findings.append({"code": "not judged", "score": 0.0,
-                             "detail": f"{len(mine)} tests of the ears suite judged it, at least {SOUND_MIN_TESTS} have to"})
+        answered = {r["name"].rsplit(":", 1)[-1] for r in own if "not_run" not in r or r["name"].rsplit(":", 1)[-1] in NO_QUESTION}
+        lacking = [t for t in SOUND_TESTS + (SOUND_TESTS_PLUGIN if plugin else ()) if t not in answered]
+        if lacking:
+            findings.append({"code": "not judged", "score": 0.0, "detail": f"no result of {', '.join(lacking)}"})
         out[str(f)] = {"path": str(f), "passed": not findings, "findings": findings,
                        "scores": {r["name"].rsplit(":", 1)[-1]: r["objective_score"] for r in mine},
                        "not_applicable": {r["name"].rsplit(":", 1)[-1]: r["not_run"] for r in own if "not_run" in r},
@@ -346,7 +392,7 @@ def run_sound(tool: str, files: list[Path], bank: Path, clap: str | None = None)
         if not out.exists():
             said = (run.stderr.strip() or run.stdout.strip())[-400:]
             raise SystemExit(f"bank_gate: the ears suite wrote no report (exit {run.returncode}): {said}")
-        return sound_of(json.loads(out.read_text()), files, bank)
+        return sound_of(json.loads(out.read_text()), files, bank, plugin=bool(clap))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -381,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
           f"no range for {', '.join(s['without_range']) or 'none'}; category not shown: {s['role_not_shown'] or 'none'}; "
           f"not applicable: {', '.join(f'{what} {n}' for what, n in s['not_applicable'].items())}; "
           f"not measured: {', '.join(f'{what} {n}' for what, n in s['not_measured'].items()) or 'none'}; "
+          f"plugin: {'judged' if s['plugin_judged'] else 'not judged (no --clap)'}; "
           f"report {args.report}")
     short = bool(s["coverage_short"]) and not args.partial
     return 1 if s["failed"] or short else 0

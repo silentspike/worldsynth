@@ -152,12 +152,18 @@ a genetic preset plays its genome from the first sample.
 A factory preset is let through by measurement, not by ear. `bank_gate.py
 gate` passes a preset when `check --factory` passes it, every test of the ears
 suite `presets` gives it at least 9 (offline on the same file; with `--clap
-worldsynth.clap` the tests in the plugin too; a drum or an effect without a
-pitch is not asked for one, and one that fewer than five tests judged fails),
+worldsynth.clap` the tests in the plugin too, and without it the closing line
+says that the plugin was not judged; a drum or an effect without a pitch is not
+asked for one, and a preset fails when any other test gave no result),
 its character lies within the range of its category, nothing cancels when left
 and right are added, no other preset of the bank sounds the same, and no
 preset of another family measures exactly alike (the fingerprint of an engine
 that plays nothing of its own).
+
+What was not measured is never a pass. An axis without a number, a slow sound
+without its five seconds, a comparison of two presets that broke off, or a take
+in which the engine found samples that were no number: each fails the preset,
+and the line of the preset says which it was.
 
 The range of a category (`presets/category_ranges.json`) is measured, not
 chosen, and never on sounds of this synthesizer, which would only agree with
