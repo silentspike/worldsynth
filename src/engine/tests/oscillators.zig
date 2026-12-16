@@ -1799,6 +1799,56 @@ test "unison: on one oscillator alone, and in blocks of any length, the block gi
     }
 }
 
+test "unison: every wave, low and high, held, with the detune on its way and the count turned under the note, is in the block what it is in the loop" {
+    const ID = param.ParamID;
+    const What = enum { held, detune, count };
+    var good = true;
+    for ([_]oscillator.WaveType{ .saw, .square, .triangle, .supersaw }) |wave| for ([_]u8{ 24, 60, 96, 120 }) |key| for ([_]What{ .held, .detune, .count }) |what| {
+        var engines: [2]*Engine = undefined;
+        engines[0] = try create_test_engine();
+        defer destroy_test_engine(engines[0]);
+        engines[1] = try create_test_engine();
+        defer destroy_test_engine(engines[1]);
+        engines[1].test_unison_way = .loop;
+        for (engines) |e| {
+            e.param_state.set_param(.drift_amount, 0.0);
+            e.param_state.set_param(.filter_bypass, 1.0);
+            e.param_state.set_param(.env_sustain, 1.0);
+            for ([_]ID{ .osc1_engine, .osc2_engine, .osc3_engine }) |id| e.param_state.set_param(id, @floatFromInt(@intFromEnum(wave)));
+            for ([_]ID{ .osc1_level, .osc2_level, .osc3_level }) |id| e.param_state.set_param(id, 0.3);
+            for ([_]ID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count }) |id| e.param_state.set_param(id, 16.0);
+            for ([_]ID{ .osc1_uni_detune, .osc2_uni_detune, .osc3_uni_detune }) |id| e.param_state.set_param(id, 20.0);
+            e.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+        }
+        var power: f64 = 0.0;
+        var apart: f64 = 0.0;
+        for (0..200) |b| {
+            for (engines) |e| switch (what) {
+                .held => {},
+                // Three semitones a second, there and back.
+                .detune => for ([_]ID{ .osc1_uni_detune, .osc2_uni_detune, .osc3_uni_detune }) |id| e.param_state.set_param(id, 20.0 + @as(f64, @floatFromInt(@min(b, 200 - b))) * 300.0 * BLOCK_SIZE / 44_100.0),
+                .count => if (b % 25 == 24) for ([_]ID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count }) |id| e.param_state.set_param(id, ([_]f64{ 7.0, 16.0, 2.0, 1.0, 12.0, 5.0, 16.0, 9.0 })[b / 25]),
+            };
+            var l: [2][BLOCK_SIZE]f32 = undefined;
+            var r: [2][BLOCK_SIZE]f32 = undefined;
+            for (engines, 0..) |e, k| e.process(&l[k], &r[k], BLOCK_SIZE);
+            for ([_]*const [2][BLOCK_SIZE]f32{ &l, &r }) |side| for (side[0], side[1]) |a, o| {
+                power += @as(f64, o) * o;
+                apart += @as(f64, a - o) * (a - o);
+            };
+            // The loop rounds the phase at every sample: a block's part is looked at, not their sum.
+            _ = take_phases(engines[0], engines[1]);
+        }
+        const db = 10.0 * std.math.log10(@max(apart, 1e-30) / power);
+        // The loop holds a detune for a block and then jumps, the block goes
+        // in a line: the two are apart by that. Held they are by rounding.
+        const held = db < @as(f64, if (what == .detune) -40.0 else -80.0) and power > 1.0 and engines[0].test_unison_runs >= @as(usize, if (what == .count) 150 else 200) and engines[1].test_unison_runs == 0;
+        std.debug.print("\n  unison null: {s}, key {d}, {s}: {d:.1} dB{s}\n", .{ @tagName(wave), key, @tagName(what), db, if (held) "" else " FAILED" });
+        good = good and held;
+    };
+    try std.testing.expect(good);
+}
+
 test "unison: a level, a detune and a wheel that move go in a line, no step from block to block" {
     const ID = param.ParamID;
     // Triangles have no edge, only corners: a step stands out of the second
