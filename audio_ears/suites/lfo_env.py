@@ -19,6 +19,7 @@ import numpy as np
 from ..core.capture import record_and_load, SAMPLE_RATE
 from ..core.loop_verdicts import judge_copies
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 from ..analyzers.objective import swept_without_step, step_score
 
 SINE = 0
@@ -348,7 +349,7 @@ def judge_adsr(takes) -> dict:
         part = time_score(found, wanted) if np.isfinite(found) else 0
         scores.append(part)
         parts.append(f"{control} {found:.4g}{unit} (set {wanted:g}{unit}) {part}")
-    return {"name": "1-ADSR", "objective_score": min(scores), "passed": min(scores) >= 8,
+    return {"name": "1-ADSR", "objective_score": min(scores), "passed": min(scores) >= TARGET,
             "detail": f"attack {ADSR['attack']} s, decay {ADSR['decay']} s, sustain {ADSR['sustain']}, release {ADSR['release']} s: "
                       f"off the envelope they describe by {100 * shape['off']:.1f} % of the peak at most "
                       f"(held for {shape['held_s']:.3f} s, begun {shape['began_s']:.2f} s into the recording); " + "; ".join(parts)}
@@ -449,7 +450,7 @@ def judge_smooth(takes, name: str, what: str, copy: bool = False, moves_db: floa
     level = envelope_of(sig, sr)[int(0.1 * sr): -int(0.1 * sr)]
     swing_db = float(20.0 * np.log10(max(level.max(), 1e-9) / max(level.min(), 1e-9)))
     score = step_score(worst) if swing_db >= moves_db else 0
-    return {"name": name, "objective_score": score, "passed": score >= 8,
+    return {"name": name, "objective_score": score, "passed": score >= TARGET,
             "detail": f"{what}: level swings by {swing_db:.1f} dB, {read}"}
 
 
@@ -533,7 +534,7 @@ def judge_rapid(takes, copy: bool = False) -> dict:
     # next. A note cut off or begun in mid-wave jumps by up to all of it.
     ten, nine, eight = (SINE_ALONE + (limit - SINE_ALONE) * COPY_OF_A_JUMP if copy else limit for limit in (0.08, 0.12, 0.2))
     score = 0 if not sounded else 10 if jump <= ten else 9 if jump <= nine else 8 if jump <= eight else 4
-    return {"name": "4-RapidRetrig", "objective_score": score, "passed": score >= 9,
+    return {"name": "4-RapidRetrig", "objective_score": score, "passed": score >= TARGET,
             "detail": f"ten notes of 30 ms with 1 ms attack and release: largest step between two samples "
                       f"beside the set fade {100 * jump:.1f} % of the peak (a sine of this pitch alone: 3.4 %; 9 up to {100 * nine:.1f} %)"}
 
