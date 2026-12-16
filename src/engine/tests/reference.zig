@@ -584,11 +584,15 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // 112 dB under the one before it differs from it.
     // And for the live source, which the run plays: it keeps the quiet samples
     // of a sound too.
-    // And for the spectral oscillator: away from its source's key a partial
+    // And for the spectral oscillator: its frames are read where they begin,
+    // with the live input off it plays the built-in material, and its blur is
+    // as loud as the sound without it. That material, which the granular one
+    // plays as well, is a C4 now and was a chord on A2.
+    // And away from its source's key a partial
     // goes by its frequency, not by the number of the bin it stands in, and is
     // as loud between two bins as on one. (What its blur lets run free lies on
     // the middle of a bin and is made no louder.)
-    0x3d1302121ada1522,
+    0x601737a16f36ca64,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.

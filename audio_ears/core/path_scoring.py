@@ -49,6 +49,18 @@ def _silence_limit_db(calibration: dict) -> float:
     if not isinstance(floor, (int, float)) or floor < -120.0 or floor > -40.0:
         return UR22_SILENCE_FALLBACK_DB
     return min(float(floor) + UR22_SILENCE_MARGIN_DB, UR22_SILENCE_FALLBACK_DB)
+
+
+def loop_least_db(calibration: dict) -> float:
+    """What a loop at rest is never under: the other side of _silence_limit_db, as far below the calibrated floor.
+
+    Quieter than that nothing was recorded, a gap in the capture reads -200 dBFS. Without a floor to go by,
+    what no calibration takes for one.
+    """
+    floor = calibration.get("ur22_noise_floor_db")
+    if not isinstance(floor, (int, float)) or floor < -120.0 or floor > -40.0:
+        return -120.0
+    return float(floor) - UR22_SILENCE_MARGIN_DB
 # The UR22 stream lost at least this much while a capture ran: the analog
 # copy of that capture is damaged by the rig (USB/IP stall), not by the engine.
 UR22_STREAM_LOSS_MS = 2.0
