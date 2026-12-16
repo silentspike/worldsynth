@@ -605,6 +605,132 @@ test "filter: a change of type fades, the switch stands out no more than the typ
     try std.testing.expect(switched_worst <= 1.5 * held_worst);
 }
 
+/// The sound of render_arrangements.
+const Held = struct { name: []const u8, oscillators: usize, unison: bool = false, place: f64 = 0.0 };
+
+/// A held chord of sines through both filters while filter 2 goes from one
+/// `[type, routing, bypass]` to the next, all pairs of them one after the
+/// other, `every` blocks each (or held at `held`): left and right.
+fn render_arrangements(sound: Held, ways: []const [3]f64, every: usize, held: ?usize, left: []f32, right: []f32) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const ps = &eng.param_state;
+    ps.set_param(.osc1_engine, 0.0);
+    if (sound.oscillators > 1) {
+        ps.set_param(.osc2_engine, 0.0);
+        ps.set_param(.osc2_level, 0.5);
+        ps.set_param(.osc2_octave, 1.0);
+    }
+    if (sound.unison) {
+        ps.set_param(.osc1_uni_count, 3.0);
+        ps.set_param(.osc1_uni_spread, 1.0);
+    }
+    if (sound.place != 0.0) {
+        // The velocity onto the place.
+        for ([_]f64{ 4.0, 4.0, sound.place }, param.MOD_MATRIX_BASE..) |value, id| ps.set_param(@enumFromInt(id), value);
+    }
+    ps.set_param(.filter_cutoff, 1500.0);
+    ps.set_param(.filter_resonance, 0.4);
+    ps.set_param(.filter2_cutoff, 500.0);
+    ps.set_param(.filter2_resonance, 0.4);
+    const set = struct {
+        fn set(state: anytype, way: [3]f64) void {
+            state.set_param(.filter2_type, way[0]);
+            state.set_param(.filter_routing, way[1]);
+            state.set_param(.filter_bypass, way[2]);
+        }
+    }.set;
+    set(ps, ways[held orelse 0]);
+    for ([_]u8{ 48, 55, 60, 64, 67 }) |n| eng.handle_midi_event(&[_]u8{ 0x90, n, 90 });
+    for (0..40) |_| eng.process(left[0..BLOCK_SIZE], right[0..BLOCK_SIZE], BLOCK_SIZE); // past the attack
+    // 0 1 0 2 0 3 .. 1 2 1 3 ..: every pair, there and back.
+    var at: usize = 0;
+    for (0..ways.len) |from| for (from + 1..ways.len) |to| for ([_]usize{ from, to }) |way| {
+        if (held == null) set(ps, ways[way]);
+        for (0..every) |_| {
+            eng.process(left[at..][0..BLOCK_SIZE], right[at..][0..BLOCK_SIZE], BLOCK_SIZE);
+            at += BLOCK_SIZE;
+        }
+    };
+    try std.testing.expectEqual(left.len, at);
+}
+
+test "filter 2: switched on, off, to another type or place under a held chord, it stands out no more than the places do" {
+    // It changed at the edge of a block, and what came in took a state from
+    // whenever it last ran. Now the two fade, as the types of filter 1 do,
+    // and the same two measures hold them: the fourth difference of the
+    // sound at most half more than that of the roughest place held, and no
+    // burst above 6 kHz.
+    const alloc = std.testing.allocator;
+    const ways = [_][3]f64{ .{ 0.0, 0.0, 0.0 }, .{ 1.0, 0.0, 0.0 }, .{ 2.0, 0.0, 0.0 }, .{ 2.0, 1.0, 0.0 }, .{ 2.0, 2.0, 0.0 }, .{ 3.0, 2.0, 0.0 }, .{ 2.0, 2.0, 1.0 } };
+    const every = 24;
+    const frames = ways.len * (ways.len - 1) * every * BLOCK_SIZE;
+    const left = try alloc.alloc(f32, frames);
+    defer alloc.free(left);
+    const right = try alloc.alloc(f32, frames);
+    defer alloc.free(right);
+    for ([_]Held{
+        .{ .name = "one oscillator", .oscillators = 1 },
+        .{ .name = "two oscillators", .oscillators = 2 },
+        .{ .name = "two oscillators off the center", .oscillators = 2, .place = 0.6 },
+        .{ .name = "a unison of three", .oscillators = 1, .unison = true },
+    }) |sound| {
+        var roughest: f32 = 0.0;
+        for (0..ways.len) |way| {
+            try render_arrangements(sound, &ways, every, way, left, right);
+            const rough = @max(largest_fourth_difference(left), largest_fourth_difference(right));
+            try std.testing.expect(rough > 0.0);
+            roughest = @max(roughest, rough);
+        }
+        try render_arrangements(sound, &ways, every, null, left, right);
+        const switched = [2]f32{ largest_fourth_difference(left), largest_fourth_difference(right) };
+        var bursts = [2]usize{ 0, 0 };
+        var at: [64]usize = undefined;
+        var under: [64]f64 = undefined;
+        for ([_][]const f32{ left, right }, &bursts) |side, *count| count.* = try hf_bursts_of(side, 48_000.0, 60.0, &at, &under);
+        std.debug.print("\n  filter 2, {s}, {d} changes: fourth difference {d:.6} left, {d:.6} right, the places held {d:.6}; bursts above 6 kHz {d} left, {d} right\n", .{ sound.name, ways.len * (ways.len - 1), switched[0], switched[1], roughest, bursts[0], bursts[1] });
+        try std.testing.expect(@max(switched[0], switched[1]) <= 1.5 * roughest);
+        try std.testing.expectEqual([2]usize{ 0, 0 }, bursts);
+    }
+}
+
+test "filter 2: switched on while nothing sounds, the note after it begins where its controls stand" {
+    // Its cutoff was turned while it was off, and nothing followed it there:
+    // the first note swept from the old value to the new. (With a reverb in
+    // the chain, which never rests: an engine at rest puts every value in its
+    // place.)
+    var sound: [2][16 * BLOCK_SIZE]f32 = undefined;
+    for (&sound, [_]bool{ false, true }) |*out, turned| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const ps = &eng.param_state;
+        ps.set_param(.osc1_engine, 1.0);
+        ps.set_param(.filter_cutoff, 20_000.0);
+        ps.set_param(.fx_reverb_mix, 0.2);
+        ps.set_param(.filter2_resonance, 0.5);
+        ps.set_param(.filter2_cutoff, if (turned) 200.0 else 4000.0);
+        ps.set_param(.filter2_type, if (turned) 0.0 else 1.0);
+        var left: [BLOCK_SIZE]f32 = undefined;
+        var right: [BLOCK_SIZE]f32 = undefined;
+        for (0..40) |b| {
+            if (b == 20) ps.set_param(.filter2_cutoff, 4000.0);
+            if (b == 30) ps.set_param(.filter2_type, 1.0);
+            eng.process(&left, &right, BLOCK_SIZE);
+        }
+        eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+        for (0..16) |b| eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &right, BLOCK_SIZE);
+    }
+    var apart: f32 = 0.0;
+    var peak: f32 = 0.0;
+    for (sound[0], sound[1]) |a, b| {
+        apart = @max(apart, @abs(a - b));
+        peak = @max(peak, @abs(a));
+    }
+    std.debug.print("\n  filter 2 switched on in silence: {d:.6} from the note of one that was on all along, peak {d:.4}\n", .{ apart, peak });
+    try std.testing.expect(peak > 0.05);
+    try std.testing.expectEqual(@as(f32, 0.0), apart);
+}
+
 /// A sixth-order Butterworth high-pass at `hz` (three biquads), forward
 /// over `x` into `out`: the high-pass of the stress suite's `hf_bursts`.
 fn butterworth_highpass6(x: []const f32, out: []f64, hz: f64, sr: f64) void {
