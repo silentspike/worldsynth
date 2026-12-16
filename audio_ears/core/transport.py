@@ -486,7 +486,8 @@ class TransportAdapter:
 
     def _before_it_is_hidden(self, layer: int, wants: list[Want]) -> list[Want]:
         """What an engine leaves out of the window (the warps for Phase Distortion, the unison for noise), or a type of the
-        filter (the morph, for the ladder), keeps its value there. A player sets it first and chooses the engine after it, from one that shows it. What is left to set."""
+        filter (the morph, for the ladder), keeps its value there. A player sets it first and chooses the engine after it,
+        from one that shows it. What is left to set."""
         hidden = self.fixture.get("ui_hidden_by_engine") or {}
         for number, entry in ((number, entry) for number, entries in hidden.items() for entry in entries):
             if not any(want.number in entry["hides"] for want in wants):
