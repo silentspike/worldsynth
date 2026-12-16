@@ -10,6 +10,7 @@ const std = @import("std");
 const param = @import("engine/param.zig");
 const scenes_mod = @import("engine/scenes.zig");
 const format = @import("presets/format.zig");
+const sample_names = @import("presets/sample_names.zig");
 const convert = @import("presets/convert.zig");
 const taxonomy = @import("presets/taxonomy.zig");
 const render_mod = @import("presets/render.zig");
@@ -235,7 +236,12 @@ fn loadDocument(allocator: std.mem.Allocator, path: []const u8, report: *format.
     defer allocator.free(bytes);
     if (format.looksLikeJson(bytes)) {
         legacy.* = false;
-        return format.parse(allocator, bytes, report);
+        const doc = try format.parse(allocator, bytes, report);
+        errdefer doc.deinit();
+        // Its sound files lie in the bank the file is in.
+        const bank = sample_names.bankOf(path);
+        try doc.placeSamples(if (bank) |b| &.{b} else &.{}, report);
+        return doc;
     }
     legacy.* = true;
     const stem = std.fs.path.stem(path);
@@ -357,6 +363,7 @@ fn checkOne(job: *Job, index: usize) void {
     o.tags = dupeTags(a, doc.meta.tags) catch &.{};
     if (o.legacy) o.verdict.add(.warn, "format", "an older file (format 1): upgrade it", .{});
     check.judgeReport(&report, &o.verdict);
+    check.judgePaths(doc, &o.verdict);
     const folder = if (std.fs.path.dirname(o.path)) |d| std.fs.path.basename(d) else null;
     check.lintMeta(&doc.meta, .{
         .factory = job.factory,
@@ -759,7 +766,8 @@ fn cmdNew(allocator: std.mem.Allocator, args: []const []const u8) !void {
         return usage("the meta is not valid: a category of the taxonomy, at most {d} tags without one twice, author at most {d} and description at most {d} bytes, no control characters", .{ taxonomy.TAGS_PER_PRESET_MAX, format.AUTHOR_MAX, format.DESCRIPTION_MAX });
     var manager_ptrs: [param.LAYER_COUNT]*const scenes_mod.SceneManager = undefined;
     for (&manager_ptrs, &managers) |*p, *m| p.* = m;
-    const src = convert.sourceOf(snaps, manager_ptrs, tail, meta);
+    var src = convert.sourceOf(snaps, manager_ptrs, tail, meta);
+    if (doc) |d| src.samples = d.samples;
     const text = try format.writeAlloc(allocator, &src);
     defer allocator.free(text);
     try std.fs.cwd().writeFile(.{ .sub_path = target, .data = text });

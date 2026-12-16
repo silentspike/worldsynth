@@ -1189,6 +1189,7 @@ test {
     _ = @import("../presets/sound_meta.zig");
     _ = preset_measure;
     _ = @import("../presets/tests.zig");
+    _ = @import("../presets/sample_names.zig");
     _ = @import("../presets/genome_check.zig");
 }
 
