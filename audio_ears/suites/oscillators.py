@@ -309,6 +309,9 @@ def played_engines(spec) -> set[int]:
 # The engine's period outside O26.
 ENGINE_PERIOD = 128
 
+# The attack every recording has that names none of its own, in seconds.
+ATTACK_S = 0.005
+
 
 def _reference_of(rec_name: str, group: str) -> str | None:
     """The take a recording is compared with, if any (same path)."""
@@ -425,10 +428,15 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O7-ClickFree":
         ctx["allow_periodic_spikes"] = True
         if "sweep" not in rec_name:
+            # The glide has its own measure (analyzers/off_glide.off_glide) and is not judged by it yet: at a limit of the
+            # levels of the wave's tables the engine itself steps.
+            ctx["held_hz"] = _note_to_freq(spec.note)
+            ctx["held_with"] = _held_with(rec_name, spec)
+            ctx["held_how"] = "ends" if "noteoff" in rec_name else "begins"
+            ctx["held_attack_s"] = (spec.extra_setup or {}).get("env_attack", ATTACK_S)
+        if "sweep" not in rec_name:
             ctx["expected_freq"] = _note_to_freq(spec.note)
-        if "noteon" in rec_name:
-            ctx["analysis_windows_s"] = ((0.0, 0.35),)
-        elif "noteoff" in rec_name:
+        if "noteoff" in rec_name:
             event_t = max(0.35, float(spec.dur) * 0.5)
             ctx["analysis_windows_s"] = ((max(0.0, event_t - 0.18), min(float(spec.dur), event_t + 0.22)),)
     elif group == "O8-NoiseFloor":
@@ -747,7 +755,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         # FX stay off through their mix parameters, which the reset puts at 0.
         adapter.fx_bypass()
         # Envelope
-        adapter.set_param("env_attack", 0.005)
+        adapter.set_param("env_attack", ATTACK_S)
         adapter.set_param("env_decay", 0.1)
         adapter.set_param("env_sustain", 1.0)
         adapter.set_param("env_release", 0.05)
@@ -1313,8 +1321,9 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
                 ctx["engine_signal"], _ = _load(rn)
             if "held_hz" in ctx:
                 ctx["held_sides"] = np.stack([left * gain_l, right * gain_r], axis=1).astype(np.float32)
-            if "held_stairs" in ctx:
-                # No converter keeps the edges of the stairs: the copy is held to the capture of the same take.
+            if "held_stairs" in ctx or ctx.get("held_how"):
+                # No converter keeps the edges of the stairs, and the loop bends the curve of an attack and a release: the copy is held
+                # to the capture of the same take.
                 ctx["held_capture"], own_sr = _load(rn, stereo=True)
                 if len(ctx["held_capture"]) <= 100 or own_sr != seg_sr:
                     open_reasons.append("not measured: no capture of the engine to hold the copy to")

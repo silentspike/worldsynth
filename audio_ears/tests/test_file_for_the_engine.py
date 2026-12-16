@@ -30,3 +30,12 @@ def test_a_copy_that_fails_says_so(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, "", "no space left"))
     with pytest.raises(capture.CaptureError, match="no space left"):
         capture.for_the_engine(tmp_path / "voice.wav")
+
+
+def test_a_window_test_that_makes_a_file_for_the_engine_puts_it_there():
+    """A path of this machine says nothing to an engine on another one: it answers `no such file`."""
+    makes = [path.name for path in sorted(Path(__file__).resolve().parents[2].glob("test_ui_*.py"))
+             if "tempfile" in (text := path.read_text()) and ('"sample_file"' in text or '"audio_in_file"' in text)]
+    assert {"test_ui_sample.py", "test_ui_vocoder.py"} <= set(makes)
+    here = {name: "for_the_engine(" in (Path(__file__).resolve().parents[2] / name).read_text() for name in makes}
+    assert all(here.values()), here
