@@ -14,6 +14,7 @@ const convert = @import("convert.zig");
 const render = @import("render.zig");
 const character = @import("character.zig");
 const check = @import("check.zig");
+const sample_names = @import("sample_names.zig");
 const state_tail = @import("../engine/state_tail.zig");
 const microtuning = @import("../engine/microtuning.zig");
 
@@ -502,4 +503,83 @@ test "presets: an .fb of schema version 3 with the formant filter plays, and upg
     try takeOf(&tmp, upgraded, take_new);
     try expectSound(take_old);
     try testing.expectEqualSlices(f32, take_old, take_new);
+}
+
+/// A looped sine of 440 Hz as a WAV file.
+fn writeTone(dir: std.fs.Dir, name: []const u8) !void {
+    const FRAMES_IN_IT = 4800;
+    var bytes: [44 + 2 * FRAMES_IN_IT]u8 = undefined;
+    @memcpy(bytes[0..4], "RIFF");
+    std.mem.writeInt(u32, bytes[4..8], bytes.len - 8, .little);
+    @memcpy(bytes[8..16], "WAVEfmt ");
+    for ([_]u32{ 16, 1 | 1 << 16, 48_000, 96_000, 2 | 16 << 16 }, 0..) |word, i| std.mem.writeInt(u32, bytes[16 + 4 * i ..][0..4], word, .little);
+    @memcpy(bytes[36..40], "data");
+    std.mem.writeInt(u32, bytes[40..44], 2 * FRAMES_IN_IT, .little);
+    for (0..FRAMES_IN_IT) |i| {
+        const v = 0.5 * @sin(2.0 * std.math.pi * 440.0 * @as(f64, @floatFromInt(i)) / 48_000.0);
+        std.mem.writeInt(i16, bytes[44 + 2 * i ..][0..2], @intFromFloat(v * 32767.0), .little);
+    }
+    try dir.writeFile(.{ .sub_path = name, .data = &bytes });
+}
+
+test "presets: a preset names its sound files and plays them from its bank, wherever that lies; one the bank lacks is told and silent" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.makePath("here/samples/drums");
+    try writeTone(tmp.dir, "here/samples/drums/tone.wav");
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmp.dir.realpath(".", &root_buf);
+    const text = std.fmt.comptimePrint(
+        \\{{"worldsynth_preset": {d}, "layers": [{{"params": {{"osc1_engine": {d}, "osc1_smp_loop": 1}}, "samples": ["drums/tone.wav", null, null]}}]}}
+    , .{ format.VERSION, param.OSC_ENGINE_SAMPLE });
+    var score = render.scoreOf(.held);
+    score.whole = true;
+    const cancel = render.Cancel.init(false);
+    var takes: [2]render.Take = undefined;
+    var made: usize = 0;
+    defer for (takes[0..made]) |*take| take.deinit(testing.allocator);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    for ([_][]const u8{ "here", "there", "there" }, 0..) |name, round| {
+        if (round == 1) try tmp.dir.rename("here", name);
+        if (round == 2) try tmp.dir.deleteFile("there/samples/drums/tone.wav");
+        var report = format.Report{};
+        const doc = try format.parse(testing.allocator, text, &report);
+        defer doc.deinit();
+        try doc.placeSamples(&.{try std.fmt.bufPrint(&buf, "{s}/{s}", .{ root, name })}, &report);
+        var verdict = check.Verdict{};
+        check.judgeReport(&report, &verdict);
+        check.judgePaths(doc, &verdict);
+        // Found or not, the file keeps the name and holds no path.
+        const again = try format.writeAlloc(testing.allocator, &format.sourceOfDocument(doc, doc.meta));
+        defer testing.allocator.free(again);
+        try testing.expect(std.mem.indexOf(u8, again, "\"samples\": [\"drums/tone.wav\",null,null]") != null);
+        try testing.expectEqual(@as(usize, 0), sample_names.pathCount(doc.tail));
+        if (round == 2) {
+            try testing.expect(verdict.failed());
+            try testing.expectEqual(@as(usize, 1), report.countOf(.missing_sample));
+            try testing.expectEqualStrings("drums/tone.wav", report.list()[0].name());
+            try testing.expectError(error.SampleMissing, render.renderUntil(testing.allocator, doc, score, &cancel));
+            continue;
+        }
+        try testing.expect(!verdict.failed());
+        takes[round] = try render.renderUntil(testing.allocator, doc, score, &cancel);
+        made += 1;
+        try expectSound(takes[round].left);
+    }
+    try testing.expectEqualSlices(f32, takes[0].left, takes[1].left);
+}
+
+test "presets: a name that leads out of the bank's folder of sound files is left out and told" {
+    for ([_][]const u8{ "\"../x.wav\"", "\"/etc/x.wav\"", "\"a/../../x.wav\"", "7", "\"x.aif\"" }) |name| {
+        var buf: [256]u8 = undefined;
+        const text = try std.fmt.bufPrint(&buf, "{{\"worldsynth_preset\": 3, \"layers\": [{{\"samples\": [null, {s}, \"good.wav\"]}}]}}", .{name});
+        var report = format.Report{};
+        const doc = try format.parse(testing.allocator, text, &report);
+        defer doc.deinit();
+        try testing.expectEqual(@as(usize, 1), report.count);
+        try testing.expectEqual(format.IssueKind.bad_sample, report.list()[0].kind);
+        try testing.expectEqual(@as(f64, 1.0), report.list()[0].value);
+        try testing.expectEqual(@as(?[]const u8, null), doc.samples[0][1]);
+        try testing.expectEqualStrings("good.wav", doc.samples[0][2].?);
+    }
 }
