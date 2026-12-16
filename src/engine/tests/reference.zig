@@ -582,7 +582,13 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
-    0x73f096fdcd68aba8,
+    // And for the live source, which the run plays: it keeps the quiet samples
+    // of a sound too.
+    // And for the spectral oscillator: away from its source's key a partial
+    // goes by its frequency, not by the number of the bin it stands in, and is
+    // as loud between two bins as on one. (What its blur lets run free lies on
+    // the middle of a bin and is made no louder.)
+    0x7a86b8c61a2d9ecd,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.

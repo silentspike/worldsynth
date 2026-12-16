@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,7 +37,8 @@ class Planned:
 
 def fetch(run_id: str, local_dir: Path, name: str) -> dict | None:
     """The engine's events of a take, copied beside its recording, or None when the engine wrote none
-    (an engine before the events file)."""
+    (an engine before the events file). Raises CaptureError when the appliance has one and it did not arrive: that
+    passed as an engine without events, and the times of the notes went unchecked."""
     from . import capture
     target = Path(local_dir) / f"{name}.events.json"
     target.unlink(missing_ok=True)
@@ -50,9 +50,9 @@ def fetch(run_id: str, local_dir: Path, name: str) -> dict | None:
             return None
         shutil.copy2(source, target)
     else:
-        r = subprocess.run(["scp", "-q", "-F", "/dev/null", f"{capture.APPLIANCE_HOST}:{source}", str(target)],
-                           capture_output=True, text=True, timeout=30)
-        if r.returncode != 0 or not target.exists():
+        try:
+            capture.copy_from_appliance(source, target)
+        except FileNotFoundError:
             return None
     return json.loads(target.read_text())
 
