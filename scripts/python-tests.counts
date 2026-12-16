@@ -25,6 +25,7 @@
   15 audio_ears/tests/test_genome_model.py
    8 audio_ears/tests/test_harmonics.py
    2 audio_ears/tests/test_harshness_score.py
+   4 audio_ears/tests/test_held_connection.py
   14 audio_ears/tests/test_held_sines.py
    3 audio_ears/tests/test_hf_bursts.py
  101 audio_ears/tests/test_in_tune.py
