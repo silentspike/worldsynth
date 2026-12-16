@@ -1287,7 +1287,15 @@ class OscNoiseColorAnalyzer(BaseAnalyzer):
         """Where the noise falls 3 dB under the same noise without keytrack,
         against its own level in the low band (twelfth-octave bands from 100
         Hz), and its whole level against that noise's, in dB. The crossing
-        is found as colored_noise's keytrack test finds it (#605)."""
+        is found as colored_noise's keytrack test finds it (#605).
+
+        The engine gives the filtered noise the power of the white one. A
+        sixth of the white noise lies over 20 kHz, where a converter at 48
+        kHz ends and the filtered noise has nothing: over the loop the white
+        noise lost 0.6 dB and the filtered one seemed that much too loud. So
+        both are read to 20 kHz, and what the white noise has over it, flat
+        to half the rate, is added from there. What the filtered one has over
+        it is 0.00002 dB in the engine's capture (C4) and is left out."""
         from scipy.signal import welch
         from .colored_noise import _crossing_hz
         freqs, p = welch(x, fs=sr, nperseg=4096, window="hann")
@@ -1302,7 +1310,11 @@ class OscNoiseColorAnalyzer(BaseAnalyzer):
         centres, ratio = np.array(centres), np.array(ratio)
         plateau = float(np.mean(ratio[centres < 400.0]))
         found = _crossing_hz(centres, ratio, plateau - 3.0)
-        level = float(_rms_db(x) - _rms_db(ref))
+        def up_to(top: float, density) -> float:
+            return float(np.sum(density[(freqs > 0.0) & (freqs <= top)]))
+
+        top = min(20000.0, 0.5 * sr)
+        level = 10.0 * float(np.log10(max(up_to(top, p), 1e-30) / max(up_to(top, q) * 0.5 * sr / top, 1e-30)))
         return (None if found != found else found), level
 
     def score(self, metrics: dict) -> int:

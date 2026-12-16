@@ -81,3 +81,29 @@ def test_keytrack_by_its_corner_against_the_noise_without_it():
     # No keytrack at all: the noise never falls 3 dB.
     flat = _score(other, 0, keytrack_corner_hz=corner, ref_signal=dry)
     assert flat["score"] == 3
+
+
+def _through_a_converter(x, top=21000.0):
+    """What a converter at this rate passes: nothing over `top`."""
+    spectrum = np.fft.rfft(x)
+    spectrum[np.fft.rfftfreq(len(x), 1.0 / SR) > top] = 0.0
+    return np.fft.irfft(spectrum, len(x))
+
+
+def test_keytrack_keeps_its_level_over_a_loop_that_ends_at_21_khz():
+    # The engine starts the same noise with each note (the two takes of a run
+    # are coherent to 1.000 from 100 Hz to 3 kHz), so both sides have one
+    # seed. Two seeds over 2 s scatter the corner by 0.05 of an octave.
+    corner = 16.0 * 261.6256
+    dry = _noise(0.0, seed=5)
+    wet = _lowpassed(dry, corner)
+    loop = _score(_through_a_converter(wet), 0, keytrack_corner_hz=corner, ref_signal=_through_a_converter(dry))
+    straight = _score(wet, 0, keytrack_corner_hz=corner, ref_signal=dry)
+    assert abs(loop["keytrack_level_db"]) <= 0.25 and loop["score"] == 10, loop["detail"]
+    assert abs(loop["keytrack_level_db"] - straight["keytrack_level_db"]) < 0.05
+    # A noise that is 0.7 dB too loud or too quiet is found on either path.
+    for off in (0.7, -0.7):
+        wrong = wet * 10 ** (off / 20.0)
+        for x, ref in ((wrong, dry), (_through_a_converter(wrong), _through_a_converter(dry))):
+            got = _score(x, 0, keytrack_corner_hz=corner, ref_signal=ref)
+            assert abs(got["keytrack_level_db"] - off) < 0.2 and got["score"] < 9, got["detail"]

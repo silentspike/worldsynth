@@ -8,7 +8,8 @@ reference among them, although references are left out of its score.
 import numpy as np
 
 from audio_ears.suites.osc_analyzers import OscSpectralCharAnalyzer
-from audio_ears.suites.osc_test_registry import RECORDINGS, get_result_recording_map
+from audio_ears.suites.osc_test_registry import AGGREGATES, RECORDINGS, get_result_recording_map
+from audio_ears.suites.oscillators import WAVE_FEATURES, _aggregate_to_groups
 
 SR = 48000
 C4 = 261.6256
@@ -79,3 +80,33 @@ def test_gate_d_is_not_given_the_references_of_a_group():
     # The groups of those references keep their other recordings.
     warp = mapping.get("O13-Warp", [])
     assert warp and "osc_warp_none" not in warp
+
+
+def _results_over_the_loop(pd_signal):
+    """The O9 takes as the suite keeps them, each judged in the engine's capture and over the loop."""
+    saw = _wave({k: 1.0 / k for k in range(1, _top() + 1)})
+    square = _wave({k: 1.0 / k for k in range(1, _top() + 1, 2)})
+    results = []
+    for name, wave, signal in (("osc_char_saw", "saw", saw), ("osc_char_sq", "sq", square),
+                               ("osc_char_pd", "pd", pd_signal)):
+        got = _judge(signal, wave)
+        results.append({"name": name, "group": "O9-WaveChar", "objective_score": got["score"], "passed": got["score"] >= 9,
+                        "detail": got["detail"], "ur22_score": got["score"], "ur22_detail": got["detail"],
+                        "ur22_wave": {k: got[k] for k in WAVE_FEATURES if k in got},
+                        **{k: got[k] for k in WAVE_FEATURES if k in got}})
+    return results
+
+
+def _o9(results):
+    group = next(g for g in _aggregate_to_groups(results, AGGREGATES) if g["name"] == "O9-WaveChar")
+    return group, next(r for r in results if r["name"] == "osc_char_pd")
+
+
+def test_phase_distortion_is_judged_over_the_loop_as_in_the_capture():
+    # It stood at 0 there: the distance to the other waves was only taken in the engine's capture.
+    group, pd = _o9(_results_over_the_loop(_wave({1: 1.0, 2: 0.4, 3: 0.2})))
+    assert pd["objective_score"] == 9 and pd["ur22_score"] == 9, pd["ur22_detail"]
+    assert "nearest other wave" in pd["ur22_detail"] and group["ur22_score"] >= 9
+    # One that comes out as a saw is none: the same verdict on both paths.
+    group, pd = _o9(_results_over_the_loop(_wave({k: 1.0 / k for k in range(1, _top() + 1)})))
+    assert pd["objective_score"] == 5 and pd["ur22_score"] == 5 and group["ur22_score"] == 5
