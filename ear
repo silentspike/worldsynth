@@ -56,13 +56,18 @@ case "${1:-help}" in
         fi
         echo "Report: $REPORT"
         echo "Starting test runner on port 8891..."
-        python3 "$LOCAL_DIR/audio_ears/test_runner_server.py" &
+        # It writes this page at its start: the report with the token of this run.
+        OPEN_PAGE="$RESULTS_DIR/.report_runner.html"
+        rm -f "$OPEN_PAGE"
+        python3 "$LOCAL_DIR/audio_ears/test_runner_server.py" --report "$REPORT" --open "$OPEN_PAGE" &
         RUNNER_PID=$!
-        sleep 0.5
-        firefox "$REPORT" 2>/dev/null &
+        trap 'kill $RUNNER_PID 2>/dev/null || true; rm -f "$OPEN_PAGE"' EXIT
+        for _ in $(seq 50); do [ -s "$OPEN_PAGE" ] && break; sleep 0.1; done
+        [ -s "$OPEN_PAGE" ] || { echo "The test runner did not start."; exit 1; }
+        firefox "$OPEN_PAGE" 2>/dev/null &
         echo "Press Enter to stop test runner..."
-        read
-        kill $RUNNER_PID 2>/dev/null
+        read -r || true
+        kill $RUNNER_PID 2>/dev/null || true
         echo "Runner stopped."
         ;;
     help|*)
