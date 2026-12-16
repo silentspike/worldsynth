@@ -2,6 +2,7 @@ const std = @import("std");
 const ws = @import("websocket");
 const gtk_window = @import("gtk_window.zig");
 const ws_listener = @import("ws_listener.zig");
+const ServerMemory = @import("ws_memory.zig").ServerMemory;
 
 // ── UI Control Server (WP-164 SOTA) ─────────────────────────────────
 // Local WS server on port 9091 for the --ui-only binary.
@@ -31,6 +32,8 @@ pub const UiControlApp = struct {
     clients: [MAX_CLIENTS]ClientSlot = [_]ClientSlot{.{}} ** MAX_CLIENTS,
     client_count: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     mutex: std.Thread.Mutex = .{},
+    /// The connections past their handshake, for the server's stop.
+    handlers: ws_listener.Handlers = .{},
 
     pub fn addClient(self: *UiControlApp, conn: *ws.server.Conn) void {
         self.mutex.lock();
@@ -215,6 +218,7 @@ pub const UiControlHandler = struct {
     pub fn init(_: *const ws.Handshake, conn: *ws.server.Conn, app: *UiControlApp) !UiControlHandler {
         app.addClient(conn);
         log.info("UI control client connected", .{});
+        app.handlers.came();
         return .{ .conn = conn, .app = app };
     }
 
@@ -227,7 +231,9 @@ pub const UiControlHandler = struct {
     }
 
     pub fn close(self: *UiControlHandler) void {
-        self.app.removeClient(self.conn);
+        const app = self.app;
+        defer app.handlers.went();
+        app.removeClient(self.conn);
         log.info("UI control client disconnected", .{});
     }
 };
@@ -237,10 +243,12 @@ pub const UiControlHandler = struct {
 pub const UiControlServer = struct {
     server: ws.server.Server(UiControlHandler),
     app: *UiControlApp,
-    listener: ws_listener.Listener = .{},
+    listener: ws_listener.Listener,
 
     pub fn init(allocator: std.mem.Allocator, app: *UiControlApp, port: u16) !UiControlServer {
-        const server = try ws.server.Server(UiControlHandler).init(allocator, .{
+        const memory = try ServerMemory.create(allocator);
+        errdefer memory.destroy();
+        const server = try ws.server.Server(UiControlHandler).init(memory.allocator(), .{
             .port = port,
             .address = "127.0.0.1", // local only
             .max_conn = MAX_CLIENTS,
@@ -251,7 +259,7 @@ pub const UiControlServer = struct {
                 .large_size = MAX_MESSAGE_SIZE,
             },
         });
-        return .{ .server = server, .app = app };
+        return .{ .server = server, .app = app, .listener = .{ .memory = memory } };
     }
 
     /// Returns once it listens. An error when it does not (another window or
@@ -265,8 +273,7 @@ pub const UiControlServer = struct {
     /// was then waited for and never told to end: a closed window's process
     /// stood until it was killed.
     pub fn deinit(self: *UiControlServer) void {
-        self.listener.stop(&self.server);
-        self.server.deinit();
+        self.listener.deinit(&self.server);
     }
 };
 
