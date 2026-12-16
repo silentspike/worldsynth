@@ -739,6 +739,10 @@ const FREE_GAIN: f32 = 1.0 / @sqrt((4.0 * 35.0 / 128.0) / (1.5 * 1.5));
 /// and 12 dB under it lay a rattle at the rate of the frames.
 const MOVE_STAYS: f32 = 0.125;
 const NO_MOVE: i16 = std.math.maxInt(i16);
+/// What is louder in the source, or no number, counts as silence. A phase that
+/// is no number would stay one from frame to frame, and the voice with it; up
+/// to here the squares in a frame stay far from the end of an f32.
+const LOUDEST: f32 = 1.0e6;
 
 fn wrap_pi(x: f32) f32 {
     return x - std.math.tau * @round(x / std.math.tau);
@@ -835,7 +839,7 @@ pub const PhaseVocoder = struct {
         const first = !self.primed;
         if (!(freeze_on and self.frozen)) {
             var windowed: [FFT_SIZE]f32 = undefined;
-            for (&windowed, source, self.window) |*w, x, win| w.* = x * win;
+            for (&windowed, source, self.window) |*w, x, win| w.* = if (@abs(x) <= LOUDEST) x * win else 0.0;
             self.fft.fft(&windowed);
             for (0..HALF_SIZE) |k| {
                 const expected = expected_step * @as(f32, @floatFromInt(k));
@@ -1180,6 +1184,35 @@ test "phase vocoder: a sine on a bin or between two is shifted to its pitch, at 
         }
     }
     try std.testing.expect(held);
+}
+
+test "phase vocoder: a source that is no number for a moment leaves nothing behind" {
+    const Src = struct {
+        sine: PvTestSource,
+        bad: f32,
+        calls: usize = 0,
+        fn fill(self: *@This(), frame: *[FFT_SIZE]f32) void {
+            self.sine.fill(frame);
+            // One sample, as it passes through the frames that hold it.
+            if (self.calls >= 8 and self.calls < 8 + FFT_SIZE / HOP) frame[FFT_SIZE - 1 - (self.calls - 8) * HOP] = self.bad;
+            self.calls += 1;
+        }
+    };
+    const pv = try std.testing.allocator.create(PhaseVocoder);
+    defer std.testing.allocator.destroy(pv);
+    for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32), 1.0e38 }) |bad| for ([_]f32{ 0.0, 0.5 }) |blur| for ([_]f32{ 0.0, 12.0 }) |shift| {
+        pv.* = PhaseVocoder.init(48_000.0);
+        var src = Src{ .sine = .{ .freq = 440.0 / 48_000.0 }, .bad = bad };
+        var clean = Src{ .sine = .{ .freq = 440.0 / 48_000.0 }, .bad = 0.0 };
+        var out: [40 * HOP]f32 = undefined;
+        var want: [40 * HOP]f32 = undefined;
+        pv.render(&src, Src.fill, false, blur, shift, &out);
+        pv.* = PhaseVocoder.init(48_000.0);
+        pv.render(&clean, Src.fill, false, blur, shift, &want);
+        // The same as with a sample of silence in its place, to the bit.
+        try std.testing.expectEqualSlices(f32, &want, &out);
+        try std.testing.expect(@abs(out[30 * HOP]) + @abs(out[30 * HOP + 20]) > 1e-3);
+    };
 }
 
 test "phase vocoder: a shift that glides over the edge between two bins keeps the level and makes no click" {
