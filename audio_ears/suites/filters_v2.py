@@ -513,7 +513,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
         elif group == "17-Zipper":
             for rn in group_recs:
                 _cap(rn)
-                setup(osc=0, ftype=0, cutoff=200, reso=0.3)
+                setup(**RECORDINGS[rn].setup, extra=RECORDINGS[rn].extra_setup)
                 adapter.note_on(60, 100)
                 time.sleep(0.8)
                 zp = [None]
@@ -552,7 +552,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
         elif group == "20-CutMod":
             for rn in group_recs:
                 _cap(rn)
-                setup(**RECORDINGS["cutmod"].setup)
+                setup(**RECORDINGS[rn].setup, extra=RECORDINGS[rn].extra_setup)
                 adapter.set_param(50, 0)    # sine LFO
                 adapter.set_param(51, 5.0)  # 5Hz
                 adapter.set_param(52, 0.8)  # 80% depth
