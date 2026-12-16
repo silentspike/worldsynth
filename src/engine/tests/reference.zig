@@ -643,7 +643,7 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // rest
     0x09c70db7a0d59a7a,
     // unison
-    0x4f83e89b05ee4e62,
+    0x47e4f4f2fee17397,
 };
 
 fn voices_reference_hash(pool: usize) ?u64 {

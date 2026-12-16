@@ -29,9 +29,11 @@ pub inline fn kept(turns: u32) Kept {
     return .{ .phase = @as(f32, @floatFromInt(turns - rest)) * (1.0 / TURN), .rest = @intCast(rest) };
 }
 
-/// A step of a phase, which may be more than a turn.
+/// A step of a phase, which may be more than a turn. One that is infinite or
+/// no number goes nowhere.
 pub inline fn step(inc: f64) u32 {
     const in_turn = inc - @floor(inc);
+    if (in_turn != in_turn) return 0;
     // A step just under a whole turn rounds to one, which is none.
     return @truncate(@as(u64, @intFromFloat(@round(in_turn * TURN))));
 }
@@ -57,4 +59,5 @@ test "turns: a step is what it was to 2^-33 of a turn" {
         const apart = @abs(got - (inc - @floor(inc)));
         try std.testing.expect(@min(apart, 1.0 - apart) <= 0.5 / TURN + 1e-15);
     }
+    for ([_]f64{ std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64) }) |inc| try std.testing.expectEqual(@as(u32, 0), step(inc));
 }
