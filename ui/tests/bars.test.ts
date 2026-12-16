@@ -1,6 +1,7 @@
 // node --test ui/tests/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { barAt, stroke } from '../src/lib/utils/bars.ts';
 
 const FIELD = { left: 40, top: 100, width: 224, height: 150 };
@@ -34,4 +35,21 @@ test('a quick stroke skips no bar, in either direction', () => {
     { index: 3, size: 0.25 }, { index: 4, size: 0.5 }, { index: 5, size: 0.75 }, { index: 6, size: 1 },
   ]);
   assert.deepEqual(stroke({ index: 6, size: 1 }, { index: 4, size: 0 }).map(({ index }) => index), [5, 4]);
+});
+
+// The editor itself, read as text: what it draws is tested in a window (test_ui_wavetable_bars.py).
+const editor = readFileSync(new URL('../src/lib/components/WavetableEditor.svelte', import.meta.url), 'utf8');
+
+test('every partial the engine plays has its bar', () => {
+  // It showed the first 16 of 32.
+  assert.match(editor, /let harmonics = \$derived\(keys\[currentKey\]\.map\(/);
+  assert.match(editor, /\{#each harmonics as h, i\}/);
+  assert.match(editor, /barAt\(e, \{[^}]*\}, WT_USER_HARMONICS\)/);
+});
+
+test('a bar is measured in its own room, not in the box with the headline and the numbers', () => {
+  // Over the whole box the top of a bar stood off the pointer.
+  assert.doesNotMatch(editor, /harmonics-container'\)/);
+  assert.match(editor, /column\?\.firstElementChild\?\.getBoundingClientRect\(\)/);
+  assert.match(editor, /class="harmonic-col">\s*<div\s+class="harmonic-track"/);
 });
