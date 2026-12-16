@@ -643,7 +643,7 @@ class UITestClient:
             # the window was started with --ui-ctl-port / WORLDSYNTH_UI_CTL_PORT.
             ctl.connect(("127.0.0.1", ui_ctl_port()))
             # It takes only who brings the token, as the engine does.
-            from audio_ears.core.engine_token import ws_path
+            from audio_ears.core.engine_token import handshake_refused, ws_path
             key = base64.b64encode(os.urandom(16)).decode()
             ctl.sendall(
                 f"GET {ws_path(self.host)} HTTP/1.1\r\n"
@@ -655,8 +655,8 @@ class UITestClient:
                 f"\r\n".encode()
             )
             resp = ctl.recv(4096)
-            if b"101" not in resp:
-                raise ConnectionError("UI Control WS handshake failed")
+            if refused := handshake_refused(resp):
+                raise ConnectionError(f"the window's control server refused the test client: {refused}")
 
             cmd = json.dumps({"cmd": "gtk_screenshot", "id_str": name}).encode()
             frame = bytearray([0x81])

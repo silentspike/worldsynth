@@ -203,8 +203,11 @@ pub const UiControlApp = struct {
         const new = self.newFile(dir, name, ext, &path_buf) catch
             return writeResp(buf, "{\"error\":\"create file failed\"}");
         defer new.file.close();
-        new.file.writeAll(data) catch
+        new.file.writeAll(data) catch {
+            // Half of it is none (the disk is full).
+            std.fs.deleteFileAbsolute(new.path) catch {};
             return writeResp(buf, "{\"error\":\"write file failed\"}");
+        };
         return okPath(buf, new.path);
     }
 
