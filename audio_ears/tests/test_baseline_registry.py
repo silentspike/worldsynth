@@ -105,6 +105,15 @@ def test_a_registry_written_another_way_is_left_alone(bass):
     assert baselines.REGISTRY.read_text() == written
 
 
+@pytest.mark.parametrize("nothing", ["baselines: []", "baselines: []  # none yet", "baselines:"])
+def test_a_registry_without_an_entry_takes_the_first_one(bass, nothing):
+    baselines.REGISTRY.write_text(f'# The rules.\nversion: "1.0"\n\n{nothing}\n\n# The schema of an entry.\n')
+    assert baselines.unapproved(bass) == "baselines/bass.json is not in the registry of baselines"
+    assert baselines.approve([bass], "a test") == ["baselines/bass.json"]
+    assert list(entries()) == ["baselines/bass.json"] and baselines.unapproved(bass) is None
+    assert [line for line in baselines.REGISTRY.read_text().splitlines() if line.startswith("#")] == ["# The rules.", "# The schema of an entry."]
+
+
 def test_the_registry_of_this_repository_takes_an_entry_and_loses_no_line(bass, monkeypatch):
     real = (baselines.DATA / "baseline_registry.yaml").read_text()
     baselines.REGISTRY.write_text(real)

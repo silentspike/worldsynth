@@ -21,6 +21,7 @@ registry is committed when it passes, and put back when it does not.
 import argparse
 import hashlib
 import json
+import re
 from datetime import date
 from pathlib import Path
 
@@ -82,10 +83,15 @@ def _name(path: Path) -> str:
     return "/".join(parts[len(parts) - 1 - parts[::-1].index("baselines"):]) if "baselines" in parts else path.name
 
 
+def _entries(text: str) -> list[dict]:
+    """What a registry lists. One without an entry is written `baselines: []` or `baselines:`."""
+    return yaml.safe_load(text)["baselines"] or []
+
+
 def unapproved(path: Path) -> str | None:
     """Why the file at `path` is no approved baseline, or None."""
     name = _name(path)
-    entry = next((e for e in yaml.safe_load(REGISTRY.read_text())["baselines"] if e.get("baseline_file") == name), None)
+    entry = next((e for e in _entries(REGISTRY.read_text()) if e.get("baseline_file") == name), None)
     if entry is None:
         return f"{name} is not in the registry of baselines"
     if entry.get("approved_by") in (None, "", "pending"):
@@ -138,11 +144,13 @@ def approve(files: list[Path], by: str) -> list[str]:
         return []
     before = REGISTRY.read_text()
     text = _without(before, new).rstrip("\n") + "\n"
+    # The first entries of an empty registry: below `baselines: []` they would be no list of it.
+    text = re.sub(r"^baselines: *\[ *\]", "baselines:", text, count=1, flags=re.M)
     for name in sorted(new):
         text += "".join(f"  {line}\n" for line in yaml.safe_dump([new[name]], sort_keys=False, allow_unicode=True, width=10**6).splitlines())
-    others = [e for e in yaml.safe_load(before)["baselines"] if e.get("baseline_file") not in new]
+    others = [e for e in _entries(before) if e.get("baseline_file") not in new]
     try:
-        holds = yaml.safe_load(text)["baselines"] == others + [new[n] for n in sorted(new)]
+        holds = _entries(text) == others + [new[n] for n in sorted(new)]
     except yaml.YAMLError:
         holds = False
     if not holds:
