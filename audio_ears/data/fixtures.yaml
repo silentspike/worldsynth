@@ -284,12 +284,25 @@ worldsynth:
     314: "cell-step-14"
     315: "cell-step-15"
 
-  # What an oscillator's engine leaves out of the window because it does not use it (OscSection.svelte, takesWarps), by
-  # the engine's parameter: the engines, and the parameters. The engine keeps their values, so a player sets them first.
+  # What an oscillator's engine leaves out of the window because it does not use it (OscSection.svelte, takesWarps and
+  # takesUnison), by the engine's parameter: the engines (4 is the noise of the subtractive one), and the parameters: the
+  # warps, the unison, the cross modulation. The engine keeps their values, so a player sets them first. The type of
+  # filter 1 (30) does the same to the mode of the SVF and to the morph (FilterSection.svelte, isSvf and usesMorph).
   ui_hidden_by_engine:
-    10: {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [140, 141, 196, 197]}
-    15: {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [142, 143, 198, 199]}
-    20: {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [144, 145, 200, 201]}
+    30:
+      - {engines: [1, 2, 3, 4, 5, 6, 7], hides: [38]}
+      - {engines: [1, 4, 5, 6, 7], hides: [39]}
+    10:
+      - {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [140, 141, 196, 197]}
+      - {engines: [4, 6, 8, 9, 10, 12, 13, 14], hides: [155, 156, 157, 158, 159, 160]}
+    15:
+      - {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [142, 143, 198, 199]}
+      - {engines: [4, 6, 8, 9, 10, 12, 13, 14], hides: [161, 162, 163, 164, 165, 166]}
+      - {engines: [6], hides: [146, 147]}
+    20:
+      - {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [144, 145, 200, 201]}
+      - {engines: [4, 6, 8, 9, 10, 12, 13, 14], hides: [167, 168, 169, 170, 171, 172]}
+      - {engines: [6], hides: [149, 150]}
 
   # What the window has no control for, and why. A suite that sets one of
   # these sends it to the engine, and the report names it as not tested
