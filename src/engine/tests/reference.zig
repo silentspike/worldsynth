@@ -569,7 +569,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
-    0x73f096fdcd68aba8,
+    // And for the spectral oscillator: away from its source's key a partial
+    // goes by its frequency, not by the number of the bin it stands in.
+    0x27c75b494a6ca3b7,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
