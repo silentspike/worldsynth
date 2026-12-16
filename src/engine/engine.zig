@@ -1355,6 +1355,9 @@ pub const Part = struct {
     engines_change_at: u32 = 0,
     /// Whether the last call of take_engines turned the voices down.
     engines_dipped: bool = false,
+    /// Whether no voice is heard where the last call of take_engines begins:
+    /// the place to change what they play.
+    voices_out: bool = true,
     /// Mod recorder: the playback of the gesture, and where it puts Macro 1
     /// and Macro 2 in this block (null: nothing plays, the macros are their
     /// knobs).
@@ -1386,6 +1389,14 @@ pub const Part = struct {
     /// enough that the edge of the dip stays out of the top of the band.
     pub const ENGINE_FADE_S: f32 = 0.001;
 
+    /// A file has come for an oscillator that is heard on the sample engine.
+    fn files_wait(self: *const Part) bool {
+        const shown = self.engines_shown orelse return false;
+        var plays: [voice.OSC_COUNT]bool = undefined;
+        for (shown, &plays) |engine_value, *play| play.* = matches_engine_value(engine_value, SAMPLE_ENGINE_PARAM_VALUE);
+        return sample_slots.waiting(&self.samples, plays);
+    }
+
     /// The engines the three oscillators are rendered with in this stretch
     /// of a block, given what the controls ask for. A change is taken under
     /// a dip of the part's voices: they go out over `fade` samples with the
@@ -1397,26 +1408,32 @@ pub const Part = struct {
     /// setting for all voices of a part, and to render both for a moment
     /// every voice would need its state twice.
     ///
+    /// `files`: a file waits for a sample engine. It is taken under the
+    /// same dip (`voices_out`).
+    ///
     /// The engines changed at the start of the block that saw the control:
     /// one waveform ended and another began in the middle of a tone, a
     /// click 19 to 21 dB under the tone (oscillator suite of the rig,
     /// O23, 2026-11-25).
-    fn take_engines(self: *Part, wanted: [3]f32, ramp: []f32, fade: u32) [3]f32 {
+    fn take_engines(self: *Part, wanted: [3]f32, files: bool, ramp: []f32, fade: u32) [3]f32 {
         const shown = self.engines_shown orelse wanted;
         self.engines_dipped = false;
+        self.voices_out = false;
         if (self.engines_shown == null or !self.had_voice) {
             // Nothing sounds: there is nothing to take out.
+            self.voices_out = true;
             self.engines_shown = wanted;
             self.engines_change = .none;
             return wanted;
         }
         if (self.engines_change == .none) {
-            if (std.mem.eql(f32, &shown, &wanted)) return shown;
+            if (!files and std.mem.eql(f32, &shown, &wanted)) return shown;
             self.engines_change = .out;
             self.engines_change_at = 0;
         }
         if (self.engines_change == .out and self.engines_change_at >= fade) {
             self.engines_shown = wanted;
+            self.voices_out = true;
             self.engines_change = .in;
             self.engines_change_at = 0;
         }
@@ -4514,7 +4531,7 @@ pub const Engine = struct {
             @floatCast(snap.values[@intFromEnum(param.ParamID.osc1_engine)]),
             @floatCast(snap.values[@intFromEnum(param.ParamID.osc2_engine)]),
             @floatCast(snap.values[@intFromEnum(param.ParamID.osc3_engine)]),
-        }, level_ramp[0..frames], @max(1, @as(u32, @intFromFloat(Part.ENGINE_FADE_S * self.sample_rate))));
+        }, part.files_wait(), level_ramp[0..frames], @max(1, @as(u32, @intFromFloat(Part.ENGINE_FADE_S * self.sample_rate))));
         // The voices take the ramp sample by sample only in a block that
         // is marked so; without the mark the dip was written and not heard.
         const engines_dip = part.engines_dipped;
@@ -4898,7 +4915,7 @@ pub const Engine = struct {
         pb.osc1_is_spectral = osc1_is_spectral;
         pb.osc1_is_physical = osc1_is_physical;
         pb.osc1_is_sample = osc1_is_sample;
-        pb.samples = sample_slots.Block.take(&part.samples, .{ osc1_is_sample, osc2_is_sample, osc3_is_sample }, snap);
+        pb.samples = sample_slots.Block.take(&part.samples, .{ osc1_is_sample, osc2_is_sample, osc3_is_sample }, part.voices_out, snap);
         pb.osc1_is_pd = osc1_is_pd;
         pb.osc1_is_formant_engine = osc1_is_formant_engine;
         pb.osc1_is_neural = osc1_is_neural;
@@ -5310,8 +5327,10 @@ pub const Engine = struct {
                 // Nothing of its own: the part's, as always.
                 // A voice with nothing of its own is not asked (its step of
                 // phase is its note's: the last block of its own put it back).
+                // The analog drift moves its cutoff on either way.
+                const drift_cutoff = self.drift.cutoff_offset(@intCast(voice_idx), drift_intensity);
                 const own: voice_mod_mod.Out = if (vm_active or self.voice_mod.live[voice_idx]) blk: {
-                    const out = self.voice_mod.block(voice_idx, part.index, &vm_ctx);
+                    const out = self.voice_mod.block(voice_idx, part.index, &vm_ctx, drift_cutoff / 12.0);
                     hot.phase_inc[si] = out.inc;
                     break :blk out;
                 } else .{ .inc = 0.0 };
@@ -6575,7 +6594,6 @@ pub const Engine = struct {
                 // Analog drift moves each voice's cutoff along the same walk
                 // as its pitch (up to 2 semitones; #530: it was worked out
                 // and never applied). A voice with either has its own cutoff.
-                const drift_cutoff = self.drift.cutoff_offset(@intCast(voice_idx), drift_intensity);
                 const voice_tracks = keytrack_amt > 0.0 or drift_cutoff != 0.0;
                 const keytrack_ratio = if (voice_tracks) blk: {
                     const note_f: f32 = self.tuning.keys.key_semis(@intCast(cold.note[si] & 0x7F));
@@ -7560,6 +7578,7 @@ pub const Engine = struct {
         self.sustain_down = false;
         self.sustained = [_]bool{false} ** 128;
         for (&self.parts) |*part| {
+            part.quiet_before = true;
             part.arp.reset();
             part.driven_offset = .{};
             part.delay_stereo.clear();
@@ -7585,6 +7604,11 @@ pub const Engine = struct {
         self.eq_far.bus_lines = [_]EqLine{.{}} ** (OUTPUT_BUS_COUNT - 1);
         self.eq_far.bus_lines_hold = false;
         self.output_stage = .{};
+        // As at the start: nothing sounds that a jump could be heard in, so
+        // the next block puts what glides on its value. A song played again
+        // swept the filter and the levels from where the last take had left
+        // them, and faded the delay and the reverb in.
+        self.quiet_before = true;
         self.params_changed = true;
         self.rest_dirty = REST_ALL;
     }

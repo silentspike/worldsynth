@@ -14,7 +14,7 @@ from abc import ABC, abstractmethod
 import numpy as np
 
 from ..core import genome_model
-from ..core.levels import at_voice_level
+from ..core.levels import LOOP_SILENT_DB, at_voice_level
 
 # From here a recording of a single voice holds a sound (and from the second, a faint one).
 # Both stood at -60 and -70 dBFS and moved with the level of a voice (#444).
@@ -472,7 +472,7 @@ class AdvancedGateAnalyzer(AdvancedAnalyzer):
             return metrics
 
         if kind == "expected_silence":
-            max_rms = float(analysis.get("max_rms_db", -90.0))
+            max_rms = float(analysis.get("max_rms_db", LOOP_SILENT_DB))
             no_va_fallback = metrics["is_finite"] and metrics["rms_db"] < max_rms and metrics["peak"] < 0.002
             metrics.update({
                 "no_va_fallback": no_va_fallback,

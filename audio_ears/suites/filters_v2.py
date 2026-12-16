@@ -20,6 +20,9 @@ from ..analyzers.objective.timing import fit_svf_lowpass, svf_lowpass_minus3db_h
 
 # Below this a recording that should hold a tone holds none (a voice is at -17 dBFS).
 NO_TONE_DB = -80.0
+# Why 16 and 32 voices at once are not asked for a verdict on their copy.
+LOAD_REASON = ("a load test: whether 16 and 32 voices sound and hold; a dropout is counted inside the engine and read by gate B, "
+               "and what it would leave on the copy is judged in the performance suite")
 
 
 # ── Progress ──
@@ -2395,7 +2398,8 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
                 perf_checks.append({"label": label, "ok": ok, "rms": rms_val, "peak": h["clipping"]["peak"],
                                     "clicks": clicks, "healthy": h["healthy"], "issues": h.get("issues", [])})
                 _atomic_metrics[rec_name] = {"rms_db": rms_val, "peak": h["clipping"]["peak"], "click_count": clicks,
-                    "healthy": h["healthy"], "perf_ok": ok, "detail": f"RMS={rms_val:.1f}dB peak={h['clipping']['peak']:.3f} clicks={clicks}"}
+                    "healthy": h["healthy"], "perf_ok": ok, "not_over_the_loop": LOAD_REASON,
+                    "detail": f"RMS={rms_val:.1f}dB peak={h['clipping']['peak']:.3f} clicks={clicks}"}
                 print(f"    {label}: RMS={rms_val:.1f}dB peak={h['clipping']['peak']:.3f} clicks={clicks} {'PASS' if ok else 'FAIL'}")
             else:
                 perf_checks.append({"label": label, "ok": False, "rms": -200, "peak": 0, "clicks": -1, "healthy": False, "issues": ["no recording"]})
@@ -2758,6 +2762,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict, use_ui: bool 
 
     # ── Phase 2b: UR22 analysis (same analyzers on UR22 signal) ──
     try:
+        from ..core.path_scoring import fail_silent_copies
         from ..core.ur22 import get_ur22_start_time
         if get_ur22_start_time() is not None:
             # The atomic analyzers first (a test the second pass does not
@@ -2765,6 +2770,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict, use_ui: bool 
             _add_ur22_scores(results, calibration)
             same = _add_ur22_same_analysis(results, captures, calibration, test_filter=test_filter)
             print(f"  UR22 scoring: {same} tests by the same analysis as internal")
+            fail_silent_copies(results, get_result_recording_map(), calibration)
     except Exception as e:
         import traceback
         print(f"  UR22 scoring: {e}")
