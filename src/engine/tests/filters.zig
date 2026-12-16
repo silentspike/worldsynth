@@ -607,7 +607,7 @@ test "filter: a change of type fades, the switch stands out no more than the typ
         try render_filter_switches(every, null, &buf);
         const switched = largest_fourth_difference(&buf);
         loudest = @max(loudest, switched);
-        std.debug.print("\n[#539] fourth difference: switching every {d} blocks {d:.5}, the types held {d:.5}\n", .{ every, switched, held_worst });
+        std.debug.print("\n[#539] fourth difference: switching every {d} blocks {d:.6}, the types held {d:.6}\n", .{ every, switched, held_worst });
     }
     try std.testing.expect(loudest <= 1.5 * held_worst);
 }
