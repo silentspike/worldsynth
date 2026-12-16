@@ -479,6 +479,10 @@ def jump_beside_the_fade(signal: np.ndarray, sr: int, fine: int = 1) -> float:
     The fade is steepest as it sets off: 10 % of the level in its first sample. Let go at a crest of the sine that
     is a step of 10.5 % of the peak, at a zero crossing of 3.4 %, and where in its wave a key is let go is chance.
     So the sine that was held is drawn on through the fade, and what counts there is the step of what lies beside it.
+
+    A drop in the very sample the key is let go can pass for the fade having set off a sample sooner: one by 15 % of
+    the level reads 8.5 %, by 20 % 14.4 %. There the 12 % of a 9 begin at about 18 %; a fifth of a millisecond later,
+    or where a note is struck, nothing is taken for the fade.
     """
     from scipy.signal import resample_poly
     signal = np.asarray(signal, dtype=np.float64)
