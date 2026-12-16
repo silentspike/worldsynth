@@ -19,6 +19,7 @@ Scoring: binary (SCN1/SCN3) + graded deviation (SCN2). No fake scores.
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from pathlib import Path
@@ -423,8 +424,8 @@ def _test_scn2_bilinear_spectrum(
     from ..core.ws import engine_param_values
     center_values = engine_param_values(SCN2_PARAMS)
 
-    # Bilinear where it is decided, on the parameters: at three points that
-    # are no corner, each continuous parameter must be the corners' values
+    # Bilinear where it is decided, on the parameters: at the corners and at three
+    # points between them, each continuous parameter must be the corners' values
     # weighted (1-x)(1-y), x(1-y), (1-x)y, xy. The sound alone passed a morph
     # that mixed A and B and ignored y (#538, A12).
     bilinear = _bilinear_checks(adapter, patches)
@@ -435,8 +436,9 @@ def _test_scn2_bilinear_spectrum(
         return {"name": "SCN2-BilinearSpectrum", "passed": False, "objective_score": 0.0,
                 "details": {"error": f"the engine did not say what it holds in the middle for {unsaid}"}}
 
-    # The center once more, as a sound of its own.
-    _apply_corner_patch(adapter, center_values)
+    # The center once more, as a sound of its own: what the four scenes weigh there, not what the engine says it holds,
+    # for a morph that mixes wrongly says the wrong value too.
+    _apply_corner_patch(adapter, middle_patch(patches, center_values[140]))
     time.sleep(0.3)
     direct_mono, sr, _ = _record_static(adapter, f"{name_prefix}_direct")
 
@@ -472,7 +474,7 @@ def _test_scn2_bilinear_spectrum(
             "center_centroid_hz": round(center_centroid, 1),
             "corner_rms_db": [round(r, 1) for r in corner_rms],
             "center_rms_db": round(center_rms, 1),
-            "cents_off": [round(c, 2) for c in heard["cents_off"]],
+            "cents_off": [round(c, 2) if math.isfinite(c) else None for c in heard["cents_off"]],  # None: no pitch
             "corners_apart_db": round(heard["corners_apart_db"], 1),
             "center_off_db": round(heard["center_off_db"], 3),
             "center_values": center_values,
@@ -491,13 +493,19 @@ def bilinear_expected(corner_values: list[float], x: float, y: float) -> float:
     return (1 - x) * (1 - y) * a + x * (1 - y) * b + (1 - x) * y * c + x * y * d
 
 
-BILINEAR_POINTS = [(0.25, 0.75), (0.5, 0.5), (0.8, 0.3)]
+def middle_patch(patches: list[dict], kind: float) -> dict:
+    """The sound of SCN2_MIDDLE set without a morph: pitch and amount of the warp as the scenes weigh there, its `kind` as given."""
+    return {140: kind, **{pid: bilinear_expected([float(p[pid]) for p in patches], *SCN2_MIDDLE) for pid in (11, 141)}}
+
+
+# The corners too: a scene that plays a warp of 0.5 for its 0.85 still sounds other than one without.
+BILINEAR_POINTS = [(c["x"], c["y"]) for c in CORNERS] + [(0.25, 0.75), (0.5, 0.5), (0.8, 0.3)]
 # What a value may be off the weighted corners: the engine computes in f64.
 BILINEAR_TOLERANCE = {11: 0.01, 141: 0.001}
 
 
 def _bilinear_checks(adapter: TransportAdapter, patches: list[dict]) -> dict:
-    """The engine's continuous parameters at points between the corners."""
+    """The engine's continuous parameters at the corners and at points between them."""
     from ..core.ws import engine_param_values
     ids = list(BILINEAR_TOLERANCE)
     points = []
