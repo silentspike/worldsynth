@@ -176,7 +176,7 @@ def test_the_filter_types_said_to_hide_a_control_are_those_the_window_hides_it_f
     fixture = load_fixture("worldsynth")
     types = re.findall(r"'(\w+)'", page.split("const FILTER_TYPES = [")[1].split("]")[0])
     assert types == fixture["ui_selects"][30]["values"]
-    shown = {name: set(re.findall(r"filterType === '(\w+)'", page.split(f"let {name} = $derived(filterTab === 1 && ")[1].split(";")[0]))
+    shown = {name: set(re.findall(r"filterType === '(\w+)'", page.split(f"let {name} = $derived(view.filter === 1 && ")[1].split(";")[0]))
              for name in ("isSvf", "usesMorph")}
     # What stands around a control in the page: the last of these conditions before it.
     around = re.compile(r"\{#if (\w+)[^}]*\}")
