@@ -13,6 +13,7 @@ import numpy as np
 
 from ..core.calibrate import _record_with_action
 from ..core.capture import record_and_load
+from ..core.reading import TARGET
 from ..analyzers.objective import rms_db, audio_health_check, hf_bursts, level_swing_db, step_score, swept_without_step
 
 
@@ -133,7 +134,7 @@ def run_stress_suite(
     rms = rms_db(steady)
     swept, swing_db = swept_without_step(sig, sr, beside_s=0.05), level_swing_db(sig, sr)
     score = 3 if not h["healthy"] else step_score(swept["worst"]) if rms > -40 and swing_db >= 1.0 else 0
-    auto_ok = score >= 8
+    auto_ok = score >= TARGET
     detail = (f"100 changes of cutoff and resonance under a 262 Hz sine: level swings by {swing_db:.1f} dB, bend at most "
               f"{swept['worst']:.2f} times what the sine itself does (at {swept['at_s']:.2f} s)")
     if not h["healthy"]: detail += f" | HEALTH: {', '.join(h['issues'])}"
@@ -235,7 +236,7 @@ def run_stress_suite(
     long_ok = (rms_spread < LONG_RUN_SPREAD_DB and all(r > -40 for r in rms_values) and healthy
                and modulated)
     score = 3 if not healthy else step_score(max(seg_bends)) if long_ok else 5
-    long_ok = long_ok and score >= 8
+    long_ok = long_ok and score >= TARGET
     detail = (f"{LONG_RUN_SEGMENTS * LONG_RUN_SEGMENT_S:.0f}s, spread={rms_spread:.2f}dB over "
               f"{len(rms_values)} segments, bend at most {', '.join(f'{b:.2f}' for b in seg_bends)} times what the sine itself does, "
               f"level moved {', '.join(f'{m:.1f}' for m in seg_moved)} dB")
