@@ -721,7 +721,8 @@ class TransportAdapter:
                 if other is None:
                     self._failed(want, "has no other value to prove it by")
                 else:
-                    away.append((want, other, near))
+                    # As near as that value can be set: the one asked for may be exact, by a key.
+                    away.append((want, other, self._goal(replace(want, value=other), states[want.control.testid])[1]))
         turned_back = self._operate(layer, away, before) if away else before
         useless = [want for want, other, near in away if not self._near(turned_back, want, other, near)]
         shown = [entry for entry in shown if entry[0] not in useless]
