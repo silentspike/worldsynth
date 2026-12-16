@@ -78,12 +78,14 @@ def test_an_engine_that_hears_no_expression_fails(name, plain):
     assert result["score"] < 5.0 and (MISSED.format("lower") if bent(name) else "the note played") in result["detail"], result["detail"]
 
 
+@pytest.mark.parametrize("note", [0, 1])
 @pytest.mark.parametrize("off", [-28.0, -15.0, -12.0, 5.0, 24.0])
-def test_a_note_off_by_more_than_its_voices_lie_apart_is_read_where_it_is(off):
+def test_a_note_off_by_more_than_its_voices_lie_apart_is_read_where_it_is(off, note):
     # Three voices 12 ct apart: moved by 12 or 24 ct, two or one of them lie where another should be.
-    x = take(hz=(MPE_HZ[0] * 2.0 ** (off / 1200.0), MPE_HZ[1]))[int(0.3 * SR):int(1.1 * SR)]
+    cents = tuple(off if n == note else 0.0 for n in range(2))
+    x = take(hz=tuple(hz * 2.0 ** (ct / 1200.0) for hz, ct in zip(MPE_HZ, cents)))[int(0.3 * SR):int(1.1 * SR)]
     got = expression.read_stretch(x, SR, MPE_HZ, MPE_DETUNE_CT)
-    assert got["cents"] == pytest.approx((off, 0.0), abs=0.6)
+    assert got["cents"] == pytest.approx(cents, abs=0.6)
 
 
 @pytest.mark.parametrize("name", ["osc_mpe_pressure", "osc_mpe_bend"])

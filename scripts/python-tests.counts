@@ -43,7 +43,7 @@
    7 audio_ears/tests/test_one_core.py
    8 audio_ears/tests/test_one_target.py
    4 audio_ears/tests/test_osc_click_grid.py
-  30 audio_ears/tests/test_osc_expression.py
+  35 audio_ears/tests/test_osc_expression.py
    7 audio_ears/tests/test_osc_noise_color.py
    8 audio_ears/tests/test_osc_sync_switch.py
    6 audio_ears/tests/test_osc_warp.py
