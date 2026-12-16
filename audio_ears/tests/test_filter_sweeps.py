@@ -11,9 +11,11 @@ import pytest
 
 from audio_ears.analyzers.objective import detect_clicks, step_score
 from audio_ears.suites.analyzers import CutModAtomicAnalyzer, PerformanceAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
+from audio_ears.suites.test_registry import RECORDINGS
 
 SR = 48000
 C4 = 261.63
+CUTMOD = RECORDINGS["cutmod"]
 
 
 def lowpass(x: np.ndarray, cutoff: np.ndarray, reso: float = 0.3) -> np.ndarray:
@@ -42,6 +44,17 @@ def held(values, each_s: float, before_s: float = 0.3, seconds: float = 3.0) -> 
     return np.asarray(values, dtype=float)[at]
 
 
+def lfo_take(cutoff: float, read_every_s: float = 0.0, depth: float = 0.8) -> np.ndarray:
+    """20-CutMod: an LFO of 5 Hz on the cutoff, which the engine moves by 0.65 octaves at full depth.
+
+    `read_every_s`: the LFO is read this often and not in between, so the cutoff goes in steps.
+    """
+    t = np.arange(int(2.0 * SR)) / SR
+    at = np.floor(t / read_every_s + 1e-9) * read_every_s if read_every_s else t
+    # The engine's damping at a resonance of 0.5 is 1, `lowpass` has 2 - 1.9 of it.
+    return 0.2 * lowpass(np.sin(2 * np.pi * C4 * t), cutoff * 2.0 ** (0.65 * depth * np.sin(2 * np.pi * 5.0 * at)), 1.0 / 1.9)
+
+
 ZIPPER = [*range(200, 8001, 200), *range(8000, 199, -200)]
 
 
@@ -53,7 +66,7 @@ def take(name: str, smooth: bool) -> np.ndarray:
     elif name == "sweep":
         control, sound = held(np.r_[np.linspace(200, 8000, 60), np.linspace(8000, 200, 60)], 0.03), np.sin(2 * np.pi * C4 * t)
     elif name == "lfo":
-        # An LFO that is read every 10 ms and not in between: the same steps.
+        # Far deeper than the suite's LFO (lfo_take), read every 10 ms: steps as large as those of the sweeps.
         control = held(1000.0 * 2.0 ** (1.6 * np.sin(2 * np.pi * 5.0 * np.arange(300) * 0.01)), 0.01, before_s=0.0)
         sound = np.sin(2 * np.pi * C4 * t)
     else:
@@ -96,6 +109,24 @@ def test_a_cutoff_that_goes_in_steps_fails(name, judge):
 def test_a_cutoff_that_never_moved_is_no_pass(name, judge):
     still = 0.2 * np.sin(2 * np.pi * C4 * np.arange(3 * SR) / SR)
     assert judge.score(judge.analyze(still, SR)) == 0
+
+
+def test_the_lfo_of_the_suite_is_heard_at_the_cutoff_the_suite_sets():
+    judge = CutModAtomicAnalyzer()
+    setup = CUTMOD.setup
+    assert setup["reso"] == 0.5 and setup["ftype"] == 0
+    found = judge.analyze(lfo_take(setup["cutoff"]), SR)
+    assert found["swing_db"] == pytest.approx(4.0, abs=0.1) and judge.score(found) == 10
+    # Around 1000 Hz, as it was, the sine lies far below the cutoff and its level stands still: no verdict on the engine.
+    assert judge.analyze(lfo_take(1000.0), SR)["swing_db"] == pytest.approx(0.43, abs=0.02)
+    assert judge.score(judge.analyze(lfo_take(setup["cutoff"], depth=0.0), SR)) == 0
+
+
+def test_the_lfo_of_the_suite_in_steps_is_marked_down():
+    # The gate asks for 9. Steps of a block of 128 samples are too small at this depth: 10 points, the measure does not see them.
+    judge, cutoff = CutModAtomicAnalyzer(), CUTMOD.setup["cutoff"]
+    assert judge.score(judge.analyze(lfo_take(cutoff, 0.01), SR)) == 8
+    assert judge.score(judge.analyze(lfo_take(cutoff, 0.02), SR)) < 8
 
 
 def test_a_chord_of_32_sines_under_a_moving_cutoff():

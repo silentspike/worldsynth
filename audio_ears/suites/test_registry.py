@@ -370,7 +370,9 @@ _agg("19-Stereo", "quality", ["stereo_SVF", "stereo_Ladder"],
      method="Zwei Oszillatoren hart links/rechts gepannt. Stereo-Kohaerenz muss <0.7 sein (nicht mono). Score 9: Width >0.3.")
 
 # ── 20-CutMod (1 recording) ──
-_reg("cutmod", "20-CutMod", dict(osc=0, ftype=0, cutoff=1000, reso=0.5), dur=2.0,
+# The cutoff lies near the sine of 261 Hz: the LFO moves it by half an octave either way, which moves the level of the
+# sine by 4 dB there and by 0.4 dB around 1000 Hz.
+_reg("cutmod", "20-CutMod", dict(osc=0, ftype=0, cutoff=300, reso=0.5), dur=2.0,
      desc="Cutoff-Modulation: Sinus mit LFO@5Hz auf Cutoff (80% Depth). Prueft, ob die Modulation ankommt und keine Stufen hat.",
      scoring="Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen. Bewegt sich der Pegel um weniger als 1 dB, kam der LFO nicht an: 0.")
 _agg("20-CutMod", "quality", ["cutmod"],

@@ -367,18 +367,12 @@ pub fn wire_engine(app: *ws_server.WsApp, e: *Engine) void {
     app.grain_scope = &e.grain_scope;
     // The files of the sample engines (#530): loaded into the plugin's
     // engine, saved with its state (state_tail.zig).
-    app.sample_loader = .{ .ctx = e, .load = loadSampleFile };
-}
-
-fn loadSampleFile(ctx: *anyopaque, layer: usize, osc: usize, path: ?[]const u8) anyerror!ws_server.SampleInfo {
-    const e: *Engine = @ptrCast(@alignCast(ctx));
-    const info = try e.set_sample_file(layer, osc, path);
-    return .{ .frames = info.frames, .rate = info.rate };
+    app.sample_loader = @import("ws_samples.zig").Loader.of(e);
 }
 
 /// The setters of the standalone's server the plugin's window does without:
 /// the host plays the notes (they are not stamped by the window's time).
-const STANDALONE_ONLY = [_][]const u8{ "set_inject_midi_at_ns", "set_inject_midi_plan" };
+const STANDALONE_ONLY = [_][]const u8{ "set_inject_midi_at_ns", "set_inject_midi_plan", "set_presets" };
 
 /// The fields of the standalone's server the plugin's window does without:
 /// the origins of the standalone's own sockets, the period of its card and

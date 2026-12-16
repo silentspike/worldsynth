@@ -149,6 +149,7 @@ pub const io = struct {
     pub const ws_shapes = @import("io/ws_shapes.zig");
     pub const ctl_socket = @import("io/ctl_socket.zig");
     pub const ws_server = if (build_options.enable_websocket) @import("io/ws_server.zig") else struct {};
+    pub const ws_samples = if (build_options.enable_websocket) @import("io/ws_samples.zig") else struct {};
     pub const ws_auth = @import("io/ws_auth.zig");
     pub const instance = @import("io/instance.zig");
     pub const gtk_window = if (build_options.enable_webkit) @import("io/gtk_window.zig") else struct {};
@@ -431,6 +432,12 @@ fn injectMidi(bytes: *const [3]u8) void {
 /// chord from the WebSocket, one stamp for all, begin on one sample (#513).
 fn injectMidiStamped(bytes: *const [3]u8, t_ns: i64) void {
     _ = soft_midi.push(.{ .bytes = bytes.*, .t_ns = t_ns });
+}
+
+/// A message of a plan (notes_plan): the first of the plan by its time,
+/// the others at their distance in samples from it. False: no room.
+fn injectMidiPlanned(bytes: *const [3]u8, t_ns: i64, plan: u32, plan_at: u32) bool {
+    return soft_midi.push(.{ .bytes = bytes.*, .t_ns = t_ns, .plan = plan, .plan_at = plan_at });
 }
 
 /// A message at a sample of the next block (JACK's time in its cycle).
@@ -1657,6 +1664,7 @@ fn openPresetLibrary(eng: *Engine) ?*io.preset_library.PresetLibrary {
     // The factory bank beside the program and in the data folders (#202).
     const factory = library.addDefaultFactoryDirs();
     std.debug.print("Presets: {s} ({d} factory folders)\n", .{ dir, factory });
+    library.catchUp();
     return library;
 }
 
@@ -1695,13 +1703,6 @@ fn binaryWritten() i64 {
     const path = std.fs.selfExePath(&path_buf) catch return 0;
     const stat = std.fs.cwd().statFile(path) catch return 0;
     return @intCast(@divFloor(stat.mtime, std.time.ns_per_s));
-}
-
-/// The WebSocket's way to the sample engine (#530).
-fn loadSampleFile(ctx: *anyopaque, layer: usize, osc: usize, path: ?[]const u8) anyerror!io.ws_server.SampleInfo {
-    const eng: *engine.engine_core.Engine = @ptrCast(@alignCast(ctx));
-    const info = try eng.set_sample_file(layer, osc, path);
-    return .{ .frames = info.frames, .rate = info.rate };
 }
 
 /// The control server's port when none is given (one window at a time).
@@ -2242,6 +2243,7 @@ pub fn main() void {
     if (comptime build_options.enable_websocket) {
         ws_app.set_scene_managers(eng.layer_scene_managers());
         ws_app.set_inject_midi_at_ns(injectMidiStamped);
+        ws_app.set_inject_midi_plan(injectMidiPlanned);
         ws_app.set_mod_shapes(&eng.mod_shapes, &eng.mseg_shown);
         ws_app.set_tuning(&eng.tuning.store);
         ws_app.set_seq_patterns(&eng.seq_patterns, &eng.seq_shown);
@@ -2250,7 +2252,7 @@ pub fn main() void {
         ws_app.set_layer_recorder_phases(.{ eng.rec_phase_of(1), eng.rec_phase_of(2), eng.rec_phase_of(3) });
         ws_app.set_tempo_shown(&eng.tempo_shown);
         ws_app.set_osc_scope(eng.osc_scope);
-        ws_app.presets = openPresetLibrary(eng);
+        ws_app.set_presets(openPresetLibrary(eng));
         ws_app.midi_map_path = loadMidiMap(&eng.midi_learn);
         ws_app.block_frames = &mon_n_frames;
         ws_app.render_ns = &mon_render_ns;
@@ -2260,7 +2262,7 @@ pub fn main() void {
         ws_app.clock = .{};
         ws_app.audio_in = &eng.audio_in;
         ws_app.binary_written = binaryWritten();
-        ws_app.sample_loader = .{ .ctx = eng, .load = loadSampleFile };
+        ws_app.sample_loader = io.ws_samples.Loader.of(eng);
         if (comptime build_options.enable_alsa) ws_app.device_xruns = &io.alsa.AlsaClient.device_xruns;
         const notifier = io.ws_server.make_notifier(&ws_app);
         eng.start_scene_workers(notifier) catch |err| {
@@ -2377,6 +2379,8 @@ pub fn main() void {
         if (ws_srv) |*srv| {
             srv.deinit();
         }
+        // Its measurements end, before what they tell of is gone.
+        if (ws_app.presets) |library| library.deinit();
     }
 
     // Stop control socket

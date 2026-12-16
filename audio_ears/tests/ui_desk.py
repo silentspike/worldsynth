@@ -94,6 +94,8 @@ class Desk:
         self.seen.append(command)
         if command.get("action") in ("note_on", "note_off"):
             self.log.append(("ui", command["action"], command.get("note"), command.get("velocity")))
+        elif command.get("action") in ("chord", "chord_off"):
+            self.log.append(("ui", command["action"], tuple(command["notes"]), command.get("velocity")))
         elif command.get("action") in ("set_knob", "select", "click"):
             self._apply(command)
 

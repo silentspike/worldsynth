@@ -73,6 +73,12 @@ pub inline fn sanitize_phase(phase: f32) f32 {
     return if (phase >= 0.0 and phase < 1.0) phase else 0.0;
 }
 
+/// `phase` after a step, back in its cycle: whole turns come off, as many as
+/// it went. Above the sampling rate a step is more than one.
+pub inline fn in_cycle(phase: anytype) @TypeOf(phase) {
+    return if (phase >= 1.0) phase - @floor(phase) else phase;
+}
+
 // ── Sine (#538, B14) ─────────────────────────────────────────────────
 // sin(2*pi*phase) as an odd polynomial in f64, the phase folded onto a
 // quarter period: the Taylor series to the 13th power leaves 6.6e-10 at
@@ -171,7 +177,7 @@ pub fn process_block_n(phase_ptr: *f32, phase_inc: f32, wave: WaveType, out: []f
             for (out) |*sample| {
                 sample.* = saw_sample(level, phase);
                 phase += phase_inc;
-                if (phase >= 1.0) phase -= 1.0;
+                phase = in_cycle(phase);
             }
             phase_ptr.* = phase;
         },
@@ -181,7 +187,7 @@ pub fn process_block_n(phase_ptr: *f32, phase_inc: f32, wave: WaveType, out: []f
             for (out) |*sample| {
                 sample.* = square_sample(level, phase);
                 phase += phase_inc;
-                if (phase >= 1.0) phase -= 1.0;
+                phase = in_cycle(phase);
             }
             phase_ptr.* = phase;
         },
@@ -191,7 +197,7 @@ pub fn process_block_n(phase_ptr: *f32, phase_inc: f32, wave: WaveType, out: []f
             for (out) |*sample| {
                 sample.* = triangle_sample(level, phase);
                 phase += phase_inc;
-                if (phase >= 1.0) phase -= 1.0;
+                phase = in_cycle(phase);
             }
             phase_ptr.* = phase;
         },
@@ -220,7 +226,7 @@ pub fn process_block_ramp_n(phase_ptr: *f32, phase_inc: f32, ramp: []const f32, 
             for (out, ramp) |*sample, scale| {
                 sample.* = read_sample(shape, level, phase);
                 phase += phase_inc * scale;
-                if (phase >= 1.0) phase -= 1.0;
+                phase = in_cycle(phase);
             }
             phase_ptr.* = phase;
         },
@@ -252,7 +258,7 @@ pub fn process_block_sync(
         master_phase += master_phase_inc;
 
         if (master_phase >= 1.0) {
-            master_phase -= 1.0;
+            master_phase = in_cycle(master_phase);
 
             const frac = if (master_phase_inc > 0)
                 1.0 - master_phase / master_phase_inc
@@ -262,7 +268,7 @@ pub fn process_block_sync(
             const pre_reset_val = read_sample(wave, level, slave_phase);
 
             slave_phase = master_phase * (slave_phase_inc / @max(master_phase_inc, 1e-10));
-            if (slave_phase >= 1.0) slave_phase -= 1.0;
+            slave_phase = in_cycle(slave_phase);
 
             const post_reset_val = read_sample(wave, level, slave_phase);
 
@@ -276,7 +282,7 @@ pub fn process_block_sync(
         sample.* += blep_state.read();
 
         slave_phase += slave_phase_inc;
-        if (slave_phase >= 1.0) slave_phase -= 1.0;
+        slave_phase = in_cycle(slave_phase);
     }
 
     master_phase_ptr.* = master_phase;

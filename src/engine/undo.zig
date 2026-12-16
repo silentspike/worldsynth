@@ -39,7 +39,9 @@ pub const MAX_OPEN: usize = 16;
 pub const IDLE_MS: i64 = 400;
 pub const LABEL_MAX: usize = 64;
 
-pub const ObjectKind = enum(u8) { mseg = 0, pattern = 1, tuning = 2 };
+/// `sample`: the path of the file of one oscillator's sample engine (`idx`:
+/// the oscillator; empty: none), loaded again when it is put back.
+pub const ObjectKind = enum(u8) { mseg = 0, pattern = 1, tuning = 2, sample = 3 };
 
 pub const Kind = enum(u8) { edit = 0, init = 1, preset = 2, scene = 3, tuning = 4 };
 
@@ -190,7 +192,13 @@ const Open = struct {
 
 pub const History = struct {
     allocator: std.mem.Allocator,
+    /// Never held while a step is put back: that may read files, and every
+    /// move of a control and the server's tick take it.
     mutex: std.Thread.Mutex = .{},
+    /// One undo or redo at a time.
+    turning: std.Thread.Mutex = .{},
+    /// Steps done so far: one done while another is put back leaves nothing to redo.
+    commits: u64 = 0,
     undos: std.ArrayListUnmanaged(Step) = .{},
     redos: std.ArrayListUnmanaged(Step) = .{},
     open: [MAX_OPEN]?Open = [_]?Open{null} ** MAX_OPEN,
@@ -347,6 +355,7 @@ pub const History = struct {
             return;
         };
         step.* = .{};
+        self.commits +%= 1;
         clear_list(self.allocator, &self.redos);
         self.trim_locked();
         self.bump();
@@ -370,10 +379,9 @@ pub const History = struct {
 
     /// Undo the last step: its values before go back. False when there is none.
     pub fn undo(self: *History, target: Target) bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        self.close_all_locked();
-        var step = self.undos.pop() orelse return false;
+        self.turning.lock();
+        defer self.turning.unlock();
+        var step, const commits = self.take(&self.undos) orelse return false;
         var i = step.objects.items.len;
         while (i > 0) {
             i -= 1;
@@ -386,22 +394,39 @@ pub const History = struct {
             const p = step.params.items[i];
             target.set_param(target.ctx, p.layer, p.id, p.before);
         }
-        self.redos.append(self.allocator, step) catch step.deinit(self.allocator);
-        self.bump();
+        self.give(&self.redos, &step, commits);
         return true;
     }
 
     /// Redo the last step undone: its values after go back. False when there is none.
     pub fn redo(self: *History, target: Target) bool {
+        self.turning.lock();
+        defer self.turning.unlock();
+        var step, const commits = self.take(&self.redos) orelse return false;
+        for (step.params.items) |p| target.set_param(target.ctx, p.layer, p.id, p.after);
+        for (step.objects.items) |o| target.set_object(target.ctx, o.kind, o.layer, o.idx, o.after);
+        self.give(&self.undos, &step, commits);
+        return true;
+    }
+
+    /// The last step of a list to be put back, and the steps done until then.
+    fn take(self: *History, from: *std.ArrayListUnmanaged(Step)) ?struct { Step, u64 } {
         self.mutex.lock();
         defer self.mutex.unlock();
         self.close_all_locked();
-        var step = self.redos.pop() orelse return false;
-        for (step.params.items) |p| target.set_param(target.ctx, p.layer, p.id, p.after);
-        for (step.objects.items) |o| target.set_object(target.ctx, o.kind, o.layer, o.idx, o.after);
-        self.undos.append(self.allocator, step) catch step.deinit(self.allocator);
+        const step = from.pop() orelse return null;
         self.bump();
-        return true;
+        return .{ step, self.commits };
+    }
+
+    /// A step put back, to the other list. Where a client changed something
+    /// meanwhile it is gone, as any step to redo is after a new one.
+    fn give(self: *History, to: *std.ArrayListUnmanaged(Step), step: *Step, commits: u64) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (self.commits != commits) return step.deinit(self.allocator);
+        to.append(self.allocator, step.*) catch step.deinit(self.allocator);
+        self.bump();
     }
 
     pub fn status(self: *History) Status {
@@ -601,6 +626,33 @@ test "undo: objects go back as their bytes; a whole step diffs every layer; the 
     try testing.expect(h.undo(board.target()));
     try testing.expectEqual(@as(f64, a[0].values[31]), board.values[0][31]);
     try testing.expectEqual(@as(f64, a[1].values[64]), board.values[1][64]);
+}
+
+test "undo: while a step is put back the history is free, and a change made meanwhile leaves nothing to redo" {
+    const Slow = struct {
+        history: *History,
+        changes: bool,
+        /// As a client does that moves a control while a file is read.
+        fn set_param(ctx: *anyopaque, _: u8, _: u16, _: f64) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.history.tick(0);
+            if (!self.changes) return;
+            self.history.param(&ui_b, 0, 9, 1.0, 2.0, 0);
+            self.history.tick(1_000_000);
+        }
+        fn set_object(_: *anyopaque, _: ObjectKind, _: u8, _: u8, _: []const u8) void {}
+    };
+    for ([_]bool{ false, true }) |changes| {
+        var h = History.init(testing.allocator);
+        defer h.deinit();
+        var slow = Slow{ .history = &h, .changes = changes };
+        const target = Target{ .ctx = &slow, .set_param = Slow.set_param, .set_object = Slow.set_object };
+        h.param(&ui_a, 0, 5, 0.0, 1.0, 0);
+        h.tick(1_000_000);
+        try testing.expect(h.undo(target));
+        try testing.expectEqual(@as(usize, if (changes) 0 else 1), h.status().redo);
+        try testing.expectEqual(@as(usize, if (changes) 1 else 0), h.status().undo);
+    }
 }
 
 test "undo: the history keeps MAX_STEPS steps, the oldest go" {

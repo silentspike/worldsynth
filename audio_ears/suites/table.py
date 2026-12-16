@@ -57,6 +57,9 @@ SUITE_RUNNERS = {
     "voice_range": ("suites.voice_range", "run_voice_range_suite"),
     # Each key at the frequency of its scale, root and reference (#535, built from checks).
     "tuning": ("suites.tuning", "run_tuning_suite"),
+    # Every factory preset sounds, stays clean and dies away; each test at
+    # least 9 for a bank to be released (built from checks).
+    "presets": ("suites.presets", "run_presets_suite"),
     # A layer playing the pitch of the audio input (#535, built from checks).
     "input_pitch": ("suites.input_pitch", "run_input_pitch_suite"),
 }

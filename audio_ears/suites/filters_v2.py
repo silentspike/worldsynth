@@ -474,9 +474,9 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
         adapter.set_param("filter2_resonance", 0.0)
         # FX
         adapter.fx_bypass()
-        adapter.set_param(68, 0.0)  # fx_reverb_enabled
-        adapter.set_param(69, 0.0)  # fx_delay_enabled
-        adapter.set_param(70, 0.0)  # fx_distortion_enabled
+        adapter.set_param(68, 0.0)  # fx_chorus_mix
+        adapter.set_param(69, 0.0)  # fx_chorus_rate
+        adapter.set_param(70, 0.0)  # fx_chorus_depth
         # Envelope (full known-good state)
         adapter.set_param("env_attack", 0.005)
         adapter.set_param("env_decay", 0.1)
@@ -643,7 +643,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
         elif group == "20-CutMod":
             for rn in group_recs:
                 _cap(rn)
-                setup(osc=0, ftype=0, cutoff=1000, reso=0.5)
+                setup(**RECORDINGS["cutmod"].setup)
                 adapter.set_param(50, 0)    # sine LFO
                 adapter.set_param(51, 5.0)  # 5Hz
                 adapter.set_param(52, 0.8)  # 80% depth
