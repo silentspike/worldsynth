@@ -3281,7 +3281,7 @@ test "a pitch above the sampling rate and back: every oscillator stays in its cy
     try std.testing.expect(held);
 }
 
-test "a pitch above the sampling rate and back: what leaves the engine is no louder than without" {
+test "a pitch above the sampling rate and back: what leaves the engine peaks within twice what it does without" {
     var held = true;
     for ([_]f64{ 0.0, 1.0 }) |stage| for ([_]f64{ 5.0, 16.0 }) |voices| {
         // The peak of the first 0.3 s after the way up, and of the 0.3 s after those.
