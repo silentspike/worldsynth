@@ -63,7 +63,10 @@ pub const PartSeq = struct {
 /// The layer's keys while the sequencer is on and plays with them: they go
 /// to it, not to the voices. False where they are not its.
 pub fn take_key(ps: *PartSeq, values: *const [param.PARAM_COUNT]f64, on: bool, note: u7, velocity: u7) bool {
-    if (!ps.on or values[@intFromEnum(P.seq_play)] >= 0.5) return false;
+    // Switched on in this very block, it takes the key as well: `run` starts
+    // it before the block's first sample.
+    const is_on = ps.on or values[@intFromEnum(P.seq_on)] >= 0.5;
+    if (!is_on or values[@intFromEnum(P.seq_play)] >= 0.5) return false;
     if (on) {
         ps.keys.press(.{ .key = note, .velocity = velocity });
         return true;
