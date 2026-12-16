@@ -226,6 +226,7 @@ pub const COMMAND_EFFECTS = [_]struct { name: []const u8, effect: Effect }{
     .{ .name = "scene_recall", .effect = .params },
     // Played: notes and controllers, as from a keyboard.
     .{ .name = "note_on", .effect = .none },
+    .{ .name = "notes_plan", .effect = .none },
     .{ .name = "note_off", .effect = .none },
     .{ .name = "notes_on", .effect = .none },
     .{ .name = "notes_off", .effect = .none },
