@@ -568,7 +568,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the level of a filter's type, which went in steps under a moving
     // cutoff or resonance (filter_track.GainLine).
     // And for the Sallen-Key's output, which had a corner at 0.95.
-    0x7d5230abf12b8204,
+    // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
+    // brings them beside oscillator 1, not at places of their own.
+    0x61be58a0a2ea8497,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at
@@ -578,16 +580,22 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // 0xe8b1001ac4253569.
     // And for a note that starts with the unison and the phases set right before
     // it, and for where a unison's voices start (unison.START_PLACES).
-    0x3f9acb0cd6be9da0,
+    // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
+    // brings them beside oscillator 1, not at places of their own.
+    0xf3a949a66c722536,
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
-    0x73f096fdcd68aba8,
+    // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
+    // brings them beside oscillator 1, not at places of their own.
+    0xf4c99b65bd7a09ae,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
     // And for a note that starts with the LFO's retrigger set right before it.
-    0xa97bdfb1de17d95e,
+    // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
+    // brings them beside oscillator 1, not at places of their own.
+    0x6b70620c174a1025,
     // arp and chords
     // Anew for a note that starts with the chord memory and the arpeggiator set
     // right before it.
@@ -608,7 +616,7 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
 fn voices_reference_hash(pool: usize) ?u64 {
     return switch (pool) {
         128 => 0x470ae8e891c2eeb1,
-        512 => 0x4207d29d85cd2008,
+        512 => 0xc61f446ed06f5108,
         else => null,
     };
 }
