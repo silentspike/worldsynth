@@ -124,8 +124,15 @@ export function formatFreq(freq: number): string {
   return `${Math.round(freq)} Hz`;
 }
 
-/** What was typed for a frequency: "1500", "1.5k", "1,5 kHz". NaN for what is no number. */
+/**
+ * What was typed for a frequency: "1500", "1.5k", "1,5 kHz", and with its
+ * thousands apart "1 500", "1,500", "12.000 Hz" (the field goes in tenths, so
+ * three digits behind the mark are no fraction). NaN for what is no number.
+ */
 export function parseFreq(text: string): number {
-  const said = text.trim().replace(',', '.');
-  return parseFloat(said) * (/^[\d.]+\s*k/i.test(said) ? 1000 : 1);
+  const said = text.trim().replace(/(\d)\s+(?=\d)/g, '$1');
+  const thousands = /^(\d{1,2})[.,](\d{3})(?!\d)(?!\s*k)/i.exec(said);
+  if (thousands) return Number(thousands[1] + thousands[2]);
+  const number = said.replace(',', '.');
+  return parseFloat(number) * (/^[\d.]+\s*k/i.test(number) ? 1000 : 1);
 }

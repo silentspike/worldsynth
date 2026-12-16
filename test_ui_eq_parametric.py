@@ -172,6 +172,38 @@ class ParametricEq(unittest.TestCase):
         self.assertAlmostEqual(self.held(FREQ + 5)[FREQ + 5], 1500.0, delta=0.01)
         self.client.screenshot("eq-number-fields")
 
+    def test_a_typed_number_goes_to_the_band_it_was_typed_for(self):
+        """Typed for band 2 and not ended with Enter; then the hand goes on to the point of band 7: by a press, the wheel or the keys."""
+        ways = {
+            "press": lambda h: self.client.draw([[0, 0], [0, 0]], testid=h, pixels=True),
+            "wheel": lambda h: self.client.wheel(h, delta_y=-100, count=1),
+            "keys": lambda h: None,
+        }
+        mine, other, h = 2, 7, "handle-eq-band-7"
+        ids = [*range(FREQ, FREQ + 8), *range(GAIN, GAIN + 8), *range(Q, Q + 8)]
+        for way, go in ways.items():
+            for field, text, base, value in (("freq", "1 234", FREQ, 1234.0), ("gain", "-6.5", GAIN, -6.5), ("q", "3.21", Q, 3.21)):
+                with self.subTest(way=way, field=field):
+                    self.setUp()
+                    self.client.click(testid=f"radio-eq-band-{mine}")
+                    before = self.held(*ids)
+                    self.client.dblclick(testid=f"field-eq-{field}")
+                    self.client.fill(f"field-eq-{field}-typed", text)
+                    go(h)
+                    # The point gets the keyboard, as a press or Tab gives it; a key it has no use for.
+                    told = self.client.key("Tab", testid=h)
+                    time.sleep(0.4)
+                    after = self.held(*ids)
+                    self.assertAlmostEqual(after[base + mine - 1], value, delta=1e-3, msg="the band it was typed for")
+                    if way == "wheel":  # its own work: the Q of the point it turned over
+                        self.assertAlmostEqual(after.pop(Q + other - 1), DEFAULT_Q * 2 ** (1 / 12), delta=1e-3)
+                        before.pop(Q + other - 1)
+                    for n in after:
+                        if n != base + mine - 1:
+                            self.assertAlmostEqual(after[n], before[n], delta=0.02, msg=f"parameter {n} was not typed")
+                    self.assertTrue(self.client.control_state([f"radio-eq-band-{other}"])[f"radio-eq-band-{other}"]["on"], "the other band is chosen")
+                    self.assertEqual(told.get("focused"), h, "and its point has the keyboard")
+
     def curve_box(self):
         """Where the curve's drawing stands in the window, and its size: the middles of two points that nobody moves."""
         there = {entry["testid"]: (entry["x"], entry["y"]) for entry in self.client.controls()}
