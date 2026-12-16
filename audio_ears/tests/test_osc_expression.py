@@ -49,7 +49,7 @@ def judged(name, x, plain):
     return analyze_osc_recording(name, x, SR, RECORDINGS[name].group, **ctx)
 
 
-# What is said of a note that is not within 30 ct of where it should be: not there, or not bent (or bent unasked).
+# What is said of a note that is not within 32 ct of where it should be: not there, or not bent (or bent unasked).
 MISSED = "the {} note is not in the take"
 
 
@@ -76,6 +76,14 @@ def test_the_expression_as_it_was_sent_passes(name, plain):
 def test_an_engine_that_hears_no_expression_fails(name, plain):
     result = judged(name, plain, plain)
     assert result["score"] < 5.0 and (MISSED.format("lower") if bent(name) else "the note played") in result["detail"], result["detail"]
+
+
+@pytest.mark.parametrize("off", [-28.0, -15.0, -12.0, 5.0, 24.0])
+def test_a_note_off_by_more_than_its_voices_lie_apart_is_read_where_it_is(off):
+    # Three voices 12 ct apart: moved by 12 or 24 ct, two or one of them lie where another should be.
+    x = take(hz=(MPE_HZ[0] * 2.0 ** (off / 1200.0), MPE_HZ[1]))[int(0.3 * SR):int(1.1 * SR)]
+    got = expression.read_stretch(x, SR, MPE_HZ, MPE_DETUNE_CT)
+    assert got["cents"] == pytest.approx((off, 0.0), abs=0.6)
 
 
 @pytest.mark.parametrize("name", ["osc_mpe_pressure", "osc_mpe_bend"])

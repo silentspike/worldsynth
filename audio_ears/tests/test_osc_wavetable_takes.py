@@ -9,6 +9,7 @@ from scipy.signal import lfilter
 
 from audio_ears.analyzers import wt_way
 from audio_ears.core import wav_import
+from audio_ears.core.checks import LEAD_STEP_S
 from audio_ears.suites.osc_analyzers import analyze_osc_recording
 from audio_ears.suites.osc_test_registry import RECORDINGS, WT_COURSE_AT_S, WT_CUSTOM_SERIES, WT_IMPORT_SERIES
 from audio_ears.suites.oscillators import _build_context
@@ -50,10 +51,10 @@ def course(name, late_s=0.0, moves=True, wrong=None):
 
 @functools.cache
 def played(late_s=0.013, glide=True):
-    """The slow way as the engine plays it: the position set every 20 ms from outside, gliding in 20 ms, read from frame to frame, `late_s` behind."""
+    """The slow way as the engine plays it: the position set every 25 ms from outside, gliding in 20 ms, read from frame to frame, `late_s` behind."""
     seconds, t = RECORDINGS["osc_wt_morph_slow"].wanted["course"][1], np.arange(int(RECORDINGS["osc_wt_morph_slow"].dur * SR)) / SR
     since = t - STRUCK_S - WT_COURSE_AT_S - late_s
-    at = np.clip(np.floor(np.maximum(since, 0.0) / 0.02) * 0.02 / seconds, 0.0, 1.0)
+    at = np.clip(np.floor(np.maximum(since, 0.0) / LEAD_STEP_S) * LEAD_STEP_S / seconds, 0.0, 1.0)
     if glide:
         a = np.exp(-1.0 / (0.02 * SR))
         at = lfilter([1 - a], [1, -a], at)

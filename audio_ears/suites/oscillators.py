@@ -786,8 +786,9 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
     def rec_steps(spec):
         """Record, and play `spec.steps` against the start of the recording.
 
-        A note the engine played more than 20 ms from its step ends the run with
-        what was planned and what came (core/take_events.py), instead of a score.
+        A note the engine played more than 20 ms from its step, or a value sent
+        that late, ends the run with what was planned and what came
+        (core/take_events.py), instead of a score.
         """
         from ..core.checks import Rig
         file_name = f"{name_prefix}{spec.name}"
@@ -803,11 +804,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
                 if kind == "midi":
                     rig.midi(key, *velocity)
                 elif kind == "course":
-                    begin, end, seconds = velocity
-                    points = max(2, round(seconds / 0.01) + 1)
-                    for i in range(points):
-                        rig.at(started, at + seconds * i / (points - 1))
-                        rig.set(key, begin + (end - begin) * i / (points - 1))
+                    rig.lead(started, at, key, *velocity)
                 elif kind == "on":
                     rig.note_on(key, *velocity)
                     sounding.append(key)

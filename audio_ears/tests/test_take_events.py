@@ -4,12 +4,14 @@ The events file is the engine's (feat/wp-538-lag-frames): its example from the e
 as it is, and once with its note_on acknowledged 50 ms late.
 """
 import json
+import threading
 import time
 
 import pytest
 
 from audio_ears.core import capture, checks, midi_wire, take_events
-from audio_ears.core.take_events import Planned, TakeTimingError, check_take
+from audio_ears.core.take_events import TOLERANCE_S, Planned, TakeTimingError, check_take
+from audio_ears.core.transport import TransportAdapter
 
 SR = 48000
 # The engine's example: note_on at frame 50, note_off at frame 1155.
@@ -140,3 +142,39 @@ def test_midi_notes_are_planned_and_a_message_that_goes_out_late_makes_the_take_
     # The next take starts clean.
     slow[0] = 0.0
     rig.record("take", 0.1, play)
+
+
+class Engine:
+    """Takes what the real `set_param` sends straight to it, and when; every value takes `takes_s`."""
+
+    def __init__(self, takes_s=0.0):
+        self.sent, self.takes_s = [], takes_s
+        self.adapter = adapter = TransportAdapter.__new__(TransportAdapter)
+        adapter.client, adapter.ui_asked, adapter.fixture = None, False, {"wt_frame_pos": 214}
+        adapter._lock, adapter._values = threading.RLock(), {}
+        adapter._ui_active = lambda: False
+        adapter._direct = self._direct
+
+    def _direct(self, _number, value):
+        self.sent.append((time.time(), value))
+        time.sleep(self.takes_s)
+
+
+@pytest.mark.parametrize("seconds", [0.1, 1.0])
+def test_a_control_is_led_in_the_time_the_take_has_for_it(seconds):
+    engine = Engine()
+    rig = checks.Rig(engine.adapter)
+    started = time.time()
+    rig.lead(started, 0.05, "wt_frame_pos", 0.2, 0.8, seconds)
+    count = round(seconds / checks.LEAD_STEP_S) + 1
+    assert len(engine.sent) == count
+    for i, (when, value) in enumerate(engine.sent):
+        assert value == pytest.approx(0.2 + 0.6 * i / (count - 1))
+        # On a machine that is held up a value is late: then the take is told to be invalid.
+        assert -0.001 < when - started - 0.05 - seconds * i / (count - 1) < TOLERANCE_S + 0.005 or rig._late
+
+
+def test_a_control_that_cannot_follow_makes_the_take_invalid():
+    rig = checks.Rig(Engine(takes_s=0.015).adapter)
+    rig.lead(time.time(), 0.0, "wt_frame_pos", 0.0, 1.0, 0.25)
+    assert len(rig._late) == 1 and "of 11 of wt_frame_pos went out" in rig._late[0], rig._late

@@ -83,6 +83,10 @@ class Takes:
             self.health_issues.append(f"{name}: clipped, peak {clip['peak']:.3f}")
 
 
+# From one value of a control led by `Rig.lead` to the next: `set_param` waits 20 ms after each.
+LEAD_STEP_S = 0.025
+
+
 class Rig:
     """What a check plays the engine with."""
 
@@ -99,6 +103,25 @@ class Rig:
 
     def set(self, name_or_id, value) -> None:
         self.adapter.set_param(name_or_id, value)
+
+    def lead(self, started: float, offset_s: float, name_or_id, begin: float, end: float, seconds: float) -> None:
+        """A control led from `begin` to `end` in `seconds`, from `offset_s` after `started`, a value every LEAD_STEP_S.
+
+        A value that is due and cannot go out yet shifts all that follow: one
+        more than 20 ms behind its place makes the take invalid, as a late note does.
+        """
+        from .take_events import TOLERANCE_S
+        points = max(2, round(seconds / LEAD_STEP_S) + 1)
+        worst, where = 0.0, 0
+        for i in range(points):
+            share = i / (points - 1)
+            self.at(started, offset_s + seconds * share)
+            late = time.time() - started - self._waited_for
+            if late > worst:
+                worst, where = late, i
+            self.set(name_or_id, begin + (end - begin) * share)
+        if worst > TOLERANCE_S:
+            self._late.append(f"value {where + 1} of {points} of {name_or_id} went out {1000.0 * worst:.1f} ms late")
 
     def settle(self, seconds: float = 0.05) -> None:
         flush = getattr(self.adapter, "flush_ui", None)

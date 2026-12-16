@@ -22,20 +22,24 @@ bent note leaves the other's fundamental, which read as 1.1 dB.
 from __future__ import annotations
 
 import numpy as np
+from scipy.signal import decimate
 
 # s after the onset of the notes; the changes are at 1.0 and 2.0.
 STRETCHES = ((0.10, 0.90), (1.10, 1.90), (2.10, 2.90))
 CHANGES_S = (1.0, 2.0)
 PARTIALS = (3, 1)        # how many partials of the lower and of the upper note are fitted
-SPANS_CT = (8.0, 2.0, 0.5)  # the search for the pitch narrows: +-8 ct, then around what it found
-POINTS = 9
+FOUND_WITHIN_CT = 32.0   # further off, the note is not where it should be, and is searched no further
+# The search for the pitch narrows: (+-ct, places). The first looks everywhere a note is looked for: of three voices 12
+# ct apart, 15 ct off, two lie near where others should be, and a search of +-8 ct read that as 5 ct.
+SPANS_CT = ((FOUND_WITHIN_CT, 33), (2.0, 9), (0.5, 9))
+# The partials that are fitted lie under 1 kHz: the pitch is sought at 6 kHz, in an eighth of the samples.
+SOUGHT_AT_HZ = 6000
 # Whether a note is there at all, not how loud: its fundamentals against a sine of the whole stretch's level. Two notes
 # struck alike read -5 dB each (the rest is their other partials). The takes put 6 dB between the two at most (slide at
 # its bottom, pressed full), so the softer one reads -9: 21 dB over this, and one that is not there reads -90 in the
 # noise of a converter. What lies between is there and too soft, which the levels say: `apart_db`, and those against
 # the take without expression.
 THERE_DB = -30.0
-FOUND_WITHIN_CT = 30.0   # further off, the note is not where it should be, and is searched no further
 
 
 def _lines(hz: tuple[float, float], offsets_ct: tuple[float, float], detune_ct: tuple[float, ...]) -> list[float]:
@@ -43,7 +47,7 @@ def _lines(hz: tuple[float, float], offsets_ct: tuple[float, float], detune_ct: 
             for k in range(1, count + 1) for d in detune_ct]
 
 
-def _fit(x: np.ndarray, sr: int, lines: list[float]) -> tuple[float, np.ndarray]:
+def _fit(x: np.ndarray, sr: float, lines: list[float]) -> tuple[float, np.ndarray]:
     """(what is left over, the amplitude of each line) with every line free in amplitude, phase and their slope."""
     n = len(x)
     t = np.arange(n) / sr
@@ -55,7 +59,7 @@ def _fit(x: np.ndarray, sr: int, lines: list[float]) -> tuple[float, np.ndarray]
         columns += [c, s, c * middle, s * middle]
     m = np.stack(columns, axis=1)
     y = x * w
-    # The normal equations: some 50 columns against 38400 rows, and well apart.
+    # The normal equations: some 50 columns against thousands of rows, and well apart.
     coef = np.linalg.solve(m.T @ m, m.T @ y)
     rest = y - m @ coef
     return float(rest @ rest), np.hypot(coef[1::4], coef[2::4])
@@ -64,23 +68,23 @@ def _fit(x: np.ndarray, sr: int, lines: list[float]) -> tuple[float, np.ndarray]
 def read_stretch(x: np.ndarray, sr: int, hz: tuple[float, float], detune_ct: tuple[float, ...]) -> dict:
     """Cents off `hz` and amplitude of each of the two notes in this stretch."""
     x = np.asarray(x, dtype=np.float64)
+    slower = max(1, sr // SOUGHT_AT_HZ)
+    sought = decimate(x, slower, ftype="fir", zero_phase=True) if slower > 1 else x
     offsets = [0.0, 0.0]
-    for span in SPANS_CT:
+    for span, points in SPANS_CT:
         for note in (0, 1):
-            grid = offsets[note] + np.linspace(-span, span, POINTS)
+            grid = offsets[note] + np.linspace(-span, span, points)
             left = []
             for at in grid:
                 trial = (at, offsets[1]) if note == 0 else (offsets[0], at)
-                left.append(_fit(x, sr, _lines(hz, trial, detune_ct))[0])
+                left.append(_fit(sought, sr / slower, _lines(hz, trial, detune_ct))[0])
             i = int(np.argmin(left))
-            if 0 < i < POINTS - 1:
+            if 0 < i < points - 1:
                 bend = left[i - 1] - 2.0 * left[i] + left[i + 1]
                 step = 0.5 * (left[i - 1] - left[i + 1]) / bend if bend > 0.0 else 0.0
             else:
                 step = 0.0  # at the edge: the next, narrower search goes on from there
             offsets[note] = float(grid[i] + step * (grid[1] - grid[0]))
-            if abs(offsets[note]) > FOUND_WITHIN_CT:
-                break
     _left, amplitudes = _fit(x, sr, _lines(hz, tuple(offsets), detune_ct))
     v = len(detune_ct)
     first_of_upper = PARTIALS[0] * v
