@@ -14,8 +14,10 @@
   46 audio_ears/tests/test_cross_mod_lines.py
    5 audio_ears/tests/test_cutoff_accuracy.py
    7 audio_ears/tests/test_echoes.py
+   3 audio_ears/tests/test_file_for_the_engine.py
   32 audio_ears/tests/test_filter_limits.py
   26 audio_ears/tests/test_filter_sweeps.py
+  16 audio_ears/tests/test_filtered_runs.py
    8 audio_ears/tests/test_filters_ur22_same_analysis.py
    4 audio_ears/tests/test_fundamental_hz.py
    5 audio_ears/tests/test_gate_b_desktop.py
@@ -24,6 +26,7 @@
   15 audio_ears/tests/test_genome_model.py
    8 audio_ears/tests/test_harmonics.py
    2 audio_ears/tests/test_harshness_score.py
+   4 audio_ears/tests/test_held_connection.py
   14 audio_ears/tests/test_held_sines.py
    3 audio_ears/tests/test_hf_bursts.py
  101 audio_ears/tests/test_in_tune.py
@@ -32,14 +35,15 @@
    3 audio_ears/tests/test_loop_silence.py
  113 audio_ears/tests/test_loop_verdicts.py
    4 audio_ears/tests/test_loudness.py
-  39 audio_ears/tests/test_machine.py
+  40 audio_ears/tests/test_machine.py
    2 audio_ears/tests/test_measure_aliasing.py
    3 audio_ears/tests/test_measure_thd.py
   40 audio_ears/tests/test_mix_parts.py
    6 audio_ears/tests/test_mod_shapes_suite.py
    8 audio_ears/tests/test_noise_and_tier_checks.py
-  38 audio_ears/tests/test_off_copy.py
+  71 audio_ears/tests/test_off_copy.py
   58 audio_ears/tests/test_off_course.py
+  67 audio_ears/tests/test_off_glide.py
    7 audio_ears/tests/test_one_core.py
    8 audio_ears/tests/test_one_target.py
    4 audio_ears/tests/test_osc_click_grid.py
@@ -72,7 +76,7 @@
    8 audio_ears/tests/test_runtime_takes.py
    2 audio_ears/tests/test_scene_bilinear.py
    9 audio_ears/tests/test_scoring_core.py
-   9 audio_ears/tests/test_silent_copies.py
+  65 audio_ears/tests/test_silent_copies.py
    3 audio_ears/tests/test_single_test_mode.py
    4 audio_ears/tests/test_site_defaults.py
    4 audio_ears/tests/test_slope_floor.py
@@ -88,9 +92,10 @@
    4 audio_ears/tests/test_transport_chords.py
   11 audio_ears/tests/test_true_peak.py
   11 audio_ears/tests/test_ubuntu_sources.py
-  11 audio_ears/tests/test_ui_controls_table.py
+  12 audio_ears/tests/test_ui_controls_table.py
    8 audio_ears/tests/test_ui_lateness.py
- 173 audio_ears/tests/test_ui_path_controls.py
+ 196 audio_ears/tests/test_ui_path_controls.py
+   2 audio_ears/tests/test_ui_path_fields.py
   10 audio_ears/tests/test_ui_path_matrix.py
    8 audio_ears/tests/test_ui_path_summary.py
  117 audio_ears/tests/test_unison_voices.py

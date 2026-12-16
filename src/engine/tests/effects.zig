@@ -2483,3 +2483,132 @@ test "vocoder in the chain: the host's reset takes it out of the signal and work
     // Before the reset and after it, the same note is heard.
     for (heard) |h| try std.testing.expect(h > 0.01);
 }
+
+/// Every effect with its mix up, one at a time, under two notes that end
+/// halfway: what one control of it changes, from its place to either end,
+/// with everything else on the card left where it is.
+const Turned = struct {
+    const Set = struct { param.ParamID, f64 };
+    const Card = struct { name: []const u8, on: []const Set };
+    const CARDS = [_]Card{
+        .{ .name = "fx_reverb_", .on = &.{.{ .fx_reverb_mix, 0.5 }} },
+        // Left and right apart, or the right time, the width and the cross
+        // feedback have nothing to act on.
+        .{ .name = "fx_delay_", .on = &.{ .{ .fx_delay_mix, 0.5 }, .{ .fx_delay_link, 0.0 }, .{ .fx_delay_time_l, 90.0 }, .{ .fx_delay_time_r, 110.0 }, .{ .fx_delay_feedback, 0.5 } } },
+        .{ .name = "fx_chorus_", .on = &.{.{ .fx_chorus_mix, 0.5 }} },
+        .{ .name = "fx_distortion_", .on = &.{.{ .fx_distortion_mix, 0.5 }} },
+        .{ .name = "fx_stereo_", .on = &.{} },
+        .{ .name = "fx_phaser_", .on = &.{.{ .fx_phaser_mix, 1.0 }} },
+        .{ .name = "fx_vocoder_", .on = &.{.{ .fx_vocoder_mix, 1.0 }} },
+        .{ .name = "fx_formant_", .on = &.{.{ .fx_formant_mix, 0.7 }} },
+    };
+    /// What else a control needs to act at all.
+    fn beside(id: param.ParamID) []const Set {
+        return switch (id) {
+            .fx_delay_saturation => &.{.{ .fx_delay_character, 1.0 }}, // the tape's
+            .fx_delay_mod_rate => &.{.{ .fx_delay_mod_depth, 0.3 }},
+            .fx_delay_note_div => &.{.{ .fx_delay_sync, 1.0 }},
+            .fx_delay_resonator => &.{.{ .fx_delay_time_l, 10.0 }}, // under 50 ms
+            else => &.{},
+        };
+    }
+    /// The vocoder's modulator: noise for what acts on the hiss and on how
+    /// fast the bands follow; else a saw, whose spectrum falls, so that a
+    /// shift of it is a shift of something.
+    fn voice(id: param.ParamID) ?f64 {
+        return switch (id) {
+            .fx_vocoder_sibilance, .fx_vocoder_response => null,
+            else => 110.0,
+        };
+    }
+
+    /// One percent of the sound. A waveform difference: it says that a
+    /// control changes the sound, not how loud the change is to an ear.
+    const LEAST_DB = -40.0;
+    const LENGTH = 240 * BLOCK_SIZE;
+    const Take = [2][LENGTH]f32;
+
+    fn play(card: Card, id: param.ParamID, value: ?f64, take: *Take) !void {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const ps = &eng.param_state;
+        ps.set_param(.osc1_engine, 1.0);
+        ps.set_param(.osc1_uni_count, 4.0);
+        ps.set_param(.osc1_uni_spread, 1.0);
+        ps.set_param(.filter_bypass, 1.0);
+        ps.set_param(.env_release, 0.05);
+        for (card.on) |s| ps.set_param(s[0], s[1]);
+        for (beside(id)) |s| ps.set_param(s[0], s[1]);
+        if (value) |v| ps.set_param(id, v);
+        var src: VocoderSource = .{ .voice_hz = voice(id) };
+        var unused: [2][BLOCK_SIZE]f32 = undefined;
+        var m: [BLOCK_SIZE]f32 = undefined;
+        for ([_]u8{ 48, 55 }) |key| eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+        for (0..LENGTH / BLOCK_SIZE) |b| {
+            if (b == LENGTH / BLOCK_SIZE / 2) for ([_]u8{ 48, 55 }) |key| eng.handle_midi_event(&[_]u8{ 0x80, key, 0 });
+            src.next(&unused[0], &unused[1], &m);
+            eng.set_live_input(&m, null);
+            test_support.render_bus(eng, take[0][b * BLOCK_SIZE ..][0..BLOCK_SIZE], take[1][b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+        }
+    }
+
+    fn level(take: *const Take) f64 {
+        var sum: f64 = 0.0;
+        for (take) |side| for (side) |x| {
+            sum += @as(f64, x) * x;
+        };
+        return @sqrt(sum / (2.0 * @as(f64, LENGTH)));
+    }
+
+    /// The difference of two takes against the level of the first, in dB.
+    fn apart(a: *const Take, b: *const Take) f64 {
+        var off: f64 = 0.0;
+        for (a, b) |as, bs| for (as, bs) |x, y| {
+            off += (@as(f64, x) - y) * (@as(f64, x) - y);
+        };
+        return 20.0 * @log10(@max(@sqrt(off / (2.0 * @as(f64, LENGTH))), 1e-15) / level(a));
+    }
+};
+
+test "effects: every control of every card changes the sound by more than one percent of it" {
+    const takes = try std.testing.allocator.create([3]Turned.Take);
+    defer std.testing.allocator.destroy(takes);
+    var weak: usize = 0;
+    var count: usize = 0;
+    for (Turned.CARDS) |card| {
+        var first = true;
+        for (std.enums.values(param.ParamID)) |id| {
+            if (!std.mem.startsWith(u8, @tagName(id), card.name)) continue;
+            const s = param.spec(id);
+            try Turned.play(card, id, null, &takes[0]);
+            // A silent card shows nothing.
+            std.testing.expect(Turned.level(&takes[0]) > 1e-3) catch |err| {
+                std.debug.print("\n{s}: the card is silent\n", .{@tagName(id)});
+                return err;
+            };
+            // The same setting twice is the same sound: what is measured
+            // below is the control.
+            if (first) {
+                try Turned.play(card, id, null, &takes[1]);
+                for (0..2) |side| try std.testing.expectEqualSlices(f32, &takes[0][side], &takes[1][side]);
+                first = false;
+            }
+            var ends: [2]f64 = undefined;
+            for (&ends, [_]f64{ s.min, s.max }, takes[1..]) |*db, value, *take| {
+                try Turned.play(card, id, value, take);
+                db.* = Turned.apart(&takes[0], take);
+            }
+            // One end against the other; a control whose one end is silence
+            // has no level to measure against there.
+            const whole = if (Turned.level(&takes[1]) > 1e-3) Turned.apart(&takes[1], &takes[2]) else ends[1];
+            // Written so that a value that is no number is not enough.
+            const enough = @max(ends[0], ends[1]) > Turned.LEAST_DB and std.math.isFinite(ends[0]) and std.math.isFinite(ends[1]);
+            std.debug.print("\n  [card] {s} ({d}): {d:.1} dB at {d}, {d:.1} dB at {d}, end to end {d:.1} dB{s}", .{ @tagName(id), @intFromEnum(id), ends[0], s.min, ends[1], s.max, whole, if (enough) "" else " TOO LITTLE" });
+            if (!enough) weak += 1;
+            count += 1;
+        }
+        try std.testing.expect(!first);
+    }
+    std.debug.print("\n  [card] {d} controls, {d} change the sound by less than one percent\n", .{ count, weak });
+    try std.testing.expectEqual(@as(usize, 0), weak);
+}
