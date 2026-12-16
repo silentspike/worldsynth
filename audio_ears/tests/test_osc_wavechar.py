@@ -199,7 +199,7 @@ def test_the_same_wave_is_the_same_wave_wherever_in_its_period_it_was_cut():
         centroid, flatness = ([r[key] for r in read] for key in ("centroid_hz", "flatness"))
         assert max(centroid) - min(centroid) < 0.1, (name, min(centroid), max(centroid))
         assert max(flatness) / min(flatness) < 1.01, (name, min(flatness), max(flatness))
-        # The one that is judged by its distance, 4.1 before, where 1.0 makes another wave of it.
+        # The one that is judged by its distance: up to 2.96 between two of 40 cuts before, where 1.0 makes another wave.
         assert name != "pd" or max(_wave_distance(read[0], r) for r in read) < 0.01
 
 

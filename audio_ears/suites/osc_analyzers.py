@@ -742,7 +742,7 @@ class OscNoiseFloorAnalyzer(BaseAnalyzer):
 
 
 # White noise at this level is the floor under the flatness of a wave (O9), the same on every path. The loop at rest has
-# -91 dBFS on each side; from -70 on, noise is heard as part of the sound. How quiet a path is, O8 judges.
+# -91 dBFS on each side; with noise of -75 on, a clean wave reads as another one. How quiet a path is, O8 judges.
 WAVE_FLOOR_DBFS = -80.0
 
 
