@@ -3088,6 +3088,78 @@ test "sample engine: a saved state carries its files, and a new engine loading i
     try std.testing.expectEqualStrings(path, back[1][2].text());
 }
 
+test "sample engine: another file under a held note comes without a click" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Two loops without a seam: 130 and 195 whole periods, the second begun at its crest.
+    var wave: [24_000]f32 = undefined;
+    for (&wave, 0..) |*v, i| v.* = @floatCast(0.5 * @sin(2.0 * std.math.pi * 260.0 * @as(f64, @floatFromInt(i)) / 48_000.0));
+    const low = try write_float_wav(tmp.dir, "low.wav", &wave, 48_000);
+    defer a.free(low);
+    for (&wave, 0..) |*v, i| v.* = @floatCast(0.5 * @cos(2.0 * std.math.pi * 390.0 * @as(f64, @floatFromInt(i)) / 48_000.0));
+    const high = try write_float_wav(tmp.dir, "high.wav", &wave, 48_000);
+    defer a.free(high);
+
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_SAMPLE));
+    eng.param_state.set_param(.osc1_smp_loop, 1.0);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    // The filter would round off what is looked for.
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    _ = try eng.set_sample_file(0, 0, low);
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+    for (0..200) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+
+    const Heard = struct {
+        last: f32,
+        step: f32 = 0.0,
+        peak: f32 = 0.0,
+        fn take(e: *Engine, l: *[BLOCK_SIZE]f32, r: *[BLOCK_SIZE]f32, last: f32, blocks: usize) @This() {
+            var h = @This(){ .last = last };
+            for (0..blocks) |_| {
+                e.process(l, r, BLOCK_SIZE);
+                for (l) |x| {
+                    h.step = @max(h.step, @abs(x - h.last));
+                    h.peak = @max(h.peak, @abs(x));
+                    h.last = x;
+                }
+            }
+            return h;
+        }
+    };
+    var alone = Heard.take(eng, &out_l, &out_r, out_l[BLOCK_SIZE - 1], 20);
+    var changed = Heard{ .last = alone.last };
+    // Each file after the other, at another place of the wave each time.
+    for (0..12) |n| {
+        _ = try eng.set_sample_file(0, 0, if (n % 2 == 0) high else low);
+        const over = Heard.take(eng, &out_l, &out_r, changed.last, 4);
+        const after = Heard.take(eng, &out_l, &out_r, over.last, 20 + n);
+        changed = .{ .last = after.last, .step = @max(changed.step, over.step), .peak = @max(changed.peak, over.peak) };
+        alone.step = @max(alone.step, after.step);
+        alone.peak = @max(alone.peak, after.peak);
+    }
+    // The steepest a wave can get under the dip of a change of engine: its own steepest step and the slope of the dip
+    // (a smooth step over ENGINE_FADE_S, 1.5 over its length) at its peak.
+    const fade: f32 = @round(Part.ENGINE_FADE_S * 44_100.0);
+    const bound = alone.step + alone.peak * 1.5 / fade;
+    std.debug.print("\nanother file under a held note: largest step {d:.4}, alone {d:.4} at a peak of {d:.4}, at most {d:.4}\n", .{ changed.step, alone.step, alone.peak, bound });
+    try std.testing.expect(alone.peak > 0.05);
+    try std.testing.expect(changed.step <= bound);
+
+    // Far into a long file, then a short one: the held note goes on in its loop.
+    const short = try write_float_wav(tmp.dir, "short.wav", wave[0..2400], 48_000);
+    defer a.free(short);
+    _ = try eng.set_sample_file(0, 0, short);
+    _ = Heard.take(eng, &out_l, &out_r, 0.0, 8);
+    const goes_on = Heard.take(eng, &out_l, &out_r, 0.0, 40);
+    std.debug.print("after a shorter file: peak {d:.4}\n", .{goes_on.peak});
+    try std.testing.expect(goes_on.peak > 0.5 * alone.peak);
+}
+
 /// The level of `out` in windows of `w` samples.
 fn window_levels(out: []const f32, w: usize, levels: []f64) void {
     for (levels, 0..) |*lv, k| {
