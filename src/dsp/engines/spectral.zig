@@ -949,11 +949,14 @@ pub const PhaseVocoder = struct {
             freq = self.held_freq;
             phase = self.held_phase;
         } else {
-            levels = undefined;
-            for (&levels.?, 0..) |*level, q| {
+            // Filled first, then set: `undefined` would leave open whether it
+            // is null, and an optimized build took it for null every time.
+            var quarters: [4]f32 = undefined;
+            for (&quarters, 0..) |*level, q| {
                 const quarter = source[q * HOP ..][0..HOP];
                 level.* = @sqrt(sum_of_products(quarter, quarter) / @as(f32, HOP));
             }
+            levels = quarters;
         }
         // Blur smears the sound in frequency and in time: the magnitudes
         // are averaged over neighbouring bins and smoothed over the frames,
