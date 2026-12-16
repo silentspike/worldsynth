@@ -24,6 +24,7 @@ const std = @import("std");
 const ladder = @import("../dsp/ladder.zig");
 const voice = @import("../dsp/voice.zig");
 const envelope = @import("../dsp/envelope.zig");
+const filter_track = @import("../dsp/filter_track.zig");
 
 pub const BLOCK: usize = 128;
 pub const CHAINS: usize = 4;
@@ -37,7 +38,8 @@ pub const Waiting = struct {
     /// key tracking); while they move, the part's, sample by sample.
     coeffs: ladder.LadderCoeffs,
     state: [2]*[16]f64,
-    filter_gain: f32,
+    /// The type's output gain, on its line over the block.
+    filter_gain: filter_track.GainLine,
     /// Velocity and the level of a voice; the matrix's level.
     amp: f32,
     level: f32,
@@ -149,12 +151,8 @@ fn finish(w: *Waiting, bus: *[2][BLOCK]f32, frames: usize) void {
     const hot = w.hot;
     const si = w.si;
     const env = w.env;
-    if (w.filter_gain != 1.0) {
-        for (w.sound[0][0..frames]) |*s| s.* *= w.filter_gain;
-        if (w.stereo) {
-            for (w.sound[1][0..frames]) |*s| s.* *= w.filter_gain;
-        }
-    }
+    w.filter_gain.apply(w.sound[0][0..frames]);
+    if (w.stereo) w.filter_gain.apply(w.sound[1][0..frames]);
     if (w.stereo) {
         for (0..frames) |i| {
             const env_val = env.process_sample();

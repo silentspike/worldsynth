@@ -2177,14 +2177,6 @@ pub const Engine = struct {
         }
     }
 
-    /// The ladder's output gain at a cutoff and a resonance, as the voice
-    /// loop works it out for every type.
-    inline fn ladder_output_gain(cutoff: f32, resonance: f32) f32 {
-        const cutoff_span = @log2(12_000.0 / 40.0);
-        const cutoff_pos = std.math.clamp((@log2(@max(40.0, cutoff) / 40.0)) / cutoff_span, 0.0, 1.0);
-        return filter_track.output_gain(.ladder, resonance, 1.0 - cutoff_pos);
-    }
-
     /// The place the oscillators give a mono voice: their places, weighted
     /// by their levels.
     inline fn oscillators_place(levels: [3]f32, left: [3]f32, right: [3]f32) [2]f32 {
@@ -2209,7 +2201,7 @@ pub const Engine = struct {
     inline fn run_ladder_pair(self: *Engine, c: FilterChannelCtx, in_l: []const f32, in_r: []const f32, out_l: []f32, out_r: []f32, state_l: *[16]f64, state_r: *[16]f64) void {
         var lanes = ladder_mod.Lanes(2).load(.{ state_l, state_r });
         for (0..c.frames) |i| {
-            const coeffs = if (c.kt_once) c.kt_ladder else if (c.keytrack_amt > 0.01)
+            const coeffs = if (c.kt_once) c.kt_ladder else if (c.keytrack_amt > 0.0)
                 ladder_mod.make_coeffs(std.math.clamp(c.cutoff_buf[i] * c.keytrack_ratio, 20.0, 20000.0), c.reso_buf[i], self.sample_rate)
             else
                 c.ladder_coeffs_buf[i];
@@ -6607,7 +6599,9 @@ pub const Engine = struct {
                     if (use_stereo_buf) @memcpy(w.sound[1][0..frames], self.voice_buf_r[0..frames]);
                     w.coeffs = if (kt_once) kt_ladder else ladder_coeffs_buf[0];
                     w.state = .{ &cold.flt_state[si], &cold.flt_state_r[si] };
-                    w.filter_gain = ladder_output_gain(voice_cutoff, voice_reso);
+                    // Read where the voice loop reads it, at both ends of the
+                    // block: on a line between them while a value moves.
+                    w.filter_gain = filter_track.GainLine.over(.ladder, .{ std.math.clamp(cutoff_buf[0] * keytrack_ratio, 20.0, 20000.0), voice_cutoff }, .{ reso_buf[0], voice_reso });
                     w.amp = hot.amplitude[si] * VOICE_GAIN;
                     w.level = level_mod;
                     const place = oscillators_place(.{ osc1_level, osc2_level, osc3_level }, .{ osc1_pan_l, osc2_pan_l, osc3_pan_l }, .{ osc1_pan_r, osc2_pan_r, osc3_pan_r });
@@ -6725,7 +6719,8 @@ pub const Engine = struct {
                     var faded_in: [BLOCK_SIZE]f32 = undefined;
                     const f1_in = if (filt_fading) filter_track.fade_in(self.voice_buf[0..frames], faded_in[0..frames], filt_fade_pos, filt_fade_len) else self.voice_buf[0..frames];
                     // The ladder on both sides at rest: the two in one loop.
-                    const ladder_pair = filt_algo == .ladder and !filt_fading and use_stereo_buf and !split and filter_at_rest(filt_algo, &fctx);
+                    const ladder_pair = filt_algo == .ladder and !filt_fading and use_stereo_buf and !split and filter_at_rest(filt_algo, &fctx) and
+                        !(builtin.is_test and self.test_ladders_alone);
                     if (ladder_pair)
                         self.run_ladder_pair(fctx, f1_in, self.voice_buf_r[0..frames], self.filter_buf[0..frames], self.filter_buf_r[0..frames], &cold.flt_state[si], &cold.flt_state_r[si])
                     else
