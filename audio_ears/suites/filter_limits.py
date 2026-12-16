@@ -63,8 +63,8 @@ def noise_floor(signal: np.ndarray, sr: int) -> dict:
 
 def dynamic_range(signal: np.ndarray, sr: int) -> dict:
     """A tone at full level: the level of the noise beside it, and its peak over that."""
-    if len(signal) < sr // 4 or rms_db(signal) < SOUNDING_DB:
-        return {"detail": "no tone to measure"}
+    if len(signal) < sr or rms_db(signal) < SOUNDING_DB:
+        return {"detail": "no tone to measure" if len(signal) >= sr else "a recording of less than a second"}
     found = measure_dynamic_range(signal, sr)
     noise = max(found["noise_level_db"], FLOOR_REPORTED_DB)
     return {"noise_beside_tone_db": noise, "dynamic_range_db": found["peak_db"] - noise,

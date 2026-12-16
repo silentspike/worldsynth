@@ -121,6 +121,20 @@ def test_the_noise_level_is_the_level_that_was_put_in(fault, level):
         assert found["noise_beside_tone_db"] == pytest.approx(level, abs=0.6), found
 
 
+@pytest.mark.parametrize("seconds", [1.0, 1.5, 3.0])
+def test_a_line_that_folds_back_beside_a_high_harmonic_is_seen(seconds):
+    """The room left out grew with the harmonic, and in a second it hid what lay 15 Hz beside the 50th."""
+    hz = 440.37
+    clean = sum(tone(k * hz, seconds, -12 - 20 * np.log10(k)) for k in range(1, 51))
+    assert filter_limits.dynamic_range(clean, SR)["noise_beside_tone_db"] == filter_limits.FLOOR_REPORTED_DB
+    found = filter_limits.dynamic_range(clean + tone(50 * hz - 15.0, seconds, -70), SR)
+    assert found["noise_beside_tone_db"] == pytest.approx(-73, abs=1.0), found
+
+
+def test_less_than_a_second_is_not_judged():
+    assert filter_limits.dynamic_range(tone(440, 0.9), SR) == {"detail": "a recording of less than a second"}
+
+
 # The two oscillators of the take, notes 60 and 72: the second 7 cents above the first.
 ONE = saw(261.6256, 1.5, -24) + saw(523.2511, 1.5, -24)
 TWO = saw(261.6256 * 2 ** (7 / 1200), 1.5, -24) + saw(523.2511 * 2 ** (7 / 1200), 1.5, -24)

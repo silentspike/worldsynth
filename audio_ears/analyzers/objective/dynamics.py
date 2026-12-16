@@ -33,6 +33,9 @@ def measure_dynamic_range(signal: np.ndarray, sr: int) -> dict:
     per Hz) and no level, it lies in the stopband when a lowpass follows the
     noise, and it does not see a hum: 31 dB too kind behind four poles at
     5 kHz, and more without end for a single tone.
+
+    Takes a second of sound at least: in less, the tone's own line is wider
+    than what is left out for it.
     """
     from scipy.signal.windows import general_cosine
     x = np.asarray(signal, dtype=np.float64)
@@ -42,10 +45,13 @@ def measure_dynamic_range(signal: np.ndarray, sr: int) -> dict:
     power = 2 * np.abs(np.fft.rfft(x * w)) ** 2 / (n * np.sum(w ** 2))  # sums to the mean square
     hz = np.fft.rfftfreq(n, 1 / sr)
     heard = hz > TONE_WIDTH_HZ  # no offset
-    tone_hz = float(hz[heard][np.argmax(power[heard])])
+    # Between two bins: half a bin off at the tone is 26 at its 52nd harmonic, and a width that covers it hides what folds back beside it.
+    top = int(np.clip(np.flatnonzero(heard)[np.argmax(power[heard])], 1, len(hz) - 2))
+    low, mid, high = np.log(power[top - 1:top + 2] + 1e-300)
+    bend = low - 2 * mid + high
+    tone_hz = float((top + (0.5 * (low - high) / bend if bend < 0 else 0.0)) * sr / n)
     harmonic = np.maximum(np.round(hz / tone_hz), 1) * tone_hz
-    # The width grows with the harmonic: the bin nearest to the tone is off by half a bin.
-    beside = heard & (np.abs(hz - harmonic) > TONE_WIDTH_HZ + hz / tone_hz * sr / n / 2)
+    beside = heard & (np.abs(hz - harmonic) > TONE_WIDTH_HZ)
     share = max(float(np.mean(beside[heard])), 1e-9)
     noise_level_db = float(10 * np.log10(np.sum(power[beside]) / share + 1e-30))
     return {
