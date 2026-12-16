@@ -19,7 +19,7 @@ from typing import Callable
 
 import numpy as np
 
-from .reading import NotApplicable, NotMeasured, Reading, judge, not_applicable, not_built
+from .reading import NotApplicable, NotMeasured, Reading, judge, no_verdict, not_applicable, not_built
 
 INTERNAL = "internal"
 UR22 = "ur22"
@@ -72,6 +72,19 @@ class Takes:
     def limit(self, internal: float, ur22: float) -> float:
         """A limit that differs by path: what the engine can do, and what the loop resolves."""
         return ur22 if self.path == UR22 else internal
+
+    def right_over_left_db(self) -> float:
+        """How much louder this path returns the right side than the left (dB): the two inputs of an interface
+        differ in gain, and what compares one side with the other has to take that off."""
+        if self.path != UR22:
+            return 0.0
+        from .capture import calibration_offsets_db
+        offsets = calibration_offsets_db(self.calibration)
+        # Without the engine's own level for each side, both offsets are taken from one mono level, or are one and the
+        # same: neither says what the loop alone does to a side.
+        if offsets is None or not {"engine_ref_l_db", "engine_ref_r_db"} <= self.calibration.keys():
+            raise MissingTake("the calibration holds no level of the UR22 loop for each side")
+        return offsets[1] - offsets[0]
 
     def _health(self, name: str, mono: np.ndarray, sr: int) -> None:
         from ..analyzers.objective.health import check_clipping, check_finite
@@ -293,7 +306,10 @@ def run_checks(adapter, calibration: dict, checks: list[Check], *, test_filter: 
             check.play(rig)
         finally:
             adapter.ws_send(json.dumps({"cmd": "midi_panic"}))
-        result = _judged(check, Takes(INTERNAL, calibration))
+        try:
+            result = _judged(check, Takes(INTERNAL, calibration))
+        except MissingTake as missing:
+            result = no_verdict(check.name, check.gate, str(missing))
         result["internal_score"] = result["objective_score"]
         result["internal_detail"] = result["detail"]
         print(f"    {result['objective_score']:g}  {result['detail']}", flush=True)
