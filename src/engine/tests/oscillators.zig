@@ -3633,8 +3633,13 @@ test "spectral: a note that begins as the live input comes on sounds the same ho
         for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
         eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
         for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
+        // The layer has to sound meanwhile: while it is silent nothing goes on.
         eng.param_state.set_param(.live_source_capture_enable, 0.0);
+        eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
         for (0..off) |_| eng.process(&l, &r, BLOCK_SIZE);
+        eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+        for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
+        try std.testing.expect(eng.part_at(0).live_held_pos >= off * BLOCK_SIZE);
         eng.param_state.set_param(.live_source_capture_enable, 1.0);
         // Oscillator 2 only keeps the layer from playing back itself.
         eng.param_state.set_param(.osc2_level, 0.01);

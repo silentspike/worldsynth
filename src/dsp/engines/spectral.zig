@@ -745,6 +745,9 @@ const POWER_OF_FRAME: f32 = 16.0 / (3.0 * @as(f32, FFT_SIZE) * @as(f32, FFT_SIZE
 /// The level under a blur follows over this many hops: 10 are 116 ms at
 /// 44.1 kHz, seven periods of the lowest key of 65 Hz.
 const LEVEL_HOPS: u8 = 10;
+/// Octaves of shift from one hop to the next from which on the level is
+/// measured anew.
+const SHIFT_LEAPS: f32 = 1.0;
 /// The power due against its mean from which a sound begins anew: 6 dB, over
 /// anything a held sound does. Two that beat get there out of the rest
 /// between two beats, where there was as little to measure.
@@ -823,6 +826,8 @@ pub const PhaseVocoder = struct {
     /// which frames of different shifts still lie over each other.
     shift_ratio: f32,
     shift_mixed: u8,
+    /// The shift went so far with the last frame that the sound is another.
+    shift_leaps: bool,
     frozen: bool,
     /// Has analysed a frame (the first knows no phase before it).
     primed: bool,
@@ -862,6 +867,7 @@ pub const PhaseVocoder = struct {
         self.level_left = 0;
         self.shift_ratio = 0.0;
         self.shift_mixed = 0;
+        self.shift_leaps = false;
         self.frozen = false;
         self.primed = false;
         self.ola = .{0.0} ** FFT_SIZE;
@@ -975,7 +981,9 @@ pub const PhaseVocoder = struct {
         } else self.blur_mag = mag;
         const ratio = std.math.pow(f32, 2.0, std.math.clamp(shift_semitones, -60.0, 60.0) / 12.0);
         self.shift_mixed -|= 1;
-        if (self.shift_ratio > 0.0 and @abs(@log2(ratio / self.shift_ratio)) > SHIFT_MOVES) self.shift_mixed = SHIFT_MIXES;
+        const shift_way = if (self.shift_ratio > 0.0) @abs(@log2(ratio / self.shift_ratio)) else 0.0;
+        if (shift_way > SHIFT_MOVES) self.shift_mixed = SHIFT_MIXES;
+        self.shift_leaps = shift_way > SHIFT_LEAPS;
         self.shift_ratio = ratio;
         const top: f32 = @as(f32, @floatFromInt(HALF_SIZE)) - 0.5;
 
@@ -1148,38 +1156,38 @@ pub const PhaseVocoder = struct {
             // A sound that comes back out of near silence, shifted back into
             // the band or after a rest, begins anew: the gain of the little
             // that was left says nothing about it, and stood for ten hops.
-            if (!self.level_waits and amp * amp > LEVEL_ANEW * self.power_due) {
+            // Nor does the gain of a pitch octaves away: at the bottom of the
+            // spectrum the blur takes 6 dB, which a note back from there had
+            // on top (3.05 dB, 98 Hz from -48 semitones to 0).
+            if (!self.level_waits and (self.shift_leaps or amp * amp > LEVEL_ANEW * self.power_due)) {
                 self.power_due = 0.0;
                 self.power_heard = 0.0;
                 self.power_top = 0.0;
                 self.level_hops = 0;
             }
             self.level_waits = false;
+            var heard: f32 = 0.0;
+            for (self.ready) |v| heard += v * v;
+            heard /= @as(f32, HOP);
+            if (self.level_hops < LEVEL_HOPS) self.level_hops += 1;
             // Frames of different shifts lie over each other at different
             // pitches and lose up to 3 dB, with a blur and without. That is
-            // not the blur's: the gain stands while the shift moves. It was
-            // brought up by it, and where the frames met again the sound was
-            // 3 dB too loud.
-            if (self.shift_mixed > 0) {
-                if (self.level_hops == 0) self.level_gain = 1.0;
-            } else {
-                var heard: f32 = 0.0;
-                for (self.ready) |v| heard += v * v;
-                heard /= @as(f32, HOP);
-                if (self.level_hops < LEVEL_HOPS) self.level_hops += 1;
-                const share = 1.0 / @as(f32, @floatFromInt(self.level_hops));
-                self.power_due += share * (amp * amp - self.power_due);
-                self.power_heard += share * (heard - self.power_heard);
-                self.power_top = @max(self.power_top, amp * amp);
-                const known = @as(f32, @floatFromInt(self.level_hops)) / @as(f32, LEVEL_HOPS);
-                // A sound begins at a gain of 1, as if it had been heard at the
-                // level due for LEVEL_HOPS, and as its hops come in that counts
-                // for less. Its first frames do not agree in their phases yet and
-                // cancel: one hop of that asked for a gain of 4.8, and the next,
-                // which was whole, came out 7 dB too loud.
-                const prior = @as(f32, LEVEL_HOPS) * (1.0 - known) * self.power_top;
+            // not the blur's: while the shift moves the gain may fall but not
+            // rise, and what was lost then is not made up for afterwards. It
+            // was, and where the frames met again the sound was 3 dB too loud.
+            const moving = self.shift_mixed != 0;
+            const most = if (self.level_hops <= 1) 1.0 else self.level_gain;
+            if (moving) heard = @max(heard, amp * amp / (most * most));
+            const share = 1.0 / @as(f32, @floatFromInt(self.level_hops));
+            self.power_due += share * (amp * amp - self.power_due);
+            self.power_heard += share * (heard - self.power_heard);
+            self.power_top = @max(self.power_top, amp * amp);
+            const known = @as(f32, @floatFromInt(self.level_hops)) / @as(f32, LEVEL_HOPS);
+            const prior = @as(f32, LEVEL_HOPS) * (1.0 - known) * self.power_top;
+            if (self.power_heard + prior > 1e-20) {
                 // Never 0, the next hops divide by it.
-                if (self.power_heard + prior > 1e-20) self.level_gain = @max(LEVEL_LEAST, @sqrt((self.power_due + prior) / (self.power_heard + prior)));
+                const wants = @max(LEVEL_LEAST, @sqrt((self.power_due + prior) / (self.power_heard + prior)));
+                self.level_gain = if (moving) @min(wants, most) else wants;
             }
             if (from_silence) from = self.level_gain;
         } else if (self.level_left > 0) {
