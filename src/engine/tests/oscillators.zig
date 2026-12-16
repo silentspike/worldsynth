@@ -1699,8 +1699,11 @@ test "unison: voice by voice through the block is what the voice loop makes, als
         .{ .at = 250, .id = .osc2_ring, .value = 1.0 },         .{ .at = 256, .id = .osc2_ring, .value = 0.0 },
         .{ .at = 262, .id = .osc3_sync, .value = 1.0 },         .{ .at = 268, .id = .osc3_sync, .value = 0.0 },
         .{ .at = 274, .id = .osc2_xmod_mode, .value = 1.0 },    .{ .at = 280, .id = .osc2_xmod_mode, .value = 0.0 },
+        // What moves while the notes are in the loop is where the block goes on from.
+        .{ .at = 16, .id = .osc1_level, .value = 0.45 },        .{ .at = 18, .id = .osc1_uni_detune, .value = 25.0 },
     };
-    for ([_]f64{ 1.0, 2.0, 3.0 }) |wave| {
+    // The last at High: there the block leaves oscillator 1 for the warp's way up.
+    for ([_]f64{ 1.0, 2.0, 3.0, 1.0 }, [_]f64{ 0.0, 0.0, 0.0, 1.0 }) |wave, tier| {
         const eng = try create_test_engine();
         defer destroy_test_engine(eng);
         const loop = try create_test_engine();
@@ -1716,6 +1719,7 @@ test "unison: voice by voice through the block is what the voice loop makes, als
             e.param_state.set_param(.osc2_warp2_mode, 8.0);
             e.param_state.set_param(.osc2_warp2_amount, 0.0);
             e.param_state.set_param(.osc2_xmod_amount, 0.4);
+            e.param_state.set_param(.quality_tier, tier);
             for (0..3) |n| e.handle_midi_event(&[_]u8{ 0x90, @intCast(45 + 7 * n), 100 });
         }
         var power: f64 = 0.0;
@@ -1753,8 +1757,8 @@ test "unison: voice by voice through the block is what the voice loop makes, als
             const around = @max(@max(loudest[b - 2], loudest[b - 1]), @max(loudest[b + 1], loudest[b + 2]));
             most_at_change = @max(most_at_change, loudest[b] / @max(around, 1e-9));
         }
-        std.debug.print("\n  unison, wave {d:.0}: the block against the loop {d:.1} dB under the sound, at most {e}, the phases {e} cycles in a block; {d} changes of the way, there at most {d:.2} times what is around; {d} blocks after a warp is off it is back\n", .{ wave, db, std.mem.max(f32, &loudest), worst_phase, changes, most_at_change, back });
-        try std.testing.expectEqual(@as(usize, script.len), changes);
+        std.debug.print("\n  unison, wave {d:.0}, tier {d:.0}: the block against the loop {d:.1} dB under the sound, at most {e}, the phases {e} cycles in a block; {d} changes of the way, there at most {d:.2} times what is around; {d} blocks after a warp is off it is back\n", .{ wave, tier, db, std.mem.max(f32, &loudest), worst_phase, changes, most_at_change, back });
+        try std.testing.expectEqual(@as(usize, script.len - 2), changes);
         // 13.1 time constants of 20 ms down to 1e-6, and the fade of the path.
         try std.testing.expect(back <= 95);
         try std.testing.expect(most_at_change < 2.0);
@@ -2050,9 +2054,10 @@ test "unison: a level, a detune and a wheel that move go in a line, no step from
     // sample to the next, a phase 1e-3 of a cycle off is a step of 4e-3, and
     // all sixteen voices take it at once.
     // No id: the pitch wheel, in 14 bits.
-    const Case = struct { id: ?ID, from: f64, to: f64 };
+    const Case = struct { id: ?ID, from: f64, to: f64, frames: u32 = BLOCK_SIZE };
     for ([_]Case{
         .{ .id = .osc1_level, .from = 0.2, .to = 0.9 },
+        .{ .id = .osc1_level, .from = 0.2, .to = 0.9, .frames = 50 },
         .{ .id = .osc1_pan, .from = -0.6, .to = 0.6 },
         .{ .id = .osc1_uni_detune, .from = 10.0, .to = 60.0 },
         .{ .id = .osc1_uni_blend, .from = 0.2, .to = 1.0 },
@@ -2081,6 +2086,7 @@ test "unison: a level, a detune and a wheel that move go in a line, no step from
             for (0..60) |_| e.process(&l, &r, BLOCK_SIZE);
             two.* = .{ l[BLOCK_SIZE - 2], l[BLOCK_SIZE - 1] };
         }
+        const n = case.frames;
         // At rest before, on the way, at rest after: 0.7 s each, five periods.
         const each = 240;
         var most: [3]f32 = .{0.0} ** 3;
@@ -2088,8 +2094,8 @@ test "unison: a level, a detune and a wheel that move go in a line, no step from
         for (&most, 0..) |*m, stage| for (0..each) |b| {
             for ([_]*Engine{ eng, loop }, &last, 0..) |e, *two, k| {
                 if (stage == 1) set_control(e, case.id, case.from + (case.to - case.from) * @as(f64, @floatFromInt(b + 1)) / each);
-                e.process(&l, &r, BLOCK_SIZE);
-                for (l) |v| {
+                e.process(l[0..n], r[0..n], n);
+                for (l[0..n]) |v| {
                     if ((stage == 1) == (k == 0)) m.* = @max(m.*, @abs(v - 2.0 * two[1] + two[0]));
                     two.* = .{ two[1], v };
                 }
@@ -2113,7 +2119,7 @@ fn set_control(eng: *Engine, id: ?param.ParamID, value: f64) void {
     eng.handle_midi_event(&[_]u8{ 0xE0, @intCast(at & 0x7F), @intCast(at >> 7) });
 }
 
-test "unison: an oscillator turned to nothing in one step fades over the block, on each of the three" {
+test "unison: an oscillator turned to nothing in one step and up again fades over the block, on each of the three" {
     const ID = param.ParamID;
     const levels = [_]ID{ .osc1_level, .osc2_level, .osc3_level };
     for (0..3) |k| {
@@ -2145,18 +2151,21 @@ test "unison: an oscillator turned to nothing in one step fades over the block, 
                 }
             }
             cut = @max(cut, @abs(last));
-            eng.param_state.set_param(levels[k], 0.0);
-            for (0..4) |_| {
-                eng.process(&l, &r, BLOCK_SIZE);
-                for (l) |v| {
-                    step = @max(step, @abs(v - last));
-                    last = v;
+            // And up again from nothing, some blocks later.
+            for ([_]f64{ 0.0, 0.6 }) |level| {
+                eng.param_state.set_param(levels[k], level);
+                for (0..9) |_| {
+                    eng.process(&l, &r, BLOCK_SIZE);
+                    for (l) |v| {
+                        step = @max(step, @abs(v - last));
+                        last = v;
+                    }
                 }
             }
         }
         // As steep as the wave was, and the line from its height to nothing.
         const most = 1.1 * (rest + peak / @as(f32, BLOCK_SIZE));
-        std.debug.print("\n  unison, oscillator {d} to nothing: step {e}, at rest {e}, allowed {e}, a cut would be {e}\n", .{ k + 1, step, rest, most, cut });
+        std.debug.print("\n  unison, oscillator {d} to nothing and back: step {e}, at rest {e}, allowed {e}, a cut would be {e}\n", .{ k + 1, step, rest, most, cut });
         try std.testing.expect(step < most);
         try std.testing.expect(cut > 3.0 * most);
     }

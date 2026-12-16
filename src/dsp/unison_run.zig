@@ -34,6 +34,8 @@ pub const Along = struct {
     /// a detune adds that goes in a straight line from one value to another.
     bent: [BLOCK]f32 align(32),
     bent_end: f64,
+    /// Some detune moves: `bent` and `bent_end` are filled, else they are anything.
+    bends: bool,
     /// The highest pitch in the block, at least 1.
     top: f32,
     /// The pitch stands at 1 over the whole block.
@@ -64,6 +66,7 @@ pub const Along = struct {
             self.at = REST;
             self.end = @floatFromInt(frames);
         }
+        self.bends = bends;
         if (!bends) return;
         const step = 1.0 / @as(f64, @floatFromInt(frames));
         var sum: f64 = 0.0;
@@ -189,7 +192,8 @@ pub const Takes = struct {
 /// `sides`, each moved on to where it ends, `rests` what a phase has no room
 /// for (turns.zig). `inc`: the oscillator's step.
 /// `from`: what they took at the end of the block before, where any of it
-/// moves; it goes to `now` in a straight line (`along` has to have `bent`).
+/// moves; it goes to `now` in a straight line. Where a detune is among that,
+/// `along` has to have `bent`.
 pub fn render(
     wave: mip.Wave,
     inc: f32,
@@ -213,51 +217,87 @@ pub fn render(
         // A slot that held noise before holds any bits.
         phase.* = oscillator.sanitize_phase(phase.*);
         const begin = turns.of(phase.*, rests[u]);
-        const end = turns.kept(if (along.still and from == null)
-            (if (mono) |m| straight(true, run, begin, inc, take, frames, left, right, m) else straight(false, run, begin, inc, take, frames, left, right, left))
-        else if (from != null)
-            (if (mono) |m| voice(true, true, run, begin, inc, along, take, was, frames, left, right, m) else voice(true, false, run, begin, inc, along, take, was, frames, left, right, left))
-        else
-            (if (mono) |m| voice(false, true, run, begin, inc, along, take, was, frames, left, right, m) else voice(false, false, run, begin, inc, along, take, was, frames, left, right, left)));
+        const moves = from != null;
+        const bends = moves and along.bends;
+        const end = turns.kept(switch (moves) {
+            inline else => |m| switch (mono != null) {
+                inline else => |with_mono| if (bends)
+                    voice(true, true, with_mono, run, begin, inc, along, take, was, frames, left, right, mono orelse left)
+                else if (along.still)
+                    straight(m, with_mono, run, begin, inc, take, was, frames, left, right, mono orelse left)
+                else
+                    voice(m, false, with_mono, run, begin, inc, along, take, was, frames, left, right, mono orelse left),
+            },
+        });
         phase.* = end.phase;
         rests[u] = end.rest;
     }
 }
 
-/// A voice at rest: its phases are whole numbers, and where the blocks end
-/// changes nothing. Not inlined, as `voice` below.
+/// What a voice takes of its level on the way from `from` to `now` over the block.
+const Levels = struct {
+    l: V,
+    r: V,
+    g: V,
+    l_by: V,
+    r_by: V,
+    g_by: V,
+
+    inline fn of(now: Take, from: Take, frames: usize) Levels {
+        const part = 1.0 / @as(f32, @floatFromInt(frames));
+        return .{
+            .l = @splat(from.left),
+            .r = @splat(from.right),
+            .g = @splat(from.gain),
+            .l_by = @splat((now.left - from.left) * part),
+            .r_by = @splat((now.right - from.right) * part),
+            .g_by = @splat((now.gain - from.gain) * part),
+        };
+    }
+
+    /// The eight samples from `k` of the voice, added.
+    inline fn add(v: *const Levels, comptime moves: bool, comptime with_mono: bool, wave: V, k: usize, left: *[BLOCK]f32, right: *[BLOCK]f32, mono: *[BLOCK]f32) void {
+        const t = V{ 1, 2, 3, 4, 5, 6, 7, 8 } + @as(V, @splat(@floatFromInt(k)));
+        left[k..][0..LANES].* = @mulAdd(V, wave, if (moves) @mulAdd(V, v.l_by, t, v.l) else v.l, left[k..][0..LANES].*);
+        right[k..][0..LANES].* = @mulAdd(V, wave, if (moves) @mulAdd(V, v.r_by, t, v.r) else v.r, right[k..][0..LANES].*);
+        if (with_mono) mono[k..][0..LANES].* = @mulAdd(V, wave, if (moves) @mulAdd(V, v.g_by, t, v.g) else v.g, mono[k..][0..LANES].*);
+    }
+};
+
+/// A voice whose pitch rests: its phases are whole numbers, and where the
+/// blocks end changes nothing. Its level may move. Not inlined, as `voice` below.
 noinline fn straight(
+    comptime moves: bool,
     comptime with_mono: bool,
     run: mip.Run,
     begin: u32,
     inc: f32,
-    take: Take,
+    now: Take,
+    from: Take,
     frames: usize,
     left: *[BLOCK]f32,
     right: *[BLOCK]f32,
     mono: *[BLOCK]f32,
 ) u32 {
     const U = @Vector(LANES, u32);
-    const step = turns.step(@as(f64, inc) * take.ratio);
+    const step = turns.step(@as(f64, inc) * now.ratio);
     const on: U = @splat(step *% LANES);
-    const l: V = @splat(take.left);
-    const r: V = @splat(take.right);
-    const g: V = @splat(take.gain);
+    const levels = Levels.of(now, from, frames);
     var x = @as(U, @splat(begin)) +% @as(U, @splat(step)) *% U{ 0, 1, 2, 3, 4, 5, 6, 7 };
     var k: usize = 0;
     while (k < frames) : (k += LANES) {
         const wave = run.turns8(x);
         x +%= on;
-        left[k..][0..LANES].* = @mulAdd(V, wave, l, left[k..][0..LANES].*);
-        right[k..][0..LANES].* = @mulAdd(V, wave, r, right[k..][0..LANES].*);
-        if (with_mono) mono[k..][0..LANES].* = @mulAdd(V, wave, g, mono[k..][0..LANES].*);
+        levels.add(moves, with_mono, wave, k, left, right, mono);
     }
     return begin +% step *% @as(u32, @intCast(frames));
 }
 
+/// A voice whose pitch moves, or its detune (`bends`, with its level or not).
 /// Not inlined: in the voice loop's function its values went through the stack.
 noinline fn voice(
     comptime moves: bool,
+    comptime bends: bool,
     comptime with_mono: bool,
     run: mip.Run,
     begin: u32,
@@ -274,49 +314,36 @@ noinline fn voice(
     const start: V = @splat(@floatCast(phase));
     const step: V = @splat(inc * from.ratio);
     const bend: V = @splat(inc * (now.ratio - from.ratio));
-    const l: V = @splat(from.left);
-    const r: V = @splat(from.right);
-    const g: V = @splat(from.gain);
-    const part = 1.0 / @as(f32, @floatFromInt(frames));
-    const l_by: V = @splat((now.left - from.left) * part);
-    const r_by: V = @splat((now.right - from.right) * part);
-    const g_by: V = @splat((now.gain - from.gain) * part);
-    const first: V = .{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    const levels = Levels.of(now, from, frames);
     var k: usize = 0;
     while (k < frames) : (k += LANES) {
         var x = @mulAdd(V, step, along.at[k..][0..LANES].*, start);
-        if (moves) x = @mulAdd(V, bend, along.bent[k..][0..LANES].*, x);
+        if (bends) x = @mulAdd(V, bend, along.bent[k..][0..LANES].*, x);
         x -= @floor(x);
-        const wave = run.read8(x);
-        const t = first + @as(V, @splat(@floatFromInt(k)));
-        const to_l = if (moves) @mulAdd(V, l_by, t, l) else l;
-        const to_r = if (moves) @mulAdd(V, r_by, t, r) else r;
-        left[k..][0..LANES].* = @mulAdd(V, wave, to_l, left[k..][0..LANES].*);
-        right[k..][0..LANES].* = @mulAdd(V, wave, to_r, right[k..][0..LANES].*);
-        if (with_mono) {
-            const to_g = if (moves) @mulAdd(V, g_by, t, g) else g;
-            mono[k..][0..LANES].* = @mulAdd(V, wave, to_g, mono[k..][0..LANES].*);
-        }
+        levels.add(moves, with_mono, run.read8(x), k, left, right, mono);
     }
     // The phase the next block goes on from is rounded once, not at every
     // sample: a held note stays where its pitch puts it.
     var end = phase + @as(f64, inc) * from.ratio * along.end;
-    if (moves) end += @as(f64, inc) * (@as(f64, now.ratio) - from.ratio) * along.bent_end;
+    if (bends) end += @as(f64, inc) * (@as(f64, now.ratio) - from.ratio) * along.bent_end;
     return turns.step(end);
 }
 
 const testing = std.testing;
 
 /// The wave added up sample by sample in double precision.
-fn slowly(wave: mip.Wave, phase: f64, inc: f64, pitch: ?[]const f32, now: Take, from: Take, left: []f32, level: usize) f64 {
+fn slowly(wave: mip.Wave, phase: f64, inc: f64, pitch: ?[]const f32, now: Take, from: Take, out: [3][]f32, level: usize) f64 {
     var p = phase;
-    const n: f64 = @floatFromInt(left.len);
-    for (left, 0..) |*out, i| {
+    const n: f64 = @floatFromInt(out[0].len);
+    for (out[0], out[1], out[2], 0..) |*l, *r, *m, i| {
         const t = @as(f64, @floatFromInt(i + 1)) / n;
-        const lr = from.left + (now.left - from.left) * @as(f32, @floatCast(t));
-        out.* += mip.read(wave, level, @min(@as(f32, @floatCast(p)), std.math.nextAfter(f32, 1.0, 0.0))) * lr;
+        const on: f32 = @floatCast(t);
+        const x = mip.read(wave, level, @min(@as(f32, @floatCast(p)), std.math.nextAfter(f32, 1.0, 0.0)));
+        l.* += x * (from.left + (now.left - from.left) * on);
+        r.* += x * (from.right + (now.right - from.right) * on);
+        m.* += x * (from.gain + (now.gain - from.gain) * on);
         const ratio = @as(f64, from.ratio) + (@as(f64, now.ratio) - from.ratio) * t;
-        p += inc * ratio * (if (pitch) |r| r[i] else 1.0);
+        p += inc * ratio * (if (pitch) |ramp| ramp[i] else 1.0);
         p -= @floor(p);
     }
     return p;
@@ -333,11 +360,18 @@ test "unison run: a voice is what it is sample by sample, at rest, bent, detuned
     }
     var worst: f64 = 0.0;
     var worst_phase: f64 = 0.0;
-    for ([_]f32{ 0.000_19, 0.0031, 0.047, 0.21 }) |inc| for ([_]usize{ 128, 64, 37, 1 }) |frames| for ([_]?*const [BLOCK]f32{ null, &up, &down }) |ramp| for ([_]bool{ false, true }) |moves| {
+    for ([_]f32{ 0.000_19, 0.0031, 0.047, 0.21 }) |inc| for ([_]usize{ 128, 64, 37, 1 }) |frames| for ([_]?*const [BLOCK]f32{ null, &up, &down }) |ramp| for ([_]enum { rests, level, detune }{ .rests, .level, .detune }) |moving| {
+        const moves = moving != .rests;
         const now = Take.of(0.22, 0.3, 0.7, 0.5);
-        const from = if (moves) Take.of(-0.16, 0.6, 0.1, 0.2) else now;
+        const from = switch (moving) {
+            .rests => now,
+            .level => Take.of(0.22, 0.6, 0.1, 0.2),
+            .detune => Take.of(-0.16, 0.6, 0.1, 0.2),
+        };
+        // What is not filled is no number: nobody may read it.
         var along: Along = undefined;
-        along.of(if (ramp) |p| p else null, frames, moves);
+        @memset(std.mem.asBytes(&along), 0xFF);
+        along.of(if (ramp) |p| p else null, frames, moving == .detune);
         var left: [BLOCK]f32 = @splat(0.0);
         var right: [BLOCK]f32 = @splat(0.0);
         var mono: [BLOCK]f32 = @splat(0.0);
@@ -345,15 +379,17 @@ test "unison run: a voice is what it is sample by sample, at rest, bent, detuned
         var none = [1]f32{0.0};
         var rests = [1]u8{0};
         render(.saw, inc, &end, &none, &rests, &along, &.{now}, if (moves) &.{from} else null, frames, &left, &right, &mono);
-        var want: [BLOCK]f32 = @splat(0.0);
+        var want: [3][BLOCK]f32 = @splat(@splat(0.0));
         // The highest pitch on the way, from the ramp itself and not from `along`.
         var top: f32 = 1.0;
         if (ramp) |p| for (p[0..frames]) |x| {
             top = @max(top, x);
         };
         const level = mip.level_of(inc * top * @max(now.ratio, from.ratio));
-        const want_end = slowly(.saw, @as(f32, 0.37), inc, if (ramp) |p| p else null, now, from, want[0..frames], level);
-        for (left[0..frames], want[0..frames]) |a, b| worst = @max(worst, @abs(@as(f64, a) - b));
+        const want_end = slowly(.saw, @as(f32, 0.37), inc, if (ramp) |p| p else null, now, from, .{ want[0][0..frames], want[1][0..frames], want[2][0..frames] }, level);
+        for ([_]*const [BLOCK]f32{ &left, &right, &mono }, &want) |got, *sum| {
+            for (got[0..frames], sum[0..frames]) |a, b| worst = @max(worst, @abs(@as(f64, a) - b));
+        }
         const apart = @abs(@as(f64, end) - want_end);
         worst_phase = @max(worst_phase, @min(apart, 1.0 - apart));
     };
