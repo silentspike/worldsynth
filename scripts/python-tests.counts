@@ -123,7 +123,7 @@
    9 test_turned_without_step.py
   14 test_ui_client_frames.py
    2 test_ui_ctl_port.py
-   7 test_ui_points.py
+  11 test_ui_points.py
    4 test_ui_wav_import.py
   34 test_ur22_align.py
    2 test_ur22_copier.py
