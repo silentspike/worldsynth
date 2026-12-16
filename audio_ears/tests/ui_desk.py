@@ -35,6 +35,7 @@ class Desk:
         self.init_works = True
         self.log: list[tuple] = []  # what reached the engine: ("ui" or "raw", what, number, value)
         self.drags: list[tuple] = []
+        self.keys: list[tuple] = []
         self.batches: list[list[dict]] = []
         self.clicks: list[str] = []
         self.seen: list[dict] = []
@@ -222,6 +223,15 @@ class Desk:
             self._from_ui(control, min(high, max(low, value)))
         return True
 
+    def key(self, key, *, testid=None) -> dict:
+        control = self.controls.get(testid)
+        if control is None:
+            raise RuntimeError(f'Control not found: "{testid}"')
+        self.keys.append((testid, key))
+        if key == "Home" and "home" in control:
+            self._from_ui(control, control["home"])
+        return {"ok": True}
+
     def draw(self, points, *, testid=None) -> dict:
         control = self.controls.get(testid)
         if control is None:
@@ -247,7 +257,8 @@ def desk_of(fixture: dict, values: dict | None = None) -> Desk:
         for number, entry in fixture.get(table, {}).items():
             page[entry["testid"]] = {"param": int(number), "kind": "select", "values": entry["values"]}
     for number, entry in fixture.get("ui_points", {}).items():
-        page[entry["testid"]] = {"param": int(number), "kind": "point", "height": 10.0, "unit": -8.6}
+        page[entry["testid"]] = {"param": int(number), "kind": "point", "height": 10.0, "unit": -8.6,
+                                 **({"home": entry["home"]} if "home" in entry else {})}
     for number, testid in fixture.get("ui_step_cells", {}).items():
         page[testid] = {"param": int(number), "kind": "step", "height": 50.0}
     return Desk(page, {**{control["param"]: 0.0 for control in page.values()}, **(values or {})})

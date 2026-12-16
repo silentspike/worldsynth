@@ -36,18 +36,23 @@ pub const Error = error{
 };
 
 /// How the character of a measured preset is found (tests replace it).
-pub const Measure = *const fn (allocator: std.mem.Allocator, text: []const u8, cancel: *const render.Cancel) Error!Analysis;
+/// `banks`: the folders its sound files are looked for in.
+pub const Measure = *const fn (allocator: std.mem.Allocator, text: []const u8, banks: []const []const u8, cancel: *const render.Cancel) Error!Analysis;
 
 /// The character of the preset `text` (a version-2 file): one held note.
 /// Once `cancel` is set it ends after at most one block, or the analysis of
 /// the one take, whose length is the score's.
-pub fn measureText(allocator: std.mem.Allocator, text: []const u8, cancel: *const render.Cancel) Error!Analysis {
+pub fn measureText(allocator: std.mem.Allocator, text: []const u8, banks: []const []const u8, cancel: *const render.Cancel) Error!Analysis {
     var report = format.Report{};
     const doc = format.parse(allocator, text, &report) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.NotAPreset,
     };
     defer doc.deinit();
+    // A name no bank has: without it the preset plays another sound.
+    var placed = format.Report{};
+    doc.placeSamples(banks, &placed) catch return error.OutOfMemory;
+    if (placed.countOf(.missing_sample) > 0) return error.SampleMissing;
     var score = render.scoreOf(.held);
     score.whole = true;
     var take = try render.renderUntil(allocator, doc, score, cancel);
@@ -60,7 +65,7 @@ pub fn measureText(allocator: std.mem.Allocator, text: []const u8, cancel: *cons
 }
 
 /// Whether two preset texts play the same: every value and scene of every
-/// layer and the tail (shapes, patterns) alike, bit for bit; the meta does
+/// layer, its sound files and the tail (shapes, patterns) alike, bit for bit; the meta does
 /// not sound. False when either is no preset.
 pub fn sameSound(allocator: std.mem.Allocator, a_text: []const u8, b_text: []const u8) bool {
     var ra = format.Report{};
@@ -76,6 +81,9 @@ pub fn sameSound(allocator: std.mem.Allocator, a_text: []const u8, b_text: []con
             if (sa.*) |*va| if (!std.mem.eql(u8, std.mem.asBytes(va), std.mem.asBytes(&sb.*.?))) return false;
         }
     }
+    for (a.samples, b.samples) |row_a, row_b| for (row_a, row_b) |name_a, name_b| {
+        if (!std.mem.eql(u8, name_a orelse "", name_b orelse "")) return false;
+    };
     return std.mem.eql(u8, a.tail, b.tail);
 }
 
@@ -189,28 +197,42 @@ test "sound_meta: a preset whose sample file is missing is measured when the fil
     // Oscillator 1 sounds without the file of oscillator 2, and is not
     // taken for the preset; nor does it keep what it sounded like before.
     var cancel = render.Cancel.init(false);
-    try testing.expectError(error.SampleMissing, measureText(testing.allocator, text, &cancel));
+    try testing.expectError(error.SampleMissing, measureText(testing.allocator, text, &.{}, &cancel));
     const old = Analysis{ .axes = .{ 0.1, 0.2, 0.3, 0.4, 0.5 }, .width = 0.25 };
     try testing.expectEqual(Decision{ .outcome = .none_after_error, .err = error.SampleMissing }, measured(error.SampleMissing, old));
 
     var tone: [4410]f32 = undefined;
     for (&tone, 0..) |*s, i| s.* = 0.5 * @sin(2.0 * std.math.pi * 261.6 * @as(f32, @floatFromInt(i)) / 44100.0);
     try @import("wav.zig").write(file, &tone, &tone, 44100);
-    _ = try measureText(testing.allocator, text, &cancel);
+    _ = try measureText(testing.allocator, text, &.{}, &cancel);
+
+    // The same sound by its name in a bank: without a bank, in one that does
+    // not have the file, and in its own.
+    src.tail = &.{};
+    src.samples[0][1] = "tone.wav";
+    const named = try format.writeAlloc(testing.allocator, &src);
+    defer testing.allocator.free(named);
+    try tmp.dir.makeDir("empty");
+    try tmp.dir.makeDir("samples");
+    try tmp.dir.copyFile("tone.wav", tmp.dir, "samples/tone.wav", .{});
+    const empty = try std.fmt.allocPrint(testing.allocator, "{s}/empty", .{dir});
+    defer testing.allocator.free(empty);
+    for ([_][]const []const u8{ &.{}, &.{empty} }) |banks| try testing.expectError(error.SampleMissing, measureText(testing.allocator, named, banks, &cancel));
+    _ = try measureText(testing.allocator, named, &.{ empty, dir }, &cancel);
 }
 
 test "sound_meta: a real preset is measured as analyse measures it" {
     const text = try defaultsText(testing.allocator, null);
     defer testing.allocator.free(text);
     var cancel = render.Cancel.init(false);
-    const found = try measureText(testing.allocator, text, &cancel);
+    const found = try measureText(testing.allocator, text, &.{}, &cancel);
     for (found.axes) |v| try testing.expect(std.math.isFinite(v) and v >= 0 and v <= 1);
     try testing.expect(found.width.? >= 0 and found.width.? <= 1);
     try testing.expect(found.mod_rate_hz.? >= 0 and found.mod_rate_hz.? <= format.MOD_RATE_MAX_HZ);
-    try testing.expectError(error.NotAPreset, measureText(testing.allocator, "no preset", &cancel));
+    try testing.expectError(error.NotAPreset, measureText(testing.allocator, "no preset", &.{}, &cancel));
     // The engine ends: given up before the first block.
     cancel.store(true, .release);
-    try testing.expectError(error.Cancelled, measureText(testing.allocator, text, &cancel));
+    try testing.expectError(error.Cancelled, measureText(testing.allocator, text, &.{}, &cancel));
 }
 
 test "character: a take that is given up while it plays ends there" {
