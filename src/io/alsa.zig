@@ -368,9 +368,23 @@ test "alsa: a stamp older than the buffer is not of this wake: not counted, no M
 pub extern "asound" fn snd_rawmidi_open(in_rmidi: ?*?*snd_rawmidi_t, out_rmidi: ?*?*snd_rawmidi_t, name: [*:0]const u8, mode: c_int) c_int;
 pub extern "asound" fn snd_rawmidi_close(rmidi: *snd_rawmidi_t) c_int;
 pub extern "asound" fn snd_rawmidi_read(rmidi: *snd_rawmidi_t, buffer: [*]u8, size: usize) c_long;
+extern "asound" fn snd_rawmidi_write(rmidi: *snd_rawmidi_t, buffer: [*]const u8, size: usize) c_long;
+extern "asound" fn snd_rawmidi_drain(rmidi: *snd_rawmidi_t) c_int;
 pub extern "asound" fn snd_rawmidi_nonblock(rmidi: *snd_rawmidi_t, nonblock: c_int) c_int;
 pub extern "asound" fn snd_rawmidi_poll_descriptors_count(rmidi: *snd_rawmidi_t) c_int;
 pub extern "asound" fn snd_rawmidi_poll_descriptors(rmidi: *snd_rawmidi_t, pfds: [*]std.posix.pollfd, space: c_uint) c_int;
+const snd_rawmidi_params_t = opaque {};
+const snd_rawmidi_status_t = opaque {};
+extern "asound" fn snd_rawmidi_params_malloc(ptr: *?*snd_rawmidi_params_t) c_int;
+extern "asound" fn snd_rawmidi_params_free(val: *snd_rawmidi_params_t) void;
+extern "asound" fn snd_rawmidi_params_current(rmidi: *snd_rawmidi_t, params: *snd_rawmidi_params_t) c_int;
+extern "asound" fn snd_rawmidi_params_set_buffer_size(rmidi: *snd_rawmidi_t, params: *snd_rawmidi_params_t, val: usize) c_int;
+extern "asound" fn snd_rawmidi_params_get_buffer_size(params: *const snd_rawmidi_params_t) usize;
+extern "asound" fn snd_rawmidi_params(rmidi: *snd_rawmidi_t, params: *snd_rawmidi_params_t) c_int;
+extern "asound" fn snd_rawmidi_status_malloc(ptr: *?*snd_rawmidi_status_t) c_int;
+extern "asound" fn snd_rawmidi_status_free(obj: *snd_rawmidi_status_t) void;
+extern "asound" fn snd_rawmidi_status(rmidi: *snd_rawmidi_t, status: *snd_rawmidi_status_t) c_int;
+extern "asound" fn snd_rawmidi_status_get_xruns(obj: *const snd_rawmidi_status_t) usize;
 
 // Error string (for debugging)
 extern "asound" fn snd_strerror(errnum: c_int) [*:0]const u8;
@@ -1135,27 +1149,85 @@ pub fn openRawMidi() struct { rawmidi: ?*snd_rawmidi_t, card: u8 } {
     if (preferred != 0xFF) {
         const mname = AlsaClient.midiName(preferred);
         if (snd_rawmidi_open(&rawmidi, null, @ptrCast(&mname), 0) == 0) {
-            _ = snd_rawmidi_nonblock(rawmidi.?, 1);
+            prepare_midi_input(rawmidi.?);
             return .{ .rawmidi = rawmidi, .card = preferred };
         }
     }
     for (0..AlsaClient.MAX_CARDS) |mi| {
         const mname = AlsaClient.midiName(@intCast(mi));
         if (snd_rawmidi_open(&rawmidi, null, @ptrCast(&mname), 0) == 0) {
-            _ = snd_rawmidi_nonblock(rawmidi.?, 1);
+            prepare_midi_input(rawmidi.?);
             return .{ .rawmidi = rawmidi, .card = @intCast(mi) };
         }
     }
     return .{ .rawmidi = null, .card = 0xFF };
 }
 
-/// Read MIDI from `rm` until `running` falls, each message handed on as
-/// it comes. `who` names the backend in the log.
+fn lost_midi(who: []const u8) void {
+    _ = midi_losses.fetchAdd(1, .release);
+    std.debug.print("{s}: MIDI came faster than it was read, some of it is lost\n", .{who});
+}
+
+const MidiRead = enum { bytes, nothing_yet, lost, gone };
+
+/// What an answer of `snd_rawmidi_read` means.
+fn midi_read(answer: c_long) MidiRead {
+    if (answer > 0) return .bytes;
+    return switch (-answer) {
+        0, @intFromEnum(std.posix.E.AGAIN), @intFromEnum(std.posix.E.INTR) => .nothing_yet,
+        // The queue of a port ran over: the sequencer throws away what was
+        // in it and says so once.
+        @intFromEnum(std.posix.E.NOSPC), @intFromEnum(std.posix.E.PIPE) => .lost,
+        else => .gone,
+    };
+}
+
+/// How often MIDI came faster than it was read since the engine started, for
+/// the meters beside the xruns.
+pub var midi_losses = std.atomic.Value(u32).init(0);
+
+/// What a device keeps while the reader is not scheduled. The kernel's own
+/// 4096 bytes are 1.3 s on a wire of 31250 baud, but a USB keyboard or a
+/// program sends as fast as it can, and an exclusive message of a few
+/// kilobytes fills them at once.
+const MIDI_BUFFER: usize = 64 * 1024;
+
+/// How much `rm` keeps from now on (at most `size`; what it had, if it does
+/// not take more).
+fn enlarge_midi_buffer(rm: *snd_rawmidi_t, size: usize) usize {
+    var made: ?*snd_rawmidi_params_t = null;
+    if (snd_rawmidi_params_malloc(&made) < 0) return 0;
+    const params = made orelse return 0;
+    defer snd_rawmidi_params_free(params);
+    if (snd_rawmidi_params_current(rm, params) < 0) return 0;
+    const before = snd_rawmidi_params_get_buffer_size(params);
+    if (before >= size) return before;
+    if (snd_rawmidi_params_set_buffer_size(rm, params, size) < 0 or snd_rawmidi_params(rm, params) < 0) return before;
+    return snd_rawmidi_params_get_buffer_size(params);
+}
+
+/// A device just opened, made ready for `readRawMidi`. Not by the reader
+/// itself: making the buffer larger drops what is in it, and a key may be
+/// struck between the opening and the thread's first look.
+fn prepare_midi_input(rm: *snd_rawmidi_t) void {
+    _ = snd_rawmidi_nonblock(rm, 1);
+    const keeps = enlarge_midi_buffer(rm, MIDI_BUFFER);
+    if (keeps < MIDI_BUFFER) std.debug.print("rawmidi: the device keeps {d} bytes at the most\n", .{keeps});
+}
+
+/// Read MIDI from `rm` until `running` falls or the device is gone, each
+/// message handed on as it comes. `who` names the backend in the log.
 pub fn readRawMidi(rm: *snd_rawmidi_t, handler: MidiEventFn, running: *const std.atomic.Value(bool), who: []const u8) void {
     // Stamped when it comes (#537): the reader runs at real-time priority,
     // below the audio thread, or a busy host stamps it late.
     const fifo = rt.setThreadFifo(60);
     std.debug.print("{s}: MIDI thread started (reading rawmidi, {s})\n", .{ who, if (fifo) "SCHED_FIFO 60" else "normal priority" });
+
+    // A device that ran over does not say so when it is read: it counts the
+    // bytes it had to drop, and forgets the count once asked.
+    var status: ?*snd_rawmidi_status_t = null;
+    _ = snd_rawmidi_status_malloc(&status);
+    defer if (status) |st| snd_rawmidi_status_free(st);
 
     var buf: [256]u8 = undefined;
     var parser: RawMidiParser = .{};
@@ -1167,14 +1239,38 @@ pub fn readRawMidi(rm: *snd_rawmidi_t, handler: MidiEventFn, running: *const std
 
     while (running.load(.acquire)) {
         const n = snd_rawmidi_read(rm, &buf, buf.len);
-        if (n <= 0) {
-            if (nfds == 0) {
-                std.Thread.sleep(1 * std.time.ns_per_ms);
-            } else {
-                // Woken by the device, or after 100 ms to look at `running`.
-                _ = std.posix.poll(fds[0..nfds], 100) catch std.Thread.sleep(1 * std.time.ns_per_ms);
-            }
-            continue;
+        switch (midi_read(n)) {
+            .bytes => {},
+            .nothing_yet => {
+                // All that was kept is read: what is missing was behind it.
+                if (status) |st| if (snd_rawmidi_status(rm, st) == 0 and snd_rawmidi_status_get_xruns(st) > 0) {
+                    parser = .{};
+                    lost_midi(who);
+                    continue;
+                };
+                if (nfds == 0) {
+                    std.Thread.sleep(1 * std.time.ns_per_ms);
+                } else {
+                    // Woken by the device, or after 100 ms to look at `running`.
+                    _ = std.posix.poll(fds[0..nfds], 100) catch std.Thread.sleep(1 * std.time.ns_per_ms);
+                }
+                continue;
+            },
+            .lost => {
+                // Bytes are missing, the status of a message or the end of
+                // an exclusive one among them, perhaps: what comes now has
+                // to begin with a status again. Read on with the old one,
+                // the data of an exclusive message came out as notes.
+                parser = .{};
+                lost_midi(who);
+                continue;
+            },
+            .gone => {
+                // An unplugged device answers at once, every time: this
+                // thread would spin at real-time priority.
+                std.debug.print("{s}: the MIDI device is gone (error {d})\n", .{ who, -n });
+                return;
+            },
         }
 
         const count: usize = @intCast(n);
@@ -1720,4 +1816,191 @@ test "recordFrames converts milliseconds exactly" {
     try std.testing.expectEqual(@as(u32, 4_800), AlsaClient.recordFrames(AlsaClient.RECORD_MIN_MS, 48_000));
     try std.testing.expectEqual(@as(u32, 1_440_000), AlsaClient.recordFrames(AlsaClient.RECORD_MAX_MS, 48_000));
     try std.testing.expectEqual(@as(u32, 79_380), AlsaClient.recordFrames(1800, 44_100));
+}
+
+/// Opens a virtual port of the ALSA sequencer (a client of its own) as a
+/// raw MIDI device and says which client it is.
+fn open_virtual_midi(input: bool) !struct { port: *snd_rawmidi_t, client: u32 } {
+    const clients = struct {
+        /// The sequencer's clients of user programs, by number.
+        fn list() !std.StaticBitSet(256) {
+            var buf: [16384]u8 = undefined;
+            const file = try std.fs.openFileAbsolute("/proc/asound/seq/clients", .{});
+            defer file.close();
+            const text = buf[0..try file.readAll(&buf)];
+            var set = std.StaticBitSet(256).initEmpty();
+            var lines = std.mem.splitScalar(u8, text, '\n');
+            while (lines.next()) |line| {
+                if (!std.mem.startsWith(u8, line, "Client ")) continue;
+                const number = std.mem.trim(u8, line[7..@min(line.len, 11)], " :");
+                set.set(std.fmt.parseInt(u8, number, 10) catch continue);
+            }
+            return set;
+        }
+    };
+    const before = try clients.list();
+    var port: ?*snd_rawmidi_t = null;
+    const rc = if (input) snd_rawmidi_open(&port, null, "virtual", 0) else snd_rawmidi_open(null, &port, "virtual", 0);
+    if (rc < 0) return error.SkipZigTest;
+    const after = try clients.list();
+    var fresh = after.differenceWith(before).iterator(.{});
+    return .{ .port = port.?, .client = @intCast(fresh.next() orelse return error.NoClient) };
+}
+
+/// Waits until the sequencer has handed on everything that was played to
+/// `client`: it keeps 200 cells for each and drops what comes on top, which
+/// a wire of 31250 baud never reaches and a test that plays at once does.
+fn await_virtual_midi_read(client: u32) !void {
+    var name: [16]u8 = undefined;
+    const head = try std.fmt.bufPrint(&name, "Client {d: >3} :", .{client});
+    var waited: usize = 0;
+    while (waited < 5000) : (waited += 1) {
+        var buf: [16384]u8 = undefined;
+        const file = try std.fs.openFileAbsolute("/proc/asound/seq/clients", .{});
+        defer file.close();
+        const text = buf[0..try file.readAll(&buf)];
+        const from = std.mem.indexOf(u8, text, head) orelse return error.NoClient;
+        const until = std.mem.indexOfPos(u8, text, from + 1, "\nClient ") orelse text.len;
+        const at = std.mem.indexOfPos(u8, text[0..until], from, "Input pool") orelse return error.NoPool;
+        const used = std.mem.indexOfPos(u8, text[0..until], at, "Cells in use") orelse return error.NoPool;
+        const line = text[used .. std.mem.indexOfScalarPos(u8, text, used, '\n') orelse text.len];
+        if (std.mem.eql(u8, std.mem.trim(u8, line["Cells in use".len..], " :"), "0")) return;
+        std.Thread.sleep(std.time.ns_per_ms);
+    }
+    return error.NotRead;
+}
+
+test "raw MIDI: a queue that ran over is told from one with nothing in it and from a device that is gone (#536)" {
+    try std.testing.expectEqual(MidiRead.bytes, midi_read(3));
+    try std.testing.expectEqual(MidiRead.nothing_yet, midi_read(0));
+    try std.testing.expectEqual(MidiRead.nothing_yet, midi_read(-11)); // EAGAIN
+    try std.testing.expectEqual(MidiRead.nothing_yet, midi_read(-4)); // EINTR
+    try std.testing.expectEqual(MidiRead.lost, midi_read(-28)); // ENOSPC
+    try std.testing.expectEqual(MidiRead.gone, midi_read(-19)); // ENODEV
+}
+
+// With WORLDSYNTH_VIRTUAL_MIDI=1, as the test below.
+test "raw MIDI: with nothing played the reader sleeps until the device wakes it, at most to look ten times a second whether it should end (#537)" {
+    if (std.posix.getenv("WORLDSYNTH_VIRTUAL_MIDI") == null) return error.SkipZigTest;
+    const reader = struct {
+        var tid = std.atomic.Value(i32).init(0);
+        fn run(rm: *snd_rawmidi_t, running: *const std.atomic.Value(bool)) void {
+            tid.store(@intCast(std.Thread.getCurrentId()), .release);
+            readRawMidi(rm, nothing, running, "test");
+        }
+        fn nothing(_: jack_mod.MidiEvent) void {}
+        /// How often the thread has gone to sleep by itself.
+        fn sleeps() !u64 {
+            var name: [64]u8 = undefined;
+            const file = try std.fs.openFileAbsolute(try std.fmt.bufPrint(&name, "/proc/self/task/{d}/status", .{tid.load(.acquire)}), .{});
+            defer file.close();
+            var buf: [8192]u8 = undefined;
+            const text = buf[0..try file.readAll(&buf)];
+            const field = "\nvoluntary_ctxt_switches:";
+            const from = (std.mem.indexOf(u8, text, field) orelse return error.NoField) + field.len;
+            const until = std.mem.indexOfScalarPos(u8, text, from, '\n') orelse text.len;
+            return std.fmt.parseInt(u64, std.mem.trim(u8, text[from..until], " \t"), 10);
+        }
+    };
+    const in = try open_virtual_midi(true);
+    defer _ = snd_rawmidi_close(in.port);
+    prepare_midi_input(in.port);
+    var running = std.atomic.Value(bool).init(true);
+    const thread = try std.Thread.spawn(.{}, reader.run, .{ in.port, &running });
+    defer {
+        running.store(false, .release);
+        thread.join();
+    }
+    std.Thread.sleep(200 * std.time.ns_per_ms); // it has begun
+    const before = try reader.sleeps();
+    std.Thread.sleep(std.time.ns_per_s);
+    const woken = try reader.sleeps() - before;
+    std.debug.print("\n  nothing played for a second: the reader slept {d} times\n", .{woken});
+    // Ten waits of 100 ms, and one that began before the second did.
+    try std.testing.expect(woken >= 1 and woken <= 11);
+}
+
+// With WORLDSYNTH_VIRTUAL_MIDI=1 on a machine with the ALSA sequencer and
+// `aconnect`: the engine's own reader (`readRawMidi`, its thread, its packets
+// of 256 bytes) behind a port another program plays into.
+test "raw MIDI: over a virtual port the reader hears every note and none out of the exclusive messages between them (#536)" {
+    if (std.posix.getenv("WORLDSYNTH_VIRTUAL_MIDI") == null) return error.SkipZigTest;
+    const heard = struct {
+        var events: [8192]jack_mod.MidiEvent = undefined;
+        var count = std.atomic.Value(usize).init(0);
+        fn take(event: jack_mod.MidiEvent) void {
+            const n = count.load(.monotonic);
+            if (n < events.len) events[n] = event;
+            count.store(n + 1, .release);
+        }
+    };
+    const in = try open_virtual_midi(true);
+    defer _ = snd_rawmidi_close(in.port);
+    const out = try open_virtual_midi(false);
+    defer _ = snd_rawmidi_close(out.port);
+    prepare_midi_input(in.port);
+    var names: [2][16]u8 = undefined;
+    const connect = try std.process.Child.run(.{ .allocator = std.testing.allocator, .argv = &.{
+        "aconnect",
+        try std.fmt.bufPrint(&names[0], "{d}:0", .{out.client}),
+        try std.fmt.bufPrint(&names[1], "{d}:0", .{in.client}),
+    } });
+    defer std.testing.allocator.free(connect.stdout);
+    defer std.testing.allocator.free(connect.stderr);
+    try std.testing.expect(connect.term == .Exited and connect.term.Exited == 0);
+
+    var running = std.atomic.Value(bool).init(true);
+    const thread = try std.Thread.spawn(.{}, readRawMidi, .{ in.port, @as(MidiEventFn, heard.take), &running, "test" });
+    defer {
+        running.store(false, .release);
+        thread.join();
+    }
+
+    const lengths = [_]usize{ 1, 2, 3, 7, 8, 63, 64, 255, 256, 257, 1023, 1024, 4096 };
+    const rounds = 4; // whole, with a clock after every eighth byte, without its end, whole
+    var buf: [8192]u8 = undefined;
+    var sent: usize = 0;
+    for (0..rounds) |round| for (lengths) |len| {
+        const key: u8 = @intCast(36 + sent / 2 % 60);
+        var n: usize = 0;
+        const add = struct {
+            fn bytes(to: []u8, at: *usize, what: []const u8) void {
+                @memcpy(to[at.*..][0..what.len], what);
+                at.* += what.len;
+            }
+        }.bytes;
+        add(&buf, &n, &.{ 0x90, key, 100, 0xF0 });
+        for (0..len) |i| {
+            add(&buf, &n, &.{if (i % 2 == 0) 0x3C else 0x64});
+            if (round == 1 and i % 8 == 7) add(&buf, &n, &.{0xF8});
+        }
+        if (round != 2) add(&buf, &n, &.{0xF7});
+        add(&buf, &n, &.{ 0x80, key, 0 });
+        var at: usize = 0;
+        while (at < n) {
+            const wrote = snd_rawmidi_write(out.port, buf[at..].ptr, @min(n - at, 100));
+            try std.testing.expect(wrote > 0);
+            at += @intCast(wrote);
+            _ = snd_rawmidi_drain(out.port);
+            try await_virtual_midi_read(in.client);
+        }
+        sent += 2;
+        var waited: usize = 0;
+        while (heard.count.load(.acquire) < sent and waited < 2000) : (waited += 1) std.Thread.sleep(std.time.ns_per_ms);
+    };
+    // Whatever else the exclusive messages had left would come now.
+    std.Thread.sleep(200 * std.time.ns_per_ms);
+    const got = heard.count.load(.acquire);
+    std.debug.print("\n  virtual port {d}:0 to {d}:0: {d} messages sent around {d} exclusive ones, {d} heard\n", .{ out.client, in.client, sent, rounds * lengths.len, got });
+    for (heard.events[0..@min(got, heard.events.len)], 0..) |event, i| {
+        const status: jack_mod.MidiStatus = if (i % 2 == 0) .note_on else .note_off;
+        if (event.status == status and event.data1 == 36 + i / 2 % 60) continue;
+        std.debug.print("  message {d}, of round {d} around {d} bytes, is {any} {d} {d}\n", .{ i, i / 2 / lengths.len, lengths[i / 2 % lengths.len], event.status, event.data1, event.data2 });
+        break;
+    }
+    try std.testing.expectEqual(sent, got);
+    for (heard.events[0..got], 0..) |event, i| {
+        try std.testing.expectEqual(if (i % 2 == 0) jack_mod.MidiStatus.note_on else jack_mod.MidiStatus.note_off, event.status);
+        try std.testing.expectEqual(@as(u7, @intCast(36 + i / 2 % 60)), event.data1);
+    }
 }
