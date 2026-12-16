@@ -1269,7 +1269,7 @@ pub const ParamState = struct {
     }
 
     /// `set_param_batch` for a writer that comes back to the same parameters
-    /// again and again and is not their only one (the morph, #537). One that
+    /// again and again and is not their only one (the morph). One that
     /// no longer holds what this writer left there (`left`) was set by
     /// somebody else: it is `theirs` from then on, whatever it holds later,
     /// and stays as it is. `all`: the writer takes them all again. Looked at

@@ -156,7 +156,7 @@ pub const SceneManager = struct {
     last_sent_saved: [4]bool = .{false} ** 4,
     last_sent_dominant: u2 = 0,
     values_push_counter: u32 = 0,
-    /// What the morph left in each parameter (#537), and which of them were
+    /// What the morph left in each parameter, and which of them were
     /// set by the host, a controller or the user since. It keeps its hands
     /// off those until it takes all of them again: switched on, a scene
     /// saved or recalled, a preset, a state or INIT loaded. Undo gives back
@@ -423,7 +423,7 @@ pub const SceneManager = struct {
             }
         }
 
-        // One version for all that changes, and none at rest (#537): written
+        // One version for all that changes, and none at rest: written
         // every 2 ms, the parameters counted as changed on the audio thread
         // and the engine never came to rest.
         const all = self.take_all or !self.have_written;
@@ -783,7 +783,7 @@ fn blend_of(sm: *const SceneManager, k: usize) f64 {
     return sum;
 }
 
-test "a riding morph leaves what somebody else sets, and moves the rest (#537)" {
+test "a riding morph leaves what somebody else sets, and moves the rest" {
     var state: param.ParamState = undefined;
     state.init();
     var plain: param.ParamState = undefined;
@@ -857,7 +857,7 @@ test "a riding morph leaves what somebody else sets, and moves the rest (#537)" 
     try std.testing.expectEqual(left, state.latest_value(@intFromEnum(param.ParamID.osc1_detune)));
 }
 
-test "the window is told what a parameter holds, not what the morph would have it (#537)" {
+test "the window is told what a parameter holds, not what the morph would have it" {
     const Told = struct {
         var detune: f64 = 0.0;
         var level: f64 = 0.0;

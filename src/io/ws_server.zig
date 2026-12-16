@@ -530,7 +530,7 @@ pub const WsApp = struct {
     /// parameters of every layer, the MSEG shapes, the patterns, the tuning,
     /// the files of the sample engines (a preset brings its own: root, start
     /// and loop came back over the preset's file) and the scenes (undone, the
-    /// morph went on with those of the preset, #537).
+    /// morph went on with those of the preset).
     const Whole = struct {
         snaps: [param_mod.LAYER_COUNT]param_mod.ParamSnapshot,
         shapes: mod_shapes_mod.Shapes,
@@ -4267,7 +4267,7 @@ fn write_test_wav(dir: std.fs.Dir, name: []const u8, comptime frames: u32) ![]u8
     return dir.realpathAlloc(std.testing.allocator, name);
 }
 
-test "the morph after undo, INIT, a varied sound, a scene recalled and a preset (#537)" {
+test "the morph after undo, INIT, a varied sound, a scene recalled and a preset" {
     const allocator = std.testing.allocator;
     const states = try allocator.create([param_mod.LAYER_COUNT]ParamState);
     defer allocator.destroy(states);

@@ -1667,7 +1667,7 @@ test "presets: an older file (a CLAP state) loads, and the upgrade rewrites it a
     try testing.expectEqual(@as(f64, 0.5), engine.managers[0].scenes[2].values[1]);
 }
 
-test "presets: the morph of a loaded sound moves its parameters, also one set by hand before (#537)" {
+test "presets: the morph of a loaded sound moves its parameters, also one set by hand before" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const engine = try testing.allocator.create(TestEngine);
