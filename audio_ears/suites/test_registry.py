@@ -340,8 +340,13 @@ _agg("16-Transient", "quality", [f"transient_{n}" for n in ["SVF","Ladder","K35"
      desc="Transient-Antwort: Hat der Filter eine saubere Attack-Phase ohne Clicks?",
      method="Saw mit schneller Envelope (1ms Attack). Crest-Faktor im Attack-Fenster (0-120ms). Pro Topologie eigene Zielwerte (SVF 4-8, Ladder 5-10, K35 3-6).")
 
+# The master volume of the sines a control of the filter moves under. At the
+# suite's 0.8 they leave the engine so quiet that the floor of an interface loop
+# bends them as a step does: the score over the loop was chance.
+SWEPT_SINE = {"master_volume": 2.0}
+
 # ── 17-Zipper (1 recording, special capture) ──
-_reg("zipper", "17-Zipper", dict(osc=0, ftype=0, cutoff=200, reso=0.3), dur=3.0, est=8.0,
+_reg("zipper", "17-Zipper", dict(osc=0, ftype=0, cutoff=200, reso=0.3), dur=3.0, est=8.0, extra=SWEPT_SINE,
      desc="Zipper-Noise Test: Sinus waehrend Cutoff-Fahrt 200-8000Hz in 80 Stufen (hin und zurueck). Prueft, ob die Stufen im Klang sind.",
      scoring="Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen. Jedes Fenster gegen seine Nachbarn (50 ms), weil der Boden der Schleife den leisen Teil der Fahrt staerker biegt. Bewegt sich der Pegel um weniger als 1 dB, fuhr der Cutoff nicht: 0.")
 _agg("17-Zipper", "quality", ["zipper"],
@@ -372,7 +377,7 @@ _agg("19-Stereo", "quality", ["stereo_SVF", "stereo_Ladder"],
 # ── 20-CutMod (1 recording) ──
 # The cutoff lies near the sine of 261 Hz: the LFO moves it by half an octave either way, which moves the level of the
 # sine by 4 dB there and by 0.4 dB around 1000 Hz.
-_reg("cutmod", "20-CutMod", dict(osc=0, ftype=0, cutoff=300, reso=0.5), dur=2.0,
+_reg("cutmod", "20-CutMod", dict(osc=0, ftype=0, cutoff=300, reso=0.5), dur=2.0, extra=SWEPT_SINE,
      desc="Cutoff-Modulation: Sinus mit LFO@5Hz auf Cutoff (80% Depth). Prueft, ob die Modulation ankommt und keine Stufen hat.",
      scoring="Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen. Bewegt sich der Pegel um weniger als 1 dB, kam der LFO nicht an: 0.")
 _agg("20-CutMod", "quality", ["cutmod"],
@@ -414,7 +419,7 @@ _agg("25-Aliasing", "quality", [f"alias_{n}" for n in ["SVF","Ladder","Diode","K
 # ── P1-Smoothness (3 recordings, special capture: sweep) ──
 for param in ["cutoff", "reso", "drive"]:
     _reg(f"sweep_{param}", "P1-Smoothness",
-         dict(osc=0, ftype=0, cutoff=1000, reso=0.3), dur=3.0, est=5.0,
+         dict(osc=0, ftype=0, cutoff=1000, reso=0.3), dur=3.0, est=5.0, extra=SWEPT_SINE,
          desc=f"Smoothness Sweep {param}: Sinus waehrend {param}-Fahrt (hin und zurueck, 60 Stufen). Prueft, ob die Stufen im Klang sind.",
          scoring="Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen. Jedes Fenster gegen seine Nachbarn (50 ms), weil Drive und Resonanz die Wellenform aendern.")
 _agg("P1-Smoothness", "premium", ["sweep_cutoff", "sweep_reso", "sweep_drive"],
