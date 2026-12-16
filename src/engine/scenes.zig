@@ -164,6 +164,10 @@ pub const SceneManager = struct {
     left: [BATCH_COUNT]f64 = [_]f64{0.0} ** BATCH_COUNT,
     theirs: [BATCH_COUNT]bool = [_]bool{false} ** BATCH_COUNT,
     have_written: bool = false,
+    /// Take all of them at the next tick. With `mutex` held, or while the
+    /// worker stands still: what loads a preset or a state writes it and the
+    /// scenes without the lock and stops the workers first
+    /// (Engine.pause_scene_workers).
     take_all: bool = false,
     /// Held for a tick, and by every other thread that changes the scenes or
     /// what the morph holds while the worker runs.

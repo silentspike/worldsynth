@@ -614,7 +614,12 @@ pub const WsApp = struct {
     /// Where undo and redo put the values back: the ways a client sets them,
     /// and every client hears of them (as values no client set).
     fn undoTarget(self: *WsApp) undo_mod.Target {
-        return .{ .ctx = self, .set_param = undoSetParam, .set_object = undoSetObject };
+        return .{ .ctx = self, .set_param = undoSetParam, .set_object = undoSetObject, .hold = undoHold };
+    }
+
+    fn undoHold(ctx: *anyopaque, held: bool) void {
+        const self: *WsApp = @ptrCast(@alignCast(ctx));
+        if (held) self.holdScenes() else self.releaseScenes();
     }
 
     fn undoSetParam(ctx: *anyopaque, layer: u8, id: u16, value: f64, morphs: ?bool) void {
@@ -660,8 +665,6 @@ pub const WsApp = struct {
     }
 
     fn handleUndo(self: *WsApp, undo: bool, buf: []u8) usize {
-        self.holdScenes();
-        defer self.releaseScenes();
         const did = if (undo) self.history.undo(self.undoTarget()) else self.history.redo(self.undoTarget());
         if (!did) return writeError(buf, if (undo) "undo: nothing to undo" else "redo: nothing to redo");
         return writeOk(buf, if (undo) "undo" else "redo");

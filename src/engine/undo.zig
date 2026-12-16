@@ -162,6 +162,26 @@ pub const Target = struct {
     /// `morphs`: whether the morph moves it from now on, null as it is.
     set_param: *const fn (ctx: *anyopaque, layer: u8, id: u16, value: f64, morphs: ?bool) void,
     set_object: *const fn (ctx: *anyopaque, kind: ObjectKind, layer: u8, idx: u8, bytes: []const u8) void,
+    /// Around all of it but the files, which take their time to load and
+    /// come first: the morphs stand still, so that none meets half a sound.
+    hold: ?*const fn (ctx: *anyopaque, held: bool) void = null,
+
+    const Way = enum { before, after };
+
+    fn put(self: *const Target, step: *const Step, comptime way: Way) void {
+        for (step.objects.items) |*o| {
+            if (o.kind == .sample) self.set_object(self.ctx, o.kind, o.layer, o.idx, @field(o, @tagName(way)));
+        }
+        if (self.hold) |hold| hold(self.ctx, true);
+        defer if (self.hold) |hold| hold(self.ctx, false);
+        for (step.objects.items) |*o| {
+            if (o.kind != .sample) self.set_object(self.ctx, o.kind, o.layer, o.idx, @field(o, @tagName(way)));
+        }
+        for (step.params.items) |p| switch (way) {
+            .before => self.set_param(self.ctx, p.layer, p.id, p.before, p.morphs),
+            .after => self.set_param(self.ctx, p.layer, p.id, p.after, if (p.morphs != null) false else null),
+        };
+    }
 };
 
 /// What the clients are shown of the next step to undo or redo.
@@ -399,18 +419,7 @@ pub const History = struct {
         self.turning.lock();
         defer self.turning.unlock();
         var step, const commits = self.take(&self.undos) orelse return false;
-        var i = step.objects.items.len;
-        while (i > 0) {
-            i -= 1;
-            const o = step.objects.items[i];
-            target.set_object(target.ctx, o.kind, o.layer, o.idx, o.before);
-        }
-        i = step.params.items.len;
-        while (i > 0) {
-            i -= 1;
-            const p = step.params.items[i];
-            target.set_param(target.ctx, p.layer, p.id, p.before, p.morphs);
-        }
+        target.put(&step, .before);
         self.give(&self.redos, &step, commits);
         return true;
     }
@@ -420,8 +429,7 @@ pub const History = struct {
         self.turning.lock();
         defer self.turning.unlock();
         var step, const commits = self.take(&self.redos) orelse return false;
-        for (step.params.items) |p| target.set_param(target.ctx, p.layer, p.id, p.after, if (p.morphs != null) false else null);
-        for (step.objects.items) |o| target.set_object(target.ctx, o.kind, o.layer, o.idx, o.after);
+        target.put(&step, .after);
         self.give(&self.undos, &step, commits);
         return true;
     }
@@ -643,6 +651,42 @@ test "undo: objects go back as their bytes; a whole step diffs every layer; the 
     try testing.expect(h.undo(board.target()));
     try testing.expectEqual(@as(f64, a[0].values[31]), board.values[0][31]);
     try testing.expectEqual(@as(f64, a[1].values[64]), board.values[1][64]);
+}
+
+test "undo: the files of a step go back first, all the rest while the target holds still" {
+    const Log = struct {
+        held: bool = false,
+        said: [16]u8 = undefined,
+        n: usize = 0,
+        fn say(ctx: *anyopaque, what: u8) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.said[self.n] = if (self.held) std.ascii.toUpper(what) else what;
+            self.n += 1;
+        }
+        fn set_param(ctx: *anyopaque, _: u8, _: u16, _: f64, _: ?bool) void {
+            say(ctx, 'p');
+        }
+        fn set_object(ctx: *anyopaque, kind: ObjectKind, _: u8, _: u8, _: []const u8) void {
+            say(ctx, if (kind == .sample) 'f' else 'o');
+        }
+        fn hold(ctx: *anyopaque, held: bool) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            std.debug.assert(self.held != held);
+            self.held = held;
+        }
+    };
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    h.param(&ui_a, 0, 5, 0.0, 1.0, null, 0);
+    h.object(&ui_a, .sample, 0, 0, "a.wav", "b.wav", 1);
+    h.object(&ui_a, .scenes, 0, 0, "a", "b", 2);
+    h.object(&ui_a, .sample, 0, 1, "a.wav", "b.wav", 3);
+    h.tick(1_000_000);
+    var log = Log{};
+    const target = Target{ .ctx = &log, .set_param = Log.set_param, .set_object = Log.set_object, .hold = Log.hold };
+    try testing.expect(h.undo(target) and h.redo(target));
+    try testing.expectEqualStrings("ffOPffOP", log.said[0..log.n]);
+    try testing.expect(!log.held);
 }
 
 test "undo: while a step is put back the history is free, and a change made meanwhile leaves nothing to redo" {
