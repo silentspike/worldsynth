@@ -354,12 +354,12 @@ fn reference_voices(r: *Reference) void {
     r.run(3);
     r.midi(&[_]u8{ 0xB0, 123, 0 });
     r.run(12);
-    r.eng.key_from_host(true, 60, 100, 5);
-    r.eng.key_from_host(true, 64, 90, 6);
+    r.eng.key_from_host(true, 60, 100, 5, 0);
+    r.eng.key_from_host(true, 64, 90, 6, 0);
     r.run(6);
-    r.eng.choke_from_host(60, 5);
+    r.eng.choke_from_host(60, 5, -1);
     r.run(3);
-    r.eng.choke_from_host(null, 6);
+    r.eng.choke_from_host(null, 6, -1);
     r.on(72, 100);
     r.off(72);
     r.run(20);
