@@ -55,7 +55,7 @@ def engine_defaults() -> dict[int, float]:
     """Default of every parameter by its number, the layer included (layer * 1000 + number).
 
     What the layers share has no number in B to D (param.zig, SHARED_IDS)."""
-    names, constants, shared, specs = _generator().parse()
+    names, constants, shared, _of_the_player, specs = _generator().parse()
     number_of, constant = dict(names), dict(constants)
     layer_a = {number: float(specs[name]["default"]) for name, number in names}
     blocks = raw_ranges()
