@@ -2012,6 +2012,35 @@ test "unison: from the block to the voice loop and back, the lower bits of a pha
     try std.testing.expectEqual(turns.of(phase, 0), (try Places.of(eng))[0]);
 }
 
+test "unison: a detune, a blend or a pitch that is no number changes nothing in the notes that sound" {
+    const ID = param.ParamID;
+    var engines: [2]*Engine = undefined;
+    var made: usize = 0;
+    defer for (engines[0..made]) |e| destroy_test_engine(e);
+    for (&engines) |*e| {
+        e.* = try create_test_engine();
+        made += 1;
+        WorkedOut.note(e.*, .saw, 60);
+    }
+    const before = engines[1].test_unison_runs;
+    var peak: f32 = 0.0;
+    for (0..40) |b| {
+        // From the interface and from the host.
+        if (b % 4 == 1) for ([_]ID{ .osc1_uni_detune, .osc2_uni_blend, .osc3_uni_detune, .osc1_pan, .osc2_level, .osc3_detune }) |id| {
+            engines[1].param_state.set_param(id, std.math.nan(f64));
+            engines[1].set_param_rt(@intFromEnum(id), std.math.nan(f64));
+        };
+        var l: [2][BLOCK_SIZE]f32 = undefined;
+        var r: [2][BLOCK_SIZE]f32 = undefined;
+        for (engines, 0..) |e, k| e.process(&l[k], &r[k], BLOCK_SIZE);
+        for (l[0]) |v| peak = @max(peak, @abs(v));
+        try std.testing.expectEqualSlices(f32, &l[0], &l[1]);
+        try std.testing.expectEqualSlices(f32, &r[0], &r[1]);
+    }
+    try std.testing.expect(peak > 0.03);
+    try std.testing.expectEqual(@as(usize, 40), engines[1].test_unison_runs - before);
+}
+
 test "unison: a level, a detune and a wheel that move go in a line, no step from block to block" {
     const ID = param.ParamID;
     // Triangles have no edge, only corners: a step stands out of the second
