@@ -329,6 +329,7 @@
         class="harmonics-grid"
         role="group"
         aria-label="Sizes of the harmonics of key frame {currentKey + 1}"
+        data-testid="area-wavetable-harmonics"
         onpointerdown={onBarsPointerDown}
         onpointermove={onBarsPointerMove}
         onpointerup={() => (lastBar = null)}
