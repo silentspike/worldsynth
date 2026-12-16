@@ -15,8 +15,9 @@
 //! out at the level the noise has without the filter.
 //!
 //! Where the amount, the note or the colour moves, the corner and the level
-//! go there over the block in equal steps of the logarithm; in and out the
-//! filter goes by a cross-fade with the noise as it is.
+//! go there in GLIDE_S, however long the blocks are, in equal steps of the
+//! logarithm; in and out the filter goes by a cross-fade with the noise as
+//! it is. A move during a move starts from where the filter is.
 
 const std = @import("std");
 
@@ -29,6 +30,10 @@ pub const OPEN_HZ: f64 = 20_000.0;
 const HIGHEST_SHARE: f64 = 0.45;
 /// The highpass of the coloured noises (osc_sine_noise.INFRASONIC_CUTOFF_HZ).
 const INFRASONIC_HZ: f64 = 10.0;
+
+/// How long a move takes. In one block it would be eight times as steep at
+/// 16 samples as at 128: the length of a host's blocks would be heard.
+pub const GLIDE_S: f64 = 0.005;
 
 pub const Color = enum(u8) { white = 0, pink = 1, brown = 2 };
 
@@ -120,16 +125,25 @@ pub const Coeffs = struct {
 /// 1 / Q, Q = 1 / sqrt(2).
 const K: f64 = std.math.sqrt2;
 
-/// What a voice's noise filters do over one block: stand at `at`, or go from
-/// there by a factor a sample.
+/// What a voice's noise filters do over one block: the first `moving`
+/// samples on the way from `from`, the rest at `at`.
 pub const Block = struct {
     at: Coeffs,
-    moves: bool = false,
+    moving: usize = 0,
+    from: Place = .{ .g = 0.0, .gain = 1.0, .wet = 1.0 },
     g_ratio: f64 = 1.0,
     gain_ratio: f64 = 1.0,
-    /// How much of the filtered noise there is, the rest is the noise as it is.
-    wet: f64 = 1.0,
     wet_step: f64 = 0.0,
+    /// The filter is out after the way: the rest is the noise as it is.
+    out_after: bool = false,
+};
+
+/// Where a filter stands on its way.
+pub const Place = struct {
+    g: f64,
+    gain: f64,
+    /// How much of the filtered noise there is, the rest is the noise as it is.
+    wet: f64,
 };
 
 /// The filter of one noise stream.
@@ -138,8 +152,11 @@ pub const Filter = struct {
     ic2: f64 = 0.0,
 
     /// The low-pass on `out` in place, its level given back by the gain.
-    pub fn process(self: *Filter, b: *const Block, out: []f32) void {
-        if (b.moves) return self.process_moving(b, out);
+    pub fn process(self: *Filter, b: *const Block, block_out: []f32) void {
+        const moving = @min(b.moving, block_out.len);
+        if (moving > 0) self.process_moving(b, block_out[0..moving]);
+        if (b.out_after) return;
+        const out = block_out[moving..];
         const c = b.at;
         var s1 = self.ic1;
         var s2 = self.ic2;
@@ -161,9 +178,9 @@ pub const Filter = struct {
     fn process_moving(self: *Filter, b: *const Block, out: []f32) void {
         var s1 = self.ic1;
         var s2 = self.ic2;
-        var g = b.at.g;
-        var gain = b.at.gain;
-        var wet = b.wet;
+        var g = b.from.g;
+        var gain = b.from.gain;
+        var wet = b.from.wet;
         for (out) |*y| {
             g *= b.g_ratio;
             gain *= b.gain_ratio;
@@ -194,7 +211,14 @@ pub fn Voice(comptime streams: usize) type {
         amount: f64 = 0.0,
         color: Color = .white,
         rate: f64 = 0.0,
+        /// Where the filters go, or stand; null: no filter.
         coeffs: ?Coeffs = null,
+        /// Where they are, as long as `left` samples of the way are to go.
+        now: Place = .{ .g = 0.0, .gain = 1.0, .wet = 0.0 },
+        left: usize = 0,
+        g_log: f64 = 0.0,
+        gain_log: f64 = 0.0,
+        wet_step: f64 = 0.0,
         /// Nothing sounded yet: the first block stands where it is asked to.
         fresh: bool = true,
 
@@ -205,36 +229,63 @@ pub fn Voice(comptime streams: usize) type {
         }
 
         /// What the filters do over this block of `frames`; null: no filter.
-        /// Once a block, at no amount too: the block that takes the filter
-        /// out still has it.
+        /// Once a block, at no amount too: a filter that is on its way out
+        /// is still in.
         pub fn block(self: *Self, note_hz: f64, amount: f64, color: Color, sample_rate: f64, frames: usize) ?Block {
-            const fresh = self.fresh;
-            self.fresh = false;
-            if (note_hz == self.note_hz and amount == self.amount and color == self.color and sample_rate == self.rate) {
-                return if (self.coeffs) |c| .{ .at = c } else null;
+            if (self.fresh or note_hz != self.note_hz or amount != self.amount or color != self.color or sample_rate != self.rate) {
+                self.go(note_hz, amount, color, sample_rate);
             }
+            if (self.left == 0) return if (self.coeffs) |c| .{ .at = c } else null;
+
+            const moving = @min(self.left, frames);
+            const over: f64 = @floatFromInt(moving);
+            const b: Block = .{
+                .at = self.coeffs orelse undefined, // not read: `out_after`
+                .moving = moving,
+                .from = self.now,
+                .g_ratio = @exp(self.g_log),
+                .gain_ratio = @exp(self.gain_log),
+                .wet_step = self.wet_step,
+                .out_after = self.coeffs == null,
+            };
+            self.left -= moving;
+            self.now.g *= @exp(self.g_log * over);
+            self.now.gain *= @exp(self.gain_log * over);
+            self.now.wet += self.wet_step * over;
+            if (self.left == 0) self.arrive();
+            return b;
+        }
+
+        /// The way to another note, amount or colour, from where the filters are.
+        fn go(self: *Self, note_hz: f64, amount: f64, color: Color, sample_rate: f64) void {
             self.note_hz = note_hz;
             self.amount = amount;
             self.color = color;
             self.rate = sample_rate;
-            const before = self.coeffs;
             self.coeffs = if (corner_of(note_hz, amount, sample_rate)) |fc| Coeffs.of(fc, color, sample_rate) else null;
-            const per_frame = 1.0 / @as(f64, @floatFromInt(frames));
-            const to = self.coeffs orelse {
-                const from = before orelse return null;
-                return if (fresh) null else .{ .at = from, .moves = true, .wet = 1.0, .wet_step = -per_frame };
-            };
-            if (fresh) return .{ .at = to };
-            const from = before orelse {
+            if (self.fresh) {
+                self.fresh = false;
+                self.left = 0;
+                return self.arrive();
+            }
+            const out = self.now.wet == 0.0;
+            if (out and self.coeffs == null) return;
+            if (out) {
+                // In from nothing: where it goes to, and by the cross-fade alone.
                 self.filters = .{Filter{}} ** streams;
-                return .{ .at = to, .moves = true, .wet = 0.0, .wet_step = per_frame };
-            };
-            return .{
-                .at = from,
-                .moves = true,
-                .g_ratio = @exp(@log(to.g / from.g) * per_frame),
-                .gain_ratio = @exp(@log(to.gain / from.gain) * per_frame),
-            };
+                self.now.g = self.coeffs.?.g;
+                self.now.gain = self.coeffs.?.gain;
+            }
+            self.left = @intFromFloat(@max(1.0, @round(GLIDE_S * sample_rate)));
+            const each = 1.0 / @as(f64, @floatFromInt(self.left));
+            const to: Place = if (self.coeffs) |c| .{ .g = c.g, .gain = c.gain, .wet = 1.0 } else .{ .g = self.now.g, .gain = self.now.gain, .wet = 0.0 };
+            self.g_log = @log(to.g / self.now.g) * each;
+            self.gain_log = @log(to.gain / self.now.gain) * each;
+            self.wet_step = (to.wet - self.now.wet) * each;
+        }
+
+        fn arrive(self: *Self) void {
+            self.now = if (self.coeffs) |c| .{ .g = c.g, .gain = c.gain, .wet = 1.0 } else .{ .g = 0.0, .gain = 1.0, .wet = 0.0 };
         }
     };
 }
@@ -349,34 +400,57 @@ test "noise keytrack: the power kept is the integral's, at every rate, corner an
     try testing.expect(worst < 0.02);
 }
 
-test "noise keytrack: a change of the amount goes over its block, into the filter and out of it as well" {
-    const frames = 128;
+test "noise keytrack: a change of the amount takes the same time at every length of the blocks, into the filter and out of it as well" {
     const rate: f64 = 48_000.0;
+    const LENGTHS = [_]usize{ 128, 64, 32, 16 };
+    const N = 40 * 128;
     // A constant through the filter comes out at its gain: what the gain
     // does from sample to sample is all there is to see.
     for ([_][2]f64{ .{ 0.4, 0.6 }, .{ 0.6, 0.4 }, .{ 0.0, 0.5 }, .{ 0.5, 0.0 } }) |ride| {
-        var v = Voice(1){};
-        var last: f32 = 1.0;
-        for (0..40) |_| {
-            var buf = [_]f32{1.0} ** frames;
-            if (v.block(65.406, ride[0], .white, rate, frames)) |b| v.filters[0].process(&b, &buf);
-            last = buf[frames - 1];
-        }
-        const before = last;
-        var most: f32 = 0.0;
-        for (0..40) |_| {
-            var buf = [_]f32{1.0} ** frames;
-            if (v.block(65.406, ride[1], .white, rate, frames)) |b| v.filters[0].process(&b, &buf);
-            for (buf) |y| {
-                most = @max(most, @abs(y - last));
-                last = y;
+        var out: [LENGTHS.len][N]f32 = undefined;
+        for (LENGTHS, &out) |frames, *y| {
+            var v = Voice(1){};
+            var settle = [_]f32{1.0} ** N;
+            for ([_]f64{ ride[0], ride[1] }, [_]*[N]f32{ &settle, y }) |amount, to| {
+                @memset(to, 1.0);
+                var at: usize = 0;
+                while (at < N) : (at += frames) {
+                    if (v.block(65.406, amount, .white, rate, frames)) |b| v.filters[0].process(&b, to[at..][0..frames]);
+                }
             }
+            const before = settle[N - 1];
+            const way = @abs(y[N - 1] - before);
+            var most: f32 = @abs(y[0] - before);
+            for (y[0 .. N - 1], y[1..]) |a, b| most = @max(most, @abs(b - a));
+            var apart: f32 = 0.0;
+            for (y, out[0]) |a, b| apart = @max(apart, @abs(a - b));
+            std.debug.print("\n    [noise keytrack] {d:.1} to {d:.1}, blocks of {d}: level {d:.3} to {d:.3}, the highest step {d:.2} % of the way, at most {e:.1} beside blocks of 128", .{ ride[0], ride[1], frames, before, y[N - 1], 100.0 * most / way, apart });
+            try testing.expect(way > 0.1);
+            try testing.expect(most < 0.02 * way);
+            try testing.expect(apart < 1e-5);
         }
-        const way = @abs(last - before);
-        std.debug.print("\n    [noise keytrack] {d:.1} to {d:.1}: level {d:.3} to {d:.3}, the highest step {d:.1} % of the way\n", .{ ride[0], ride[1], before, last, 100.0 * most / way });
-        try testing.expect(way > 0.1);
-        try testing.expect(most < 0.05 * way);
     }
+    std.debug.print("\n", .{});
+}
+
+test "noise keytrack: a knob that is turned on and back on its way goes on from where it is" {
+    const rate: f64 = 48_000.0;
+    const frames = 16;
+    var v = Voice(1){};
+    var last: f32 = 1.0;
+    var most: f32 = 0.0;
+    // Up from nothing, on, back, out and in again, each before the last move has arrived.
+    for ([_]f64{ 0.0, 0.5, 0.7, 0.3, 0.0, 0.6, 0.6 }) |amount| for (0..5) |_| {
+        var buf = [_]f32{1.0} ** frames;
+        if (v.block(65.406, amount, .white, rate, frames)) |b| v.filters[0].process(&b, &buf);
+        for (buf) |y| {
+            most = @max(most, @abs(y - last));
+            last = y;
+        }
+    };
+    const full: f32 = @floatCast(Coeffs.of(corner_of(65.406, 0.7, rate).?, .white, rate).gain - 1.0);
+    std.debug.print("\n    [noise keytrack] turned on its way: the highest step {d:.2} % of the level's way to 0.7\n", .{100.0 * most / full});
+    try testing.expect(most < 0.02 * full);
 }
 
 test "noise keytrack: a new note begins where it is, not on its way from the note before" {
@@ -384,6 +458,6 @@ test "noise keytrack: a new note begins where it is, not on its way from the not
     _ = v.block(65.406, 1.0, .white, 48_000.0, 128);
     v.note_start();
     const b = v.block(130.81, 1.0, .white, 48_000.0, 128).?;
-    try testing.expect(!b.moves);
+    try testing.expectEqual(@as(usize, 0), b.moving);
     try testing.expectEqual(Coeffs.of(corner_of(130.81, 1.0, 48_000.0).?, .white, 48_000.0), b.at);
 }

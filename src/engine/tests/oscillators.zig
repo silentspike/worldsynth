@@ -2527,8 +2527,9 @@ fn noise_take(osc: usize, per_sample: bool, color: f64, keytrack: f64, note: u8)
 }
 
 /// Both sides of one oscillator's noise in stereo around the block in which
-/// the noise's keytrack goes from `from` to `to`: 4 blocks from that one on.
-fn noise_ride(osc: usize, per_sample: bool, from: f64, to: f64, out: *[2][4 * BLOCK_SIZE]f32) !void {
+/// the noise's keytrack goes from `from` to `to`: 512 samples from that one
+/// on, rendered in blocks of `frames`.
+fn noise_ride(osc: usize, per_sample: bool, frames: u32, from: f64, to: f64, out: *[2][4 * BLOCK_SIZE]f32) !void {
     const eng = try create_test_engine();
     defer destroy_test_engine(eng);
     const levels = [_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level };
@@ -2547,16 +2548,21 @@ fn noise_ride(osc: usize, per_sample: bool, from: f64, to: f64, out: *[2][4 * BL
     eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
     test_support.render_bus(eng, &settle[0], &settle[1]);
     eng.param_state.set_param(.noise_keytrack, to);
-    test_support.render_bus(eng, &out[0], &out[1]);
+    var output_buses: engine_zig.OutputBuses = .{};
+    var at: usize = 0;
+    while (at < out[0].len) : (at += frames) {
+        eng.process_multi(&output_buses, frames);
+        for (out, 0..) |*side, k| @memcpy(side[at..][0..frames], output_buses.buses[0][k][0..frames]);
+    }
 }
 
-test "noise keytrack: a move of the knob goes over its block, on every oscillator, side and path" {
+test "noise keytrack: a move of the knob glides at every length of the blocks, on every oscillator, side and path" {
     std.debug.print("\n", .{});
-    for ([_]bool{ false, true }) |per_sample| for (0..3) |osc| for ([_][2]f64{ .{ 0.0, 1.0 }, .{ 1.0, 0.0 }, .{ 0.3, 1.0 } }) |ride| {
+    for ([_]u32{ 16, 32, 64, 128 }) |frames| for ([_]bool{ false, true }) |per_sample| for (0..3) |osc| for ([_][2]f64{ .{ 0.0, 1.0 }, .{ 1.0, 0.0 }, .{ 0.3, 1.0 } }) |ride| {
         var stayed: [2][4 * BLOCK_SIZE]f32 = undefined;
         var moved: [2][4 * BLOCK_SIZE]f32 = undefined;
-        try noise_ride(osc, per_sample, ride[0], ride[0], &stayed);
-        try noise_ride(osc, per_sample, ride[0], ride[1], &moved);
+        try noise_ride(osc, per_sample, frames, ride[0], ride[0], &stayed);
+        try noise_ride(osc, per_sample, frames, ride[0], ride[1], &moved);
         for (0..2) |side| {
             // From the first sample that differs: the same noise either way,
             // so the difference is what the move does.
@@ -2567,7 +2573,7 @@ test "noise keytrack: a move of the knob goes over its block, on every oscillato
             var start: f64 = 0.0;
             for (first..first + 4) |i| start += (@as(f64, stayed[side][i]) - moved[side][i]) * (@as(f64, stayed[side][i]) - moved[side][i]);
             const share = @sqrt(start / 4.0) / @sqrt(all / @as(f64, 4 * BLOCK_SIZE));
-            std.debug.print("    oscillator {d}, {s}, side {d}, {d:.1} to {d:.1}: the first 4 samples have {d:.1} % of the difference after the move (rms {d:.5})\n", .{ osc + 1, if (per_sample) "sample path" else "block path", side, ride[0], ride[1], 100.0 * share, @sqrt(all / @as(f64, 4 * BLOCK_SIZE)) });
+            std.debug.print("    blocks of {d}, oscillator {d}, {s}, side {d}, {d:.1} to {d:.1}: the first 4 samples have {d:.1} % of the difference after the move (rms {d:.5})\n", .{ frames, osc + 1, if (per_sample) "sample path" else "block path", side, ride[0], ride[1], 100.0 * share, @sqrt(all / @as(f64, 4 * BLOCK_SIZE)) });
             try std.testing.expect(@sqrt(all / @as(f64, 4 * BLOCK_SIZE)) > 0.001);
             try std.testing.expect(share < 0.1);
         }
@@ -2578,7 +2584,7 @@ test "noise in stereo, the only oscillator: two noises as loud as each other on 
     std.debug.print("\n", .{});
     for ([_]bool{ false, true }) |per_sample| {
         var out: [2][4 * BLOCK_SIZE]f32 = undefined;
-        try noise_ride(0, per_sample, 0.0, 0.0, &out);
+        try noise_ride(0, per_sample, BLOCK_SIZE, 0.0, 0.0, &out);
         var left: f64 = 0.0;
         var right: f64 = 0.0;
         var cross: f64 = 0.0;

@@ -579,8 +579,8 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for a note that starts with the unison and the phases set right before
     // it, and for where a unison's voices start (unison.START_PLACES).
     // And for the noise's key tracking, which is turned under the notes here:
-    // it glides over the block, and its level comes from another grid.
-    0x929dc04b9cc64ce6,
+    // it glides in 5 ms, and its level comes from another grid.
+    0x20e32e8dd91ff835,
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
