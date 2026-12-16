@@ -173,17 +173,9 @@ class ParametricEq(unittest.TestCase):
         self.client.screenshot("eq-number-fields")
 
     def curve_box(self):
-        """Where the curve's drawing stands in the window."""
-        nodes = [self.client.get_layout()]
-        while nodes:
-            node = nodes.pop()
-            if isinstance(node, list):
-                nodes += node
-            elif isinstance(node, dict):
-                if node.get("tid") == "canvas-eq":
-                    return tuple(node[side] for side in "xywh")
-                nodes += node.values()
-        self.fail("the curve is not in the window")
+        """Where the curve's drawing stands in the window, and its size: the middles of two points that nobody moves."""
+        there = {entry["testid"]: (entry["x"], entry["y"]) for entry in self.client.controls()}
+        return there["handle-eq-band-3"], there["handle-eq-band-6"]
 
     def test_a_point_goes_its_whole_way_also_while_it_shrinks_and_the_curve_stands_still(self):
         # A point that is chosen is drawn larger; choosing another band lets it shrink for a tenth of a second.
@@ -196,7 +188,7 @@ class ParametricEq(unittest.TestCase):
             time.sleep(0.4)
             self.assertEqual(self.curve_box(), box, f"the texts of band {band} move the curve")
             self.client.click(testid=f"radio-eq-band-{other}")
-            unit = self.client.control_state([h])[h]["unit"]
+            unit = self.client.control_state([h], reach=True)[h]["unit"]
             self.client.draw([[0, 0], [0, -4.5 * unit], [0, -9.0 * unit]], testid=h, pixels=True)
             time.sleep(0.4)
             per_pixel = 1 / abs(unit)
