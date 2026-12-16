@@ -89,6 +89,7 @@ pub const dsp = struct {
         pub const dc_blocker = @import("dsp/utilities/dc_blocker.zig");
         pub const k_weighting = @import("dsp/utilities/k_weighting.zig");
         pub const glide = @import("dsp/utilities/glide.zig");
+        pub const block = @import("dsp/utilities/block.zig");
         pub const dc_block = @import("dsp/utilities/dc_block.zig");
         pub const halfband = @import("dsp/utilities/halfband.zig");
         pub const dispersion = @import("dsp/utilities/dispersion.zig");

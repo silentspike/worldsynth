@@ -10,7 +10,7 @@ const tables = @import("../../engine/tables.zig");
 // Phase accumulators use f64 for low-frequency precision.
 // Last operator (index 2) is the carrier output by convention.
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("../utilities/block.zig").SIZE;
 
 /// The carrier at the RMS of a saw (1/sqrt(3)) as every engine stands
 /// (#44): a sine of full scale has 1/sqrt(2), 1.76 dB over it. The engine

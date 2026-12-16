@@ -21,7 +21,7 @@ const fast_math = @import("utilities/fast_math.zig");
 // to 0.499 fs at 44.1 to 192 kHz (model m3); a SVF on these coefficients
 // is 113 to 129 dB from one on exact ones under an 8-octave pluck (m4).
 
-pub const BLOCK: usize = 128;
+pub const BLOCK: usize = @import("utilities/block.zig").SIZE;
 pub const CUTOFF_MIN: f32 = 20.0;
 pub const CUTOFF_MAX: f32 = 20000.0;
 

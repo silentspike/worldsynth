@@ -8,7 +8,7 @@ const builtin = @import("builtin");
 // Cascadable: 2x 2x = 4x oversampling.
 // No heap allocation — all state is inline.
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("block.zig").SIZE;
 
 /// Samples (at the rate of the input) by which a roundtrip up and down comes
 /// out late: the two half-band filters of a stage, 23 each at twice the rate.

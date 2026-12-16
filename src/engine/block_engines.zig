@@ -11,7 +11,7 @@ const spectral_mod = @import("../dsp/engines/spectral.zig");
 const granular_mod = @import("../dsp/engines/granular.zig");
 const fm_mod = @import("../dsp/engines/fm_engine.zig");
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("../dsp/utilities/block.zig").SIZE;
 
 fn excite_physical_engine(engine: *physical_engine_mod.PhysicalEngine, amplitude: f32, color: f32) void {
     switch (engine.*) {

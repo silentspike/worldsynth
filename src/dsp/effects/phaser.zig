@@ -65,7 +65,7 @@ const glide_mod = @import("../utilities/glide.zig");
 // three control points, which follows the bend of the sweep; c is taken
 // from a in every sample, so each stage stays a rotation.
 
-pub const BLOCK_SIZE: u32 = 128;
+pub const BLOCK_SIZE: u32 = @import("../utilities/block.zig").SIZE;
 pub const MIN_STAGES: f32 = 2.0;
 pub const MAX_STAGES: u32 = 12;
 pub const MIN_RATE_HZ: f32 = 0.01;

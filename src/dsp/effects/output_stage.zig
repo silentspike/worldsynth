@@ -56,7 +56,7 @@ const spectrum_mod = @import("../utilities/spectrum.zig");
 // With all of it, the same tone 6 dB over: 90 dB instead of 30, and no
 // sample above 0.985.
 
-pub const BLOCK_SIZE: u32 = 128;
+pub const BLOCK_SIZE: u32 = @import("../utilities/block.zig").SIZE;
 
 /// Tests only: how often the stage ran on this thread, and how often with
 /// denormals not flushed. The stage is called after the engine's

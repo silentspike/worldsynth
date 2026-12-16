@@ -8,7 +8,7 @@ const onnx_runtime = @import("../../io/onnx_runtime.zig");
 // lock-free preallocated buffering. ONNX inference is optional and
 // gracefully degrades to silence when unavailable.
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("../utilities/block.zig").SIZE;
 pub const RING_SIZE: usize = 1024;
 pub const MAX_LATENT_DIM: u8 = 16;
 pub const DEFAULT_LATENT_DIM: u8 = 8;

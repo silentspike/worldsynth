@@ -8,7 +8,7 @@ const fractional_delay = @import("utilities/fractional_delay.zig");
 // Buffer size is power-of-2 so read/write wrap uses a cheap bit mask.
 
 pub const MAX_DELAY: u32 = 4096; // Power-of-2 for fast modulo via mask.
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("utilities/block.zig").SIZE;
 
 // -- Tuned comb ---------------------------------------------------------------
 // The comb above runs on a whole number of samples. As a filter that is set

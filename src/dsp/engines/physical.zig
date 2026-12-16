@@ -9,7 +9,7 @@ const burst = @import("physical_burst.zig");
 // 2) process_sample(): averaged feedback loop with damping
 // No heap allocation in audio path.
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("../utilities/block.zig").SIZE;
 
 /// How hard the engine plucks: the burst of noise at full scale, a RMS of
 /// 1/sqrt(3), the saw's (it was 0.18, 15 dB under).

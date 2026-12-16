@@ -10,7 +10,7 @@ const blep_mod = @import("blep.zig");
 // samples with their exact slopes. Phase in [0, 1). The sine is a
 // polynomial (sine_block_n), the noise a PRNG.
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("utilities/block.zig").SIZE;
 
 pub const WaveType = enum { sine, saw, square, triangle, noise, supersaw };
 

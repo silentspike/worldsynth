@@ -105,7 +105,7 @@ const filter_track = @import("../dsp/filter_track.zig");
 //   eng.handle_midi_event(&[_]u8{ 0x90, 60, 127 });
 //   eng.process(out_l, out_r, 128);
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("../dsp/utilities/block.zig").SIZE;
 pub const OUTPUT_BUS_COUNT: usize = 9;
 
 inline fn clamp_bus_target(bus_target: usize) u4 {

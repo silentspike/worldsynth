@@ -33,7 +33,7 @@ const spectrum = @import("../utilities/spectrum.zig"); // tests only
 // position kept exact). The LFO phase is a 32-bit fraction of a cycle that
 // wraps by itself.
 
-pub const BLOCK_SIZE: u32 = 128;
+pub const BLOCK_SIZE: u32 = @import("../utilities/block.zig").SIZE;
 const MAX_DELAY: u32 = 4096; // 85 ms at 48 kHz, 21 ms at 192 kHz; power of 2
 const MASK: u32 = MAX_DELAY - 1;
 const LONGEST_DELAY: f32 = @as(f32, @floatFromInt(MAX_DELAY)) - 4.0; // fractional_delay.maxDelay
