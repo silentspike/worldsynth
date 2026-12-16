@@ -185,7 +185,48 @@ pub const Takes = struct {
         const n = self.now.count[k];
         render(self.now.wave[k], inc, center, sides, rests, along, self.now.takes[k][0..n], if (self.moves[k]) self.was.takes[k][0..n] else null, frames, left, right, mono);
     }
+
+    /// The same voices where nobody hears them: their phases go on to where
+    /// `play` leaves them, and nothing is read. Turned up again the oscillator
+    /// stands to the others as if it had sounded all along, whoever listened
+    /// to it meanwhile.
+    pub fn go_on(
+        self: *const Takes,
+        k: usize,
+        inc: f32,
+        center: *f32,
+        sides: *[unison.MAX_UNISON]f32,
+        rests: *[unison.MAX_UNISON]u8,
+        along: *const Along,
+        frames: usize,
+    ) void {
+        const n = self.now.count[k];
+        for (self.now.takes[k][0..n], 0..) |take, u| {
+            const was = if (self.moves[k]) self.was.takes[k][u] else take;
+            const phase = if (u == 0) center else &sides[u];
+            phase.* = oscillator.sanitize_phase(phase.*);
+            const begin = turns.of(phase.*, rests[u]);
+            const bends = self.moves[k] and along.bends;
+            const end = turns.kept(if (along.still and !bends) end_at_rest(begin, inc, take, frames) else end_along(begin, inc, along, take, was, bends));
+            phase.* = end.phase;
+            rests[u] = end.rest;
+        }
+    }
 };
+
+/// Where a phase is after a block in which its pitch rests.
+inline fn end_at_rest(begin: u32, inc: f32, now: Take, frames: usize) u32 {
+    return begin +% turns.step(@as(f64, inc) * now.ratio) *% @as(u32, @intCast(frames));
+}
+
+/// Where a phase is after a block along which its pitch moves, or (`bends`)
+/// its detune. It is rounded once, not at every sample: a held note stays
+/// where its pitch puts it.
+inline fn end_along(begin: u32, inc: f32, along: *const Along, now: Take, from: Take, bends: bool) u32 {
+    var end = @as(f64, @floatFromInt(begin)) / turns.TURN + @as(f64, inc) * from.ratio * along.end;
+    if (bends) end += @as(f64, inc) * (@as(f64, now.ratio) - from.ratio) * along.bent_end;
+    return turns.step(end);
+}
 
 /// The voices of one oscillator over a block, added to `left` and `right`
 /// (and to `mono`): the one in the middle from `center`, the others from
@@ -290,7 +331,7 @@ noinline fn straight(
         x +%= on;
         levels.add(moves, with_mono, wave, k, left, right, mono);
     }
-    return begin +% step *% @as(u32, @intCast(frames));
+    return end_at_rest(begin, inc, now, frames);
 }
 
 /// A voice whose pitch moves, or its detune (`bends`, with its level or not).
@@ -322,11 +363,7 @@ noinline fn voice(
         x -= @floor(x);
         levels.add(moves, with_mono, run.read8(x), k, left, right, mono);
     }
-    // The phase the next block goes on from is rounded once, not at every
-    // sample: a held note stays where its pitch puts it.
-    var end = phase + @as(f64, inc) * from.ratio * along.end;
-    if (bends) end += @as(f64, inc) * (@as(f64, now.ratio) - from.ratio) * along.bent_end;
-    return turns.step(end);
+    return end_along(begin, inc, along, now, from, bends);
 }
 
 const testing = std.testing;
@@ -423,6 +460,45 @@ test "unison run: a step or a pitch that is no number or without end reads nothi
             for (left, right, mono) |l, r, m| try testing.expect(@abs(l) < 8.0 and @abs(r) < 8.0 and @abs(m) < 8.0);
             for ([_]f32{ center, sides[1] }) |p| try testing.expect(p >= 0.0 and p < 1.0);
         }
+    };
+}
+
+test "unison run: voices that go on unheard end where they do when they sound, to the bit" {
+    mip.init();
+    var ramp: [BLOCK]f32 = undefined;
+    for (&ramp, 0..) |*p, i| p.* = 1.0 + 0.0003 * @as(f32, @floatFromInt(i));
+    const bad = std.math.nan(f32);
+    for ([_]?[]const f32{ null, &ramp }) |pitch| for ([_]bool{ false, true }) |moves| for ([_]bool{ false, true }) |bends| for ([_]f32{ 0.0021, 0.31, bad }) |inc| {
+        var takes: Takes = undefined;
+        takes.now = .{ .count = .{ 5, 0, 0 } };
+        takes.was = .{ .count = .{ 5, 0, 0 } };
+        takes.moves = .{ moves, false, false };
+        takes.bends = moves and bends;
+        for (0..5) |u| {
+            const at = 0.07 * (@as(f32, @floatFromInt(u)) - 2.0);
+            takes.now.takes[0][u] = Take.of(at, 0.0, 0.0, 0.4);
+            takes.was.takes[0][u] = Take.of(if (bends) 2.0 * at else at, 0.0, 0.0, 0.3);
+        }
+        var center = [_]f32{0.37} ** 2;
+        var sides: [2][unison.MAX_UNISON]f32 = undefined;
+        for (&sides) |*side| for (side, 0..) |*s, u| {
+            s.* = @as(f32, @floatFromInt(u)) / 17.0;
+        };
+        sides[0][3] = bad;
+        sides[1][3] = bad;
+        var rests = [_][unison.MAX_UNISON]u8{.{0} ** unison.MAX_UNISON} ** 2;
+        for ([_]usize{ 128, 37, 1, 91, 128 }) |frames| {
+            var along: Along = undefined;
+            along.of(if (pitch) |r| r[0..frames] else null, frames, takes.bends);
+            var left: [BLOCK]f32 = @splat(0.0);
+            var right: [BLOCK]f32 = @splat(0.0);
+            takes.play(0, inc, &center[0], &sides[0], &rests[0], &along, frames, &left, &right, null);
+            takes.go_on(0, inc, &center[1], &sides[1], &rests[1], &along, frames);
+            try testing.expectEqual(center[0], center[1]);
+            try testing.expectEqualSlices(f32, sides[0][1..5], sides[1][1..5]);
+            try testing.expectEqualSlices(u8, rests[0][0..5], rests[1][0..5]);
+        }
+        if (inc == 0.0021) try testing.expect(center[1] != 0.37);
     };
 }
 

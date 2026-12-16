@@ -6638,8 +6638,12 @@ pub const Engine = struct {
                         @memset(&self.voice_buf_r, 0.0);
                         const mono: ?*[BLOCK_SIZE]f32 = if (record_dry) &self.os_raw_buf else if (scope_tap) &self.osc_buf else null;
                         if (mono) |m| @memset(m, 0.0);
-                        // Not heard, it rests as the other two do.
-                        if (mono != null or uni_takes.sounds(0)) uni_takes.play(0, effective_phase_inc, &hot.phase[si], &cold.uni_phases1[si], &cold.phase_rest[si][0], &along, frames, &self.voice_buf, &self.voice_buf_r, mono);
+                        // Not heard, only its phases go on, as they do sample by
+                        // sample: where it stands when it is turned up hangs on
+                        // nobody having looked at it.
+                        if (mono != null or uni_takes.sounds(0)) {
+                            uni_takes.play(0, effective_phase_inc, &hot.phase[si], &cold.uni_phases1[si], &cold.phase_rest[si][0], &along, frames, &self.voice_buf, &self.voice_buf_r, mono);
+                        } else uni_takes.go_on(0, effective_phase_inc, &hot.phase[si], &cold.uni_phases1[si], &cold.phase_rest[si][0], &along, frames);
                         if (scope_tap) {
                             self.osc_scope.put_block(0, mono.?[0..frames]);
                             self.osc_scope.set_pitch(0, effective_phase_inc);

@@ -1689,6 +1689,35 @@ test "unison: one that is not heard takes neither the way through the block nor 
     }
 }
 
+test "unison: oscillator 1 turned up out of silence sounds the same whether a window looked at it or not" {
+    // Its scope reads it at any level. Its phases stood still where none did.
+    const ID = param.ParamID;
+    var out: [2][48][BLOCK_SIZE]f32 = undefined;
+    for (&out, [_]bool{ false, true }) |*take, looked_at| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        for ([_]ID{ .osc1_engine, .osc2_engine }) |id| eng.param_state.set_param(id, 1.0);
+        for ([_]ID{ .osc1_uni_count, .osc2_uni_count }) |id| eng.param_state.set_param(id, 16.0);
+        for ([_]ID{ .osc1_uni_detune, .osc2_uni_detune }) |id| eng.param_state.set_param(id, 20.0);
+        eng.param_state.set_param(.osc1_level, 0.0);
+        eng.param_state.set_param(.osc2_level, 0.4);
+        eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+        var r: [BLOCK_SIZE]f32 = undefined;
+        for (take, 0..) |*l, b| {
+            if (b == 24) eng.param_state.set_param(.osc1_level, 0.5);
+            if (looked_at) eng.osc_scope.want.store(true, .release);
+            eng.process(l, &r, BLOCK_SIZE);
+        }
+        try std.testing.expectEqual(@as(usize, take.len), eng.test_unison_runs);
+    }
+    var loud: f32 = 0.0;
+    for (out[0], out[1]) |a, b| {
+        for (a) |v| loud = @max(loud, @abs(v));
+        try std.testing.expectEqualSlices(f32, &b, &a);
+    }
+    try std.testing.expect(loud > 0.01);
+}
+
 test "unison: voice by voice through the block is what the voice loop makes, also while warps, ring, sync and modulation come and go under a note" {
     const ID = param.ParamID;
     const Change = struct { at: usize, id: ID, value: f64 };
@@ -1867,13 +1896,15 @@ test "unison: every wave, low and high, held and with the count turned under the
     const What = enum { held, count };
     const BLOCKS = 40;
     var good = true;
-    for ([_]oscillator.WaveType{ .saw, .square, .triangle, .supersaw }) |wave| for ([_]u8{ 24, 60, 96, 120 }) |key| for ([_]What{ .held, .count }) |what| {
+    for ([_]f32{ 44_100.0, 96_000.0 }) |rate| for ([_]oscillator.WaveType{ .saw, .square, .triangle, .supersaw }) |wave| for ([_]u8{ 24, 60, 96, 120 }) |key| for ([_]What{ .held, .count }) |what| {
+        // The tables go by the step: at another rate one case tells.
+        if (rate != 44_100.0 and (wave != .saw or key != 60)) continue;
         // The block, the loop, the one worked out and its steps.
         var engines: [4]*Engine = undefined;
         var made: usize = 0;
         defer for (engines[0..made]) |e| destroy_test_engine(e);
         for (&engines, 0..) |*e, k| {
-            e.* = try create_test_engine();
+            e.* = try test_support.create_test_engine_at(rate);
             made += 1;
             if (k > 0) e.*.test_unison_way = .loop;
             WorkedOut.note(e.*, wave, key);
