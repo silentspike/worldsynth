@@ -51,13 +51,19 @@ parameter this build does not know stays as it is.
 The wav files of a bank lie in `samples/` of its folder. A layer that plays some
 names them, one entry per oscillator: `"samples": ["drums/kick.wav", null, null]`.
 A name is relative, ends in `.wav`, has no `..` and leads over no link; that is
-checked when a preset is loaded too, not only when it is written.
+checked when a preset is loaded too, not only when it is written. A user's preset
+finds its files in the user's folder first and then in the factory bank, a factory
+preset only in its bank.
 
-`check` and the tool's other commands look in the bank the file lies in: its folder,
-or the one above when that folder is a family's (`fm`, `init`). A file the
-bank does not have is `missing_sample`: that oscillator is silent and `check` fails.
-A sound file named by its path in the `tail` plays on one machine only, and `check`
-fails it too (`sample_path`).
+A save names the files that lie there. One from elsewhere stays in the `tail` with its
+path: the preset plays whole on this machine only, the browser says so after the
+save, and `check` fails it (`sample_path`). A file the bank does not have is
+`missing_sample`: the rest of the preset plays, that oscillator is silent, the browser
+names the file, `check` fails, and saving the preset again keeps the name. The state a
+host saves in its project keeps the paths, as before.
+
+For a preset named by its path (the tool, a host) the bank is its folder, or the one
+above when that folder is a family's (`fm`, `init`).
 
 A later version of the format can rename a parameter (`RENAMES` in
 `src/presets/format.zig`, by the version it came with) or change what its
