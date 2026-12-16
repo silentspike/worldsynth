@@ -123,3 +123,9 @@ export function formatFreq(freq: number): string {
   if (freq >= 1000) return `${(freq / 1000).toFixed(freq >= 10000 ? 1 : 2)} kHz`;
   return `${Math.round(freq)} Hz`;
 }
+
+/** What was typed for a frequency: "1500", "1.5k", "1,5 kHz". NaN for what is no number. */
+export function parseFreq(text: string): number {
+  const said = text.trim().replace(',', '.');
+  return parseFloat(said) * (/^[\d.]+\s*k/i.test(said) ? 1000 : 1);
+}

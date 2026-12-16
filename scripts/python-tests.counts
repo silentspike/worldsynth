@@ -87,7 +87,8 @@
   11 audio_ears/tests/test_ubuntu_sources.py
   12 audio_ears/tests/test_ui_controls_table.py
    8 audio_ears/tests/test_ui_lateness.py
- 178 audio_ears/tests/test_ui_path_controls.py
+ 195 audio_ears/tests/test_ui_path_controls.py
+   2 audio_ears/tests/test_ui_path_fields.py
   10 audio_ears/tests/test_ui_path_matrix.py
    8 audio_ears/tests/test_ui_path_summary.py
  117 audio_ears/tests/test_unison_voices.py
@@ -133,7 +134,7 @@
    9 test_turned_without_step.py
   14 test_ui_client_frames.py
    2 test_ui_ctl_port.py
-  12 test_ui_points.py
+  15 test_ui_points.py
    4 test_ui_wav_import.py
   34 test_ur22_align.py
    2 test_ur22_copier.py

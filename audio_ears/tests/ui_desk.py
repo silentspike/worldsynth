@@ -21,6 +21,9 @@ class Ran:
         return self.at_fault
 
 
+TABS = ("tab-", "btn-wavetable-key-", "radio-eq-band-")  # what shows other controls in the place of those there
+
+
 class Desk:
     """`controls`: testid → {"param", "kind", and for a knob "min", "max", "step"}.
 
@@ -107,7 +110,7 @@ class Desk:
             self.layer = "abcd".index(testid[-1])
         if testid == "btn-header-init" and self.init_works:
             self.engine = dict(self.init_state)
-        if testid and testid.startswith(("tab-", "btn-wavetable-key-")):
+        if testid and testid.startswith(TABS):
             self.tab = testid
         if testid in self.cells or testid == "btn-mod-delete":
             return self._matrix(testid)
@@ -119,7 +122,7 @@ class Desk:
             self._from_ui(control, off if self._holds(control) == on else on)
         elif control is not None and control["kind"] == "choice":
             self._from_ui(control, control["sets"])
-        elif control is None and not testid.startswith(("radio-layer-", "btn-header-init", "tab-", "btn-wavetable-key-")):
+        elif control is None and not testid.startswith(("radio-layer-", "btn-header-init", *TABS)):
             raise RuntimeError("Element not found")
         return {"ok": True}
 
