@@ -365,6 +365,31 @@ test "unison run: a voice is what it is sample by sample, at rest, bent, detuned
     try testing.expect(worst < 2e-5);
 }
 
+test "unison run: a step or a pitch that is no number or without end reads nothing beside the table" {
+    mip.init();
+    const bad = [_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32), std.math.floatMax(f32), -0.3 };
+    for ([_]mip.Wave{ .saw, .square, .triangle }) |wave| for (bad ++ [_]f32{0.0031}) |inc| for (bad ++ [_]f32{1.0}) |pitch| for ([_]bool{ false, true }) |moves| {
+        // From the middle of the block on.
+        var ramp: [BLOCK]f32 = @splat(1.0);
+        @memset(ramp[BLOCK / 2 ..], pitch);
+        const now = [_]Take{ Take.of(0.0, 0.3, 0.7, 0.5), Take.of(0.2, 0.3, 0.7, 0.5) };
+        const from = [_]Take{ Take.of(0.1, 0.6, 0.1, 0.2), Take.of(-0.2, 0.6, 0.1, 0.2) };
+        for ([_]?[]const f32{ null, &ramp }) |bent| {
+            var along: Along = undefined;
+            along.of(bent, BLOCK, moves);
+            var left: [BLOCK]f32 = @splat(0.0);
+            var right: [BLOCK]f32 = @splat(0.0);
+            var mono: [BLOCK]f32 = @splat(0.0);
+            var center: f32 = 0.37;
+            var sides = [_]f32{ 0.0, 0.81 };
+            var rests = [_]u8{ 0, 0 };
+            render(wave, inc, &center, &sides, &rests, &along, &now, if (moves) &from else null, BLOCK, &left, &right, &mono);
+            for (left, right, mono) |l, r, m| try testing.expect(@abs(l) < 8.0 and @abs(r) < 8.0 and @abs(m) < 8.0);
+            for ([_]f32{ center, sides[1] }) |p| try testing.expect(p >= 0.0 and p < 1.0);
+        }
+    };
+}
+
 test "unison run: a note held for a minute stays on its pitch" {
     mip.init();
     const take = Take.of(0.1, 0.1, 0.1, 0.1);

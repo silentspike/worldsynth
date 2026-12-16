@@ -228,7 +228,7 @@ pub inline fn read_v_lanes(comptime N: comptime_int, wave: Wave, levels: *const 
 pub const Run = struct {
     table: [*]const f32,
     len: f32,
-    last: i32,
+    last: f32,
     /// Of a phase in turns (turns.zig): how far down the point is, and the
     /// way from it to the next as a part of their distance.
     down: u5,
@@ -240,7 +240,7 @@ pub const Run = struct {
         return .{
             .table = storage[@intFromEnum(wave)][lv.offset..].ptr,
             .len = lv.len_f,
-            .last = @intCast(lv.len - 1),
+            .last = @floatFromInt(lv.len - 1),
             .down = @intCast(32 - bits),
             .way = lv.len_f / turns.TURN,
         };
@@ -260,11 +260,13 @@ pub const Run = struct {
 
     /// The wave at eight phases in [0, 1): read's curve with its terms
     /// gathered by powers, which takes fewer steps and rounds elsewhere.
+    /// Any other phase, one that is no number too, reads an end of the table:
+    /// bounded as a float, as there is no whole number of such a one.
     pub inline fn read8(self: Run, phase: @Vector(8, f32)) @Vector(8, f32) {
         const V = @Vector(8, f32);
         const I = @Vector(8, i32);
-        const x = phase * @as(V, @splat(self.len));
-        const i: I = @min(@as(I, @intFromFloat(x)), @as(I, @splat(self.last)));
+        const x = @min(@max(phase * @as(V, @splat(self.len)), @as(V, @splat(0.0))), @as(V, @splat(self.len)));
+        const i: I = @intFromFloat(@min(x, @as(V, @splat(self.last))));
         const t = x - @as(V, @floatFromInt(i));
         return self.curve(@bitCast(i), t);
     }
