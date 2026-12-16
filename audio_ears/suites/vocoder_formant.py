@@ -4,6 +4,7 @@ import time
 import numpy as np
 from ..core.capture import record_and_load, SAMPLE_RATE
 from ..core.loop_verdicts import judge_copies
+from ..core.reading import TARGET
 from ..core.transport import TransportAdapter
 from ..analyzers.objective import smoothed_psd
 from ..analyzers.perceptual import measure_harshness
@@ -50,7 +51,8 @@ def judge_vowels(takes) -> dict:
     """1-VowelIdentity: the F1 of each vowel where the filter's table has it."""
     found = {vowel: first_formant(sig[int(sr * 0.2):], sr) for vowel, (sig, sr) in zip(VOWELS, takes)}
     hit = [vowel for vowel, f1 in found.items() if f1 > 0 and abs(f1 - VOWELS[vowel][1]) < 250]
-    return {"name": "1-VowelIdentity", "objective_score": len(hit) / len(VOWELS) * 10, "passed": len(hit) >= 3,
+    score = len(hit) / len(VOWELS) * 10
+    return {"name": "1-VowelIdentity", "objective_score": score, "passed": score >= TARGET,
             "detail": f"{len(hit)}/{len(VOWELS)} vowels: " + ", ".join(f"{v} F1 {f1:.0f} Hz ({VOWELS[v][1]})" for v, f1 in found.items())}
 
 

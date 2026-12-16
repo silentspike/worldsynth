@@ -3,6 +3,7 @@
 //! the engine, so that work on different parts does not meet at the end of
 //! one file. A new test goes into the file of its part.
 
+const arp_mod = @import("../../dsp/arpeggiator.zig");
 const param = @import("../param.zig");
 const std = @import("std");
 const voice = @import("../../dsp/voice.zig");
@@ -254,29 +255,39 @@ fn reference_modulation(r: *Reference) void {
     }
 }
 
-/// Arpeggiator and chord memory, switched under held keys: the first and the
-/// last mode, at the fastest rate (both go from 0 to 1).
+/// Arpeggiator and chord memory, switched under held keys: each of the four
+/// modes twice, every rate, and every number of repeats and octaves. The
+/// keys are down for three steps of the rate, so that the order the mode
+/// plays them in is heard.
 fn reference_arp_and_chords(r: *Reference) void {
     r.all(.{
-        .{ .arp_on, 1.0 },       .{ .arp_octaves, 2.0 },      .{ .arp_rate, 1.0 },         .{ .arp_gate, 0.5 },
-        .{ .tempo, 140.0 },      .{ .chord_interval_1, 4.0 }, .{ .chord_interval_2, 7.0 }, .{ .chord_interval_3, 11.0 },
-        .{ .env_release, 0.05 }, .{ .env_attack, 0.002 },
+        .{ .arp_on, 1.0 },           .{ .arp_gate, 0.5 },         .{ .env_release, 0.05 },      .{ .env_attack, 0.002 },
+        .{ .chord_interval_1, 4.0 }, .{ .chord_interval_2, 7.0 }, .{ .chord_interval_3, 11.0 },
     });
+    const third = struct {
+        fn of(step: usize) f64 {
+            return @as(f64, @floatFromInt(step % 4)) / 3.0;
+        }
+    }.of;
+    const rates = arp_mod.Arpeggiator.STEP_BEATS;
     for (0..8) |round| {
         const k: f64 = @floatFromInt(round);
+        const rate = (rates.len - 1 + round) % rates.len;
         r.all(.{
-            .{ .arp_mode, @min(k, 1.0) },                              .{ .arp_ratchet, @as(f64, @floatFromInt(1 + round % 3)) },
-            .{ .arp_swing, 0.08 * k },                                 .{ .arp_probability, 1.0 - 0.07 * k },
-            .{ .arp_rate, 1.0 },                                       .{ .chord_on, @as(f64, @floatFromInt(round & 1)) },
-            .{ .arp_octaves, @as(f64, @floatFromInt(1 + round % 3)) },
+            .{ .arp_mode, third(round) },                                                           .{ .arp_ratchet, third(round / 2) },
+            .{ .arp_swing, 0.08 * k },                                                              .{ .arp_probability, 1.0 - 0.07 * k },
+            .{ .arp_rate, @as(f64, @floatFromInt(rate)) / @as(f64, @floatFromInt(rates.len - 1)) }, .{ .chord_on, @as(f64, @floatFromInt(round & 1)) },
+            .{ .arp_octaves, third(1 + round % 3) },                                                .{ .tempo, 300.0 },
         });
         r.on(48 + round, 100);
         r.on(52 + round, 90);
-        r.run(18);
+        // A beat at 300 a minute is 0.2 s.
+        const blocks = 3.0 * rates[rate] * 0.2 * r.eng.sample_rate / @as(f64, BLOCK_SIZE);
+        r.run(@intFromFloat(@ceil(blocks)));
         // Under held keys: the chord goes or comes, the arpeggiator stops.
         r.set(.chord_on, @floatFromInt((round + 1) & 1));
-        r.set(.tempo, 140.0 - 8.0 * k);
-        r.run(8);
+        r.set(.tempo, 300.0 - 8.0 * k);
+        r.run(18);
         if (round % 3 == 2) r.set(.arp_on, 0.0);
         r.run(6);
         r.off(48 + round);
@@ -343,12 +354,12 @@ fn reference_voices(r: *Reference) void {
     r.run(3);
     r.midi(&[_]u8{ 0xB0, 123, 0 });
     r.run(12);
-    r.eng.key_from_host(true, 60, 100, 5);
-    r.eng.key_from_host(true, 64, 90, 6);
+    r.eng.key_from_host(true, 60, 100, 5, 0);
+    r.eng.key_from_host(true, 64, 90, 6, 0);
     r.run(6);
-    r.eng.choke_from_host(60, 5);
+    r.eng.choke_from_host(60, 5, -1);
     r.run(3);
-    r.eng.choke_from_host(null, 6);
+    r.eng.choke_from_host(null, 6, -1);
     r.on(72, 100);
     r.off(72);
     r.run(20);
@@ -580,7 +591,10 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // arp and chords
     // Anew for a note that starts with the chord memory and the arpeggiator set
     // right before it.
-    0xaa1023187ce3bb57,
+    // And for the run itself: it plays every mode, rate, number of repeats and
+    // of octaves, where it played the first and the last mode at the fastest
+    // rate. Only the run changed for that, not the engine.
+    0x33a859d8622d1547,
     // effects
     // Anew for the distortion: its first way up closes at half the sample
     // rate, and its shapers are averaged with a triangle around each sample.

@@ -36,6 +36,7 @@ import numpy as np
 from ..core.capture import record_raw, load_capture
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
+from ..core.reading import TARGET
 
 _RECORDING_MAP: dict[str, list[str]] = {}
 
@@ -206,7 +207,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
         detail += f"; a note sounds for {share:.2f} of its step (gate {spec['gate']:.2f})"
         if not ok:
             score = min(score, 5)
-    return {**result, "objective_score": score, "passed": score >= 8, "detail": detail,
+    return {**result, "objective_score": score, "passed": score >= TARGET, "detail": detail,
             "step_ms": float(gaps.mean() * 1000.0), "step_off_ms": worst_ms}
 
 
