@@ -33,3 +33,7 @@ def at_voice_level(db_then: float) -> float:
 def at_voice_gain(amplitude_then: float) -> float:
     """A linear amplitude that was written against a single voice of then, against a voice of now."""
     return amplitude_then * VOICE_LEVEL_GAIN
+
+# What counts as silent on a copy that came back over the loop. With nothing playing the loop itself is
+# 10 dB under this; a note of a voice is more than 70 dB over it.
+LOOP_SILENT_DB = -90.0
