@@ -24,7 +24,7 @@ const format = @import("../presets/format.zig");
 const convert = @import("../presets/convert.zig");
 const taxonomy = @import("../presets/taxonomy.zig");
 const sound_meta = @import("../presets/sound_meta.zig");
-const built_from: []const u8 = @import("build_options").commit;
+const build_options = @import("build_options");
 const preset_measure = @import("preset_measure.zig");
 const Cancel = @import("../presets/render.zig").Cancel;
 
@@ -284,10 +284,14 @@ pub const FactoryDirs = struct {
 /// a second stands still.
 pub const FOLDER_WAIT_MS: u32 = 1000;
 
-/// The build a preset silent in it is marked with. Empty, and then nothing
-/// is marked, when another build may have the same name: one of changes not
-/// committed, or of a commit not known.
-const THIS_BUILD: []const u8 = if (std.mem.endsWith(u8, built_from, "-dirty") or std.mem.eql(u8, built_from, "unknown")) "" else built_from;
+/// The build a preset silent in it is marked with: the commit, and whether
+/// the neural oscillator sounds in it. Empty, and then nothing is marked,
+/// when another build may have the same name: one of changes not committed,
+/// or of a commit not known.
+const THIS_BUILD: []const u8 = if (std.mem.endsWith(u8, build_options.commit, "-dirty") or std.mem.eql(u8, build_options.commit, "unknown"))
+    ""
+else
+    build_options.commit ++ (if (build_options.enable_neural) "+neural" else "");
 
 /// An older analysis did not know the width and the rate.
 fn isComplete(a: sound_meta.Analysis) bool {
