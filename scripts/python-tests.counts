@@ -32,7 +32,7 @@
    3 audio_ears/tests/test_loop_silence.py
  113 audio_ears/tests/test_loop_verdicts.py
    4 audio_ears/tests/test_loudness.py
-  39 audio_ears/tests/test_machine.py
+  40 audio_ears/tests/test_machine.py
    2 audio_ears/tests/test_measure_aliasing.py
    3 audio_ears/tests/test_measure_thd.py
   40 audio_ears/tests/test_mix_parts.py
