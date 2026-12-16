@@ -2,8 +2,8 @@
 """The Python tests that need no engine, and proof that they ran.
 
   scripts/python-tests.py                    run them all
-  scripts/python-tests.py --jobs 4           in four processes side by side,
-                                             each taking the next file
+  scripts/python-tests.py --jobs 4           four side by side, each file in a
+                                             process of its own
   scripts/python-tests.py --write-counts     and note how many each file has
   scripts/python-tests.py --without librosa  where a package cannot be had:
                                              the tests that need it are named
@@ -161,9 +161,10 @@ def run_file(command: list[str], name: str) -> tuple[str, int, Tally, float, str
 def run_side_by_side(command: list[str], files: list[str], jobs: int, tally: Tally) -> tuple[int, list[str]]:
     """Every file in one of so many processes; pytest's code, and the files without a result."""
     code, left = 0, dict.fromkeys(files)
-    # Started anew and not forked: a process begins as one that runs alone does.
+    # Started anew and not forked: a process begins as one that runs alone does. And it ends with its file: what one
+    # file left set in a module made another one red or green, by which of them the process had taken before.
     with concurrent.futures.ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("spawn"),
-                                                initializer=end_with_the_parent) as pool:
+                                                initializer=end_with_the_parent, max_tasks_per_child=1) as pool:
         for done in concurrent.futures.as_completed([pool.submit(run_file, command, name) for name in files]):
             try:
                 name, its_code, its, seconds, text = done.result()
