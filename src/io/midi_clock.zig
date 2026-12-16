@@ -388,9 +388,10 @@ pub const ClockIn = struct {
             self.drop_pending = 0;
         }
         const moves = self.song.moves;
+        const awaited = self.song.running and self.song.waiting;
         self.song.take(m);
         if (self.song.moves != moves) self.moved_ns = m.at_ns;
-        if (m.status == 0xF8) self.tick(m.at_ns) else self.publish();
+        if (m.status == 0xF8) self.tick(m.at_ns, awaited) else self.publish();
     }
 
     /// Another source leads from now on, its song where `song` says.
@@ -408,7 +409,9 @@ pub const ClockIn = struct {
         self.song.advance(n);
     }
 
-    fn tick(self: *ClockIn, at_ns: i64) void {
+    /// A tick came. `awaited`: the first after Start, Continue or a song
+    /// position, which gave it its number.
+    fn tick(self: *ClockIn, at_ns: i64, awaited: bool) void {
         self.count += 1;
         // Two ticks of one read carry one time, and two threads may stamp a
         // hair out of order: a late tick, whose time is that of the one
@@ -419,7 +422,31 @@ pub const ClockIn = struct {
         const interval: f64 = @floatFromInt(t_ns - self.raw_last);
         // The first tick, or one after a gap of many periods (the clock
         // stopped and came back): catch it from here, the tempo held stays.
-        if (self.seen == 0 or interval > LOST_PERIODS * self.period or (interval <= 0 and !together)) {
+        // The one awaited lies where Start puts it. Before it the clock may
+        // have stood (many tick only while their song runs): nothing was lost
+        // and the tempo is no other. Counted as lost, 50 ms between Stop and
+        // Start made the one the third tick; read as an error of the loop,
+        // it bent the tempo for a beat.
+        const off = @abs(@as(f64, @floatFromInt(t_ns)) - self.next_ns);
+        if (awaited and self.seen >= 2 and self.acq_n >= ACQUIRE_TICKS and interval > 0 and interval <= LOST_PERIODS * self.period and
+            off > @max(JUMP_ERROR_MIN_NS, NOISE_FACTOR * self.noise))
+        {
+            self.drop_pending = 0;
+            self.long_interval = 0;
+            self.off_count = 0;
+            self.errs_n = 0;
+            self.recent_n = 0;
+            self.remember(t_ns);
+            self.raw_last = t_ns;
+            self.last_ns = @floatFromInt(t_ns);
+            self.next_ns = self.last_ns + self.period;
+            self.publish();
+            return;
+        }
+        // With the tempo not known well yet, it is caught from here.
+        const stood = awaited and interval > 1.5 * self.period;
+        if (self.seen == 0 or stood or interval > LOST_PERIODS * self.period or (interval <= 0 and !together)) {
+            if (stood) self.drop_pending = 0;
             // The second interval in a row too long for the tempo held, and
             // as long as the one before: no pause but a clock that slow. (It
             // was taken for a first tick every time: under 30 bpm at first,
@@ -1594,6 +1621,30 @@ test "midi clock: Continue just after a tick: the block it comes in begins after
         errdefer std.debug.print("\n  {d} frames, Continue {d} ns after a tick, {d}/10 of a block before its end: beat {?d:.6}, run {d:.3}\n", .{ frames, after, lag, eng.beat, eng.run });
         try testing.expect(eng.beat.? > 1.0 + 4e-6); // what the arpeggiator takes for on the grid
         try testing.expect(eng.beat.? + 2.0 * block / 1e9 * eng.run < 25.0 / 24.0);
+    };
+}
+
+test "midi clock: a clock that ticks only while its song runs, stopped and started again: the first tick is the one it names, however short the pause" {
+    for ([_]f64{ 60.0, 120.0, 174.0 }) |bpm| for ([_]f64{ 0.1, 0.6, 1.0, 1.4, 2.0, 2.5, 3.0, 3.4, 20.0 }) |pause| for ([_]u8{ 0xFA, 0xFB }) |how| {
+        const period = period_of(bpm);
+        var c = ClockIn{};
+        _ = c.feed(0xFA, 999_000_000);
+        for (0..30) |k| _ = c.feed(0xF8, @intFromFloat(1e9 + @as(f64, @floatFromInt(k)) * period));
+        const stop = 1e9 + 29.4 * period;
+        _ = c.feed(0xFC, @intFromFloat(stop));
+        _ = c.feed(how, @intFromFloat(stop + pause * period));
+        const first: i64 = if (how == 0xFA) 0 else 30;
+        errdefer std.debug.print("\n  {d} bpm, {d:.1} periods stopped, {X}: at tick {d}, {d:.2} bpm\n", .{ bpm, pause, how, c.song.ticks, c.now().bpm() });
+        for (0..30) |k| {
+            _ = c.feed(0xF8, @intFromFloat(stop + (pause + 0.1 + @as(f64, @floatFromInt(k))) * period));
+            try testing.expectEqual(first + @as(i64, @intCast(k)), c.song.ticks);
+            // The tempo was known and is the same.
+            try testing.expectApproxEqRel(bpm, c.now().bpm(), 0.04);
+        }
+        try testing.expectEqual(@as(u32, 0), c.lost);
+        // A pause that leaves the ticks within the jitter (2 ms) of where they
+        // were is pulled like jitter.
+        try testing.expectApproxEqRel(bpm, c.now().bpm(), 0.01);
     };
 }
 
