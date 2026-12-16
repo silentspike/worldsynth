@@ -30,9 +30,9 @@ def two_notes(together: bool) -> np.ndarray:
     first = np.sin(2 * np.pi * F1 * T) * np.where(T < F.MOVE_AT_S, 1.0, np.exp(-(T - F.MOVE_AT_S) / 0.4))
     second = np.sin(2 * np.pi * F2 * T) * (T >= second_at)
     if together:
-        return 0.3 * np.tanh(2.0 * (0.5 * first + 0.5 * second))
+        return 0.3 * np.tanh(4.0 * (0.5 * first + 0.5 * second))
     # Each note distorted by itself, then added (what a room behind the distortion does).
-    return 0.3 * (0.5 * np.tanh(2.0 * first) + 0.5 * np.tanh(2.0 * second))
+    return 0.3 * (0.5 * np.tanh(4.0 * first) + 0.5 * np.tanh(4.0 * second))
 
 
 def held(gap: bool = False, cut: bool = False, step_in_echo: bool = False) -> np.ndarray:
@@ -72,7 +72,7 @@ class Notes(unittest.TestCase):
 
     def test_a_distortion_that_has_both_makes_tones_between_them(self):
         result = F.judge_one("Reverb-Dist", two_notes(True), SR)
-        self.assertGreater(result["between_db"], -40.0)
+        self.assertGreater(result["between_db"], -35.0)
         self.assertTrue(result["passed"], result["detail"])
 
     def test_each_order_fails_on_the_sound_of_the_other(self):
