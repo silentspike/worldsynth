@@ -48,7 +48,7 @@
    8 audio_ears/tests/test_osc_sync_switch.py
    6 audio_ears/tests/test_osc_warp.py
   11 audio_ears/tests/test_osc_wavechar.py
-  37 audio_ears/tests/test_osc_wavetable_takes.py
+  39 audio_ears/tests/test_osc_wavetable_takes.py
   11 audio_ears/tests/test_output_stage_model.py
   13 audio_ears/tests/test_output_stage_suite.py
    7 audio_ears/tests/test_overall_line.py

@@ -89,6 +89,8 @@ jobs:
               - 'requirements-test.txt'
               # what the import of a wavetable reads is held against it (audio_ears/data/wav_import_read.json)
               - 'ui/src/lib/audio/wav.ts'
+              - 'ui/src/lib/components/WavetableEditor.svelte'
+              - 'ui/src/lib/params/engine.ts'
             ci:
               - '.github/**'
 

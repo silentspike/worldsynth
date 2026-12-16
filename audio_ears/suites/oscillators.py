@@ -605,6 +605,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
             path.parent.mkdir(parents=True, exist_ok=True)
             wav_import.write_wav(path, series)
             series = wav_import.read_as_the_ui_does(path)
+            print(f"    {spec.name}: the table's file, {wav_import.read_by()}", flush=True)
         for n in range(wt_morph.USER_HARMONICS):
             adapter.set_param(wt_morph.USER_BASE + n, series[n] if n < len(series) else 0.0)
         # On the way through the window a value only waits until here; the table is built off the audio thread.

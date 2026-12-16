@@ -25,6 +25,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 READER = ROOT / "ui" / "src" / "lib" / "audio" / "wav.ts"
 READ = ROOT / "audio_ears" / "data" / "wav_import_read.json"
+SAMPLES, PARTIALS = 2048, 32  # of a cycle and of a series, as the editor asks for them (WavetableEditor.svelte; a test compares)
 CYCLE = 1000  # not the 2048 an importer might take for granted: the file says so in its `clm ` chunk
 
 
@@ -73,6 +74,12 @@ def write_wav(path: Path, series: list[float], cycles: int = 4) -> None:
     path.write_bytes(b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WAVE" + body)
 
 
+def read_by() -> str:
+    """What reads a file here, for the log of a take: the code of the UI now, or what it read before."""
+    how = f"read now by {READER.name} in Node" if node() else f"no Node here, kept in {READ.name} as {READER.name} read it"
+    return f"{how} (reader sha256 {_sha256(READER)[:12]})"
+
+
 def read_as_the_ui_does(path: Path) -> list[float]:
     """The series the editor would send for this file."""
     if not node():
@@ -82,7 +89,7 @@ def read_as_the_ui_does(path: Path) -> list[float]:
         return read["series"]
     program = (f"import {{ readFileSync }} from 'node:fs'; import {{ firstCycle, parseWav, sineSeries }} from {json.dumps(READER.as_uri())};"
                "const b = readFileSync(process.argv[1]); const wav = parseWav(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));"
-               "console.log(JSON.stringify(wav && sineSeries(firstCycle(wav, 2048), 32)));")
+               f"console.log(JSON.stringify(wav && sineSeries(firstCycle(wav, {SAMPLES}), {PARTIALS})));")
     ran = subprocess.run([node(), "--input-type=module", "-e", program, str(path)], capture_output=True, text=True, timeout=60)
     if ran.returncode != 0:
         raise RuntimeError(f"the UI's import did not run: {ran.stderr.strip()[-400:]}")

@@ -1,6 +1,7 @@
 """The wavetable takes whose sound is known before, on takes computed as the engine plays them: a table of the user's, an import, the position on its way."""
 import functools
 import json
+import re
 
 import numpy as np
 import pytest
@@ -189,3 +190,18 @@ def test_the_import_keeps_the_way_a_partial_swings_and_one_that_loses_it_fails(t
     (tmp_path / "wav.ts").write_text(text.replace("(sine < 0 ? -1 : 1)", "1"))
     monkeypatch.setattr(wav_import, "READER", tmp_path / "wav.ts")
     assert not signs_kept(tmp_path)
+
+
+def test_the_file_is_read_at_the_size_the_editor_reads_it_at():
+    lib = wav_import.ROOT / "ui" / "src" / "lib"
+    editor = (lib / "components" / "WavetableEditor.svelte").read_text()
+    assert re.findall(r"const SAMPLES = (\d+);", editor) == [str(wav_import.SAMPLES)]
+    assert re.findall(r"WT_USER_HARMONICS = (\d+);", (lib / "params" / "engine.ts").read_text()) == [str(wav_import.PARTIALS)]
+    assert "firstCycle(wav, SAMPLES)" in editor and "sineSeries(wave, WT_USER_HARMONICS)" in editor
+
+
+def test_the_log_says_whether_the_file_was_read_now_or_before(monkeypatch):
+    reader = wav_import._sha256(wav_import.READER)[:12]
+    assert wav_import.read_by().startswith("read now") and reader in wav_import.read_by()
+    monkeypatch.setattr(wav_import, "node", lambda: None)
+    assert wav_import.read_by().startswith("no Node here") and reader in wav_import.read_by()
