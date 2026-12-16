@@ -365,7 +365,12 @@ for fn, ft in [("SVF",0),("Ladder",1)]:
          dict(osc=1, ftype=ft, cutoff=2000, reso=0.3),
          desc=f"{fn} Stereo: Zwei Oszillatoren hart L/R gepannt (+7ct Detune) durch {fn}. Misst Stereo-Width per Inter-Channel Correlation (ICC).",
          scoring="ICC <0.9995 + Width >0.01 + Side >-40dB = PASS. Score 10: Wide stereo (Width >0.05, ICC <0.99). Konservative Schwellen wegen per-Voice Mono-Architektur.")
-_agg("19-Stereo", "quality", ["stereo_SVF", "stereo_Ladder"],
+for fn, ft in [("SVF",0),("Ladder",1)]:
+    _reg(f"stereo_centre_{fn}", "19-Stereo",
+         dict(osc=1, ftype=ft, cutoff=2000, reso=0.3),
+         desc=f"{fn} Mitte: Ein Oszillator in der Mitte durch {fn}. Links und rechts muss dasselbe ankommen.",
+         scoring="Korrelation links/rechts > 0,99.")
+_agg("19-Stereo", "quality", ["stereo_SVF", "stereo_Ladder", "stereo_centre_SVF", "stereo_centre_Ladder"],
      desc="Stereo-Bild: Erzeugt der Synth ein echtes Stereobild mit Pan?",
      method="Zwei Oszillatoren hart links/rechts gepannt. Stereo-Kohaerenz muss <0.7 sein (nicht mono). Score 9: Width >0.3.")
 
@@ -380,23 +385,22 @@ _agg("20-CutMod", "quality", ["cutmod"],
 # ── 22-NoiseFloor (4 recordings — alle relevanten Filter) ──
 for fn, ft in [("SVF",0),("Ladder",1),("Diode",5),("K35",6)]:
     _reg(f"nf_{fn}", "22-NoiseFloor",
-         dict(osc=0, ftype=ft, cutoff=1000, reso=0.0), dur=1.0,
-         extra={"osc_level": 0.0},
-         desc=f"{fn} Noise Floor: Filter ohne Eingangssignal (osc_level=0). Misst das Eigenrauschen des {fn}-Filters.",
-         scoring="Noise Floor in dBFS. Gekappt auf -140dB (f64 Artefakte). Informational, kein Gate-Score.")
-_agg("22-NoiseFloor", "digital", [f"nf_{n}" for n in ["SVF","Ladder","Diode","K35"]], info=True,
+         dict(osc=0, ftype=ft, cutoff=1000, reso=0.0), dur=3.0,
+         desc=f"{fn} Noise Floor: Eine Note klingt, dann geht ihr Oszillator auf null. Misst, was die Stimme durch {fn} noch abgibt.",
+         scoring="Pegel der letzten Sekunde unter -127 dBFS = 9, unter -137 = 10; die Note davor ueber -40 dBFS.")
+_agg("22-NoiseFloor", "quality", [f"nf_{n}" for n in ["SVF","Ladder","Diode","K35"]],
      desc="Rauschboden: Wie leise ist der Filter ohne Eingangssignal?",
-     method="Filter ohne Osc-Signal, nur Eigenrauschen messen. Noise Floor in dBFS. Gekappt auf -140dB (f64 Artefakte).")
+     method="Note, dann Oszillator auf null. Der lauteste der vier Filter entscheidet.")
 
 # ── 24-DynRange (4 recordings) ──
 for fn, ft in [("SVF",0),("Ladder",1),("Diode",5),("K35",6)]:
     _reg(f"dr_{fn}", "24-DynRange",
          dict(osc=0, ftype=ft, cutoff=5000, reso=0.0), note=69,
          desc=f"{fn} Dynamic Range: Sine@A4 bei Vollpegel durch {fn}. Misst nutzbaren Pegelbereich (Peak minus Noise Floor).",
-         scoring="Dynamic Range = Peak - Noise Floor. Gekappt auf 144dB. Informational.")
-_agg("24-DynRange", "digital", [f"dr_{n}" for n in ["SVF","Ladder","Diode","K35"]], info=True,
+         scoring="Rauschen neben dem Ton unter -127 dBFS = 9, unter -137 = 10; Abstand ueber 90 dB.")
+_agg("24-DynRange", "quality", [f"dr_{n}" for n in ["SVF","Ladder","Diode","K35"]],
      desc="Dynamikumfang: Wie gross ist der nutzbare Pegelbereich?",
-     method="Sine bei Vollpegel durch Filter. Dynamic Range = Peak - Noise Floor. Gekappt auf 144dB.")
+     method="Sinus bei Vollpegel durch den Filter, Rauschpegel im ganzen Band. Der schlechteste der vier Filter entscheidet.")
 
 # ── 25-Aliasing (4 recordings — inkl. Diode/K35 die staerkere NL haben) ──
 for fn, ft in [("SVF",0),("Ladder",1),("Diode",5),("K35",6)]:
@@ -490,8 +494,8 @@ _agg("P6-TopoMorph", "premium", [f"topo_{n}" for n in ["SVF","Ladder","Diode"]],
 # ── P7-VoiceChar (1 recording, special capture: multi-voice chord) ──
 _reg("voices", "P7-VoiceChar",
      dict(osc=1, ftype=0, cutoff=3000, reso=0.3),
-     note=[48, 52, 55, 60, 64, 67, 72], dur=2.0, est=8.0,
-     desc="Voice Character: 7-stimmiger Akkord (C3-C5) durch SVF. Misst spektrale Richness, Bandwidth und Centroid-Variation.",
+     note=[48, 52, 55, 59, 62, 65, 69], dur=2.0, est=8.0,
+     desc="Voice Character: 7-stimmiger Akkord (C13, jede Note mit eigenem Grundton) durch SVF. Misst spektrale Richness, Bandwidth und Centroid-Variation.",
      scoring="Spectral Bandwidth >500Hz, Centroid CV >0.005, Flatness <0.5. Score 10: bw>2000 + cv>0.01.")
 _agg("P7-VoiceChar", "premium", ["voices"],
      desc="Voice-Character-Bewertung: Klingt der Synth bei Akkorden reich und differenziert?",
@@ -531,10 +535,10 @@ for fn, ft in [("SVF",0),("Ladder",1)]:
          dict(osc=0, ftype=ft, cutoff=1000, reso=1.0), dur=3.0, est=7.0,
          extra={"osc_level": 0.05 if ft == 0 else 0.01},
          desc=f"{fn} Jitter: Self-Osc bei reso=1.0 ueber 3 Sekunden. Misst Pitch-Stabilitaet (Frequenz-Varianz ueber Zeit).",
-         scoring="Pitch-Varianz per pYIN ueber 3s. Score 10: Jitter <1 Cent. Informational.")
-_agg("23-Jitter", "digital", ["jitter_SVF", "jitter_Ladder"], info=True,
+         scoring="Streuung der Periode am 1-kHz-Ton unter 1,6 us = 9 (Hoerschwelle), unter 0,8 = 10.")
+_agg("23-Jitter", "quality", ["jitter_SVF", "jitter_Ladder"],
      desc="Timing-Jitter: Ist die Tonhoehe ueber Zeit stabil (kein Pitch-Drift)?",
-     method="Self-Osc bei reso=1.0, 3s Aufnahme. Pitch-Varianz per pYIN. Score 10: Jitter <1 Cent.")
+     method="Self-Osc bei reso=1.0, 3s Aufnahme. Streuung der Momentanfrequenz, der schlechtere Filter entscheidet.")
 
 
 # ══════════════════════════════════════════════════════════════

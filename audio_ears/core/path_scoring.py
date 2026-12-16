@@ -584,6 +584,8 @@ def attach_ur22_scores(
         else:
             verify_detail = f"{good}/{len(scored)} ok | verify {avg_verify_score:.1f}"
         result["ur22_verify_detail"] = verify_detail
+        if not result.get("analog_judged", True):
+            continue  # not measured over the loop, and its suite says why
         if existing_score is not None:
             result["ur22_detail"] = existing_detail or result.get("ur22_detail", "")
             continue

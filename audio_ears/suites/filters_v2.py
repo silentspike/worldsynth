@@ -14,11 +14,10 @@ from datetime import datetime
 from ..core.capture import record_and_load, load_capture, record_raw, SAMPLE_RATE, WAV_DIR
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
+from . import filter_limits
 from .analyzers import CutModAtomicAnalyzer, PerformanceAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
 from ..analyzers.objective.timing import fit_svf_lowpass, svf_lowpass_minus3db_hz
 
-# Below this a recording that should hold a tone holds none (a voice is at -17 dBFS).
-NO_TONE_DB = -80.0
 
 
 # ── Progress ──
@@ -124,11 +123,11 @@ def get_result_recording_map() -> dict[str, list[str]]:
         "16-Transient": [f"transient_{name}" for name in ["SVF", "Ladder", "K35"]],
         "17-Zipper": ["zipper"],
         "18-GainMatch": [f"gain_{name}" for name in ["SVF", "Ladder", "Diode", "K35", "SallenKey"]],
-        "19-Stereo": [f"stereo_{name}" for name in ["SVF", "Ladder"]],
+        "19-Stereo": [f"stereo_{name}" for name in ["SVF", "Ladder", "centre_SVF", "centre_Ladder"]],
         "20-CutMod": ["cutmod"],
         "22-NoiseFloor": [f"nf_{name}" for name in ["SVF", "Ladder", "Diode", "K35"]],
         "23-Jitter": [f"jitter_{name}" for name in ["SVF", "Ladder"]],
-        "24-DynRange": [f"dr_{name}" for name in ["SVF", "Ladder"]],
+        "24-DynRange": [f"dr_{name}" for name in ["SVF", "Ladder", "Diode", "K35"]],
         "25-Aliasing": [f"alias_{name}" for name in ["SVF", "Ladder", "Diode", "K35"]],
         "P1-Smoothness": [f"sweep_{name}" for name in ["cutoff", "reso", "drive"]],
         "P2-BassRetain": ["bass_base", "bass_reso08", "bass_drive08", "bass_both", "bass_modulated"],
@@ -626,6 +625,10 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                 sp = RECORDINGS[rn]
                 _cap(rn)
                 setup(**sp.setup)
+                if "centre" in rn:  # one oscillator, in the middle
+                    time.sleep(0.2)
+                    rec(rn, note=60)
+                    continue
                 adapter.set_param(14, -0.8)   # osc1_pan
                 adapter.set_param(18, 1.0)    # osc2_level
                 adapter.set_param(15, 1)      # osc2_engine = saw
@@ -741,6 +744,26 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                 for n in range(36, 80):
                     adapter.note_off(n)
                 time.sleep(0.3)
+
+        elif group == "22-NoiseFloor":
+            for rn in group_recs:
+                sp = RECORDINGS[rn]
+                _cap(rn)
+                setup(**sp.setup)
+                # The take begins with the voice sounding and goes on with
+                # its oscillator at nothing: the same voice, through the same
+                # filter, falls silent. A take of silence alone is what an
+                # engine that plays nothing gives as well.
+                take = threading.Thread(target=record_raw, args=(adapter.ws_send, f"{name_prefix}{rn}", sp.dur))
+                adapter.note_on(60, 100)
+                time.sleep(0.3)
+                take.start()
+                time.sleep(filter_limits.SOUNDING_S + 0.2)
+                adapter.set_param("osc_level", 0.0)
+                take.join(timeout=15)
+                adapter.note_off(60)
+                time.sleep(0.2)
+                captures.append({"name": rn, "file_name": f"{name_prefix}{rn}", "sr": sr})
 
         elif group == "23-Jitter":
             for rn in group_recs:
@@ -921,6 +944,13 @@ def _add_ur22_same_analysis(results: list[dict], captures: list[dict], calibrati
             r["ur22_detail"] = f"no UR22 copy of: {', '.join(gone)}"
             continue
         a = analog[r["name"]]
+        if not r.get("analog_judged", True):
+            # The limit is the engine's. The noise and the clock on the copy
+            # are the interface's: neither passed nor failed there.
+            r["ur22_score"] = None
+            r["ur22_passed"] = None
+            r["ur22_detail"] = f"NOT MEASURED (the interface decides it): {a.get('detail', '')}"
+            continue
         r["ur22_score"] = a.get("objective_score")
         r["ur22_detail"] = f"{UR22_SAME_ANALYSIS_PREFIX}{a.get('detail', '')}"
         r["ur22_passed"] = bool(a.get("passed"))
@@ -987,7 +1017,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     from ..analyzers.objective import (
         rms_db, measure_thd, measure_slope, measure_cutoff_freq, measure_band_rms,
         find_spectral_peaks, compare_spectra, measure_aliasing,
-        measure_jitter, pitch_track, comb_pitch_hz, measure_noise_floor, measure_dynamic_range,
+        pitch_track, comb_pitch_hz,
         audio_health_check,
     )
     import librosa
@@ -1087,6 +1117,17 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         status = "PASS" if result.get("passed") else "FAIL"
         _plog(f"       → {result['name']}: {score}/10 {status}")
         return result
+
+    def _judged(test_id: str, found: dict[str, dict], metrics: dict) -> None:
+        """A group whose measured values go against the catalog's limits.
+
+        On the UR22 copies the noise, the jitter and the range are those of
+        the interface: not measured there, judged on the engine's own signal.
+        """
+        score, ok = filter_limits.verdict(test_id, metrics)
+        results.append(_simple_result({"name": test_id, "objective_score": score, "passed": ok,
+                                       "gate": "quality", "analog_judged": False,
+                                       "detail": filter_limits.group_detail(found), **metrics}))
 
     def _envelope_peaks(x, sr, lo_hz=150.0, hi_hz=6000.0, prominence_db=3.0):
         """The maxima of the averaged spectrum (Welch) between lo_hz and hi_hz that
@@ -1233,20 +1274,19 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
             return GROUP  # spread is group-level
         # Stereo
         if group == "19-Stereo":
+            if "centre" in name: return GROUP
             return 9 if m.get("width", 0) > 0.3 else 8 if m.get("width", 0) > 0.01 else 5
         # CutMod: its one recording is the test's whole measure
         if group == "20-CutMod":
             return GROUP
-        # NoiseFloor
-        # NoiseFloor and Jitter: informational groups (tests_catalog.yaml,
-        # informational_tests); their takes are the group's material. They
+        # NoiseFloor and Jitter: their takes are the group's material. They
         # had a score of 8 each, the floors for "not measurable" too.
         if group in ("22-NoiseFloor", "23-Jitter"):
             if group == "23-Jitter" and m.get("no_tone"): return 3
             return GROUP
         # DynRange
         if group == "24-DynRange":
-            return GROUP  # digital informational
+            return GROUP
         # Aliasing
         if group == "25-Aliasing":
             r = m.get("rejection_db", 0)
@@ -1311,14 +1351,9 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         # Stability tests at extreme settings: silence IS correct behavior
         # Determine from actual setup params, not string matching
         rec_setup = _ALL_RECS[rec_name].setup if rec_name in _ALL_RECS else {}
-        # The noise floor is recorded with no note sounding: silence is what
-        # it is taken from. (These four recordings failed the check for
-        # silence in every run, and the floor that was measured, at the
-        # limit of the number format, never reached their score.)
-        noise_floor = group == "22-NoiseFloor"
-        silence_expected = noise_floor or (group == "12-Stability"
-                                           and rec_setup.get("cutoff", 9999) < 30
-                                           and rec_setup.get("reso", 1.0) < 0.1)
+        silence_expected = (group == "12-Stability"
+                            and rec_setup.get("cutoff", 9999) < 30
+                            and rec_setup.get("reso", 1.0) < 0.1)
         if has_nan or has_inf:
             health_ok, detail = False, "NaN/Inf"
         elif peak >= 0.99:
@@ -1326,8 +1361,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         elif rms_val < -60 and not silence_expected:
             health_ok, detail = False, f"SILENT rms={rms_val:.1f}dB"
         elif rms_val < -60 and silence_expected:
-            why = "the noise floor is taken from silence" if noise_floor else "silence expected at 20Hz/reso=0"
-            health_ok, detail = True, f"SILENT OK rms={rms_val:.1f}dB ({why})"
+            health_ok, detail = True, f"SILENT OK rms={rms_val:.1f}dB (silence expected at 20Hz/reso=0)"
         else:
             health_ok, detail = True, f"rms={rms_val:.1f}dB peak={peak:.3f}"
         _atomic_health[rec_name] = {"ok": health_ok, "detail": detail, "rms": rms_val, "peak": peak}
@@ -2031,7 +2065,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     # ── 19-Stereo ──
     if _need("19-Stereo"):
         print("  [19] Stereo...")
-        metrics = []
+        metrics, apart = [], {}
         for name in ["SVF","Ladder"]:
             both = _load_stereo(f"stereo_{name}")
             if both is not None:
@@ -2041,56 +2075,36 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
                 if n > 100:
                     sm = _stereo_metrics(left[skip:skip+n], right[skip:skip+n])
                     metrics.append(sm)
+                    apart[name] = filter_limits.sides(left[skip:skip+n], right[skip:skip+n], s)
                     _atomic_metrics[f"stereo_{name}"] = {"corr": sm["corr"], "width": sm["width"],
                                                         "side_db": sm["side_db"], "decorrelation": sm["decorrelation"],
                                                         "detail": f"corr={sm['corr']:.3f} width={sm['width']:.3f} side={sm['side_db']:.1f}dB"}
-        avg_corr = float(np.mean([entry["corr"] for entry in metrics])) if metrics else 0.0
-        avg_width = float(np.mean([entry["width"] for entry in metrics])) if metrics else 0.0
-        avg_side_db = float(np.mean([entry["side_db"] for entry in metrics])) if metrics else -120.0
-        avg_decorrelation = float(np.mean([entry["decorrelation"] for entry in metrics])) if metrics else 0.0
-        pass_ok = (
-            avg_width >= 0.01 and
-            avg_side_db >= -40.0 and
-            avg_decorrelation >= 0.0005 and
-            avg_corr < 0.9995
-        )
-        premium_ok = (
-            avg_width >= 0.03 and
-            avg_side_db >= -30.0 and
-            avg_decorrelation >= 0.01 and
-            avg_corr < 0.995
-        )
-        # If perfectly mono (corr=1.0, width=0.0): mark as architecture issue, not test failure
-        is_mono = avg_corr > 0.9999 and avg_width < 0.001
-        ok = pass_ok
-        if is_mono:
-            ok = True  # mono by design is not a failure — but noted
-            score = 5  # informational: engine is mono
-        else:
-            # Graduated: 10 needs wide stereo+low corr, 9=premium, 8=pass
-            if premium_ok and avg_width >= 0.05 and avg_corr < 0.99:
-                score = 10  # reference: wide, decorrelated stereo
-            elif premium_ok:
-                score = 9   # world-class
-            elif pass_ok:
-                score = 8   # professional pass
-            elif avg_width >= 0.003:
-                score = 5   # weak
-            else:
-                score = 3   # poor
-        print(
-            f"    corr={avg_corr:.4f} width={avg_width:.3f} "
-            f"side={avg_side_db:+.1f}dB decor={avg_decorrelation:.4f} {'PASS' if ok else 'FAIL'}"
-        )
-        stereo_detail = f"corr={avg_corr:.4f} width={avg_width:.3f} side={avg_side_db:+.1f}dB decor={avg_decorrelation:.4f}"
-        if is_mono:
-            stereo_detail += " | MONO BY DESIGN — not a test failure"
+        # The narrower of the two filters (their mean stood here).
+        corr = max((entry["corr"] for entry in metrics), default=1.0)
+        width = min((entry["width"] for entry in metrics), default=0.0)
+        side_db = min((entry["side_db"] for entry in metrics), default=-120.0)
+        decorrelation = min((entry["decorrelation"] for entry in metrics), default=0.0)
+        # One oscillator in the middle is the same on both sides.
+        middle = {}
+        for name in ["SVF", "Ladder"]:
+            both = _load_stereo(f"stereo_centre_{name}")
+            skip = int(len(both[0]) * 0.3) if both is not None else 0
+            middle[name] = filter_limits.centre(both[0][skip:], both[1][skip:]) if both is not None else {"detail": "no recording"}
+        _atomic_metrics.update({f"stereo_centre_{name}": f for name, f in middle.items()})
+        # Two oscillators panned apart that come out mono were "by design"
+        # and passed: a pan that does nothing is what the test is there for.
+        found = {"stereo_width": width, "stereo_correlation": corr, "stereo_side_db": side_db,
+                 "stereo_decorrelation": decorrelation,
+                 **filter_limits.worst(apart, "stereo_own_side_db", min),
+                 **filter_limits.worst(middle, "stereo_centre_correlation", min),
+                 **filter_limits.worst(middle, "stereo_centre_apart_db", max)}
+        score, ok = filter_limits.verdict("19-Stereo", found)
+        stereo_detail = (f"corr={corr:.4f} width={width:.3f} side={side_db:+.1f}dB decor={decorrelation:.4f} | "
+                         f"{filter_limits.group_detail(apart)} | {filter_limits.group_detail(middle)}")
+        print(f"    {stereo_detail} {'PASS' if ok else 'FAIL'}")
         r = {"name": "19-Stereo", "objective_score": score, "passed": ok,
-             "gate": "quality", "weight": 0.05, "detail": stereo_detail,
-             "stereo_width": avg_width, "stereo_correlation": avg_corr,
-             "stereo_decorrelation": avg_decorrelation,
-             "stereo_mono_by_design": is_mono, "stereo_side_db": avg_side_db}
-        results.append(_cap_score(r, [f"stereo_{n}" for n in ["SVF","Ladder"]]))
+             "gate": "quality", "weight": 0.05, "detail": stereo_detail, **found}
+        results.append(_cap_score(r, [f"stereo_{n}" for n in ["SVF", "Ladder", "centre_SVF", "centre_Ladder"]]))
 
     # ── 20-CutMod ──
     if _need("20-CutMod"):
@@ -2111,48 +2125,20 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         results.append(_cap_score(r, ["cutmod"]))
 
     # ── Digital tests ──
-    # NoiseFloor
+    # NoiseFloor: the worst filter decides.
     if _need("22-NoiseFloor"):
         print("  [22] NoiseFloor...")
-        nf_vals = {}
-        for name in ["SVF","Ladder","Diode","K35"]:
-            sig, s = _load(f"nf_{name}")
-            nf = measure_noise_floor(sig, s)
-            nf_val = nf["noise_floor_db"]
-            nf_vals[name] = nf_val
-            is_digital = nf_val < -120
-            label = f"f64 precision limit (digital-only, nicht messbar)" if is_digital else f"NF={nf_val:.1f}dB"
-            _atomic_metrics[f"nf_{name}"] = {"noise_floor_db": nf_val, "is_digital": is_digital, "detail": label}
-        best_nf = min(nf_vals.values()) if nf_vals else -200
-        best_nf = max(best_nf, -140)  # Cap f64 precision artifacts (A.3h diagnostic_limits)
-        is_dig = best_nf < -120
-        # Graduated: 10 needs <-100dB noise floor (analog only)
-        score = 7 if is_dig else (10 if best_nf < -100 else 9 if best_nf < -90 else min(8, max(0, (-best_nf-60)/4)))
-        results.append(_simple_result({"name": "22-NoiseFloor", "objective_score": score, "passed": True,
-                         "informational": True,
-                         "gate": "digital", "caveat": "digital" if is_dig else None,
-                         "detail": f"best={best_nf:.1f}dB"}))
-    # DynRange
+        found = {name: filter_limits.noise_floor(*_load(f"nf_{name}")) for name in ["SVF", "Ladder", "Diode", "K35"]}
+        _atomic_metrics.update({f"nf_{name}": f for name, f in found.items()})
+        metrics = {**filter_limits.worst(found, "silence_level_db", max), **filter_limits.worst(found, "sounding_level_db", min)}
+        _judged("22-NoiseFloor", found, metrics)
+    # DynRange: every filter that is recorded (Diode and K35 were, and never looked at)
     if _need("24-DynRange"):
         print("  [24] DynRange...")
-        dr_vals = {}
-        for name in ["SVF","Ladder"]:
-            sig, s = _load(f"dr_{name}")
-            dr = measure_dynamic_range(sig, s)
-            dr_vals[name] = dr["dynamic_range_db"]
-            dr_val = min(dr["dynamic_range_db"], 144)
-            is_digital = dr_val >= 140
-            dr_label = "f64 precision limit (digital-only, nicht messbar)" if is_digital else f"DR={dr_val:.1f}dB"
-            _atomic_metrics[f"dr_{name}"] = {"dynamic_range_db": dr_val, "is_digital": is_digital, "detail": dr_label}
-        best_dr = max(dr_vals.values()) if dr_vals else 0
-        best_dr = min(best_dr, 144)  # Cap f64 precision artifacts (A.3h diagnostic_limits)
-        is_dig = best_dr > 140
-        # Graduated: 10 needs >120dB dynamic range (analog only)
-        score = 7 if is_dig else (10 if best_dr > 120 else 9 if best_dr > 110 else min(8, max(0, (best_dr-80)/4)))
-        results.append(_simple_result({"name": "24-DynRange", "objective_score": score, "passed": True,
-                         "informational": True,
-                         "gate": "digital", "caveat": "digital" if is_dig else None,
-                         "detail": f"best={best_dr:.1f}dB"}))
+        found = {name: filter_limits.dynamic_range(*_load(f"dr_{name}")) for name in ["SVF", "Ladder", "Diode", "K35"]}
+        _atomic_metrics.update({f"dr_{name}": f for name, f in found.items()})
+        _judged("24-DynRange", found, {**filter_limits.worst(found, "noise_beside_tone_db", max),
+                                       **filter_limits.worst(found, "dynamic_range_db", min)})
     # Aliasing
     if _need("25-Aliasing"):
         print("  [25] Aliasing...")
@@ -2428,39 +2414,12 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     # ── 23-Jitter ──
     if _need("23-Jitter"):
         print("  [23] Jitter...")
-        jitter_vals = {}
-        no_tone = []
-        for name in ["SVF","Ladder"]:
+        found = {}
+        for name in ["SVF", "Ladder"]:
             sig, s = _load(f"jitter_{name}")
-            steady = _steady(sig, s, 0.5)
-            level = rms_db(steady) if len(steady) > 100 else -200.0
-            if level < NO_TONE_DB:
-                # The filter is asked to oscillate by itself and does not:
-                # the recording is silence, and what the measure makes of
-                # silence is no jitter. (It reported "15.7us" for one filter
-                # and "nicht messbar" for the other, and the group passed.)
-                no_tone.append(name)
-                _atomic_metrics[f"jitter_{name}"] = {"is_digital": False, "no_tone": True,
-                    "detail": f"no tone to measure: the recording is at {level:.0f} dB (the filter did not oscillate)"}
-                print(f"    {name}: no tone ({level:.0f} dB)")
-                continue
-            j = measure_jitter(steady, s, 1000)
-            jitter_vals[name] = j.get("jitter_us", 0)
-            jit_val = jitter_vals[name]
-            is_digital = jit_val < 0.01
-            jit_label = "f64 precision limit (digital-only, nicht messbar)" if is_digital else f"Jitter={jit_val:.1f}us"
-            _atomic_metrics[f"jitter_{name}"] = {"jitter_us": jit_val, "is_digital": is_digital, "detail": jit_label}
-            print(f"    {name}: {jitter_vals[name]:.1f}us")
-        worst_j = max(jitter_vals.values()) if jitter_vals else 0
-        is_dig = worst_j < 0.01
-        # Graduated: add 9 tier for jitter
-        score = 7 if is_dig else (10 if worst_j < 5 else 9 if worst_j < 10 else 8 if worst_j < 50 else 5)
-        if no_tone:
-            score = 3
-        results.append(_simple_result({"name": "23-Jitter", "objective_score": score, "passed": not no_tone,
-                         "informational": True,
-                         "gate": "digital", "caveat": "digital" if is_dig and not no_tone else None,
-                         "detail": (f"no tone to measure in: {', '.join(no_tone)}" if no_tone else f"worst={worst_j:.1f}us")}))
+            found[name] = filter_limits.jitter(_steady(sig, s, 0.5), s)
+        _atomic_metrics.update({f"jitter_{name}": f for name, f in found.items()})
+        _judged("23-Jitter", found, filter_limits.worst(found, "jitter_us", max))
 
     # ── P7-VoiceChar ── (Weltklasse: spectral richness + inter-voice differentiation)
     if _need("P7-VoiceChar"):
@@ -2477,29 +2436,16 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         # Spectral bandwidth: wider = richer harmonics
         bw = librosa.feature.spectral_bandwidth(y=steady, sr=s)[0]
         avg_bw = float(np.mean(bw))
-        # Scoring: rich, varied, not noise, not thin
-        has_richness = avg_bw > 500  # bandwidth > 500Hz = rich harmonics
-        has_variation = cent_cv > 0.005  # some spectral movement
-        not_noise = avg_flatness < 0.5  # not just noise
-        has_signal = r_val > -20
-        ok = has_signal and has_richness and has_variation and not_noise
-        # Graduated: tighter — 10 needs wide bandwidth + strong variation
-        if has_richness and avg_bw > 2000 and cent_cv > 0.01 and not_noise:
-            score = 10  # reference: very rich, varied voice character
-        elif has_richness and avg_bw > 1000 and has_variation and not_noise:
-            score = 9   # world-class
-        elif ok:
-            score = 8   # professional pass
-        elif has_signal:
-            score = 5   # weak: signal present but lacks character
-        else:
-            score = 3   # poor
-        detail = f"bw={avg_bw:.0f}Hz cv={cent_cv:.4f} flat={avg_flatness:.3f}"
-        print(f"    P7: bw={avg_bw:.0f}Hz cent_CV={cent_cv:.4f} flatness={avg_flatness:.3f} {'PASS' if ok else 'FAIL'}")
+        # Rich, varied, not noise, not thin, and not wandering from one sound
+        # to another: the limits are the catalog's.
+        missing = filter_limits.notes_missing(steady, s)
+        metrics = {"chord_notes_missing": missing, "spectral_bandwidth_hz": avg_bw, "centroid_cv": cent_cv,
+                   "spectral_flatness": avg_flatness, "rms_db": float(r_val)}
+        score, ok = filter_limits.verdict("P7-VoiceChar", metrics)
+        detail = f"bw={avg_bw:.0f}Hz cv={cent_cv:.4f} flat={avg_flatness:.3f} rms={r_val:.1f}dB notes missing={missing}"
+        print(f"    P7: {detail} {'PASS' if ok else 'FAIL'}")
         results.append(_simple_result({"name": "P7-VoiceChar", "objective_score": score, "passed": ok,
-                         "gate": "premium", "detail": detail,
-                         "spectral_bandwidth_hz": avg_bw, "centroid_cv": cent_cv,
-                         "spectral_flatness": avg_flatness}))
+                         "gate": "premium", "detail": detail, **metrics}))
 
     # The three patches of the taste gate (T-Reese Bass, T-Acid Lead,
     # T-Warm Pad) are not among the tests of this suite: it has no recipe
