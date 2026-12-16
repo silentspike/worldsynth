@@ -292,6 +292,7 @@ worldsynth:
     271: "the window has no control for the output stage yet"
     "464-661": "a recorded gesture: REC sets it from the moves of the XY pad"
     "732-827": "keys 2 to 4 of the drawn wavetable: the editor shows one key at a time"
+    "830-866": "the window has no control for the genome of the genetic oscillator yet"
 
   # Controls that end before the engine does, by parameter, and why. Any other
   # control that cannot reach a value the engine takes (the range in
