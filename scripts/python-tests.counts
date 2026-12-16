@@ -12,6 +12,7 @@
    7 audio_ears/tests/test_compare_partials.py
    5 audio_ears/tests/test_cutoff_accuracy.py
    7 audio_ears/tests/test_echoes.py
+  24 audio_ears/tests/test_filter_sweeps.py
    8 audio_ears/tests/test_filters_ur22_same_analysis.py
    4 audio_ears/tests/test_fundamental_hz.py
    5 audio_ears/tests/test_gate_b_desktop.py
@@ -20,6 +21,7 @@
   15 audio_ears/tests/test_genome_model.py
    8 audio_ears/tests/test_harmonics.py
    2 audio_ears/tests/test_harshness_score.py
+  14 audio_ears/tests/test_held_sines.py
    3 audio_ears/tests/test_hf_bursts.py
    4 audio_ears/tests/test_levels.py
    2 audio_ears/tests/test_lfo_env_times.py
@@ -29,6 +31,7 @@
    3 audio_ears/tests/test_measure_thd.py
    4 audio_ears/tests/test_mod_shapes_suite.py
    8 audio_ears/tests/test_noise_and_tier_checks.py
+  58 audio_ears/tests/test_off_course.py
    7 audio_ears/tests/test_one_core.py
    4 audio_ears/tests/test_osc_click_grid.py
    6 audio_ears/tests/test_osc_noise_color.py
@@ -57,6 +60,7 @@
    4 audio_ears/tests/test_slope_floor.py
   10 audio_ears/tests/test_snapshots.py
    7 audio_ears/tests/test_suite_table.py
+   3 audio_ears/tests/test_suites_on_appliance.py
    8 audio_ears/tests/test_take_events.py
    7 audio_ears/tests/test_target_profiles.py
    8 audio_ears/tests/test_taste_baseline.py
@@ -67,7 +71,7 @@
   11 audio_ears/tests/test_ubuntu_sources.py
    8 audio_ears/tests/test_ui_controls_table.py
    8 audio_ears/tests/test_ui_lateness.py
- 149 audio_ears/tests/test_ui_path_controls.py
+ 150 audio_ears/tests/test_ui_path_controls.py
   10 audio_ears/tests/test_ui_path_matrix.py
    8 audio_ears/tests/test_ui_path_summary.py
  117 audio_ears/tests/test_unison_voices.py
@@ -124,4 +128,4 @@
    9 test_wheels_suite.py
    7 test_wt_morph_suite.py
    5 test_wt_shape_measure.py
-  13 tools/presets/test_bank_gate.py
+  19 tools/presets/test_bank_gate.py

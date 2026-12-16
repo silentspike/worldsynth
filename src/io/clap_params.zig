@@ -87,9 +87,9 @@ const param_table: [LAYER_A_TABLE_COUNT]ParamMeta = .{
     fromSpec(.env_decay, "Decay", "Envelope", CLAP_PARAM_IS_AUTOMATABLE),
     fromSpec(.env_sustain, "Sustain", "Envelope", CLAP_PARAM_IS_AUTOMATABLE),
     fromSpec(.env_release, "Release", "Envelope", CLAP_PARAM_IS_AUTOMATABLE),
-    // Master (IDs 5, 100)
+    // Master (ID 5, and the quality under 100: param.host_number_of)
     fromSpec(.master_volume, "Volume", "Master", CLAP_PARAM_IS_AUTOMATABLE),
-    fromSpec(.quality_mode, "Quality", "Master", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED),
+    fromSpec(.quality_tier, "Quality", "Master", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED),
     // Appended, so that the entries before it keep their index.
     fromSpec(.filter_bypass, "Bypass", "Filter", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED),
 };
@@ -154,7 +154,7 @@ pub const EXPORTED_PARAM_COUNT: u32 = exported.len;
 
 /// The number the host knows a parameter by.
 fn number_of(entry: Exported) u32 {
-    return param.number_of(entry.layer, entry.meta.id);
+    return param.host_number_of(entry.layer, entry.meta.id);
 }
 
 // ── What the host knows (#524) ──────────────────────────────────
@@ -485,7 +485,12 @@ test "the host sees every layer under its numbers and paths, layer A as it was (
         try seen.put(info.id, {});
         const defaults = param.ParamSnapshot.init_defaults_of(named.layer);
         try std.testing.expectEqual(defaults.values[@intFromEnum(named.id)], info.default_value);
-        if (i < LAYER_A_TABLE_COUNT) try std.testing.expectEqual(@as(u32, @intFromEnum(param_table[i].id)), info.id);
+        if (i < LAYER_A_TABLE_COUNT) {
+            const id = param_table[i].id;
+            // As they were when the first projects were made: the quality, and it alone, under another number than the engine's.
+            try std.testing.expectEqual(if (id == .quality_tier) 100 else @as(u32, @intFromEnum(id)), info.id);
+            try std.testing.expectEqual(param.host_number_of(0, id), info.id);
+        }
     }
     // The cutoff of layer C.
     var found = false;
