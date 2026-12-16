@@ -502,7 +502,12 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         # Dense chord/unison patches need a slightly later sustain window so
         # the balance metric measures the settled spectrum, not the attack bloom.
         ctx["steady_skip_pct"] = 0.4
-        if isinstance(spec.note, (list, tuple)):
+        if spec.steps and "voice_limit" in (spec.extra_setup or {}):
+            ctx["voice_limit"] = int(spec.extra_setup["voice_limit"])
+            ctx["attack_s"] = float(spec.extra_setup["env_attack"])
+            ctx["strikes"] = [(at, key) for at, kind, key, *_ in spec.steps if kind == "on"]
+            ctx["held_until"] = spec.dur
+        elif isinstance(spec.note, (list, tuple)):
             extra = spec.extra_setup or {}
             ctx["chord"] = list(spec.note)
             ctx["held_s"] = spec.dur
@@ -657,6 +662,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         adapter.set_param("env_sustain", 1.0)
         adapter.set_param("env_release", 0.05)
         # Default back to a mono single-voice OSC path unless a test overrides it.
+        adapter.set_param("voice_limit", 0)
         adapter.set_param("osc1_uni_count", 1)
         adapter.set_param("osc1_uni_detune", 0.0)
         adapter.set_param("osc1_uni_spread", 0.0)
@@ -742,6 +748,39 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         time.sleep(0.3)
         _write_capture_sr(file_name, active_sample_rate)
         captures.append({"name": name, "file_name": file_name, "sr": active_sample_rate})
+
+    def rec_steps(spec):
+        """Record, and play `spec.steps` against the start of the recording.
+
+        A note the engine played more than 20 ms from its step ends the run with
+        what was planned and what came (core/take_events.py), instead of a score.
+        """
+        from ..core.checks import Rig
+        file_name = f"{name_prefix}{spec.name}"
+        rig = Rig(adapter)
+        rig.test = spec.name
+        sounding: list[int] = []
+
+        def play(started):
+            for at, kind, key, *velocity in spec.steps:
+                rig.at(started, at)
+                if kind == "on":
+                    rig.note_on(key, *velocity)
+                    sounding.append(key)
+                elif kind == "off":
+                    rig.note_off(key)
+                    sounding.remove(key)
+                else:
+                    raise ValueError(f"{spec.name}: no step of the kind {kind!r}")
+
+        try:
+            rig.record(file_name, spec.dur, play)
+        finally:
+            for key in sounding:
+                adapter.note_off(key)
+        time.sleep(0.3)
+        _write_capture_sr(file_name, active_sample_rate)
+        captures.append({"name": spec.name, "file_name": file_name, "sr": active_sample_rate})
 
     def rec_retrigger(name, note=60, dur=1.5):
         """Record two fixed-phase note-ons in one file for retrigger comparison."""
@@ -873,7 +912,9 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
     def record_one(sp, rn):
         """Play and record one recording the way its group needs."""
         # Motion-Tests: sweep warp amount 0→1 during recording
-        if rn.startswith("osc_motion_"):
+        if sp.steps:
+            rec_steps(sp)
+        elif rn.startswith("osc_motion_"):
             param = "osc1_warp1_amount"
             rec_motion(sp.name, param, 0.0, 1.0, note=sp.note, dur=sp.dur)
         elif rn == "osc_quantize_sweep":
