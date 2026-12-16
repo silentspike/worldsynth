@@ -119,7 +119,11 @@ class Gate(unittest.TestCase):
             self.assertNotIn(axis, bank_gate.not_applicable(without, ranges))
         self.assertEqual(bank_gate.range_verdict({k: v for k, v in whole.items() if not k.startswith("mod_rate")}, ranges), (False, ["mod_rate was not measured"]))
         for side, where in (("correlation", "the whole sound"), ("correlation_low", "below 150 Hz")):
-            self.assertEqual(bank_gate.mono_verdict({k: v for k, v in whole.items() if k != side}), [f"{where}: {side} was not measured"])
+            for lacking in ({k: v for k, v in whole.items() if k != side}, whole | {side: float("nan")}):
+                self.assertEqual(bank_gate.mono_verdict(lacking), [f"{where}: {side} was not measured"])
+        low = self.ranges(fundamental={"n": 30, "lo": 0.7, "hi": 1.1})
+        self.assertEqual(bank_gate.range_verdict(whole, low), (False, ["fundamental was not measured"]))
+        self.assertEqual(bank_gate.range_verdict(whole | {"fundamental": None}, low), (False, ["no fundamental measured: silent on its low key"]))
         # In the whole gate: one preset of an older tool among the bank.
         old = self.preset("fm", "old", c={k: v for k, v in whole.items() if k not in ("decay", "correlation")})
         r = self.run_gate({"bass": ranges})

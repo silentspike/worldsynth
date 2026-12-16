@@ -121,7 +121,7 @@ def range_verdict(character: dict, ranges: dict | None) -> tuple[bool | None, li
         if axis == "mod_rate" and "mod_rate_hz" in character and not (character["mod_rate_hz"] or 0) > 0:
             continue  # it does not modulate
         if v is None:
-            if axis == "fundamental":
+            if axis == "fundamental" and axis in character:
                 outside.append("no fundamental measured: silent on its low key")
             elif axis != "movement_hold" or axis not in character:
                 outside.append(f"{axis} was not measured")
@@ -145,7 +145,8 @@ def mono_verdict(character: dict) -> list[str]:
     """What of the sound is gone when left and right are added, or was not measured (below 150 Hz null says that hardly
     anything sounds there)."""
     sides = (("correlation", "the whole sound"), ("correlation_low", "below 150 Hz"))
-    unknown = [f"{where}: {k} was not measured" for k, where in sides if k not in character or (k == "correlation" and character[k] is None)]
+    got = {k: character.get(k, math.nan) for k, _ in sides}
+    unknown = [f"{where}: {k} was not measured" for k, where in sides if (k == "correlation" if got[k] is None else math.isnan(got[k]))]
     return unknown + [f"{where}: left and right correlate by {character[k]:.2f}, a loss of {-10 * math.log10(max(1 + character[k], 1e-6) / 2):.1f} dB in mono"
             for k, where in sides if (character.get(k) or 0) < 0]
 
@@ -193,8 +194,11 @@ def with_fundamental(items: dict[str, dict], categories: dict[str, str], measure
     """How much of the parts of LOW_KEY is their fundamental, on that key."""
     for key in sorted(set(LOW_KEY.values())):
         low = [p for p in items if LOW_KEY.get(categories.get(p)) == key]
+        for p in low:
+            items[p].pop("fundamental", None)  # what was not played on the low key says nothing about it
         for it in measure([Path(p) for p in low], key) if low else []:
-            items[str(Path(it["path"]))]["fundamental"] = it.get("fundamental")
+            if "fundamental" in it:
+                items[str(Path(it["path"]))]["fundamental"] = it["fundamental"]
 
 
 def gate(tool: str, bank: Path, ranges: dict, compare=same_sound, check_fn=None, analyse_fn=analyse,
