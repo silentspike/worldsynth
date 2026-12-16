@@ -1781,3 +1781,38 @@ test "filter level: a thrown resonance or cutoff moves the level without a step 
     }
     try std.testing.expect(held);
 }
+
+test "filter: 64 voices through the ladder at full resonance stay at full scale, with the drive and without, as through the SVF" {
+    // The ladder has no limiter of its own: a voice has room for what its
+    // resonance makes, and the output stage holds the sum.
+    var left: [BLOCK_SIZE]f32 = undefined;
+    var right: [BLOCK_SIZE]f32 = undefined;
+    for ([_]f64{ 0.0, 1.0 }) |drive| for ([_]f64{ 60.0, 250.0, 1000.0, 4000.0, 16_000.0 }) |cutoff| {
+        var one: [2]f64 = undefined;
+        var all: [2]f64 = undefined;
+        for ([_]f64{ 0, 1 }, &one, &all) |kind, *alone, *together| {
+            for ([_]u7{ 1, 64 }, [_]*f64{ alone, together }) |voices, most| {
+                const eng = try test_support.setup_bench_engine(voices);
+                defer destroy_test_engine(eng);
+                const state = &eng.param_state;
+                state.set_param(.env_sustain, 1.0);
+                state.set_param(.filter_type, kind);
+                state.set_param(.filter_cutoff, cutoff);
+                state.set_param(.filter_resonance, 1.0);
+                state.set_param(.filter_drive, drive);
+                most.* = 0.0;
+                for (0..750) |_| {
+                    eng.process(&left, &right, BLOCK_SIZE);
+                    for (left, right) |l, r| {
+                        try std.testing.expect(std.math.isFinite(l) and std.math.isFinite(r));
+                        most.* = @max(most.*, @abs(l), @abs(r));
+                    }
+                }
+            }
+        }
+        std.debug.print("\n[ladder] drive {d}, cutoff {d:.0} Hz, full resonance: one voice at most {d:.3} (SVF {d:.3}), 64 voices {d:.3} (SVF {d:.3})\n", .{ drive, cutoff, one[1], one[0], all[1], all[0] });
+        // One voice is far from the stage, 64 at full scale.
+        try std.testing.expect(one[1] < 0.5);
+        try std.testing.expect(all[1] <= 1.0);
+    };
+}

@@ -102,9 +102,12 @@ pub inline fn process_sample(input: f32, state: *[4]f64, coeffs: LadderCoeffs) f
     // Bass compensation ramps down at extreme reso to prevent clipping at reso=1.0+high cutoff.
     const extreme_reso_atten = if (reso_factor > 0.8) 1.0 - (reso_factor - 0.8) * 2.5 else 1.0;
     const comp = 1.0 + reso_factor * (0.25 + 0.40 * cutoff_factor) * @max(0.3, extreme_reso_atten);
-    const output = x * comp;
-    // Soft clip at ±0.95 to prevent hard digital clipping at extreme settings
-    return @floatCast(if (@abs(output) > 0.95) std.math.copysign(0.95 + (@abs(output) - 0.95) * 0.1, output) else output);
+    // Nothing limits what leaves. The feedback is a tanh, never more than 1.12,
+    // so the output is bounded by the input alone (the test below), and a voice
+    // has room for it. A corner stood here, a slope of 0.1 from 0.95 on: one
+    // sine at full level went into it and left with partials at -43 dB that
+    // fell so slowly that the 57th folded back at -103 dBFS.
+    return @floatCast(x * comp);
 }
 
 /// Process with tanh saturation per stage (heavier analog character, for benchmarking).
@@ -434,7 +437,7 @@ fn exact_stages(v0: f64, state: *[4]f64, coeffs: LadderCoeffs) f64 {
 
 test "ladder: one step of Newton's method and the tanh taken again lie within 1e-3 of the exact loop at any cutoff, resonance and level (#538 B14)" {
     // From the same states each sample (those of the exact solution), the
-    // output of process_sample before its bass compensation and clip against
+    // output of process_sample before its bass compensation against
     // the exact one. A variant that linearized the feedback where the step
     // solved for it lay up to 5.3e-3 off, and putting the step's three
     // divisions into one was no faster on the appliance (4410 -> 4460 ns a
@@ -457,8 +460,6 @@ test "ladder: one step of Newton's method and the tanh taken again lie within 1e
                     var copy = state;
                     const out = process_sample(v0, &copy, coeffs);
                     const exact = exact_stages(v0, &state, coeffs);
-                    // Below the clip the output is the stages' times comp.
-                    if (@abs(exact * comp) > 0.9) continue;
                     const e = @abs(@as(f64, out) / comp - exact) / @max(1e-3, @abs(exact));
                     if (e > worst) {
                         worst = e;
@@ -470,4 +471,108 @@ test "ladder: one step of Newton's method and the tanh taken again lie within 1e
     }
     std.debug.print("\n[#538 B14] ladder: largest error against the exact loop {e} (at {d} Hz, resonance {d}, level {d})\n", .{ worst, at[0], at[1], at[2] });
     try std.testing.expect(worst < 1e-3);
+}
+
+/// What the stages can make of an input of at most 1, by the sum of their
+/// impulse response's magnitudes: 1 up to a quarter of the rate, and more
+/// above, where each of them swings over.
+fn stages_peak(coeffs: LadderCoeffs) f64 {
+    var open = coeffs;
+    open.k = 0.0;
+    var state = [_]f64{0} ** 4;
+    var sum: f64 = 0.0;
+    for (0..40_000) |n| sum += @abs(@as(f64, process_sample_linear(if (n == 0) 1.0 else 0.0, &state, open)));
+    return sum;
+}
+
+test "ladder: what leaves is bounded by the feedback's tanh, at any cutoff, resonance and rate" {
+    var prng = std.Random.DefaultPrng.init(7);
+    const rng = prng.random();
+    // The Padé tanh at its clamp.
+    const FB_MOST = fast_tanh(FB_RANGE);
+    for ([_]f32{ 0.5, 0.9, 1.0 }) |reso| {
+        for ([_]f64{ 1.0, 4.0 }) |level| {
+            var loudest: f64 = 0.0;
+            var alone: f64 = 0.0;
+            var nearest: f64 = 0.0;
+            var at: [2]f32 = .{ 0, 0 };
+            for ([_]f32{ 44_100.0, 48_000.0, 96_000.0, 192_000.0 }) |sr| {
+                var fc: f32 = 30.0;
+                while (fc < 20_000.0) : (fc *= 1.6) {
+                    const coeffs = make_coeffs(fc, reso, sr);
+                    // The bass is lifted the most at a reso_factor of 0.8: 1 + 0.8 * 0.65.
+                    const bound = 1.52 * stages_peak(coeffs) * (level + FB_MOST);
+                    var state = [_]f64{0} ** 4;
+                    // A square on the cutoff, where the resonance takes it up the most, then noise
+                    // that is all edges, then nothing: what it sings by itself.
+                    const part: usize = @intFromFloat(0.25 * sr);
+                    var phase: f64 = 0.0;
+                    for (0..3 * part) |n| {
+                        phase += fc / sr;
+                        phase -= @floor(phase);
+                        const x: f64 = switch (n / part) {
+                            0 => if (phase < 0.5) level else -level,
+                            1 => if (rng.boolean()) level else -level,
+                            else => 0.0,
+                        };
+                        const y = @abs(@as(f64, process_sample(@floatCast(x), &state, coeffs)));
+                        try std.testing.expect(y <= bound);
+                        if (y > loudest) {
+                            loudest = y;
+                            at = .{ fc, sr };
+                        }
+                        nearest = @max(nearest, y / bound);
+                        if (n >= 2 * part + part / 2) alone = @max(alone, y);
+                    }
+                }
+            }
+            const corner = if (loudest > 0.95) 0.95 + (loudest - 0.95) * 0.1 else loudest;
+            std.debug.print("\n[ladder] resonance {d}, input {d}: at most {d:.3} ({d:.0} Hz at {d:.0}; {d:.3} with the corner that was), {d:.2} of its bound; by itself {d:.3}\n", .{ reso, level, loudest, at[0], at[1], corner, nearest, alone });
+        }
+    }
+}
+
+/// The strongest line of `x` that is no multiple of `bin` (a whole number of
+/// cycles in it), against the one at `bin`, in dB; and the third harmonic.
+fn beside_db(x: []const f64, bin: usize) [2]f64 {
+    const turn = 2.0 * std.math.pi / @as(f64, @floatFromInt(x.len));
+    const line = struct {
+        fn of(v: []const f64, k: usize, step: f64) f64 {
+            var re: f64 = 0.0;
+            var im: f64 = 0.0;
+            for (v, 0..) |s, n| {
+                const w = step * @as(f64, @floatFromInt((k * n) % v.len));
+                re += s * @cos(w);
+                im += s * @sin(w);
+            }
+            return @sqrt(re * re + im * im);
+        }
+    }.of;
+    const tone = line(x, bin, turn);
+    var worst: f64 = 0.0;
+    for (1..x.len / 2) |k| {
+        if (k % bin != 0) worst = @max(worst, line(x, k, turn));
+    }
+    return .{ 20.0 * @log10(@max(worst, 1.0e-15) / tone), 20.0 * @log10(@max(line(x, 3 * bin, turn), 1.0e-15) / tone) };
+}
+
+test "ladder: a sine at full level leaves without a line that was not in it" {
+    // 19 cycles in 2048 samples, 445 Hz: no partial folds onto another.
+    const LEN = 2048;
+    const CYCLES = 19;
+    for ([_]f32{ 0.0, 0.5, 1.0 }) |reso| {
+        for ([_]f64{ 1.0, 3.0 }) |level| {
+            const coeffs = make_coeffs(20_000.0, reso, 48_000.0);
+            var state = [_]f64{0} ** 4;
+            var out: [LEN]f64 = undefined;
+            for (0..8 * LEN) |n| {
+                const x = level * @sin(2.0 * std.math.pi * @as(f64, @floatFromInt((n * CYCLES) % LEN)) / LEN);
+                out[n % LEN] = process_sample(@floatCast(x), &state, coeffs);
+            }
+            const found = beside_db(&out, CYCLES);
+            std.debug.print("\n[ladder] a sine of {d} at resonance {d}: folded {d:.1} dB, third harmonic {d:.1} dB\n", .{ level, reso, found[0], found[1] });
+            // Without resonance the filter is linear: nothing but the rounding of f32.
+            if (reso == 0.0) try std.testing.expect(found[0] < -130.0 and found[1] < -130.0);
+        }
+    }
 }
