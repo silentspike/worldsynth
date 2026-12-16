@@ -197,6 +197,7 @@ class TransportAdapter:
         self._param_map_built = False
         self._event_log: list[tuple] = []
         self._internal_mode = False
+        self.window_only = False  # the rerun of a suite through the window: its direct recordings are made already
         self.ui_sync_retries = 0  # batches resent after a missing acknowledgement
         self._ui_layer: int | None = None  # the layer the UI shows (WP-499); None: not known
 

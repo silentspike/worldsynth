@@ -4,6 +4,7 @@
   import { paramStore } from '$lib/stores/params.svelte';
   import { follow } from '$lib/stores/follow.svelte';
   import { barAt, stroke, swinging, type BarAt } from '$lib/utils/bars';
+  import { view } from '$lib/stores/view.svelte';
 
   // The user's own wavetable. Its key frames are engine parameters: each a
   // sine series of WT_USER_HARMONICS partials, from WT_USER_BASE on. The
@@ -36,7 +37,9 @@
   follow(readKeys, (v) => (keys = v));
   follow(readKeyCount, (v) => (keyCount = v));
   follow(readUseUser, (v) => (useUser = v));
-  let currentKey = $state(0);
+  $effect(() => {
+    if (view.wavetableKey >= keyCount) view.wavetableKey = keyCount - 1;
+  });
   // A wave while it is being drawn; null when the key frame itself is shown.
   let sketch = $state<Float32Array | null>(null);
   let lastDrawn = -1;
@@ -59,8 +62,8 @@
     return data;
   }
 
-  let waveformData = $derived(sketch ?? waveOf(keys[currentKey]));
-  let harmonics = $derived(keys[currentKey].map((v) => Math.abs(v)));
+  let waveformData = $derived(sketch ?? waveOf(keys[view.wavetableKey]));
+  let harmonics = $derived(keys[view.wavetableKey].map((v) => Math.abs(v)));
 
   function setPartial(key: number, n: number, value: number): void {
     keys[key][n] = value;
@@ -68,7 +71,7 @@
   }
 
   function useKey(key: number): void {
-    currentKey = key;
+    view.wavetableKey = key;
     // A key frame beyond the ones in use comes into use, with those before it.
     if (key >= keyCount) {
       keyCount = key + 1;
@@ -79,7 +82,7 @@
   function dropKey(): void {
     if (keyCount <= 1) return;
     keyCount -= 1;
-    if (currentKey >= keyCount) currentKey = keyCount - 1;
+    if (view.wavetableKey >= keyCount) view.wavetableKey = keyCount - 1;
     paramStore.send(P.wt_user_keys, keyCount);
   }
 
@@ -107,7 +110,7 @@
       sizes.push((Math.hypot(sine, cosine) * 2) / SAMPLES * (sine < 0 ? -1 : 1));
     }
     const largest = Math.max(1, ...sizes.map((v) => Math.abs(v)));
-    sizes.forEach((v, n) => setPartial(currentKey, n, Math.abs(v / largest) < 1e-4 ? 0 : v / largest));
+    sizes.forEach((v, n) => setPartial(view.wavetableKey, n, Math.abs(v / largest) < 1e-4 ? 0 : v / largest));
   }
 
   function onCanvasPointerDown(e: PointerEvent): void {
@@ -150,11 +153,11 @@
 
   /** Which partials swing the other way round: as they did when the stroke began, or one through the foot would turn them. */
   let turned: boolean[] = [];
-  const readTurned = () => keys[currentKey].map((partial) => partial < 0);
+  const readTurned = () => keys[view.wavetableKey].map((partial) => partial < 0);
 
   /** A bar is the size of its partial; which way round the partial swings stays as it is. */
   function setSize(n: number, size: number): void {
-    setPartial(currentKey, n, swinging(size, turned[n]));
+    setPartial(view.wavetableKey, n, swinging(size, turned[n]));
   }
 
   /** The bars are drawn like a curve: each takes the height of the pointer that passes over it. */
@@ -183,7 +186,7 @@
   function onBarKey(n: number, e: KeyboardEvent): void {
     const now = harmonics[n];
     turned = readTurned();
-    if (e.key === 'Home') setPartial(currentKey, n, fallback(currentKey, n));
+    if (e.key === 'Home') setPartial(view.wavetableKey, n, fallback(view.wavetableKey, n));
     else if (e.key === 'ArrowUp' || e.key === 'ArrowRight') setSize(n, Math.min(1, now + 0.05));
     else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') setSize(n, Math.max(0, now - 0.05));
     else return;
@@ -278,9 +281,9 @@
       {#each keys as _, key}
         <button
           class="wt-btn"
-          class:active={currentKey === key}
+          class:active={view.wavetableKey === key}
           class:unused={key >= keyCount}
-          aria-pressed={currentKey === key}
+          aria-pressed={view.wavetableKey === key}
           aria-label="Key frame {key + 1}{key >= keyCount ? ' (not in use)' : ''}"
           data-testid="btn-wavetable-key-{key + 1}"
           data-param-id={key >= keyCount ? P.wt_user_keys : undefined} data-value={key + 1}
@@ -315,7 +318,7 @@
         height={180 * DPR}
         aria-label="Wavetable Waveform Editor Canvas"
         data-testid="canvas-wavetable"
-        data-param-id={keys[currentKey].map((_, n) => paramOf(currentKey, n)).join(' ')} data-shown={keys[currentKey].join(' ')}
+        data-param-id={keys[view.wavetableKey].map((_, n) => paramOf(view.wavetableKey, n)).join(' ')} data-shown={keys[view.wavetableKey].join(' ')}
         onpointerdown={onCanvasPointerDown}
         onpointermove={onCanvasPointerMove}
         onpointerup={onCanvasPointerUp}
@@ -330,7 +333,7 @@
       <div
         class="harmonics-grid"
         role="group"
-        aria-label="Sizes of the harmonics of key frame {currentKey + 1}"
+        aria-label="Sizes of the harmonics of key frame {view.wavetableKey + 1}"
         data-testid="area-wavetable-harmonics"
         onpointerdown={onBarsPointerDown}
         onpointermove={onBarsPointerMove}
@@ -349,7 +352,7 @@
               aria-valuemax="100"
               title="Harmonic {i + 1}: draw across the bars, or the arrow keys; Home for its default"
               data-testid="handle-wavetable-harmonic-{i}"
-              data-param-id={paramOf(currentKey, i)} data-shown={h}
+              data-param-id={paramOf(view.wavetableKey, i)} data-shown={h}
               onkeydown={(e) => onBarKey(i, e)}
             >
               <div class="harmonic-bar" style:height="{h * 100}%"></div>

@@ -122,6 +122,27 @@ def copy_from_appliance(remote: str, local: Path, attempts: int = 3) -> None:
     raise CaptureError(f"{Path(remote).name}: copying from the appliance failed {attempts} times: {last}")
 
 
+def for_the_engine(local: Path) -> str:
+    """The path under which the engine measured reads `local`: the file itself where the engine runs on this machine, else
+    a copy put on the appliance. Raises CaptureError with what scp said when it did not arrive."""
+    if site.engine_is_here():
+        return str(local)
+    import subprocess
+    remote = f"/tmp/{local.parent.name}-{local.name}"
+    r = subprocess.run(["scp", "-q", *SSH_OPTIONS, str(local), f"{APPLIANCE_HOST}:{remote}"],
+                       timeout=30, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise CaptureError(f"{local.name}: copying to the appliance failed: {(r.stderr or '').strip()[-200:] or f'exit {r.returncode}'}")
+    return remote
+
+
+def remove_for_the_engine(path: str) -> None:
+    """Takes a copy of for_the_engine off the appliance; a file of this machine is its owner's."""
+    if not site.engine_is_here():
+        import subprocess
+        subprocess.run([*SSH_BASE_CMD, "rm", "-f", "--", path], timeout=30, capture_output=True)
+
+
 def _copy_from_appliance(run_id: str, local_raw_path: Path) -> None:
     """Copy `{run_id}.raw` from the appliance; raises CaptureError if it does
     not arrive whole. A failed copy was passed over before, and a suite went

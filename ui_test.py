@@ -395,8 +395,8 @@ class UITestClient:
 
     def init(self) -> dict:
         """Click INIT and wait until the window has taken the engine's whole state over. It builds its sections anew
-        then, with their first tabs open: on a machine that stood still that came after the answer to the click, and
-        shut the tab that was opened next. TimeoutError when it does not come; INIT may be clicked twice."""
+        then: on a machine that stood still that came after the answer to the click, and a control that was touched
+        next was replaced under the hand. The open tabs stay. TimeoutError when it does not come; INIT may be clicked twice."""
         before = self.get_state().get("full_sync_epoch", 0)
         answer = self.click(testid="btn-header-init", instant=True)
         last, deadline = before, time.monotonic() + TIMEOUT
