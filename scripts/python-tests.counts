@@ -32,6 +32,7 @@
   39 audio_ears/tests/test_machine.py
    2 audio_ears/tests/test_measure_aliasing.py
    3 audio_ears/tests/test_measure_thd.py
+  70 audio_ears/tests/test_missing_reference.py
   38 audio_ears/tests/test_mix_parts.py
    4 audio_ears/tests/test_mod_shapes_suite.py
    8 audio_ears/tests/test_noise_and_tier_checks.py

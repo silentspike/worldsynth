@@ -95,6 +95,7 @@ class Rig:
         self._planned = None
         self._waited_for: float | None = None
         self._started = 0.0
+        self._late: list[str] = []
 
     def set(self, name_or_id, value) -> None:
         self.adapter.set_param(name_or_id, value)
@@ -112,6 +113,22 @@ class Rig:
     def note_off(self, note: int) -> None:
         self._plan("note_off", note)
         self.adapter.note_off(note)
+
+    def midi(self, *messages) -> None:
+        """MIDI messages (bytes, or lists of them) to the engine. Their notes are planned like those of `note_on`;
+        what went out more than 20 ms behind its place in the take makes the take invalid, for a bend or a
+        pressure has no event of its own to be found by."""
+        from . import midi_wire
+        from .take_events import TOLERANCE_S
+        flat = [one for message in messages for one in (message if isinstance(message, list) else [message])]
+        for status, *data in flat:
+            if status & 0xF0 in (0x80, 0x90):
+                self._plan("note_on" if status & 0xF0 == 0x90 and data[1] else "note_off", data[0])
+        midi_wire.shared().send(*flat)
+        if self._planned is not None and self._waited_for is not None:
+            late = time.time() - self._started - self._waited_for
+            if late > TOLERANCE_S:
+                self._late.append(f"MIDI planned at {self._waited_for:.3f} s went out {1000.0 * late:.1f} ms late")
 
     def _plan(self, kind: str, note: int) -> None:
         """A note played while a take records: where the check means it, the offset it waited for with
@@ -136,7 +153,7 @@ class Rig:
 
         thread = threading.Thread(target=run)
         started = time.time()
-        self._planned, self._waited_for, self._started = [], None, started
+        self._planned, self._waited_for, self._started, self._late = [], None, started, []
         thread.start()
         try:
             if during is not None:
@@ -151,6 +168,8 @@ class Rig:
         # Where the notes landed in the take, from the engine (take_events.py): one more than
         # 20 ms from its plan stops the run here, with the test, the take, plan and place.
         from . import capture, take_events
+        if self._late:
+            raise take_events.TakeTimingError(f"{self.test or '?'}, take {name}: " + "; ".join(self._late))
         events = take_events.fetch(capture.get_run_id(name), capture.WAV_DIR, name)
         print(f"    {take_events.check_take(self.test or '?', name, planned, events)}", flush=True)
 

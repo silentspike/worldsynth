@@ -4,6 +4,7 @@ import math
 import numpy as np
 import pytest
 
+from audio_ears.analyzers import expression
 from audio_ears.suites.osc_analyzers import analyze_osc_recording
 from audio_ears.suites.osc_test_registry import LEGATO_KEYS, MPE_AT, MPE_DETUNE_CT, MPE_HZ, RECORDINGS, _mpe_wanted
 from audio_ears.suites.oscillators import _build_context
@@ -48,6 +49,14 @@ def judged(name, x, plain):
     return analyze_osc_recording(name, x, SR, RECORDINGS[name].group, **ctx)
 
 
+# What is said of a note that is not within 30 ct of where it should be: not there, or not bent (or bent unasked).
+MISSED = "the {} note is not in the take"
+
+
+def bent(name):
+    return any(cents for cents, _db in RECORDINGS[name].wanted["played"])
+
+
 def test_what_is_asked_follows_from_what_is_sent():
     assert _mpe_wanted({}) == (0.0, 0.0)
     assert _mpe_wanted({"pressure": 127})[1] == pytest.approx(20 * math.log10(2.0))
@@ -60,20 +69,20 @@ def test_what_is_asked_follows_from_what_is_sent():
 @pytest.mark.parametrize("name", PLAYED)
 def test_the_expression_as_it_was_sent_passes(name, plain):
     result = judged(name, take(RECORDINGS[name].wanted["played"]), plain)
-    assert result["score"] >= 9.0 and len(result["readings"]) == 12, result["detail"]
+    assert result["score"] >= 9.0 and len(result["readings"]) == 13, result["detail"]
 
 
 @pytest.mark.parametrize("name", PLAYED)
 def test_an_engine_that_hears_no_expression_fails(name, plain):
     result = judged(name, plain, plain)
-    assert result["score"] < 5.0 and "the note played" in result["detail"], result["detail"]
+    assert result["score"] < 5.0 and (MISSED.format("lower") if bent(name) else "the note played") in result["detail"], result["detail"]
 
 
 @pytest.mark.parametrize("name", ["osc_mpe_pressure", "osc_mpe_bend"])
 def test_expression_that_reaches_the_other_note_fails(name, plain):
     plays = RECORDINGS[name].wanted["played"]
     result = judged(name, take(plays, plays), plain)
-    assert result["score"] < 5.0 and "the other note" in result["detail"], result["detail"]
+    assert result["score"] < 5.0 and (MISSED.format("upper") if bent(name) else "the other note") in result["detail"], result["detail"]
 
 
 def test_without_the_scale_it_fails(plain):
@@ -85,6 +94,46 @@ def test_without_the_scale_it_fails(plain):
 
 def test_silence_is_no_take(plain):
     assert judged("osc_mpe_bend", np.zeros(len(plain)), plain)["score"] == 0.0
+
+
+@pytest.mark.parametrize("name", ["osc_mpe_plain", "osc_mpe_bend"])
+@pytest.mark.parametrize("gone", [0, 1])
+def test_a_note_that_sounds_in_no_take_is_missed(name, gone):
+    t = np.arange(int(RECORDINGS[name].dur * SR)) / SR
+    noise = 1e-4 * np.random.default_rng(3).standard_normal((2, len(t)))
+    hz = MPE_HZ[1 - gone]
+    result = judged(name, note(t, hz, RECORDINGS[name].wanted["played"] if gone else REST) + noise[0], note(t, hz, REST) + noise[1])
+    assert result["score"] == 0.0 and f"the {('lower', 'upper')[gone]} note is not in the take" in result["detail"], result["detail"]
+
+
+@pytest.mark.parametrize("softer", [0, 1])
+@pytest.mark.parametrize("both", [True, False])
+def test_a_note_20_db_too_soft_is_there_and_fails(plain, softer, both):
+    # Too soft in both takes it is as loud as without expression; in this one alone it is not.
+    t = np.arange(int(RECORDINGS["osc_mpe_bend"].dur * SR)) / SR
+    plays = [RECORDINGS["osc_mpe_bend"].wanted["played"], REST]
+    gains = [0.1 if n == softer else 1.0 for n in (0, 1)]
+    x = sum(g * note(t, hz, p) for g, hz, p in zip(gains, MPE_HZ, plays))
+    against = sum(g * note(t, hz, REST) for g, hz in zip(gains, MPE_HZ)) if both else plain
+    result = judged("osc_mpe_bend", x, against)
+    # Told of the upper against the lower: with the lower too soft it is the upper that is louder.
+    off = "off by +20" if both and softer == 0 else "off by -20"
+    assert result["score"] < 9.0 and off in result["detail"] and "not in the take" not in result["detail"], result["detail"]
+    assert ("the upper note against the lower" in result["detail"]) == both, result["detail"]
+
+
+def test_what_is_called_gone_lies_far_under_the_softest_note_a_take_asks_for():
+    t = np.arange(int(0.8 * SR)) / SR + MPE_AT[0] + 0.1
+    lowest = min(db for name in PLAYED for _cents, db in RECORDINGS[name].wanted["played"])
+    highest = max(db for name in PLAYED for _cents, db in RECORDINGS[name].wanted["played"])
+    assert (lowest, highest) == (pytest.approx(-6.02, abs=0.05), pytest.approx(6.02, abs=0.05))
+    for db, share in ((0.0, -5.0), (lowest, -9.0), (highest, -2.5)):
+        x = 10.0 ** (db / 20.0) * note(t, MPE_HZ[0], REST) + note(t, MPE_HZ[1], REST)
+        level = expression.read_stretch(x, SR, MPE_HZ, MPE_DETUNE_CT)["level"]
+        shares = [20.0 * math.log10(one / math.sqrt(2.0 * np.mean(x ** 2))) for one in level]
+        assert shares[0] == pytest.approx(share, abs=1.0), shares
+        # The softer of the two, over the line under which a note is called gone.
+        assert min(shares) - expression.THERE_DB > 18.0, shares
 
 
 # ── legato ──

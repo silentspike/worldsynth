@@ -29,6 +29,12 @@ CHANGES_S = (1.0, 2.0)
 PARTIALS = (3, 1)        # how many partials of the lower and of the upper note are fitted
 SPANS_CT = (8.0, 2.0, 0.5)  # the search for the pitch narrows: +-8 ct, then around what it found
 POINTS = 9
+# Whether a note is there at all, not how loud: its fundamentals against a sine of the whole stretch's level. Two notes
+# struck alike read -5 dB each (the rest is their other partials). The takes put 6 dB between the two at most (slide at
+# its bottom, pressed full), so the softer one reads -9: 21 dB over this, and one that is not there reads -90 in the
+# noise of a converter. What lies between is there and too soft, which the levels say: `apart_db`, and those against
+# the take without expression.
+THERE_DB = -30.0
 FOUND_WITHIN_CT = 30.0   # further off, the note is not where it should be, and is searched no further
 
 
@@ -110,8 +116,16 @@ def read(x: np.ndarray, plain: np.ndarray, sr: int, hz: tuple[float, float], det
             pieces.append(piece)
         bent = (hz[0] * 2.0 ** (cents / 1200.0), hz[1])
         played, rest = read_stretch(pieces[0], sr, bent, detune_ct), read_stretch(pieces[1], sr, hz, detune_ct)
+        for at, signal, found in (("", pieces[0], played), (" without expression", pieces[1], rest)):
+            whole = np.sqrt(2.0 * np.mean(np.square(signal)))
+            for note, level in zip(("lower", "upper"), found["level"]):
+                if level <= 10.0 ** (THERE_DB / 20.0) * whole:
+                    return {"ok": False, "why": f"the {note} note is not in the take{at} from {lo:g} to {hi:g} s, "
+                                                 f"looked for within {FOUND_WITHIN_CT:g} ct of where it should be"}
         against = [20.0 * np.log10(max(a, 1e-12) / max(b, 1e-12)) for a, b in zip(played["level"], rest["level"])]
-        rows.append({"cents": played["cents"], "db": (float(against[0] - db), float(against[1]))})
+        rows.append({"cents": played["cents"], "db": (float(against[0] - db), float(against[1])),
+                     # The two are struck alike: what both takes have too soft is 0 dB off in either.
+                     "apart_db": float(20.0 * np.log10(rest["level"][1] / rest["level"][0]))})
     return {"ok": True, "stretches": rows}
 
 

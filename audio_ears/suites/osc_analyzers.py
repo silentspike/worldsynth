@@ -2043,16 +2043,20 @@ class OscMPEAnalyzer(BaseAnalyzer):
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
         from ..analyzers import expression
+        from ..analyzers.chord_notes import KEPT_WITHIN_DB, LEVEL_TOP_DB
         from ..core.reading import near
         plain = ctx.get("ref_signal")
         if plain is None:
-            # The measure itself: there is nothing to hold it against, but both notes have to be there.
+            # The measure itself (any other take without it does not come here): both notes have to be there.
             found = expression.read(signal, signal, sr, ctx["hz"], ctx["detune_ct"], ctx["played"])
         else:
             found = expression.read(signal, plain, sr, ctx["hz"], ctx["detune_ct"], ctx["played"])
         if not found["ok"]:
             return {"readings": [], "reading_score": 0.0, "detail": found["why"]}
-        readings = []
+        apart = max((row["apart_db"] for row in found["stretches"]), key=abs)
+        # As for the notes of a chord of one velocity: without it, a note too soft in both takes would be as it should.
+        readings = [near("without expression: the upper note against the lower", apart, 0.0, nine=KEPT_WITHIN_DB, ten=LEVEL_TOP_DB,
+                         unit="dB", where="src/engine/voice_manager.zig (two notes struck alike)")]
         for when, row, (cents, db) in zip(self.WHEN, found["stretches"], ctx["played"]):
             for note, limits, asked in ((0, self.OWN, (cents, db)), (1, self.OTHER, (0.0, 0.0))):
                 for unit, off, target in (("ct", row["cents"][note], asked[0]), ("dB", row["db"][note], asked[1])):
@@ -2350,12 +2354,23 @@ def get_osc_analyzer_for_group(group_name: str) -> BaseAnalyzer | None:
     return OSC_ATOMIC_ANALYZERS.get(group_name)
 
 
+# The level from which on the suites take a capture of the engine for silent (path_scoring.UR22_SILENT_ENGINE_DB).
+SILENT_REFERENCE_DB = -80.0
+
+
 def analyze_osc_recording(rec_name: str, signal: np.ndarray, sr: int,
                           group: str, **ctx) -> dict:
     """Analyze an OSC recording using the appropriate analyzer for its group.
 
-    Returns metrics dict with 'score' and 'detail' keys.
+    Returns metrics dict with 'score' and 'detail' keys. `reference`: the take this one is compared with; without
+    it nothing was measured, on no path. (Several analyzers took a take without one for the reference itself, 0 dB
+    from itself.)
     """
+    against = ctx.pop("reference", None)
+    if against is not None:
+        ref = ctx.get("ref_signal")
+        if ref is None or _rms_db(ref) <= SILENT_REFERENCE_DB:
+            return {"score": 0.0, "detail": f"not measured: {against}, the take to compare with, is {'missing' if ref is None else 'silent'}"}
     analyzer = get_osc_analyzer_for_group(group)
     if analyzer is None:
         rms = _rms_db(signal)

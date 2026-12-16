@@ -13,7 +13,7 @@ import numpy as np
 from pathlib import Path
 from datetime import datetime
 from ..core.capture import record_and_load, load_capture, SAMPLE_RATE, WAV_DIR
-from ..core import engine_status, midi_wire, wav_import
+from ..core import engine_status, wav_import
 from ..core.transport import TransportAdapter
 from . import wt_morph
 from .osc_test_registry import WT_SHAPE_REFERENCES
@@ -232,8 +232,11 @@ def get_result_recording_map() -> dict[str, list[str]]:
 
 def expand_test_filter(test_filter: set[str]) -> set[str]:
     """Expand group IDs like 'O1-Pitch' to individual recording names."""
+    from .osc_test_registry import RECORDINGS
     from .test_names import recordings_of
-    return recordings_of("oscillators", test_filter)
+    found = recordings_of("oscillators", test_filter)
+    # What a take is compared with is recorded with it: without it the take is not measured.
+    return found | {other for name in found if (other := _reference_of(name, RECORDINGS[name].group)) is not None}
 
 
 # ══════════════════════════════════════════════════════════════
@@ -543,6 +546,9 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         ctx["expected_freq"] = _note_to_freq(spec.note)
         ctx["motion_kind"] = "warp"
 
+    reference = _reference_of(rec_name, group)
+    if reference is not None and group != "O27-SampleRateSens":  # (its analyzer says itself what is missing, and at which rate)
+        ctx["reference"] = reference
     return ctx
 
 
@@ -595,7 +601,9 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
             series = wav_import.read_as_the_ui_does(path)
         for n in range(wt_morph.USER_HARMONICS):
             adapter.set_param(wt_morph.USER_BASE + n, series[n] if n < len(series) else 0.0)
-        time.sleep(0.5)  # the table is built off the audio thread
+        # On the way through the window a value only waits until here; the table is built off the audio thread.
+        adapter.flush_ui()
+        time.sleep(0.5)
 
     def osc_setup(spec):
         """Full-state reset: filter OPEN + OSC params from spec."""
@@ -798,7 +806,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
             for at, kind, key, *velocity in spec.steps:
                 rig.at(started, at)
                 if kind == "midi":
-                    midi_wire.shared().send(key, *velocity)
+                    rig.midi(key, *velocity)
                 elif kind == "course":
                     begin, end, seconds = velocity
                     points = max(2, round(seconds / 0.01) + 1)
@@ -1261,6 +1269,9 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
                     ctx["ref_sr"] = own_sr
                 ctx["loop_response"] = _loop_response(seg_sr, calibration, gain_l, gain_r, responses)
             if ur22_reference is not None:
+                # The take over the loop or none: what _build_context put there is the engine's own.
+                ctx.pop("ref_signal", None)
+                ctx.pop("ref_sr", None)
                 ref_seg = load_ur22_segment(ur22_reference, SAMPLE_RATE, calibration)
                 if ref_seg is not None:
                     ref_l, ref_r, _ = ref_seg

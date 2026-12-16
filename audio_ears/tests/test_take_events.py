@@ -4,10 +4,11 @@ The events file is the engine's (feat/wp-538-lag-frames): its example from the e
 as it is, and once with its note_on acknowledged 50 ms late.
 """
 import json
+import time
 
 import pytest
 
-from audio_ears.core import capture, checks, take_events
+from audio_ears.core import capture, checks, midi_wire, take_events
 from audio_ears.core.take_events import Planned, TakeTimingError, check_take
 
 SR = 48000
@@ -104,3 +105,38 @@ def test_a_take_without_a_run_id_asks_nobody(tmp_path, monkeypatch):
     import subprocess
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no copy without a run id"))
     assert take_events.fetch("", tmp_path, "stand_in") is None
+
+
+def test_midi_notes_are_planned_and_a_message_that_goes_out_late_makes_the_take_invalid(monkeypatch):
+    sent, slow = [], [0.0]
+
+    class Wire:
+        def send(self, *messages):
+            time.sleep(slow[0])
+            sent.extend(messages)
+
+    monkeypatch.setattr(midi_wire, "shared", lambda: Wire())
+    monkeypatch.setattr(capture, "record_raw", lambda send, name, seconds: f"/nowhere/{name}")
+    monkeypatch.setattr(capture, "get_run_id", lambda name: "run_x")
+    monkeypatch.setattr(take_events, "fetch", lambda run_id, local_dir, name: None)
+    planned = []
+    monkeypatch.setattr(take_events, "check_take", lambda test, take, plan, events: planned.extend(plan) or "")
+    rig = checks.Rig(FakeAdapter())
+    rig.test = "O24"
+    monkeypatch.setattr(rig, "settle", lambda seconds=0.05: None)
+
+    def play(started):
+        rig.at(started, 0.05)
+        rig.midi([midi_wire.note_on(2, 60, 100), midi_wire.note_on(3, 88, 100)], midi_wire.pitch_bend(2, 9000))
+        rig.midi(midi_wire.note_off(2, 60), midi_wire.note_on(3, 88, 0))
+
+    rig.record("take", 0.1, play)
+    assert planned == [Planned("note_on", 60, 0.05), Planned("note_on", 88, 0.05), Planned("note_off", 60, 0.05), Planned("note_off", 88, 0.05)]
+    assert len(sent) == 5
+
+    slow[0] = 0.05
+    with pytest.raises(TakeTimingError, match=r"O24, take take: MIDI planned at 0.050 s went out \d+.\d ms late"):
+        rig.record("take", 0.1, play)
+    # The next take starts clean.
+    slow[0] = 0.0
+    rig.record("take", 0.1, play)
