@@ -93,6 +93,8 @@ class UiShowsEngineState(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.client = UITestClient()
+        for tab in ("tab-env-amp", "tab-filter-1", "tab-lfo-lfo"):  # a reset leaves open what is open
+            cls.client.click(testid=tab)
         engine_send([{"cmd": "reset"}])
         time.sleep(2.0)
         params = [{"cmd": "set_param", "id": pid, "val": val} for _, pairs, _, _ in CASES for pid, val in pairs]
