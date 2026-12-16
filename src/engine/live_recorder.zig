@@ -27,9 +27,11 @@ pub const LiveRecorder = struct {
         var round = false;
         for (left, right) |l, r| {
             const mono = 0.5 * (l + r);
-            // Not a number is neither: nothing of it goes in.
-            if (!(@abs(mono) > SILENT)) {
-                if (self.count < pause) self.waiting[self.count] = if (std.math.isNan(mono)) 0.0 else mono;
+            // Infinite or no number: silence. In the ring it would be played
+            // for seconds.
+            const finite = std.math.isFinite(mono);
+            if (!finite or @abs(mono) <= SILENT) {
+                if (self.count < pause) self.waiting[self.count] = if (finite) mono else 0.0;
                 self.count +|= 1;
                 continue;
             }
@@ -82,14 +84,20 @@ test "live recorder: a soft tone goes in sample for sample, a pause does not" {
     try std.testing.expectEqual(@as(f32, 0.0), ring[12_000]);
 }
 
-test "live recorder: it goes round its ring and takes nothing that is no number" {
+test "live recorder: it goes round its ring and takes nothing that is infinite or no number" {
     var ring = [_]f32{0.0} ** 64;
     var at: u32 = 0;
     var recorder = LiveRecorder{};
-    const nan = std.math.nan(f32);
     var x = [_]f32{0.25} ** 100;
-    x[10] = nan;
+    x[10] = std.math.nan(f32);
+    // These three lie in the ring at the end.
+    x[70] = std.math.nan(f32);
+    x[80] = std.math.inf(f32);
+    x[81] = -std.math.inf(f32);
     try std.testing.expect(recorder.take(&ring, &at, 48_000.0, &x, &x));
     try std.testing.expectEqual(@as(u32, 100 - 64), at);
-    for (ring) |v| try std.testing.expect(!std.math.isNan(v));
+    for (ring, 0..) |v, i| {
+        const bad = i == 70 - 64 or i == 80 - 64 or i == 81 - 64;
+        try std.testing.expectEqual(@as(f32, if (bad) 0.0 else 0.25), v);
+    }
 }
