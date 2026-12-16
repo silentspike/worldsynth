@@ -1045,7 +1045,7 @@ pub fn apply(doc: *const Document, states: [LAYERS]*param.ParamState, managers: 
             }
         }
         // The morph takes all its parameters in the new state.
-        manager.take_all.store(true, .release);
+        manager.take_all = true;
     }
 }
 

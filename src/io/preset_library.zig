@@ -1707,11 +1707,10 @@ test "presets: the morph of a loaded sound moves its parameters, also one set by
             const sm = &engine.managers[layer];
             const own = &engine.states[layer];
             for (0..50) |_| _ = sm.tick_once(own, 2.0);
-            try testing.expectEqual(sm.last_blend[0], own.latest_value(detune));
+            try testing.expectEqual(@as(f64, 0.0), own.latest_value(detune));
             own.set_param(.scene_morph_x, 1.0);
             for (0..50) |_| _ = sm.tick_once(own, 2.0);
-            try testing.expectEqual(sm.last_blend[0], own.latest_value(detune));
-            try testing.expect(own.latest_value(detune) != 77.0);
+            try testing.expectApproxEqAbs(@as(f64, 8.0), own.latest_value(detune), 1e-9);
         }
     }
 }

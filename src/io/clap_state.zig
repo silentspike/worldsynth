@@ -528,7 +528,7 @@ pub fn decode_state(
         if (tail) |t| t.read(t.ctx, bytes[0..0]);
     }
     // The morph takes all its parameters in the new state.
-    for (managers) |sm| sm.take_all.store(true, .release);
+    for (managers) |sm| sm.take_all = true;
     // A state of an earlier build sounds as it did there: its formant
     // filter keeps its vowel (WP-513). Without a readable preset part the
     // version is unknown and the values are taken as they are.

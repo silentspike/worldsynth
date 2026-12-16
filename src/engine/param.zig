@@ -1269,41 +1269,41 @@ pub const ParamState = struct {
     }
 
     /// `set_param_batch` for a writer that comes back to the same parameters
-    /// again and again and is not their only one (the morph, #537): one that
+    /// again and again and is not their only one (the morph, #537). One that
     /// no longer holds what this writer left there (`left`) was set by
-    /// somebody else and stays. `all`: it takes them all. `left` is what the
-    /// parameters hold of this writer afterwards. Looked at and written under
-    /// one lock, or a value set in between were lost; no new version where
-    /// nothing changes.
-    pub fn set_where_left(self: *ParamState, ids: []const ParamID, values: []const f64, left: []f64, all: bool) void {
-        std.debug.assert(ids.len == values.len and ids.len == left.len);
+    /// somebody else: it is `theirs` from then on, whatever it holds later,
+    /// and stays as it is. `all`: the writer takes them all again. Looked at
+    /// and written under one lock, or a value set in between were lost.
+    /// Whether it wrote: where nothing changes there is no new version.
+    pub fn set_where_left(self: *ParamState, ids: []const ParamID, values: []const f64, left: []f64, theirs: []bool, all: bool) bool {
+        std.debug.assert(ids.len == values.len and ids.len == left.len and ids.len == theirs.len);
         self.mutex.lock();
         defer self.mutex.unlock();
 
         const src = self.latest.load(.seq_cst);
         const held = &self.snapshots[src].values;
-        if (all) for (ids, left) |id, *kept| {
-            kept.* = held[@intFromEnum(id)];
-        };
-        const dst = for (ids, values, left) |id, value, kept| {
-            const now = held[@intFromEnum(id)];
-            if (now == kept and (within_range(@intFromEnum(id), value) orelse now) != now)
-                break free_slot(src, self.reading.load(.seq_cst));
-        } else return;
-
-        self.catch_up(dst, src);
-        for (ids, values, left) |id, value, *kept| {
-            const now = held[@intFromEnum(id)];
-            if (now != kept.*) continue;
-            const next = within_range(@intFromEnum(id), value) orelse continue;
-            if (next == now) continue;
+        var to: ?u8 = null;
+        for (ids, values, left, theirs) |id, value, *kept, *others| {
+            const k = @intFromEnum(id);
+            if (all) {
+                others.* = false;
+                kept.* = held[k];
+            } else if (held[k] != kept.*) others.* = true;
+            if (others.*) continue;
+            const next = within_range(k, value) orelse continue;
+            if (next == held[k]) continue;
+            const dst = to orelse free_slot(src, self.reading.load(.seq_cst));
+            if (to == null) self.catch_up(dst, src);
+            to = dst;
             kept.* = next;
-            self.snapshots[dst].values[@intFromEnum(id)] = next;
-            self.mark_written(dst, @intFromEnum(id));
-            self.wrote(@intFromEnum(id));
+            self.snapshots[dst].values[k] = next;
+            self.mark_written(dst, k);
+            self.wrote(k);
         }
+        const dst = to orelse return false;
         self.snapshots[dst].version = self.snapshots[src].version + 1;
         self.latest.store(dst, .seq_cst);
+        return true;
     }
 
     /// `set_param_batch` for the audio thread: it never waits. Returns the
