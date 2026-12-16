@@ -257,7 +257,10 @@ class Desk:
             others.insert(place, control["effect"])
             self._from_ui(control, float(order_number(others)))
         elif control["kind"] == "step":
-            self._from_ui(control, 1.0 - points[-1][1])
+            # Its last pixel is off; a partial that swings the other way round keeps its way (WavetableEditor.svelte).
+            size = 1.0 - points[-1][1]
+            size = 0.0 if size < 1.0 / control.get("height", 24.0) else size
+            self._from_ui(control, -size if size and self._holds(control) < 0.0 else size)
         else:
             # A pointer stands on whole pixels.
             height = control.get("height", 24.0)

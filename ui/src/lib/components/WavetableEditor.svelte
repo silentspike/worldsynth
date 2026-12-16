@@ -111,6 +111,7 @@
   }
 
   function onCanvasPointerDown(e: PointerEvent): void {
+    if (e.button !== 0) return;
     sketch = new Float32Array(waveformData);
     lastDrawn = -1;
     (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
@@ -167,6 +168,7 @@
   }
 
   function onBarsPointerDown(e: PointerEvent): void {
+    if (e.button !== 0) return;
     lastBar = null;
     turned = readTurned();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);

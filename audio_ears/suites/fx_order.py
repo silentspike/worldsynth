@@ -30,6 +30,7 @@ import numpy as np
 from ..core.capture import record_raw, load_capture
 from ..core.fx_order import ORDERS as FX_ORDERS, order_number
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 
 _RECORDING_MAP: dict[str, list[str]] = {}
 
@@ -161,7 +162,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
             score = 10 if between <= -60.0 else 9 if between <= -55.0 else 8 if between <= -50.0 else 4 if between <= -40.0 else 0
             said = ("a number that is no order, asked for with the reverb in front: the order that was fixed, the distortion in front"
                     if spec.get("spoil") else "the distortion in front of the reverb")
-        return {**result, "objective_score": score, "passed": score >= 8, "between_db": between,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "between_db": between,
                 "detail": f"{said}: tones between the two notes at {between:.1f} dB against the second note"}
 
     steady_levels = short_levels(signal, sr, 0.2, MOVE_AT_S - 0.1)
@@ -189,7 +190,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
         silent = lowest <= 0.05
         returned = back >= 0.5
         score = 0 if not (silent and returned) else 10 if clicks <= 1.1 else 9 if clicks <= 1.3 else 8 if clicks <= 1.6 else 3
-        return {**result, "objective_score": score, "passed": score >= 8, "lowest": lowest, "back": back, "bend_ratio": clicks,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "lowest": lowest, "back": back, "bend_ratio": clicks,
                 "bend_change": bend_change / max(bend_steady, 1e-12), "bend_echo": bend_echo / max(bend_steady, 1e-12),
                 "detail": f"distortion and formant change places in front of a delay: the level goes down to {lowest:.3f} of what it was "
                           f"and is back at {back:.2f}; the sharpest bend of the wave is {bend_change / max(bend_steady, 1e-12):.2f} times "
@@ -201,7 +202,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
     highest = float(after_levels.max()) / steady
     still = lowest >= 0.98 and highest <= 1.02
     score = 10 if still else 8 if (lowest >= 0.95 and highest <= 1.05) else 0
-    return {**result, "objective_score": score, "passed": score >= 8, "lowest": lowest, "highest": highest,
+    return {**result, "objective_score": score, "passed": score >= TARGET, "lowest": lowest, "highest": highest,
             "detail": f"the order changes with no effect in the signal: the level stays between {lowest:.3f} and {highest:.3f} of what it was"}
 
 
@@ -238,7 +239,7 @@ def above_the_floor(results: list[dict], floor_db: float) -> None:
         score = 10 if above <= 3.0 else 9 if above <= 6.0 else 8 if above <= 10.0 else 4 if above <= 15.0 else 0
         result["above_floor_db"] = above
         result["objective_score"] = score
-        result["passed"] = score >= 8
+        result["passed"] = score >= TARGET
         result["detail"] += f"; without a distortion {floor_db:.1f} dB lie there: {above:+.1f} dB"
 
 

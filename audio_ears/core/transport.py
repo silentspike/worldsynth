@@ -990,6 +990,9 @@ class TransportAdapter:
         if want.control.kind == "step":
             y = min(0.999, max(0.001, 1.0 - goal))
             points = [[0.5, y], [0.5, y]]
+            if stands is not None and stands < 0.0:
+                # A bar keeps the way its partial swings; off and let go, it forgets it.
+                self._pressed(want, [[0.5, 0.999], [0.5, 0.999]])
         else:
             start = float(want.control.spec.get("rest", 0.0) if stands is None else stands)
             # Asked for before each drag: the harness counts in heights of the point, and one that was touched is drawn larger.
@@ -998,6 +1001,9 @@ class TransportAdapter:
                 raise NotSet("does not say how far it is dragged for a unit")
             travel = (goal - start) * float(state["unit"]) / float(state["height"])
             points = [[0.5, 0.5], [0.5, 0.5 + 0.5 * travel], [0.5, 0.5 + travel]]
+        self._pressed(want, points)
+
+    def _pressed(self, want: Want, points: list[list[float]]) -> None:
         try:
             self._ui_call(f"drag of {want.control.testid}", lambda: self.client.draw(points, testid=want.control.testid))
         except TimeoutError:
@@ -1104,7 +1110,7 @@ class TransportAdapter:
             return Control("step", cell)
         bar = self._bar(number)
         if bar is not None:
-            return bar
+            return bar if float(value) >= 0.0 else None  # it sets how loud a partial is, not which way round it swings
         point = self.fixture.get("ui_points", {}).get(number)
         if point is not None:
             field = self.fixture.get("ui_window", {}).get(number)
@@ -1180,6 +1186,9 @@ class TransportAdapter:
                         self.ledger.only_direct(self.name_of(param_id), without)
                     elif param_id in self.fixture.get("ui_order", {}):
                         self.ledger.only_direct(self.name_of(param_id), f"{value:g} is the number of no order: no hand can set it")
+                    elif self._bar(param_id % LAYER_STRIDE) is not None:
+                        self.ledger.only_direct(self.name_of(param_id), "below 0 the partial swings the other way round, "
+                                                "which comes from a wave that is drawn or dropped and not from its bar")
                     elif entry is None:
                         # A control that names another parameter leaves its own without one.
                         self.ledger.fail(self.name_of(param_id), f"{self.name_of(param_id)}: no control of the window says it sets "
