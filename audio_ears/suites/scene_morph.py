@@ -1,7 +1,7 @@
 """WP-193 Scene Morph Suite — Audio Ears 2-layer (real logic).
 
 Tests the 4-corner bilinear morph system:
-  SCN1-MorphClickFree      No clicks during a 2s morph_x sweep (Engine + UR22)
+  SCN1-MorphClickFree      No steps during a 2s morph_x sweep (Engine + UR22)
   SCN2-BilinearSpectrum    Center (0.5,0.5) centroid ≈ mean of 4 corner centroids
   SCN3-DiscreteHysteresis  Engine dominance switches at x≥0.55 after 50 ms dwell,
                            no chatter in the deadband x=0.50±0.02 for 500 ms.
@@ -29,7 +29,7 @@ from ..analyzers.objective.spectrum import (
     measure_spectral_centroid,
     rms_db,
 )
-from ..analyzers.objective.transient import detect_clicks
+from ..analyzers.objective.transient import level_swing_db, step_score, swept_without_step
 from ..core.capture import load_capture, load_ur22_segment, record_raw
 from ..core.transport import TransportAdapter
 
@@ -113,10 +113,11 @@ def _clean_setup(adapter: TransportAdapter) -> None:
         adapter.set_param(32, 0.0)     # filter_resonance
         adapter.set_param(33, 0.0)     # filter_drive
         # Envelope: fast attack, full sustain, fast release
-        adapter.set_param(52, 0.005)   # env_attack
-        adapter.set_param(53, 0.08)    # env_decay
-        adapter.set_param(54, 1.0)     # env_sustain
-        adapter.set_param(55, 0.05)    # env_release
+        # (These went to 52 to 55, which are depth, sync, ratio and retrigger of the LFO.)
+        adapter.set_param(40, 0.005)   # env_attack
+        adapter.set_param(41, 0.08)    # env_decay
+        adapter.set_param(42, 1.0)     # env_sustain
+        adapter.set_param(43, 0.05)    # env_release
         adapter.set_param(5, 0.8)      # master_volume
         adapter.fx_bypass()
         time.sleep(0.2)
@@ -204,13 +205,16 @@ class _Sweeper(threading.Thread):
 def _test_scn1_morph_click_free(
     adapter: TransportAdapter, cal=None, ur22=None, name_prefix: str = "scn1"
 ) -> dict:
-    """Sweep morph_x 0→1 across 4 continuous-parameter corners. Detect clicks.
+    """Sweep morph_x 0→1 across 4 continuous-parameter corners under a held sine: no step of it is in the sound.
 
-    PASS: 0 clicks on Engine AND (UR22 not connected OR 0 clicks on UR22).
+    The detector this used looks for a jump of 50 times the usual one, in a
+    sine about its whole height. How sharply the wave bends against its own
+    shows a jump of a hundredth (swept_without_step). Judged on the engine's
+    recording and, where there is one, on the UR22's; the lower score counts.
     """
     _clean_setup(adapter)
     # 4 corners differ in osc1_level + osc1_detune (both continuous in whitelist).
-    # Levels stay audible (> -40dBFS) so click detection has headroom.
+    # A to B: the level has to rise by 2.7 dB, or the morph never ran.
     patches = [
         {13: 0.55, 11: -18.0},   # A
         {13: 0.75, 11: +12.0},   # B
@@ -223,7 +227,7 @@ def _test_scn1_morph_click_free(
     set_morph(adapter.ws_send, 0.0, 0.0)
     time.sleep(0.2)
 
-    adapter.note_on(60, 100)
+    adapter.note_on(72, 100)  # 523 Hz: the noise of the loopback bends little against it, a step of 1 % three times
     time.sleep(0.3)  # settle voice allocation + envelope attack
 
     sweep_dur = 2.0
@@ -236,17 +240,23 @@ def _test_scn1_morph_click_free(
     sweeper.join()
 
     time.sleep(0.15)
-    adapter.note_off(60)
+    adapter.note_off(72)
     toggle_enable(adapter.ws_send, False)
 
     # Analyze engine capture — load_capture returns (left, right, sr)
     engine_left, engine_right, sr = load_capture(engine_path)
     engine_mono = (engine_left + engine_right) * 0.5
     engine_rms = rms_db(engine_mono)
-    engine_click_count = len(detect_clicks(engine_mono, sr).get("clicks", []))
+
+    def judged(mono) -> tuple[float, float, int]:
+        """(sharpest bend, how far the level went, score)"""
+        worst, swing_db = swept_without_step(mono, sr, beside_s=0.05)["worst"], level_swing_db(mono, sr)
+        return worst, swing_db, step_score(worst) if swing_db >= 1.0 and rms_db(mono) > -60.0 else 0
+
+    engine_bend, engine_swing_db, score = judged(engine_mono)
 
     # UR22 loopback (3-path pflicht per memory feedback_immer_3_pfade)
-    ur22_click_count: int | None = None
+    ur22_bend: float | None = None
     ur22_rms: float | None = None
     if ur22 is not None:
         seg = load_ur22_segment(rec_name, sr)
@@ -255,22 +265,19 @@ def _test_scn1_morph_click_free(
             ur22_mono = ur22_sig[:, 0] if ur22_sig.ndim > 1 else ur22_sig
             ur22_rms = rms_db(ur22_mono)
             if ur22_rms > -60.0:
-                ur22_click_count = len(detect_clicks(ur22_mono, sr).get("clicks", []))
-
-    engine_ok = engine_click_count == 0 and engine_rms > -60.0
-    ur22_ok = ur22_click_count is None or ur22_click_count == 0
-    passed = bool(engine_ok and ur22_ok)
-    score = 10.0 if passed else 0.0
+                ur22_bend, _, ur22_score = judged(ur22_mono)
+                score = min(score, ur22_score)
 
     return {
         "name": "SCN1-MorphClickFree",
-        "objective_score": score,
-        "passed": passed,
+        "objective_score": float(score),
+        "passed": score >= 8,
         "details": {
             "engine_rms_db": engine_rms,
-            "engine_click_count": engine_click_count,
+            "engine_bend": engine_bend,
+            "engine_swing_db": engine_swing_db,
             "ur22_rms_db": ur22_rms,
-            "ur22_click_count": ur22_click_count,
+            "ur22_bend": ur22_bend,
             "sweep_samples": len(sweeper.samples),
             "capture": str(engine_path),
         },

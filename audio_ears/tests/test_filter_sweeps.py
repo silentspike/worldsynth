@@ -1,0 +1,108 @@
+"""A filter control that moves under a held sine or a chord of sines: a jump of a hundredth and a stepped cutoff are found.
+
+The recordings are computed here, with a two-pole low-pass of trapezoidal
+integrators, one sample at a time. The step detector these tests had before
+found nothing in any of them.
+"""
+import functools
+
+import numpy as np
+import pytest
+
+from audio_ears.analyzers.objective import detect_clicks, step_score
+from audio_ears.suites.analyzers import CutModAtomicAnalyzer, PerformanceAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
+
+SR = 48000
+C4 = 261.63
+
+
+def lowpass(x: np.ndarray, cutoff: np.ndarray, reso: float = 0.3) -> np.ndarray:
+    g = np.tan(np.pi * np.minimum(cutoff, 0.45 * SR) / SR)
+    k = 2.0 - 1.9 * reso
+    out = np.empty(len(x))
+    s1 = s2 = 0.0
+    for n, (v, a) in enumerate(zip(x.tolist(), g.tolist())):
+        band = (s1 + a * (v - s2)) / (1.0 + a * (a + k))
+        low = s2 + a * band
+        s1, s2 = 2.0 * band - s1, 2.0 * low - s2
+        out[n] = low
+    return out
+
+
+def glided(steps: np.ndarray, seconds: float = 0.02) -> np.ndarray:
+    """A control that follows its steps in one pole of this length."""
+    from scipy.signal import lfilter
+    a = np.exp(-1.0 / (seconds * SR))
+    return lfilter([1.0 - a], [1.0, -a], steps, zi=[a * steps[0]])[0]
+
+
+def held(values, each_s: float, before_s: float = 0.3, seconds: float = 3.0) -> np.ndarray:
+    """What a suite sends: one value after the other, each held this long."""
+    at = np.clip(((np.arange(int(seconds * SR)) / SR - before_s) / each_s).astype(int), 0, len(values) - 1)
+    return np.asarray(values, dtype=float)[at]
+
+
+ZIPPER = [*range(200, 8001, 200), *range(8000, 199, -200)]
+
+
+@functools.cache
+def take(name: str, smooth: bool) -> np.ndarray:
+    t = np.arange(int(3.0 * SR)) / SR
+    if name == "zipper":
+        control, sound = held(ZIPPER, 0.025), np.sin(2 * np.pi * C4 * t)
+    elif name == "sweep":
+        control, sound = held(np.r_[np.linspace(200, 8000, 60), np.linspace(8000, 200, 60)], 0.03), np.sin(2 * np.pi * C4 * t)
+    elif name == "lfo":
+        # An LFO that is read every 10 ms and not in between: the same steps.
+        control = held(1000.0 * 2.0 ** (1.6 * np.sin(2 * np.pi * 5.0 * np.arange(300) * 0.01)), 0.01, before_s=0.0)
+        sound = np.sin(2 * np.pi * C4 * t)
+    else:
+        rng = np.random.default_rng(7)
+        control = held(np.r_[np.geomspace(2000, 500, 30), np.geomspace(500, 2000, 30)], 0.02)
+        sound = sum(np.sin(2 * np.pi * 440.0 * 2.0 ** ((note - 69) / 12) * t + rng.uniform(0, 2 * np.pi)) for note in range(48, 80)) / 16.0
+    return 0.2 * lowpass(sound, glided(control) if smooth else control)
+
+
+def with_jump(x: np.ndarray, at_s: float, share: float = 0.01) -> np.ndarray:
+    """A jump of this share of the highest sample that dies away in about a millisecond."""
+    out, at = x.copy(), int(at_s * SR)
+    out[at:at + 400] += share * np.max(np.abs(x)) * np.exp(-np.arange(400) / 40.0)
+    return out
+
+
+TESTS = [("zipper", ZipperAtomicAnalyzer()), ("sweep", SmoothnessAtomicAnalyzer()), ("lfo", CutModAtomicAnalyzer())]
+
+
+@pytest.mark.parametrize("name, judge", TESTS, ids=[name for name, _ in TESTS])
+def test_a_control_that_glides_leaves_no_step(name, judge):
+    assert step_score(judge.analyze(take(name, True), SR)["worst_bend"]) == 10
+
+
+@pytest.mark.parametrize("at_s", [0.45, 1.1, 1.73, 2.2, 2.71])
+@pytest.mark.parametrize("name, judge", TESTS, ids=[name for name, _ in TESTS])
+def test_a_jump_of_a_hundredth_fails_wherever_it_lies(name, judge, at_s):
+    jumped = with_jump(take(name, True), at_s)
+    assert detect_clicks(jumped, SR)["click_count"] == 0  # what stood here before
+    found = judge.analyze(jumped, SR)
+    assert step_score(found["worst_bend"]) < 8 and found["bend_at_s"] == pytest.approx(at_s, abs=0.005)
+
+
+@pytest.mark.parametrize("name, judge", TESTS, ids=[name for name, _ in TESTS])
+def test_a_cutoff_that_goes_in_steps_fails(name, judge):
+    assert step_score(judge.analyze(take(name, False), SR)["worst_bend"]) < 8
+
+
+@pytest.mark.parametrize("name, judge", [TESTS[0], TESTS[2]], ids=["zipper", "lfo"])
+def test_a_cutoff_that_never_moved_is_no_pass(name, judge):
+    still = 0.2 * np.sin(2 * np.pi * C4 * np.arange(3 * SR) / SR)
+    assert judge.score(judge.analyze(still, SR)) == 0
+
+
+def test_a_chord_of_32_sines_under_a_moving_cutoff():
+    judge = PerformanceAtomicAnalyzer()
+    found = judge.analyze(take("chord", True), SR)
+    assert found["click_count"] == 0 and judge.score(found) == 10
+    assert judge.analyze(take("chord", False), SR)["click_count"] >= 3
+    for at_s in (0.45, 1.1, 1.73, 2.2):
+        found = judge.analyze(with_jump(take("chord", True), at_s), SR)
+        assert found["click_count"] == 1 and judge.score(found) == 8
