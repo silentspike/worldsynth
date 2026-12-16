@@ -14,10 +14,11 @@
 //! curve and the noise's spectrum, so that every key and every colour comes
 //! out at the level the noise has without the filter.
 //!
-//! Where the amount, the note or the colour moves, the corner and the level
-//! go there in GLIDE_S, however long the blocks are, in equal steps of the
-//! logarithm; in and out the filter goes by a cross-fade with the noise as
-//! it is. A move during a move starts from where the filter is.
+//! Where the amount or the note moves, the corner and the level go there in
+//! GLIDE_S, however long the blocks are, in equal steps of the logarithm; in
+//! and out the filter goes by a cross-fade with the noise as it is. A move
+//! during a move starts from where the filter is. The colour changes at
+//! once, and the level it needs at the corner of that moment with it.
 
 const std = @import("std");
 
@@ -118,7 +119,12 @@ pub const Coeffs = struct {
 
     pub fn of(fc: f64, color: Color, sample_rate: f64) Coeffs {
         const g = @tan(std.math.pi * fc / sample_rate);
-        return .{ .g = g, .gk = g + K, .a1 = 1.0 / (1.0 + g * (g + K)), .gain = 1.0 / @sqrt(kept_power(color, fc, sample_rate)) };
+        return .{ .g = g, .gk = g + K, .a1 = 1.0 / (1.0 + g * (g + K)), .gain = gain_of(fc, color, sample_rate) };
+    }
+
+    /// What gives the noise of `color` its level back behind the low-pass at `fc`.
+    fn gain_of(fc: f64, color: Color, sample_rate: f64) f64 {
+        return 1.0 / @sqrt(kept_power(color, fc, sample_rate));
     }
 };
 
@@ -258,6 +264,7 @@ pub fn Voice(comptime streams: usize) type {
 
         /// The way to another note, amount or colour, from where the filters are.
         fn go(self: *Self, note_hz: f64, amount: f64, color: Color, sample_rate: f64) void {
+            const recolored = color != self.color;
             self.note_hz = note_hz;
             self.amount = amount;
             self.color = color;
@@ -275,6 +282,11 @@ pub fn Voice(comptime streams: usize) type {
                 self.filters = .{Filter{}} ** streams;
                 self.now.g = self.coeffs.?.g;
                 self.now.gain = self.coeffs.?.gain;
+            } else if (recolored) {
+                // The noise is of the new colour from this sample on. With the
+                // gain of white on its way to brown's, a C2 at full amount
+                // began 13 dB too loud.
+                self.now.gain = Coeffs.gain_of(std.math.atan(self.now.g) * sample_rate / std.math.pi, color, sample_rate);
             }
             self.left = @intFromFloat(@max(1.0, @round(GLIDE_S * sample_rate)));
             const each = 1.0 / @as(f64, @floatFromInt(self.left));
@@ -460,4 +472,38 @@ test "noise keytrack: a new note begins where it is, not on its way from the not
     const b = v.block(130.81, 1.0, .white, 48_000.0, 128).?;
     try testing.expectEqual(@as(usize, 0), b.moving);
     try testing.expectEqual(Coeffs.of(corner_of(130.81, 1.0, 48_000.0).?, .white, 48_000.0), b.at);
+}
+
+test "noise keytrack: another colour has its own level from its first sample on, at rest, on the way and on the way out" {
+    const rate: f64 = 48_000.0;
+    const frames = 64;
+    const note = 65.406;
+    var worst: f64 = 0.0;
+    var between: f64 = 0.0;
+    for ([_][2]Color{ .{ .white, .brown }, .{ .brown, .white }, .{ .white, .pink }, .{ .pink, .brown } }) |change| {
+        // The amount before, the one it was going to, and the one it goes to with the new colour.
+        for ([_][3]f64{ .{ 1.0, 1.0, 1.0 }, .{ 0.4, 0.8, 0.8 }, .{ 0.8, 0.8, 0.4 }, .{ 0.8, 0.8, 0.0 } }) |amounts| {
+            var v = Voice(1){};
+            // A constant has gone through the filter whole by then: what comes out is the gain.
+            var buf: [frames]f32 = undefined;
+            for (0..100) |_| {
+                @memset(&buf, 1.0);
+                if (v.block(note, amounts[0], change[0], rate, frames)) |b| v.filters[0].process(&b, &buf);
+            }
+            if (v.block(note, amounts[1], change[0], rate, frames)) |b| v.filters[0].process(&b, &buf);
+            const corner = std.math.atan(v.now.g) * rate / std.math.pi;
+            const old = v.now.gain;
+            const own = 1.0 / @sqrt(kept_power(change[1], corner, rate));
+            @memset(&buf, 1.0);
+            const b = v.block(note, amounts[2], change[1], rate, frames).?;
+            v.filters[0].process(&b, &buf);
+            // One sample of the way is in it: at most 1/240 of it.
+            const off = 20.0 * @log10(@as(f64, buf[0]) / own);
+            worst = @max(worst, @abs(off));
+            between = @max(between, @abs(20.0 * @log10(old / own)));
+            try testing.expect(@abs(off) < 0.1);
+        }
+    }
+    std.debug.print("\n    [noise keytrack] another colour: {d:.3} dB off its level at most in its first sample; the level of the colour before lies up to {d:.2} dB off\n", .{ worst, between });
+    try testing.expect(between > 10.0);
 }
