@@ -24,6 +24,7 @@ const format = @import("../presets/format.zig");
 const convert = @import("../presets/convert.zig");
 const taxonomy = @import("../presets/taxonomy.zig");
 const sample_names = @import("../presets/sample_names.zig");
+const sample_paths = @import("../engine/sample_paths.zig");
 const sound_meta = @import("../presets/sound_meta.zig");
 const build_options = @import("build_options");
 const preset_measure = @import("preset_measure.zig");
@@ -614,6 +615,8 @@ pub const PresetLibrary = struct {
         /// Sound files of the preset that lie in no bank: it has their
         /// paths and plays them on this machine alone.
         outside: usize,
+        /// Sound files it names that no bank has: what loading it says.
+        lacks: format.Report = .{},
     };
 
     /// `saveWith`, returning what there is to say about it:
@@ -662,6 +665,12 @@ pub const PresetLibrary = struct {
         var samples: sample_names.Names = undefined;
         const tail = sample_names.outOfTail(self.allocator, self.tail_buf[0..tail_len], banks, &paths, &samples) catch return error.Io;
         defer self.allocator.free(tail);
+        var lacks = format.Report{};
+        for (samples, 0..) |row, layer| for (row, 0..) |maybe, osc| {
+            var at: [sample_paths.PATH_MAX]u8 = undefined;
+            const file = maybe orelse continue;
+            if (sample_names.firstPath(banks, file, &at) == null) lacks.add(.missing_sample, layer, file, @floatFromInt(osc));
+        };
         var plain_src = convert.sourceOf(self.snaps, managers, tail, meta);
         plain_src.samples = samples;
         const plain = format.writeAlloc(self.allocator, &plain_src) catch return error.Io;
@@ -696,7 +705,7 @@ pub const PresetLibrary = struct {
         }
         // Under the library's lock: a later save of the name comes later.
         if (beside) self.measurer.add(.of(name, preset_measure.digestOf(text), old.analysis()));
-        return .{ .character = found, .outside = sample_names.pathCount(tail) };
+        return .{ .character = found, .outside = sample_names.pathCount(tail), .lacks = lacks };
     }
 
     /// What a file says of a measurement that found it silent: in this
