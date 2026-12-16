@@ -490,3 +490,20 @@ test "arpeggiator on a MIDI clock whose tempo jumps: no step twice, none left ou
         try expect_each_step_once(eng, &tape, 17);
     };
 }
+
+fn the_key(_: i64) u7 {
+    return 60;
+}
+
+test "arpeggiator: the song set a quarter of a beat or more away while it plays: each step it comes by once, on its frame, and no note left" {
+    for (clock_tape.JUMPS) |off| for (0..12) |phase| {
+        const eng = try arp_on_a_key();
+        defer destroy_test_engine(eng);
+        try clock_tape.expect_steps_across_a_jump(eng, off, phase, the_key);
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+        for (0..100) |_| eng.process(&l, &r, BLOCK_SIZE); // over a step
+        try clock_tape.expect_none_left(eng);
+    };
+}
