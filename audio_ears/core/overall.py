@@ -1,0 +1,42 @@
+"""The closing line of a run: every path with its own count, and what is red in front."""
+from .gates import GateID, ReleaseDecision
+
+
+def _part(path: str, judged: list[tuple[str, float, bool]]) -> str:
+    """One path: how many passed, and the worst score with its test."""
+    if not judged:
+        return f"{path} not judged"
+    name, score, _ = min(judged, key=lambda test: test[1])
+    return f"{path} {sum(passed for _, _, passed in judged)}/{len(judged)} passed, worst {score:.1f} ({name})"
+
+
+def overall_line(results: list[dict], decision: ReleaseDecision, ui_path: dict | None, run_problems: int = 0) -> str:
+    """`OVERALL: points/most (per cent)` of the pass inside the engine, then what is red, then each path.
+
+    The points are those of the engine's own capture: a run whose copies over
+    the loop failed read "100%, 18/18 passed" and ended with 1. So what is red
+    stands right behind them, before anything that a search may cut off.
+    """
+    decisive = [r for r in results if not r.get("informational")]
+    info = len(results) - len(decisive)
+    # What was compared with nothing has no score to count.
+    checked = [r for r in decisive if not r.get("not_checked")]
+    inside = [(str(r.get("name")), float(r.get("objective_score") or 0), bool(r.get("passed"))) for r in checked]
+    points, most = sum(score for _, score, _ in inside), 10 * len(inside)
+
+    red = [f"Gate {gate.value}" for gate, found in decision.gates.items() if not found.passed and not found.undecided]
+    if decision.path_blockers:
+        red.append("UI path")
+    if run_problems:
+        red.append("run error")
+
+    parts = [_part("internal", inside)]
+    analog = decision.gates.get(GateID.D)
+    loop = [(str(t["judges"]), float(t.get("objective_score") or 0), bool(t.get("passed"))) for t in (analog.tests if analog else []) if t.get("judges")]
+    parts.append(_part("UR22", loop))
+    if ui_path is not None:
+        parts.append(_part("UI", ui_path["judged"]) + (f", {len(ui_path['unmeasured'])} not measured" if ui_path["unmeasured"] else ""))
+    parts.append(f"{info} informational")
+    if len(decisive) > len(checked):
+        parts.append(f"{len(decisive) - len(checked)} NOT CHECKED (no baseline)")
+    return f"OVERALL: {points:.1f}/{most} ({points / max(1, most) * 100:.0f}%) — " + (f"RED: {', '.join(red)} — " if red else "") + "; ".join(parts)

@@ -375,6 +375,7 @@ def main():
     from .core.fixtures import load_fixture
     from .core.capture import WAV_DIR, collect_ur22_signal_results
     from .core.calibrate import calibrate_session, collect_run_metadata, metadata_problems, recalibrate_ur22
+    from .core.overall import overall_line
     from .core.path_scoring import attach_ur22_scores, merge_path_results, ui_path_summary, ui_path_line
     from .core.report_html_v2 import save_html_report_v2
     from .core.report_json import save_json_report
@@ -901,20 +902,7 @@ def main():
                 print(f"    BLOCKER: {b}")
         print(f"  {'='*40}")
 
-        decisive_results = [r for r in all_results if not r.get("informational")]
-        info_count = len(all_results) - len(decisive_results)
-        # What was compared with nothing has no score to count.
-        unchecked = sum(1 for r in decisive_results if r.get("not_checked"))
-        decisive_results = [r for r in decisive_results if not r.get("not_checked")]
-        total = sum(r.get("objective_score", 0) for r in decisive_results)
-        max_s = len(decisive_results) * 10
-        pct = total / max(1, max_s) * 100
-        passed = sum(1 for r in decisive_results if r.get("passed"))
-        print(
-            f"\n  OVERALL: {total:.1f}/{max_s} ({pct:.0f}%) — "
-            f"{passed}/{len(decisive_results)} passed, {info_count} informational"
-            + (f", {unchecked} NOT CHECKED (no baseline)" if unchecked else "")
-        )
+        print(f"\n  {overall_line(all_results, decision, ui_path, len(run_problems))}")
         if ui_path is not None:
             print(
                 f"  UI PATH: {ui_path['points']:.1f}/{ui_path['max']} "
