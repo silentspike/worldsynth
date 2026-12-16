@@ -88,7 +88,8 @@ OVER_NOISE_DB = 12.0
 def _rfft_features(signal: np.ndarray, sr: int, max_samples: int = 32768, noise_rms: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
     """Frequencies and magnitudes of a windowed second. What lies in the noise of a loop (`noise_rms`) stands at one level:
 
-    most bins of a tone hold nothing but that noise, and it is another one in every take.
+    most bins of a tone hold nothing but that noise, and it is another one in every take. Only what is heard counts
+    there, 20 Hz to 20 kHz: under and over that the noise of an interface is not white.
     """
     seg = _steady(signal, sr, max_s=max_samples / max(1, sr))
     if seg.size > max_samples:
@@ -97,12 +98,15 @@ def _rfft_features(signal: np.ndarray, sr: int, max_samples: int = 32768, noise_
         return np.zeros(1), np.zeros(1)
     seg = seg - np.mean(seg)
     win = np.hanning(seg.size)
-    mag = np.maximum(np.abs(np.fft.rfft(seg * win)) + 1e-12, _noise_line(noise_rms, win))
+    mag = np.maximum(np.abs(np.fft.rfft(seg * win)) + 1e-12, noise_line(noise_rms, win))
     freqs = np.fft.rfftfreq(seg.size, 1.0 / sr)
+    if noise_rms > 0.0:
+        heard = (freqs >= 20.0) & (freqs <= 20_000.0)
+        return freqs[heard], mag[heard]
     return freqs, mag
 
 
-def _noise_line(noise_rms: float, win: np.ndarray) -> float:
+def noise_line(noise_rms: float, win: np.ndarray) -> float:
     return noise_rms * float(np.sqrt(np.sum(win ** 2))) * 10.0 ** (OVER_NOISE_DB / 20.0)
 
 
@@ -139,6 +143,11 @@ def spectral_corr(a: np.ndarray, b: np.ndarray, sr: int, noise_rms: float = 0.0)
 
 
 def difference_score_db(signal: np.ndarray, reference: np.ndarray, sr: int, noise_rms: float = 0.0) -> float:
+    """How far two takes are apart: in level, and 20 for spectra that have nothing in common.
+
+    Two copies of a loop (`noise_rms`) are compared by their spectra alone. Each stands at the level of its capture, so
+    their difference in level is that of the captures, and says nothing of the copies.
+    """
     sig = _mono(signal)
     ref = _mono(reference)
     n = min(sig.size, ref.size)
@@ -146,6 +155,8 @@ def difference_score_db(signal: np.ndarray, reference: np.ndarray, sr: int, nois
         return 0.0
     sig = sig[:n]
     ref = ref[:n]
+    if noise_rms > 0.0:
+        return max(0.0, 1.0 - spectral_corr(sig, ref, sr, noise_rms)) * 20.0
     rms_delta = abs(rms_db(sig) - rms_db(ref))
     corr = spectral_corr(sig, ref, sr, noise_rms)
     spectral_delta = max(0.0, 1.0 - corr) * 20.0

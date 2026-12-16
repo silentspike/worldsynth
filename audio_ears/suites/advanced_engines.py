@@ -93,7 +93,7 @@ def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
     The levels an analysis asks for are those of the engine, so the gain of the loop is taken out first. The noise
     of the loop, read in the pause before the note, goes to the analysis: what lies in it is no part of a spectrum.
     """
-    from .advanced_analyzers import _noise_line, analyze_advanced_recording, range_over_noise_db
+    from .advanced_analyzers import noise_line, analyze_advanced_recording, range_over_noise_db
 
     gain_db = float(calibration.get("gain_offset_db") or 0.0)
     gain = 10.0 ** (gain_db / 20.0)
@@ -123,7 +123,7 @@ def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
                 return _not_judged(f"the loudest partial stands {seen_db:.0f} dB over what the noise of the loop hides, {RANGE_LEAST_DB:.0f} are needed")
             # The peak of the sine that would reach the line: what is quieter is not seen on the copy.
             window = np.hanning(min(32768, len(signal)))
-            unseen_db = 20.0 * np.log10(2.0 * _noise_line(noise_rms, window) / float(np.sum(window)))
+            unseen_db = 20.0 * np.log10(2.0 * noise_line(noise_rms, window) / float(np.sum(window)))
             context = {**_build_context(name), "noise_rms": noise_rms}
             if reference:
                 context["reference_signal"], context["reference_sr"] = reference[0]
