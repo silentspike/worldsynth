@@ -152,16 +152,30 @@ test('the genes are those of the engine: ranges, defaults, numbers and the slope
     return found[0];
   };
   const genome = read('genome.zig'), param = read('param.zig');
-  // What the engine holds each gene to where it plays it: clampOr(genes.NAME, min, max, default).
+  // The ranges the engine holds the genes to, and the value a NaN plays as.
+  const RANGE = /\.\{ \.name = "(\w+)", \.min = (-?[\d.]+), \.max = (-?[\d.]+), \.nan_value = (-?[\d.]+) \}/;
+  const rangesOf = (text: string) => [...text.matchAll(new RegExp(RANGE, 'g'))].map((r) => ({ key: r[1], min: Number(r[2]), max: Number(r[3]), nan: Number(r[4]) }));
+  const table = one(genome, /pub const CONTROL_RANGES = \[CONTROLS\]GeneRange\{([^;]*)\};/)[1];
+  // In the order of the genes, and no entry the pattern passed over.
+  const controls = rangesOf(table);
+  assert.equal(controls.length, table.split('.name').length - 1, 'an entry of CONTROL_RANGES is written another way');
+  assert.deepEqual(controls.map(({ key, min, max }) => ({ key, min, max })), GENOME_CONTROLS.map(({ key, min, max }) => ({ key, min, max })));
+  const [partial, ...more] = rangesOf(one(genome, /pub const PARTIAL_RANGE: GeneRange = ([^;]*);/)[1]);
+  assert.equal(more.length, 0);
+  assert.ok(GENE_PARAMS.slice(0, GENOME_PARTIALS).every((m) => m.min === partial.min && m.max === partial.max), `the partials go from ${partial.min} to ${partial.max}`);
+  // A NaN plays as the gene of an empty genome (`Genes`).
+  const empty = one(genome, /pub const Genes = struct \{([\s\S]*?)\n\};/)[1];
+  for (const r of controls) assert.equal(r.nan, Number(one(empty, new RegExp(`\\b${r.key}: f32 = (-?[\\d.]+),`))[1]), `a NaN of ${r.key}`);
+  assert.equal(partial.nan, Number(one(empty, /partials: \[PARTIALS\]f32 = \[_\]f32\{(-?[\d.]+)\} \*\* PARTIALS,/)[1]), 'a NaN of a partial');
+  // Where it plays a gene, it holds it to the range of that gene.
   for (const c of GENOME_CONTROLS) {
-    const held = [...genome.matchAll(new RegExp(`clampOr\\(genes\\.${c.key}, (-?[\\d.]+), (-?[\\d.]+), `, 'g'))];
+    const held = [...genome.matchAll(new RegExp(`held\\(genes\\.${c.key}, rangeOf\\("(\\w+)"\\)\\)`, 'g'))];
     assert.ok(held.length > 0, `genome.zig holds ${c.key} to no range`);
-    for (const h of held) assert.deepEqual([Number(h[1]), Number(h[2])], [c.min, c.max], c.key);
+    for (const h of held) assert.equal(h[1], c.key);
   }
-  assert.ok(genome.includes('clampOr(genes.partials['), 'genome.zig holds the partials to no range');
-  for (const h of genome.matchAll(/clampOr\(genes\.partials\[[^\]]*\], (-?[\d.]+), (-?[\d.]+), /g)) {
-    assert.ok(GENE_PARAMS.slice(0, GENOME_PARTIALS).every((m) => m.min === Number(h[1]) && m.max === Number(h[2])));
-  }
+  const partials = [...genome.matchAll(/held\(genes\.partials\[[^\]]*\], (\w+)\)/g)];
+  assert.ok(partials.length > 0, 'genome.zig holds the partials to no range');
+  for (const h of partials) assert.equal(h[1], 'PARTIAL_RANGE');
   assert.equal(GENOME_BASE, Number(one(param, /pub const GENOME_BASE: usize = (\d+);/)[1]));
   assert.equal(GENOME_PARTIALS, Number(one(param, /pub const GENOME_PARTIALS: usize = (\d+);/)[1]));
   one(param, /for \(0\.\.GENOME_PARTIALS\) \|n\| snap\.values\[GENOME_BASE \+ n\] = 1\.0 \/ @as\(f64, @floatFromInt\(n \+ 1\)\);/);
@@ -169,7 +183,7 @@ test('the genes are those of the engine: ranges, defaults, numbers and the slope
   for (const m of param.matchAll(/snap\.values\[GENOME_BASE \+ GENOME_PARTIALS(?: \+ (\d))?\] = (-?[\d.]+);/g)) defaults[Number(m[1] ?? 0)] = Number(m[2]);
   assert.deepEqual(GENOME_CONTROLS.map((c) => c.def), defaults);
   // The slope the mutation hands to the tilt gene, played back: 12 dB an octave at 1.
-  const slope = Number(one(genome, /const slope = ([\d.]+) \* clampOr\(genes\.tilt/)[1]);
+  const slope = Number(one(genome, /const slope = ([\d.]+) \* held\(genes\.tilt/)[1]);
   const steep = spectrum((n) => (n <= 2 ? 0.1 : 0)); steep[GENOME_PARTIALS] = 1;
   const [first, second] = keyFrames(steep)[0];
   assert.ok(Math.abs(20 * Math.log10(second / first) - slope) < 1e-9);

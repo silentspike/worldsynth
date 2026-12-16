@@ -6,6 +6,7 @@
 
 import { bridge } from '../bridge';
 import { isOlder } from '../utils/presetAge';
+import { loadNote, outsideNote } from '../utils/presetNotes';
 
 export type Bank = 'user' | 'factory';
 
@@ -231,8 +232,8 @@ export const presetStore = {
     const entry = list.find((p) => p.bank === bank && p.ref === name);
     current = { name: entry?.name ?? name, bank, ref: name };
     dirty = false;
-    const issues = Number(msg.issues) || 0;
-    if (issues > 0) lastNote = `${issues} values of the preset were not taken as they stand (outside their range or unknown to this build)`;
+    const note = loadNote(msg.issues, msg.missing_samples);
+    if (note) lastNote = note;
   },
 
   receiveDone(msg: Record<string, unknown>): void {
@@ -242,6 +243,7 @@ export const presetStore = {
     if (action === 'preset_saved') {
       current = { name, bank: 'user', ref: name };
       dirty = false;
+      lastNote = outsideNote(msg.outside_samples) || lastNote;
       noteFailed(msg, 'saved');
     } else if (action === 'preset_deleted' && current.bank === 'user' && name === current.ref) {
       // The sound stays; it has no preset any more.
