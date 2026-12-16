@@ -432,7 +432,7 @@ const Asker = struct {
 
     fn run(self: *Asker, rounds: u32) void {
         for (1..rounds + 1) |n| {
-            awaitValue(self.round, n);
+            awaitValue(self.round, @intCast(n));
             self.got = self.writer.request(self.path, 100);
             _ = self.done.fetchAdd(1, .release);
         }
