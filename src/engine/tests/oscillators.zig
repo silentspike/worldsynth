@@ -2752,17 +2752,20 @@ test "phase mode FIX: an octave apart, and with the sub, the partials stand to e
 test "phase mode FIX: noise on two oscillators is two noises" {
     var one: [64 * BLOCK_SIZE]f32 = undefined;
     var two: [64 * BLOCK_SIZE]f32 = undefined;
-    const alone = try fixed_phase_engine(.{ 4.0, -1.0, -1.0 }, .{ 0.0, 0.0, 0.0 }, 0.5);
-    defer destroy_test_engine(alone);
-    const both = try fixed_phase_engine(.{ 4.0, 4.0, -1.0 }, .{ 0.0, 0.0, 0.0 }, 0.5);
-    defer destroy_test_engine(both);
-    for ([_]u8{ 48, 49, 60, 72 }) |key| {
-        fixed_phase_take(alone, key, &one);
-        fixed_phase_take(both, key, &two);
-        const over = rms_db(&two) - rms_db(&one);
-        std.debug.print("\n[fixed phase] noise, key {d}: {d:.2} dB over one alone\n", .{ key, over });
-        // Two that have nothing in common: 3.01 dB. One twice: 6.02.
-        try std.testing.expect(@abs(over - 3.01) < 0.4);
+    // Oscillators 1 and 2 of one pitch; 2 and 3 six octaves over the first.
+    for ([_][3]f64{ .{ 4.0, -1.0, -1.0 }, .{ -1.0, 4.0, -1.0 } }, [_][3]f64{ .{ 4.0, 4.0, -1.0 }, .{ -1.0, 4.0, 4.0 } }, [_][3]f64{ .{ 0.0, 0.0, 0.0 }, .{ -3.0, 3.0, 3.0 } }) |first, pair, octaves| {
+        const alone = try fixed_phase_engine(first, octaves, 0.5);
+        defer destroy_test_engine(alone);
+        const both = try fixed_phase_engine(pair, octaves, 0.5);
+        defer destroy_test_engine(both);
+        for (48..60) |key| {
+            fixed_phase_take(alone, @intCast(key), &one);
+            fixed_phase_take(both, @intCast(key), &two);
+            const over = rms_db(&two) - rms_db(&one);
+            std.debug.print("\n[fixed phase] noise, octaves {any}, key {d}: {d:.2} dB over one alone\n", .{ octaves, key, over });
+            // Two that have nothing in common: 3.01 dB. One twice: 6.02.
+            try std.testing.expect(@abs(over - 3.01) < 0.4);
+        }
     }
 }
 

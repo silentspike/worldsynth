@@ -40,7 +40,7 @@ fn distinct_mpe_notes(a: i32, b: i32) bool {
 /// How far apart oscillators of one pitch start with the phase mode FIX, in
 /// cycles (-104 dB beside the wave): a noise oscillator takes its phase's bits
 /// for a seed, and from one seed two of them are one noise twice as loud.
-const APART: f32 = 1.0 / @as(f32, 1 << 20);
+const APART: f64 = 1.0 / @as(f64, 1 << 20);
 
 pub const VoiceManager = struct {
     pool: *voice.VoicePool,
@@ -215,7 +215,9 @@ pub const VoiceManager = struct {
         // place of its own per key, and two oscillators of one pitch all but
         // cancelled on some keys.
         const modes = self.phase_modes[layer];
-        const ratios = self.pitch_ratios[layer];
+        // In double precision: 64 cycles on, six octaves up, a single has no
+        // room for APART.
+        const ratios = [2]f64{ self.pitch_ratios[layer][0], self.pitch_ratios[layer][1] };
         const fixed = fixed_phase_for(note);
         self.pool.hot[c].phase[s] = switch (modes[0]) {
             0 => fixed,
