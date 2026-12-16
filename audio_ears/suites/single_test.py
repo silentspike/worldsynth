@@ -172,7 +172,7 @@ def _capture_smoothness(adapter):
         (32, "reso", 0.0, 0.95),
         (33, "drive", 0.0, 0.9),
     ]:
-        _setup(adapter, osc=0, ftype=0, cutoff=1000, reso=0.3)
+        _setup(adapter, **RECORDINGS[f"sweep_{sweep_name}"].setup, extra=RECORDINGS[f"sweep_{sweep_name}"].extra_setup)
         if pid == 31:
             adapter.set_param(31, start)
         adapter.note_on(60, 100)

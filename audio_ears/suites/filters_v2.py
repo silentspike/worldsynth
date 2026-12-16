@@ -571,7 +571,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                 sweep_name = rn.replace("sweep_", "")
                 sweep_param, _, start, end = next(
                     (sp, sn, s, e) for sp, sn, s, e in sweep_configs if sn == sweep_name)
-                setup(osc=0, ftype=0, cutoff=1000, reso=0.3)
+                setup(**RECORDINGS[rn].setup, extra=RECORDINGS[rn].extra_setup)
                 if sweep_param == "filter_cutoff":
                     adapter.set_param("filter_cutoff", start)
                 adapter.note_on(60, 100)

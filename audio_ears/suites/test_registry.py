@@ -340,9 +340,9 @@ _agg("16-Transient", "quality", [f"transient_{n}" for n in ["SVF","Ladder","K35"
      desc="Transient-Antwort: Hat der Filter eine saubere Attack-Phase ohne Clicks?",
      method="Saw mit schneller Envelope (1ms Attack). Crest-Faktor im Attack-Fenster (0-120ms). Pro Topologie eigene Zielwerte (SVF 4-8, Ladder 5-10, K35 3-6).")
 
-# The master volume of the sines a cutoff moves under. At the suite's 0.8 they
-# leave the engine so quiet that the floor of an interface loop bends them as a
-# step does: the score over the loop was chance.
+# The master volume of the sines a control of the filter moves under. At the
+# suite's 0.8 they leave the engine so quiet that the floor of an interface loop
+# bends them as a step does: the score over the loop was chance.
 SWEPT_SINE = {"master_volume": 2.0}
 
 # ── 17-Zipper (1 recording, special capture) ──
@@ -419,7 +419,7 @@ _agg("25-Aliasing", "quality", [f"alias_{n}" for n in ["SVF","Ladder","Diode","K
 # ── P1-Smoothness (3 recordings, special capture: sweep) ──
 for param in ["cutoff", "reso", "drive"]:
     _reg(f"sweep_{param}", "P1-Smoothness",
-         dict(osc=0, ftype=0, cutoff=1000, reso=0.3), dur=3.0, est=5.0,
+         dict(osc=0, ftype=0, cutoff=1000, reso=0.3), dur=3.0, est=5.0, extra=SWEPT_SINE,
          desc=f"Smoothness Sweep {param}: Sinus waehrend {param}-Fahrt (hin und zurueck, 60 Stufen). Prueft, ob die Stufen im Klang sind.",
          scoring="Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen. Jedes Fenster gegen seine Nachbarn (50 ms), weil Drive und Resonanz die Wellenform aendern.")
 _agg("P1-Smoothness", "premium", ["sweep_cutoff", "sweep_reso", "sweep_drive"],

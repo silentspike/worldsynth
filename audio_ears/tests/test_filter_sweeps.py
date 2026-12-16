@@ -193,9 +193,9 @@ class Engine:
         return lambda *a, **k: None
 
 
-@pytest.mark.parametrize("name", ["zipper", "cutmod"])
+@pytest.mark.parametrize("name, single", [("zipper", "zipper"), ("cutmod", "cutmod"), ("sweep_cutoff", "smoothness")])
 @pytest.mark.parametrize("way", ["suite", "single test"])
-def test_the_sine_is_played_at_the_volume_of_its_entry(monkeypatch, tmp_path, name, way):
+def test_the_sine_is_played_at_the_volume_of_its_entry(monkeypatch, tmp_path, name, single, way):
     """The setup puts the master back to 0.8, so the entry has to come after it, and before the note."""
     module = filters_v2 if way == "suite" else single_test
     for what in ("record_raw", "record_and_load"):
@@ -206,6 +206,8 @@ def test_the_sine_is_played_at_the_volume_of_its_entry(monkeypatch, tmp_path, na
     if way == "suite":
         filters_v2._capture_all(engine, test_filter={RECORDINGS[name].group})
     else:
-        getattr(single_test, f"_capture_{name}")(engine)
-    before = engine.sent[:engine.sent.index(("note", 1))]
-    assert [v for what, v in before if what == "master_volume"][-1] == RECORDINGS[name].extra_setup["master_volume"] > 0.8
+        getattr(single_test, f"_capture_{single}")(engine)
+    notes = [i for i, sent in enumerate(engine.sent) if sent == ("note", 1)]
+    assert notes
+    for at in notes:
+        assert [v for what, v in engine.sent[:at] if what == "master_volume"][-1] == RECORDINGS[name].extra_setup["master_volume"] > 0.8
