@@ -18,6 +18,11 @@ export function loadNote(issues: unknown, missingSamples: unknown): string {
   return notes.join('; ');
 }
 
+/** The name of a loaded sound that is in no list: a project of the plugin's host has none, and is called what it is. */
+export function shownName(ref: string): string {
+  return ref || 'Project';
+}
+
 /** After a save: whether it plays whole on another machine; "" when it does. */
 export function outsideNote(outside: unknown): string {
   const n = Number(outside) || 0;

@@ -1,7 +1,7 @@
 // node --test ui/tests/. What the browser says about the sound files of a preset.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadNote, outsideNote } from '../src/lib/utils/presetNotes.ts';
+import { loadNote, outsideNote, shownName } from '../src/lib/utils/presetNotes.ts';
 
 test('a missing sound file is named with its layer and oscillator', () => {
   const missing = [{ layer: 1, osc: 2, name: 'drums/kick.wav' }];
@@ -22,4 +22,9 @@ test('a save that keeps a path says so, any other says nothing', () => {
   assert.equal(outsideNote(0), '');
   assert.match(outsideNote(1), /a sound file of it lies outside/);
   assert.match(outsideNote(2), /2 sound files of it lie outside.*without them/);
+});
+
+test('a sound of no preset is shown as what it is, not by the name of the one before', () => {
+  assert.equal(shownName(''), 'Project');
+  assert.equal(shownName('No File Here'), 'No File Here');
 });

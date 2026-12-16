@@ -6,7 +6,7 @@
 
 import { bridge } from '../bridge';
 import { isOlder } from '../utils/presetAge';
-import { loadNote, outsideNote } from '../utils/presetNotes';
+import { loadNote, outsideNote, shownName } from '../utils/presetNotes';
 
 export type Bank = 'user' | 'factory';
 
@@ -228,12 +228,13 @@ export const presetStore = {
   /** Every UI is told which preset sounds (`preset_current`). */
   receiveCurrent(msg: Record<string, unknown>): void {
     const bank: Bank = msg.bank === 'factory' ? 'factory' : 'user';
-    const name = text(msg.name);
-    const entry = list.find((p) => p.bank === bank && p.ref === name);
-    current = { name: entry?.name ?? name, bank, ref: name };
+    const ref = text(msg.name);
+    const entry = list.find((p) => p.bank === bank && p.ref === ref);
+    current = { name: entry?.name ?? shownName(ref), bank, ref };
     dirty = false;
-    const note = loadNote(msg.issues, msg.missing_samples);
-    if (note) lastNote = note;
+    // Also an empty one: a load that nobody here asked for (the plugin's
+    // host, another window) left the note of the sound before.
+    lastNote = loadNote(msg.issues, msg.missing_samples);
   },
 
   receiveDone(msg: Record<string, unknown>): void {

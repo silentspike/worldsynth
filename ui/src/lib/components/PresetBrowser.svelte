@@ -35,7 +35,7 @@
   let category = $state('');
   let chosenTags = $state<string[]>([]);
   let selected = $state<PresetEntry | null>(null);
-  let saveName = $state(presetStore.current.bank === 'user' && presetStore.current.name !== 'Init' ? presetStore.current.name : '');
+  let saveName = $state(presetStore.current.bank === 'user' ? presetStore.current.ref : '');
   let saveCategory = $state('');
   let saveTags = $state('');
   let saveAuthor = $state('');

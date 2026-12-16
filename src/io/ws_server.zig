@@ -1519,7 +1519,8 @@ pub const WsApp = struct {
     /// Another sound is loaded, by a client or by the plugin's host: every UI
     /// gets its values and what its scenes hold, shows which preset it is and
     /// what of that was not taken as it stands (values clamped, names this
-    /// build lacks). `current` is a `currentMessage`, or empty for a project.
+    /// build lacks). `current` is a `currentMessage`; empty when a later load
+    /// has told its own.
     pub fn tellLoaded(self: *WsApp, current: []const u8) void {
         self.broadcastParamValues();
         self.emitAllSceneStates();

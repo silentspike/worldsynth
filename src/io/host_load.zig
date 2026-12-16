@@ -17,8 +17,8 @@ const ROOM = WsApp.CURRENT_ROOM;
 
 pub const Told = struct {
     lock: std.Thread.Mutex = .{},
-    /// The `preset_current` of the preset the host loaded last. Empty after a
-    /// project, and once the window has chosen a sound of its own.
+    /// The `preset_current` of what the host loaded last, a project without a
+    /// name. Empty once the window has chosen a sound of its own.
     current: [ROOM]u8 = undefined,
     len: usize = 0,
     /// The windows that are open are still to be told.
@@ -49,9 +49,11 @@ pub const Told = struct {
     }
 };
 
-/// The host loaded a project or a step of its undo (its main thread).
+/// The host loaded a project or a step of its undo (its main thread). It has
+/// no name here: the window shows that no preset is the one that sounds.
 pub fn project(synth: *clap_plugin.SynthPlugin) void {
-    synth.host_load.put("");
+    var buf: [ROOM]u8 = undefined;
+    synth.host_load.put(WsApp.currentMessage("", .user, &.{}, &buf));
 }
 
 /// The host loaded a preset of its browser (its main thread). `name` is what
@@ -218,21 +220,19 @@ test "host load: a preset of the host's browser and a project reach the plugin's
     _ = try later.hears(CURRENT);
     later.stream.close();
 
-    // The project: its values, and the preset is not the one that sounds.
-    const before = open.len;
+    // The project: its values, and that no preset is the one that sounds.
+    const PROJECT = "{\"type\":\"preset_current\",\"name\":\"\",\"bank\":\"user\",\"issues\":0}";
+    open.len = 0;
     try testing.expect(clap_state.ext_state.load(plugin, &.{ .ctx = null, .read = Host.read }));
-    while (std.mem.indexOf(u8, open.got[before..open.len], "2345.5") == null) {
-        const n = try open.stream.read(open.got[open.len..]);
-        try testing.expect(n > 0);
-        open.len += n;
-    }
-    try testing.expect(std.mem.indexOf(u8, open.got[before..open.len], "preset_current") == null);
+    const then = try open.hears(PROJECT);
+    try testing.expect(std.mem.indexOf(u8, open.got[0..then], "2345.5") != null);
     try testing.expectEqual(@as(usize, 2), Host.rescans);
     var last = try Listener.open(window, &rooms[2]);
     defer last.stream.close();
-    // What it asks for as it begins is the project; nothing names the preset.
-    const ask = "{\"cmd\":\"state\"}";
-    try last.stream.writeAll(&[_]u8{ 0x81, 0x80 | ask.len, 0, 0, 0, 0 } ++ ask);
-    const values = try last.hears("2345.5");
-    try testing.expect(std.mem.indexOf(u8, last.got[0..values], "preset_current") == null);
+    _ = try last.hears(PROJECT);
+
+    // The window chooses a sound itself: one that opens now is told of nothing.
+    _ = window.app.processCommand("{\"cmd\":\"preset_load\",\"id\":0}", rooms[1][0 .. 64 * 1024]);
+    var buf: [ROOM]u8 = undefined;
+    try testing.expectEqualStrings("", synth.host_load.copy(&buf));
 }
