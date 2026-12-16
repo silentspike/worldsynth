@@ -185,6 +185,10 @@ pub fn wait_for(fds: []std.posix.pollfd) bool {
 
 const testing = std.testing;
 
+/// Held by the tests that lose something: `losses` is one for all of them,
+/// and they run beside each other.
+var counting: std.Thread.Mutex = .{};
+
 /// A port that answers as it is told, and then as a device that is gone.
 const Script = struct {
     steps: []const Step,
@@ -288,6 +292,8 @@ test "raw MIDI: a device pulled out leaves no key down, no pedal, no bent pitch,
 }
 
 test "raw MIDI: after a loss the pedal, the pitch wheel and the pressure go to their rest, the modulation wheel stays" {
+    counting.lock();
+    defer counting.unlock();
     const got = try Script.run(&.{
         .{ .bytes = &.{ 0xB0, 64, 127, 0xE0, 0, 96, 0xD0, 80, 0xB0, 1, 30 } },
         .ran_over,
@@ -300,6 +306,8 @@ test "raw MIDI: after a loss the pedal, the pitch wheel and the pressure go to t
 }
 
 test "raw MIDI: more messages at once than the audio thread's queue holds all arrive, in order, and without an audio thread the reader does not wait for good" {
+    counting.lock();
+    defer counting.unlock();
     const Queue = @import("../platform/midi_inbox.zig").BoundedQueue(u32, 256);
     const MESSAGES = 2000;
     const queue = try testing.allocator.create(Queue);
@@ -345,6 +353,8 @@ test "raw MIDI: more messages at once than the audio thread's queue holds all ar
 }
 
 test "raw MIDI: after a loss the rest of a broken exclusive message is no note, and the keys that were down are let go" {
+    counting.lock();
+    defer counting.unlock();
     // As a port says it in its answer, and as a device counts it; with the
     // message's begin still there, and lost: its data then follow a note's
     // status, which holds for what comes without one.
