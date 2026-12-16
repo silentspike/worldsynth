@@ -518,18 +518,20 @@ STEP_LIMIT = 0.005
 
 
 def _step_in_held_note(sides: np.ndarray, sr: int, hz: float, beside: str = "", moved: bool = False,
-                       stairs: float | None = None, capture: np.ndarray | None = None) -> dict:
+                       stairs: float | None = None, capture: np.ndarray | None = None, how: str = "",
+                       attack_s: float = 0.0) -> dict:
     """The largest step or spike in a held note that has edges of its own, as a share of its peak, and the score of it.
 
     `sides`: the take, left and right. Each is asked alone and the worse one counts: in their mean a fault on one of them
     is half as large. What cannot be read in such a take is named, and the take is not passed: it needs another measure.
     `capture`, for a copy over the loop of a note on stairs: the engine's own take. It is held to its stairs and the copy
-    to it."""
-    skip = int(0.3 * sr)  # the attack fills the middle between the partials as a step does
+    to it. `how`: "glides", the pitch moves under the note, "ends", it is let go in the take, or "begins", it is judged
+    from its first sample on, with the attack it was given, `attack_s`; a copy of these is held to its capture too."""
+    skip = 0 if how == "begins" else int(0.3 * sr)  # the attack fills the middle between the partials as a step does
     takes = [sides] if sides.ndim == 1 else list(sides.T)
     captures = [None] * len(takes) if capture is None else list(capture.T)
-    found = [_step_on_one_side(take[skip:], sr, hz, beside, moved, stairs, None if own is None else own[skip:])
-             for take, own in zip(takes, captures, strict=True)]
+    found = [_step_on_one_side(take, sr, hz, beside, moved, stairs, own, how, skip, side, attack_s)
+             for side, (take, own) in enumerate(zip(takes, captures, strict=True))]
     worst = int(np.argmax([one["step_share"] for one in found]))
     where = f" on the {('left', 'right')[worst]}" if len(takes) == 2 else ""
     share = found[worst]["step_share"]
@@ -540,21 +542,36 @@ def _step_in_held_note(sides: np.ndarray, sr: int, hz: float, beside: str = "", 
 
 
 def _step_on_one_side(take: np.ndarray, sr: int, hz: float, beside: str, moved: bool, stairs: float | None,
-                      capture: np.ndarray | None) -> dict:
-    """`_step_in_held_note` of one channel, its attack cut off. `read`: the measure applies; if not, the share is infinite."""
+                      capture: np.ndarray | None, how: str, skip: int, side: int, attack_s: float) -> dict:
+    """`_step_in_held_note` of one channel, its attack, `skip` samples, not judged. `read`: the measure applies; if not, the share is infinite."""
     from ..analyzers.off_copy import off_copy
     from ..analyzers.off_course import off_course, off_stairs
-    if stairs and not (beside or moved):
-        found = off_stairs(take if capture is None else capture, sr, hz, stairs)
+    from ..analyzers.off_glide import off_beginning, off_ending, off_glide
+    if (stairs or how) and not (beside or moved):
+        own = (take if capture is None else capture)[skip:]
+        found = (off_stairs(own, sr, hz, stairs) if stairs else
+                 off_beginning(own, sr, hz, attack_s) if how == "begins" else {"glides": off_glide, "ends": off_ending}[how](own, sr, hz))
         share = found["worst"]
-        detail = f"a sample {100 * share:.2f} % of the peak off its stair at {found['at_s'] + 0.3:.3f} s, {stairs:g} stairs"
+        at = f"{100 * share:.2f} % of the peak at {found['at_s'] + skip / sr:.3f} s"
+        detail = (f"a sample {100 * share:.2f} % of the peak off its stair at {found['at_s'] + 0.3:.3f} s, {stairs:g} stairs" if stairs else
+                  f"largest step on the glide {at}, the phase jumps by {found['jump']:.2f} samples at most" if how == "glides" else
+                  f"largest step in the note and its {'attack' if how == 'begins' else 'release'} {at}" if np.isfinite(share) else
+                  f"no attack that can be read from {found['at_s']:.3f} s on" if how == "begins" else
+                  f"no release that can be read before the take is silent at {found['at_s'] + 0.3:.3f} s")
         if capture is not None:
-            copy = off_copy(take, capture, sr)
-            share = max(share, copy["worst"])
-            detail = (f"the copy {100 * copy['worst']:.2f} % of the peak off its capture at {copy['at_s'] + 0.3:.3f} s, "
+            copy = off_copy(take, capture, sr, side, skip)
+            short = (copy["from_s"] > (found["start_s"] if how == "begins" else 0.01)
+                     or copy["to_s"] < (min(len(take), len(capture)) - skip) / sr - 0.02)
+            share = float("inf") if short else max(share, copy["worst"])
+            detail = (f"no verdict, the path of the loop does not fit, learn it again (analyzers/off_copy.py): the copy is "
+                      f"off from beginning to end, {100 * copy['worst']:.2f} % of the peak" if not copy["fits"] and not copy["quiet"] else
+                      f"no verdict, the copy can be read from {copy['from_s'] + skip / sr:.3f} to {copy['to_s'] + skip / sr:.3f} s only" if short else
+                      f"no verdict, too quiet for the noise of the loop: the copy is {100 * copy['worst']:.2f} % of the peak off"
+                      if copy["quiet"] and copy["worst"] > STEP_LIMIT else
+                      f"the copy {100 * copy['worst']:.2f} % of the peak off its capture at {copy['at_s'] + skip / sr:.3f} s, "
                       f"in the capture {detail}")
         return {"read": True, "step_share": float(share), "step_detail": detail}
-    found = off_course(take, sr, hz, beside, moved)
+    found = off_course(take[skip:], sr, hz, beside, moved)
     if found["spike"] is None:
         step = "" if found["worst"] is None else f"largest step {100 * found['worst']:.2f} % of the peak, "
         return {"read": False, "step_share": float("inf"),
@@ -570,7 +587,8 @@ class OscClickAnalyzer(BaseAnalyzer):
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
         if ctx.get("held_hz"):
             found = _step_in_held_note(ctx.get("held_sides", signal), sr, ctx["held_hz"], *ctx.get("held_with", ()),
-                                       stairs=ctx.get("held_stairs"), capture=ctx.get("held_capture"))
+                                       stairs=ctx.get("held_stairs"), capture=ctx.get("held_capture"), how=ctx.get("held_how", ""),
+                                       attack_s=ctx.get("held_attack_s", 0.0))
             return {**found, "detail": found["step_detail"]}
         windows = ctx.get("analysis_windows_s") or []
         if windows:
@@ -2201,7 +2219,8 @@ class OscPerfAnalyzer(BaseAnalyzer):
         try:
             import json
             from ..core.capture import WAV_DIR
-            cpu_file = WAV_DIR / f"{rec_name}_cpu.json"
+            from ..core.window_takes import file_name
+            cpu_file = WAV_DIR / f"{file_name(rec_name)}_cpu.json"
             if cpu_file.exists():
                 cpu_data = json.loads(cpu_file.read_text())
                 latency_ms = cpu_data.get("latency_ms_avg", 0.0)

@@ -122,6 +122,27 @@ def copy_from_appliance(remote: str, local: Path, attempts: int = 3) -> None:
     raise CaptureError(f"{Path(remote).name}: copying from the appliance failed {attempts} times: {last}")
 
 
+def for_the_engine(local: Path) -> str:
+    """The path under which the engine measured reads `local`: the file itself where the engine runs on this machine, else
+    a copy put on the appliance. Raises CaptureError with what scp said when it did not arrive."""
+    if site.engine_is_here():
+        return str(local)
+    import subprocess
+    remote = f"/tmp/{local.parent.name}-{local.name}"
+    r = subprocess.run(["scp", "-q", *SSH_OPTIONS, str(local), f"{APPLIANCE_HOST}:{remote}"],
+                       timeout=30, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise CaptureError(f"{local.name}: copying to the appliance failed: {(r.stderr or '').strip()[-200:] or f'exit {r.returncode}'}")
+    return remote
+
+
+def remove_for_the_engine(path: str) -> None:
+    """Takes a copy of for_the_engine off the appliance; a file of this machine is its owner's."""
+    if not site.engine_is_here():
+        import subprocess
+        subprocess.run([*SSH_BASE_CMD, "rm", "-f", "--", path], timeout=30, capture_output=True)
+
+
 def _copy_from_appliance(run_id: str, local_raw_path: Path) -> None:
     """Copy `{run_id}.raw` from the appliance; raises CaptureError if it does
     not arrive whole. A failed copy was passed over before, and a suite went
@@ -504,6 +525,37 @@ def load_ur22_segment(
     if len(left) < 1:
         return None
     return left, right, sr
+
+
+# How far back the pause before a recording is looked for, and the piece of it that counts: the quietest one, for the
+# note before may still be fading, and this one was struck up to half a second earlier than asked for.
+UR22_PAUSE_S = 2.0
+UR22_PAUSE_PIECE_S = 0.2
+
+
+def ur22_pause_rms_db(name: str, before_s: float) -> float | None:
+    """The noise of the loop right before a recording, dBFS of the mono sum, audible band.
+
+    `before_s` is how long before the recording its note was struck. Only for a recording whose copy has been
+    loaded (load_ur22_segment finds its place); None where the capture of the loop holds no such pause.
+    """
+    from ..analyzers.objective.spectrum import audible_rms_db
+
+    alignment = _UR22_ALIGNMENTS.get(name)
+    session = _resolve_ur22_session_file()
+    if alignment is None or session is None or (WAV_DIR / f"{name}.ur22take").exists():
+        return None
+    # A twentieth of a second clear of the strike.
+    end = alignment.frame - int((before_s + 0.05) * SAMPLE_RATE)
+    start = max(0, end - int(UR22_PAUSE_S * SAMPLE_RATE))
+    piece = int(UR22_PAUSE_PIECE_S * SAMPLE_RATE)
+    if end - start < piece:
+        return None
+    left, right, _first = ur22_align.read_session_frames(session, start, end - start)
+    if len(left) < end - start:
+        return None
+    mono = 0.5 * (left + right)
+    return min(float(audible_rms_db(mono[at:at + piece], SAMPLE_RATE)) for at in range(0, len(mono) - piece + 1, piece // 4))
 
 
 def _load_ur22_take(name: str, meta: list[str], calibration: dict | None):
