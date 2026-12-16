@@ -98,7 +98,7 @@
   11 audio_ears/tests/test_ubuntu_sources.py
   12 audio_ears/tests/test_ui_controls_table.py
    8 audio_ears/tests/test_ui_lateness.py
- 196 audio_ears/tests/test_ui_path_controls.py
+ 207 audio_ears/tests/test_ui_path_controls.py
    2 audio_ears/tests/test_ui_path_fields.py
   10 audio_ears/tests/test_ui_path_matrix.py
    8 audio_ears/tests/test_ui_path_summary.py
@@ -157,4 +157,4 @@
    9 test_wheels_suite.py
    7 test_wt_morph_suite.py
    5 test_wt_shape_measure.py
-  24 tools/presets/test_bank_gate.py
+  29 tools/presets/test_bank_gate.py

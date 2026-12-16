@@ -48,7 +48,8 @@ const USAGE =
     \\  new --name N --out FILE [--from PRESET] [--category C] [--tags a,b] [--author A]
     \\      [--description D] [--set NAME=VALUE]... [--set LAYER:NAME=VALUE]...
     \\                                a preset from the defaults (or another preset) and values by name
-    \\  analyse [--write [--add-tags]] [--phrase P] [--json F] PATH...   (on one held note C3 unless --phrase; a .wav as recorded)
+    \\  analyse [--write [--add-tags]] [--phrase P] [--key N] [--json F] PATH...   (on one held note C3 unless --phrase; a .wav as recorded)
+    \\                                --key: played on this MIDI key (a .wav is of this key); adds how much of it is its fundamental
     \\                                what each preset sounds like (#201): brightness, warmth, movement,
     \\                                richness, attack (0 to 1) and the tags they speak for;
     \\                                --write stores them in the file (meta.character), --add-tags
@@ -867,7 +868,9 @@ fn cmdAnalyse(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (o.paths.items.len == 0) return usage("analyse which presets?", .{});
     // What is stored compares with every other preset only measured alike.
     if (o.write and o.phrase != null) return usage("--write stores the character of the held note; --phrase is for looking only", .{});
+    if (o.write and o.key != null) return usage("--write stores the character of the held C3; --key is for looking only", .{});
     const files = try collect(allocator, o.paths.items);
+    const hz: ?f64 = if (o.key) |k| 440.0 * std.math.exp2((@as(f64, @floatFromInt(k)) - 69.0) / 12.0) else null;
     var failed: usize = 0;
     // --json F: every result as one item, for the bank gate (bank_gate.py).
     var json_buf: std.Io.Writer.Allocating = .init(allocator);
@@ -891,12 +894,13 @@ fn cmdAnalyse(allocator: std.mem.Allocator, args: []const []const u8) !void {
                 continue;
             };
             defer audio.deinit(allocator);
-            const cw = character.measure(allocator, audio.left, audio.right, audio.rate, audio.left.len) catch |err| {
+            var cw = character.measure(allocator, audio.left, audio.right, audio.rate, audio.left.len) catch |err| {
                 try out.print("{s}: {s} (no character)\n", .{ path, @errorName(err) });
                 try writeCharacterItem(jw, &json_items, path, null, @errorName(err));
                 failed += 1;
                 continue;
             };
+            if (hz) |h| cw.fundamental_db = try character.fundamentalDb(allocator, audio.left, audio.right, audio.rate, audio.left.len, h);
             try printCharacter(path, &cw);
             try writeCharacterItem(jw, &json_items, path, &cw, null);
             continue;
@@ -911,14 +915,17 @@ fn cmdAnalyse(allocator: std.mem.Allocator, args: []const []const u8) !void {
         defer doc.deinit();
         // One held note for every preset: characters compare across categories.
         const phrase = o.phrase orelse render_mod.Phrase.held;
-        var take = try render_mod.render(allocator, doc, render_mod.scoreOf(phrase));
+        var score = render_mod.scoreOf(phrase);
+        if (o.key) |k| score = try score.from(k);
+        var take = try render_mod.render(allocator, doc, score);
         defer take.deinit(allocator);
-        const c = character.measure(allocator, take.left, take.right, take.rate, take.release_frame) catch |err| {
+        var c = take.character(allocator) catch |err| {
             try out.print("{s}: {s} (no character)\n", .{ path, @errorName(err) });
             try writeCharacterItem(jw, &json_items, path, null, @errorName(err));
             failed += 1;
             continue;
         };
+        if (hz) |h| c.fundamental_db = try character.fundamentalDb(allocator, take.left, take.right, take.rate, take.release_frame, h);
         var tags_buf: [12][]const u8 = undefined;
         const tags = character.suggestTags(&c, &tags_buf);
         try printCharacter(path, &c);
@@ -995,7 +1002,12 @@ fn writeCharacterItem(w: *std.Io.Writer, count: *usize, path: []const u8, c: ?*c
         }
         // Null where the sound is held for under half a second: not a zero.
         if (ch.movement_hold) |m| try w.print(",\"movement_hold\":{d:.5}", .{m}) else try w.writeAll(",\"movement_hold\":null");
+        // Null where the sound has no bass.
+        if (ch.correlation_low) |c_low| try w.print(",\"correlation_low\":{d:.5}", .{c_low}) else try w.writeAll(",\"correlation_low\":null");
         try w.print(",\"hold_s\":{d:.3}", .{ch.hold_s});
+        try w.print(",\"decay\":{d:.5},\"decay_db_s\":{d:.3}", .{ ch.decay, ch.decay_db_s });
+        // Null unless the key was named.
+        if (ch.fundamental()) |f| try w.print(",\"fundamental\":{d:.5},\"fundamental_db\":{d:.3}", .{ f, ch.fundamental_db.? }) else try w.writeAll(",\"fundamental\":null,\"fundamental_db\":null");
         try w.print(",\"mod_source\":\"{s}\"", .{@tagName(ch.mod_source)});
         var tags_buf: [12][]const u8 = undefined;
         try w.writeAll(",\"tags\":[");
