@@ -1724,6 +1724,9 @@ pub const Engine = struct {
     /// (4.3 MB, a region of its own: inside the engine it moved everything
     /// after it, and voices without a unison took 8 to 16 % longer.)
     unison_edge_pool: *[unison_edges.POOL_VOICES][voice.OSC_COUNT]unison_edges.UnisonEdges = undefined,
+    /// The work space of the unison's passes over a block, one for all
+    /// voices: they render one after another.
+    unison_scratch: *unison_edges.Scratch = undefined,
     /// What they render for a block, the side voices of a sample next to
     /// one another (lane u - 1), and how much of it they take.
     unison_edge_out: [voice.OSC_COUNT][BLOCK_SIZE][unison_edges.ROOM]f32 = undefined,
@@ -1849,11 +1852,14 @@ pub const Engine = struct {
         errdefer zero_pages.destroy(osc_scope_mod.OscScope, self.osc_scope);
         self.unison_edge_pool = try zero_pages.create(UnisonEdgePool);
         errdefer zero_pages.destroy(UnisonEdgePool, self.unison_edge_pool);
+        self.unison_scratch = try zero_pages.create(unison_edges.Scratch);
+        errdefer zero_pages.destroy(unison_edges.Scratch, self.unison_scratch);
         self.eq_far = try zero_pages.create(EqFar);
     }
 
     fn destroy_regions(self: *Engine) void {
         zero_pages.destroy(EqFar, self.eq_far);
+        zero_pages.destroy(unison_edges.Scratch, self.unison_scratch);
         zero_pages.destroy(UnisonEdgePool, self.unison_edge_pool);
         zero_pages.destroy(osc_scope_mod.OscScope, self.osc_scope);
     }
@@ -2121,6 +2127,7 @@ pub const Engine = struct {
         zero_pages.populate(Engine, self);
         zero_pages.populate(osc_scope_mod.OscScope, self.osc_scope);
         zero_pages.populate(UnisonEdgePool, self.unison_edge_pool);
+        zero_pages.populate(unison_edges.Scratch, self.unison_scratch);
         zero_pages.populate(EqFar, self.eq_far);
     }
 
@@ -5680,9 +5687,9 @@ pub const Engine = struct {
                     const ub3 = UnisonBlock.of(&uni3, uni3_n, osc3_phase_inc, osc3_level, osc3_pan_eff);
                     // #530: the side voices of a unison on the warp path (unison_edges.zig).
                     const uni_paths: ?*[voice.OSC_COUNT]unison_edges.UnisonEdges = if (voice_idx < unison_edges.POOL_VOICES) &self.unison_edge_pool[voice_idx] else null;
-                    const sides1_edged = unison_edges.side_voices(if (uni_paths) |p| &p[0] else null, edges1_live, edge_block1, &uni1, uni1_n, &ub1.ratio, &cold.uni_phases1[si], &self.unison_edge_out[0], self.unison_edge_weight[0][0..frames]);
-                    const sides2_edged = unison_edges.side_voices(if (uni_paths) |p| &p[1] else null, edges2_live and osc2_basic, edge_block2, &uni2, uni2_n, &ub2.ratio, &cold.uni_phases2[si], &self.unison_edge_out[1], self.unison_edge_weight[1][0..frames]);
-                    const sides3_edged = unison_edges.side_voices(if (uni_paths) |p| &p[2] else null, edges3_live and osc3_basic, edge_block3, &uni3, uni3_n, &ub3.ratio, &cold.uni_phases3[si], &self.unison_edge_out[2], self.unison_edge_weight[2][0..frames]);
+                    const sides1_edged = unison_edges.side_voices(if (uni_paths) |p| &p[0] else null, edges1_live, edge_block1, &uni1, uni1_n, &ub1.ratio, &cold.uni_phases1[si], &self.unison_edge_out[0], self.unison_edge_weight[0][0..frames], self.unison_scratch);
+                    const sides2_edged = unison_edges.side_voices(if (uni_paths) |p| &p[1] else null, edges2_live and osc2_basic, edge_block2, &uni2, uni2_n, &ub2.ratio, &cold.uni_phases2[si], &self.unison_edge_out[1], self.unison_edge_weight[1][0..frames], self.unison_scratch);
+                    const sides3_edged = unison_edges.side_voices(if (uni_paths) |p| &p[2] else null, edges3_live and osc3_basic, edge_block3, &uni3, uni3_n, &ub3.ratio, &cold.uni_phases3[si], &self.unison_edge_out[2], self.unison_edge_weight[2][0..frames], self.unison_scratch);
                     const scalar_unison = if (builtin.is_test) self.test_unison_way == .one_by_one else false;
                     const fast1 = !scalar_unison and uni1_n > 1 and !osc1_is_wt and !osc1_is_pd and oscillator.reads_tables(wave);
                     // Under hard sync the side voices are reset one by one (#530).
