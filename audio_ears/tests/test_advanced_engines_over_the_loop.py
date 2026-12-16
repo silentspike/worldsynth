@@ -6,6 +6,7 @@ import audio_ears.core.capture as capture
 from audio_ears.core import genome_model
 from audio_ears.suites import advanced_engines as suite
 from audio_ears.suites.advanced_test_registry import AGGREGATES, RECORDINGS
+from audio_ears.suites.advanced_analyzers import spectral_corr
 
 SR = 48000
 # The gain and the noise of a loop, as calibrated in a run of this suite.
@@ -27,12 +28,30 @@ def saw(hz: float, seconds: float = 1.8, level: float = 0.03, phase: float = 0.0
     return level * sum(np.sin(2 * np.pi * k * hz * t + phase * k) / k for k in range(1, int(20000 / hz) + 1))
 
 
-def judged(name: str, takes: dict[str, np.ndarray], monkeypatch, prefix: str = "", **result) -> dict:
+def phase_distortion(hz: float, *bends: float, seconds: float = 1.5, level: float = 0.04) -> np.ndarray:
+    """The oscillator of the engine: a sine read through a phase of two straight pieces, behind the warps `bends` (powers of the phase)."""
+    phase = (hz * np.arange(int(seconds * SR)) / SR) % 1.0
+    for amount in bends:
+        phase = phase ** (1.0 + 3.0 * amount)
+    knee = 0.5 - 0.65 * 0.45
+    return level * np.sin(2 * np.pi * (np.where(phase < knee, 0.5 * phase / knee, 0.5 + 0.5 * (phase - knee) / (1.0 - knee)) + 0.25))
+
+
+def judged(name: str, takes: dict[str, np.ndarray], monkeypatch, prefix: str = "", pause_db: float | None = -99.5,
+           captures: dict[str, np.ndarray] | None = None, **result) -> dict:
+    """`takes` are the copies; without `captures` each of them is as loud as its capture."""
     def load(recording, calibration=None):
         take = takes.get(recording.removeprefix(prefix)) if recording.startswith(prefix) else None
         return None if take is None else (take, take, SR)
 
+    def load_capture(path, sr=SR):
+        recording = path.stem.removeprefix(prefix)
+        x = captures[recording] if captures else takes[recording] / 10.0 ** (-5.92 / 20.0)
+        return x, x, SR
+
     monkeypatch.setattr(capture, "load_ur22_segment", load)
+    monkeypatch.setattr(capture, "ur22_pause_rms_db", lambda recording, before_s: pause_db)
+    monkeypatch.setattr(suite, "load_capture", load_capture)
     found = {"name": name, "objective_score": 9, **result}
     suite.score_ur22_semantic([found], CALIBRATION)
     return found
@@ -62,12 +81,82 @@ def test_the_pitch_and_the_decay_of_a_string_on_the_copy(monkeypatch):
     assert judged("ae_physical_decay", {"ae_physical_decay": copy_of(held)}, monkeypatch)["ur22_score"] == 3.0
 
 
-def test_a_warp_that_changes_the_sound_is_heard_on_the_copy_and_a_bypassed_one_is_not(monkeypatch):
+@pytest.mark.parametrize("hz, bends, score", [
+    (261.626, (), 9.0), (261.626, (0.8,), 3.0), (261.626, (0.1,), 3.0), (277.183, (), 3.0), (261.626 * 2 ** (20 / 1200), (), 3.0)])
+def test_a_warp_that_does_something_or_another_pitch_is_red_on_the_copy(hz, bends, score, monkeypatch):
     name = "ae_pd_warp_bypass"
-    plain, warped = saw(261.626), np.tanh(60.0 * saw(261.626)) * 0.03
-    good = judged(name, {name: copy_of(plain, 3), "ae_pd_reference": copy_of(plain, 4)}, monkeypatch)
-    assert good["ur22_score"] == 9.0, good["ur22_detail"]
-    assert judged(name, {name: copy_of(warped, 3), "ae_pd_reference": copy_of(plain, 4)}, monkeypatch)["ur22_score"] == 3.0
+    takes = {name: copy_of(phase_distortion(hz, *bends), 3), "ae_pd_reference": copy_of(phase_distortion(261.626), 4)}
+    found = judged(name, takes, monkeypatch)
+    assert found["ur22_score"] == score, found["ur22_detail"]
+    assert "partials are seen down to" in found["ur22_detail"]
+
+
+def test_a_bypassed_warp_is_one_wherever_in_its_period_a_take_begins():
+    whole, limit = phase_distortion(261.626, seconds=2.0), RECORDINGS["ae_pd_warp_bypass"].analysis["min_corr"]
+    warped, n = phase_distortion(261.626, 0.1, seconds=2.0), int(1.5 * SR)
+    for begin in range(0, 184, 8):
+        assert spectral_corr(whole[:n], whole[begin:begin + n], SR) > limit
+        assert spectral_corr(whole[:n], warped[begin:begin + n], SR) < limit
+
+
+def test_a_copy_that_is_not_as_loud_as_its_capture_is_red(monkeypatch):
+    name, sound = "ae_pd_warp_bypass", phase_distortion(261.626)
+    reference, captures = "ae_pd_reference", {"ae_pd_warp_bypass": sound, "ae_pd_reference": sound}
+    for gain_db, score in ((-5.92, 9.0), (-25.92, 0.0), (-6.92, 0.0)):
+        takes = {name: copy_of(sound, 3, gain_db), reference: copy_of(sound, 4)}
+        found = judged(name, takes, monkeypatch, captures=captures)
+        assert found["ur22_score"] == score, found["ur22_detail"]
+        # The reference beside it counts as much.
+        found = judged(name, {name: takes[reference], reference: takes[name]}, monkeypatch, captures=captures)
+        assert found["ur22_score"] == score, found["ur22_detail"]
+
+
+@pytest.mark.parametrize("pause_db, why", [
+    (-89.0, "-89.0 dBFS before the note"), (-111.0, "nothing was recorded"), (-200.0, "nothing was recorded"), (None, "could not be read")])
+def test_a_loop_that_is_not_at_rest_is_not_judged(pause_db, why, monkeypatch):
+    name, sound = "ae_pd_warp_bypass", phase_distortion(261.626)
+    found = judged(name, {name: copy_of(sound, 3), "ae_pd_reference": copy_of(sound, 4)}, monkeypatch, pause_db=pause_db)
+    assert found["ur22_score"] == 0.0 and "NOT JUDGED" in found["ur22_detail"] and why in found["ur22_detail"]
+
+
+def test_two_spectra_with_next_to_nothing_over_the_noise_are_not_alike(monkeypatch):
+    # Both stand at the floor nearly everywhere, and two floors are the same: correlation 1.
+    name = "ae_pd_warp_bypass"
+    t = np.arange(int(1.5 * SR)) / SR
+    takes = {name: copy_of(3e-4 * np.sin(2 * np.pi * 261.626 * t), 3), "ae_pd_reference": copy_of(3e-4 * np.sin(2 * np.pi * 261.626 * t), 4)}
+    found = judged(name, takes, monkeypatch)
+    assert found["ur22_score"] == 0.0 and "over what the noise of the loop hides" in found["ur22_detail"]
+
+
+@pytest.mark.parametrize("level", [0.005, 0.5])
+def test_a_sound_of_few_partials_is_judged_all_the_same(level, monkeypatch):
+    # The spectral oscillator's takes have 25 to 33 lines over the noise: a number of lines would pass none of them.
+    name, t = "ae_pd_warp_bypass", np.arange(int(1.5 * SR)) / SR
+    takes = {r: copy_of(level * np.sin(2 * np.pi * 261.626 * t), k) for k, r in enumerate((name, "ae_pd_reference"))}
+    found = judged(name, takes, monkeypatch)
+    assert found["ur22_score"] == 9.0, found["ur22_detail"]
+
+
+def test_the_noise_is_read_in_the_pause_before_the_note(tmp_path, monkeypatch):
+    # A note fading out, the loop at rest, the strike; the recording starts 0.8 s after that.
+    rng = np.random.default_rng(1)
+    left, right = (10.0 ** (-90.0 / 20.0) * rng.standard_normal(4 * SR) for _ in range(2))
+    t = np.arange(4 * SR) / SR
+    note = 0.1 * np.sin(2 * np.pi * 440.0 * t)
+    sounds = np.where(t < 0.9, np.exp(-20.0 * t), 0.0) + np.where(t >= 1.5, 1.0, 0.0)
+    session = np.stack([left + sounds * note, right + sounds * note], axis=1)
+    raw = np.round(session * 2 ** 23).astype("<i4").reshape(-1, 1).view(np.uint8).reshape(-1, 4)[:, :3]
+    path = tmp_path / "session.raw"
+    path.write_bytes(raw.tobytes())
+    monkeypatch.setattr(capture, "WAV_DIR", tmp_path)
+    monkeypatch.setattr(capture, "_resolve_ur22_session_file", lambda: path)
+    frame = int(2.3 * SR)
+    monkeypatch.setattr(capture, "_UR22_ALIGNMENTS", {"a": type("At", (), {"frame": frame})(), "early": type("At", (), {"frame": SR})()})
+    # The mean of two channels of independent noise is 3 dB under each.
+    assert capture.ur22_pause_rms_db("a", 0.8) == pytest.approx(-93.0, abs=1.0)
+    # The recording began later than asked for: what is taken for the pause reaches into the note.
+    assert capture.ur22_pause_rms_db("a", 0.4) == pytest.approx(-93.0, abs=1.0)
+    assert capture.ur22_pause_rms_db("early", 0.8) is None and capture.ur22_pause_rms_db("never read", 0.8) is None
 
 
 @pytest.mark.parametrize("name", [n for n in SINGLE if (RECORDINGS[n].analysis or {}).get("min_diff_db")])
@@ -77,8 +166,48 @@ def test_a_control_without_effect_is_red_on_the_copy(name, monkeypatch):
     # The noise of the loop is another one in each take: it must not count as the effect.
     still = judged(name, {name: copy_of(plain, 3), reference: copy_of(plain, 4)}, monkeypatch)
     assert still["ur22_score"] == 3.0, still["ur22_detail"]
+    # Nor must what each copy may be off in its level, one up and one down.
+    captures = {name: plain, reference: plain}
+    apart = judged(name, {name: copy_of(plain, 3, -5.52), reference: copy_of(plain, 4, -6.32)}, monkeypatch, captures=captures)
+    assert apart["ur22_score"] == 3.0, apart["ur22_detail"]
     moved = judged(name, {name: copy_of(saw(523.251), 3), reference: copy_of(plain, 4)}, monkeypatch)
     assert moved["ur22_score"] == 9.0, moved["ur22_detail"]
+
+
+@pytest.mark.parametrize("name", ["ae_pd_character", "ae_formant_peaks"])
+def test_a_bare_sine_has_no_character_and_no_formants_on_the_copy(name, monkeypatch):
+    # The noise of the loop, 16000 bins of it, pulls the middle of a quiet spectrum up and has peaks of its own.
+    t = np.arange(int(1.8 * SR)) / SR
+    sine = judged(name, {name: copy_of(0.03 * np.sin(2 * np.pi * 261.626 * t))}, monkeypatch)
+    assert sine["ur22_score"] == 3.0, sine["ur22_detail"]
+    rich = judged(name, {name: copy_of(saw(261.626))}, monkeypatch)
+    assert rich["ur22_score"] == 9.0, rich["ur22_detail"]
+
+
+def material(moves: float, seconds: float = 1.8, level: float = 0.02) -> np.ndarray:
+    """What the spectral oscillator plays by itself, its level going up and down by `moves`."""
+    t = np.arange(int(seconds * SR)) / SR
+    partials = 0.55 * np.sin(2 * np.pi * 110 * t) + 0.3 * np.sin(2 * np.pi * 220 * t + 0.37) + 0.15 * np.sin(2 * np.pi * 329.63 * t + 1.11)
+    return level * partials * (1.0 + moves * np.sin(2 * np.pi * SR / 4096 * t))
+
+
+@pytest.mark.parametrize("held, free, score", [
+    (0.0, 0.176, 9.0), (0.176, 0.176, 3.0), (0.03, 0.176, 3.0), (0.0, 0.0, 3.0)])
+def test_a_freeze_holds_what_moves_without_it(held, free, score, monkeypatch):
+    # Not frozen, half frozen, and a material that never moved: then a hold shows nothing.
+    name = "ae_spectral_freeze"
+    found = judged(name, {name: copy_of(material(held), 3), "ae_spectral_moving": copy_of(material(free), 4)}, monkeypatch)
+    assert found["ur22_score"] == score, found["ur22_detail"]
+
+
+@pytest.mark.parametrize("hz", [2.0, 5.0, 23.4375, 93.75, 187.5])
+def test_a_held_sound_that_flutters_is_red_at_any_speed(hz, monkeypatch):
+    # 93.75 and 187.5 Hz are the rates at which the vocoder takes a new frame at 48 kHz.
+    name, t = "ae_spectral_freeze", np.arange(int(1.8 * SR)) / SR
+    for share, score in ((0.15, 3.0), (0.02, 3.0), (0.005, 9.0)):
+        held = material(0.0) * (1.0 + share * np.sin(2 * np.pi * hz * t))
+        found = judged(name, {name: copy_of(held, 3), "ae_spectral_moving": copy_of(material(0.176), 4)}, monkeypatch)
+        assert found["ur22_score"] == score, (share, found["ur22_detail"])
 
 
 def test_the_genome_on_the_copy(monkeypatch):

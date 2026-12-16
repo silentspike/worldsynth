@@ -16,8 +16,10 @@ from pathlib import Path
 
 import numpy as np
 
+from ..core import capture
 from ..core.capture import SAMPLE_RATE, WAV_DIR, load_capture, record_and_load
 from ..core.loop_verdicts import judge_copies
+from ..core.path_scoring import loop_least_db
 from ..core.transport import TransportAdapter
 from ..core.reading import TARGET
 from .advanced_test_registry import AGGREGATES, RECORDINGS, expand_test_filter
@@ -61,23 +63,73 @@ def _recordings_of(name: str) -> list[str]:
     return [name, reference] if reference else [name]
 
 
+# The loop is at -99.5 dBFS when nothing plays. With ten times the power a line of the spectrum could still be seen
+# 60 dB under the quietest sound of this suite (-46 dBFS); over that a floor would hide what is asked for.
+LOOP_NOISE_MOST_DB = -90.0
+# A copy is as loud as its capture. Half a decibel is about the smallest change of level one hears.
+COPY_LEVEL_OFF_DB = 0.5
+# Partials down to 60 dB under the loudest are judged, so they have to lie over the noise of the loop: two spectra that
+# hardly leave it are alike whatever they were. (Not a number of lines: a sound that is nearly a sine has 25 of them,
+# however loud.)
+RANGE_LEAST_DB = 60.0
+
+
+def _not_judged(why: str) -> dict:
+    return {"objective_score": 0.0, "detail": f"NOT JUDGED: {why}"}
+
+
+def _capture_rms_db(name: str) -> float:
+    left, right = load_capture(WAV_DIR / f"{name}.f32raw")[:2]
+    return _rms_db(0.5 * (left + right))
+
+
+def _rms_db(signal: np.ndarray) -> float:
+    return 10.0 * float(np.log10(max(float(np.mean(np.square(signal))), 1e-30)))
+
+
 def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
     """Every single test on its copy by the analysis of the capture; the lower score stands.
 
-    The levels an analysis asks for are those of the engine, so the gain of the loop is taken out first.
+    The levels an analysis asks for are those of the engine, so the gain of the loop is taken out first. The noise
+    of the loop, read in the pause before the note, goes to the analysis: what lies in it is no part of a spectrum.
     """
-    from .advanced_analyzers import analyze_advanced_recording
+    from .advanced_analyzers import _noise_line, analyze_advanced_recording, range_over_noise_db
 
-    gain = 10.0 ** (float(calibration.get("gain_offset_db") or 0.0) / 20.0)
+    gain_db = float(calibration.get("gain_offset_db") or 0.0)
+    gain = 10.0 ** (gain_db / 20.0)
 
-    def rule_of(name: str):
+    def rule_of(name: str, recordings: list[str]):
         def rule(takes) -> dict:
-            (signal, sr), *reference = [(take / gain, rate) for take, rate in takes]
-            context = _build_context(name)
+            noises = [capture.ur22_pause_rms_db(recording, RECORDINGS[own].pre_roll_s)
+                      for recording, own in zip(recordings, _recordings_of(name))]
+            if None in noises:
+                return _not_judged("the noise of the loop could not be read before the note")
+            if (noise_db := max(noises)) > LOOP_NOISE_MOST_DB:
+                return _not_judged(f"the loop was at {noise_db:.1f} dBFS before the note, at most {LOOP_NOISE_MOST_DB:.0f} is allowed")
+            # Nothing recorded in that place: without the noise of the loop two copies of one sound are not alike.
+            if min(noises) < loop_least_db(calibration):
+                return _not_judged(f"the loop was at {min(noises):.1f} dBFS before the note, so quiet that nothing was recorded there")
+            levelled = []
+            for recording, (take, rate) in zip(recordings, takes):
+                off = _rms_db(take) - gain_db - _capture_rms_db(recording)
+                if abs(off) > COPY_LEVEL_OFF_DB:
+                    return {"objective_score": 0.0, "detail": f"the copy of {recording} is {off:+.1f} dB beside its capture"}
+                # At the level of its capture: what two copies are off, one up and one down, is no effect of a control.
+                levelled.append((take / (gain * 10.0 ** (off / 20.0)), rate))
+            noise_rms = 10.0 ** ((noise_db + COPY_LEVEL_OFF_DB) / 20.0) / gain
+            (signal, sr), *reference = levelled
+            seen_db = min(range_over_noise_db(take, rate, noise_rms) for take, rate in levelled)
+            if seen_db < RANGE_LEAST_DB:
+                return _not_judged(f"the loudest partial stands {seen_db:.0f} dB over what the noise of the loop hides, {RANGE_LEAST_DB:.0f} are needed")
+            # The peak of the sine that would reach the line: what is quieter is not seen on the copy.
+            window = np.hanning(min(32768, len(signal)))
+            unseen_db = 20.0 * np.log10(2.0 * _noise_line(noise_rms, window) / float(np.sum(window)))
+            context = {**_build_context(name), "noise_rms": noise_rms}
             if reference:
                 context["reference_signal"], context["reference_sr"] = reference[0]
             found = analyze_advanced_recording(name, signal, sr, RECORDINGS[name].group, **context)
-            return {"objective_score": found["score"], "detail": found["detail"]}
+            return {"objective_score": found["score"],
+                    "detail": f"{found['detail']}; partials are seen down to {seen_db:.0f} dB under the loudest, from {unseen_db:.0f} dBFS on"}
         return rule
 
     rules = {}
@@ -88,7 +140,8 @@ def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
         # A run over the UI names its recordings apart; the comparison with the capture has found them.
         compared = [str(entry.get("name", "")) for entry in result.get("ur22_recordings") or []]
         prefix = "ui_" if compared and all(entry.startswith("ui_") for entry in compared) else ""
-        rules[name] = [prefix + recording for recording in _recordings_of(name)], rule_of(name)
+        recordings = [prefix + recording for recording in _recordings_of(name)]
+        rules[name] = recordings, rule_of(name, recordings)
     judge_copies(results, calibration, rules)
 
 

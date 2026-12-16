@@ -3446,3 +3446,60 @@ test "a pitch above the sampling rate and back: what leaves the engine peaks wit
     };
     try std.testing.expect(held);
 }
+
+/// How far the level of the partial at `hz` goes up and down once in
+/// `period` samples, as a share of the level.
+fn breath_of(x: []const f32, hz: f64, rate: f64, period: usize) f64 {
+    // Over windows of an eighth of the period, long enough to keep the
+    // partials beside it out with a Hann window.
+    const hop = period / 8;
+    const size = period / 2;
+    const count = ((x.len - size) / hop) / 8 * 8;
+    var mean: f64 = 0.0;
+    var re: f64 = 0.0;
+    var im: f64 = 0.0;
+    for (0..count) |k| {
+        var a: f64 = 0.0;
+        var b: f64 = 0.0;
+        for (x[k * hop ..][0..size], 0..) |v, i| {
+            const w = 0.5 - 0.5 * @cos(std.math.tau * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(size)));
+            const turn = std.math.tau * hz * @as(f64, @floatFromInt(k * hop + i)) / rate;
+            a += w * v * @cos(turn);
+            b += w * v * @sin(turn);
+        }
+        const level = @sqrt(a * a + b * b);
+        const at = std.math.tau * @as(f64, @floatFromInt(k % 8)) / 8.0;
+        mean += level;
+        re += level * @cos(at);
+        im += level * @sin(at);
+    }
+    return 2.0 * @sqrt(re * re + im * im) / mean;
+}
+
+test "spectral: freeze holds the level of a material that moves without it" {
+    // The built-in material breathes: 0.85 + 0.15 sin, once in 4096 samples.
+    // A Hann window half as long smooths that to 0.849 of it, 15.0 %.
+    const breath = 0.15 / 0.85 * 0.849;
+    for ([_]f32{ 44100.0, 48000.0 }) |rate| {
+        var moves: [2]f64 = undefined;
+        for (&moves, [_]f64{ 0.0, 1.0 }) |*m, freeze| {
+            const eng = try test_support.create_test_engine_at(rate);
+            defer destroy_test_engine(eng);
+            eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_SPECTRAL));
+            eng.param_state.set_param(.spec_freeze, freeze);
+            eng.param_state.set_param(.env_sustain, 1.0);
+            const out = try std.testing.allocator.alloc(f32, 700 * BLOCK_SIZE);
+            defer std.testing.allocator.free(out);
+            note_take(eng, 60, out);
+            const held = out[200 * BLOCK_SIZE ..];
+            var energy: f64 = 0.0;
+            for (held) |v| energy += @as(f64, v) * v;
+            try std.testing.expect(@sqrt(energy / @as(f64, @floatFromInt(held.len))) > 0.01);
+            m.* = breath_of(held, 110.0, rate, 4096);
+        }
+        std.debug.print("\n  spectral at {d} Hz: the level moves by {d:.3} % as it is, by {d:.4} % with freeze\n", .{ rate, 100.0 * moves[0], 100.0 * moves[1] });
+        try std.testing.expectApproxEqRel(breath, moves[0], 0.02);
+        // 0.17 dB between the loudest and the softest: less than one hears.
+        try std.testing.expect(moves[1] < 0.01);
+    }
+}

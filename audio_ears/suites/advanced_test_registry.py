@@ -265,7 +265,9 @@ _reg(
     dur=1.5,
     desc="External warp slots do not double-process Phase Distortion engine",
     scoring="Spectral correlation against PD reference remains high",
-    analysis={"kind": "compare", "reference": "ae_pd_reference", "min_corr": 0.97},
+    # The same sound, and not 1: the two takes begin at other places of their period, which alone gives 0.996 to 1. A
+    # warp of 0.1 gives 0.957.
+    analysis={"kind": "compare", "reference": "ae_pd_reference", "min_corr": 0.99},
 )
 
 _agg(
@@ -419,16 +421,30 @@ _reg(
     role="baseline",
 )
 
+# With the capture off the place the engine reads at stands still and so does the sound, freeze or not. On, as a patch
+# has it, the engine alone in its layer goes through its built-in material, the same for every note.
 _reg(
-    "ae_spectral_freeze",
+    "ae_spectral_moving",
     "AE5-Spectral",
-    _setup(ENGINE_SPECTRAL, spec_freeze=1.0, spec_blur=0.0, spec_shift=0.0),
+    _setup(ENGINE_SPECTRAL, spec_freeze=0.0, spec_blur=0.0, spec_shift=0.0, live_source_capture_enable=1.0),
     note=NOTE_C4,
     dur=1.8,
     est=5.0,
-    desc="Spectral freeze path produces stable finite output",
-    scoring="Freeze remains finite/audible and does not explode",
-    analysis={"kind": "stability", "min_rms_db": -70.0},
+    desc="The spectral engine going through its material, for freeze",
+    analysis={"kind": "health"},
+    role="baseline",
+)
+
+_reg(
+    "ae_spectral_freeze",
+    "AE5-Spectral",
+    _setup(ENGINE_SPECTRAL, spec_freeze=1.0, spec_blur=0.0, spec_shift=0.0, live_source_capture_enable=1.0),
+    note=NOTE_C4,
+    dur=1.8,
+    est=5.0,
+    desc="Spectral freeze holds one moment of a material that moves",
+    scoring="The level stands still with freeze and moves with the material without it",
+    analysis={"kind": "freeze", "reference": "ae_spectral_moving", "partials_hz": [110.0, 220.0, 329.63], "min_rms_db": -70.0},
 )
 
 _reg(
