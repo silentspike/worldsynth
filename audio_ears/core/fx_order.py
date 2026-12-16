@@ -34,7 +34,9 @@ def is_order(number: float) -> bool:
 
 
 def order_of(number: float) -> list[int]:
-    """The order with this number."""
+    """The order with this number; of a number that names none the fixed one, as the engine plays and the window shows it."""
+    if not is_order(number):
+        return list(range(COUNT))
     left, rest, orders_of_the_rest, order = list(range(COUNT)), int(number), ORDERS, []
     for place in range(COUNT):
         orders_of_the_rest //= COUNT - place
@@ -72,7 +74,9 @@ def work(adapter: TransportAdapter, chips: list[str], goal: float, patience_s: f
         return sorted(range(COUNT), key=lambda kind: places[kind][0])
 
     places = boxes()
-    for kind, to in drags(shown(places), order_of(goal)):
+    order = order_of(goal)
+    # It stands as it should and the engine has another number: one that names no order. A chip put where it is says it anew.
+    for kind, to in drags(shown(places), order) or [(order[0], 0)]:
         left, width = places[kind]
         others = [other for other in shown(places) if other != kind]
         middles = [places[other][0] + places[other][1] / 2 for other in others]

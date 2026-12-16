@@ -15,7 +15,7 @@ from audio_ears.core.fx_order import order_number
 from audio_ears.core.transport import TransportAdapter
 from audio_ears.core.ws import engine_param_values, ws_connect, ws_send_text
 
-FM, OSC1_ENGINE, BEATS = 6, 10, 127
+FM, OSC1_ENGINE, BEATS, EQ_DESIGN, EQ_FREQ_3 = 6, 10, 127, 680, 664
 FM_ROUTES, CHORD, ORDER, MORPH_X, MORPH_Y, MORPH_ON = range(181, 190), range(259, 264), 264, 210, 211, 212
 
 
@@ -71,12 +71,29 @@ class NumberFields(unittest.TestCase):
             adapter.flush_ui()
             self.assertEqual([], adapter.ledger.errors)
             self.assertEqual([order_number(order)], self.held([ORDER]))
+        self.send(ORDER, 50000)  # the number of no order: shown as the fixed one, whose number is 0
+        time.sleep(0.3)
+        adapter.set_param(ORDER, 0)
+        adapter.flush_ui()
+        self.assertEqual(([], [0]), (adapter.ledger.errors, self.held([ORDER])))
 
     def test_the_gesture_lasts_the_beats_that_are_set(self):
         self.client.set_knob(testid="field-mod-beats", value=6)
         self.assertEqual([6], self.held([BEATS]))
         self.assertTrue(self.client.control_state(["btn-mod-sync"])["btn-mod-sync"]["on"])
         self.client.screenshot("gesture-beats")
+        self.client.click(testid="btn-mod-sync")  # nothing is recorded: off all the same
+        self.assertEqual([0], self.held([BEATS]))
+        self.assertFalse(self.client.control_state(["btn-mod-sync"])["btn-mod-sync"]["on"])
+
+    def test_a_field_left_as_it_opened_keeps_its_value(self):
+        self.send(EQ_DESIGN, 1)
+        self.send(EQ_FREQ_3, 1503)
+        time.sleep(0.4)
+        self.client.click(testid="radio-eq-band-3")
+        self.client.dblclick(testid="field-eq-freq")
+        self.client.key("Enter", testid="field-eq-freq-typed")
+        self.assertEqual([1503], self.held([EQ_FREQ_3]))
 
     def test_the_place_in_the_morph_space_is_typed_once_its_scenes_are_there(self):
         for scene in range(4):
