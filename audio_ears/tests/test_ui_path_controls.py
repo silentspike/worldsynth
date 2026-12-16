@@ -165,6 +165,53 @@ def test_a_value_the_engine_holds_already_is_brought_by_the_control_all_the_same
     assert adapter.ledger.errors == []
 
 
+FREEZE = 206
+
+
+def stops(last, stands, **changed):
+    """A knob that has only whole stops from 0 to `last`, as the one of the spectral freeze with its two."""
+    page = {**controls(), "knob-spectral-freeze": {"param": FREEZE, "kind": "knob", "min": 0.0, "max": float(last), "step": 1.0, **changed}}
+    adapter, desk = rig(page, {FREEZE: float(stands)})
+    adapter.fixture = {**FIXTURE, "ui_window": {FREEZE: {"testid": "knob-spectral-freeze", "kind": "knob"}}}
+    return adapter, desk
+
+
+@pytest.mark.parametrize("last, stands, by", [(1, 0, 1), (1, 1, 0), (2, 1, 2), (2, 0, 2), (2, 2, 0)])
+def test_a_knob_of_few_stops_is_proved_by_its_end_further_off(last, stands, by):
+    adapter, desk = stops(last, stands)
+    adapter.set_param(FREEZE, stands)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and adapter.ledger.counts() == (1, 0)
+    assert desk.log == [("ui", "set_param", FREEZE, float(by)), ("ui", "set_param", FREEZE, float(stands))]
+
+
+@pytest.mark.parametrize("wrong", [{"dead": True}, {"param": 99}])
+@pytest.mark.parametrize("stands", [0, 1])
+def test_a_knob_of_two_stops_that_does_nothing_or_moves_another_parameter_fails(wrong, stands):
+    adapter, desk = stops(1, stands, **wrong)
+    adapter.set_param(FREEZE, stands)
+    adapter.flush_ui()
+    (error,) = adapter.ledger.errors
+    assert "knob-spectral-freeze" in error and "no other value" not in error
+    assert adapter.ledger.counts() == (0, 0) and raw_sets(desk) == []
+
+
+def test_a_knob_of_one_stop_has_nothing_to_prove_it_by():
+    adapter, desk = stops(0, 0)
+    adapter.set_param(FREEZE, 0)
+    adapter.flush_ui()
+    assert "no other value to prove it by" in adapter.ledger.errors[0]
+
+
+def test_a_knob_that_ends_at_zero_is_not_asked_for_more():
+    """A level from -60 to 0 dB that stands at -5.5: a tenth of its way up would be past its end."""
+    adapter, desk = stops(0, -5.5, min=-60.0, step=0.1)
+    adapter.set_param(FREEZE, -5.5)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and adapter.ledger.counts() == (1, 0)
+    assert [value for *_, value in desk.log] == pytest.approx([-11.5, -5.5])
+
+
 def test_a_switch_that_stands_right_is_turned_over_twice():
     adapter, desk = rig()
     adapter.set_param(BYPASS, 0.0)
@@ -300,15 +347,6 @@ def test_a_control_that_no_engine_shows_is_still_an_error():
         adapter.flush_ui()
         assert len(adapter.ledger.errors) == 1 and "select-warp is not in the page" in adapter.ledger.errors[0]
         assert desk.engine[WARP] == 0.0 and desk.engine[OSC] == 7.0
-
-
-def test_a_knob_of_two_places_is_proved_by_the_other():
-    for value, other in ((0.0, 1.0), (1.0, 0.0)):
-        adapter, desk = rig(controls(knob_reso={"step": 1.0}), values={RESO: value})
-        adapter.set_param("filter_resonance", value)
-        adapter.flush_ui()
-        assert adapter.ledger.errors == [] and desk.engine[RESO] == value
-        assert [command["value"] for batch in desk.batches for command in batch] == [other, value]
 
 
 def test_a_hidden_value_that_stands_already_turns_no_engine():
