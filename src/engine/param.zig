@@ -482,6 +482,9 @@ pub const ParamID = enum(u16) {
     // input; it sounds from the gate on (dBFS of the input's level).
     input_play = 380,
     input_gate = 381,
+    // How far the decay and release of a voice's three envelopes follow its
+    // key (env_key_follow.zig): 0 not at all, 1 half the time an octave up.
+    env_key_follow = 397,
     // The master EQ as a parametric EQ (#483, effects/eq.zig): each band's
     // frequency and Q, and the first and last band as shelves. At their
     // defaults it is the graphic EQ it was (60 Hz to 12 kHz, Q 1/0.71).
@@ -942,6 +945,7 @@ pub fn spec(id: ParamID) Spec {
         .menv_attack_curve => .{ .min = -1.0, .max = 1.0, .default = 0.21972245773362196 },
         .vel_curve => .{ .min = -1.0, .max = 1.0, .default = 0.0 },
         .vel_amp => .{ .min = 0.0, .max = 1.0, .default = 1.0 },
+        .env_key_follow => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
         .voice_mode => .{ .min = 0.0, .max = 2.0, .default = 0.0, .whole = true },
         .mono_priority => .{ .min = 0.0, .max = 2.0, .default = 0.0, .whole = true },
         .glide_time => .{ .min = 0.0, .max = 10.0, .default = 0.0, .unit = "s" },
@@ -1541,7 +1545,8 @@ test "every parameter has a spec: its default within its range, whole values who
     // 315 + the 18 of the parametric master EQ (WP-483: frequency, Q and shape of its eight bands) + its design (680).
     // + the physical string's pluck color (WP-530).
     // + the 7 of the vocoder (WP-451).
-    try std.testing.expectEqual(@as(usize, 342), count);
+    // + the envelopes' times following the key.
+    try std.testing.expectEqual(@as(usize, 343), count);
 }
 
 test "a new sound is every parameter at its spec's default, in every layer (#539 A20)" {

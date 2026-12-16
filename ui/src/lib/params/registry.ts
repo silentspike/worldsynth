@@ -119,6 +119,7 @@ export const PARAM_REGISTRY: ParamMeta[] = [
   entry(P.env_decay, 'Decay', 'Envelope', 'var(--color-mod)'),
   entry(P.env_sustain, 'Sustain', 'Envelope', 'var(--color-mod)'),
   entry(P.env_release, 'Release', 'Envelope', 'var(--color-mod)'),
+  entry(P.env_key_follow, 'Env Key Follow', 'Envelope', 'var(--color-mod)'),
   // The filter and the mod envelope of every voice (#541).
   entry(P.fenv_amount, 'F.Env Amount', 'Envelope', 'var(--color-filter)'),
   entry(P.fenv_attack, 'F.Env Attack', 'Envelope', 'var(--color-filter)'),

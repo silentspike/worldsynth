@@ -290,6 +290,7 @@
     <Knob label="Env Decay" displayLabel="Decay" paramId={P.env_decay + layerOffset} min={0.001} max={10} scale="log" bind:value={decay} unit="s" color="var(--color-mod)" defaultValue={0.3} />
     <Knob label="Env Sustain" displayLabel="Sustain" paramId={P.env_sustain + layerOffset} min={0} max={1} bind:value={sustain} color="var(--color-mod)" defaultValue={0.7} />
     <Knob label="Env Release" displayLabel="Release" paramId={P.env_release + layerOffset} min={0.001} max={10} scale="log" bind:value={releaseTime} unit="s" color="var(--color-mod)" defaultValue={0.5} />
+    <Knob label="Env Key Follow" displayLabel="KeyFol" paramId={P.env_key_follow + layerOffset} min={0} max={1} value={paramStore.stored(P.env_key_follow + layerOffset, 0)} color="var(--color-mod)" defaultValue={0} hint="higher keys decay and release faster, in all three envelopes" />
   </div>
   {:else}
     <ModEnvelopeView {kind} />
@@ -298,7 +299,7 @@
 
 <style>
 /* ══ ENVELOPESECTION ═══════════════════════════════════════
- * WAS: ADSR Envelope Editor mit SVG-Kurve + 4 Knobs
+ * WAS: ADSR Envelope Editor mit SVG-Kurve + 5 Knobs
  * STIL: .envelope-section, .env-canvas
  * FIXIERT: Box-Größe (270px von parent), Knob-Reihe
  * BODY: ADSR-Werte, Kurven-Form
@@ -386,7 +387,7 @@
 
   .knob-row {
     display: flex;
-    gap: 0.375rem;
+    gap: 0.125rem;
     justify-content: center;
   }
 </style>
