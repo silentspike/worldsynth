@@ -18,6 +18,7 @@ from scipy.signal import hilbert
 
 from ..core.capture import record_raw, load_capture
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 
 _RECORDING_MAP: dict[str, list[str]] = {}
 
@@ -125,7 +126,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
         held = float(np.median(heard[int((end - 0.4) * sr): int((end - 0.1) * sr)]))
         off = max(worst, abs(held - FLOOR))
         score = 10 if off <= 0.03 else 9 if off <= 0.05 else 8 if off <= 0.08 else 5 if off <= 0.15 else 0
-        return {**result, "objective_score": score, "passed": score >= 8, "worst_off": worst, "held": held,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "worst_off": worst, "held": held,
                 "detail": f"the level follows the gesture within {100 * worst:.1f} % of the full level and holds {held:.3f} at its end ({FLOOR:.3f} asked)"}
 
     if name == "Loop":
@@ -146,7 +147,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
             score = min(score, 5 if steepest <= 0.45 else 0)
         if low > FLOOR + 0.06:
             score = min(score, 5)
-        return {**result, "objective_score": score, "passed": score >= 8, "period_s": period, "steepest": steepest,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "period_s": period, "steepest": steepest,
                 "detail": f"the level comes round every {period * 1000:.1f} ms ({length * 1000:.0f} asked), goes down to {low:.3f} and comes back by at most {steepest:.3f} of the full level in 5 ms"}
 
     if name == "Tempo":
@@ -159,7 +160,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
         slow, fast = float(np.median(np.diff(before))), float(np.median(np.diff(after)))
         asked_slow, asked_fast = spec["beats"] * beat_s, spec["beats"] * beat_s / 2.0
         score = min(period_score(abs(slow - asked_slow)), period_score(abs(fast - asked_fast)))
-        return {**result, "objective_score": score, "passed": score >= 8, "period_120": slow, "period_240": fast,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "period_120": slow, "period_240": fast,
                 "detail": f"two beats: {slow * 1000:.1f} ms at 120 ({asked_slow * 1000:.0f} asked), {fast * 1000:.1f} ms at 240 ({asked_fast * 1000:.0f} asked)"}
 
     if name == "Key":
@@ -170,7 +171,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
         after = float(np.median(level[int((end - 0.4) * sr): int((end - 0.1) * sr)])) / top
         off = max(abs(before - FLOOR), abs(after - FLOOR))
         score = 10 if off <= 0.02 else 9 if off <= 0.03 else 8 if off <= 0.05 else 5 if off <= 0.1 else 0
-        return {**result, "objective_score": score, "passed": score >= 8, "before": before, "after": after,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "before": before, "after": after,
                 "detail": f"at its end the level is {before:.3f} of the full level; a key takes it up to the full level, and it falls to {after:.3f} again ({FLOOR:.3f} asked)"}
 
     if name == "Synced-LFO":
@@ -180,7 +181,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
         period = float(np.median(np.diff(times)))
         asked = 60.0 / spec["tempo"]
         score = period_score(abs(period - asked))
-        return {**result, "objective_score": score, "passed": score >= 8, "period_s": period,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "period_s": period,
                 "detail": f"a synced LFO at {spec['tempo']:.0f} beats a minute: a swing every {period * 1000:.1f} ms ({asked * 1000:.1f} asked)"}
 
     return {**result, "objective_score": 0, "passed": False, "detail": "unknown test"}
