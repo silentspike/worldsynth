@@ -5,12 +5,14 @@ integrators, one sample at a time. The step detector these tests had before
 found nothing in any of them.
 """
 import functools
+import types
 
 import numpy as np
 import pytest
 
 from audio_ears.analyzers.objective import detect_clicks, step_score
-from audio_ears.suites.analyzers import CutModAtomicAnalyzer, PerformanceAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
+from audio_ears.suites import filters_v2, single_test
+from audio_ears.suites.analyzers import _swept, CutModAtomicAnalyzer, PerformanceAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
 from audio_ears.suites.test_registry import RECORDINGS
 
 SR = 48000
@@ -111,6 +113,29 @@ def test_a_cutoff_that_never_moved_is_no_pass(name, judge):
     assert judge.score(judge.analyze(still, SR)) == 0
 
 
+def over_a_loop(x: np.ndarray) -> np.ndarray:
+    """The level of the suite's note, and the floor of an interface loop as it was recorded without a note."""
+    return x * 0.1575 / np.max(np.abs(x)) + np.random.default_rng(5).normal(0.0, 10.0 ** (-93.5 / 20.0), len(x))
+
+
+def test_the_floor_of_a_loop_is_no_step_of_the_cutoff():
+    looped, judge = over_a_loop(take("zipper", True)), ZipperAtomicAnalyzer()
+    assert judge.score(judge.analyze(looped, SR)) >= 9
+    # Against the middle of the whole recording, as it was, the quiet end of the sweep was a step.
+    assert step_score(_swept(looped, SR)["worst_bend"]) == 8
+
+
+def test_a_jump_of_a_hundredth_where_the_sweep_is_quietest_fails_over_a_loop():
+    sound, judge = take("zipper", True), ZipperAtomicAnalyzer()
+    level = np.convolve(np.square(sound), np.ones(960) / 960, "same")[int(0.3 * SR):int(2.7 * SR)]
+    quiet = 0.3 + int(np.argmin(level)) / SR
+    for phase in range(24):
+        jumped = with_jump(sound, quiet + phase / 24.0 / C4)
+        for path, heard in (("engine", jumped), ("loop", over_a_loop(jumped))):
+            found = judge.analyze(heard, SR)
+            assert judge.score(found) < 8, (path, phase, found)
+
+
 def test_the_lfo_of_the_suite_is_heard_at_the_cutoff_the_suite_sets():
     judge = CutModAtomicAnalyzer()
     setup = CUTMOD.setup
@@ -137,3 +162,53 @@ def test_a_chord_of_32_sines_under_a_moving_cutoff():
     for at_s in (0.45, 1.1, 1.73, 2.2):
         found = judge.analyze(with_jump(take("chord", True), at_s), SR)
         assert found["click_count"] == 1 and judge.score(found) == 8
+
+
+@pytest.mark.parametrize("every, at_most", [(64, 9), (128, 8), (256, 8)])
+@pytest.mark.parametrize("start", [0, 1, 2, 3])
+def test_a_cutoff_read_once_in_a_block_is_told_from_one_that_glides(every, at_most, start):
+    """The ride of 17-Zipper, its glide read every `every` samples. Every window steps alike and yet it shows: where the
+    ride turns, the steps of one window are larger than those beside it. Every 64 samples it is no 10, but passes."""
+    control = glided(held(ZIPPER, 0.025))
+    first = start * every // 4
+    read = np.concatenate([np.full(first, control[0]), np.repeat(control[first::every], every)])[:len(control)]
+    sound = 0.2 * lowpass(np.sin(2 * np.pi * C4 * np.arange(len(control)) / SR), read)
+    assert step_score(ZipperAtomicAnalyzer().analyze(sound, SR)["worst_bend"]) <= at_most
+
+
+class Engine:
+    """Keeps what a capture sends it, in order."""
+    client = ws_send = None
+    fixture = {}
+
+    def __init__(self):
+        self.sent = []
+
+    def set_param(self, name_or_id, value):
+        self.sent.append(("master_volume" if name_or_id == 5 else name_or_id, value))
+
+    def note_on(self, *_):
+        self.sent.append(("note", 1))
+
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
+@pytest.mark.parametrize("name, single", [("zipper", "zipper"), ("cutmod", "cutmod"), ("sweep_cutoff", "smoothness")])
+@pytest.mark.parametrize("way", ["suite", "single test"])
+def test_the_sine_is_played_at_the_volume_of_its_entry(monkeypatch, tmp_path, name, single, way):
+    """The setup puts the master back to 0.8, so the entry has to come after it, and before the note."""
+    module = filters_v2 if way == "suite" else single_test
+    for what in ("record_raw", "record_and_load"):
+        monkeypatch.setattr(module, what, lambda *a, **k: None)
+    monkeypatch.setattr(module, "time", types.SimpleNamespace(sleep=lambda s: None))
+    monkeypatch.setattr(filters_v2, "_PROGRESS_LOG", str(tmp_path / "progress.log"))
+    engine = Engine()
+    if way == "suite":
+        filters_v2._capture_all(engine, test_filter={RECORDINGS[name].group})
+    else:
+        getattr(single_test, f"_capture_{single}")(engine)
+    notes = [i for i, sent in enumerate(engine.sent) if sent == ("note", 1)]
+    assert notes
+    for at in notes:
+        assert [v for what, v in engine.sent[:at] if what == "master_volume"][-1] == RECORDINGS[name].extra_setup["master_volume"] > 0.8

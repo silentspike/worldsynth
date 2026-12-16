@@ -141,9 +141,7 @@
     hasWavetable = false;
     hasGranular = false;
     hasFm = false;
-    showBreeder = false;
-    modDrawerView = 'lfo';
-    modLfo = 0;
+    // What the player has open stays open (stores/view.svelte.ts): INIT is for the sound.
     initEpoch += 1;
   }
   function onSubOctaveChange(e: Event): void {

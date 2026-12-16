@@ -7,7 +7,9 @@ const filter = @import("../../dsp/filter.zig");
 const std = @import("std");
 const voice = @import("../../dsp/voice.zig");
 const filter_track = @import("../../dsp/filter_track.zig");
+const dc_block = @import("../../dsp/utilities/dc_block.zig");
 const formant_mod = @import("../../dsp/formant_filter.zig");
+const drift_mod = @import("../../dsp/drift.zig");
 const param = @import("../param.zig");
 
 const engine_zig = @import("../engine.zig");
@@ -124,6 +126,70 @@ test "filter: the SVF with drive is silent a second after its input, at every cu
     try std.testing.expect(quietest_note > 0.01);
     // Under the noise of 16 bits.
     try std.testing.expect(loudest < -98.0);
+}
+
+test "filter: at any drive a quiet sound goes through the SVF as without it, only by as much louder as the stage in front of it, both filters" {
+    // Where that stage is straight the drive may move neither the cutoff nor
+    // the resonance: what comes out, over the stage's gain, is the sound
+    // without the drive, sample for sample and so at every frequency. A saw
+    // at C2 has a partial every 65 Hz; 55 dB down the clip bends it by less
+    // than 1e-4. The bound, 60 dB under the sound, is a cutoff off by 0.1 %.
+    // Behind a driven filter the layer takes the offset out, with a corner of
+    // 5 Hz (driven_offset.zig): the sound compared with goes through it too.
+    const n = 160 * BLOCK_SIZE;
+    const settled = n - 32 * BLOCK_SIZE;
+    var plain: [n]f32 = undefined;
+    var driven: [n]f32 = undefined;
+    var held = true;
+    for ([_]bool{ false, true }) |second| for ([_]f64{ 300.0, 2000.0, 9000.0 }) |cutoff| for ([_]f64{ 0.0, 0.05, 0.1, 0.25, 0.5, 0.75, 1.0 }) |drive| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const ps = &eng.param_state;
+        ps.set_param(.osc1_engine, 1.0);
+        ps.set_param(.osc1_level, 0.002);
+        ps.set_param(.env_sustain, 1.0);
+        ps.set_param(.filter_cutoff, if (second) 20000.0 else cutoff);
+        if (second) {
+            ps.set_param(.filter2_type, 1.0);
+            ps.set_param(.filter2_cutoff, cutoff);
+            ps.set_param(.filter2_resonance, 0.7);
+            ps.set_param(.filter2_drive, drive);
+        } else {
+            ps.set_param(.filter_type, 0.0);
+            ps.set_param(.filter_resonance, 0.7);
+            ps.set_param(.filter_drive, drive);
+        }
+        eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        // The controls glide to their values first.
+        for (0..400) |_| eng.process(&l, &r, BLOCK_SIZE);
+        const out: []f32 = if (drive == 0.0) &plain else &driven;
+        var right: [n]f32 = undefined;
+        render_bus(eng, out, &right);
+        if (drive == 0.0) {
+            try std.testing.expect(rms_db(&plain) > -100.0);
+            const keep = dc_block.keep_for(5.0, eng.sample_rate);
+            var x_before: f32 = plain[0];
+            var y_before: f32 = plain[0];
+            for (&plain) |*x| x.* = dc_block.step(f32, x.*, &x_before, &y_before, keep);
+            continue;
+        }
+        const stage = FilterDrive.at(@floatCast(drive), .svf);
+        const gain: f64 = @as(f64, stage.gain) * stage.back;
+        var apart: f64 = 0.0;
+        var whole: f64 = 0.0;
+        for (plain[settled..], driven[settled..]) |x, y| {
+            const d = @as(f64, y) / gain - x;
+            apart += d * d;
+            whole += @as(f64, x) * x;
+        }
+        const db = 10.0 * std.math.log10(apart / whole + 1e-20);
+        const good = db < -60.0;
+        std.debug.print("\n  filter {d}, cutoff {d} Hz, drive {d}: {d:.2} dB louder, {d:.1} dB from the sound without it: {s}\n", .{ @as(u8, if (second) 2 else 1), cutoff, drive, 20.0 * std.math.log10(gain), db, if (good) "held" else "FAILED" });
+        held = held and good;
+    };
+    try std.testing.expect(held);
 }
 
 test "filter 2: its drive leaves the cutoff and the resonance where they are, and the level" {
@@ -1718,6 +1784,56 @@ test "filter: the key tracking starts without a step, in every filter" {
     try std.testing.expect(last - 200.0 < -90.0);
 }
 
+/// A held saw through a filter, the drift of every voice standing at half its
+/// way: the first blocks of it, with an envelope of `envelope` octaves on the
+/// cutoff. At `drift` 0 its pitch stands where the drift of 1 has it.
+fn drifted_take(kind: usize, drift: f64, envelope: f64, cutoff: f64, out: []f32) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_type, @floatFromInt(kind));
+    eng.param_state.set_param(.filter_cutoff, cutoff);
+    eng.param_state.set_param(.filter_resonance, 0.3);
+    eng.param_state.set_param(.drift_amount, drift);
+    if (drift == 0.0) eng.param_state.set_param(.osc1_detune, 0.5 * drift_mod.max_pitch_drift);
+    eng.param_state.set_param(.fenv_amount, envelope);
+    var silence: [2][BLOCK_SIZE]f32 = undefined;
+    for (0..200) |_| eng.process(&silence[0], &silence[1], BLOCK_SIZE);
+    for (&eng.drift.states) |*st| st.value = 0.5;
+    eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+    for (0..out.len / BLOCK_SIZE) |block| render_bus(eng, out[block * BLOCK_SIZE ..][0..BLOCK_SIZE], &silence[1]);
+}
+
+test "filter: the drift moves the cutoff of a voice with a filter envelope as that of one without, in every filter" {
+    // An envelope of a millionth of an octave gives the voice a filter of
+    // its own and moves nothing: the two are the same sound, nearer to each
+    // other than a cutoff 3 cents off. The drift is at 100 cents here, and it
+    // does reach the cutoff: without it, the pitch set to the same, the sound
+    // is further away than 3 cents, and near again with the cutoff set up by
+    // those 100.
+    var held = true;
+    for (0..8) |kind| {
+        var shared: [10 * BLOCK_SIZE]f32 = undefined;
+        var own: [10 * BLOCK_SIZE]f32 = undefined;
+        var beside: [10 * BLOCK_SIZE]f32 = undefined;
+        var still: [10 * BLOCK_SIZE]f32 = undefined;
+        var still_up: [10 * BLOCK_SIZE]f32 = undefined;
+        try drifted_take(kind, 0.0, 0.0, 1000.0, &still);
+        try drifted_take(kind, 0.0, 0.0, 1000.0 * std.math.exp2(1.0 / 12.0), &still_up);
+        try drifted_take(kind, 1.0, 0.0, 1000.0, &shared);
+        try drifted_take(kind, 1.0, 1e-6, 1000.0, &own);
+        try drifted_take(kind, 1.0, 0.0, 1000.0 * std.math.exp2(3.0 / 1200.0), &beside);
+        const off = off_by(&shared, &own);
+        const moved = off_by(&shared, &still);
+        const moved_up = off_by(&shared, &still_up);
+        const three_cents = off_by(&shared, &beside);
+        const good = rms_of(&shared) > 0.001 and rms_of(&own) > 0.001 and three_cents > 1e-5 and off < three_cents and
+            moved > three_cents and moved_up < 0.5 * moved;
+        std.debug.print("\n  filter {d}: {d:.6} apart with an envelope, 3 cents are {d:.6}; without drift {d:.6}, the cutoff set up {d:.6}: {s}\n", .{ kind, off, three_cents, moved, moved_up, if (good) "held" else "FAILED" });
+        held = held and good;
+    }
+    try std.testing.expect(held);
+}
+
 /// How far the level of a held sine of 523 Hz steps where a block begins,
 /// while `moved` is thrown from one value to another: the largest share of
 /// the level by which the samples there leave the sine (which goes on as
@@ -1780,4 +1896,151 @@ test "filter level: a thrown resonance or cutoff moves the level without a step 
         }
     }
     try std.testing.expect(held);
+}
+
+test "filter: 64 voices through the ladder at full resonance stay at full scale, with the drive and without, as through the SVF" {
+    // The ladder has no limiter of its own: a voice has room for what its
+    // resonance makes, and the output stage holds the sum.
+    var left: [BLOCK_SIZE]f32 = undefined;
+    var right: [BLOCK_SIZE]f32 = undefined;
+    for ([_]f64{ 0.0, 1.0 }) |drive| for ([_]f64{ 60.0, 250.0, 1000.0, 4000.0, 16_000.0 }) |cutoff| {
+        var one: [2]f64 = undefined;
+        var all: [2]f64 = undefined;
+        for ([_]f64{ 0, 1 }, &one, &all) |kind, *alone, *together| {
+            for ([_]u7{ 1, 64 }, [_]*f64{ alone, together }) |voices, most| {
+                const eng = try test_support.setup_bench_engine(voices);
+                defer destroy_test_engine(eng);
+                const state = &eng.param_state;
+                state.set_param(.env_sustain, 1.0);
+                state.set_param(.filter_type, kind);
+                state.set_param(.filter_cutoff, cutoff);
+                state.set_param(.filter_resonance, 1.0);
+                state.set_param(.filter_drive, drive);
+                most.* = 0.0;
+                for (0..750) |_| {
+                    eng.process(&left, &right, BLOCK_SIZE);
+                    for (left, right) |l, r| {
+                        try std.testing.expect(std.math.isFinite(l) and std.math.isFinite(r));
+                        most.* = @max(most.*, @abs(l), @abs(r));
+                    }
+                }
+            }
+        }
+        std.debug.print("\n[ladder] drive {d}, cutoff {d:.0} Hz, full resonance: one voice at most {d:.3} (SVF {d:.3}), 64 voices {d:.3} (SVF {d:.3})\n", .{ drive, cutoff, one[1], one[0], all[1], all[0] });
+        // One voice is far from the stage, 64 at full scale.
+        try std.testing.expect(one[1] < 0.5);
+        try std.testing.expect(all[1] <= 1.0);
+    };
+}
+
+/// How much more sharply a held sine of `hz` bends at its worst place than it does around it, each bend held against the
+/// size of the sine at that sample: 1 where nothing happens. Windows of 4 ms, each against the middle of those 50 ms
+/// about it (a drive adds partials, and they bend too).
+fn sharpest_bend(x: []const f32, hz: f64, rate: f64) f64 {
+    const size: usize = @intFromFloat(0.004 * rate);
+    var tops: [2048]f64 = undefined;
+    const count = @min(tops.len, (x.len - 2) / size);
+    const quarter = 2.0 * @sin(2.0 * std.math.pi * hz / rate);
+    for (tops[0..count], 0..) |*top, w| {
+        top.* = 0.0;
+        for (1 + w * size..1 + (w + 1) * size) |i| {
+            const beside = (@as(f64, x[i + 1]) - x[i - 1]) / quarter;
+            const size_here = @sqrt(@as(f64, x[i]) * x[i] + beside * beside);
+            top.* = @max(top.*, @abs(@as(f64, x[i + 1]) - 2.0 * @as(f64, x[i]) + x[i - 1]) / size_here);
+        }
+    }
+    var worst: f64 = 0.0;
+    for (0..count) |w| {
+        var near: [25]f64 = undefined;
+        const from = w -| 12;
+        const to = @min(count, w + 13);
+        @memcpy(near[0 .. to - from], tops[from..to]);
+        std.mem.sort(f64, near[0 .. to - from], {}, std.sort.asc(f64));
+        worst = @max(worst, tops[w] / near[(to - from) / 2]);
+    }
+    return worst;
+}
+
+test "filter: the first step of a knob under a held sine makes no kink, wherever in the wave it falls, both filters" {
+    const Control = struct { id: param.ParamID, rest: f64, step: f64 };
+    // A step: a 59th of the knob's ride, as from a hand or a host.
+    const controls = [_]Control{
+        .{ .id = .filter_cutoff, .rest = 1000.0, .step = 132.0 },
+        .{ .id = .filter_resonance, .rest = 0.0, .step = 0.0161 },
+        .{ .id = .filter_drive, .rest = 0.0, .step = 0.01525 },
+        .{ .id = .filter_drive, .rest = 0.3, .step = 0.01525 },
+        .{ .id = .filter_morph, .rest = 0.0, .step = 0.017 },
+        .{ .id = .filter2_cutoff, .rest = 1000.0, .step = 132.0 },
+        .{ .id = .filter2_resonance, .rest = 0.0, .step = 0.0161 },
+        .{ .id = .filter2_drive, .rest = 0.0, .step = 0.01525 },
+        .{ .id = .filter2_drive, .rest = 0.3, .step = 0.01525 },
+        .{ .id = .osc1_warp1_amount, .rest = 0.0, .step = 0.017 },
+        .{ .id = .osc1_warp1_amount, .rest = 0.3, .step = 0.017 },
+    };
+    var failed = false;
+    for (controls) |c| {
+        var worst: f64 = 0.0;
+        var least: f64 = std.math.inf(f64);
+        for (0..24) |phase| {
+            const eng = try test_support.sine_test_engine(0);
+            defer destroy_test_engine(eng);
+            eng.param_state.set_param(.filter_bypass, 0.0);
+            eng.param_state.set_param(.filter_cutoff, 1000.0);
+            eng.param_state.set_param(.filter_resonance, 0.3);
+            if (@intFromEnum(c.id) >= @intFromEnum(param.ParamID.filter2_type) and c.id != .filter_drive) {
+                eng.param_state.set_param(.filter2_type, 1.0);
+                eng.param_state.set_param(.filter2_cutoff, 1000.0);
+            }
+            if (c.id == .osc1_warp1_amount) eng.param_state.set_param(.osc1_warp1_mode, 1.0);
+            eng.param_state.set_param(c.id, c.rest);
+            eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+            var left: [(60 + 24 + 64) * BLOCK_SIZE]f32 = undefined;
+            var right: [(60 + 24 + 64) * BLOCK_SIZE]f32 = undefined;
+            const at = (60 + phase) * BLOCK_SIZE;
+            const end = at + 64 * BLOCK_SIZE;
+            render_bus(eng, left[0..at], right[0..at]);
+            eng.param_state.set_param(c.id, c.rest + c.step);
+            render_bus(eng, left[at..end], right[at..end]);
+            const bend = sharpest_bend(left[at - 24 * BLOCK_SIZE .. end], 261.6255653, eng.sample_rate);
+            worst = @max(worst, bend);
+            least = @min(least, bend);
+        }
+        std.debug.print("\n[knob] {s} from {d}: sharpest bend {d:.3} at the worst of 24 places, {d:.3} at the best\n", .{ @tagName(c.id), c.rest, worst, least });
+        if (worst > 1.15) failed = true;
+    }
+    try std.testing.expect(!failed);
+}
+
+test "filter offset: a note that begins driven after a silence has the blocker whole from its first block, whatever the filter; one driven on its way has not" {
+    for ([_]param.ParamID{ .filter_drive, .filter2_drive }, [_]param.ParamID{ .filter_type, .filter2_type }) |drive, kind_of| for (0..8) |kind| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.env_release, 0.001);
+        eng.param_state.set_param(kind_of, @floatFromInt(kind));
+        const offset = &eng.part_at(0).driven_offset;
+        var left: [200 * BLOCK_SIZE]f32 = undefined;
+        var right: [200 * BLOCK_SIZE]f32 = undefined;
+        // A note without the drive, then silence: the engine rests.
+        eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+        render_bus(eng, left[0 .. 4 * BLOCK_SIZE], right[0 .. 4 * BLOCK_SIZE]);
+        eng.handle_midi_event(&[_]u8{ 0x80, 48, 0 });
+        render_bus(eng, &left, &right);
+        try std.testing.expect(!eng.voice_manager.any_active() and !offset.awake);
+        eng.param_state.set_param(drive, 0.4);
+        eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+        render_bus(eng, left[0..BLOCK_SIZE], right[0..BLOCK_SIZE]);
+        // Filter 2 of type 0 is off, and its drive still wakes the blocker, as before.
+        try std.testing.expect(offset.awake and offset.up == 1.0);
+    };
+    // The drive turned up from 0 under the note: the corner rises.
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    var left: [4 * BLOCK_SIZE]f32 = undefined;
+    var right: [4 * BLOCK_SIZE]f32 = undefined;
+    eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+    render_bus(eng, &left, &right);
+    eng.param_state.set_param(.filter_drive, 0.4);
+    render_bus(eng, left[0..BLOCK_SIZE], right[0..BLOCK_SIZE]);
+    const offset = &eng.part_at(0).driven_offset;
+    try std.testing.expect(offset.awake and offset.up > 0.0 and offset.up < 1.0);
 }

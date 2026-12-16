@@ -22,6 +22,7 @@ from ..core.capture import (
 )
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
+from ..core.reading import TARGET
 from .analyzers import CutModAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
 from .test_registry import RECORDINGS
 from ..analyzers.objective import rms_db, detect_clicks, find_spectral_peaks, measure_slope, pitch_track, audio_health_check
@@ -136,7 +137,7 @@ def _rec(adapter, name, note=60, dur=1.5):
 
 
 def _capture_zipper(adapter):
-    _setup(adapter, osc=0, ftype=0, cutoff=200, reso=0.3)
+    _setup(adapter, **RECORDINGS["zipper"].setup, extra=RECORDINGS["zipper"].extra_setup)
     adapter.note_on(60, 100)
     time.sleep(0.8)
     p = [None]
@@ -154,7 +155,7 @@ def _capture_zipper(adapter):
 
 
 def _capture_cutmod(adapter):
-    _setup(adapter, **RECORDINGS["cutmod"].setup)
+    _setup(adapter, **RECORDINGS["cutmod"].setup, extra=RECORDINGS["cutmod"].extra_setup)
     adapter.set_param(50, 0)
     adapter.set_param(51, 5.0)
     adapter.set_param(52, 0.8)
@@ -171,7 +172,7 @@ def _capture_smoothness(adapter):
         (32, "reso", 0.0, 0.95),
         (33, "drive", 0.0, 0.9),
     ]:
-        _setup(adapter, osc=0, ftype=0, cutoff=1000, reso=0.3)
+        _setup(adapter, **RECORDINGS[f"sweep_{sweep_name}"].setup, extra=RECORDINGS[f"sweep_{sweep_name}"].extra_setup)
         if pid == 31:
             adapter.set_param(31, start)
         adapter.note_on(60, 100)
@@ -442,7 +443,7 @@ def _steady(sig, sr, skip=0.3):
 
 
 def _judged(name: str, gate: str, score: int, detail: str) -> dict:
-    return {"name": name, "objective_score": score, "passed": score >= 8, "gate": gate, "detail": detail}
+    return {"name": name, "objective_score": score, "passed": score >= TARGET, "gate": gate, "detail": detail}
 
 
 def _analyze_zipper(recordings):

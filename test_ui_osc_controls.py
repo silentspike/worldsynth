@@ -18,7 +18,7 @@ import unittest
 import numpy as np
 
 from audio_ears.core.capture import record_and_load
-from audio_ears.core.ws import ws_connect, ws_send_text
+from audio_ears.core.ws import start_drain, ws_connect, ws_send_text
 from ui_test import UITestClient
 
 WARP1_MODE, WARP1_AMOUNT, WARP2_MODE, WARP2_AMOUNT = 140, 141, 196, 197
@@ -52,6 +52,7 @@ class OscControls(unittest.TestCase):
     def setUpClass(cls):
         cls.client = UITestClient()
         cls.sock = ws_connect()
+        start_drain(cls.sock)
 
     @classmethod
     def tearDownClass(cls):
