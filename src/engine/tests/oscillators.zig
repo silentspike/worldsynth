@@ -1686,10 +1686,14 @@ test "unison: voice by voice through the block is what the voice loop makes, als
         }
         var power: f64 = 0.0;
         var apart: f64 = 0.0;
-        var loudest: f32 = 0.0;
-        var loudest_at: usize = 0;
+        // For each block, the largest difference, and whether the notes went
+        // through the block or the loop.
+        var loudest: [104]f32 = .{0.0} ** 104;
+        var runs: [104]bool = undefined;
         var worst_phase: f32 = 0.0;
-        for (0..104) |b| {
+        for (&loudest, &runs, 0..) |*most, *ran, b| {
+            const ran_before = eng.test_unison_runs;
+            defer ran.* = eng.test_unison_runs != ran_before;
             for (script) |c| if (c.at == b) for ([_]*Engine{ eng, loop }) |e| e.param_state.set_param(c.id, c.value);
             var l: [2][BLOCK_SIZE]f32 = undefined;
             var r: [2][BLOCK_SIZE]f32 = undefined;
@@ -1697,25 +1701,36 @@ test "unison: voice by voice through the block is what the voice loop makes, als
             for ([_]*const [2][BLOCK_SIZE]f32{ &l, &r }) |side| for (side[0], side[1]) |a, o| {
                 power += @as(f64, o) * o;
                 apart += @as(f64, a - o) * (a - o);
-                if (@abs(a - o) > loudest) loudest_at = b;
-                loudest = @max(loudest, @abs(a - o));
+                most.* = @max(most.*, @abs(a - o));
             };
             // The loop rounds the phase at every sample: what one block adds is looked at, not their sum.
             worst_phase = @max(worst_phase, take_phases(eng, loop));
         }
         const db = 10.0 * std.math.log10(apart / power);
-        std.debug.print("\n  unison, wave {d:.0}: the block against the loop {d:.1} dB under the sound, at most {e} (block {d}), the phases {e} cycles in a block\n", .{ wave, db, loudest, loudest_at, worst_phase });
+        // Where the way changes the two are no further apart than around it.
+        var changes: usize = 0;
+        var most_at_change: f32 = 0.0;
+        for (2..102) |b| {
+            if (runs[b] == runs[b - 1]) continue;
+            changes += 1;
+            const around = @max(@max(loudest[b - 2], loudest[b - 1]), @max(loudest[b + 1], loudest[b + 2]));
+            most_at_change = @max(most_at_change, loudest[b] / @max(around, 1e-9));
+        }
+        std.debug.print("\n  unison, wave {d:.0}: the block against the loop {d:.1} dB under the sound, at most {e}, the phases {e} cycles in a block; {d} changes of the way, there at most {d:.2} times what is around\n", .{ wave, db, std.mem.max(f32, &loudest), worst_phase, changes, most_at_change });
+        try std.testing.expectEqual(@as(usize, script.len), changes);
+        try std.testing.expect(most_at_change < 2.0);
+        try std.testing.expect(db < -80.0);
         // 128 samples, each rounded by 2^-25 of a cycle: 3.8e-6.
         try std.testing.expect(worst_phase < 4.5e-6);
-        try std.testing.expect(db < -80.0);
-        try std.testing.expect(loudest < 2e-3);
     }
 }
 
 test "unison: a level, a detune and a wheel that move go in a line, no step from block to block" {
     const ID = param.ParamID;
-    // Triangles have no edge of their own: a step stands out of the second
-    // difference, which is small everywhere else.
+    // Triangles have no edge, only corners: a step stands out of the second
+    // difference. At 8 Hz a corner bends by 1.5e-3 of the height from one
+    // sample to the next, a phase 1e-3 of a cycle off is a step of 4e-3, and
+    // all sixteen voices take it at once.
     const Case = struct { id: ID, from: f64, to: f64 };
     for ([_]Case{
         .{ .id = .osc1_level, .from = 0.2, .to = 0.9 },
@@ -1728,26 +1743,29 @@ test "unison: a level, a detune and a wheel that move go in a line, no step from
         eng.param_state.set_param(.osc1_engine, 3.0);
         eng.param_state.set_param(.osc1_uni_count, 16.0);
         eng.param_state.set_param(.osc1_uni_detune, 20.0);
+        eng.param_state.set_param(.filter_bypass, 1.0);
         eng.param_state.set_param(case.id, case.from);
-        eng.handle_midi_event(&[_]u8{ 0x90, 40, 100 });
+        eng.handle_midi_event(&[_]u8{ 0x90, 0, 100 });
         var l: [BLOCK_SIZE]f32 = undefined;
         var r: [BLOCK_SIZE]f32 = undefined;
         for (0..60) |_| eng.process(&l, &r, BLOCK_SIZE);
         var last = [2]f32{ l[BLOCK_SIZE - 2], l[BLOCK_SIZE - 1] };
-        var rest: f32 = 0.0;
-        var moved: f32 = 0.0;
-        for (0..60) |b| {
-            if (b >= 30) eng.param_state.set_param(case.id, case.from + (case.to - case.from) * @as(f64, @floatFromInt(b - 29)) / 30.0);
+        // At rest before, on the way, at rest after: 0.7 s each, five periods.
+        const each = 240;
+        var most: [3]f32 = .{0.0} ** 3;
+        for (&most, 0..) |*m, stage| for (0..each) |b| {
+            if (stage == 1) eng.param_state.set_param(case.id, case.from + (case.to - case.from) * @as(f64, @floatFromInt(b + 1)) / each);
             eng.process(&l, &r, BLOCK_SIZE);
             for (l) |v| {
-                const bent = @abs(v - 2.0 * last[1] + last[0]);
-                if (b >= 30) moved = @max(moved, bent) else rest = @max(rest, bent);
+                m.* = @max(m.*, @abs(v - 2.0 * last[1] + last[0]));
                 last = .{ last[1], v };
             }
-        }
-        std.debug.print("\n  unison, {s} moved: second difference {e}, at rest {e}\n", .{ @tagName(case.id), moved, rest });
-        // Louder or wider by as much as the control moved, no more.
-        try std.testing.expect(moved < 6.0 * rest);
+        };
+        const rest = @max(most[0], most[2]);
+        std.debug.print("\n  unison, {s} moved: second difference {e}, at rest {e} before and {e} after: {d:.2} times\n", .{ @tagName(case.id), most[1], most[0], most[2], most[1] / rest });
+        // On the way it is as loud as at one of the ends, and as many corners
+        // may meet as there.
+        try std.testing.expect(most[1] < 3.0 * rest);
     }
 }
 

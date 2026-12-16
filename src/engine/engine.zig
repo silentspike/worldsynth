@@ -1572,6 +1572,8 @@ pub const Engine = struct {
     test_notes: if (builtin.is_test) TestNotes else void = if (builtin.is_test) .{} else {},
     /// Tests: every unison voice through the scalar path, to hold the
     /// vector kernel to it (#544).
+    /// The voices whose unisons went through the block, over all blocks.
+    test_unison_runs: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
     test_unison_way: if (builtin.is_test) enum { as_it_is, loop, one_by_one } else void = if (builtin.is_test) .as_it_is else {},
     /// The master EQ, Analog (eq_design 1), and the lines of the other
     /// buses: pages of their own beside the engine, like the scope (#483).
@@ -5402,6 +5404,7 @@ pub const Engine = struct {
                 // A unison with nothing done to it goes voice by voice
                 // through the block.
                 const run_unison = pb.plain_unison and !path_fades and !(builtin.is_test and self.test_unison_way != .as_it_is);
+                if (builtin.is_test and run_unison) self.test_unison_runs += 1;
                 const use_per_sample = osc2_sync or osc3_sync or osc2_ring or osc3_ring or
                     any_xmod or // WP-179: Cross-Mod needs per-sample path
                     (any_unison and !run_unison) or // WP-182: Unison needs per-sample for subvoice detuning
