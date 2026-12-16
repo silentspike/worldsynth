@@ -35,6 +35,18 @@ pub fn Handoff(comptime T: type, comptime free: fn (std.mem.Allocator, *T) void)
             return seen;
         }
 
+        /// The audio thread: whether another than the one it names waits to
+        /// be taken.
+        pub fn waiting(self: *const Self) bool {
+            return self.current.load(.seq_cst) != self.reading.load(.monotonic);
+        }
+
+        /// The audio thread: the one it took last. Named, so alive, also
+        /// when another has come since.
+        pub fn held(self: *const Self) ?*T {
+            return self.reading.load(.monotonic);
+        }
+
         /// The audio thread: names `seen` as read, then looks whether it is
         /// still the current one. Null: it is, and it stays alive while
         /// named. Else the one that replaced it, to claim instead.

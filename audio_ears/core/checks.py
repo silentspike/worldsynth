@@ -19,7 +19,7 @@ from typing import Callable
 
 import numpy as np
 
-from .reading import Reading, judge, not_built
+from .reading import NotApplicable, NotMeasured, Reading, judge, not_applicable, not_built
 
 INTERNAL = "internal"
 UR22 = "ur22"
@@ -167,7 +167,7 @@ class Check:
     name: str
     gate: str
     play: Callable[[Rig], None] | None = None
-    judge: Callable[[Takes], list[Reading]] | None = None
+    judge: Callable[[Takes], list[Reading | NotMeasured]] | None = None
     takes: tuple[str, ...] = ()
     # (why, issue): the engine does not do this yet.
     not_built: tuple[str, int | None] | None = None
@@ -179,7 +179,10 @@ class Check:
 
 
 def _judged(check: Check, takes: Takes) -> dict:
-    readings = check.judge(takes)
+    try:
+        readings = check.judge(takes)
+    except NotApplicable as why:
+        return not_applicable(check.name, check.gate, str(why))
     return judge(check.name, check.gate, readings, health_issues=takes.health_issues)
 
 
@@ -217,7 +220,8 @@ def run_checks(adapter, calibration: dict, checks: list[Check], *, test_filter: 
         result["internal_detail"] = result["detail"]
         print(f"    {result['objective_score']:g}  {result['detail']}", flush=True)
         results.append(result)
-        played.append((check, result))
+        if "not_run" not in result:
+            played.append((check, result))
 
     # The same judgement on the copies that came back through the UR22,
     # after all of them are on disk.

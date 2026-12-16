@@ -4,7 +4,7 @@ Ensures no regressions between releases:
   - Same patches, same fixtures, same parameters
   - Compare level, spectral centroid and the third-octave shape
   - Bounds: filters.judge_against_baseline (1 dB, 50 cents, 2 dB a band)
-  - Any regression = FAIL; a missing baseline is no verdict (#538, A10)
+  - Any regression = FAIL; without a baseline a patch is `not checked`
 """
 import json
 import time
@@ -14,6 +14,7 @@ import numpy as np
 
 from ..core.capture import record_and_load
 from ..analyzers.objective import rms_db, find_spectral_peaks, audio_health_check, band_levels_db
+from ..core.baselines import tally
 from .filters import judge_against_baseline
 
 
@@ -83,7 +84,6 @@ def run_regression_suite(
 
     if baseline_dir is None:
         baseline_dir = Path("quality_results/baselines/regression")
-    baseline_dir.mkdir(parents=True, exist_ok=True)
 
     print("\n  ═══ REGRESSION SUITE ═══")
 
@@ -121,7 +121,8 @@ def run_regression_suite(
         # patches, one judgement for all three. They were 3 dB and 500 Hz
         # here, and a missing baseline passed with 8.
         fp_clean = {k: float(v) if hasattr(v, "item") else v for k, v in fp.items()}
-        verdict = judge_against_baseline(fp_clean, baseline_dir / f"{name_slug}.json")
+        verdict = judge_against_baseline(fp_clean, baseline_dir / f"{name_slug}.json",
+                                         [] if h["healthy"] else h["issues"])
         ok = verdict["passed"] and h["healthy"]
         score = verdict["score"] if h["healthy"] else min(verdict["score"], 3)
         print(f"    {verdict['note']} health={'OK' if h['healthy'] else 'FAIL'}")
@@ -136,12 +137,13 @@ def run_regression_suite(
             "gate": "regression",
             "detail": detail,
             "drift": verdict.get("drift"),
+            # A sick recording is a fault of its own, whatever it could be compared with.
+            "not_checked": verdict.get("not_checked") if h["healthy"] else None,
         })
 
     adapter.reset()
     for r in results:
         r.setdefault("suite", "regression")
         r.setdefault("class", "regression")
-    passed = sum(1 for r in results if r["passed"])
-    print(f"  ═══ REGRESSION: {passed}/{len(results)} passed ═══")
+    print(f"  ═══ REGRESSION: {tally(results)} ═══")
     return results
