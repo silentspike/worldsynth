@@ -17,15 +17,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from audio_ears.core.overall import NOT_MEASURED  # noqa: E402
+
 
 def _suite_names() -> list[str]:
     from audio_ears.suites.table import SUITE_RUNNERS
     return list(SUITE_RUNNERS)
 
-
-# The run ends with this when the machine did not run during recordings, however often they were repeated, and nothing
-# that was measured failed: neither passed nor failed.
-NOT_MEASURED = 76
 
 
 def _open_code(results, ledger, gates=()) -> int | None:
@@ -902,7 +900,7 @@ def main():
                 print(f"    BLOCKER: {b}")
         print(f"  {'='*40}")
 
-        print(f"\n  {overall_line(all_results, decision, ui_path, len(run_problems))}")
+        print(f"\n  {overall_line(all_results, decision, ui_path, len(run_problems), outcome_code)}")
         if ui_path is not None:
             print(
                 f"  UI PATH: {ui_path['points']:.1f}/{ui_path['max']} "

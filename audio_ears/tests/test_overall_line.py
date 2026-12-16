@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 from audio_ears.core.gates import GateID, GateResult, ReleaseDecision, evaluate_gate_c, evaluate_gate_d
-from audio_ears.core.overall import overall_line
+from audio_ears.core.overall import NOT_MEASURED, overall_line
 from audio_ears.core.path_scoring import merge_path_results, ui_path_summary
 
 CALIBRATION = {"ur22_noise_floor_db": -90.0}
@@ -50,6 +50,16 @@ def test_a_gate_that_decided_nothing_is_not_red_and_a_path_not_run_says_so():
     assert line.endswith("1 informational; 1 NOT CHECKED (no baseline)") and line.startswith("OVERALL: 10.0/10 (100%)")
 
 
+def test_a_run_that_is_not_measured_in_full_or_ends_red_for_another_reason_does_not_look_green():
+    results = _results({"a": 10}, {"a": 10})
+    decision = ReleaseDecision({GateID.C: evaluate_gate_c(results)}, [])
+    for code, says in ((NOT_MEASURED, "OPEN: not all of it measured or judged"), (1, "RED: the run ends with 1")):
+        assert overall_line(results, decision, None, 0, code).startswith(f"OVERALL: 10.0/10 (100%) — {says} — internal 1/1")
+    # Recordings the machine did not run for shut the path: open, not red, as nothing that was measured failed.
+    assert "OPEN" in overall_line(results, ReleaseDecision({}, ["UI path: not measured: a"]), None, 0, NOT_MEASURED)
+    assert overall_line([], ReleaseDecision({}), None).startswith("OVERALL: 0.0/0 (0%) — NOTHING JUDGED — ")
+
+
 def test_what_reads_the_line_still_finds_its_numbers():
     inside = {f"{k}-Range": 10 for k in range(1, 19)}
     line = _line(_results(inside, {**inside, "5-Range": 6}), blockers=["UI path: x"], problems=1)
@@ -60,4 +70,4 @@ def test_what_reads_the_line_still_finds_its_numbers():
 
 def test_the_run_prints_this_line():
     text = (Path(__file__).resolve().parents[1] / "__main__.py").read_text()
-    assert text.count("overall_line(all_results, decision, ui_path, len(run_problems))") == 1 and "OVERALL:" not in text
+    assert text.count("overall_line(all_results, decision, ui_path, len(run_problems), outcome_code)") == 1 and "OVERALL:" not in text
