@@ -374,6 +374,32 @@ test "voice range: an MPE member channel bends its own note only" {
     try std.testing.expect(@abs(db(stayed / moved)) < 1.0);
 }
 
+test "voice range: reset all controllers takes the bend and the pressure of an MPE channel off its note and off its next" {
+    const eng = try sine_engine();
+    defer destroy_test_engine(eng);
+    set(eng, .mpe_on, 1.0);
+    settle(eng);
+    var rec: [16384]f32 = undefined;
+    note(eng, 1, 57, 100);
+    for (0..2) |_| {
+        // Two octaves up of the 48 semitones.
+        eng.handle_midi_event(&[_]u8{ 0xE1, 0, 96 });
+        eng.handle_midi_event(&[_]u8{ 0xD1, 100 });
+        render(eng, &rec);
+        try std.testing.expectApproxEqRel(@as(f64, 880.0), sine_freq(rec[8192..]), 2e-3);
+        eng.handle_midi_event(&[_]u8{ 0xB1, 121, 0 });
+        render(eng, &rec);
+        try std.testing.expectApproxEqRel(@as(f64, 220.0), sine_freq(rec[8192..]), 1e-3);
+        try std.testing.expectEqual(@as(f32, 0.0), eng.mpe.channels[1].pressure);
+        // The next note of the channel, whose state the reset left behind.
+        note(eng, 1, 57, 0);
+        render(eng, &rec);
+        note(eng, 1, 57, 100);
+        render(eng, &rec);
+        try std.testing.expectApproxEqRel(@as(f64, 220.0), sine_freq(rec[8192..]), 1e-3);
+    }
+}
+
 test "voice range: two MPE channels on one key are two notes, each ends on its own" {
     const eng = try sine_engine();
     defer destroy_test_engine(eng);

@@ -30,6 +30,14 @@ pub fn midi_mpe(eng: *Engine, data: []const u8) bool {
         .bend => |b| eng.voice_mod.channel_bend(&eng.voice_pool, b.channel, b.semitones),
         .pressure => |p| eng.voice_mod.channel_pressure_of(&eng.voice_pool, p.channel, p.value),
         .slide => |sl| eng.voice_mod.channel_slide(&eng.voice_pool, sl.channel, sl.value),
+        .controllers_reset => |channels| {
+            for (0..16) |k| {
+                if (channels & @as(u16, 1) << @intCast(k) == 0) continue;
+                eng.voice_mod.channel_bend(&eng.voice_pool, @intCast(k), 0.0);
+                eng.voice_mod.channel_pressure_of(&eng.voice_pool, @intCast(k), 0.0);
+            }
+            return false; // and the wheels and the pedal
+        },
         .zones_changed => {
             // The specification: a new zone lets every note go, and
             // the members bend 48 semitones again.

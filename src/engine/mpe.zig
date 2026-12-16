@@ -54,6 +54,9 @@ pub const Event = union(enum) {
     bend: struct { channel: u4, semitones: f32 },
     pressure: struct { channel: u4, value: f32 },
     slide: struct { channel: u4, value: f32 },
+    /// Reset All Controllers: these channels have neither bend nor pressure
+    /// any more. The engine's own controllers go to their rest as well.
+    controllers_reset: u16,
     /// A zone was set: the notes that sound are let go.
     zones_changed,
     /// RPN 0 on a member channel: the members' bend range, in semitones.
@@ -142,6 +145,21 @@ pub const Mpe = struct {
                         ch.slide = slide_of(value);
                         if (!member) return .pass;
                         return .{ .slide = .{ .channel = channel, .value = ch.slide } };
+                    },
+                    121 => {
+                        // RP-015 leaves controller 74 as it is. The manager
+                        // channel's is for its whole zone.
+                        var reset: u16 = 0;
+                        for (&self.channels, 0..) |*c, k| {
+                            const of_zone = role_now == .manager and std.meta.eql(self.role(@intCast(k)), Role{ .member = role_now.manager });
+                            if (k != channel and !of_zone) continue;
+                            c.bend = 0.0;
+                            c.pressure = 0.0;
+                            c.rpn = 0x3FFF;
+                            reset |= @as(u16, 1) << @intCast(k);
+                        }
+                        if (role_now == .outside) return .pass;
+                        return .{ .controllers_reset = reset };
                     },
                     101 => {
                         ch.rpn = (@as(u16, value) << 7) | (ch.rpn & 0x7F);
@@ -236,6 +254,30 @@ test "mpe: the configuration message sets the zones, lets the notes go and reset
     _ = m.handle(&.{ 0xB0, 6, 0 }, true);
     _ = m.handle(&.{ 0xBF, 6, 0 }, true);
     try testing.expectEqual(Role.outside, m.role(5));
+}
+
+test "mpe: reset all controllers is for the member's channel, from the manager for its whole zone" {
+    var m = Mpe{};
+    for (0..16) |c| {
+        _ = m.handle(&.{ 0xE0 | @as(u8, @intCast(c)), 0x00, 0x60 }, true);
+        _ = m.handle(&.{ 0xD0 | @as(u8, @intCast(c)), 100 }, true);
+        _ = m.handle(&.{ 0xB0 | @as(u8, @intCast(c)), 74, 100 }, true);
+    }
+    const one = m.handle(&.{ 0xB3, 121, 0 }, true);
+    try testing.expect(one == .controllers_reset and one.controllers_reset == 1 << 3);
+    for (m.channels, 0..) |ch, c| {
+        try testing.expectEqual(c == 3, ch.bend == 0.0);
+        try testing.expectEqual(c == 3, ch.pressure == 0.0);
+        try testing.expectEqual(slide_of(100), ch.slide);
+    }
+    // The lower zone of 11 members: channels 13 to 16 are not its own.
+    m.members[0] = 11;
+    const zone = m.handle(&.{ 0xB0, 121, 0 }, true);
+    try testing.expect(zone == .controllers_reset and zone.controllers_reset == 0x0FFF);
+    for (m.channels, 0..) |ch, c| try testing.expectEqual(c < 12, ch.bend == 0.0 and ch.pressure == 0.0);
+    // Without MPE every channel is an ordinary one.
+    try testing.expectEqual(Event.pass, m.handle(&.{ 0xBF, 121, 0 }, false));
+    try testing.expectEqual(@as(f32, 0.0), m.channels[15].bend);
 }
 
 test "mpe: controller 74 at 64 is the middle of the slide exactly, 0 and 127 its ends" {
