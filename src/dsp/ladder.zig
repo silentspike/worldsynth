@@ -680,6 +680,51 @@ test "ladder: four ladders with coefficients of their own in the lanes of a vect
     try std.testing.expect(peak > 0.95);
 }
 
+test "ladder: from a whisper to far over full level the lanes of a vector are the ladder by itself" {
+    // The formula has a part that only loud sound reaches (the feedback's
+    // curve bends to x / 6) and one that only a high resonance does (the bass
+    // compensation): each level by itself, at four resonances at once. Same
+    // limits as above: 1 ulp of f32 out, 1e-12 of the state.
+    const rate: f32 = 44_100.0;
+    const resonances = [4]f32{ 0.0, 0.5, 0.85, 1.0 };
+    const levels = [_]f32{ 1.0e-4, 0.01, 0.1, 0.3, 1.0, 2.0, 4.0, 8.0 };
+    var each: [4]LadderCoeffs = undefined;
+    for (&each, resonances, [4]f32{ 250.0, 900.0, 2_500.0, 7_000.0 }) |*c, resonance, cutoff| c.* = make_coeffs(cutoff, resonance, rate);
+    const coeffs = LaneCoeffs(4).of(each);
+    var peaks: [levels.len]f32 = undefined;
+    var feedbacks: [levels.len]f64 = undefined;
+    for (levels, &peaks, &feedbacks) |level, *peak, *feedback| {
+        var alone: [4][4]f64 = .{.{0.0} ** 4} ** 4;
+        var lanes: [4]@Vector(4, f64) = .{@as(@Vector(4, f64), @splat(0.0))} ** 4;
+        var worst_ulp: u32 = 0;
+        var worst_state: f64 = 0.0;
+        peak.* = 0.0;
+        feedback.* = 0.0;
+        for (0..8_820) |i| {
+            const t: f32 = @as(f32, @floatFromInt(i)) / rate;
+            var in: [4]f32 = undefined;
+            for (&in, 0..) |*x, l| x.* = level * (2.0 * @mod(t * (97.0 + 61.0 * @as(f32, @floatFromInt(l))), 1.0) - 1.0);
+            const got: [4]f32 = process_lanes(4, in, &lanes, coeffs);
+            for (0..4) |l| {
+                const want = process_sample(in[l], &alone[l], each[l]);
+                const a: i64 = @as(i32, @bitCast(want));
+                const b: i64 = @as(i32, @bitCast(got[l]));
+                worst_ulp = @max(worst_ulp, @as(u32, @intCast(@min(@abs(a - b), std.math.maxInt(u32)))));
+                peak.* = @max(peak.*, @abs(want));
+                feedback.* = @max(feedback.*, @abs(each[l].k * alone[l][3]));
+                for (0..4) |k| worst_state = @max(worst_state, @abs(lanes[k][l] - alone[l][k]) / @max(1e-3 * level, @abs(alone[l][k])));
+            }
+        }
+        std.debug.print("\n  [ladder] lanes at level {d}: out worst {d} ulp, state worst rel x1e12 {d:.6}, peak {d:.4}, feedback up to {d:.2}\n", .{ level, worst_ulp, worst_state * 1e12, peak.*, feedback.* });
+        try std.testing.expect(worst_ulp <= 1);
+        try std.testing.expect(worst_state <= 1e-12);
+    }
+    // The levels reach what they are for: the curve from its straight part
+    // to far into its x / 6.
+    try std.testing.expect(feedbacks[0] < 0.01 and feedbacks[levels.len - 1] > 4.5);
+    try std.testing.expect(peaks[0] < 0.01 and peaks[levels.len - 1] > 2.0);
+}
+
 /// What the filter with a linear feedback of `k` can make of an input of at
 /// most 1: the sum of its impulse response's magnitudes.
 fn linear_peak(coeffs: LadderCoeffs, k: f64) f64 {
