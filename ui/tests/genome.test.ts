@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { GENE_PARAMS, GENOME_COUNT, GENOME_CONTROLS, brightness, controlId, defaultPartial, keyFrames, mutateGenome, partialId } from '../src/lib/params/genome.ts';
+import { GENE_PARAMS, GENOME_COUNT, GENOME_CONTROLS, brightness, controlId, defaultPartial, drawnBars, drawnFrames, keyFrames, mutateGenome, partialId } from '../src/lib/params/genome.ts';
 import { GENOME_BASE, GENOME_PARTIALS } from '../src/lib/params/engine.ts';
 
 function seeded(seed: number): () => number {
@@ -206,4 +206,26 @@ test('motion moves the key frames, none holds them still', () => {
   assert.ok(f[0].some((v, i) => Math.abs(v - f[3][i]) > 0.01));
   const still = keyFrames(defaults());
   still.forEach((frame) => frame.forEach((v, i) => assert.ok(Math.abs(v - still[0][i]) < 1e-12)));
+});
+
+test('a drag sets every bar it passes, also those between two events of the pointer', () => {
+  assert.deepEqual(drawnBars(null, { bar: 3, value: 0.5 }), [{ bar: 3, value: 0.5 }]);
+  assert.deepEqual(drawnBars({ bar: 3, value: 0.5 }, { bar: 3, value: 0.7 }), [{ bar: 3, value: 0.7 }]);
+  assert.deepEqual(drawnBars({ bar: 2, value: 0 }, { bar: 6, value: 1 }), [
+    { bar: 3, value: 0.25 }, { bar: 4, value: 0.5 }, { bar: 5, value: 0.75 }, { bar: 6, value: 1 }]);
+  assert.deepEqual(drawnBars({ bar: 6, value: -1 }, { bar: 4, value: 1 }), [{ bar: 5, value: 0 }, { bar: 4, value: 1 }]);
+  assert.equal(drawnBars({ bar: 0, value: 0 }, { bar: GENOME_PARTIALS - 1, value: 0.33 }).length, GENOME_PARTIALS - 1);
+});
+
+test('every key frame is drawn at the height of the partial genes, with its own balance', () => {
+  const top = (frame: number[]) => Math.max(...frame.map(Math.abs));
+  const moving = [...neutral(GENE_PARAMS.slice(0, GENOME_PARTIALS).map((m) => m.defaultValue))];
+  moving[GENOME_COUNT - 1] = 1;
+  const plays = keyFrames(moving), drawn = drawnFrames(moving);
+  assert.ok(top(plays[0]) < 0.5, `the first frame is small before: ${top(plays[0])}`);
+  drawn.forEach((frame, k) => {
+    assert.ok(Math.abs(top(frame) - 1) < 1e-9);
+    frame.forEach((v, i) => assert.ok(Math.abs(v * top(plays[k]) - plays[k][i]) < 1e-9));
+  });
+  assert.deepEqual(drawnFrames(new Array(GENOME_COUNT).fill(0)).flat().filter((v) => v !== 0), []);
 });

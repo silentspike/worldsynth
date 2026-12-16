@@ -1,7 +1,7 @@
 <script lang="ts">
   import { GENOME_PARTIALS } from '$lib/params/engine';
   import {
-    GENE_PARAMS, GENOME_CONTROLS, GENOME_KEYS, keyFrames, mutateGenome,
+    GENE_PARAMS, GENOME_CONTROLS, GENOME_KEYS, drawnBars, drawnFrames, mutateGenome,
   } from '$lib/params/genome';
   import { paramStore } from '$lib/stores/params.svelte';
   import { follow } from '$lib/stores/follow.svelte';
@@ -10,7 +10,7 @@
   // The genome of the genetic oscillator: its 32 partial genes as
   // bars that point up or down (a signed sine series), the five control
   // genes below them, and over the bars what the engine plays of them in a
-  // key frame (genome.ts keyFrames, the formula of engine/genome.zig). The
+  // key frame (genome.ts drawnFrames, the formula of engine/genome.zig). The
   // genes are the layer's parameters: a preset or another client changes
   // them, and this follows (follow.svelte.ts).
   const readGenes = (): number[] => GENE_PARAMS.map((m) => paramStore.stored(m.id, m.defaultValue));
@@ -18,10 +18,12 @@
   follow(readGenes, (v) => (genes = v));
 
   let frame = $state(0);
-  let dragging = $state<number | null>(null);
+  /** The bar a drag set last and its value; null before the first. */
+  let dragging = false;
+  let last: { bar: number; value: number } | null = null;
   let bars: HTMLDivElement | undefined = $state();
 
-  const played = $derived(keyFrames(genes));
+  const played = $derived(drawnFrames(genes));
   const shown = $derived(played[frame]);
 
   function setGene(index: number, value: number): void {
@@ -32,17 +34,19 @@
   }
 
   function partialAt(e: PointerEvent): void {
-    if (dragging === null || !bars) return;
+    if (!dragging || !bars) return;
     const rect = bars.getBoundingClientRect();
-    // The middle line is 0: up to +1, down to -1. Dragging across bars sets each it passes.
+    // The middle line is 0: up to +1, down to -1. A quick drag passes bars between two events: those are set as well.
     const n = Math.max(0, Math.min(GENOME_PARTIALS - 1, Math.floor(((e.clientX - rect.left) / rect.width) * GENOME_PARTIALS)));
     const v = 1 - (2 * (e.clientY - rect.top)) / rect.height;
-    dragging = n;
-    setGene(n, Math.round(Math.max(-1, Math.min(1, v)) * 100) / 100);
+    const now = { bar: n, value: Math.round(Math.max(-1, Math.min(1, v)) * 100) / 100 };
+    for (const { bar, value } of drawnBars(last, now)) setGene(bar, value);
+    last = now;
   }
 
   function onBarsDown(e: PointerEvent): void {
-    dragging = 0;
+    dragging = true;
+    last = null;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     partialAt(e);
   }
@@ -81,7 +85,7 @@
   <div class="gn-header">
     <h3 class="section-title" data-section="osc">GENOME</h3>
     <div class="frame-control">
-      <span class="gn-label" title="What the engine plays of the genes in this key frame (the wavetable position scans the four)">PLAYS</span>
+      <span class="gn-label" title="What the engine plays of the genes in this key frame: the balance of the partials, every frame sounds at the same level (the wavetable position scans the four)">PLAYS</span>
       {#each Array.from({ length: GENOME_KEYS }) as _, k}
         <button
           class="gn-btn"
@@ -120,8 +124,8 @@
     data-param-id={GENE_PARAMS.slice(0, GENOME_PARTIALS).map((m) => m.id).join(' ')} data-shown={genes.slice(0, GENOME_PARTIALS).join(' ')}
     onpointerdown={onBarsDown}
     onpointermove={partialAt}
-    onpointerup={() => (dragging = null)}
-    onpointercancel={() => (dragging = null)}
+    onpointerup={() => (dragging = false)}
+    onpointercancel={() => (dragging = false)}
   >
     <div class="gn-zero"></div>
     {#each genes.slice(0, GENOME_PARTIALS) as g, n}

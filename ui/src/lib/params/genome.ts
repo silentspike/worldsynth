@@ -251,3 +251,36 @@ export function keyFrames(genes: readonly number[]): number[][] {
   }
   return frames;
 }
+
+/**
+ * The key frames as the editor draws them: each with its loudest partial at
+ * the height of the loudest partial gene. The engine brings every frame to
+ * the same peak, so a frame that motion made small sounds no softer, and what
+ * is to be seen of it is the balance of its partials.
+ */
+export function drawnFrames(genes: readonly number[]): number[][] {
+  const loudest = (values: readonly number[]) => values.reduce((top, v) => Math.max(top, Math.abs(v)), 0);
+  const height = loudest(genes.slice(0, GENOME_PARTIALS).map((g) => clampOr(g, -1, 1, 0)));
+  return keyFrames(genes).map((frame) => {
+    const top = loudest(frame);
+    return top > 0 ? frame.map((v) => (v * height) / top) : frame;
+  });
+}
+
+/** A bar of the partial field and the value a drag gives it. */
+export type DrawnBar = { bar: number; value: number };
+
+/**
+ * The bars a drag sets on its way from where it was last to where it is now:
+ * every bar between the two on the straight line, and the one it is on. The
+ * one it was on has its value already.
+ */
+export function drawnBars(from: DrawnBar | null, to: DrawnBar): DrawnBar[] {
+  if (!from || from.bar === to.bar) return [to];
+  const count = Math.abs(to.bar - from.bar);
+  const way = Math.sign(to.bar - from.bar);
+  return Array.from({ length: count }, (_, i) => ({
+    bar: from.bar + way * (i + 1),
+    value: i + 1 === count ? to.value : Math.round((from.value + ((to.value - from.value) * (i + 1)) / count) * 100) / 100,
+  }));
+}
