@@ -216,6 +216,8 @@ export const presetStore = {
     list = presets
       .filter((p): p is Record<string, unknown> => typeof (p as { name?: unknown })?.name === 'string')
       .map(entryOf);
+    // A window that opens is told which preset sounds before it has the list.
+    if (current.ref) current = { ...current, name: shownName(list, current.bank, current.ref) };
     more = msg.more === true;
     folder = text(msg.dir);
     format = Number(msg.format) || 1;
@@ -233,8 +235,7 @@ export const presetStore = {
   receiveCurrent(msg: Record<string, unknown>): void {
     const bank: Bank = msg.bank === 'factory' ? 'factory' : 'user';
     const ref = text(msg.name);
-    const entry = list.find((p) => p.bank === bank && p.ref === ref);
-    current = { name: entry?.name ?? shownName(ref), bank, ref };
+    current = { name: shownName(list, bank, ref), bank, ref };
     dirty = false;
     currentNote = loadNote(msg.issues, msg.missing_samples);
     // The sound may be one nobody here asked for (the plugin's host, another

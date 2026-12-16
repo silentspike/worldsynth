@@ -1557,11 +1557,13 @@ pub const WsApp = struct {
             .author = cmd.author,
             .description = cmd.description,
         }) catch |err| return writeError(buf, presetError(err));
-        if (self.host_load) |told| {
-            var current_buf: [CURRENT_ROOM]u8 = undefined;
-            told.keep(currentMessage(name, .user, &.{}, &current_buf));
-        }
         self.sendPresetList(null);
+        // It is the preset that sounds now, in every window, and still lacks
+        // the sound files that are not there.
+        var current_buf: [CURRENT_ROOM]u8 = undefined;
+        const current = currentMessage(name, .user, &saved.lacks, &current_buf);
+        if (self.host_load) |told| told.keep(current);
+        self.broadcastTextToAll(current);
         // Its character: kept, or being measured beside the save;
         // `preset_measured` then says how that went (hearMeasured).
         var w = std.Io.Writer.fixed(buf);

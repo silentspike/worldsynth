@@ -194,13 +194,15 @@ pub const PluginWindow = struct {
         }
     }
 
-    /// The sound the host loaded, to every client of the window.
+    /// The sound the host loaded, to every client of the window. The
+    /// window's own steps were steps of the sound before.
     fn showHostLoad(self: *PluginWindow) void {
         self.app_lock.lock();
         defer self.app_lock.unlock();
         const told = &self.synth.host_load;
         // Without a server (between two activations) it waits for the next.
         if (self.server == null or !told.fresh.swap(false, .acq_rel)) return;
+        self.app.history.clear();
         var buf: [ws_server.WsApp.CURRENT_ROOM]u8 = undefined;
         self.app.tellLoaded(told.copy(&buf));
     }

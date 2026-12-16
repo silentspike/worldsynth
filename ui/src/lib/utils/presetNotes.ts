@@ -18,9 +18,17 @@ export function loadNote(issues: unknown, missingSamples: unknown): string {
   return notes.join('; ');
 }
 
-/** The name of a loaded sound that is in no list: a project of the plugin's host has none, and is called what it is. */
-export function shownName(ref: string): string {
-  return ref || 'Project';
+/**
+ * What the preset that sounds is called. The engine names it by its `ref`: the
+ * user's by its name, the factory's by its path, which the list turns into the
+ * name; until the list is here it is the file's. A project of the plugin's
+ * host has no name, and is called what it is.
+ */
+export function shownName(list: { name: string; bank: string; ref: string }[], bank: string, ref: string): string {
+  if (!ref) return 'Project';
+  const listed = list.find((p) => p.bank === bank && p.ref === ref);
+  if (listed) return listed.name;
+  return bank === 'factory' ? ref.slice(ref.lastIndexOf('/') + 1).replace(/\.wsp$/, '') : ref;
 }
 
 /** After a save: whether it plays whole on another machine; "" when it does. */

@@ -172,7 +172,7 @@ const Listener = struct {
     }
 };
 
-test "host load: a preset of the host's browser and a project reach the plugin's window, the one that is open and the one opened later, and a missing sound file is named there and in the host's log" {
+test "host load: a preset of the host's browser and a project reach the plugin's window, the one that is open and the one opened later, a missing sound file is named there and in the host's log, and the window has nothing left to undo" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -216,6 +216,13 @@ test "host load: a preset of the host's browser and a project reach the plugin's
     _ = try later.hears(CURRENT);
     later.stream.close();
 
+    // A control turned in the window is a step of the window's history.
+    const reply = rooms[2][0 .. 64 * 1024];
+    const turn = comptime std.fmt.comptimePrint("{{\"cmd\":\"set_param\",\"id\":{d},\"val\":777.5}}", .{@intFromEnum(param.ParamID.filter_cutoff)});
+    _ = window.app.processCommand(turn, reply);
+    window.app.history.tick(std.math.maxInt(i64));
+    try testing.expectEqual(@as(usize, 1), window.app.history.status().undo);
+
     // The project: its values, and that no preset is the one that sounds.
     const PROJECT = "{\"type\":\"preset_current\",\"name\":\"\",\"bank\":\"user\",\"issues\":0}";
     open.len = 0;
@@ -223,6 +230,11 @@ test "host load: a preset of the host's browser and a project reach the plugin's
     const then = try open.hears(PROJECT);
     try testing.expect(std.mem.indexOf(u8, open.got[0..then], "2345.5") != null);
     try testing.expectEqual(@as(usize, 2), Host.rescans);
+    // Put back into the project, the window's step would make a sound that
+    // never was.
+    const undone = window.app.processCommand("{\"cmd\":\"undo\"}", reply);
+    try testing.expect(std.mem.indexOf(u8, reply[0..undone], "nothing to undo") != null);
+    try testing.expectEqual(@as(f64, 2345.5), synth.engine.?.param_state.latest_value(@intFromEnum(param.ParamID.filter_cutoff)));
     var last = try Listener.open(window, &rooms[2]);
     defer last.stream.close();
     _ = try last.hears(PROJECT);

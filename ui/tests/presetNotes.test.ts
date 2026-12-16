@@ -25,6 +25,17 @@ test('a save that keeps a path says so, any other says nothing', () => {
 });
 
 test('a sound of no preset is shown as what it is, not by the name of the one before', () => {
-  assert.equal(shownName(''), 'Project');
-  assert.equal(shownName('No File Here'), 'No File Here');
+  assert.equal(shownName([], 'user', ''), 'Project');
+  assert.equal(shownName([], 'user', 'No File Here'), 'No File Here');
+});
+
+test('a factory preset is shown by its name, never by its path, and the list has the last word', () => {
+  const list = [
+    { name: 'Deep One', bank: 'factory', ref: 'bass/deep-1.wsp' },
+    { name: 'bass/deep-1.wsp', bank: 'user', ref: 'bass/deep-1.wsp' },
+  ];
+  assert.equal(shownName([], 'factory', 'bass/deep-1.wsp'), 'deep-1');
+  assert.equal(shownName(list, 'factory', 'bass/deep-1.wsp'), 'Deep One');
+  assert.equal(shownName(list, 'factory', 'Deep.wsp'), 'Deep');
+  assert.equal(shownName(list, 'user', 'A.wsp'), 'A.wsp');
 });
