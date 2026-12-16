@@ -6,6 +6,7 @@
 
 import { bridge } from '../bridge';
 import { isOlder } from '../utils/presetAge';
+import { loadNote, outsideNote, shownName } from '../utils/presetNotes';
 
 export type Bank = 'user' | 'factory';
 
@@ -57,10 +58,20 @@ let factoryFolders = $state<string[]>([]);
 let dirty = $state(false);
 let lastError = $state('');
 let lastNote = $state('');
+let currentNote = $state('');
 let busy = $state(false);
 /** How long an answer of the engine is waited for. */
 const ANSWER_MS = 4000;
 let answerTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** A character that could not be measured is said, not hidden. */
+function noteFailed(msg: Record<string, unknown>, what: string): void {
+  const failed = text(msg.character_error);
+  if (!failed) return;
+  lastNote = msg.character === 'kept_after_error'
+    ? `${what}: its sound could not be measured (${failed}), the character it had is kept`
+    : `${what}: its sound could not be measured (${failed}), so it is left out of "similar"`;
+}
 
 function waitForAnswer(): void {
   lastError = '';
@@ -145,7 +156,9 @@ export const presetStore = {
   /** The sound was changed since it was loaded or saved. */
   get isDirty() { return dirty; },
   get lastError() { return lastError; },
-  /** What the last command did beside its purpose (values clamped, files upgraded). */
+  /** What of the sound that plays is not as its preset has it (a sound file missing, values clamped). */
+  get currentNote() { return currentNote; },
+  /** What the last command did beside its purpose (files upgraded, a path kept). */
   get lastNote() { return lastNote; },
   /** A command was sent and is not answered yet. */
   get busy() { return busy; },
@@ -190,6 +203,7 @@ export const presetStore = {
   init(): void {
     bridge.loadPreset(0);
     current = { name: 'Init', bank: 'user', ref: '' };
+    currentNote = '';
     dirty = false;
   },
 
@@ -202,6 +216,8 @@ export const presetStore = {
     list = presets
       .filter((p): p is Record<string, unknown> => typeof (p as { name?: unknown })?.name === 'string')
       .map(entryOf);
+    // A window that opens is told which preset sounds before it has the list.
+    if (current.ref) current = { ...current, name: shownName(list, current.bank, current.ref) };
     more = msg.more === true;
     folder = text(msg.dir);
     format = Number(msg.format) || 1;
@@ -218,12 +234,13 @@ export const presetStore = {
   /** Every UI is told which preset sounds (`preset_current`). */
   receiveCurrent(msg: Record<string, unknown>): void {
     const bank: Bank = msg.bank === 'factory' ? 'factory' : 'user';
-    const name = text(msg.name);
-    const entry = list.find((p) => p.bank === bank && p.ref === name);
-    current = { name: entry?.name ?? name, bank, ref: name };
+    const ref = text(msg.name);
+    current = { name: shownName(list, bank, ref), bank, ref };
     dirty = false;
-    const issues = Number(msg.issues) || 0;
-    if (issues > 0) lastNote = `${issues} values of the preset were not taken as they stand (outside their range or unknown to this build)`;
+    currentNote = loadNote(msg.issues, msg.missing_samples);
+    // The sound may be one nobody here asked for (the plugin's host, another
+    // window): what was said of the one before is over.
+    lastNote = '';
   },
 
   receiveDone(msg: Record<string, unknown>): void {
@@ -233,13 +250,28 @@ export const presetStore = {
     if (action === 'preset_saved') {
       current = { name, bank: 'user', ref: name };
       dirty = false;
+      lastNote = outsideNote(msg.outside_samples) || lastNote;
+      noteFailed(msg, 'saved');
     } else if (action === 'preset_deleted' && current.bank === 'user' && name === current.ref) {
       // The sound stays; it has no preset any more.
       dirty = true;
     } else if (action === 'preset_upgraded') {
       const kept = Number(msg.kept) || 0;
       lastNote = `${Number(msg.converted) || 0} older presets upgraded, the originals kept in .v1-backup`
-        + (kept > 0 ? `; ${kept} left as they are: they hold a value this version does not know` : '');
+        + (kept > 0 ? `; ${kept} left as they are: they hold a value this version does not know` : '')
+        + (msg.measuring === true ? '; their sound is being measured for "similar"' : '');
+    }
+  },
+
+  /** A preset measured after its save, or the folder after an upgrade
+   *  (`preset_measured`); the list with the characters follows. */
+  receiveMeasured(msg: Record<string, unknown>): void {
+    const name = text(msg.name);
+    if (name) {
+      noteFailed(msg, `"${name}"`);
+    } else {
+      const failed = Number(msg.failed) || 0;
+      lastNote = `${Number(msg.measured) || 0} presets measured for "similar"` + (failed ? `; ${failed} could not be measured and are left out of it` : '');
     }
   },
 
