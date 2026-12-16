@@ -1478,7 +1478,7 @@ test "phase vocoder: a source that is no number for a moment leaves nothing behi
         bad: f32,
         calls: usize = 0,
         fn fill(self: *@This(), _: usize, frame: *[FFT_SIZE]f32) void {
-            self.sine.fill(frame);
+            self.sine.fill(0, frame);
             // One sample, as it passes through the frames that hold it.
             if (self.calls >= 8 and self.calls < 8 + FFT_SIZE / HOP) frame[FFT_SIZE - 1 - (self.calls - 8) * HOP] = self.bad;
             self.calls += 1;
