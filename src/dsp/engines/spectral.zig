@@ -737,6 +737,32 @@ fn wrap_pi(x: f32) f32 {
     return x - std.math.tau * @round(x / std.math.tau);
 }
 
+/// The frequency of each peak as the mean of its own and its neighbours'
+/// beside it, each by its power. A partial that swells while a frame is taken
+/// has lines on both sides, the bin of the peak lies nearer to one of them,
+/// and its phase goes on too fast or too slow: up to 8 cents at 96 kHz for
+/// the built-in material, 0.6 with its neighbours, which err the other way.
+/// While the sound goes on that evens out from frame to frame; a held frame
+/// stays there. A neighbour that goes elsewhere belongs to another partial.
+fn settle_peaks(mag: *const [HALF_SIZE]f32, freq: *[HALF_SIZE]f32) void {
+    const same: f32 = 0.25 * std.math.tau * @as(f32, @floatFromInt(HOP)) / @as(f32, @floatFromInt(FFT_SIZE));
+    var before = freq[0];
+    for (1..HALF_SIZE - 1) |k| {
+        const own = freq[k];
+        defer before = own;
+        if (mag[k] < mag[k - 1] or mag[k] < mag[k + 1]) continue;
+        // Their distance to the peak's, so that a whole one stays as it is.
+        var sum: f32 = 0.0;
+        var power = mag[k] * mag[k];
+        for ([_]f32{ before, freq[k + 1] }, [_]f32{ mag[k - 1], mag[k + 1] }) |f, m| {
+            if (@abs(f - own) >= same) continue;
+            sum += m * m * (f - own);
+            power += m * m;
+        }
+        if (power > 0.0) freq[k] = own + sum / power;
+    }
+}
+
 pub const PhaseVocoder = struct {
     const Self = @This();
 
@@ -843,6 +869,7 @@ pub const PhaseVocoder = struct {
             if (freeze_on and !first) {
                 self.held_mag = mag;
                 self.held_freq = freq;
+                settle_peaks(&mag, &self.held_freq);
                 self.held_phase = phase;
                 self.frozen = true;
             } else self.frozen = false;
@@ -1091,4 +1118,61 @@ test "phase vocoder: blur smears a sine into a wash around it, without blur it s
     try std.testing.expect(residues[1] > residues[0] + 20.0);
     try std.testing.expect(residues[2] > residues[1]);
     try std.testing.expect(residues[2] > -12.0);
+}
+
+test "phase vocoder: a held frame keeps the pitch of a line between two bins, of one that swells and of two close to each other" {
+    const Src = struct {
+        /// In bins, the second line of the same level, its distance 0 for none.
+        line: f64,
+        apart: f64 = 0.0,
+        swell: f64 = 0.0,
+        phase: f64,
+        at: f64 = 0.0,
+        fn fill(self: *@This(), _: usize, frame: *[FFT_SIZE]f32) void {
+            self.at += HOP;
+            for (frame, 0..) |*v, i| {
+                const t = std.math.tau * (self.at + @as(f64, @floatFromInt(i))) / FFT_SIZE;
+                var x = @sin(self.line * t + 1.0);
+                if (self.apart > 0.0) x += @sin((self.line + self.apart) * t + self.phase);
+                // As the built-in material swells: once in two frames.
+                v.* = @floatCast(0.4 * x * (1.0 + self.swell * @sin(0.5 * t + self.phase)));
+            }
+        }
+    };
+    // The bounds in bins, a little over what a model in f64 gives at most
+    // (0, 0.0026, 0.0158 and 0). Bin 40 is 938 Hz at 48 kHz, 0.001 of one is
+    // 0.04 cents there. The peak's bin alone gives 0.030 for the swell.
+    const cases = [_]struct { name: []const u8, apart: f64, swell: f64, most: f64 }{
+        .{ .name = "steady", .apart = 0.0, .swell = 0.0, .most = 0.001 },
+        .{ .name = "swelling", .apart = 0.0, .swell = 0.15 / 0.85, .most = 0.004 },
+        .{ .name = "two, 3 bins apart", .apart = 3.0, .swell = 0.0, .most = 0.02 },
+        .{ .name = "two, 4 bins apart", .apart = 4.0, .swell = 0.0, .most = 0.001 },
+    };
+    const alloc = std.testing.allocator;
+    const pv = try alloc.create(PhaseVocoder);
+    defer alloc.destroy(pv);
+    pv.* = PhaseVocoder.init(48_000.0);
+    var held = true;
+    for (cases) |c| {
+        var worst: f64 = 0.0;
+        for (0..17) |place| for (0..8) |turn| {
+            const line = 40.0 + @as(f64, @floatFromInt(place)) / 16.0;
+            var src = Src{ .line = line, .apart = c.apart, .swell = c.swell, .phase = std.math.tau * @as(f64, @floatFromInt(turn)) / 8.0 };
+            pv.reset();
+            var out: [2 * HOP]f32 = undefined;
+            pv.render(&src, Src.fill, true, 0.0, 0.0, &out);
+            try std.testing.expect(pv.frozen);
+            var peak: usize = 39;
+            for (39..43) |k| {
+                if (pv.held_mag[k] > pv.held_mag[peak]) peak = k;
+            }
+            // The higher of two lines can be the stronger one in its bin.
+            const bins = @as(f64, pv.held_freq[peak]) * FFT_SIZE / (std.math.tau * @as(f64, HOP));
+            worst = @max(worst, @min(@abs(bins - line), if (c.apart > 0.0) @abs(bins - line - c.apart) else 1e9));
+        };
+        const good = worst <= c.most;
+        std.debug.print("\n  held, {s}: at most {d:.5} bins beside its line, {d:.3} allowed: {s}\n", .{ c.name, worst, c.most, if (good) "held" else "FAILED" });
+        held = held and good;
+    }
+    try std.testing.expect(held);
 }
