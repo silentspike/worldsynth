@@ -1,5 +1,6 @@
 <script lang="ts">
   import { P } from '$lib/params/engine';
+  import { view } from '$lib/stores/view.svelte';
   import { paramStore } from '$lib/stores/params.svelte';
   import { pointIn } from '$lib/utils/drawing';
   import ScrubField from './ScrubField.svelte';
@@ -50,7 +51,6 @@
     shape: analog ? bandShape(b, lowShelf, highShelf) : 'bell',
   })));
 
-  let selected = $state(0);
   let dragging = $state<number | null>(null);
   let svgEl: SVGSVGElement | undefined = $state();
 
@@ -88,7 +88,7 @@
 
   function onBandDown(b: number, e: PointerEvent): void {
     dragging = b;
-    selected = b;
+    view.eqBand = b;
     (e.target as Element).setPointerCapture(e.pointerId);
     e.preventDefault();
     e.stopPropagation();
@@ -110,7 +110,7 @@
   // The wheel on a point: its Q, a twelfth of an octave of Q a notch.
   function onBandWheel(b: number, e: WheelEvent): void {
     e.preventDefault();
-    selected = b;
+    view.eqBand = b;
     setQ(b, movedQ(bands[b].q, e.deltaY < 0 ? 1 : -1));
   }
   // A band from the keyboard: up and down its gain (0.5 dB, with shift 0.1),
@@ -129,7 +129,7 @@
       case 'Home': setGain(b, 0); break;
       default: return;
     }
-    selected = b;
+    view.eqBand = b;
     e.preventDefault();
   }
 
@@ -182,13 +182,13 @@
       {#each bands as band, i}
         <button
           class="shelf-btn"
-          class:active={i === selected}
+          class:active={i === view.eqBand}
           role="radio"
-          aria-checked={i === selected}
+          aria-checked={i === view.eqBand}
           aria-label="EQ band {i + 1}"
           data-testid="radio-eq-band-{i + 1}"
           title="{bandText(i, band)}: choose it for the number fields"
-          onclick={() => { selected = i; }}
+          onclick={() => { view.eqBand = i; }}
         >{i + 1}</button>
       {/each}
     </div>
@@ -205,27 +205,27 @@
       title={analog ? 'Band 1 as a low shelf: its gain below its corner frequency instead of a bell around it' : 'Band 1 as a low shelf: acts in Analog only'}
       onclick={() => { if (analog) paramStore.send(EQ_LOW_SHELF_PARAM, lowShelf ? 0 : 1); }}
     >1 SHELF</button>
-    <div class="eq-fields" role="group" aria-label={bandText(selected, bands[selected])}>
+    <div class="eq-fields" role="group" aria-label={bandText(view.eqBand, bands[view.eqBand])}>
       <ScrubField
-        label="EQ band {selected + 1} frequency" testid="field-eq-freq" paramId={EQ_FREQ_PARAMS[selected]}
-        min={EQ_FREQ_MIN} max={EQ_FREQ_MAX} step={0.1} log defaultValue={EQ_BAND_FREQS[selected]}
-        value={bands[selected].freq} disabled={!analog} format={formatFreq} parse={parseFreq}
-        title={analog ? `Frequency of band ${selected + 1}: drag, wheel, arrow keys, or double-click to type (1.5k is 1500 Hz)` : 'Classic plays its bands at fixed frequencies; this acts in Analog'}
-        onchange={(hz) => setFreq(selected, hz)}
+        label="EQ band {view.eqBand + 1} frequency" testid="field-eq-freq" paramId={EQ_FREQ_PARAMS[view.eqBand]}
+        min={EQ_FREQ_MIN} max={EQ_FREQ_MAX} step={0.1} log defaultValue={EQ_BAND_FREQS[view.eqBand]}
+        value={bands[view.eqBand].freq} disabled={!analog} format={formatFreq} parse={parseFreq}
+        title={analog ? `Frequency of band ${view.eqBand + 1}: drag, wheel, arrow keys, or double-click to type (1.5k is 1500 Hz)` : 'Classic plays its bands at fixed frequencies; this acts in Analog'}
+        onchange={(hz) => setFreq(view.eqBand, hz)}
       />
       <ScrubField
-        label="EQ band {selected + 1} gain" testid="field-eq-gain" paramId={GAIN_PARAM + selected}
+        label="EQ band {view.eqBand + 1} gain" testid="field-eq-gain" paramId={GAIN_PARAM + view.eqBand}
         min={MIN_GAIN} max={MAX_GAIN} step={0.1} defaultValue={0}
-        value={bands[selected].gainDb} format={(db) => `${db > 0 ? '+' : ''}${db.toFixed(1)} dB`}
-        title="Gain of band {selected + 1}: drag, wheel, arrow keys, or double-click to type"
-        onchange={(db) => setGain(selected, db)}
+        value={bands[view.eqBand].gainDb} format={(db) => `${db > 0 ? '+' : ''}${db.toFixed(1)} dB`}
+        title="Gain of band {view.eqBand + 1}: drag, wheel, arrow keys, or double-click to type"
+        onchange={(db) => setGain(view.eqBand, db)}
       />
       <ScrubField
-        label="EQ band {selected + 1} Q" caption="Q" testid="field-eq-q" paramId={EQ_Q_PARAMS[selected]}
+        label="EQ band {view.eqBand + 1} Q" caption="Q" testid="field-eq-q" paramId={EQ_Q_PARAMS[view.eqBand]}
         min={EQ_Q_MIN} max={EQ_Q_MAX} step={0.001} log defaultValue={EQ_Q}
-        value={bands[selected].q} disabled={!analog} format={(q) => q.toFixed(2)}
-        title={analog ? `Q of band ${selected + 1}: drag, wheel, arrow keys, or double-click to type` : 'Classic plays its bands at a fixed Q; this acts in Analog'}
-        onchange={(q) => setQ(selected, q)}
+        value={bands[view.eqBand].q} disabled={!analog} format={(q) => q.toFixed(2)}
+        title={analog ? `Q of band ${view.eqBand + 1}: drag, wheel, arrow keys, or double-click to type` : 'Classic plays its bands at a fixed Q; this acts in Analog'}
+        onchange={(q) => setQ(view.eqBand, q)}
       />
     </div>
     <button
@@ -266,7 +266,7 @@
     <path d={curve} fill="none" stroke="var(--color-fx)" stroke-width="2" stroke-linecap="round" data-testid="path-eq-curve" />
 
     {#each bands as band, i}
-      <g class="eq-band" class:selected={i === selected}>
+      <g class="eq-band" class:selected={i === view.eqBand}>
         <circle
           cx={freqToX(band.freq)}
           cy={gainToY(band.gainDb)}
@@ -287,7 +287,7 @@
           onpointerdown={(e) => onBandDown(i, e)}
           onwheel={(e) => onBandWheel(i, e)}
           onkeydown={(e) => onBandKey(i, e)}
-          onfocus={() => { selected = i; }}
+          onfocus={() => { view.eqBand = i; }}
         ><title>{bandTitle(i, band)}</title></circle>
         <text x={freqToX(band.freq)} y={gainToY(band.gainDb) - BAND_R - 3} fill="var(--text-dim)" font-size="10"
           text-anchor="middle" font-family="'JetBrains Mono', monospace" pointer-events="none">{i + 1}</text>

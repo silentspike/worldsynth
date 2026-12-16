@@ -414,7 +414,9 @@ class ZipperAtomicAnalyzer(BaseAnalyzer):
     """The cutoff in 80 steps under a held sine: no step of it is in the sound."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        return _swept(signal, sr)
+        # The level falls by 6 dB on the way, and where it is low the floor of an interface loop bends the sine more:
+        # against the middle of the whole recording that read 1.84 (8) over the loop, beside 1.02 in the engine.
+        return _swept(signal, sr, beside_s=0.05)
 
     def score(self, metrics: dict) -> int:
         from ..analyzers.objective import step_score
