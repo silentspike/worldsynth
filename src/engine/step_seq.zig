@@ -63,7 +63,10 @@ pub const PartSeq = struct {
 /// The layer's keys while the sequencer is on and plays with them: they go
 /// to it, not to the voices. False where they are not its.
 pub fn take_key(ps: *PartSeq, values: *const [param.PARAM_COUNT]f64, on: bool, note: u7, velocity: u7) bool {
-    if (!ps.on or values[@intFromEnum(P.seq_play)] >= 0.5) return false;
+    // Switched on in this very block, it takes the key as well: `run` starts
+    // it before the block's first sample.
+    const is_on = ps.on or values[@intFromEnum(P.seq_on)] >= 0.5;
+    if (!is_on or values[@intFromEnum(P.seq_play)] >= 0.5) return false;
     if (on) {
         ps.keys.press(.{ .key = note, .velocity = velocity });
         return true;
@@ -179,11 +182,12 @@ fn set_locks(eng: anytype, part: anytype, pattern: *const sequencer.Pattern, ste
     const values = &part.params_local.values;
     for (pattern.locks_of(step)) |lk| {
         if (!lockable(lk.param) or ps.lock_count >= MAX_ACTIVE_LOCKS) continue;
+        const value = param.within_range(lk.param, lk.value) orelse continue;
         const i = ps.lock_count;
         ps.lock_ids[i] = lk.param;
         ps.lock_base[i] = values[lk.param];
-        ps.lock_vals[i] = lk.value;
-        values[lk.param] = lk.value;
+        ps.lock_vals[i] = value;
+        values[lk.param] = value;
         ps.lock_count += 1;
         jumped(ps, lk.param);
     }

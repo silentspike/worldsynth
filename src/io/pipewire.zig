@@ -3,6 +3,8 @@ const build_options = @import("build_options");
 // MIDI comes from a rawmidi device beside the stream (#537); without ALSA
 // in the build there is none.
 const alsa = if (build_options.enable_alsa) @import("alsa.zig") else struct {};
+const rt_stats = @import("rt_stats.zig");
+const audio_period = @import("audio_period.zig");
 
 // ── PipeWire Native Audio Client (WP-011) ───────────────────────────
 // Hand-written PipeWire C-Bindings fuer Audio-Output (Stereo).
@@ -104,7 +106,57 @@ const SPA_TYPE_Array: u32 = 13;
 // ── PipeWire Opaque Types ────────────────────────────────────────────
 
 pub const pw_main_loop = opaque {};
-pub const pw_loop = opaque {};
+
+/// A PipeWire interface: a table of functions and the object they are called with.
+pub const spa_interface = extern struct {
+    type: ?[*:0]const u8,
+    version: u32,
+    cb: spa_callbacks,
+};
+
+/// The loop's own structure: PipeWire 0.3 and 1.x keep these four first, and
+/// calls what is in them by inline functions of its headers.
+pub const pw_loop = extern struct {
+    system: ?*anyopaque,
+    loop: ?*anyopaque,
+    control: ?*anyopaque,
+    utils: ?*spa_interface,
+};
+
+pub const spa_source = opaque {};
+
+/// The functions of `pw_loop.utils` (spa_loop_utils_methods); those not used
+/// here only hold their places.
+pub const spa_loop_utils_methods = extern struct {
+    version: u32,
+    add_io: ?*const anyopaque,
+    update_io: ?*const anyopaque,
+    add_idle: ?*const anyopaque,
+    enable_idle: ?*const anyopaque,
+    add_event: ?*const fn (?*anyopaque, *const fn (?*anyopaque, u64) callconv(.c) void, ?*anyopaque) callconv(.c) ?*spa_source,
+    signal_event: ?*const fn (?*anyopaque, *spa_source) callconv(.c) c_int,
+};
+
+/// A call into a loop from any thread: `signal` wakes the loop, which calls
+/// the function on its own thread.
+const LoopEvent = struct {
+    utils: *const spa_interface,
+    methods: *const spa_loop_utils_methods,
+    source: *spa_source,
+
+    fn add(loop: *const pw_loop, func: *const fn (?*anyopaque, u64) callconv(.c) void, data: ?*anyopaque) ?LoopEvent {
+        const utils = loop.utils orelse return null;
+        const methods: *const spa_loop_utils_methods = @ptrCast(@alignCast(utils.cb.funcs orelse return null));
+        const add_event = methods.add_event orelse return null;
+        const source = add_event(utils.cb.data, func, data) orelse return null;
+        return .{ .utils = utils, .methods = methods, .source = source };
+    }
+
+    fn signal(self: *const LoopEvent) bool {
+        const signal_event = self.methods.signal_event orelse return false;
+        return signal_event(self.utils.cb.data, self.source) >= 0;
+    }
+};
 pub const pw_stream = opaque {};
 pub const pw_properties = opaque {};
 
@@ -166,13 +218,17 @@ pub const PW_KEY_NODE_NAME = "node.name";
 pub const PW_KEY_APP_NAME = "application.name";
 pub const PW_KEY_NODE_LATENCY = "node.latency";
 
-/// The quantum asked of the graph, and its rate (#537): without
+/// The quantum asked of the graph at the start, and its rate (#537): without
 /// `node.latency` a graph with no other client took its default quantum
 /// (1024, 21.3 ms at 48 kHz). PipeWire may still give another one; the
 /// period the engine is called with is what the stream gives.
 pub const REQUESTED_QUANTUM: u32 = 128;
 pub const STREAM_RATE: u32 = 48000;
-const NODE_LATENCY = std.fmt.comptimePrint("{d}/{d}", .{ REQUESTED_QUANTUM, STREAM_RATE });
+
+/// `node.latency` as PipeWire reads it: frames and their rate.
+fn node_latency(buf: *[32]u8, frames: u32, rate: u32) [:0]const u8 {
+    return std.fmt.bufPrintZ(buf, "{d}/{d}", .{ frames, rate }) catch unreachable; // two u32 take 21
+}
 
 // ── Extern Declarations (hand-written, NO @cImport) ─────────────────
 
@@ -211,6 +267,7 @@ extern "pipewire-0.3" fn pw_stream_disconnect(stream: *pw_stream) c_int;
 extern "pipewire-0.3" fn pw_stream_dequeue_buffer(stream: *pw_stream) ?*pw_buffer;
 extern "pipewire-0.3" fn pw_stream_queue_buffer(stream: *pw_stream, buffer: *pw_buffer) c_int;
 extern "pipewire-0.3" fn pw_stream_get_node_id(stream: *pw_stream) u32;
+extern "pipewire-0.3" fn pw_stream_update_properties(stream: *pw_stream, dict: *const spa_dict) c_int;
 
 // Properties
 extern "pipewire-0.3" fn pw_properties_new(
@@ -333,7 +390,13 @@ pub const PipeWireClient = struct {
     format_pod: AudioFormatPod,
     /// Frames of the last call of the stream: the period the UI and the
     /// log show (they showed 256 whatever the graph ran at).
-    last_frames: std.atomic.Value(u32) = std.atomic.Value(u32).init(REQUESTED_QUANTUM),
+    period: audio_period.Period = .{ .frames = std.atomic.Value(u32).init(REQUESTED_QUANTUM) },
+    /// The quantum asked for while the stream runs, and the event that takes
+    /// it to the loop's thread: a stream's properties are changed there only.
+    asked_quantum: std.atomic.Value(u32) = std.atomic.Value(u32).init(REQUESTED_QUANTUM),
+    quantum_event: LoopEvent = undefined,
+    /// `quantum_event` is there (set last, by `start`).
+    takes_quantum: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     midi: if (build_options.enable_alsa) alsa.RawMidiInput else void = if (build_options.enable_alsa) .{} else {},
 
     /// Check if PipeWire daemon is reachable by probing stream connect.
@@ -411,6 +474,8 @@ pub const PipeWireClient = struct {
     /// Create stream, connect, and run the main loop (blocks).
     /// self must be at a stable address (not on a temporary stack frame).
     pub fn start(self: *PipeWireClient) !void {
+        var latency_buf: [32]u8 = undefined;
+        const latency = node_latency(&latency_buf, self.asked_quantum.load(.monotonic), self.sample_rate);
         const props = pw_properties_new(
             PW_KEY_NODE_NAME,
             "worldsynth",
@@ -421,7 +486,7 @@ pub const PipeWireClient = struct {
             PW_KEY_MEDIA_ROLE,
             "Music",
             PW_KEY_NODE_LATENCY,
-            NODE_LATENCY,
+            latency.ptr,
             @as(?[*:0]const u8, null),
         ) orelse return error.PipeWirePropertiesFailed;
 
@@ -457,12 +522,38 @@ pub const PipeWireClient = struct {
             std.debug.print("PipeWire: capture writer thread failed to start: {s}\n", .{@errorName(err)});
         };
 
+        if (LoopEvent.add(pw_main_loop_get_loop(self.main_loop), quantumAsked, @ptrCast(self))) |event| {
+            self.quantum_event = event;
+            self.takes_quantum.store(true, .release);
+        }
+
         // pw_main_loop_run blocks — run in a thread or use signal to quit
         _ = pw_main_loop_run(self.main_loop);
     }
 
+    /// Ask the graph for another quantum, from any thread but the audio's;
+    /// false: the stream does not run. The graph takes the smallest that any
+    /// of its clients asks for, within its own limits, so it may give
+    /// another one: `period` has what came.
+    pub fn request_quantum(self: *PipeWireClient, frames: u32) bool {
+        if (!self.takes_quantum.load(.acquire)) return false;
+        self.asked_quantum.store(frames, .release);
+        return self.quantum_event.signal();
+    }
+
+    /// The loop's thread: the stream says what it was asked to ask for.
+    fn quantumAsked(userdata: ?*anyopaque, _: u64) callconv(.c) void {
+        const self: *PipeWireClient = @ptrCast(@alignCast(userdata orelse return));
+        const stream = self.stream orelse return;
+        var buf: [32]u8 = undefined;
+        const item = spa_dict_item{ .key = PW_KEY_NODE_LATENCY, .value = node_latency(&buf, self.asked_quantum.load(.acquire), self.sample_rate).ptr };
+        const dict = spa_dict{ .flags = 0, .n_items = 1, .items = @ptrCast(&item) };
+        if (pw_stream_update_properties(stream, &dict) < 0) std.debug.print("PipeWire: the stream did not take node.latency {s}\n", .{item.value});
+    }
+
     /// Destroy stream (if created), main loop, and deinit PipeWire.
     pub fn deinit(self: *PipeWireClient) void {
+        self.takes_quantum.store(false, .release); // its event goes with the loop
         if (build_options.enable_alsa) self.midi.close();
         if (build_options.enable_alsa) alsa.AlsaClient.capture_writer.stop();
         if (self.stream) |s| {
@@ -483,6 +574,7 @@ pub const PipeWireClient = struct {
     fn processCallback(userdata: ?*anyopaque) callconv(.c) void {
         const self: *PipeWireClient = @ptrCast(@alignCast(userdata orelse return));
         const stream = self.stream orelse return;
+        const begun_ns = rt_stats.nowNs();
         const buf = pw_stream_dequeue_buffer(stream) orelse return;
         const spa_buf = buf.buffer;
 
@@ -523,7 +615,7 @@ pub const PipeWireClient = struct {
             return;
         }));
 
-        self.last_frames.store(n_frames, .monotonic);
+        self.period.called(n_frames, self.sample_rate);
         if (self.process_fn) |process| {
             process(out_fl, out_fr, n_frames);
         } else {
@@ -543,6 +635,8 @@ pub const PipeWireClient = struct {
         chunk_fr.stride = @sizeOf(f32);
         chunk_fr.size = byte_size;
         _ = pw_stream_queue_buffer(stream, buf);
+        // The period's work in this callback, to the queued buffer.
+        rt_stats.periodDone(rt_stats.nowNs() -| begun_ns, n_frames, n_frames, self.sample_rate);
     }
 };
 
@@ -649,5 +743,8 @@ test "PipeWire key strings are correct" {
 
 test "the stream asks the graph for a quantum of 128 (#537)" {
     try std.testing.expectEqualStrings("node.latency", PW_KEY_NODE_LATENCY);
-    try std.testing.expectEqualStrings("128/48000", NODE_LATENCY);
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("128/48000", node_latency(&buf, REQUESTED_QUANTUM, STREAM_RATE));
+    const most = std.math.maxInt(u32);
+    try std.testing.expectEqualStrings("4294967295/4294967295", node_latency(&buf, most, most));
 }

@@ -11,6 +11,7 @@ import numpy as np
 
 from audio_ears.analyzers.objective import courses as co
 from audio_ears.core import midi_wire as mw
+from audio_ears.suites import voice_range as vr
 
 SR = 48000
 
@@ -257,3 +258,33 @@ def test_a_bend_is_written_and_read_as_the_engine_reads_fourteen_bits():
     assert abs(mw.bend_semitones(8704, 48.0) - 3.0) < 0.001
     assert mw.bend_value(1.0, 2.0) == 8192 + 4096 and mw.bend_value(-2.0, 2.0) == 0 and mw.bend_value(2.0, 2.0) == 16383
     assert mw.bend_semitones(0, 2.0) == -2.0 and mw.bend_semitones(16383, 2.0) == 2.0
+
+
+def _gliding_sine(sr, phase, from_note, seconds=0.5, onset_s=0.1):
+    """An ideal sine gliding from `from_note` to G5 in vr.GLIDE_S, with the suite's attack, struck at `onset_s`."""
+    t = (np.arange(int(seconds * sr)) - int(onset_s * sr)) / sr
+    course = lambda u: co.note_hz(from_note) * 2.0 ** (co.glide(u, 0.0, 79 - from_note, vr.GLIDE_S, 0.0) / 12.0)
+    ph = phase + np.cumsum(np.where(t < 0, 0.0, course(np.maximum(t, 0.0)))) / sr
+    env = np.clip(t / vr.ATTACK_S, 0.0, 1.0)
+    return np.sin(2 * np.pi * ph) * env, int(onset_s * sr)
+
+
+def test_the_poly_glide_measure_starts_where_it_has_settled_after_the_attack():
+    sr = 48000
+    course = lambda u: co.note_hz(72) * 2.0 ** (co.glide(u, 0.0, 7, vr.GLIDE_S, 0.0) / 12.0)
+    judged, early = 0.0, 0.0
+    for phase in np.linspace(0.0, 1.0, 16, endpoint=False):
+        x, onset = _gliding_sine(sr, phase, 72)
+        edges, hz = co.periods(x, sr, (300.0, 1200.0))
+        judged = max(judged, abs(co.pitch_against(edges, hz, sr, onset, course, vr.ATTACK_S + vr.MEASURE_SETTLE_S, 0.3)["worst_ct"]))
+        early = max(early, abs(co.pitch_against(edges, hz, sr, onset, course, 0.002, 0.3)["worst_ct"]))
+    assert judged < 2.0  # the ideal glide, as judged: under the ten of 2 ct
+    assert early > 9.0  # from 2 ms the attack's period was in it
+
+
+def test_the_poly_glide_measure_still_finds_a_glide_from_the_wrong_key():
+    sr = 48000
+    course = lambda u: co.note_hz(72) * 2.0 ** (co.glide(u, 0.0, 7, vr.GLIDE_S, 0.0) / 12.0)
+    x, onset = _gliding_sine(sr, 0.3, 73)  # from C#5, not C5
+    edges, hz = co.periods(x, sr, (300.0, 1200.0))
+    assert abs(co.pitch_against(edges, hz, sr, onset, course, vr.ATTACK_S + vr.MEASURE_SETTLE_S, 0.3)["worst_ct"]) > 50.0

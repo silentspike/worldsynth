@@ -18,8 +18,10 @@
 const std = @import("std");
 const clap_plugin = @import("clap_plugin.zig");
 const clap_state = @import("clap_state.zig");
+const host_load = @import("host_load.zig");
 const preset_library = @import("preset_library.zig");
 const format = @import("../presets/format.zig");
+const sample_names = @import("../presets/sample_names.zig");
 const param = @import("../engine/param.zig");
 
 pub const CLAP_PRESET_DISCOVERY_FACTORY_ID: [*:0]const u8 = "clap.preset-discovery-factory/2";
@@ -150,7 +152,7 @@ pub const Locations = struct {
         if (pluginDir(&buf)) |dir| {
             // <prefix>/lib/clap/worldsynth.clap and <prefix>/lib/worldsynth.clap.
             var up: [std.fs.max_path_bytes]u8 = undefined;
-            if (std.fmt.bufPrint(&up, "{s}/..", .{dir})) |d| self.dirs.addBeside(d) else |_| {}
+            if (std.fmt.bufPrint(&up, "{s}/..", .{dir})) |d| self.dirs.addPrefix(d) else |_| {}
             self.dirs.addBeside(dir);
         }
         _ = self.dirs.findDefaults();
@@ -168,12 +170,41 @@ pub const Locations = struct {
         return &self.factory_bufs[i];
     }
 
+    /// The folders a preset file a host names has its sound files in: the
+    /// bank it lies in, the user's, the factory's.
+    fn banksOf(self: *const Locations, path: []const u8, buf: *[2 + preset_library.FACTORY_DIRS_MAX][]const u8) []const []const u8 {
+        var n: usize = 0;
+        if (sample_names.bankOf(path)) |bank| {
+            buf[0] = bank;
+            n = 1;
+        }
+        if (!self.isFactory(path)) if (self.user) |user| {
+            buf[n] = user;
+            n += 1;
+        };
+        for (0..self.dirs.count) |i| {
+            buf[n] = self.dirs.path(i);
+            n += 1;
+        }
+        return buf[0..n];
+    }
+
+    /// What the window's browser calls the preset file at `path`: in a factory
+    /// folder its path there, in the user's its name; elsewhere its name too.
+    fn nameOf(self: *const Locations, path: []const u8) struct { bank: preset_library.Bank, name: []const u8 } {
+        for (0..self.dirs.count) |i| if (below(self.dirs.path(i), path)) |name| return .{ .bank = .factory, .name = name };
+        const own = (if (self.user) |user| below(user, path) else null) orelse std.fs.path.basename(path);
+        return .{ .bank = .user, .name = if (std.mem.endsWith(u8, own, preset_library.EXTENSION)) own[0 .. own.len - preset_library.EXTENSION.len] else own };
+    }
+
+    /// The path of a file below `dir`, seen from there.
+    fn below(dir: []const u8, path: []const u8) ?[]const u8 {
+        return if (path.len > dir.len and std.mem.startsWith(u8, path, dir) and path[dir.len] == '/') path[dir.len + 1 ..] else null;
+    }
+
     /// Whether a path is below the factory folders (factory content).
     pub fn isFactory(self: *const Locations, path: []const u8) bool {
-        for (0..self.dirs.count) |i| {
-            const dir = self.dirs.path(i);
-            if (path.len > dir.len and std.mem.startsWith(u8, path, dir) and path[dir.len] == '/') return true;
-        }
+        for (0..self.dirs.count) |i| if (below(self.dirs.path(i), path) != null) return true;
         return false;
     }
 };
@@ -354,7 +385,14 @@ fn fromLocation(plugin: *const clap_plugin.clap_plugin_t, kind: u32, location: ?
     const bytes = std.fs.cwd().readFileAlloc(std.heap.page_allocator, path, preset_library.FILE_MAX) catch
         return reportError(synth, kind, location, load_key, "the preset file cannot be read");
     defer std.heap.page_allocator.free(bytes);
-    if (clap_state.load_into_plugin(synth, bytes) == null) return reportError(synth, kind, location, load_key, "the file holds no WorldSynth preset");
+    var locations = Locations{};
+    locations.find();
+    var report = format.Report{};
+    var banks: [2 + preset_library.FACTORY_DIRS_MAX][]const u8 = undefined;
+    if (!clap_state.load_into_plugin(synth, bytes, locations.banksOf(path, &banks), &report)) return reportError(synth, kind, location, load_key, "the file holds no WorldSynth preset");
+    clap_state.tell_host_values_changed(synth);
+    const named = locations.nameOf(path);
+    host_load.preset(synth, named.bank, named.name, &report);
     if (hostPresetLoad(synth)) |ext| {
         if (ext.loaded) |loaded| loaded(synth.host, kind, location, load_key);
     }
@@ -390,9 +428,9 @@ fn pluginHost(ctx: ?*anyopaque) preset_library.Host {
     };
 }
 
-fn pluginLoad(ctx: ?*anyopaque, bytes: []const u8) ?usize {
+fn pluginLoad(ctx: ?*anyopaque, bytes: []const u8, banks: []const []const u8, report: *format.Report) bool {
     const synth: *clap_plugin.SynthPlugin = @ptrCast(@alignCast(ctx.?));
-    return clap_state.load_into_plugin(synth, bytes);
+    return clap_state.load_into_plugin(synth, bytes, banks, report);
 }
 
 /// The presets for the plugin's window: the user's folder and the factory
@@ -405,6 +443,9 @@ pub fn openLibrary(synth: *clap_plugin.SynthPlugin) ?*preset_library.PresetLibra
     const user = locations.user orelse return null;
     const library = preset_library.PresetLibrary.init(std.heap.page_allocator, pluginHost(synth), user) catch return null;
     for (0..locations.dirs.count) |i| _ = library.addFactoryDir(locations.dirs.path(i));
+    // Not for the windows the tests open: they have the folder of whoever
+    // runs them, and a test writes into no one's presets.
+    if (!@import("builtin").is_test) library.catchUp();
     return library;
 }
 

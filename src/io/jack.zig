@@ -1,4 +1,8 @@
 const std = @import("std");
+const midi_clock = @import("midi_clock.zig");
+const midi_timing = @import("midi_timing.zig");
+const rt_stats = @import("rt_stats.zig");
+const audio_period = @import("audio_period.zig");
 
 // ── JACK Audio + MIDI Client (WP-009, WP-010) ───────────────────────
 // Hand-written JACK C-Bindings fuer Audio-Output (Stereo) + MIDI-Input.
@@ -85,6 +89,7 @@ extern "jack" fn jack_connect(
 
 extern "jack" fn jack_get_sample_rate(client: *JackClient) JackNframes;
 extern "jack" fn jack_get_buffer_size(client: *JackClient) JackNframes;
+extern "jack" fn jack_set_buffer_size(client: *JackClient, nframes: JackNframes) c_int;
 
 extern "jack" fn jack_get_ports(
     client: *JackClient,
@@ -175,6 +180,7 @@ pub const JackAudioClient = struct {
     midi_in: *JackPort,
     process_fn: ?ProcessFn,
     midi_fn: ?MidiEventFn,
+    period: audio_period.Period = .{},
 
     /// Open a JACK client with stereo output ports and MIDI input.
     /// Does NOT activate — call start() to begin processing.
@@ -259,6 +265,13 @@ pub const JackAudioClient = struct {
         return jack_get_buffer_size(self.client);
     }
 
+    /// Set the server's buffer size, from any thread but the audio's; false:
+    /// the server refused it. It is the one of all its clients, as when the
+    /// user sets it in a patch bay.
+    pub fn setBufferSize(self: *JackAudioClient, frames: u32) bool {
+        return jack_set_buffer_size(self.client, frames) == 0;
+    }
+
     /// Auto-connect output ports to system playback (best effort).
     fn autoConnect(self: *JackAudioClient) void {
         const ports = jack_get_ports(
@@ -284,6 +297,7 @@ pub const JackAudioClient = struct {
     /// Only: read/write audio buffers, parse MIDI, call DSP functions.
     fn processCallback(nframes: JackNframes, arg: ?*anyopaque) callconv(.c) c_int {
         const self: *JackAudioClient = @ptrCast(@alignCast(arg orelse return 0));
+        const begun_ns = rt_stats.nowNs();
 
         // ── MIDI input ──────────────────────────────────────────
         if (self.midi_fn) |midi_handler| {
@@ -293,6 +307,15 @@ pub const JackAudioClient = struct {
             while (i < event_count) : (i += 1) {
                 var raw_event: JackMidiEvent = undefined;
                 if (jack_midi_event_get(&raw_event, midi_buf, i) == 0) {
+                    // A clock byte at its frame of this cycle: the cycle
+                    // stands for the period that ends now, so frame `time`
+                    // lay (nframes - time) frames ago.
+                    if (raw_event.size >= 1 and raw_event.buffer[0] >= 0xF2) {
+                        const rate: f64 = @floatFromInt(@max(jack_get_sample_rate(self.client), 1));
+                        const ago: f64 = @as(f64, @floatFromInt(nframes -| raw_event.time)) * 1e9 / rate;
+                        const at = midi_timing.nowNs() - @as(i64, @intFromFloat(ago));
+                        for (raw_event.buffer[0..raw_event.size]) |byte| midi_clock.device.offer(byte, at);
+                    }
                     if (MidiEvent.parse(raw_event.time, raw_event.buffer[0..raw_event.size])) |midi_event| {
                         midi_handler(midi_event);
                     }
@@ -312,6 +335,10 @@ pub const JackAudioClient = struct {
                 out_r[i] = 0.0;
             }
         }
+        const rate = jack_get_sample_rate(self.client);
+        self.period.called(nframes, rate);
+        // The period's work in this callback, MIDI to output.
+        rt_stats.periodDone(rt_stats.nowNs() -| begun_ns, nframes, nframes, rate);
         return 0;
     }
 };
