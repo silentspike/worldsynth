@@ -216,6 +216,9 @@ class Ur22CaptureDeviceTests(unittest.TestCase):
             with mock.patch.object(module, "UR22_REMOTE_DIR", tmpdir), \
                     mock.patch.object(module, "UR22_SESSION_DIR", tmpdir), \
                     mock.patch.object(module, "UR22_REMOTE_PATH", None), \
+                    mock.patch.object(module, "_ur22_proc", None), \
+                    mock.patch.object(module, "_ur22_start_time", None), \
+                    mock.patch.object(module, "_is_remote", False), \
                     mock.patch("audio_ears.core.engine_info.engine_info", return_value={"commit": "abc1234"}), \
                     mock.patch.object(module, "UR22_LOCAL_SESSION", Path(tmpdir) / "local_session.raw"), \
                     mock.patch.object(module, "UR22_LOCAL_START_STAMP", Path(tmpdir) / "local_session.raw.start"), \

@@ -582,7 +582,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
-    0x73f096fdcd68aba8,
+    // And for the live source, which the run plays: it keeps the quiet samples
+    // of a sound too.
+    0x2bdc62eecf1ceca4,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
