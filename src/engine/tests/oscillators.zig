@@ -1849,7 +1849,7 @@ test "unison: a detune on its way is closer to the line its control draws than i
     const ID = param.ParamID;
     const BLOCKS = 60;
     // Three semitones a second, set once a block.
-    const step = 300.0 * BLOCK_SIZE / 44_100.0;
+    const step = 300.0 * @as(f64, BLOCK_SIZE) / 44_100.0;
     const ids = [_]ID{ .osc1_uni_detune, .osc2_uni_detune, .osc3_uni_detune };
     var good = true;
     for ([_]oscillator.WaveType{ .saw, .square, .triangle }) |wave| for ([_]u8{ 24, 60, 96 }) |key| {
@@ -1886,7 +1886,7 @@ test "unison: a detune on its way is closer to the line its control draws than i
                 for (ids) |id| engines[0].param_state.set_param(id, 20.0 + step * @as(f64, @floatFromInt(b)));
                 engines[0].process(&l[0], &r[0], BLOCK_SIZE);
                 for (0..BLOCK_SIZE) |i| {
-                    const at = @as(f64, @floatFromInt(b)) + (@as(f64, @floatFromInt(i)) + late) / BLOCK_SIZE - late;
+                    const at = @as(f64, @floatFromInt(b)) + (@as(f64, @floatFromInt(i)) + late) / @as(f64, BLOCK_SIZE) - late;
                     for (ids) |id| engines[1].param_state.set_param(id, 20.0 + step * @max(0.0, at));
                     engines[1].process(l[1][i..][0..1], r[1][i..][0..1], 1);
                 }
