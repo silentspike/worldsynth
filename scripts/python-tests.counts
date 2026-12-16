@@ -40,6 +40,7 @@
   11 audio_ears/tests/test_output_stage_model.py
   13 audio_ears/tests/test_output_stage_suite.py
    4 audio_ears/tests/test_overview.py
+   2 audio_ears/tests/test_param_numbers.py
    6 audio_ears/tests/test_partials.py
    4 audio_ears/tests/test_patch_engine.py
    2 audio_ears/tests/test_power_centroid.py
@@ -59,6 +60,7 @@
    4 audio_ears/tests/test_slope_floor.py
   10 audio_ears/tests/test_snapshots.py
    7 audio_ears/tests/test_suite_table.py
+   3 audio_ears/tests/test_suites_on_appliance.py
    8 audio_ears/tests/test_take_events.py
    7 audio_ears/tests/test_target_profiles.py
    8 audio_ears/tests/test_taste_baseline.py

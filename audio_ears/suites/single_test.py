@@ -97,9 +97,9 @@ def _setup(adapter, osc=0, ftype=0, cutoff=1000, reso=0.0, drive=0.0,
     # FX bypass — essential for clean measurements!
     for fx_pid in [61, 65, 72, 88, 89, 90, 91, 92, 93, 94, 95]:
         adapter.set_param(fx_pid, 0.0)
-    adapter.set_param(68, 0.0)       # fx_reverb_enabled
-    adapter.set_param(69, 0.0)       # fx_delay_enabled
-    adapter.set_param(70, 0.0)       # fx_distortion_enabled
+    adapter.set_param(68, 0.0)       # fx_chorus_mix
+    adapter.set_param(69, 0.0)       # fx_chorus_rate
+    adapter.set_param(70, 0.0)       # fx_chorus_depth
     adapter.set_param(40, 0.005)     # env_attack
     adapter.set_param(41, 0.1)       # env_decay
     adapter.set_param(42, 1.0)       # env_sustain
