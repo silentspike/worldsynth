@@ -934,6 +934,10 @@ def _score_of(readings: list, name: str) -> dict:
 CLEAN_DB = {"internal": (90.0, 100.0), "ur22": (75.0, 85.0)}
 
 
+# How far a line of cross modulation may lie from the level computed for it.
+LINE_WITHIN_DB, LINE_TOP_DB = 0.5, 0.1
+
+
 class OscSyncAnalyzer(BaseAnalyzer):
     """Hard sync: the slave repeats with the master, and what its resets fold back.
 
@@ -1032,60 +1036,41 @@ class OscMotionAnalyzer(BaseAnalyzer):
 
 
 class OscCrossModAnalyzer(BaseAnalyzer):
-    """Analyze cross-modulation (PM/RM/AM) sideband accuracy."""
+    """Cross modulation of two sines: each line at its computed level, and nothing beside them.
+
+    Until 2026-12-16 this analyzer asked whether some peak lay near where a
+    sideband should be. Two saws whose pitches are a simple ratio have a
+    partial at every one of those places: it gave a modulation that did
+    nothing a 9, and the takes asked for a fifth the control cannot reach.
+    """
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import find_spectral_peaks
-        steady = _steady(signal, sr)
-        carrier = ctx.get("carrier_freq", 440)
-        mod_freq = ctx.get("mod_freq", 220)
-        mod_type = ctx.get("mod_type", "PM")
+        from ..analyzers import cross_mod_lines as cm
+        from ..core.reading import at_least, at_most
 
-        peaks = find_spectral_peaks(steady, sr, min_height_dB=at_voice_level(-40), min_distance_hz=50)
-        peak_freqs = [p[0] for p in peaks]
-        tolerance_hz = max(20, mod_freq * 0.05)
+        nine, ten = CLEAN_DB[ctx.get("path", "internal")]
+        got = cm.measure(signal, sr, ctx["xmod_mode"], ctx["xmod_amount"], ctx["carrier_hz"], ctx["modulator_hz"],
+                         ctx["voice_gain"], foreign_limit_db=nine, relative=ctx.get("path") == "ur22")
+        worst = got["worst"]
+        where = "src/dsp/cross_mod.zig, src/engine/engine.zig (the cross modulation of oscillators 2 and 3)"
+        readings = [
+            at_most(f"line furthest from its computed level, of {len(got['lines'])} ({cm.MODES[ctx['xmod_mode']]} modulation)",
+                    abs(worst["off_db"]), nine=LINE_WITHIN_DB, ten=LINE_TOP_DB, unit="dB", where=where,
+                    hint=f"at {worst['hz']:.1f} Hz: {worst['off_db']:+.3f} dB, due at {worst['due_db']:.1f} dB"),
+            at_least("largest line the modulation does not make, under the strongest (20 Hz to 20 kHz)",
+                     got["foreign_db"], nine=nine, ten=ten, unit="dB", where=where,
+                     hint=f"at {got['foreign_hz']:.1f} Hz; the modulator itself lies at {ctx['modulator_hz']:.1f} Hz"),
+        ]
+        return {
+            "line_off_db": abs(worst["off_db"]), "line_off_hz": worst["hz"],
+            # Over the UR22 the level of the loop, taken off every line; told, not scored.
+            "level_off_db": got["level_db"],
+            "foreign_db": got["foreign_db"], "foreign_hz": got["foreign_hz"],
+            **_score_of(readings, "cross modulation"),
+        }
 
-        # Expected sidebands depend on mod type
-        if mod_type == "none":
-            carrier_present = any(abs(pf - carrier) < tolerance_hz for pf in peak_freqs)
-            return {
-                "sideband_count": 0,
-                "expected_sidebands": 0,
-                "sideband_accuracy_pct": 100.0 if carrier_present else 0.0,
-                "baseline_ok": carrier_present,
-                "detail": f"baseline {'OK' if carrier_present else 'MISS'} carrier={carrier:.1f}Hz",
-            }
-        if mod_type in ("PM", "FM"):
-            # PM/FM: carrier ± n * mod_freq
-            expected = []
-            for n in range(1, 6):
-                expected.append(carrier + n * mod_freq)
-                expected.append(carrier - n * mod_freq)
-            expected = [f for f in expected if f > 20]
-        elif mod_type == "RM":
-            # RM: sum and difference frequencies
-            expected = [f for f in (carrier + mod_freq, abs(carrier - mod_freq)) if f > 20]
-        else:  # AM
-            expected = [f for f in (carrier + mod_freq, abs(carrier - mod_freq)) if f > 20]
-
-        # Count how many expected sidebands are found
-        found = 0
-        for exp_f in expected[:6]:  # check first 6
-            for pf in peak_freqs:
-                if abs(pf - exp_f) < tolerance_hz:
-                    found += 1
-                    break
-        accuracy = found / max(len(expected[:6]), 1) * 100
-
-        return {"sideband_count": int(found), "expected_sidebands": int(min(len(expected), 6)),
-                "sideband_accuracy_pct": float(accuracy),
-                "detail": f"sidebands={found}/{min(len(expected), 6)} accuracy={accuracy:.0f}% ({mod_type})"}
-
-    def score(self, metrics: dict) -> int:
-        if "baseline_ok" in metrics:
-            return 9 if metrics.get("baseline_ok") else 3
-        acc = metrics.get("sideband_accuracy_pct", 0)
-        return 9 if acc >= 80 else 8 if acc >= 50 else 5 if acc >= 20 else 3
+    def score(self, metrics: dict) -> float:
+        return metrics["reading_score"]
 
 
 # ══════════════════════════════════════════════════════════════
