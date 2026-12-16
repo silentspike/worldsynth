@@ -218,6 +218,25 @@ pub const Meta = struct {
     /// build that does not know them passes them by, so no new version.
     width: ?f64 = null,
     mod_rate_hz: ?f64 = null,
+
+    /// What was measured of it, together; null: not analysed.
+    pub fn analysis(self: *const Meta) ?Analysis {
+        return .{ .axes = self.character orelse return null, .width = self.width, .mod_rate_hz = self.mod_rate_hz };
+    }
+
+    pub fn setAnalysis(self: *Meta, found: ?Analysis) void {
+        self.character = if (found) |a| a.axes else null;
+        self.width = if (found) |a| a.width else null;
+        self.mod_rate_hz = if (found) |a| a.mod_rate_hz else null;
+    }
+};
+
+/// The `character` object of a file: the axes, and width and rate where
+/// the analysis knew them.
+pub const Analysis = struct {
+    axes: [CHARACTER_AXES.len]f64,
+    width: ?f64 = null,
+    mod_rate_hz: ?f64 = null,
 };
 
 /// The axes of `Meta.character`, as the file names them.
@@ -575,7 +594,10 @@ fn readLayer(doc: *Document, layer: usize, value: std.json.Value, report: *Repor
                     report.add(.not_a_number, layer, key, @floatFromInt(k));
                     continue;
                 }
-                values[block.base + k] = number;
+                // The amount of a route has a range as a named parameter has.
+                const held = param.within_range(block.base + k, number) orelse continue;
+                if (held != number) report.add(.out_of_range, layer, key, number);
+                values[block.base + k] = held;
             }
         } else {
             report.add(.unknown_field, layer, key, 0);
@@ -785,16 +807,7 @@ pub fn write(w: *std.Io.Writer, src: *const Source) !void {
     try w.print("    \"created\": {d},\n    \"modified\": {d},\n", .{ m.created, m.modified });
     try w.writeAll("    \"engines\": ");
     try writeStrings(w, m.engines);
-    if (m.character) |c| {
-        try w.writeAll(",\n    \"character\": {");
-        for (CHARACTER_AXES, c, 0..) |axis, value, i| {
-            if (i > 0) try w.writeAll(", ");
-            try w.print("\"{s}\": {d:.4}", .{ axis, value });
-        }
-        if (m.width) |v| try w.print(", \"width\": {d:.4}", .{v});
-        if (m.mod_rate_hz) |v| try w.print(", \"mod_rate_hz\": {d:.4}", .{v});
-        try w.writeByte('}');
-    }
+    if (m.analysis()) |a| try writeCharacter(w, a);
     try w.writeAll("\n  },\n  \"layers\": [\n");
 
     const fields = comptime std.meta.fields(param.ParamID);
@@ -873,6 +886,42 @@ pub fn sourceOfDocument(doc: *const Document, meta: Meta) Source {
         for (scenes, &layer.scenes) |*to, *scene| to.* = if (scene.*) |*s| s else null;
     }
     return src;
+}
+
+const CHARACTER_LINE = ",\n    \"character\": {";
+
+fn writeCharacter(w: *std.Io.Writer, a: Analysis) !void {
+    try w.writeAll(CHARACTER_LINE);
+    for (CHARACTER_AXES, a.axes, 0..) |axis, value, i| {
+        if (i > 0) try w.writeAll(", ");
+        try w.print("\"{s}\": {d:.4}", .{ axis, value });
+    }
+    if (a.width) |v| try w.print(", \"width\": {d:.4}", .{v});
+    if (a.mod_rate_hz) |v| try w.print(", \"mod_rate_hz\": {d:.4}", .{v});
+    try w.writeByte('}');
+}
+
+/// `text`, as `write` lays it out, with its character set to `a` and every
+/// other byte as it was: what this build does not know, or would clamp,
+/// stays. NotAPreset when the text is laid out otherwise.
+pub fn withCharacter(allocator: std.mem.Allocator, text: []const u8, a: Analysis) Error![]u8 {
+    // A line break inside a string is escaped: only the meta has this line.
+    const engines_line = "\n    \"engines\": [";
+    const start = std.mem.indexOf(u8, text, engines_line) orelse return error.NotAPreset;
+    const after = std.mem.indexOfPos(u8, text, start, "]") orelse return error.NotAPreset;
+    const head = text[0 .. after + 1];
+    var tail = text[after + 1 ..];
+    if (std.mem.startsWith(u8, tail, CHARACTER_LINE)) {
+        const end = std.mem.indexOfScalar(u8, tail, '}') orelse return error.NotAPreset;
+        tail = tail[end + 1 ..];
+    }
+    if (!std.mem.startsWith(u8, tail, "\n  },\n")) return error.NotAPreset;
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    out.writer.writeAll(head) catch return error.OutOfMemory;
+    writeCharacter(&out.writer, a) catch return error.OutOfMemory;
+    out.writer.writeAll(tail) catch return error.OutOfMemory;
+    return out.toOwnedSlice() catch error.OutOfMemory;
 }
 
 /// `write` into memory of `allocator` (the caller frees it).
@@ -1027,6 +1076,20 @@ test "format: a layer that is off holds only what is not its default; one at its
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "\"params\": {}"));
     // No shared parameter under B to D.
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "\"master_volume\""));
+}
+
+test "format: the amount of a route beyond its range is held at its end and reported, the others stay" {
+    const text =
+        \\{"worldsynth_preset": 2, "meta": {"name": "x"}, "layers": [{"params": {}, "mod_matrix":
+        \\ [0, 2, 20, 1, 2, -20, 2, 0, 12, 4, 3, -0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}]}
+    ;
+    var report = Report{};
+    const doc = try parse(testing.allocator, text, &report);
+    defer doc.deinit();
+    const matrix = doc.layers[0].values[param.MOD_MATRIX_BASE..][0..12];
+    try testing.expectEqualSlices(f64, &.{ 0, 2, 12, 1, 2, -12, 2, 0, 12, 4, 3, -0.5 }, matrix);
+    try testing.expectEqual(@as(usize, 2), report.countOf(.out_of_range));
+    try testing.expectEqual(@as(usize, 2), report.count);
 }
 
 test "format: values outside their range are clamped, whole ones rounded, unknown names left out, each reported" {
@@ -1298,6 +1361,38 @@ test "format: apply sets every value of each layer and the scenes, clearing the 
     try testing.expect(!managers[0].saved[0]);
     try testing.expect(managers[0].saved[3]);
     try testing.expect(!managers[1].saved[0]);
+}
+
+test "format: a character set into a file leaves every other byte as it was, names and values this build does not know too" {
+    var layers: [LAYERS][param.PARAM_COUNT]f64 = undefined;
+    for (&layers, 0..) |*l, i| l.* = param.ParamSnapshot.init_defaults_of(i).values;
+    layers[0][@intFromEnum(param.ParamID.filter_cutoff)] = 900;
+    const src = testSource(&layers, .{ .name = "a ] } \"engines\": [", .category = "pad", .description = "line\n    \"engines\": [", .engines = &.{ "fm", "sample" } });
+    const plain = try writeAlloc(testing.allocator, &src);
+    defer testing.allocator.free(plain);
+    const later = try std.mem.replaceOwned(u8, testing.allocator, plain, "\"params\": {", "\"params\": {\n        \"of_a_later_build\": 1e30,");
+    defer testing.allocator.free(later);
+    const found = Analysis{ .axes = .{ 0.25, 0.5, 0.125, 1, 0 }, .width = 0.375, .mod_rate_hz = 3.5 };
+    const with = try withCharacter(testing.allocator, later, found);
+    defer testing.allocator.free(with);
+    var meta = try readMeta(testing.allocator, with);
+    defer meta.deinit();
+    try testing.expectEqual(found, meta.meta.analysis().?);
+    // As `write` writes it, and the rest untouched.
+    var measured_src = src;
+    measured_src.meta.setAnalysis(found);
+    const written = try writeAlloc(testing.allocator, &measured_src);
+    defer testing.allocator.free(written);
+    const plain_with = try withCharacter(testing.allocator, plain, found);
+    defer testing.allocator.free(plain_with);
+    try testing.expectEqualStrings(written, plain_with);
+    try testing.expectEqual(later.len + (written.len - plain.len), with.len);
+    try testing.expect(std.mem.indexOf(u8, with, "\"of_a_later_build\": 1e30,") != null);
+    // A second one takes the place of the first.
+    const second = try withCharacter(testing.allocator, with, found);
+    defer testing.allocator.free(second);
+    try testing.expectEqualStrings(with, second);
+    try testing.expectError(error.NotAPreset, withCharacter(testing.allocator, "{}", found));
 }
 
 test "format: a file from before the physical string's pluck color plays the white burst on every layer; one of now keeps its color, an off layer's default among it (WP-530)" {

@@ -136,6 +136,16 @@ def judge(name: str, gate: str, readings: list[Reading], *, health_issues: list[
     }
 
 
+class NotApplicable(Exception):
+    """Raised by a judgement that has no question to ask of this sound (the pitch of a drum), with the reason."""
+
+
+def not_applicable(name: str, gate: str, why: str) -> dict:
+    """A test that does not fit the sound: named with its reason, counted as neither passed nor failed."""
+    return {"name": name, "gate": gate, "informational": True, "not_run": why,
+            "objective_score": 0.0, "passed": False, "detail": f"NOT APPLICABLE: {why}", "readings": []}
+
+
 def not_built(name: str, gate: str, why: str, issue: int | None = None) -> dict:
     """A test of something the engine does not do yet: shown, with the reason, and scored by nothing.
 
