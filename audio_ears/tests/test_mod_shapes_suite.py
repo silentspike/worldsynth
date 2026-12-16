@@ -43,6 +43,33 @@ def test_onsets_are_found_on_their_sample_and_counted_once():
     assert np.max(np.abs(found - np.array(starts))) <= int(0.0005 * sr)
 
 
+def sustained(held_s: float, sr: int = 48000) -> np.ndarray:
+    """What 2-MsegSustain records of a right engine whose key was let go after `held_s`."""
+    t = np.arange(int(2.2 * sr)) / sr
+    up = np.interp(t, [0.0, 0.3, 0.6], [0.0, 1200.0, 600.0])
+    cents = np.where(t < held_s, up, 600.0 * np.maximum(0.0, 1.0 - (t - held_s) / 0.4))
+    return np.concatenate([np.zeros(sr // 10), np.sin(2 * np.pi * np.cumsum(440.0 * 2 ** (cents / 1200.0)) / sr)])
+
+
+def test_the_sustain_says_how_long_the_key_was_held():
+    class Takes:
+        def __init__(self, held_s):
+            self.sound = sustained(held_s)
+
+        def mono(self, _name):
+            return self.sound, 48000
+
+    for held_s, passes in ((1.5, True), (1.5071, False)):
+        _held, let_go = ms.judge_sustain(Takes(held_s))
+        said = float(let_go.what.split("let go after ")[1].split(" ms")[0])
+        assert abs(said - 1000.0 * held_s) < 0.5, let_go.what
+        assert (let_go.score >= 9.0) == passes, let_go.text()
+
+
+def test_a_pitch_that_never_falls_has_no_moment_of_letting_go():
+    assert math.isnan(ms.held_for_s(np.full(120000, 600.0), 48000, 0, 600.0, 0.4))
+
+
 def test_the_suite_is_in_the_table():
     from audio_ears.suites.table import SUITE_RUNNERS
     assert SUITE_RUNNERS["mod_shapes"] == ("suites.mod_shapes", "run_mod_shapes_suite")
