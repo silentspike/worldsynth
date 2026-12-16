@@ -405,6 +405,9 @@ pub fn openLibrary(synth: *clap_plugin.SynthPlugin) ?*preset_library.PresetLibra
     const user = locations.user orelse return null;
     const library = preset_library.PresetLibrary.init(std.heap.page_allocator, pluginHost(synth), user) catch return null;
     for (0..locations.dirs.count) |i| _ = library.addFactoryDir(locations.dirs.path(i));
+    // Not for the windows the tests open: they have the folder of whoever
+    // runs them, and a test writes into no one's presets.
+    if (!@import("builtin").is_test) library.catchUp();
     return library;
 }
 
