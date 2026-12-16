@@ -187,8 +187,9 @@ pub const VoiceCold = struct {
     uni_phases2: [CHUNK_SIZE][MAX_UNISON]f32 = [_][MAX_UNISON]f32{[_]f32{0.0} ** MAX_UNISON} ** CHUNK_SIZE,
     uni_phases3: [CHUNK_SIZE][MAX_UNISON]f32 = [_][MAX_UNISON]f32{[_]f32{0.0} ** MAX_UNISON} ** CHUNK_SIZE,
     /// What each phase has no room for, the lower bits of a whole number
-    /// (dsp/turns.zig): by oscillator, the voice in the middle first. The
-    /// paths that read whole blocks keep it; from note start.
+    /// (dsp/turns.zig): by oscillator, the voice in the middle first. A
+    /// unison read block by block keeps it; whoever else writes a phase leaves
+    /// 0 here, and so does the start of a note.
     phase_rest: [CHUNK_SIZE][OSC_COUNT][MAX_UNISON]u8 = std.mem.zeroes([CHUNK_SIZE][OSC_COUNT][MAX_UNISON]u8),
     // Wavetable f64 phase accumulators — center voice only (WP-183)
     wt_phase1: [CHUNK_SIZE]f64 = [_]f64{0.0} ** CHUNK_SIZE,

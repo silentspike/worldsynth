@@ -6467,6 +6467,8 @@ pub const Engine = struct {
                     if (!osc1_is_noise) hot.phase[si] = p1;
                     if (!osc2_is_noise) hot.osc2_phase[si] = p2;
                     if (!osc3_is_noise) hot.osc3_phase[si] = p3;
+                    // Added up as floats, sync and warp included: no rest.
+                    cold.phase_rest[si] = std.mem.zeroes(@TypeOf(cold.phase_rest[si]));
                     if (scope_tap) {
                         for (&scope_buf, 0..) |*samples, osc| self.osc_scope.put_block(osc, samples[0..frames]);
                     }
@@ -6515,6 +6517,7 @@ pub const Engine = struct {
                         if (wave == .noise and noise_color > 0) {
                             noise_mod.noise_block_color_n(&hot.phase[si], &cold.pink_state[si][voice.NOISE_STREAM_OSC1_L], &cold.brown_state[si][voice.NOISE_STREAM_OSC1_L], noise_color, self.sample_rate, self.voice_buf[0..frames]);
                         } else {
+                            cold.phase_rest[si][0][0] = 0;
                             if (pitch_moving) {
                                 oscillator.process_block_ramp_n(&hot.phase[si], effective_phase_inc, pitch_ramp[0..frames], wave, self.voice_buf[0..frames]);
                             } else {
@@ -6571,6 +6574,7 @@ pub const Engine = struct {
                         if (osc2_wave == .noise and noise_color > 0) {
                             noise_mod.noise_block_color_n(&hot.osc2_phase[si], &cold.pink_state[si][voice.NOISE_STREAM_OSC2], &cold.brown_state[si][voice.NOISE_STREAM_OSC2], noise_color, self.sample_rate, self.osc_buf[0..frames]);
                         } else {
+                            cold.phase_rest[si][1][0] = 0;
                             if (pitch_moving) {
                                 oscillator.process_block_ramp_n(&hot.osc2_phase[si], osc2_phase_inc, pitch_ramp[0..frames], osc2_wave, self.osc_buf[0..frames]);
                             } else {
@@ -6607,6 +6611,7 @@ pub const Engine = struct {
                         if (osc3_wave == .noise and noise_color > 0) {
                             noise_mod.noise_block_color_n(&hot.osc3_phase[si], &cold.pink_state[si][voice.NOISE_STREAM_OSC3], &cold.brown_state[si][voice.NOISE_STREAM_OSC3], noise_color, self.sample_rate, self.osc_buf[0..frames]);
                         } else {
+                            cold.phase_rest[si][2][0] = 0;
                             if (pitch_moving) {
                                 oscillator.process_block_ramp_n(&hot.osc3_phase[si], osc3_phase_inc, pitch_ramp[0..frames], osc3_wave, self.osc_buf[0..frames]);
                             } else {

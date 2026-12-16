@@ -1957,6 +1957,61 @@ test "unison: a detune on its way is closer to the line its control draws than i
     try std.testing.expect(good);
 }
 
+test "unison: from the block to the voice loop and back, the lower bits of a phase go with it or are none" {
+    const turns = @import("../../dsp/turns.zig");
+    const COUNT = WorkedOut.COUNT;
+    const Places = struct {
+        fn of(e: *Engine) ![COUNT]u32 {
+            for (&e.voice_pool.hot, &e.voice_pool.cold) |*hot, *cold| for (0..voice.CHUNK_SIZE) |si| {
+                if (!hot.active[si]) continue;
+                var all: [COUNT]u32 = undefined;
+                for (&all, try WorkedOut.phases(e), 0..) |*place, phase, i| place.* = turns.of(phase.*, cold.phase_rest[si][i % 3][i / 3]);
+                return all;
+            };
+            return error.NoVoice;
+        }
+        fn rests(e: *Engine) !usize {
+            var some: usize = 0;
+            for (try of(e), try WorkedOut.phases(e)) |place, phase| some += @intFromBool(place != turns.of(phase.*, 0));
+            return some;
+        }
+    };
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    WorkedOut.note(eng, .saw, 24);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    // How far each voice goes in a block: the same in every one.
+    const a = try Places.of(eng);
+    eng.process(&l, &r, BLOCK_SIZE);
+    const b = try Places.of(eng);
+    var way: [COUNT]u32 = undefined;
+    for (&way, a, b) |*w, x, y| w.* = y -% x;
+    const with = try Places.rests(eng);
+    for (0..3) |_| {
+        eng.test_unison_way = .loop;
+        for (0..3) |_| {
+            eng.process(&l, &r, BLOCK_SIZE);
+            try std.testing.expectEqual(@as(usize, 0), try Places.rests(eng));
+        }
+        // Back: on from the phase the loop left, and from nothing beside it.
+        eng.test_unison_way = .as_it_is;
+        for (0..2) |_| {
+            var want = try Places.of(eng);
+            for (&want, way) |*w, by| w.* +%= by;
+            eng.process(&l, &r, BLOCK_SIZE);
+            try std.testing.expectEqual(want, try Places.of(eng));
+        }
+    }
+    std.debug.print("\n  unison to the loop and back: {d} of {d} phases had lower bits before, {d} after\n", .{ with, COUNT, try Places.rests(eng) });
+    try std.testing.expect(with > COUNT / 2);
+    // One voice of it alone, then the unison again: its middle goes on alike.
+    eng.param_state.set_param(.osc1_uni_count, 1.0);
+    eng.process(&l, &r, BLOCK_SIZE);
+    const phase = (try WorkedOut.phases(eng))[0].*;
+    try std.testing.expectEqual(turns.of(phase, 0), (try Places.of(eng))[0]);
+}
+
 test "unison: a level, a detune and a wheel that move go in a line, no step from block to block" {
     const ID = param.ParamID;
     // Triangles have no edge, only corners: a step stands out of the second
