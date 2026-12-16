@@ -185,20 +185,24 @@ def _rms_db(signal: np.ndarray) -> float:
     return float(20 * np.log10(np.sqrt(np.mean(signal ** 2)) + 1e-30))
 
 
-def _steady_mono_from_capture(name: str, sr: int = SAMPLE_RATE) -> np.ndarray | None:
+def _steady_sides_from_capture(name: str, sr: int = SAMPLE_RATE) -> tuple[np.ndarray, np.ndarray] | None:
     path = WAV_DIR / f"{name}.f32raw"
     if not path.exists() or path.stat().st_size == 0:
         return None
     left, right, capture_sr = load_capture(path, sr)
     skip = int(capture_sr * 0.3)
-    mono = ((left + right) * 0.5).astype(np.float32)
-    if skip < len(mono):
-        mono = mono[skip:]
-    return mono if len(mono) > 0 else None
+    if skip < len(left):
+        left, right = left[skip:], right[skip:]
+    return (left, right) if len(left) > 0 else None
+
+
+def _steady_mono_from_capture(name: str, sr: int = SAMPLE_RATE) -> np.ndarray | None:
+    sides = _steady_sides_from_capture(name, sr)
+    return None if sides is None else ((sides[0] + sides[1]) * 0.5).astype(np.float32)
 
 
 def fail_silent_copies(results: list[dict], result_recording_map: dict[str, list[str]], calibration: dict, sr: int = SAMPLE_RATE) -> int:
-    """Score 0 over the loop for each result of which a copy is silent while the engine's capture sounds.
+    """Score 0 over the loop for each result of which a side of a copy is silent while that side of the capture sounds.
 
     For the suites that judge their copies by their own analysis alone: one
     that looks for a fault (a click, a partial too many) finds none in
@@ -210,13 +214,13 @@ def fail_silent_copies(results: list[dict], result_recording_map: dict[str, list
             continue
         silent = []
         for name in result_recording_map.get(result.get("name", ""), [result.get("name", "")]):
-            engine = _steady_mono_from_capture(name, sr)
-            # Under this level the copy is near the loop's own floor anyway.
-            if engine is None or _rms_db(engine) <= UR22_CORR_MIN_LEVEL_DB:
-                continue
-            copy = load_ur22_segment(name, sr, calibration)
-            if copy is not None and max(_rms_db(side) for side in copy[:2]) <= limit_db:
-                silent.append(name)
+            engine = _steady_sides_from_capture(name, sr)
+            # Under this level a side of the copy is near the loop's own floor anyway. (A sound on one side is one.)
+            sounds = [] if engine is None else [k for k in (0, 1) if _rms_db(engine[k]) > UR22_CORR_MIN_LEVEL_DB]
+            copy = load_ur22_segment(name, sr, calibration) if sounds else None
+            gone = [] if copy is None else [k for k in sounds if _rms_db(copy[k]) <= limit_db]
+            if gone:
+                silent.append(name if len(gone) == 2 else f"{name} ({('left', 'right')[gone[0]]} side)")
         if silent:
             result["ur22_score"] = 0.0
             result["ur22_detail"] = f"loopback recording silent: {', '.join(silent)}"
@@ -377,6 +381,7 @@ def ui_path_summary(results: list[dict], why_unmeasured=lambda result: None) -> 
         "passed": len(through) - len(failed),
         "points": float(sum(float(r["ui_score"]) for r in through)),
         "max": 10 * len(through),
+        "judged": [(str(r.get("name")), float(r["ui_score"]), passed(r)) for r in through],
         "failed": [{"name": r.get("name"), "score": r.get("ui_score"), "detail": r.get("ui_detail", "")} for r in failed],
         "unmeasured": void,
     }
@@ -611,7 +616,7 @@ def attach_ur22_scores(
         else:
             verify_detail = f"{good}/{len(scored)} ok | verify {avg_verify_score:.1f}"
         result["ur22_verify_detail"] = verify_detail
-        if not result.get("analog_judged", True):
+        if result.get("not_over_the_loop"):
             continue  # not measured over the loop, and its suite says why
         if existing_score is not None:
             result["ur22_detail"] = existing_detail or result.get("ur22_detail", "")
