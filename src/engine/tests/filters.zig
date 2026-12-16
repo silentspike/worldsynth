@@ -1050,11 +1050,11 @@ test "reset: the first note after it starts on the values of the controls, not o
         .{ .id = .master_volume, .start = 0.7, .end = 0.1 },
     };
     const effects = voices ++ [_]Value{
-        .{ .id = .fx_delay_mix, .start = 0.5, .end = 0.9 },       .{ .id = .fx_delay_time_l, .start = 30.0, .end = 400.0 },
-        .{ .id = .fx_delay_feedback, .start = 0.3, .end = 0.8 },  .{ .id = .fx_reverb_mix, .start = 0.3, .end = 0.8 },
-        .{ .id = .fx_reverb_size, .start = 0.3, .end = 0.9 },     .{ .id = .fx_reverb_decay, .start = 0.3, .end = 0.9 },
-        .{ .id = .eq_band_3_gain, .start = 6.0, .end = -12.0 },   .{ .id = .eq_band_3_freq, .start = 400.0, .end = 5000.0 },
-        .{ .id = .eq_band_3_q, .start = 1.0, .end = 8.0 },        .{ .id = .fx_stereo_width, .start = 0.2, .end = -0.8 },
+        .{ .id = .fx_delay_mix, .start = 0.5, .end = 0.9 },      .{ .id = .fx_delay_time_l, .start = 30.0, .end = 400.0 },
+        .{ .id = .fx_delay_feedback, .start = 0.3, .end = 0.8 }, .{ .id = .fx_reverb_mix, .start = 0.3, .end = 0.8 },
+        .{ .id = .fx_reverb_size, .start = 0.3, .end = 0.9 },    .{ .id = .fx_reverb_decay, .start = 0.3, .end = 0.9 },
+        .{ .id = .eq_band_3_gain, .start = 6.0, .end = -12.0 },  .{ .id = .eq_band_3_freq, .start = 400.0, .end = 5000.0 },
+        .{ .id = .eq_band_3_q, .start = 1.0, .end = 8.0 },       .{ .id = .fx_stereo_width, .start = 0.2, .end = -0.8 },
     };
     const Case = struct { what: []const u8, values: []const Value, layers: usize };
     for ([_]Case{
