@@ -30,6 +30,7 @@ const MeteringSource = ctl_socket.MeteringSource;
 
 const ws = if (build_options.enable_websocket) @import("websocket") else struct {};
 const ws_listener = @import("ws_listener.zig");
+const audio_period = @import("audio_period.zig");
 
 const log = std.log.scoped(.ws_server);
 
@@ -383,6 +384,8 @@ pub const WsApp = struct {
     /// it current when the period changes. `audio_period_us` is not one
     /// period but all that is queued in front of the converter.
     audio_period_frames: ?*std.atomic.Value(u32) = null,
+    /// What takes another buffer size; null in the plugin, where it is the host's.
+    period_control: ?audio_period.PeriodControl = null,
     /// Where the mod recorder of the engine stands in its gesture (the bits
     /// of an f32, 0 to 1; -1: it does not play). Set after init.
     recorder_phase: ?*const std.atomic.Value(u32) = null,
@@ -1043,11 +1046,13 @@ pub const WsApp = struct {
             return self.handleMetering(buf);
         } else if (std.mem.eql(u8, cmd.cmd, "set_buffer_periods")) {
             const periods_f = cmd.val orelse return writeError(buf, "set_buffer_periods requires 'val'");
-            if (periods_f < 0 or periods_f > 64) return writeError(buf, "buffer periods must be 0 (default) or 2..8");
-            if (!@import("alsa.zig").AlsaClient.requestBufferPeriods(@intFromFloat(periods_f))) {
-                return writeError(buf, "buffer periods must be 0 (default) or 2..8");
-            }
-            return writeOk(buf, "set_buffer_periods");
+            if (!(periods_f >= 0 and periods_f <= 64)) return writeError(buf, "buffer periods must be 0 (default) or 2..8");
+            const control = self.period_control orelse return writeError(buf, HOSTS_BUFFER);
+            return switch (control.ask_periods(control.ctx, @intFromFloat(periods_f))) {
+                .asked => writeOk(buf, "set_buffer_periods"),
+                .out_of_range => writeError(buf, "buffer periods must be 0 (default) or 2..8"),
+                .not_ours => writeError(buf, "the device's buffer is the audio server's"),
+            };
         } else if (std.mem.eql(u8, cmd.cmd, "rt_stats")) {
             return @import("rt_stats.zig").formatJson(buf);
         } else if (std.mem.eql(u8, cmd.cmd, "rt_stats_detail")) {
@@ -1073,7 +1078,7 @@ pub const WsApp = struct {
         } else if (std.mem.eql(u8, cmd.cmd, "ping")) {
             return self.handlePing(cmd, buf);
         } else if (std.mem.eql(u8, cmd.cmd, "set_buffer_size")) {
-            return handleSetBufferSize(cmd, buf);
+            return self.handleSetBufferSize(cmd, buf);
         } else if (std.mem.eql(u8, cmd.cmd, "record")) {
             return handleRecord(cmd, buf);
         } else if (std.mem.eql(u8, cmd.cmd, "midi_panic")) {
@@ -1240,7 +1245,8 @@ pub const WsApp = struct {
 
         // id can be numeric (from UI bridge) or string name (from CLI)
         if (cmd.id_str) |name| {
-            const param_id = lookupParamId(name) orelse return writeError(buf, "unknown param name");
+            const found = lookupParamId(name) orelse return writeError(buf, "unknown param name");
+            const param_id = (param_mod.numbered(@intFromEnum(found)) orelse return writeError(buf, "unknown param name")).id;
             return self.setParamOf(0, self.param_state, param_id, val, buf, from);
         }
 
@@ -1603,15 +1609,15 @@ pub const WsApp = struct {
         return result.len;
     }
 
-    fn handleSetBufferSize(cmd: WsCommand, buf: []u8) usize {
-        const size_f = cmd.val orelse return writeError(buf, "set_buffer_size requires 'val'");
-        const size: u32 = @intFromFloat(size_f);
-        // Validate: must be power of 2, 32-1024
-        if (size != 32 and size != 64 and size != 128 and size != 256 and size != 512 and size != 1024) {
-            return writeError(buf, "buffer size must be 32/64/128/256/512/1024");
-        }
-        const alsa = @import("alsa.zig");
-        alsa.AlsaClient.requestPeriodSize(size);
+    const HOSTS_BUFFER = "the buffer size is the host's";
+
+    fn handleSetBufferSize(self: *WsApp, cmd: WsCommand, buf: []u8) usize {
+        const asked = cmd.val orelse return writeError(buf, "set_buffer_size requires 'val'");
+        const size: u32 = for (audio_period.SIZES) |size| {
+            if (asked == @as(f64, @floatFromInt(size))) break size;
+        } else return writeError(buf, "buffer size must be 32/64/128/256/512/1024");
+        const control = self.period_control orelse return writeError(buf, HOSTS_BUFFER);
+        if (!control.ask(control.ctx, size)) return writeError(buf, "the audio server did not take the buffer size");
         const result = std.fmt.bufPrint(buf, "{{\"ok\":true,\"cmd\":\"buffer_size_set\",\"val\":{d}}}", .{size}) catch return 0;
         return result.len;
     }
@@ -2767,6 +2773,57 @@ test "formatParamValues lists every named parameter once" {
 
 fn ignore_midi(_: *const [3]u8) void {}
 
+test "buffer size: a command goes to what plays and says what it answered; without one, or with no size, it is refused" {
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(0);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    var buf: [512]u8 = undefined;
+    const said = struct {
+        fn ok(a: *WsApp, out: []u8, command: []const u8) bool {
+            return std.mem.indexOf(u8, out[0..a.processCommand(command, out)], "\"ok\":true") != null;
+        }
+    }.ok;
+    // In a plugin the buffer is the host's.
+    try std.testing.expect(!said(&app, &buf, "{\"cmd\":\"set_buffer_size\",\"val\":256}"));
+    try std.testing.expect(!said(&app, &buf, "{\"cmd\":\"set_buffer_periods\",\"val\":2}"));
+    const Server = struct {
+        takes: bool = true,
+        frames: u32 = 0,
+        fn ask(ctx: *anyopaque, frames: u32) bool {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (self.takes) self.frames = frames;
+            return self.takes;
+        }
+        fn ask_periods(_: *anyopaque, _: u32) audio_period.PeriodControl.Periods {
+            return .not_ours;
+        }
+    };
+    var server = Server{};
+    app.period_control = .{ .ctx = &server, .ask = Server.ask, .ask_periods = Server.ask_periods };
+    try std.testing.expect(said(&app, &buf, "{\"cmd\":\"set_buffer_size\",\"val\":256}"));
+    try std.testing.expectEqual(@as(u32, 256), server.frames);
+    // No size of a buffer: none of them reaches it, and none takes the engine down.
+    for ([_][]const u8{ "0", "-64", "100", "64.5", "1e30" }) |value| {
+        var command: [64]u8 = undefined;
+        try std.testing.expect(!said(&app, &buf, try std.fmt.bufPrint(&command, "{{\"cmd\":\"set_buffer_size\",\"val\":{s}}}", .{value})));
+    }
+    try std.testing.expectEqual(@as(u32, 256), server.frames);
+    try std.testing.expect(!said(&app, &buf, "{\"cmd\":\"set_buffer_periods\",\"val\":2}"));
+    server.takes = false;
+    try std.testing.expect(!said(&app, &buf, "{\"cmd\":\"set_buffer_size\",\"val\":512}"));
+}
+
 test "engine_info says how the engine was built, how many voices it has and what period it runs at (#547, #538)" {
     var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
     state.init();
@@ -2890,11 +2947,12 @@ test "set_param: whatever number a client sends, every parameter stays within it
     var buf: [RESP_BUF_SIZE]u8 = undefined;
     var line: [96]u8 = undefined;
     const client: u32 = 0;
-    for (std.enums.values(param_mod.ParamID)) |id| {
+    for (std.enums.values(param_mod.ParamID)) |number| {
+        const id = param_mod.numbered(@intFromEnum(number)).?.id; // the quality has two numbers
         const s = param_mod.spec(id);
         for ([_]struct { text: []const u8, want: f64 }{ .{ .text = "1e999", .want = s.max }, .{ .text = "-1e999", .want = s.min }, .{ .text = "1e30", .want = s.max }, .{ .text = "-1e30", .want = s.min } }) |sent| {
             const before = state.latest_value(@intFromEnum(id));
-            const cmd = try std.fmt.bufPrint(&line, "{{\"cmd\":\"set_param\",\"id\":{d},\"val\":{s}}}", .{ @intFromEnum(id), sent.text });
+            const cmd = try std.fmt.bufPrint(&line, "{{\"cmd\":\"set_param\",\"id\":{d},\"val\":{s}}}", .{ @intFromEnum(number), sent.text });
             const len = app.processCommandFrom(&client, cmd, &buf);
             const taken = std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null;
             const now = state.read_snapshot().values[@intFromEnum(id)];
