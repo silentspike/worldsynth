@@ -2475,6 +2475,8 @@ test "a note inside a block: a unison held for ten seconds is the same take wher
             for ([_]ID{ .osc1_engine, .osc2_engine, .osc3_engine }) |id| eng.param_state.set_param(id, 1.0);
             for ([_]ID{ .osc1_level, .osc2_level, .osc3_level }) |id| eng.param_state.set_param(id, 0.3);
             for ([_]ID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count }, [_]f64{ 16.0, 7.0, 2.0 }) |id, n| eng.param_state.set_param(id, n);
+            // Both keys at their level, not the high one behind the filter.
+            eng.param_state.set_param(.filter_bypass, 1.0);
             eng.param_state.set_param(.env_sustain, 1.0);
             var l: [BLOCK_SIZE]f32 = undefined;
             var r: [BLOCK_SIZE]f32 = undefined;

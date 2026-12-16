@@ -1981,9 +1981,11 @@ test "unison: from the block to the voice loop and back, the lower bits of a pha
     WorkedOut.note(eng, .saw, 24);
     var l: [BLOCK_SIZE]f32 = undefined;
     var r: [BLOCK_SIZE]f32 = undefined;
-    // How far each voice goes in a block: the same in every one.
+    // How far each voice goes in a block: the same in every one. (A whole
+    // block of 128 equal steps leaves the lower seven bits where they were.)
+    const ODD = 125;
     const a = try Places.of(eng);
-    eng.process(&l, &r, BLOCK_SIZE);
+    eng.process(l[0..ODD], r[0..ODD], ODD);
     const b = try Places.of(eng);
     var way: [COUNT]u32 = undefined;
     for (&way, a, b) |*w, x, y| w.* = y -% x;
@@ -1991,7 +1993,7 @@ test "unison: from the block to the voice loop and back, the lower bits of a pha
     for (0..3) |_| {
         eng.test_unison_way = .loop;
         for (0..3) |_| {
-            eng.process(&l, &r, BLOCK_SIZE);
+            eng.process(l[0..ODD], r[0..ODD], ODD);
             try std.testing.expectEqual(@as(usize, 0), try Places.rests(eng));
         }
         // Back: on from the phase the loop left, and from nothing beside it.
@@ -1999,7 +2001,7 @@ test "unison: from the block to the voice loop and back, the lower bits of a pha
         for (0..2) |_| {
             var want = try Places.of(eng);
             for (&want, way) |*w, by| w.* +%= by;
-            eng.process(&l, &r, BLOCK_SIZE);
+            eng.process(l[0..ODD], r[0..ODD], ODD);
             try std.testing.expectEqual(want, try Places.of(eng));
         }
     }
@@ -2007,7 +2009,7 @@ test "unison: from the block to the voice loop and back, the lower bits of a pha
     try std.testing.expect(with > COUNT / 2);
     // One voice of it alone, then the unison again: its middle goes on alike.
     eng.param_state.set_param(.osc1_uni_count, 1.0);
-    eng.process(&l, &r, BLOCK_SIZE);
+    eng.process(l[0..ODD], r[0..ODD], ODD);
     const phase = (try WorkedOut.phases(eng))[0].*;
     try std.testing.expectEqual(turns.of(phase, 0), (try Places.of(eng))[0]);
 }
