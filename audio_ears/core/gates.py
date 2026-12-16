@@ -357,8 +357,10 @@ def evaluate_gate_d(
     if scored_analog_tests:
         passed_scores = 0
         for result in scored_analog_tests:
-            raw_score = result.get("ur22_verify_score", result.get("ur22_score"))
-            score = None if raw_score is None else float(raw_score)
+            # What the copy is like beside the capture, and what the suite itself found in it: the lower one
+            # counts. The first alone was read, and a copy a suite had failed left the gate green.
+            found = [float(result[key]) for key in ("ur22_verify_score", "ur22_score") if result.get(key) is not None]
+            score = min(found, default=None)
             # Every recording of the group has to hold, not just their average.
             worst = result.get("ur22_verify_min")
             # The target of every test on every path (it was 8 here).
@@ -374,6 +376,7 @@ def evaluate_gate_d(
                 "detail": (
                     f"worst recording {float(worst):.1f}: {result.get('ur22_verify_worst', '')}"
                     if not worst_ok
+                    else result.get("ur22_detail") if score is not None and score < QUALITY_TARGET and result.get("ur22_detail")
                     else result.get("ur22_verify_detail")
                     or result.get("ur22_detail")
                     or ("score unavailable" if score is None else f"score={score:.1f}")
