@@ -23,8 +23,20 @@ OSC1_PAN = 14
 STEREO_AT = 4160 + 3 * 128 * 4 + 8 * 4 + 4 + 64 * 4 * 4
 
 
-def frame_stereo(sock, seconds: float = 3.0):
-    """(correlation, width dB) of the next metering frame; NaN when the interval was silent."""
+def frame_stereo(seconds: float = 3.0):
+    """(correlation, width dB) of the metering now; NaN when the interval was silent.
+
+    On a connection of its own: one that stays open holds the frames sent
+    since the last look, and the next one read from it is older than the note.
+    """
+    sock = ws_connect()
+    try:
+        return next_stereo(sock, seconds)
+    finally:
+        sock.close()
+
+
+def next_stereo(sock, seconds: float):
     def exactly(n):
         buf = b""
         while len(buf) < n:
@@ -71,7 +83,7 @@ class StereoMeter(unittest.TestCase):
 
     def settle(self):
         time.sleep(0.6)  # a few meter intervals, the UI's next frames
-        corr, width = frame_stereo(self.sock)
+        corr, width = frame_stereo()
         return corr, width, shown(self.client)
 
     def test_silence_centre_and_hard_left(self):
