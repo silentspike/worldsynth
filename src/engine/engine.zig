@@ -7731,7 +7731,8 @@ pub const FilterDrive = struct {
             // again (2026-11-26) as what centres a sine and a saw.
             .diode => 0.26,
             .k35 => 1.91,
-            .sallen_key => 0.41,
+            // Next to nothing to make up: what it took was the corner at its output.
+            .sallen_key => -0.06,
             .comb => 0.17,
             .svf, .ladder, .formant, .phaser => 0.0,
         };

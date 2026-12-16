@@ -556,7 +556,8 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the blocker behind driven filters (driven_offset.zig).
     // And for the level of a filter's type, which went in steps under a moving
     // cutoff or resonance (filter_track.GainLine).
-    0x1ccbd75c5a5d649b,
+    // And for the Sallen-Key's output, which had a corner at 0.95.
+    0x7d5230abf12b8204,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at
