@@ -401,6 +401,26 @@ test "genome: a gene beyond its range plays as at the bound spec gives out" {
     for (a.harmonics, b.harmonics) |fa, fb| try testing.expectEqualSlices(f32, &fa, &fb);
 }
 
+test "genome: the ranges of the genes are these numbers" {
+    // Beside the table on purpose: a bound moved in it by mistake changes
+    // how the genomes of saved presets sound, and is found here.
+    const nan = std.math.nan(f64);
+    const held_to = [CONTROLS + 1][3]f32{
+        .{ -1.0, 1.0, 0.0 }, // a partial
+        .{ -1.0, 1.0, 0.0 }, // tilt
+        .{ -1.0, 1.0, 0.0 }, // odd_even
+        .{ 0.0, 1.0, 0.5 }, // formant
+        .{ 0.0, 1.0, 0.0 }, // peak
+        .{ -1.0, 1.0, 0.0 }, // motion
+    };
+    var snap = std.mem.zeroes(param.ParamSnapshot);
+    for ([3]f64{ -9.0, 9.0, nan }, 0..) |given, which| {
+        for (0..CONTROLS + 1) |i| snap.values[param.GENOME_BASE + PARTIALS - 1 + i] = given;
+        const g = fromSnapshot(&snap);
+        for ([_]f32{ g.partials[PARTIALS - 1], g.tilt, g.odd_even, g.formant, g.peak, g.motion }, held_to) |got, want| try testing.expectEqual(want[which], got);
+    }
+}
+
 test "genome: the default genome is no subtractive saw and stays within -1..1" {
     const g = defaultGenes();
     const s = keyFrames(&g);
