@@ -1095,6 +1095,8 @@ class TransportAdapter:
                     self._routes.setdefault((param_id // LAYER_STRIDE, slot), {})[field_of] = float(value)
             else:
                 control = self._control_of(param_id % LAYER_STRIDE, value)
+                if (waiting := self._wants.get(param_id)) is not None and waiting.moved and not self._live():
+                    self.flush_ui()  # its course in the recording is judged before another value takes its place
                 earlier = self._wants.pop(param_id, None)
                 if control is None:
                     entry = self.fixture.get("ui_window", {}).get(param_id % LAYER_STRIDE)
