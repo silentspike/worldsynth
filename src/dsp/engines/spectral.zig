@@ -1501,13 +1501,15 @@ test "phase vocoder: a source that is no number for a moment leaves nothing behi
     };
 }
 
-test "phase vocoder: a shift that glides over the edge between two bins keeps the level and makes no click" {
+test "phase vocoder: a shift that glides over the edge between two bins keeps the level and makes no click, also of a frame held by freeze" {
     // A partial keeps the way it went until it is MOVE_STAYS past the half
     // bin. Held there, 5/8 of a bin beside, G (above) gives 1.35 dB lost, which
     // lobe_gain makes up for, and the images 45.40 dB under the sine. Where it goes over, the frames of
     // both ways lie over each other for four hops: the level dips by 1.39 dB
     // at most, the phase swings by 24 degrees, and what a sine's own
     // recurrence leaves is 0.05 % of the peak. A step of 1 % is a click.
+    // Frozen, no frame is analysed and the partial still keeps its way: the
+    // same sound, from the middle of the first hold on.
     const MOST_LEVEL_DB = 0.01;
     const MOST_BESIDE_DB = -45.3;
     const MOST_STEP = 0.001;
@@ -1521,41 +1523,76 @@ test "phase vocoder: a shift that glides over the edge between two bins keeps th
     defer std.testing.allocator.free(out);
     const pv = try std.testing.allocator.create(PhaseVocoder);
     defer std.testing.allocator.destroy(pv);
-    pv.* = PhaseVocoder.init();
-    var src = PvTestSource{ .freq = bin / @as(f64, FFT_SIZE) };
-    var at: usize = 0;
-    var before: f64 = ways[0];
-    var most_step: f64 = 0.0;
-    std.debug.print("\n", .{});
-    for (ways, 0..) |to, part| {
-        for (0..GLIDE + HOLD) |hop| {
-            const way = before + (to - before) * @min(1.0, @as(f64, @floatFromInt(hop + 1)) / GLIDE);
-            const shift = 12.0 * std.math.log2(1.0 + way / bin);
-            pv.render(&src, PvTestSource.fill, false, 0.0, @floatCast(shift), out[at..][0..HOP]);
-            // The first frames of the sound are its beginning, not a glide.
-            if (part > 0 or hop > 8) {
-                const turn = 2.0 * @cos(std.math.tau * (bin + way) / FFT_SIZE);
-                for (at..at + HOP) |i| {
-                    const rest = @as(f64, out[i]) - turn * out[i - 1] + out[i - 2];
-                    most_step = @max(most_step, @abs(rest) / 0.5);
+    for ([_]bool{ false, true }) |freeze| {
+        pv.* = PhaseVocoder.init();
+        var src = PvTestSource{ .freq = bin / @as(f64, FFT_SIZE) };
+        var at: usize = 0;
+        var before: f64 = ways[0];
+        var most_step: f64 = 0.0;
+        std.debug.print("\n  {s}:\n", .{if (freeze) "frozen" else "as it comes"});
+        for (ways, 0..) |to, part| {
+            for (0..GLIDE + HOLD) |hop| {
+                const way = before + (to - before) * @min(1.0, @as(f64, @floatFromInt(hop + 1)) / GLIDE);
+                const shift = 12.0 * std.math.log2(1.0 + way / bin);
+                pv.render(&src, PvTestSource.fill, freeze and (part > 0 or hop >= HOLD / 2), 0.0, @floatCast(shift), out[at..][0..HOP]);
+                // The first frames of the sound are its beginning, not a glide.
+                if (part > 0 or hop > 8) {
+                    const turn = 2.0 * @cos(std.math.tau * (bin + way) / FFT_SIZE);
+                    for (at..at + HOP) |i| {
+                        const rest = @as(f64, out[i]) - turn * out[i - 1] + out[i - 2];
+                        most_step = @max(most_step, @abs(rest) / 0.5);
+                    }
                 }
+                at += HOP;
             }
-            at += HOP;
+            before = to;
+            const held = out[at - 24 * HOP .. at];
+            var sum: f64 = 0.0;
+            for (held) |v| sum += @as(f64, v) * v;
+            const level = 10.0 * std.math.log10(sum / @as(f64, @floatFromInt(held.len)) / 0.125);
+            const beside = pv_residue_db(held, (bin + to) / FFT_SIZE);
+            std.debug.print("  {d:.2} bins up: level {d:.3} dB, beside the sine {d:.2} dB\n", .{ to, level, beside });
+            try std.testing.expect(@abs(level) < MOST_LEVEL_DB and beside < MOST_BESIDE_DB);
+            // Both are past the half, on the way there and on the way back: the
+            // images say so.
+            if (part == 1 or part == 3) try std.testing.expect(beside > -46.0);
         }
-        before = to;
-        const held = out[at - 24 * HOP .. at];
-        var sum: f64 = 0.0;
-        for (held) |v| sum += @as(f64, v) * v;
-        const level = 10.0 * std.math.log10(sum / @as(f64, @floatFromInt(held.len)) / 0.125);
-        const beside = pv_residue_db(held, (bin + to) / FFT_SIZE);
-        std.debug.print("  {d:.2} bins up: level {d:.3} dB, beside the sine {d:.2} dB\n", .{ to, level, beside });
-        try std.testing.expect(@abs(level) < MOST_LEVEL_DB and beside < MOST_BESIDE_DB);
-        // Both are past the half, on the way there and on the way back: the
-        // images say so.
-        if (part == 1 or part == 3) try std.testing.expect(beside > -46.0);
+        std.debug.print("  largest step against a sine {d:.4} % of the peak\n", .{100.0 * most_step});
+        try std.testing.expect(most_step < MOST_STEP);
     }
-    std.debug.print("  largest step against a sine {d:.4} % of the peak\n", .{100.0 * most_step});
-    try std.testing.expect(most_step < MOST_STEP);
+}
+
+test "phase vocoder: two bins of the same height on the way up to a peak go where the peak goes" {
+    // The first of the two looks like a peak: it is over the bin before it
+    // and not under the one behind it. The bins below it belonged to it, and
+    // it to the peak above: they were moved by a number nobody had set. One
+    // bit more in the second bin and there is no doubt: both must sound the
+    // same. Bins 38 to 44 of a frame that is held, a partial at 42.2.
+    const step: f32 = std.math.tau * @as(f32, @floatFromInt(HOP)) / @as(f32, @floatFromInt(FFT_SIZE));
+    const pv = try std.testing.allocator.create(PhaseVocoder);
+    defer std.testing.allocator.destroy(pv);
+    var sounds: [2][4 * HOP]f32 = undefined;
+    for (&sounds, [_]f32{ 0.5, std.math.nextAfter(f32, 0.5, 1.0) }) |*out, second| {
+        pv.* = PhaseVocoder.init();
+        pv.primed = true;
+        pv.frozen = true;
+        for ([_]f32{ 0.1, 0.3, 0.5, second, 1.0, 0.5, 0.2 }, 38..) |m, k| {
+            pv.held_mag[k] = m;
+            pv.held_freq[k] = 42.2 * step;
+        }
+        var src = PvTestSource{ .freq = 0.0 }; // asked for, not read
+        pv.render(&src, PvTestSource.fill, true, 0.0, 12.0, out);
+        // An octave up: 42.2 bins on, 42 of them whole.
+        for (38..45) |k| try std.testing.expectEqual(@as(i16, 42), pv.last_move[k]);
+    }
+    var peak: f32 = 0.0;
+    var apart: f32 = 0.0;
+    for (sounds[0], sounds[1]) |a, b| {
+        peak = @max(peak, @abs(b));
+        apart = @max(apart, @abs(a - b));
+    }
+    std.debug.print("\n  two bins of the same height: peak {d:.6}, apart {d:.9}\n", .{ peak, apart });
+    try std.testing.expect(peak > 1e-4 and apart < 1e-5 * peak);
 }
 
 test "phase vocoder: blur smears a sine into a wash around it, without blur it stays the sine (#530)" {
