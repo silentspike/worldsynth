@@ -172,3 +172,20 @@ def test_without_a_node_and_without_the_reader_the_take_says_so_and_the_suite_lo
 def test_a_node_that_is_not_where_it_is_said_to_be_is_none(monkeypatch, tmp_path):
     monkeypatch.setenv("WORLDSYNTH_NODE", str(tmp_path / "node"))
     assert wav_import.node() is None
+
+
+SIGNED = [0.4, -0.3, 0.0, 0.2, 0.0, 0.1]  # the takes have no partial that swings the other way round: the sign is asked for here
+
+
+def signs_kept(tmp_path) -> bool:
+    wav_import.write_wav(tmp_path / "signed.wav", SIGNED)
+    return np.allclose(wav_import.read_as_the_ui_does(tmp_path / "signed.wav"), np.pad(SIGNED, (0, 32 - len(SIGNED))), atol=1e-4)
+
+
+def test_the_import_keeps_the_way_a_partial_swings_and_one_that_loses_it_fails(tmp_path, monkeypatch):
+    assert signs_kept(tmp_path)
+    text = wav_import.READER.read_text()
+    assert text.count("(sine < 0 ? -1 : 1)") == 1
+    (tmp_path / "wav.ts").write_text(text.replace("(sine < 0 ? -1 : 1)", "1"))
+    monkeypatch.setattr(wav_import, "READER", tmp_path / "wav.ts")
+    assert not signs_kept(tmp_path)

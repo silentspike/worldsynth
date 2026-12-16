@@ -536,8 +536,9 @@ for suffix, frame, note, desc in _wt_configs:
 
 # A table of the user's: one key frame, its series set by its parameters (217 the table read, 218 its key
 # frames, from 700 its partials), or read from a file by the import of the UI (core/wav_import.py).
-WT_CUSTOM_SERIES = [0.6, 0.0, -0.45, 0.3, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.12]
-WT_IMPORT_SERIES = [0.4, -0.3, 0.0, 0.2, 0.0, 0.1]
+# No partial swings the other way round: a bar of the editor sets its size alone, and sizes are what is read.
+WT_CUSTOM_SERIES = [0.6, 0.0, 0.45, 0.3, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.12]
+WT_IMPORT_SERIES = [0.4, 0.3, 0.0, 0.2, 0.0, 0.1]
 for suffix, series, desc in (("custom", WT_CUSTOM_SERIES, "WT Custom Table — eigenes Schlüsselbild über seine Parameter"),
                              ("import", WT_IMPORT_SERIES, "WT Import — WAV-Datei, gelesen vom Import des UI")):
     _reg(f"osc_wt_{suffix}", "O15-Wavetable", dict(osc=ENGINE_WT), note=45, dur=2.0,
