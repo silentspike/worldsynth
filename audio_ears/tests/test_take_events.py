@@ -236,6 +236,9 @@ def test_notes_of_a_take_go_as_one_message_with_the_distances_of_its_steps(monke
     adapter, planned = _plays_steps(monkeypatch, steps, plans.append)
     assert adapter.sent == [] and planned == expected
     assert plans == [[("on", 0.0, 100, [60]), ("on", pytest.approx(0.03), 70, [64]), ("off", pytest.approx(0.06), 0, [60])]]
+    # They all come as late as the message does; 20 ms are allowed.
+    with pytest.raises(TakeTimingError, match=r"the notes planned at 0.050 s went out \d+.\d ms late"):
+        _plays_steps(monkeypatch, steps, lambda groups: time.sleep(0.03))
     # An engine that takes no plan is played note by note, and held to the same places.
     adapter, planned = _plays_steps(monkeypatch, steps, None)
     assert adapter.sent == [("on", 60), ("on", 64), ("off", 60)] and planned == expected
@@ -271,6 +274,9 @@ def test_a_take_with_a_late_note_is_made_again_and_nothing_else(monkeypatch, tmp
     assert run.went_on and run.takes == 3 and run.ledger.unmeasured == {}
     assert (tmp_path / "ui_osc_chord_steal_fast.f32raw").read_text() == "3"
     assert len(run.ledger.repeats) == 2 and "came 21 ms late" in run.ledger.repeats[0]
+    # Good in the end, the log still says how often and why.
+    told = [line for line in run.ledger.lines() if line.startswith("ran again 2 times")]
+    assert len(told) == 1 and "came 21 ms late" in told[0] and "came 22 ms late" in told[0]
 
 
 def test_a_take_that_is_late_every_time_gives_its_tests_no_verdict(monkeypatch, tmp_path):

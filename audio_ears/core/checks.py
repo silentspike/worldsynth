@@ -142,16 +142,20 @@ class Rig:
         what went out more than 20 ms behind its place in the take makes the take invalid, for a bend or a
         pressure has no event of its own to be found by."""
         from . import midi_wire
-        from .take_events import TOLERANCE_S
         flat = [one for message in messages for one in (message if isinstance(message, list) else [message])]
         for status, *data in flat:
             if status & 0xF0 in (0x80, 0x90):
                 self._plan("note_on" if status & 0xF0 == 0x90 and data[1] else "note_off", data[0])
         midi_wire.shared().send(*flat)
+        self._went_out("MIDI")
+
+    def _went_out(self, what: str) -> None:
+        """Whether `what` left at the place waited for. By the clock alone: what the take sounds like is not asked."""
+        from .take_events import TOLERANCE_S
         if self._planned is not None and self._waited_for is not None:
             late = time.time() - self._started - self._waited_for
             if late > TOLERANCE_S:
-                self._late.append(f"MIDI planned at {self._waited_for:.3f} s went out {1000.0 * late:.1f} ms late")
+                self._late.append(f"{what} planned at {self._waited_for:.3f} s went out {1000.0 * late:.1f} ms late")
 
     def press(self, note: int, velocity: int, held_s: float) -> None:
         """A note held for `held_s`, both ends in one message to the engine: for a check that judges when it was let
@@ -182,6 +186,7 @@ class Rig:
         for at, kind, key, *_ in steps:
             self._plan(f"note_{kind}", key, later_s=at - first)
         play_plan([(kind, at - first, (*velocity, 100)[0] if kind == "on" else 0, [key]) for at, kind, key, *velocity in steps])
+        self._went_out("the notes")
         time.sleep(max(0.0, steps[-1][0] - first))
 
     def _plan(self, kind: str, note: int, later_s: float = 0.0) -> None:
