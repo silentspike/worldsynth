@@ -651,7 +651,8 @@ test "presets: a sound file of the bank is saved by its name and plays wherever 
         play(place.eng, out);
         try expectSound(out);
         // Loaded and saved again it has the name it had, not where the file lies.
-        try testing.expectEqual(@as(usize, 0), (try place.library.saveFound("Again", .{ .category = "keys" })).outside);
+        const again = try place.library.saveFound("Again", .{ .category = "keys" });
+        try testing.expectEqual(@as(usize, 0), again.outside + again.lacks.count);
         place.library.measurer.waitIdle();
         const saved = try tmp.dir.readFileAlloc(testing.allocator, try std.fmt.bufPrint(&buf, "{s}/Again.wsp", .{name}), preset_library.FILE_MAX);
         defer testing.allocator.free(saved);
@@ -676,7 +677,11 @@ test "presets: a sound file of the bank is saved by its name and plays wherever 
 
     // Saved without its file it still asks for it by its name: the engine
     // keeps the path of a file it did not find. Before, the save lost it.
-    try testing.expectEqual(@as(usize, 0), (try place.library.saveFound("Kept", .{ .category = "keys" })).outside);
+    // And the save says as the load does that it is not there.
+    const without = try place.library.saveFound("Kept", .{ .category = "keys" });
+    try testing.expectEqual(@as(usize, 0), without.outside);
+    try testing.expectEqual(@as(usize, 1), without.lacks.countOf(.missing_sample));
+    try testing.expectEqualStrings("drums/tone.wav", without.lacks.list()[0].name());
     place.library.measurer.waitIdle();
     const kept = try tmp.dir.readFileAlloc(testing.allocator, "there/Kept.wsp", preset_library.FILE_MAX);
     defer testing.allocator.free(kept);

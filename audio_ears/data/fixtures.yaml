@@ -245,9 +245,11 @@ worldsynth:
       testid: "select-osc-3-waveform"
       values: ["Sine", "Saw", "Square", "Triangle", "Noise", "Supersaw"]
 
-  # Points that are dragged, not turned: the eight of the EQ. How far for a
-  # dB its drawing says itself (data-drag-unit); within 0.15 dB of 0 the UI
-  # puts a point on 0.
+  # Points that are dragged, not turned: the eight of the EQ and the bends of
+  # the filter and the mod envelope. How far for a dB (for 1) the drawing says
+  # itself (data-drag-unit); within `snap` of `rest` the UI puts a point there.
+  # `home`: the value the Home key gives it, the engine's default. A pointer
+  # stands on whole pixels, some 0.04 of a bend, so a hand takes the key too.
   ui_points:
     88: {testid: "handle-eq-band-1", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
     89: {testid: "handle-eq-band-2", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
@@ -257,6 +259,10 @@ worldsynth:
     93: {testid: "handle-eq-band-6", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
     94: {testid: "handle-eq-band-7", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
     95: {testid: "handle-eq-band-8", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    279: {testid: "handle-fenv-curve", rest: 0.0, snap: 0.05, range: [-1.0, 1.0], home: 1.0}
+    284: {testid: "handle-menv-curve", rest: 0.0, snap: 0.05, range: [-1.0, 1.0], home: 1.0}
+    295: {testid: "handle-fenv-attack-curve", rest: 0.0, snap: 0.05, range: [-1.0, 1.0], home: 0.21972245773362196}
+    296: {testid: "handle-menv-attack-curve", rest: 0.0, snap: 0.05, range: [-1.0, 1.0], home: 0.21972245773362196}
 
   # The steps of the step LFO (raw 300 to 315): a cell is pressed at the
   # height of its value, from 1 at its top to 0 at its bottom (#527).

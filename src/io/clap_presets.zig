@@ -18,6 +18,7 @@
 const std = @import("std");
 const clap_plugin = @import("clap_plugin.zig");
 const clap_state = @import("clap_state.zig");
+const host_load = @import("host_load.zig");
 const preset_library = @import("preset_library.zig");
 const format = @import("../presets/format.zig");
 const sample_names = @import("../presets/sample_names.zig");
@@ -188,12 +189,22 @@ pub const Locations = struct {
         return buf[0..n];
     }
 
+    /// What the window's browser calls the preset file at `path`: in a factory
+    /// folder its path there, in the user's its name; elsewhere its name too.
+    fn nameOf(self: *const Locations, path: []const u8) struct { bank: preset_library.Bank, name: []const u8 } {
+        for (0..self.dirs.count) |i| if (below(self.dirs.path(i), path)) |name| return .{ .bank = .factory, .name = name };
+        const own = (if (self.user) |user| below(user, path) else null) orelse std.fs.path.basename(path);
+        return .{ .bank = .user, .name = if (std.mem.endsWith(u8, own, preset_library.EXTENSION)) own[0 .. own.len - preset_library.EXTENSION.len] else own };
+    }
+
+    /// The path of a file below `dir`, seen from there.
+    fn below(dir: []const u8, path: []const u8) ?[]const u8 {
+        return if (path.len > dir.len and std.mem.startsWith(u8, path, dir) and path[dir.len] == '/') path[dir.len + 1 ..] else null;
+    }
+
     /// Whether a path is below the factory folders (factory content).
     pub fn isFactory(self: *const Locations, path: []const u8) bool {
-        for (0..self.dirs.count) |i| {
-            const dir = self.dirs.path(i);
-            if (path.len > dir.len and std.mem.startsWith(u8, path, dir) and path[dir.len] == '/') return true;
-        }
+        for (0..self.dirs.count) |i| if (below(self.dirs.path(i), path) != null) return true;
         return false;
     }
 };
@@ -379,6 +390,9 @@ fn fromLocation(plugin: *const clap_plugin.clap_plugin_t, kind: u32, location: ?
     var report = format.Report{};
     var banks: [2 + preset_library.FACTORY_DIRS_MAX][]const u8 = undefined;
     if (!clap_state.load_into_plugin(synth, bytes, locations.banksOf(path, &banks), &report)) return reportError(synth, kind, location, load_key, "the file holds no WorldSynth preset");
+    clap_state.tell_host_values_changed(synth);
+    const named = locations.nameOf(path);
+    host_load.preset(synth, named.bank, named.name, &report);
     if (hostPresetLoad(synth)) |ext| {
         if (ext.loaded) |loaded| loaded(synth.host, kind, location, load_key);
     }
