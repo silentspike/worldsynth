@@ -6,10 +6,17 @@
   // -0.13 dBFS, with nothing changed below. In a plugin it is the player's
   // choice, as a host's mix bus has room above full scale. The standalone
   // always has it, as a guard of the converter: the button shows that and
-  // cannot be pressed. What takes its block size from a host is a plugin.
+  // cannot be pressed. What takes its block size from a host is a plugin;
+  // the first metering frame says so, and until then nothing is claimed.
 
-  let inPlugin = $derived(meteringStore.bufferFromHost);
-  let on = $derived(!inPlugin || paramStore.stored(P.output_stage, 0) >= 0.5);
+  let known = $derived(meteringStore.runtime !== undefined);
+  let inPlugin = $derived(known && meteringStore.bufferFromHost);
+  let on = $derived(inPlugin ? paramStore.stored(P.output_stage, 0) >= 0.5 : known);
+  let title = $derived(
+    !known ? 'Waits for the engine.'
+    : inPlugin ? 'On: nothing louder than full scale leaves the main output. Peaks above -0.9 dBFS are rounded and limited, anything quieter stays as it is. A layer with an output of its own is not limited. The sound comes 32 samples later, and the host is told: it may restart the plugin for that. Off: the sound goes to the host as it is, also above full scale.'
+    : 'Always on here: nothing louder than full scale reaches the sound card. Peaks above -0.9 dBFS are rounded and limited, anything quieter stays as it is. In a plugin it can be switched.',
+  );
 </script>
 
 <button
@@ -21,9 +28,7 @@
   aria-label="Limit the output"
   aria-pressed={on}
   disabled={!inPlugin}
-  title={inPlugin
-    ? 'On: nothing louder than full scale leaves the plugin. Peaks above -0.9 dBFS are rounded and limited, anything quieter stays as it is; the output comes 32 samples later and the host is told. Off: the sound goes to the host as it is, also above full scale.'
-    : 'Always on here: nothing louder than full scale reaches the sound card. Peaks above -0.9 dBFS are rounded and limited, anything quieter stays as it is. In a plugin it can be switched.'}
+  {title}
   onclick={() => paramStore.send(P.output_stage, on ? 0 : 1)}
 >LIMIT</button>
 

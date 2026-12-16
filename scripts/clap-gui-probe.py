@@ -406,6 +406,8 @@ def main():
             check(f"LIMIT switches the plugin's output stage {'on' if wanted else 'off'}",
                   engine_param_values([271]).get(271) == wanted and button.get("on") == (wanted == 1.0), f"{button}")
         client.screenshot("plugin-limit")
+        host_value[0] = (271, 1.0)
+        check("and follows the host's automation", bool(until(lambda: (client.control_state(["btn-output-limit"])["btn-output-limit"] or {}).get("on"), 5)))
         client.close()
 
     check("gui set_size", gui.set_size(plugin, 1280, 800))
