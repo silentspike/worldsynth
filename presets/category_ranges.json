@@ -1,0 +1,1396 @@
+{
+ "sources": "CC0 recordings of instruments, and tones computed from their formula",
+ "categories": {
+  "bass": {
+   "role_shown": false,
+   "why_not_shown": "3 of 8 instruments of its own turned away",
+   "own_turned_away": "3 of 8",
+   "others_turned_away": "66 of 100",
+   "chance_99": 0.4839,
+   "instruments": {
+    "bass recorder": 1,
+    "bassoon": 1,
+    "didgeridoo": 1,
+    "double bass": 1,
+    "pipe organ pedal": 2,
+    "trombone": 1,
+    "tuba": 1
+   },
+   "computed": [
+    "acid",
+    "FM",
+    "square",
+    "dark saw",
+    "open saw",
+    "sub",
+    "two saws"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 135,
+     "instruments": 8,
+     "p10": 0.0344,
+     "p50": 0.2863,
+     "p90": 0.4198,
+     "lo": -0.0656,
+     "hi": 0.5198
+    },
+    "warmth": {
+     "n": 135,
+     "instruments": 8,
+     "p10": 0.2782,
+     "p50": 0.6261,
+     "p90": 1.0,
+     "lo": 0.1782,
+     "hi": 1.1
+    },
+    "richness": {
+     "n": 135,
+     "instruments": 8,
+     "p10": 0.204,
+     "p50": 0.3325,
+     "p90": 0.5128,
+     "lo": 0.104,
+     "hi": 0.6128
+    },
+    "attack": {
+     "n": 83,
+     "instruments": 8,
+     "p10": 0.2144,
+     "p50": 0.4062,
+     "p90": 0.6527,
+     "lo": 0.1144,
+     "hi": 1.0
+    },
+    "movement_hold": {
+     "n": 143,
+     "instruments": 8,
+     "p10": 0.0632,
+     "p50": 0.2072,
+     "p90": 0.4796,
+     "lo": -0.0368,
+     "hi": 0.7717,
+     "without": 23
+    },
+    "mod_rate": {
+     "n": 64,
+     "instruments": 7,
+     "p10": 0.2866,
+     "p50": 0.3562,
+     "p90": 0.4743,
+     "lo": 0.1866,
+     "hi": 0.5743
+    },
+    "decay": {
+     "n": 135,
+     "instruments": 8,
+     "p10": 0.0,
+     "p50": 0.0255,
+     "p90": 0.3127,
+     "lo": -0.1,
+     "hi": 0.4127
+    },
+    "fundamental": {
+     "n": 86,
+     "instruments": 7,
+     "p10": 0.5168,
+     "p50": 0.8243,
+     "p90": 0.9966,
+     "lo": 0.4168,
+     "hi": 1.0966
+    }
+   }
+  },
+  "lead": {
+   "role_shown": true,
+   "own_turned_away": "1 of 10",
+   "others_turned_away": "80 of 99",
+   "chance_99": 0.4575,
+   "instruments": {
+    "clarinet": 1,
+    "flute": 1,
+    "harmonica": 2,
+    "oboe": 1,
+    "ocarina": 1,
+    "psaltery": 1,
+    "soprano saxophone": 1,
+    "tenor recorder": 1,
+    "tenor saxophone": 1,
+    "trumpet": 1,
+    "violin": 1
+   },
+   "computed": [
+    "FM",
+    "filtered",
+    "pulse",
+    "square",
+    "saw",
+    "seven saws"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 36,
+     "instruments": 10,
+     "p10": 0.2765,
+     "p50": 0.4586,
+     "p90": 0.6439,
+     "lo": 0.1765,
+     "hi": 0.7439
+    },
+    "warmth": {
+     "n": 36,
+     "instruments": 10,
+     "p10": 0.0512,
+     "p50": 0.3132,
+     "p90": 0.4494,
+     "lo": -0.0488,
+     "hi": 1.0
+    },
+    "richness": {
+     "n": 36,
+     "instruments": 10,
+     "p10": 0.2717,
+     "p50": 0.3782,
+     "p90": 0.5269,
+     "lo": 0.1717,
+     "hi": 0.6269
+    },
+    "attack": {
+     "n": 49,
+     "instruments": 8,
+     "p10": 0.0214,
+     "p50": 0.3196,
+     "p90": 0.583,
+     "lo": -0.0786,
+     "hi": 1.0
+    },
+    "movement_hold": {
+     "n": 148,
+     "instruments": 12,
+     "p10": 0.1194,
+     "p50": 0.2531,
+     "p90": 0.4386,
+     "lo": 0.0147,
+     "hi": 0.9499,
+     "without": 0
+    },
+    "mod_rate": {
+     "n": 79,
+     "instruments": 11,
+     "p10": 0.3045,
+     "p50": 0.6817,
+     "p90": 0.7118,
+     "lo": 0.2045,
+     "hi": 0.8118
+    },
+    "decay": {
+     "n": 36,
+     "instruments": 10,
+     "p10": 0.0,
+     "p50": 0.0,
+     "p90": 0.2215,
+     "lo": -0.1,
+     "hi": 0.3215
+    }
+   }
+  },
+  "pad": {
+   "role_shown": true,
+   "own_turned_away": "1 of 7",
+   "others_turned_away": "73 of 103",
+   "chance_99": 0.5051,
+   "instruments": {
+    "French horn": 1,
+    "cello section": 1,
+    "pipe organ": 1,
+    "positive organ": 1,
+    "vibraphone": 1,
+    "viola section": 1,
+    "violin section": 1,
+    "wine glasses": 1
+   },
+   "computed": [
+    "ensemble",
+    "filter sweep",
+    "pulse width",
+    "seven saws",
+    "sine"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 103,
+     "instruments": 7,
+     "p10": 0.0,
+     "p50": 0.3274,
+     "p90": 0.4827,
+     "lo": -0.1,
+     "hi": 0.5827
+    },
+    "warmth": {
+     "n": 103,
+     "instruments": 7,
+     "p10": 0.2229,
+     "p50": 0.4269,
+     "p90": 1.0,
+     "lo": 0.1229,
+     "hi": 1.1
+    },
+    "richness": {
+     "n": 103,
+     "instruments": 7,
+     "p10": 0.1456,
+     "p50": 0.2969,
+     "p90": 0.4375,
+     "lo": 0.0456,
+     "hi": 0.5375
+    },
+    "attack": {
+     "n": 120,
+     "instruments": 7,
+     "p10": 0.057,
+     "p50": 0.3228,
+     "p90": 0.5318,
+     "lo": -0.043,
+     "hi": 0.6318
+    },
+    "movement_hold": {
+     "n": 203,
+     "instruments": 8,
+     "p10": 0.0504,
+     "p50": 0.3582,
+     "p90": 0.7388,
+     "lo": -0.0496,
+     "hi": 0.8388,
+     "without": 0
+    },
+    "mod_rate": {
+     "n": 59,
+     "instruments": 8,
+     "p10": 0.2979,
+     "p50": 0.4665,
+     "p90": 0.7054,
+     "lo": 0.1979,
+     "hi": 0.8054
+    },
+    "decay": {
+     "n": 103,
+     "instruments": 7,
+     "p10": 0.0,
+     "p50": 0.0,
+     "p90": 0.1543,
+     "lo": -0.1,
+     "hi": 0.2543
+    }
+   }
+  },
+  "keys": {
+   "role_shown": true,
+   "own_turned_away": "0 of 8",
+   "others_turned_away": "101 of 105",
+   "chance_99": 0.6019,
+   "instruments": {
+    "grand piano": 2,
+    "harpsichord": 3,
+    "upright piano": 3
+   },
+   "computed": [
+    "electric piano",
+    "pulse"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 150,
+     "instruments": 8,
+     "p10": 0.13,
+     "p50": 0.2525,
+     "p90": 0.436,
+     "lo": 0.0066,
+     "hi": 0.536
+    },
+    "warmth": {
+     "n": 150,
+     "instruments": 8,
+     "p10": 0.2105,
+     "p50": 0.388,
+     "p90": 0.9521,
+     "lo": 0.1105,
+     "hi": 1.0521
+    },
+    "richness": {
+     "n": 150,
+     "instruments": 8,
+     "p10": 0.236,
+     "p50": 0.3425,
+     "p90": 0.4609,
+     "lo": 0.136,
+     "hi": 0.5609
+    },
+    "attack": {
+     "n": 88,
+     "instruments": 4,
+     "p10": 0.6516,
+     "p50": 0.8162,
+     "p90": 1.0,
+     "lo": 0.5516,
+     "hi": 1.1
+    },
+    "movement_hold": {
+     "n": 240,
+     "instruments": 8,
+     "p10": 0.0844,
+     "p50": 0.2454,
+     "p90": 0.5516,
+     "lo": -0.0156,
+     "hi": 0.6516,
+     "without": 38
+    },
+    "mod_rate": {
+     "n": 187,
+     "instruments": 8,
+     "p10": 0.2733,
+     "p50": 0.2883,
+     "p90": 0.4148,
+     "lo": 0.1733,
+     "hi": 0.5148
+    },
+    "decay": {
+     "n": 150,
+     "instruments": 8,
+     "p10": 0.3478,
+     "p50": 0.4806,
+     "p90": 0.5849,
+     "lo": 0.2478,
+     "hi": 0.6849
+    }
+   }
+  },
+  "pluck": {
+   "role_shown": true,
+   "own_turned_away": "1 of 10",
+   "others_turned_away": "89 of 103",
+   "chance_99": 0.6238,
+   "instruments": {
+    "cello section": 1,
+    "dan tranh": 1,
+    "harp": 2,
+    "kalimba": 2,
+    "mbira": 1,
+    "stick dulcimer": 1,
+    "viola section": 1,
+    "violin": 1
+   },
+   "computed": [
+    "saw",
+    "plucked string"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 137,
+     "instruments": 10,
+     "p10": 0.1212,
+     "p50": 0.2479,
+     "p90": 0.6795,
+     "lo": 0.0212,
+     "hi": 0.7795
+    },
+    "warmth": {
+     "n": 137,
+     "instruments": 10,
+     "p10": 0.1864,
+     "p50": 0.5576,
+     "p90": 1.0,
+     "lo": 0.0569,
+     "hi": 1.1
+    },
+    "richness": {
+     "n": 137,
+     "instruments": 10,
+     "p10": 0.1619,
+     "p50": 0.2789,
+     "p90": 0.46,
+     "lo": 0.0619,
+     "hi": 0.583
+    },
+    "attack": {
+     "n": 105,
+     "instruments": 9,
+     "p10": 0.6466,
+     "p50": 0.9215,
+     "p90": 1.0,
+     "lo": 0.5466,
+     "hi": 1.1
+    },
+    "movement": {
+     "n": 320,
+     "instruments": 10,
+     "p10": 0.1591,
+     "p50": 0.398,
+     "p90": 0.7971,
+     "lo": 0.0591,
+     "hi": 0.8971
+    },
+    "mod_rate": {
+     "n": 197,
+     "instruments": 10,
+     "p10": 0.2765,
+     "p50": 0.5283,
+     "p90": 0.7882,
+     "lo": 0.1765,
+     "hi": 0.8882
+    },
+    "decay": {
+     "n": 137,
+     "instruments": 10,
+     "p10": 0.3851,
+     "p50": 0.632,
+     "p90": 0.871,
+     "lo": 0.2851,
+     "hi": 0.971
+    }
+   }
+  },
+  "arp": {
+   "role_shown": true,
+   "own_turned_away": "1 of 10",
+   "others_turned_away": "89 of 103",
+   "chance_99": 0.6238,
+   "instruments": {
+    "cello section": 1,
+    "dan tranh": 1,
+    "harp": 2,
+    "kalimba": 2,
+    "mbira": 1,
+    "stick dulcimer": 1,
+    "viola section": 1,
+    "violin": 1
+   },
+   "computed": [
+    "saw",
+    "plucked string"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 137,
+     "instruments": 10,
+     "p10": 0.1212,
+     "p50": 0.2479,
+     "p90": 0.6795,
+     "lo": 0.0212,
+     "hi": 0.7795
+    },
+    "warmth": {
+     "n": 137,
+     "instruments": 10,
+     "p10": 0.1864,
+     "p50": 0.5576,
+     "p90": 1.0,
+     "lo": 0.0569,
+     "hi": 1.1
+    },
+    "richness": {
+     "n": 137,
+     "instruments": 10,
+     "p10": 0.1619,
+     "p50": 0.2789,
+     "p90": 0.46,
+     "lo": 0.0619,
+     "hi": 0.583
+    },
+    "attack": {
+     "n": 105,
+     "instruments": 9,
+     "p10": 0.6466,
+     "p50": 0.9215,
+     "p90": 1.0,
+     "lo": 0.5466,
+     "hi": 1.1
+    },
+    "movement": {
+     "n": 320,
+     "instruments": 10,
+     "p10": 0.1591,
+     "p50": 0.398,
+     "p90": 0.7971,
+     "lo": 0.0591,
+     "hi": 0.8971
+    },
+    "mod_rate": {
+     "n": 197,
+     "instruments": 10,
+     "p10": 0.2765,
+     "p50": 0.5283,
+     "p90": 0.7882,
+     "lo": 0.1765,
+     "hi": 0.8882
+    },
+    "decay": {
+     "n": 137,
+     "instruments": 10,
+     "p10": 0.3851,
+     "p50": 0.632,
+     "p90": 0.871,
+     "lo": 0.2851,
+     "hi": 0.971
+    }
+   }
+  },
+  "chord": {
+   "role_shown": false,
+   "why_not_shown": "only 38 of 93 others turned away",
+   "own_turned_away": "1 of 15",
+   "others_turned_away": "38 of 93",
+   "chance_99": 0.4138,
+   "instruments": {
+    "French horn": 1,
+    "cello section": 1,
+    "grand piano": 2,
+    "harpsichord": 3,
+    "pipe organ": 1,
+    "positive organ": 1,
+    "upright piano": 3,
+    "vibraphone": 1,
+    "viola section": 1,
+    "violin section": 1,
+    "wine glasses": 1
+   },
+   "computed": [
+    "electric piano",
+    "pulse",
+    "ensemble",
+    "filter sweep",
+    "pulse width",
+    "seven saws",
+    "sine"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 253,
+     "instruments": 15,
+     "p10": 0.0602,
+     "p50": 0.2771,
+     "p90": 0.4745,
+     "lo": -0.0398,
+     "hi": 0.5745
+    },
+    "warmth": {
+     "n": 253,
+     "instruments": 15,
+     "p10": 0.2164,
+     "p50": 0.3932,
+     "p90": 1.0,
+     "lo": 0.1164,
+     "hi": 1.1
+    },
+    "richness": {
+     "n": 253,
+     "instruments": 15,
+     "p10": 0.1821,
+     "p50": 0.3197,
+     "p90": 0.4404,
+     "lo": 0.0821,
+     "hi": 0.5404
+    },
+    "attack": {
+     "n": 208,
+     "instruments": 11,
+     "p10": 0.0854,
+     "p50": 0.4256,
+     "p90": 0.9696,
+     "lo": -0.0146,
+     "hi": 1.0696
+    },
+    "movement_hold": {
+     "n": 443,
+     "instruments": 16,
+     "p10": 0.0637,
+     "p50": 0.2894,
+     "p90": 0.6322,
+     "lo": -0.0363,
+     "hi": 0.8128,
+     "without": 38
+    },
+    "mod_rate": {
+     "n": 246,
+     "instruments": 16,
+     "p10": 0.2735,
+     "p50": 0.3744,
+     "p90": 0.6252,
+     "lo": 0.1735,
+     "hi": 0.7252
+    },
+    "decay": {
+     "n": 253,
+     "instruments": 15,
+     "p10": 0.0,
+     "p50": 0.339,
+     "p90": 0.5611,
+     "lo": -0.1,
+     "hi": 0.6611
+    }
+   }
+  },
+  "strings": {
+   "role_shown": true,
+   "own_turned_away": "1 of 5",
+   "others_turned_away": "99 of 109",
+   "chance_99": 0.8074,
+   "instruments": {
+    "cello section": 1,
+    "double bass": 1,
+    "viola section": 1,
+    "violin": 1,
+    "violin section": 1
+   },
+   "computed": [
+    "ensemble"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 59,
+     "instruments": 5,
+     "p10": 0.0962,
+     "p50": 0.366,
+     "p90": 0.5186,
+     "lo": -0.0038,
+     "hi": 0.6186
+    },
+    "warmth": {
+     "n": 59,
+     "instruments": 5,
+     "p10": 0.1421,
+     "p50": 0.3047,
+     "p90": 0.6456,
+     "lo": 0.0421,
+     "hi": 0.7456
+    },
+    "richness": {
+     "n": 59,
+     "instruments": 5,
+     "p10": 0.2746,
+     "p50": 0.3632,
+     "p90": 0.4506,
+     "lo": 0.1746,
+     "hi": 0.5506
+    },
+    "attack": {
+     "n": 63,
+     "instruments": 5,
+     "p10": 0.0155,
+     "p50": 0.1896,
+     "p90": 0.4614,
+     "lo": -0.0845,
+     "hi": 0.5614
+    },
+    "movement_hold": {
+     "n": 103,
+     "instruments": 5,
+     "p10": 0.264,
+     "p50": 0.4131,
+     "p90": 0.5875,
+     "lo": 0.164,
+     "hi": 0.6875,
+     "without": 0
+    },
+    "mod_rate": {
+     "n": 50,
+     "instruments": 5,
+     "p10": 0.327,
+     "p50": 0.5827,
+     "p90": 0.7148,
+     "lo": 0.227,
+     "hi": 0.8148
+    },
+    "decay": {
+     "n": 59,
+     "instruments": 5,
+     "p10": 0.0,
+     "p50": 0.0,
+     "p90": 0.1403,
+     "lo": -0.1,
+     "hi": 0.2403
+    }
+   }
+  },
+  "brass": {
+   "role_shown": true,
+   "own_turned_away": "1 of 5",
+   "others_turned_away": "94 of 109",
+   "chance_99": 0.7963,
+   "instruments": {
+    "French horn": 1,
+    "trombone": 2,
+    "trumpet": 1,
+    "tuba": 1
+   },
+   "computed": [
+    "section"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 96,
+     "instruments": 5,
+     "p10": 0.1347,
+     "p50": 0.3234,
+     "p90": 0.5205,
+     "lo": 0.0347,
+     "hi": 0.6205
+    },
+    "warmth": {
+     "n": 96,
+     "instruments": 5,
+     "p10": 0.2103,
+     "p50": 0.6422,
+     "p90": 1.0,
+     "lo": 0.1103,
+     "hi": 1.1
+    },
+    "richness": {
+     "n": 96,
+     "instruments": 5,
+     "p10": 0.2154,
+     "p50": 0.3898,
+     "p90": 0.4914,
+     "lo": 0.1154,
+     "hi": 0.5914
+    },
+    "attack": {
+     "n": 58,
+     "instruments": 4,
+     "p10": 0.3458,
+     "p50": 0.5176,
+     "p90": 0.7248,
+     "lo": 0.2458,
+     "hi": 0.8248
+    },
+    "movement_hold": {
+     "n": 132,
+     "instruments": 5,
+     "p10": 0.0895,
+     "p50": 0.1656,
+     "p90": 0.3135,
+     "lo": -0.0105,
+     "hi": 0.4135,
+     "without": 0
+    },
+    "mod_rate": {
+     "n": 43,
+     "instruments": 5,
+     "p10": 0.2803,
+     "p50": 0.3326,
+     "p90": 0.4226,
+     "lo": 0.1803,
+     "hi": 0.5226
+    },
+    "decay": {
+     "n": 96,
+     "instruments": 5,
+     "p10": 0.0,
+     "p50": 0.0729,
+     "p90": 0.2043,
+     "lo": -0.1,
+     "hi": 0.3043
+    }
+   }
+  },
+  "bell": {
+   "role_shown": false,
+   "why_not_shown": "2 of 5 instruments of its own turned away",
+   "own_turned_away": "2 of 5",
+   "others_turned_away": "86 of 108",
+   "chance_99": 0.6226,
+   "instruments": {
+    "glockenspiel": 1,
+    "hand bells": 1,
+    "hand chimes": 1,
+    "triangle": 1,
+    "tubular bells": 2,
+    "tubular glockenspiel": 1,
+    "vibraphone": 1
+   },
+   "computed": [
+    "FM",
+    "risset"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 43,
+     "instruments": 5,
+     "p10": 0.1565,
+     "p50": 0.5742,
+     "p90": 1.0,
+     "lo": 0.0565,
+     "hi": 1.1
+    },
+    "warmth": {
+     "n": 43,
+     "instruments": 5,
+     "p10": 0.0,
+     "p50": 0.1817,
+     "p90": 0.9017,
+     "lo": -0.1,
+     "hi": 1.0017
+    },
+    "richness": {
+     "n": 43,
+     "instruments": 5,
+     "p10": 0.1343,
+     "p50": 0.3441,
+     "p90": 0.5152,
+     "lo": 0.0343,
+     "hi": 0.6152
+    },
+    "attack": {
+     "n": 74,
+     "instruments": 3,
+     "p10": 0.7775,
+     "p50": 1.0,
+     "p90": 1.0,
+     "lo": 0.6775,
+     "hi": 1.1
+    },
+    "movement": {
+     "n": 146,
+     "instruments": 8,
+     "p10": 0.0483,
+     "p50": 0.258,
+     "p90": 0.7501,
+     "lo": -0.0517,
+     "hi": 0.8501
+    },
+    "mod_rate": {
+     "n": 41,
+     "instruments": 6,
+     "p10": 0.2733,
+     "p50": 0.4097,
+     "p90": 0.7907,
+     "lo": 0.1733,
+     "hi": 0.8907
+    },
+    "decay": {
+     "n": 43,
+     "instruments": 5,
+     "p10": 0.1877,
+     "p50": 0.4228,
+     "p90": 0.8645,
+     "lo": 0.0877,
+     "hi": 0.9645
+    }
+   }
+  },
+  "organ": {
+   "role_shown": true,
+   "own_turned_away": "1 of 5",
+   "others_turned_away": "81 of 107",
+   "chance_99": 0.7021,
+   "instruments": {
+    "pipe organ": 2,
+    "positive organ": 3
+   },
+   "computed": [
+    "foundation stops",
+    "whistle",
+    "full"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 51,
+     "instruments": 5,
+     "p10": 0.0,
+     "p50": 0.0932,
+     "p90": 0.4311,
+     "lo": -0.1,
+     "hi": 0.5311
+    },
+    "warmth": {
+     "n": 51,
+     "instruments": 5,
+     "p10": 0.2503,
+     "p50": 0.9457,
+     "p90": 1.0,
+     "lo": 0.1503,
+     "hi": 1.1
+    },
+    "richness": {
+     "n": 51,
+     "instruments": 5,
+     "p10": 0.1351,
+     "p50": 0.1874,
+     "p90": 0.4192,
+     "lo": 0.0351,
+     "hi": 0.5192
+    },
+    "attack": {
+     "n": 65,
+     "instruments": 5,
+     "p10": 0.3032,
+     "p50": 0.5112,
+     "p90": 0.8207,
+     "lo": 0.2032,
+     "hi": 1.0
+    },
+    "movement_hold": {
+     "n": 104,
+     "instruments": 5,
+     "p10": 0.0198,
+     "p50": 0.0596,
+     "p90": 0.394,
+     "lo": -0.0802,
+     "hi": 0.494,
+     "without": 0
+    },
+    "mod_rate": {
+     "n": 14,
+     "instruments": 3,
+     "p10": 0.2915,
+     "p50": 0.4484,
+     "p90": 0.4948,
+     "lo": 0.1915,
+     "hi": 0.5948
+    },
+    "decay": {
+     "n": 51,
+     "instruments": 5,
+     "p10": 0.0,
+     "p50": 0.0,
+     "p90": 0.0671,
+     "lo": -0.1,
+     "hi": 0.1671
+    }
+   }
+  },
+  "percussion": {
+   "role_shown": false,
+   "why_not_shown": "only 28 of 102 others turned away",
+   "own_turned_away": "1 of 9",
+   "others_turned_away": "28 of 102",
+   "chance_99": 0.5,
+   "instruments": {
+    "balafon": 1,
+    "bass drum": 1,
+    "cajon": 1,
+    "conga": 1,
+    "darbuka": 1,
+    "frame drum": 1,
+    "marimba": 1,
+    "slit drum": 1,
+    "timpani": 1,
+    "tom": 1,
+    "xylophone": 1
+   },
+   "computed": [
+    "hihat",
+    "kick",
+    "snare",
+    "tom"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 129,
+     "instruments": 9,
+     "p10": 0.0,
+     "p50": 0.0485,
+     "p90": 0.2863,
+     "lo": -0.1,
+     "hi": 1.0
+    },
+    "warmth": {
+     "n": 129,
+     "instruments": 9,
+     "p10": 0.3531,
+     "p50": 0.7318,
+     "p90": 1.0,
+     "lo": 0.0,
+     "hi": 1.1
+    },
+    "richness": {
+     "n": 129,
+     "instruments": 9,
+     "p10": 0.1394,
+     "p50": 0.2445,
+     "p90": 0.3884,
+     "lo": 0.0394,
+     "hi": 0.7954
+    },
+    "attack": {
+     "n": 49,
+     "instruments": 5,
+     "p10": 0.2055,
+     "p50": 1.0,
+     "p90": 1.0,
+     "lo": 0.1055,
+     "hi": 1.1
+    },
+    "movement": {
+     "n": 188,
+     "instruments": 11,
+     "p10": 0.0548,
+     "p50": 0.3473,
+     "p90": 0.7422,
+     "lo": -0.0452,
+     "hi": 0.8422
+    },
+    "mod_rate": {
+     "n": 87,
+     "instruments": 8,
+     "p10": 0.4483,
+     "p50": 0.7005,
+     "p90": 0.9209,
+     "lo": 0.3483,
+     "hi": 1.0209
+    },
+    "decay": {
+     "n": 129,
+     "instruments": 9,
+     "p10": 0.0165,
+     "p50": 0.7678,
+     "p90": 1.0,
+     "lo": -0.0835,
+     "hi": 1.1
+    }
+   }
+  },
+  "fx": {
+   "role_shown": false,
+   "why_not_shown": "only 43 of 102 others turned away",
+   "own_turned_away": "0 of 7",
+   "others_turned_away": "43 of 102",
+   "chance_99": 0.4793,
+   "instruments": {
+    "bell tree": 1,
+    "dan tranh": 1,
+    "gong": 1,
+    "ratchet": 1,
+    "siren": 1,
+    "train whistle": 1,
+    "trombone": 1
+   },
+   "computed": [
+    "downward sweep",
+    "upward sweep",
+    "impact",
+    "noise",
+    "dive",
+    "zap"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 41,
+     "instruments": 6,
+     "p10": 0.2553,
+     "p50": 0.6252,
+     "p90": 1.0,
+     "lo": 0.0,
+     "hi": 1.1
+    },
+    "warmth": {
+     "n": 41,
+     "instruments": 6,
+     "p10": 0.0,
+     "p50": 0.0365,
+     "p90": 0.3965,
+     "lo": -0.1,
+     "hi": 1.0
+    },
+    "richness": {
+     "n": 41,
+     "instruments": 6,
+     "p10": 0.3731,
+     "p50": 0.6082,
+     "p90": 0.918,
+     "lo": 0.2212,
+     "hi": 1.018
+    },
+    "attack": {
+     "n": 50,
+     "instruments": 5,
+     "p10": 0.1016,
+     "p50": 0.4872,
+     "p90": 0.9873,
+     "lo": 0.0,
+     "hi": 1.0873
+    },
+    "movement_hold": {
+     "n": 40,
+     "instruments": 6,
+     "p10": 0.1809,
+     "p50": 0.5433,
+     "p90": 1.0,
+     "lo": 0.0274,
+     "hi": 1.1,
+     "without": 31
+    },
+    "mod_rate": {
+     "n": 37,
+     "instruments": 7,
+     "p10": 0.381,
+     "p50": 0.5342,
+     "p90": 0.8314,
+     "lo": 0.281,
+     "hi": 0.9314
+    },
+    "decay": {
+     "n": 41,
+     "instruments": 6,
+     "p10": 0.0,
+     "p50": 0.3092,
+     "p90": 0.7325,
+     "lo": -0.1,
+     "hi": 0.8325
+    }
+   }
+  },
+  "texture": {
+   "role_shown": true,
+   "own_turned_away": "1 of 7",
+   "others_turned_away": "84 of 102",
+   "chance_99": 0.4688,
+   "instruments": {
+    "dan tranh": 1,
+    "gong": 1,
+    "ocean drum": 1,
+    "suspended cymbal": 2,
+    "timpani": 1,
+    "violin section": 1,
+    "wine glasses": 1
+   },
+   "computed": [
+    "drone",
+    "fire",
+    "grains",
+    "rain",
+    "pink noise",
+    "wind"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 41,
+     "instruments": 7,
+     "p10": 0.1041,
+     "p50": 0.5515,
+     "p90": 0.7914,
+     "lo": 0.0041,
+     "hi": 0.8914
+    },
+    "warmth": {
+     "n": 41,
+     "instruments": 7,
+     "p10": 0.0,
+     "p50": 0.1356,
+     "p90": 0.7699,
+     "lo": -0.1,
+     "hi": 1.0
+    },
+    "richness": {
+     "n": 41,
+     "instruments": 7,
+     "p10": 0.369,
+     "p50": 0.5831,
+     "p90": 0.7988,
+     "lo": 0.269,
+     "hi": 0.8988
+    },
+    "attack": {
+     "n": 38,
+     "instruments": 6,
+     "p10": 0.0008,
+     "p50": 0.1189,
+     "p90": 0.6786,
+     "lo": -0.0992,
+     "hi": 0.7786
+    },
+    "movement_hold": {
+     "n": 73,
+     "instruments": 8,
+     "p10": 0.2725,
+     "p50": 0.507,
+     "p90": 0.9551,
+     "lo": 0.1725,
+     "hi": 1.0551,
+     "without": 0
+    },
+    "mod_rate": {
+     "n": 18,
+     "instruments": 6,
+     "p10": 0.3277,
+     "p50": 0.4775,
+     "p90": 0.9302,
+     "lo": 0.2277,
+     "hi": 1.0302
+    },
+    "decay": {
+     "n": 41,
+     "instruments": 7,
+     "p10": 0.0,
+     "p50": 0.0,
+     "p90": 0.2339,
+     "lo": -0.1,
+     "hi": 0.3697
+    }
+   }
+  },
+  "ambient": {
+   "role_shown": true,
+   "own_turned_away": "1 of 7",
+   "others_turned_away": "84 of 102",
+   "chance_99": 0.4688,
+   "instruments": {
+    "dan tranh": 1,
+    "gong": 1,
+    "ocean drum": 1,
+    "suspended cymbal": 2,
+    "timpani": 1,
+    "violin section": 1,
+    "wine glasses": 1
+   },
+   "computed": [
+    "drone",
+    "fire",
+    "grains",
+    "rain",
+    "pink noise",
+    "wind"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 41,
+     "instruments": 7,
+     "p10": 0.1041,
+     "p50": 0.5515,
+     "p90": 0.7914,
+     "lo": 0.0041,
+     "hi": 0.8914
+    },
+    "warmth": {
+     "n": 41,
+     "instruments": 7,
+     "p10": 0.0,
+     "p50": 0.1356,
+     "p90": 0.7699,
+     "lo": -0.1,
+     "hi": 1.0
+    },
+    "richness": {
+     "n": 41,
+     "instruments": 7,
+     "p10": 0.369,
+     "p50": 0.5831,
+     "p90": 0.7988,
+     "lo": 0.269,
+     "hi": 0.8988
+    },
+    "attack": {
+     "n": 38,
+     "instruments": 6,
+     "p10": 0.0008,
+     "p50": 0.1189,
+     "p90": 0.6786,
+     "lo": -0.0992,
+     "hi": 0.7786
+    },
+    "movement_hold": {
+     "n": 73,
+     "instruments": 8,
+     "p10": 0.2725,
+     "p50": 0.507,
+     "p90": 0.9551,
+     "lo": 0.1725,
+     "hi": 1.0551,
+     "without": 0
+    },
+    "mod_rate": {
+     "n": 18,
+     "instruments": 6,
+     "p10": 0.3277,
+     "p50": 0.4775,
+     "p90": 0.9302,
+     "lo": 0.2277,
+     "hi": 1.0302
+    },
+    "decay": {
+     "n": 41,
+     "instruments": 7,
+     "p10": 0.0,
+     "p50": 0.0,
+     "p90": 0.2339,
+     "lo": -0.1,
+     "hi": 0.3697
+    }
+   }
+  },
+  "vocal": {
+   "role_shown": false,
+   "why_not_shown": "only computed models, no recording",
+   "own_turned_away": "0 of 5",
+   "others_turned_away": "109 of 110",
+   "chance_99": 0.8636,
+   "instruments": {},
+   "computed": [
+    "a",
+    "e",
+    "i",
+    "o",
+    "u"
+   ],
+   "axes": {
+    "brightness": {
+     "n": 15,
+     "instruments": 5,
+     "p10": 0.1623,
+     "p50": 0.3328,
+     "p90": 0.4119,
+     "lo": 0.0622,
+     "hi": 0.5119
+    },
+    "warmth": {
+     "n": 15,
+     "instruments": 5,
+     "p10": 0.2834,
+     "p50": 0.3909,
+     "p90": 0.5203,
+     "lo": 0.1834,
+     "hi": 0.6203
+    },
+    "richness": {
+     "n": 15,
+     "instruments": 5,
+     "p10": 0.2905,
+     "p50": 0.3664,
+     "p90": 0.4938,
+     "lo": 0.1905,
+     "hi": 0.5938
+    },
+    "attack": {
+     "n": 15,
+     "instruments": 5,
+     "p10": 0.5595,
+     "p50": 0.6091,
+     "p90": 0.6091,
+     "lo": 0.4595,
+     "hi": 0.7091
+    },
+    "movement_hold": {
+     "n": 15,
+     "instruments": 5,
+     "p10": 0.0103,
+     "p50": 0.0412,
+     "p90": 0.121,
+     "lo": -0.0897,
+     "hi": 0.221,
+     "without": 0
+    },
+    "decay": {
+     "n": 15,
+     "instruments": 5,
+     "p10": 0.0,
+     "p50": 0.0,
+     "p90": 0.0,
+     "lo": -0.1,
+     "hi": 0.1
+    }
+   },
+   "without_range": {
+    "mod_rate": "0 recordings of 0 instruments"
+   }
+  }
+ }
+}

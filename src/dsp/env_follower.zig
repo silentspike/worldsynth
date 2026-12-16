@@ -220,12 +220,17 @@ test "process_block writes expected number of samples" {
     }
 }
 
+test "a steady sine reads within 5 % of what it should" {
+    const off = sine_accuracy_error_percent();
+    std.debug.print("\n[env follower] steady sine: {d:.3} % off\n", .{off});
+    try std.testing.expect(off < 5.0);
+}
+
 test "AC-B1: envelope follower benchmark thresholds" {
     const ns_default = try bench_single(10.0, 100.0, 20_000);
     const ns_fast = try bench_single(1.0, 10.0, 20_000);
     const ns_slow = try bench_single(100.0, 1000.0, 20_000);
     const ns_8 = try bench_eight_followers(10.0, 100.0, 5_000);
-    const accuracy_err = sine_accuracy_error_percent();
 
     const strict = builtin.mode == .ReleaseFast or builtin.mode == .ReleaseSmall;
     // max(remote 752, local 2338) × 2x headroom ≈ 5000ns
@@ -240,13 +245,11 @@ test "AC-B1: envelope follower benchmark thresholds" {
         \\    1ms/10ms:     {} ns/block (threshold < {})
         \\    100ms/1000ms: {} ns/block (threshold < {})
         \\    8 followers:  {} ns/block (threshold < {})
-        \\    Sine accuracy: {d:.3}% error (threshold < 5.0%)
         \\
-    , .{ ns_default, t_block, ns_fast, t_block, ns_slow, t_block, ns_8, t_8, accuracy_err });
+    , .{ ns_default, t_block, ns_fast, t_block, ns_slow, t_block, ns_8, t_8 });
 
     try std.testing.expect(ns_default < t_block);
     try std.testing.expect(ns_fast < t_block);
     try std.testing.expect(ns_slow < t_block);
     try std.testing.expect(ns_8 < t_8);
-    try std.testing.expect(accuracy_err < 5.0);
 }
