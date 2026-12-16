@@ -30,7 +30,7 @@
   disabled={!inPlugin}
   {title}
   onclick={() => paramStore.send(P.output_stage, on ? 0 : 1)}
->LIMIT</button>
+>LIMITER</button>
 
 <style>
   .limit {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LIMIT in the standalone: the output stage is always in, so the button is lit and takes no press (parameter 271).
+"""LIMITER in the standalone: the output stage is always in, so the button is lit and takes no press (parameter 271).
 
 End-to-end: needs the standalone engine and one UI window with the test harness
 (WORLDSYNTH_WS_HOST). In a plugin the button switches the stage:

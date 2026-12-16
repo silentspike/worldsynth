@@ -493,9 +493,9 @@ def main():
                 time.sleep(0.5)
                 engine.close()
                 held = engine_param_values([31, 271])
-                check("INIT puts the cutoff back and leaves LIMIT on", held.get(271) == 1.0 and held.get(31) != 700, f"{held}")
+                check("INIT puts the cutoff back and leaves the limiter on", held.get(271) == 1.0 and held.get(31) != 700, f"{held}")
             button = client.control_state(["btn-output-limit"])["btn-output-limit"] or {}
-            check(f"LIMIT switches the plugin's output stage {'on' if wanted else 'off'}",
+            check(f"LIMITER switches the plugin's output stage {'on' if wanted else 'off'}",
                   engine_param_values([271]).get(271) == wanted and button.get("on") == (wanted == 1.0), f"{button}")
         client.screenshot("plugin-limit")
         host_value[0] = (271, 1.0)
@@ -517,7 +517,7 @@ def main():
         check("the host loads a preset of its browser", preset_load.from_location(plugin, 0, str(file).encode(), None))
     if client:
         check("the window shows its value, its name and the mark", *preset_shown(client, 432.0, name, True))
-        check("and LIMIT, which the host switched on, is on still", engine_param_values([271]).get(271) == 1.0, f"{engine_param_values([271])}")
+        check("and the limiter, which the host switched on, is on still", engine_param_values([271]).get(271) == 1.0, f"{engine_param_values([271])}")
         client.close()
     check("the host's log names the recording that is missing", [severity for severity, text in logged if recording in text] == [2], f"{logged}")
 
