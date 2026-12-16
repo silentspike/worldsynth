@@ -1,10 +1,3 @@
-<script module lang="ts">
-  // Amount each effect had when it was last switched off. Kept outside the
-  // component: the FX tab is rebuilt whenever the engine sends its whole
-  // state, and the amount should survive that.
-  const lastMix: Record<string, number> = {};
-</script>
-
 <script lang="ts">
   import { P } from '$lib/params/engine';
   import FxOrder from '$lib/components/FxOrder.svelte';
@@ -12,15 +5,10 @@
   import { paramStore } from '$lib/stores/params.svelte';
   import { vocoderInputStore } from '$lib/stores/vocoder-input.svelte';
   import { follow } from '$lib/stores/follow.svelte';
+  import { effectOn, FX_MIX_PARAM, switchEffect } from '$lib/stores/fxSwitch';
   import EqEditor from './EqEditor.svelte';
 
   // The gains of the eight bands stand one after the other in the engine.
-
-  interface FxSlot {
-    id: string;
-    type: string;
-    bypassed: boolean;
-  }
 
   interface FxParam {
     label: string;
@@ -155,16 +143,8 @@
   /** The controls that only Classic has: shown in Clear as well, marked as not in use. */
   const VOCODER_CLASSIC_ONLY = new Set<number>([P.fx_vocoder_bands, P.fx_vocoder_response]);
 
-  let slots = $state<FxSlot[]>([
-    { id: 'rev', type: 'Reverb', bypassed: true },
-    { id: 'del', type: 'Delay', bypassed: true },
-    { id: 'cho', type: 'Chorus', bypassed: true },
-    { id: 'dis', type: 'Distortion', bypassed: true },
-    { id: 'ste', type: 'Stereo', bypassed: true },
-    { id: 'pha', type: 'Phaser', bypassed: true },
-    { id: 'voc', type: 'Vocoder', bypassed: true },
-    { id: 'fmt', type: 'Formant', bypassed: true },
-  ]);
+  // The cards from left to right; the order of the chain is another thing (FxOrder).
+  const CARDS = ['Reverb', 'Delay', 'Chorus', 'Distortion', 'Stereo', 'Phaser', 'Vocoder', 'Formant'];
 
   // Selects, pills and time fields start from what the engine holds and
   // follow it (follow.svelte.ts). The tab is rebuilt on a whole state only:
@@ -224,38 +204,6 @@
 
   function knobValue(param: FxParam): number {
     return param.defaultValue ?? 0;
-  }
-
-  // Effects the engine runs, with the parameter that carries their amount.
-  // Such an effect is on while that amount is away from zero (the stereo
-  // width goes both ways): the switch of its card shows that state and sets
-  // it. The other cards are not in the engine yet; their switch only marks
-  // the card.
-  const FX_MIX_PARAM: Record<string, number> = { Reverb: 61, Delay: 65, Chorus: 68, Distortion: 72, Stereo: 74, Phaser: 153, Formant: 81, Vocoder: P.fx_vocoder_mix };
-  // Amount an effect comes back with when it was never on before.
-  const FX_MIX_DEFAULT: Record<string, number> = { Reverb: 0.3, Delay: 0.25, Chorus: 0.5, Distortion: 0.5, Stereo: 0.5, Phaser: 1, Formant: 0.7, Vocoder: 1 };
-  const FX_ON_ABOVE = 0.001;
-
-  function isBypassed(slot: FxSlot): boolean {
-    const mixId = FX_MIX_PARAM[slot.type];
-    if (mixId === undefined) return slot.bypassed;
-    return Math.abs(paramStore.stored(mixId, 0)) <= FX_ON_ABOVE;
-  }
-
-  function toggleBypass(idx: number): void {
-    const slot = slots[idx];
-    const mixId = FX_MIX_PARAM[slot.type];
-    if (mixId === undefined) {
-      slots[idx] = { ...slot, bypassed: !slot.bypassed };
-      return;
-    }
-    const mix = paramStore.stored(mixId, 0);
-    if (Math.abs(mix) > FX_ON_ABOVE) {
-      lastMix[slot.type] = mix;
-      paramStore.send(mixId, 0);
-    } else {
-      paramStore.send(mixId, lastMix[slot.type] ?? FX_MIX_DEFAULT[slot.type]);
-    }
   }
 
   function setReverbType(value: number): void {
@@ -351,27 +299,27 @@
         <FxOrder />
       </div>
       <div class="fx-chain">
-        {#each slots as slot, i}
+        {#each CARDS as type}
           <div
-            class="fx-card {cardKind(slot.type)}"
-            class:bypassed={isBypassed(slot)}
+            class="fx-card {cardKind(type)}"
+            class:bypassed={!effectOn(type)}
           >
             <div class="fx-header">
-              <span class="fx-name">{slot.type}</span>
+              <span class="fx-name">{type}</span>
               <button
                 class="bypass-btn"
-                class:active={!isBypassed(slot)}
-                aria-label="{slot.type} Bypass"
-                aria-pressed={!isBypassed(slot)}
-                data-testid="btn-fx-{slot.type.toLowerCase()}-bypass"
-                data-param-id={FX_MIX_PARAM[slot.type]} data-value="on" data-off={0}
-                onclick={() => toggleBypass(i)}
+                class:active={effectOn(type)}
+                aria-label="{type} Bypass"
+                aria-pressed={effectOn(type)}
+                data-testid="btn-fx-{type.toLowerCase()}-bypass"
+                data-param-id={FX_MIX_PARAM[type]} data-value="on" data-off={0}
+                onclick={() => switchEffect(type)}
               >
-                {isBypassed(slot) ? 'OFF' : 'ON'}
+                {effectOn(type) ? 'ON' : 'OFF'}
               </button>
             </div>
 
-            {#if slot.type === 'Reverb'}
+            {#if type === 'Reverb'}
               <div class="fx-inline-panel fx-inline-panel--reverb">
                 <div class="fx-knob-grid fx-knob-grid--reverb">
                   {#each REVERB_KNOBS as param}
@@ -404,7 +352,7 @@
                   </select>
                 </div>
               </div>
-            {:else if slot.type === 'Delay'}
+            {:else if type === 'Delay'}
               <div class="delay-toolbar">
                 <div class="delay-control-bank">
                   <span class="fx-control-label">MODE</span>
@@ -549,7 +497,7 @@
                   {/if}
                 {/each}
               </div>
-            {:else if slot.type === 'Vocoder'}
+            {:else if type === 'Vocoder'}
               <div class="vocoder-toolbar">
                 <span class="fx-control-label">MODE</span>
                 <select
@@ -632,7 +580,7 @@
                   </div>
                 {/each}
               </div>
-            {:else if slot.type === 'Distortion'}
+            {:else if type === 'Distortion'}
               <div class="fx-inline-panel fx-inline-panel--distortion">
                 <div class="fx-knob-grid fx-knob-grid--distortion">
                   {#each FX_KNOBS.Distortion as param}
@@ -665,9 +613,9 @@
                   </select>
                 </div>
               </div>
-            {:else if FX_KNOBS[slot.type]}
-              <div class="fx-knob-grid fx-knob-grid--compact" class:fx-knob-grid--five={FX_KNOBS[slot.type].length === 5}>
-                {#each FX_KNOBS[slot.type] as param}
+            {:else if FX_KNOBS[type]}
+              <div class="fx-knob-grid fx-knob-grid--compact" class:fx-knob-grid--five={FX_KNOBS[type].length === 5}>
+                {#each FX_KNOBS[type] as param}
                   <Knob
                     label={param.label}
                     displayLabel={param.displayLabel}
