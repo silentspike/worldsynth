@@ -22,6 +22,7 @@ import numpy as np
 
 from ..core.capture import record_raw, load_capture
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 from . import wt_morph
 
 _RECORDING_MAP: dict[str, list[str]] = {}
@@ -127,7 +128,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int, block_hz: float) -> dict:
         moved = cents(rest, bent)
         off = abs(moved - expected) if moved == moved else 1e9
         score = score_cents(off)
-        return {**result, "objective_score": score, "passed": score >= 8, "bend_cents": moved,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "bend_cents": moved,
                 "detail": f"the wheel bends by {moved:.2f} cents ({expected:.0f} asked), from {rest:.2f} Hz"}
     if name == "Bend-Glide":
         # The wheel jumps to its top at MOVE_AT_S: 200 cents. Every period against the one before it.
@@ -141,7 +142,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int, block_hz: float) -> dict:
         # to 200 cents: the larger is 100 at least. Gliding in 5 ms, a period
         # of 1.9 ms sees at most 200 * (1 - exp(-1.9 / 5)) = 63 cents.
         score = 0 if arrived < 190.0 else 10 if largest <= 70.0 else 9 if largest <= 80.0 else 8 if largest <= 90.0 else 4
-        return {**result, "objective_score": score, "passed": score >= 8, "largest_step_cents": largest,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "largest_step_cents": largest,
                 "detail": f"a jump of the wheel by 200 cents arrives at {arrived:.1f} cents; no period differs from the one before by more than {largest:.1f} cents"}
     if name == "Vibrato-Clean":
         tone = note_hz(HIGH_NOTE)
@@ -153,7 +154,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int, block_hz: float) -> dict:
         still = float(spectrum[np.abs(hz - tone) <= 10.0].sum() / max(spectrum[np.abs(hz - tone) <= 150.0].sum(), 1e-30))
         # That the pitch moves: less than half of the tone stays within 10 Hz of the note.
         score = 0 if still >= 0.5 else 10 if beside <= -80.0 else 9 if beside <= -75.0 else 8 if beside <= -70.0 else 5 if beside <= -60.0 else 0
-        return {**result, "objective_score": score, "passed": score >= 8, "sidebands_db": beside,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "sidebands_db": beside,
                 "detail": f"vibrato of 6 Hz on {tone:.0f} Hz ({still:.2f} of the tone stays within 10 Hz): {beside:.1f} dB at the block rate ({block_hz:.1f} Hz) beside it"}
     if name == "ModWheel-Level":
         before, after = rms(signal, sr, *at_rest), rms(signal, sr, *settled)
@@ -161,7 +162,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int, block_hz: float) -> dict:
         # With an amount of -0.8 the matrix takes the level of the voice from 1 to 0.2 with the wheel at its top.
         off = abs(ratio - 0.2)
         score = 10 if off <= 0.01 else 9 if off <= 0.02 else 8 if off <= 0.04 else 5 if off <= 0.1 else 0
-        return {**result, "objective_score": score, "passed": score >= 8, "level_ratio": ratio,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "level_ratio": ratio,
                 "detail": f"the wheel at its top takes the level to {ratio:.3f} of what it was (0.200 asked)"}
     if name == "Frame-By-Matrix":
         keys = wt_morph.key_frames()
@@ -175,7 +176,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int, block_hz: float) -> dict:
         off_saw = float(np.abs(sizes / level - saw / np.sqrt(np.sum(saw ** 2))).max())
         off_sine = float(np.abs(sizes / level - sine / np.sqrt(np.sum(sine ** 2))).max())
         score = wt_morph.spectrum_score(off_saw)
-        return {**result, "objective_score": score, "passed": score >= 8, "spectrum_off": off_saw,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "spectrum_off": off_saw,
                 "detail": f"a macro at a third, routed to the frame position: the partials are {100 * off_saw:.1f} % of the level off the saw (and {100 * off_sine:.0f} % off the sine it started from)"}
     if name == "Sustain-Holds":
         return judge_sustain(result, signal, sr, "the pedal is lifted")
@@ -199,7 +200,7 @@ def judge_sustain(result: dict, signal: np.ndarray, sr: int, lifted_by: str) -> 
     else:
         score = 10 if off <= 0.02 and gone <= 0.003 else 9 if off <= 0.05 and gone <= 0.01 else 8 if off <= 0.1 and gone <= 0.03 else 5
         why = f"held at {held:.3f} of its level with the key up; {20 * np.log10(max(gone, 1e-9)):.1f} dB after {lifted_by}"
-    return {**result, "objective_score": score, "passed": score >= 8, "held_ratio": held, "after_ratio": gone, "detail": why}
+    return {**result, "objective_score": score, "passed": score >= TARGET, "held_ratio": held, "after_ratio": gone, "detail": why}
 
 
 def judge(load, block_hz: float) -> list[dict]:

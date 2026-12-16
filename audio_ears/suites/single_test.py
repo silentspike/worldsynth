@@ -22,6 +22,7 @@ from ..core.capture import (
 )
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
+from ..core.reading import TARGET
 from .analyzers import CutModAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
 from .test_registry import RECORDINGS
 from ..analyzers.objective import rms_db, detect_clicks, find_spectral_peaks, measure_slope, pitch_track, audio_health_check
@@ -442,7 +443,7 @@ def _steady(sig, sr, skip=0.3):
 
 
 def _judged(name: str, gate: str, score: int, detail: str) -> dict:
-    return {"name": name, "objective_score": score, "passed": score >= 8, "gate": gate, "detail": detail}
+    return {"name": name, "objective_score": score, "passed": score >= TARGET, "gate": gate, "detail": detail}
 
 
 def _analyze_zipper(recordings):
