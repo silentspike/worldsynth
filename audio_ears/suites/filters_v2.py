@@ -2762,6 +2762,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict, use_ui: bool 
 
     # ── Phase 2b: UR22 analysis (same analyzers on UR22 signal) ──
     try:
+        from ..core.path_scoring import fail_silent_copies
         from ..core.ur22 import get_ur22_start_time
         if get_ur22_start_time() is not None:
             # The atomic analyzers first (a test the second pass does not
@@ -2769,6 +2770,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict, use_ui: bool 
             _add_ur22_scores(results, calibration)
             same = _add_ur22_same_analysis(results, captures, calibration, test_filter=test_filter)
             print(f"  UR22 scoring: {same} tests by the same analysis as internal")
+            fail_silent_copies(results, get_result_recording_map(), calibration)
     except Exception as e:
         import traceback
         print(f"  UR22 scoring: {e}")
