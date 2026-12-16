@@ -236,13 +236,6 @@ def adsr_score(off: float) -> int:
     return 10 if off <= 0.03 else 9 if off <= 0.05 else 8 if off <= 0.08 else 5 if off <= 0.2 else 0
 
 
-def largest_jump(signal: np.ndarray) -> float:
-    """The largest step from one sample to the next, as a share of the highest sample."""
-    signal = np.asarray(signal, dtype=np.float64)
-    top = float(np.abs(signal).max())
-    return float(np.abs(np.diff(signal)).max() / top) if top > 0.0 else 0.0
-
-
 def retrigger_shape(sig: np.ndarray, sr: int) -> dict:
     """Peak and sustain of one recorded note, in dB (5 ms RMS windows)."""
     win = max(1, int(0.005 * sr))
@@ -468,27 +461,77 @@ COPY_OF_A_JUMP = 0.79
 SINE_ALONE = 0.034
 
 
-def largest_jump_between(signal: np.ndarray, fine: int = 8) -> float:
-    """`largest_jump` over every stretch one sample long, wherever it begins."""
+RAPID_HZ = 261.6256  # key 60
+RAPID_FADE_S = 0.001
+FADE_CURVE = 5.0  # the curve the release controls stand at (CURVE_C, src/dsp/mod_envelope.zig)
+
+
+def fade_out(seconds: np.ndarray) -> np.ndarray:
+    """The level that many seconds after the key was let go, 1 before it."""
+    x = np.clip(np.asarray(seconds) / RAPID_FADE_S, 0.0, 1.0)
+    return (np.exp(-FADE_CURVE * x) - np.exp(-FADE_CURVE)) / (1.0 - np.exp(-FADE_CURVE))
+
+
+def jump_beside_the_fade(signal: np.ndarray, sr: int, fine: int = 1) -> float:
+    """The largest step from one sample to the next, as a share of the highest sample, with the step a set fade
+    makes by itself taken out where the keys are let go. `fine`: over every stretch a sample long, wherever it begins.
+
+    The fade is steepest as it sets off: 10 % of the level in its first sample. Let go at a crest of the sine that
+    is a step of 10.5 % of the peak, at a zero crossing of 3.4 %, and where in its wave a key is let go is chance.
+    So the sine that was held is drawn on through the fade, and what counts there is the step of what lies beside it.
+    """
     from scipy.signal import resample_poly
-    dense = resample_poly(np.asarray(signal, dtype=np.float64), fine, 1)
-    top = float(np.abs(dense).max())
-    return float(np.abs(dense[fine:] - dense[:-fine]).max() / top) if top > 0.0 else 0.0
+    signal = np.asarray(signal, dtype=np.float64)
+    dense = resample_poly(signal, fine, 1) if fine > 1 else signal
+    top = float(np.abs(dense).max()) if len(dense) else 0.0
+    if top <= 0.0:
+        return 0.0
+    rate = sr * fine
+    steps = np.abs(dense[fine:] - dense[:-fine]) / top
+    period = int(sr / RAPID_HZ)
+    level = np.sqrt(2.0 * np.convolve(signal ** 2, np.ones(period) / period, "same"))
+    sounds = level > 0.1 * level.max()
+    for end in np.flatnonzero(sounds[:-1] & ~sounds[1:]):
+        def drawn(at: int):
+            """The held sine through a fade from `at` on: how far off it is, where it lies, and itself."""
+            lie = np.arange(at - int(0.008 * rate), at + int(0.0015 * rate))
+            if lie[0] < 0 or lie[-1] >= len(dense):
+                return None
+            since = (lie - at) / rate
+            turn = 2.0 * np.pi * RAPID_HZ * since
+            waves = np.stack([np.sin(turn), np.cos(turn)], axis=1) * fade_out(since)[:, None]
+            weights = np.linalg.lstsq(waves[::fine], dense[lie][::fine], rcond=None)[0]
+            line = waves @ weights
+            return float(np.sum((dense[lie] - line)[::fine] ** 2)), at, lie, line
+
+        # The level is read over a period: the key was let go up to 3.5 ms before it is down, or just after.
+        found = [f for k in range(int((end - 0.0035 * sr) * fine), int((end + 0.0015 * sr) * fine), fine) if (f := drawn(k))]
+        if found and fine > 1:
+            near = min(found, key=lambda f: f[0])[1]
+            found = [f for k in range(near - fine, near + fine + 1) if (f := drawn(k))]
+        if not found:
+            continue
+        _, at, lie, line = min(found, key=lambda f: f[0])
+        beside = (dense[lie] - line) / top
+        beside = np.abs(beside[fine:] - beside[:-fine])
+        here = slice(at - int(0.0004 * rate), at + int(0.0012 * rate))
+        mine = slice(here.start - lie[0], here.stop - lie[0])
+        steps[here] = np.minimum(steps[here], SINE_ALONE + beside[mine])
+    return float(steps.max())
 
 
 def judge_rapid(takes, copy: bool = False) -> dict:
     """4-RapidRetrig: ten short notes begin and end without a jump."""
-    sig, _ = takes[0]
-    jump = largest_jump_between(sig) if copy else largest_jump(sig)
+    sig, sr = takes[0]
+    jump = jump_beside_the_fade(sig, sr, fine=8 if copy else 1)
     sounded = float(np.abs(sig).max()) > 1e-3
     # A sine of 262 Hz moves by 3.4 % of its peak from one sample to the
-    # next, a fade of one millisecond adds 2.1 %. A note cut off or begun
-    # in mid-wave jumps by up to all of it.
+    # next. A note cut off or begun in mid-wave jumps by up to all of it.
     ten, nine, eight = (SINE_ALONE + (limit - SINE_ALONE) * COPY_OF_A_JUMP if copy else limit for limit in (0.08, 0.12, 0.2))
     score = 0 if not sounded else 10 if jump <= ten else 9 if jump <= nine else 8 if jump <= eight else 4
-    return {"name": "4-RapidRetrig", "objective_score": score, "passed": score >= 8,
+    return {"name": "4-RapidRetrig", "objective_score": score, "passed": score >= 9,
             "detail": f"ten notes of 30 ms with 1 ms attack and release: largest step between two samples "
-                      f"{100 * jump:.1f} % of the peak (a sine of this pitch alone: 3.4 %; 9 up to {100 * nine:.1f} %)"}
+                      f"beside the set fade {100 * jump:.1f} % of the peak (a sine of this pitch alone: 3.4 %; 9 up to {100 * nine:.1f} %)"}
 
 
 SMOOTH = ("3-Smoothness", "LFO at 6 Hz on the cutoff under a 1047 Hz sine")

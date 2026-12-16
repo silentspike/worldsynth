@@ -33,16 +33,25 @@ def _wobbled(seconds=2.0, step_db=0.0):
     return x
 
 
-def _rapid(jump=0.0):
-    """Ten notes of 30 ms at 262 Hz with fades of 1 ms; the fifth jumps at a crest."""
+def _largest_step(x):
+    return np.abs(np.diff(x)).max() / np.abs(x).max()
+
+
+def _rapid(jump=0.0, late=0.0, fades=True, quicker=1.0, struck=0.0):
+    """Ten notes of 30 ms at 262 Hz with fades of 1 ms, each let go at another place of its wave; the fifth jumps
+    at a crest. `late`: a jump that long after the key of the first, let go at a crest; `fades` False: cut off;
+    `quicker`: the fade so many times as fast as it is set; `struck`: the second begins with a click that high."""
     out = np.zeros(int(1.0 * SR))
-    note = np.sin(2 * np.pi * 261.6 * np.arange(int(0.03 * SR)) / SR)
-    fade = int(0.001 * SR)
-    note[:fade] *= np.linspace(0, 1, fade)
-    note[-fade:] *= np.linspace(1, 0, fade)
     for k in range(10):
+        t = np.arange(int(0.036 * SR)) / SR
+        held = round((0.03 + (k - 2.0) / 10.0 / lfo_env.RAPID_HZ) * SR) / SR  # a key is let go on a sample
+        level = np.minimum(t / 0.001, 1.0) * (lfo_env.fade_out(quicker * (t - held)) if fades else t <= held)
         at = int((0.1 + 0.06 * k) * SR)
-        out[at:at + len(note)] = 0.2 * note
+        out[at:at + len(t)] = 0.2 * level * np.cos(2 * np.pi * lfo_env.RAPID_HZ * (t - held) + 2 * np.pi * k / 10.0)
+        if struck and k == 1:
+            out[at:at + 40] += struck * 0.2 * np.linspace(1, 0, 40)
+        if late and k == 0:
+            out[at + int(held * SR) + 4:][:40] -= late * 0.2 * np.linspace(1, 0, 40)
     at = int(0.35 * SR) + 400 + int(np.argmax(out[int(0.35 * SR) + 400:int(0.35 * SR) + 600]))
     out[at:at + 300] -= jump * 0.2 * np.linspace(1, 0, 300)
     return out
@@ -103,9 +112,30 @@ def test_a_jump_in_mid_wave_reads_in_the_copy_as_in_the_capture(jump, score, shi
     assert lfo_env.judge_rapid([(_copy(x, shift), SR)], copy=True)["objective_score"] == score
 
 
+def test_where_in_its_wave_a_key_is_let_go_does_not_count_but_a_jump_there_does():
+    x = _rapid()
+    # The set fade by itself: at a crest, where the first note is let go, 10 % of the peak in its first sample.
+    assert 0.095 < _largest_step(x) < 0.107
+    for signal, copy in ((x, False), (_copy(x, 0.3), True)):
+        assert lfo_env.jump_beside_the_fade(signal, SR, 8 if copy else 1) < 0.07
+        assert lfo_env.judge_rapid([(signal, SR)], copy=copy)["objective_score"] == 10
+    # A jump that the fade's own step covered: half a per cent of the peak more than without it, now 3 %.
+    covered, held = _rapid(late=0.03), slice(int(0.11 * SR), int(0.15 * SR))
+    assert _largest_step(covered) - _largest_step(x) < 0.006
+    assert lfo_env.jump_beside_the_fade(covered[held], SR) - lfo_env.jump_beside_the_fade(x[held], SR) > 0.025
+
+
+@pytest.mark.parametrize("fault", [{"late": 0.2}, {"fades": False}, {"quicker": 2.0}, {"struck": 0.2}], ids=lambda f: next(iter(f)))
+def test_a_fault_where_a_key_is_let_go_or_struck_fails(fault):
+    broken = _rapid(**fault)
+    for signal, copy in ((broken, False), (_copy(broken, 0.3), True)):
+        judged = lfo_env.judge_rapid([(signal, SR)], copy=copy)
+        assert judged["objective_score"] < 9 and not judged["passed"], judged["detail"]
+
+
 def test_a_jump_reads_the_same_wherever_the_copys_samples_fall():
     x = _rapid(0.4)
-    read = [lfo_env.largest_jump_between(_copy(x, shift)) for shift in np.arange(0.0, 1.0, 0.125)]
+    read = [lfo_env.jump_beside_the_fade(_copy(x, shift), SR, 8) for shift in np.arange(0.0, 1.0, 0.125)]
     assert max(read) - min(read) < 0.02 * max(read)
 
 
@@ -257,3 +287,14 @@ def test_one_silent_copy_among_several_is_enough(monkeypatch):
     takes["env_retrig_2"] = np.zeros(SR)
     lfo_env.score_ur22_semantic([result], {})
     assert result["ur22_score"] == 0.0 and "env_retrig_2 silent" in result["ur22_detail"]
+
+
+@pytest.mark.parametrize("verify, own, passes", [(10.0, 5.0, False), (5.0, 10.0, False), (10.0, 9.0, True), (10.0, None, True), (None, 5.0, False)])
+def test_gate_d_reads_the_suites_own_verdict_on_the_copy(verify, own, passes):
+    from audio_ears.core.gates import evaluate_gate_d
+    result = {"name": "t", "suite": "s", "gate": "quality", "objective_score": 10, "passed": True,
+              "ur22_verify_score": verify, "ur22_score": own, "ur22_detail": "a step of 0.3 dB"}
+    gate = evaluate_gate_d({"ur22_noise_floor_db": -90.0}, [], [result])
+    assert gate.passed is passes, gate.summary
+    if own == 5.0:
+        assert "a step of 0.3 dB" in next(t for t in gate.tests if t.get("judges") == "t")["detail"]
