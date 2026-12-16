@@ -41,13 +41,19 @@ def test_the_engines_own_take_is_not_measured(monkeypatch, name, why):
 @pytest.mark.parametrize("why", OTHERS)
 def test_the_take_through_the_window_is_not_measured(monkeypatch, tmp_path, name, why):
     # The engine's own reference is there: it is not taken in the place of the window's.
-    engine_takes(monkeypatch, {name: TONE, COMPARED[name]: TONE} | ({} if OTHERS[why] is None else {f"ui_{COMPARED[name]}": OTHERS[why]}))
-    monkeypatch.setattr(oscillators, "WAV_DIR", tmp_path)
-    np.stack([TONE, TONE], axis=1).astype(np.float32).tofile(tmp_path / f"ui_{name}.f32raw")
+    takes = {name: TONE, COMPARED[name]: TONE, f"ui_{name}": TONE} | ({} if OTHERS[why] is None else {f"ui_{COMPARED[name]}": OTHERS[why]})
+    for module in (oscillators, capture):
+        monkeypatch.setattr(module, "WAV_DIR", tmp_path)
+    for take, signal in takes.items():
+        np.stack([signal, signal], axis=1).astype(np.float32).tofile(tmp_path / f"{take}.f32raw")
     monkeypatch.setattr(oscillators, "_read_capture_sr", lambda _name: SR)
     result = result_of(name)
-    oscillators._add_ui_scores([result], {})
-    assert result["ui_score"] == 0.0 and f"is {why}" in result["ui_detail"], result
+    oscillators._add_ui_scores([result], {}, {name})
+    assert result["ui_passed"] is False and COMPARED[name] in result["ui_detail"], result
+    if why == "missing":
+        assert result["ui_score"] is None and "no recording through the window of" in result["ui_detail"], result
+    else:
+        assert result["ui_score"] == 0.0 and "is silent" in result["ui_detail"], result
 
 
 @pytest.mark.parametrize("name", ONE_EACH)
@@ -60,6 +66,13 @@ def test_the_take_over_the_loop_is_not_measured(monkeypatch, name, why):
     result = result_of(name)
     oscillators._add_ur22_scores([result], {"ur22_level_offset": 0.0, "ur22_noise_floor_db": -90.0})
     assert result["ur22_score"] == 0.0 and f"is {why}" in result["ur22_detail"], result
+
+
+def test_a_control_that_failed_on_the_take_compared_with_is_charged_to_the_tests_compared():
+    # The take without expression is no test of O24: what its controls did not set was charged to nobody.
+    judged = oscillators.get_judged_recordings()
+    assert "osc_mpe_plain" in judged["O24-MPECombo"] and "osc_mpe_plain" in judged["osc_mpe_bend"]
+    assert judged["O2-SineTHD"] == ["osc_thd_sine_440", "osc_thd_sine_1000"]
 
 
 def test_a_single_take_is_recorded_with_the_one_it_is_compared_with():
