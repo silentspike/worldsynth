@@ -442,11 +442,16 @@ jobs:
 
       # The registry turns a request away now and then. The scanner is loaded
       # before it is asked anything, so that one that is missing is not taken
-      # for one that missed the planted key. Without it the job is red.
+      # for one that missed the planted key. Without it the job is red. From
+      # the third try on it is asked without the login a runner comes with:
+      # it was that login the registry turned away (429 Too Many Requests).
       - name: Load the scanner
         run: |
+          mkdir "$RUNNER_TEMP/no-login"
+          login=()
           for try in 1 2 3 4 5; do
-            timeout 90 docker pull --quiet "$GITLEAKS" && exit 0
+            [ "$try" -lt 3 ] || login=(--config "$RUNNER_TEMP/no-login")
+            timeout 90 docker "${login[@]}" pull --quiet "$GITLEAKS" && exit 0
             echo "try $try of 5: the registry did not hand it over"
             [ "$try" = 5 ] || sleep $((try * 15))
           done
