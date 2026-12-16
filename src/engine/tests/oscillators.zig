@@ -1656,6 +1656,39 @@ fn take_phases(to: *Engine, from: *Engine) f32 {
     return worst;
 }
 
+test "unison: one that is not heard takes neither the way through the block nor a place in the sound" {
+    const ID = param.ParamID;
+    const Case = struct { silent: ID, engine: ID, wave: f64, count: ID, heard: ID };
+    // A sine is not read from a table: heard, it sends the note into the loop.
+    for ([_]Case{
+        .{ .silent = .osc2_level, .engine = .osc2_engine, .wave = 0.0, .count = .osc2_uni_count, .heard = .osc1_level },
+        .{ .silent = .osc1_level, .engine = .osc1_engine, .wave = 1.0, .count = .osc1_uni_count, .heard = .osc2_level },
+    }) |case| {
+        var out: [2][64][BLOCK_SIZE]f32 = undefined;
+        for (&out, [_]f64{ 16.0, 1.0 }) |*take, count| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            for ([_]ID{ .osc1_engine, .osc2_engine }) |id| eng.param_state.set_param(id, 1.0);
+            for ([_]ID{ .osc1_uni_count, .osc2_uni_count }) |id| eng.param_state.set_param(id, 16.0);
+            for ([_]ID{ .osc1_uni_detune, .osc2_uni_detune }) |id| eng.param_state.set_param(id, 20.0);
+            eng.param_state.set_param(case.heard, 0.6);
+            eng.param_state.set_param(case.silent, 0.0);
+            eng.param_state.set_param(case.engine, case.wave);
+            eng.param_state.set_param(case.count, count);
+            eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+            var r: [BLOCK_SIZE]f32 = undefined;
+            for (take) |*l| eng.process(l, &r, BLOCK_SIZE);
+            try std.testing.expectEqual(@as(usize, take.len), eng.test_unison_runs);
+        }
+        var loud: f32 = 0.0;
+        for (out[0], out[1]) |a, b| {
+            for (a) |v| loud = @max(loud, @abs(v));
+            try std.testing.expectEqualSlices(f32, &b, &a);
+        }
+        try std.testing.expect(loud > 0.01);
+    }
+}
+
 test "unison: voice by voice through the block is what the voice loop makes, also while warps, ring, sync and modulation come and go under a note" {
     const ID = param.ParamID;
     const Change = struct { at: usize, id: ID, value: f64 };
