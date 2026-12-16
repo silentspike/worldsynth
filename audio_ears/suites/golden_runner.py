@@ -79,8 +79,8 @@ def _play_midi_pattern(adapter, pattern: dict, record_name: str, warmup_ms: int 
         time.sleep(0.3)
 
         # Play all note events with real-time timing. What falls on one moment
-        # goes as one chord: the notes of a chord begin in the same block (#513;
-        # one by one, 20 ms apart, a chord of twelve notes spread over 240 ms
+        # goes as one chord: the notes of a chord begin in the same block (one
+        # by one, 20 ms apart, a chord of twelve notes spread over 240 ms
         # and sounded different every take).
         t0 = time.time()
         groups: list[tuple[str, float, int, list[int]]] = []
