@@ -58,6 +58,7 @@ let factoryFolders = $state<string[]>([]);
 let dirty = $state(false);
 let lastError = $state('');
 let lastNote = $state('');
+let currentNote = $state('');
 let busy = $state(false);
 /** How long an answer of the engine is waited for. */
 const ANSWER_MS = 4000;
@@ -155,7 +156,9 @@ export const presetStore = {
   /** The sound was changed since it was loaded or saved. */
   get isDirty() { return dirty; },
   get lastError() { return lastError; },
-  /** What the last command did beside its purpose (values clamped, files upgraded). */
+  /** What of the sound that plays is not as its preset has it (a sound file missing, values clamped). */
+  get currentNote() { return currentNote; },
+  /** What the last command did beside its purpose (files upgraded, a path kept). */
   get lastNote() { return lastNote; },
   /** A command was sent and is not answered yet. */
   get busy() { return busy; },
@@ -200,6 +203,7 @@ export const presetStore = {
   init(): void {
     bridge.loadPreset(0);
     current = { name: 'Init', bank: 'user', ref: '' };
+    currentNote = '';
     dirty = false;
   },
 
@@ -232,9 +236,10 @@ export const presetStore = {
     const entry = list.find((p) => p.bank === bank && p.ref === ref);
     current = { name: entry?.name ?? shownName(ref), bank, ref };
     dirty = false;
-    // Also an empty one: a load that nobody here asked for (the plugin's
-    // host, another window) left the note of the sound before.
-    lastNote = loadNote(msg.issues, msg.missing_samples);
+    currentNote = loadNote(msg.issues, msg.missing_samples);
+    // The sound may be one nobody here asked for (the plugin's host, another
+    // window): what was said of the one before is over.
+    lastNote = '';
   },
 
   receiveDone(msg: Record<string, unknown>): void {

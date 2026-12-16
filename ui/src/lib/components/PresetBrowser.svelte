@@ -233,6 +233,11 @@
     </button>
   </div>
 
+  <!-- Above everything that scrolls: the mark in the top bar leads here. -->
+  {#if presetStore.currentNote}
+    <p class="current-note" role="status" data-testid="label-preset-current-note" data-test-text>{presetStore.current.name}: {presetStore.currentNote}</p>
+  {/if}
+
   <div class="preset-body">
     <!-- Left sidebar: categories, tags, semantic -->
     <div class="sidebar">
@@ -1015,6 +1020,16 @@
 
   .save-input.invalid {
     border-color: #ff5252;
+  }
+
+  .current-note {
+    flex: none;
+    margin: 0;
+    padding: 0.4rem 1rem;
+    font-family: 'Outfit', sans-serif;
+    font-size: 0.75rem;
+    color: #ff5252;
+    border-bottom: 1px solid var(--border-subtle);
   }
 
   .preset-note {
