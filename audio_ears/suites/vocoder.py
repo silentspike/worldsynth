@@ -603,6 +603,7 @@ ONOFF_GUARD_HZ = 500.0
 # kind: a take in which nothing was switched is not taken for a quiet one.
 ONOFF_MOD_DBFS = -30.0
 ONOFF_STEP_DB = 2.0
+ONOFF_RESPONSE_MS = 100.0
 
 
 def far_from_tone_db(x: np.ndarray, sr: int, hz: float) -> float:
@@ -619,6 +620,11 @@ def far_from_tone_db(x: np.ndarray, sr: int, hz: float) -> float:
 def play_onoff(rig: Rig) -> None:
     sr = engine_rate()
     rig.set(OSC_WAVE, WAVE_SINE)
+    # At 10 ms the bands of Classic follow the sine's own swing: the held tone
+    # alone has -58 dB beside it, over what the judge takes for a tone at rest,
+    # and a click of -61 dB went under it. At 100 ms it has -78 dB. (The same
+    # switching at 10 ms is in the engine's own test.)
+    rig.set(VOC_RESPONSE, ONOFF_RESPONSE_MS)
     # The engine plays the file again from its start: long enough that this
     # falls behind the take at a window too, and of the number of periods that
     # comes closest to a whole number of samples.
@@ -645,6 +651,7 @@ def play_onoff(rig: Rig) -> None:
             rig.note_off(ONOFF_NOTE)
             feed(rig, None)
     rig.set(VOC_MODE, CLASSIC)
+    rig.set(VOC_RESPONSE, 10.0)
     rig.set(OSC_WAVE, WAVE_NOISE)
 
 
