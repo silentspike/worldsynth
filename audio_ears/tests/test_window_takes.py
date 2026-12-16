@@ -278,3 +278,21 @@ def test_the_rerun_through_the_window_records_the_window_only(monkeypatch, suite
         adapter.window_only = True
     run(adapter, {}, use_ui=True)
     assert made == passes
+
+
+@pytest.mark.parametrize("suite, score_them, name", [(filters_v2, filters_v2._add_ui_same_analysis, "17-Zipper"),
+                                                     (oscillators, oscillators._add_ui_scores, "osc_thd_sine_440")])
+@pytest.mark.parametrize("score, passed", [(8, False), (9, True)])
+def test_both_suites_ask_nine_of_the_window(takes, monkeypatch, suite, score_them, name, score, passed):
+    from audio_ears.core.path_scoring import UI_PASS_SCORE
+    assert window_takes.TARGET == UI_PASS_SCORE == 9
+    recording = "zipper" if suite is filters_v2 else name
+    write(takes, recording, CLEAN, run=1)
+    write(takes, f"ui_{recording}", CLEAN, run=2)
+    monkeypatch.setattr(suite, "_analyze_all", lambda *a, **k: [{"name": name, "objective_score": score, "passed": True, "detail": ""}])
+    results = [{"name": name, "group": "O2-SineTHD", "objective_score": 10, "passed": True}]
+    score_them(results, {}, {name})
+    assert results[0]["ui_score"] == score and results[0]["ui_passed"] is passed
+    assert len(ui_path_summary(results)["failed"]) == (0 if passed else 1)
+    if suite is oscillators:
+        assert oscillators._aggregate_to_groups(results, OSC_GROUPS)[0]["ui_passed"] is passed
