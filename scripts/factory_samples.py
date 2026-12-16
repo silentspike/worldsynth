@@ -111,7 +111,10 @@ def fetch(root: Path, lock: dict, given: Path | None) -> int:
 
 
 def read_lock(root: Path) -> dict:
-    lock = json.loads((root / "samples.lock.json").read_text())
+    path = root / "samples.lock.json"
+    if not path.is_file():
+        raise stop(f"{path} is missing: it names the archive with the recordings and the checksum of every file")
+    lock = json.loads(path.read_text())
     for name in lock["files"]:
         path = PurePosixPath(name)
         if path.is_absolute() or ".." in path.parts or path.suffix not in (".wav", ".txt"):

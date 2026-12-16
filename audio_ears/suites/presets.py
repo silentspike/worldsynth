@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -183,16 +184,48 @@ def _load_through_ui(client, ref: str) -> None:
     raise RuntimeError(f"UI: loaded {ref}, the header shows '{shown}', not '{want}'")
 
 
+def _told_of(ref: str, loads, timeout: float = 2.0) -> dict | None:
+    """What the engine tells every client of `ref` when `loads()` has loaded it (`preset_current`), or None."""
+    from ..core import ws as wsmod
+    s, said, over = wsmod.ws_connect(), [], threading.Event()
+
+    def listen() -> None:
+        while not over.is_set():
+            text = wsmod.ws_recv(s, timeout=0.1)
+            if text and '"preset_current"' in text:
+                said.append(json.loads(text))
+    listener = threading.Thread(target=listen, daemon=True)
+    listener.start()
+    try:
+        loads()
+        end = time.time() + timeout
+        while not (told := [m for m in said if m.get("name") == ref]) and time.time() < end:
+            time.sleep(0.01)
+    finally:
+        over.set()
+        listener.join()
+        s.close()
+    return told[-1] if told else None
+
+
 def load(ref: str, rig: Rig | None = None) -> None:
-    """The preset into the engine: through the preset browser on the UI path, else by WebSocket."""
+    """The preset into the engine: through the preset browser on the UI path, else by WebSocket. One whose recordings
+    are not all there is an error, not a sound to judge: it plays on without them, and only the engine says so."""
     adapter = rig.adapter if rig is not None else None
+
+    def by_command() -> None:
+        answer = _ask({"cmd": "preset_load", "bank": "factory", "id_str": ref}, ("preset_loaded",))
+        if answer.get("action") != "preset_loaded":
+            raise RuntimeError(f"preset_load {ref}: {answer.get('error') or json.dumps(answer)}")
     if adapter is not None and adapter._ui_active():
         adapter.flush_ui()
-        _load_through_ui(adapter.client, ref)
-        return
-    answer = _ask({"cmd": "preset_load", "bank": "factory", "id_str": ref}, ("preset_loaded",))
-    if answer.get("action") != "preset_loaded":
-        raise RuntimeError(f"preset_load {ref}: {answer.get('error') or json.dumps(answer)}")
+        told = _told_of(ref, lambda: _load_through_ui(adapter.client, ref))
+    else:
+        told = _told_of(ref, by_command)
+    if told is None:
+        raise RuntimeError(f"preset_load {ref}: the engine did not say what it took of it")
+    if lacks := sorted({m["name"] for m in told.get("missing_samples", [])}):
+        raise RuntimeError(f"preset_load {ref}: the bank has no recording {', '.join(lacks)}; without it this is another sound")
 
 
 def load_still(ref: str, rig: Rig) -> None:

@@ -42,7 +42,7 @@ zig build shipped -Doptimize=ReleaseFast
 zig-out/bin/worldsynth --ui-path ui/dist
 ```
 
-The second line downloads the recordings some factory presets play (CC0, @@ MB) and checks them. Without it these
+The second line downloads the recordings some factory presets play (CC0, 34 MB) and checks them. Without it these
 presets lack that part of their sound; all others are complete.
 
 The plugin is `zig-out/lib/worldsynth.clap`. `worldsynth --help` lists the options.

@@ -141,6 +141,12 @@ def test_a_list_cannot_name_a_place_outside(bank, name):
         fs.main(["check"], root)
 
 
+def test_without_the_list_it_says_what_is_missing(tmp_path):
+    for what in (["fetch"], ["check"]):
+        with pytest.raises(SystemExit, match=r"samples\.lock\.json is missing: it names the archive"):
+            fs.main(what, tmp_path)
+
+
 def test_only_https(bank):
     _, root = bank
     lock = json.loads((root / "samples.lock.json").read_text())
