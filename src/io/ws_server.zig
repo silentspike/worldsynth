@@ -281,6 +281,8 @@ pub fn effect_of(name: []const u8) ?Effect {
 
 pub const WsApp = struct {
     param_state: *ParamState,
+    /// Held while a list of the presets is made and sent (sendPresetList).
+    list_mutex: std.Thread.Mutex = .{},
     /// The parameters of every layer, A first (WP-499). Without them only
     /// layer A has parameters here.
     layer_states: ?[param_mod.LAYER_COUNT]*ParamState = null,
@@ -1409,14 +1411,20 @@ pub const WsApp = struct {
     fn handlePresetSave(self: *WsApp, cmd: WsCommand, buf: []u8) usize {
         const library = self.presets orelse return writeError(buf, "presets: none in this engine");
         const name = cmd.id_str orelse return writeError(buf, "preset_save requires 'id_str' (the name)");
-        library.saveWith(name, .{
+        const found = library.saveFound(name, .{
             .category = cmd.category,
             .tags = cmd.tags,
             .author = cmd.author,
             .description = cmd.description,
         }) catch |err| return writeError(buf, presetError(err));
         self.sendPresetList(null);
-        return writePresetOk(buf, "preset_saved", name);
+        // Its character: kept, or being measured beside the save;
+        // `preset_measured` then says how that went (hearMeasured).
+        var w = std.Io.Writer.fixed(buf);
+        w.print("{{\"ok\":true,\"action\":\"preset_saved\",\"name\":{f},\"character\":\"{s}\"", .{ std.json.fmt(name, .{}), found.outcome.name() }) catch return writeError(buf, "preset: reply too long");
+        if (found.err) |err| w.print(",\"character_error\":\"{s}\"", .{@errorName(err)}) catch return writeError(buf, "preset: reply too long");
+        w.writeAll("}") catch return writeError(buf, "preset: reply too long");
+        return w.buffered().len;
     }
 
     /// `preset_upgrade`: the user's older presets rewritten as the current version
@@ -1425,8 +1433,40 @@ pub const WsApp = struct {
         const library = self.presets orelse return writeError(buf, "presets: none in this engine");
         const result = library.upgrade() catch |err| return writeError(buf, presetError(err));
         self.sendPresetList(null);
-        const text = std.fmt.bufPrint(buf, "{{\"ok\":true,\"action\":\"preset_upgraded\",\"name\":\"\",\"converted\":{d},\"current\":{d},\"unreadable\":{d},\"kept\":{d}}}", .{ result.converted, result.current, result.unreadable, result.kept }) catch return writeError(buf, "preset: reply too long");
+        const text = std.fmt.bufPrint(buf, "{{\"ok\":true,\"action\":\"preset_upgraded\",\"name\":\"\",\"converted\":{d},\"current\":{d},\"unreadable\":{d},\"kept\":{d},\"measuring\":{}}}", .{ result.converted, result.current, result.unreadable, result.kept, result.measuring }) catch return writeError(buf, "preset: reply too long");
         return text.len;
+    }
+
+    /// The user's presets; a preset measured after its save is told to every
+    /// window while the server runs.
+    pub fn set_presets(self: *WsApp, library: ?*preset_library.PresetLibrary) void {
+        self.presets = library;
+        if (self.running.load(.acquire)) self.listenToPresets(true);
+    }
+
+    fn listenToPresets(self: *WsApp, on: bool) void {
+        const library = self.presets orelse return;
+        library.measurer.setListener(if (on) .{ .ctx = self, .hear = hearMeasured } else null);
+    }
+
+    /// `preset_measured`: the character of `name` is in its file now, or
+    /// could not be found (`character` and `character_error` as a save
+    /// names them); or, without a name, how many of the folder were
+    /// measured after an upgrade. The list follows with what is new.
+    fn hearMeasured(ctx: *anyopaque, event: @import("preset_measure.zig").Event) void {
+        const self: *WsApp = @ptrCast(@alignCast(ctx));
+        var buf: [1024]u8 = undefined;
+        var w = std.Io.Writer.fixed(&buf);
+        switch (event) {
+            .preset => |p| {
+                w.print("{{\"type\":\"preset_measured\",\"name\":{f},\"character\":\"{s}\"", .{ std.json.fmt(p.name, .{}), p.found.outcome.name() }) catch return;
+                if (p.found.err) |err| w.print(",\"character_error\":\"{s}\"", .{@errorName(err)}) catch return;
+                w.writeAll("}") catch return;
+            },
+            .folder => |f| w.print("{{\"type\":\"preset_measured\",\"name\":\"\",\"measured\":{d},\"failed\":{d}}}", .{ f.measured, f.failed }) catch return,
+        }
+        self.broadcastTextToAll(w.buffered());
+        self.sendPresetList(null);
     }
 
     fn handlePresetDelete(self: *WsApp, cmd: WsCommand, buf: []u8) usize {
@@ -1460,6 +1500,10 @@ pub const WsApp = struct {
     /// null): after a save, a delete or an upgrade every UI shows the new list.
     fn sendPresetList(self: *WsApp, to: ?*const anyopaque) void {
         const library = self.presets orelse return;
+        // Made and sent under one lock: of two threads the later list is
+        // the one the windows keep.
+        self.list_mutex.lock();
+        defer self.list_mutex.unlock();
         // On the heap: the room of both banks at their longest (preset_library.LIST_ROOM).
         const list_buf = std.heap.page_allocator.alloc(u8, PRESET_LIST_ROOM) catch return;
         defer std.heap.page_allocator.free(list_buf);
@@ -2228,6 +2272,7 @@ pub const WsServer = struct {
             self.stopMetering();
             return err;
         };
+        self.app.listenToPresets(true);
     }
 
     fn stopMetering(self: *WsServer) void {
@@ -2238,6 +2283,8 @@ pub const WsServer = struct {
 
     pub fn stop(self: *WsServer) void {
         self.app.running.store(false, .release);
+        // Back from here, no measured preset is told any more.
+        self.app.listenToPresets(false);
         self.listener.stop(&self.server);
 
         // Join metering thread
@@ -3098,9 +3145,12 @@ test "preset commands: save with what the sound is, load from either bank, upgra
 
     layers[0].set_param(.filter_cutoff, 1500);
     var len = app.processCommand("{\"cmd\":\"preset_save\",\"id_str\":\"Warm\",\"category\":\"pad\",\"tags\":[\"warm\",\"wide\"],\"author\":\"Ada\",\"description\":\"soft\"}", &buf);
-    try std.testing.expectEqualStrings("{\"ok\":true,\"action\":\"preset_saved\",\"name\":\"Warm\"}", buf[0..len]);
+    // Saved at once, its character measured beside it.
+    try std.testing.expectEqualStrings("{\"ok\":true,\"action\":\"preset_saved\",\"name\":\"Warm\",\"character\":\"measuring\"}", buf[0..len]);
+    library.measurer.waitIdle();
     const text = try tmp.dir.readFileAlloc(std.testing.allocator, "user/Warm.wsp", preset_library.FILE_MAX);
     defer std.testing.allocator.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"character\": {\"brightness\": ") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "\"category\": \"pad\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "\"tags\": [\"warm\", \"wide\"]") != null);
 
@@ -3125,7 +3175,51 @@ test "preset commands: save with what the sound is, load from either bank, upgra
     const old = @import("clap_state.zig").encode_state(host.states, host.managers, null, &state_bytes).?;
     try tmp.dir.writeFile(.{ .sub_path = "user/Old.wsp", .data = old });
     len = app.processCommand("{\"cmd\":\"preset_upgrade\"}", &buf);
-    try std.testing.expectEqualStrings("{\"ok\":true,\"action\":\"preset_upgraded\",\"name\":\"\",\"converted\":1,\"current\":1,\"unreadable\":0,\"kept\":0}", buf[0..len]);
+    try std.testing.expectEqualStrings("{\"ok\":true,\"action\":\"preset_upgraded\",\"name\":\"\",\"converted\":1,\"current\":1,\"unreadable\":0,\"kept\":0,\"measuring\":true}", buf[0..len]);
+    library.measurer.waitIdle();
+
+    // A window is told what was measured after its save, then the list.
+    if (@import("builtin").os.tag == .linux) {
+        const pair = try TestPair.open();
+        defer pair.close();
+        var conn = testConn(pair.ours);
+        try std.testing.expect(app.addClient(&conn));
+        defer app.removeClient(&conn);
+        app.clientAnswered(&conn);
+        app.listenToPresets(true);
+        layers[0].set_param(.filter_cutoff, 3000);
+        try library.save("Told");
+        var got: [1 << 16]u8 = undefined;
+        var n: usize = 0;
+        while (std.mem.indexOf(u8, got[0..n], "\"type\":\"preset_list\"") == null) {
+            var wait = [_]std.posix.pollfd{.{ .fd = pair.peer, .events = std.posix.POLL.IN, .revents = 0 }};
+            if (try std.posix.poll(&wait, 60_000) == 0) return error.NothingTold;
+            const read = try std.posix.read(pair.peer, got[n..]);
+            if (read == 0 or n + read == got.len) return error.TestUnexpectedResult;
+            n += read;
+        }
+        const told = std.mem.indexOf(u8, got[0..n], "{\"type\":\"preset_measured\",\"name\":\"Told\",\"character\":\"measured\"}") orelse return error.TestUnexpectedResult;
+        try std.testing.expect(told < std.mem.indexOf(u8, got[0..n], "\"type\":\"preset_list\"").?);
+        library.measurer.waitIdle();
+        // Stopped, it hears nothing more.
+        app.listenToPresets(false);
+        var rest: [1 << 16]u8 = undefined;
+        while (true) {
+            var fds = [_]std.posix.pollfd{.{ .fd = pair.peer, .events = std.posix.POLL.IN, .revents = 0 }};
+            if (try std.posix.poll(&fds, 0) == 0) break;
+            _ = try std.posix.read(pair.peer, &rest);
+        }
+        layers[0].set_param(.filter_cutoff, 4000);
+        try library.save("Told");
+        library.measurer.waitIdle();
+        var fds = [_]std.posix.pollfd{.{ .fd = pair.peer, .events = std.posix.POLL.IN, .revents = 0 }};
+        try std.testing.expectEqual(@as(usize, 0), try std.posix.poll(&fds, 0));
+        try library.delete("Told");
+    }
+
+    // Nothing older left: nothing to measure.
+    len = app.processCommand("{\"cmd\":\"preset_upgrade\"}", &buf);
+    try std.testing.expectEqualStrings("{\"ok\":true,\"action\":\"preset_upgraded\",\"name\":\"\",\"converted\":0,\"current\":2,\"unreadable\":0,\"kept\":0,\"measuring\":false}", buf[0..len]);
 }
 
 test "set_param takes the number of a layer, reset puts every layer back, and the state of each layer is its own message (WP-499)" {
