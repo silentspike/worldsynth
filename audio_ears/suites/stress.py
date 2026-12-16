@@ -86,7 +86,7 @@ def long_run(adapter) -> dict:
     """S4: one minute of one note, its cutoff and resonance moving while it is recorded.
 
     The sweep used to run between the recordings, the segments had other settings each, the health was read on the last
-    one and the minute was 33 s (#538, A11)."""
+    one and the minute was 33 s."""
     sp = adapter.set_param
     adapter.reset()
     sp(10, 0); sp(13, 1.0); sp(30, 1); sp(31, 2000); sp(32, 0.5)  # sine, ladder
