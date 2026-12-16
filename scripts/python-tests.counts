@@ -23,9 +23,10 @@
    2 audio_ears/tests/test_harshness_score.py
   14 audio_ears/tests/test_held_sines.py
    3 audio_ears/tests/test_hf_bursts.py
-  79 audio_ears/tests/test_in_tune.py
+ 101 audio_ears/tests/test_in_tune.py
    4 audio_ears/tests/test_levels.py
    2 audio_ears/tests/test_lfo_env_times.py
+ 113 audio_ears/tests/test_loop_verdicts.py
    4 audio_ears/tests/test_loudness.py
   39 audio_ears/tests/test_machine.py
    2 audio_ears/tests/test_measure_aliasing.py
@@ -50,7 +51,7 @@
   66 audio_ears/tests/test_presets_suite.py
   11 audio_ears/tests/test_public_content.py
    9 audio_ears/tests/test_read_cpu_timing.py
-   9 audio_ears/tests/test_reading.py
+  10 audio_ears/tests/test_reading.py
    7 audio_ears/tests/test_regressions.py
    2 audio_ears/tests/test_retrigger_shape.py
   10 audio_ears/tests/test_reverb_suite.py
@@ -132,4 +133,4 @@
    9 test_wheels_suite.py
    7 test_wt_morph_suite.py
    5 test_wt_shape_measure.py
-  23 tools/presets/test_bank_gate.py
+  24 tools/presets/test_bank_gate.py
