@@ -1212,7 +1212,7 @@ const DevicePort = struct {
     fn of(rm: *snd_rawmidi_t) DevicePort {
         var port = DevicePort{ .rm = rm };
         _ = snd_rawmidi_status_malloc(&port.status);
-        // Wait for the device instead of looking every millisecond (#537):
+        // Wait for the device instead of looking every millisecond:
         // a message is stamped when it comes, not up to 1 ms later.
         const count = snd_rawmidi_poll_descriptors(rm, &port.fds, port.fds.len);
         if (count > 0) port.count = @intCast(count);
@@ -1833,7 +1833,7 @@ fn await_virtual_midi_read(client: u32) !void {
 }
 
 // With WORLDSYNTH_VIRTUAL_MIDI=1, as the test below.
-test "raw MIDI: with nothing played the reader sleeps until the device wakes it, at most to look ten times a second whether it should end (#537)" {
+test "raw MIDI: with nothing played the reader sleeps until the device wakes it, at most to look ten times a second whether it should end" {
     if (std.posix.getenv("WORLDSYNTH_VIRTUAL_MIDI") == null) return error.SkipZigTest;
     const reader = struct {
         var tid = std.atomic.Value(i32).init(0);
@@ -1876,7 +1876,7 @@ test "raw MIDI: with nothing played the reader sleeps until the device wakes it,
 // With WORLDSYNTH_VIRTUAL_MIDI=1 on a machine with the ALSA sequencer and
 // `aconnect`: the engine's own reader (`readRawMidi`, its thread, its packets
 // of 256 bytes) behind a port another program plays into.
-test "raw MIDI: over a virtual port the reader hears every note and none out of the exclusive messages between them (#536)" {
+test "raw MIDI: over a virtual port the reader hears every note and none out of the exclusive messages between them" {
     if (std.posix.getenv("WORLDSYNTH_VIRTUAL_MIDI") == null) return error.SkipZigTest;
     const heard = struct {
         var events: [8192]jack_mod.MidiEvent = undefined;
