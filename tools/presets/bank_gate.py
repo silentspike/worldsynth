@@ -234,7 +234,7 @@ def gate(tool: str, bank: Path, profiles: dict, compare=same_sound, check_fn=Non
         gates = {"check": {"pass": bool(c.get("passed")), "findings": c.get("findings", [])}}
         snd = sounded.get(str(f), {})
         gates["sound"] = {"pass": bool(snd.get("passed")), "findings": snd.get("findings", [])}
-        gates["sound"] |= {k: snd[k] for k in ("scores", "not_applicable") if snd.get(k)}
+        gates["sound"] |= {k: snd[k] for k in ("scores", "not_applicable", "not_measured") if snd.get(k)}
         if it is None or any(it.get(a) is None for a in AXES):
             gates["profile"] = {"pass": False, "note": "no character measured"}
         else:
@@ -278,6 +278,7 @@ def gate(tool: str, bank: Path, profiles: dict, compare=same_sound, check_fn=Non
                "not_applicable": {"movement": sum(1 for p in presets.values()
                                                if "movement" in p["gates"]["profile"].get("not_applicable", {})),
                                   **Counter(t for p in presets.values() for t in p["gates"]["sound"].get("not_applicable", {}))},
+               "not_measured": dict(Counter(t for p in presets.values() for t in p["gates"]["sound"].get("not_measured", {}))),
                "coverage_short": [r for r in cov if not r["pass"]],
                "without_target": sorted({p["category"] for p in presets.values() if p["gates"]["profile"]["pass"] is None}),
                # These passed every other gate, but nobody compared their sound with a target.
@@ -286,7 +287,8 @@ def gate(tool: str, bank: Path, profiles: dict, compare=same_sound, check_fn=Non
 
 
 def preset_lines(report: dict) -> list[str]:
-    """A line for each preset that fails, and for each whose sound no target was there to judge."""
+    """A line for each preset that fails, for each whose sound no target was there to judge, and for each test that
+    left a question about the sound open."""
     lines = []
     for path, p in report["presets"].items():
         if not p["pass"]:
@@ -294,6 +296,7 @@ def preset_lines(report: dict) -> list[str]:
         profile = p["gates"]["profile"]
         if profile["pass"] is None:
             lines.append(f"NO TARGET  {path}  profile not judged: {profile['note']}")
+        lines += [f"NOT MEASURED  {path}  {test}: {', '.join(what)}" for test, what in p["gates"]["sound"].get("not_measured", {}).items()]
     return lines
 
 
@@ -312,7 +315,8 @@ def sound_of(results: list[dict], files: list[Path], bank: Path) -> dict[str, di
     passed; the failed ones as findings; the score of every test. A test that
     has no question to ask of the sound is neither, as in the suite, and named
     with its reason: the suite allows it by the sound's category, never by the
-    measurement alone. Fewer than SOUND_MIN_TESTS that judged it: not judged."""
+    measurement alone. Fewer than SOUND_MIN_TESTS that judged it: not judged.
+    What a test could not measure of the sound is named and changes no verdict."""
     by_ref: dict[str, list[dict]] = {}
     for r in results:
         by_ref.setdefault(r.get("preset") or r["name"].rsplit(":", 1)[0], []).append(r)
@@ -328,7 +332,8 @@ def sound_of(results: list[dict], files: list[Path], bank: Path) -> dict[str, di
                              "detail": f"{len(mine)} tests of the ears suite judged it, at least {SOUND_MIN_TESTS} have to"})
         out[str(f)] = {"path": str(f), "passed": not findings, "findings": findings,
                        "scores": {r["name"].rsplit(":", 1)[-1]: r["objective_score"] for r in mine},
-                       "not_applicable": {r["name"].rsplit(":", 1)[-1]: r["not_run"] for r in own if "not_run" in r}}
+                       "not_applicable": {r["name"].rsplit(":", 1)[-1]: r["not_run"] for r in own if "not_run" in r},
+                       "not_measured": {r["name"].rsplit(":", 1)[-1]: r["not_measured"] for r in mine if r.get("not_measured")}}
     return out
 
 
@@ -406,6 +411,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"bank_gate: {s['presets']} presets, {s['passed']} passed ({s['passed_without_target']} of them without a target), {s['failed']} failed {s['failures_by_gate'] or ''}; "
           f"no target for {', '.join(s['without_target']) or 'none'}; "
           f"not applicable: {', '.join(f'{what} {n}' for what, n in s['not_applicable'].items())}; "
+          f"not measured: {', '.join(f'{what} {n}' for what, n in s['not_measured'].items()) or 'none'}; "
           f"report {args.report}")
     short = bool(s["coverage_short"]) and not args.partial
     return 1 if s["failed"] or short else 0

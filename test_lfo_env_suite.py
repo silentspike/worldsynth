@@ -36,12 +36,13 @@ class Adsr(unittest.TestCase):
 class Jump(unittest.TestCase):
     def test_a_faded_note_has_no_jump_and_a_cut_one_has(self):
         t = np.arange(4800) / SR
-        sine = np.sin(2 * np.pi * 261.63 * t)
-        fade = np.minimum(1.0, np.arange(4800) / 48.0) * np.minimum(1.0, (4800 - np.arange(4800)) / 48.0)
-        self.assertLess(lfo_env.largest_jump(sine * fade), 0.08)
+        sine = np.sin(2 * np.pi * lfo_env.RAPID_HZ * t)
+        let_go = 2400 + 46  # at the top of a wave
+        faded = sine * np.minimum(1.0, t / 0.001) * lfo_env.fade_out((np.arange(4800) - let_go) / SR)
+        self.assertLess(lfo_env.jump_beside_the_fade(faded, SR), 0.08)
         cut = sine.copy()
-        cut[2400 + 46:] = 0.0  # let go at the top of a wave, without a fade
-        self.assertGreater(lfo_env.largest_jump(cut), 0.5)
+        cut[let_go:] = 0.0
+        self.assertGreater(lfo_env.jump_beside_the_fade(cut, SR), 0.5)
 
 
 if __name__ == "__main__":

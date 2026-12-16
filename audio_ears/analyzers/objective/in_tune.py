@@ -106,9 +106,33 @@ def _power_around(peaks: tuple[np.ndarray, np.ndarray], at: float, reach: float)
     return float(power[np.abs(1200 * np.log2(np.maximum(hz, 1e-9) / at)) <= reach].sum())
 
 
+def _middle_around(peaks: tuple[np.ndarray, np.ndarray], at: float, reach: float) -> tuple[float, float]:
+    """The middle (by power) of the peaks within `reach` cents of `at`, in cents from it, and their power; none: nan, 0."""
+    hz, power = peaks
+    cents = 1200 * np.log2(np.maximum(hz, 1e-9) / at)
+    near = np.abs(cents) <= reach
+    total = float(power[near].sum())
+    return (float((cents[near] * power[near]).sum() / total) if total > 0 else float("nan")), total
+
+
+def _partials_of(peaks: tuple[np.ndarray, np.ndarray]) -> list[float]:
+    """Where the partials of a sound stand (Hz). Two oscillators a few cents apart, or a vibrato, make several peaks of
+    one partial: what lies within ON_PARTIAL_CENTS of the strongest is that partial, and stands at the middle of them."""
+    hz, power = peaks
+    out, free = [], np.ones(len(hz), dtype=bool)
+    for i in np.argsort(power)[::-1]:
+        if free[i]:
+            one = free & (np.abs(1200 * np.log2(hz / hz[i])) <= ON_PARTIAL_CENTS)
+            free &= ~one
+            out.append(float(hz[i] * 2 ** (_middle_around((hz[one], power[one]), hz[i], ON_PARTIAL_CENTS)[0] / 1200)))
+    return out
+
+
 def on_keys(chord: np.ndarray, sr: int, keys_hz: list[float], home: np.ndarray, home_hz: float, alone: list[np.ndarray]) -> list[dict]:
     """Each key of a chord by itself: `cents`, how far (the middle by power) it stands from where the sound has its
-    partials when it is played at `home_hz` (`home`), moved to the key, and `asked`, how many partials say so.
+    partials when it is played at `home_hz` (`home`), moved to the key, and `asked`, how many partials say so. Compared
+    is the middle of each partial here and there: asked peak by peak, a partial of two was counted from both, at 0 and at
+    the distance of the two, and the middle of that was anywhere between (28 cents, in a chord that was the sum of its keys).
 
     The partials are the sound's own and not the multiples of the key: a bell has none of those, and asked for them its
     keys were not there, or were a side tone of another key. `alone` holds each key played by itself, for as long as
@@ -121,24 +145,25 @@ def on_keys(chord: np.ndarray, sr: int, keys_hz: list[float], home: np.ndarray, 
     and belongs to no key of it is asked by `beside_keys`."""
     own_hz, own_power = peaks_of(home, sr)
     # What is weaker is a side lobe.
-    own_hz = own_hz[own_power > own_power.max(initial=0.0) * 10 ** (CLEAR_DB / 10)]
+    clear = own_power > own_power.max(initial=0.0) * 10 ** (CLEAR_DB / 10)
+    own = np.asarray(_partials_of((own_hz[clear], own_power[clear])))
     single = [peaks_of(one, sr) for one in alone]
-    hz, power = peaks_of(chord, sr)
+    together = peaks_of(chord, sr)
     out, kept = [], []
     for k, key in enumerate(keys_hz):
         off, weight, asked, strongest, keeps = [], [], 0, 0.0, 0.0
-        for at in own_hz * key / home_hz:
+        for at in own * key / home_hz:
             mine = _power_around(single[k], at, ON_PARTIAL_CENTS)
             theirs = sum(_power_around(one, at, BESIDE_CENTS) for j, one in enumerate(single) if j != k)
             if mine <= 0 or mine < theirs * 10 ** (OVER_OTHERS_DB / 10):
                 continue
-            distance = 1200 * np.log2(np.maximum(hz, 1e-9) / at)
-            near = np.abs(distance) <= ON_PARTIAL_CENTS
-            off += list(distance[near])
-            weight += list(power[near])
+            cents, there = _middle_around(together, at, ON_PARTIAL_CENTS)
             asked += 1
+            if there > 0:
+                off.append(cents)
+                weight.append(mine)
             if mine > strongest:
-                strongest, keeps = mine, float(power[near].sum()) / mine
+                strongest, keeps = mine, there / mine
         kept.append(keeps)
         if not asked or not off:
             out.append({"cents": float("nan") if asked else None, "asked": asked})
@@ -147,7 +172,7 @@ def on_keys(chord: np.ndarray, sr: int, keys_hz: list[float], home: np.ndarray, 
         run = np.cumsum(np.asarray(weight)[ranked])
         out.append({"cents": float(np.asarray(off)[ranked][np.searchsorted(run, run[-1] / 2)]), "asked": asked})
     whole = sum(float(one[1].sum()) for one in single)
-    most = max([*kept, float(power.sum()) / whole if whole > 0 else 0.0])
+    most = max([*kept, float(together[1].sum()) / whole if whole > 0 else 0.0])
     for one, keeps in zip(out, kept, strict=True):
         if one["asked"] and not keeps > most * 10 ** (-MISSING_DB / 10):
             one["cents"] = float("nan")

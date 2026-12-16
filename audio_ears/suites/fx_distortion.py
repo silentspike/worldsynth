@@ -53,6 +53,7 @@ import time
 import numpy as np
 
 from ..core.capture import record_raw, load_capture
+from ..core import reference_take
 from ..core.transport import TransportAdapter
 from .chorus_flanger_phaser import _note_hz, _steady
 from .fx_mix import between_harmonics_db
@@ -155,14 +156,6 @@ def _alias_score(db: float) -> int:
         return 8
     if db <= -30.0:
         return 6
-    return 3
-
-
-def _moved_score(found: float, steady: float) -> int:
-    if found <= max(steady + 3.0, -70.0):
-        return 10
-    if found <= max(steady + 10.0, -60.0):
-        return 7
     return 3
 
 
@@ -289,7 +282,11 @@ def _judge(load) -> list[dict]:
         if moved is None or any(value is None for value in steadies):
             continue
         steady = max(steadies)
-        score = _moved_score(moved, steady)
+        blind = reference_take.blind([mono(name) for name in steady_names], mono(moved_name), held_hz, steady)
+        if blind:
+            judged.append(reference_take.not_judged(test, blind))
+            continue
+        score = reference_take.moved_score(moved, steady)
         judged.append({
             "name": test, "objective_score": score, "passed": score >= 8, "gate": "quality",
             "detail": f"between the harmonics {moved:.1f}dB (steady {steady:.1f}dB)",
