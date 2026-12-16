@@ -64,6 +64,13 @@ pub const JUMP_SHARE: f64 = 0.06;
 /// The early test of a jump: the first of three growing errors beyond
 /// twice the jitter of a USB clock (a millisecond either way).
 pub const JUMP_ERROR_MIN_NS: f64 = 2.0e6;
+/// The same for a source whose jitter is known by now, where that is small:
+/// from this on, or from NOISE_FACTOR times its jitter. With the two
+/// milliseconds for every source the loop crept after a change of up to 8 %
+/// (120 to 130 bpm: 12 ms behind, 9 ms of them a beat later). A change below
+/// this is at most 0.73 ms behind (the loop's answer to a ramp: e^(-pi/4) /
+/// (2 pi BANDWIDTH) times the change of the period).
+const STEADY_ERROR_MIN_NS: f64 = 1.0e5;
 /// How much each of the three errors must outgrow the one before.
 const JUMP_GROWTH = [2]f64{ 1.6, 1.3 };
 /// The early test's first error beyond this many times the source's mean
@@ -553,7 +560,7 @@ pub const ClockIn = struct {
         // A new tempo, told early: the prediction falls behind by more each
         // tick, the same way (3, 6, 9 ms at 120 to 140 bpm). Jitter does
         // not grow, and a burst comes late once and then catches up.
-        if (self.errs_n >= 3 and growing(self.errs, self.period, self.noise)) {
+        if (self.errs_n >= 3 and growing(self.errs, self.period, self.noise, self.noise_n >= ACQUIRE_TICKS)) {
             self.jumps +|= 1;
             self.acquire_from_recent(self.ticks_since_change());
             return;
@@ -613,8 +620,11 @@ pub const ClockIn = struct {
     /// 4 % of a period, for a fast clock, or NOISE_FACTOR times the
     /// source's mean jitter), each next one at least
     /// JUMP_GROWTH times the one before (a linear fall behind gives 2 and 1.5).
-    fn growing(e: [3]f64, period: f64, noise: f64) bool {
-        const floor = @max(@max(JUMP_ERROR_MIN_NS, 0.04 * period), NOISE_FACTOR * noise);
+    /// `known`: the jitter was learnt over a beat, and a steady source's
+    /// errors count from less (STEADY_ERROR_MIN_NS).
+    fn growing(e: [3]f64, period: f64, noise: f64, known: bool) bool {
+        const any = @max(@max(JUMP_ERROR_MIN_NS, 0.04 * period), NOISE_FACTOR * noise);
+        const floor = if (known) @min(any, @max(STEADY_ERROR_MIN_NS, NOISE_FACTOR * noise)) else any;
         if (@abs(e[0]) < floor) return false;
         if ((e[0] > 0) != (e[1] > 0) or (e[1] > 0) != (e[2] > 0)) return false;
         return @abs(e[1]) >= JUMP_GROWTH[0] * @abs(e[0]) and @abs(e[2]) >= JUMP_GROWTH[1] * @abs(e[1]);
@@ -1819,8 +1829,15 @@ test "midi clock: Continue just after a tick: the block it comes in begins after
 }
 
 test "midi clock: a clock that ticks only while its song runs, stopped and started again: the first tick is the one it names, however short the pause" {
-    for ([_]f64{ 60.0, 120.0, 174.0 }) |bpm| for ([_]f64{ 0.1, 0.6, 1.0, 1.4, 2.0, 2.5, 3.0, 3.4, 20.0 }) |pause| for ([_]u8{ 0xFA, 0xFB }) |how| {
+    for ([_]f64{ 60.0, 120.0, 174.0 }) |bpm| for ([_]f64{ 0.1, 0.35, 0.42, 0.48, 0.55, 0.6, 1.0, 1.4, 2.0, 2.5, 3.0, 3.4, 20.0 }) |pause| for ([_]u8{ 0xFA, 0xFB }) |how| {
         const period = period_of(bpm);
+        // A pause that moves the ticks by less than JUMP_ERROR_MIN_NS cannot be
+        // told from jitter, and the loop takes it up: a step E of the phase
+        // bends its period by at most 2 pi BANDWIDTH e^(-pi/4) E, 0.029 E (in
+        // steps of a tick 0.030 E). 0.41 % at 174 bpm. Any other leaves the
+        // tempo as it was.
+        const moved = @abs(pause - 0.5) * period; // the tick comes at 29.5 + pause, tick 30 was due
+        const bend = if (moved <= JUMP_ERROR_MIN_NS) 0.030 * moved / period else 0.0;
         var c = ClockIn{};
         _ = c.feed(0xFA, 999_000_000);
         for (0..30) |k| _ = c.feed(0xF8, @intFromFloat(1e9 + @as(f64, @floatFromInt(k)) * period));
@@ -1828,17 +1845,128 @@ test "midi clock: a clock that ticks only while its song runs, stopped and start
         _ = c.feed(0xFC, @intFromFloat(stop));
         _ = c.feed(how, @intFromFloat(stop + pause * period));
         const first: i64 = if (how == 0xFA) 0 else 30;
-        errdefer std.debug.print("\n  {d} bpm, {d:.1} periods stopped, {X}: at tick {d}, {d:.2} bpm\n", .{ bpm, pause, how, c.song.ticks, c.now().bpm() });
+        errdefer std.debug.print("\n  {d} bpm, {d:.2} periods stopped, {X}: at tick {d}, {d:.2} bpm\n", .{ bpm, pause, how, c.song.ticks, c.now().bpm() });
         for (0..30) |k| {
             _ = c.feed(0xF8, @intFromFloat(stop + (pause + 0.1 + @as(f64, @floatFromInt(k))) * period));
             try testing.expectEqual(first + @as(i64, @intCast(k)), c.song.ticks);
             // The tempo was known and is the same.
-            try testing.expectApproxEqRel(bpm, c.now().bpm(), 0.04);
+            try testing.expectApproxEqRel(bpm, c.now().bpm(), bend + 1e-5);
         }
         try testing.expectEqual(@as(u32, 0), c.lost);
-        // A pause that leaves the ticks within the jitter (2 ms) of where they
-        // were is pulled like jitter.
-        try testing.expectApproxEqRel(bpm, c.now().bpm(), 0.01);
+    };
+}
+
+test "midi clock: a new tempo without jitter, small or large: known at the third tick, and the song within a block of the clock a beat later" {
+    for ([_][2]f64{ .{ 120.0, 121.0 }, .{ 120.0, 124.0 }, .{ 120.0, 130.0 }, .{ 120.0, 113.0 }, .{ 120.0, 180.0 }, .{ 174.0, 184.0 }, .{ 60.0, 62.0 }, .{ 180.0, 90.0 } }) |bpm| for ([_]u32{ 64, 128, 1024 }) |frames| {
+        const before = period_of(bpm[0]);
+        const after = period_of(bpm[1]);
+        const block = @as(f64, @floatFromInt(frames)) * 1e9 / 48000.0;
+        const change = 1e9 + 96.0 * before;
+        var rig = TestRig{};
+        rig.setup();
+        var eng = Told{};
+        rig.device.offer(0xFA, 999_000_000);
+        var tick: usize = 0;
+        var worst: f64 = 0.0;
+        var to: f64 = 1e9;
+        while (to < change + 60.0 * after) : (to += block) {
+            while (true) : (tick += 1) {
+                const k: f64 = @floatFromInt(tick);
+                const at = if (tick <= 96) 1e9 + k * before else change + (k - 96.0) * after;
+                if (at > to) break;
+                rig.device.offer(0xF8, @intFromFloat(at));
+            }
+            rig.follower.lead(&eng, @intFromFloat(to), frames);
+            errdefer std.debug.print("\n  {d} to {d} bpm, {d} frames, tick {d}: {d:.3} bpm\n", .{ bpm[0], bpm[1], frames, tick, eng.bpm });
+            // Halved it looks like a lost tick first, and is told a tick later.
+            if (tick > 96 + 5) try testing.expectApproxEqRel(bpm[1], eng.bpm, 1e-4);
+            const from = to - block;
+            if (from < change + 30.0 * after) continue;
+            const truth = 4.0 + (from - change) / (24.0 * after);
+            worst = @max(worst, @abs(eng.beat.? - truth) * 24.0 * after);
+        }
+        errdefer std.debug.print("\n  {d} to {d} bpm, {d} frames: {d:.3} ms off a beat later\n", .{ bpm[0], bpm[1], frames, worst / 1e6 });
+        try testing.expect(worst <= block);
+    };
+}
+
+test "midi clock: how long the song takes to catch up: to half a tick in the time of the way itself, to a block within half a beat; from a quarter of a beat on it is set at once" {
+    for ([_]f64{ 20.0, 60.0, 120.0, 174.0, 300.0 }) |bpm| for ([_]f64{ 32.0, 128.0, 1024.0 }) |frames| for ([_]f64{ 0.021, 1.0 / 24.0, 0.125, 0.2499 }) |off| for ([_]f64{ -1.0, 1.0 }) |side| {
+        const step = frames * bpm / (60.0 * 48000.0);
+        var err = side * off; // what is left of the way, the clock moving on
+        var near: ?f64 = null;
+        var blocks: f64 = 0;
+        while (@abs(err) > step) : (blocks += 1) {
+            if (near == null and @abs(err) <= RESYNC_BEATS) near = blocks;
+            const at = steer(0.0, err, step);
+            try testing.expect(at.run >= 0.0 and at.run <= MAX_RUN and @abs(at.beat) <= MAX_PULL_BEATS);
+            err += step - (at.beat + step * at.run);
+            errdefer std.debug.print("\n  {d} bpm, {d} frames, {d:.4} beats off: {d:.5} left after {d} blocks\n", .{ bpm, frames, side * off, err, blocks + 1 });
+            try testing.expect((blocks + 1) * step <= 0.5 + step);
+        }
+        // Standing or at twice the tempo, the way goes by at the tempo.
+        if (near) |n| try testing.expect(n <= @ceil(off / step));
+    };
+    for ([_]f64{ -0.26, 0.26, -8.0, 8.0 }) |off| {
+        const at = steer(10.0, 10.0 + off, 0.005);
+        try testing.expectEqual(10.0 + off, at.beat);
+        try testing.expectEqual(@as(f64, 1.0), at.run);
+    }
+}
+
+test "midi clock: Continue and a song position are no way to catch up: the tick after them is played at its time, at the place they name" {
+    const period = period_of(120.0);
+    const Where = enum { on, position, start };
+    for ([_]u32{ 64, 128, 1024 }) |frames| for ([_]Where{ .on, .position, .start }) |where| for ([_]f64{ 0.1, 0.5, 0.9 }) |share| {
+        const block = @as(f64, @floatFromInt(frames)) * 1e9 / 48000.0;
+        var rig = TestRig{};
+        rig.setup();
+        var eng = Told{};
+        rig.device.offer(0xFA, 999_000_000);
+        // The song stops after tick 47; the clock ticks on.
+        const stop = 1e9 + 47.5 * period;
+        const again = 1e9 + (60.0 + share) * period;
+        const first = 1e9 + 61.0 * period;
+        const place: f64 = switch (where) {
+            .on => 2.0,
+            .position => 64.0,
+            .start => 0.0,
+        };
+        var tick: usize = 0;
+        var stopped = false;
+        var went = false;
+        var played = false;
+        var to: f64 = 1e9;
+        while (to < first + 24.0 * period) : (to += block) {
+            while (true) {
+                const at = 1e9 + @as(f64, @floatFromInt(tick)) * period;
+                if (!stopped and stop <= @min(at, to)) {
+                    rig.device.offer(0xFC, @intFromFloat(stop));
+                    stopped = true;
+                } else if (!went and again <= @min(at, to)) {
+                    // 64 beats are 256 sixteenths: two sevens of bits.
+                    if (where == .position) for ([_]u8{ 0xF2, 0, 2 }) |byte| rig.device.offer(byte, @intFromFloat(again));
+                    rig.device.offer(if (where == .start) 0xFA else 0xFB, @intFromFloat(again));
+                    went = true;
+                } else if (at <= to) {
+                    rig.device.offer(0xF8, @intFromFloat(at));
+                    tick += 1;
+                } else break;
+            }
+            rig.follower.lead(&eng, @intFromFloat(to), frames);
+            if (!went) continue;
+            const from = to - block;
+            const beat = eng.beat.? - place;
+            const truth = (from - first) / (24.0 * period);
+            errdefer std.debug.print("\n  {s}, {d} frames, {d:.1} of a tick after one: {d:.6} where the clock has {d:.6}, run {d:.3}\n", .{ @tagName(where), frames, share, beat, truth, eng.run });
+            if (from < first and to > first) {
+                try testing.expectApproxEqAbs(truth, beat / eng.run, 1e-6);
+                played = true;
+            }
+            // The block after it already stands where the clock does.
+            if (from > first) try testing.expectApproxEqAbs(truth, beat, 1e-3);
+        }
+        try testing.expect(played);
     };
 }
 

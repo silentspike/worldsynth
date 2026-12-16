@@ -322,3 +322,20 @@ test "sequencer in the engine: a MIDI clock whose tempo jumps: every step of the
         try std.testing.expectEqual(@as(u7, 9), n);
     };
 }
+
+fn note_of_four(step: i64) u7 {
+    return @intCast(60 + @mod(step, 4));
+}
+
+test "sequencer in the engine: the song set a quarter of a beat or more away while it plays: each step it comes by once, the one of that place, and no note left" {
+    for (clock_tape.JUMPS) |off| for (0..12) |phase| {
+        const eng = try seq_engine(pattern_of(&.{ 0, 1, 2, 3 }));
+        defer destroy_test_engine(eng);
+        set(eng, .seq_play, 1.0);
+        blocks(eng, 1);
+        try clock_tape.expect_steps_across_a_jump(eng, off, phase, note_of_four);
+        set(eng, .seq_on, 0.0);
+        blocks(eng, 100);
+        try clock_tape.expect_none_left(eng);
+    };
+}
