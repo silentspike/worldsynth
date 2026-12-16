@@ -107,9 +107,10 @@ fn fill_live_source_frame(source: *const LiveSource, done: usize, out: *[spectra
     const source_len: usize = granular_mod.SOURCE_SIZE;
     const on = if (source.moves) done else 0;
     const start = (source_len + @as(usize, source.write_pos) + on - source.late - spectral_mod.FFT_SIZE) % source_len;
-    for (0..spectral_mod.FFT_SIZE) |i| {
-        out[i] = source.samples[(start + i) % source_len];
-    }
+    // In one piece, or in two where the ring goes round inside the frame.
+    const first = @min(source_len - start, @as(usize, spectral_mod.FFT_SIZE));
+    @memcpy(out[0..first], source.samples[start..][0..first]);
+    @memcpy(out[first..], source.samples[0 .. spectral_mod.FFT_SIZE - first]);
 }
 
 /// The pitch at which the granular and spectral engines play their source
