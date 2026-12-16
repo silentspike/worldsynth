@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { intervalsOf, learned } from '../src/lib/utils/chord.ts';
+import { pulled, SLIP_PX } from '../src/lib/utils/pull.ts';
 
 test('every field that can be typed into sets a value only when something was typed', () => {
   const dir = new URL('../src/lib/components/', import.meta.url);
@@ -27,4 +28,28 @@ test('a chord is learned with the octave of its notes', () => {
 test('a seventh note has no place and changes nothing', () => {
   const six = [0, 2, 4, 5, 7, 9];
   assert.deepEqual(learned(six, 11), six);
+});
+
+test('a hand that slips during a click pulls nothing, and a drag sets out without a jump', () => {
+  const click = { y: 100, pulling: false };
+  for (const y of [100, 100 - SLIP_PX, 100 + SLIP_PX, 101]) assert.equal(pulled(click, y), null);
+  assert.equal(click.pulling, false);
+  for (const way of [1, -1]) {
+    const press = { y: 100, pulling: false };
+    const at = (up: number) => pulled(press, 100 - way * up);
+    assert.equal(at(SLIP_PX), null);
+    assert.equal(at(SLIP_PX + 1), way);
+    assert.equal(at(SLIP_PX + 40), way * 40);
+    assert.equal(at(SLIP_PX), 0); // once it is a drag, its beginning is a place like any other
+    assert.equal(at(0), way * -SLIP_PX);
+  }
+});
+
+test('every field that is dragged up and down asks whether it is a drag, and back at its beginning has the value it had', () => {
+  for (const name of ['NumberField', 'ScrubField', 'TempoField']) {
+    const text = readFileSync(new URL(`../src/lib/components/${name}.svelte`, import.meta.url), 'utf8');
+    const move = text.slice(text.indexOf('function onPointerMove'), text.indexOf('function onPointerUp'));
+    assert.match(move, /const up = pulled\(drag, e\.clientY\);\n\s+if \(up === null\) return;/, name);
+    assert.match(move, /(send\(.*drag\.held\)|onchange\(drag\.held\))/, name);
+  }
 });

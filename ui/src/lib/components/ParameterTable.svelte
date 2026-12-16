@@ -92,7 +92,7 @@
 
   function startEdit(rowIdx: number): void {
     const row = filteredRows[rowIdx];
-    if (!row) return;
+    if (!row || editing?.id === row.resolvedId) return; // a double-click in the open field marks its number
     editing = { id: row.resolvedId, min: row.param.min, max: row.param.max };
     editValue = formatValue(row);
     touched = false;

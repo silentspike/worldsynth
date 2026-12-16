@@ -6,7 +6,8 @@ is opened, its parameter is set from another connection (as a host, a preset
 or a second window does), and the field is left with Enter: the engine has to
 hold the newer value. Then a number is typed, and the engine has to hold that.
 A field that is only opened and closed leaves the engine's value as it is, to
-the last bit: the value of a knob has more digits than the field shows.
+the last bit: the value of a knob has more digits than the field shows. So
+is one that is pressed and let go without being pulled.
 
 Run: WORLDSYNTH_WS_HOST=127.0.0.1 WORLDSYNTH_WS_PORT=9190 python3 -m unittest test_ui_typed_fields -v
 """
@@ -61,34 +62,43 @@ class TypedFields(unittest.TestCase):
         self.client.key("Enter", testid=f"{testid}-typed")
         self.assertAlmostEqual(typed, self.held(param_id), places=4, msg=f"{testid} was typed into")
 
-    def only_opened(self, param_id, value, opened, field, elsewhere):
-        """What the engine holds before and after the field is opened and left, by Enter and by the focus going `elsewhere`."""
-        self.from_elsewhere(param_id, value)
-        before = self.held(param_id)
-        self.assertAlmostEqual(value, before, delta=1e-4 * value)
-        for left in (lambda: self.client.key("Enter", testid=field), lambda: self.client.key("Shift", testid=elsewhere)):
+    def only_opened(self, param_id, value, opened, field, elsewhere, pulled=True):
+        """What the engine holds before and after the field is touched, each way by itself: opened and left by Enter, opened
+        and left by the focus going `elsewhere`, and pressed with the pointer moved by nothing (a field that is `pulled`)."""
+        def left_by(leave):
             self.client.dblclick(testid=opened)
             time.sleep(0.3)
             self.assertIsNotNone(self.client.control_state([field])[field], f"{field} did not open")
-            left()
+            leave()
             time.sleep(0.3)
             self.assertIsNone(self.client.control_state([field])[field], f"{field} did not close")
-            self.assertEqual(before, self.held(param_id), f"{field} was only opened")
+
+        ways = {"Enter": lambda: left_by(lambda: self.client.key("Enter", testid=field)),
+                "the focus elsewhere": lambda: left_by(lambda: self.client.key("Shift", testid=elsewhere))}
+        if pulled:
+            ways["a press that moves by nothing"] = lambda: self.client.drag(opened, opened, capture=True)
+        for way, touch in ways.items():
+            with self.subTest(way=way):
+                self.from_elsewhere(param_id, value)
+                before = self.held(param_id)
+                self.assertAlmostEqual(value, before, delta=1e-4 * value)
+                touch()
+                self.assertEqual(before, self.held(param_id), f"{opened}: {way}")
 
     def test_a_field_that_is_only_opened_leaves_the_value_to_the_last_bit(self):
-        with self.subTest("tempo"):
+        with self.subTest(field="tempo"):
             self.only_opened(TEMPO, 93.4567, "field-tempo", "field-tempo-typed", "btn-header-keys")
         self.client.click(testid="btn-header-seq")
         time.sleep(0.4)
-        with self.subTest("gate of the sequencer"):
+        with self.subTest(field="gate of the sequencer"):
             self.only_opened(SEQ_GATE, 0.51234, "field-seq-gate", "field-seq-gate-typed", "btn-header-keys")
         self.client.click(testid="btn-header-params")
         time.sleep(0.4)
         try:
             self.client.fill("input-param-table-search", "Cutoff")
             time.sleep(0.3)
-            with self.subTest("parameter table"):
-                self.only_opened(CUTOFF, 1503.3712, f"cell-param-value-{CUTOFF}", "input-param-value", "btn-param-table-close")
+            with self.subTest(field="parameter table"):
+                self.only_opened(CUTOFF, 1503.3712, f"cell-param-value-{CUTOFF}", "input-param-value", "btn-param-table-close", pulled=False)
         finally:
             self.client.click(testid="btn-param-table-close")
 

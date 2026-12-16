@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pulled, type Press } from '$lib/utils/pull';
   import { paramStore, meteringStore } from '$lib/stores/params.svelte';
   import { P } from '$lib/params/engine';
 
@@ -16,7 +17,7 @@
   let editing = $state(false);
   let typed = $state('');
   let touched = false; // whether anything was typed: a field left as it opened sets nothing
-  let drag: { y: number; value: number } | null = null;
+  let drag: (Press & { value: number; held: number }) | null = null; // held: as the engine has it, with every digit
 
   // In a host the tempo is the host's: the field shows it and cannot set it.
   let fromHost = $derived(meteringStore.tempoFromHost);
@@ -51,7 +52,7 @@
 
   function onPointerDown(e: PointerEvent): void {
     if (e.button !== 0 || editing || fromHost) return;
-    drag = { y: e.clientY, value };
+    drag = { y: e.clientY, pulling: false, value, held: paramStore.stored(P.tempo, DEFAULT) };
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     } catch {
@@ -61,8 +62,11 @@
 
   function onPointerMove(e: PointerEvent): void {
     if (!drag) return;
-    const steps = Math.round((drag.y - e.clientY) / DRAG_PX);
-    set(drag.value + steps * (e.shiftKey ? 0.1 : 1));
+    const up = pulled(drag, e.clientY);
+    if (up === null) return;
+    const steps = Math.round(up / DRAG_PX);
+    if (steps !== 0) set(drag.value + steps * (e.shiftKey ? 0.1 : 1));
+    else if (!fromHost && drag.held !== paramStore.stored(P.tempo, DEFAULT)) paramStore.send(P.tempo, drag.held);
   }
 
   function onPointerUp(): void {
@@ -87,7 +91,7 @@
   }
 
   function startTyping(): void {
-    if (fromHost) return;
+    if (fromHost || editing) return; // a double-click in the open field marks its number
     typed = shown;
     touched = false;
     editing = true;
