@@ -23,6 +23,11 @@ const Note = struct {
 pub const NoteEnds = struct {
     notes: [CAPACITY]Note = undefined,
     count: usize = 0,
+    /// The notes of one key, one after the other by their place in `notes`:
+    /// a voice is held against those of its own key only, or 512 notes
+    /// would be 262,144 pairs in every callback, however short.
+    first: [128]u16 = .{NONE} ** 128,
+    next: [CAPACITY]u16 = undefined,
     /// The host took no more events: it has to be called again.
     waiting: bool = false,
 
@@ -31,6 +36,21 @@ pub const NoteEnds = struct {
     /// The list is cleared at the end of a callback: of more notes than this in
     /// one callback, the rest are not reported.
     const CAPACITY = 2 * 128 + voice.MAX_VOICES;
+    const NONE: u16 = std.math.maxInt(u16);
+
+    /// Where a note is in the list.
+    fn place(self: *const NoteEnds, note: Note) ?usize {
+        var i = self.first[note.key & 0x7F];
+        while (i != NONE) : (i = self.next[i]) if (std.meta.eql(self.notes[i], note)) return i;
+        return null;
+    }
+
+    fn add(self: *NoteEnds, note: Note) void {
+        self.notes[self.count] = note;
+        self.next[self.count] = self.first[note.key & 0x7F];
+        self.first[note.key & 0x7F] = @intCast(self.count);
+        self.count += 1;
+    }
 
     /// An event of the host, before the engine takes it.
     pub fn take(self: *NoteEnds, hdr: *const clap_process.clap_event_header_t) void {
@@ -39,15 +59,14 @@ pub const NoteEnds = struct {
         if (event.key < 0 or event.key > 127) return;
         const note = Note{ .key = @intCast(event.key), .channel = event.channel, .note_id = event.note_id };
         // A host without ids strikes the same address again: one note to it.
-        for (self.notes[0..self.count]) |known| if (std.meta.eql(known, note)) return;
-        if (self.count == CAPACITY) return;
-        self.notes[self.count] = note;
-        self.count += 1;
+        if (self.count == CAPACITY or self.place(note) != null) return;
+        self.add(note);
     }
 
     /// Switched off, or reset: every voice is gone, and the host knows.
     pub fn forget(self: *NoteEnds) void {
         self.count = 0;
+        self.first = .{NONE} ** 128;
         self.waiting = false;
     }
 
@@ -62,25 +81,24 @@ pub const NoteEnds = struct {
         for (&engine.voice_pool.hot, &engine.voice_pool.cold) |*hot, *cold| {
             for (0..voice.CHUNK_SIZE) |s| {
                 if (!hot.active[s]) continue;
-                for (self.notes[0..self.count], 0..) |note, i| {
-                    if (note.key != cold.note[s] or note.note_id != cold.note_id[s] or note.channel != cold.host_channel[s]) continue;
-                    sounding.set(i);
-                    break;
-                }
+                const named = Note{ .key = cold.note[s], .channel = cold.host_channel[s], .note_id = cold.note_id[s] };
+                if (self.place(named)) |i| sounding.set(i);
             }
         }
-        var kept: usize = 0;
-        for (0..self.count) |i| {
+        // The list anew, with what is left of it: a note goes to its own
+        // place or to one before it.
+        const count = self.count;
+        self.count = 0;
+        self.first = .{NONE} ** 128;
+        for (0..count) |i| {
             const note = self.notes[i];
             const held = engine.key_layers[note.key] != 0 and engine.key_note_id[note.key] == note.note_id and engine.key_channel[note.key] == note.channel;
             if (!held and !sounding.isSet(i)) {
                 if (push(events, note, frames -| 1)) continue;
                 self.waiting = true;
             }
-            self.notes[kept] = note;
-            kept += 1;
+            self.add(note);
         }
-        self.count = kept;
     }
 };
 
