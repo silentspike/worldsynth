@@ -13,6 +13,7 @@
    7 audio_ears/tests/test_compare_partials.py
   46 audio_ears/tests/test_cross_mod_lines.py
    5 audio_ears/tests/test_cutoff_accuracy.py
+  11 audio_ears/tests/test_delay_sides.py
    7 audio_ears/tests/test_echoes.py
    4 audio_ears/tests/test_file_for_the_engine.py
   28 audio_ears/tests/test_filter_sweeps.py
@@ -25,7 +26,7 @@
   15 audio_ears/tests/test_genome_model.py
    8 audio_ears/tests/test_harmonics.py
    2 audio_ears/tests/test_harshness_score.py
-   4 audio_ears/tests/test_held_connection.py
+   5 audio_ears/tests/test_held_connection.py
   14 audio_ears/tests/test_held_sines.py
    3 audio_ears/tests/test_hf_bursts.py
  101 audio_ears/tests/test_in_tune.py
@@ -70,7 +71,7 @@
    7 audio_ears/tests/test_regressions.py
   54 audio_ears/tests/test_report_runner.py
    2 audio_ears/tests/test_retrigger_shape.py
-  10 audio_ears/tests/test_reverb_suite.py
+  30 audio_ears/tests/test_reverb_suite.py
   16 audio_ears/tests/test_room.py
    8 audio_ears/tests/test_runtime_takes.py
    2 audio_ears/tests/test_scene_bilinear.py
