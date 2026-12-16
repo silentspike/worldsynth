@@ -1201,6 +1201,24 @@ test "filter level: the five low-pass types sing at one level from no resonance 
     }
 }
 
+test "filter drive: at full drive the Sallen-Key is as loud as the other low-pass types, at any resonance" {
+    // No louder than the loudest and no softer than the softest of the SVF,
+    // the ladder and the K35, within the 1 dB the types are matched to at
+    // the drive's rest. (Those three part by up to 5 dB among themselves.)
+    var buf: [44100]f32 = undefined;
+    for ([_]f64{ 0.0, 0.4, 0.7, 1.0 }) |r| for ([_][2]f64{ .{ 69, 2000 }, .{ 60, 1500 }, .{ 69, 1500 }, .{ 45, 1000 } }) |at| {
+        var lv: [4]f64 = undefined;
+        for ([_]f64{ 0, 1, 6, 7 }, &lv) |t, *v| {
+            try probe_gen(t, 1, at[1], 1, r, @intFromFloat(at[0]), &buf);
+            v.* = drive_db(buf[8820..]);
+        }
+        std.debug.print("\n  full drive, resonance {d:.1}, note {d:.0} at {d:.0} Hz: svf {d:.2}, ladder {d:.2}, k35 {d:.2}, sallen_key {d:.2} dB\n", .{ r, at[0], at[1], lv[0], lv[1], lv[2], lv[3] });
+        try std.testing.expect(lv[3] > -40.0);
+        try std.testing.expect(lv[3] < std.mem.max(f64, lv[0..3]) + 1.0);
+        try std.testing.expect(lv[3] > std.mem.min(f64, lv[0..3]) - 1.0);
+    };
+}
+
 test "filter drive: the same note twice through a driven, resonant filter is the same, sample for sample, for every type (#513)" {
     // Two takes of diode_acid_lead differed from the first sample at a drive
     // above 0 (-25 dB under the signal, 2026-11-26): a state the note
