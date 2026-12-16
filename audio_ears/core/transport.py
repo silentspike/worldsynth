@@ -116,6 +116,10 @@ class NotSet(Exception):
     """A control did not do what it was told; says why."""
 
 
+class NotHeld(RuntimeError):
+    """The engine was sent a value twice and holds another: what it plays is not the sound that was asked for."""
+
+
 def _engine_layer(layer: int) -> dict[int, float]:
     from .ws import engine_layer_values
     return engine_layer_values(layer)
@@ -413,7 +417,8 @@ class TransportAdapter:
         in the recording's first seconds. On the other path each value went
         out once, without an answer, and one that was lost made a take other
         from its first sample: what the engine does not hold is sent again.
-        Returns a line for each of those.
+        Returns a line for each of those. Raises NotHeld when the engine
+        does not take one the second time either.
         """
         self.flush_ui()
         if self._ui_active():
@@ -425,10 +430,10 @@ class TransportAdapter:
             if not lost:
                 return []
             time.sleep(0.1)
-            still = self._not_held()
-            return [f"{self.name_of(param_id)} was at {held:g}, not {self._values[param_id]:g}"
-                    + (f"; sent again, it is at {still[param_id]:g}" if param_id in still else "; sent again")
-                    for param_id, held in lost.items()]
+            if still := self._not_held():
+                raise NotHeld("the engine does not hold what was set, sent twice: "
+                              + ", ".join(f"{self.name_of(param_id)} is at {held:g}, not {self._values[param_id]:g}" for param_id, held in still.items()))
+            return [f"{self.name_of(param_id)} was at {held:g}, not {self._values[param_id]:g}; sent again" for param_id, held in lost.items()]
 
     def _not_held(self) -> dict[int, float]:
         """{param_id: what the engine holds} where that is not what was set since the last reset."""

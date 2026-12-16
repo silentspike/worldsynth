@@ -1,5 +1,6 @@
 """A golden patch reaches the engine whole: its sub and its noise as well."""
 from audio_ears.core import patch_engine
+from audio_ears.core.engine_defaults import engine_ranges
 
 
 class Recorder:
@@ -49,3 +50,16 @@ def test_every_patch_of_the_pack_applies():
         adapter = Recorder()
         patch_engine.apply_patch(adapter, patch)
         assert adapter.sent[27] == patch["synth"]["sub"]["level"], patch["id"]
+
+
+def test_every_value_of_a_take_is_one_the_engine_takes():
+    """The engine holds a value within its range: one beyond it is not what plays, and the take would not be recorded."""
+    pack, ranges = patch_engine.load_pack(), engine_ranges()
+    for patch in pack["patches"]:
+        for name, variant in pack["render_variants"].items():
+            adapter = Recorder()
+            patch_engine.hard_reset(adapter)
+            patch_engine.apply_patch(adapter, patch)
+            patch_engine.apply_variant(adapter, variant, pack, patch)
+            beyond = {number: value for number, value in adapter.sent.items() if not ranges[number][0] <= value <= ranges[number][1]}
+            assert beyond == {}, (patch["id"], name)

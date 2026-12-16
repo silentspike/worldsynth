@@ -46,15 +46,20 @@ def _play_midi_pattern(adapter, pattern: dict, record_name: str, warmup_ms: int 
     # Every value of the take is in the engine before its clock starts. The
     # recording let the window's controls work first, in a thread of its own:
     # seconds in which the clock of the notes ran already, and the pattern
-    # was squeezed behind them.
+    # was squeezed behind them. What the engine does not take raises here:
+    # another sound is no take, and never a baseline.
     for line in adapter.ready():
         print(f"    {record_name}: {line}")
 
     # Start recording in background thread (record_raw is synchronous/blocking)
     from ..core.capture import record_raw
-    rec_result = [None]
+    failed: list[BaseException] = []
+
     def _do_record():
-        rec_result[0] = record_raw(adapter.ws_send, record_name, record_dur)
+        try:
+            record_raw(adapter.ws_send, record_name, record_dur)
+        except Exception as error:  # raised below: in a thread it is only printed
+            failed.append(error)
     rec_thread = threading.Thread(target=_do_record)
     rec_thread.start()
 
@@ -103,6 +108,12 @@ def _play_midi_pattern(adapter, pattern: dict, record_name: str, warmup_ms: int 
         except Exception:
             pass
     time.sleep(0.2)
+
+    # Without its recording the take has no result: the file of its name is the one of the run before.
+    if rec_thread.is_alive():
+        raise RuntimeError(f"recording {record_name} did not end")
+    if failed:
+        raise failed[0]
 
     return {"name": record_name, "sr": SAMPLE_RATE, "dur": record_dur}
 
