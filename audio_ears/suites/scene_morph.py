@@ -396,19 +396,20 @@ def _test_scn2_bilinear_spectrum(
     _save_corners(adapter, patches)
     toggle_enable(adapter.ws_send, True)
 
-    # Record each corner at the pure corner position
+    # Record each corner at the pure corner position, D first and A last: A plays no warp, and the middle has to have
+    # that of D. A kind of warp that stays with the corner played before is heard so.
     corner_signals: list[np.ndarray] = []
     corner_centroids: list[float] = []
     corner_rms: list[float] = []
-    for idx, c in enumerate(CORNERS):
+    for c in reversed(CORNERS):
         set_morph(adapter.ws_send, c["x"], c["y"])
         time.sleep(0.3)
         mono, sr, cent = _record_static(
             adapter, f"{name_prefix}_corner_{c['label'].lower()}"
         )
-        corner_signals.append(mono)
-        corner_centroids.append(cent)
-        corner_rms.append(rms_db(mono))
+        corner_signals.insert(0, mono)
+        corner_centroids.insert(0, cent)
+        corner_rms.insert(0, rms_db(mono))
         time.sleep(0.1)
 
     set_morph(adapter.ws_send, *SCN2_MIDDLE)
@@ -427,6 +428,10 @@ def _test_scn2_bilinear_spectrum(
     bilinear = _bilinear_checks(adapter, patches)
 
     toggle_enable(adapter.ws_send, False)
+    unsaid = [number for number in SCN2_PARAMS if number not in center_values]
+    if unsaid:
+        return {"name": "SCN2-BilinearSpectrum", "passed": False, "objective_score": 0.0,
+                "details": {"error": f"the engine did not say what it holds in the middle for {unsaid}"}}
 
     # The center once more, as a sound of its own.
     _apply_corner_patch(adapter, center_values)
