@@ -916,6 +916,13 @@ pub const PhaseVocoder = struct {
                         while (b < k) : (b += 1) {
                             if (mag[b] < mag[low]) low = b;
                         }
+                        // No bin between them is lower: two bins of the same
+                        // height on the way up, and the last peak is none. Its
+                        // bins below it kept it for their peak, and where it
+                        // moves was never worked out.
+                        if (low == last_peak) {
+                            while (low > 1 and owner[low - 1] == last_peak) low -= 1;
+                        }
                         b = low;
                         while (b < k) : (b += 1) owner[b] = @intCast(k);
                     }
