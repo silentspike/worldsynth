@@ -272,6 +272,37 @@ pub const Player = struct {
         }
     }
 
+    /// Put a shape that runs at `at` (0 to 1), `total` samples long: a
+    /// timeline it follows says so. Within the segment it plays the ends
+    /// drawn for it stay, and across one point the end they share; drawn
+    /// anew each time, a clock that jitters by a sample had a shape with
+    /// random points jump many times a second.
+    pub fn put(self: *Player, shape_in: *const Shape, at: f32, total_in: f32) void {
+        const smooth = self.smooth;
+        defer self.smooth = smooth;
+        const s = resolve(shape_in);
+        const was: usize = self.seg;
+        if (was == 0 or was >= s.count or self.done or self.holding) return self.start(shape_in, at, total_in, 0, null);
+        const total = @max(total_in, 1.0);
+        const x = std.math.clamp(if (std.math.isFinite(at)) at else 0.0, 0.0, 1.0);
+        var i: usize = 1;
+        while (i < s.count - 1 and s.points[i].x <= x) i += 1;
+        if (i == was) {
+            self.seg_len = (s.points[i].x - s.points[i - 1].x) * total;
+        } else if (i == was + 1) {
+            self.enter(s, i, self.to, total);
+        } else if (i + 1 == was) {
+            const shared = self.from;
+            self.enter(s, i, self.draw(&s.points[i - 1]), total);
+            self.to = shared;
+        } else return self.start(shape_in, at, total_in, 0, null);
+        self.total = total;
+        self.pos = (x - s.points[i - 1].x) * total;
+        const t = if (self.seg_len > 0.0) std.math.clamp(self.pos / self.seg_len, 0.0, 1.0) else 1.0;
+        const p = &s.points[i];
+        self.value = self.from + (self.to - self.from) * unit_curve(kind_of(p.kind), p.curve, t);
+    }
+
     /// The key is let go: the shape leaves its loop (or the way to it) into
     /// the segment after the loop, from where it is. Without a loop the shape
     /// plays on as it is.

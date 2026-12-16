@@ -436,6 +436,8 @@ pub const VoiceMods = struct {
     bpm: f32 = 0.0,
     host_playing: bool = false,
     beat: f64 = 0.0,
+    /// The share of the tempo that position runs on with (engine.set_host_run).
+    song_run: f64 = 1.0,
     // What one voice works out in a block (the voices take turns).
     mseg_buf: [mseg.COUNT][BLOCK]f32 = undefined,
     fenv_buf: [BLOCK]f32 = undefined,
@@ -517,7 +519,7 @@ pub const VoiceMods = struct {
     /// The end of a stretch.
     pub fn advance(self: *VoiceMods, frames: usize) void {
         self.now += frames;
-        if (self.host_playing) self.beat += @as(f64, @floatFromInt(frames)) * @as(f64, self.tempo()) / (60.0 * @as(f64, self.sample_rate));
+        if (self.host_playing) self.beat += @as(f64, @floatFromInt(frames)) * @as(f64, self.tempo()) * self.song_run / (60.0 * @as(f64, self.sample_rate));
     }
 
     /// The tempo, and where the host's timeline stands at the start of this
@@ -622,11 +624,10 @@ pub const VoiceMods = struct {
                     if (!p.active()) {
                         p.start(shape, want, total, self.random_seed(), null);
                     } else if (off_wrapped * total > 1.0) {
-                        // Put back on the timeline: its random draws go on, its
-                        // smoothing takes the step (a jump of the host is one).
-                        const smooth = p.smooth;
-                        p.start(shape, want, total, 0, null);
-                        p.smooth = smooth;
+                        // Put back on the timeline: what it drew for the
+                        // points it runs between stays, its smoothing takes
+                        // the step (a jump of the host is one).
+                        p.put(shape, want, total);
                     }
                 } else if (!p.active()) {
                     p.start(shape, m.phase, total, self.random_seed(), null);
