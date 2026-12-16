@@ -1135,7 +1135,11 @@ test "phase vocoder: a sine on a bin or between two is shifted to its pitch, at 
     //   the level lost:      G(1/2) / G(0) = -0.863 dB,
     //   the images together:                 -47.05 dB under the sine.
     // The level is made up for (lobe_gain), the images keep their distance.
-    const LEAST_LEVEL_DB = -0.02;
+    // What may be left of it: 0.0008 dB of the polynomial, 0.0001 of the
+    // images' own power, and of the measure 0.0078: the power of a sine over
+    // T that is no whole number of half cycles is off by 1 / (2 pi f T) at
+    // most, and the lowest one here (523 Hz at 96 kHz) has 89 cycles in it.
+    const MOST_LEVEL_DB = 0.01;
     // A real sine has a mirror at the negative frequency, and near the bottom
     // of the spectrum the window lets some of it into the phase measured,
     // times the ratio. This vocoder in double precision, of one sine at the
@@ -1190,7 +1194,7 @@ test "phase vocoder: a sine on a bin or between two is shifted to its pitch, at 
                 lowest_db = @min(lowest_db, level);
                 highest_db = @max(highest_db, level);
             }
-            const good = @abs(worst_cents) < MOST_CENTS and worst_db < row.most_beside_db and lowest_db > LEAST_LEVEL_DB and highest_db < 0.02;
+            const good = @abs(worst_cents) < MOST_CENTS and worst_db < row.most_beside_db and lowest_db > -MOST_LEVEL_DB and highest_db < MOST_LEVEL_DB;
             std.debug.print("  rate {d:.0}, from bin {d:.0}, shift {d}: {d:.4} cents off at most, beside the sine {d:.2} dB at most, its level {d:.3} to {d:.3} dB: {s}\n", .{ rate, low_bin, shift, worst_cents, worst_db, lowest_db, highest_db, if (good) "held" else "FAILED" });
             held = held and good;
         }
@@ -1234,7 +1238,7 @@ test "phase vocoder: a shift that glides over the edge between two bins keeps th
     // both ways lie over each other for four hops: the level dips by 1.39 dB
     // at most, the phase swings by 24 degrees, and what a sine's own
     // recurrence leaves is 0.05 % of the peak. A step of 1 % is a click.
-    const LEAST_LEVEL_DB = -0.02;
+    const MOST_LEVEL_DB = 0.01;
     const MOST_BESIDE_DB = -45.3;
     const MOST_STEP = 0.001;
     const HOLD = 40;
@@ -1275,7 +1279,7 @@ test "phase vocoder: a shift that glides over the edge between two bins keeps th
         const level = 10.0 * std.math.log10(sum / @as(f64, @floatFromInt(held.len)) / 0.125);
         const beside = pv_residue_db(held, (bin + to) / FFT_SIZE);
         std.debug.print("  {d:.2} bins up: level {d:.3} dB, beside the sine {d:.2} dB\n", .{ to, level, beside });
-        try std.testing.expect(level > LEAST_LEVEL_DB and beside < MOST_BESIDE_DB);
+        try std.testing.expect(@abs(level) < MOST_LEVEL_DB and beside < MOST_BESIDE_DB);
         // Both are past the half, on the way there and on the way back: the
         // images say so.
         if (part == 1 or part == 3) try std.testing.expect(beside > -46.0);
