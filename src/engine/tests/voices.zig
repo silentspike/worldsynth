@@ -2004,6 +2004,7 @@ test "brutal cases: every one stays finite and under full scale for two seconds 
         var l: [BLOCK_SIZE]f32 = undefined;
         var r: [BLOCK_SIZE]f32 = undefined;
         var peak: f32 = 0.0;
+        var before: f32 = 0.0; // as it goes into the output stage
         var power: f64 = 0.0;
         var finite = true;
         for (0..blocks) |b| {
@@ -2014,9 +2015,10 @@ test "brutal cases: every one stays finite and under full scale for two seconds 
                 peak = @max(peak, @max(@abs(x), @abs(y)));
                 power += @as(f64, x) * x + @as(f64, y) * y;
             }
+            for (eng.output_buses.buses[0][0][0..BLOCK_SIZE], eng.output_buses.buses[0][1][0..BLOCK_SIZE]) |x, y| before = @max(before, @max(@abs(x), @abs(y)));
         }
         const level_db = 10.0 * @log10(power / @as(f64, @floatFromInt(2 * blocks * BLOCK_SIZE)) + 1e-30);
-        std.debug.print("\n[#359] {s}: peak {d:.3}, RMS {d:.1} dB, finite {}", .{ case.name, peak, level_db, finite });
+        std.debug.print("\n[#359] {s}: peak {d:.3}, {d:.3} before the output stage, {d} samples cut at full scale, RMS {d:.1} dB, finite {}", .{ case.name, peak, before, eng.output_stage.clamped, level_db, finite });
         try std.testing.expect(finite);
         try std.testing.expect(peak <= 1.0);
         try std.testing.expect(level_db > -60.0); // it plays
