@@ -14,7 +14,9 @@
 //! one recorded. A test that plays notes into a recording asks there whether
 //! they came where it meant them. The file is whole before `.ready` is
 //! there, and a recording that lost a note event is a failed one. Notes that
-//! a panic ends (CC 120, 123) have no note-off there: none was sent.
+//! a panic ends (CC 120, 123) have no note-off there: none was sent. The
+//! notes are those that came in: what the arpeggiator and the step sequencer
+//! play from them begins in the engine and is not in the file.
 
 const std = @import("std");
 const midi_timing = @import("midi_timing.zig");
@@ -150,6 +152,7 @@ pub const CaptureWriter = struct {
     /// The messages of the block `startBlock` began, each at its sample (audio
     /// thread): its note-ons and note-offs are noted while a capture records.
     pub fn notesPlaced(self: *CaptureWriter, placed: []const midi_timing.Placed) void {
+        if (placed.len == 0) return;
         if (!self.first_block and self.currentState() != .recording) return;
         // Counted in recorded frames: the block begins where the last push ended.
         const from: u32 = if (self.first_block) 0 else self.total_frames.load(.monotonic) - self.remaining;
