@@ -9,6 +9,7 @@
 //! analysis on buffers: the tool renders and reads files.
 
 const std = @import("std");
+const sample_names = @import("sample_names.zig");
 const format = @import("format.zig");
 const taxonomy = @import("taxonomy.zig");
 const loudness = @import("loudness.zig");
@@ -89,12 +90,21 @@ pub fn judgeReport(report: *const format.Report, verdict: *Verdict) void {
         switch (issue.kind) {
             .out_of_range, .not_whole => verdict.add(.fail, @tagName(issue.kind), "layer {c} {s} = {d}: outside what the parameter takes", .{ layerLetter(issue.layer), issue.name(), issue.value }),
             .newer_format => verdict.add(.warn, @tagName(issue.kind), "written by format version {d}, this build reads {d}", .{ @as(u32, @intFromFloat(issue.value)), format.VERSION }),
+            .bad_sample => verdict.add(.fail, @tagName(issue.kind), "layer {c} oscillator {d}: \"{s}\" is no sound file below the bank's folder \"samples\"", .{ layerLetter(issue.layer), @as(u32, @intFromFloat(issue.value)) + 1, issue.name() }),
+            .missing_sample => verdict.add(.fail, @tagName(issue.kind), "layer {c} oscillator {d}: the bank has no \"samples/{s}\"", .{ layerLetter(issue.layer), @as(u32, @intFromFloat(issue.value)) + 1, issue.name() }),
             else => verdict.add(.fail, @tagName(issue.kind), "layer {c} {s}", .{ layerLetter(issue.layer), issue.name() }),
         }
     }
     // Loaded right (the steps turn its values), but the file should say what it plays.
     if (report.migrated_from > 0) verdict.add(.warn, "values_migrated", "format version {d}: its values are turned into those of version {d} on loading; `upgrade --in-place` writes them", .{ report.migrated_from, format.VERSION });
     if (report.count > report.kept) verdict.add(.fail, "issues", "{d} more issues", .{report.count - report.kept});
+}
+
+/// A sound file named by its path: the preset plays on the machine it was
+/// saved on alone, and tells whoever gets it what is there.
+pub fn judgePaths(doc: *const format.Document, verdict: *Verdict) void {
+    const count = sample_names.pathCount(doc.tail);
+    if (count > 0) verdict.add(.fail, "sample_path", "{d} sound file(s) named by a path of the machine it was saved on: put them in the bank's folder \"samples\" and save it again", .{count});
 }
 
 fn layerLetter(layer: u8) u8 {
