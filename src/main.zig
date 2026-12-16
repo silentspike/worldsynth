@@ -168,6 +168,7 @@ pub const io = struct {
     pub const clap_params = @import("io/clap_params.zig");
     pub const clap_process = @import("io/clap_process.zig");
     pub const clap_state = @import("io/clap_state.zig");
+    pub const host_load = @import("io/host_load.zig");
     pub const clap_latency = @import("io/clap_latency.zig");
     pub const clap_multi_out = @import("io/clap_multi_out.zig");
     pub const clap_note_mod = @import("io/clap_note_mod.zig");
@@ -2024,7 +2025,7 @@ pub fn main() void {
             }
 
             // The window's control server (native screenshots), on its own port.
-            var ui_ctl_app = io.ui_control_server.UiControlApp{ .running = gtk_running, .ws_url = ws_url orelse "" };
+            var ui_ctl_app = io.ui_control_server.UiControlApp{ .running = gtk_running, .ws_url = ws_url orelse "", .token = if (ui_token) |*t| t else null };
             var ui_ctl_server = io.ui_control_server.UiControlServer.init(
                 std.heap.page_allocator,
                 &ui_ctl_app,
@@ -2531,6 +2532,7 @@ test {
     _ = io.clap_params;
     _ = io.clap_process;
     _ = io.clap_state;
+    _ = io.host_load;
     _ = io.clap_latency;
     _ = io.clap_multi_out;
     _ = io.clap_note_mod;

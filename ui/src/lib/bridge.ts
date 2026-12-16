@@ -304,7 +304,8 @@ export class SynthBridge {
     //           2) window.__SYNTH_WS_URL (injected via JS, may arrive late)
     //           3) VITE_SYNTH_WS_URL env var
     //           4) localhost fallback
-    const url = withEngineToken(this.resolveWsUrl() ?? 'ws://localhost:9090', window.location.search);
+    const engine = this.resolveWsUrl() ?? 'ws://localhost:9090';
+    const url = withEngineToken(engine, window.location.search);
 
     try {
       this.ws = new WebSocket(url);
@@ -316,7 +317,7 @@ export class SynthBridge {
 
     this.ws.onopen = () => {
       this.connected = true;
-      console.info('[bridge] WebSocket connected to engine at', url);
+      console.info('[bridge] WebSocket connected to engine at', engine);  // not `url`: the token is in it
       // The engine keeps running while the UI comes and goes: ask for the
       // values the controls have to show (answered as `param_values`).
       this.ws?.send(JSON.stringify({ cmd: 'sync_params' }));
