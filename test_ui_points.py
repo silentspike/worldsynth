@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""The points of the EQ are dragged in the UI, from where they stand to where they are set.
+"""The points of the EQ and the bends of the two envelopes are dragged in the UI, from where they stand to where they are set.
 
 Run: python3 -m unittest test_ui_points -v
 """
 import unittest
 
+from audio_ears.core.engine_defaults import engine_defaults, engine_ranges
 from audio_ears.core.fixtures import load_fixture
 from audio_ears.core.transport import TransportAdapter
 from audio_ears.tests.ui_desk import Desk
@@ -76,6 +77,50 @@ class Points(unittest.TestCase):
         self.set(88, 6.0)
         self.assertEqual(self.desk.drags, [])
         self.assertEqual([entry[1:] for entry in self.desk.log], [("set_param", 88, 6.0)])
+
+
+BENDS = (279, 284, 295, 296)  # filter and mod envelope: decay and release, then the attack
+PER_BEND = 30.0 * 72.0 / 83.0  # pixels for a bend of 1: 30 of the drawing's 83, which is 72 pixels high
+
+
+class Bends(unittest.TestCase):
+    def setUp(self):
+        fixture = load_fixture()
+        self.points = {number: fixture["ui_points"][number] for number in BENDS}
+        self.desk = Desk({entry["testid"]: {"param": number, "kind": "point", "height": 6.0, "at_rest": 6.0, "unit": -PER_BEND, "home": entry["home"]}
+                          for number, entry in self.points.items()}, {number: entry["home"] for number, entry in self.points.items()})
+        self.adapter = TransportAdapter(self.desk.send, client=self.desk, fixture=fixture, read_layer=self.desk.read)
+        self.adapter._ui_layer = 0
+
+    def set(self, number, bend):
+        self.adapter.set_param(number, bend)
+        self.adapter.flush_ui()
+
+    def test_the_home_key_of_a_bend_is_the_engines_default_and_its_ends_are_the_engines(self):
+        for number, entry in self.points.items():
+            self.assertEqual(entry["home"], engine_defaults()[number], number)
+            self.assertEqual(tuple(entry["range"]), tuple(engine_ranges()[number]), number)
+
+    def test_the_default_is_set_by_the_home_key_and_exactly(self):
+        for number, entry in self.points.items():
+            self.set(number, entry["home"])
+            self.assertEqual(self.desk.engine[number], entry["home"])
+            self.assertEqual(self.desk.keys[-1], (entry["testid"], "Home"))
+        self.assertEqual(self.adapter.ledger.errors, [])
+        # It stood there already: moved away first, or the key would prove nothing.
+        self.assertEqual([testid for testid, _ in self.desk.drags], [entry["testid"] for entry in self.points.values()])
+
+    def test_a_key_that_does_nothing_is_an_error_though_a_pixel_would_pass(self):
+        control = self.desk.controls["handle-fenv-attack-curve"]
+        control["home"] = 0.21
+        self.set(295, self.points[295]["home"])
+        self.assertEqual(len(self.adapter.ledger.errors), 1, self.adapter.ledger.errors)
+
+    def test_any_other_bend_is_a_drag(self):
+        self.set(295, -0.6)
+        self.assertEqual(self.desk.keys, [])
+        self.assertAlmostEqual(self.desk.engine[295], -0.6, delta=1.0 / PER_BEND)
+        self.assertEqual(self.adapter.ledger.errors, [])
 
 
 if __name__ == "__main__":

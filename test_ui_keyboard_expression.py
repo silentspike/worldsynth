@@ -40,6 +40,9 @@ class KeyboardExpression(unittest.TestCase):
     def setUpClass(cls):
         cls.client = UITestClient()
         cls.mpe = mpe_on_id()
+        # The keys share their place with the sequencer, the arpeggiator and others; drawn anew they stand at octave 4.
+        cls.client.click(testid="btn-header-keys")
+        time.sleep(0.3)
 
     @classmethod
     def tearDownClass(cls):

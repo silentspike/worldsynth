@@ -534,6 +534,31 @@ pub const VoiceMods = struct {
 
     // ── The MSEGs ───────────────────────────────────────────────────
 
+    /// What the controls say of the MSEGs of `part`. A layer's MSEG starts
+    /// with the key, before the block: the engine asks for it then too.
+    pub fn take_msegs(self: *VoiceMods, part: usize, snap: *const param.ParamSnapshot) void {
+        const v = &snap.values;
+        const at = struct {
+            fn f(values: *const [param.PARAM_COUNT]f64, i: usize, lo: f32, hi: f32, rest: f32) f32 {
+                const x: f32 = @floatCast(values[i]);
+                return if (x == x) std.math.clamp(x, lo, hi) else rest;
+            }
+        }.f;
+        for (&(&self.parts[part]).setup.msegs, 0..) |*m, k| {
+            const base = @intFromEnum(param.ParamID.mseg1_trigger) + k * MSEG_PARAMS;
+            const trig = at(v, base, 0.0, 2.0, 0.0);
+            m.* = .{
+                .trigger = if (trig >= 1.5) .free else if (trig >= 0.5) .layer else .voice,
+                .sync = v[base + 1] >= 0.5,
+                .seconds = at(v, base + 2, 0.001, 60.0, 1.0),
+                .beats = at(v, base + 3, 0.0, @floatFromInt(mseg.BEATS.len - 1), @floatFromInt(mseg.BEATS_DEFAULT)),
+                .smooth_s = at(v, base + 4, 0.0, 1.0, 0.0),
+                .bipolar = v[base + 5] >= 0.5,
+                .phase = at(v, base + 6, 0.0, 1.0, 0.0),
+            };
+        }
+    }
+
     /// A new shape for MSEG `k` of `part`: every player of it goes on with
     /// it where it is (at its next block).
     pub fn set_shape(self: *VoiceMods, part: usize, k: usize, shape: *const mseg.Shape) void {
@@ -708,25 +733,7 @@ pub const VoiceMods = struct {
         s.glide_rate = v[@intFromEnum(P.glide_rate)] >= 0.5;
         s.glide_curve = read(v, .glide_curve, 0.0, 1.0, 1.0);
         s.glide_legato = v[@intFromEnum(P.glide_legato)] >= 0.5;
-        for (&s.msegs, 0..) |*m, k| {
-            const base = @intFromEnum(P.mseg1_trigger) + k * MSEG_PARAMS;
-            const at = struct {
-                fn f(values: *const [param.PARAM_COUNT]f64, i: usize, lo: f32, hi: f32, rest: f32) f32 {
-                    const x: f32 = @floatCast(values[i]);
-                    return if (x == x) std.math.clamp(x, lo, hi) else rest;
-                }
-            }.f;
-            const trig = at(v, base, 0.0, 2.0, 0.0);
-            m.* = .{
-                .trigger = if (trig >= 1.5) .free else if (trig >= 0.5) .layer else .voice,
-                .sync = v[base + 1] >= 0.5,
-                .seconds = at(v, base + 2, 0.001, 60.0, 1.0),
-                .beats = at(v, base + 3, 0.0, @floatFromInt(mseg.BEATS.len - 1), @floatFromInt(mseg.BEATS_DEFAULT)),
-                .smooth_s = at(v, base + 4, 0.0, 1.0, 0.0),
-                .bipolar = v[base + 5] >= 0.5,
-                .phase = at(v, base + 6, 0.0, 1.0, 0.0),
-            };
-        }
+        self.take_msegs(part, snap);
 
         s.route_count = 0;
         s.frame_sources = false;
@@ -832,7 +839,8 @@ pub const VoiceMods = struct {
         st.slide.put(info.slide);
         self.live[v] = false;
         const ps = &self.parts[part];
-        ps.last_pitch = @as(f32, @floatFromInt(note)) + info.bend_st;
+        // As the tuning has the key: the next note glides from here to its own tuned pitch.
+        ps.last_pitch = st.note + info.bend_st;
         ps.last_voice = v;
     }
 
@@ -1352,7 +1360,7 @@ pub const VoiceMods = struct {
         }
 
         // ── Filter ──
-        const kt = ctx.keytrack > 0.01;
+        const kt = ctx.keytrack > 0.0;
         const pitch_varies_now = out.pitch_ramp != null;
         const own_filter = fenv_on or s.has_cut or s.has_reso or (kt and own_pitch and (pitch_varies_now or pitch_end != 0.0));
         if (own_filter) {
@@ -1367,7 +1375,7 @@ pub const VoiceMods = struct {
                 const along = @as(f32, @floatFromInt(i + 1)) * per_frame;
                 self.reso[i] = std.math.clamp(ctx.reso[i] + reso_from + (reso_end - reso_from) * along, 0.0, 1.0);
             }
-            // Key tracking along the voice's pitch (the engine's law: 1 + k (r - 1)).
+            // Key tracking along the voice's pitch (the engine's law: k octaves an octave).
             const note_oct = (st.note - 60.0) / 12.0;
             var ratio_moves = false;
             var ratio_const: f32 = 1.0;
@@ -1377,15 +1385,13 @@ pub const VoiceMods = struct {
                     var i: usize = 0;
                     const V = @Vector(8, f32);
                     while (i + 8 <= n) : (i += 8) {
-                        const r = fast_math.exp2_v(8, @as(V, self.pitch_oct[i..][0..8].*) + @as(V, @splat(note_oct)));
-                        self.ratio[i..][0..8].* = @as(V, @splat(1.0)) + @as(V, @splat(ctx.keytrack)) * (r - @as(V, @splat(1.0)));
+                        self.ratio[i..][0..8].* = fast_math.exp2_v(8, @as(V, @splat(ctx.keytrack)) * (@as(V, self.pitch_oct[i..][0..8].*) + @as(V, @splat(note_oct))));
                     }
                     while (i < n) : (i += 1) {
-                        const r = std.math.exp2(self.pitch_oct[i] + note_oct);
-                        self.ratio[i] = 1.0 + ctx.keytrack * (r - 1.0);
+                        self.ratio[i] = std.math.exp2(ctx.keytrack * (self.pitch_oct[i] + note_oct));
                     }
                 } else {
-                    ratio_const = 1.0 + ctx.keytrack * (std.math.exp2(note_oct + pitch_end) - 1.0);
+                    ratio_const = std.math.exp2(ctx.keytrack * (note_oct + pitch_end));
                 }
             }
             if (cut_varies) {

@@ -113,14 +113,6 @@ pub fn coeffs_for(g: f64, resonance: f32) SvfCoeffs {
     return .{ .a1 = a1, .a2 = a2, .a3 = a3, .k = k, .g = g };
 }
 
-/// Fast tanh via [3,2] Padé approximant (same as ladder.zig).
-/// Max error < 0.5% for |x| <= 1. Used for in-loop SVF saturation.
-pub inline fn fast_tanh(x: f64) f64 {
-    @setFloatMode(.optimized);
-    const x2 = x * x;
-    return x * (15.0 + x2) / (15.0 + 6.0 * x2);
-}
-
 /// Process a single sample through the SVF.
 /// Input/output are f32, internal state is f64 for numerical stability.
 pub inline fn process_sample(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs, mode: Mode) f32 {
@@ -154,43 +146,6 @@ pub inline fn process_sample(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs, m
     // making the sound thin. Compensate by boosting output proportional to resonance.
     // Only for LP/BP where bass preservation matters. HP intentionally removes bass.
     // k=2 at reso=0, k≈0 at reso=1 → (2-k)/2 = reso → comp = 1 + 0.3*reso
-    const output = switch (mode) {
-        .lp, .bp => raw_output * (1.0 + (2.0 - given.k) * 0.15),
-        else => raw_output,
-    };
-
-    return @floatCast(output);
-}
-
-/// Process a single sample through the SVF with in-loop tanh saturation.
-/// drive=0 produces identical output to process_sample (no overhead path).
-/// drive=0..1 adds progressive harmonic richness ("warm" analog character).
-/// The saturation is applied to the error signal (v0-z2) before the SVF core,
-/// which creates harmonics that get shaped by the filter — not harsh aliasing.
-pub inline fn process_sample_driven(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs, mode: Mode, drive_amt: f64) f32 {
-    @setFloatMode(.optimized);
-    const coeffs = solved(given, z1.*);
-    const v0: f64 = @floatCast(input);
-    const v3_raw = v0 - z2.*;
-    // Apply tanh saturation to error signal, scaled by drive amount.
-    // drive=0 → linear (v3=v3_raw), drive=1 → full tanh with 4x gain.
-    const v3 = if (drive_amt > 0.01) fast_tanh(v3_raw * (1.0 + drive_amt * 3.0)) else v3_raw;
-    const v1 = coeffs.a1 * z1.* + coeffs.a2 * v3;
-    const v2 = z2.* + coeffs.a2 * z1.* + coeffs.a3 * v3;
-
-    z1.* = 2.0 * v1 - z1.*;
-    z2.* = 2.0 * v2 - z2.*;
-
-    const raw_output: f64 = switch (mode) {
-        .lp => v2,
-        .hp => v0 - coeffs.k * v1 - v2,
-        .bp => v1,
-        .notch => v0 - coeffs.k * v1,
-        .peak => 2.0 * v2 - v0 + coeffs.k * v1,
-        .shelf => v0 + coeffs.k * v1,
-        .allpass => v0 - 2.0 * coeffs.k * v1,
-    };
-
     const output = switch (mode) {
         .lp, .bp => raw_output * (1.0 + (2.0 - given.k) * 0.15),
         else => raw_output,
@@ -235,50 +190,36 @@ pub inline fn process_sample_morph(input: f32, z1: *f64, z2: *f64, given: SvfCoe
     return @floatCast(raw_output * comp);
 }
 
-/// The first hundredth of the morph and of the drive: over it the filter goes
-/// from what it is without them (its mode, linear) to what it is with them.
+/// The first hundredth of the morph: over it the filter goes from its mode to
+/// the morph's low pass.
 pub const START: f32 = 0.01;
 
-/// Below this the morph or the drive is at rest (a smoother on its way to
-/// nothing comes by here; of what they change, 140 dB down).
+/// Below this the morph is at rest (a smoother on its way to nothing comes by
+/// here; of what it changes, 140 dB down).
 pub const START_REST: f32 = 1e-9;
 
-/// One sample while the morph or the drive is in its first hundredth. The
-/// morph plays the low pass at its start, whatever the mode, and the drive a
-/// tanh: taken at once where they began, the first move of the knob was a
-/// step, with the high pass from the one filter to the other. The ways start
-/// from the same state, and what they leave there is blended as their sound
-/// is, so the filter stays one filter.
-pub inline fn process_sample_start(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs, mode: Mode, drive_amt: f32, morph: f32) f32 {
+/// One sample while the morph is in its first hundredth. It plays the low
+/// pass at its start, whatever the mode: taken at once where it began, the
+/// first move of the knob was a step, with the high pass from the one filter
+/// to the other. The two ways start from the same state, and what they leave
+/// there is blended as their sound is, so the filter stays one filter.
+pub inline fn process_sample_start(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs, mode: Mode, morph: f32) f32 {
+    const by = @min(1.0, morph / START);
     var at = [2]f64{ z1.*, z2.* };
-    var out = process_sample(input, &at[0], &at[1], given, mode);
-    if (drive_amt > START_REST) {
-        const by = @min(1.0, drive_amt / START);
-        var to = [2]f64{ z1.*, z2.* };
-        // Never below START: there process_sample_driven is the linear filter.
-        const driven = process_sample_driven(input, &to[0], &to[1], given, mode, @max(drive_amt, START * 1.0001));
-        out += (driven - out) * by;
-        for (&at, to) |*a, b| a.* += (b - a.*) * by;
-    }
-    if (morph > START_REST) {
-        const by = @min(1.0, morph / START);
-        var to = [2]f64{ z1.*, z2.* };
-        const morphed = process_sample_morph(input, &to[0], &to[1], given, morph);
-        out += (morphed - out) * by;
-        for (&at, to) |*a, b| a.* += (b - a.*) * by;
-    }
-    z1.* = at[0];
-    z2.* = at[1];
-    return out;
+    var to = at;
+    const out = process_sample(input, &at[0], &at[1], given, mode);
+    const morphed = process_sample_morph(input, &to[0], &to[1], given, morph);
+    z1.* = at[0] + (to[0] - at[0]) * by;
+    z2.* = at[1] + (to[1] - at[1]) * by;
+    return out + (morphed - out) * by;
 }
 
-/// One sample of the filter with its drive and its morph where they stand.
-/// The morph has the say over the mode, and no tanh in its loop.
-pub inline fn process_sample_at(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs, mode: Mode, drive_amt: f32, morph: f32) f32 {
-    if (morph <= START_REST and drive_amt <= START_REST) return process_sample(input, z1, z2, given, mode);
+/// One sample of the filter with its morph where it stands. The morph has
+/// the say over the mode.
+pub inline fn process_sample_at(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs, mode: Mode, morph: f32) f32 {
+    if (morph <= START_REST) return process_sample(input, z1, z2, given, mode);
     if (morph > START) return process_sample_morph(input, z1, z2, given, morph);
-    if (morph <= START_REST and drive_amt > START) return process_sample_driven(input, z1, z2, given, mode, drive_amt);
-    return process_sample_start(input, z1, z2, given, mode, drive_amt, morph);
+    return process_sample_start(input, z1, z2, given, mode, morph);
 }
 
 /// Process a block of 128 samples through the SVF.
@@ -481,55 +422,36 @@ test "coeffs are valid for extreme parameters" {
     try std.testing.expect(!std.math.isNan(@as(f32, @floatCast(c4.a1))));
 }
 
-test "driven SVF: drive=0 equals clean process_sample" {
-    const coeffs = make_coeffs(1000.0, 0.5, 44100.0);
-    var z1_c: f64 = 0;
-    var z2_c: f64 = 0;
-    var z1_d: f64 = 0;
-    var z2_d: f64 = 0;
-    var phase: f32 = 0.0;
-    for (0..256) |_| {
-        const input = 2.0 * phase - 1.0;
-        const clean = process_sample(input, &z1_c, &z2_c, coeffs, .lp);
-        const driven = process_sample_driven(input, &z1_d, &z2_d, coeffs, .lp, 0.0);
-        try std.testing.expectEqual(clean, driven);
-        phase += 440.0 / 44100.0;
-        if (phase >= 1.0) phase -= 1.0;
-    }
+test "the SVF's loop is stable at every cutoff and rate, up to the resonance from which it sings by itself" {
+    // The state's matrix of process_sample with the damping its resonance
+    // rests at (what `solved` adds at a level only damps more): its largest
+    // eigenvalue is at most 1. The drive works in front of it and has no
+    // part in the loop; a tanh with a gain inside had, and whistled.
+    var largest: f64 = 0.0;
+    for ([_]f32{ 44100.0, 48000.0, 96000.0 }) |rate| for (0..61) |i| for (0..51) |j| {
+        const cutoff = 20.0 * std.math.pow(f32, 1000.0, @as(f32, @floatFromInt(i)) / 60.0);
+        // Below the point from which the voice's filter sings by itself.
+        const reso: f32 = @floatCast(NL_FROM * @as(f64, @floatFromInt(j)) / 50.0);
+        const c = make_voice_coeffs(cutoff, reso, rate);
+        const m = [2][2]f64{ .{ 2.0 * c.a1 - 1.0, -2.0 * c.a2 }, .{ 2.0 * c.a2, 1.0 - 2.0 * c.a3 } };
+        const half_trace = 0.5 * (m[0][0] + m[1][1]);
+        const det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+        const disc = half_trace * half_trace - det;
+        const radius = if (disc >= 0.0) @abs(half_trace) + @sqrt(disc) else @sqrt(det);
+        largest = @max(largest, radius);
+    };
+    std.debug.print("\n[SVF] the loop's largest eigenvalue {d:.9}\n", .{largest});
+    try std.testing.expect(largest <= 1.0);
 }
 
-test "driven SVF: drive=1.0 produces finite output" {
-    const coeffs = make_coeffs(1000.0, 0.8, 44100.0);
-    var z1: f64 = 0;
-    var z2: f64 = 0;
-    var phase: f32 = 0.0;
-    for (0..44100) |_| {
-        const input = (2.0 * phase - 1.0) * 2.0; // hot signal
-        const output = process_sample_driven(input, &z1, &z2, coeffs, .lp, 1.0);
-        try std.testing.expect(!std.math.isNan(output));
-        try std.testing.expect(!std.math.isInf(output));
-        try std.testing.expect(@abs(output) < 20.0);
-        phase += 440.0 / 44100.0;
-        if (phase >= 1.0) phase -= 1.0;
-    }
-}
-
-test "svf: the morph and the drive start without a step, in every mode" {
+test "svf: the morph starts without a step, in every mode" {
     // The knob a hair to either side of where a way of its own takes over:
     // the same sound, sample for sample. At once, the morph's first
     // hundredth was the whole way from the high pass to the low pass. 90 dB
     // is what two ways of one calculation are held to.
     const rate = 48_000.0;
     const coeffs = make_coeffs(800.0, 0.3, rate);
-    const Knobs = struct { drive: f32 = 0.0, morph: f32 = 0.0 };
-    const pairs = [_][2]Knobs{
-        .{ .{}, .{ .morph = START_REST * 2.0 } },
-        .{ .{ .morph = START }, .{ .morph = START * 1.0001 } },
-        .{ .{}, .{ .drive = START_REST * 2.0 } },
-        .{ .{ .drive = START }, .{ .drive = START * 1.0001 } },
-        .{ .{ .drive = 0.5 }, .{ .drive = 0.5, .morph = START_REST * 2.0 } },
-        .{ .{ .drive = 0.5, .morph = START }, .{ .drive = 0.5, .morph = START * 1.0001 } },
-    };
+    const pairs = [_][2]f32{ .{ 0.0, START_REST * 2.0 }, .{ START, START * 1.0001 } };
     for (std.enums.values(Mode)) |mode| {
         for (pairs, 0..) |pair, which| {
             var state = [2][2]f64{ .{ 0.0, 0.0 }, .{ 0.0, 0.0 } };
@@ -538,7 +460,7 @@ test "svf: the morph and the drive start without a step, in every mode" {
             for (0..4800) |i| {
                 const x: f32 = @floatCast(@sin(2.0 * std.math.pi * 261.6 * @as(f64, @floatFromInt(i)) / rate));
                 var out: [2]f32 = undefined;
-                for (&out, &state, pair) |*o, *z, knobs| o.* = process_sample_at(x, &z[0], &z[1], coeffs, mode, knobs.drive, knobs.morph);
+                for (&out, &state, pair) |*o, *z, morph| o.* = process_sample_at(x, &z[0], &z[1], coeffs, mode, morph);
                 apart = @max(apart, @abs(@as(f64, out[0]) - out[1]));
                 loudest = @max(loudest, @abs(@as(f64, out[0])));
             }

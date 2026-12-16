@@ -53,6 +53,9 @@ def save_json_report(
     # Summary
     decisive_results = [r for r in normalized_results if not r.get("informational")]
     informational_results = [r for r in normalized_results if r.get("informational")]
+    # Compared with nothing: neither passed nor failed, and no score to average.
+    unchecked = [r for r in decisive_results if r.get("not_checked")]
+    decisive_results = [r for r in decisive_results if not r.get("not_checked")]
     total_tests = len(decisive_results)
     passed = sum(1 for r in decisive_results if r.get("passed", False))
     obj_scores = [r["objective_score"] for r in decisive_results if "objective_score" in r]
@@ -66,6 +69,7 @@ def save_json_report(
         "total_tests": total_tests,
         "passed": passed,
         "failed": total_tests - passed,
+        "not_checked": len(unchecked),
         "informational": len(informational_results),
         "average_objective_score": round(avg_obj, 2),
         "tests": [
@@ -80,6 +84,7 @@ def save_json_report(
                 "ui_score": r.get("ui_score"),
                 "ui_detail": r.get("ui_detail"),
                 "informational": r.get("informational", False),
+                "not_checked": r.get("not_checked"),
                 "profile_match_pct": r.get("profile_match_pct"),
                 "engine_rms_db": r.get("engine_rms_db"),
                 "ur22_rms_db": r.get("ur22_rms_db"),

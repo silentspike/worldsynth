@@ -60,7 +60,7 @@ pub const PdEngine = struct {
 
         const phase_inc: f64 = @as(f64, self.note_freq) / @as(f64, self.sample_rate);
         self.phase += phase_inc;
-        if (self.phase >= 1.0) self.phase -= 1.0;
+        if (self.phase >= 1.0) self.phase -= @floor(self.phase);
 
         return output;
     }

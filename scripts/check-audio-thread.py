@@ -18,7 +18,12 @@ Not seen: calls through a function pointer (their number is printed; what the
 drivers call that way is an entry of its own), the ALSA thread's own loop (it
 waits for the card and writes to it; what it calls for sound is an entry), and
 work that is heavy without saying so. Exit 0 clean, 1 with a finding, 2 when
-the check itself has nothing to stand on (an entry missing, no comment found).
+the check itself has nothing to stand on (an entry missing, no comment found,
+a function it reaches without a size).
+
+A function ends where its symbol says. A Debug build has gaps between its
+functions that hold whatever was there before (old code, line tables, text);
+objdump reads them as instructions of the function before.
 """
 import collections
 import pathlib
@@ -60,20 +65,38 @@ OFF = re.compile(r"(?:^|[.;:] )off the audio thread", re.I)
 # This program's own functions; everything else is the library.
 OURS = re.compile(r"(dsp|engine|io|platform|presets|main)\.")
 
-HEAD = re.compile(r"^[0-9a-f]+ <(.+)>:$")
+HEAD = re.compile(r"^([0-9a-f]+) <(.+)>:$")
+SYMBOL = re.compile(r"^([0-9a-f]+) ([0-9a-f]+) \S (.+)$")
+COUNTS = ("\tcall", "\tjmp", "\tsyscall", "\tpause")
 CALL = re.compile(r"\t(call|jmp)q?\s+(?:[0-9a-f]+ <(.+)>|(\*.*))$")
 
 
-def graph(lines):
-    """Per function: whom it calls, and what it does itself."""
+def sizes(lines):
+    """The size of every function, by its address and name, out of `nm -S`."""
+    return {(int(m[1], 16), m[3]): int(m[2], 16) for line in lines if (m := SYMBOL.match(line.rstrip("\n")))}
+
+
+def graph(lines, size):
+    """Per function: whom it calls, and what it does itself, up to its end.
+    With them the functions whose end is not known, and how many instructions
+    that would have counted stand behind the end of one."""
     calls, does, pointers, cur = collections.defaultdict(set), collections.defaultdict(set), collections.Counter(), None
+    endless, left, end = set(), 0, 0
     for line in lines:
         line = line.rstrip("\n")
         if line[:1] in "0123456789abcdef" and (m := HEAD.match(line)):
-            cur = m[1]
+            cur = m[2]
             calls[cur]
+            start = int(m[1], 16)
+            if not (own := size.get((start, cur), 0)):
+                endless.add(cur)
+            end = start + own
         elif cur is None:
             continue
+        elif not any(sign in line for sign in COUNTS):
+            continue
+        elif int(line.split(":", 1)[0], 16) >= end:
+            left += 1
         elif "\tcall" in line or "\tjmp" in line:
             if not (m := CALL.search(line)):
                 continue
@@ -93,7 +116,7 @@ def graph(lines):
             does[cur].add(("enters the kernel", ""))
         elif "\tpause" in line:
             does[cur].add(("spins", ""))
-    return calls, does, pointers
+    return calls, does, pointers, endless, left
 
 
 def off_thread(root):
@@ -170,16 +193,23 @@ def findings(calls, does, off, entries):
     return out, came
 
 
-def check(lines, off, entries):
-    calls, does, pointers = graph(lines)
+def check(lines, size, off, entries):
+    calls, does, pointers, endless, left = graph(lines, size)
     missing = [e for e in entries if not any(re.fullmatch(e, f) for f in calls)]
     found, came = findings(calls, does, off, entries)
-    return found, missing, came, sum(pointers[f] for f in came), sum(any(p.match(f) for f in calls) for p, _ in off)
+    return found, missing, came, sum(pointers[f] for f in came), sum(any(p.match(f) for f in calls) for p, _ in off), endless & set(came), left
 
 
 def self_test():
+    end = "the end"  # of a function; what follows it was left there
+
     def listing(body):
-        return [l for f, ins in body.items() for l in (f"0000 <{f}>:", *(f"  10:\t{i}" for i in ins))]
+        lines, size = [], []
+        for n, (f, ins) in enumerate(body.items(), 1):
+            own = ins.index(end) if end in ins else len(ins) + 1
+            lines += [f"{n:x}000 <{f}>:", *(f"    {n:x}{i:03x}:\t{x}" for i, x in enumerate(x for x in ins if x != end))]
+            size.append(f"{n:x}000 {own:016x} t {f}")
+        return lines, sizes(size)
 
     off = [(re.compile(r"^dsp\.taps\.design(__anon_\d+)?$"), "src/dsp/taps.zig:1")]
     entry = [r"engine\.process"]
@@ -198,16 +228,23 @@ def self_test():
         ("what its comment keeps off the thread", {"dsp.run": ["call   70 <dsp.taps.design__anon_7>"], "dsp.taps.design__anon_7": []}, 1),
         ("a tail call", {"dsp.run": ["jmp    80 <io.log>"], "io.log": ["syscall"]}, 1),
         ("a system call nobody reaches", {"io.log": ["syscall"]}, 0),
+        ("what stands behind the end of a function", {"dsp.run": ["ret", end, "syscall", "pause", "call   50 <Thread.Mutex.lock>"], **lock}, 0),
+        ("a system call before that end", {"dsp.run": ["syscall", end, "ret"]}, 1),
+        ("a call before that end", {"dsp.run": ["ret", "call   50 <Thread.Mutex.lock>", end, "syscall"], **lock}, 1),
     ]
     bad = 0
     for name, more, want in cases:
-        got = len(check(listing({**quiet, **more}), off, entry)[0])
+        got = len(check(*listing({**quiet, **more}), off, entry)[0])
         bad += got != want
         print(f"{'ok  ' if got == want else 'FAIL'} {name}: {got} of {want}")
-    if not check(listing(quiet), off, [r"engine\.gone"])[1]:
+    if not check(*listing(quiet), off, [r"engine\.gone"])[1]:
         bad += 1
         print("FAIL an entry that is gone is not noticed")
-    print(f"check-audio-thread: self-test, {len(cases) + 1 - bad} passed; {bad} failed")
+    lines, size = listing(quiet)
+    if check(lines, {k: v for k, v in size.items() if k[1] != "dsp.run"}, off, entry)[5] != {"dsp.run"}:
+        bad += 1
+        print("FAIL a function without a size is not noticed")
+    print(f"check-audio-thread: self-test, {len(cases) + 2 - bad} passed; {bad} failed")
     return bad != 0
 
 
@@ -218,25 +255,30 @@ def main():
         print(__doc__)
         return 2
     off = off_thread(pathlib.Path(__file__).resolve().parent.parent)
-    absent, seen, known, pointers = set(ENTRIES), set(), 0, 0
+    absent, seen, known, pointers, endless, left = set(ENTRIES), set(), 0, 0, set(), 0
     found = {}
     for binary in sys.argv[1:]:
+        names = subprocess.run(["nm", "-S", "--defined-only", binary], stdout=subprocess.PIPE, text=True, errors="replace")
+        if names.returncode:
+            print(f"check-audio-thread: nm could not read {binary}")
+            return 2
         with subprocess.Popen(["objdump", "-d", "--no-show-raw-insn", "-j", ".text", binary], stdout=subprocess.PIPE, text=True, errors="replace") as p:
-            ways, missing, came, through, marked = check(p.stdout, off, ENTRIES)
+            ways, missing, came, through, marked, unsized, behind = check(p.stdout, sizes(names.stdout.splitlines()), off, ENTRIES)
         if p.returncode:
             print(f"check-audio-thread: objdump could not read {binary}")
             return 2
         absent &= set(missing)
         seen |= set(came)
         known, pointers = max(known, marked), pointers + through
+        endless, left = endless | unsized, left + behind
         for way, why in ways:  # the same place in two binaries is one finding
             found.setdefault((next(f for f in reversed(way) if OURS.match(f)), why), way)
-    if absent or not known:
-        print(f"check-audio-thread: nothing to stand on: entries missing {sorted(absent)}, marked functions in the binaries {known}")
+    if absent or not known or endless:
+        print(f"check-audio-thread: nothing to stand on: entries missing {sorted(absent)}, marked functions in the binaries {known}, functions without a size {sorted(endless)[:5]}")
         return 2
     for (place, why), way in found.items():
         print(f"FAIL {place}: {why}\n     " + "\n       > ".join(way))
-    print(f"check-audio-thread: {len(seen)} functions reached from {len(ENTRIES)} entries, {known} marked functions known, {pointers} calls through pointers not followed, {len(found)} finding(s)")
+    print(f"check-audio-thread: {len(seen)} functions reached from {len(ENTRIES)} entries, {known} marked functions known, {pointers} calls through pointers not followed, {left} that only stand in the gaps between functions left out, {len(found)} finding(s)")
     return bool(found)
 
 
