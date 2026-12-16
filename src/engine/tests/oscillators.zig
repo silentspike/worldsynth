@@ -2736,7 +2736,7 @@ test "phase mode FIX: an octave apart, and with the sub, the partials stand to e
         for (48..73) |key| {
             fixed_phase_take(eng, @intCast(key), &take);
             // The lowest oscillator of each case is an octave below the key.
-            const low = 440.0 * std.math.exp2((@as(f64, @floatFromInt(key)) - 69.0) / 12.0 - if (octaves[1] < 0.0 or octaves[0] < 0.0) 1.0 else 0.0);
+            const low = 440.0 * std.math.exp2((@as(f64, @floatFromInt(key)) - 69.0) / 12.0 - @as(f64, if (octaves[1] < 0.0 or octaves[0] < 0.0) 1.0 else 0.0));
             const ground = sine_level(&take, low);
             for (&first, 1..) |*was, n| {
                 const size = 20.0 * std.math.log10(sine_level(&take, low * @as(f64, @floatFromInt(n))) / ground);
