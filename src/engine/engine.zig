@@ -587,7 +587,6 @@ const UnisonSides = struct {
         edged_weight: f32,
     ) SideSums {
         const zero: UniV = @splat(0.0);
-        const one: UniV = @splat(1.0);
         var gain_sum = zero;
         var left_sum = zero;
         var right_sum = zero;
@@ -628,7 +627,8 @@ const UnisonSides = struct {
             raw_sum += raw * g;
             warped_sum += warped * g;
             var next = p + @as(UniV, self.inc[at..][0..UNI_LANES].*) * @as(UniV, @splat(ramp));
-            next = @select(f32, next >= one, next - one, next);
+            // Whole turns: above the sampling rate a step is more than one.
+            next -= @floor(next);
             self.phase[at..][0..UNI_LANES].* = next;
         }
         return .{
