@@ -13,6 +13,7 @@ const alsa = @import("alsa.zig");
 const jack_mod = @import("jack.zig");
 const midi_clock = @import("midi_clock.zig");
 const midi_timing = @import("midi_timing.zig");
+const mpe = @import("../engine/mpe.zig");
 
 /// How often MIDI was lost since the engine started, for the meters beside
 /// the xruns: a device ran over before it was read, or a message found no
@@ -31,13 +32,12 @@ pub const Patience = struct {
     /// Longer than the longest block (8192 frames at 44.1 kHz are 186 ms).
     const LIMIT_MS = 500;
 
-    /// False, and counted as a loss, when the message found no room.
+    /// False when the message found no room.
     pub fn hand_over(self: *Patience, queue: anytype, item: anytype) bool {
         var waited: usize = 0;
         while (!queue.push(item)) : (waited += 1) {
             if (self.given_up or waited == LIMIT_MS) {
                 self.given_up = true;
-                _ = losses.fetchAdd(1, .release);
                 return false;
             }
             std.Thread.sleep(std.time.ns_per_ms);
@@ -61,19 +61,22 @@ fn meaning(answer: c_long) Answer {
     };
 }
 
-/// What a device holds: its keys, and by channel its sustain pedals, bent
-/// pitch wheels, the pressure on its keys and its modulation wheels. Nobody
-/// else lets go of them once it is gone.
+/// What the engine has heard a device hold: its keys, and by channel its
+/// sustain pedals, bent pitch wheels, the pressure on its keys, its
+/// modulation wheels and its slides (controller 74). Nobody else lets go of
+/// them once it is gone.
 const Held = struct {
     keys: [16]u128 = @splat(0),
     pedals: u16 = 0,
     bent: u16 = 0,
     pressed: u16 = 0,
     modulated: u16 = 0,
+    slid: u16 = 0,
 
     const MOD_WHEEL = 1;
     const MOD_WHEEL_FINE = 33;
     const PEDAL = 64;
+    const SLIDE = 74;
     const RESET_ALL_CONTROLLERS = 121;
 
     fn mark(set: *u16, channel: u16, held: bool) void {
@@ -93,6 +96,7 @@ const Held = struct {
             .control_change => switch (event.data1) {
                 PEDAL => mark(&self.pedals, channel, event.data2 >= 64),
                 MOD_WHEEL => mark(&self.modulated, channel, event.data2 > 0),
+                SLIDE => mark(&self.slid, channel, event.data2 != 64),
                 MOD_WHEEL_FINE => if (event.data2 > 0) mark(&self.modulated, channel, true),
                 else => {},
             },
@@ -103,23 +107,44 @@ const Held = struct {
     }
 
     /// `gone`: nobody will turn its modulation wheel back either. After a
-    /// loss that stays, it is where the player has left it.
-    fn let_go(self: *Held, handler: jack_mod.MidiEventFn, gone: bool) void {
+    /// loss that stays, it is where the player has left it. False when a
+    /// message found no room: what it lets go of is held still, for the next
+    /// try.
+    fn let_go(self: *Held, handler: jack_mod.MidiEventFn, gone: bool) bool {
         for (&self.keys, 0..) |*keys, c| {
             const channel: u4 = @intCast(c);
             while (keys.* != 0) : (keys.* &= keys.* - 1) {
-                handler(.{ .time = 0, .status = .note_off, .channel = channel, .data1 = @intCast(@ctz(keys.*)), .data2 = 0 });
+                if (!handler(.{ .time = 0, .status = .note_off, .channel = channel, .data1 = @intCast(@ctz(keys.*)), .data2 = 0 })) return false;
             }
             const bit = @as(u16, 1) << channel;
             if (gone) {
-                if ((self.pedals | self.bent | self.pressed | self.modulated) & bit != 0) handler(.{ .time = 0, .status = .control_change, .channel = channel, .data1 = RESET_ALL_CONTROLLERS, .data2 = 0 });
+                if ((self.pedals | self.bent | self.pressed | self.modulated) & bit != 0) {
+                    if (!handler(.{ .time = 0, .status = .control_change, .channel = channel, .data1 = RESET_ALL_CONTROLLERS, .data2 = 0 })) return false;
+                    for ([_]*u16{ &self.pedals, &self.bent, &self.pressed, &self.modulated }) |set| mark(set, bit, false);
+                }
+                // Reset All Controllers leaves the slide as it is (RP-015).
+                // A message of the engine's own: outside MPE controller 74
+                // is any knob, and nobody has turned it.
+                if (self.slid & bit != 0) {
+                    if (!handler(.{ .time = 0, .status = .system, .channel = 15, .data1 = mpe.SLIDE_RESTS, .data2 = channel })) return false;
+                    mark(&self.slid, bit, false);
+                }
                 continue;
             }
-            if (self.pedals & bit != 0) handler(.{ .time = 0, .status = .control_change, .channel = channel, .data1 = PEDAL, .data2 = 0 });
-            if (self.bent & bit != 0) handler(.{ .time = 0, .status = .pitch_bend, .channel = channel, .data1 = 0, .data2 = 64 });
-            if (self.pressed & bit != 0) handler(.{ .time = 0, .status = .channel_aftertouch, .channel = channel, .data1 = 0, .data2 = 0 });
+            if (self.pedals & bit != 0) {
+                if (!handler(.{ .time = 0, .status = .control_change, .channel = channel, .data1 = PEDAL, .data2 = 0 })) return false;
+                mark(&self.pedals, bit, false);
+            }
+            if (self.bent & bit != 0) {
+                if (!handler(.{ .time = 0, .status = .pitch_bend, .channel = channel, .data1 = 0, .data2 = 64 })) return false;
+                mark(&self.bent, bit, false);
+            }
+            if (self.pressed & bit != 0) {
+                if (!handler(.{ .time = 0, .status = .channel_aftertouch, .channel = channel, .data1 = 0, .data2 = 0 })) return false;
+                mark(&self.pressed, bit, false);
+            }
         }
-        self.* = .{ .modulated = if (gone) 0 else self.modulated };
+        return true;
     }
 };
 
@@ -131,6 +156,10 @@ pub fn read(port: anytype, handler: jack_mod.MidiEventFn, running: *const std.at
     var held: Held = .{};
     // The wait said that the device is gone. What it had sent comes first.
     var failed = false;
+    // A message found no room, the audio stood still. It may have been the
+    // end of a note, or a wheel on its way back: what the engine holds is let
+    // go as soon as there is room, or it would sound on for good.
+    var behind = false;
 
     while (running.load(.acquire)) {
         const answer = port.read(&buf);
@@ -143,29 +172,39 @@ pub fn read(port: anytype, handler: jack_mod.MidiEventFn, running: *const std.at
                 midi_clock.device.offer(byte, now);
                 const message = parser.feed(byte) orelse continue;
                 const event = jack_mod.MidiEvent.parse(0, message.bytes[0..message.len]) orelse continue;
+                if (behind) behind = !held.let_go(handler, true);
+                if (behind or !handler(event)) {
+                    behind = true;
+                    _ = losses.fetchAdd(1, .release);
+                    continue;
+                }
                 held.take(event);
-                handler(event);
             }
             continue;
         }
-        // A device that ran over does not say so in its answer. All that was
-        // kept is read by then: what is missing was behind it.
+        // A device that ran over does not say so in its answer. It is asked
+        // when all it had kept is read. What is missing was behind that,
+        // unless it took bytes again before: then the gap has gone by, and
+        // until here what followed it was read as if nothing were missing.
         if (is == .lost or (is == .nothing_yet and port.lost())) {
             // The status of a message or the end of an exclusive one may be
             // among what is missing: what comes now has to begin with a status
             // again, or the data of an exclusive message comes out as notes.
             // And a key let go: the note would sound on for good.
             parser = .{};
-            held.let_go(handler, false);
+            if (!held.let_go(handler, false)) behind = true;
             _ = losses.fetchAdd(1, .release);
             std.debug.print("{s}: MIDI came faster than it was read, some of it is lost\n", .{who});
             continue;
         }
         if (is == .gone or failed) {
             std.debug.print("{s}: the MIDI device is gone ({d}), its keys are let go\n", .{ who, answer });
-            held.let_go(handler, true);
+            // Until there is room for it: nobody else will.
+            while (!held.let_go(handler, true) and running.load(.acquire)) std.Thread.sleep(10 * std.time.ns_per_ms);
             return;
         }
+        // Nothing more may come: the keys were let go while the audio stood.
+        if (behind) behind = !held.let_go(handler, true);
         failed = port.wait();
     }
 }
@@ -198,8 +237,18 @@ const Script = struct {
     running: *std.atomic.Value(bool),
     at: usize = 0,
     reads: usize = 0,
+    looked: usize = 0,
 
-    const Step = union(enum) { bytes: []const u8, answer: c_long, ran_over };
+    const Step = union(enum) {
+        bytes: []const u8,
+        answer: c_long,
+        ran_over,
+        /// Which of the messages to come find no room, the next one in the
+        /// lowest bit. No answer of its own.
+        refuse: u32,
+        /// Nothing yet, and how much was heard by now.
+        look,
+    };
     const AGAIN: c_long = -@as(c_long, @intFromEnum(std.posix.E.AGAIN));
     /// A reader that goes round without a pause is stopped here.
     const ENOUGH = 1000;
@@ -207,6 +256,7 @@ const Script = struct {
     fn read(self: *Script, buf: []u8) c_long {
         self.reads += 1;
         if (self.reads >= ENOUGH) self.running.store(false, .release);
+        while (self.at < self.steps.len and self.steps[self.at] == .refuse) : (self.at += 1) heard.refused = self.steps[self.at].refuse;
         if (self.at >= self.steps.len) return self.last;
         switch (self.steps[self.at]) {
             .bytes => |b| {
@@ -219,6 +269,12 @@ const Script = struct {
                 return a;
             },
             .ran_over => return AGAIN,
+            .look => {
+                self.looked = heard.count;
+                self.at += 1;
+                return AGAIN;
+            },
+            .refuse => unreachable,
         }
     }
 
@@ -236,15 +292,19 @@ const Script = struct {
     const heard = struct {
         threadlocal var events: [32][3]u8 = undefined;
         threadlocal var count: usize = 0;
-        fn take(event: jack_mod.MidiEvent) void {
+        threadlocal var refused: u32 = 0;
+        fn take(event: jack_mod.MidiEvent) bool {
+            defer refused >>= 1;
+            if (refused & 1 != 0) return false;
             events[count] = .{ @as(u8, @intFromEnum(event.status)) << 4 | event.channel, event.data1, event.data2 };
             count += 1;
+            return true;
         }
     };
 
     /// Reads it to its end. Its wait is one on a pipe nobody holds the other
     /// end of, which the kernel answers as it does for a device pulled out.
-    fn run(steps: []const Step, last: c_long) !struct { reads: usize, events: []const [3]u8 } {
+    fn run(steps: []const Step, last: c_long) !struct { reads: usize, looked: usize, events: []const [3]u8 } {
         const pipe = try std.posix.pipe();
         defer std.posix.close(pipe[0]);
         std.posix.close(pipe[1]);
@@ -252,8 +312,9 @@ const Script = struct {
         var running = std.atomic.Value(bool).init(true);
         var port = Script{ .steps = steps, .last = last, .fds = &fds, .running = &running };
         heard.count = 0;
+        heard.refused = 0;
         @import("raw_midi_in.zig").read(&port, heard.take, &running, "test");
-        return .{ .reads = port.reads, .events = heard.events[0..heard.count] };
+        return .{ .reads = port.reads, .looked = port.looked, .events = heard.events[0..heard.count] };
     }
 };
 
@@ -276,7 +337,7 @@ test "raw MIDI: the reader of a device pulled out ends, whether the read says so
     try testing.expectEqualSlices([3]u8, &.{.{ 0xB0, 7, 90 }}, late.events);
 }
 
-test "raw MIDI: a device pulled out leaves no key down, no pedal, no bent pitch, no pressure and no modulation" {
+test "raw MIDI: a device pulled out leaves no key down, no pedal, no bent pitch, no pressure, no modulation and no slide" {
     const got = try Script.run(&.{
         .{ .bytes = &.{ 0x90, 60, 100, 64, 100, 64, 0 } }, // 64 let go by a velocity of 0
         .{ .bytes = &.{ 0x93, 127, 1, 0x93, 0, 1, 0x83, 0, 0 } },
@@ -284,11 +345,42 @@ test "raw MIDI: a device pulled out leaves no key down, no pedal, no bent pitch,
         .{ .bytes = &.{ 0xE3, 0, 96, 0xE2, 5, 64, 0xE2, 0, 64 } }, // 3 a bent pitch, 2 nothing
         .{ .bytes = &.{ 0xD4, 80, 0xD5, 80, 0xD5, 0 } }, // 4 pressure, 5 nothing
         .{ .bytes = &.{ 0xB6, 1, 30, 0xB7, 1, 30, 0xB7, 1, 0 } }, // 6 modulation, 7 nothing
+        .{ .bytes = &.{ 0xB8, 74, 90, 0xB9, 74, 90, 0xB9, 74, 64 } }, // 8 a slide, 9 nothing
     }, -19);
     try testing.expectEqualSlices([3]u8, &.{
         .{ 0x80, 60, 0 },  .{ 0xB0, 121, 0 }, .{ 0x83, 127, 0 },
         .{ 0xB3, 121, 0 }, .{ 0xB4, 121, 0 }, .{ 0xB6, 121, 0 },
-    }, got.events[19..]);
+        .{ 0xFF, 2, 8 },
+    }, got.events[22..]);
+}
+
+test "raw MIDI: a note whose end found no room, the audio standing still, is let go as soon as there is room" {
+    counting.lock();
+    defer counting.unlock();
+    const down = [_]u8{ 0x90, 60, 100, 0x91, 64, 100, 0xE0, 0, 96 };
+    const up = [_]u8{ 0x80, 60, 0, 0xE0, 0, 64 };
+    const ends = [_][3]u8{ .{ 0x80, 60, 0 }, .{ 0xB0, 121, 0 }, .{ 0x81, 64, 0 } };
+    // Another message comes: they go before it. With the third refused as
+    // well, or room for one of them only: the rest goes when there is room
+    // again, none of them twice.
+    for ([_]u32{ 0b11, 0b111, 0b1011 }) |refused| {
+        const before = losses.load(.acquire);
+        const got = try Script.run(&.{ .{ .bytes = &down }, .{ .refuse = refused }, .{ .bytes = &up }, .{ .bytes = &.{ 0x92, 67, 100 } }, .{ .bytes = &.{ 0x92, 69, 100 } } }, -19);
+        // The message that waits behind one that lets go is lost with it.
+        try testing.expectEqual(before + @popCount(refused), losses.load(.acquire));
+        try testing.expectEqualSlices([3]u8, &ends, got.events[3..6]);
+        try testing.expectEqualSlices([3]u8, if (refused == 0b11)
+            &.{ .{ 0x92, 67, 100 }, .{ 0x92, 69, 100 }, .{ 0x82, 67, 0 }, .{ 0x82, 69, 0 } }
+        else
+            &.{ .{ 0x92, 69, 100 }, .{ 0x82, 69, 0 } }, got.events[6..]);
+    }
+    // Nothing more comes: they go all the same.
+    const still = try Script.run(&.{ .{ .bytes = &down }, .{ .refuse = 0b11 }, .{ .bytes = &up }, .{ .answer = Script.AGAIN }, .look }, -19);
+    try testing.expectEqual(@as(usize, 6), still.looked);
+    try testing.expectEqualSlices([3]u8, &ends, still.events[3..]);
+    // The device is pulled out meanwhile: its reader stays for as long.
+    const pulled = try Script.run(&.{ .{ .bytes = &down }, .{ .refuse = 0b111111 }, .{ .bytes = &up } }, -19);
+    try testing.expectEqualSlices([3]u8, &ends, pulled.events[3..]);
 }
 
 test "raw MIDI: after a loss the pedal, the pitch wheel and the pressure go to their rest, the modulation wheel stays" {

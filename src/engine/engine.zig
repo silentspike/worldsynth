@@ -2651,6 +2651,7 @@ pub const Engine = struct {
         // command after All Sound Off; handled here because this runs on the
         // audio thread, which owns the source buffer.
         if (data.len >= 1 and data[0] == MIDI_SYSTEM_RESET) {
+            if (data.len >= 3 and data[1] == mpe_mod.SLIDE_RESTS) return note_route.slide_rests(self, @truncate(data[2]));
             // A second byte 1 (not MIDI's: System Reset has none): only the
             // chance, for a preset loaded while it may sound.
             const chance_only = data.len >= 2 and data[1] == CHANCE_ONLY;

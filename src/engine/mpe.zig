@@ -19,6 +19,12 @@ const std = @import("std");
 //
 // This file turns MIDI into what it means; the engine does it.
 
+/// The engine's own message, the second byte behind a System Reset (which has
+/// none in MIDI): the slide of the channel in the third rests, where that is
+/// a member's. A device that is gone left it, and a controller that never
+/// sends one began off the middle.
+pub const SLIDE_RESTS: u8 = 2;
+
 pub const Zone = enum(u1) { lower = 0, upper = 1 };
 
 pub const Role = union(enum) {

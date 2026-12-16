@@ -11,6 +11,7 @@ const vm = @import("../../dsp/voice_manager.zig");
 const voice = @import("../../dsp/voice.zig");
 const clap_note_mod = @import("../../io/clap_note_mod.zig");
 const voice_mod = @import("../voice_mod.zig");
+const mpe = @import("../mpe.zig");
 
 const engine_zig = @import("../engine.zig");
 const BLOCK_SIZE = engine_zig.BLOCK_SIZE;
@@ -398,6 +399,36 @@ test "voice range: reset all controllers takes the bend and the pressure of an M
         render(eng, &rec);
         try std.testing.expectApproxEqRel(@as(f64, 220.0), sine_freq(rec[8192..]), 1e-3);
     }
+}
+
+test "voice range: the slide of an MPE channel rests when its device is gone, controller 74 of another channel does not" {
+    const eng = try sine_engine();
+    defer destroy_test_engine(eng);
+    const rests = struct {
+        fn of(e: anytype, channel: u8) void {
+            e.handle_midi_event(&[_]u8{ 0xFF, mpe.SLIDE_RESTS, channel });
+        }
+    }.of;
+    set(eng, .mpe_on, 1.0);
+    settle(eng);
+    note(eng, 1, 57, 100);
+    eng.handle_midi_event(&[_]u8{ 0xB1, 74, 100 });
+    eng.handle_midi_event(&[_]u8{ 0xB2, 74, 100 });
+    settle(eng);
+    const aside = eng.mpe.channels[2].slide;
+    rests(eng, 1);
+    try std.testing.expectEqual(@as(f32, 0.5), eng.mpe.channels[1].slide);
+    try std.testing.expectEqual(aside, eng.mpe.channels[2].slide);
+    for (eng.voice_mod.channel_of, 0..) |c, v| if (c == 2) try std.testing.expectEqual(@as(f32, 0.5), eng.voice_mod.voices[v].slide.target);
+
+    // Channel 1 manages the zone: its controller 74 is a knob, learned here.
+    eng.midi_learn.map_cc(74, @intFromEnum(param.ParamID.filter_resonance), 0.0, 1.0);
+    eng.handle_midi_event(&[_]u8{ 0xB0, 74, 127 });
+    settle(eng);
+    const turned = eng.param_state.get_param(.filter_resonance);
+    rests(eng, 0);
+    settle(eng);
+    try std.testing.expectEqual(turned, eng.param_state.get_param(.filter_resonance));
 }
 
 test "voice range: two MPE channels on one key are two notes, each ends on its own" {

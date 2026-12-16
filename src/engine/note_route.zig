@@ -50,6 +50,12 @@ pub fn midi_mpe(eng: *Engine, data: []const u8) bool {
     return true;
 }
 
+/// The slide of a member channel goes to its middle. Another channel's
+/// controller 74 is any knob: it is not turned, nor learned from.
+pub fn slide_rests(eng: *Engine, channel: u4) void {
+    _ = midi_mpe(eng, &.{ 0xB0 | @as(u8, channel), 74, 64 });
+}
+
 /// A note on an MPE member channel, or one with the low bits of its
 /// velocity (#541). Two channels may hold one key: the key stays held for
 /// the layers until the last of them lets go, each note ends by its id.

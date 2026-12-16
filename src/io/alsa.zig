@@ -1874,7 +1874,9 @@ test "raw MIDI: with nothing played the reader sleeps until the device wakes it,
             tid.store(@intCast(std.Thread.getCurrentId()), .release);
             readRawMidi(rm, nothing, running, "test");
         }
-        fn nothing(_: jack_mod.MidiEvent) void {}
+        fn nothing(_: jack_mod.MidiEvent) bool {
+            return true;
+        }
         /// How often the thread has gone to sleep by itself.
         fn sleeps() !u64 {
             var name: [64]u8 = undefined;
@@ -1914,10 +1916,11 @@ test "raw MIDI: over a virtual port the reader hears every note and none out of 
     const heard = struct {
         var events: [8192]jack_mod.MidiEvent = undefined;
         var count = std.atomic.Value(usize).init(0);
-        fn take(event: jack_mod.MidiEvent) void {
+        fn take(event: jack_mod.MidiEvent) bool {
             const n = count.load(.monotonic);
             if (n < events.len) events[n] = event;
             count.store(n + 1, .release);
+            return true;
         }
     };
     const in = try open_virtual_midi(true);

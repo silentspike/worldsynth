@@ -605,7 +605,7 @@ fn record_period(elapsed: u64, n_frames: u64, period: u64, rate: u64) void {
 // ── MIDI callback: MidiEvent → software MIDI ring buffer ─────────────
 // Thread-safe: works from JACK RT thread AND ALSA rawmidi thread.
 // Events are dispatched to engine INSIDE audioCallback (single-threaded access).
-fn midiCallback(event: jack_mod.MidiEvent) void {
+fn midiCallback(event: jack_mod.MidiEvent) bool {
     // Timestamp Note On arrival for latency measurement
     if (event.status == .note_on and event.data2 > 0) {
         mon_midi_arrival_ns.store(@truncate(std.time.nanoTimestamp()), .release);
@@ -615,8 +615,11 @@ fn midiCallback(event: jack_mod.MidiEvent) void {
     buf[1] = event.data1;
     buf[2] = event.data2;
     // JACK calls this in its audio thread, which never waits.
-    if (midi_from_jack.load(.monotonic)) return injectMidiAt(&buf, event.time);
-    _ = reader_patience.hand_over(&soft_midi, io.midi_timing.Timed{ .bytes = buf, .t_ns = io.midi_timing.nowNs() });
+    if (midi_from_jack.load(.monotonic)) {
+        injectMidiAt(&buf, event.time);
+        return true;
+    }
+    return reader_patience.hand_over(&soft_midi, io.midi_timing.Timed{ .bytes = buf, .t_ns = io.midi_timing.nowNs() });
 }
 
 // ── Monitor thread: reads ring buffer, performs ALL analysis ──────────
