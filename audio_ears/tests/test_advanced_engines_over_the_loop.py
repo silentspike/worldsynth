@@ -6,7 +6,7 @@ import audio_ears.core.capture as capture
 from audio_ears.core import genome_model
 from audio_ears.suites import advanced_engines as suite
 from audio_ears.suites.advanced_test_registry import AGGREGATES, RECORDINGS
-from audio_ears.suites.advanced_analyzers import spectral_corr
+from audio_ears.suites.advanced_analyzers import difference_score_db, spectral_corr
 
 SR = 48000
 # The gain and the noise of a loop, as calibrated in a run of this suite.
@@ -223,3 +223,25 @@ def test_the_copy_of_a_run_over_the_ui_is_found_and_the_lower_verdict_stands(mon
     takes = {name: copy_of(saw(261.626))}
     found = judged(name, takes, monkeypatch, prefix="ui_", ur22_recordings=[{"name": "ui_" + name}], ur22_verify_score=7.5)
     assert found["ur22_score"] == 7.5 and "health" in found["ur22_detail"]
+
+
+def test_the_level_of_the_captures_is_no_effect_on_the_copies(monkeypatch):
+    # The copies are alike, and the captures 0.8 dB apart: each copy 0.4 dB beside its own, which is allowed. Their level
+    # was counted as a difference of the copies, and a control that changed nothing there passed at 0.75.
+    sound, up = saw(261.626), 10.0 ** (0.4 / 20.0)
+    for name in ("ae_granular_size", "ae_spectral_blur"):
+        reference = RECORDINGS[name].analysis["reference"]
+        found = judged(name, {name: copy_of(sound, 3), reference: copy_of(sound, 4)}, monkeypatch,
+                       captures={name: sound * up, reference: sound / up})
+        assert found["ur22_score"] == 3.0, found["ur22_detail"]
+
+
+def test_what_nobody_hears_does_not_set_two_copies_apart():
+    # An interface's noise stands up to 20 dB higher under 20 Hz, another one in every take.
+    sound, noise_rms = saw(261.626), 10.0 ** ((-99.5 + 5.92 + 0.5) / 20.0)
+    f = np.fft.rfftfreq(len(sound), 1.0 / SR)
+    takes = []
+    for seed in (5, 6):
+        rumble = np.fft.rfft(np.random.default_rng(seed).standard_normal(len(sound))) * ((f < 19.0) | (f > 21_000.0))
+        takes.append(copy_of(sound, seed, 0.0) + 10.0 ** (-73.0 / 20.0) * np.fft.irfft(rumble, len(sound)))
+    assert difference_score_db(*takes, SR, noise_rms) < 0.2
