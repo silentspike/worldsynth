@@ -14,6 +14,7 @@ from datetime import datetime
 from ..core.capture import record_and_load, load_capture, record_raw, SAMPLE_RATE, WAV_DIR
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
+from ..core.reading import TARGET
 from .analyzers import CutModAtomicAnalyzer, PerformanceAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
 from ..analyzers.objective.timing import fit_svf_lowpass, svf_lowpass_minus3db_hz
 
@@ -1538,7 +1539,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
             score = 8   # within 5 % (85 cents)
         else:
             score = 5
-        r = {"name": "9-CutoffAcc", "objective_score": score, "passed": cutoff_pass >= 2,
+        r = {"name": "9-CutoffAcc", "objective_score": score, "passed": score >= TARGET,
              "gate": "hard", "detail": f"{cutoff_pass}/3 err={worst_err:.0f}%",
              "cutoff_accuracy_pass_count": cutoff_pass, "cutoff_ratio_ok": ratio_ok,
              "cutoff_worst_error_pct": worst_err}
@@ -2001,7 +2002,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         judge = ZipperAtomicAnalyzer()
         found = _atomic_metrics["zipper"] = judge.analyze(sig, s)
         score = judge.score(found)
-        ok = score >= 8
+        ok = score >= TARGET
         print(f"    {found['detail']} {'PASS' if ok else 'FAIL'}")
         r = {"name": "17-Zipper", "objective_score": score, "passed": ok,
              "gate": "quality", "weight": 0.15, "detail": found["detail"],
@@ -2103,7 +2104,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         # The spread of the centroid stood here for the movement. Under a sine
         # it spreads with the noise beside it as well.
         score = judge.score(found)
-        ok = score >= 8
+        ok = score >= TARGET
         print(f"    {found['detail']} {'PASS' if ok else 'FAIL'}")
         r = {"name": "20-CutMod", "objective_score": score, "passed": ok,
              "gate": "quality", "weight": 0.10, "detail": found["detail"],
@@ -2187,7 +2188,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         score = min(judge.score(found) for found in sweeps.values())
         if sweeps["cutoff"]["swing_db"] < 1.0:
             score = 0  # the cutoff never moved
-        ok = score >= 8
+        ok = score >= TARGET
         worst = max(sweeps, key=lambda name: sweeps[name]["worst_bend"])
         max_var = max(found["rms_spread_db"] for found in sweeps.values())
         r = {"name": "P1-Smoothness", "objective_score": score, "passed": ok,
@@ -2273,7 +2274,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
             parts.append(f"{name} off {j['off_db']:+.2f} dB")
             print(f"    {name}: {detail} → {fscore}/10")
         score = min(per_scores) if per_scores else 3
-        ok = score >= 8
+        ok = score >= TARGET
         print(f"    P4-ChordStab: worst off {worst:.2f} dB, group={score}")
         r = {"name": "P4-ChordStab", "objective_score": score, "passed": ok,
              "gate": "premium", "detail": " | ".join(parts) + " (10 within 0.5 dB, 9 within 1 dB)",
@@ -2523,8 +2524,8 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     print(f"\n  UR22: {ur22_good}/{ur22_count} segments with signal")
     # Print UR22 scores per test
     ur22_scored_count = sum(1 for r in results if isinstance(r, dict) and r.get("ur22_score") is not None)
-    ur22_pass = sum(1 for r in results if isinstance(r, dict) and r.get("ur22_score", 0) >= 8)
-    print(f"  UR22 scoring: {ur22_scored_count} tests scored, {ur22_pass} with score >=8")
+    ur22_pass = sum(1 for r in results if isinstance(r, dict) and r.get("ur22_score", 0) >= TARGET)
+    print(f"  UR22 scoring: {ur22_scored_count} tests scored, {ur22_pass} with score >= {TARGET:g}")
 
     # ── Merge per-recording metrics into atomic results + update scores ──
     _result_by_name = {r["name"]: r for r in results if isinstance(r, dict)}
@@ -2546,7 +2547,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
                     _material_only(r, rec_name)
                 elif score is not None:
                     r["objective_score"] = score
-                    r["passed"] = score >= 8
+                    r["passed"] = score >= TARGET
             metrics_merged += 1
     print(f"  Atomic metrics: {metrics_merged}/{len(_atomic_metrics)} merged into results")
     # A recording that its group's analysis measured nothing of (it stood at

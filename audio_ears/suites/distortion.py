@@ -4,6 +4,7 @@ import numpy as np
 from ..core.capture import record_and_load, SAMPLE_RATE
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_gain
+from ..core.reading import TARGET
 from ..analyzers.objective import (
     rms_db, measure_thd, measure_aliasing,
     measure_noise_floor, measure_dynamic_range,
@@ -161,7 +162,7 @@ def run_distortion_suite(adapter: TransportAdapter, calibration: dict) -> list[d
     print(f"    clean ratio={clean['harsh_ratio_db']:.1f}dB peaks={clean['narrow_peaks_2_6k']}, "
           f"driven ratio={harsh['harsh_ratio_db']:.1f}dB peaks={harsh['narrow_peaks_2_6k']}: "
           f"lift {lift:+.1f} dB, {added} peaks added")
-    results.append({"name": "4-Harshness", "objective_score": score, "passed": score >= 7,
+    results.append({"name": "4-Harshness", "objective_score": score, "passed": score >= TARGET,
                      "detail": f"lift {lift:+.1f}dB over no drive, {added} narrow peaks added",
                      "perceptual_raw": {"harshness": harsh, "clean": clean}})
 

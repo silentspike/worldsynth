@@ -732,10 +732,13 @@ def main():
         xrun_count = xrun_delta(xruns_before, xruns_after)
         print(f"  Engine xruns: before={xruns_before} after={xruns_after} → "
               f"{'not measured' if xrun_count is None else xrun_count}")
-        from .core.gates import name_the_gate
+        from .core.gates import hold_to_target, name_the_gate
         unnamed = name_the_gate(all_results)
         if unnamed:
             print(f"  {len(unnamed)} results named no gate and count as quality tests: {', '.join(unnamed[:8])}")
+        below = hold_to_target(all_results)
+        if below:
+            print(f"  {len(below)} tests said passed with less than the target and did not: {', '.join(below[:8])}")
         stress_results = [r for r in all_results if r.get("gate") == "rt_safety"]
         from .core.capture import _is_local_appliance
         gate_b = evaluate_gate_b(

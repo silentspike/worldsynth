@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from .reading import TARGET
+
 
 class GateID(str, Enum):
     A = "A"  # Format/Host/Compliance
@@ -381,8 +383,17 @@ def evaluate_gate_d(
                 ),
             })
 
+        # A test that needs a verdict on its copy and has none is no pass: one test with a verdict
+        # made the others of its suite disappear here ("5/5" where 21 needed one).
+        judged = {id(t) for t in scored_analog_tests}
+        without = [t for t in analog_tests if id(t) not in judged]
+        tests += [{
+            "name": f"D-UR22-{t.get('name')}", "suite": t.get("suite"), "judges": t.get("name"),
+            "objective_score": 0, "passed": False, "gate": "analog", "detail": "no verdict on its copy over the loop",
+        } for t in without]
+
         all_pass = all(t["passed"] for t in tests)
-        total_scores = len(scored_analog_tests)
+        total_scores = len(scored_analog_tests) + len(without)
         return GateResult(
             gate=GateID.D, passed=all_pass, tests=tests,
             summary=f"Cal: {'valid' if cal_valid else 'INVALID'} | UR22 scores: {passed_scores}/{total_scores}",
@@ -443,6 +454,23 @@ def name_the_gate(results: list[dict]) -> list[str]:
             result["gate"] = "quality"
             unnamed.append(str(result.get("name")))
     return unnamed
+
+
+def hold_to_target(results: list[dict]) -> list[str]:
+    """No judged test passes below TARGET, whatever its suite says; returns the names of those that had.
+
+    Suites count hits or compare with a limit of their own ("2 of 3 cutoffs"), and said "passed" beside a
+    score that the gates call a fail.
+    """
+    below = []
+    for result in results:
+        if not isinstance(result, dict) or result.get("informational") or not result.get("passed"):
+            continue
+        score = result.get("objective_score")
+        if result.get("gate") in ("hard", "quality", *GATE_E_KINDS) and score is not None and float(score) < TARGET:
+            result["passed"] = False
+            below.append(str(result.get("name")))
+    return below
 
 
 def gate_e_results(all_results: list[dict]) -> list[dict]:
