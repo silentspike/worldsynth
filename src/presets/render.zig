@@ -89,6 +89,9 @@ pub const Score = struct {
     seed: u32 = 0,
     /// Semitones every key is moved by.
     shift: i8 = 0,
+    /// Only with every sample file the preset names: without one, what is
+    /// left is another sound (error.SampleMissing before a block is played).
+    whole: bool = false,
 
     /// Moved so that its first note is `key`; an error when a note would leave the keyboard.
     pub fn from(self: Score, key: u7) error{OffTheKeyboard}!Score {
@@ -230,6 +233,7 @@ pub fn render(allocator: std.mem.Allocator, doc: *const format.Document, score: 
 /// `render`, given up with error.Cancelled at the next block once `cancel`
 /// is set.
 pub fn renderUntil(allocator: std.mem.Allocator, doc: *const format.Document, score: Score, cancel: *const Cancel) !Take {
+    if (cancel.load(.acquire)) return error.Cancelled;
     const eng = try Engine.create(allocator, @floatFromInt(RATE));
     defer eng.destroy(allocator);
     // What the engine sets to zero because it is no number, it says here.
@@ -240,6 +244,7 @@ pub fn renderUntil(allocator: std.mem.Allocator, doc: *const format.Document, sc
     // shapes, the patterns, the sample engines' files and the tuning. Without the
     // tuning a tuned preset is checked, compared and measured untuned.
     state_tail.read(eng, doc.tail);
+    if (score.whole and state_tail.lacksFile(eng, doc.tail)) return error.SampleMissing;
     buildTables(eng);
     if (score.seed != 0) playedBefore(eng, score.seed);
 

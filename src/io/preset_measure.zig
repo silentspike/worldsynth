@@ -15,12 +15,16 @@
 //!
 //! The queue has a fixed length. What does not fit, and the presets an
 //! upgrade converts, are found by going through the folder once for the
-//! presets without a character: nothing is lost.
+//! presets without a character: none is left unmeasured (the character such
+//! a one had before its sound changed is not known any more).
 //!
 //! The end of the engine does not wait for a measurement: it gives up the
-//! one that runs, at the latest after the block being rendered (128 frames)
-//! or the analysis of the one take, and those that wait. Their files have
-//! no character, so the next start finds them (`catchUp`). Not for the
+//! one that runs, at the latest after the block being rendered (128
+//! frames), the reading of the preset's own samples or the analysis of the
+//! one take, and those that wait. Their files have
+//! no character, so the next start finds them (`catchUp`). A silent preset
+//! has none to find: its file says in which build (`silent_in`), and only
+//! another build measures it again. Not for the
 //! audio thread.
 
 const std = @import("std");
@@ -50,6 +54,8 @@ pub const Job = struct {
     /// The character the preset had before its sound changed: kept when
     /// the measurement fails.
     old: ?sound_meta.Analysis = null,
+    /// Whether the file still has `old` (one of a pass through the folder).
+    in_file: bool = false,
 
     pub fn of(preset: []const u8, digest: Digest, old: ?sound_meta.Analysis) Job {
         var job = Job{ .name_len = preset.len, .digest = digest, .old = old };
@@ -143,7 +149,9 @@ pub const Worker = struct {
             if (job.old == null) job.old = waiting.old;
         }
         if (self.count == QUEUE_MAX) {
+            // Its save said "measuring": the folder's result answers it.
             self.folder_asked = true;
+            self.folder_told = true;
         } else {
             self.queue[self.count] = job;
             self.count += 1;

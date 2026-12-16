@@ -920,9 +920,7 @@ fn cmdAnalyse(allocator: std.mem.Allocator, args: []const []const u8) !void {
             continue;
         }
         var meta = doc.meta;
-        meta.character = c.axes();
-        meta.width = c.width;
-        meta.mod_rate_hz = c.mod_rate_hz;
+        meta.setAnalysis(.{ .axes = c.axes(), .width = c.width, .mod_rate_hz = c.mod_rate_hz });
         // --add-tags: the tags the character speaks for, beside the preset's own.
         var all_tags: std.ArrayList([]const u8) = .empty;
         defer all_tags.deinit(allocator);
