@@ -189,6 +189,25 @@ def jot_t60_hz(freq_hz, lengths: Sequence[float], decay_s: float, hf_ratio: floa
     return 60.0 / (loss_per_sample * sr)
 
 
+def model_band_fall_db(t60_before: Callable[[np.ndarray], np.ndarray], t60_after: Callable[[np.ndarray], np.ndarray],
+                       turn_s: float, first_s: tuple[float, float], second_s: tuple[float, float], centre_hz: float,
+                       sr: int, *, tilt_db_per_octave: float = -3.0) -> float:
+    """By how many dB the octave band at `centre_hz` stands lower in `second_s` than in `first_s` (mean power, seconds from
+    the start of the tail), in a tail whose frequencies decay in `t60_before(f)` until `turn_s` and in `t60_after(f)` from
+    then on. Weighted as in `model_band_t60`; negative is a fall."""
+    f = np.geomspace(centre_hz / 16.0, min(centre_hz * 16.0, 0.4999 * sr), 1500)
+    _, h = sosfreqz(octave_sos(centre_hz, sr), worN=f, fs=sr)
+    weight = np.abs(h) ** 2 * (f / centre_hz) ** (tilt_db_per_octave / (10.0 * math.log10(2.0)) + 1.0)
+    before, after = (LN_MILLION / np.asarray(t60(f), dtype=np.float64) for t60 in (t60_before, t60_after))
+
+    def mean_power(window: tuple[float, float]) -> float:
+        t = np.linspace(*window, 50)
+        return float(np.mean(weight @ np.exp(-np.outer(before, np.minimum(t, turn_s))
+                                             - np.outer(after, np.maximum(t - turn_s, 0.0)))))
+
+    return 10.0 * math.log10(max(mean_power(second_s), _TINY) / mean_power(first_s))
+
+
 def model_band_t60(t60_hz: Callable[[np.ndarray], np.ndarray], centre_hz: float, sr: int, *,
                    tilt_db_per_octave: float = -3.0, lead_db: float = 5.0, span_db: float = 30.0) -> float:
     """What `decay_time` reads in the octave band at `centre_hz` from a tail in which each frequency f decays in `t60_hz(f)`.

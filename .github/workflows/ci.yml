@@ -87,6 +87,8 @@ jobs:
               - 'scripts/**'
               - 'tools/**'
               - 'requirements-test.txt'
+              - 'ui/src/lib/components/OscSection.svelte'
+              - 'ui/src/lib/components/FmMatrix.svelte'
             ci:
               - '.github/**'
 
@@ -443,9 +445,11 @@ jobs:
           "$venv/bin/python" --version
           echo "WS_TEST_PYTHON=$venv/bin/python" >> "$GITHUB_ENV"
 
+      # One process for each processor of the runner: one after the other
+      # they took 10 to 15 minutes, twice as long as any other job.
       - name: Test (every Python test that needs no engine)
         run: |
-          "$WS_TEST_PYTHON" scripts/python-tests.py
+          "$WS_TEST_PYTHON" scripts/python-tests.py --jobs "$(nproc)"
 
   # ── PR Gate: Security ────────────────────────────────────────────
   # On every change: a key can stand in a text or a script as well, and a

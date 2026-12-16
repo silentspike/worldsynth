@@ -155,9 +155,7 @@ def hold(rig: Rig, name: str, seconds: float, held_s: float, note: int = A4) -> 
     """A take of `seconds` in which `note` is held for `held_s`, from LEAD_S on."""
     def strike(started: float) -> None:
         rig.at(started, LEAD_S)
-        rig.note_on(note, 100)
-        rig.at(started, LEAD_S + held_s)
-        rig.note_off(note)
+        rig.press(note, 100, held_s)
 
     try:
         rig.record(name, seconds, during=strike)
@@ -246,6 +244,19 @@ def play_sustain(rig: Rig) -> None:
         rig.settle(0.1)
 
 
+def held_for_s(cents: np.ndarray, sr: int, onset: int, level: float, tail: float) -> float:
+    """How long the key was really held, from the sound: the pitch falls by a straight line from the moment it is let
+    go, and where a line laid through the fall meets `level` is that moment. nan where nothing falls.
+
+    A key let go late makes the whole fall late: 7 ms were 10.6 cents, and the curve looked wrong."""
+    t = np.arange(len(cents)) / sr - onset / sr
+    fall = (t > SUSTAIN_HELD_S + 0.1 * tail) & (t < SUSTAIN_HELD_S + 0.9 * tail)
+    if np.count_nonzero(fall) < 2:
+        return math.nan
+    slope, at_zero = np.polyfit(t[fall], cents[fall], 1)
+    return float((level - at_zero) / slope) if slope < -0.1 * level / tail else math.nan
+
+
 def judge_sustain(takes: Takes) -> list[Reading]:
     cents, sr, onset = _track(takes, "ms_sustain")
     level = 0.5 * CENTS_PER_UNIT
@@ -254,10 +265,12 @@ def judge_sustain(takes: Takes) -> list[Reading]:
     tail = (1.0 - 0.6) * SHAPE_S
     released, _ = _compare(cents, sr, onset, lambda t: level * max(0.0, 1.0 - (t - SUSTAIN_HELD_S) / tail),
                            SUSTAIN_HELD_S + 0.01, SUSTAIN_HELD_S + tail - 0.01)
+    held_ms = 1000.0 * held_for_s(cents, sr, onset, level, tail)
     return [
         near("held: the pitch on the sustain point (0.5, 600 cents), the furthest off", held, 0.0,
              nine=SHAPE_NINE, ten=SHAPE_TEN, unit="cents", where=f"{MSEG_WHERE} (Shape.sustain, Player)"),
-        near("let go: the segment after the loop from where it stood, the furthest off", released, 0.0,
+        near(f"let go after {held_ms:.2f} ms (asked: {1000.0 * SUSTAIN_HELD_S:.0f}): the segment after the loop from where it stood, "
+             "the furthest off", released, 0.0,
              nine=SHAPE_NINE, ten=SHAPE_TEN, unit="cents", where=f"{MSEG_WHERE} (Player.release, Release.adaptive)",
              hint="the key let go leaves the loop at once, from the value it has, without a step"),
     ]

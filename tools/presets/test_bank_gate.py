@@ -14,13 +14,13 @@ TMP_ROOT = None  # the system's temp directory (TMPDIR)
 
 
 def char(b=0.5, w=0.5, m=0.2, r=0.5, a=0.8, hz=800.0, ms=10.0, flat=0.01, width=0.4, rate=0.0, rate_hz=0.0,
-         hold=None, both=0.5, low=None):
+         hold=None, both=0.5, low=None, decay=0.3):
     return {"brightness": b, "warmth": w, "movement": m, "richness": r, "attack": a,
             "centroid_hz": hz, "attack_ms": ms, "flatness": flat, "width": width, "correlation": both, "correlation_low": low,
-            "mod_rate": rate, "mod_rate_hz": rate_hz, "movement_hold": hold}
+            "mod_rate": rate, "mod_rate_hz": rate_hz, "movement_hold": hold, "decay": decay}
 
 
-ASKED_OF_ALL = ("1-Note", "2-Chord", "3-Again", "4-FullChord", "5-DiesAway")
+ASKED_OF_ALL = ("1-Note", "2-Chord", "3-Again", "4-FullChord", "5-DiesAway", "8-InTune")
 
 
 def judged(preset, without=None):
@@ -51,12 +51,12 @@ class Gate(unittest.TestCase):
                                   "scores": {"1-Note": 10.0 if sound else 0.0}}
         return str(path)
 
-    def run_gate(self, ranges=None, compare=lambda t, a, b: True, quotas=None):
+    def run_gate(self, ranges=None, compare=lambda t, a, b: True, quotas=None, analyse_fn=None):
         return bank_gate.gate("tool", self.bank, ranges or {}, compare=compare, quotas=quotas,
                               check_fn=lambda files: self.checks, sound_fn=lambda files: self.sounds,
-                              analyse_fn=lambda tool, files, phrase=None, key=None: [
+                              analyse_fn=analyse_fn or (lambda tool, files, phrase=None, key=None: [
                                   dict(self.chars[str(f)], **(self.sustained.get(str(f), {}) if phrase == "sustain" else self.low.get((str(f), key), {})))
-                                  for f in files])
+                                  for f in files]))
 
     def ranges(self, lo=0.2, hi=0.7, **axes):
         """The ranges of a category: `lo` to `hi` on the stored axes but the movement, and what `axes` says."""
@@ -107,6 +107,90 @@ class Gate(unittest.TestCase):
         self.assertEqual([r["presets"][p]["failed"] for p in (fine, none, whole, bass)], [[], [], ["mono"], ["mono"]])
         self.assertEqual(r["presets"][whole]["gates"]["mono"]["lost"], ["the whole sound: left and right correlate by -0.20, a loss of 4.0 dB in mono"])
         self.assertEqual(r["presets"][bass]["gates"]["mono"]["lost"], ["below 150 Hz: left and right correlate by -0.90, a loss of 13.0 dB in mono"])
+
+    def test_a_value_the_tool_does_not_give_fails_by_its_name(self):
+        # An older tool gave no decay: the sound counted as inside its ranges.
+        whole = char(b=0.4, w=0.4, r=0.4, a=0.4, rate=0.5, rate_hz=4.0, hold=0.3, low=0.5)
+        ranges = self.ranges(decay={"lo": 0.1, "hi": 0.6}, mod_rate={"lo": 0.2, "hi": 0.8}, movement_hold={"lo": 0.0, "hi": 0.6})
+        self.assertEqual((bank_gate.range_verdict(whole, ranges), bank_gate.mono_verdict(whole)), ((True, []), []))
+        for axis in ranges["axes"]:
+            without = {k: v for k, v in whole.items() if k != axis}
+            self.assertEqual(bank_gate.range_verdict(without, ranges), (False, [f"{axis} was not measured"]))
+            self.assertNotIn(axis, bank_gate.not_applicable(without, ranges))
+        self.assertEqual(bank_gate.range_verdict({k: v for k, v in whole.items() if not k.startswith("mod_rate")}, ranges), (False, ["mod_rate was not measured"]))
+        for side, where in (("correlation", "the whole sound"), ("correlation_low", "below 150 Hz")):
+            for lacking in ({k: v for k, v in whole.items() if k != side}, whole | {side: float("nan")}):
+                self.assertEqual(bank_gate.mono_verdict(lacking), [f"{where}: {side} was not measured"])
+        low = self.ranges(fundamental={"n": 30, "lo": 0.7, "hi": 1.1})
+        self.assertEqual(bank_gate.range_verdict(whole, low), (False, ["fundamental was not measured"]))
+        self.assertEqual(bank_gate.range_verdict(whole | {"fundamental": None}, low), (False, ["no fundamental measured: silent on its low key"]))
+        # In the whole gate: one preset of an older tool among the bank.
+        old = self.preset("fm", "old", c={k: v for k, v in whole.items() if k not in ("decay", "correlation")})
+        r = self.run_gate({"bass": ranges})
+        self.assertEqual(r["presets"][old]["failed"], ["range", "mono"])
+
+    def test_a_rate_that_could_not_be_measured_is_not_a_sound_at_rest(self):
+        # The tool writes null for what is no number; a sound that does not modulate has 0.
+        ranges = self.ranges(mod_rate={"lo": 0.2, "hi": 0.8})
+        still, lost = char(b=0.4, w=0.4, r=0.4, a=0.4), char(b=0.4, w=0.4, r=0.4, a=0.4, rate_hz=None)
+        self.assertEqual(bank_gate.range_verdict(still, ranges), (True, []))
+        for c in (lost, lost | {"mod_rate_hz": float("nan")}, {k: v for k, v in lost.items() if k != "mod_rate_hz"}):
+            self.assertEqual(bank_gate.range_verdict(c, ranges), (False, ["mod_rate was not measured"]))
+
+    def test_a_slow_sound_without_its_five_seconds_was_not_measured(self):
+        target = self.ranges(movement_hold={"n": 30, "lo": 0.0, "hi": 0.7})
+        pads = {n: self.preset("fm", n, category="pad", c=char(b=b, w=0.4, r=0.4, a=0.4, hold=0.3))
+                for n, b in (("whole", 0.3), ("older", 0.35), ("unheld", 0.45), ("gone", 0.5))}
+        self.sustained = {pads["whole"]: {"movement_hold": 0.1}, pads["unheld"]: {"movement_hold": None}}
+
+        def answers(tool, files, phrase=None, key=None):
+            items = [dict(self.chars[str(f)], **(self.sustained.get(str(f), {}) if phrase == "sustain" else {})) for f in files]
+            if phrase != "sustain":
+                return items
+            for it in items:
+                if it["path"] == pads["older"]:
+                    del it["movement_hold"]
+            return [it for it in items if it["path"] != pads["gone"]]
+
+        r = self.run_gate({"pad": target}, analyse_fn=answers)
+        self.assertEqual({n: r["presets"][p]["gates"]["range"]["outside"] for n, p in pads.items()},
+                         {"whole": []} | dict.fromkeys(("older", "unheld", "gone"), ["movement_hold was not measured"]))
+
+    def test_what_could_not_be_compared_is_no_sound_of_its_own(self):
+        a = self.preset("fm", "a", c=char(b=0.40))
+        b = self.preset("fm", "b", c=char(b=0.41))
+
+        def broken(tool, x, y):
+            raise bank_gate.NotCompared("compare gave no verdict (exit 139): ")
+
+        r = self.run_gate(compare=broken)
+        self.assertEqual((r["presets"][a]["failed"], r["presets"][b]["failed"]), ([], ["duplicate"]))
+        self.assertEqual(r["presets"][b]["gates"]["duplicate"]["unknown"], [f"{a}: compare gave no verdict (exit 139): "])
+        self.assertIn(f"FAIL  {b}  duplicate: {a}: compare gave no verdict (exit 139): ", bank_gate.preset_lines(r))
+        # An axis without a number: the same sound twice was "not near", and nobody compared the two.
+        for axis in ("width", "mod_rate", "mod_rate_hz", "centroid_hz"):
+            self.chars[b] = dict(self.chars[a], path=b) | {axis: None}
+            r = self.run_gate(compare=lambda t, x, y: True)
+            self.assertEqual(r["presets"][b]["failed"], ["duplicate"])
+            self.assertEqual(r["presets"][b]["gates"]["duplicate"]["unknown"], [f"not compared: {axis} not measured"])
+
+    def test_only_a_word_of_the_tool_is_a_verdict_on_two_sounds(self):
+        tool = self.bank.parent / "tool"
+        for word, code, same in (("same_samples", 0, True), ("same_sound", 0, True), ("different", 1, False)):
+            tool.write_text(f"#!/bin/sh\necho '{word}  loudness 0.1 LU'\nexit {code}\n")
+            tool.chmod(0o755)
+            self.assertEqual(bank_gate.same_sound(str(tool), "a", "b"), same)
+        for script in ("echo 'b.wsp: FileNotFound' >&2; exit 1", "kill -SEGV $$", "exit 0"):
+            tool.write_text(f"#!/bin/sh\n{script}\n")
+            with self.assertRaises(bank_gate.NotCompared):
+                bank_gate.same_sound(str(tool), "a", "b")
+
+    def test_a_preset_without_a_character_says_why(self):
+        p = self.preset("fm", "a")
+        self.chars[p] = {"path": p, "error": "NotANumber"}
+        r = self.run_gate()
+        self.assertEqual(r["presets"][p]["failed"], ["range", "mono", "duplicate"])
+        self.assertIn("no character measured: NotANumber", bank_gate.preset_lines(r)[0])
 
     def test_duplicates_need_near_characters_and_the_comparison(self):
         a = self.preset("fm", "a", c=char(b=0.40))
@@ -187,7 +271,7 @@ class Gate(unittest.TestCase):
         bank = self.bank
         a, b, c = bank / "fm" / "a.wsp", bank / "fm" / "b.wsp", bank / "fm" / "c.wsp"
         res = [*judged("fm/a.wsp"), {"name": "fm/a.wsp:6-Plugin", "preset": "fm/a.wsp", "objective_score": 10.0, "passed": True},
-               *judged("fm/b.wsp", without="3-Again"),
+               *judged("fm/b.wsp", without="3-Again"),  # comes below
                # 8.96 shows as 9.0 and fails: `passed` is the suite's, on the unrounded score
                {"name": "fm/b.wsp:3-Again", "preset": "fm/b.wsp", "objective_score": 8.96, "passed": False,
                 "detail": "second strike 3.2 dB below the first"}]
@@ -203,17 +287,26 @@ class Gate(unittest.TestCase):
     def test_a_test_that_does_not_fit_the_sound_is_neither_passed_nor_failed(self):
         drum, few, unheard = (self.bank / "fm" / f"{n}.wsp" for n in ("drum", "few", "unheard"))
         no_key = {"objective_score": 0.0, "passed": False, "not_run": "the sound has no key"}
-        res = [*judged("fm/drum.wsp"), {"name": "fm/drum.wsp:8-InTune", "preset": "fm/drum.wsp", **no_key},
-               *judged("fm/few.wsp", without="4-FullChord"), {"name": "fm/few.wsp:8-InTune", "preset": "fm/few.wsp", **no_key},
+        res = [*judged("fm/drum.wsp", without="8-InTune"), {"name": "fm/drum.wsp:8-InTune", "preset": "fm/drum.wsp", **no_key},
+               {"name": "fm/few.wsp:4-FullChord", "preset": "fm/few.wsp", **no_key}, *judged("fm/few.wsp", without="4-FullChord"),
                {"name": "fm/unheard.wsp:8-InTune", "preset": "fm/unheard.wsp", **no_key}]
         v = bank_gate.sound_of(res, [drum, few, unheard], self.bank)
         self.assertEqual((v[str(drum)]["passed"], v[str(drum)]["findings"]), (True, []))
-        self.assertEqual(v[str(drum)]["scores"], dict.fromkeys(ASKED_OF_ALL, 9.4))
+        self.assertEqual(v[str(drum)]["scores"], dict.fromkeys(ASKED_OF_ALL[:5], 9.4))
         self.assertEqual(v[str(drum)]["not_applicable"], {"8-InTune": "the sound has no key"})
-        # Four good tests, or nothing but tests that do not fit: nobody judged it.
-        for f, n in ((few, 4), (unheard, 0)):
+        # Only the pitch may not fit a sound; and nothing but tests that do not fit is no verdict.
+        for f, lacking in ((few, "4-FullChord"), (unheard, "1-Note, 2-Chord, 3-Again, 4-FullChord, 5-DiesAway")):
             self.assertFalse(v[str(f)]["passed"])
-            self.assertEqual([(x["code"], x["detail"][:7]) for x in v[str(f)]["findings"]], [("not judged", f"{n} tests")])
+            self.assertEqual([(x["code"], x["detail"]) for x in v[str(f)]["findings"]], [("not judged", f"no result of {lacking}")])
+
+    def test_each_test_of_the_suite_has_to_give_a_result(self):
+        f = self.bank / "fm" / "a.wsp"
+        plugin = [{"name": f"fm/a.wsp:{t}", "preset": "fm/a.wsp", "objective_score": 9.9, "passed": True} for t in ("6-Plugin", "7-OwnOutput")]
+        said = lambda res, plugin: [x["detail"] for x in bank_gate.sound_of(res, [f], self.bank, plugin=plugin)[str(f)]["findings"]]
+        self.assertEqual((said(judged("fm/a.wsp"), False), said(judged("fm/a.wsp") + plugin, True)), ([], []))
+        for t in ASKED_OF_ALL:  # seven others are there
+            self.assertEqual(said(judged("fm/a.wsp", without=t) + plugin, True), [f"no result of {t}"])
+        self.assertEqual(said(judged("fm/a.wsp") + plugin[:1], True), ["no result of 7-OwnOutput"])
 
     def test_the_report_counts_how_often_a_test_did_not_fit(self):
         for name, fits in (("a", False), ("b", False), ("c", True)):
@@ -226,8 +319,8 @@ class Gate(unittest.TestCase):
     def test_what_a_test_could_not_measure_is_named_and_changes_no_verdict(self):
         good, bad, few = (self.bank / "fm" / f"{n}.wsp" for n in ("good", "bad", "few"))
         left = {"not_measured": ["C#5 in the chord"]}
-        res = [*judged("fm/good.wsp"), {"name": "fm/good.wsp:8-InTune", "preset": "fm/good.wsp", "objective_score": 10.0, "passed": True, **left},
-               *judged("fm/bad.wsp"), {"name": "fm/bad.wsp:8-InTune", "preset": "fm/bad.wsp", "objective_score": 4.0, "passed": False, **left},
+        res = [*judged("fm/good.wsp", without="8-InTune"), {"name": "fm/good.wsp:8-InTune", "preset": "fm/good.wsp", "objective_score": 10.0, "passed": True, **left},
+               *judged("fm/bad.wsp", without="8-InTune"), {"name": "fm/bad.wsp:8-InTune", "preset": "fm/bad.wsp", "objective_score": 4.0, "passed": False, **left},
                *judged("fm/few.wsp", without="4-FullChord")]
         v = bank_gate.sound_of(res, [good, bad, few], self.bank)
         self.assertEqual([v[str(f)]["passed"] for f in (good, bad, few)], [True, False, False])

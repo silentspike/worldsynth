@@ -66,6 +66,7 @@ class VoiceControls(unittest.TestCase):
     def setUpClass(cls):
         cls.client = UITestClient()
         cls.sock = ws_connect()
+        start_drain(cls.sock)
         ws_send_text(cls.sock, json.dumps({"cmd": "reset"}))
         time.sleep(0.5)
 
