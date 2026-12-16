@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import re
 
+from .ur22_kept import COPIER_PID
+
 STOP_PATTERN = "arecord.*ears_ur22"
 PIPE_BYTES = 1 << 20  # /proc/sys/fs/pipe-max-size default
 # The engine's audio thread runs with SCHED_FIFO 80. The recorder stays under
@@ -66,6 +68,9 @@ _COPIER_HEAD = f"""import collections, fcntl, os, sys, threading, time
 fcntl.fcntl(0, 1031, {PIPE_BYTES})
 out = open(sys.argv[1], "wb", buffering=0)
 clock = open(sys.argv[1] + ".clock", "w", buffering=1)
+# Which process this is, and when it began: whoever makes room asks whether it still runs (ur22_kept).
+with open(sys.argv[1] + "{COPIER_PID}", "w") as own, open("/proc/self/stat") as stat:
+    own.write("%d %s" % (os.getpid(), stat.read().rsplit(")", 1)[1].split()[19]))
 queue = collections.deque()
 arrived = threading.Event()
 state = {{"done": False}}
@@ -132,13 +137,6 @@ def clock_path(session_path: str) -> str:
 
 def copier_path(session_path: str) -> str:
     return f"{session_path}.copier.py"
-
-
-def session_files(session_path: str) -> list[str]:
-    return [
-        session_path, start_stamp_path(session_path), log_path(session_path), pid_path(session_path),
-        clock_path(session_path), copier_path(session_path),
-    ]
 
 
 def install_copier_command(session_path: str) -> str:
