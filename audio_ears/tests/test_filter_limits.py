@@ -10,6 +10,8 @@ from audio_ears.core import capture
 from audio_ears.core import path_scoring
 from audio_ears.core.gates import evaluate_gate_c, evaluate_gate_d
 from audio_ears.suites import filter_limits, filters_v2
+from audio_ears.suites.test_registry import RECORDINGS
+from audio_ears.tests.test_cutoff_accuracy import _svf_lowpass
 
 SR = 48000
 RNG = np.random.default_rng(7)
@@ -219,3 +221,28 @@ def test_the_three_decide_gate_c_and_are_not_measured_on_the_loop(monkeypatch):
     loop = evaluate_gate_d({"ur22_noise_floor_db": -80.0}, [], [
         good, {"name": "2-Slope", "gate": "hard", "ur22_score": 10, "passed": True}])
     assert [t["judges"] for t in loop.tests if "judges" in t] == ["2-Slope"]
+
+
+def keytracked(tracking):
+    """The recordings of 8-KeyTrack as the suite's own table asks for them, through the engine's low-pass, the cutoff
+    following the note by `tracking` of what is asked."""
+    takes = {}
+    for name, spec in RECORDINGS.items():
+        if spec.group == "8-KeyTrack":
+            s = spec.setup
+            source = noise(2.0, -14) if s["osc"] == 4 else saw(440.0 * 2 ** ((spec.note - 69) / 12), 2.0)
+            cutoff = s["cutoff"] * 2 ** (tracking * s["keytrack"] * (spec.note - 60) / 12)
+            takes[name] = _svf_lowpass(source, cutoff, k=2.0 * (1.0 - s["reso"]))
+    return takes
+
+
+def test_a_cutoff_that_follows_the_note_passes(monkeypatch):
+    r = judged(monkeypatch, "8-KeyTrack", keytracked(1.0))
+    assert r["passed"] and r["objective_score"] >= 9, r
+
+
+@pytest.mark.parametrize("tracking", [0.0, 0.5, 0.95, -1.0], ids=["none", "half", "a little short", "the wrong way"])
+def test_the_key_tracking_fails_on(monkeypatch, tracking):
+    """On a saw the ratio of the centroids gave a filter that stayed where it was 10 points."""
+    r = judged(monkeypatch, "8-KeyTrack", keytracked(tracking))
+    assert not r["passed"] and r["objective_score"] < 9, r
