@@ -35,6 +35,7 @@ import numpy as np
 from ..core.capture import record_raw, load_capture
 from ..core import reference_take
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 from .chorus_flanger_phaser import _note_hz, _steady, far_energy_db
 
 _RECORDING_MAP: dict[str, list[str]] = {}
@@ -205,7 +206,7 @@ def _judge(load) -> list[dict]:
     judged: list[dict] = []
 
     def add(name: str, score: float, detail: str, **values):
-        judged.append({"name": name, "objective_score": score, "passed": score >= 8,
+        judged.append({"name": name, "objective_score": score, "passed": score >= TARGET,
                        "detail": detail, "gate": "quality", **values})
 
     mid_hz, low_hz, high_hz = _note_hz(TONE_MID), _note_hz(TONE_LOW), _note_hz(TONE_HIGH)

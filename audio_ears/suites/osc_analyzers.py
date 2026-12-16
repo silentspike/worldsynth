@@ -403,6 +403,98 @@ class OscAliasingAnalyzer(BaseAnalyzer):
         return 9 if r > 65 else 8 if r > 40 else 5 if r > 20 else 3
 
 
+class OscRateAnalyzer(OscAliasingAnalyzer):
+    """O27: the aliasing within budget at each rate, and the same sound at each.
+
+    Every harmonic below 16 kHz (the band 44.1 kHz carries with room to
+    spare) is compared as an amplitude in dBFS, which does not depend on
+    the rate: the largest difference.
+
+    Internal: against the engine's take at 48 kHz, within RATE_PASS_DB.
+    UR22: the loop's take minus the loop's response at its rate
+    (ur22_response, measured in the same run) against the engine's take at
+    the same rate, within RATE_UR22_PASS_DB. Its take at 48 kHz is no
+    reference: the converters answer each rate differently. So over the
+    loop this finds a take that is not what the engine sent; a synth that
+    is itself louder at one rate is found by the internal path alone.
+    Without a measured response the comparison is OFFEN (UR22), not judged.
+    """
+
+    # Derived, not measured plus a margin: what depends on the rate in this
+    # path is the band-limited table (dsp/mip_tables.zig, each partial within
+    # 0.05 dB of its series), so two rates differ by at most 2 x 0.05 dB; the
+    # halfbands (pass band within 1.6e-9 dB) and the DC blocker (under 1e-5 dB
+    # between rates) add nothing. The analyzer adds under 0.001 dB: 1 Hz a bin at
+    # every rate (the same place of each harmonic, so the scalloping
+    # cancels), the pitch's rounding 2e-4 dB, leakage and noise under
+    # 1e-6 dB. Measured: 0.00063 dB at 44.1 kHz.
+    RATE_PASS_DB = 0.1
+    # Like O26 on the loop: the take, corrected by the loop's response,
+    # is what the engine sent.
+    RATE_UR22_PASS_DB = 0.1
+
+    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        out = super().analyze(signal, sr, **ctx)
+        ref = ctx.get("ref_signal")
+        ref_sr = int(ctx.get("ref_sr", 0) or 0)
+        f0 = float(ctx.get("expected_freq", 0.0))
+        loop = ctx.get("path") == "ur22"
+        out["rate_bound_db"] = self.RATE_UR22_PASS_DB if loop else self.RATE_PASS_DB
+        if ref is None or ref_sr <= 0:
+            if not loop and ctx.get("rate_reference"):
+                # The take at 48 kHz itself: the one the others compare with.
+                out["rate_harmonic_diff_db"] = 0.0
+                out["detail"] = out["detail"] + " (the reference take)"
+                return out
+            # A take to compare with that is missing is a failure with its
+            # reason, never a pass: without the 48 kHz take the others came
+            # out 0.0.
+            out["rate_harmonic_diff_db"] = None
+            out["rate_error"] = (f"no engine take at {sr} Hz to compare with" if loop
+                                 else "the reference take at 48 kHz is missing")
+            out["detail"] = out["detail"] + f" FEHLER: {out['rate_error']}, not compared"
+            return out
+        a = _harmonic_levels_db(signal, sr, f0, amplitude=True)
+        b = _harmonic_levels_db(ref, ref_sr, f0, amplitude=True)
+        m = min(len(a), len(b))
+        if m == 0:
+            out["rate_harmonic_diff_db"] = 99.0
+            out["detail"] = out["detail"] + " (too short to compare)"
+            return out
+        what = "harmonics_vs_48k"
+        if loop:
+            from ..core.ur22_response import gain_at
+            response = ctx.get("loop_response")
+            gain = gain_at(response, f0 * np.arange(1, m + 1)) if response else np.full(m, np.nan)
+            if np.isnan(gain).any():
+                out["rate_harmonic_diff_db"] = None
+                out["detail"] = out["detail"] + (
+                    f" OFFEN (UR22): the loop's response at {sr} Hz "
+                    f"{'not measured' if not response else 'not trusted at every harmonic'}")
+                return out
+            a = a[:m] - gain
+            what = "harmonics_vs_engine_same_rate (loop response removed)"
+        diff = np.abs(a[:m] - b[:m])
+        worst = int(np.argmax(diff))
+        out["rate_harmonic_diff_db"] = float(diff[worst])
+        out["detail"] = out["detail"] + (
+            f" {what}={diff[worst]:.4f}dB (bound {out['rate_bound_db']}, largest at harmonic {worst + 1}, "
+            f"{m} harmonics below 16 kHz)")
+        return out
+
+    def score(self, metrics: dict) -> int:
+        aliasing = super().score(metrics)
+        if metrics.get("rate_error"):
+            return 1
+        diff = metrics.get("rate_harmonic_diff_db", 99.0)
+        if diff is None:
+            # Not compared (OFFEN): the aliasing alone, the detail says why.
+            return aliasing
+        if diff > metrics.get("rate_bound_db", self.RATE_PASS_DB):
+            return min(aliasing, 5)
+        return aliasing
+
+
 class OscDCOffsetAnalyzer(BaseAnalyzer):
     """Analyze DC offset of an oscillator output."""
 
@@ -501,11 +593,13 @@ class OscClickAnalyzer(BaseAnalyzer):
 
 
 def _harmonic_levels_db(signal: np.ndarray, sr: int, f0: float, skip_s: float = 0.3, span_s: float = 1.0,
-                        top_hz: float = 16000.0) -> np.ndarray:
+                        top_hz: float = 16000.0, amplitude: bool = False) -> np.ndarray:
     """Level of every harmonic of f0 below top_hz, in dB, from a steady stretch of the signal.
 
     Blackman-Harris over span_s seconds after skip_s; each harmonic is the
-    largest bin within 3 bins of k * f0.
+    largest bin within 3 bins of k * f0. With `amplitude` each is the
+    sine's amplitude in dBFS (the bin divided by half the window's sum),
+    which does not depend on the rate: takes at different rates compare.
     """
     lo = int(skip_s * sr)
     hi = min(len(signal), lo + int(span_s * sr))
@@ -516,6 +610,8 @@ def _harmonic_levels_db(signal: np.ndarray, sr: int, f0: float, skip_s: float = 
     i = np.arange(n) / (n - 1)
     w = 0.35875 - 0.48829 * np.cos(2 * np.pi * i) + 0.14128 * np.cos(4 * np.pi * i) - 0.01168 * np.cos(6 * np.pi * i)
     mag = np.abs(np.fft.rfft(x * w))
+    if amplitude:
+        mag = mag / (0.5 * w.sum())
     bin_hz = sr / n
     levels = []
     k = 1
@@ -2157,7 +2253,7 @@ OSC_ATOMIC_ANALYZERS = {
     "O24-MPECombo": OscMPEAnalyzer(),
     "O25-DCTrap": OscDCTrapAnalyzer(),
     "O26-BufSizeSens": OscBufSizeAnalyzer(),
-    "O27-SampleRateSens": OscAliasingAnalyzer(),
+    "O27-SampleRateSens": OscRateAnalyzer(),
     "O28-QuantizeMotion": OscClickAnalyzer(),
     "O29-MotionPWM": OscMotionAnalyzer(),
     "O30-MotionWarp": OscMotionAnalyzer(),

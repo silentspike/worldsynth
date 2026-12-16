@@ -32,6 +32,7 @@ from ..analyzers.objective.spectrum import (
 from ..analyzers.objective.transient import level_swing_db, step_score, swept_without_step
 from ..core.capture import load_capture, load_ur22_segment, record_raw
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 
 
 # ── Morph param IDs (WP-193) ─────────────────────────────────────
@@ -271,7 +272,7 @@ def _test_scn1_morph_click_free(
     return {
         "name": "SCN1-MorphClickFree",
         "objective_score": float(score),
-        "passed": score >= 8,
+        "passed": score >= TARGET,
         "details": {
             "engine_rms_db": engine_rms,
             "engine_bend": engine_bend,
