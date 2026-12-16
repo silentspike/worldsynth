@@ -194,3 +194,9 @@ def test_the_reports_count_them_neither_as_passed_nor_as_failed(tmp_path):
 def test_the_pass_through_the_ui_does_not_call_them_failed():
     line = ui_path_summary([dict(OPEN), dict(GOOD)])
     assert (line["count"], line["passed"], line["failed"]) == (1, 1, [])
+
+
+def test_a_phrase_that_was_not_recorded_is_named(suites, monkeypatch):
+    monkeypatch.setattr(capture, "record_raw", lambda send, name, dur: None)
+    with pytest.raises(RuntimeError, match="no recording came back for 'taste_bass_int'"):
+        suites.run["taste"]()
