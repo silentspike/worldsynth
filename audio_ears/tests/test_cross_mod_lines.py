@@ -80,8 +80,11 @@ def test_a_tone_on_or_beside_a_weak_line_of_the_modulation_is_heard(name, beside
     weak = {hz: a for hz, a in lines.items() if a < strongest * 10.0 ** (-40.0 / 20.0)}
     assert weak
     for hz, amplitude in weak.items():
-        # Three times the line: twice, against its phase, would leave the level as it is.
-        tone = max(3.0 * amplitude, strongest * 10.0 ** (-85.0 / 20.0))
+        # Against the line's phase a tone of twice its height leaves the level as it is: what is
+        # over that is all there is to hear of it: 85 dB under the strongest line, and on a line that
+        # is held to its level 1 dB of it, twice what a 9 allows there.
+        heard = max(strongest * 10.0 ** (-85.0 / 20.0), amplitude * (10.0 ** (1.0 / 20.0) - 1.0))
+        tone = 2.0 * amplitude + heard
         extra = VOICE_PEAK * ctx["voice_gain"] * tone * np.sin(2 * np.pi * (hz + beside_hz) * t)
         assert judged(name, play(name) + extra.astype(np.float32))["score"] < 9.0, f"{hz:.0f} Hz"
 
