@@ -411,9 +411,13 @@ def ui_path_summary(results: list[dict], why_unmeasured=lambda result: None) -> 
     had no good recording. It has a score all the same, of the spoilt
     recording: it counts neither as passed nor as failed. A test that had no
     baseline to be compared with is none either (gate E holds on it).
+
+    A test the pass was asked for and gave no score (`ui_passed` False, its
+    recording is missing) is among the failed ones: left out, as it was, a
+    run ended green on the rest.
     """
     through = [r for r in results if isinstance(r, dict) and not r.get("informational")
-               and not r.get("not_checked") and r.get("ui_score") is not None]
+               and not r.get("not_checked") and (r.get("ui_score") is not None or r.get("ui_passed") is False)]
     if not through:
         return None
     void = [str(r.get("name")) for r in through if why_unmeasured(r) is not None]
@@ -425,13 +429,16 @@ def ui_path_summary(results: list[dict], why_unmeasured=lambda result: None) -> 
             return bool(result["ui_passed"])
         return float(result["ui_score"]) >= UI_PASS_SCORE
 
+    def score(result: dict) -> float:
+        return float(result["ui_score"] or 0.0)
+
     failed = [r for r in through if not passed(r)]
     return {
         "count": len(through),
         "passed": len(through) - len(failed),
-        "points": float(sum(float(r["ui_score"]) for r in through)),
+        "points": float(sum(score(r) for r in through)),
         "max": 10 * len(through),
-        "judged": [(str(r.get("name")), float(r["ui_score"]), passed(r)) for r in through],
+        "judged": [(str(r.get("name")), score(r), passed(r)) for r in through],
         "failed": [{"name": r.get("name"), "score": r.get("ui_score"), "detail": r.get("ui_detail", "")} for r in failed],
         "unmeasured": void,
     }
@@ -441,7 +448,7 @@ def ui_path_line(summary: dict) -> str:
     """The summary in a line, with the names of what failed."""
     line = f"{summary['passed']}/{summary['count']} passed through the UI"
     if summary["failed"]:
-        names = ", ".join(f"{f['name']} ({f['score']})" for f in summary["failed"][:8])
+        names = ", ".join(f"{f['name']} ({'no verdict' if f['score'] is None else f['score']})" for f in summary["failed"][:8])
         more = len(summary["failed"]) - 8
         line += f"; failed: {names}" + (f" and {more} more" if more > 0 else "")
     if summary.get("unmeasured"):
