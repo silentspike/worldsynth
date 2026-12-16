@@ -167,6 +167,23 @@ class Rig:
         play_plan([("on", 0.0, velocity, [note]), ("off", held_s, 0, [note])])
         time.sleep(held_s)
 
+    def play_notes(self, started: float, steps: list[tuple]) -> None:
+        """Notes against the start of the recording, (seconds, "on" or "off", key[, velocity 100]), in one message to the
+        engine: their distances are those of the steps to the sample. Sent one by one through the window each waited for
+        a picture, up to 16 ms, and one that came 20 ms late ended the run."""
+        play_plan = getattr(self.adapter, "play_plan", None)
+        if play_plan is None:
+            for at, kind, key, *velocity in steps:
+                self.at(started, at)
+                (self.note_on if kind == "on" else self.note_off)(key, *velocity)
+            return
+        first = steps[0][0]
+        self.at(started, first)
+        for at, kind, key, *_ in steps:
+            self._plan(f"note_{kind}", key, later_s=at - first)
+        play_plan([(kind, at - first, (*velocity, 100)[0] if kind == "on" else 0, [key]) for at, kind, key, *velocity in steps])
+        time.sleep(max(0.0, steps[-1][0] - first))
+
     def _plan(self, kind: str, note: int, later_s: float = 0.0) -> None:
         """A note played while a take records: where the check means it, the offset it waited for with
         `at`, else the time since the take began."""

@@ -213,3 +213,83 @@ def test_an_events_file_that_did_not_arrive_is_not_one_the_engine_did_not_write(
     else:
         with pytest.raises(outcome, match="Permission denied"):
             take_events.fetch("run_x", tmp_path, "take")
+
+
+def _plays_steps(monkeypatch, steps, play_plan):
+    monkeypatch.setattr(capture, "record_raw", lambda send, name, seconds: f"/nowhere/{name}")
+    monkeypatch.setattr(capture, "get_run_id", lambda name: "run_x")
+    adapter, planned = FakeAdapter(), []
+    if play_plan is not None:
+        adapter.play_plan = play_plan
+    rig = checks.Rig(adapter)
+    monkeypatch.setattr(rig, "settle", lambda seconds=0.05: None)
+    monkeypatch.setattr(take_events, "fetch", lambda *_: None)
+    monkeypatch.setattr(take_events, "check_take", lambda test, name, plan, events: planned.extend(plan) or "")
+    rig.record("steps", 0.2, lambda started: rig.play_notes(started, steps))
+    return adapter, planned
+
+
+def test_notes_of_a_take_go_as_one_message_with_the_distances_of_its_steps(monkeypatch):
+    steps = [(0.05, "on", 60), (0.08, "on", 64, 70), (0.11, "off", 60)]
+    expected = [Planned("note_on", 60, pytest.approx(0.05)), Planned("note_on", 64, pytest.approx(0.08)), Planned("note_off", 60, pytest.approx(0.11))]
+    plans = []
+    adapter, planned = _plays_steps(monkeypatch, steps, plans.append)
+    assert adapter.sent == [] and planned == expected
+    assert plans == [[("on", 0.0, 100, [60]), ("on", pytest.approx(0.03), 70, [64]), ("off", pytest.approx(0.06), 0, [60])]]
+    # An engine that takes no plan is played note by note, and held to the same places.
+    adapter, planned = _plays_steps(monkeypatch, steps, None)
+    assert adapter.sent == [("on", 60), ("on", 64), ("off", 60)] and planned == expected
+
+
+class _Run:
+    def __init__(self, monkeypatch, folder, late: int):
+        """A take whose notes come late the first `late` times; every one leaves files."""
+        from audio_ears.core.ui_ledger import UiLedger
+        from audio_ears.suites import oscillators
+        monkeypatch.setattr(oscillators, "WAV_DIR", folder)
+        monkeypatch.setattr(oscillators, "_plog", lambda line: None)
+        monkeypatch.setattr(oscillators.time, "sleep", lambda seconds: None)
+        self.ledger, self.takes, self.late, self.folder = UiLedger(), 0, late, folder
+        self.ledger.suite = "oscillators"
+        self.went_on = oscillators._take_on_time(self, "osc_chord_steal_fast", "ui_osc_chord_steal_fast", self.take)
+
+    def silence(self):
+        pass
+
+    def take(self):
+        self.takes += 1
+        for ending in ("f32raw", "run_id", "sr"):
+            (self.folder / f"ui_osc_chord_steal_fast.{ending}").write_text(str(self.takes))
+        if self.takes <= self.late:
+            raise TakeTimingError(f"came {20 + self.takes} ms late")
+
+
+def test_a_take_with_a_late_note_is_made_again_and_nothing_else(monkeypatch, tmp_path):
+    run = _Run(monkeypatch, tmp_path, late=0)
+    assert run.went_on and run.takes == 1 and run.ledger.repeats == []
+    run = _Run(monkeypatch, tmp_path, late=2)
+    assert run.went_on and run.takes == 3 and run.ledger.unmeasured == {}
+    assert (tmp_path / "ui_osc_chord_steal_fast.f32raw").read_text() == "3"
+    assert len(run.ledger.repeats) == 2 and "came 21 ms late" in run.ledger.repeats[0]
+
+
+def test_a_take_that_is_late_every_time_gives_its_tests_no_verdict(monkeypatch, tmp_path):
+    from audio_ears.__main__ import NOT_MEASURED, _open_code
+    direct = tmp_path / "osc_chord_steal_fast.f32raw"
+    direct.write_text("the direct take")
+    run = _Run(monkeypatch, tmp_path, late=99)
+    assert not run.went_on and run.takes == 4
+    assert list(tmp_path.iterdir()) == [direct]  # nothing left to be judged, the other path's take is
+    late = [{"name": name, "suite": "oscillators", "objective_score": 10.0, "passed": True} for name in ("osc_chord_steal_fast", "O22-ChordPoly")]
+    beside = {"name": "O1-Pitch", "suite": "oscillators", "objective_score": 10.0, "passed": True}
+    assert all("late in each of 4 takes" in run.ledger.why_unmeasured(result) for result in late)
+    assert run.ledger.why_unmeasured(beside) is None
+    # Not green with a 10 on every other path, and not red for it either; what did fail beside it is.
+    assert _open_code([*late, beside], run.ledger) == NOT_MEASURED != 0
+    assert _open_code([*late, beside | {"passed": False}], run.ledger) == 1
+
+
+def test_any_other_error_of_a_take_still_ends_the_run(monkeypatch, tmp_path):
+    monkeypatch.setattr(_Run, "take", lambda self: (_ for _ in ()).throw(RuntimeError("the engine is gone")))
+    with pytest.raises(RuntimeError, match="the engine is gone"):
+        _Run(monkeypatch, tmp_path, late=0)

@@ -212,6 +212,32 @@ def _load(name: str, stereo: bool = False) -> tuple[np.ndarray, int]:
     return raw, sample_rate
 
 
+def _take_on_time(adapter, name: str, file_name: str, take) -> bool:
+    """Record `name` with `take()`, and once more each time a note of it came late: that take alone, not the run.
+
+    One whose notes were late every time is no recording. Its files go, so nothing is read of it or of an earlier
+    run's, and the tests judged on it are entered as not measured: neither passed nor failed, and the run is open.
+    """
+    from ..core.take_events import TakeTimingError
+    from ..core.transport import REPEATS
+    for again in range(REPEATS + 1):
+        try:
+            take()
+            return True
+        except TakeTimingError as late:
+            why = str(late)
+            _plog(f"    {file_name}: no measurement: {why}")
+            adapter.silence()
+            time.sleep(0.3)
+        if again < REPEATS:
+            adapter.ledger.repeated(1, why)
+    for file in WAV_DIR.glob(f"{file_name}.*"):
+        file.unlink()
+    adapter.ledger.not_measured([name, *(test for test, judged_on in get_judged_recordings().items() if name in judged_on)],
+                                f"its notes were late in each of {REPEATS + 1} takes: {why}")
+    return False
+
+
 def _rms_db(signal: np.ndarray) -> float:
     r = float(np.sqrt(np.mean(np.square(signal)) + 1e-30))
     return 20 * np.log10(r) if r > 1e-20 else -200.0
@@ -819,8 +845,8 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         """Record, and play `spec.steps` against the start of the recording.
 
         A note the engine played more than 20 ms from its step, or a value sent
-        that late, ends the run with what was planned and what came
-        (core/take_events.py), instead of a score.
+        that late, raises TakeTimingError with what was planned and what came:
+        the take is made again (_take_on_time), it gets no score.
         """
         from ..core.checks import Rig
         file_name = f"{name_prefix}{spec.name}"
@@ -831,6 +857,11 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
             adapter.ws_send(json.dumps({"cmd": "tuning_load", "factory": spec.tuning}))
 
         def play(started):
+            if all(kind in ("on", "off") for _, kind, *_ in spec.steps):
+                last = {key: kind for _, kind, key, *_ in spec.steps}
+                sounding.extend(key for key, kind in last.items() if kind == "on")
+                rig.play_notes(started, spec.steps)
+                return
             for at, kind, key, *velocity in spec.steps:
                 rig.at(started, at)
                 if kind == "midi":
@@ -1069,12 +1100,17 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
                 with Ur22Take(f"{name_prefix}{cal_name}", active_sample_rate, WAV_DIR):
                     rec(cal_name, note=noise.note, dur=noise.dur)
                 responded.add(active_sample_rate)
-            osc_setup(sp)
             # The take starts once the engine runs at the recording's rate
             # and period; the UR22's capture takes both over (#538).
             take = Ur22Take(f"{name_prefix}{sp.name}", active_sample_rate, WAV_DIR) if runtime_takes else None
-            with take if take is not None else nullcontext():
-                record_one(sp, rn)
+
+            def set_up_and_record(sp=sp, rn=rn, take=take):
+                osc_setup(sp)
+                with take if take is not None else nullcontext():
+                    record_one(sp, rn)
+
+            if not _take_on_time(adapter, sp.name, f"{name_prefix}{sp.name}", set_up_and_record):
+                continue
             if take is not None:
                 setup = take.setup
                 _plog(f"    UR22 take: {setup.get('rate')} Hz, period {setup.get('period_size')}, "
