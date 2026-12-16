@@ -57,6 +57,11 @@ READ_BACK_S = 2.0
 READ_AGAIN_S = 0.03
 UI_FOLLOWS_S = 2.0
 
+# What lies between two values at the least, on either path. Two that a suite
+# sets in a row are two to the engine: without it the window got them in one
+# moment, and a jump up and back was none.
+AFTER_A_VALUE_S = 0.02
+
 # The engine's numbers travel as JSON with 17 digits; this is the rounding on the way.
 READ_BACK_REL = 1e-6
 
@@ -1157,7 +1162,7 @@ class TransportAdapter:
                     self.ledger.only_direct(self.name_of(param_id), "the suite sets it without the UI")
                 self._direct(param_id, value)
                 self._values[param_id] = float(value)
-                time.sleep(0.02)
+                time.sleep(AFTER_A_VALUE_S)
             elif param_id % LAYER_STRIDE in matrix.NUMBERS:
                 slot, field_of = divmod(param_id % LAYER_STRIDE - matrix.BASE, matrix.STRIDE)
                 if self._live():
@@ -1192,12 +1197,15 @@ class TransportAdapter:
                                          f"window, but not to {value:g} in a way the suites know")
                     self._direct(param_id, value)
                     self._values[param_id] = float(value)
-                    time.sleep(0.02)
+                    time.sleep(AFTER_A_VALUE_S)
                 else:
                     want = Want(param_id, param_id % LAYER_STRIDE, value, control,
                                 takes=tuple(dict.fromkeys([*(earlier.takes if earlier else ()), *([self._take_id] if self._in_take() else [])])))
                     if self._live():
+                        began = time.monotonic()
                         self._move(want)
+                        if self._in_take():
+                            time.sleep(max(0.0, began + AFTER_A_VALUE_S - time.monotonic()))
                     self._wants[param_id] = want
         self._event_log.append((time.time(), "set_param", param_id, value))
 

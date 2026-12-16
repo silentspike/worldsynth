@@ -117,6 +117,8 @@ def held(name):
 @pytest.mark.parametrize("path", ["internal", "ui", "ur22"])
 def test_every_path_asks_each_side_alone(path, name, tmp_path, monkeypatch):
     """The stairs and the comb: clean on both sides passes, 1 % on the left or on the right alone does not."""
+    monkeypatch.setattr(oscillators, "_PROGRESS_LOG", tmp_path / "progress.log")  # its folder is not in a fresh clone
+
     def ask(x):
         monkeypatch.setattr(oscillators, "WAV_DIR", tmp_path)
         x.astype("<f4").tofile(tmp_path / f"{'ui_' if path == 'ui' else ''}{name}.f32raw")
