@@ -56,6 +56,7 @@ import numpy as np
 from ..core.capture import record_raw, load_capture
 from ..core import reference_take
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 from .chorus_flanger_phaser import _note_hz, _steady
 from .fx_distortion import tone_level_db, TOP_HZ
 from .fx_mix import between_harmonics_db
@@ -307,7 +308,7 @@ def _judge(load, close_db: float = 0.1) -> list[dict]:
         worst = max(abs(up[0] - should_up), abs(down[0] - should_down))
         score = _level_score(worst, close_db)
         judged.append({
-            "name": f"Band-{band + 1}", "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": f"Band-{band + 1}", "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"{EQ_BANDS_HZ[band]}Hz band, tone at {hz:.0f}Hz: {up[0]:+.2f}dB (should be {should_up:+.2f}), "
                       f"{down[0]:+.2f}dB (should be {should_down:+.2f})",
             "up_db": up[0], "down_db": down[0], "error_db": worst,
@@ -319,7 +320,7 @@ def _judge(load, close_db: float = 0.1) -> list[dict]:
         should = bell_db(hz, EQ_BANDS_HZ[NEIGHBOUR_BAND], GAIN_DB, beside[1])
         score = _level_score(beside[0] - should, close_db)
         judged.append({
-            "name": "Neighbour", "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": "Neighbour", "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"{EQ_BANDS_HZ[NEIGHBOUR_BAND]}Hz band at +{GAIN_DB:.0f}dB lifts a tone at {hz:.0f}Hz by "
                       f"{beside[0]:+.2f}dB (should be {should:+.2f})",
             "lift_db": beside[0], "error_db": beside[0] - should,
@@ -334,7 +335,7 @@ def _judge(load, close_db: float = 0.1) -> list[dict]:
         worst = max(abs(up[0] - should_up), abs(down[0] - should_down))
         score = _level_score(worst, close_db)
         judged.append({
-            "name": "Skirt", "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": "Skirt", "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"{band_hz}Hz band, tone at {skirt_hz:.0f}Hz: {up[0]:+.2f}dB (should be {should_up:+.2f}), "
                       f"{down[0]:+.2f}dB (should be {should_down:+.2f}); the analog bell "
                       f"{analog_bell_db(skirt_hz, band_hz, GAIN_DB):+.2f}dB",
@@ -347,7 +348,7 @@ def _judge(load, close_db: float = 0.1) -> list[dict]:
         should = bell_db(moved_hz, MOVED_HZ, MOVED_DB, moved[1], MOVED_Q)
         score = _level_score(moved[0] - should, close_db)
         judged.append({
-            "name": "Moved-Band", "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": "Moved-Band", "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"band {MOVED_BAND + 1} at {MOVED_HZ:.0f}Hz, Q {MOVED_Q:g}, {MOVED_DB:+.0f}dB: a tone at "
                       f"{moved_hz:.0f}Hz {moved[0]:+.2f}dB (should be {should:+.2f})",
             "lift_db": moved[0], "error_db": moved[0] - should,
@@ -364,7 +365,7 @@ def _judge(load, close_db: float = 0.1) -> list[dict]:
         worst = max(abs(up[0] - should_up), abs(down[0] - should_down))
         score = _level_score(worst, close_db)
         judged.append({
-            "name": name, "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": name, "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"shelf at {corner_hz:.0f}Hz, tone at {tone_hz:.0f}Hz: {up[0]:+.2f}dB (should be {should_up:+.2f}), "
                       f"{down[0]:+.2f}dB (should be {should_down:+.2f}); the analog shelf "
                       f"{analog_shelf_db(tone_hz, corner_hz, SHELF_DB, high):+.2f}dB",
@@ -389,7 +390,7 @@ def _judge(load, close_db: float = 0.1) -> list[dict]:
         # leaves 53 to 68 (where in the period it falls makes the difference).
         score = reference_take.moved_score(moved_db, steady_db)
         judged.append({
-            "name": name, "objective_score": score, "passed": score >= 9, "gate": "quality",
+            "name": name, "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"between the harmonics {moved_db:.1f}dB (gain at rest {steady_db:.1f}dB)",
             "between_db": moved_db, "between_steady_db": steady_db,
         })

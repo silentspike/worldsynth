@@ -1556,6 +1556,57 @@ test "a note the pedal holds is over for the host when the pedal is up and it ha
     };
 }
 
+/// How often each of many notes was reported as over, by its id.
+const Counted = struct {
+    times: [4 * 120]u8 = .{0} ** (4 * 120),
+    strange: usize = 0,
+
+    fn push(events: *const clap_output_events_t, hdr: *const clap_event_header_t) callconv(.c) bool {
+        const self: *Counted = @ptrCast(@alignCast(events.ctx.?));
+        if (hdr.type != CLAP_EVENT_NOTE_END) return true;
+        const note = @as(*const clap_event_note_t, @ptrCast(@alignCast(hdr))).*;
+        const id: usize = @intCast(note.note_id);
+        if (id >= self.times.len or note.key != @as(i16, @intCast(id % 120)) or note.channel != 5) self.strange += 1 else self.times[id] += 1;
+        return true;
+    }
+};
+
+test "480 notes of a host, four on each key: each is over once, and looking for them takes next to nothing" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    const engine = synth.engine.?;
+    engine.param_state.set_param(.env_release, 1.0);
+    var ends: Counted = .{};
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    ctx.output_events = .{ .ctx = @ptrCast(&ends), .try_push = Counted.push };
+    var id: i32 = 0;
+    while (id < 480) : (id += 4) {
+        var notes: [4]clap_event_note_t = undefined;
+        for (&notes, 0..) |*n, i| n.* = host_note(0, CLAP_EVENT_NOTE_ON, .{ .key = @intCast(@mod(id + @as(i32, @intCast(i)), 120)), .channel = 5, .note_id = id + @as(i32, @intCast(i)) });
+        run_notes(synth, &ctx, &notes);
+    }
+    // Struck again, a key lets the note before it go: it rings on.
+    try std.testing.expectEqual(@as(u32, 480), engine.voice_manager.active_count());
+    try std.testing.expectEqual(@as(usize, 480), synth.note_ends.count);
+    var timer = try std.time.Timer.start();
+    for (0..200) |_| synth.note_ends.report(engine, ctx.process.out_events, 128);
+    std.debug.print("\n[note ends] 480 notes that sound: {d:.2} us a callback\n", .{@as(f64, @floatFromInt(timer.read())) / 200.0e3});
+    try std.testing.expectEqual(@as(usize, 480), synth.note_ends.count);
+    var key: i16 = 0;
+    while (key < 120) : (key += 4) {
+        var notes: [4]clap_event_note_t = undefined;
+        for (&notes, 0..) |*n, i| n.* = host_note(0, CLAP_EVENT_NOTE_OFF, .{ .key = key + @as(i16, @intCast(i)), .channel = 5, .note_id = 360 + @as(i32, key) + @as(i32, @intCast(i)) });
+        run_notes(synth, &ctx, &notes);
+    }
+    for (0..4000) |_| {
+        if (synth.note_ends.count == 0) break;
+        run_notes(synth, &ctx, &.{});
+    }
+    try std.testing.expectEqual(@as(usize, 0), ends.strange);
+    for (ends.times) |times| try std.testing.expectEqual(@as(u8, 1), times);
+}
+
 test "a note struck again on its key, and one that plays nothing, are over for the host as well" {
     const synth = try create_test_synth();
     defer destroy_test_synth(synth);
