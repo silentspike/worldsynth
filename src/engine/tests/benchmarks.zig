@@ -421,6 +421,30 @@ test "benchmark: engine.process 64 voices" {
     try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
 }
 
+test "benchmark: engine.process 64 voices, unison 16 on three oscillators" {
+    // The largest plain unison there is, 3072 saws: it is meant to take less
+    // than 15 % of a block of 128 samples at 44.1 kHz (435 us), its P99 less
+    // than 2 ms. It does not yet, so the two numbers are printed, not asked for.
+    const eng = try setup_bench_engine(64);
+    defer destroy_test_engine(eng);
+    const oscs = [_][3]param.ParamID{
+        .{ .osc1_engine, .osc1_level, .osc1_uni_count },
+        .{ .osc2_engine, .osc2_level, .osc2_uni_count },
+        .{ .osc3_engine, .osc3_level, .osc3_uni_count },
+    };
+    for (oscs) |o| {
+        eng.param_state.set_param(o[0], 1.0); // saw
+        eng.param_state.set_param(o[1], 0.3);
+        eng.param_state.set_param(o[2], 16.0);
+    }
+    const block = bench_engine_process(eng);
+    const budget_ns = 1.0e9 * @as(f64, BLOCK_SIZE) / 44_100.0;
+    std.debug.print("\n  engine.process 64 voices, unison 16 on three oscillators, 128 samples at 44.1 kHz\n", .{});
+    std.debug.print("    {f}\n", .{block});
+    std.debug.print("    {d:.1} % of the block (aim: 15 %, P99 under 2000000ns)\n", .{100.0 * @as(f64, @floatFromInt(block.median_ns)) / budget_ns});
+    try std.testing.expect(block.median_ns > 0);
+}
+
 test "benchmark: warps bend and clip on three oscillators, unison 16, 16 voices (#544)" {
     // The case of the analysis: every oscillator a saw with 16 unison
     // voices, a bend of the phase and a clip of the wave, 16 notes.
