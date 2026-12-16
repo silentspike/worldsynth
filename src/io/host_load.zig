@@ -231,7 +231,7 @@ test "host load: a preset of the host's browser and a project reach the plugin's
     var last = try Listener.open(window, &rooms[2]);
     defer last.stream.close();
     // What it asks for as it begins is the project; nothing names the preset.
-    const ask = "{\"cmd\":\"get_state\"}";
+    const ask = "{\"cmd\":\"state\"}";
     try last.stream.writeAll(&[_]u8{ 0x81, 0x80 | ask.len, 0, 0, 0, 0 } ++ ask);
     const values = try last.hears("2345.5");
     try testing.expect(std.mem.indexOf(u8, last.got[0..values], "preset_current") == null);
