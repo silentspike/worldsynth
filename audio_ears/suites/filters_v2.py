@@ -934,26 +934,22 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     results = []
     sr = SAMPLE_RATE
 
-    from .test_registry import AGGREGATES as _AGG_ANA
+    from .test_registry import AGGREGATES as _AGG_ANA, RECORDINGS as _REC_ANA, expand_test_filter
+
+    # The recordings this run is asked about. The filter holds names of tests or of recordings: taken as it stood, a run
+    # of `12-Stability` looked at no recording, and no fault in none of them was a 10.
+    # The same list as the capture's: a part of a name (`Stability`) was recorded and not judged.
+    needed = set(_REC_ANA) if test_filter is None else expand_test_filter(test_filter)
 
     def _need(test_id: str) -> bool:
-        """True if this group or any of its recordings should be analyzed."""
-        if test_filter is None:
-            ok = True
-        elif test_id in test_filter:
-            ok = True
-        else:
-            agg = _AGG_ANA.get(test_id)
-            ok = agg is not None and any(r in test_filter for r in agg.recordings)
+        """True if any recording of this group should be analyzed. No recording belongs to two groups."""
+        ok = any(r in needed for r in _AGG_ANA[test_id].recordings)
         if ok:
             _progress_state["ana_idx"] += 1
             idx = _progress_state["ana_idx"]
             total = _progress_state["total"]
             _plog(f"  ANA {idx}/{total} {test_id}")
         return ok
-
-    # Which atomic recordings are needed (for atomic analysis blocks)
-    needed = set(test_filter) if test_filter else set()
 
     def _done(test_id: str, extra: str = ""):
         pass  # _cap_score logs result
@@ -1236,9 +1232,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     from .test_registry import RECORDINGS as _ALL_RECS, AGGREGATES as _ALL_AGGS
     _atomic_health = {}
     _atomic_metrics = {}  # Per-recording metrics collected during group analysis
-    for rec_name in (needed if needed else set(_ALL_RECS.keys())):
-        if rec_name not in _ALL_RECS:
-            continue
+    for rec_name in sorted(needed):
         if not _is_there(rec_name):
             continue
         sig, s = _load(rec_name)
@@ -1562,7 +1556,9 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     # ── 12-Stability (atomic scores already computed above, just aggregate) ──
     if _need("12-Stability"):
         stab_all = [f"stab_{FILTER_NAMES[fi]}_{cv}_{rv}" for fi in range(8) for cv, rv in [(20,0),(20000,1.0)]]
-        stab_present = [n for n in stab_all if n in _atomic_health]
+        stab_asked = [n for n in stab_all if n in needed]
+        stab_present = [n for n in stab_asked if n in _atomic_health]
+        stab_missing = [n for n in stab_asked if n not in _atomic_health]
         stab_pass = sum(1 for n in stab_present if _atomic_health[n]["ok"])
         stab_total = len(stab_present)
         for n in stab_present:
@@ -1580,10 +1576,13 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         else:
             score = 3
         r = {"name": "12-Stability", "objective_score": score, "passed": fail_count == 0,
-             "gate": "hard", "detail": f"{stab_pass}/{stab_total}",
-             "stability_pass_count": stab_pass,
-             "stability_total_count": stab_total,
-             "stability_fail_count": fail_count}
+             "gate": "hard", "detail": f"{stab_pass}/{stab_total}"}
+        if stab_missing:
+            # No verdict, and red: without the counts the catalog's "no fault" is not met. (Without a score the test
+            # would leave the hard gate, which then passes.)
+            r.update(objective_score=0, passed=False, detail=f"no verdict, no recording of: {', '.join(stab_missing)}")
+        else:
+            r.update(stability_pass_count=stab_pass, stability_total_count=stab_total, stability_fail_count=fail_count)
         results.append(_simple_result(r))
 
     # ── 15-DualRouting ──
