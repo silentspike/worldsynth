@@ -3285,3 +3285,90 @@ test "physical: a preset from before the pluck's color plays the white burst of 
     try std.testing.expectEqual(hashes[2], hashes[0]);
     try std.testing.expect(hashes[1] != hashes[0]);
 }
+
+const HighWay = enum { plain, per_sample, unison, unison_synced, wavetable, wavetable_unison };
+
+/// One oscillator on key 127, `octave` octaves up.
+fn high_key(way: HighWay, osc: usize, voices: f64, moving: bool, octave: f64) !*Engine {
+    const eng = try create_test_engine();
+    errdefer destroy_test_engine(eng);
+    // The unit tests start without it, and a wavetable oscillator silent.
+    eng.wt_factory = try shared_wavetables.factory();
+    for (&eng.parts) |*part| part.wt_engine = eng.wt_factory.?;
+    configure_osc1_engine_only(eng, 1.0);
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    const on_table = way == .wavetable or way == .wavetable_unison;
+    for ([_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine }) |id| eng.param_state.set_param(id, if (on_table) param.OSC_ENGINE_WAVETABLE else 1.0);
+    for ([_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level }, 0..) |id, k| eng.param_state.set_param(id, if (k == osc) 1.0 else 0.0);
+    eng.param_state.set_param(([_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count })[osc], voices);
+    // On the path that runs sample by sample: another one is synced, silent.
+    if (way == .per_sample or way == .unison_synced) eng.param_state.set_param(if (osc == 1) .osc3_sync else .osc2_sync, 1.0);
+    if (moving) {
+        eng.param_state.set_param(.lfo_rate, 6.0);
+        eng.param_state.set_param(.lfo_depth, 1.0);
+        for ([_]f64{ 0.0, 2.0, 0.1 }, 0..) |v, k| eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE + k), v);
+    }
+    eng.param_state.set_param(HIGH_OCTAVES[osc], octave);
+    eng.handle_midi_event(&[_]u8{ 0x90, 127, 100 });
+    return eng;
+}
+
+const HIGH_OCTAVES = [_]param.ParamID{ .osc1_octave, .osc2_octave, .osc3_octave };
+
+test "a pitch above the sampling rate and back: every oscillator stays in its cycle and comes back as a fresh one" {
+    // Key 127 three octaves up goes round more than twice a sample. One turn
+    // a sample was taken off the phase, so it ran away, and back at a pitch
+    // that is heard the table was read far outside its cycle.
+    const Case = struct { way: HighWay, voices: f64 = 1.0 };
+    const cases = [_]Case{
+        .{ .way = .plain },                        .{ .way = .per_sample },
+        .{ .way = .unison, .voices = 5.0 },        .{ .way = .unison, .voices = 16.0 },
+        .{ .way = .unison_synced, .voices = 5.0 }, .{ .way = .unison_synced, .voices = 16.0 },
+        .{ .way = .wavetable },                    .{ .way = .wavetable_unison, .voices = 5.0 },
+    };
+    var held = true;
+    for (cases) |c| for ([_]bool{ false, true }) |moving| for (0..3) |osc| {
+        // The same sound that was never up there.
+        var peaks: [2]f32 = undefined;
+        for (&peaks, [_]f64{ 3.0, 0.0 }) |*peak, octave| {
+            const eng = try high_key(c.way, osc, c.voices, moving, octave);
+            defer destroy_test_engine(eng);
+            var left: [100 * BLOCK_SIZE]f32 = undefined;
+            var right: [100 * BLOCK_SIZE]f32 = undefined;
+            test_support.render_bus(eng, &left, &right);
+            eng.param_state.set_param(HIGH_OCTAVES[osc], 0.0);
+            test_support.render_bus(eng, &left, &right);
+            peak.* = 0.0;
+            for (left, right) |l, r| peak.* = @max(peak.*, @abs(l), @abs(r));
+        }
+        std.debug.print("  {s}, {d} voices, {s}, oscillator {d}: peak {e:.3} after the way up, {e:.3} without\n", .{ @tagName(c.way), c.voices, if (moving) "pitch moving" else "pitch at rest", osc + 1, peaks[0], peaks[1] });
+        // The same voices at other phases to each other: a unison adds up
+        // to no more than twice its usual peak.
+        held = held and peaks[1] > 0.01 and peaks[0] > 0.5 * peaks[1] and peaks[0] < 2.0 * peaks[1];
+    };
+    try std.testing.expect(held);
+}
+
+test "a pitch above the sampling rate and back: what leaves the engine peaks within twice what it does without" {
+    var held = true;
+    for ([_]f64{ 0.0, 1.0 }) |stage| for ([_]f64{ 5.0, 16.0 }) |voices| {
+        // The peak of the first 0.3 s after the way up, and of the 0.3 s after those.
+        var peaks: [2][2]f32 = .{ .{ 0.0, 0.0 }, .{ 0.0, 0.0 } };
+        for (&peaks, [_]f64{ 3.0, 0.0 }) |*peak, octave| {
+            const eng = try high_key(.unison, 0, voices, false, octave);
+            defer destroy_test_engine(eng);
+            eng.param_state.set_param(.output_stage, stage);
+            var left: [BLOCK_SIZE]f32 = undefined;
+            var right: [BLOCK_SIZE]f32 = undefined;
+            for (0..100) |_| eng.process(&left, &right, BLOCK_SIZE);
+            eng.param_state.set_param(HIGH_OCTAVES[0], 0.0);
+            for (0..200) |b| {
+                eng.process(&left, &right, BLOCK_SIZE);
+                for (left, right) |l, r| peak[b / 100] = @max(peak[b / 100], @abs(l), @abs(r));
+            }
+        }
+        std.debug.print("  output stage {d}, {d} voices: peak {e:.3}, then {e:.3} after the way up, {e:.3} and {e:.3} without\n", .{ stage, voices, peaks[0][0], peaks[0][1], peaks[1][0], peaks[1][1] });
+        for (peaks[0], peaks[1]) |x, y| held = held and y > 0.01 and x > 0.5 * y and x < 2.0 * y;
+    };
+    try std.testing.expect(held);
+}
