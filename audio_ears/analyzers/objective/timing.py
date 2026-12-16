@@ -5,14 +5,15 @@ import numpy as np
 def measure_jitter(signal: np.ndarray, sr: int, expected_freq: float) -> dict:
     """Period-jitter via bandpass + Hilbert instantaneous phase.
 
-    Bandpass around expected_freq (±10%) BEFORE Hilbert — otherwise
-    harmonics, saturation and noise corrupt the phase estimate.
+    Bandpass around expected_freq BEFORE Hilbert — otherwise harmonics and
+    saturation corrupt the phase estimate. ±40%: it was ±10%, and a tone that
+    trembles at 300 Hz had its sidebands taken off and read as steady.
     """
     from scipy.signal import hilbert, butter, sosfilt
 
     # Narrowband bandpass around target frequency
-    f_lo = max(20, expected_freq * 0.9)
-    f_hi = min(sr / 2 - 1, expected_freq * 1.1)
+    f_lo = max(20, expected_freq * 0.6)
+    f_hi = min(sr / 2 - 1, expected_freq * 1.4)
     if f_lo >= f_hi:
         return {"jitter_us": 0, "error": "frequency out of range"}
     sos = butter(4, [f_lo, f_hi], btype='band', fs=sr, output='sos')
@@ -23,9 +24,11 @@ def measure_jitter(signal: np.ndarray, sr: int, expected_freq: float) -> dict:
     inst_phase = np.unwrap(np.angle(analytic))
     inst_freq = np.diff(inst_phase) / (2 * np.pi) * sr
 
-    # Skip filter settle time (100ms)
+    # 100 ms off both ends: the bandpass settles at the start, and the
+    # transform takes the recording for periodic and bends the phase where it
+    # ends. With the end counted an ideal tone read 2 to 14 us.
     settle = int(sr * 0.1)
-    stable = inst_freq[settle:]
+    stable = inst_freq[settle:-settle]
     if len(stable) < 100:
         return {"jitter_us": 0, "mean_freq": 0, "error": "insufficient data"}
 

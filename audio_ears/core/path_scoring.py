@@ -197,6 +197,33 @@ def _steady_mono_from_capture(name: str, sr: int = SAMPLE_RATE) -> np.ndarray | 
     return mono if len(mono) > 0 else None
 
 
+def fail_silent_copies(results: list[dict], result_recording_map: dict[str, list[str]], calibration: dict, sr: int = SAMPLE_RATE) -> int:
+    """Score 0 over the loop for each result of which a copy is silent while the engine's capture sounds.
+
+    For the suites that judge their copies by their own analysis alone: one
+    that looks for a fault (a click, a partial too many) finds none in
+    silence. Returns how many results it changed.
+    """
+    limit_db, failed = _silence_limit_db(calibration), 0
+    for result in results:
+        if result.get("ur22_score") is None:
+            continue
+        silent = []
+        for name in result_recording_map.get(result.get("name", ""), [result.get("name", "")]):
+            engine = _steady_mono_from_capture(name, sr)
+            # Under this level the copy is near the loop's own floor anyway.
+            if engine is None or _rms_db(engine) <= UR22_CORR_MIN_LEVEL_DB:
+                continue
+            copy = load_ur22_segment(name, sr, calibration)
+            if copy is not None and max(_rms_db(side) for side in copy[:2]) <= limit_db:
+                silent.append(name)
+        if silent:
+            result["ur22_score"] = 0.0
+            result["ur22_detail"] = f"loopback recording silent: {', '.join(silent)}"
+            failed += 1
+    return failed
+
+
 def linear_copy(engine: np.ndarray, ur22: np.ndarray, sr: int) -> tuple[float, float]:
     """Whether `ur22` is `engine` passed through a linear path.
 
@@ -584,6 +611,8 @@ def attach_ur22_scores(
         else:
             verify_detail = f"{good}/{len(scored)} ok | verify {avg_verify_score:.1f}"
         result["ur22_verify_detail"] = verify_detail
+        if not result.get("analog_judged", True):
+            continue  # not measured over the loop, and its suite says why
         if existing_score is not None:
             result["ur22_detail"] = existing_detail or result.get("ur22_detail", "")
             continue

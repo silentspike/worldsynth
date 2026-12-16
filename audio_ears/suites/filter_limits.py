@@ -1,0 +1,143 @@
+"""What five tests of the filter suite measure, and whether the catalog's limits hold.
+
+19-Stereo, 22-NoiseFloor, 23-Jitter, 24-DynRange and P7-VoiceChar had limits
+that decided nothing: three were passed by a constant, one took "mono" for an
+answer, one had two of its limits overwritten. The numbers are in
+tests_catalog.yaml alone; what is measured here goes against them.
+
+A value that could not be measured is left out: a condition of the catalog on
+a metric that is missing is not met.
+"""
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+
+from ..analyzers.objective import measure_dynamic_range, measure_jitter, rms_db
+
+# Below this a recording that should hold a tone holds none (a voice is at -17 dBFS).
+NO_TONE_DB = -80.0
+# A take that says something about silence or noise has a note in it above this.
+SOUNDING_DB = -40.0
+# 22-NoiseFloor: the voice sounds this long at the start of the take, and the
+# last second is the silence after it.
+SOUNDING_S = 0.5
+SILENCE_S = 1.0
+# What is reported at most: beyond it is the number format of the recording.
+FLOOR_REPORTED_DB = -140.0
+JITTER_TONE_HZ = 1000.0
+
+
+@lru_cache(maxsize=1)
+def _definitions() -> dict:
+    from ..core.catalog import TestDefinition, _load_yaml
+    catalog = _load_yaml(Path(__file__).parent.parent / "data" / "tests_catalog.yaml")
+    judged = {"19-Stereo", "22-NoiseFloor", "23-Jitter", "24-DynRange", "P7-VoiceChar"}
+    return {t["id"]: TestDefinition.from_yaml(t) for t in catalog["tests"] if t["id"] in judged}
+
+
+def verdict(test_id: str, metrics: dict) -> tuple[float, bool]:
+    """The score of the measured values and whether they pass, both by the catalog."""
+    from ..core.test_interpreter import evaluate_test
+    result = evaluate_test(_definitions()[test_id], metrics)
+    return result.score, result.status.value == "PASS"
+
+
+def _level(x: np.ndarray) -> float:
+    return max(float(rms_db(x)), FLOOR_REPORTED_DB) if len(x) else FLOOR_REPORTED_DB
+
+
+def noise_floor(signal: np.ndarray, sr: int) -> dict:
+    """A voice that sounds and then gets nothing to filter: what is left of it.
+
+    Its level, not the median of its spectrum: that is a density (dB per Hz),
+    white noise at -50 dBFS reads -94 in it, and a hum reads nothing.
+    """
+    if len(signal) < (SOUNDING_S + SILENCE_S) * sr:
+        return {"detail": "no recording"}
+    sounding = _level(signal[:int((SOUNDING_S - 0.1) * sr)])
+    silence = _level(signal[-int(SILENCE_S * sr):])
+    return {"sounding_level_db": sounding, "silence_level_db": silence,
+            "detail": f"silence={silence:.1f}dBFS after a note at {sounding:.1f}"}
+
+
+def dynamic_range(signal: np.ndarray, sr: int) -> dict:
+    """A tone at full level: the level of the noise beside it, and its peak over that."""
+    if len(signal) < sr // 4 or rms_db(signal) < SOUNDING_DB:
+        return {"detail": "no tone to measure"}
+    found = measure_dynamic_range(signal, sr)
+    noise = max(found["noise_level_db"], FLOOR_REPORTED_DB)
+    return {"noise_beside_tone_db": noise, "dynamic_range_db": found["peak_db"] - noise,
+            "detail": f"noise={noise:.1f}dBFS DR={found['peak_db'] - noise:.1f}dB"}
+
+
+def jitter(steady: np.ndarray, sr: int) -> dict:
+    """The filter's own tone at 1 kHz: how far its period wanders."""
+    level = float(rms_db(steady)) if len(steady) > 100 else -200.0
+    if level < NO_TONE_DB:
+        # The filter is asked to oscillate by itself and does not: what the
+        # measure makes of silence is no jitter.
+        return {"no_tone": True, "detail": f"no tone to measure: the recording is at {level:.0f} dB (the filter did not oscillate)"}
+    found = measure_jitter(steady, sr, JITTER_TONE_HZ)
+    if "error" in found:
+        # It comes with a jitter of 0, the best there is.
+        return {"no_tone": True, "detail": f"not measured: {found['error']}"}
+    return {"jitter_us": found["jitter_us"], "detail": f"Jitter={found['jitter_us']:.2f}us"}
+
+
+def centre(left: np.ndarray, right: np.ndarray) -> dict:
+    """One oscillator in the middle: both channels carry the same signal, at the same level."""
+    n = min(len(left), len(right))
+    if n < 128 or rms_db(left[:n]) < NO_TONE_DB or rms_db(right[:n]) < NO_TONE_DB:
+        return {"detail": "no tone in both channels"}
+    corr = float(np.corrcoef(left[:n], right[:n])[0, 1])
+    apart = abs(float(rms_db(left[:n]) - rms_db(right[:n])))
+    return {"stereo_centre_correlation": corr, "stereo_centre_apart_db": apart,
+            "detail": f"centre corr={corr:.4f} {apart:.2f}dB apart"}
+
+
+def _at(x: np.ndarray, sr: int, hz: float, width_hz: float) -> float:
+    """The level (dB) of what lies within width_hz of hz."""
+    power = np.abs(np.fft.rfft(np.asarray(x, dtype=np.float64) * np.hanning(len(x)))) ** 2
+    f = np.fft.rfftfreq(len(x), 1 / sr)
+    return float(10 * np.log10(np.sum(power[np.abs(f - hz) <= width_hz]) + 1e-30))
+
+
+# 19-Stereo plays notes 60 and 72 with oscillator 1 on the left and oscillator
+# 2 on the right, 7 cents above it. At the tenth partial of the lower note
+# (the fifth of the upper) they are 10.6 Hz apart.
+SIDES_HZ = (10 * 261.6256, 10 * 261.6256 * 2 ** (7 / 1200))
+
+
+def sides(left: np.ndarray, right: np.ndarray, sr: int) -> dict:
+    """How much louder each oscillator is on the side it was panned to: the lesser of the two."""
+    n = min(len(left), len(right))
+    if n < sr // 2:
+        return {"detail": "no recording"}
+    own = min(_at(left[:n], sr, SIDES_HZ[0], 3.5) - _at(right[:n], sr, SIDES_HZ[0], 3.5),
+              _at(right[:n], sr, SIDES_HZ[1], 3.5) - _at(left[:n], sr, SIDES_HZ[1], 3.5))
+    return {"stereo_own_side_db": own, "detail": f"own side {own:+.1f}dB"}
+
+
+# P7-VoiceChar: a thirteenth chord, C E G B D F A. No note lies on a partial of
+# another: the nearest is 14 Hz away. The chord that stood here (C E G C E G C)
+# had four notes on the octaves of the others, and one lost there left no trace.
+CHORD_NOTES = (48, 52, 55, 59, 62, 65, 69)
+
+
+def notes_missing(signal: np.ndarray, sr: int) -> int:
+    """How many notes of the chord are less than half as loud as its loudest, at their fundamentals."""
+    levels = [_at(signal, sr, 440.0 * 2 ** ((note - 69) / 12), 3.0) for note in CHORD_NOTES]
+    return sum(level < max(levels) - 6.0 for level in levels)
+
+
+def worst(found: dict[str, dict], metric: str, pick) -> dict:
+    """The worst recording of a group decides; one without the value leaves the group without it."""
+    values = [f.get(metric) for f in found.values()]
+    if not values or any(v is None for v in values):
+        return {}
+    return {metric: pick(values)}
+
+
+def group_detail(found: dict[str, dict]) -> str:
+    return ", ".join(f"{name}: {f['detail']}" for name, f in found.items())

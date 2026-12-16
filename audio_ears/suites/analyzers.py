@@ -443,6 +443,9 @@ class StereoAtomicAnalyzer(BaseAnalyzer):
         right = ctx.get("right", signal)
         n = min(len(left), len(right))
         skip = int(n * 0.3)
+        if "centre" in ctx.get("recording_name", ""):
+            from .filter_limits import centre
+            return {"centre": True, **centre(left[skip:n], right[skip:n])}
         left = left[skip:n].astype(np.float32)
         right = right[skip:n].astype(np.float32)
         if n - skip < 128:
@@ -462,11 +465,10 @@ class StereoAtomicAnalyzer(BaseAnalyzer):
                 "detail": f"corr={corr:.3f} width={width:.3f} side={side_db:.1f}dB"}
 
     def score(self, metrics: dict) -> int:
+        if metrics.get("centre"):
+            return 10 if (metrics.get("stereo_centre_correlation", 0.0) > 0.99
+                          and metrics.get("stereo_centre_apart_db", 99.0) < 0.1) else 3
         w = metrics.get("width", 0)
-        corr = metrics.get("corr", 1.0)
-        # corr > 0.999 = effectively mono → score 5 with label
-        if corr > 0.999 and w < 0.005:
-            return 5  # mono by design
         return 9 if w > 0.3 else 8 if w > 0.01 else 5
 
 
@@ -485,54 +487,37 @@ class CutModAtomicAnalyzer(BaseAnalyzer):
         return step_score(metrics.get("worst_bend", float("inf")))
 
 
-class NoiseFloorAtomicAnalyzer(BaseAnalyzer):
-    """Analyze noise floor for a single filter."""
-
-    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import measure_noise_floor
-        nf = measure_noise_floor(signal, sr)
-        nf_db = max(nf["noise_floor_db"], -140)
-        is_digital = nf_db <= -120
-        label = "f64 precision limit (digital-only)" if is_digital else f"NF={nf_db:.1f}dB"
-        return {"noise_floor_db": nf_db, "is_digital": is_digital, "detail": label}
+class _LimitAnalyzer(BaseAnalyzer):
+    """One recording against the limits its group has in the catalog."""
+    test_id = ""
 
     def score(self, metrics: dict) -> int:
-        if metrics.get("is_digital"):
-            return 7  # digital: informational only
-        nf = metrics.get("noise_floor_db", 0)
-        return 8 if nf < -90 else 5
+        from .filter_limits import verdict
+        return int(verdict(self.test_id, metrics)[0])
 
 
-class JitterAtomicAnalyzer(BaseAnalyzer):
-    """Analyze timing jitter for a single filter."""
+class NoiseFloorAtomicAnalyzer(_LimitAnalyzer):
+    test_id = "22-NoiseFloor"
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import measure_jitter
-        steady = _steady(signal, sr, skip_pct=0.5)
-        j = measure_jitter(steady, sr, 1000)
-        jitter = j.get("jitter_us", 0)
-        return {"jitter_us": jitter, "detail": f"Jitter={jitter:.1f}us"}
-
-    def score(self, metrics: dict) -> int:
-        j = metrics.get("jitter_us", 999)
-        return 8 if j < 50 else 5
+        from .filter_limits import noise_floor
+        return noise_floor(signal, sr)
 
 
-class DynRangeAtomicAnalyzer(BaseAnalyzer):
-    """Analyze dynamic range for a single filter."""
+class JitterAtomicAnalyzer(_LimitAnalyzer):
+    test_id = "23-Jitter"
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import measure_dynamic_range
-        dr = measure_dynamic_range(signal, sr)
-        dr_db = min(dr["dynamic_range_db"], 144)
-        is_digital = dr_db >= 140
-        label = "f64 precision limit (digital-only)" if is_digital else f"DR={dr_db:.1f}dB"
-        return {"dynamic_range_db": dr_db, "is_digital": is_digital, "detail": label}
+        from .filter_limits import jitter
+        return jitter(_steady(signal, sr, skip_pct=0.5), sr)
 
-    def score(self, metrics: dict) -> int:
-        if metrics.get("is_digital"):
-            return 7  # digital: informational only
-        return 8
+
+class DynRangeAtomicAnalyzer(_LimitAnalyzer):
+    test_id = "24-DynRange"
+
+    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        from .filter_limits import dynamic_range
+        return dynamic_range(signal, sr)
 
 
 class AliasingAtomicAnalyzer(BaseAnalyzer):
@@ -703,8 +688,9 @@ class PerformanceAtomicAnalyzer(BaseAnalyzer):
         return 3 if not metrics.get("perf_ok") else 10 if metrics.get("click_count") == 0 else 8
 
 
-class VoiceCharAtomicAnalyzer(BaseAnalyzer):
+class VoiceCharAtomicAnalyzer(_LimitAnalyzer):
     """Analyze voice character (spectral richness)."""
+    test_id = "P7-VoiceChar"
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
         import librosa
@@ -716,24 +702,10 @@ class VoiceCharAtomicAnalyzer(BaseAnalyzer):
         avg_flatness = float(np.mean(flatness))
         bw = librosa.feature.spectral_bandwidth(y=steady, sr=sr)[0]
         avg_bw = float(np.mean(bw))
+        from .filter_limits import notes_missing
         return {"spectral_bandwidth_hz": avg_bw, "centroid_cv": cent_cv,
-                "spectral_flatness": avg_flatness, "rms_db": rms,
+                "spectral_flatness": avg_flatness, "rms_db": rms, "chord_notes_missing": notes_missing(steady, sr),
                 "detail": f"bw={avg_bw:.0f}Hz cv={cent_cv:.4f} flat={avg_flatness:.3f}"}
-
-    def score(self, metrics: dict) -> int:
-        bw = metrics.get("spectral_bandwidth_hz", 0)
-        cv = metrics.get("centroid_cv", 0)
-        flat = metrics.get("spectral_flatness", 1)
-        rms = metrics.get("rms_db", -200)
-        if rms < -20:
-            return 3
-        if bw > 2000 and cv > 0.01 and flat < 0.5:
-            return 10
-        if bw > 1000 and cv > 0.005 and flat < 0.5:
-            return 9
-        if bw > 500 and cv > 0.005 and flat < 0.5:
-            return 8
-        return 5
 
 
 # ══════════════════════════════════════════════════════════════

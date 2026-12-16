@@ -347,6 +347,8 @@ def evaluate_gate_d(
     analog_tests = [
         t for t in decisive_tests
         if t.get("gate") in ANALOG_GATES and t.get("name")
+        # What the loop itself decides (its noise, its clock) is not measured there.
+        and t.get("analog_judged", True)
     ]
     scored_analog_tests = [
         t for t in analog_tests
