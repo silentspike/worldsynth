@@ -8,7 +8,7 @@ import pytest
 
 from audio_ears.core import transport
 from audio_ears.core.arrivals import Arrivals, behind, caught_up
-from audio_ears.core.engine_defaults import engine_defaults
+from audio_ears.core.engine_defaults import engine_defaults, raw_ranges
 from audio_ears.core.transport import REPEATS, TransportAdapter, run_until_valid
 from audio_ears.core.ui_ledger import UiLedger
 from audio_ears.tests.ui_desk import Desk
@@ -359,6 +359,21 @@ def test_the_defaults_are_those_of_param_zig():
     assert held[31] == 1000.0 and held[1031] == 1000.0  # the cutoff of every layer
     assert held[5] == 1.0 and 1005 not in held  # the volume is the engine's, not a layer's
     assert [held[265 + 1000 * layer] for layer in range(4)] == [1.0, 0.0, 0.0, 0.0]  # B to D are off
+
+
+def test_every_block_the_engine_reports_is_known_and_so_are_the_defaults_it_has():
+    """The genome was reported and not in the table: every run through the window ended at its first INIT."""
+    text = (Path(engine_defaults.__wrapped__.__globals__["ROOT"]) / "src/engine/param.zig").read_text()
+    listed = re.search(r"RAW_STATE_RANGES = .*?\n\};", text, re.S).group(0)
+    assert listed.count(".{ ") == len(raw_ranges()) >= 6
+    held = engine_defaults()
+    for first, count in raw_ranges().values():
+        assert all(layer * 1000 + number in held for layer in range(4) for number in range(first, first + count))
+    # Which blocks begin as something else than 0: a new one has to be told here and in the table.
+    begins = text[text.index("pub fn init_defaults() ParamSnapshot {"):]
+    assert set(re.findall(r"snap\.values\[(\w+_BASE)", begins[:begins.index("return snap;")])) == {"WT_USER_BASE", "GENOME_BASE"}
+    assert [held[n] for n in (830, 831, 861, 862, 863, 864, 865, 866)] == [1.0, 0.5, 1 / 32, 0.0, -0.3, 0.5, 0.5, 0.0]
+    assert held[3863] == -0.3  # on every layer
 
 
 def test_init_drops_what_waits_and_what_was_moved_under_a_note():

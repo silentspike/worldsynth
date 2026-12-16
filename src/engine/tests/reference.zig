@@ -553,19 +553,33 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // Anew: the run has a key tracking of 0.6, which moves the cutoff by 0.6
     // octaves an octave of the keys now. And for the SVF's drive: it saturates
     // what goes into the filter, not the state in its loop.
-    0x9db03292acae6951,
+    // And for the blocker behind driven filters (driven_offset.zig).
+    // And for the level of a filter's type, which went in steps under a moving
+    // cutoff or resonance (filter_track.GainLine).
+    // And for the Sallen-Key's output, which had a corner at 0.95.
+    0x7d5230abf12b8204,
     // oscillators
-    0x477ce0d1b336e727,
+    // Anew: in five of the twelve sounds of the run oscillator 2 plays a
+    // unison of three or oscillator 3 one of five. Their voices stand at
+    // their own places and levels now; they were one signal, panned. And the
+    // blocker of a ring or amplitude modulated one goes on where it is when
+    // the count is turned under the notes; without that the run is
+    // 0xe8b1001ac4253569.
+    0x74bdfcacccf5301a,
     // engines
-    // Anew for the formant oscillator's level summed in f32, within 0.00003 dB
-    // of the one in f64.
-    0x2a651f20e6388430,
+    // Anew for the plucked string's burst, worked out eight samples at a time:
+    // 112 dB under the one before it differs from it.
+    0x73f096fdcd68aba8,
     // modulation
-    0xdae3bb98b5769c79,
+    // Anew for the level of a filter's type, as the filters: the matrix and the
+    // LFO move cutoff and resonance here.
+    0x9b7dfaed48144d9b,
     // arp and chords
     0x32bab89cd7401ce5,
     // effects
-    0x091ba82329392596,
+    // Anew for the distortion: its first way up closes at half the sample
+    // rate, and its shapers are averaged with a triangle around each sample.
+    0x9b80844bc905ca97,
     // voices
     voices_reference_hash(voice.MAX_VOICES) orelse 0,
     // rest
