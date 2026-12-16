@@ -12,7 +12,11 @@ with the engine it was recorded from. A file that is not in it, or is not the
 one that was approved, is no baseline: the test says so and is not checked.
 
     python -m audio_ears --suite golden --path internal --new-baselines
-    python -m audio_ears.core.baselines --approve "measured twice, the same"
+    python -m audio_ears.core.baselines --approve "a second run of the same engine passes"
+    python -m audio_ears --suite golden --path internal
+
+The last one is that second run: it is judged by the files just entered. The
+registry is committed when it passes, and put back when it does not.
 """
 import argparse
 import hashlib
