@@ -77,7 +77,7 @@ def test_the_walk_finds_what_a_choice_moves_without_a_word(made):
 class Window:
     """A window of one tab a row and one drawer with a switch in it; `drawer_open`: as a test before left it."""
 
-    TABS = ("tab-filter-1", "tab-env-amp", "tab-lfo-lfo", "radio-lfo-1", "btn-mseg-tab-1", "btn-header-keys", "btn-header-osc-view")
+    TABS = ("tab-filter-1", "tab-env-amp", "tab-lfo-lfo", "radio-lfo-1", "btn-mseg-tab-1", "radio-eq-band-1", "btn-header-keys", "btn-header-osc-view")
 
     def __init__(self, drawer_open):
         self.drawer_open = drawer_open
