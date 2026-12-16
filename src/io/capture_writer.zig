@@ -412,6 +412,15 @@ test "capture writer: a second request is refused until the first capture is wri
     try testing.expectEqual(CaptureWriter.Result.complete, writer.lastResult());
 }
 
+/// Until `value` is `wanted`: the threads meet within a microsecond where each
+/// has a core, and where they share one the other gets it.
+fn awaitValue(value: *const std.atomic.Value(u32), wanted: u32) void {
+    var turns: u32 = 0;
+    while (value.load(.acquire) != wanted) : (turns +%= 1) {
+        if (turns < 1000) std.atomic.spinLoopHint() else std.Thread.yield() catch {};
+    }
+}
+
 /// One of two that ask at the same moment, round after round.
 const Asker = struct {
     writer: *CaptureWriter,
@@ -423,7 +432,7 @@ const Asker = struct {
 
     fn run(self: *Asker, rounds: u32) void {
         for (1..rounds + 1) |n| {
-            while (self.round.load(.acquire) != n) std.atomic.spinLoopHint();
+            awaitValue(self.round, n);
             self.got = self.writer.request(self.path, 100);
             _ = self.done.fetchAdd(1, .release);
         }
@@ -452,7 +461,7 @@ test "capture writer: of two requests at once one is taken, with its own path" {
     for (1..ROUNDS + 1) |n| {
         done.store(0, .release);
         round.store(@intCast(n), .release);
-        while (done.load(.acquire) != 2) std.atomic.spinLoopHint();
+        awaitValue(&done, 2);
         if (askers[0].got and askers[1].got) both += 1;
         if (!askers[0].got and !askers[1].got) none += 1;
         const taken = askers[if (askers[0].got) 0 else 1].path;
