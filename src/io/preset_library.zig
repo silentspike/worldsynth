@@ -812,6 +812,7 @@ test {
     _ = @import("../presets/render.zig");
     _ = @import("../presets/character.zig");
     _ = @import("../presets/tests.zig");
+    _ = @import("../presets/genome_check.zig");
 }
 
 const testing = std.testing;
