@@ -151,7 +151,7 @@ class Engine:
         self.sent, self.takes_s = [], takes_s
         self.adapter = adapter = TransportAdapter.__new__(TransportAdapter)
         adapter.client, adapter.ui_asked, adapter.fixture = None, False, {"wt_frame_pos": 214}
-        adapter._lock, adapter._values = threading.RLock(), {}
+        adapter._lock, adapter._values, adapter._event_log = threading.RLock(), {}, []
         adapter._ui_active = lambda: False
         adapter._direct = self._direct
 

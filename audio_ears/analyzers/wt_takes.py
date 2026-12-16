@@ -99,8 +99,8 @@ def read_course(x: np.ndarray, sr: int, hz: float, onset_s: float, begin_s: floa
     off = got_db - want_db - (20.0 * np.log10(max(levels[0], 1e-12) / want[0]))
     readings.append(_spectrum("the partials on the way off the transport, at the worst of 17 places", worst))
     readings.append(_level("the level on the way off the straight line, at the worst place", float(off[np.argmax(np.abs(off))])))
-    # A jump of 1 % of the peak reads -40 to -42 dB (the fit takes a part of it for a move of the position), the even
-    # way itself -47: from 1 % on it fails, and 10 is kept for less than half of that.
+    # Calculated as the engine plays it, a value every 25 ms that comes up to 20 ms late: the even way reads -44.5 to
+    # -48 dB, a jump of 1 % of the peak -39.5 to -42.9 (the fit takes a part of it for a move of the position).
     readings.append(at_most("what is not the wave on its way, at its largest", jump_db(x, sr, hz, start, seconds), nine=-43.0, ten=-46.0,
                             unit="dB of the peak", where=OSC_ZIG))
     return readings
