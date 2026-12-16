@@ -82,3 +82,25 @@ test('the FX tab draws a chip and a card for every effect, each of them first in
     assert.deepEqual(cards.toSorted(), kinds.toSorted());
   }
 });
+
+/** The knobs of a card that are drawn as not in use. */
+function idleKnobs(card: string): string[] {
+  const knobs = [...render(FxTab).body.matchAll(new RegExp(`data-testid="${card}-knob-([^"]+)" data-idle="(true|false)"`, 'g'))];
+  assert.ok(knobs.length > 0, `no knob of the ${card} found`);
+  return knobs.filter((m) => m[2] === 'true').map((m) => m[1]);
+}
+
+test('Sat of the delay is drawn as in use for Tape alone, and stays on the card for every character', () => {
+  for (const [character, idle] of [[0, ['sat']], [1, []], [2, ['sat']], [3, ['sat']]] as const) {
+    paramStore.receive(P.fx_delay_character, character);
+    assert.deepEqual(idleKnobs('delay'), idle, `character ${character}`);
+    assert.ok(render(FxTab).body.includes('data-testid="knob-delay-sat"'), `no knob for character ${character}`);
+  }
+});
+
+test('Bands and Resp of the vocoder are drawn as not in use in Clear', () => {
+  for (const [mode, idle] of [[0, []], [1, ['bands', 'resp']]] as const) {
+    paramStore.receive(P.fx_vocoder_mode, mode);
+    assert.deepEqual(idleKnobs('vocoder'), idle, `mode ${mode}`);
+  }
+});

@@ -154,6 +154,8 @@
   const VOCODER_MODES = ['CLASSIC', 'CLEAR'] as const;
   /** The controls that only Classic has: shown in Clear as well, marked as not in use. */
   const VOCODER_CLASSIC_ONLY = new Set<number>([P.fx_vocoder_bands, P.fx_vocoder_response]);
+  /** The delay character with a tape to saturate: the engine reads Sat for this one alone (delay.zig, process_feedback). */
+  const DELAY_TAPE = 1;
 
   let slots = $state<FxSlot[]>([
     { id: 'rev', type: 'Reverb', bypassed: true },
@@ -534,18 +536,26 @@
                       defaultValue={param.defaultValue}
                     />
                   {:else}
-                    <Knob
-                      label={param.label}
-                      displayLabel={param.displayLabel}
-                      paramId={param.paramId}
-                      value={knobValue(param)}
-                      min={param.min ?? 0}
-                      max={param.max ?? 1}
-                      scale={param.scale ?? 'linear'}
-                      unit={param.unit ?? ''}
-                      color="var(--color-fx)"
-                      defaultValue={param.defaultValue}
-                    />
+                    {@const idle = param.paramId === P.fx_delay_saturation && delayCharacter !== DELAY_TAPE}
+                    <div
+                      class:knob--idle={idle}
+                      title={idle ? 'Sat: Tape only, the other characters have no tape to saturate' : undefined}
+                      data-testid="delay-knob-{param.displayLabel?.toLowerCase()}"
+                      data-idle={idle ? 'true' : 'false'}
+                    >
+                      <Knob
+                        label={param.label}
+                        displayLabel={param.displayLabel}
+                        paramId={param.paramId}
+                        value={knobValue(param)}
+                        min={param.min ?? 0}
+                        max={param.max ?? 1}
+                        scale={param.scale ?? 'linear'}
+                        unit={param.unit ?? ''}
+                        color="var(--color-fx)"
+                        defaultValue={param.defaultValue}
+                      />
+                    </div>
                   {/if}
                 {/each}
               </div>
@@ -610,8 +620,7 @@
                 {#each FX_KNOBS.Vocoder as param}
                   {@const idle = vocoderMode !== 0 && VOCODER_CLASSIC_ONLY.has(param.paramId)}
                   <div
-                    class="vocoder-knob"
-                    class:vocoder-knob--idle={idle}
+                    class:knob--idle={idle}
                     title={idle ? `${param.displayLabel}: Classic only, Clear has no band filters` : undefined}
                     data-testid="vocoder-knob-{param.displayLabel?.toLowerCase()}"
                     data-idle={idle ? 'true' : 'false'}
@@ -913,7 +922,7 @@
     color: var(--color-filter);
   }
 
-  .vocoder-knob--idle {
+  .knob--idle {
     opacity: 0.45;
   }
 
