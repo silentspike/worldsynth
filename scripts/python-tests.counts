@@ -83,7 +83,7 @@
    7 audio_ears/tests/test_suite_table.py
    3 audio_ears/tests/test_suites_on_appliance.py
   12 audio_ears/tests/test_take_events.py
-   7 audio_ears/tests/test_takes_ready.py
+  11 audio_ears/tests/test_takes_ready.py
    7 audio_ears/tests/test_target_profiles.py
    8 audio_ears/tests/test_taste_baseline.py
    5 audio_ears/tests/test_tb303_profile.py

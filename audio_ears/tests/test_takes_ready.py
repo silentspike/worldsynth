@@ -1,5 +1,6 @@
 """A golden take begins when the engine holds every value set for it."""
 import json
+import threading
 import time
 
 import numpy as np
@@ -9,6 +10,7 @@ from audio_ears.core import baselines
 from audio_ears.core.capture import CaptureError
 from audio_ears.core.transport import NotHeld, TransportAdapter
 from audio_ears.suites import golden_runner
+from audio_ears.tests.test_ui_path_controls import RESO, SUB, raw_sets, rig
 
 
 class Engine:
@@ -109,3 +111,84 @@ def test_a_take_that_went_wrong_is_no_baseline_and_not_the_one_before(what, monk
     else:
         assert stored == [] and not result["passed"] and not result.get("not_checked")
         assert "ERROR" in result["detail"] and ("not 0.4" in result["detail"] or "marked it failed" in result["detail"])
+
+
+PATTERN = {"bars": 1, "notes": [{"bar": 1, "beat": 1, "note": 60, "velocity": 100, "length_beats": 1}]}
+
+
+class Player:
+    """Takes the notes of a pattern; `fails` is raised by the first."""
+    ws_send = staticmethod(lambda _text: None)
+    ready = staticmethod(lambda: [])
+    note_off_many = staticmethod(lambda _notes: None)
+
+    def __init__(self, fails=None):
+        self.fails, self.played, self.released = fails, [], []
+
+    def note_on_many(self, notes, _velocity=100):
+        if self.fails:
+            raise self.fails
+        self.played += notes
+
+    def note_off(self, note):
+        self.released.append(note)
+
+
+@pytest.fixture
+def slow_recording(monkeypatch):
+    """A recording that goes on until it is told to end; it is at the end of the test."""
+    ends = threading.Event()
+    monkeypatch.setattr(golden_runner, "BEAT_S", 0.01)
+    monkeypatch.setattr(golden_runner, "_recording", None)
+    monkeypatch.setattr("audio_ears.core.capture.record_raw", lambda *_: ends.wait(10))
+    yield ends
+    ends.set()
+
+
+def test_no_take_plays_while_the_recording_before_it_goes_on(slow_recording, monkeypatch):
+    """It would wait behind that one and begin somewhere in its own notes."""
+    monkeypatch.setattr(golden_runner, "RECORDING_ENDS_S", 0.0)
+    first, second = Player(), Player()
+    with pytest.raises(RuntimeError, match="recording one did not end"):
+        golden_runner._play_midi_pattern(first, PATTERN, "one", warmup_ms=0)
+    with pytest.raises(RuntimeError, match="the recording before this one has not ended"):
+        golden_runner._play_midi_pattern(second, PATTERN, "two", warmup_ms=0)
+    assert first.played == [60] and second.played == []
+    slow_recording.set()
+    golden_runner._recording.join(10)
+    golden_runner._play_midi_pattern(second, PATTERN, "two", warmup_ms=0)
+    assert second.played == [60]
+
+
+def test_a_take_whose_playing_failed_ends_its_recording_and_lets_its_notes_go(slow_recording):
+    player = Player(fails=OSError("the connection is gone"))
+    threading.Timer(0.2, slow_recording.set).start()
+    with pytest.raises(OSError, match="the connection is gone"):
+        golden_runner._play_midi_pattern(player, PATTERN, "one", warmup_ms=0)
+    assert not golden_runner._recording.is_alive() and player.released == [60]
+
+
+def test_a_recording_is_given_the_time_its_marker_and_its_copy_may_take():
+    from audio_ears.core import capture
+    # The check that begins just before the deadline, then three attempts of 30 s with 1, 2 and 3 s after them.
+    assert golden_runner.RECORDING_ENDS_S >= capture.CAPTURE_READY_DEADLINE_S + capture.READY_CHECK_TIMEOUT_S + 3 * 30 + 6
+
+
+def test_in_the_window_a_value_without_a_control_is_read_back_too(monkeypatch):
+    adapter, desk = rig()
+    send, lost = desk.send, []
+
+    def once_lost(text):
+        if json.loads(text)["cmd"] == "set_param" and not lost:
+            lost.append(text)
+        else:
+            send(text)
+    adapter._send = once_lost
+    adapter.set_param("sub_level", 0.5)
+    adapter.set_param("filter_resonance", 0.333)
+    (said,) = adapter.ready()
+    assert "sub_level" in said and "sent again" in said
+    assert desk.engine[SUB] == 0.5 and adapter.ready() == []
+    # What has a control is never put right past it: that would hide that the control does not work.
+    desk.engine[RESO] = 0.9
+    assert adapter.ready() == [] and raw_sets(desk) == [(SUB, 0.5)]

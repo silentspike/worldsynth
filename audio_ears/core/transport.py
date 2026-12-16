@@ -175,6 +175,7 @@ class TransportAdapter:
         self._take_id: str | None = None
         self._wants: dict[int, Want] = {}  # values that wait for their control
         self._values: dict[int, float] = {}  # what the engine holds of what was set, as read back
+        self._past_the_window: set[int] = set()  # those of them that went to the engine past the window
         self._arrivals = arrivals or Arrivals()
         self._machine = machine or Machine()
         self._watched: list[tuple[str, float, float]] = []  # (recording, its begin, its end)
@@ -295,6 +296,7 @@ class TransportAdapter:
         self._routes.clear()
         self._opens.clear()
         self._values.clear()
+        self._past_the_window.clear()
         self._courses.clear()
         self._movers.clear()
         self._stood = {}
@@ -423,15 +425,14 @@ class TransportAdapter:
         """What was set is in the engine: for a suite to call before it starts a recording with a clock of its own.
 
         On the UI path every waiting value goes through its control now, not
-        in the recording's first seconds. On the other path each value went
-        out once, without an answer, and one that was lost made a take other
-        from its first sample: what the engine does not hold is sent again.
-        Returns a line for each of those. Raises NotHeld when the engine
-        does not take one the second time either.
+        in the recording's first seconds, and is read back there. On the other
+        path, and for what has no control, each value went out once, without
+        an answer, and one that was lost made a take other from its first
+        sample: what the engine does not hold is sent again. Returns a line
+        for each of those. Raises NotHeld when the engine does not take one
+        the second time either.
         """
         self.flush_ui()
-        if self._ui_active():
-            return []
         with self._lock:
             lost = self._not_held()
             for param_id in lost:
@@ -445,10 +446,11 @@ class TransportAdapter:
             return [f"{self.name_of(param_id)} was at {held:g}, not {self._values[param_id]:g}; sent again" for param_id, held in lost.items()]
 
     def _not_held(self) -> dict[int, float]:
-        """{param_id: what the engine holds} where that is not what was set since the last reset."""
-        held = {layer * LAYER_STRIDE + number: value for layer in sorted({param_id // LAYER_STRIDE for param_id in self._values})
+        """{param_id: what the engine holds} where that is not what was sent to it since the last reset."""
+        sent = {param_id: value for param_id, value in self._values.items() if not self._ui_active() or param_id in self._past_the_window}
+        held = {layer * LAYER_STRIDE + number: value for layer in sorted({param_id // LAYER_STRIDE for param_id in sent})
                 for number, value in self._read_layer(layer).items()}
-        return {param_id: held.get(param_id, math.nan) for param_id, value in self._values.items()
+        return {param_id: held.get(param_id, math.nan) for param_id, value in sent.items()
                 if not abs(held.get(param_id, math.nan) - value) <= READ_BACK_REL * max(1.0, abs(value))}
 
     def finish_ui(self) -> None:
@@ -1260,6 +1262,7 @@ class TransportAdapter:
                                          f"window, but not to {value:g} in a way the suites know")
                     self._direct(param_id, value)
                     self._values[param_id] = float(value)
+                    self._past_the_window.add(param_id)
                     time.sleep(AFTER_A_VALUE_S)
                 else:
                     want = Want(param_id, param_id % LAYER_STRIDE, value, control,
