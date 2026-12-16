@@ -18,6 +18,7 @@
   import XYPad from '$lib/components/XYPad.svelte';
   import ModRecorder from '$lib/components/ModRecorder.svelte';
   import ClockIn from '$lib/components/ClockIn.svelte';
+  import OutputLimit from '$lib/components/OutputLimit.svelte';
   import TempoField from '$lib/components/TempoField.svelte';
   import PresetBrowser from '$lib/components/PresetBrowser.svelte';
   import SceneManager from '$lib/components/SceneManager.svelte';
@@ -469,6 +470,7 @@
           <ClockIn />
           <h3 class="master-title" data-section="master">OUT</h3>
           <Slider label="Volume" paramId={P.master_volume} max={MASTER_VOLUME_MAX} taper={volumeTaper} mark={1} value={1} unit="dB" format={gainToDb} color="var(--color-master)" defaultValue={1} />
+          <OutputLimit />
         </div>
       </div>
 

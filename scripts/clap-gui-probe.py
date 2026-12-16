@@ -397,6 +397,15 @@ def main():
         check("the buffer row shows the host's block", on == [f"btn-buffer-{frames}"], f"{on} of {len(row)}")
         check("and none of its buttons can be pressed", bool(row) and all(e["disabled"] for e in row.values()),
               f"open: {[name for name, e in row.items() if not e['disabled']]}")
+        # The output stage is the player's choice here: off at first, the button switches it and the engine holds it.
+        from audio_ears.core.ws import engine_param_values
+        for wanted in (1.0, 0.0):
+            client.click(testid="btn-output-limit")
+            time.sleep(0.5)
+            button = client.control_state(["btn-output-limit"])["btn-output-limit"] or {}
+            check(f"LIMIT switches the plugin's output stage {'on' if wanted else 'off'}",
+                  engine_param_values([271]).get(271) == wanted and button.get("on") == (wanted == 1.0), f"{button}")
+        client.screenshot("plugin-limit")
         client.close()
 
     check("gui set_size", gui.set_size(plugin, 1280, 800))
