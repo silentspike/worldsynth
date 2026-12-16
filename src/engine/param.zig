@@ -1138,6 +1138,10 @@ pub const ParamSnapshot = struct {
         inline for (@typeInfo(ParamID).@"enum".fields) |field| {
             snap.values[field.value] = spec(@enumFromInt(field.value)).default;
         }
+        // The first route: the first LFO (source 0) to the cutoff (target 0),
+        // 0.65 octaves either way. It is heard once the LFO has a depth, and
+        // it stands in the matrix as any other.
+        snap.values[MOD_MATRIX_BASE + 2] = 0.65;
         // The user wavetable: key 0 a sine, key 1 a saw of eight harmonics.
         snap.values[WT_USER_BASE] = 1.0;
         for (0..8) |n| snap.values[WT_USER_BASE + WT_USER_HARMONICS + n] = 1.0 / @as(f64, @floatFromInt(n + 1));

@@ -57,23 +57,15 @@
 
   // A destination is on when its slot of the modulation matrix has the LFO
   // as source, this destination as target and an amount: read from the
-  // parameter store, so the dots show what the engine does.
-  // With no slot in use the engine sends the LFO to the cutoff by itself:
-  // the first dot shows that as a state of its own, until a route is written.
-  const MATRIX_SLOTS = 8;
-  let matrixEmpty = $derived(
-    Array.from({ length: MATRIX_SLOTS }, (_, slot) =>
-      Math.abs(paramStore.stored(MOD_MATRIX_RAW_BASE + slot * MOD_MATRIX_SLOT_STRIDE + 2, 0)) <= 0.001,
-    ).every(Boolean),
-  );
+  // parameter store, so the dots show what the engine does. A new sound
+  // begins with the route to the cutoff in the first slot.
   let destActive = $derived(DESTINATIONS.map((_, i) => {
     const base = MOD_MATRIX_RAW_BASE + i * MOD_MATRIX_SLOT_STRIDE;
     return Math.round(paramStore.stored(base, -1)) === 0
       && Math.round(paramStore.stored(base + 1, -1)) === i
       && Math.abs(paramStore.stored(base + 2, 0)) > 0.001;
   }));
-  const destState = (i: number): 'on' | 'default' | 'off' =>
-    activeLfo !== 0 ? 'off' : destActive[i] ? 'on' : i === 0 && matrixEmpty ? 'default' : 'off';
+  const destOn = (i: number): boolean => activeLfo === 0 && destActive[i];
   // The steps and their count are the engine's, of the layer shown (#527):
   // read from the parameter store, so a layer, a preset or a scene shows
   // what the LFO runs through, and sent on every change. They were copied
@@ -533,12 +525,9 @@
           <div class="lfo-bottom-row">
             <div class="dest-matrix" role="group" aria-label="LFO Destinations">
               {#each DESTINATIONS as dest, i}
-                <button class="dest-dot" class:active={destState(i) === 'on'} class:default={destState(i) === 'default'}
-                  aria-pressed={destState(i) === 'default' ? 'mixed' : destState(i) === 'on'}
+                <button class="dest-dot" class:active={destOn(i)} aria-pressed={destOn(i)}
                   disabled={activeLfo !== 0}
-                  title={destState(i) === 'default'
-                    ? `LFO 1 to ${dest} by itself, as long as the matrix is empty. Click to write the route, and it stays beside others.`
-                    : activeLfo === 0 ? `LFO 1 to ${dest}` : 'These are the routes of LFO 1. LFO 2 is routed in the matrix (row LFO 2).'}
+                  title={activeLfo === 0 ? `LFO 1 to ${dest}` : 'These are the routes of LFO 1. LFO 2 is routed in the matrix (row LFO 2).'}
                   data-testid="btn-lfo-dest-{dest.toLowerCase()}"
                   data-param-id="{slotParam(i, 0)} {slotParam(i, 1)} {slotParam(i, 2)}" data-value="0 {i} on" data-off="-1 {i} 0"
                   onclick={() => {
@@ -952,12 +941,6 @@
     background: var(--color-mod);
     color: var(--bg-base);
     border-color: var(--color-mod);
-  }
-
-  /* On by itself, not by a route. */
-  .dest-dot.default {
-    color: var(--color-mod);
-    border: 1px dashed var(--color-mod);
   }
 
   .lfo-bus {
