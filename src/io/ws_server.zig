@@ -365,6 +365,8 @@ pub const WsApp = struct {
     /// runs one server for each instance, and what its window plays,
     /// begins and ends goes to that instance, not to a global.
     plugin: ?PluginHooks = null,
+    /// What the plugin's host loaded past this server (host_load.zig).
+    host_load: ?*@import("host_load.zig").Told = null,
     running: std.atomic.Value(bool),
     metering_enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(true),
 
@@ -924,7 +926,13 @@ pub const WsApp = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
         for (&self.clients) |*slot| {
-            if (slot.conn == conn) slot.unanswered = false;
+            if (slot.conn != conn) continue;
+            slot.unanswered = false;
+            // What the host loaded before this window was open.
+            const told = self.host_load orelse continue;
+            var buf: [CURRENT_ROOM]u8 = undefined;
+            const current = told.copy(&buf);
+            if (current.len > 0) sendOrDrop(&self.client_count, slot, .text, current);
         }
     }
 
@@ -1474,6 +1482,7 @@ pub const WsApp = struct {
         // And no file in the sample engines: the next sound that
         // chose one played the last one's file.
         if (self.sample_loader) |l| for (0..sample_paths_mod.LAYERS) |layer| for (0..sample_paths_mod.OSCS) |osc| l.restore(l.ctx, layer, osc, "");
+        if (self.host_load) |told| told.clear();
         self.broadcastParamValues();
         return writeOk(buf, ack);
     }
@@ -1497,12 +1506,9 @@ pub const WsApp = struct {
             // chance: what sounds rings on (System Reset with 1).
             const chance_only = [3]u8{ 0xFF, 1, 0 };
             self.injectMidi(&chance_only);
-            self.broadcastParamValues();
-            self.emitAllSceneStates();
-            // Every UI shows which preset sounds, and what of it was not
-            // taken as it stands (values clamped, names this build lacks).
+            if (self.host_load) |told| told.clear();
             var current_buf: [CURRENT_ROOM]u8 = undefined;
-            self.broadcastTextToAll(currentMessage(name, bank, &library.last_report, &current_buf));
+            self.tellLoaded(currentMessage(name, bank, &library.last_report, &current_buf));
             return writePresetOk(buf, "preset_loaded", name);
         }
         const id = cmd.id orelse return writeError(buf, "preset_load requires 'id_str' (a name) or 'id' 0 (init)");
@@ -1510,12 +1516,22 @@ pub const WsApp = struct {
         return self.handleReset(buf, "preset_loaded");
     }
 
+    /// Another sound is loaded, by a client or by the plugin's host: every UI
+    /// gets its values and what its scenes hold, shows which preset it is and
+    /// what of that was not taken as it stands (values clamped, names this
+    /// build lacks). `current` is a `currentMessage`, or empty for a project.
+    pub fn tellLoaded(self: *WsApp, current: []const u8) void {
+        self.broadcastParamValues();
+        self.emitAllSceneStates();
+        if (current.len > 0) self.broadcastTextToAll(current);
+    }
+
     /// Every sound file of a preset missing, each at its longest.
-    const CURRENT_ROOM: usize = 1024 + 12 * 400;
+    pub const CURRENT_ROOM: usize = 1024 + 12 * 400;
 
     /// `preset_current`: which preset sounds, how much of it was not taken
     /// as it stands, and the sound files its bank does not have.
-    fn currentMessage(name: []const u8, bank: preset_library.Bank, report: *const preset_format.Report, buf: []u8) []const u8 {
+    pub fn currentMessage(name: []const u8, bank: preset_library.Bank, report: *const preset_format.Report, buf: []u8) []const u8 {
         var w = std.Io.Writer.fixed(buf);
         w.print("{{\"type\":\"preset_current\",\"name\":{f},\"bank\":\"{s}\",\"issues\":{d}", .{ std.json.fmt(name, .{}), @tagName(bank), report.count }) catch return "";
         var missing: usize = 0;
@@ -1538,6 +1554,7 @@ pub const WsApp = struct {
             .author = cmd.author,
             .description = cmd.description,
         }) catch |err| return writeError(buf, presetError(err));
+        if (self.host_load) |told| told.clear();
         self.sendPresetList(null);
         // Its character: kept, or being measured beside the save;
         // `preset_measured` then says how that went (hearMeasured).
