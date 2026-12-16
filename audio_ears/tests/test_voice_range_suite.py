@@ -250,6 +250,14 @@ def make_hires(rec, fault):
     rec.write("vr_hires_velocity", x)
 
 
+def test_a_level_is_read_without_the_offset_below_it():
+    """The softest note of the velocity curve over the analog loop: 440 Hz at -75 dBFS beside an offset of -89 dBFS."""
+    rms = 10 ** (-75 / 20)
+    tone = math.sqrt(2) * rms * np.sin(2 * np.pi * 440 * np.arange(int(0.23 * 48000)) / 48000)
+    for offset in (0.0, 10 ** (-89 / 20), -10 ** (-89 / 20)):
+        assert abs(vr.db(vr.amplitude(tone + offset) / (math.sqrt(2) * rms))) < 0.01
+
+
 def test_6_controller_88_gives_seven_more_bits():
     passes_and_faults_fail("6-HighResVelocity", make_hires, ["prefix_ignored", "prefix_stays"])
 

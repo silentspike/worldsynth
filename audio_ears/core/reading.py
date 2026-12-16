@@ -103,8 +103,18 @@ def at_most(what: str, measured: float, *, nine: float, ten: float, unit: str,
     return Reading(what, float(measured), unit, float(nine), float(ten), "at_most", None, where, hint)
 
 
-def judge(name: str, gate: str, readings: list[Reading], *, health_issues: list[str] | None = None) -> dict:
+@dataclass(frozen=True)
+class NotMeasured:
+    """In a list of readings, a question of the test this sound gives no answer to, and why. It counts as neither
+    passed nor failed, and every result that has one says so, a ten too."""
+    what: str
+    why: str
+
+
+def judge(name: str, gate: str, readings: list[Reading | NotMeasured], *, health_issues: list[str] | None = None) -> dict:
     """The result of a test: as good as its worst reading, which the detail names first."""
+    missing = [r for r in readings if isinstance(r, NotMeasured)]
+    readings = [r for r in readings if not isinstance(r, NotMeasured)]
     if not readings:
         raise ValueError(f"{name}: a test without a reading has measured nothing")
     ordered = sorted(readings, key=lambda r: r.score)
@@ -127,13 +137,26 @@ def judge(name: str, gate: str, readings: list[Reading], *, health_issues: list[
         detail += f" | look in {worst.where}"
         if worst.hint:
             detail += f": {worst.hint}"
+    if missing:
+        detail += " | NOT MEASURED: " + "; ".join(f"{m.what} ({m.why})" for m in missing)
     return {
         "name": name, "gate": gate,
         "objective_score": round(score, 1), "passed": score >= TARGET,
         "detail": detail, "where": where,
         "readings": [r.as_dict() for r in ordered],
+        "not_measured": [m.what for m in missing],
         "health_issues": issues,
     }
+
+
+class NotApplicable(Exception):
+    """Raised by a judgement that has no question to ask of this sound (the pitch of a drum), with the reason."""
+
+
+def not_applicable(name: str, gate: str, why: str) -> dict:
+    """A test that does not fit the sound: named with its reason, counted as neither passed nor failed."""
+    return {"name": name, "gate": gate, "informational": True, "not_run": why,
+            "objective_score": 0.0, "passed": False, "detail": f"NOT APPLICABLE: {why}", "readings": []}
 
 
 def not_built(name: str, gate: str, why: str, issue: int | None = None) -> dict:

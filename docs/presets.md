@@ -9,6 +9,7 @@ The authoritative descriptions live in the code; this page points to them.
 | Older files (CLAP state `.wsp`, `.fb`) and their upgrade | `src/presets/convert.zig` |
 | Categories, tags, engine families, factory naming scheme | `src/presets/taxonomy.zig` |
 | User and factory banks, save, load, list, upgrade | `src/io/preset_library.zig` |
+| The character of a saved or imported preset, measured beside the save | `src/io/preset_measure.zig` (header comment), `src/presets/sound_meta.zig` |
 | Loudness (ITU-R BS.1770-4) and true peak | `src/presets/loudness.zig` |
 | Checks, limits, comparison with a reference | `src/presets/check.zig` |
 | Offline rendering, phrases per category | `src/presets/render.zig` |
@@ -127,16 +128,19 @@ a genetic preset plays its genome from the first sample.
 ## Release by measurement
 
 A factory preset is let through by measurement, not by ear. `bank_gate.py
-gate` passes a preset when `check --factory` passes it, its character lies
-within the target of its category, no other preset of the bank sounds the
-same, and no preset of another family measures exactly alike (the fingerprint
-of an engine that plays nothing of its own). The target of a category is
-measured, not chosen: the 10th to 90th percentile of each axis over the
-reference audio of that category (`bank_gate.py profile`, written to
-`presets/category_profiles.json`), widened by 0.1; a category with fewer than
-five references has no target. The report says so of each such preset
-("NO TARGET ... profile not judged") and counts those that pass without
-one; the other gates hold for them as ever.
+gate` passes a preset when `check --factory` passes it, every test of the ears
+suite `presets` gives it at least 9 (offline on the same file; with `--clap
+worldsynth.clap` the tests in the plugin too; a drum or an effect without a
+pitch is not asked for one, and one that fewer than five tests judged fails),
+its character lies within the target of its category, no
+other preset of the bank sounds the same, and no preset of another family
+measures exactly alike (the fingerprint of an engine that plays nothing of its
+own). The target of a category is measured, not chosen: the 10th to 90th
+percentile of each axis over the reference audio of that category
+(`bank_gate.py profile`, written to `presets/category_profiles.json`), widened
+by 0.1; a category with fewer than five references has no target. The report
+says so of each such preset ("NO TARGET ... profile not judged") and counts
+those that pass without one; the other gates hold for them as ever.
 
 Beside the five stored axes the gate holds a preset to two more
 measurements of the same held note (`character.zig`, in `analyse --json`
