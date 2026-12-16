@@ -565,7 +565,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // blocker of a ring or amplitude modulated one goes on where it is when
     // the count is turned under the notes; without that the run is
     // 0xe8b1001ac4253569.
-    0x74bdfcacccf5301a,
+    // And for a note that starts with the unison and the phases set right before
+    // it, and for where a unison's voices start (unison.START_PLACES).
+    0x3f9acb0cd6be9da0,
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
@@ -573,9 +575,12 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
-    0x9b7dfaed48144d9b,
+    // And for a note that starts with the LFO's retrigger set right before it.
+    0xa97bdfb1de17d95e,
     // arp and chords
-    0x32bab89cd7401ce5,
+    // Anew for a note that starts with the chord memory and the arpeggiator set
+    // right before it.
+    0xaa1023187ce3bb57,
     // effects
     // Anew for the distortion: its first way up closes at half the sample
     // rate, and its shapers are averaged with a triangle around each sample.
