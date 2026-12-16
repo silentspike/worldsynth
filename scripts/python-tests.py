@@ -2,6 +2,8 @@
 """The Python tests that need no engine, and proof that they ran.
 
   scripts/python-tests.py                    run them all
+  scripts/python-tests.py --jobs 4           in four processes side by side,
+                                             each taking the next file
   scripts/python-tests.py --write-counts     and note how many each file has
   scripts/python-tests.py --without librosa  where a package cannot be had:
                                              the tests that need it are named
@@ -16,13 +18,19 @@ What ends this run with an error, besides a failed test:
   - a skipped test (a test that did not run is not a test that passed),
   - a file with fewer tests than scripts/python-tests.counts says (something
     was not collected), or a file that list does not know,
-  - a package missing that was not named with --without.
+  - a package missing that was not named with --without,
+  - with --jobs, a file of which no process brought a result.
 """
 import argparse
+import concurrent.futures
 import importlib.util
+import multiprocessing
 import os
 import pathlib
 import sys
+import tempfile
+import threading
+import time
 
 # One thread for the linear algebra under numpy, set before anything imports
 # it: the library takes a thread for every core it sees, and on a busy runner
@@ -118,6 +126,62 @@ class Tally:
             self.passed += 1
 
 
+def end_with_the_parent() -> None:
+    """A process of --jobs does not go on computing when the one that started it was ended."""
+    def wait():
+        multiprocessing.parent_process().join()
+        os._exit(1)
+    threading.Thread(target=wait, daemon=True).start()
+
+
+def run_file(command: list[str], name: str) -> tuple[str, int, Tally, float, str]:
+    """One file in a process of --jobs: what came of it, and what it printed.
+
+    Only the standard output is kept back, so that the files do not write
+    into each other's lines. Where the threads of a test stand that still
+    runs after five minutes goes to the error output, and is seen at once.
+    """
+    tally, start = Tally(), time.monotonic()
+    sys.stdout.flush()
+    with tempfile.TemporaryFile() as kept:
+        before = os.dup(1)
+        os.dup2(kept.fileno(), 1)
+        try:
+            code = int(pytest.main([*command, str(ROOT / name)], plugins=[tally]))
+        finally:
+            sys.stdout.flush()
+            os.dup2(before, 1)
+            os.close(before)
+        kept.seek(0)
+        text = kept.read().decode(errors="replace")
+    return name, code, tally, time.monotonic() - start, text
+
+
+def run_side_by_side(command: list[str], files: list[str], jobs: int, tally: Tally) -> tuple[int, list[str]]:
+    """Every file in one of so many processes; pytest's code, and the files without a result."""
+    code, left = 0, dict.fromkeys(files)
+    # Started anew and not forked: a process begins as one that runs alone does.
+    with concurrent.futures.ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("spawn"),
+                                                initializer=end_with_the_parent) as pool:
+        for done in concurrent.futures.as_completed([pool.submit(run_file, command, name) for name in files]):
+            try:
+                name, its_code, its, seconds, text = done.result()
+            except Exception as error:  # the process died, and with it all that was still to come
+                print(f"python tests: a process ended without a result: {error!r}", flush=True)
+                continue
+            del left[name]
+            good = its_code in (0, pytest.ExitCode.NO_TESTS_COLLECTED)  # a file without a test is named by main()
+            if not good:
+                code = max(code, its_code)
+            print(f"{seconds:6.1f} s  {name}: {its.passed} passed" + ("" if good else f", pytest ended with {its_code}\n{text}"), flush=True)
+            for test_file, number in its.collected.items():
+                tally.collected[test_file] = tally.collected.get(test_file, 0) + number
+            tally.passed += its.passed
+            tally.failed += its.failed
+            tally.skipped += its.skipped
+    return code, list(left)
+
+
 def test_files() -> list[str]:
     here = sorted(path.name for path in ROOT.glob("test_*.py") if path.name not in BY_HAND)
     below = sorted(str(path.relative_to(ROOT)) for path in (ROOT / "audio_ears" / "tests").glob("test_*.py"))
@@ -132,6 +196,8 @@ def main() -> int:
                         help="a package this environment does not have (its tests are named as not run)")
     parser.add_argument("--write-counts", action="store_true",
                         help="write the number of tests of each file to scripts/python-tests.counts")
+    parser.add_argument("--jobs", type=int, default=1, metavar="N",
+                        help="run the files in N processes side by side (default: 1, all in this one)")
     parser.add_argument("pytest_args", nargs="*", help="passed on to pytest (after --)")
     args = parser.parse_args()
 
@@ -159,9 +225,14 @@ def main() -> int:
     # its limit then knows which test it was.
     command = ["-q", "-p", "no:cacheprovider", "-o", f"faulthandler_timeout={STILL_RUNNING_S}", "--rootdir", str(ROOT), *args.pytest_args]
     command += [f"--deselect={test}" for test in not_run]
-    code = pytest.main(command + [str(ROOT / name) for name in files], plugins=[tally])
-
     problems = []
+    if args.jobs > 1:
+        code, without_result = run_side_by_side(command, files, args.jobs, tally)
+        if without_result:
+            problems.append("no result of: " + ", ".join(without_result))
+    else:
+        code = pytest.main(command + [str(ROOT / name) for name in files], plugins=[tally])
+
     if code != 0:
         problems.append(f"pytest ended with {int(code)}")
     empty = [name for name in files
