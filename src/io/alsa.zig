@@ -2,7 +2,7 @@ const std = @import("std");
 const jack_mod = @import("jack.zig");
 const rt = @import("rt.zig");
 const midi_timing = @import("midi_timing.zig");
-const midi_clock = @import("midi_clock.zig");
+const raw_midi_in = @import("raw_midi_in.zig");
 const rt_stats = @import("rt_stats.zig");
 const alsa_capture = @import("alsa_capture.zig");
 
@@ -1171,29 +1171,6 @@ pub fn openRawMidi() struct { rawmidi: ?*snd_rawmidi_t, card: u8 } {
     return .{ .rawmidi = null, .card = 0xFF };
 }
 
-fn lost_midi(who: []const u8) void {
-    _ = midi_losses.fetchAdd(1, .release);
-    std.debug.print("{s}: MIDI came faster than it was read, some of it is lost\n", .{who});
-}
-
-const MidiRead = enum { bytes, nothing_yet, lost, gone };
-
-/// What an answer of `snd_rawmidi_read` means.
-fn midi_read(answer: c_long) MidiRead {
-    if (answer > 0) return .bytes;
-    return switch (-answer) {
-        0, @intFromEnum(std.posix.E.AGAIN), @intFromEnum(std.posix.E.INTR) => .nothing_yet,
-        // The queue of a port ran over: the sequencer throws away what was
-        // in it and says so once.
-        @intFromEnum(std.posix.E.NOSPC), @intFromEnum(std.posix.E.PIPE) => .lost,
-        else => .gone,
-    };
-}
-
-/// How often MIDI came faster than it was read since the engine started, for
-/// the meters beside the xruns.
-pub var midi_losses = std.atomic.Value(u32).init(0);
-
 /// What a device keeps while the reader is not scheduled. The kernel's own
 /// 4096 bytes are 1.3 s on a wire of 31250 baud, but a USB keyboard or a
 /// program sends as fast as it can, and an exclusive message of a few
@@ -1223,6 +1200,39 @@ fn prepare_midi_input(rm: *snd_rawmidi_t) void {
     if (keeps < MIDI_BUFFER) std.debug.print("rawmidi: the device keeps {d} bytes at the most\n", .{keeps});
 }
 
+/// A device as `raw_midi_in.read` reads it.
+const DevicePort = struct {
+    rm: *snd_rawmidi_t,
+    /// A device that ran over does not say so when it is read: it counts the
+    /// bytes it had to drop, and forgets the count once asked.
+    status: ?*snd_rawmidi_status_t = null,
+    fds: [4]std.posix.pollfd = undefined,
+    count: usize = 0,
+
+    fn of(rm: *snd_rawmidi_t) DevicePort {
+        var port = DevicePort{ .rm = rm };
+        _ = snd_rawmidi_status_malloc(&port.status);
+        // Wait for the device instead of looking every millisecond (#537):
+        // a message is stamped when it comes, not up to 1 ms later.
+        const count = snd_rawmidi_poll_descriptors(rm, &port.fds, port.fds.len);
+        if (count > 0) port.count = @intCast(count);
+        return port;
+    }
+
+    pub fn read(self: *DevicePort, buf: []u8) c_long {
+        return snd_rawmidi_read(self.rm, buf.ptr, buf.len);
+    }
+
+    pub fn lost(self: *DevicePort) bool {
+        const status = self.status orelse return false;
+        return snd_rawmidi_status(self.rm, status) == 0 and snd_rawmidi_status_get_xruns(status) > 0;
+    }
+
+    pub fn wait(self: *DevicePort) bool {
+        return raw_midi_in.wait_for(self.fds[0..self.count]);
+    }
+};
+
 /// Read MIDI from `rm` until `running` falls or the device is gone, each
 /// message handed on as it comes. `who` names the backend in the log.
 pub fn readRawMidi(rm: *snd_rawmidi_t, handler: MidiEventFn, running: *const std.atomic.Value(bool), who: []const u8) void {
@@ -1230,69 +1240,9 @@ pub fn readRawMidi(rm: *snd_rawmidi_t, handler: MidiEventFn, running: *const std
     // below the audio thread, or a busy host stamps it late.
     const fifo = rt.setThreadFifo(60);
     std.debug.print("{s}: MIDI thread started (reading rawmidi, {s})\n", .{ who, if (fifo) "SCHED_FIFO 60" else "normal priority" });
-
-    // A device that ran over does not say so when it is read: it counts the
-    // bytes it had to drop, and forgets the count once asked.
-    var status: ?*snd_rawmidi_status_t = null;
-    _ = snd_rawmidi_status_malloc(&status);
-    defer if (status) |st| snd_rawmidi_status_free(st);
-
-    var buf: [256]u8 = undefined;
-    var parser: RawMidiParser = .{};
-    // Wait for the device instead of looking every millisecond (#537):
-    // a message is stamped when it comes, not up to 1 ms later.
-    var fds: [4]std.posix.pollfd = undefined;
-    const nfds_c = snd_rawmidi_poll_descriptors(rm, &fds, fds.len);
-    const nfds: usize = if (nfds_c > 0) @intCast(nfds_c) else 0;
-
-    while (running.load(.acquire)) {
-        const n = snd_rawmidi_read(rm, &buf, buf.len);
-        switch (midi_read(n)) {
-            .bytes => {},
-            .nothing_yet => {
-                // All that was kept is read: what is missing was behind it.
-                if (status) |st| if (snd_rawmidi_status(rm, st) == 0 and snd_rawmidi_status_get_xruns(st) > 0) {
-                    parser = .{};
-                    lost_midi(who);
-                    continue;
-                };
-                if (nfds == 0) {
-                    std.Thread.sleep(1 * std.time.ns_per_ms);
-                } else {
-                    // Woken by the device, or after 100 ms to look at `running`.
-                    _ = std.posix.poll(fds[0..nfds], 100) catch std.Thread.sleep(1 * std.time.ns_per_ms);
-                }
-                continue;
-            },
-            .lost => {
-                // Bytes are missing, the status of a message or the end of
-                // an exclusive one among them, perhaps: what comes now has
-                // to begin with a status again. Read on with the old one,
-                // the data of an exclusive message came out as notes.
-                parser = .{};
-                lost_midi(who);
-                continue;
-            },
-            .gone => {
-                // An unplugged device answers at once, every time: this
-                // thread would spin at real-time priority.
-                std.debug.print("{s}: the MIDI device is gone (error {d})\n", .{ who, -n });
-                return;
-            },
-        }
-
-        const count: usize = @intCast(n);
-        // The clock's bytes take their time here, as they come: the parser
-        // drops them, and the Song Position Pointer's data with them.
-        const now = midi_timing.nowNs();
-        for (buf[0..count]) |byte| {
-            midi_clock.device.offer(byte, now);
-            const message = parser.feed(byte) orelse continue;
-            if (jack_mod.MidiEvent.parse(0, message.bytes[0..message.len])) |event| {
-                handler(event);
-            }
-        }
-    }
+    var port = DevicePort.of(rm);
+    defer if (port.status) |status| snd_rawmidi_status_free(status);
+    raw_midi_in.read(&port, handler, running, who);
 }
 
 /// MIDI from a rawmidi device on a thread of its own, for a backend that
@@ -1880,15 +1830,6 @@ fn await_virtual_midi_read(client: u32) !void {
         std.Thread.sleep(std.time.ns_per_ms);
     }
     return error.NotRead;
-}
-
-test "raw MIDI: a queue that ran over is told from one with nothing in it and from a device that is gone (#536)" {
-    try std.testing.expectEqual(MidiRead.bytes, midi_read(3));
-    try std.testing.expectEqual(MidiRead.nothing_yet, midi_read(0));
-    try std.testing.expectEqual(MidiRead.nothing_yet, midi_read(-11)); // EAGAIN
-    try std.testing.expectEqual(MidiRead.nothing_yet, midi_read(-4)); // EINTR
-    try std.testing.expectEqual(MidiRead.lost, midi_read(-28)); // ENOSPC
-    try std.testing.expectEqual(MidiRead.gone, midi_read(-19)); // ENODEV
 }
 
 // With WORLDSYNTH_VIRTUAL_MIDI=1, as the test below.

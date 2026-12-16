@@ -1936,7 +1936,7 @@ pub const WsApp = struct {
             render_ns,
             xruns,
             device_xruns,
-            @import("alsa.zig").midi_losses.load(.acquire),
+            @import("raw_midi_in.zig").losses.load(.acquire),
             clips,
             cpu_pct,
         }) catch return 0;
