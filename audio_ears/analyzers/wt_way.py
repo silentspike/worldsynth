@@ -23,6 +23,7 @@ STIFF = 3e-3          # against a kink at a knot, as a share of what a knot is s
 ROUNDS = 6
 SOUGHT = 3             # in so many of them the way is sought anew: the first knows nothing yet of what the path does to the partials
 SUB = 8               # places between two frames the way is sought at
+BEND = 1.0            # so many frames on each side of a key frame a knot is held against both of its sides
 
 
 def _spectrum_between(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
@@ -138,6 +139,32 @@ def _rising(x: np.ndarray, table: np.ndarray, phase: np.ndarray, window: np.ndar
     return way / (places - 1)
 
 
+def _over_the_bend(x: np.ndarray, table: np.ndarray, phase: np.ndarray, values: np.ndarray, step: float) -> np.ndarray:
+    """`values` with each knot near a key frame on the side of it that fits better, its neighbours held.
+
+    The way bends at a key frame, and a knot that stands a tenth of a frame on
+    the wrong side has a smallest error there too: the fit, which goes downhill,
+    does not cross. One such knot left more behind than all the rest of a way.
+    """
+    frames = len(table) - 1
+    values = values.copy()
+    places = np.linspace(-BEND, BEND, 8 * SUB + 1)
+    for _ in range(2):
+        frame = values * frames
+        key = np.round(frame / STEPS) * STEPS
+        for k in np.flatnonzero((np.abs(frame - key) < BEND) & (key > 0) & (key < frames)):
+            lo, hi = max(0, int(np.ceil((k - 1) * step))), min(len(x), int(np.ceil((k + 1) * step)))
+            if hi <= lo:
+                continue
+            away = np.arange(lo, hi) / step - k
+            beside = np.where(away < 0, values[max(k - 1, 0)], values[min(k + 1, len(values) - 1)])
+            tried = np.append((key[k] + places) / frames, values[k])
+            position = tried[:, None] * (1 - np.abs(away)) + beside * np.abs(away)
+            wave, _ = _read(table, position, np.broadcast_to(phase[lo:hi], position.shape))
+            values[k] = tried[int(np.argmin(np.sum((x[lo:hi] - wave) ** 2, axis=1)))]
+    return values
+
+
 def left_over(x: np.ndarray, sr: int, hz: float, start_s: float, seconds: float) -> tuple[np.ndarray, np.ndarray, float]:
     """(what is left of the take, the position found, largest size of the wave) from 0.1 s before the way to 0.15 s after it."""
     from scipy.linalg import solveh_banded
@@ -163,6 +190,8 @@ def left_over(x: np.ndarray, sr: int, hz: float, start_s: float, seconds: float)
         if turn_of < SOUGHT:
             way = _rising(x, table, phase, left)
             values = np.interp(np.arange(knots), np.arange(len(way)) + 0.5, way)
+        else:
+            values = _over_the_bend(x, table, phase, values, step)
         position = values[left] * (1 - share) + values[left + 1] * share
         for _ in range(3):
             wave, slope = _read(table, position, phase)

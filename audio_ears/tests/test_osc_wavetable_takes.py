@@ -123,6 +123,22 @@ def test_a_jump_of_a_hundredth_of_the_peak_fails_wherever_it_lies(place):
     assert result["score"] < 9.0 and "not the wave on its way" in result["detail"], result["detail"]
 
 
+@pytest.mark.parametrize("key", [64, 128])
+@pytest.mark.parametrize("side", [-1, 1])
+def test_a_place_on_the_wrong_side_of_a_key_frame_finds_back(key, side):
+    """The fit left one moment a tenth of a frame on the other side of a key frame, and that was the largest rest of the take."""
+    table, step = wt_way.waves(wt_way.way_table()[:, :129]), wt_way.KNOT_S * SR
+    frames, knots = len(table) - 1, 61
+    true = (key + side * 0.06 + 0.12 * (np.arange(knots) - knots // 2)) / frames
+    seat = np.arange(int((knots - 1) * step)) / step
+    phase = HZ * np.arange(len(seat)) / SR
+    x = wt_way._read(table, np.interp(seat, np.arange(knots), true), phase)[0]
+    wrong = true.copy()
+    wrong[knots // 2] = (key - side * 0.08) / frames
+    found = wt_way._over_the_bend(x, table, phase, wrong, step)
+    assert np.max(np.abs(found - true)) * frames < 0.05, (found - true)[knots // 2 - 2:knots // 2 + 3] * frames
+
+
 def test_a_position_that_goes_in_steps_fails():
     result = judged("osc_wt_morph_slow", played(glide=False))
     assert result["score"] < 9.0 and "not the wave on its way" in result["detail"], result["detail"]
