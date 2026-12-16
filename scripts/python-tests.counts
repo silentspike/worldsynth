@@ -131,4 +131,4 @@
    9 test_wheels_suite.py
    7 test_wt_morph_suite.py
    5 test_wt_shape_measure.py
-  23 tools/presets/test_bank_gate.py
+  24 tools/presets/test_bank_gate.py
