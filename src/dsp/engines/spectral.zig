@@ -790,13 +790,15 @@ pub const PhaseVocoder = struct {
         self.ready_at = HOP;
     }
 
-    /// `out.len` samples, a frame analysed from `source` (the newest
-    /// FFT_SIZE samples, asked for by `fill(ctx, frame)`) whenever the ready
-    /// ones run out.
+    /// `out.len` samples, a frame analysed from the source whenever the ready
+    /// ones run out: the newest FFT_SIZE samples where the frame begins,
+    /// asked for by `fill(ctx, done, frame)` with the sample of `out` it
+    /// begins at. Frames are to be a HOP apart in the source as they are in
+    /// the sound, or their phases tell a wrong pitch.
     pub fn render(
         self: *Self,
         ctx: anytype,
-        comptime fill: fn (@TypeOf(ctx), *[FFT_SIZE]f32) void,
+        comptime fill: fn (@TypeOf(ctx), usize, *[FFT_SIZE]f32) void,
         freeze_on: bool,
         blur_amount: f32,
         shift_semitones: f32,
@@ -806,7 +808,7 @@ pub const PhaseVocoder = struct {
         while (done < out.len) {
             if (self.ready_at == HOP) {
                 var source: [FFT_SIZE]f32 = undefined;
-                fill(ctx, &source);
+                fill(ctx, done, &source);
                 self.next_frame(&source, freeze_on, blur_amount, shift_semitones);
             }
             const n = @min(out.len - done, HOP - self.ready_at);
@@ -993,7 +995,7 @@ fn blur_bins(mag: *[HALF_SIZE]f32, amount: f32) void {
 const PvTestSource = struct {
     freq: f64,
     at: usize = 0,
-    fn fill(self: *PvTestSource, frame: *[FFT_SIZE]f32) void {
+    fn fill(self: *PvTestSource, _: usize, frame: *[FFT_SIZE]f32) void {
         // The newest FFT_SIZE samples of a sine that advances a hop each call.
         self.at += HOP;
         for (frame, 0..) |*v, i| {

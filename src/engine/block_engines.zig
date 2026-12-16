@@ -89,17 +89,24 @@ pub const SpectralRuntimeState = struct {
     }
 };
 
-/// The live source of a layer as the spectral oscillator reads it: the
-/// ring and where it is written next.
+/// The source of a layer as the spectral oscillator reads it: a ring, and the
+/// place in it that belongs to the first sample of the block.
 pub const LiveSource = struct {
     samples: *const [granular_mod.SOURCE_SIZE]f32,
     write_pos: u32,
+    /// The place goes on with the samples of the block; it stands where
+    /// nothing is being recorded because the layer is silent.
+    moves: bool = true,
+    /// What a block sounds like is recorded when it is done: a frame that
+    /// begins inside one has to wait for it, so all of them do, by a block.
+    late: u32 = 0,
 };
 
-/// The last FFT_SIZE samples of the source.
-fn fill_live_source_frame(source: *const LiveSource, out: *[spectral_mod.FFT_SIZE]f32) void {
+/// The last FFT_SIZE samples of the source at sample `done` of the block.
+fn fill_live_source_frame(source: *const LiveSource, done: usize, out: *[spectral_mod.FFT_SIZE]f32) void {
     const source_len: usize = granular_mod.SOURCE_SIZE;
-    const start = (source_len + @as(usize, @intCast(source.write_pos)) - spectral_mod.FFT_SIZE) % source_len;
+    const on = if (source.moves) done else 0;
+    const start = (source_len + @as(usize, source.write_pos) + on - source.late - spectral_mod.FFT_SIZE) % source_len;
     for (0..spectral_mod.FFT_SIZE) |i| {
         out[i] = source.samples[(start + i) % source_len];
     }

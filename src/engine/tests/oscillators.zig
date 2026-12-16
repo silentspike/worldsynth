@@ -1489,7 +1489,7 @@ test "short blocks: every oscillator engine plays what it plays in whole ones, h
     try std.testing.expect(held);
 }
 
-test "short blocks: the spectral oscillator gives the same samples in pieces of any length, from one source" {
+test "short blocks: the spectral oscillator gives the same samples in pieces of any length, from a source that goes on" {
     const block_engines = @import("../block_engines.zig");
     const allocator = std.testing.allocator;
     const source = try allocator.create([granular_mod.SOURCE_SIZE]f32);
@@ -1504,14 +1504,18 @@ test "short blocks: the spectral oscillator gives the same samples in pieces of 
     const len = 64 * BLOCK_SIZE;
     var whole: [len]f32 = undefined;
     var pieces: [len]f32 = undefined;
-    const live = block_engines.LiveSource{ .samples = source, .write_pos = 4096 };
+    const from = struct {
+        fn place(samples: *const [granular_mod.SOURCE_SIZE]f32, at: usize) block_engines.LiveSource {
+            return .{ .samples = samples, .write_pos = @intCast(4096 + at) };
+        }
+    }.place;
     var at: usize = 0;
-    while (at < len) : (at += BLOCK_SIZE) block_engines.render_spectral_block(live, &states[0], false, 0.3, 7.0, whole[at..][0..BLOCK_SIZE]);
+    while (at < len) : (at += BLOCK_SIZE) block_engines.render_spectral_block(from(source, at), &states[0], false, 0.3, 7.0, whole[at..][0..BLOCK_SIZE]);
     at = 0;
     var n: usize = 1;
     while (at < len) {
         const count = @min(n, len - at);
-        block_engines.render_spectral_block(live, &states[1], false, 0.3, 7.0, pieces[at..][0..count]);
+        block_engines.render_spectral_block(from(source, at), &states[1], false, 0.3, 7.0, pieces[at..][0..count]);
         at += count;
         n = n * 7 % 127 + 1;
     }
@@ -3516,5 +3520,107 @@ test "a pitch above the sampling rate and back: what leaves the engine peaks wit
         std.debug.print("  output stage {d}, {d} voices: peak {e:.3}, then {e:.3} after the way up, {e:.3} and {e:.3} without\n", .{ stage, voices, peaks[0][0], peaks[0][1], peaks[1][0], peaks[1][1] });
         for (peaks[0], peaks[1]) |x, y| held = held and y > 0.01 and x > 0.5 * y and x < 2.0 * y;
     };
+    try std.testing.expect(held);
+}
+
+/// The partials of the built-in material of the granular and spectral engines
+/// at C4, where they play it as it is.
+const MATERIAL_HZ = [_]f64{ 110.0, 220.0, 329.63 };
+
+/// The strongest line within three semitones of `hz`, read between the bins
+/// of a Hann window; `x` has a power of two of samples.
+fn line_near(x: []const f32, hz: f64, rate: f64) struct { hz: f64, level: f64 } {
+    const len: f64 = @floatFromInt(x.len);
+    const reach = std.math.exp2(3.0 / 12.0);
+    var around: [3]f64 = .{ 0.0, 0.0, 0.0 };
+    var best: f64 = 0.0;
+    var level: f64 = 0.0;
+    var bin = @floor(hz / reach * len / rate) - 1.0;
+    const last = @ceil(hz * reach * len / rate) + 1.0;
+    while (bin <= last) : (bin += 1.0) {
+        // A phasor that turns, and the one of the window: no sine a sample.
+        const step = std.math.tau * bin / len;
+        const turn = [2]f64{ @cos(step), @sin(step) };
+        const slow = [2]f64{ @cos(std.math.tau / len), @sin(std.math.tau / len) };
+        var at = [2]f64{ 1.0, 0.0 };
+        var win = [2]f64{ 1.0, 0.0 };
+        var sum = [2]f64{ 0.0, 0.0 };
+        for (x) |v| {
+            const w = (1.0 - win[0]) * v;
+            sum[0] += w * at[0];
+            sum[1] += w * at[1];
+            at = .{ at[0] * turn[0] - at[1] * turn[1], at[0] * turn[1] + at[1] * turn[0] };
+            win = .{ win[0] * slow[0] - win[1] * slow[1], win[0] * slow[1] + win[1] * slow[0] };
+        }
+        around = .{ around[1], around[2], 2.0 * @sqrt(sum[0] * sum[0] + sum[1] * sum[1]) / len };
+        if (around[1] > level and around[1] >= around[0] and around[1] >= around[2]) {
+            level = around[1];
+            // Two neighbours of a Hann line give its place exactly.
+            const side = if (around[2] > around[0]) around[2] else -around[0];
+            const ratio = @abs(side) / around[1];
+            best = (bin - 1.0) + std.math.sign(side) * (2.0 * ratio - 1.0) / (ratio + 1.0);
+        }
+    }
+    return .{ .hz = best * rate / len, .level = level };
+}
+
+/// A C4 of the spectral oscillator, begun `into` samples into a block, against
+/// the partials of its material: within 6 cents, and each as loud against
+/// the first as it is there, within 6 dB.
+fn spectral_at_its_material(rate: f32, freeze: bool, live_input: bool, into: u32) !bool {
+    const eng = try test_support.create_test_engine_at(rate);
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_SPECTRAL));
+    eng.param_state.set_param(.env_sustain, 1.0);
+    eng.param_state.set_param(.filter_cutoff, 20_000.0);
+    eng.param_state.set_param(.spec_freeze, if (freeze) 1.0 else 0.0);
+    eng.param_state.set_param(.live_source_capture_enable, if (live_input) 1.0 else 0.0);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    for (0..20) |_| eng.process(&l, &r, BLOCK_SIZE);
+    eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+    if (into > 0) eng.process(l[0 .. BLOCK_SIZE - into], r[0 .. BLOCK_SIZE - into], BLOCK_SIZE - into);
+    for (0..100) |_| eng.process(&l, &r, BLOCK_SIZE);
+    const out = try std.testing.allocator.alloc(f32, 512 * BLOCK_SIZE);
+    defer std.testing.allocator.free(out);
+    var at: usize = 0;
+    while (at < out.len) : (at += BLOCK_SIZE) {
+        eng.process(&l, &r, BLOCK_SIZE);
+        @memcpy(out[at..][0..BLOCK_SIZE], &l);
+    }
+    var good = true;
+    var first: f64 = 0.0;
+    std.debug.print("\n  spectral at {d} Hz, freeze {}, live input {}, {d} samples into the block:", .{ rate, freeze, live_input, into });
+    for (MATERIAL_HZ, [_]f64{ 0.55, 0.30, 0.15 }, 0..) |hz, share, i| {
+        const line = line_near(out, hz, rate);
+        if (i == 0) first = line.level;
+        const cents = 1200.0 * std.math.log2(line.hz / hz);
+        const against = 20.0 * std.math.log10((line.level + 1e-12) / (first + 1e-12) * 0.55 / share);
+        std.debug.print(" {d:.1} Hz ({d:.1} cents, {d:.1} dB)", .{ line.hz, cents, against });
+        good = good and line.level > 0.001 and @abs(cents) < 6.0 and @abs(against) < 6.0;
+    }
+    std.debug.print(": {s}\n", .{if (good) "held" else "FAILED"});
+    return good;
+}
+
+test "spectral: with the live input off it plays its material, at the pitch that has" {
+    // Its place in the recording of the layer stood still with the live
+    // input: each frame was the one before, and at 48 kHz the partials of 110,
+    // 220 and 329.6 Hz sounded at 93.75, 187.5 and 281.25.
+    var held = true;
+    for ([_]f32{ 44_100.0, 48_000.0, 96_000.0 }) |rate| {
+        held = try spectral_at_its_material(rate, false, false, 0) and held;
+    }
+    try std.testing.expect(held);
+}
+
+test "spectral: a frozen note sounds at the pitch of its material, wherever in the block it begins" {
+    // A frame was read from where the source stood at the start of the block.
+    // 72 samples into one the first two lay 440 samples apart instead of 512,
+    // and freeze held what their phases told: 94.5 Hz for 110.
+    var held = true;
+    for ([_]f32{ 44_100.0, 48_000.0, 96_000.0 }) |rate| {
+        for ([_]u32{ 0, 1, 72, 127 }) |into| held = try spectral_at_its_material(rate, true, true, into) and held;
+    }
     try std.testing.expect(held);
 }
