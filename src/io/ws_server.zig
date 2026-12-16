@@ -2912,6 +2912,59 @@ test "PushQueue: drop-on-full" {
     try std.testing.expect(!q.push(ev));
 }
 
+test "PushQueue: five threads push parameter values at once, none of them is torn, lost or out of its writer's order" {
+    const q = try std.testing.allocator.create(PushQueue);
+    defer std.testing.allocator.destroy(q);
+    q.* = .{};
+    const per_writer: u32 = 2000;
+    // Set before the writers are joined: a queue that stayed full would keep them.
+    var over = std.atomic.Value(bool).init(false);
+    var threads: [5]std.Thread = undefined;
+    for (&threads, 0..) |*t, w| {
+        t.* = try std.Thread.spawn(.{}, struct {
+            fn run(queue: *PushQueue, writer: u16, done: *const std.atomic.Value(bool)) void {
+                var n: u32 = 0;
+                while (n < per_writer and !done.load(.monotonic)) {
+                    // Every one of its 600 bytes says who wrote it and which it is.
+                    var ev = PushEvent{ .param_values = .{ .count = 1, .ids = undefined, .values = undefined } };
+                    @memset(&ev.param_values.ids, writer);
+                    @memset(&ev.param_values.values, @floatFromInt(n));
+                    if (queue.push(ev)) n += 1 else std.atomic.spinLoopHint();
+                }
+            }
+        }.run, .{ q, @as(u16, @intCast(w)), &over });
+    }
+    var seen = [_]u32{0} ** 5;
+    var total: u32 = 0;
+    var torn: u32 = 0;
+    var empty: u64 = 0;
+    // A lost event would leave this waiting: a thousand million empty looks are many seconds.
+    while (total < 5 * per_writer and empty < 1_000_000_000) {
+        const ev = q.pop() orelse {
+            empty += 1;
+            std.atomic.spinLoopHint();
+            continue;
+        };
+        empty = 0;
+        total += 1;
+        const pv = ev.param_values;
+        const writer = pv.ids[0];
+        if (writer >= 5) {
+            torn += 1;
+            continue;
+        }
+        const whole = std.mem.allEqual(u16, &pv.ids, writer) and std.mem.allEqual(f64, &pv.values, @floatFromInt(seen[writer]));
+        if (!whole) torn += 1;
+        seen[writer] += 1;
+    }
+    over.store(true, .monotonic);
+    for (&threads) |*t| t.join();
+    std.debug.print("\n    [audio thread] five writers, {d} events: {d} taken, {d} torn or out of order\n", .{ 5 * per_writer, total, torn });
+    try std.testing.expectEqual(@as(u32, 0), torn);
+    try std.testing.expectEqual(5 * per_writer, total);
+    try std.testing.expect(!q.ready());
+}
+
 test "PushQueue: param_values roundtrip preserves count/ids/values" {
     var q: PushQueue = .{};
     var ev = PushEvent{ .param_values = .{ .count = 3, .ids = undefined, .values = undefined } };
