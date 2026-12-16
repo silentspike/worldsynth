@@ -134,8 +134,9 @@ class ParametricEq(unittest.TestCase):
         self.assertAlmostEqual(v[Q + 2], 2 * DEFAULT_Q, delta=0.01, msg=str(v))
         self.client.wheel(h, delta_y=-100, count=12)
         time.sleep(0.4)
-        self.assertAlmostEqual(self.held(Q + 2)[Q + 2], 4 * DEFAULT_Q, delta=0.02, msg="twelve notches up double the Q")
-        self.assertEqual(("620 Hz", "+3.0 dB", "5.63"), self.fields(3))
+        q = self.held(Q + 2)[Q + 2]
+        self.assertAlmostEqual(q, 4 * DEFAULT_Q, delta=0.02, msg="twelve notches up double the Q")
+        self.assertEqual(("620 Hz", "+3.0 dB", f"{q:.2f}"), self.fields(3))
 
     def fields(self, band):
         """What the three number fields say, with `band` the one that is chosen."""
@@ -162,6 +163,37 @@ class ParametricEq(unittest.TestCase):
         time.sleep(0.4)
         self.assertAlmostEqual(self.held(FREQ + 5)[FREQ + 5], 1500.0, delta=0.01)
         self.client.screenshot("eq-number-fields")
+
+    def curve_box(self):
+        """Where the curve's drawing stands in the window."""
+        nodes = [self.client.get_layout()]
+        while nodes:
+            node = nodes.pop()
+            if isinstance(node, list):
+                nodes += node
+            elif isinstance(node, dict):
+                if node.get("tid") == "canvas-eq":
+                    return tuple(node[side] for side in "xywh")
+                nodes += node.values()
+        self.fail("the curve is not in the window")
+
+    def test_a_point_goes_its_whole_way_also_while_it_shrinks_and_the_curve_stands_still(self):
+        # A point that is chosen is drawn larger; choosing another band lets it shrink for a tenth of a second.
+        box, per_pixel = self.curve_box(), None
+        for band, other in ((5, 2), (1, 8), (8, 1), (5, 4)) * 2:
+            h = f"handle-eq-band-{band}"
+            self.client.click(testid=f"radio-eq-band-{band}")
+            for field, value in (("field-eq-freq", 12345.6), ("field-eq-gain", 9.0), ("field-eq-q", 10.0)):
+                self.client.set_knob(testid=field, value=value)  # the longest texts of the fields
+            time.sleep(0.4)
+            self.assertEqual(self.curve_box(), box, f"the texts of band {band} move the curve")
+            self.client.click(testid=f"radio-eq-band-{other}")
+            unit = self.client.control_state([h])[h]["unit"]
+            self.client.draw([[0, 0], [0, -4.5 * unit], [0, -9.0 * unit]], testid=h, pixels=True)
+            time.sleep(0.4)
+            per_pixel = 1 / abs(unit)
+            self.assertAlmostEqual(self.held(GAIN + band - 1)[GAIN + band - 1], 0.0, delta=per_pixel, msg=f"band {band} from +9 dB to 0")
+            self.assertEqual(self.curve_box(), box, f"a drag of band {band} moves the curve")
 
     def test_a_drag_moves_only_what_it_goes_along(self):
         h = "handle-eq-band-5"
