@@ -28,6 +28,8 @@ pub const NoteEnds = struct {
 
     /// Each note here has a key that is down or a voice that sounds; a key
     /// more may come down for each in one callback.
+    /// The list is cleared at the end of a callback: of more notes than this in
+    /// one callback, the rest are not reported.
     const CAPACITY = 2 * 128 + voice.MAX_VOICES;
 
     /// An event of the host, before the engine takes it.
