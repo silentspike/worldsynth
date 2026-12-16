@@ -1247,6 +1247,10 @@ pub const Part = struct {
     /// every control gliding. Out of the signal and not computed while its
     /// mix is zero.
     fx_distortion: distortion.Distortion align(WRITTEN_ALIGN) = .{},
+    /// Nothing reached the distortion in the block before: it is there from
+    /// the first sample of what comes. With its mix up the engine is never
+    /// at rest, and `quiet_before` alone had it fade in over every attack.
+    distortion_unfed: bool = true,
     /// Mix of delay and reverb on its way, and whether each is out of the
     /// signal. A delay or reverb at rest holds nothing: what it held is
     /// cleared when it comes to rest, so that switching it on again does
@@ -1351,6 +1355,9 @@ pub const Part = struct {
     engines_change_at: u32 = 0,
     /// Whether the last call of take_engines turned the voices down.
     engines_dipped: bool = false,
+    /// Whether no voice is heard where the last call of take_engines begins:
+    /// the place to change what they play.
+    voices_out: bool = true,
     /// Mod recorder: the playback of the gesture, and where it puts Macro 1
     /// and Macro 2 in this block (null: nothing plays, the macros are their
     /// knobs).
@@ -1382,6 +1389,14 @@ pub const Part = struct {
     /// enough that the edge of the dip stays out of the top of the band.
     pub const ENGINE_FADE_S: f32 = 0.001;
 
+    /// A file has come for an oscillator that is heard on the sample engine.
+    fn files_wait(self: *const Part) bool {
+        const shown = self.engines_shown orelse return false;
+        var plays: [voice.OSC_COUNT]bool = undefined;
+        for (shown, &plays) |engine_value, *play| play.* = matches_engine_value(engine_value, SAMPLE_ENGINE_PARAM_VALUE);
+        return sample_slots.waiting(&self.samples, plays);
+    }
+
     /// The engines the three oscillators are rendered with in this stretch
     /// of a block, given what the controls ask for. A change is taken under
     /// a dip of the part's voices: they go out over `fade` samples with the
@@ -1393,26 +1408,32 @@ pub const Part = struct {
     /// setting for all voices of a part, and to render both for a moment
     /// every voice would need its state twice.
     ///
+    /// `files`: a file waits for a sample engine. It is taken under the
+    /// same dip (`voices_out`).
+    ///
     /// The engines changed at the start of the block that saw the control:
     /// one waveform ended and another began in the middle of a tone, a
     /// click 19 to 21 dB under the tone (oscillator suite of the rig,
     /// O23, 2026-11-25).
-    fn take_engines(self: *Part, wanted: [3]f32, ramp: []f32, fade: u32) [3]f32 {
+    fn take_engines(self: *Part, wanted: [3]f32, files: bool, ramp: []f32, fade: u32) [3]f32 {
         const shown = self.engines_shown orelse wanted;
         self.engines_dipped = false;
+        self.voices_out = false;
         if (self.engines_shown == null or !self.had_voice) {
             // Nothing sounds: there is nothing to take out.
+            self.voices_out = true;
             self.engines_shown = wanted;
             self.engines_change = .none;
             return wanted;
         }
         if (self.engines_change == .none) {
-            if (std.mem.eql(f32, &shown, &wanted)) return shown;
+            if (!files and std.mem.eql(f32, &shown, &wanted)) return shown;
             self.engines_change = .out;
             self.engines_change_at = 0;
         }
         if (self.engines_change == .out and self.engines_change_at >= fade) {
             self.engines_shown = wanted;
+            self.voices_out = true;
             self.engines_change = .in;
             self.engines_change_at = 0;
         }
@@ -2690,7 +2711,10 @@ pub const Engine = struct {
             self.sustained[key] = true;
             return;
         }
-        if (on) self.sustained[key] = false;
+        if (on) {
+            self.sustained[key] = false;
+            self.take_note_reads(true);
+        }
         var layers: u8 = 0;
         if (on) {
             for (&self.parts) |*part| {
@@ -3137,6 +3161,9 @@ pub const Engine = struct {
             @intFromEnum(param.ParamID.fx_delay_mix),
             @intFromEnum(param.ParamID.fx_chorus_mix),
             @intFromEnum(param.ParamID.fx_distortion_mix),
+            @intFromEnum(param.ParamID.fx_phaser_mix),
+            @intFromEnum(param.ParamID.fx_formant_mix),
+            @intFromEnum(param.ParamID.fx_vocoder_mix),
             88...95, // EQ band gains
             param.MOD_MATRIX_BASE...param.MOD_MATRIX_BASE + param.MOD_MATRIX_SLOT_COUNT * param.MOD_MATRIX_SLOT_STRIDE - 1,
             => REST_WAKE,
@@ -3160,10 +3187,13 @@ pub const Engine = struct {
             @intFromEnum(param.ParamID.osc1_uni_count),
             @intFromEnum(param.ParamID.osc2_uni_count),
             @intFromEnum(param.ParamID.osc3_uni_count),
+            @intFromEnum(param.ParamID.chord_on)...@intFromEnum(param.ParamID.chord_interval_5),
+            @intFromEnum(param.ParamID.arp_on),
+            @intFromEnum(param.ParamID.tuning_root)...@intFromEnum(param.ParamID.tuning_ref_hz),
+            @intFromEnum(param.ParamID.mseg1_trigger)...@intFromEnum(param.ParamID.mseg4_phase),
             => REST_NOTE_START,
-            // What was set in a layer while it was off reached nothing: a
-            // block passes over a layer that does not run.
-            @intFromEnum(param.ParamID.layer_on) => REST_ALL,
+            // Switched on, a layer may wake a tail of its effects.
+            @intFromEnum(param.ParamID.layer_on) => REST_WAKE,
             else => 0,
         };
     }
@@ -3365,7 +3395,43 @@ pub const Engine = struct {
         part.chaos_osc.dt = default_dt * @as(f64, chaos_rate);
     }
 
-    /// What a note reads from the engine the moment it starts.
+    /// Bring what a note reads in the moment it starts up to what is set: a
+    /// note comes before the block that follows a change (a host sends both
+    /// for one sample, a preset's first note comes while the engine is at
+    /// rest). `published`: take what other threads set as well; a block has
+    /// done so already. Every layer, also one that is off: it may be
+    /// switched on next.
+    fn take_note_reads(self: *Engine, published: bool) void {
+        if (published) self.take_published_params();
+        const dirty = self.rest_dirty & (REST_MODULATORS | REST_NOTE_START);
+        if (dirty == 0) return;
+        self.rest_dirty &= ~dirty;
+        // The keys of an arpeggiator that goes off are struck here, with
+        // nothing of the new key: not its fine velocity, not its channel.
+        const fine = self.velocity_fine;
+        const channel = self.pending_channel;
+        self.velocity_fine = -1.0;
+        self.pending_channel = voice_mod_mod.NO_CHANNEL;
+        defer {
+            self.velocity_fine = fine;
+            self.pending_channel = channel;
+        }
+        if (dirty & REST_NOTE_START != 0) _ = self.tuning.update(&self.parts[0].params_local.values);
+        for (&self.parts) |*part| {
+            const snap = &part.params_local;
+            // Switched off with the change: its keys go first, or those its
+            // arpeggiator held would sound as they are when that goes off too.
+            _ = self.switch_layer(part, snap);
+            if (dirty & REST_MODULATORS != 0) self.configure_modulators(part, snap);
+            if (dirty & REST_NOTE_START == 0) continue;
+            self.configure_note_start(part, snap);
+            self.voice_mod.take_msegs(part.index, snap);
+            self.run_chord_memory(part, snap);
+            self.switch_arpeggiator(part, snap);
+        }
+    }
+
+    /// What a voice reads from the engine as it starts.
     fn configure_note_start(self: *Engine, part: *const Part, snap: *const param.ParamSnapshot) void {
         self.voice_manager.phase_modes[part.index][0] = @intFromFloat(@max(0.0, @min(2.0, @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.osc1_phase_mode)])))));
         self.voice_manager.phase_modes[part.index][1] = @intFromFloat(@max(0.0, @min(2.0, @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.osc2_phase_mode)])))));
@@ -3386,9 +3452,9 @@ pub const Engine = struct {
 
     /// A parameter changed while the engine is at rest. True if it stays at
     /// rest: nothing was switched on that sounds or holds sound without a
-    /// note. What a note needs when it starts, and what moves on during the
-    /// rest, is brought up to date; what would glide is put on its value, so
-    /// the next note does not begin with a sweep.
+    /// note. What would glide is put on its value, so the next note does not
+    /// begin with a sweep. (What a note needs when it starts, and what moves
+    /// on during the rest, take_note_reads has brought up to date.)
     fn rest_through_change(self: *Engine, snaps: *const [PART_COUNT]*const param.ParamSnapshot, running: u8) bool {
         const dirty = self.rest_dirty;
         if (dirty & REST_WAKE != 0) {
@@ -3400,19 +3466,16 @@ pub const Engine = struct {
                     v[@intFromEnum(param.ParamID.fx_reverb_mix)] > 0.001 or
                     v[@intFromEnum(param.ParamID.fx_chorus_mix)] > 0.0005 or
                     v[@intFromEnum(param.ParamID.fx_phaser_mix)] > 0.0005 or
-                    v[@intFromEnum(param.ParamID.fx_formant_mix)] > 0.0005) return false;
+                    v[@intFromEnum(param.ParamID.fx_formant_mix)] > 0.0005 or
+                    v[@intFromEnum(param.ParamID.fx_vocoder_mix)] > 0.0005) return false;
                 if (mod_sources_in_use(snap) & MOD_SOURCE_ENV_FOLLOW_BIT != 0) return false;
             }
             inline for (0..eq_mod.NUM_BANDS) |band| {
                 if (snaps[0].values[88 + band] != 0.0) return false;
             }
         }
-        for (&self.parts, 0..) |*part, p| {
-            if (!runs(running, p)) continue;
-            if (dirty & REST_MODULATORS != 0) self.configure_modulators(part, snaps[p]);
-            if (dirty & REST_NOTE_START != 0) self.configure_note_start(part, snaps[p]);
-        }
         for (&self.parts) |*part| part.rest_snap_pending = true;
+        self.set_drift(snaps, running);
         self.rest_dirty = 0;
         self.params_changed = false;
         return true;
@@ -3499,6 +3562,23 @@ pub const Engine = struct {
         part.chord.note_count = count;
     }
 
+    /// The arpeggiator of a layer on or off, as its switch says.
+    fn switch_arpeggiator(self: *Engine, part: *Part, snap: *const param.ParamSnapshot) void {
+        const on = snap.values[@intFromEnum(param.ParamID.arp_on)] > 0.5;
+        if (on == part.arp_on) return;
+        part.arp_on = on;
+        if (on) return;
+        // Off: what it was playing ends, and the keys that are still down
+        // sound as they are.
+        if (part.arp.sounding) |note| self.part_note(part, false, @intCast(note), 0, -1);
+        part.arp.sounding = null;
+        part.arp.running = false;
+        for (part.arp.held_notes[0..part.arp.note_count], part.arp.held_velocities[0..part.arp.note_count]) |note, velocity| {
+            self.part_note(part, true, @intCast(note), @intCast(velocity), -1);
+        }
+        part.arp.note_count = 0;
+    }
+
     /// The arpeggiator at the start of a stretch: what the controls say, the
     /// notes that fall on its first frame, and how many frames the stretch
     /// may have before the next one falls (`frames` if none does). Each
@@ -3516,22 +3596,8 @@ pub const Engine = struct {
             if (@abs(self.host_beat - part.arp_beat) > ARP_JUMP_BEATS) part.arp.relocate(self.host_beat);
             part.arp_beat = self.host_beat;
         }
-        const on = v[@intFromEnum(param.ParamID.arp_on)] > 0.5;
-        if (on != part.arp_on) {
-            part.arp_on = on;
-            if (!on) {
-                // Off: what it was playing ends, and the keys that are
-                // still down sound as they are.
-                if (part.arp.sounding) |note| self.part_note(part, false, @intCast(note), 0, -1);
-                part.arp.sounding = null;
-                part.arp.running = false;
-                for (part.arp.held_notes[0..part.arp.note_count], part.arp.held_velocities[0..part.arp.note_count]) |note, velocity| {
-                    self.part_note(part, true, @intCast(note), @intCast(velocity), -1);
-                }
-                part.arp.note_count = 0;
-            }
-        }
-        if (!on) return frames;
+        self.switch_arpeggiator(part, snap);
+        if (!part.arp_on) return frames;
 
         const unit = struct {
             inline fn of(value: f64) f64 {
@@ -3746,6 +3812,7 @@ pub const Engine = struct {
             // Nothing reaches it: nothing to shape, and nothing to keep for
             // when there is.
             part.fx_distortion.rest();
+            part.distortion_unfed = true;
         } else {
             const dist_mode_raw: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.fx_distortion_mode)]);
             const mode_int: u4 = @intFromFloat(std.math.clamp(dist_mode_raw, 0.0, 7.0));
@@ -3754,7 +3821,8 @@ pub const Engine = struct {
             part.fx_distortion.set_drive(@floatCast(snap.values[@intFromEnum(param.ParamID.fx_distortion_drive)]));
             part.fx_distortion.set_tone(@floatCast(snap.values[@intFromEnum(param.ParamID.fx_distortion_tone)]));
             part.fx_distortion.set_mix(dist_mix);
-            part.fx_distortion.process(left, right, self.sample_rate, part.quiet_before);
+            part.fx_distortion.process(left, right, self.sample_rate, part.quiet_before or part.distortion_unfed);
+            part.distortion_unfed = false;
         }
         return dist_mix;
     }
@@ -4463,7 +4531,7 @@ pub const Engine = struct {
             @floatCast(snap.values[@intFromEnum(param.ParamID.osc1_engine)]),
             @floatCast(snap.values[@intFromEnum(param.ParamID.osc2_engine)]),
             @floatCast(snap.values[@intFromEnum(param.ParamID.osc3_engine)]),
-        }, level_ramp[0..frames], @max(1, @as(u32, @intFromFloat(Part.ENGINE_FADE_S * self.sample_rate))));
+        }, part.files_wait(), level_ramp[0..frames], @max(1, @as(u32, @intFromFloat(Part.ENGINE_FADE_S * self.sample_rate))));
         // The voices take the ramp sample by sample only in a block that
         // is marked so; without the mark the dip was written and not heard.
         const engines_dip = part.engines_dipped;
@@ -4847,7 +4915,7 @@ pub const Engine = struct {
         pb.osc1_is_spectral = osc1_is_spectral;
         pb.osc1_is_physical = osc1_is_physical;
         pb.osc1_is_sample = osc1_is_sample;
-        pb.samples = sample_slots.Block.take(&part.samples, .{ osc1_is_sample, osc2_is_sample, osc3_is_sample }, snap);
+        pb.samples = sample_slots.Block.take(&part.samples, .{ osc1_is_sample, osc2_is_sample, osc3_is_sample }, part.voices_out, snap);
         pb.osc1_is_pd = osc1_is_pd;
         pb.osc1_is_formant_engine = osc1_is_formant_engine;
         pb.osc1_is_neural = osc1_is_neural;
@@ -6928,6 +6996,8 @@ pub const Engine = struct {
         }
         self.tempo_shown.store(@bitCast(if (self.host_bpm > 0.0) -self.bpm else self.bpm), .release);
         const running = self.layers_running(&snaps);
+        // Notes of the arpeggiators and sequencers start in the stretch.
+        self.take_note_reads(false);
         // The arpeggiators first: the next note of any of them ends the stretch.
         var frames = frames_asked;
         for (&self.parts, 0..) |*part, p| {
@@ -6963,6 +7033,12 @@ pub const Engine = struct {
             }
         }
 
+        // From rest into a note with no block between the two to take up
+        // what changed: what glides starts on its value here too.
+        if (self.quiet_before and self.params_changed) for (&self.parts) |*part| {
+            part.rest_snap_pending = true;
+        };
+
         // Every backend and the plugin come through here. Denormals are
         // switched off for the block and the caller's state is put back.
         const fp_state = denormals.enable();
@@ -6977,7 +7053,8 @@ pub const Engine = struct {
 
         // What the layers share and move once a block.
         self.glide_wheels(frames);
-        self.walk_drift(&snaps, running, frames);
+        self.set_drift(&snaps, running);
+        self.drift.advance(frames);
         // The voices' own: the channel's pressure glides (#541).
         self.voice_mod.begin(frames, self.last_aftertouch);
 
@@ -7129,9 +7206,7 @@ pub const Engine = struct {
         const sounding = self.voice_manager.layers_active();
         var running: u8 = 0;
         for (&self.parts, 0..) |*part, p| {
-            const on = snaps[p].values[@intFromEnum(param.ParamID.layer_on)] >= 0.5;
-            if (part.was_on and !on) self.let_go_of_layer(part);
-            part.was_on = on;
+            const on = self.switch_layer(part, snaps[p]);
             const bit = @as(u8, 1) << @intCast(p);
             const go = p == 0 or on or sounding & bit != 0 or part.rings or part.fx_switch != .none;
             if (!go) continue;
@@ -7151,6 +7226,14 @@ pub const Engine = struct {
             if (!part.ran) self.rec_phase_of(p).store(@bitCast(@as(f32, -1.0)), .release);
         }
         return running;
+    }
+
+    /// A layer on or off, as its switch says. Returns whether it is on.
+    fn switch_layer(self: *Engine, part: *Part, snap: *const param.ParamSnapshot) bool {
+        const on = snap.values[@intFromEnum(param.ParamID.layer_on)] >= 0.5;
+        if (part.was_on and !on) self.let_go_of_layer(part);
+        part.was_on = on;
+        return on;
     }
 
     /// A layer switched off: its keys are let go, in its chord memory, its
@@ -7179,14 +7262,13 @@ pub const Engine = struct {
 
     /// Each voice has its own slow walk; how far it goes is its layer's
     /// (drift_amount). The walk steps while any layer that runs drifts.
-    fn walk_drift(self: *Engine, snaps: *const [PART_COUNT]*const param.ParamSnapshot, running: u8, frames: usize) void {
+    fn set_drift(self: *Engine, snaps: *const [PART_COUNT]*const param.ParamSnapshot, running: u8) void {
         var most: f32 = 0.0;
         for (snaps, 0..) |snap, p| {
             if (!runs(running, p)) continue;
             most = @max(most, std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.drift_amount)])), 0.0, 1.0));
         }
         self.drift.set_intensity(most);
-        self.drift.advance(frames);
     }
 
     /// The chain of effects of a layer on its bus, in the order its
@@ -7495,6 +7577,7 @@ pub const Engine = struct {
         self.sustain_down = false;
         self.sustained = [_]bool{false} ** 128;
         for (&self.parts) |*part| {
+            part.quiet_before = true;
             part.arp.reset();
             part.driven_offset = .{};
             part.delay_stereo.clear();
@@ -7520,6 +7603,11 @@ pub const Engine = struct {
         self.eq_far.bus_lines = [_]EqLine{.{}} ** (OUTPUT_BUS_COUNT - 1);
         self.eq_far.bus_lines_hold = false;
         self.output_stage = .{};
+        // As at the start: nothing sounds that a jump could be heard in, so
+        // the next block puts what glides on its value. A song played again
+        // swept the filter and the levels from where the last take had left
+        // them, and faded the delay and the reverb in.
+        self.quiet_before = true;
         self.params_changed = true;
         self.rest_dirty = REST_ALL;
     }
@@ -7919,6 +8007,7 @@ comptime {
         _ = @import("step_seq.zig");
         _ = @import("tests/sequencer.zig");
         _ = @import("tests/voices.zig");
+        _ = @import("tests/note_start.zig");
         _ = @import("tests/tuning.zig");
         _ = @import("tests/input_pitch.zig");
         _ = @import("tests/every_param.zig");
