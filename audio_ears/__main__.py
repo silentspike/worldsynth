@@ -23,6 +23,44 @@ def _suite_names() -> list[str]:
     return list(SUITE_RUNNERS)
 
 
+# The run ends with this when the machine did not run during recordings, however often they were repeated, and nothing
+# that was measured failed: neither passed nor failed.
+NOT_MEASURED = 76
+
+
+def _open_code(results, ledger, gates=()) -> int | None:
+    """What a run ends with in which not everything was measured, or a late window is not judged yet: 1 when something
+    that was measured has failed, however much else was not, else NOT_MEASURED. None when nothing is open."""
+    if not (ledger.unmeasured or ledger.unjudged):
+        return None
+    from .core.transport import is_red
+
+
+    def failed(test) -> bool:
+        return isinstance(test, dict) and ledger.why_unmeasured(test) is None and is_red(test)
+
+    # A gate that is shut for no test of its own (nothing was run for it) is shut for what was measured.
+    shut = any(not gate.passed and not gate.undecided and (not gate.tests or any(failed(test) for test in gate.tests))
+               for gate in gates)
+    return 1 if ledger.errors or shut or any(failed(test) for test in results) else NOT_MEASURED
+
+
+def _judged_on(module) -> dict[str, list[str]]:
+    """test → the recordings it is judged on. A suite says it apart from `get_result_recording_map` where that has only
+    the tests judged on the loopback as well."""
+    none = lambda: {}  # noqa: E731
+    return getattr(module, "get_result_recording_map", none)() | getattr(module, "get_judged_recordings", none)()
+
+
+def _takes_of(suite: str):
+    """For `run_until_valid`: what each test of a suite is judged on, as the suite says once it has run."""
+    def takes():
+        from .core.capture import get_run_id, set_run_id
+        module = importlib.import_module(f".suites.{suite}", package="audio_ears")
+        return _judged_on(module), get_run_id, set_run_id
+    return takes
+
+
 def _suites_of(args) -> list[str]:
     """The suites `--suite` or `--tier` mean; none when neither is given."""
     if args.suite:
@@ -57,6 +95,9 @@ def main():
                         help="Audio path(s) to test: all (default), internal, ur22, ui")
     parser.add_argument("--list-tests", action="store_true", help="List all 134 atomic tests")
     parser.add_argument("--groups", metavar="GROUPS", help="Comma-separated group IDs to filter (e.g. O17-Noise,O18-SubOsc)")
+    parser.add_argument("--new-baselines", action="store_true",
+                        help="Keep the recordings of taste, golden and regression as their new baselines, with the "
+                             "engine's commit and the day (the engine alone: --path internal). Without it no run writes one")
     parser.add_argument("--via-ui", action="store_true", help="Route notes through UI TestHarness")
     parser.add_argument("--no-ui", action="store_true", help="Skip UI path even when UI is available")
     parser.add_argument("--profile", choices=[
@@ -171,7 +212,7 @@ def main():
         ur22_active = False
         if run_ur22:
             try:
-                ur22_capture_start()
+                ur22_capture_start(single_suite)
                 ur22_active = True
                 print("  UR22: ACTIVE")
             except Exception as e:
@@ -212,12 +253,13 @@ def main():
             # Active when: --via-ui flag OR --path ui
             do_ui = args.via_ui or (path_mode in ("all", "ui"))  # WP-185: --path all must include UI
             adapter.ui_asked = do_ui and client is not None
+            adapter.ledger.suite = single_suite
 
             if single_suite == "oscillators":
                 from .suites.oscillators import run_oscillator_suite
                 try:
                     results = run_until_valid(adapter, lambda: run_oscillator_suite(
-                        adapter, cal, use_ui=(do_ui and client is not None), test_filter=test_filter))
+                        adapter, cal, use_ui=(do_ui and client is not None), test_filter=test_filter), _takes_of("oscillators"))
                 except RuntimeError as e:
                     if "preflight" in str(e).lower():
                         print(f"\n  ABORT: {e}")
@@ -226,13 +268,13 @@ def main():
             else:
                 from .suites.filters_v2 import run_filter_suite
                 results = run_until_valid(adapter, lambda: run_filter_suite(
-                    adapter, cal, use_ui=(do_ui and client is not None), test_filter=test_filter))
+                    adapter, cal, use_ui=(do_ui and client is not None), test_filter=test_filter), _takes_of("filters_v2"))
 
             # What a control did not set counts against the tests judged on it, here as in a run of whole suites.
             suite = importlib.import_module(f".suites.{'oscillators' if single_suite == 'oscillators' else 'filters_v2'}", package="audio_ears")
             from .core.capture import get_run_id
             adapter.ledger.charge([r for r in results if isinstance(r, dict)],
-                                  getattr(suite, "get_result_recording_map", lambda: {})(), get_run_id)
+                                  _judged_on(suite), get_run_id)
             controls = adapter.ledger.lines()
             for line in controls:
                 print(f"  UI controls: {line}")
@@ -284,7 +326,8 @@ def main():
             except: pass
             print("  Connections closed.")
         all_passed = all(r.get("passed") for r in results) and not adapter.ledger.errors if results else False
-        sys.exit(0 if all_passed else 1)
+        code = _open_code(results or [], adapter.ledger)
+        sys.exit(code if code is not None else 0 if all_passed else 1)
 
     # ── Standalone validators (no audio connection needed) ──
     standalone_validation = not args.suite and not args.tier
@@ -446,6 +489,14 @@ def main():
     if _runtime:
         print(f"  RUN ERROR: {_runtime}")
         raise SystemExit(2)
+    if args.new_baselines:
+        from .core import baselines
+        _asked = baselines.refusal(suites_to_run, args.via_ui or want_ui, _info := _engine_info())
+        if _asked:
+            print(f"  ERROR: {_asked}")
+            raise SystemExit(2)
+        baselines.record_with(_info)
+        print(f"  NEW BASELINES: the recordings of {_info['commit']} are kept, nothing is compared")
 
     ws = ws_connect()
     start_drain(ws)  # send-only connection, see start_drain
@@ -486,7 +537,7 @@ def main():
             print("  UR22 Loopback: SKIPPED (--path internal)")
         else:
             try:
-                ur22_capture_start()
+                ur22_capture_start("+".join(suites_to_run[:2]) + ("+more" if len(suites_to_run) > 2 else ""))
                 ur22_active = True
                 print("  UR22 Loopback: ACTIVE")
             except Exception as e:
@@ -530,15 +581,16 @@ def main():
 
         def _run_suite_path(runner, use_ui: bool) -> list[dict]:
             adapter.ui_asked = use_ui
+            takes = _takes_of(runner.__module__.rpartition(".")[2])
             params = inspect.signature(runner).parameters
             kwargs = {}
             if "test_filter" in params and groups_filter:
                 kwargs["test_filter"] = groups_filter
             if "use_ui" in params:
-                out = run_until_valid(adapter, lambda: runner(adapter, cal, use_ui=use_ui, **kwargs))
+                out = run_until_valid(adapter, lambda: runner(adapter, cal, use_ui=use_ui, **kwargs), takes)
             else:
                 adapter.internal_mode = not use_ui
-                out = run_until_valid(adapter, lambda: runner(adapter, cal, **kwargs))
+                out = run_until_valid(adapter, lambda: runner(adapter, cal, **kwargs), takes)
             # A suite may return its tests keyed by name (scene_morph does);
             # the rest of the run works on a list of test results.
             if isinstance(out, dict):
@@ -558,6 +610,7 @@ def main():
             mod_name, func_name = SUITE_RUNNERS[suite_name]
             mod = importlib.import_module(f".{mod_name}", package="audio_ears")
             runner = getattr(mod, func_name)
+            adapter.ledger.suite = suite_name
             suite_ur22_semantic[suite_name] = getattr(mod, "score_ur22_semantic", None)
             result_recording_map = getattr(mod, "get_result_recording_map", lambda: {})()
             suite_recording_maps[suite_name] = result_recording_map
@@ -619,10 +672,11 @@ def main():
                 result.setdefault("suite", suite_name)
             # A test judged on a take whose values a control did not set has not passed through the UI.
             from .core.capture import get_run_id
-            charged = adapter.ledger.charge(results, result_recording_map, get_run_id)
+            charged = adapter.ledger.charge(results, _judged_on(mod), get_run_id)
             if charged:
                 print(f"  UI path: {charged} tests of {suite_name} heard values that their control did not set")
             all_results.extend(results)
+        adapter.ledger.suite = ""  # from here on every result says its own
 
         # Stop UR22 (safety — filters_v2 already stops it internally,
         # but if suite crashed before reaching that point, clean up here)
@@ -735,9 +789,10 @@ def main():
             print(f"  Gate E (Premium): {'PASS' if gate_e.passed else 'FAIL'} — {gate_e.summary}")
 
         # The pass through the UI: no gate reads it, so it is read here.
-        ui_path = ui_path_summary(all_results)
+        ui_path = ui_path_summary(all_results, adapter.ledger.why_unmeasured)
         if ui_path is not None:
-            print(f"  UI path:          {'FAIL' if ui_path['failed'] else 'PASS'} — {ui_path_line(ui_path)}")
+            state = "FAIL" if ui_path["failed"] else "NOT MEASURED" if ui_path["unmeasured"] else "PASS"
+            print(f"  UI path:          {state} — {ui_path_line(ui_path)}")
 
         controls = adapter.ledger.lines()
         for line in controls:
@@ -811,6 +866,8 @@ def main():
             decision.path_blockers.append(f"UI path: {ui_path_line(ui_path)}")
         if adapter.ledger.errors:
             decision.path_blockers.append(f"UI controls: {controls[0]}")
+        if adapter.ledger.unmeasured:
+            decision.path_blockers.append(f"UI path: not measured: {', '.join(adapter.ledger.without_result())}")
 
         save_json_report(output_dir, suite_label, cal, metadata, all_results, [], decision=decision)
         html_path = save_html_report_v2(
@@ -835,6 +892,10 @@ def main():
             # Not a result: what was measured is not known (#547).
             print(f"  RUN ERROR: {len(run_problems)} problem(s) with what was measured, see above")
             outcome_code = 2
+        elif (code := _open_code(all_results, adapter.ledger, decision.gates.values())) is not None:
+            print(f"  NOT MEASURED: {len(adapter.ledger.unmeasured)} test(s), the machine did not run during their recordings; "
+                  f"{adapter.ledger.unjudged} times a late window is to be judged (scripts/ui-lateness.py)")
+            outcome_code = code
         if verdict == "NO-GO":
             for b in decision.blockers:
                 print(f"    BLOCKER: {b}")
@@ -842,6 +903,9 @@ def main():
 
         decisive_results = [r for r in all_results if not r.get("informational")]
         info_count = len(all_results) - len(decisive_results)
+        # What was compared with nothing has no score to count.
+        unchecked = sum(1 for r in decisive_results if r.get("not_checked"))
+        decisive_results = [r for r in decisive_results if not r.get("not_checked")]
         total = sum(r.get("objective_score", 0) for r in decisive_results)
         max_s = len(decisive_results) * 10
         pct = total / max(1, max_s) * 100
@@ -849,6 +913,7 @@ def main():
         print(
             f"\n  OVERALL: {total:.1f}/{max_s} ({pct:.0f}%) — "
             f"{passed}/{len(decisive_results)} passed, {info_count} informational"
+            + (f", {unchecked} NOT CHECKED (no baseline)" if unchecked else "")
         )
         if ui_path is not None:
             print(

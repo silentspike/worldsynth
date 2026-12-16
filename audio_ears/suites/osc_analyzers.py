@@ -509,10 +509,41 @@ class OscDCOffsetAnalyzer(BaseAnalyzer):
         return 9 if dc < at_voice_gain(0.0005) else 8 if dc < at_voice_gain(0.005) else 5 if dc < at_voice_gain(0.01) else 3
 
 
+# A step of one hundredth of the peak has to be red, and so has one wrong sample of that size. Half of it is the limit:
+# at an unlucky phase either reads smaller than it is (0.83 %), and a held note alone reads up to 0.27 %
+# (tests/test_off_course.py).
+STEP_LIMIT = 0.005
+
+
+def _step_in_held_note(signal: np.ndarray, sr: int, hz: float, beside: str = "", moved: bool = False,
+                       stairs: float | None = None) -> dict:
+    """The largest step or spike in a held note that has edges of its own, as a share of its peak, and the score of it.
+    What cannot be read in such a take is named, and the take is not passed: it needs another measure."""
+    from ..analyzers.off_course import off_course, off_stairs
+    skip = int(0.3 * sr)  # the attack fills the middle between the partials as a step does
+    if stairs and not (beside or moved):
+        found = off_stairs(signal[skip:], sr, hz, stairs)
+        share = found["worst"]
+        return {"step_share": float(share), "step_score": 10 if share <= STEP_LIMIT else 8 if share <= 2 * STEP_LIMIT else 5,
+                "step_detail": (f"a sample {100 * share:.2f} % of the peak off its stair at {found['at_s'] + 0.3:.3f} s, "
+                                f"{stairs:g} stairs (limit {100 * STEP_LIMIT:g} %)")}
+    found = off_course(signal[skip:], sr, hz, beside, moved)
+    if found["spike"] is None:
+        step = "" if found["worst"] is None else f"largest step {100 * found['worst']:.2f} % of the peak, "
+        return {"step_score": 5, "step_detail": f"{step}{'steps and spikes' if not step else 'spikes'} not applicable: {found['why']}"}
+    share = max(found["worst"], found["spike"])
+    return {"step_share": float(share), "step_score": 10 if share <= STEP_LIMIT else 8 if share <= 2 * STEP_LIMIT else 5,
+            "step_detail": (f"largest step {100 * found['worst']:.2f} % of the peak at {found['at_s'] + 0.3:.3f} s, "
+                            f"largest spike {100 * found['spike']:.2f} % at {found['spike_at_s'] + 0.3:.3f} s (limit {100 * STEP_LIMIT:g} %)")}
+
+
 class OscClickAnalyzer(BaseAnalyzer):
     """Analyze click-freedom of an oscillator recording."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        if ctx.get("held_hz"):
+            found = _step_in_held_note(signal, sr, ctx["held_hz"], *ctx.get("held_with", ()), stairs=ctx.get("held_stairs"))
+            return {**found, "detail": found["step_detail"]}
         windows = ctx.get("analysis_windows_s") or []
         if windows:
             filtered = {"click_count": 0, "onset_only_count": 0, "periodic_count": 0}
@@ -553,6 +584,8 @@ class OscClickAnalyzer(BaseAnalyzer):
                 "detail": f"clicks={filtered['click_count']}"}
 
     def score(self, metrics: dict) -> int:
+        if "step_score" in metrics:
+            return metrics["step_score"]
         c = metrics.get("click_count", 99)
         return 9 if c == 0 else 8 if c <= 1 else 5 if c <= 3 else 3
 
@@ -1032,27 +1065,6 @@ class OscSyncAnalyzer(BaseAnalyzer):
         return metrics["reading_score"]
 
 
-class OscPWMAnalyzer(BaseAnalyzer):
-    """Analyze PWM quality: spectral response to width changes."""
-
-    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import measure_spectral_centroid, detect_clicks
-        steady = _steady(signal, sr)
-        centroid = measure_spectral_centroid(steady, sr)
-        clicks = detect_clicks(steady, sr).get("click_count", 0)
-        rms = _rms_db(steady)
-        width_ok = rms > -60 and clicks == 0
-        return {"centroid_hz": float(centroid), "click_count": int(clicks),
-                "rms_db": float(rms), "width_response_ok": width_ok,
-                "detail": f"centroid={centroid:.0f}Hz clicks={clicks} RMS={rms:.1f}dB"}
-
-    def score(self, metrics: dict) -> int:
-        if metrics.get("rms_db", -200) < -60:
-            return 3
-        c = metrics.get("click_count", 99)
-        return 9 if c == 0 else 8 if c <= 1 else 5
-
-
 class OscMotionAnalyzer(BaseAnalyzer):
     """Analyze continuous warp/PWM sweeps with periodic-click filtering."""
 
@@ -1111,35 +1123,6 @@ class OscMotionAnalyzer(BaseAnalyzer):
         if clicks <= 1 and smooth > 0.3:
             return 8
         return 5 if clicks <= 3 else 3
-
-
-class OscFoldAnalyzer(BaseAnalyzer):
-    """Analyze wavefold quality: harmonic richness without breakup."""
-
-    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import measure_thd, detect_clicks
-        steady = _steady(signal, sr)
-        freq = ctx.get("expected_freq", 440)
-        thd = measure_thd(steady, sr, freq)
-        thd_pct = thd.get("thd_pct", 0)
-        harmonics = thd.get("harmonics", [])
-        # measure_thd gives each harmonic an "amplitude" (linear). This read
-        # "amplitude_db", which no harmonic has: the count was 0 for every
-        # recording, and the richness it stands for was never reached.
-        harmonic_count = sum(1 for h in harmonics
-                             if 20.0 * np.log10(max(float(h.get("amplitude", 0.0)), 1e-30)) > at_voice_level(-60))
-        clicks = detect_clicks(steady, sr).get("click_count", 0)
-        richness_ok = harmonic_count >= 3 and clicks == 0
-        return {"harmonic_count": int(harmonic_count), "thd_pct": float(thd_pct),
-                "click_count": int(clicks), "richness_ok": richness_ok,
-                "detail": f"harmonics={harmonic_count} THD={thd_pct:.1f}% clicks={clicks}"}
-
-    def score(self, metrics: dict) -> int:
-        c = metrics.get("click_count", 99)
-        h = metrics.get("harmonic_count", 0)
-        if c > 3:
-            return 3  # broken
-        return 9 if h >= 5 and c == 0 else 8 if h >= 3 else 5
 
 
 class OscCrossModAnalyzer(BaseAnalyzer):
@@ -1290,7 +1273,7 @@ class OscMixAnalyzer(BaseAnalyzer):
 
 
 class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
-    """Chords by their notes, each as loud as the others, and by their balance.
+    """Chords by their notes, each at the level it has to have, and by their balance.
 
     The balance alone gave 8 or 9 points to a chord with any one of its notes missing."""
 
@@ -1298,7 +1281,8 @@ class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
         metrics = super().analyze(signal, sr, **ctx)
         if "chord" in ctx:
             from ..analyzers.chord_notes import read
-            metrics.update(read(signal, sr, ctx["chord"], ctx["held_s"], ctx["voice_cents"], ctx.get("engine_signal")))
+            metrics.update(read(signal, sr, ctx["chord"], ctx["held_s"], ctx["voice_cents"], ctx.get("engine_signal"),
+                                ctx.get("note_level")))
             metrics["detail"] = f"{metrics['notes_detail']}; {metrics['detail']}"
         return metrics
 
@@ -2205,6 +2189,9 @@ class OscPerfAnalyzer(BaseAnalyzer):
         )
         if latency_ms > 0:
             detail += f" load={cpu_load:.1%} latency={latency_ms:.2f}ms"
+        found = _step_in_held_note(signal, sr, ctx["held_hz"], *ctx.get("held_with", ())) if ctx.get("held_hz") else {}
+        if found:
+            detail += f" {found['step_detail']}"
 
         return {
             "rms_db": float(rms), "click_count": int(len(hard_clicks)),
@@ -2212,7 +2199,7 @@ class OscPerfAnalyzer(BaseAnalyzer):
             "periodic_count": int(periodic_count),
             "has_nan": has_nan, "stable": stable,
             "latency_ms": float(latency_ms), "cpu_load": float(cpu_load),
-            "detail": detail,
+            "detail": detail, **found,
         }
 
     def score(self, metrics: dict) -> int:
@@ -2220,6 +2207,8 @@ class OscPerfAnalyzer(BaseAnalyzer):
             return 3
         if not metrics.get("stable"):
             return 5
+        if "step_score" in metrics:
+            return metrics["step_score"]
         c = metrics.get("click_count", 99)
         return 9 if c == 0 else 8 if c <= 1 else 5
 

@@ -70,6 +70,9 @@ T=zig-out/bin/worldsynth-presets
 $T check --factory presets/factory          # every parameter, meta, loudness, peaks, DC, silence
 $T lint --factory presets/factory           # the file checks alone
 $T render PRESET --out take.wav             # 44.1 kHz, 32-bit float stereo, no sound card
+$T render PRESET --out take.wav --output-stage off --seed 3 --key 60 --tail 8
+                                            # as the plugin plays by default, oscillators standing anywhere, from C4, 8 s after the last key
+$T info                                     # how the tool was built: mode, CPU, commit
 $T compare PRESET --ref take.wav            # same samples / same sound / different
 $T new --name "Glass Choir" --category pad --tags airy,evolving --set osc1_engine=7 --out x.wsp
 $T index presets/factory --out presets/preset_index.json
@@ -78,7 +81,12 @@ $T spec                                     # every parameter with its range, fo
 $T analyse --write presets/factory          # meta.character (five axes, width, mod_rate_hz) on one held note C3, tags proposed
 $T analyse --json A.json REFERENCES/*.wav   # the character of recordings, measured as recorded
 $T measure take.wav                         # loudness and true peak of a WAV (BS.1770-4)
+$T genome PRESET                            # a genetic preset's partials against its genome
 ```
+
+`--output-stage off` is the plugin's way: the stage is then the preset's own parameter `output_stage`, off unless the
+preset turns it on. Notes begin at the start of a block of 128 samples here; a plugin splits its block at the event. The
+two are equal sample for sample when the host puts its notes on multiples of 128 and runs blocks of that length.
 
 The init presets and the gate:
 
@@ -109,6 +117,10 @@ shape the spectrum, not the level (32 equal partials would otherwise peak
 twenty times higher than a saw and clip at the output).
 The genes are saved with a preset; the window's breeder does not vary them.
 
+`$T genome PRESET` plays a held C3 with the genome of layer 1 alone (every
+other parameter at its default, the filter bypassed) and sets its 32
+partials against the genome's first key frame: a partial the genome holds
+above -40 dB within 0.5 dB, none it holds below -60 dB louder than -60 dB.
 The offline renderer builds the tables before the first block, so a take of
 a genetic preset plays its genome from the first sample.
 
@@ -122,7 +134,9 @@ of an engine that plays nothing of its own). The target of a category is
 measured, not chosen: the 10th to 90th percentile of each axis over the
 reference audio of that category (`bank_gate.py profile`, written to
 `presets/category_profiles.json`), widened by 0.1; a category with fewer than
-five references has no target and says so.
+five references has no target. The report says so of each such preset
+("NO TARGET ... profile not judged") and counts those that pass without
+one; the other gates hold for them as ever.
 
 Beside the five stored axes the gate holds a preset to two more
 measurements of the same held note (`character.zig`, in `analyse --json`
@@ -133,11 +147,20 @@ five):
 |---|---|---|
 | `width` | the smaller over the larger eigenvalue of the covariance of left and right: how much of the sound is not one source; `correlation` beside it | mono, hard panned, one side inverted: 0; independent channels: 0.99; correlation 0.5: 0.33, 0.9: 0.053 |
 | `mod_rate` | the rate of the periodic part of the movement (level or centroid): the sine that, fitted with a parabola by least squares, explains at least 40 % of the curve's movement, from two cycles in the note to 20 Hz; on a log scale 0.25 Hz (0) to 20 Hz (1), `mod_rate_hz` and `mod_source` (`level`, `centroid`, `none`) beside it | tremolo 0.8, 3, 7, 15 Hz and a filter wobble of 3 Hz within 3 %; a decay, a closing filter, a steady tone, a random level: none |
+| `movement_hold` | the movement in the same arithmetic, but only where the sound is held: from the start of the movement's window until the sound last lies within 12 dB of its loudest before the key is let go (a silence in between counts as 30 dB down); `hold_s` beside it, null under half a second | a decay after a steady second: the movement of the whole note counts it, this one does not; a tremolo: both alike; a gate of 2 Hz moves, however deep it shuts |
 
-The width has a target per category like the five axes. The rate is held only
-where it means something: when the preset modulates periodically and at least
-five references of its category do; whether a sound moves at all is the
-movement axis. Profiles written before the width still gate the five. With
-`--quotas FILE` the bank as a whole fails when a family or the bank has fewer
-presets than the file asks; `--partial` reports that without failing, for a
-bank still being made.
+The gate holds the movement to `movement_hold`, for references and presets
+alike: over the whole note, half the movement of recorded basses is their
+decay. Plucks, bells and percussion are over before they are held; they keep
+the whole note. Pads, strings, ambient and texture are also measured on one
+note of five seconds (`--phrase sustain`), and the larger movement counts. A
+preset that is not held for half a second fails where fewer than a tenth of
+the references (and there are twenty or more) are not either; elsewhere the movement does not apply to it. The
+width has a target per category like the five axes. The rate is held only where
+it means something: when the preset modulates periodically and at least five
+references of its category do; whether a sound moves at all is the movement
+axis. The profile turns outliers away; it does not prove a category, and a
+sound of another one often fits too. Profiles written before the width still gate the
+five. With `--quotas FILE` the bank as a whole fails when a family or the bank
+has fewer presets than the file asks; `--partial` reports that without failing,
+for a bank still being made.

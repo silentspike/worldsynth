@@ -326,6 +326,18 @@ def _unison_cents(count: int, detune: float) -> tuple[float, ...]:
     return tuple(v["cents"] for v in voices(count, detune, 0.0, 1))
 
 
+def _held_with(rec_name: str, spec) -> tuple[str, bool]:
+    """What the take knows of its held note that the measure of steps has to know: what sounds beside it, and whether
+    the run leads a control under it (analyzers/off_course.py)."""
+    put = {**spec.setup, **(spec.extra_setup or {})}
+    others = isinstance(spec.note, (list, tuple)) or any(
+        float(put.get(level, 0.0)) > 0.0 for level in ("osc2_level", "osc3_level", "sub_level", "noise_level"))
+    voices = int(put.get("osc1_uni_count", 1)) > 1
+    far = voices and float(put.get("osc1_uni_detune", 0.0)) > 30.0
+    return ("others" if others or far else "voices" if voices else "",
+            rec_name.startswith("osc_motion_") or rec_name == "osc_quantize_sweep")
+
+
 def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     """Build analyzer context dict for a recording based on its group."""
     from .osc_test_registry import RECORDINGS
@@ -447,6 +459,9 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         ctx["expected_freq"] = _note_to_freq(spec.note)
         if rec_name == "osc_perf_denormal":
             ctx["denormal_check"] = True
+        elif not isinstance(spec.note, list):  # sixteen pitches leave no middle between their partials
+            ctx["held_hz"] = _note_to_freq(spec.note)
+            ctx["held_with"] = _held_with(rec_name, spec)
     elif group == "O23-EngineSwitch":
         ctx["switch_time_s"] = float(spec.dur) * 0.5
     elif group == "O24-MPECombo":
@@ -477,6 +492,11 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
                 ctx["ref_signal"] = ref_mono
                 ctx["ref_sr"] = ref_rate
     elif group == "O28-QuantizeMotion":
+        if rec_name == "osc_quantize_click":
+            ctx["held_hz"] = _note_to_freq(spec.note)
+            ctx["held_with"] = _held_with(rec_name, spec)
+            # The stairs of a period, as the engine counts them (src/dsp/warp.zig, quantize).
+            ctx["held_stairs"] = 256.0 - 252.0 * float((spec.extra_setup or {})["osc1_warp1_amount"])
         ctx["ignore_onset_only"] = True
         ctx["allow_periodic_spikes"] = True
         ctx["expected_freq"] = _note_to_freq(spec.note)
@@ -491,6 +511,9 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
             extra = spec.extra_setup or {}
             ctx["chord"] = list(spec.note)
             ctx["held_s"] = spec.dur
+            # The fundamental of a saw of one voice at the suite's velocity (_mix_of) and the take's master.
+            from ..analyzers.unison_voices import VOICE_PEAK
+            ctx["note_level"] = VOICE_PEAK * 100.0 / 127.0 * extra.get("master_volume", 0.8) * 2.0 / np.pi
             ctx["voice_cents"] = _unison_cents(int(extra.get("osc1_uni_count", 1)), float(extra.get("osc1_uni_detune", 0.0)))
     elif group == "O29-MotionPWM":
         ctx["ignore_onset_only"] = True
@@ -790,7 +813,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
             sweep_interval = spec.dur / max(1, steps)
             for i in range(steps + 1):
                 t = i / steps
-                adapter.set_param("osc1_detune", 600.0 * t)
+                adapter.set_param("osc1_detune", 100.0 * t)  # the whole way of the parameter (param.zig)
                 time.sleep(sweep_interval)
             rec_thread.join()
             adapter.note_off(note)

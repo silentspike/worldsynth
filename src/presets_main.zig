@@ -16,8 +16,10 @@ const render_mod = @import("presets/render.zig");
 const check = @import("presets/check.zig");
 const loudness = @import("presets/loudness.zig");
 const wav = @import("presets/wav.zig");
+const build_info = @import("io/build_info.zig");
 const preset_library = @import("io/preset_library.zig");
 const character = @import("presets/character.zig");
+const genome_check = @import("presets/genome_check.zig");
 
 const USAGE =
     \\worldsynth-presets <command> [options]
@@ -29,9 +31,14 @@ const USAGE =
     \\                                check each parameter and its meta, play it, measure loudness,
     \\                                true peak, DC, silence, ringing out; exit 1 if one fails
     \\  lint [--factory] PATH...      the file checks alone, without playing
-    \\  render PRESET --out WAV [--phrase P]
-    \\                                play a preset into a 32-bit float stereo WAV (44.1 kHz)
-    \\  compare PRESET (--ref WAV | --with PRESET) [--phrase P] [--take WAV]
+    \\  render PRESET --out WAV [--phrase P] [--output-stage on|off] [--tail S] [--seed N] [--key N]
+    \\                                play a preset into a 32-bit float stereo WAV (44.1 kHz); off: the
+    \\                                plugin's way with its default, without the output stage;
+    \\                                --tail: the take ends S seconds after its last key;
+    \\                                --seed: an engine that has played before, its oscillators
+    \\                                anywhere, another take for each N above 0;
+    \\                                --key: the phrase moved so that its first note is this MIDI key
+    \\  compare PRESET (--ref WAV | --with PRESET) [--phrase P] [--take WAV] [--output-stage on|off]
     \\                                play it against a reference take or another preset: loudness,
     \\                                true peak, null residual, third-octave bands; exit 1 if different
     \\  upgrade [--in-place | --out DIR] [--category C] FILE...
@@ -46,13 +53,17 @@ const USAGE =
     \\                                adds the tags they speak for; files with issues are not written
     \\  measure WAV...                loudness (BS.1770-4 integrated, momentary and short-term maximum),
     \\                                true peak and sample peak of WAV files, one JSON object a line
+    \\  genome PRESET...              a genetic preset's genome against what its oscillator plays:
+    \\                                the 32 partials of a held C3 against the genome's first key frame,
+    \\                                one JSON object a line; exit 1 if one differs by 0.5 dB or more
     \\  index ROOT --out FILE         the master index of a bank (preset_index.json, #202)
     \\  index ROOT --verify FILE      every path of an index exists, every preset is in it
+    \\  info                          how this binary was built: mode, CPU, commit (one line of JSON)
     \\  audition PATH... --out DIR [--phrase P] [--jobs N]
     \\                                play every preset into DIR/wav and write DIR/index.html to listen
     \\                                through them, with their measurements and findings
     \\
-    \\  Phrases: note chord bass lead arp hit long held (default: by the preset's category; analyse: held).
+    \\  Phrases: note chord bass lead arp hit long held sustain again full (default: by the preset's category; analyse: held).
     \\
 ;
 
@@ -63,7 +74,10 @@ var stdout_writer: std.fs.File.Writer = undefined;
 var out: *std.Io.Writer = undefined;
 
 pub fn main() !void {
-    stdout_writer = std.fs.File.stdout().writer(&stdout_buf);
+    // Streaming, not positional: a positional writer writes from offset 0
+    // with pwrite, and over what a redirected file already holds
+    // (`{ echo head; worldsynth-presets measure x.wav; } > log` lost its head).
+    stdout_writer = std.fs.File.stdout().writerStreaming(&stdout_buf);
     out = &stdout_writer.interface;
     defer out.flush() catch {};
     const allocator = std.heap.page_allocator;
@@ -93,8 +107,12 @@ pub fn main() !void {
         cmdIndex(allocator, rest)
     else if (std.mem.eql(u8, command, "measure"))
         cmdMeasure(allocator, rest)
+    else if (std.mem.eql(u8, command, "genome"))
+        cmdGenome(allocator, rest)
     else if (std.mem.eql(u8, command, "analyse") or std.mem.eql(u8, command, "analyze"))
         cmdAnalyse(allocator, rest)
+    else if (std.mem.eql(u8, command, "info"))
+        out.print("{s}\n", .{build_info.json})
     else if (std.mem.eql(u8, command, "audition"))
         cmdAudition(allocator, rest)
     else if (std.mem.eql(u8, command, "help") or std.mem.eql(u8, command, "--help")) {
@@ -149,6 +167,14 @@ const Options = struct {
     author: ?[]const u8 = null,
     description: ?[]const u8 = null,
     verify: ?[]const u8 = null,
+    /// render, compare: through the output stage (on, as the standalone)
+    /// or the plugin's way with its default (off).
+    output_stage: bool = true,
+    /// render: the take ends so many seconds after its last key.
+    tail_s: ?f64 = null,
+    /// render: where the oscillators stand before the first note (0: a new engine).
+    seed: u32 = 0,
+    key: ?u7 = null,
 };
 
 fn parseOptions(allocator: std.mem.Allocator, args: []const []const u8) !Options {
@@ -181,8 +207,18 @@ fn parseOptions(allocator: std.mem.Allocator, args: []const []const u8) !Options
         const v = args[i];
         if (std.mem.eql(u8, a, "--json")) o.json = v else if (std.mem.eql(u8, a, "--out")) o.out_path = v else if (std.mem.eql(u8, a, "--ref")) o.ref = v else if (std.mem.eql(u8, a, "--with")) o.with = v else if (std.mem.eql(u8, a, "--take")) o.take = v else if (std.mem.eql(u8, a, "--name")) o.name = v else if (std.mem.eql(u8, a, "--from")) o.from = v else if (std.mem.eql(u8, a, "--category")) o.category = v else if (std.mem.eql(u8, a, "--tags")) o.tags = v else if (std.mem.eql(u8, a, "--author")) o.author = v else if (std.mem.eql(u8, a, "--description")) o.description = v else if (std.mem.eql(u8, a, "--verify")) o.verify = v else if (std.mem.eql(u8, a, "--set")) {
             try o.sets.append(allocator, v);
+        } else if (std.mem.eql(u8, a, "--output-stage")) {
+            o.output_stage = if (std.mem.eql(u8, v, "on")) true else if (std.mem.eql(u8, v, "off")) false else return usage("--output-stage on or off", .{});
         } else if (std.mem.eql(u8, a, "--phrase")) {
             o.phrase = std.meta.stringToEnum(render_mod.Phrase, v) orelse return usage("no phrase \"{s}\"", .{v});
+        } else if (std.mem.eql(u8, a, "--tail")) {
+            const s = std.fmt.parseFloat(f64, v) catch return usage("--tail wants seconds", .{});
+            if (!(s >= 0.0 and s <= 120.0)) return usage("--tail: 0 to 120 seconds", .{});
+            o.tail_s = s;
+        } else if (std.mem.eql(u8, a, "--key")) {
+            o.key = std.fmt.parseInt(u7, v, 10) catch return usage("--key wants a MIDI key, 0 to 127", .{});
+        } else if (std.mem.eql(u8, a, "--seed")) {
+            o.seed = std.fmt.parseInt(u32, v, 10) catch return usage("--seed wants a whole number", .{});
         } else if (std.mem.eql(u8, a, "--jobs")) {
             o.jobs = std.fmt.parseInt(usize, v, 10) catch return usage("--jobs wants a number", .{});
         } else return usage("no option {s}", .{a});
@@ -462,12 +498,17 @@ fn writeCheckJson(allocator: std.mem.Allocator, path: []const u8, outcomes: []co
 
 // ── render, compare ──────────────────────────────────────────────────
 
-fn takeOf(allocator: std.mem.Allocator, path: []const u8, phrase: ?render_mod.Phrase, report: *format.Report) !struct { take: render_mod.Take, phrase: render_mod.Phrase } {
+fn takeOf(allocator: std.mem.Allocator, path: []const u8, phrase: ?render_mod.Phrase, output_stage: bool, tail_s: ?f64, seed: u32, key: ?u7, report: *format.Report) !struct { take: render_mod.Take, phrase: render_mod.Phrase } {
     var legacy = false;
     const doc = try loadDocument(allocator, path, report, &legacy);
     defer doc.deinit();
     const p = phrase orelse render_mod.Phrase.forCategory(doc.meta.category);
-    return .{ .take = try render_mod.render(allocator, doc, render_mod.scoreOf(p)), .phrase = p };
+    var score = render_mod.scoreOf(p);
+    score.output_stage = output_stage;
+    score.seed = seed;
+    if (key) |k| score = try score.from(k);
+    if (tail_s) |s| score.length_s = score.lastOff() + s;
+    return .{ .take = try render_mod.render(allocator, doc, score), .phrase = p };
 }
 
 fn cmdRender(allocator: std.mem.Allocator, args: []const []const u8) !void {
@@ -475,7 +516,7 @@ fn cmdRender(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (o.paths.items.len != 1) return usage("render one preset", .{});
     const target = o.out_path orelse return usage("render wants --out WAV", .{});
     var report = format.Report{};
-    var r = try takeOf(allocator, o.paths.items[0], o.phrase, &report);
+    var r = try takeOf(allocator, o.paths.items[0], o.phrase, o.output_stage, o.tail_s, o.seed, o.key, &report);
     defer r.take.deinit(allocator);
     try wav.write(target, r.take.left, r.take.right, r.take.rate);
     const m = try loudness.measure(allocator, r.take.left, r.take.right, @floatFromInt(r.take.rate));
@@ -488,7 +529,7 @@ fn cmdCompare(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const o = try parseOptions(allocator, args);
     if (o.paths.items.len != 1) return usage("compare one preset", .{});
     var report = format.Report{};
-    var r = try takeOf(allocator, o.paths.items[0], o.phrase, &report);
+    var r = try takeOf(allocator, o.paths.items[0], o.phrase, o.output_stage, null, 0, null, &report);
     defer r.take.deinit(allocator);
     if (o.take) |path| try wav.write(path, r.take.left, r.take.right, r.take.rate);
 
@@ -509,7 +550,7 @@ fn cmdCompare(allocator: std.mem.Allocator, args: []const []const u8) !void {
     } else if (o.with) |path| {
         var other_report = format.Report{};
         // The same phrase for both.
-        ref_take = (try takeOf(allocator, path, r.phrase, &other_report)).take;
+        ref_take = (try takeOf(allocator, path, r.phrase, o.output_stage, null, 0, null, &other_report)).take;
         ref_left = ref_take.?.left;
         ref_right = ref_take.?.right;
     } else return usage("compare wants --ref WAV or --with PRESET", .{});
@@ -759,6 +800,38 @@ fn cmdMeasure(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (failed) return error.Failed;
 }
 
+/// A partial a genetic preset plays off its genome by this much or more fails `genome`.
+const GENOME_TOLERANCE_DB: f64 = 0.5;
+
+fn cmdGenome(allocator: std.mem.Allocator, args: []const []const u8) !void {
+    const o = try parseOptions(allocator, args);
+    if (o.paths.items.len == 0) return usage("genome of which presets?", .{});
+    var failed = false;
+    for (o.paths.items) |path| {
+        var report = format.Report{};
+        var legacy = false;
+        const doc = loadDocument(allocator, path, &report, &legacy) catch |err| {
+            std.debug.print("{s}: {s}\n", .{ path, @errorName(err) });
+            failed = true;
+            continue;
+        };
+        defer doc.deinit();
+        const r = genome_check.measure(allocator, doc, 0) catch |err| {
+            std.debug.print("{s}: {s}\n", .{ path, if (err == error.NotGenetic) "oscillator 1 of layer 1 is not genetic" else @errorName(err) });
+            failed = true;
+            continue;
+        };
+        const ok = r.loudest > 1e-4 and r.worst_db < GENOME_TOLERANCE_DB and r.leak_db < genome_check.ABSENT_DB;
+        if (!ok) failed = true;
+        try out.print("{{\"path\":{f},\"ok\":{},\"worst_db\":{d:.3},\"worst_partial\":{d},\"leak_db\":{d:.1},\"loudest\":{d:.5},\"rms\":{d:.5},\"target_db\":[", .{ std.json.fmt(path, .{}), ok, r.worst_db, r.worst_at, r.leak_db, r.loudest, r.rms });
+        for (r.target_db, 0..) |t, i| try out.print("{s}{d:.1}", .{ if (i == 0) "" else ",", t });
+        try out.writeAll("],\"measured_db\":[");
+        for (r.measured_db, 0..) |m, i| try out.print("{s}{d:.1}", .{ if (i == 0) "" else ",", m });
+        try out.writeAll("]}\n");
+    }
+    if (failed) return error.Failed;
+}
+
 /// A file written beside its place and renamed into it: never half written.
 fn writeAtomic(allocator: std.mem.Allocator, path: []const u8, text: []const u8) !void {
     const tmp = try std.fmt.allocPrint(allocator, "{s}.{d}.tmp", .{ path, std.os.linux.getpid() });
@@ -905,6 +978,9 @@ fn writeCharacterItem(w: *std.Io.Writer, count: *usize, path: []const u8, c: ?*c
         for (fields) |fv| {
             if (std.math.isFinite(fv[1])) try w.print(",\"{s}\":{d:.5}", .{ fv[0], fv[1] }) else try w.print(",\"{s}\":null", .{fv[0]});
         }
+        // Null where the sound is held for under half a second: not a zero.
+        if (ch.movement_hold) |m| try w.print(",\"movement_hold\":{d:.5}", .{m}) else try w.writeAll(",\"movement_hold\":null");
+        try w.print(",\"hold_s\":{d:.3}", .{ch.hold_s});
         try w.print(",\"mod_source\":\"{s}\"", .{@tagName(ch.mod_source)});
         var tags_buf: [12][]const u8 = undefined;
         try w.writeAll(",\"tags\":[");
