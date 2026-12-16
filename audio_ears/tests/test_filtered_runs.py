@@ -117,6 +117,8 @@ def test_every_rule_asks_for_what_its_analysis_measured(takes, monkeypatch):
     monkeypatch.setattr(filters_v2, "score_recording", lambda name, metrics: score(name, dict(metrics)))
     results = filters_v2._analyze_all([], {}, test_filter=None)
     assert not [r["name"] for r in results if "NO VERDICT" in r["detail"]]
+    # And every test gives the catalog what its conditions read: without it they are not met, whatever was measured.
+    assert not {r["name"]: r["missing_metrics"] for r in results if r.get("missing_metrics")}
     # One recording has no measure of its own: the spectrum of the voices is judged as the test.
     assert set(RECORDINGS) - set(asked) == {"voices"}
     scored = [name for name, given in asked.items() if isinstance(given, int)]
