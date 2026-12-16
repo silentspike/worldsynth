@@ -587,7 +587,6 @@ const UnisonSides = struct {
         edged_weight: f32,
     ) SideSums {
         const zero: UniV = @splat(0.0);
-        const one: UniV = @splat(1.0);
         var gain_sum = zero;
         var left_sum = zero;
         var right_sum = zero;
@@ -628,7 +627,8 @@ const UnisonSides = struct {
             raw_sum += raw * g;
             warped_sum += warped * g;
             var next = p + @as(UniV, self.inc[at..][0..UNI_LANES].*) * @as(UniV, @splat(ramp));
-            next = @select(f32, next >= one, next - one, next);
+            // Whole turns: above the sampling rate a step is more than one.
+            next -= @floor(next);
             self.phase[at..][0..UNI_LANES].* = next;
         }
         return .{
@@ -5800,7 +5800,7 @@ pub const Engine = struct {
                                         osc1_l += sub_s * ub1.left[u];
                                         osc1_r += sub_s * ub1.right[u];
                                         sub_p += sub_inc * pitch_ramp[i];
-                                        if (sub_p >= 1.0) sub_p -= 1.0;
+                                        sub_p = oscillator.in_cycle(sub_p);
                                         cold.uni_phases1[si][u] = sub_p;
                                     }
                                 }
@@ -5823,14 +5823,14 @@ pub const Engine = struct {
                                 cold.wt_phase1[si] += @as(f64, master_inc);
                                 wrapped = cold.wt_phase1[si] >= 1.0;
                                 if (wrapped) {
-                                    cold.wt_phase1[si] -= 1.0;
+                                    cold.wt_phase1[si] = oscillator.in_cycle(cold.wt_phase1[si]);
                                     master_since = @as(f32, @floatCast(cold.wt_phase1[si])) / @max(master_inc, 1e-10);
                                 }
                             } else {
                                 p1 += master_inc;
                                 wrapped = p1 >= 1.0;
                                 if (wrapped) {
-                                    p1 -= 1.0;
+                                    p1 = oscillator.in_cycle(p1);
                                     master_since = p1 / @max(master_inc, 1e-10);
                                 }
                             }
@@ -5887,7 +5887,7 @@ pub const Engine = struct {
                                     );
                                     const pre_warped = apply_wave_warp_slots(osc2_warp_slots, pre_val);
                                     p2 = overshoot * (osc2_phase_inc / @max(effective_phase_inc, 1e-10));
-                                    if (p2 >= 1.0) p2 -= 1.0;
+                                    p2 = oscillator.in_cycle(p2);
                                     const post_val = read_voice_sample(
                                         osc2_is_wt,
                                         osc2_is_pd,
@@ -5949,7 +5949,7 @@ pub const Engine = struct {
                                     p2 = oscillator.naive_sync_advance(oscillator.sync_wave_of(osc2_wave) orelse .saw, p2, osc2_phase_inc * pitch_ramp[i], if (wrapped) master_since else null, &cold.sync_blep2[si]);
                                 } else {
                                     p2 += osc2_phase_inc * pitch_ramp[i];
-                                    if (p2 >= 1.0) p2 -= 1.0;
+                                    p2 = oscillator.in_cycle(p2);
                                 }
 
                                 if (uni2_n <= 1) {
@@ -6029,7 +6029,7 @@ pub const Engine = struct {
                                             s2_l += sub_s * ub2.left[u];
                                             s2_r += sub_s * ub2.right[u];
                                             sub_p += sub_inc * pitch_ramp[i];
-                                            if (sub_p >= 1.0) sub_p -= 1.0;
+                                            sub_p = oscillator.in_cycle(sub_p);
                                             cold.uni_phases2[si][u] = sub_p;
                                         }
                                         // The side voices' reset steps on the table path.
@@ -6093,7 +6093,7 @@ pub const Engine = struct {
                                     );
                                     const pre3_warped = apply_wave_warp_slots(osc3_warp_slots, pre3);
                                     p3 = overshoot3 * (osc3_phase_inc / @max(effective_phase_inc, 1e-10));
-                                    if (p3 >= 1.0) p3 -= 1.0;
+                                    p3 = oscillator.in_cycle(p3);
                                     const post3 = read_voice_sample(
                                         osc3_is_wt,
                                         osc3_is_pd,
@@ -6153,7 +6153,7 @@ pub const Engine = struct {
                                     p3 = oscillator.naive_sync_advance(oscillator.sync_wave_of(osc3_wave) orelse .saw, p3, osc3_phase_inc * pitch_ramp[i], if (wrapped) master_since else null, &cold.sync_blep3[si]);
                                 } else {
                                     p3 += osc3_phase_inc * pitch_ramp[i];
-                                    if (p3 >= 1.0) p3 -= 1.0;
+                                    p3 = oscillator.in_cycle(p3);
                                 }
 
                                 if (uni3_n <= 1) {
@@ -6232,7 +6232,7 @@ pub const Engine = struct {
                                             s3_l += sub_s * ub3.left[u];
                                             s3_r += sub_s * ub3.right[u];
                                             sub_p += sub_inc * pitch_ramp[i];
-                                            if (sub_p >= 1.0) sub_p -= 1.0;
+                                            sub_p = oscillator.in_cycle(sub_p);
                                             cold.uni_phases3[si][u] = sub_p;
                                         }
                                         // The side voices' reset steps on the table path.
