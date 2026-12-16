@@ -61,6 +61,8 @@ FREQ_C5 = 523.25
 # voice was off at C5 before. The limit used to be 80 cents.
 PHYSICAL_MAX_CENTS = 3.0
 FREQ_A4 = 440.0
+# The built-in material of the spectral oscillator: the first three harmonics of the key, worked out from the key.
+SPECTRAL_PARTIALS_HZ = [harmonic * FREQ_A4 * 2.0 ** ((NOTE_C4 - 69) / 12.0) for harmonic in (1, 2, 3)]
 
 RECORDINGS: dict[str, AdvancedRecordingSpec] = {}
 AGGREGATES: dict[str, AdvancedAggregateSpec] = {}
@@ -418,13 +420,12 @@ _reg(
     note=NOTE_C4,
     dur=1.8,
     est=5.0,
-    desc="Spectral baseline for freeze/blur/shift comparisons",
-    analysis={"kind": "health"},
-    role="baseline",
+    desc="The spectral oscillator with the live input off, for blur and shift",
+    scoring="The first three partials lie where the key has them",
+    analysis={"kind": "partials", "partials_hz": SPECTRAL_PARTIALS_HZ},
 )
 
-# With the capture off the place the engine reads at stands still and so does the sound, freeze or not. On, as a patch
-# has it, the engine alone in its layer goes through its built-in material, the same for every note.
+# Alone in its layer the engine goes through its built-in material, the same for every note.
 _reg(
     "ae_spectral_moving",
     "AE5-Spectral",
@@ -446,7 +447,7 @@ _reg(
     est=5.0,
     desc="Spectral freeze holds one moment of a material that moves",
     scoring="The level stands still with freeze and moves with the material without it",
-    analysis={"kind": "freeze", "reference": "ae_spectral_moving", "partials_hz": [110.0, 220.0, 329.63], "min_rms_db": -70.0},
+    analysis={"kind": "freeze", "reference": "ae_spectral_moving", "partials_hz": SPECTRAL_PARTIALS_HZ, "min_rms_db": -70.0},
 )
 
 _reg(

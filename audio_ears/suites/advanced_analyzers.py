@@ -305,18 +305,50 @@ def breath(signal: np.ndarray, sr: int, partial_hz: float) -> float:
     return 2.0 * float(np.abs(np.sum((level - mean) * window * turn))) / float(np.sum(window)) / mean
 
 
-def unsteady(signal: np.ndarray, sr: int, partials_hz: list[float]) -> float:
-    """How far the level of a held sound goes up and down at any speed, as a share of the level.
+# The spectral oscillator at its key's pitch: less than one hears between two sounds after one another.
+PARTIAL_CENTS = 6.0
+
+
+def partial_lines(signal: np.ndarray, sr: int, partials_hz: list[float]) -> list[dict]:
+    """For each partial the strongest line within three semitones of it: where it lies and its level in dBFS.
+
+    Three semitones, because the faults looked for here are that large: frames read 440 samples apart and played 512
+    apart put every partial 2.6 under its place.
+    """
+    arr = _mono(signal).astype(np.float64)
+    window = np.hanning(arr.size)
+    mag = np.abs(np.fft.rfft(arr * window)) * 2.0 / np.sum(window)
+    step, reach = sr / arr.size, 2.0 ** (3.0 / 12.0)
+    lines = []
+    for partial in partials_hz:
+        lo, hi = max(1, int(partial / reach / step)), min(mag.size - 2, int(np.ceil(partial * reach / step)))
+        k = lo + int(np.argmax(mag[lo:hi + 1]))
+        # Between the bins, from the larger neighbour of a line under a Hann window.
+        side = 1 if mag[k + 1] > mag[k - 1] else -1
+        ratio = mag[k + side] / max(mag[k], 1e-30)
+        hz = (k + side * (2.0 * ratio - 1.0) / (ratio + 1.0)) * step
+        lines.append({"hz": float(hz), "cents": float(1200.0 * np.log2(hz / partial)), "db": float(20.0 * np.log10(mag[k] + 1e-12))})
+    return lines
+
+
+def lines_text(lines: list[dict]) -> str:
+    return ", ".join(f"{line['hz']:.1f} Hz ({line['cents']:+.1f} cents, {line['db']:.1f} dB)" for line in lines)
+
+
+def unsteady(signal: np.ndarray, sr: int, partials_hz: list[float]) -> tuple[float, dict]:
+    """How far the level of a held sound goes up and down, as a share of the level, and the strongest line beside its partials.
 
     Slowly: the level of the first partial from its highest to its lowest. From 6 Hz on such a movement puts a line
-    of half its share beside every partial, and nothing else belongs there.
+    of half its share beside every partial, and nothing else belongs there. The two are told apart: a line can as well
+    be a partial at a wrong pitch, and as a movement of the level that read "200 %".
     """
     from scipy.signal import butter, sosfiltfilt
 
     arr = _mono(signal).astype(np.float64)
     edge = int(0.15 * sr)
+    nothing = {"hz": 0.0, "share": 1.0}
     if arr.size < 4 * edge:
-        return 1.0
+        return 1.0, nothing
     arr = arr - np.mean(arr)
     down = arr * np.exp(-2j * np.pi * partials_hz[0] * np.arange(arr.size) / sr)
     low = butter(4, 40.0, fs=sr, output="sos")
@@ -327,8 +359,9 @@ def unsteady(signal: np.ndarray, sr: int, partials_hz: list[float]) -> float:
     for partial in partials_hz:
         beside &= np.abs(freqs - partial) > 6.0
     if np.max(mag) <= 1e-9 or np.mean(level) <= 1e-9:
-        return 1.0
-    return max(0.5 * float((np.max(level) - np.min(level)) / np.mean(level)), 2.0 * float(np.max(mag[beside]) / np.max(mag)))
+        return 1.0, nothing
+    at = int(np.argmax(np.where(beside, mag, 0.0)))
+    return 0.5 * float((np.max(level) - np.min(level)) / np.mean(level)), {"hz": float(freqs[at]), "share": float(mag[at] / np.max(mag))}
 
 
 class AdvancedGateAnalyzer(AdvancedAnalyzer):
@@ -364,6 +397,17 @@ class AdvancedGateAnalyzer(AdvancedAnalyzer):
                 "pitch_cents_error": cents,
                 "passed": passed,
                 "detail": f"pitch={actual:.1f}Hz expected={expected:.1f}Hz err={cents:.1f}ct rms={metrics['rms_db']:.1f}dB",
+            })
+            return metrics
+
+        if kind == "partials":
+            lines = partial_lines(arr, sr, [float(hz) for hz in analysis["partials_hz"]])
+            off = max(abs(line["cents"]) for line in lines)
+            metrics.update({
+                "partials": lines,
+                "partials_cents_error": off,
+                "passed": bool(metrics["is_finite"] and metrics["rms_db"] > SOUNDS_DB and metrics["peak"] < 0.95 and off <= PARTIAL_CENTS),
+                "detail": f"partials at {lines_text(lines)}, at most {PARTIAL_CENTS:.0f} cents off; rms={metrics['rms_db']:.1f}dB",
             })
             return metrics
 
@@ -415,14 +459,25 @@ class AdvancedGateAnalyzer(AdvancedAnalyzer):
             metrics.update(stability_metrics(arr, sr, float(analysis.get("min_rms_db", SOUNDS_DB))))
             ref = ctx.get("reference_signal")
             partials_hz = [float(hz) for hz in analysis["partials_hz"]]
-            held = unsteady(arr, sr, partials_hz)
+            held, beside = unsteady(arr, sr, partials_hz)
+            lines = partial_lines(arr, sr, partials_hz)
+            off = max(abs(line["cents"]) for line in lines)
             free = breath(ref, sr, partials_hz[0]) if ref is not None else 0.0
             metrics.update({
                 "breath_held": held,
                 "breath_free": free,
-                "passed": bool(metrics["stable"] and held <= HELD_MOST and free >= FREE_LEAST),
-                "detail": (f"level moves by {100 * held:.2f}% with freeze (at most {100 * HELD_MOST:.0f}%), by {100 * free:.2f}% without "
-                           f"(at least {100 * FREE_LEAST:.1f}%); stable={metrics['stable']} rms={metrics['rms_db']:.1f}dB"),
+                "beside_hz": beside["hz"],
+                "beside_share": beside["share"],
+                "partials": lines,
+                "partials_cents_error": off,
+                # A movement puts lines of half its share beside the partials.
+                "passed": bool(metrics["stable"] and held <= HELD_MOST and 2.0 * beside["share"] <= HELD_MOST and free >= FREE_LEAST
+                               and off <= PARTIAL_CENTS),
+                "detail": (f"partials with freeze at {lines_text(lines)}, at most {PARTIAL_CENTS:.0f} cents off; "
+                           f"strongest line beside them {beside['hz']:.1f} Hz, {20 * np.log10(beside['share'] + 1e-12):.1f} dB "
+                           f"(at most {20 * np.log10(0.5 * HELD_MOST):.1f}); level of the first moves by {100 * held:.2f}% with freeze "
+                           f"(at most {100 * HELD_MOST:.0f}%), by {100 * free:.2f}% without (at least {100 * FREE_LEAST:.1f}%); "
+                           f"stable={metrics['stable']} rms={metrics['rms_db']:.1f}dB"),
             })
             return metrics
 
