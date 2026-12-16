@@ -23,6 +23,7 @@ from ..core.capture import (
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
 from .analyzers import CutModAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
+from .test_registry import RECORDINGS
 from ..analyzers.objective import rms_db, detect_clicks, find_spectral_peaks, measure_slope, pitch_track, audio_health_check
 
 FILTER_NAMES = ['SVF', 'Ladder', 'Comb', 'Formant', 'Phaser', 'Diode', 'K35', 'SallenKey']
@@ -153,7 +154,7 @@ def _capture_zipper(adapter):
 
 
 def _capture_cutmod(adapter):
-    _setup(adapter, osc=0, ftype=0, cutoff=1000, reso=0.5)
+    _setup(adapter, **RECORDINGS["cutmod"].setup)
     adapter.set_param(50, 0)
     adapter.set_param(51, 5.0)
     adapter.set_param(52, 0.8)
@@ -232,7 +233,6 @@ def _capture_automation(adapter):
 
 
 def _capture_dispatch(adapter):
-    from .test_registry import RECORDINGS
 
     for name in FILTER_NAMES:
         spec = RECORDINGS[f"dispatch_{name}"]
