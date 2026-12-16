@@ -8066,6 +8066,7 @@ comptime {
         _ = @import("tests/effects.zig");
         _ = @import("tests/modulation.zig");
         _ = @import("tests/oscillators.zig");
+        _ = @import("tests/wave_folds.zig");
         _ = @import("tests/voice_range.zig");
         _ = @import("tests/msegs.zig");
         _ = @import("mod_shapes.zig");
