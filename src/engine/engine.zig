@@ -6571,7 +6571,7 @@ pub const Engine = struct {
                     }
                 } else {
                     // ─��� Block Path (fast, no sync/ring) ──
-                    // #540: the noise's low-pass follows the key.
+                    // The noise's low-pass follows the key.
                     const block_noise_lp = if ((wave == .noise or (osc2_wave == .noise and osc2_level > 0.001) or (osc3_wave == .noise and osc3_level > 0.001)) and pb.noise_keytrack > 0.0) cold.noise_track[si].coeffs_for(note_hz_of(&self.tuning.keys, cold.note[si]), pb.noise_keytrack, @enumFromInt(noise_color), self.sample_rate) else null;
                     var along: unison_run.Along = undefined;
                     if (run_unison) along.of(if (pitch_moving) pitch_ramp[0..frames] else null, frames, pb.unison_takes.bends);
