@@ -625,7 +625,9 @@ def test_every_block_the_engine_reports_is_known_and_so_are_the_defaults_it_has(
         assert all(layer * 1000 + number in held for layer in range(4) for number in range(first, first + count))
     # Which blocks begin as something else than 0: a new one has to be told here and in the table.
     begins = text[text.index("pub fn init_defaults() ParamSnapshot {"):]
-    assert set(re.findall(r"snap\.values\[(\w+_BASE)", begins[:begins.index("return snap;")])) == {"WT_USER_BASE", "GENOME_BASE"}
+    assert set(re.findall(r"snap\.values\[(\w+_BASE)", begins[:begins.index("return snap;")])) == {"MOD_MATRIX_BASE", "WT_USER_BASE", "GENOME_BASE"}
+    amount = float(re.search(r"snap\.values\[MOD_MATRIX_BASE \+ 2\] = ([\d.]+);", begins).group(1))
+    assert amount > 0 and [held[layer * 1000 + n] for layer in range(4) for n in (220, 221, 222, 225)] == [0.0, 0.0, amount, 0.0] * 4
     assert [held[n] for n in (830, 831, 861, 862, 863, 864, 865, 866)] == [1.0, 0.5, 1 / 32, 0.0, -0.3, 0.5, 0.5, 0.0]
     assert held[3863] == -0.3  # on every layer
 
