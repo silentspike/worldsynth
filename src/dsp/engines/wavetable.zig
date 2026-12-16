@@ -1,4 +1,5 @@
 const std = @import("std");
+const in_cycle = @import("../oscillator.zig").in_cycle;
 const builtin = @import("builtin");
 
 // ── Wavetable Engine (WP-050) ───────────────────────────────────────
@@ -182,7 +183,7 @@ pub const WavetableEngine = struct {
         const result = @mulAdd(f32, b - a, frame_frac, a);
 
         phase.* += phase_inc;
-        if (phase.* >= 1.0) phase.* -= @floor(phase.*);
+        phase.* = in_cycle(phase.*);
         return result;
     }
 
@@ -209,7 +210,7 @@ pub const WavetableEngine = struct {
             for (out) |*s| {
                 s.* = read_hermite(table_a, @floatCast(ph));
                 ph += phase_inc;
-                if (ph >= 1.0) ph -= @floor(ph);
+                ph = in_cycle(ph);
             }
         } else {
             const table_b = &self.tables[level][next_frame];
@@ -218,7 +219,7 @@ pub const WavetableEngine = struct {
                 const b = read_hermite(table_b, @floatCast(ph));
                 s.* = @mulAdd(f32, b - a, frame_frac, a);
                 ph += phase_inc;
-                if (ph >= 1.0) ph -= @floor(ph);
+                ph = in_cycle(ph);
             }
         }
         phase.* = ph;
@@ -245,7 +246,7 @@ pub const WavetableEngine = struct {
             const b = read_linear(&self.tables[level][next_frame], ph);
             s.* = @mulAdd(f32, b - a, frame_frac, a);
             phase.* += phase_inc;
-            if (phase.* >= 1.0) phase.* -= @floor(phase.*);
+            phase.* = in_cycle(phase.*);
         }
     }
 };

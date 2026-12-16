@@ -1175,3 +1175,18 @@ def test_what_is_brought_back_past_the_controls_is_named():
     adapter.set_param(SPAN, 2)
     adapter.flush_ui()
     assert desk.engine[SUB] == 0.3 and "sub_level (34)" in adapter.ledger.direct()
+
+
+@pytest.mark.parametrize("late_s", [0.0, 1.0])
+def test_a_course_is_judged_also_when_its_parameter_is_set_back_before_anything_else(late_s):
+    adapter, desk = rig()
+    record(adapter, 60.0, "run_1")
+    desk.late_s = late_s
+    for value in (500.0, 1000.0, 2000.0, 4000.0):
+        adapter.set_param("filter_cutoff", value)
+    adapter._take_until = 0.0
+    adapter.set_param("filter_cutoff", 1000.0)  # home again, as a suite does after its last ride
+    adapter.finish_ui()
+    assert adapter.ledger.errors == [] and adapter.held("filter_cutoff") == 1000.0
+    assert list(adapter.ledger.take_invalid()) == (["run_1"] if late_s else [])
+    assert any("filter_cutoff (31), 1 courses" in line for line in adapter.ledger.lines())

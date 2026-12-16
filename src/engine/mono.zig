@@ -40,6 +40,8 @@ pub const Held = struct {
     note_id: i32 = -1,
     /// The MPE member channel the key is held on (0xFF: none).
     channel: u8 = 0xFF,
+    /// The channel of a host's note (CLAP; -1: not known).
+    host_channel: i16 = -1,
 };
 
 pub const KeyStack = struct {

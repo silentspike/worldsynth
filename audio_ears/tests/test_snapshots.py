@@ -143,7 +143,7 @@ def test_gate_c_informational_only_suite_is_non_blocking():
 
 
 def test_gate_d_digital_only_suite_is_non_blocking():
-    """Digital-only/informational suites must not require UR22 signal."""
+    """A suite with nothing but informational tests must not require UR22 signal."""
     from audio_ears.core.gates import evaluate_gate_d
 
     gate = evaluate_gate_d(

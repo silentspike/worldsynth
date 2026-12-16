@@ -80,9 +80,7 @@ pub const SubHarmonics = struct {
             sample_out.* += wave * gain;
 
             self.phase += if (pitch) |p| phase_inc * p[i] else phase_inc;
-            if (self.phase >= 1.0) {
-                self.phase -= @floor(self.phase);
-            }
+            self.phase = oscillator.in_cycle(self.phase);
         }
     }
 };

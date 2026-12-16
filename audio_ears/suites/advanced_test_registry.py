@@ -7,6 +7,8 @@ quality scoring keeps its existing semantics.
 """
 from dataclasses import dataclass
 
+from ..core.levels import LOOP_SILENT_DB
+
 
 @dataclass(frozen=True)
 class AdvancedRecordingSpec:
@@ -476,7 +478,7 @@ _reg(
     dur=1.0,
     desc="Neural without configured ONNX model degrades to silence",
     scoring="No VA fallback signal; finite near-silence is expected until a real model path exists",
-    analysis={"kind": "expected_silence", "max_rms_db": -90.0},
+    analysis={"kind": "expected_silence", "max_rms_db": LOOP_SILENT_DB},
 )
 
 _reg(
@@ -487,7 +489,7 @@ _reg(
     dur=1.0,
     desc="Neural engine value does not fall through to VA/warp signal",
     scoring="No audible VA fallback signal when Neural has no model",
-    analysis={"kind": "expected_silence", "max_rms_db": -90.0},
+    analysis={"kind": "expected_silence", "max_rms_db": LOOP_SILENT_DB},
 )
 
 _agg(
