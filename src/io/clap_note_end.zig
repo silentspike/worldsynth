@@ -24,8 +24,8 @@ pub const NoteEnds = struct {
     notes: [CAPACITY]Note = undefined,
     count: usize = 0,
     /// The notes of one key, one after the other by their place in `notes`:
-    /// a voice is held against those of its own key only, or 512 notes
-    /// would be 262,144 pairs in every callback, however short.
+    /// a voice is held against those of its own key only, or 120 notes on
+    /// four layers would be 57,600 pairs in every callback, however short.
     first: [128]u16 = .{NONE} ** 128,
     next: [CAPACITY]u16 = undefined,
     /// The host took no more events: it has to be called again.
