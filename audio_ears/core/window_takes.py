@@ -91,9 +91,25 @@ def judge(results: list[dict], recordings_of: Callable[[str], Iterable[str]],
         if direct is not None and np.array_equal(*direct) and not np.array_equal(*window):
             apart.add(name)
 
+    broken: dict[str, str] = {}
+
+    def one_by_one(only: Iterable[str]) -> list[dict]:
+        found = []
+        for test in sorted(only):
+            try:
+                found += analyze({test})
+            except Exception as e:
+                broken[test] = f"{type(e).__name__}: {e}"
+        return found
+
     def by_name(only: set | None, side: str | None = None) -> dict[str, dict]:
         with through_the_window(side):
-            return {r["name"]: r for r in analyze(only) if isinstance(r, dict) and "name" in r}
+            try:
+                found = analyze(only)
+            except Exception:
+                # A recording a group cannot be analyzed with costs that group its verdict, not the run its results.
+                found = one_by_one(only or tests)
+        return {r["name"]: r for r in found if isinstance(r, dict) and "name" in r}
 
     both = by_name(None)
     sided = {test for test, names in tests.items() if apart.intersection(names)}
@@ -105,10 +121,13 @@ def judge(results: list[dict], recordings_of: Callable[[str], Iterable[str]],
             continue
         names = tests[r["name"]]
         missing = [n for n in names if n in gone]
-        if missing or r["name"] not in both:
+        if missing or (r["name"] not in both and r["name"] not in broken):
             # No verdict, and none that could be read as passed.
             r.update(ui_score=None, ui_passed=False,
                      ui_detail=f"no recording through the window of: {', '.join(missing or [r['name']])}")
+            continue
+        if r["name"] in broken:
+            r.update(ui_score=None, ui_passed=False, ui_detail=f"not to be analyzed through the window: {broken[r['name']]}")
             continue
         found = [("", both[r["name"]])]
         found += [(f"{side} side alone: ", one[r["name"]]) for side, one in sides if r["name"] in sided and r["name"] in one]

@@ -983,7 +983,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
 
             # O21-Perf: measure CPU timing via separate WS connection
             if sp.group == "O21-Perf" and rn != "osc_perf_denormal":
-                cpu_file = WAV_DIR / f"{rn}_cpu.json"
+                cpu_file = WAV_DIR / f"{name_prefix}{rn}_cpu.json"
                 # A failed reading leaves no figure of an earlier run behind.
                 cpu_file.unlink(missing_ok=True)
                 try:

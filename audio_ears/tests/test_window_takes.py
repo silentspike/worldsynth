@@ -81,6 +81,51 @@ def test_one_side_spoilt_through_the_window_is_judged_by_that_side(takes, side):
     assert r["ui_detail"].startswith(f"{('left', 'right')[side]} side alone: "), r
 
 
+def judged(takes, analyze, names=("a", "b")):
+    results = [{"name": name, "objective_score": 10, "passed": True} for name in names]
+    for run, name in enumerate([*names, *(f"ui_{name}" for name in names)]):
+        write(takes, name, CLEAN, run=run)
+    window_takes.judge(results, lambda test: [test], lambda name: (CLEAN, CLEAN), analyze)
+    return results
+
+
+def test_eight_is_not_passed_through_the_window_either(takes):
+    # The catalog passes some tests from 8 on: the target of every test is 9.
+    results = judged(takes, lambda only: [{"name": n, "objective_score": s, "passed": True} for n, s in (("a", 8), ("b", 9))])
+    assert [r["ui_passed"] for r in results] == [False, True]
+    assert ui_path_line(ui_path_summary(results)) == "1/2 passed through the UI; failed: a (8)"
+
+
+def test_a_group_that_cannot_be_analyzed_costs_the_run_that_group_only(takes):
+    def analyze(only):
+        if only is None or "a" in only:
+            raise ValueError("a recording of 100 frames")
+        return [{"name": n, "objective_score": 10, "passed": True} for n in only]
+    a, b = judged(takes, analyze)
+    assert a["ui_score"] is None and a["ui_passed"] is False and "a recording of 100 frames" in a["ui_detail"]
+    assert b["ui_score"] == 10 and b["ui_passed"] is True
+    assert not window_takes.active()
+
+
+def test_every_group_of_the_filters_without_its_recordings_is_without_a_verdict(takes):
+    from audio_ears.suites.test_registry import AGGREGATES
+    for path in takes.glob("*"):
+        path.unlink()
+    results = [{"name": name, "objective_score": 10, "passed": True} for name in AGGREGATES]
+    filters_v2._add_ui_same_analysis(results, {}, set(AGGREGATES))
+    assert all(r["ui_score"] is None and r["ui_passed"] is False for r in results)
+
+
+def test_the_load_of_the_engine_is_read_from_the_path_it_was_measured_on(takes):
+    import json
+    for name, load in (("osc_perf_cpu", 0.10), ("ui_osc_perf_cpu", 0.25)):
+        (takes / f"{name}_cpu.json").write_text(json.dumps({"latency_ms_avg": 2.0, "cpu_load_avg": load}))
+        write(takes, name, 0.2 * np.sin(2 * np.pi * 261.63 * T))
+    results = oscillators._analyze_all([], {}, test_filter={"osc_perf_cpu"})
+    oscillators._add_ui_scores(results, {}, {"osc_perf_cpu"})
+    assert "load=10.0%" in results[0]["detail"] and "load=25.0%" in results[0]["ui_detail"], results[0]
+
+
 def test_a_missing_recording_is_no_verdict_and_the_run_is_not_green(takes):
     (takes / "ui_drive_07.f32raw").unlink()
     r = through_the_window()
