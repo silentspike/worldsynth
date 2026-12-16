@@ -3,7 +3,7 @@
 Tests the 4-corner bilinear morph system:
   SCN1-MorphClickFree      No steps during a 2s morph_x sweep (Engine + UR22)
   SCN2-BilinearSpectrum    Each corner sounds with the pitch and the warp of its scene, the
-                           middle (0.6,0.7) at their weighted mean
+                           middle (0.8,0.75) at their weighted mean
   SCN3-DiscreteHysteresis  Engine dominance switches at x≥0.55 after 50 ms dwell,
                            no chatter in the deadband x=0.50±0.02 for 500 ms.
 
