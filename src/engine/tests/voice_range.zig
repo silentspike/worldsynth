@@ -422,13 +422,15 @@ test "voice range: the slide of an MPE channel rests when its device is gone, co
     for (eng.voice_mod.channel_of, 0..) |c, v| if (c == 2) try std.testing.expectEqual(@as(f32, 0.5), eng.voice_mod.voices[v].slide.target);
 
     // Channel 1 manages the zone: its controller 74 is a knob, learned here.
-    eng.midi_learn.map_cc(74, @intFromEnum(param.ParamID.filter_resonance), 0.0, 1.0);
+    const knob = @intFromEnum(param.ParamID.filter_resonance);
+    eng.midi_learn.map_cc(74, knob, 0.0, 1.0);
     eng.handle_midi_event(&[_]u8{ 0xB0, 74, 127 });
     settle(eng);
-    const turned = eng.param_state.get_param(.filter_resonance);
+    const turned = eng.param_state.latest_value(knob);
+    try std.testing.expect(turned > 0.9);
     rests(eng, 0);
     settle(eng);
-    try std.testing.expectEqual(turned, eng.param_state.get_param(.filter_resonance));
+    try std.testing.expectEqual(turned, eng.param_state.latest_value(knob));
 }
 
 test "voice range: two MPE channels on one key are two notes, each ends on its own" {
