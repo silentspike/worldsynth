@@ -23,8 +23,8 @@ export const view = $state({
   msegPoint: 1,
   /** The chosen step of the sequencer. */
   seqStep: 0,
-  /** The slot of the matrix whose amount is open, or none. */
-  route: null as number | null,
+  /** The route of the matrix whose amount is open, or none: its layer (each has its own routes) and its slot. */
+  route: null as { layer: number; slot: number } | null,
   /** The band of the EQ the number fields belong to. */
   eqBand: 0,
   /** The key frame of the drawn wavetable. */

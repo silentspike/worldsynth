@@ -95,7 +95,7 @@ class ViewStays(unittest.TestCase):
         self.assertEqual("P3", self.text("label-mseg-node"), "layer A after INIT")
 
     def test_the_route_of_the_matrix(self):
-        """Open through a look at layer B; closed with the route that INIT takes away, and not opened by the next in its slot."""
+        """Each layer has its own routes: A's waits while B is shown. Closed with the route that INIT takes away, and not opened by the next in its slot."""
         self.init()
         for _ in range(2):  # makes the route, then opens it
             self.client.click(testid="cell-mod-lfo-1-cutoff")
@@ -103,8 +103,12 @@ class ViewStays(unittest.TestCase):
         amount = lambda: self.client.control_state(["input-mod-amount"])["input-mod-amount"]
         self.assertIsNotNone(amount(), "a click on the route opens its amount")
         self.layer("b")
-        self.assertIsNotNone(amount(), "after layer B")
+        self.assertIsNone(amount(), "layer B has no route")
+        self.client.click(testid="cell-mod-vel-level")
+        time.sleep(0.3)
+        self.assertIsNone(amount(), "a route of layer B in the same slot was not opened by anyone")
         self.layer("a")
+        self.assertIsNotNone(amount(), "layer A again: its route is open as it was")
         self.init()
         self.assertIsNone(amount(), "the route is gone")
         self.client.click(testid="cell-mod-vel-level")
