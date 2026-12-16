@@ -2132,22 +2132,23 @@ tests:
     suite: oscillators
     gate: C
     class: quality
-    title: "Multi-OSC Mix Clarity"
-    description: "Mischqualität: Klarheit, Band-Balance, Sub-Integration"
+    title: "Multi-OSC Mix"
+    description: "Jeder Oszillator und der Sub mit dem Pegel, den das Mischgesetz ihm gibt"
     health_profile: normal
     weight: 1.0
-    metrics: [band_spread_db, band_balance_ok, rms_db]
+    # Scored by analyzers/mix_parts.py: each part by the size and phase of its
+    # partials, and three bands, against the mix as computed. The spread of
+    # the bands that stood here let an oscillator go missing unnoticed.
+    metrics: [parts_ok, parts_off_db]
     pass_if:
-      all: [{metric: rms_db, op: gt, value: -60}]
+      all: [{metric: parts_off_db, op: lte, value: 1.0}]
     score_if:
       strong_pass:
-        all: [{metric: band_balance_ok, op: eq, value: 1}, {metric: band_spread_db, op: lt, value: 8}]
+        all: [{metric: parts_off_db, op: lte, value: 0.5}]
       pass:
-        all: [{metric: band_spread_db, op: lt, value: 12}]
-      soft_fail:
-        all: [{metric: band_spread_db, op: lt, value: 18}]
+        all: [{metric: parts_off_db, op: lte, value: 1.0}]
       hard_fail:
-        all: [{metric: rms_db, op: lte, value: -60}]
+        all: [{metric: parts_off_db, op: gt, value: 1.0}]
 
   # ── O13-Warp (15 recordings) ──────────────────────────────
   # Dual-Warp adds 3 functional combos, one return-to-clean probe, one Eco alias budget probe.
@@ -2439,7 +2440,9 @@ tests:
     description: "4/8-stimmig, Unison+Chord, Voice-Steal, Legato"
     health_profile: normal
     weight: 1.0
-    metrics: [band_spread_db, click_count, rms_db]
+    # The held chords are scored by analyzers/chord_notes.py as well: every
+    # note within 1 dB of the others, and no other note.
+    metrics: [notes_off_db, band_spread_db, click_count, rms_db]
     pass_if:
       all: [{metric: rms_db, op: gt, value: -60}, {metric: click_count, op: lte, value: 3}]
     score_if:
