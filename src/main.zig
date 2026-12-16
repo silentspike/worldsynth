@@ -23,6 +23,7 @@ pub const engine = struct {
     pub const mod_recorder = @import("engine/mod_recorder.zig");
     pub const osc_scope = @import("engine/osc_scope.zig");
     pub const grain_scope = @import("engine/grain_scope.zig");
+    pub const live_recorder = @import("engine/live_recorder.zig");
     pub const preset_migration = @import("engine/preset_migration.zig");
     pub const scenes = @import("engine/scenes.zig");
     pub const morph_space = @import("engine/morph_space.zig");

@@ -67,6 +67,7 @@ const fm_mod = @import("../dsp/engines/fm_engine.zig");
 pub const sample_paths_mod = @import("sample_paths.zig");
 const sample_slots = @import("sample_slots.zig");
 const block_engines = @import("block_engines.zig");
+const live_recorder = @import("live_recorder.zig");
 const unison_sync = @import("unison_sync.zig");
 const SpectralRuntimeState = block_engines.SpectralRuntimeState;
 const granular_mod = @import("../dsp/engines/granular.zig");
@@ -780,18 +781,8 @@ inline fn any_pwm_warp_slots(slots: [voice.WARP_SLOT_COUNT]voice.WarpSlotState) 
 /// stands where the material these engines start with stands. (It was taken
 /// behind the volume: a turn of the volume changed what they played, and
 /// with a voice at its level of today it came back 9 dB lower.)
-fn capture_live_source(part: *Part, left: []const f32, right: []const f32) void {
-    for (left, right) |l, r| {
-        const mono = 0.5 * (l + r);
-        if (@abs(mono) > 1e-5) {
-            part.live_source[@as(usize, @intCast(part.live_write_pos))] = mono;
-            part.live_write_pos += 1;
-            if (part.live_write_pos >= granular_mod.SOURCE_SIZE) {
-                part.live_write_pos = 0;
-                part.live_wrapped = true;
-            }
-        }
-    }
+fn capture_live_source(part: *Part, sample_rate: f32, left: []const f32, right: []const f32) void {
+    if (part.live_recorder.take(&part.live_source, &part.live_write_pos, sample_rate, left, right)) part.live_wrapped = true;
 }
 
 /// The gear of a voice: state that only some patches use (the comb and the
@@ -1195,6 +1186,7 @@ pub const Part = struct {
     /// the audio thread (Engine.set_sample_file) and handed over here.
     samples: sample_slots.Slots = .{ .{}, .{}, .{} },
     live_write_pos: u32 = 0,
+    live_recorder: live_recorder.LiveRecorder = .{},
     /// The output has been all the way round `live_source` since the last reset.
     live_wrapped: bool = false,
     /// The level and the place of the layer (layer_level, master_pan).
@@ -2591,6 +2583,7 @@ pub const Engine = struct {
             // only where the output had written, the rest stayed zero.
             for (&self.parts) |*part| {
                 part.live_write_pos = 0;
+                part.live_recorder.count = 0;
                 part.live_wrapped = false;
             }
             self.seed_granular();
@@ -2604,6 +2597,7 @@ pub const Engine = struct {
             const written: usize = if (part.live_wrapped) granular_mod.SOURCE_SIZE else part.live_write_pos;
             @memcpy(part.live_source[0..written], self.granular_seed[0..written]);
             part.live_write_pos = 0;
+            part.live_recorder.count = 0;
             part.live_wrapped = false;
         }
     }
@@ -7123,7 +7117,7 @@ pub const Engine = struct {
             part.driven_offset.run(snaps[p], left, right, part.voice_on_bus, self.sample_rate);
             self.run_part_chain(part, snaps[p], left, right);
             follow_part(part, left, right);
-            if (part.part_block.live_source_capture_enabled) capture_live_source(part, left, right);
+            if (part.part_block.live_source_capture_enabled) capture_live_source(part, self.sample_rate, left, right);
             self.place_part(part, snaps[p], left, right);
             if (p != 0) part.rings = @max(block_peak(left), block_peak(right)) > FX_NOTHING;
             if (outputs[p] != 0) {
