@@ -738,7 +738,9 @@
     letter-spacing: 0.05em;
   }
 
+  /* As wide as its column, not as the longest word in it (a path, a name): the fields take their width from it. */
   .radar-info {
+    width: 100%;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -750,9 +752,10 @@
     font-size: 0.8125rem;
     font-weight: 600;
     color: var(--color-master);
+    text-align: center;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
-
-
 
   .radar-hint {
     font-family: 'Outfit', sans-serif;
@@ -880,9 +883,8 @@
     font-size: 0.625rem;
     color: var(--text-dim);
     max-width: 90%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    text-align: center;
+    overflow-wrap: anywhere;
   }
 
   /* Banks, categories, tags chosen (#202) */
