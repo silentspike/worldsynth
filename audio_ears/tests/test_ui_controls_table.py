@@ -135,16 +135,39 @@ def test_every_parameter_has_a_control_or_a_reason_for_none():
     assert sorted(window & without) == [] and sorted(without - engine) == []
 
 
-def test_the_engines_said_to_hide_the_warps_are_those_the_window_hides_them_for():
+def test_the_engines_said_to_hide_a_control_are_those_the_window_hides_it_for():
     # One too many, and a control that is missing there would go unseen: the suites would set it under another engine.
     page = (ROOT / "ui/src/lib/components/OscSection.svelte").read_text()
     names = re.findall(r"'([^']+)'", re.search(r"const ENGINES = \[(.*?)\]", page, re.S)[1])
     values = [int(value) for value in re.search(r"const ENGINE_PARAM_MAP = \[(.*?)\]", page)[1].split(",")]
-    own = re.findall(r"'([^']+)'", re.search(r"const OWN_SOUND = new Set<string>\(\[(.*?)\]\)", page)[1])
-    rule = re.search(r"function takesWarps\(i: number\): boolean \{\s*return (.*?);", page)[1]
-    assert rule == "!OWN_SOUND.has(oscEngines[i]) && oscEngines[i] !== 'Phase Distortion'"
-    hidden = sorted(value for name, value in zip(names, values, strict=True) if name in own or name == "Phase Distortion")
-    assert [sorted(entry["engines"]) for entry in load_fixture("worldsynth")["ui_hidden_by_engine"].values()] == [hidden] * 3
+    number = dict(zip(names, values, strict=True))
+    own = {number[name] for name in re.findall(r"'([^']+)'", re.search(r"const OWN_SOUND = new Set<string>\(\[(.*?)\]\)", page)[1])}
+    noise = re.findall(r"'([^']+)'", re.search(r"const WAVEFORMS = \[(.*?)\]", page)[1]).index("Noise")
+
+    def rule(name):
+        return re.search(rf"function {name}\(i: number\): boolean \{{\s*return (.*?);", page)[1]
+
+    assert rule("takesWarps") == "!OWN_SOUND.has(oscEngines[i]) && oscEngines[i] !== 'Phase Distortion'"
+    assert rule("takesUnison") == "!OWN_SOUND.has(oscEngines[i]) && !(oscEngines[i] === 'Subtraktiv' && oscWaveforms[i] === 'Noise')"
+    # What stands around a control in the page: the nearest of these conditions before it.
+    around = re.compile(r"\{#if (takesWarps\(i\)|takesUnison\(i\)|oscEngines\[i\] !== 'FM')\}")
+    assert around.findall(page[:page.index("-uni-curve")])[-1] == "takesUnison(i)"
+    assert around.findall(page[:page.index('displayLabel="Voices"')])[-1] == "takesUnison(i)"
+    # The warps' own part ends before the cross modulation.
+    assert page.count("{#if oscEngines[i] !== 'FM'}") == 2 and "{#if oscEngines[i] !== 'FM'}" in page[:page.index("-xmod-mode")]
+    hidden = {"-warp-": own | {number["Phase Distortion"]}, "-uni": own | {noise}, "-xmod-": {number["FM"]}}
+
+    fixture = load_fixture("worldsynth")
+    window = {param: entry["testid"] for param, entry in fixture["ui_window"].items()}
+    window |= {param: entry["testid"] for param, entry in fixture["ui_selects"].items()}
+    for osc, engine in enumerate((10, 15, 20), start=1):
+        due = {}
+        for part, engines in hidden.items():
+            params = {param for param, testid in window.items() if f"-osc-{osc}{part}" in testid}
+            if params:
+                due[frozenset(params)] = engines
+        said = {frozenset(entry["hides"]): set(entry["engines"]) for entry in fixture["ui_hidden_by_engine"][engine]}
+        assert said == due, f"oscillator {osc}"
 
 
 def test_what_the_fixture_names_by_hand_is_what_the_window_has():
