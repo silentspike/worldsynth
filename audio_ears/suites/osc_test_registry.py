@@ -440,7 +440,9 @@ _reg("osc_voicesteal", "O22-ChordPoly",
 # ── O11-CrossMod (6) ────────────────────────────────────────
 # Two sines. Oscillator 1 modulates and is not heard itself (level 0: the
 # modulation takes it before its level); oscillator 2 or 3 is heard, an octave
-# and a semitone up (2.119 to 1), so that every line stands alone.
+# and a semitone up (2.119 to 1), so that every line stands alone. At C6 the
+# lowest of them is at 124 Hz: at C4 one only 7 dB under the strongest was at
+# 31 Hz, where the coupling of an audio interface already takes from it.
 # (name, oscillator heard, osc*_xmod_mode, amount, what it is)
 _xmod_configs = [
     ("off", 2, 0, 0.0, "aus: nur der Ton von OSC2, nichts von OSC1"),
@@ -452,7 +454,7 @@ _xmod_configs = [
 ]
 for suffix, heard, xmod_mode, amount, desc in _xmod_configs:
     _reg(f"osc_xmod_{suffix}", "O11-CrossMod",
-         dict(osc=WAVE_SINE), note=NOTE_C4, dur=2.0,
+         dict(osc=WAVE_SINE), note=NOTE_C6, dur=2.0,
          extra={"osc_level": 0.0, f"osc{heard}_waveform": WAVE_SINE, f"osc{heard}_level": 1.0,
                 f"osc{heard}_octave": 1, f"osc{heard}_detune": 100.0,
                 f"osc{heard}_xmod_mode": xmod_mode, f"osc{heard}_xmod_amount": amount},
