@@ -3249,6 +3249,13 @@ pub const Engine = struct {
             @intFromEnum(param.ParamID.osc2_phase_mode),
             @intFromEnum(param.ParamID.osc3_phase_mode),
             @intFromEnum(param.ParamID.sub_octave),
+            // Where oscillators 2 and 3 start beside oscillator 1.
+            @intFromEnum(param.ParamID.osc1_octave),
+            @intFromEnum(param.ParamID.osc2_octave),
+            @intFromEnum(param.ParamID.osc3_octave),
+            @intFromEnum(param.ParamID.osc1_detune),
+            @intFromEnum(param.ParamID.osc2_detune),
+            @intFromEnum(param.ParamID.osc3_detune),
             @intFromEnum(param.ParamID.osc1_uni_phase),
             @intFromEnum(param.ParamID.osc2_uni_phase),
             @intFromEnum(param.ParamID.osc3_uni_phase),
@@ -3499,6 +3506,13 @@ pub const Engine = struct {
         }
     }
 
+    /// How far an oscillator's octave and detune move it from the key, in octaves.
+    fn pitch_of(snap: *const param.ParamSnapshot, octave: param.ParamID, detune: param.ParamID) f32 {
+        const octaves: f32 = @floatCast(snap.values[@intFromEnum(octave)]);
+        const cents: f32 = @floatCast(snap.values[@intFromEnum(detune)]);
+        return octaves + cents / 1200.0;
+    }
+
     /// What a voice reads from the engine as it starts.
     fn configure_note_start(self: *Engine, part: *const Part, snap: *const param.ParamSnapshot) void {
         self.voice_manager.phase_modes[part.index][0] = @intFromFloat(@max(0.0, @min(2.0, @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.osc1_phase_mode)])))));
@@ -3507,6 +3521,12 @@ pub const Engine = struct {
         // The sub's octave, for where its phase starts.
         const sub_octave: u8 = @intFromFloat(std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.sub_octave)])), 0.0, 2.0));
         self.voice_manager.sub_divs[part.index] = @as(f32, @floatFromInt(@as(u32, 2) << @intCast(sub_octave)));
+        // The pitches of oscillators 2 and 3 over that of 1, for the same.
+        const first = pitch_of(snap, .osc1_octave, .osc1_detune);
+        self.voice_manager.pitch_ratios[part.index] = .{
+            std.math.exp2(pitch_of(snap, .osc2_octave, .osc2_detune) - first),
+            std.math.exp2(pitch_of(snap, .osc3_octave, .osc3_detune) - first),
+        };
         // Where the side voices of a unison start, by the same mode (#470).
         const phases = [_]param.ParamID{ .osc1_uni_phase, .osc2_uni_phase, .osc3_uni_phase };
         const counts = [_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count };
