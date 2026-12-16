@@ -196,6 +196,8 @@ pub const SynthPlugin = struct {
     gui: ?*anyopaque = null,
     /// What the plugin's window and the audio thread hand each other (#524).
     window_io: window_io.WindowIo = .{},
+    /// What the host loaded past the window, for the window to hear of.
+    host_load: @import("host_load.zig").Told = .{},
     /// The host's params extension, for request_flush (#524 AC-3).
     host_params: ?*const plugin_window.clap_host_params_t = null,
     /// The host's state extension, for mark_dirty (#535).

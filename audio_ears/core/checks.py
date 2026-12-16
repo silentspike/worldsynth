@@ -19,7 +19,7 @@ from typing import Callable
 
 import numpy as np
 
-from .reading import NotApplicable, Reading, judge, not_applicable, not_built
+from .reading import NotApplicable, NotMeasured, Reading, judge, not_applicable, not_built
 
 INTERNAL = "internal"
 UR22 = "ur22"
@@ -167,7 +167,7 @@ class Check:
     name: str
     gate: str
     play: Callable[[Rig], None] | None = None
-    judge: Callable[[Takes], list[Reading]] | None = None
+    judge: Callable[[Takes], list[Reading | NotMeasured]] | None = None
     takes: tuple[str, ...] = ()
     # (why, issue): the engine does not do this yet.
     not_built: tuple[str, int | None] | None = None

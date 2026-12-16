@@ -139,6 +139,7 @@ pub const PluginWindow = struct {
         self.app.token = &self.token;
         self.app.sample_rate = @intFromFloat(@max(0.0, synth.sample_rate));
         self.app.plugin = .{ .ctx = self, .midi = hookMidi, .gesture = hookGesture, .changed = hookChanged, .state_changed = hookStateChanged };
+        self.app.host_load = &synth.host_load;
         if (self.presets == null) self.presets = clap_presets.openLibrary(synth);
         self.app.presets = self.presets;
         // The load: the block's frames and the longest block, as the
@@ -176,6 +177,7 @@ pub const PluginWindow = struct {
         while (self.meter_running.load(.acquire)) {
             self.synth.window_io.feed.publish();
             self.showHostValues();
+            self.showHostLoad();
             std.Thread.sleep(meter_feed.INTERVAL_MS * std.time.ns_per_ms);
         }
     }
@@ -190,6 +192,19 @@ pub const PluginWindow = struct {
             const named = param.numbered(hv.number) orelse continue;
             self.app.echoes.note(named.layer, @intFromEnum(named.id), hv.value, null);
         }
+    }
+
+    /// The sound the host loaded, to every client of the window. The
+    /// window's own steps were steps of the sound before.
+    fn showHostLoad(self: *PluginWindow) void {
+        self.app_lock.lock();
+        defer self.app_lock.unlock();
+        const told = &self.synth.host_load;
+        // Without a server (between two activations) it waits for the next.
+        if (self.server == null or !told.fresh.swap(false, .acq_rel)) return;
+        self.app.history.clear();
+        var buf: [ws_server.WsApp.CURRENT_ROOM]u8 = undefined;
+        self.app.tellLoaded(told.copy(&buf));
     }
 
     // ── The window ────────────────────────────────────────────────

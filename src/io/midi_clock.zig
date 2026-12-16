@@ -1890,6 +1890,67 @@ test "midi clock: a new tempo without jitter, small or large: known at the third
     };
 }
 
+test "midi clock: what is followed and not caught: a small new tempo under jitter, and a tempo that glides, with the song a few ms behind" {
+    // What a loop of the second order lags by, omega = 2 pi BANDWIDTH a tick:
+    // after a step D of the period at most 0.456 D / omega ticks' worth, and
+    // behind a period that changes by a each tick a / omega squared (a where
+    // the glide begins, the steepest). On top the jitter, and a block: the
+    // song is set once in each.
+    const omega = 2.0 * std.math.pi * BANDWIDTH;
+    const step = period_of(120.0) - period_of(124.0);
+    const steepest = period_of(120.0) * (20.0 / 192.0) / 120.0;
+    const Case = struct { name: []const u8, to: f64, glide: usize, jitter: f64, lag: f64, most: f64 };
+    var over = false;
+    for ([_]Case{
+        .{ .name = "120 to 124 bpm at once, 0.3 ms of jitter", .to = 124.0, .glide = 0, .jitter = 0.3e6, .lag = 0.456 * step / omega, .most = 7e6 },
+        .{ .name = "120 to 140 bpm within eight beats", .to = 140.0, .glide = 192, .jitter = 0.0, .lag = steepest / (omega * omega), .most = 6e6 },
+    }) |case| for ([_]u32{ 128, 64, 16 }) |frames| {
+        var worst: f64 = 0.0;
+        var least: f64 = std.math.inf(f64);
+        for (0..8) |seed| {
+            // Where the ticks belong; they come up to `jitter` beside it.
+            var due: [480]f64 = undefined;
+            var t: f64 = 1e9;
+            for (&due, 0..) |*d, k| {
+                d.* = t;
+                const on: f64 = if (k < 96) 0.0 else if (case.glide == 0) 1.0 else @min(1.0, @as(f64, @floatFromInt(k - 96)) / @as(f64, @floatFromInt(case.glide)));
+                t += period_of(120.0 + (case.to - 120.0) * on);
+            }
+            var prng = std.Random.DefaultPrng.init(seed);
+            var rig = TestRig{};
+            rig.setup();
+            var eng = Told{};
+            rig.device.offer(0xFA, 999_000_000);
+            const block = @as(f64, @floatFromInt(frames)) * 1e9 / 48000.0;
+            var tick: usize = 0;
+            var here: f64 = 0.0;
+            var at = due[0];
+            var now: usize = 0; // the tick the song is at
+            var to: f64 = 1e9;
+            while (to < due[460]) : (to += block) {
+                while (tick < due.len and at <= to) {
+                    rig.device.offer(0xF8, @intFromFloat(at));
+                    tick += 1;
+                    if (tick < due.len) at = due[tick] + (prng.random().float(f64) * 2.0 - 1.0) * case.jitter;
+                }
+                rig.follower.lead(&eng, @intFromFloat(to), frames);
+                const from = to - block;
+                while (due[now + 1] <= from) now += 1;
+                if (now < 96) continue;
+                const period = due[now + 1] - due[now];
+                const truth = (@as(f64, @floatFromInt(now)) + (from - due[now]) / period) / 24.0;
+                here = @max(here, @abs(eng.beat.? - truth) * 24.0 * period);
+            }
+            worst = @max(worst, here);
+            least = @min(least, here);
+            try testing.expectApproxEqRel(case.to, eng.bpm, 0.005);
+        }
+        std.debug.print("\n  {s}, blocks of {d}: at most {d:.2} ms beside the clock ({d:.2} in the best of eight runs)\n", .{ case.name, frames, worst / 1e6, least / 1e6 });
+        if (worst > @min(case.most, case.lag + case.jitter + @as(f64, @floatFromInt(frames)) * 1e9 / 48000.0)) over = true;
+    };
+    try testing.expect(!over);
+}
+
 test "midi clock: how long the song takes to catch up: to half a tick in the time of the way itself, to a block within half a beat; from a quarter of a beat on it is set at once" {
     for ([_]f64{ 20.0, 60.0, 120.0, 174.0, 300.0 }) |bpm| for ([_]f64{ 32.0, 128.0, 1024.0 }) |frames| for ([_]f64{ 0.021, 1.0 / 24.0, 0.125, 0.2499 }) |off| for ([_]f64{ -1.0, 1.0 }) |side| {
         const step = frames * bpm / (60.0 * 48000.0);

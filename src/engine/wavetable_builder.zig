@@ -115,7 +115,8 @@ pub const UserWavetable = struct {
     request_seq: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
 
     worker_thread: ?std.Thread = null,
-    worker_stop: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Set: the worker ends, out of its sleep too.
+    worker_stop: std.Thread.ResetEvent = .{},
 
     /// The audio thread hands over the key frames it wants a table of. No
     /// lock and no system call: a copy between two steps of a count.
@@ -211,20 +212,21 @@ pub const UserWavetable = struct {
         const spare: *const wavetable.WavetableEngine = self.tables[1 - self.latest] orelse return true;
         if (self.reading.load(.acquire) != spare and self.reading_before.load(.acquire) != spare) return true;
         const before = self.blocks.load(.acquire);
-        std.Thread.sleep(60 * std.time.ns_per_ms);
+        // The worker's end is not waited out: then no table is built any more.
+        if (self.worker_stop.timedWait(60 * std.time.ns_per_ms)) return false else |_| {}
         return self.blocks.load(.acquire) == before;
     }
 
     pub fn start_worker(self: *Self) !void {
         if (self.worker_thread != null) return error.AlreadyRunning;
-        self.worker_stop.store(false, .release);
+        self.worker_stop.reset();
         self.worker_thread = try std.Thread.spawn(.{ .stack_size = rt.WORKER_STACK_SIZE }, worker_loop, .{self});
     }
 
     /// Stop the worker and give the tables back. The audio thread must not run any more.
     pub fn stop_worker(self: *Self) void {
         if (self.worker_thread) |thread| {
-            self.worker_stop.store(true, .release);
+            self.worker_stop.set();
             thread.join();
             self.worker_thread = null;
         }
@@ -237,8 +239,8 @@ pub const UserWavetable = struct {
     }
 
     fn worker_loop(self: *Self) void {
-        while (!self.worker_stop.load(.acquire)) {
-            std.Thread.sleep(10 * std.time.ns_per_ms);
+        while (true) {
+            if (self.worker_stop.timedWait(10 * std.time.ns_per_ms)) return else |_| {}
             const request, const count = self.asked() orelse continue;
             if (!self.built or !request.equals(&self.built_from)) {
                 if (!self.spare_is_free()) continue;
@@ -341,6 +343,25 @@ test "user wavetable: the key frames are what the parameters say, and the way be
     state.set_param(.wt_user_keys, 1.0);
     try std.testing.expect(user.build_if_changed(state.read_snapshot()));
     try std.testing.expectEqual(@as(u32, 1), user.published.load(.acquire).?.frame_count);
+}
+
+test "user wavetable: eight sleeping workers end one after the other in less than one of their sleeps" {
+    // As the engine has them: two for each of four layers, 10 ms a sleep.
+    // The quickest of five tries, as in the test of the scenes.
+    var users: [8]UserWavetable = undefined;
+    var quickest: u64 = std.math.maxInt(u64);
+    for (0..5) |_| {
+        for (&users) |*user| {
+            user.* = .{};
+            try user.start_worker();
+        }
+        std.Thread.sleep(2 * std.time.ns_per_ms);
+        var timer = try std.time.Timer.start();
+        for (&users) |*user| user.stop_worker();
+        quickest = @min(quickest, timer.read());
+    }
+    std.debug.print("[wavetable builder] eight sleeping workers ended in {d:.3} ms\n", .{@as(f64, @floatFromInt(quickest)) / 1e6});
+    try std.testing.expect(quickest < 10 * std.time.ns_per_ms);
 }
 
 test "user wavetable: the worker builds what the parameters say and stops when told" {

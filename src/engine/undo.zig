@@ -210,6 +210,16 @@ pub const History = struct {
     }
 
     pub fn deinit(self: *History) void {
+        self.clear();
+        self.undos.deinit(self.allocator);
+        self.redos.deinit(self.allocator);
+    }
+
+    /// Nothing is left to undo or to redo: the sound is another one, and no
+    /// step leads there (the plugin's host loaded it and has an undo of its
+    /// own for that). A step holds what differed, not the whole sound: put
+    /// back into another sound it makes one that never was.
+    pub fn clear(self: *History) void {
         self.mutex.lock();
         defer self.mutex.unlock();
         for (&self.open) |*o| if (o.*) |*open| {
@@ -218,8 +228,9 @@ pub const History = struct {
         };
         clear_list(self.allocator, &self.undos);
         clear_list(self.allocator, &self.redos);
-        self.undos.deinit(self.allocator);
-        self.redos.deinit(self.allocator);
+        // Nor does a step come back that is being put back right now.
+        self.commits +%= 1;
+        self.bump();
     }
 
     fn clear_list(alloc: std.mem.Allocator, list: *std.ArrayListUnmanaged(Step)) void {
@@ -653,6 +664,45 @@ test "undo: while a step is put back the history is free, and a change made mean
         try testing.expectEqual(@as(usize, if (changes) 0 else 1), h.status().redo);
         try testing.expectEqual(@as(usize, if (changes) 1 else 0), h.status().undo);
     }
+}
+
+test "undo: a cleared history has nothing to undo or redo, not from a gesture still held nor from a step being put back" {
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    var board = Board{};
+    board.set(&h, &ui_a, 0, 31, 1.0, 0);
+    h.tick(1000);
+    board.set(&h, &ui_a, 0, 32, 1.0, 2000);
+    h.tick(4000);
+    try testing.expect(h.undo(board.target()));
+    h.gesture(&ui_a, true, 5000);
+    board.set(&h, &ui_a, 1, 33, 1.0, 5001);
+    const version = h.version.load(.acquire);
+    h.clear();
+    try testing.expect(h.version.load(.acquire) != version);
+    h.gesture(&ui_a, false, 5002);
+    try testing.expectEqual(@as(usize, 0), h.status().undo + h.status().redo);
+    try testing.expect(!h.undo(board.target()) and !h.redo(board.target()));
+
+    // Cleared while a step is put back: it is not there to be done again.
+    board.set(&h, &ui_a, 0, 31, 5.0, 6000);
+    h.tick(8000);
+    const Loading = struct {
+        h: *History,
+        fn set_param(ctx: *anyopaque, _: u8, _: u16, _: f64) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.h.clear();
+        }
+        fn set_object(_: *anyopaque, _: ObjectKind, _: u8, _: u8, _: []const u8) void {}
+    };
+    var loading = Loading{ .h = &h };
+    try testing.expect(h.undo(.{ .ctx = &loading, .set_param = Loading.set_param, .set_object = Loading.set_object }));
+    try testing.expectEqual(@as(usize, 0), h.status().redo);
+
+    // And it goes on from there.
+    board.set(&h, &ui_a, 0, 31, 7.0, 9000);
+    h.tick(11000);
+    try testing.expectEqual(@as(usize, 1), h.status().undo);
 }
 
 test "undo: the history keeps MAX_STEPS steps, the oldest go" {

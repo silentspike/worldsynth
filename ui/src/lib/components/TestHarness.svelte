@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { bridge } from '$lib/bridge';
+  import { bridge, withEngineToken } from '$lib/bridge';
   import { paramStore, inLayer, meteringStore } from '$lib/stores/params.svelte';
 
   // ── Types ──────────────────────────────────────────────────────
@@ -114,7 +114,8 @@
     sendResult({ action, ok: false, error, seq });
   }
 
-  // The window's control server: its port comes as ?ctl= (#623, one per
+  // The window's control server takes only who brings the window's token.
+  // Its port comes as ?ctl= (#623, one per
   // instance); 9099 when the page was not told.
   function localControlPort(): number {
     const port = Number(new URLSearchParams(window.location.search).get('ctl'));
@@ -123,7 +124,7 @@
 
   async function sendLocalControlCommand(command: Record<string, unknown>): Promise<Record<string, unknown>> {
     return await new Promise((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${localControlPort()}`);
+      const ws = new WebSocket(withEngineToken(`ws://127.0.0.1:${localControlPort()}/`, window.location.search));
       let settled = false;
       const timer = setTimeout(() => {
         if (settled) return;

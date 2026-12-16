@@ -62,6 +62,7 @@ pub fn measure(allocator: std.mem.Allocator, doc: *const format.Document, layer:
         l.scenes = .{null} ** format.SCENES;
     }
     solo.tail = &.{};
+    solo.engine_tail = &.{};
     const v = &solo.layers[layer].values;
     v[@intFromEnum(param.ParamID.osc1_engine)] = @floatFromInt(param.OSC_ENGINE_GENETIC);
     v[@intFromEnum(param.ParamID.filter_bypass)] = 1.0;

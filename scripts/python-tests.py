@@ -38,6 +38,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BY_HAND = {
     "test_ui_engine_state.py": "needs the running UI and the engine",
     "test_ui_keyboard_expression.py": "needs the running UI and the engine",
+    "test_ui_voice_controls.py": "needs the running UI and the engine",
     "test_ui_vocoder.py": "needs the running UI and the engine",
     "test_ui_mod_shapes.py": "needs the running UI and the engine",
     "test_ui_physical_color.py": "needs the running UI and the engine",
@@ -55,6 +56,7 @@ BY_HAND = {
     "test_ui_full_state.py": "needs the running UI and the engine",
     "test_ui_a22.py": "needs the running UI and the engine",
     "test_ui_labels.py": "needs the running UI and the engine",
+    "test_ui_genome.py": "needs the running UI and the engine",
 }
 
 # Tests that need a package an environment may lack (the CI has them all:

@@ -57,7 +57,7 @@ from ..analyzers.objective.in_tune import FLOOR_DB, beside_keys, has_key, middle
 from ..analyzers.objective.loudness import OFFSET_DB, k_filter
 from ..analyzers.objective.peaks import true_peak_dbtp
 from ..core.checks import INTERNAL as INTERNAL_PATH, Check, Rig, Takes, recording_map, run_checks
-from ..core.reading import NotApplicable, Reading, at_least, at_most, near
+from ..core.reading import NotApplicable, NotMeasured, Reading, at_least, at_most, near
 from ..core.ringing import layers_of_engine, layers_of_file, one_voice, ring_s
 from ..core.transport import TransportAdapter
 from ..core.ws import engine_param_values
@@ -450,7 +450,7 @@ def checks_of(ref: str, ring: float | None = None, mono: bool = False) -> list[C
         _, vel, on, off, _ = CHORD
         rig.record(f"pre_{slug}_keychord", off + 0.2, during=lambda started: _notes(rig, list(KEY_CHORD), vel, on, off, started))
 
-    def judge_keys(takes: Takes) -> list[Reading]:
+    def judge_keys(takes: Takes) -> list[Reading | NotMeasured]:
         def held(take: str, until: float) -> tuple[np.ndarray, int]:
             left, right, sr = takes.stereo(f"pre_{slug}_{take}")
             return ((left + right) * 0.5)[_span(sr, NOTE[2], until)], sr
@@ -484,15 +484,15 @@ def checks_of(ref: str, ring: float | None = None, mono: bool = False) -> list[C
         chord, sr = held("keychord", CHORD[3])
         keys_hz, alone = [key_hz(k) for k in KEY_CHORD], [held(f"key{k}", NOTE[3])[0] for k in KEY_CHORD]
         stands = on_keys(chord, sr, keys_hz, home, home_hz, alone)
-        left_out = [KEY_NAMES[key] for key, got in zip(KEY_CHORD, stands, strict=True) if not got["asked"]]
-        nothing = len(left_out) == len(KEY_CHORD)  # silent, or every key beside its pitch by itself: no pass
-        said = f"; not judged, no partial of its own: {', '.join(left_out)}" if left_out else ""
+        nothing = not any(got["asked"] for got in stands)  # silent, or every key beside its pitch by itself: no pass
         for key, got in zip(KEY_CHORD, stands, strict=True):
             if got["asked"] or nothing:
                 cents = float("nan") if nothing else got["cents"]
-                readings.append(near(f"{KEY_NAMES[key]} in the chord against C4 (by {got['asked']} partials{said})", cents, 0.0,
+                readings.append(near(f"{KEY_NAMES[key]} in the chord against C4 (by {got['asked']} partials)", cents, 0.0,
                                      nine=TUNE_NINE, ten=TUNE_TEN, unit="cents", where=WHERE_ENGINE,
                                      hint="the key is missing in the chord, or beside its pitch"))
+            else:
+                readings.append(NotMeasured(f"{KEY_NAMES[key]} in the chord", "each of its partials lies beside one of another key"))
         readings.append(at_most("in the chord and in none of its keys alone",
                                 100 * beside_keys(chord, sr, alone), nine=CHORD_BESIDE_NINE, ten=CHORD_BESIDE_TEN,
                                 unit="%", where=WHERE_ENGINE, hint="a key that was not played, or one an octave down"))

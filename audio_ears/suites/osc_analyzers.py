@@ -1161,6 +1161,45 @@ class OscMultiOscAnalyzer(BaseAnalyzer):
         return 9 if metrics.get("band_balance_ok") else 8 if metrics.get("band_spread_db", 99) < 18 else 5
 
 
+class OscMixAnalyzer(BaseAnalyzer):
+    """Every oscillator of a mix on its own, against the level and the series the mixer's law gives it.
+
+    The spread of three bands that stood here gave 9 points to most mixes with an oscillator missing."""
+
+    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        from ..analyzers.mix_parts import read
+        metrics = read(signal, sr, ctx["mix_hz"], ctx["mix"], ctx["mix_gain"], ctx.get("loop_saw"))
+        return {**metrics, "detail": metrics["parts_detail"]}
+
+    def score(self, metrics: dict) -> int:
+        from ..analyzers.mix_parts import TOP_DB
+        if not metrics["parts_ok"]:
+            return 3
+        return 10 if metrics["parts_off_db"] <= TOP_DB else 9
+
+
+class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
+    """Chords by their notes, each at the level it has to have, and by their balance.
+
+    The balance alone gave 8 or 9 points to a chord with any one of its notes missing."""
+
+    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        metrics = super().analyze(signal, sr, **ctx)
+        if "chord" in ctx:
+            from ..analyzers.chord_notes import read
+            metrics.update(read(signal, sr, ctx["chord"], ctx["held_s"], ctx["voice_cents"], ctx.get("engine_signal"),
+                                ctx.get("note_level")))
+            metrics["detail"] = f"{metrics['notes_detail']}; {metrics['detail']}"
+        return metrics
+
+    def score(self, metrics: dict) -> int:
+        if not metrics.get("notes_ok", True):
+            return 3
+        from ..analyzers.chord_notes import LEVEL_TOP_DB
+        score = super().score(metrics)
+        return 10 if score == 9 and metrics.get("notes_off_db", 99.0) <= LEVEL_TOP_DB else score
+
+
 class OscDriftAnalyzer(BaseAnalyzer):
     """Analyze analog drift quality: controlled range and rate."""
 
@@ -1287,7 +1326,16 @@ class OscNoiseColorAnalyzer(BaseAnalyzer):
         """Where the noise falls 3 dB under the same noise without keytrack,
         against its own level in the low band (twelfth-octave bands from 100
         Hz), and its whole level against that noise's, in dB. The crossing
-        is found as colored_noise's keytrack test finds it (#605)."""
+        is found as colored_noise's keytrack test finds it (#605).
+
+        The engine gives the filtered noise the power of the white one. A
+        sixth of the white noise lies over 20 kHz, where a converter at 48
+        kHz ends and the filtered noise has nothing: over the loop the white
+        noise lost 0.6 dB and the filtered one seemed that much too loud. So
+        both are read to 20 kHz, and what the white noise has over it, flat
+        to half the rate, is added from there (`sr` is the engine's rate as
+        well as the recording's: the suite runs at 48 kHz). What the filtered one has over
+        it is 0.00002 dB in the engine's capture (C4) and is left out."""
         from scipy.signal import welch
         from .colored_noise import _crossing_hz
         freqs, p = welch(x, fs=sr, nperseg=4096, window="hann")
@@ -1302,7 +1350,11 @@ class OscNoiseColorAnalyzer(BaseAnalyzer):
         centres, ratio = np.array(centres), np.array(ratio)
         plateau = float(np.mean(ratio[centres < 400.0]))
         found = _crossing_hz(centres, ratio, plateau - 3.0)
-        level = float(_rms_db(x) - _rms_db(ref))
+        def up_to(top: float, density) -> float:
+            return float(np.sum(density[(freqs > 0.0) & (freqs <= top)]))
+
+        top = min(20000.0, 0.5 * sr)
+        level = 10.0 * float(np.log10(max(up_to(top, p), 1e-30) / max(up_to(top, q) * 0.5 * sr / top, 1e-30)))
         return (None if found != found else found), level
 
     def score(self, metrics: dict) -> int:
@@ -2098,7 +2150,7 @@ OSC_ATOMIC_ANALYZERS = {
     # Phase 1 Features (O10-O13)
     "O10-HardSync": OscSyncAnalyzer(),
     "O11-CrossMod": OscCrossModAnalyzer(),
-    "O12-MultiOsc": OscMultiOscAnalyzer(),
+    "O12-MultiOsc": OscMixAnalyzer(),
     "O13-Warp": OscWarpAnalyzer(),
     # Phase 3 Unison (O14)
     "O14-Unison": OscUnisonAnalyzer(),
@@ -2115,7 +2167,7 @@ OSC_ATOMIC_ANALYZERS = {
     "O20-Stereo": OscStereoAnalyzer(),
     "O21-Perf": OscPerfAnalyzer(),
     # Phase 7 Robustheit (O22-O28)
-    "O22-ChordPoly": OscMultiOscAnalyzer(),
+    "O22-ChordPoly": OscChordPolyAnalyzer(),
     "O23-EngineSwitch": OscEngineSwitchAnalyzer(),
     "O24-MPECombo": OscMPEAnalyzer(),
     "O25-DCTrap": OscDCTrapAnalyzer(),

@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from audio_ears.core.reading import at_least, at_most, judge, near, not_built
+from audio_ears.core.reading import NotMeasured, at_least, at_most, judge, near, not_built
 
 
 def test_a_value_near_its_target_scores_by_its_distance():
@@ -65,6 +65,17 @@ def test_a_test_at_its_target_names_the_reading_nearest_to_its_limit():
     assert result["passed"] is True and 9.0 < result["objective_score"] < 10.0
     assert result["detail"].startswith("2 readings, the nearest to its limit: b 1.05 V, target 1 V")
     assert result["where"] == ""
+
+
+def test_a_question_without_an_answer_is_named_with_its_reason_in_a_ten_too_and_alone_is_no_result():
+    gone = NotMeasured("A4 in the chord", "no partial of its own")
+    for value, passed in ((1.0, True), (2.0, False)):
+        result = judge("t", "hard", [near("a", value, 1.0, nine=0.1, ten=0.01, unit="V"), gone])
+        assert result["passed"] is passed and result["not_measured"] == ["A4 in the chord"]
+        assert result["detail"].endswith("NOT MEASURED: A4 in the chord (no partial of its own)")
+        assert [r["what"] for r in result["readings"]] == ["a"]
+    with pytest.raises(ValueError):
+        judge("t", "hard", [gone])
 
 
 def test_an_unhealthy_recording_caps_the_score():

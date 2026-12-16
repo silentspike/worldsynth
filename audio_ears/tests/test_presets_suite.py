@@ -126,8 +126,10 @@ def test_a_key_that_is_not_judged_in_the_chord_is_named_and_one_without_any_is_n
     def without(left_out):
         return lambda *a: [one if i not in left_out else {"cents": None, "asked": 0} for i, one in enumerate(heard(*a))]
     monkeypatch.setattr(presets, "on_keys", without({2}))
-    said = [r["what"] for r in in_tune()["readings"] if "in the chord against" in r["what"]]
-    assert len(said) == 3 and all("not judged" in what and "A4" in what.split("not judged")[1] for what in said), said
+    result = in_tune()
+    said = [r["what"] for r in result["readings"] if "in the chord against" in r["what"]]
+    assert len(said) == 3 and not any("A4" in what for what in said), said
+    assert result["not_measured"] == ["A4 in the chord"] and "NOT MEASURED: A4 in the chord" in result["detail"]
     monkeypatch.setattr(presets, "on_keys", without({0, 1, 2, 3}))
     assert in_tune()["objective_score"] < 9
 

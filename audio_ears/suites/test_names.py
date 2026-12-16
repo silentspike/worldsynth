@@ -66,6 +66,15 @@ def _recordings(suite: str, names: list[str]) -> tuple[set[str], list[str], list
     return found, unknown, list(AGGREGATES)
 
 
+def is_test(name: str) -> bool:
+    """Whether `--test` knows `name` as it stands, a group or a recording: no part of one, no list."""
+    for suite in OWN_SINGLE_TEST:
+        registry = importlib.import_module(f"audio_ears.suites.{REGISTRIES[suite]}")
+        if name in registry.AGGREGATES or name in registry.RECORDINGS:
+            return True
+    return False
+
+
 def recordings_of(suite: str, names) -> set[str]:
     """The recordings of a suite with a registry that `names` (groups, recordings, parts of them) mean."""
     found, unknown, groups = _recordings(suite, sorted(names))
