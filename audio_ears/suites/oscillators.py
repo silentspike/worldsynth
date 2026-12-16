@@ -239,6 +239,17 @@ def expand_test_filter(test_filter: set[str]) -> set[str]:
     return found | {other for name in found if (other := _reference_of(name, RECORDINGS[name].group)) is not None}
 
 
+def takes_of_group(group: str, needed: set[str]) -> list[str]:
+    """What to record of a group, in its order. A take that others are only compared with is no test of the group
+    (O24's without expression), and stands first: not recorded, it left all of them without a verdict."""
+    from .osc_test_registry import AGGREGATES, RECORDINGS
+    if group not in AGGREGATES:
+        return []
+    tests = AGGREGATES[group].recordings
+    compared = [name for name, spec in RECORDINGS.items() if spec.group == group and name not in tests]
+    return [name for name in (*compared, *tests) if name in needed]
+
+
 # ══════════════════════════════════════════════════════════════
 # CONTEXT BUILDING (per-group analyzer context)
 # ══════════════════════════════════════════════════════════════
@@ -568,7 +579,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
     UR22 take of its own.
     """
     from contextlib import nullcontext
-    from .osc_test_registry import RECORDINGS, AGGREGATES
+    from .osc_test_registry import RECORDINGS
     from ..core.ur22 import Ur22Take
 
     from ..core.engine_info import engine_info
@@ -993,10 +1004,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
             seen_groups.append(spec.group)
 
     for group in seen_groups:
-        agg = AGGREGATES.get(group)
-        if not agg:
-            continue
-        group_recs = [n for n in agg.recordings if n in needed]
+        group_recs = takes_of_group(group, needed)
         if not group_recs:
             continue
 

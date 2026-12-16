@@ -65,3 +65,13 @@ def test_the_take_over_the_loop_is_not_measured(monkeypatch, name, why):
 def test_a_single_take_is_recorded_with_the_one_it_is_compared_with():
     for name, other in COMPARED.items():
         assert other in oscillators.expand_test_filter({name}), name
+
+
+@pytest.mark.parametrize("asked", [None, {"O24-MPECombo"}, {"osc_mpe_bend"}])
+def test_every_take_that_is_needed_is_recorded_once(asked):
+    # The take without expression is no test of O24: the loop went by the list of the tests, and it was never recorded.
+    needed = set(RECORDINGS) if asked is None else oscillators.expand_test_filter(asked)
+    assert "osc_mpe_plain" in needed
+    recorded = [name for group in dict.fromkeys(spec.group for spec in RECORDINGS.values()) for name in oscillators.takes_of_group(group, needed)]
+    assert sorted(recorded) == sorted(needed)
+    assert recorded.index("osc_mpe_plain") < recorded.index("osc_mpe_bend")
