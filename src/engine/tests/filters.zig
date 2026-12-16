@@ -1046,7 +1046,8 @@ test "reset: the first note after it starts on the values of the controls, not o
     const voices = [_]Value{
         .{ .id = .filter_cutoff, .start = 500.0, .end = 8300.0 }, .{ .id = .filter_resonance, .start = 0.1, .end = 0.8 },
         .{ .id = .filter_drive, .start = 0.0, .end = 0.6 },       .{ .id = .filter2_cutoff, .start = 900.0, .end = 12000.0 },
-        .{ .id = .master_pan, .start = 0.0, .end = 0.7 },
+        .{ .id = .master_pan, .start = 0.0, .end = 0.7 },         .{ .id = .layer_level, .start = 0.8, .end = 0.2 },
+        .{ .id = .master_volume, .start = 0.7, .end = 0.1 },
     };
     const effects = voices ++ [_]Value{
         .{ .id = .fx_delay_mix, .start = 0.5, .end = 0.9 },       .{ .id = .fx_delay_time_l, .start = 30.0, .end = 400.0 },
