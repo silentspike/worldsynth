@@ -3329,6 +3329,82 @@ test "granular alone in a layer: a chord has the energy of its notes, within 1 d
     }
 }
 
+/// A held C4 of the granular engine, its two random knobs as given: the sum
+/// of both channels, and of the grains seen sounding at the end of a block how
+/// far the farthest began from the note's place in the source (in samples) and
+/// how far its speed lay from the key's.
+const GranularTake = struct {
+    sum: [GRANULAR_TAKE_BLOCKS * BLOCK_SIZE]f32,
+    place: f32,
+    speed: f32,
+
+    fn render(self: *GranularTake, scatter: f64, pitch_rand: f64) !void {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        configure_osc1_engine_only(eng, GRANULAR_ENGINE_PARAM_VALUE);
+        eng.param_state.set_param(.env_sustain, 1.0);
+        eng.param_state.set_param(.gran_density, 35.0);
+        eng.param_state.set_param(.gran_size, 0.05);
+        eng.param_state.set_param(.gran_scatter, scatter);
+        eng.param_state.set_param(.gran_pitch_rand, pitch_rand);
+        self.place = 0.0;
+        self.speed = 0.0;
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        for (0..20) |_| test_support.render_bus(eng, &l, &r);
+        eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+        const turn: f32 = granular_mod.SOURCE_SIZE;
+        for (0..GRANULAR_TAKE_BLOCKS) |b| {
+            test_support.render_bus(eng, &l, &r);
+            for (self.sum[b * BLOCK_SIZE ..][0..BLOCK_SIZE], l, r) |*s, x, y| s.* = x + y;
+            const gran = &eng.granular_pool[0][0];
+            for (0..granular_mod.MAX_GRAINS) |slot| {
+                if (gran.active_mask >> @intCast(slot) & 1 == 0) continue;
+                // The source is played round and round: the shorter way.
+                const ahead = @mod(gran.start_pos[slot] - gran.position, turn);
+                self.place = @max(self.place, @min(ahead, turn - ahead));
+                self.speed = @max(self.speed, @abs(gran.pitch[slot] - gran.grain_pitch));
+            }
+        }
+    }
+};
+const GRANULAR_TAKE_BLOCKS = 700; // 2 s, 70 grains
+
+test "granular: scatter and pitch random each change the sound by themselves, and each only what it is there for" {
+    // The audio suite turns both at once, so either could be dead unseen.
+    // Each grain's place between the channels is drawn from the same random
+    // numbers and shifts as soon as a knob draws one. The two channels' gains
+    // add up to one, so their sum does not hear that: what is left in it is
+    // where the grains begin and how fast they play.
+    const a = std.testing.allocator;
+    const still = try a.create(GranularTake);
+    defer a.destroy(still);
+    const take = try a.create(GranularTake);
+    defer a.destroy(take);
+    try still.render(0.0, 0.0);
+    const level = rms(&still.sum);
+    std.debug.print("\n  granular, both at 0: level {d:.4}, place {d:.1}, speed {d:.4}\n", .{ level, still.place, still.speed });
+    try std.testing.expect(level > 0.01);
+    try std.testing.expectEqual(@as(f32, 0.0), still.place);
+    try std.testing.expectEqual(@as(f32, 0.0), still.speed);
+
+    const quarter: f32 = granular_mod.SOURCE_SIZE / 4; // what scatter 1 reaches to either side
+    for ([_][2]f64{ .{ 0.45, 0.0 }, .{ 0.9, 0.0 }, .{ 0.0, 0.175 }, .{ 0.0, 0.35 } }) |knobs| {
+        try take.render(knobs[0], knobs[1]);
+        const apart = 20.0 * std.math.log10(signal_diff_rms(&take.sum, &still.sum) / level);
+        std.debug.print("  scatter {d:.3}, pitch random {d:.3}: {d:.1} dB apart, place {d:.0}, speed {d:.4}\n", .{ knobs[0], knobs[1], apart, take.place, take.speed });
+        // Heard: what changed is no more than 12 dB under the sound itself.
+        try std.testing.expect(apart > -12.0);
+        // The farthest of 70 grains lies in the outer fifth of what the knob
+        // allows, and none beyond it; the other knob's part stays at zero.
+        const reach = [2]f32{ @as(f32, @floatCast(knobs[0])) * quarter, @floatCast(knobs[1]) };
+        for ([2]f32{ take.place, take.speed }, reach, [2]f32{ 0.1, 1e-5 }) |got, want, rounding| {
+            try std.testing.expect(got <= want + rounding);
+            try std.testing.expect(got >= 0.8 * want);
+        }
+    }
+}
+
 /// What a white pluck (color 0) measured before there was a color, in the test below,
 /// LUFS at the loudest 400 ms of keys 36, 48 and 60 and of the grip. Color 0 is that burst; it may
 /// not be quieter.
