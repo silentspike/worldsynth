@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from ..core.capture import SAMPLE_RATE, WAV_DIR, load_capture, record_and_load
+from ..core.loop_verdicts import judge_copies
 from ..core.transport import TransportAdapter
 from ..core.reading import TARGET
 from .advanced_test_registry import AGGREGATES, RECORDINGS, expand_test_filter
@@ -49,9 +50,46 @@ def _read_capture_sr(name: str) -> int:
 
 
 def get_result_recording_map() -> dict[str, list[str]]:
+    """Result name -> its recordings: the groups', and each test's own with the one it is compared to."""
     from .advanced_test_registry import get_result_recording_map as _get
 
-    return _get()
+    return {**_get(), **{name: _recordings_of(name) for name in RECORDINGS}}
+
+
+def _recordings_of(name: str) -> list[str]:
+    reference = (RECORDINGS[name].analysis or {}).get("reference")
+    return [name, reference] if reference else [name]
+
+
+def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
+    """Every single test on its copy by the analysis of the capture; the lower score stands.
+
+    The levels an analysis asks for are those of the engine, so the gain of the loop is taken out first.
+    """
+    from .advanced_analyzers import analyze_advanced_recording
+
+    gain = 10.0 ** (float(calibration.get("gain_offset_db") or 0.0) / 20.0)
+
+    def rule_of(name: str):
+        def rule(takes) -> dict:
+            (signal, sr), *reference = [(take / gain, rate) for take, rate in takes]
+            context = _build_context(name)
+            if reference:
+                context["reference_signal"], context["reference_sr"] = reference[0]
+            found = analyze_advanced_recording(name, signal, sr, RECORDINGS[name].group, **context)
+            return {"objective_score": found["score"], "detail": found["detail"]}
+        return rule
+
+    rules = {}
+    for result in results:
+        name = result.get("name")
+        if name not in RECORDINGS or result.get("informational"):
+            continue
+        # A run over the UI names its recordings apart; the comparison with the capture has found them.
+        compared = [str(entry.get("name", "")) for entry in result.get("ur22_recordings") or []]
+        prefix = "ui_" if compared and all(entry.startswith("ui_") for entry in compared) else ""
+        rules[name] = [prefix + recording for recording in _recordings_of(name)], rule_of(name)
+    judge_copies(results, calibration, rules)
 
 
 def _reset_patch(adapter: TransportAdapter) -> None:
