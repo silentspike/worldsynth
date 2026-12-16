@@ -8,6 +8,7 @@ const voice_mod = @import("../dsp/voice.zig");
 const ParamID = param_mod.ParamID;
 const ParamState = param_mod.ParamState;
 const scenes_mod = @import("../engine/scenes.zig");
+const preset_format = @import("../presets/format.zig");
 const preset_library = @import("preset_library.zig");
 const midi_map_file = @import("midi_map_file.zig");
 const grain_scope_mod = @import("../engine/grain_scope.zig");
@@ -365,6 +366,9 @@ pub const WsApp = struct {
     /// runs one server for each instance, and what its window plays,
     /// begins and ends goes to that instance, not to a global.
     plugin: ?PluginHooks = null,
+    /// The plugin's: which sound was loaded last, by its host past this server
+    /// or here, for a window that opens later (host_load.zig).
+    host_load: ?*@import("host_load.zig").Told = null,
     running: std.atomic.Value(bool),
     metering_enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(true),
 
@@ -926,7 +930,13 @@ pub const WsApp = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
         for (&self.clients) |*slot| {
-            if (slot.conn == conn) slot.unanswered = false;
+            if (slot.conn != conn) continue;
+            slot.unanswered = false;
+            // What was loaded before this window was open.
+            const told = self.host_load orelse continue;
+            var buf: [CURRENT_ROOM]u8 = undefined;
+            const current = told.copy(&buf);
+            if (current.len > 0) sendOrDrop(&self.client_count, slot, .text, current);
         }
     }
 
@@ -1476,6 +1486,7 @@ pub const WsApp = struct {
         // And no file in the sample engines: the next sound that
         // chose one played the last one's file.
         if (self.sample_loader) |l| for (0..sample_paths_mod.LAYERS) |layer| for (0..sample_paths_mod.OSCS) |osc| l.restore(l.ctx, layer, osc, "");
+        if (self.host_load) |told| told.keep("");
         self.broadcastParamValues();
         return writeOk(buf, ack);
     }
@@ -1499,15 +1510,10 @@ pub const WsApp = struct {
             // chance: what sounds rings on (System Reset with 1).
             const chance_only = [3]u8{ 0xFF, 1, 0 };
             self.injectMidi(&chance_only);
-            self.broadcastParamValues();
-            self.emitAllSceneStates();
-            // Every UI shows which preset sounds, and what of it was not
-            // taken as it stands (values clamped, names this build lacks).
-            var current_buf: [512]u8 = undefined;
-            var w = std.Io.Writer.fixed(&current_buf);
-            if (w.print("{{\"type\":\"preset_current\",\"name\":{f},\"bank\":\"{s}\",\"issues\":{d}}}", .{ std.json.fmt(name, .{}), @tagName(bank), library.last_report.count })) |_| {
-                self.broadcastTextToAll(w.buffered());
-            } else |_| {}
+            var current_buf: [CURRENT_ROOM]u8 = undefined;
+            const current = currentMessage(name, bank, &library.last_report, &current_buf);
+            if (self.host_load) |told| told.keep(current);
+            self.tellLoaded(current);
             return writePresetOk(buf, "preset_loaded", name);
         }
         const id = cmd.id orelse return writeError(buf, "preset_load requires 'id_str' (a name) or 'id' 0 (init)");
@@ -1515,21 +1521,59 @@ pub const WsApp = struct {
         return self.handleReset(buf, "preset_loaded");
     }
 
+    /// Another sound is loaded, by a client or by the plugin's host: every UI
+    /// gets its values and what its scenes hold, shows which preset it is and
+    /// what of that was not taken as it stands (values clamped, names this
+    /// build lacks). `current` is a `currentMessage`; empty when a later load
+    /// has told its own.
+    pub fn tellLoaded(self: *WsApp, current: []const u8) void {
+        self.broadcastParamValues();
+        self.emitAllSceneStates();
+        if (current.len > 0) self.broadcastTextToAll(current);
+    }
+
+    /// Every sound file of a preset missing, each at its longest.
+    pub const CURRENT_ROOM: usize = 1024 + 12 * 400;
+
+    /// `preset_current`: which preset sounds, how much of it was not taken
+    /// as it stands, and the sound files its bank does not have.
+    pub fn currentMessage(name: []const u8, bank: preset_library.Bank, report: *const preset_format.Report, buf: []u8) []const u8 {
+        var w = std.Io.Writer.fixed(buf);
+        w.print("{{\"type\":\"preset_current\",\"name\":{f},\"bank\":\"{s}\",\"issues\":{d}", .{ std.json.fmt(name, .{}), @tagName(bank), report.count }) catch return "";
+        var missing: usize = 0;
+        for (report.list()) |*issue| {
+            if (issue.kind != .missing_sample) continue;
+            w.writeAll(if (missing == 0) ",\"missing_samples\":[" else ",") catch return "";
+            w.print("{{\"layer\":{d},\"osc\":{d},\"name\":{f}}}", .{ issue.layer, @as(u32, @intFromFloat(issue.value)), std.json.fmt(issue.name(), .{}) }) catch return "";
+            missing += 1;
+        }
+        w.writeAll(if (missing > 0) "]}" else "}") catch return "";
+        return w.buffered();
+    }
+
     fn handlePresetSave(self: *WsApp, cmd: WsCommand, buf: []u8) usize {
         const library = self.presets orelse return writeError(buf, "presets: none in this engine");
         const name = cmd.id_str orelse return writeError(buf, "preset_save requires 'id_str' (the name)");
-        const found = library.saveFound(name, .{
+        const saved = library.saveFound(name, .{
             .category = cmd.category,
             .tags = cmd.tags,
             .author = cmd.author,
             .description = cmd.description,
         }) catch |err| return writeError(buf, presetError(err));
         self.sendPresetList(null);
+        // It is the preset that sounds now, in every window, and still lacks
+        // the sound files that are not there.
+        var current_buf: [CURRENT_ROOM]u8 = undefined;
+        const current = currentMessage(name, .user, &saved.lacks, &current_buf);
+        if (self.host_load) |told| told.keep(current);
+        self.broadcastTextToAll(current);
         // Its character: kept, or being measured beside the save;
         // `preset_measured` then says how that went (hearMeasured).
         var w = std.Io.Writer.fixed(buf);
-        w.print("{{\"ok\":true,\"action\":\"preset_saved\",\"name\":{f},\"character\":\"{s}\"", .{ std.json.fmt(name, .{}), found.outcome.name() }) catch return writeError(buf, "preset: reply too long");
-        if (found.err) |err| w.print(",\"character_error\":\"{s}\"", .{@errorName(err)}) catch return writeError(buf, "preset: reply too long");
+        w.print("{{\"ok\":true,\"action\":\"preset_saved\",\"name\":{f},\"character\":\"{s}\"", .{ std.json.fmt(name, .{}), saved.character.outcome.name() }) catch return writeError(buf, "preset: reply too long");
+        // Sound files in no bank: the preset has their paths on this machine.
+        if (saved.outside > 0) w.print(",\"outside_samples\":{d}", .{saved.outside}) catch return writeError(buf, "preset: reply too long");
+        if (saved.character.err) |err| w.print(",\"character_error\":\"{s}\"", .{@errorName(err)}) catch return writeError(buf, "preset: reply too long");
         w.writeAll("}") catch return writeError(buf, "preset: reply too long");
         return w.buffered().len;
     }
@@ -3143,6 +3187,20 @@ test "mseg_set and seq_set are answered with what plays; get gives it back; too 
     len = app.processCommand("{\"cmd\":\"seq_get\",\"layer\":2,\"pattern\":7}", &buf);
     try std.testing.expect(std.mem.startsWith(u8, buf[0..len], "{\"type\":\"seq_state\",\"layer\":2,\"pattern\":7,\"length\":16,\"next\":-1,\"steps\":[[0,0,100,"));
     try std.testing.expect(std.mem.endsWith(u8, buf[0..len], "\"locks\":[]}"));
+}
+
+test "preset current: a preset whose bank lacks a sound file names it and the oscillator" {
+    var report = preset_format.Report{};
+    var buf: [WsApp.CURRENT_ROOM]u8 = undefined;
+    try std.testing.expectEqualStrings("{\"type\":\"preset_current\",\"name\":\"A\",\"bank\":\"user\",\"issues\":0}", WsApp.currentMessage("A", .user, &report, &buf));
+    report.add(.out_of_range, 0, "filter_cutoff", 9);
+    report.add(.missing_sample, 1, "drums/\x01k.wav", 2);
+    report.add(.missing_sample, 3, "x" ** 47 ++ "\u{e4}.wav", 0);
+    try std.testing.expectEqualStrings("{\"type\":\"preset_current\",\"name\":\"A\",\"bank\":\"factory\",\"issues\":3,\"missing_samples\":[{\"layer\":1,\"osc\":2,\"name\":\"drums/\\u0001k.wav\"},{\"layer\":3,\"osc\":0,\"name\":\"" ++ "x" ** 47 ++ "\"}]}", WsApp.currentMessage("A", .factory, &report, &buf));
+    // All twelve, at the length that takes the most room.
+    report = .{};
+    for (0..12) |i| report.add(.missing_sample, i / 3, "\x01" ** 60, @floatFromInt(i % 3));
+    try std.testing.expect(std.mem.endsWith(u8, WsApp.currentMessage("\x01" ** 64, .factory, &report, &buf), "}]}"));
 }
 
 test "preset commands: save with what the sound is, load from either bank, upgrade older files; wrong ones are refused with their reason (#202)" {
