@@ -2016,7 +2016,7 @@ pub fn main() void {
             }
 
             // The window's control server (native screenshots), on its own port.
-            var ui_ctl_app = io.ui_control_server.UiControlApp{ .running = gtk_running, .ws_url = ws_url orelse "" };
+            var ui_ctl_app = io.ui_control_server.UiControlApp{ .running = gtk_running, .ws_url = ws_url orelse "", .token = if (ui_token) |*t| t else null };
             var ui_ctl_server = io.ui_control_server.UiControlServer.init(
                 std.heap.page_allocator,
                 &ui_ctl_app,

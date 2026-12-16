@@ -642,9 +642,11 @@ class UITestClient:
             # The window's own control port (one a window, #538): 9099 unless
             # the window was started with --ui-ctl-port / WORLDSYNTH_UI_CTL_PORT.
             ctl.connect(("127.0.0.1", ui_ctl_port()))
+            # It takes only who brings the token, as the engine does.
+            from audio_ears.core.engine_token import ws_path
             key = base64.b64encode(os.urandom(16)).decode()
             ctl.sendall(
-                f"GET / HTTP/1.1\r\n"
+                f"GET {ws_path(self.host)} HTTP/1.1\r\n"
                 f"Host: 127.0.0.1:9091\r\n"
                 f"Upgrade: websocket\r\n"
                 f"Connection: Upgrade\r\n"
@@ -743,7 +745,7 @@ class UITestClient:
         return self._send_and_wait("record_start")
 
     def record_stop(self, name: str = "recording") -> dict:
-        """Stop recording, save to tests/{name}.json. Returns recorded events."""
+        """Stop recording, save to tests/{name}_{time}.json (`path` in the answer). Returns recorded events."""
         return self._send_and_wait("record_stop", name=name)
 
     def replay(self, events: list[dict] | str) -> dict:

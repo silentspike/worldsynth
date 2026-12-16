@@ -2326,7 +2326,7 @@ pub const WsHandler = struct {
     /// compile in the version we use (it calls preHandOffWrite without the
     /// connection), and for an error it does not know it answers
     /// "400 unknown". Written as preHandOffWrite would, under the lock.
-    fn refuse(conn: *ws.server.Conn, response: []const u8) error{Close} {
+    pub fn refuse(conn: *ws.server.Conn, response: []const u8) error{Close} {
         conn.lock.lock();
         defer conn.lock.unlock();
         if (!conn.isClosed()) {
