@@ -19,6 +19,7 @@ const wav = @import("presets/wav.zig");
 const build_info = @import("io/build_info.zig");
 const preset_library = @import("io/preset_library.zig");
 const character = @import("presets/character.zig");
+const genome_check = @import("presets/genome_check.zig");
 
 const USAGE =
     \\worldsynth-presets <command> [options]
@@ -52,6 +53,9 @@ const USAGE =
     \\                                adds the tags they speak for; files with issues are not written
     \\  measure WAV...                loudness (BS.1770-4 integrated, momentary and short-term maximum),
     \\                                true peak and sample peak of WAV files, one JSON object a line
+    \\  genome PRESET...              a genetic preset's genome against what its oscillator plays:
+    \\                                the 32 partials of a held C3 against the genome's first key frame,
+    \\                                one JSON object a line; exit 1 if one differs by 0.5 dB or more
     \\  index ROOT --out FILE         the master index of a bank (preset_index.json, #202)
     \\  index ROOT --verify FILE      every path of an index exists, every preset is in it
     \\  info                          how this binary was built: mode, CPU, commit (one line of JSON)
@@ -103,6 +107,8 @@ pub fn main() !void {
         cmdIndex(allocator, rest)
     else if (std.mem.eql(u8, command, "measure"))
         cmdMeasure(allocator, rest)
+    else if (std.mem.eql(u8, command, "genome"))
+        cmdGenome(allocator, rest)
     else if (std.mem.eql(u8, command, "analyse") or std.mem.eql(u8, command, "analyze"))
         cmdAnalyse(allocator, rest)
     else if (std.mem.eql(u8, command, "info"))
@@ -794,6 +800,38 @@ fn cmdMeasure(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (failed) return error.Failed;
 }
 
+/// A partial a genetic preset plays off its genome by this much or more fails `genome`.
+const GENOME_TOLERANCE_DB: f64 = 0.5;
+
+fn cmdGenome(allocator: std.mem.Allocator, args: []const []const u8) !void {
+    const o = try parseOptions(allocator, args);
+    if (o.paths.items.len == 0) return usage("genome of which presets?", .{});
+    var failed = false;
+    for (o.paths.items) |path| {
+        var report = format.Report{};
+        var legacy = false;
+        const doc = loadDocument(allocator, path, &report, &legacy) catch |err| {
+            std.debug.print("{s}: {s}\n", .{ path, @errorName(err) });
+            failed = true;
+            continue;
+        };
+        defer doc.deinit();
+        const r = genome_check.measure(allocator, doc, 0) catch |err| {
+            std.debug.print("{s}: {s}\n", .{ path, if (err == error.NotGenetic) "oscillator 1 of layer 1 is not genetic" else @errorName(err) });
+            failed = true;
+            continue;
+        };
+        const ok = r.loudest > 1e-4 and r.worst_db < GENOME_TOLERANCE_DB and r.leak_db < genome_check.ABSENT_DB;
+        if (!ok) failed = true;
+        try out.print("{{\"path\":{f},\"ok\":{},\"worst_db\":{d:.3},\"worst_partial\":{d},\"leak_db\":{d:.1},\"loudest\":{d:.5},\"rms\":{d:.5},\"target_db\":[", .{ std.json.fmt(path, .{}), ok, r.worst_db, r.worst_at, r.leak_db, r.loudest, r.rms });
+        for (r.target_db, 0..) |t, i| try out.print("{s}{d:.1}", .{ if (i == 0) "" else ",", t });
+        try out.writeAll("],\"measured_db\":[");
+        for (r.measured_db, 0..) |m, i| try out.print("{s}{d:.1}", .{ if (i == 0) "" else ",", m });
+        try out.writeAll("]}\n");
+    }
+    if (failed) return error.Failed;
+}
+
 /// A file written beside its place and renamed into it: never half written.
 fn writeAtomic(allocator: std.mem.Allocator, path: []const u8, text: []const u8) !void {
     const tmp = try std.fmt.allocPrint(allocator, "{s}.{d}.tmp", .{ path, std.os.linux.getpid() });
@@ -940,6 +978,9 @@ fn writeCharacterItem(w: *std.Io.Writer, count: *usize, path: []const u8, c: ?*c
         for (fields) |fv| {
             if (std.math.isFinite(fv[1])) try w.print(",\"{s}\":{d:.5}", .{ fv[0], fv[1] }) else try w.print(",\"{s}\":null", .{fv[0]});
         }
+        // Null where the sound is held for under half a second: not a zero.
+        if (ch.movement_hold) |m| try w.print(",\"movement_hold\":{d:.5}", .{m}) else try w.writeAll(",\"movement_hold\":null");
+        try w.print(",\"hold_s\":{d:.3}", .{ch.hold_s});
         try w.print(",\"mod_source\":\"{s}\"", .{@tagName(ch.mod_source)});
         var tags_buf: [12][]const u8 = undefined;
         try w.writeAll(",\"tags\":[");

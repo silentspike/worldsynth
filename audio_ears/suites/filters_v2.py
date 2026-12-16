@@ -14,6 +14,7 @@ from datetime import datetime
 from ..core.capture import record_and_load, load_capture, record_raw, SAMPLE_RATE, WAV_DIR
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
+from .analyzers import CutModAtomicAnalyzer, PerformanceAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
 from ..analyzers.objective.timing import fit_svf_lowpass, svf_lowpass_minus3db_hz
 
 # Below this a recording that should hold a tone holds none (a voice is at -17 dBFS).
@@ -727,9 +728,15 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                 captures.append({"name": "perf_32v", "sr": sr})
                 if len(group_recs) > 2:
                     _cap(group_recs[2])
-                adapter.set_param("filter_cutoff", 500)
-                time.sleep(0.3)
-                record_and_load(adapter.ws_send, "perf_32v_auto", 1.5)
+                # The cutoff moves WHILE it is recorded: set before, as it
+                # was, this is the second recording once more, only darker.
+                running = threading.Thread(target=record_raw, args=(adapter.ws_send, "perf_32v_auto", 1.5))
+                running.start()
+                time.sleep(0.2)
+                for cutoff in np.concatenate([np.geomspace(2000.0, 500.0, 30), np.geomspace(500.0, 2000.0, 30)]):
+                    adapter.set_param("filter_cutoff", float(cutoff))
+                    time.sleep(0.02)
+                running.join(timeout=10)
                 captures.append({"name": "perf_32v_auto", "sr": sr})
                 for n in range(36, 80):
                     adapter.note_off(n)
@@ -979,7 +986,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     If test_filter is set, only analyze those specific tests."""
     from ..analyzers.objective import (
         rms_db, measure_thd, measure_slope, measure_cutoff_freq, measure_band_rms,
-        find_spectral_peaks, compare_spectra, measure_aliasing, detect_clicks,
+        find_spectral_peaks, compare_spectra, measure_aliasing,
         measure_jitter, pitch_track, comb_pitch_hz, measure_noise_floor, measure_dynamic_range,
         audio_health_check,
     )
@@ -1991,16 +1998,14 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     if _need("17-Zipper"):
         print("  [17] Zipper...")
         sig, s = _load("zipper")
-        clicks = detect_clicks(_steady(sig, s), s)
-        cc = clicks.get("click_count", 0)
-        cps = cc / 80
-        _atomic_metrics["zipper"] = {"click_count": cc, "clicks_per_step": cps, "detail": f"clicks={cc} ({cps:.2f}/step)"}
-        ok = cc <= 2  # Weltklasse: max 2 clicks over 80 steps
-        score = 10 if cc == 0 else 9 if cc <= 1 else 8 if cc <= 2 else 5 if cc <= 5 else 3
-        print(f"    clicks={cc} ({cps:.2f}/step) {'PASS' if ok else 'FAIL'}")
+        judge = ZipperAtomicAnalyzer()
+        found = _atomic_metrics["zipper"] = judge.analyze(sig, s)
+        score = judge.score(found)
+        ok = score >= 8
+        print(f"    {found['detail']} {'PASS' if ok else 'FAIL'}")
         r = {"name": "17-Zipper", "objective_score": score, "passed": ok,
-             "gate": "quality", "weight": 0.15, "detail": f"clicks={cc} ({cps:.2f}/step)",
-             "click_count": cc}
+             "gate": "quality", "weight": 0.15, "detail": found["detail"],
+             "worst_bend": found["worst_bend"], "swing_db": found["swing_db"]}
         results.append(_cap_score(r, ["zipper"]))
 
     # ── 18-GainMatch ──
@@ -2091,36 +2096,18 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     if _need("20-CutMod"):
         print("  [20] CutMod...")
         sig, s = _load("cutmod")
-        steady = _steady(sig, s)
-        mod_clicks = detect_clicks(steady, s).get("click_count", 0)
-        cent = librosa.feature.spectral_centroid(y=steady, sr=s)[0]
-        cent_std = float(np.std(cent))
-        _atomic_metrics["cutmod"] = {"click_count": mod_clicks, "centroid_std_hz": cent_std,
-                                     "rms_db": rms_db(steady),
-                                     "detail": f"clicks={mod_clicks} centroid_std={cent_std:.0f}Hz RMS={rms_db(steady):.1f}dB"}
-        # What is asked of a modulated cutoff is that it moves and makes no
-        # click. The spread of the centroid says that it moves (from 40 Hz on);
-        # how far is the depth of the setup, not a quality. A ceiling of 200
-        # and 300 Hz for 10 and 9 stood here, against the registry's own
-        # "spread > 500 Hz = 10": a deeper sweep was marked down (317 Hz: 8).
-        moves = cent_std >= 40
-        ok = rms_db(steady) > -30 and mod_clicks <= 1 and cent_std >= 30
-        # A click on a cutoff sweep is heard: 10 and 9 only without one.
-        if mod_clicks == 0 and moves:
-            score = 10  # it moves, without a click
-        elif mod_clicks == 0 and cent_std >= 30:
-            score = 9   # barely moves, without a click
-        elif mod_clicks <= 1 and cent_std >= 30:
-            score = 8   # one click at most
-        elif mod_clicks <= 3:
-            score = 5   # weak
-        else:
-            score = 3   # poor
-        print(f"    clicks={mod_clicks} cent_std={cent_std:.0f}Hz {'PASS' if ok else 'FAIL'}")
+        judge = CutModAtomicAnalyzer()
+        found = _atomic_metrics["cutmod"] = judge.analyze(sig, s)
+        # What is asked of a modulated cutoff is that it moves and leaves no
+        # step: the level of the sine says the first, its bends the second.
+        # The spread of the centroid stood here for the movement. Under a sine
+        # it spreads with the noise beside it as well.
+        score = judge.score(found)
+        ok = score >= 8
+        print(f"    {found['detail']} {'PASS' if ok else 'FAIL'}")
         r = {"name": "20-CutMod", "objective_score": score, "passed": ok,
-             "gate": "quality", "weight": 0.10, "detail": f"clicks={mod_clicks} cent_std={cent_std:.0f}Hz",
-             "click_count": mod_clicks, "rms_db": rms_db(steady),
-             "centroid_std_hz": cent_std}
+             "gate": "quality", "weight": 0.10, "detail": found["detail"],
+             "worst_bend": found["worst_bend"], "swing_db": found["swing_db"], "rms_db": found["rms_db"]}
         results.append(_cap_score(r, ["cutmod"]))
 
     # ── Digital tests ──
@@ -2191,30 +2178,22 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     # P1-Smoothness
     if _need("P1-Smoothness"):
         print("  [P1] Smoothness...")
-        total_clicks = 0
-        max_var = 0
+        judge = SmoothnessAtomicAnalyzer()
+        sweeps = {}
         for sweep_name in ["cutoff","reso","drive"]:
             sig, s = _load(f"sweep_{sweep_name}")
-            steady = _steady(sig, s)
-            clicks = detect_clicks(steady, s)
-            sweep_clicks = clicks.get("click_count", 0)
-            total_clicks += sweep_clicks
-            chunks = np.array_split(steady, 10)
-            rms_chunks = [rms_db(c) for c in chunks if len(c) > 100]
-            sweep_var = (max(rms_chunks) - min(rms_chunks)) if rms_chunks else 0
-            if rms_chunks:
-                max_var = max(max_var, sweep_var)
-            _atomic_metrics[f"sweep_{sweep_name}"] = {"click_count": sweep_clicks, "rms_spread_db": sweep_var,
-                "detail": f"clicks={sweep_clicks} var={sweep_var:.1f}dB"}
-        avg_clicks = total_clicks / 3
-        ok = avg_clicks <= 1 and max_var < 4  # Weltklasse: nearly zero clicks
-        # Graduated: tighter — 10 needs zero clicks + <1dB variation
-        score = 10 if (avg_clicks == 0 and max_var < 1) else 9 if (avg_clicks == 0 and max_var < 2) else 8 if (avg_clicks <= 1 and max_var < 4) else 5 if avg_clicks <= 3 else 3
-        print(f"    P1-Smoothness: clicks={total_clicks} maxVar={max_var:.1f}dB")
+            sweeps[sweep_name] = _atomic_metrics[f"sweep_{sweep_name}"] = judge.analyze(sig, s)
+            print(f"    {sweep_name}: {sweeps[sweep_name]['detail']}")
+        score = min(judge.score(found) for found in sweeps.values())
+        if sweeps["cutoff"]["swing_db"] < 1.0:
+            score = 0  # the cutoff never moved
+        ok = score >= 8
+        worst = max(sweeps, key=lambda name: sweeps[name]["worst_bend"])
+        max_var = max(found["rms_spread_db"] for found in sweeps.values())
         r = {"name": "P1-Smoothness", "objective_score": score, "passed": ok,
-             "gate": "premium", "detail": f"clicks={total_clicks} var={max_var:.1f}dB",
-             "click_count": total_clicks, "rms_spread_db": max_var,
-             "avg_clicks": avg_clicks}
+             "gate": "premium", "detail": f"{worst}: {sweeps[worst]['detail']}; var at most {max_var:.1f}dB",
+             "worst_bend": sweeps[worst]["worst_bend"], "rms_spread_db": max_var,
+             "swing_db": sweeps["cutoff"]["swing_db"]}
         results.append(_cap_score(r, ["sweep_cutoff", "sweep_reso", "sweep_drive"]))
 
     # P2-BassRetain
@@ -2409,10 +2388,9 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         for rec_name, label, min_rms in [("perf_16v", "16v", -30), ("perf_32v", "32v", -40), ("perf_32v_auto", "32v+auto", -40)]:
             sig, s = _load(rec_name)
             if len(sig) > 100:
+                found = PerformanceAtomicAnalyzer().analyze(sig, s, min_rms=min_rms)
                 h = audio_health_check(sig, s, f"Perf-{label}")
-                rms_val = rms_db(_steady(sig, s))
-                clicks = detect_clicks(_steady(sig, s), s).get("click_count", 0)
-                ok = h["healthy"] and rms_val > min_rms and clicks < 3
+                rms_val, clicks, ok = found["rms_db"], found["click_count"], found["perf_ok"]
                 perf_checks.append({"label": label, "ok": ok, "rms": rms_val, "peak": h["clipping"]["peak"],
                                     "clicks": clicks, "healthy": h["healthy"], "issues": h.get("issues", [])})
                 _atomic_metrics[rec_name] = {"rms_db": rms_val, "peak": h["clipping"]["peak"], "click_count": clicks,
@@ -2426,13 +2404,11 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         pass_count = sum(c["ok"] for c in perf_checks)
         health_clean = all(c["healthy"] for c in perf_checks if c["ok"])
         zero_clicks = all(c["clicks"] == 0 for c in perf_checks if c["ok"])
-        # Graduated: 10=all pass+healthy+zero clicks, 9=all pass+healthy, 8=all pass
+        # 9 and 10 only without a click: the measure sees real ones now.
         if all_ok and health_clean and zero_clicks:
             perf_score = 10  # reference: pristine under load
-        elif all_ok and health_clean:
-            perf_score = 9   # world-class
         elif all_ok:
-            perf_score = 8   # professional pass
+            perf_score = 8   # a click or two
         elif pass_count >= 2:
             perf_score = 5   # weak
         else:

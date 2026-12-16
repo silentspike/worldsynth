@@ -12,7 +12,9 @@ const voice = @import("../dsp/voice.zig");
 
 /// The sync state of the side voices of oscillators 2 and 3 of one voice.
 pub const Sides = [2][voice.MAX_UNISON - 1]blep_mod.SyncBlep;
-pub const Steps = [2]blep_mod.BlepState;
+/// Their steps on the table path, each oscillator's as the mono sum (what the
+/// scopes show), left and right.
+pub const Steps = [2][3]blep_mod.BlepState;
 
 /// The side voices start the note with nothing pending.
 pub fn note_start(sides: *Sides, steps: *Steps) void {
@@ -45,7 +47,14 @@ pub inline fn table_reset(overshoot: f32, master_inc: f32, side_inc: f32) Reset 
     return .{ .frac = frac, .phase = phase };
 }
 
-/// The step of a reset from `pre` to `post`, at `gain`, band-limited.
-pub inline fn table_step(steps: *blep_mod.BlepState, frac: f32, pre: f32, post: f32, gain: f32) void {
-    if (@abs(post - pre) > 1e-6) steps.insert(@max(0.0, @min(1.0 - 1e-6, frac)), (post - pre) * gain);
+/// The step of a reset from `pre` to `post`, band-limited, at the voice's
+/// gain in the mono sum, left and right.
+pub inline fn table_step(steps: *[3]blep_mod.BlepState, frac: f32, pre: f32, post: f32, gains: [3]f32) void {
+    if (@abs(post - pre) <= 1e-6) return;
+    for (steps, gains) |*s, gain| s.insert(@max(0.0, @min(1.0 - 1e-6, frac)), (post - pre) * gain);
+}
+
+/// This sample of the steps: mono sum, left, right.
+pub inline fn read_steps(steps: *[3]blep_mod.BlepState) [3]f32 {
+    return .{ steps[0].read(), steps[1].read(), steps[2].read() };
 }

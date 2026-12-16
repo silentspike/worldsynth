@@ -11,10 +11,10 @@ const voice_mod = @import("../engine/voice_mod.zig");
 // parameter modulation would have been read as one (#537).
 //
 // Since #541 each voice hears them (engine/voice_mod.zig), glided: tuning
-// bends the note, volume and expression (squared, as CC 11) set its level,
-// pan its place, pressure and brightness are sources of the matrix
-// (pressure as AT, brightness as Slide). Vibrato has no meaning of its own
-// in this synth and is not taken (CLAP leaves it to the plugin).
+// bends the note, vibrato is the depth of a sine on its pitch (voice_mod.zig,
+// VIBRATO_HZ), volume and expression (squared, as CC 11) set its level, pan
+// its place, pressure and brightness are sources of the matrix (pressure as
+// AT, brightness as Slide).
 
 // ── CLAP Note Expression Constants ─────────────────────────────────
 
@@ -93,6 +93,7 @@ pub fn handle_note_expression(pool: *const voice.VoicePool, mods: *voice_mod.Voi
         CLAP_NOTE_EXPRESSION_VOLUME => .volume,
         CLAP_NOTE_EXPRESSION_PAN => .pan,
         CLAP_NOTE_EXPRESSION_TUNING => .tuning,
+        CLAP_NOTE_EXPRESSION_VIBRATO => .vibrato,
         CLAP_NOTE_EXPRESSION_EXPRESSION => .expression,
         CLAP_NOTE_EXPRESSION_BRIGHTNESS => .brightness,
         CLAP_NOTE_EXPRESSION_PRESSURE => .pressure,
@@ -174,7 +175,7 @@ test "AC-2: brightness expression is the voice's slide" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), mods.voices[0].slide.target, 1e-6);
 }
 
-test "AC-3: tuning, volume, expression and pan reach the voice in their units" {
+test "AC-3: tuning, volume, expression, pan and vibrato reach the voice in their units" {
     var pool = make_test_pool();
     const mods = try test_mods();
     defer std.testing.allocator.destroy(mods);
@@ -192,6 +193,9 @@ test "AC-3: tuning, volume, expression and pan reach the voice in their units" {
     event = make_expression_event(CLAP_NOTE_EXPRESSION_PAN, 42, 60, 0.0);
     handle_note_expression(&pool, mods, &event);
     try std.testing.expectEqual(@as(f32, 0.0), mods.voices[0].pan.target);
+    event = make_expression_event(CLAP_NOTE_EXPRESSION_VIBRATO, 42, 60, 1.5);
+    handle_note_expression(&pool, mods, &event);
+    try std.testing.expectEqual(@as(f32, 1.0), mods.voices[0].vibrato.target);
 }
 
 test "AC-N1: expression on non-existent voice is ignored" {
