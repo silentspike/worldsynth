@@ -57,7 +57,7 @@ preset only in its bank.
 
 Those of the factory bank are not in the repository. `presets/factory/samples.lock.json` names the archive of a release
 that holds them and the checksum of every file; `python3 scripts/factory_samples.py fetch` puts them in their place, and
-`check` says which is missing or another one. A build installs them beside the presets.
+`check` says which is missing, another one or not of the list. A build installs them beside the presets.
 
 A save names the files that lie there. One from elsewhere stays in the `tail` with its
 path: the preset plays whole on this machine only, the browser says so after the

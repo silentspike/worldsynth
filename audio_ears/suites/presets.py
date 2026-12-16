@@ -192,7 +192,7 @@ def _told_of(ref: str, loads, timeout: float = 2.0) -> dict | None:
     def listen() -> None:
         while not over.is_set():
             text = wsmod.ws_recv(s, timeout=0.1)
-            if text and '"preset_current"' in text:
+            if text and b'"preset_current"' in text:
                 said.append(json.loads(text))
     listener = threading.Thread(target=listen, daemon=True)
     listener.start()

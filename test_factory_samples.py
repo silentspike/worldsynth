@@ -141,6 +141,23 @@ def test_a_list_cannot_name_a_place_outside(bank, name):
         fs.main(["check"], root)
 
 
+def test_a_file_the_list_no_longer_names_is_told(bank, capsys):
+    tmp, root = bank
+    fs.main(["fetch", "--from", str(tmp / "x.tar.xz")], root)
+    (root / "samples/keys/old.wav").write_bytes(b"of the list before")
+    (root / "samples/keys/a.wav.part").write_bytes(b"not installed")
+    capsys.readouterr()
+    assert fs.main(["check"], root) == 1
+    assert capsys.readouterr().out == "not of the list, delete it: keys/old.wav\n"
+
+
+def test_a_list_without_files_is_no_list(bank):
+    _, root = bank
+    (root / "samples.lock.json").write_text(json.dumps({"url": "https://x", "sha256": "", "bytes": 1, "files": {}}))
+    with pytest.raises(SystemExit, match="names no file"):
+        fs.main(["check"], root)
+
+
 def test_without_the_list_it_says_what_is_missing(tmp_path):
     for what in (["fetch"], ["check"]):
         with pytest.raises(SystemExit, match=r"samples\.lock\.json is missing: it names the archive"):

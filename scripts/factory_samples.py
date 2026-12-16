@@ -4,7 +4,7 @@ archive of a release that holds them and the checksum of every file.
 
     python3 scripts/factory_samples.py fetch            download what is missing or not the file of the list
     python3 scripts/factory_samples.py fetch --from A   the same out of an archive that is already here
-    python3 scripts/factory_samples.py check            exit 1 when a file is missing or another one
+    python3 scripts/factory_samples.py check            exit 1 when a file is missing, another one or not of the list
     python3 scripts/factory_samples.py check --at DIR   the same in the presets/factory of an installation
 
 Only the standard library; nothing is written before its checksum is right.
@@ -25,6 +25,7 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parent.parent / "presets/factory"
 BLOCK = 1 << 20
 TRIES, REST_S = 3, 5.0
+KINDS = (".wav", ".txt")  # as build.zig installs them
 INSIDE = "samples/"  # the folder of the archive; README.txt, which says where the recordings come from, lies beside it
 
 
@@ -39,6 +40,12 @@ def sha256(path: Path) -> str:
 def wrong(root: Path, files: dict[str, str]) -> list[str]:
     """The files of the list that are missing or not what the list says."""
     return [n for n, want in files.items() if not (root / "samples" / n).is_file() or sha256(root / "samples" / n) != want]
+
+
+def besides(root: Path, files: dict[str, str]) -> list[str]:
+    """What lies there and is not of the list, as after a list that names others: a build would install it too."""
+    there = (p for p in (root / "samples").rglob("*") if p.is_file() and p.suffix in KINDS)
+    return sorted(n for p in there if (n := p.relative_to(root / "samples").as_posix()) not in files)
 
 
 def load(url: str, size: int, out: io.BufferedIOBase) -> None:
@@ -115,9 +122,11 @@ def read_lock(root: Path) -> dict:
     if not path.is_file():
         raise stop(f"{path} is missing: it names the archive with the recordings and the checksum of every file")
     lock = json.loads(path.read_text())
+    if not lock["files"]:
+        raise stop(f"{path} names no file")
     for name in lock["files"]:
         path = PurePosixPath(name)
-        if path.is_absolute() or ".." in path.parts or path.suffix not in (".wav", ".txt"):
+        if path.is_absolute() or ".." in path.parts or path.suffix not in KINDS:
             raise stop(f"the list names {name!r}")
     return lock
 
@@ -131,9 +140,10 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
     lock = read_lock(root)
     if args.what == "fetch":
         return fetch(root, lock, args.given)
-    missing = wrong(args.at, lock["files"])
-    print("\n".join(f"missing or another file: {n}" for n in missing) or f"all {len(lock['files'])} files are there")
-    return 1 if missing else 0
+    faults = [f"missing or another file: {n}" for n in wrong(args.at, lock["files"])]
+    faults += [f"not of the list, delete it: {n}" for n in besides(args.at, lock["files"])]
+    print("\n".join(faults) or f"all {len(lock['files'])} files are there, and no other")
+    return 1 if faults else 0
 
 
 if __name__ == "__main__":

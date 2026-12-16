@@ -118,7 +118,7 @@
   11 test_engine_token.py
    6 test_eq_bands.py
   11 test_eq_suite.py
-  11 test_factory_samples.py
+  13 test_factory_samples.py
    6 test_formant_suite.py
   11 test_fx_distortion_suite.py
    2 test_fx_mix_suite.py
