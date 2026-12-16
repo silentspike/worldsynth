@@ -22,6 +22,7 @@ const SCHED_FIFO: c_int = 1;
 const SCHED_RR: c_int = 2;
 const MCL_CURRENT: c_int = 1;
 const MCL_FUTURE: c_int = 2;
+const MCL_ONFAULT: c_int = 4; // Linux 4.4
 const PRIO_PROCESS: c_int = 0;
 
 /// Linux cpu_set_t — 1024 bits = 128 bytes = 16 × u64.
@@ -35,6 +36,7 @@ const posix = if (has_libc) struct {
     extern "c" fn sched_setscheduler(pid: c_int, policy: c_int, param: *const sched_param_t) c_int;
     extern "c" fn sched_setaffinity(pid: c_int, cpusetsize: usize, mask: *const cpu_set_t) c_int;
     extern "c" fn mlockall(flags: c_int) c_int;
+    extern "c" fn munlockall() c_int;
     extern "c" fn setpriority(which: c_int, who: c_uint, prio: c_int) c_int;
 } else struct {};
 
@@ -190,10 +192,15 @@ pub fn pinToCore(core_id: ?u32) ?u32 {
     return null;
 }
 
-/// Lock all current and future memory pages (prevents page faults in RT thread).
-/// Returns true on success.
+/// Lock all memory of the process, now and later: a page once touched never
+/// leaves. Untouched pages are not brought in for it (MCL_ONFAULT): what
+/// the audio thread reads is resident already (prepare_realtime and
+/// lockCurrentMemory before it starts, its stack below), and the threads of
+/// the WebSocket library have 16 MiB of stack each that nobody can size,
+/// of which they use a few pages. Returns true on success.
 pub fn lockMemory() bool {
     if (comptime !has_libc) return false;
+    if (posix.mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) == 0) return true;
     return posix.mlockall(MCL_CURRENT | MCL_FUTURE) == 0;
 }
 
@@ -207,11 +214,14 @@ pub fn lockCurrentMemory() bool {
     return posix.mlockall(MCL_CURRENT) == 0;
 }
 
-/// Pre-fault 64KB of stack pages by writing volatile zeros every 4KB.
-/// Must be called BEFORE the audio loop to ensure stack pages are resident.
-/// Fixed at 64KB — covers all audio thread stack needs (actual usage ~4-8KB).
-pub fn prefaultStack() void {
-    const size = 64 * 1024; // 64KB = 16 pages
+/// Pre-fault the stack the audio thread may come to use, by writing zeros
+/// every 4 KB. Must be called BEFORE the audio loop: lockMemory keeps a
+/// page once touched, it does not bring the rest of the stack in. 2 MiB: the
+/// largest frame of an audio thread in a release build is 85 KB (a block of
+/// the spectral engine), of any function 625 KB. Only for a thread with the
+/// default stack of 16 MiB.
+pub noinline fn prefaultStack() void {
+    const size = AUDIO_STACK_RESIDENT;
     var buf: [size]u8 = undefined;
     var i: usize = 0;
     while (i < size) : (i += 4096) {
@@ -223,17 +233,21 @@ pub fn prefaultStack() void {
     ptr.* = 0;
 }
 
-/// Pre-fault a contiguous f32 buffer by reading each page.
+const AUDIO_STACK_RESIDENT = WORKER_STACK_SIZE;
+
+/// Pre-fault a contiguous f32 buffer by writing each page its own value. A
+/// page only read is the kernel's shared page of zeros, and the first write
+/// after it would fault all the same. Called before the first block.
 pub fn prefaultBuffer(buf: []f32) void {
     if (buf.len == 0) return;
     const byte_ptr: [*]volatile u8 = @ptrCast(buf.ptr);
     const byte_len = buf.len * @sizeOf(f32);
     var i: usize = 0;
     while (i < byte_len) : (i += 4096) {
-        _ = byte_ptr[i];
+        byte_ptr[i] = byte_ptr[i];
     }
     // Touch last byte
-    _ = byte_ptr[byte_len - 1];
+    byte_ptr[byte_len - 1] = byte_ptr[byte_len - 1];
 }
 
 // ── Convenience: Setup Everything ───────────────────────────────────
@@ -262,7 +276,7 @@ pub fn setupAudioThread(opts: SetupOptions) RtDiagnostics {
         diag.addWarning("CPU affinity failed — thread may migrate between cores");
     }
 
-    // 4. Pre-fault stack (64KB fixed)
+    // 4. Pre-fault stack
     prefaultStack();
     diag.stack_prefaulted = true;
 
@@ -602,14 +616,52 @@ test "copyToBuf truncation" {
     try std.testing.expectEqual(@as(u8, 32), len);
 }
 
-test "prefaultStack does not crash" {
-    // Smoke test — just ensure it runs without segfault.
-    prefaultStack(); // 64KB = 16 pages
+/// How many of the pages of `bytes` are in memory.
+fn resident_pages(bytes: []align(std.heap.page_size_min) u8) !usize {
+    var in_memory: [4096]u8 = undefined;
+    const pages = bytes.len / std.heap.pageSize();
+    if (std.os.linux.E.init(std.os.linux.syscall3(.mincore, @intFromPtr(bytes.ptr), bytes.len, @intFromPtr(&in_memory))) != .SUCCESS) return error.Mincore;
+    var n: usize = 0;
+    for (in_memory[0..pages]) |flag| n += flag & 1;
+    return n;
 }
 
-test "prefaultBuffer does not crash" {
-    var buf: [1024]f32 = .{0} ** 1024;
+test "locked memory: what was resident stays, what nobody touched is not brought in, what is touched later is there" {
+    const SIZE = 1024 * 1024; // 256 pages, under the usual 8 MiB a user may lock
+    const pages = SIZE / std.heap.pageSize();
+    const map = struct {
+        fn fresh() ![]align(std.heap.page_size_min) u8 {
+            return std.posix.mmap(null, SIZE, std.posix.PROT.READ | std.posix.PROT.WRITE, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+        }
+    }.fresh;
+    const used = try map();
+    defer std.posix.munmap(used);
+    const unused = try map(); // the rest of a stack
+    defer std.posix.munmap(unused);
+    @memset(used, 1);
+    if (!lockMemory()) return error.SkipZigTest; // RLIMIT_MEMLOCK
+    defer _ = posix.munlockall();
+    const later = try map();
+    defer std.posix.munmap(later);
+    const counted = [_]usize{ try resident_pages(used), try resident_pages(unused), try resident_pages(later) };
+    std.debug.print("\n  locked memory, pages of {d}: used {d}, unused {d}, mapped later {d}\n", .{ pages, counted[0], counted[1], counted[2] });
+    try std.testing.expectEqual(pages, counted[0]);
+    try std.testing.expectEqual(@as(usize, 0), counted[1]);
+    try std.testing.expectEqual(@as(usize, 0), counted[2]);
+    @memset(later, 1);
+    try std.testing.expectEqual(pages, try resident_pages(later));
+}
+
+test "prefaultStack does not crash" {
+    // Smoke test — just ensure it runs without segfault.
+    prefaultStack();
+}
+
+test "prefaultBuffer leaves every sample as it was" {
+    var buf: [3000]f32 = undefined;
+    for (&buf, 0..) |*v, i| v.* = @floatFromInt(i);
     prefaultBuffer(&buf);
+    for (buf, 0..) |v, i| try std.testing.expectEqual(@as(f32, @floatFromInt(i)), v);
 }
 
 test "autoDetectCore returns value on Linux" {
