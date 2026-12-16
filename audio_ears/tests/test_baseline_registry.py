@@ -26,7 +26,10 @@ def bass(tmp_path, monkeypatch):
 
 
 def entries() -> dict:
-    return {e["baseline_file"]: e for e in yaml.safe_load(baselines.REGISTRY.read_text())["baselines"]}
+    known = yaml.safe_load(baselines.REGISTRY.read_text())["baselines"]
+    by_name = {e["baseline_file"]: e for e in known}
+    assert len(by_name) == len(known), "a file is entered twice"
+    return by_name
 
 
 def test_a_file_the_registry_does_not_know_is_not_compared_with(bass):
