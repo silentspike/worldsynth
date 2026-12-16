@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from audio_ears.analyzers.objective import detect_clicks, step_score
-from audio_ears.suites.analyzers import CutModAtomicAnalyzer, PerformanceAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
+from audio_ears.suites.analyzers import _swept, CutModAtomicAnalyzer, PerformanceAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
 from audio_ears.suites.test_registry import RECORDINGS
 
 SR = 48000
@@ -109,6 +109,29 @@ def test_a_cutoff_that_goes_in_steps_fails(name, judge):
 def test_a_cutoff_that_never_moved_is_no_pass(name, judge):
     still = 0.2 * np.sin(2 * np.pi * C4 * np.arange(3 * SR) / SR)
     assert judge.score(judge.analyze(still, SR)) == 0
+
+
+def over_a_loop(x: np.ndarray) -> np.ndarray:
+    """The level of the suite's note, and the floor of an interface loop as it was recorded without a note."""
+    return x * 0.1575 / np.max(np.abs(x)) + np.random.default_rng(5).normal(0.0, 10.0 ** (-93.5 / 20.0), len(x))
+
+
+def test_the_floor_of_a_loop_is_no_step_of_the_cutoff():
+    looped, judge = over_a_loop(take("zipper", True)), ZipperAtomicAnalyzer()
+    assert judge.score(judge.analyze(looped, SR)) >= 9
+    # Against the middle of the whole recording, as it was, the quiet end of the sweep was a step.
+    assert step_score(_swept(looped, SR)["worst_bend"]) == 8
+
+
+def test_a_jump_of_a_hundredth_where_the_sweep_is_quietest_fails_over_a_loop():
+    sound, judge = take("zipper", True), ZipperAtomicAnalyzer()
+    level = np.convolve(np.square(sound), np.ones(960) / 960, "same")[int(0.3 * SR):int(2.7 * SR)]
+    quiet = 0.3 + int(np.argmin(level)) / SR
+    for phase in range(24):
+        jumped = with_jump(sound, quiet + phase / 24.0 / C4)
+        for path, heard in (("engine", jumped), ("loop", over_a_loop(jumped))):
+            found = judge.analyze(heard, SR)
+            assert judge.score(found) < 8, (path, phase, found)
 
 
 def test_the_lfo_of_the_suite_is_heard_at_the_cutoff_the_suite_sets():
