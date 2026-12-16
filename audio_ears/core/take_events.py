@@ -3,7 +3,7 @@
 The engine writes `{run_id}.events.json` beside `{run_id}.raw`, whole before the
 `.ready` marker (src/io/capture_writer.zig): the sample rate, `dropped` (events
 there was no room for; such a recording is a failed one) and one entry per note,
-`{"kind": "note_on"|"note_off", "note", "velocity", "frame"}` with the frame
+`{"kind": "note_on"|"note_off", "channel", "note", "velocity", "frame"}` with the frame
 counted from the first frame recorded, notes of a plan included. A recording
 without the file is an error: where its notes landed is not known.
 

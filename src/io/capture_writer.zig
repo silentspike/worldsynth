@@ -13,14 +13,15 @@
 //! note-off that took effect in it, each at its frame counted from the first
 //! one recorded. A test that plays notes into a recording asks there whether
 //! they came where it meant them. The file is whole before `.ready` is
-//! there, and a recording that lost a note event is a failed one.
+//! there, and a recording that lost a note event is a failed one. Notes that
+//! a panic ends (CC 120, 123) have no note-off there: none was sent.
 
 const std = @import("std");
 const midi_timing = @import("midi_timing.zig");
 const rt = @import("rt.zig");
 
 /// A note as it took effect in a recording.
-const NoteEvent = struct { frame: u32, note: u8, velocity: u8, on: bool };
+const NoteEvent = struct { frame: u32, channel: u8, note: u8, velocity: u8, on: bool };
 
 pub const CaptureWriter = struct {
     /// Ring size in frames. Covers 2.7 s at 48 kHz (1.3 s at 96 kHz) of a
@@ -161,7 +162,7 @@ pub const CaptureWriter = struct {
                 continue;
             }
             const events: []NoteEvent = &self.events;
-            events[n] = .{ .frame = from + m.at, .note = m.bytes[1], .velocity = m.bytes[2], .on = kind == 0x90 and m.bytes[2] != 0 };
+            events[n] = .{ .frame = from + m.at, .channel = m.bytes[0] & 0x0F, .note = m.bytes[1], .velocity = m.bytes[2], .on = kind == 0x90 and m.bytes[2] != 0 };
             self.event_count.store(n + 1, .release);
         }
     }
@@ -336,7 +337,7 @@ pub const CaptureWriter = struct {
         var comma: []const u8 = "";
         for (events[0..self.event_count.load(.acquire)]) |e| {
             if (e.frame >= total) continue; // behind the last frame recorded
-            try w.print("{s}{{\"kind\":\"{s}\",\"note\":{d},\"velocity\":{d},\"frame\":{d}}}", .{ comma, if (e.on) "note_on" else "note_off", e.note, e.velocity, e.frame });
+            try w.print("{s}{{\"kind\":\"{s}\",\"channel\":{d},\"note\":{d},\"velocity\":{d},\"frame\":{d}}}", .{ comma, if (e.on) "note_on" else "note_off", e.channel, e.note, e.velocity, e.frame });
             comma = ",";
         }
         try w.writeAll("]}\n");
@@ -614,7 +615,7 @@ fn renderBlock(writer: *CaptureWriter, struck: []const u32) void {
 const Notes = struct {
     sample_rate: u32,
     dropped: u32,
-    events: []const struct { kind: []const u8, note: u8, velocity: u8, frame: u32 },
+    events: []const struct { kind: []const u8, channel: u8, note: u8, velocity: u8, frame: u32 },
 };
 
 fn notesOf(tmp: *std.testing.TmpDir, name: []const u8) !std.json.Parsed(Notes) {
@@ -656,6 +657,7 @@ test "capture notes: each lies at its frame in the recording, from the first blo
     for (notes.value.events, frames, kinds) |e, frame, kind| {
         try testing.expectEqual(frame, e.frame);
         try testing.expectEqualStrings(kind, e.kind);
+        try testing.expectEqual(@as(u8, if (frame == 256 + 10) 1 else 0), e.channel); // the one sent on the second channel
     }
 }
 
