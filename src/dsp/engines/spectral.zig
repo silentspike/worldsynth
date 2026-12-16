@@ -732,6 +732,30 @@ const OLA_GAIN: f32 = 1.0 / 1.5;
 /// magnitudes are raised by the root of the ratio, and the wash keeps the
 /// level of what it smears.
 const FREE_GAIN: f32 = 1.0 / @sqrt((4.0 * 35.0 / 128.0) / (1.5 * 1.5));
+/// What a frame adds to the overlap-add in each of its quarters: the mean of
+/// the window squared there, over their sum of 1.5 (the two in the middle,
+/// and the two at the ends).
+const QUARTER_MIDDLE: f32 = (0.375 + 1.0 / std.math.pi) / 1.5;
+const QUARTER_END: f32 = (0.375 - 1.0 / std.math.pi) / 1.5;
+const QUARTERS = [4]f32{ QUARTER_END, QUARTER_MIDDLE, QUARTER_MIDDLE, QUARTER_END };
+/// The mean square of a sound from the sum of the squares of its magnitudes
+/// in a frame: a partial of amplitude A, analysed through the Hann window,
+/// has 1.5 (A FFT_SIZE / 4)^2.
+const POWER_OF_FRAME: f32 = 16.0 / (3.0 * @as(f32, FFT_SIZE) * @as(f32, FFT_SIZE));
+/// The level under a blur follows over this many hops: 10 are 116 ms at
+/// 44.1 kHz, seven periods of the lowest key of 65 Hz.
+const LEVEL_HOPS: u8 = 10;
+/// The power due against its mean from which a sound begins anew: 6 dB, over
+/// anything a held sound does. Two that beat get there out of the rest
+/// between two beats, where there was as little to measure.
+const LEVEL_ANEW: f32 = 4.0;
+/// The least gain, 60 dB down: where nothing was due, what came out is none
+/// of the sound.
+const LEVEL_LEAST: f32 = 1e-3;
+/// A shift moves when it goes further than a tenth of a semitone in a hop.
+const SHIFT_MOVES: f32 = 0.1 / 12.0;
+/// The hops a frame at another shift than the one before lies in with it.
+const SHIFT_MIXES: u8 = 3;
 
 fn wrap_pi(x: f32) f32 {
     return x - std.math.tau * @round(x / std.math.tau);
@@ -780,6 +804,25 @@ pub const PhaseVocoder = struct {
     blur_mag: [HALF_SIZE]f32,
     /// The phases of the bins the blur sets free, each at its own centre.
     free_phase: [HALF_SIZE]f32,
+    /// The blur's level: the overlap-add of the levels the frames came with
+    /// (`level_ola`, the hop that is ready first), the power there should be
+    /// and there is, smoothed over the hops since the blur came on, and the
+    /// gain.
+    level_ola: [4]f32,
+    power_due: f32,
+    power_heard: f32,
+    /// The highest power due since the sound began.
+    power_top: f32,
+    level_hops: u8,
+    /// Under the blur nothing has begun to sound yet.
+    level_waits: bool,
+    level_gain: f32,
+    /// Hops until no frame of the blur is left in the overlap-add.
+    level_left: u8,
+    /// The shift of the last frame as a ratio (0: none yet), and the hops in
+    /// which frames of different shifts still lie over each other.
+    shift_ratio: f32,
+    shift_mixed: u8,
     frozen: bool,
     /// Has analysed a frame (the first knows no phase before it).
     primed: bool,
@@ -809,6 +852,16 @@ pub const PhaseVocoder = struct {
         self.held_phase = .{0.0} ** HALF_SIZE;
         self.blur_mag = .{0.0} ** HALF_SIZE;
         self.free_phase = .{0.0} ** HALF_SIZE;
+        self.level_ola = .{0.0} ** 4;
+        self.power_due = 0.0;
+        self.power_heard = 0.0;
+        self.power_top = 0.0;
+        self.level_hops = 0;
+        self.level_waits = false;
+        self.level_gain = 1.0;
+        self.level_left = 0;
+        self.shift_ratio = 0.0;
+        self.shift_mixed = 0;
         self.frozen = false;
         self.primed = false;
         self.ola = .{0.0} ** FFT_SIZE;
@@ -844,16 +897,27 @@ pub const PhaseVocoder = struct {
         }
     }
 
-    fn next_frame(self: *Self, source: *const [FFT_SIZE]f32, freeze_on: bool, blur_amount: f32, shift_semitones: f32) void {
+    fn next_frame(self: *Self, heard: *const [FFT_SIZE]f32, freeze_on: bool, blur_amount: f32, shift_semitones: f32) void {
         const expected_step: f32 = std.math.tau * @as(f32, @floatFromInt(HOP)) / @as(f32, @floatFromInt(FFT_SIZE));
         // Analysis, unless frozen: the held frame stands.
         var mag: [HALF_SIZE]f32 = undefined;
         var freq: [HALF_SIZE]f32 = undefined;
         var phase: [HALF_SIZE]f32 = undefined;
         const first = !self.primed;
+        // The level in each quarter of the frame, where it lies: a sound that
+        // begins late in a frame is not heard from its start.
+        var levels: ?[4]f32 = null;
+        var source: [FFT_SIZE]f32 = undefined;
         if (!(freeze_on and self.frozen)) {
+            // Without its mean: bin 0 is not played, but a steady part of the
+            // source leaks into the bins beside it, the blur spreads it
+            // further, and it counts in the level that is due: a tone of 0.01
+            // on an offset of 0.1 came out up to 25 dB too loud.
+            // The window adds up to half its length.
+            const mean = sum_of_products(heard, &self.window) / (FFT_SIZE / 2);
+            for (&source, heard) |*y, x| y.* = x - mean;
             var windowed: [FFT_SIZE]f32 = undefined;
-            for (&windowed, source, self.window) |*w, x, win| w.* = x * win;
+            for (&windowed, &source, self.window) |*w, x, win| w.* = x * win;
             self.fft.fft(&windowed);
             for (0..HALF_SIZE) |k| {
                 const expected = expected_step * @as(f32, @floatFromInt(k));
@@ -878,16 +942,20 @@ pub const PhaseVocoder = struct {
             mag = self.held_mag;
             freq = self.held_freq;
             phase = self.held_phase;
+        } else {
+            levels = undefined;
+            for (&levels.?, 0..) |*level, q| {
+                const quarter = source[q * HOP ..][0..HOP];
+                level.* = @sqrt(sum_of_products(quarter, quarter) / @as(f32, HOP));
+            }
         }
         // Blur smears the sound in frequency and in time: the magnitudes
         // are averaged over neighbouring bins and smoothed over the frames,
         // and the bins between the peaks lose their lock to them (below):
         // a wash, not the same partials with a wider window.
         const blur = clamp01(blur_amount);
-        var energy_before: f32 = 0.0;
-        if (blur > 0.0) {
-            for (mag) |m| energy_before += m * m;
-        }
+        // Asked for by the blur, and by a held frame for its level.
+        const energy_before = if (blur > 0.0 or levels == null) sum_of_products(&mag, &mag) else 0.0;
         blur_bins(&mag, blur);
         if (blur > 0.0) {
             const keep = 0.9 * blur;
@@ -906,6 +974,9 @@ pub const PhaseVocoder = struct {
             }
         } else self.blur_mag = mag;
         const ratio = std.math.pow(f32, 2.0, std.math.clamp(shift_semitones, -60.0, 60.0) / 12.0);
+        self.shift_mixed -|= 1;
+        if (self.shift_ratio > 0.0 and @abs(@log2(ratio / self.shift_ratio)) > SHIFT_MOVES) self.shift_mixed = SHIFT_MIXES;
+        self.shift_ratio = ratio;
         const top: f32 = @as(f32, @floatFromInt(HALF_SIZE)) - 0.5;
 
         // The peaks of the spectrum and, for every bin, the peak it belongs
@@ -968,11 +1039,20 @@ pub const PhaseVocoder = struct {
             peak_move[k] = @as(isize, @intCast(dst)) - @as(isize, @intCast(k));
             peak_phase[k] = if (first) phase[k] else wrap_pi(self.play_phase[dst] + freq[k] * ratio);
         }
+        // What the shift moves out of the band, at the top or at the bottom,
+        // is gone; the level of the rest stays. Both are sums: as the
+        // difference of two that are nearly the same, what was left of a
+        // sound moved out whole was the rounding, and the gain 1005.
+        var energy_played: f32 = 0.0;
+        var energy_kept: f32 = 0.0;
         for (1..HALF_SIZE) |k| {
             const p = owner[k];
-            if (p == 0 or peak_move[p] == std.math.maxInt(isize)) continue;
+            if (p == 0) continue;
+            energy_played += mag[k] * mag[k];
+            if (peak_move[p] == std.math.maxInt(isize)) continue;
             const dst_i = @as(isize, @intCast(k)) + peak_move[p];
             if (dst_i <= 0 or dst_i >= HALF_SIZE) continue;
+            energy_kept += mag[k] * mag[k];
             const dst: usize = @intCast(dst_i);
             out_mag[dst] += mag[k];
             if (mag[k] > strongest[dst]) {
@@ -996,13 +1076,136 @@ pub const PhaseVocoder = struct {
         self.fft.rebuildComplexFromPolar(&out_mag, &out_phase);
         var y: [FFT_SIZE]f32 = undefined;
         self.fft.ifft(&y);
-        for (&self.ola, y, self.window) |*o, v, win| o.* += v * win * OLA_GAIN;
+        for (&y, self.window) |*v, win| v.* *= win * OLA_GAIN;
+        // 60 dB down there is nothing left whose level could be kept.
+        const left = if (energy_kept > 1e-6 * energy_played) @sqrt(energy_kept / energy_played) else 0.0;
+        if (levels) |*quarters| {
+            for (quarters) |*level| level.* *= left;
+        } else levels = .{left * @sqrt(energy_before * POWER_OF_FRAME)} ** 4; // the held frame sounds evenly
+        if (blur > 0.0) {
+            // What the blur spreads to the ends of the frame the window cuts
+            // away. That is known from the frame alone, at once.
+            var due: f32 = 0.0;
+            var got: f32 = 0.0;
+            for (0..4) |q| {
+                const level = levels.?[q];
+                for (y[q * HOP ..][0..HOP], self.window[q * HOP ..][0..HOP]) |v, win| {
+                    const whole = level * win * win * OLA_GAIN;
+                    due += whole * whole;
+                    got += v * v;
+                }
+            }
+            if (got > 1e-20) {
+                const whole = @sqrt(due / got);
+                for (&y) |*v| v.* *= whole;
+            }
+        }
+        for (&self.ola, y) |*o, v| o.* += v;
         @memcpy(&self.ready, self.ola[0..HOP]);
         std.mem.copyForwards(f32, self.ola[0 .. FFT_SIZE - HOP], self.ola[HOP..]);
         @memset(self.ola[FFT_SIZE - HOP ..], 0.0);
         self.ready_at = 0;
+        self.keep_level(blur > 0.0, &levels.?);
+    }
+
+    /// The level of the ready samples under a blur. The blur keeps the
+    /// energy of the bins, and that is not the level: the bins that stay
+    /// locked to a peak add up or cancel as their phases stand, and two peaks
+    /// may play one partial. By key, rate and blur the sound was 1 to 8 dB
+    /// quieter than without. So what comes out is measured and brought to
+    /// what went in, `levels` the newest frame's, quarter by quarter. Without
+    /// a blur or a shift the two are the same, also where a sound begins.
+    fn keep_level(self: *Self, blurred: bool, levels: *const [4]f32) void {
+        var from_silence = true;
+        for (self.level_ola) |level| from_silence = from_silence and level == 0.0;
+        for (&self.level_ola, levels, QUARTERS) |*sum, level, q| sum.* += level * q;
+        const amp = self.level_ola[0];
+        std.mem.copyForwards(f32, self.level_ola[0..3], self.level_ola[1..]);
+        self.level_ola[3] = 0.0;
+        var from = self.level_gain;
+        if (blurred) {
+            if (from_silence) {
+                self.level_waits = true;
+                self.power_due = 0.0;
+                self.power_heard = 0.0;
+                self.power_top = 0.0;
+                self.level_hops = 0;
+                self.level_gain = 1.0;
+                from = 1.0;
+            }
+            self.level_left = self.level_ola.len;
+            // The blur smears a beginning to the front, into a hop where
+            // nothing is due yet: that says nothing about the level.
+            if (self.level_waits and amp == 0.0) return;
+            // It comes on under a sound: the gain goes on from where it is.
+            // A hop is shorter than a period of a low key, and its level
+            // alone would be a step.
+            if (!self.level_waits and self.level_hops == 0) {
+                self.power_due = amp * amp;
+                self.power_heard = self.power_due / (from * from);
+                self.level_hops = LEVEL_HOPS;
+            }
+            // A sound that comes back out of near silence, shifted back into
+            // the band or after a rest, begins anew: the gain of the little
+            // that was left says nothing about it, and stood for ten hops.
+            if (!self.level_waits and amp * amp > LEVEL_ANEW * self.power_due) {
+                self.power_due = 0.0;
+                self.power_heard = 0.0;
+                self.power_top = 0.0;
+                self.level_hops = 0;
+            }
+            self.level_waits = false;
+            // Frames of different shifts lie over each other at different
+            // pitches and lose up to 3 dB, with a blur and without. That is
+            // not the blur's: the gain stands while the shift moves. It was
+            // brought up by it, and where the frames met again the sound was
+            // 3 dB too loud.
+            if (self.shift_mixed > 0) {
+                if (self.level_hops == 0) self.level_gain = 1.0;
+            } else {
+                var heard: f32 = 0.0;
+                for (self.ready) |v| heard += v * v;
+                heard /= @as(f32, HOP);
+                if (self.level_hops < LEVEL_HOPS) self.level_hops += 1;
+                const share = 1.0 / @as(f32, @floatFromInt(self.level_hops));
+                self.power_due += share * (amp * amp - self.power_due);
+                self.power_heard += share * (heard - self.power_heard);
+                self.power_top = @max(self.power_top, amp * amp);
+                const known = @as(f32, @floatFromInt(self.level_hops)) / @as(f32, LEVEL_HOPS);
+                // A sound begins at a gain of 1, as if it had been heard at the
+                // level due for LEVEL_HOPS, and as its hops come in that counts
+                // for less. Its first frames do not agree in their phases yet and
+                // cancel: one hop of that asked for a gain of 4.8, and the next,
+                // which was whole, came out 7 dB too loud.
+                const prior = @as(f32, LEVEL_HOPS) * (1.0 - known) * self.power_top;
+                // Never 0, the next hops divide by it.
+                if (self.power_heard + prior > 1e-20) self.level_gain = @max(LEVEL_LEAST, @sqrt((self.power_due + prior) / (self.power_heard + prior)));
+            }
+            if (from_silence) from = self.level_gain;
+        } else if (self.level_left > 0) {
+            // Back to 1 as the frames of the blur go out.
+            self.level_hops = 0;
+            self.level_gain += (1.0 - self.level_gain) / @as(f32, @floatFromInt(self.level_left));
+            self.level_left -= 1;
+            if (self.level_left == 0) self.level_gain = 1.0;
+        }
+        if (from == 1.0 and self.level_gain == 1.0) return;
+        const step = (self.level_gain - from) / @as(f32, HOP);
+        for (&self.ready, 1..) |*v, i| v.* *= from + step * @as(f32, @floatFromInt(i));
     }
 };
+
+/// The sum of the products of two lists, 32 of them at a time.
+fn sum_of_products(a: []const f32, b: []const f32) f32 {
+    const V = @Vector(8, f32);
+    comptime std.debug.assert(HALF_SIZE % 32 == 0 and HOP % 32 == 0);
+    var sums = [_]V{@splat(0.0)} ** 4;
+    var i: usize = 0;
+    while (i + 32 <= a.len) : (i += 32) {
+        for (&sums, 0..) |*sum, k| sum.* += @as(V, a[i + 8 * k ..][0..8].*) * @as(V, b[i + 8 * k ..][0..8].*);
+    }
+    return @reduce(.Add, (sums[0] + sums[1]) + (sums[2] + sums[3]));
+}
 
 fn blur_bins(mag: *[HALF_SIZE]f32, amount: f32) void {
     const radius: usize = @intFromFloat(@round(clamp01(amount) * 16.0));
@@ -1112,7 +1315,7 @@ test "phase vocoder: blur smears a sine into a wash around it, without blur it s
     std.debug.print("\n  phase vocoder blur: residue {d:.1} dB without, {d:.1} dB at 0.2, {d:.1} dB at 0.9; level {d:.1} / {d:.1} / {d:.1} dB", .{ residues[0], residues[1], residues[2], levels[0], levels[1], levels[2] });
     // The wash keeps the level of what it smears (it fell 20 dB at 0.9
     // before the bins that run free were compensated).
-    for (levels[1..]) |level| try std.testing.expect(@abs(level - levels[0]) < 3.0);
+    for (levels[1..]) |level| try std.testing.expect(@abs(level - levels[0]) < 1.0);
     try std.testing.expect(residues[0] < -50.0);
     // More blur, more wash.
     try std.testing.expect(residues[1] > residues[0] + 20.0);
@@ -1175,4 +1378,258 @@ test "phase vocoder: a held frame keeps the pitch of a line between two bins, of
         held = held and good;
     }
     try std.testing.expect(held);
+}
+
+const PvTestChord = struct {
+    /// Cycles a sample, and the amplitude of three harmonics.
+    freq: f64,
+    at: usize = 0,
+    /// Silent before this sample.
+    from: usize = 0,
+    /// The fundamental alone.
+    sine: bool = false,
+
+    fn value(self: *const PvTestChord, t: usize) f32 {
+        if (t < self.from) return 0.0;
+        const turn = std.math.tau * self.freq * @as(f64, @floatFromInt(t));
+        if (self.sine) return @floatCast(0.5 * @sin(turn));
+        return @floatCast(0.55 * @sin(turn) + 0.30 * @sin(2.0 * turn + 0.37) + 0.15 * @sin(3.0 * turn + 1.11));
+    }
+
+    fn fill(self: *PvTestChord, _: usize, frame: *[FFT_SIZE]f32) void {
+        self.at += HOP;
+        for (frame, 0..) |*v, i| v.* = self.value(self.at + i);
+    }
+};
+
+fn pv_level_db(x: []const f32) f64 {
+    var e: f64 = 0.0;
+    for (x) |v| e += @as(f64, v) * v;
+    return 10.0 * @log10(e / @as(f64, @floatFromInt(x.len)));
+}
+
+test "phase vocoder: a blur leaves the sound as loud as it is, at every key and both rates" {
+    // Within 1 dB, the least change of level one hears. The energy of the
+    // bins alone left C3 at blur 0.3 8 dB down at 44.1 kHz and 5 at 48.
+    var pv: PhaseVocoder = undefined;
+    pv = PhaseVocoder.init(48_000.0);
+    var out: [20 * FFT_SIZE]f32 = undefined;
+    var held = true;
+    for ([_]f64{ 44_100.0, 48_000.0 }) |rate| for ([_]f64{ 65.41, 130.81, 261.63, 440.0, 1046.5 }) |hz| {
+        var level: [5]f64 = undefined;
+        for ([_]f32{ 0.0, 0.1, 0.3, 0.5, 0.9 }, &level) |blur, *l| {
+            pv.reset();
+            var src = PvTestChord{ .freq = hz / rate };
+            pv.render(&src, PvTestChord.fill, false, blur, 0.0, &out);
+            l.* = pv_level_db(out[4 * FFT_SIZE ..]);
+        }
+        std.debug.print("\n  blur at {d} Hz, {d:.0} Hz:", .{ rate, hz });
+        for (level[1..]) |l| {
+            std.debug.print(" {d:.2}", .{l - level[0]});
+            held = held and @abs(l - level[0]) < 1.0;
+        }
+        std.debug.print(" dB\n", .{});
+    };
+    try std.testing.expect(held);
+}
+
+test "phase vocoder: a sound that begins under a blur is never louder than without, by more than its beat" {
+    // The level follows over some hops: where a sound begins out of silence,
+    // and where the blur comes on and goes off under it, it must not jump
+    // up. A wash of free bins beats; 3 dB is two of them in step.
+    var pv: PhaseVocoder = undefined;
+    pv = PhaseVocoder.init(48_000.0);
+    var out: [12 * FFT_SIZE]f32 = undefined;
+    var src = PvTestChord{ .freq = 261.63 / 48_000.0, .from = 4 * FFT_SIZE + 300 };
+    pv.render(&src, PvTestChord.fill, false, 0.9, 0.0, &out);
+    const steady = 10.0 * @log10(0.5 * (0.55 * 0.55 + 0.30 * 0.30 + 0.15 * 0.15));
+    var loudest: f64 = -200.0;
+    var at: usize = 0;
+    while (at + FFT_SIZE <= out.len) : (at += HOP) loudest = @max(loudest, pv_level_db(out[at..][0..FFT_SIZE]));
+    // The blur off and on again under the held sound.
+    for ([_]f32{ 0.0, 0.9, 0.0, 0.9 }) |blur| {
+        pv.render(&src, PvTestChord.fill, false, blur, 0.0, &out);
+        at = 0;
+        while (at + FFT_SIZE <= out.len) : (at += HOP) loudest = @max(loudest, pv_level_db(out[at..][0..FFT_SIZE]));
+    }
+    std.debug.print("\n  blur: the loudest 43 ms {d:.2} dB over the sound itself\n", .{loudest - steady});
+    try std.testing.expect(loudest - steady < 3.0);
+}
+
+test "phase vocoder: a blur switched under a low note makes no step" {
+    // A hop of 512 samples is less than a period of 65 Hz: its level swings
+    // with the wave, and a gain taken from it at once would be a step. From
+    // sample to sample the output moves by no more than 3 dB (two partials
+    // in step) over what it does in the held sound, blurred or not.
+    var pv: PhaseVocoder = undefined;
+    pv = PhaseVocoder.init(48_000.0);
+    var out: [4 * FFT_SIZE]f32 = undefined;
+    var src = PvTestChord{ .freq = 65.41 / 48_000.0 };
+    var last: f32 = 0.0;
+    var held: f32 = 0.0;
+    var switched: f32 = 0.0;
+    for (0..16) |k| {
+        // Each switch at another place of the wave.
+        const blur: f32 = if (k % 2 == 0) 0.0 else 0.5;
+        pv.render(&src, PvTestChord.fill, false, blur, 0.0, &out);
+        for (out, 0..) |v, i| {
+            const d = @abs(v - last);
+            last = v;
+            if (k < 2 and i < 2 * FFT_SIZE) continue;
+            if (i < 2 * FFT_SIZE) switched = @max(switched, d) else held = @max(held, d);
+        }
+    }
+    std.debug.print("\n  blur switched under 65 Hz: {d:.5} at most from sample to sample, {d:.5} in the held sound\n", .{ switched, held });
+    try std.testing.expect(held > 0.001);
+    try std.testing.expect(switched < held * std.math.sqrt2);
+}
+
+test "phase vocoder: a sound that begins anywhere in a frame begins under a blur as loud as the held one is" {
+    // A sound that begins late in a frame has its energy there: counted as
+    // if it filled the frame, the level was due before there was a sound,
+    // and the beginning of 110 Hz under a blur of 0.01 peaked at 2.06, the
+    // held sound at 0.93. For a beginning every 37 samples, against more
+    // than a second of the held sound under the same blur: the peak within
+    // 3 dB (two partials in step), and from two frames after the beginning
+    // on no less than half of the level.
+    var pv: PhaseVocoder = undefined;
+    pv = PhaseVocoder.init(48_000.0);
+    var out: [32 * FFT_SIZE]f32 = undefined;
+    var loudest: f64 = -200.0;
+    var quietest: f64 = 200.0;
+    for ([_]f64{ 65.41, 110.0, 261.63, 1046.5 }) |hz| for ([_]f32{ 0.01, 0.1, 0.3, 0.9 }) |blur| {
+        pv.reset();
+        var held_src = PvTestChord{ .freq = hz / 48_000.0 };
+        pv.render(&held_src, PvTestChord.fill, false, blur, 0.0, &out);
+        const held = out[4 * FFT_SIZE ..];
+        const held_peak = pv_peak_db(held);
+        const held_level = pv_level_db(held);
+        try std.testing.expect(held_level > -20.0);
+        var over: f64 = -200.0;
+        var under: f64 = 200.0;
+        var off: usize = 0;
+        while (off < FFT_SIZE) : (off += 37) {
+            pv.reset();
+            const from = 2 * FFT_SIZE + off;
+            var src = PvTestChord{ .freq = hz / 48_000.0, .from = from };
+            const begun = out[0 .. 8 * FFT_SIZE];
+            pv.render(&src, PvTestChord.fill, false, blur, 0.0, begun);
+            over = @max(over, pv_peak_db(begun) - held_peak);
+            under = @min(under, pv_level_db(begun[from + 2 * FFT_SIZE ..][0 .. 2 * FFT_SIZE]) - held_level);
+        }
+        std.debug.print("\n  a beginning under a blur of {d:.2} at {d:.0} Hz: its peak {d:.2} dB over the held one at most, its level {d:.2} dB at least\n", .{ blur, hz, over, under });
+        loudest = @max(loudest, over);
+        quietest = @min(quietest, under);
+    };
+    try std.testing.expect(loudest < 3.0);
+    try std.testing.expect(quietest > -6.0);
+}
+
+test "phase vocoder: a sound shifted out of the band and back under a blur comes back as loud as it is held" {
+    // Out of the band nothing is left whose level the blur could keep. What
+    // the rounding left of it was taken for the level due, the gain rose to
+    // 1005, and the sound came back 33 dB over full scale. At once and over
+    // 5, 19 and 40 hops, to the top and to the bottom: no more than 3 dB over
+    // the peak it is held at, as where a sound begins. On the way frames of
+    // different shifts lie over each other and lose 3 dB of their own: the
+    // gain that made up for them was 1.43 where they met again.
+    var pv = PhaseVocoder.init(48_000.0);
+    var out: [20 * FFT_SIZE]f32 = undefined;
+    var held = true;
+    const Way = struct { hz: f64, out: f32, back: f32 };
+    const way_peak = struct {
+        fn f(p: *PhaseVocoder, o: []f32, freq: f64, blur: f32, way: Way, hops: usize) f64 {
+            p.reset();
+            var src = PvTestChord{ .freq = freq, .sine = true };
+            p.render(&src, PvTestChord.fill, false, blur, way.out, o);
+            var peak: f64 = -200.0;
+            for (1..80) |hop| {
+                const part = @min(1.0, @as(f32, @floatFromInt(hop)) / @as(f32, @floatFromInt(hops)));
+                p.render(&src, PvTestChord.fill, false, blur, way.out + (way.back - way.out) * part, o[0..HOP]);
+                peak = @max(peak, pv_peak_db(o[0..HOP]));
+            }
+            return peak;
+        }
+    }.f;
+    for ([_]f64{ 44_100.0, 48_000.0 }) |rate| for ([_]Way{
+        .{ .hz = 7_000.0, .out = 24.0, .back = 0.0 },
+        .{ .hz = 7_000.0, .out = 24.0, .back = 12.0 },
+        .{ .hz = 3_000.0, .out = 36.0, .back = 0.0 },
+        .{ .hz = 1_046.5, .out = 60.0, .back = 0.0 },
+        .{ .hz = 98.0, .out = -48.0, .back = 0.0 },
+        .{ .hz = 65.41, .out = -36.0, .back = 0.0 },
+    }) |way| {
+        const freq = way.hz / rate;
+        var over: f64 = -200.0;
+        for ([_]usize{ 1, 5, 19, 40 }) |hops| {
+            for ([_]f32{ 0.01, 0.1, 0.3, 0.9 }) |blur| {
+                pv.reset();
+                var steady = PvTestChord{ .freq = freq, .sine = true };
+                pv.render(&steady, PvTestChord.fill, false, blur, way.back, &out);
+                const peak = pv_peak_db(out[4 * FFT_SIZE ..]);
+                try std.testing.expect(peak > -20.0);
+                const got = way_peak(&pv, &out, freq, blur, way, hops);
+                over = @max(over, got - peak);
+            }
+        }
+        const good = over < 3.0;
+        std.debug.print("\n  {d:.0} Hz at {d:.0} Hz, shifted by {d:.0} and back to {d:.0} under a blur: {d:.2} dB over the held sound: {s}\n", .{ way.hz, rate, way.out, way.back, over, if (good) "held" else "FAILED" });
+        held = held and good;
+    };
+    try std.testing.expect(held);
+}
+
+test "phase vocoder: a blur leaves a tone on an offset as loud as it is" {
+    // Bin 0 is not played, but the level that was due counted it: a tone of
+    // 0.01 on an offset of 0.1 came out up to 25 dB too loud.
+    var out: [24 * FFT_SIZE]f32 = undefined;
+    var held = true;
+    const Case = struct { level: f32, offset: f32 };
+    for ([_]Case{ .{ .level = 0.3, .offset = 0.05 }, .{ .level = 0.05, .offset = 0.05 }, .{ .level = 0.01, .offset = 0.1 } }) |c| {
+        for ([_]f32{ 0.0, 12.0, -12.0 }) |shift| {
+            var plain: f64 = 0.0;
+            for ([_]f32{ 0.0, 0.01, 0.1, 0.3, 0.9 }) |blur| {
+                var pv = PhaseVocoder.init(48_000.0);
+                pv.reset();
+                var src = PvTestOffset{ .level = c.level, .offset = c.offset };
+                pv.render(&src, PvTestOffset.fill, false, blur, shift, &out);
+                // Without what is left of the offset itself.
+                const x = out[out.len / 2 ..];
+                var mean: f64 = 0.0;
+                for (x) |v| mean += v;
+                mean /= @floatFromInt(x.len);
+                var power: f64 = 0.0;
+                for (x) |v| power += (v - mean) * (v - mean);
+                const db = 10.0 * @log10(power / @as(f64, @floatFromInt(x.len)) + 1e-20);
+                if (blur == 0.0) {
+                    plain = db;
+                    try std.testing.expect(plain > -60.0);
+                    continue;
+                }
+                const good = @abs(db - plain) < 1.0;
+                std.debug.print("\n  a tone of {d:.2} on {d:.2}, shifted by {d:.0}, blur {d:.2}: {d:.2} dB from the one without: {s}\n", .{ c.level, c.offset, shift, blur, db - plain, if (good) "held" else "FAILED" });
+                held = held and good;
+            }
+        }
+    }
+    try std.testing.expect(held);
+}
+
+const PvTestOffset = struct {
+    level: f32,
+    offset: f32,
+    at: usize = 0,
+
+    fn fill(self: *PvTestOffset, _: usize, frame: *[FFT_SIZE]f32) void {
+        self.at += HOP;
+        for (frame, 0..) |*v, i| {
+            v.* = self.offset + self.level * @as(f32, @floatCast(@sin(std.math.tau * 440.0 / 48_000.0 * @as(f64, @floatFromInt(self.at + i)))));
+        }
+    }
+};
+
+fn pv_peak_db(x: []const f32) f64 {
+    var peak: f64 = 0.0;
+    for (x) |v| peak = @max(peak, @abs(v));
+    return 20.0 * @log10(peak);
 }
