@@ -592,18 +592,24 @@ test "filter: a change of type fades, the switch stands out no more than the typ
     // for its own: S3-FilterSwitch heard 30 clicks in 40 switches, the
     // loudest 3 dB under the signal. The type that was now runs on in a copy
     // of its state, the new one starts at rest, and the two are crossfaded
-    // over FILTER_FADE_S.
+    // over FILTER_FADE_S, three blocks. Set to another type within them, the
+    // filter goes to the end of that fade first: turned to the next one at
+    // once, the sound that had not faded out yet broke off.
     var held_worst: f32 = 0.0;
     var buf: [BLOCK_SIZE * 64]f32 = undefined;
     for (0..8) |kind| {
         try render_filter_switches(4, @floatFromInt(kind), &buf);
         held_worst = @max(held_worst, largest_fourth_difference(&buf));
     }
-    try render_filter_switches(4, null, &buf);
-    const switched_worst = largest_fourth_difference(&buf);
-    std.debug.print("\n[#539] fourth difference: switching every 4 blocks {d:.5}, the types held {d:.5}", .{ switched_worst, held_worst });
     try std.testing.expect(held_worst > 0.0);
-    try std.testing.expect(switched_worst <= 1.5 * held_worst);
+    var loudest: f32 = 0.0;
+    for ([_]usize{ 4, 2, 1 }) |every| {
+        try render_filter_switches(every, null, &buf);
+        const switched = largest_fourth_difference(&buf);
+        loudest = @max(loudest, switched);
+        std.debug.print("\n[#539] fourth difference: switching every {d} blocks {d:.5}, the types held {d:.5}\n", .{ every, switched, held_worst });
+    }
+    try std.testing.expect(loudest <= 1.5 * held_worst);
 }
 
 /// The sound of render_arrangements.

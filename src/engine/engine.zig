@@ -4383,26 +4383,29 @@ pub const Engine = struct {
         part.filter_mix = std.math.clamp(fmix_start + fmix_step * @as(f32, @floatFromInt(frames)), 0.0, 1.0);
         // Filter algorithm selection: 0=SVF, 1=Ladder, 2=Comb, 3=Formant, 4=Phaser, 5=Diode, 6=K35, 7=SallenKey
         const filt_algo_val: u8 = @intFromFloat(@max(0.0, @min(7.0, @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.filter_type)])))));
-        const filt_algo: voice.FilterAlgorithm = @enumFromInt(filt_algo_val);
+        const filt_algo_set: voice.FilterAlgorithm = @enumFromInt(filt_algo_val);
         // A change of the filter type fades over FILTER_FADE_S: the type that
         // was runs on in a copy of its state, the new one starts at rest. The
         // types share the state array, and the new one took the old one's
         // state for its own: S3-FilterSwitch heard 30 clicks in 40 switches,
-        // the loudest 3 dB under the signal (#539).
+        // the loudest 3 dB under the signal (#539). A type set while the last
+        // one still comes in waits for it: at once, the half of the sound
+        // that had not faded out yet broke off.
         if (part.rest_snap_pending or !part.had_voice) {
-            part.filt_algo_now = filt_algo;
+            part.filt_algo_now = filt_algo_set;
             part.filt_fade_left = 0;
         }
-        const filt_fade_start = filt_algo != part.filt_algo_now;
+        const filt_fade_start = filt_algo_set != part.filt_algo_now and part.filt_fade_left == 0;
         if (filt_fade_start) {
             part.filt_fade_from = part.filt_algo_now;
-            part.filt_algo_now = filt_algo;
+            part.filt_algo_now = filt_algo_set;
             part.filt_fade_len = @max(1, @as(u32, @intFromFloat(FILTER_FADE_S * self.sample_rate)));
             part.filt_fade_left = part.filt_fade_len;
         }
         const filt_fade_len: u32 = if (part.filt_fade_left > 0) part.filt_fade_len else 0;
         const filt_fade_pos: u32 = part.filt_fade_len - part.filt_fade_left;
         const filt_fade_from = part.filt_fade_from;
+        const filt_algo = part.filt_algo_now;
         part.filt_fade_left -= @min(part.filt_fade_left, @as(u32, @intCast(frames)));
         // Filter 2 the same way, with its place (filter_two.zig).
         const two = part.two.next(
