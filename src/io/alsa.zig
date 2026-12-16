@@ -1738,6 +1738,8 @@ test "device: its period stays what it is however many xruns come, and nothing a
     defer _ = snd_pcm_close(pcm.?);
     const active_before = AlsaClient.active_period_size.load(.acquire);
     defer AlsaClient.active_period_size.store(active_before, .release);
+    const requested_before = AlsaClient.requested_period_size.load(.acquire);
+    defer AlsaClient.requested_period_size.store(requested_before, .release);
     client.pcm = pcm.?;
     client.format = .float_le;
     client.sample_rate = 48_000;

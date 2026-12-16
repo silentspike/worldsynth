@@ -429,7 +429,10 @@ test "user wavetable: the worker has the stack of a thread beside the audio thre
     defer _ = pthread_attr_destroy(&attr);
     var size: usize = 0;
     try std.testing.expectEqual(@as(c_int, 0), pthread_attr_getstacksize(&attr, &size));
-    try std.testing.expectEqual(rt.WORKER_STACK_SIZE, size);
+    // glibc may hand on the stack of a thread that ended, up to four times
+    // the size asked for: 8 MiB, never the 16 of before. Some versions count
+    // the guard page out.
+    try std.testing.expect(size + std.heap.pageSize() >= rt.WORKER_STACK_SIZE and size < 16 * 1024 * 1024);
 }
 
 extern "c" fn pthread_getattr_np(thread: std.c.pthread_t, attr: *std.c.pthread_attr_t) c_int;
