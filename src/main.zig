@@ -23,6 +23,7 @@ pub const engine = struct {
     pub const mod_recorder = @import("engine/mod_recorder.zig");
     pub const osc_scope = @import("engine/osc_scope.zig");
     pub const grain_scope = @import("engine/grain_scope.zig");
+    pub const live_recorder = @import("engine/live_recorder.zig");
     pub const preset_migration = @import("engine/preset_migration.zig");
     pub const scenes = @import("engine/scenes.zig");
     pub const morph_space = @import("engine/morph_space.zig");
@@ -2556,6 +2557,32 @@ test {
 }
 
 const displaySpectrum = io.meter_feed.displaySpectrum;
+
+test "main: a captured wave is written at the engine's rate, 44.1 and 96 kHz as well [serial]" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &dir_buf);
+    var path_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    const path = try std.fmt.bufPrintZ(&path_buf, "{s}/cap.wav", .{dir});
+    const eng = try std.testing.allocator.create(EngineModule.Engine);
+    defer std.testing.allocator.destroy(eng);
+    const kept = global_engine;
+    defer global_engine = kept;
+    for ([_]f32{ 44_100.0, 48_000.0, 96_000.0 }) |rate| {
+        eng.sample_rate = rate;
+        global_engine = eng;
+        const silence = [_]f32{0.0} ** 8;
+        writeWav(path.ptr, &silence, &silence, silence.len, waveCapRate());
+        var file_buf: [44 + 8 * 2 * 4 + 1]u8 = undefined;
+        const wav = try tmp.dir.readFile("cap.wav", &file_buf);
+        try std.testing.expectEqual(@as(usize, 44 + 8 * 2 * 4), wav.len);
+        // The rate, and the bytes a second: two channels of four bytes.
+        const want: u32 = @intFromFloat(rate);
+        try std.testing.expectEqual(want, std.mem.readInt(u32, wav[24..28], .little));
+        try std.testing.expectEqual(want * 8, std.mem.readInt(u32, wav[28..32], .little));
+    }
+}
 
 test "main: a period's time counts as late only past the period it has, and keeps the longest [serial]" {
     const kept = .{ mon_xrun_count.load(.monotonic), mon_cb_last_ns.load(.monotonic), mon_cb_sum_ns.load(.monotonic), mon_cb_max_ns.load(.monotonic) };

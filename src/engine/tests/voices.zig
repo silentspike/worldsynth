@@ -3,6 +3,8 @@
 //! the engine, so that work on different parts does not meet at the end of
 //! one file. A new test goes into the file of its part.
 
+const builtin = @import("builtin");
+const denormals = @import("../../dsp/denormals.zig");
 const env_follow_mod = @import("../../dsp/env_follower.zig");
 const eq_mod = @import("../../dsp/effects/eq.zig");
 const error_queue_mod = @import("../../platform/error_queue.zig");
@@ -1898,6 +1900,49 @@ test "AC-1: NaN in process reports to error queue" {
         reported += entry.detail;
     }
     try std.testing.expectEqual(@as(u32, 4), reported);
+}
+
+test "output stage: it runs with denormals flushed on every way out of the engine, and the caller has its own mode back" {
+    // The test runner's threads flush denormals; a host's audio thread need
+    // not. The state after reset: no flushing, every exception masked.
+    const runner = denormals.enable();
+    defer denormals.restore(runner);
+    const of_a_host: denormals.State = if (builtin.cpu.arch == .x86_64) 0x1F80 else 0;
+
+    const eng = try sine_test_engine(0);
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.output_stage, 1.0);
+    eng.param_state.set_param(.env_release, 0.01);
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    var buses: OutputBuses = .{};
+    for ([_]bool{ true, false }) |stereo| {
+        output_stage_mod.test_seen = .{};
+        denormals.restore(of_a_host);
+        eng.handle_midi_event(&[_]u8{ 0x90, 69, 100 });
+        var loudest: f32 = 0.0;
+        var rested = false;
+        // A second: the note, its release, and the engine at rest, where
+        // the stage's line runs empty by another way.
+        for (0..375) |b| {
+            if (b == 100) eng.handle_midi_event(&[_]u8{ 0x80, 69, 0 });
+            if (stereo) {
+                eng.process(&out_l, &out_r, BLOCK_SIZE);
+                for (out_l) |x| loudest = @max(loudest, @abs(x));
+            } else {
+                eng.process_multi(&buses, BLOCK_SIZE);
+                for (buses.buses[0][0]) |x| loudest = @max(loudest, @abs(x));
+            }
+            rested = rested or eng.last_block_idle;
+            try std.testing.expect(!denormals.enabled());
+        }
+        _ = denormals.enable();
+        // The note sounded and the engine came to rest: both ways were gone.
+        try std.testing.expect(loudest > 0.05);
+        try std.testing.expect(rested);
+        try std.testing.expect(output_stage_mod.test_seen.calls >= 375);
+        try std.testing.expectEqual(@as(u32, 0), output_stage_mod.test_seen.unflushed);
+    }
 }
 
 // ── Bug #22: Volume increase over time ───────────────────────────────
