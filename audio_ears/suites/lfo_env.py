@@ -444,7 +444,8 @@ def judge_smooth(takes, name: str, what: str, copy: bool = False, moves_db: floa
         if share <= 0.0:
             return {"name": name, "objective_score": 0, "passed": False, "detail": f"{what}: nothing of the copy could be read, not measured"}
         worst = 1.0 + step / SINE_BEND
-        read = f"the highest step of the level {20.0 * np.log10(1.0 + step):.2f} dB, read in {100 * share:.0f} % of the recording"
+        read = (f"the highest step of the level {20.0 * np.log10(1.0 + step):.2f} dB, read in {100 * share:.0f} % of the recording "
+                f"(where it is more than {STEPS_DOWN_TO_DB:.0f} dB under its loudest the loop's floor hides a step: judged in the capture alone)")
     else:
         swept = swept_without_step(sig, sr, beside_s=beside_s)
         over = max(swept["worst"] - 1.0, 0.0)

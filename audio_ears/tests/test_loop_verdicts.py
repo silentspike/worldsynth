@@ -230,3 +230,30 @@ def test_the_lower_of_the_verdict_and_the_comparison_stands(monkeypatch):
     result = {"name": "3-Smoothness", "objective_score": 10, "ur22_verify_score": 6.0}
     lfo_env.score_ur22_semantic([result], {})
     assert result["ur22_score"] == 6.0
+
+
+@pytest.mark.parametrize("what, take", [
+    ("silent", np.zeros(2 * SR)),
+    ("silent", np.random.default_rng(1).standard_normal(2 * SR) * 1e-5),
+    ("0.05 s long", 0.1 * np.sin(np.arange(int(0.05 * SR)))),
+    ("0.00 s long", np.zeros(0)),
+])
+@pytest.mark.parametrize("suite", SUITES)
+def test_a_silent_or_short_copy_passes_no_test(suite, what, take, monkeypatch):
+    # A rule that looks for a fault (no harsh peaks, no step) finds none in silence.
+    results = [{"name": name, "objective_score": 10} for name in suite.get_result_recording_map()]
+    monkeypatch.setattr(capture, "load_ur22_segment", lambda name, calibration=None: (take, take, SR))
+    suite.score_ur22_semantic(results, {})
+    for result in results:
+        assert result["ur22_score"] == 0.0 and what in result["ur22_detail"] and "not measured" in result["ur22_detail"], result
+
+
+def test_one_silent_copy_among_several_is_enough(monkeypatch):
+    takes = {name: _note() for name in lfo_env.RECORDINGS["2-Retrigger"]}
+    monkeypatch.setattr(capture, "load_ur22_segment", lambda name, calibration=None: (takes[name], takes[name], SR))
+    result = {"name": "2-Retrigger", "objective_score": 10}
+    lfo_env.score_ur22_semantic([result], {})
+    assert result["ur22_score"] == 10.0, result["ur22_detail"]
+    takes["env_retrig_2"] = np.zeros(SR)
+    lfo_env.score_ur22_semantic([result], {})
+    assert result["ur22_score"] == 0.0 and "env_retrig_2 silent" in result["ur22_detail"]
