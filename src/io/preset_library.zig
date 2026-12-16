@@ -1667,6 +1667,55 @@ test "presets: an older file (a CLAP state) loads, and the upgrade rewrites it a
     try testing.expectEqual(@as(f64, 0.5), engine.managers[0].scenes[2].values[1]);
 }
 
+test "presets: the morph of a loaded sound moves its parameters, also one set by hand before (#537)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const engine = try testing.allocator.create(TestEngine);
+    defer testing.allocator.destroy(engine);
+    const library = try testLibrary(&tmp, engine);
+    defer library.deinit();
+
+    // Four scenes on two layers, saved as the file of today and as the bytes of a state.
+    const detune = @intFromEnum(param.ParamID.osc1_detune);
+    const layers = [_]usize{ 0, 2 };
+    for (layers) |layer| {
+        for (0..4) |k| {
+            engine.set(layer, .osc1_detune, 8.0 * @as(f64, @floatFromInt(k)));
+            engine.managers[layer].save_scene(@intCast(k), &engine.states[layer]);
+        }
+        engine.set(layer, .scene_morph_enable, 1.0);
+    }
+    try library.save("Now");
+    library.measurer.waitIdle();
+    var bytes: [clap_state.STATE_SIZE]u8 = undefined;
+    const state = clap_state.encode_state(library.host.states, library.host.managers, null, &bytes).?;
+    try tmp.dir.writeFile(.{ .sub_path = "Old.wsp", .data = state });
+
+    for ([_][]const u8{ "Now", "Old" }) |name| {
+        // Turned by hand, the morph leaves it.
+        for (layers) |layer| {
+            const sm = &engine.managers[layer];
+            const own = &engine.states[layer];
+            for (0..50) |_| _ = sm.tick_once(own, 2.0);
+            own.set_param(.osc1_detune, 77.0);
+            own.set_param(.scene_morph_x, 1.0);
+            for (0..50) |_| _ = sm.tick_once(own, 2.0);
+            try testing.expectEqual(@as(f64, 77.0), own.latest_value(detune));
+        }
+        try library.load(name);
+        for (layers) |layer| {
+            const sm = &engine.managers[layer];
+            const own = &engine.states[layer];
+            for (0..50) |_| _ = sm.tick_once(own, 2.0);
+            try testing.expectEqual(sm.last_blend[0], own.latest_value(detune));
+            own.set_param(.scene_morph_x, 1.0);
+            for (0..50) |_| _ = sm.tick_once(own, 2.0);
+            try testing.expectEqual(sm.last_blend[0], own.latest_value(detune));
+            try testing.expect(own.latest_value(detune) != 77.0);
+        }
+    }
+}
+
 // ── The character on save and import ─────────────────────
 
 /// A measurement the test holds at its start and lets go, on the thread of

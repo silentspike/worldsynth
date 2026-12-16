@@ -136,9 +136,17 @@ pub const SceneManager = struct {
     last_sent_saved: [4]bool = .{false} ** 4,
     last_sent_dominant: u2 = 0,
     values_push_counter: u32 = 0,
-    /// The values the morph wrote last: it writes only when one changes (#537).
-    last_written: [BATCH_COUNT]f64 = [_]f64{0.0} ** BATCH_COUNT,
+    /// The values the morph came to last: it writes only when one changes (#537).
+    last_blend: [BATCH_COUNT]f64 = [_]f64{0.0} ** BATCH_COUNT,
+    /// What it left in each parameter. One that holds something else was set
+    /// by the host, a controller or the user, and the morph keeps its hands
+    /// off it until it takes all of them again: switched on, a scene saved
+    /// or recalled, a preset or a state loaded.
+    left: [BATCH_COUNT]f64 = [_]f64{0.0} ** BATCH_COUNT,
     have_written: bool = false,
+    /// Set where scenes are saved, recalled and loaded, on another thread
+    /// than the worker's.
+    take_all: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     /// Written since the UI was last told.
     values_dirty: bool = false,
     /// The morph is on and every scene saved: the worker looks every 2 ms,
@@ -168,6 +176,7 @@ pub const SceneManager = struct {
         }
         scene.active = true;
         self.saved[idx] = true;
+        self.take_all.store(true, .release);
     }
 
     /// Schreibt Scene-Werte + Corner-morph_x/y atomar via set_param_batch.
@@ -203,6 +212,7 @@ pub const SceneManager = struct {
         self.morph_y_current = CORNERS[idx][1];
         self.visual_dominant_current = idx;
         self.visual_dominant_dwell_ms = 0;
+        self.take_all.store(true, .release);
     }
 
     /// True wenn alle 4 Slots belegt sind.
@@ -318,14 +328,13 @@ pub const SceneManager = struct {
             }
         }
 
-        // EIN set_param_batch — 56 Writes atomar. Only when a value changes
-        // (#537): it wrote every 2 ms with the morph at rest, which marked
-        // the parameters changed on the audio thread so that the engine
-        // never came to rest, and wrote over automation, learned
-        // controllers and the controls of these parameters.
-        if (!self.have_written or !std.mem.eql(f64, &batch_vals, &self.last_written)) {
-            state.set_param_batch(&batch_ids, &batch_vals);
-            self.last_written = batch_vals;
+        // One version for all that changes, and none at rest (#537): written
+        // every 2 ms, the parameters counted as changed on the audio thread
+        // and the engine never came to rest.
+        const all = self.take_all.swap(false, .acq_rel) or !self.have_written;
+        if (all or !std.mem.eql(f64, &batch_vals, &self.last_blend)) {
+            state.set_where_left(&batch_ids, &batch_vals, &self.left, all);
+            self.last_blend = batch_vals;
             self.have_written = true;
             self.values_dirty = true;
         }
@@ -345,7 +354,8 @@ pub const SceneManager = struct {
                 inline for (CONTINUOUS_IDS, 0..) |id, i| push_ids[i] = offset + @intFromEnum(id);
                 inline for (DISCRETE_IDS, 0..) |id, i| push_ids[CONTINUOUS_COUNT + i] = offset + @intFromEnum(id);
                 inline for (MORPH_CONTROL_IDS, 0..) |id, i| push_ids[BATCH_COUNT + i] = offset + @intFromEnum(id);
-                @memcpy(push_vals[0..BATCH_COUNT], &batch_vals);
+                // What they hold, which is not the morph's where somebody else set it.
+                state.latest_values(&batch_ids, push_vals[0..BATCH_COUNT]);
                 push_vals[BATCH_COUNT] = @floatCast(self.morph_x_target);
                 push_vals[BATCH_COUNT + 1] = @floatCast(self.morph_y_target);
                 push_vals[BATCH_COUNT + 2] = read[0];
@@ -651,10 +661,12 @@ test "a morph at rest writes nothing: the engine may rest, and automation of its
     state.set_param(.osc1_detune, 3.25);
     for (0..50) |_| _ = sm.tick_once(&state, 2.0);
     try std.testing.expectEqual(@as(f64, 3.25), state.read_snapshot().values[@intFromEnum(param.ParamID.osc1_detune)]);
-    // The morph moved: it writes again.
+    // The morph moved: it writes the others.
+    const level = state.latest_value(@intFromEnum(param.ParamID.osc1_level));
     state.set_param(.scene_morph_x, 0.0);
     for (0..100) |_| _ = sm.tick_once(&state, 2.0);
-    try std.testing.expect(state.read_snapshot().values[@intFromEnum(param.ParamID.osc1_detune)] != 3.25);
+    try std.testing.expectEqual(@as(f64, 3.25), state.latest_value(@intFromEnum(param.ParamID.osc1_detune)));
+    try std.testing.expect(state.latest_value(@intFromEnum(param.ParamID.osc1_level)) != level);
     // Switched off and on again, it writes its values anew.
     state.set_param(.scene_morph_enable, 0.0);
     _ = sm.tick_once(&state, 2.0);
@@ -663,6 +675,100 @@ test "a morph at rest writes nothing: the engine may rest, and automation of its
     state.set_param(.scene_morph_enable, 1.0);
     _ = sm.tick_once(&state, 2.0);
     try std.testing.expect(state.read_snapshot().values[@intFromEnum(param.ParamID.osc1_detune)] != 3.25);
+}
+
+/// What the parameters of the batch hold, in its order.
+fn held_by(state: *param.ParamState) [BATCH_COUNT]f64 {
+    var out: [BATCH_COUNT]f64 = undefined;
+    state.latest_values(&(CONTINUOUS_IDS ++ DISCRETE_IDS), &out);
+    return out;
+}
+
+test "a riding morph leaves what somebody else sets, and moves the rest (#537)" {
+    var state: param.ParamState = undefined;
+    state.init();
+    var plain: param.ParamState = undefined;
+    plain.init();
+    var sm: SceneManager = .{};
+    var other: SceneManager = .{};
+    const level = 3; // osc1_level, up to 1
+    setup_4_scenes(&state, &sm);
+    setup_4_scenes(&plain, &other);
+    // The host draws a curve for one parameter, a knob is turned once, a
+    // third goes past the end of its range with the morph.
+    for ([_]*SceneManager{ &sm, &other }) |m| for (0..4) |k| {
+        m.scenes[k].values[level] = ([_]f64{ 0.4, 0.5, 1.6, 0.7 })[k];
+    };
+    var past_the_end = false;
+    for (0..200) |n| {
+        const x = @as(f64, @floatFromInt(n)) / 200.0;
+        for ([_]*param.ParamState{ &state, &plain }) |s| {
+            s.set_param(.scene_morph_x, x);
+            s.set_param(.scene_morph_y, 1.0 - x);
+        }
+        if (n >= 20) state.set_param(.osc1_detune, 40.0 * x);
+        if (n == 50) state.set_param(.osc2_pan, -0.75);
+        _ = sm.tick_once(&state, 2.0);
+        _ = other.tick_once(&plain, 2.0);
+        if (sm.last_blend[level] > 1.0) {
+            past_the_end = true;
+            try std.testing.expectEqual(@as(f64, 1.0), state.latest_value(@intFromEnum(param.ParamID.osc1_level)));
+        }
+        const got = held_by(&state);
+        for (got, held_by(&plain), CONTINUOUS_IDS ++ DISCRETE_IDS) |a, b, id| {
+            const want = switch (id) {
+                .osc1_detune => if (n >= 20) 40.0 * x else b,
+                .osc2_pan => if (n >= 50) -0.75 else b,
+                else => b,
+            };
+            try std.testing.expectEqual(want, a);
+        }
+    }
+    // The one held at the end of its range was not taken for somebody else's.
+    try std.testing.expect(past_the_end and sm.last_blend[level] < 1.0);
+    try std.testing.expectEqual(sm.last_blend[level], state.latest_value(@intFromEnum(param.ParamID.osc1_level)));
+
+    // Each of these gives them all back to the morph.
+    const Back = enum { saved, recalled, on };
+    for ([_]Back{ .saved, .recalled, .on }) |back| {
+        state.set_param(.osc1_detune, 77.0);
+        state.set_param(.scene_morph_x, 0.5);
+        for (0..50) |_| _ = sm.tick_once(&state, 2.0);
+        try std.testing.expectEqual(@as(f64, 77.0), state.latest_value(@intFromEnum(param.ParamID.osc1_detune)));
+        switch (back) {
+            .saved => sm.save_scene(2, &state),
+            .recalled => sm.recall_scene(1, &state),
+            .on => for ([_]f64{ 0.0, 1.0 }) |on| {
+                state.set_param(.scene_morph_enable, on);
+                _ = sm.tick_once(&state, 2.0);
+            },
+        }
+        for (0..50) |_| _ = sm.tick_once(&state, 2.0);
+        try std.testing.expectEqual(sm.last_blend[0], state.latest_value(@intFromEnum(param.ParamID.osc1_detune)));
+    }
+}
+
+test "the window is told what a parameter holds, not what the morph would have it (#537)" {
+    const Told = struct {
+        var detune: f64 = 0.0;
+        var level: f64 = 0.0;
+        fn values(_: ?*anyopaque, ids: []const u16, vals: []const f64) void {
+            for (ids, vals) |id, v| {
+                if (id == @intFromEnum(param.ParamID.osc1_detune)) detune = v;
+                if (id == @intFromEnum(param.ParamID.osc1_level)) level = v;
+            }
+        }
+    };
+    var state: param.ParamState = undefined;
+    state.init();
+    var sm: SceneManager = .{ .notifier = .{ .on_values = Told.values } };
+    setup_4_scenes(&state, &sm);
+    for (0..50) |_| _ = sm.tick_once(&state, 2.0);
+    state.set_param(.osc1_detune, 33.0);
+    state.set_param(.scene_morph_x, 1.0);
+    for (0..50) |_| _ = sm.tick_once(&state, 2.0);
+    try std.testing.expectEqual(@as(f64, 33.0), Told.detune);
+    try std.testing.expectEqual(sm.last_blend[3], Told.level);
 }
 
 test "AC-SCN-3g: tick_once idle when enable=0" {
