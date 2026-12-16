@@ -106,18 +106,21 @@ const Held = struct {
         }
     }
 
-    /// `gone`: nobody will turn its modulation wheel back either. After a
-    /// loss that stays, it is where the player has left it. False when a
+    /// `all`: the modulation wheel goes back as well, when the device is gone
+    /// and nobody will turn it, or when the audio stood still and where it was
+    /// turned meanwhile is lost. After a loss in the device it stays, it is
+    /// where the player has left it. A key that another source holds on the
+    /// same channel ends too, as with any note-off. False when a
     /// message found no room: what it lets go of is held still, for the next
     /// try.
-    fn let_go(self: *Held, handler: jack_mod.MidiEventFn, gone: bool) bool {
+    fn let_go(self: *Held, handler: jack_mod.MidiEventFn, all: bool) bool {
         for (&self.keys, 0..) |*keys, c| {
             const channel: u4 = @intCast(c);
             while (keys.* != 0) : (keys.* &= keys.* - 1) {
                 if (!handler(.{ .time = 0, .status = .note_off, .channel = channel, .data1 = @intCast(@ctz(keys.*)), .data2 = 0 })) return false;
             }
             const bit = @as(u16, 1) << channel;
-            if (gone) {
+            if (all) {
                 if ((self.pedals | self.bent | self.pressed | self.modulated) & bit != 0) {
                     if (!handler(.{ .time = 0, .status = .control_change, .channel = channel, .data1 = RESET_ALL_CONTROLLERS, .data2 = 0 })) return false;
                     for ([_]*u16{ &self.pedals, &self.bent, &self.pressed, &self.modulated }) |set| mark(set, bit, false);
