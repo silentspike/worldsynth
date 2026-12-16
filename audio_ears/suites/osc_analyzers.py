@@ -517,26 +517,51 @@ class OscDCOffsetAnalyzer(BaseAnalyzer):
 STEP_LIMIT = 0.005
 
 
-def _step_in_held_note(signal: np.ndarray, sr: int, hz: float, beside: str = "", moved: bool = False,
-                       stairs: float | None = None) -> dict:
+def _step_in_held_note(sides: np.ndarray, sr: int, hz: float, beside: str = "", moved: bool = False,
+                       stairs: float | None = None, capture: np.ndarray | None = None) -> dict:
     """The largest step or spike in a held note that has edges of its own, as a share of its peak, and the score of it.
-    What cannot be read in such a take is named, and the take is not passed: it needs another measure."""
-    from ..analyzers.off_course import off_course, off_stairs
+
+    `sides`: the take, left and right. Each is asked alone and the worse one counts: in their mean a fault on one of them
+    is half as large. What cannot be read in such a take is named, and the take is not passed: it needs another measure.
+    `capture`, for a copy over the loop of a note on stairs: the engine's own take. It is held to its stairs and the copy
+    to it."""
     skip = int(0.3 * sr)  # the attack fills the middle between the partials as a step does
+    takes = [sides] if sides.ndim == 1 else list(sides.T)
+    captures = [None] * len(takes) if capture is None else list(capture.T)
+    found = [_step_on_one_side(take[skip:], sr, hz, beside, moved, stairs, None if own is None else own[skip:])
+             for take, own in zip(takes, captures, strict=True)]
+    worst = int(np.argmax([one["step_share"] for one in found]))
+    where = f" on the {('left', 'right')[worst]}" if len(takes) == 2 else ""
+    share = found[worst]["step_share"]
+    if not found[worst]["read"]:
+        return {"step_score": 5, "step_detail": found[worst]["step_detail"] + where}
+    return {"step_share": share, "step_score": 10 if share <= STEP_LIMIT else 8 if share <= 2 * STEP_LIMIT else 5,
+            "step_detail": f"{found[worst]['step_detail']}{where} (limit {100 * STEP_LIMIT:g} %)"}
+
+
+def _step_on_one_side(take: np.ndarray, sr: int, hz: float, beside: str, moved: bool, stairs: float | None,
+                      capture: np.ndarray | None) -> dict:
+    """`_step_in_held_note` of one channel, its attack cut off. `read`: the measure applies; if not, the share is infinite."""
+    from ..analyzers.off_copy import off_copy
+    from ..analyzers.off_course import off_course, off_stairs
     if stairs and not (beside or moved):
-        found = off_stairs(signal[skip:], sr, hz, stairs)
+        found = off_stairs(take if capture is None else capture, sr, hz, stairs)
         share = found["worst"]
-        return {"step_share": float(share), "step_score": 10 if share <= STEP_LIMIT else 8 if share <= 2 * STEP_LIMIT else 5,
-                "step_detail": (f"a sample {100 * share:.2f} % of the peak off its stair at {found['at_s'] + 0.3:.3f} s, "
-                                f"{stairs:g} stairs (limit {100 * STEP_LIMIT:g} %)")}
-    found = off_course(signal[skip:], sr, hz, beside, moved)
+        detail = f"a sample {100 * share:.2f} % of the peak off its stair at {found['at_s'] + 0.3:.3f} s, {stairs:g} stairs"
+        if capture is not None:
+            copy = off_copy(take, capture, sr)
+            share = max(share, copy["worst"])
+            detail = (f"the copy {100 * copy['worst']:.2f} % of the peak off its capture at {copy['at_s'] + 0.3:.3f} s, "
+                      f"in the capture {detail}")
+        return {"read": True, "step_share": float(share), "step_detail": detail}
+    found = off_course(take, sr, hz, beside, moved)
     if found["spike"] is None:
         step = "" if found["worst"] is None else f"largest step {100 * found['worst']:.2f} % of the peak, "
-        return {"step_score": 5, "step_detail": f"{step}{'steps and spikes' if not step else 'spikes'} not applicable: {found['why']}"}
-    share = max(found["worst"], found["spike"])
-    return {"step_share": float(share), "step_score": 10 if share <= STEP_LIMIT else 8 if share <= 2 * STEP_LIMIT else 5,
+        return {"read": False, "step_share": float("inf"),
+                "step_detail": f"{step}{'steps and spikes' if not step else 'spikes'} not applicable: {found['why']}"}
+    return {"read": True, "step_share": float(max(found["worst"], found["spike"])),
             "step_detail": (f"largest step {100 * found['worst']:.2f} % of the peak at {found['at_s'] + 0.3:.3f} s, "
-                            f"largest spike {100 * found['spike']:.2f} % at {found['spike_at_s'] + 0.3:.3f} s (limit {100 * STEP_LIMIT:g} %)")}
+                            f"largest spike {100 * found['spike']:.2f} % at {found['spike_at_s'] + 0.3:.3f} s")}
 
 
 class OscClickAnalyzer(BaseAnalyzer):
@@ -544,7 +569,8 @@ class OscClickAnalyzer(BaseAnalyzer):
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
         if ctx.get("held_hz"):
-            found = _step_in_held_note(signal, sr, ctx["held_hz"], *ctx.get("held_with", ()), stairs=ctx.get("held_stairs"))
+            found = _step_in_held_note(ctx.get("held_sides", signal), sr, ctx["held_hz"], *ctx.get("held_with", ()),
+                                       stairs=ctx.get("held_stairs"), capture=ctx.get("held_capture"))
             return {**found, "detail": found["step_detail"]}
         windows = ctx.get("analysis_windows_s") or []
         if windows:
@@ -2243,7 +2269,9 @@ class OscPerfAnalyzer(BaseAnalyzer):
         )
         if latency_ms > 0:
             detail += f" load={cpu_load:.1%} latency={latency_ms:.2f}ms"
-        found = _step_in_held_note(signal, sr, ctx["held_hz"], *ctx.get("held_with", ())) if ctx.get("held_hz") else {}
+        found = {}
+        if ctx.get("held_hz"):
+            found = _step_in_held_note(ctx.get("held_sides", signal), sr, ctx["held_hz"], *ctx.get("held_with", ()))
         if found:
             detail += f" {found['step_detail']}"
 

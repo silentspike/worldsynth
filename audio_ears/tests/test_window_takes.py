@@ -27,7 +27,8 @@ def takes(tmp_path, monkeypatch):
     """The two recordings of the drive test, on both paths, as a healthy run leaves them."""
     for module in (filters_v2, oscillators, capture):
         monkeypatch.setattr(module, "WAV_DIR", tmp_path)
-    monkeypatch.setattr(filters_v2, "_plog", lambda line: None)
+    for suite in (filters_v2, oscillators):  # the folder of the progress is not in a fresh clone
+        monkeypatch.setattr(suite, "_plog", lambda line: None)
     for run, (name, signal) in enumerate([("drive_clean", CLEAN), ("drive_07", DRIVEN),
                                           ("ui_drive_clean", CLEAN), ("ui_drive_07", DRIVEN)]):
         write(tmp_path, name, signal, run=run)

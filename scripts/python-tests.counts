@@ -39,6 +39,7 @@
    6 audio_ears/tests/test_mod_shapes_suite.py
    8 audio_ears/tests/test_noise_and_tier_checks.py
   13 audio_ears/tests/test_note_steal.py
+  38 audio_ears/tests/test_off_copy.py
   58 audio_ears/tests/test_off_course.py
    7 audio_ears/tests/test_one_core.py
    8 audio_ears/tests/test_one_target.py
