@@ -116,20 +116,13 @@ def _copy_from_appliance(run_id: str, local_raw_path: Path, attempts: int = 3) -
 
 
 def _resolve_ur22_session_file() -> Path | None:
-    """Resolve the active UR22 session file for the current runtime mode."""
-    candidates = []
-    if _is_local_appliance():
-        candidates.append(Path(APPLIANCE_EARS_DIR) / "ears_ur22_session.raw")
-    candidates.append(WAV_DIR / "_ur22_session.raw")
-    candidates.append(NFS_DIR / "ears_ur22_session.raw")
-
-    for candidate in candidates:
-        try:
-            if candidate.exists() and candidate.is_file():
-                return candidate
-        except OSError:
-            continue
-    return None
+    """The UR22 session of this run: a copy, or on the appliance a link to it (core/ur22.py). No other place is asked:
+    a file left in an earlier one went before this, and an old recording was judged as the new."""
+    session = WAV_DIR / "_ur22_session.raw"
+    try:
+        return session if session.is_file() else None
+    except OSError:
+        return None
 
 
 def _load_engine_f32_stereo_raw(path: Path) -> np.ndarray | None:

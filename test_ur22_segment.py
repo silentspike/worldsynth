@@ -23,7 +23,7 @@ def _write_stereo_s24le(path: Path, frames: list[tuple[float, float]]) -> None:
 
 
 class LoadUr22SegmentTests(unittest.TestCase):
-    def test_prefers_local_appliance_session_file(self) -> None:
+    def test_reads_the_session_of_this_run_and_not_one_left_elsewhere(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             wav_dir = root / "wav"
@@ -35,9 +35,11 @@ class LoadUr22SegmentTests(unittest.TestCase):
 
             (wav_dir / "probe.ur22").write_text("0,9999")
             _write_stereo_s24le(
-                appliance_dir / "ears_ur22_session.raw",
+                wav_dir / "_ur22_session.raw",
                 [(0.25, -0.25), (0.5, -0.5)],
             )
+            for old in (appliance_dir, nfs_dir):
+                _write_stereo_s24le(old / "ears_ur22_session.raw", [(0.75, 0.75), (0.75, 0.75)])
 
             with mock.patch.object(capture, "WAV_DIR", wav_dir), \
                     mock.patch.object(capture, "NFS_DIR", nfs_dir), \
@@ -93,7 +95,7 @@ class LoadUr22SegmentTests(unittest.TestCase):
             nfs_dir.mkdir()
 
             _write_stereo_s24le(
-                appliance_dir / "ears_ur22_session.raw",
+                wav_dir / "_ur22_session.raw",
                 [(0.25, 0.25), (0.25, 0.25)],
             )
 
@@ -208,12 +210,13 @@ class Ur22CaptureDeviceTests(unittest.TestCase):
 
         def record(cmd, *args, **kwargs):
             commands.append(cmd if isinstance(cmd, str) else " ".join(str(part) for part in cmd))
-            return mock.Mock(returncode=0, poll=lambda: None)
+            return mock.Mock(returncode=0, poll=lambda: None, stdout=f"{tmpdir}\n", stderr="")
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            session = Path(tmpdir) / "ears_ur22_session.raw"
             with mock.patch.object(module, "UR22_REMOTE_DIR", tmpdir), \
-                    mock.patch.object(module, "UR22_REMOTE_PATH", str(session)), \
+                    mock.patch.object(module, "UR22_SESSION_DIR", tmpdir), \
+                    mock.patch.object(module, "UR22_REMOTE_PATH", None), \
+                    mock.patch("audio_ears.core.engine_info.engine_info", return_value={"commit": "abc1234"}), \
                     mock.patch.object(module, "UR22_LOCAL_SESSION", Path(tmpdir) / "local_session.raw"), \
                     mock.patch.object(module, "UR22_LOCAL_START_STAMP", Path(tmpdir) / "local_session.raw.start"), \
                     mock.patch.object(module, "_is_local", return_value=local), \
@@ -253,7 +256,7 @@ class Ur22CaptureDeviceTests(unittest.TestCase):
                     self.assertRegex(cmd, r"\| python3 \S*ears_ur22_session\.raw\.copier\.py \S*ears_ur22_session\.raw$")
 
 
-    def test_cleanup_after_aborted_run_stops_arecord_before_deleting(self) -> None:
+    def test_cleanup_after_aborted_run_stops_arecord_and_keeps_the_recording(self) -> None:
         from audio_ears.core import ur22 as ears_ur22
 
         for module in (ears_ur22,):
@@ -264,11 +267,12 @@ class Ur22CaptureDeviceTests(unittest.TestCase):
 
                 def record(cmd, *args, **kwargs):
                     order.append(" ".join(str(part) for part in cmd))
-                    return mock.Mock(returncode=0)
+                    return mock.Mock(returncode=0, stdout="", stderr="")
 
                 with mock.patch.object(module, "_ur22_proc", running), \
                         mock.patch.object(module, "_ur22_start_time", 1.0), \
                         mock.patch.object(module, "_is_remote", True), \
+                        mock.patch.object(module, "UR22_REMOTE_PATH", "/x/ears_ur22_session.raw"), \
                         mock.patch.object(module, "_is_local", return_value=False), \
                         mock.patch.object(module.subprocess, "run", side_effect=record):
                     module.cleanup_ur22_session()
@@ -276,7 +280,7 @@ class Ur22CaptureDeviceTests(unittest.TestCase):
 
                 self.assertEqual(len(order), 2, order)
                 self.assertIn("pkill -INT -f 'arecord.*ears_ur22'", order[0])
-                self.assertIn("rm -f", order[1])
+                self.assertIn("keep /tmp/ears_ur22", order[1])
                 running.wait.assert_called_once()
 
 
