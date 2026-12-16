@@ -388,12 +388,7 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O23-EngineSwitch":
         ctx["expected_hz"] = _note_to_freq(spec.note)
     elif group == "O11-CrossMod":
-        ctx["carrier_freq"] = _note_to_freq(spec.note)
-        extra = spec.extra_setup or {}
-        detune = extra.get("osc2_detune", 0)
-        ctx["mod_freq"] = ctx["carrier_freq"] * (2 ** (detune / 1200)) if detune else ctx["carrier_freq"]
-        xmod = extra.get("osc2_xmod_mode", 0)
-        ctx["mod_type"] = {0: "none", 1: "PM", 2: "RM", 3: "AM"}.get(xmod, "none")
+        ctx.update(_cross_mod_of(spec))
     elif group == "O12-MultiOsc":
         ctx["mix_hz"] = _note_to_freq(spec.note)
         ctx["mix"], ctx["mix_gain"] = _mix_of(spec)
@@ -1775,3 +1770,15 @@ def run_oscillator_suite(adapter: TransportAdapter, calibration: dict,
         pass
 
     return results
+
+
+def _cross_mod_of(spec) -> dict:
+    """What a take of O11 plays: the pitch of the oscillator heard and of oscillator 1, the mode and its amount."""
+    extra = spec.extra_setup or {}
+    heard = next(n for n in (2, 3) if extra.get(f"osc{n}_level"))
+    note = _note_to_freq(spec.note)
+    return {"modulator_hz": note,
+            "carrier_hz": note * 2.0 ** (extra.get(f"osc{heard}_octave", 0) + extra.get(f"osc{heard}_detune", 0.0) / 1200.0),
+            "xmod_mode": int(extra.get(f"osc{heard}_xmod_mode", 0)), "xmod_amount": float(extra.get(f"osc{heard}_xmod_amount", 0.0)),
+            # Every take of the suite strikes 100 of 127 (rec) at a master of 0.8 (_apply_setup).
+            "voice_gain": 100.0 / 127.0 * extra.get("master_volume", 0.8)}

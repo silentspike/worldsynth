@@ -190,9 +190,9 @@ class Check:
     takes: tuple[str, ...] = ()
     # (why, issue): the engine does not do this yet.
     not_built: tuple[str, int | None] | None = None
-    # False for a check whose question the loop cannot answer (a noise floor
-    # below the converter's, a bit-exact comparison).
-    over_ur22: bool = True
+    # Why the loop cannot answer this check's question (a noise floor below the
+    # converter's, a bit-exact comparison); "": it can, and the copy is judged.
+    not_over_the_loop: str = ""
     about: str = ""
     extra: dict = field(default_factory=dict)
 
@@ -239,6 +239,8 @@ def run_checks(adapter, calibration: dict, checks: list[Check], *, test_filter: 
         result["internal_detail"] = result["detail"]
         print(f"    {result['objective_score']:g}  {result['detail']}", flush=True)
         results.append(result)
+        if check.not_over_the_loop:
+            result["not_over_the_loop"] = check.not_over_the_loop
         if "not_run" not in result:
             played.append((check, result))
 
@@ -247,7 +249,7 @@ def run_checks(adapter, calibration: dict, checks: list[Check], *, test_filter: 
     from .ur22 import get_ur22_start_time
     if played and get_ur22_start_time() is not None:
         for check, result in played:
-            if not check.over_ur22:
+            if check.not_over_the_loop:
                 continue
             try:
                 analog = _judged(check, Takes(UR22, calibration))
