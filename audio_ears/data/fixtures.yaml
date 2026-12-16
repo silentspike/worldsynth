@@ -199,13 +199,13 @@ worldsynth:
       values: ["SVF", "Ladder", "Comb", "Formant", "Phaser", "Diode", "K35", "SallenKey"]
     10:
       testid: "select-osc-1-engine"
-      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural", "Genetic"]
+      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
     15:
       testid: "select-osc-2-engine"
-      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural", "Genetic"]
+      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
     20:
       testid: "select-osc-3-engine"
-      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural", "Genetic"]
+      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
     195:
       testid: "select-quality-tier"
       values: ["Eco", "High", "Ultra"]
@@ -217,22 +217,22 @@ worldsynth:
       values: ["TUBE", "TAPE", "FUZZ", "FOLD", "CRUSH", "RECT", "DIODE", "CLIP"]
     140:
       testid: "select-osc-1-warp-1"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 1", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     142:
       testid: "select-osc-2-warp-1"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 1", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     144:
       testid: "select-osc-3-warp-1"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 1", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     196:
       testid: "select-osc-1-warp-2"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 2", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     198:
       testid: "select-osc-2-warp-2"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 2", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     200:
       testid: "select-osc-3-warp-2"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 2", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
 
   ui_waveform_selects:
     10:
@@ -283,6 +283,13 @@ worldsynth:
     313: "cell-step-13"
     314: "cell-step-14"
     315: "cell-step-15"
+
+  # What an oscillator's engine leaves out of the window because it does not use it (OscSection.svelte, takesWarps), by
+  # the engine's parameter: the engines, and the parameters. The engine keeps their values, so a player sets them first.
+  ui_hidden_by_engine:
+    10: {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [140, 141, 196, 197]}
+    15: {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [142, 143, 198, 199]}
+    20: {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [144, 145, 200, 201]}
 
   # What the window has no control for, and why. A suite that sets one of
   # these sends it to the engine, and the report names it as not tested
