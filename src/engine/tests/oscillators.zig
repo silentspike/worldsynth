@@ -2084,6 +2084,7 @@ test "unison: a level, a detune and a wheel that move go in a line, no step from
         // At rest before, on the way, at rest after: 0.7 s each, five periods.
         const each = 240;
         var most: [3]f32 = .{0.0} ** 3;
+        const runs = eng.test_unison_runs;
         for (&most, 0..) |*m, stage| for (0..each) |b| {
             for ([_]*Engine{ eng, loop }, &last, 0..) |e, *two, k| {
                 if (stage == 1) set_control(e, case.id, case.from + (case.to - case.from) * @as(f64, @floatFromInt(b + 1)) / each);
@@ -2094,6 +2095,9 @@ test "unison: a level, a detune and a wheel that move go in a line, no step from
                 }
             }
         };
+        // Through the block all the while, on the way too.
+        try std.testing.expectEqual(@as(usize, 3 * each), eng.test_unison_runs - runs);
+        try std.testing.expectEqual(@as(usize, 0), loop.test_unison_runs);
         const rest = @max(most[0], most[2]);
         std.debug.print("\n  unison, {s} moved: second difference {e}, at rest {e} before and {e} after: {d:.2} times\n", .{ if (case.id) |id| @tagName(id) else "wheel", most[1], most[0], most[2], most[1] / rest });
         // On the way it is as loud as at one of the ends, and as many corners
