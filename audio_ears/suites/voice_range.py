@@ -199,8 +199,14 @@ def periods(takes: Takes, name: str, mono: np.ndarray, sr: int, low: float, high
 
 
 def amplitude(x: np.ndarray) -> float:
-    """The amplitude of a single sine from its rms (over a hundred periods and more: to a thousandth of a dB)."""
-    return math.sqrt(2.0 * float(np.mean(np.asarray(x, dtype=np.float64) ** 2)))
+    """The amplitude of a single sine from its rms (over a hundred periods and more: to a thousandth of a dB).
+
+    About the mean of the window: the analog loop wanders below 20 Hz, and
+    an offset of -89 dBFS beside the softest note (-75 dBFS) read 0.17 dB
+    too loud, more than the 0.15 dB the velocity curve is held to.
+    """
+    x = np.asarray(x, dtype=np.float64)
+    return math.sqrt(2.0) * float(np.std(x)) if len(x) else math.nan
 
 
 def window(x: np.ndarray, sr: int, start: int | None, from_s: float, to_s: float) -> np.ndarray:

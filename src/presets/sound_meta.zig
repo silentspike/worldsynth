@@ -173,3 +173,23 @@ test "sound_meta: a real preset is measured as analyse measures it" {
     cancel.store(true, .release);
     try testing.expectError(error.Cancelled, measureText(testing.allocator, text, &cancel));
 }
+
+test "character: a take that is given up while it plays ends there" {
+    const text = try defaultsText(testing.allocator, null);
+    defer testing.allocator.free(text);
+    var report = format.Report{};
+    const doc = try format.parse(testing.allocator, text, &report);
+    defer doc.deinit();
+    var cancel = render.Cancel.init(false);
+    const later = struct {
+        fn set(flag: *render.Cancel) void {
+            std.Thread.sleep(20 * std.time.ns_per_ms);
+            flag.store(true, .release);
+        }
+    };
+    const thread = try std.Thread.spawn(.{}, later.set, .{&cancel});
+    defer thread.join();
+    // A minute of sound: far more than is played in 20 ms.
+    const minute = render.Score{ .notes = &.{.{ .key = 48, .on_s = 0.1, .off_s = 59.0 }}, .length_s = 60.0 };
+    try testing.expectError(error.Cancelled, render.renderUntil(testing.allocator, doc, minute, &cancel));
+}

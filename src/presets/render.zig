@@ -230,6 +230,7 @@ pub fn render(allocator: std.mem.Allocator, doc: *const format.Document, score: 
 /// `render`, given up with error.Cancelled at the next block once `cancel`
 /// is set.
 pub fn renderUntil(allocator: std.mem.Allocator, doc: *const format.Document, score: Score, cancel: *const Cancel) !Take {
+    if (cancel.load(.acquire)) return error.Cancelled;
     const eng = try Engine.create(allocator, @floatFromInt(RATE));
     defer eng.destroy(allocator);
     // What the engine sets to zero because it is no number, it says here.
