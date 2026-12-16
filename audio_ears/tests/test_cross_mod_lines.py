@@ -69,6 +69,23 @@ def test_a_modulator_that_is_heard_itself_fails(name):
     assert result["foreign_hz"] == pytest.approx(_build_context(name)["modulator_hz"], abs=3.0)
 
 
+@pytest.mark.parametrize("name", ["osc_xmod_pm", "osc_xmod_pm_deep"])
+@pytest.mark.parametrize("beside_hz", [0.0, 2.0])
+def test_a_tone_on_or_beside_a_weak_line_of_the_modulation_is_heard(name, beside_hz):
+    # Lines 40 dB under the strongest and weaker were left out of both readings: a tone on one scored a 10.
+    ctx = _build_context(name)
+    lines = cm.lines(ctx["xmod_mode"], ctx["xmod_amount"], ctx["carrier_hz"], ctx["modulator_hz"])
+    strongest = max(lines.values())
+    t = np.arange(int(RECORDINGS[name].dur * SR)) / SR
+    weak = {hz: a for hz, a in lines.items() if a < strongest * 10.0 ** (-40.0 / 20.0)}
+    assert weak
+    for hz, amplitude in weak.items():
+        # Three times the line: twice, against its phase, would leave the level as it is.
+        tone = max(3.0 * amplitude, strongest * 10.0 ** (-85.0 / 20.0))
+        extra = VOICE_PEAK * ctx["voice_gain"] * tone * np.sin(2 * np.pi * (hz + beside_hz) * t)
+        assert judged(name, play(name) + extra.astype(np.float32))["score"] < 9.0, f"{hz:.0f} Hz"
+
+
 def test_another_pitch_than_asked_for_fails():
     ctx = _build_context("osc_xmod_rm")
     # What the old take played: a semitone where a fifth was asked for.

@@ -19,9 +19,11 @@ from .objective.harmonics import MAIN_LOBE_BINS, _spectrum
 from .unison_voices import VOICE_PEAK
 
 MODES = {0: "off", 1: "phase", 2: "ring", 3: "amplitude"}
-# A line is read for its level down to here under the strongest; smaller
-# ones only have to be where they belong.
-READ_DB = 40.0
+# A line is read for its level down to this much above what foreign lines are
+# held to: something foreign just within that limit moves a line read by less
+# than half a dB (20 log (1 + 10^(-25/20)) = 0.48 dB). Of a weaker line the
+# difference from its level counts as foreign itself.
+READ_ABOVE_DB = 25.0
 # Where a line may stand without counting as foreign: far under what the
 # foreign ones are held to.
 KNOWN_DB = 140.0
@@ -51,11 +53,22 @@ def lines(mode: int, amount: float, carrier_hz: float, modulator_hz: float, top_
             if amplitude > floor and hz < top_hz}
 
 
+def _top_db(magnitude: np.ndarray, top: int) -> float:
+    """The top of a lobe between two bins: a parabola through the logarithms, which a Kaiser lobe nearly is."""
+    if not 0 < top < len(magnitude) - 1:
+        return float(20.0 * np.log10(magnitude[top] + 1e-15))
+    left, mid, right = 20.0 * np.log10(magnitude[top - 1:top + 2] + 1e-15)
+    curve = left - 2.0 * mid + right
+    # On a flank there is no top between the bins.
+    return float(mid if curve >= 0.0 or mid < max(left, right) else mid - (left - right) ** 2 / (8.0 * curve))
+
+
 def measure(signal: np.ndarray, sr: int, mode: int, amount: float, carrier_hz: float, modulator_hz: float,
-            gain: float, band_hz: tuple[float, float] = (20.0, 20000.0)) -> dict:
+            gain: float, foreign_limit_db: float = 90.0, band_hz: tuple[float, float] = (20.0, 20000.0)) -> dict:
     """Each line against what it should be, and the largest that should not be there.
 
-    `gain`: what velocity and master leave of a voice. Returns `lines`
+    `gain`: what velocity and master leave of a voice; `foreign_limit_db`: how
+    far under the strongest line a foreign one has to be. Returns `lines`
     (hz, dB expected, dB off), `worst` (the one furthest off), `foreign_db`
     (the largest other line, under the strongest expected one) and `foreign_hz`.
     """
@@ -65,27 +78,28 @@ def measure(signal: np.ndarray, sr: int, mode: int, amount: float, carrier_hz: f
     strongest = max(expected.values())
     known = np.zeros(len(freqs), dtype=bool)
     read = []
+    beside = []             # amplitude and frequency of what a weak line has too much or too little
     for hz, amplitude in sorted(expected.items()):
         centre = hz / bin_hz
         lo, hi = max(0, int(np.floor(centre - MAIN_LOBE_BINS))), int(np.ceil(centre + MAIN_LOBE_BINS)) + 1
         known[lo:hi] = True
-        if amplitude < strongest * 10.0 ** (-READ_DB / 20.0) or not band_hz[0] <= hz <= band_hz[1]:
+        if not band_hz[0] <= hz <= band_hz[1]:
             continue
-        # The top of the lobe between two bins: a parabola through the logarithms, which a Kaiser lobe nearly is.
-        near = int(round(centre))
-        top = near - 1 + int(np.argmax(magnitude[near - 1:near + 2]))
-        left, mid, right = 20.0 * np.log10(magnitude[top - 1:top + 2] + 1e-15)
-        curve = left - 2.0 * mid + right
-        found = mid if curve == 0.0 else mid - (left - right) ** 2 / (8.0 * curve)
         due = 20.0 * np.log10(amplitude * VOICE_PEAK * gain)
+        # Anywhere under the lobe, not only at its middle: something louder may stand beside the line.
+        found = _top_db(magnitude, lo + int(np.argmax(magnitude[lo:hi])))
+        if amplitude < strongest * 10.0 ** ((READ_ABOVE_DB - foreign_limit_db) / 20.0):
+            beside.append((abs(10.0 ** (found / 20.0) - 10.0 ** (due / 20.0)), hz))
+            continue
         read.append(dict(hz=hz, due_db=float(due), off_db=float(found - due)))
     if not read:
         raise ValueError("cross modulation: no line of it lies in the band")
     foreign = (~known) & (freqs >= band_hz[0]) & (freqs <= band_hz[1])
     at = int(np.argmax(np.where(foreign, magnitude, 0.0)))
+    largest, largest_hz = max([(float(magnitude[at]), float(freqs[at])), *beside])
     return {
         "lines": read,
         "worst": max(read, key=lambda line: abs(line["off_db"])),
-        "foreign_db": float(20.0 * np.log10(strongest * VOICE_PEAK * gain / max(float(magnitude[at]), 1e-15))),
-        "foreign_hz": float(freqs[at]),
+        "foreign_db": float(20.0 * np.log10(strongest * VOICE_PEAK * gain / max(largest, 1e-15))),
+        "foreign_hz": float(largest_hz),
     }

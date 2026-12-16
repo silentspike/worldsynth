@@ -1048,10 +1048,10 @@ class OscCrossModAnalyzer(BaseAnalyzer):
         from ..analyzers import cross_mod_lines as cm
         from ..core.reading import at_least, at_most
 
-        got = cm.measure(signal, sr, ctx["xmod_mode"], ctx["xmod_amount"], ctx["carrier_hz"], ctx["modulator_hz"],
-                         ctx["voice_gain"])
-        worst = got["worst"]
         nine, ten = CLEAN_DB[ctx.get("path", "internal")]
+        got = cm.measure(signal, sr, ctx["xmod_mode"], ctx["xmod_amount"], ctx["carrier_hz"], ctx["modulator_hz"],
+                         ctx["voice_gain"], foreign_limit_db=nine)
+        worst = got["worst"]
         where = "src/dsp/cross_mod.zig, src/engine/engine.zig (the cross modulation of oscillators 2 and 3)"
         readings = [
             at_most(f"line furthest from its computed level, of {len(got['lines'])} ({cm.MODES[ctx['xmod_mode']]} modulation)",
