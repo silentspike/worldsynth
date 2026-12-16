@@ -39,13 +39,11 @@ pub fn coeffs_for(g: f64, resonance: f32) LadderCoeffs {
     };
 }
 
-/// Where the feedback's Padé tanh is taken as it is; beyond, it is clamped.
-const FB_RANGE: f64 = 4.0;
-
 /// Fast tanh via [3,2] Padé approximant.
-/// Max error < 0.02 for |x| <= 3. For larger |x|, the Padé exceeds ±1 (provides
-/// stronger saturation feedback which improves filter stability). No output clamp
-/// needed — the 4-pole lowpass stages naturally bound the signal.
+/// Max error < 0.05 for |x| <= 3. Beyond about 2.7 it goes over ±1, and far out it
+/// is x / 6. It is smooth everywhere and is taken as it is: the feedback's
+/// was cut off at 4, and that corner folded a sine of 3 (three oscillators
+/// at full) at full resonance back at -83 dB.
 pub inline fn fast_tanh(x: f64) f64 {
     @setFloatMode(.optimized);
     const x2 = x * x;
@@ -74,14 +72,11 @@ pub inline fn process_sample(input: f32, state: *[4]f64, coeffs: LadderCoeffs) f
     const open_loop = g4 * v0 + from_states;
     var y4 = open_loop / (1.0 + coeffs.k * g4);
     const z = coeffs.k * y4;
-    if (@abs(z) < FB_RANGE) {
-        const z2 = z * z;
-        const slope_den = 15.0 + 6.0 * z2;
-        const slope = (225.0 - 45.0 * z2 + 6.0 * z2 * z2) / (slope_den * slope_den);
-        y4 -= (y4 + g4 * fast_tanh(z) - open_loop) / (1.0 + g4 * coeffs.k * slope);
-    }
-    // Input clamp to ±4 keeps Padé [3,2] in well-behaved range (output ≤ 1.12).
-    const fb = fast_tanh(@min(FB_RANGE, @max(-FB_RANGE, coeffs.k * y4)));
+    const z2 = z * z;
+    const slope_den = 15.0 + 6.0 * z2;
+    const slope = (225.0 - 45.0 * z2 + 6.0 * z2 * z2) / (slope_den * slope_den);
+    y4 -= (y4 + g4 * fast_tanh(z) - open_loop) / (1.0 + g4 * coeffs.k * slope);
+    const fb = fast_tanh(coeffs.k * y4);
     var x = v0 - fb;
 
     // 4 cascaded 1-pole ZDF lowpass stages (linear)
@@ -102,31 +97,12 @@ pub inline fn process_sample(input: f32, state: *[4]f64, coeffs: LadderCoeffs) f
     // Bass compensation ramps down at extreme reso to prevent clipping at reso=1.0+high cutoff.
     const extreme_reso_atten = if (reso_factor > 0.8) 1.0 - (reso_factor - 0.8) * 2.5 else 1.0;
     const comp = 1.0 + reso_factor * (0.25 + 0.40 * cutoff_factor) * @max(0.3, extreme_reso_atten);
-    // Nothing limits what leaves. The feedback is a tanh, never more than 1.12,
-    // so the output is bounded by the input alone (the test below), and a voice
-    // has room for it. A corner stood here, a slope of 0.1 from 0.95 on: one
+    // Nothing limits what leaves. The feedback's curve is x / 6, which keeps
+    // the loop far from ringing, and at most 0.66 more: the output is bounded
+    // by the input alone (the test below), and a voice has room for it. A corner stood here, a slope of 0.1 from 0.95 on: one
     // sine at full level went into it and left with partials at -43 dB that
     // fell so slowly that the 57th folded back at -103 dBFS.
     return @floatCast(x * comp);
-}
-
-/// Process with tanh saturation per stage (heavier analog character, for benchmarking).
-pub inline fn process_sample_saturated(input: f32, state: *[4]f64, coeffs: LadderCoeffs) f32 {
-    @setFloatMode(.optimized);
-    const v0: f64 = @floatCast(input);
-
-    const fb_in = @min(4.0, @max(-4.0, state[3] * coeffs.k));
-    const fb = fast_tanh(fb_in);
-    var x = v0 - fb;
-
-    inline for (0..4) |i| {
-        const s = state[i];
-        const v = coeffs.g_comp * (fast_tanh(x) - s);
-        x = v + s;
-        state[i] = x + v;
-    }
-
-    return @floatCast(x);
 }
 
 /// Process without any tanh (fully linear, for benchmarking).
@@ -390,7 +366,6 @@ test "fast_tanh accuracy" {
         try std.testing.expect(err < 0.005); // [3,2] Padé: < 0.5% error for |x| <= 1
     }
     // Larger values: error up to ~3% (Padé [3,2] diverges past |x|~2.5)
-    // Acceptable for audio — the filter's feedback loop is input-clamped to ±4.
     const large_vals = [_]f64{ 2.0, -2.5 };
     for (large_vals) |x| {
         const approx = fast_tanh(x);
@@ -418,14 +393,15 @@ fn exact_stages(v0: f64, state: *[4]f64, coeffs: LadderCoeffs) f64 {
     const g4 = g2 * g2;
     const from_states = (1.0 - big_g) * (big_g * g2 * state[0] + g2 * state[1] + big_g * state[2] + state[3]);
     const open_loop = g4 * v0 + from_states;
-    var lo = open_loop - 1.2 * g4;
-    var hi = open_loop + 1.2 * g4;
+    // The feedback takes from what the open loop gives, never all of it.
+    var lo = @min(open_loop, 0.0);
+    var hi = @max(open_loop, 0.0);
     for (0..200) |_| {
         const mid = 0.5 * (lo + hi);
-        const fb = fast_tanh(@min(FB_RANGE, @max(-FB_RANGE, coeffs.k * mid)));
+        const fb = fast_tanh(coeffs.k * mid);
         if (mid + g4 * fb - open_loop < 0.0) lo = mid else hi = mid;
     }
-    var x = v0 - fast_tanh(@min(FB_RANGE, @max(-FB_RANGE, coeffs.k * 0.5 * (lo + hi))));
+    var x = v0 - fast_tanh(coeffs.k * 0.5 * (lo + hi));
     inline for (0..4) |i| {
         const s = state[i];
         const v = coeffs.g_comp * (x - s);
@@ -447,7 +423,8 @@ test "ladder: one step of Newton's method and the tanh taken again lie within 1e
     var at: [3]f64 = .{ 0, 0, 0 };
     for ([_]f32{ 60.0, 500.0, 2000.0, 8000.0, 16000.0 }) |fc| {
         for ([_]f32{ 0.0, 0.5, 0.9, 1.0 }) |reso| {
-            for ([_]f64{ 0.05, 0.5, 2.0, 8.0 }) |amp| {
+            // Beyond the 4 where the feedback was cut off, too.
+            for ([_]f64{ 0.05, 0.5, 2.0, 4.0, 8.0 }) |amp| {
                 const coeffs = make_coeffs(fc, reso, sr);
                 const reso_factor = coeffs.k * 0.25;
                 const cutoff_factor = 1.0 / (1.0 + coeffs.g * 0.5);
@@ -473,23 +450,39 @@ test "ladder: one step of Newton's method and the tanh taken again lie within 1e
     try std.testing.expect(worst < 1e-3);
 }
 
-/// What the stages can make of an input of at most 1, by the sum of their
-/// impulse response's magnitudes: 1 up to a quarter of the rate, and more
-/// above, where each of them swings over.
-fn stages_peak(coeffs: LadderCoeffs) f64 {
-    var open = coeffs;
-    open.k = 0.0;
+/// What the filter with a linear feedback of `k` can make of an input of at
+/// most 1: the sum of its impulse response's magnitudes.
+fn linear_peak(coeffs: LadderCoeffs, k: f64) f64 {
+    const big_g = coeffs.g_comp;
+    const g2 = big_g * big_g;
     var state = [_]f64{0} ** 4;
     var sum: f64 = 0.0;
-    for (0..40_000) |n| sum += @abs(@as(f64, process_sample_linear(if (n == 0) 1.0 else 0.0, &state, open)));
+    for (0..60_000) |n| {
+        const v0: f64 = if (n == 0) 1.0 else 0.0;
+        const from_states = (1.0 - big_g) * (big_g * g2 * state[0] + g2 * state[1] + big_g * state[2] + state[3]);
+        var x = v0 - k * (g2 * g2 * v0 + from_states) / (1.0 + k * g2 * g2);
+        for (&state) |*s| {
+            const v = big_g * (x - s.*);
+            x = v + s.*;
+            s.* = x + v;
+        }
+        sum += @abs(x);
+    }
     return sum;
 }
 
-test "ladder: what leaves is bounded by the feedback's tanh, at any cutoff, resonance and rate" {
+test "ladder: what leaves is bounded by the input, at any cutoff, resonance and rate" {
+    // The feedback's curve, z (15 + z²) / (15 + 6 z²), is z / 6 and a rest,
+    // 12.5 z / (15 + 6 z²), that is nowhere more than at z² = 2.5: 0.6588. So
+    // the loop is the linear one with a sixth of the feedback (at most 0.7,
+    // where 4 would ring), and the rest goes in with the input.
+    const REST = 12.5 * @sqrt(2.5) / 30.0;
+    {
+        var z: f64 = -50.0;
+        while (z < 50.0) : (z += 0.01) try std.testing.expect(@abs(fast_tanh(z) - z / 6.0) <= REST + 1.0e-12);
+    }
     var prng = std.Random.DefaultPrng.init(7);
     const rng = prng.random();
-    // The Padé tanh at its clamp.
-    const FB_MOST = fast_tanh(FB_RANGE);
     for ([_]f32{ 0.5, 0.9, 1.0 }) |reso| {
         for ([_]f64{ 1.0, 4.0 }) |level| {
             var loudest: f64 = 0.0;
@@ -501,7 +494,7 @@ test "ladder: what leaves is bounded by the feedback's tanh, at any cutoff, reso
                 while (fc < 20_000.0) : (fc *= 1.6) {
                     const coeffs = make_coeffs(fc, reso, sr);
                     // The bass is lifted the most at a reso_factor of 0.8: 1 + 0.8 * 0.65.
-                    const bound = 1.52 * stages_peak(coeffs) * (level + FB_MOST);
+                    const bound = 1.52 * linear_peak(coeffs, coeffs.k / 6.0) * (level + REST);
                     var state = [_]f64{0} ** 4;
                     // A square on the cutoff, where the resonance takes it up the most, then noise
                     // that is all edges, then nothing: what it sings by itself.
@@ -556,23 +549,30 @@ fn beside_db(x: []const f64, bin: usize) [2]f64 {
     return .{ 20.0 * @log10(@max(worst, 1.0e-15) / tone), 20.0 * @log10(@max(line(x, 3 * bin, turn), 1.0e-15) / tone) };
 }
 
-test "ladder: a sine at full level leaves without a line that was not in it" {
-    // 19 cycles in 2048 samples, 445 Hz: no partial folds onto another.
+test "ladder: nothing of a sine folds back, at the level of one oscillator and of three" {
+    // 19 cycles in 2048 samples, 445 and 409 Hz: no partial folds onto another.
     const LEN = 2048;
     const CYCLES = 19;
-    for ([_]f32{ 0.0, 0.5, 1.0 }) |reso| {
-        for ([_]f64{ 1.0, 3.0 }) |level| {
-            const coeffs = make_coeffs(20_000.0, reso, 48_000.0);
-            var state = [_]f64{0} ** 4;
-            var out: [LEN]f64 = undefined;
-            for (0..8 * LEN) |n| {
-                const x = level * @sin(2.0 * std.math.pi * @as(f64, @floatFromInt((n * CYCLES) % LEN)) / LEN);
-                out[n % LEN] = process_sample(@floatCast(x), &state, coeffs);
+    for ([_]f32{ 48_000.0, 44_100.0 }) |rate| {
+        for ([_]f32{ 0.0, 0.5, 1.0 }) |reso| {
+            for ([_]f64{ 1.0, 3.0 }) |level| {
+                const coeffs = make_coeffs(20_000.0, reso, rate);
+                var state = [_]f64{0} ** 4;
+                var out: [LEN]f64 = undefined;
+                for (0..8 * LEN) |n| {
+                    const x = level * @sin(2.0 * std.math.pi * @as(f64, @floatFromInt((n * CYCLES) % LEN)) / LEN);
+                    out[n % LEN] = process_sample(@floatCast(x), &state, coeffs);
+                }
+                const found = beside_db(&out, CYCLES);
+                std.debug.print("\n[ladder] a sine of {d} at resonance {d}, {d:.0} Hz: folded {d:.1} dB, third harmonic {d:.1} dB\n", .{ level, reso, rate, found[0], found[1] });
+                // Without resonance the filter is linear and gives no overtone.
+                if (reso == 0.0) try std.testing.expect(found[1] < -130.0);
+                // One oscillator: 3 dB under what the filter suite allows beside
+                // a tone (-127 dBFS, where it would lift the noise of a very good
+                // converter by 0.4 dB). Three at full: under the floor of 16 bits.
+                const most: f64 = if (level == 1.0) -130.0 else -100.0;
+                try std.testing.expect(found[0] < most);
             }
-            const found = beside_db(&out, CYCLES);
-            std.debug.print("\n[ladder] a sine of {d} at resonance {d}: folded {d:.1} dB, third harmonic {d:.1} dB\n", .{ level, reso, found[0], found[1] });
-            // Without resonance the filter is linear: nothing but the rounding of f32.
-            if (reso == 0.0) try std.testing.expect(found[0] < -130.0 and found[1] < -130.0);
         }
     }
 }
