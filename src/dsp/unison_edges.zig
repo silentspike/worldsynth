@@ -760,7 +760,7 @@ fn phase_slot(mode: warp.PhaseWarpMode, amount: f32) voice.WarpSlotState {
     return .{ .phase_mode = @intFromEnum(mode), .amount = amount };
 }
 
-test "unison edges: the passes over a steady block are bit for bit the one pass, every voice, every rate, with edges, warps and a pitch ramp" {
+test "unison edges: the passes over a steady block are bit for bit the one pass, every voice, every rate, with edges, warps, a pitch ramp and a glide, before and after a ramp of the warps" {
     // Two paths on the same blocks: one without the work space (every block
     // the one pass), one with it (steady blocks in passes). Their output and
     // weight must be the same bits; the passes must have been taken.
@@ -801,12 +801,31 @@ test "unison edges: the passes over a steady block are bit for bit the one pass,
             var w_one: [BLOCK]f32 = undefined;
             var w_passes: [BLOCK]f32 = undefined;
             var pitch: [BLOCK]f32 = undefined;
-            for (0..16) |blk| {
+            var ramp: [BLOCK][voice.OSC_COUNT][SLOTS]voice.WarpSlotState = undefined;
+            for (0..32) |blk| {
+                // Over blocks 10 and 11 the warps come from half of their
+                // amount: those take the one pass, and what the passes left of
+                // the edges and in the filters has to go on in it and back.
+                const ramps = blk == 10 or blk == 11;
+                for (ramp[0..len], 0..) |*at, i| {
+                    const part = 0.5 + 0.5 * @as(f32, @floatFromInt((blk -% 10) % 2 * len + i + 1)) / @as(f32, @floatFromInt(2 * len));
+                    at[0] = case.slots;
+                    for (&at[0]) |*slot| {
+                        if (slot.amount == 0.0) continue;
+                        const amount = slot.amount * part;
+                        slot.* = if (slot.wave_mode != 0) slot_of(@enumFromInt(slot.wave_mode), amount) else phase_slot(@enumFromInt(slot.phase_mode), amount);
+                    }
+                }
+                // From block 18 on the voices glide, each block at a pitch of
+                // its own: the passes come after by a slope.
+                if (blk >= 18) for (inc[0..voices]) |*d| {
+                    d.* *= 1.004;
+                };
                 for (0..len) |i| pitch[i] = 1.0 + 0.03 * @sin(@as(f32, @floatFromInt(blk * len + i)) * 0.013);
                 const center = WE.Block{
                     .wave = case.wave,
                     .slots = case.slots,
-                    .ramp = null,
+                    .ramp = if (ramps) &ramp else null,
                     .osc = 0,
                     .factor = factor,
                     .phase = 0.0,
@@ -835,7 +854,8 @@ test "unison edges: the passes over a steady block are bit for bit the one pass,
         const steady = scratch.steady_blocks - steady_before;
         const taken = compared - compared_before;
         std.debug.print("\n  [unison edges] {d} side voices, blocks of {d}: {d} compared bit for bit, {d} of them in passes, peak {d:.4}\n", .{ voices, len, taken, steady, peak });
-        // The passes were taken (all but the first blocks of a start and its fade).
+        // The passes were taken (all but the first blocks of a start and its
+        // fade, and the two of the ramp).
         try std.testing.expect(steady >= taken / 2);
     }
     // Audible.
