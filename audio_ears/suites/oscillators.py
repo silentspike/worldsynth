@@ -1492,9 +1492,11 @@ def run_oscillator_suite(adapter: TransportAdapter, calibration: dict,
 
     # ── Phase 2b: UR22 ──
     try:
+        from ..core.path_scoring import fail_silent_copies
         from ..core.ur22 import get_ur22_start_time
         if get_ur22_start_time() is not None:
             _add_ur22_scores(results, calibration)
+            fail_silent_copies(results, {}, calibration)  # every result here is one recording
     except Exception as e:
         import traceback
         print(f"  UR22 scoring: {e}")
