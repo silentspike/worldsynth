@@ -1024,10 +1024,17 @@ class TransportAdapter:
         elif want.control.kind == "step":
             low, high = 0.0, 1.0
         else:
-            low, high = float(state.get("min") or 0.0), float(state.get("max") or 1.0)
+            low, high = (default if state.get(end) is None else float(state[end]) for end, default in (("min", 0.0), ("max", 1.0)))
         # A tenth of the way, or more where the control is coarser than that.
-        way = max(0.1 * (high - low), TransportAdapter._step(want, state), 4.0 * near)
-        return goal + way if goal + way <= high else goal - way if goal - way >= low else None
+        step = TransportAdapter._step(want, state)
+        way = max(0.1 * (high - low), step, 4.0 * near)
+        if goal + way <= high:
+            return goal + way
+        if goal - way >= low:
+            return goal - way
+        # A knob of two or three stops has no room for that. Its end further off is another stop, and that is enough.
+        end = high if high - goal >= goal - low else low
+        return end if step > 0.0 and abs(end - goal) > near else None
 
     @staticmethod
     def _command(want: Want, value: float) -> dict | None:
