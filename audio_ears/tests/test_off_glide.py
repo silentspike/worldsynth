@@ -2,9 +2,11 @@
 import numpy as np
 import pytest
 
+from audio_ears.analyzers.off_copy import COUPLED_HZ
 from audio_ears.analyzers.off_glide import off_ending, off_glide
 from audio_ears.suites import osc_analyzers, oscillators
 from audio_ears.suites.osc_analyzers import STEP_LIMIT
+from audio_ears.tests.test_off_copy import both, over_loop
 
 SR = 48_000
 C4 = 261.6256
@@ -89,8 +91,8 @@ def test_silence_and_a_note_that_never_ends_do_not_pass():
     assert off_ending(still, SR, C4)["worst"] > STEP_LIMIT
 
 
-def _scored(name: str, sides: np.ndarray) -> dict:
-    ctx = {**oscillators._build_context(name), "held_sides": sides}
+def _scored(name: str, sides: np.ndarray, capture: np.ndarray | None = None) -> dict:
+    ctx = {**oscillators._build_context(name), "held_sides": sides, "held_capture": capture}
     return osc_analyzers.analyze_osc_recording(name, sides.mean(axis=1), SR, "O7-ClickFree", **ctx)
 
 
@@ -106,3 +108,28 @@ def test_the_suite_fails_a_take_for_a_fault_on_one_side_alone(name):
         faulty[int(0.7 * SR), side] += 0.01 * np.max(np.abs(mono))
         found = _scored(name, faulty)
         assert found["score"] < 9 and ("left", "right")[side] in found["detail"], found
+
+
+@pytest.mark.parametrize("name", ["osc_click_noteoff_sq", "osc_click_sweep_saw"])
+def test_the_suite_fails_a_copy_for_a_fault_on_one_side_alone(name):
+    """The capture is clean, its copy went through the loop and is wrong on one side: by one sample in
+    the sound, by a step where the note ends, or by 10 ms of silence."""
+    mono = _wave("saw", _glide(1.5), 84) if "sweep" in name else np.r_[_ending("square"), np.zeros(SR // 4)]
+    capture = np.stack([mono, mono], axis=1)
+    copy = both(mono)
+    found = _scored(name, copy, capture)
+    assert found["score"] >= 9, found
+    end, one = int(0.75 * SR) + 37, 0.01 * np.max(np.abs(mono))
+    for side in (0, 1):
+        for at, until, wrong in ((int(0.6 * SR), int(0.6 * SR) + 1, one), (end, None, one), (int(0.6 * SR), int(0.61 * SR), None)):
+            faulty = copy.copy()
+            faulty[at:until, side] = 0.0 if wrong is None else faulty[at:until, side] + wrong
+            found = _scored(name, faulty, capture)
+            assert found["score"] < 9 and ("left", "right")[side] in found["detail"], (at, found)
+
+
+def test_a_copy_over_another_loop_is_no_click_and_red_all_the_same():
+    mono = np.r_[_ending("square"), np.zeros(SR // 4)]
+    other = np.column_stack([over_loop(mono, side=side, couplings=[1.2 * hz for hz in COUPLED_HZ]) for side in (0, 1)])
+    found = _scored("osc_click_noteoff_sq", other, np.stack([mono, mono], axis=1))
+    assert found["score"] < 9 and "no verdict, the path of the loop does not fit, learn it again" in found["detail"], found

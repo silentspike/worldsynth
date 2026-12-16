@@ -529,8 +529,8 @@ def _step_in_held_note(sides: np.ndarray, sr: int, hz: float, beside: str = "", 
     skip = int(0.3 * sr)  # the attack fills the middle between the partials as a step does
     takes = [sides] if sides.ndim == 1 else list(sides.T)
     captures = [None] * len(takes) if capture is None else list(capture.T)
-    found = [_step_on_one_side(take[skip:], sr, hz, beside, moved, stairs, None if own is None else own[skip:], how)
-             for take, own in zip(takes, captures, strict=True)]
+    found = [_step_on_one_side(take, sr, hz, beside, moved, stairs, own, how, skip, side)
+             for side, (take, own) in enumerate(zip(takes, captures, strict=True))]
     worst = int(np.argmax([one["step_share"] for one in found]))
     where = f" on the {('left', 'right')[worst]}" if len(takes) == 2 else ""
     share = found[worst]["step_share"]
@@ -541,13 +541,13 @@ def _step_in_held_note(sides: np.ndarray, sr: int, hz: float, beside: str = "", 
 
 
 def _step_on_one_side(take: np.ndarray, sr: int, hz: float, beside: str, moved: bool, stairs: float | None,
-                      capture: np.ndarray | None, how: str = "") -> dict:
-    """`_step_in_held_note` of one channel, its attack cut off. `read`: the measure applies; if not, the share is infinite."""
+                      capture: np.ndarray | None, how: str, skip: int, side: int) -> dict:
+    """`_step_in_held_note` of one channel, its attack, `skip` samples, not judged. `read`: the measure applies; if not, the share is infinite."""
     from ..analyzers.off_copy import off_copy
     from ..analyzers.off_course import off_course, off_stairs
     from ..analyzers.off_glide import off_ending, off_glide
     if (stairs or how) and not (beside or moved):
-        own = take if capture is None else capture
+        own = (take if capture is None else capture)[skip:]
         found = off_stairs(own, sr, hz, stairs) if stairs else off_glide(own, sr, hz) if how == "glides" else off_ending(own, sr, hz)
         share = found["worst"]
         at = f"{100 * share:.2f} % of the peak at {found['at_s'] + 0.3:.3f} s"
@@ -556,12 +556,14 @@ def _step_on_one_side(take: np.ndarray, sr: int, hz: float, beside: str, moved: 
                   f"largest step in the note and its release {at}" if np.isfinite(share) else
                   f"no release that can be read before the take is silent at {found['at_s'] + 0.3:.3f} s")
         if capture is not None:
-            copy = off_copy(take, capture, sr)
+            copy = off_copy(take, capture, sr, side, skip)
             share = max(share, copy["worst"])
-            detail = (f"the copy {100 * copy['worst']:.2f} % of the peak off its capture at {copy['at_s'] + 0.3:.3f} s, "
+            detail = (f"no verdict, the path of the loop does not fit, learn it again (analyzers/off_copy.py): the copy is "
+                      f"off from beginning to end, {100 * copy['worst']:.2f} % of the peak" if not copy["fits"] else
+                      f"the copy {100 * copy['worst']:.2f} % of the peak off its capture at {copy['at_s'] + 0.3:.3f} s, "
                       f"in the capture {detail}")
         return {"read": True, "step_share": float(share), "step_detail": detail}
-    found = off_course(take, sr, hz, beside, moved)
+    found = off_course(take[skip:], sr, hz, beside, moved)
     if found["spike"] is None:
         step = "" if found["worst"] is None else f"largest step {100 * found['worst']:.2f} % of the peak, "
         return {"read": False, "step_share": float("inf"),
