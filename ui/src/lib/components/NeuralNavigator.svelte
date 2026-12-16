@@ -1,7 +1,7 @@
 <script lang="ts">
 
   const LATENT_DIMS = 16;
-  // The neural engine has no latent position to steer yet (#461). This pad
+  // The neural engine has no latent position to steer yet. This pad
   // used to write into the vowel and the mix of the formant effect.
   const MAX_BOOKMARKS = 8;
 
@@ -434,7 +434,7 @@
   .bookmark-btn:focus-visible {
     outline: 1px solid var(--color-osc);
   }
-  /* Not connected yet (#461): the panel stays visible and says so. */
+  /* Not connected yet: the panel stays visible and says so. */
   .not-connected {
     font-size: 0.625rem;
     color: var(--text-dim);

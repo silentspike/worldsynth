@@ -49,7 +49,7 @@ class Labels(unittest.TestCase):
         pad = self.client.control_state(["label-neural-not-connected"])["label-neural-not-connected"] or {}
         self.assertEqual("not connected", pad.get("text"), pad)
         self.assertTrue(self.has('[data-testid="label-neural-not-connected"][title*="no model yet"]'))
-        self.client.screenshot("wp539-neural-not-connected")
+        self.client.screenshot("neural-not-connected")
 
     def test_the_screen_keyboard_says_what_each_control_does(self):
         for selector in (
