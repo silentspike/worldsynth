@@ -650,6 +650,13 @@ test "presets: a sound file of the bank is saved by its name and plays wherever 
         try testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "{s}/{s}/samples/drums/tone.wav", .{ root, name }), place.file(0, &paths));
         play(place.eng, out);
         try expectSound(out);
+        // Loaded and saved again it has the name it had, not where the file lies.
+        try testing.expectEqual(@as(usize, 0), (try place.library.saveFound("Again", .{ .category = "keys" })).outside);
+        place.library.measurer.waitIdle();
+        const saved = try tmp.dir.readFileAlloc(testing.allocator, try std.fmt.bufPrint(&buf, "{s}/Again.wsp", .{name}), preset_library.FILE_MAX);
+        defer testing.allocator.free(saved);
+        try testing.expect(std.mem.indexOf(u8, saved, "\"samples\": [\"drums/tone.wav\",null,null]") != null);
+        try testing.expect(std.mem.indexOf(u8, saved, root) == null);
     }
     try testing.expectEqualSlices(f32, take, moved_take);
 
