@@ -135,10 +135,10 @@ def check_groups(suites: list[str], text: str) -> set[str]:
 def listing(suite: str) -> str:
     """Every test of a suite, as `--list-tests` prints it: in groups with their recordings where it has a registry."""
     if suite not in REGISTRIES:
-        try:
-            names = tests_of(suite)
-        except AttributeError:
+        module = importlib.import_module(f"audio_ears.{SUITE_RUNNERS[suite][0]}")
+        if not (hasattr(module, "CHECKS") or hasattr(module, "RECORDINGS")):
             return f"  {suite}: runs as a whole, without tests of their own name"
+        names = tests_of(suite)
         return "\n".join([f"  {suite}: {len(names)} tests", *(f"    {name}" for name in names)])
     registry = importlib.import_module(f"audio_ears.suites.{REGISTRIES[suite]}")
     recordings, groups = registry.RECORDINGS, registry.AGGREGATES

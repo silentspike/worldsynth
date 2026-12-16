@@ -1,4 +1,5 @@
 """A run whose names are not all tests of its suite does not start (#497, 2026-12-02)."""
+import importlib
 import sys
 
 import pytest
@@ -134,3 +135,7 @@ def test_the_list_is_that_of_the_suite_asked(monkeypatch, capsys, untouched):
     assert printed() == printed("--suite", "filters") and "1-Dispatch [" in printed()
     assert all(f"  {suite}: " in printed("--suite", "all") for suite in ("filters", "delay", "stress"))
     assert all(listing(suite) for suite in SUITE_RUNNERS)
+    # A suite with a fault in its list of tests does not pass for one without tests of their own.
+    monkeypatch.setattr(importlib.import_module(f"audio_ears.{SUITE_RUNNERS['delay'][0]}"), "CHECKS", [object()])
+    with pytest.raises(AttributeError):
+        listing("delay")
