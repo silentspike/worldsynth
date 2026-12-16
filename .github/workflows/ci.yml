@@ -72,8 +72,14 @@ jobs:
               - 'scripts/clap-load-check.py'
               - 'scripts/ubuntu-sources.py'
               - 'scripts/apt-packages.sh'
+            # With the sources the UI's tests read (ui/tests/ciFilter.test.ts
+            # keeps the list whole): a range moved in one of them is theirs too.
             ui:
               - 'ui/**'
+              - 'src/engine/engine.zig'
+              - 'src/engine/genome.zig'
+              - 'src/engine/param.zig'
+              - 'src/dsp/lfo.zig'
             python:
               - '**/*.py'
               - 'audio_ears/**'
