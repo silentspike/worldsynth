@@ -7577,6 +7577,7 @@ pub const Engine = struct {
         self.sustain_down = false;
         self.sustained = [_]bool{false} ** 128;
         for (&self.parts) |*part| {
+            part.quiet_before = true;
             part.arp.reset();
             part.driven_offset = .{};
             part.delay_stereo.clear();
@@ -7602,6 +7603,11 @@ pub const Engine = struct {
         self.eq_far.bus_lines = [_]EqLine{.{}} ** (OUTPUT_BUS_COUNT - 1);
         self.eq_far.bus_lines_hold = false;
         self.output_stage = .{};
+        // As at the start: nothing sounds that a jump could be heard in, so
+        // the next block puts what glides on its value. A song played again
+        // swept the filter and the levels from where the last take had left
+        // them, and faded the delay and the reverb in.
+        self.quiet_before = true;
         self.params_changed = true;
         self.rest_dirty = REST_ALL;
     }
