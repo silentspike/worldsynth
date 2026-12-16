@@ -67,7 +67,8 @@ pub const Accum = struct {
 pub const INTERVALS = 10;
 
 /// The image over the last `INTERVALS` intervals that held samples. Older ones are gone, not faded: a sound that moves from the centre to
-/// one side reads as that after 0.5 s.
+/// one side reads as that after 0.5 s, or after 0.9 s in a host with blocks of 4096 frames, where an interval that holds samples holds
+/// a block of 85 to 93 ms.
 pub const Image = struct {
     kept: [INTERVALS]Accum = [_]Accum{.{}} ** INTERVALS,
     next: usize = 0,
