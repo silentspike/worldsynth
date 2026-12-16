@@ -915,10 +915,7 @@ pub const PresetLibrary = struct {
             format.apply(d, targets, self.host.managers);
             if (self.host.tail) |t| t.read(t.ctx, d.engine_tail);
         } else if (!clap_state.decode_state(targets, self.host.managers, self.host.tail, bytes)) return error.NotAState;
-        for (targets, self.host.states) |from, to| {
-            from.set_players_own(to.players_own());
-            to.replace_with(from);
-        }
+        for (targets, self.host.states) |from, to| to.replace_sound(from);
     }
 
     pub fn delete(self: *PresetLibrary, name: []const u8) Error!void {

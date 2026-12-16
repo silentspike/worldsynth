@@ -678,7 +678,7 @@ pub fn load_into_plugin(synth: *clap_plugin.SynthPlugin, bytes: []const u8, bank
     } else if (!decode_state(states, managers, tail, bytes)) return false;
     for (states, own) |state, values| state.set_players_own(values);
     if (synth.engine) |engine| {
-        for (states, engine.layer_states()) |from, to| to.replace_with(from);
+        for (states, engine.layer_states()) |from, to| to.replace_sound(from);
     }
     return true;
 }

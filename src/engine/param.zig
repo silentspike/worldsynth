@@ -1261,8 +1261,8 @@ pub const ParamState = struct {
         self.latest.store(dst, .seq_cst);
     }
 
-    /// The values of `OF_THE_PLAYER`: taken before a preset is loaded, and
-    /// put back with `set_players_own` before anything plays it.
+    /// The values of `OF_THE_PLAYER`, for states nothing plays from: taken
+    /// before a preset is read into them, and put back with `set_players_own`.
     pub fn players_own(self: *ParamState) [OF_THE_PLAYER.len]f64 {
         var now: ParamSnapshot = undefined;
         self.copy_latest(&now);
@@ -1359,6 +1359,16 @@ pub const ParamState = struct {
     /// #537). Not for the audio thread. Copied as they are: `from` took each
     /// through `set_param`, which holds it within its range.
     pub fn replace_with(self: *ParamState, from: *ParamState) void {
+        self.replace_keeping(from, &.{});
+    }
+
+    /// The sound of `from`, with what the player set for the instrument as it
+    /// is here at that moment (`OF_THE_PLAYER`): for a preset.
+    pub fn replace_sound(self: *ParamState, from: *ParamState) void {
+        self.replace_keeping(from, &OF_THE_PLAYER);
+    }
+
+    fn replace_keeping(self: *ParamState, from: *ParamState, kept: []const ParamID) void {
         var taken: ParamSnapshot = undefined;
         from.copy_latest(&taken);
         self.mutex.lock();
@@ -1368,6 +1378,7 @@ pub const ParamState = struct {
         const dst = free_slot(src, rdr);
         const version = self.snapshots[src].version + 1;
         self.snapshots[dst] = taken;
+        for (kept) |id| self.snapshots[dst].values[@intFromEnum(id)] = self.snapshots[src].values[@intFromEnum(id)];
         self.snapshots[dst].version = version;
         self.mark_all_written(dst);
         for (0..PARAM_COUNT) |id| self.wrote(id);

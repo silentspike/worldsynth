@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { P } from '$lib/params/engine';
+  import { OF_THE_PLAYER, P } from '$lib/params/engine';
   import Slider from '$lib/components/Slider.svelte';
   import { gainToDb, volumeTaper, MASTER_VOLUME_MAX } from '$lib/utils/gain';
   import Knob from '$lib/components/Knob.svelte';
@@ -129,7 +129,10 @@
   );
   // A value this UI sends changes the sound: the preset shown is no longer
   // what plays (#540). Values the engine reports are not counted.
-  onUserChange(() => presetStore.markDirty());
+  // What the player sets for the instrument is no part of it.
+  onUserChange((id) => {
+    if (!OF_THE_PLAYER.includes(id)) presetStore.markDirty();
+  });
   // A shape or a pattern is part of the preset too (#540).
   onUserObjectChange(() => presetStore.markDirty());
 

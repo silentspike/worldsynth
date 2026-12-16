@@ -46,7 +46,7 @@ def raw_ranges() -> dict[str, tuple[int, int]]:
 @functools.cache
 def engine_ranges() -> dict[int, tuple[float, float]]:
     """What the engine takes of each parameter, by its number within a layer."""
-    names, _constants, _shared, specs = _generator().parse()
+    names, *_, specs = _generator().parse()
     return {number: (float(specs[name]["min"]), float(specs[name]["max"])) for name, number in names}
 
 

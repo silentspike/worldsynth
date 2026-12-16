@@ -408,6 +408,8 @@ def main():
         for wanted in (1.0, 0.0):
             client.click(testid="btn-output-limit")
             time.sleep(0.5)
+            name = (client.control_state(["label-preset-current"])["label-preset-current"] or {}).get("text", "")
+            check("and the preset shown does not count as changed", bool(name) and "\u2022" not in name, name)
             if wanted:  # INIT, as a preset that says off, leaves what the player switched on
                 engine = ws_connect()
                 ws_send_text(engine, '{"cmd":"set_param","id":31,"val":700}')

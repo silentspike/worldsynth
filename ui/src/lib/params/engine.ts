@@ -370,6 +370,9 @@ export const LAYER_STRIDE = 1000;
 /** The parameters of the engine as a whole: they have no number in layers B to D. */
 export const SHARED_PARAMS: readonly number[] = [P.master_volume, P.tempo, P.output_stage, P.eq_band_0_gain, P.eq_band_1_gain, P.eq_band_2_gain, P.eq_band_3_gain, P.eq_band_4_gain, P.eq_band_5_gain, P.eq_band_6_gain, P.eq_band_7_gain, P.mpe_on, P.mpe_bend_range, P.tuning_root, P.tuning_ref_note, P.tuning_ref_hz, P.eq_band_0_freq, P.eq_band_1_freq, P.eq_band_2_freq, P.eq_band_3_freq, P.eq_band_4_freq, P.eq_band_5_freq, P.eq_band_6_freq, P.eq_band_7_freq, P.eq_band_0_q, P.eq_band_1_q, P.eq_band_2_q, P.eq_band_3_q, P.eq_band_4_q, P.eq_band_5_q, P.eq_band_6_q, P.eq_band_7_q, P.eq_low_shelf, P.eq_high_shelf, P.eq_design];
 
+/** What the player sets for the instrument and not for a sound: a preset and INIT leave it as it is. */
+export const OF_THE_PLAYER: readonly number[] = [P.output_stage];
+
 /** What a parameter takes, as the engine's spec says (param.spec, #539 A20):
  *  `step` 1 for whole values, a fraction the engine reads in steps, 0 continuous;
  *  `unread`: the engine keeps the value, no sound depends on it yet. */
