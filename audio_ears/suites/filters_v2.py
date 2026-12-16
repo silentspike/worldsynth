@@ -920,6 +920,157 @@ def _make_result(name: str, score: float, passed: bool, gate: str, detail: str =
     return r
 
 
+GROUP = "group"  # the score of a recording that is material for its group's test alone
+
+
+def score_recording(name: str, m: dict) -> int | str | None:
+    """The score of one recording by what its group's analysis measured of it. None if no rule applies, GROUP for one
+    that takes the score of its group's test.
+
+    A measure the rule asks for has to be there (KeyError): with a default in its place the sweeps had a 5 whatever
+    was in them, for their rule went on asking for the clicks when the analysis had turned to the bend.
+    """
+    from .test_registry import RECORDINGS
+    group = RECORDINGS[name].group if name in RECORDINGS else ""
+    # Slope: R² + slope accuracy
+    if group == "2-Slope":
+        return 9 if m["fit_r2"] > 0.95 else 8 if m["slope_ok"] else 5
+    # SelfOsc: drift + THD
+    if group == "3-SelfOsc":
+        if not m["oscillates"]: return 3
+        d, t = m["pitch_drift_cents"], m["thd_percent"]
+        return 9 if d < 5 and t < 0.5 else 8 if d < 20 and t < 2 else 5
+    # CutoffAcc
+    if group == "9-CutoffAcc":
+        if m.get("is_reference"): return GROUP  # the open reference: no measure of its own
+        return 9 if m["cutoff_ok"] and m["error_pct"] < 5 else 8 if m["cutoff_ok"] else 5
+    # CombPitch
+    if group == "10-CombPitch":
+        c = abs(m["cents_error"])
+        return 10 if c < 1 else 9 if c < 2 else 8 if c < 5 else 5
+    # Formant
+    if group == "11-Formant":
+        return 9 if m["f1_ok"] else 5
+    # Stability: binary
+    if group == "12-Stability":
+        return 9 if m["health_ok"] else 3
+    # DualRouting
+    if group == "15-DualRouting":
+        return 9 if m["mid_dominant" if name == "dual_serial" else "bandshape_correct"] else 5
+    # ResoChar
+    if group == "4-ResoChar":
+        return GROUP  # THD ordering is group-level
+    # BassComp
+    if group == "5-BassComp":
+        # The recording without resonance is what the other is compared
+        # with: it has no loss of its own. (It was scored by the rule
+        # for the loss, found none, and failed with 5 in every run.)
+        if name.endswith("_r0"): return GROUP
+        d = m["bass_diff_db"]
+        # The limits of the group (tests_catalog.yaml, 5-BassComp): 10
+        # within 1 dB, 9 within 2 dB; a pass within 3 dB, the ladder 4.
+        # (This row had asked 1 dB for a 9 and judged the same loss as
+        # its group differently: the ladder's -1.5 dB 8 here, 9 there.)
+        floor = -4 if "Ladder" in name else -3
+        return 10 if d > -1 else 9 if d > -2 else 8 if d > floor else 5
+    # Drive
+    if group == "6-Drive":
+        # The clean recording is the reference of the driven one: what
+        # can be asked of it is that it is clean. (It was scored by the
+        # ratio to itself, which it does not have: 5 in every run.)
+        if name == "drive_clean":
+            t = m["thd_percent"]
+            return 9 if t < 0.1 else 8 if t < 1.0 else 5
+        r = m["thd_ratio"]
+        return 9 if r > 3 else 8 if r > 1.5 else 5
+    # Morph
+    if group == "7-Morph":
+        return GROUP  # centroid monotonic is group-level
+    # KeyTrack: each note's cutoff against where it belongs; the open
+    # reference has no measure of its own.
+    if group == "8-KeyTrack":
+        if m.get("is_reference"): return GROUP
+        e = m["error_pct"]
+        return 10 if e < 2 else 9 if e < 5 else 8 if e < 10 else 5
+    # VowelMorph: each vowel's F1 against Peterson & Barney
+    if group == "13-VowelMorph":
+        e = m["f1_error_rel"]
+        return 10 if e <= 0.10 else 9 if e <= 0.15 else 8 if e <= 0.25 else 5
+    # CombChar
+    if group == "14-CombChar":
+        return GROUP  # flatness diff is group-level
+    # Transient
+    if group == "16-Transient":
+        # The targets of the type, as its group judges it (CREST_TARGETS):
+        # this row had asked 5 dB of every type for a 9, the K35's
+        # 4.8 dB 8 here and "good" (9) in its group.
+        c = m["crest_factor_db"]
+        return 10 if c >= m["target_world"] else 9 if c >= m["target_good"] else 8 if c >= m["target_min"] else 5
+    # Zipper
+    if group == "17-Zipper":
+        return ZipperAtomicAnalyzer().score({key: m[key] for key in ("worst_bend", "swing_db")})
+    # GainMatch
+    if group == "18-GainMatch":
+        return GROUP  # spread is group-level
+    # Stereo
+    if group == "19-Stereo":
+        return 9 if m["width"] > 0.3 else 8 if m["width"] > 0.01 else 5
+    # CutMod: its one recording is the test's whole measure
+    if group == "20-CutMod":
+        return GROUP
+    # NoiseFloor
+    # NoiseFloor and Jitter: informational groups (tests_catalog.yaml,
+    # informational_tests); their takes are the group's material. They
+    # had a score of 8 each, the floors for "not measurable" too.
+    if group in ("22-NoiseFloor", "23-Jitter"):
+        if group == "23-Jitter" and m.get("no_tone"): return 3
+        return GROUP
+    # DynRange
+    if group == "24-DynRange":
+        return GROUP  # digital informational
+    # Aliasing
+    if group == "25-Aliasing":
+        r = m["rejection_db"]
+        return 9 if r > 80 else 8 if r > 60 else 5
+    # Smoothness
+    if group == "P1-Smoothness":
+        if name == "sweep_cutoff" and m["swing_db"] < 1.0: return 0  # the cutoff never moved
+        return SmoothnessAtomicAnalyzer().score({key: m[key] for key in ("worst_bend", "rms_spread_db")})
+    # BassRetain
+    if group == "P2-BassRetain":
+        if m.get("is_reference"): return GROUP
+        d = m["bass_loss_db"]
+        return 9 if d >= -1.5 else 8 if d >= -3 else 5
+    # ResoBeauty
+    if group == "P3-ResoBeauty":
+        h = m["harsh_db"]
+        return 9 if h < -3 else 8 if h < 3 else 5
+    # ChordStab — per-topology targets (2-pole allows more low-mid than 4-pole)
+    if group == "P4-ChordStab":
+        # Each take is the material of the comparison (the open one its
+        # reference): the group judges them together.
+        return GROUP
+    # SweetSpot
+    if group == "P5-SweetSpot":
+        return 9 if m["sweet"] else 5
+    # TopoMorph
+    if group == "P6-TopoMorph":
+        return GROUP  # spread is group-level
+    # VocalQual
+    if group == "P8-VocalQual":
+        p = m["peak_count"]
+        pr = m["prominence_db"]
+        return 9 if p >= 3 and pr > 5 else 8 if p >= 2 else 5
+    # Performance
+    if group == "21-Performance":
+        return 9 if m["perf_ok"] and m["healthy"] else 8 if m["perf_ok"] else 3
+    # Dispatch: signal presence + spectral distinction
+    if group == "1-Dispatch":
+        if not m["has_signal"]: return 3
+        return 9 if m["spectrally_distinct"] else 8
+    return None  # no rule → keep existing score
+
+
 def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | None = None) -> list[dict]:
     """Analyze all recordings. Engine must be idle.
     If test_filter is set, only analyze those specific tests."""
@@ -1062,7 +1213,6 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     # counts as "quality below 9" since #574 and blocked the gate with 35
     # recordings of tests at 10 (Tageskette 2026-11-26). Its test's score is
     # not copied to it: that would be a point nothing measured.
-    GROUP = "group"
 
     def _material_only(r: dict, rec_name: str) -> None:
         """A recording that is material for its group's test: no score of its own.
@@ -1077,154 +1227,6 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
             if path in r:
                 r[path] = None
         r["detail"] = f"material of {r['material_of']} ({r.get('detail', '')})"
-
-    def _score_atomic(name: str, m: dict) -> int | str | None:
-        """Score an atomic recording based on its real metrics. Returns None if no scoring
-        rule applies, GROUP for one that takes the score of its group's test."""
-        group = _ALL_RECS[name].group if name in _ALL_RECS else ""
-        # Slope: R² + slope accuracy
-        if group == "2-Slope":
-            r2 = m.get("fit_r2", 0)
-            return 9 if r2 > 0.95 else 8 if m.get("slope_ok") else 5
-        # SelfOsc: drift + THD
-        if group == "3-SelfOsc":
-            if not m.get("oscillates"): return 3
-            d = m.get("pitch_drift_cents", 999)
-            t = m.get("thd_percent", 100)
-            return 9 if d < 5 and t < 0.5 else 8 if d < 20 and t < 2 else 5
-        # CutoffAcc
-        if group == "9-CutoffAcc":
-            if m.get("is_reference"): return GROUP  # the open reference: no measure of its own
-            return 9 if m.get("cutoff_ok") and m.get("error_pct", 99) < 5 else 8 if m.get("cutoff_ok") else 5
-        # CombPitch
-        if group == "10-CombPitch":
-            c = abs(m.get("cents_error", 999))
-            return 10 if c < 1 else 9 if c < 2 else 8 if c < 5 else 5
-        # Formant
-        if group == "11-Formant":
-            return 9 if m.get("f1_ok") else 5
-        # Stability: binary
-        if group == "12-Stability":
-            return 9 if m.get("health_ok") else 3
-        # DualRouting
-        if group == "15-DualRouting":
-            return 9 if m.get("bandshape_correct") or m.get("mid_dominant") else 5
-        # ResoChar
-        if group == "4-ResoChar":
-            return GROUP  # THD ordering is group-level
-        # BassComp
-        if group == "5-BassComp":
-            # The recording without resonance is what the other is compared
-            # with: it has no loss of its own. (It was scored by the rule
-            # for the loss, found none, and failed with 5 in every run.)
-            if "bass_diff_db" not in m: return GROUP
-            d = m["bass_diff_db"]
-            # The limits of the group (tests_catalog.yaml, 5-BassComp): 10
-            # within 1 dB, 9 within 2 dB; a pass within 3 dB, the ladder 4.
-            # (This row had asked 1 dB for a 9 and judged the same loss as
-            # its group differently: the ladder's -1.5 dB 8 here, 9 there.)
-            floor = -4 if "Ladder" in name else -3
-            return 10 if d > -1 else 9 if d > -2 else 8 if d > floor else 5
-        # Drive
-        if group == "6-Drive":
-            # The clean recording is the reference of the driven one: what
-            # can be asked of it is that it is clean. (It was scored by the
-            # ratio to itself, which it does not have: 5 in every run.)
-            if "thd_ratio" not in m:
-                t = m.get("thd_percent", 100.0)
-                return 9 if t < 0.1 else 8 if t < 1.0 else 5
-            r = m["thd_ratio"]
-            return 9 if r > 3 else 8 if r > 1.5 else 5
-        # Morph
-        if group == "7-Morph":
-            return GROUP  # centroid monotonic is group-level
-        # KeyTrack: each note's cutoff against where it belongs; the open
-        # reference has no measure of its own.
-        if group == "8-KeyTrack":
-            if m.get("is_reference") or "error_pct" not in m: return GROUP
-            e = m["error_pct"]
-            return 10 if e < 2 else 9 if e < 5 else 8 if e < 10 else 5
-        # VowelMorph: each vowel's F1 against Peterson & Barney
-        if group == "13-VowelMorph":
-            e = m.get("f1_error_rel", 9.9)
-            return 10 if e <= 0.10 else 9 if e <= 0.15 else 8 if e <= 0.25 else 5
-        # CombChar
-        if group == "14-CombChar":
-            return GROUP  # flatness diff is group-level
-        # Transient
-        if group == "16-Transient":
-            # The targets of the type, as its group judges it (CREST_TARGETS):
-            # this row had asked 5 dB of every type for a 9, the K35's
-            # 4.8 dB 8 here and "good" (9) in its group.
-            c = m.get("crest_factor_db", 0)
-            if "target_world" in m:
-                return 10 if c >= m["target_world"] else 9 if c >= m["target_good"] else 8 if c >= m["target_min"] else 5
-            return 9 if c > 5 else 8 if c > 3 else 5
-        # Zipper
-        if group == "17-Zipper":
-            c = m.get("click_count", 99)
-            return 9 if c == 0 else 8 if c <= 2 else 5
-        # GainMatch
-        if group == "18-GainMatch":
-            return GROUP  # spread is group-level
-        # Stereo
-        if group == "19-Stereo":
-            return 9 if m.get("width", 0) > 0.3 else 8 if m.get("width", 0) > 0.01 else 5
-        # CutMod: its one recording is the test's whole measure
-        if group == "20-CutMod":
-            return GROUP
-        # NoiseFloor
-        # NoiseFloor and Jitter: informational groups (tests_catalog.yaml,
-        # informational_tests); their takes are the group's material. They
-        # had a score of 8 each, the floors for "not measurable" too.
-        if group in ("22-NoiseFloor", "23-Jitter"):
-            if group == "23-Jitter" and m.get("no_tone"): return 3
-            return GROUP
-        # DynRange
-        if group == "24-DynRange":
-            return GROUP  # digital informational
-        # Aliasing
-        if group == "25-Aliasing":
-            r = m.get("rejection_db", 0)
-            return 9 if r > 80 else 8 if r > 60 else 5
-        # Smoothness
-        if group == "P1-Smoothness":
-            c = m.get("click_count", 99)
-            v = m.get("rms_spread_db", 99)
-            return 9 if c == 0 and v < 2 else 8 if c <= 1 and v < 4 else 5
-        # BassRetain
-        if group == "P2-BassRetain":
-            if m.get("is_reference"): return GROUP
-            d = m.get("bass_loss_db", -99)
-            return 9 if d >= -1.5 else 8 if d >= -3 else 5
-        # ResoBeauty
-        if group == "P3-ResoBeauty":
-            h = m.get("harsh_db", 99)
-            return 9 if h < -3 else 8 if h < 3 else 5
-        # ChordStab — per-topology targets (2-pole allows more low-mid than 4-pole)
-        if group == "P4-ChordStab":
-            # Each take is the material of the comparison (the open one its
-            # reference): the group judges them together.
-            return GROUP
-        # SweetSpot
-        if group == "P5-SweetSpot":
-            return 9 if m.get("sweet") else 5
-        # TopoMorph
-        if group == "P6-TopoMorph":
-            return GROUP  # spread is group-level
-        # VocalQual
-        if group == "P8-VocalQual":
-            p = m.get("peak_count", 0)
-            pr = m.get("prominence_db", 0)
-            return 9 if p >= 3 and pr > 5 else 8 if p >= 2 else 5
-        # Performance
-        if group == "21-Performance":
-            return 9 if m.get("perf_ok") and m.get("healthy") else 8 if m.get("perf_ok") else 3
-        # Dispatch: signal presence + spectral distinction
-        if group == "1-Dispatch":
-            if not m.get("has_signal"): return 3
-            return 9 if m.get("spectrally_distinct") else 8
-        return None  # no rule → keep existing score
 
     # ── Atomic per-recording health scores ──
     # Every recording that was captured gets its own health score FIRST.
@@ -2480,7 +2482,10 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
                 r["detail"] = metrics["detail"]
             # Update score based on real metrics (not just health)
             if r.get("passed"):
-                score = _score_atomic(rec_name, metrics)
+                try:
+                    score = score_recording(rec_name, metrics)
+                except KeyError as missing:
+                    score, r["detail"] = 0, f"NO VERDICT: its rule asks for {missing}, which the analysis did not measure"
                 if score == GROUP:
                     _material_only(r, rec_name)
                 elif score is not None:
