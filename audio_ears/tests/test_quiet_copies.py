@@ -52,7 +52,7 @@ def _over_the_loop(monkeypatch, name, gain_db):
     monkeypatch.setattr(calibrate, "recalibrate_ur22", lambda calibration: None)
     monkeypatch.setattr(capture, "load_ur22_segment", copy)
     monkeypatch.setattr(path_scoring, "load_ur22_segment", copy)
-    monkeypatch.setattr(path_scoring, "_steady_mono_from_capture", lambda n, sr=SR: takes[n][int(0.3 * sr):])
+    monkeypatch.setattr(path_scoring, "_steady_sides_from_capture", lambda n, sr=SR: (takes[n][int(0.3 * sr):],) * 2)
     monkeypatch.setattr(path_scoring, "get_ur22_alignment", lambda n: None)
     result = {"name": name, "suite": "oscillators", "gate": "quality", "objective_score": 10, "passed": True}
     calibration = dict(CALIBRATION)
