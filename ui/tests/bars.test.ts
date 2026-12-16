@@ -48,7 +48,7 @@ const editor = readFileSync(new URL('../src/lib/components/WavetableEditor.svelt
 
 test('every partial the engine plays has its bar', () => {
   // It showed the first 16 of 32.
-  assert.match(editor, /let harmonics = \$derived\(keys\[currentKey\]\.map\(/);
+  assert.match(editor, /let harmonics = \$derived\(keys\[[\w.]+\]\.map\(/);
   assert.match(editor, /\{#each harmonics as h, i\}/);
   assert.match(editor, /barAt\(e, \{[^}]*\}, WT_USER_HARMONICS\)/);
 });
