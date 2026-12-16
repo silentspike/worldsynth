@@ -10,8 +10,8 @@ const fast_math = @import("utilities/fast_math.zig");
 // the part's cutoff cost 17 % of a block of 8 voices (engine.zig), and
 // stepping it every 8 to 32 samples is far off under a fast envelope (a
 // decay of 1 ms is 10 samples a time constant: thousands of cents between
-// the steps, the output 6 to 13 dB under the signal; model m2 of
-// a numpy model of #541, not in the repository).
+// the steps, the output 6 to 13 dB under the signal; the model
+// in WP-541).
 //
 // So the cutoff stays exact for every sample, and what costs is made cheap:
 // 2^x as a polynomial (fast_math, 3e-7) and tan from its half angle, a
@@ -141,7 +141,9 @@ const LEVEL_TRIM_DB = struct {
     // by note and cutoff (its -3 dB lie at 0.105 of the cutoff it rings on).
     const diode = [11]f32{ 7.78, 8.42, 9.88, 11.28, 12.53, 13.56, 14.28, 14.69, 15.00, 15.22, 15.58 };
     const k35 = [11]f32{ -0.72, -1.14, -1.54, -1.80, -1.79, -1.41, -0.92, -0.50, -0.17, -0.47, -0.58 };
-    const sallen_key = [11]f32{ 0.02, -0.34, -0.68, -0.94, -1.08, -1.08, -0.98, -0.71, -0.44, -0.79, -1.04 };
+    // Measured again without the corner its output had, which took up to
+    // 1.3 dB from 0.7 on.
+    const sallen_key = [11]f32{ 0.02, -0.34, -0.68, -0.94, -1.08, -1.08, -1.00, -0.89, -0.86, -1.56, -2.33 };
 };
 
 /// The gain of LEVEL_TRIM_DB for a type at a resonance, linear between the
@@ -184,6 +186,34 @@ pub fn output_gains(algo: voice.FilterAlgorithm, hz: []const f32, reso: []const 
     }
 }
 
+/// output_gain over a block for a voice on its layer's own cutoff and
+/// resonance: what it is at the first sample and at the last, between them on
+/// a straight line. Worked out once a block it stepped at every block while
+/// one of them moved: 0.03 dB each in the SVF for a resonance from 0.3 to 0.
+/// At rest both are the same value, and the block is multiplied by that.
+pub const GainLine = struct {
+    from: f32,
+    to: f32,
+
+    /// `hz` and `reso`: at the block's first sample and at its last.
+    pub fn over(algo: voice.FilterAlgorithm, hz: [2]f32, reso: [2]f32) GainLine {
+        const to = output_gain(algo, reso[1], low_cutoff_weight(hz[1]));
+        if (hz[0] == hz[1] and reso[0] == reso[1]) return .{ .from = to, .to = to };
+        return .{ .from = output_gain(algo, reso[0], low_cutoff_weight(hz[0])), .to = to };
+    }
+
+    pub fn apply(line: GainLine, buf: []f32) void {
+        if (line.from == line.to) {
+            if (line.to != 1.0) {
+                for (buf) |*s| s.* *= line.to;
+            }
+            return;
+        }
+        const step = (line.to - line.from) / @as(f32, @floatFromInt(@max(buf.len, 2) - 1));
+        for (buf, 0..) |*s, i| s.* *= line.from + step * @as(f32, @floatFromInt(i));
+    }
+};
+
 /// The weight of the new type in a change of type `pos + i` samples into a
 /// fade of `len`: smoothstep, 0 before and 1 at its end.
 inline fn fade_weight(pos: u32, i: usize, len: u32) f32 {
@@ -204,10 +234,10 @@ pub fn fade_in(in: []const f32, out: []f32, pos: u32, len: u32) []f32 {
 
 /// The fade of a change of type into `new`: the new type, given its input
 /// faded in (fade_in), at its gain, and the type that was faded out.
-pub fn crossfade_faded_in(new: []f32, new_gain: f32, old: []const f32, old_gain: f32, pos: u32, len: u32) void {
+pub fn crossfade_faded_in(new: []f32, old: []const f32, pos: u32, len: u32) void {
     for (new, old, 0..) |*y, o, i| {
         const w = fade_weight(pos, i, len);
-        y.* = y.* * new_gain + (1.0 - w) * (o * old_gain);
+        y.* = y.* + (1.0 - w) * o;
     }
 }
 
@@ -318,5 +348,19 @@ test "filter track: the gains for each sample are output_gain of each sample's c
         for (0..21) |i| {
             try testing.expectApproxEqRel(output_gain(algo, reso[i], low_cutoff_weight(hz[i])), gains[i], 1e-5);
         }
+    }
+}
+
+test "filter track: the gain over a block begins and ends on output_gain, and at rest is that one value" {
+    const hz = [2]f32{ 900.0, 1100.0 };
+    const reso = [2]f32{ 0.5, 0.45 };
+    for ([_]voice.FilterAlgorithm{ .svf, .ladder, .diode, .k35, .sallen_key }) |algo| {
+        var moving: [BLOCK]f32 = @splat(1.0);
+        GainLine.over(algo, hz, reso).apply(&moving);
+        try testing.expectApproxEqRel(output_gain(algo, reso[0], low_cutoff_weight(hz[0])), moving[0], 1e-6);
+        try testing.expectApproxEqRel(output_gain(algo, reso[1], low_cutoff_weight(hz[1])), moving[BLOCK - 1], 1e-6);
+        var resting: [BLOCK]f32 = @splat(1.0);
+        GainLine.over(algo, .{ hz[1], hz[1] }, .{ reso[1], reso[1] }).apply(&resting);
+        for (resting) |g| try testing.expectEqual(output_gain(algo, reso[1], low_cutoff_weight(hz[1])), g);
     }
 }

@@ -14,6 +14,9 @@ const testing = std.testing;
 //   ./zig-out/bin/test --jobs=4               # limit worker threads
 //   ./zig-out/bin/test --skip-benchmarks      # every test that is not a benchmark (CI)
 //   ./zig-out/bin/test --list-tests           # print the names, run nothing
+//   ./zig-out/bin/test --skip-filter=effects  # leave out tests by name, for a
+//       quick look at a change. The summary counts them as not run. CI never
+//       uses it (ui/tests/ciFilter.test.ts).
 //   ./zig-out/bin/test --test-filter=benchmark --benchmark-attempts=3
 //       A benchmark that misses its budget is measured again, up to three
 //       times, and passes if one measurement is within budget. Interference
@@ -29,6 +32,9 @@ pub const std_options: std.Options = .{
 var log_err_count: usize = 0;
 /// Measurements a benchmark may take to get within its budget (--benchmark-attempts).
 var benchmark_attempts: u32 = 1;
+/// Tests left out by their name (--skip-filter), and how many that were.
+var skip_filter: ?[]const u8 = null;
+var left_out: usize = 0;
 /// Benchmarks that passed, but not at the first measurement.
 var benchmarks_repeated: usize = 0;
 
@@ -105,6 +111,12 @@ pub fn main() void {
     while (args_iter.next()) |arg| {
         if (std.mem.startsWith(u8, arg, "--test-filter=")) {
             filter = arg["--test-filter=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--skip-filter=")) {
+            skip_filter = arg["--skip-filter=".len..];
+            if (skip_filter.?.len == 0) { // would leave out every test
+                std.debug.print("--skip-filter needs a part of a name\n", .{});
+                std.process.exit(2);
+            }
         } else if (std.mem.startsWith(u8, arg, "--jobs=")) {
             max_jobs = std.fmt.parseInt(u32, arg["--jobs=".len..], 10) catch null;
         } else if (std.mem.eql(u8, arg, "--list-tests")) {
@@ -132,7 +144,9 @@ pub fn main() void {
         // One name per line on stdout: scripts/test-parallel.sh checks that
         // every test belongs to a shard.
         var buf: [4096]u8 = undefined;
-        var out = std.fs.File.stdout().writer(&buf);
+        // Streaming: a positional writer writes from offset 0 over what a
+        // redirected file already holds.
+        var out = std.fs.File.stdout().writerStreaming(&buf);
         for (test_fn_list) |t| out.interface.print("{s}\n", .{t.name}) catch return;
         out.interface.flush() catch return;
         return;
@@ -162,6 +176,10 @@ pub fn main() void {
                 filtered_count += 1;
                 continue;
             }
+        }
+        if (is_left_out(test_fn.name)) {
+            left_out += 1;
+            continue;
         }
         if (is_benchmark(test_fn.name)) {
             if (skip_benchmarks) {
@@ -247,6 +265,10 @@ fn run_all_sequential(test_fn_list: []const TestFn, filter: ?[]const u8) void {
                 continue;
             }
         }
+        if (is_left_out(test_fn.name)) {
+            left_out += 1;
+            continue;
+        }
         run_test_sequential(test_fn, test_fn_list.len, have_tty, root_node);
     }
     finish_results(test_fn_list, filter, filtered_count, root_node);
@@ -270,6 +292,9 @@ fn finish_results(test_fn_list: []const TestFn, filter: ?[]const u8, filtered_co
     } else {
         std.debug.print("{d} passed; {d} skipped; {d} failed.\n", .{ ok_count, skip_count, fail_count });
     }
+    if (skip_filter) |s| {
+        std.debug.print("{d} tests NOT run, left out by --skip-filter={s}.\n", .{ left_out, s });
+    }
     if (benchmarks_repeated != 0) {
         std.debug.print("{d} benchmarks passed after more than one measurement (of up to {d}).\n", .{ benchmarks_repeated, benchmark_attempts });
     }
@@ -287,6 +312,10 @@ fn finish_results(test_fn_list: []const TestFn, filter: ?[]const u8, filtered_co
 /// ran on all cores next to them.
 fn is_benchmark(name: []const u8) bool {
     return std.mem.indexOf(u8, name, "bench") != null;
+}
+
+fn is_left_out(name: []const u8) bool {
+    return std.mem.indexOf(u8, name, skip_filter orelse return false) != null;
 }
 
 /// A test marked "[serial]" in its name works on state of its module that

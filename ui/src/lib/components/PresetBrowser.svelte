@@ -1,6 +1,7 @@
 <script lang="ts">
   import { presetStore, filterPresets, type PresetEntry, type Bank } from '$lib/stores/presets.svelte';
   import { rank, similar, words } from '$lib/stores/presetSemantic';
+  import { isOlder } from '$lib/utils/presetAge';
 
   interface Props {
     onclose: () => void;
@@ -34,7 +35,7 @@
   let category = $state('');
   let chosenTags = $state<string[]>([]);
   let selected = $state<PresetEntry | null>(null);
-  let saveName = $state(presetStore.current.bank === 'user' && presetStore.current.name !== 'Init' ? presetStore.current.name : '');
+  let saveName = $state(presetStore.current.bank === 'user' ? presetStore.current.ref : '');
   let saveCategory = $state('');
   let saveTags = $state('');
   let saveAuthor = $state('');
@@ -232,6 +233,11 @@
     </button>
   </div>
 
+  <!-- Above everything that scrolls: the mark in the top bar leads here. -->
+  {#if presetStore.currentNote}
+    <p class="current-note" role="status" data-testid="label-preset-current-note" data-test-text>{presetStore.current.name}: {presetStore.currentNote}</p>
+  {/if}
+
   <div class="preset-body">
     <!-- Left sidebar: categories, tags, semantic -->
     <div class="sidebar">
@@ -319,7 +325,7 @@
         >
           <span class="preset-name">{preset.name}</span>
           <span class="preset-category">
-            {#if preset.version < 2}<span class="older" title="An older file: upgrade it">v1</span>{/if}
+            {#if isOlder(preset, presetStore.format)}<span class="older" title="Written in an older format: UPGRADE rewrites it">v{preset.version}</span>{/if}
             {labelOf(preset.category)}
             <span class="bank-mark" title={preset.bank === 'factory' ? 'factory bank' : 'user bank'}>{preset.bank === 'factory' ? 'F' : 'U'}</span>
           </span>
@@ -361,9 +367,9 @@
       </svg>
 
       {#if selected && !selected.character}
-        <span class="not-connected" data-testid="label-preset-timbre">timbre: not analysed yet</span>
+        <span class="not-connected" data-testid="label-preset-timbre" data-test-text>timbre: not analysed yet</span>
       {:else if selected?.character}
-        <span class="timbre-values" data-testid="label-preset-timbre">{TIMBRAL_AXES.map((a, i) => `${a.slice(0, 3)} ${Math.round((selected?.character?.[i] ?? 0) * 100)}`).join(' · ')}</span>
+        <span class="timbre-values" data-testid="label-preset-timbre" data-test-text>{TIMBRAL_AXES.map((a, i) => `${a.slice(0, 3)} ${Math.round((selected?.character?.[i] ?? 0) * 100)}`).join(' · ')}</span>
       {/if}
 
       <div class="radar-info">
@@ -732,7 +738,9 @@
     letter-spacing: 0.05em;
   }
 
+  /* As wide as its column, not as the longest word in it (a path, a name): the fields take their width from it. */
   .radar-info {
+    width: 100%;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -744,9 +752,10 @@
     font-size: 0.8125rem;
     font-weight: 600;
     color: var(--color-master);
+    text-align: center;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
-
-
 
   .radar-hint {
     font-family: 'Outfit', sans-serif;
@@ -874,9 +883,8 @@
     font-size: 0.625rem;
     color: var(--text-dim);
     max-width: 90%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    text-align: center;
+    overflow-wrap: anywhere;
   }
 
   /* Banks, categories, tags chosen (#202) */
@@ -1014,6 +1022,16 @@
 
   .save-input.invalid {
     border-color: #ff5252;
+  }
+
+  .current-note {
+    flex: none;
+    margin: 0;
+    padding: 0.4rem 1rem;
+    font-family: 'Outfit', sans-serif;
+    font-size: 0.75rem;
+    color: #ff5252;
+    border-bottom: 1px solid var(--border-subtle);
   }
 
   .preset-note {

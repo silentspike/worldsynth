@@ -11,7 +11,7 @@
 
 Until WP-497 the engine ran its effects in one fixed order; the cards of
 the UI could be moved, and nothing came of it. The order is one parameter
-(fx_order): the number of the order among the 5040 there are, counted as a
+(fx_order): the number of the order among the 40320 there are, counted as a
 dictionary would list them (`order_number`).
 
 The measure for the order: two notes one after the other, a major third
@@ -29,6 +29,7 @@ import numpy as np
 
 from ..core.capture import record_raw, load_capture
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 
 _RECORDING_MAP: dict[str, list[str]] = {}
 
@@ -40,20 +41,23 @@ PARAM_REVERB_MIX, PARAM_REVERB_DECAY = 61, 63
 PARAM_DELAY_MIX, PARAM_DELAY_TIME_L, PARAM_DELAY_TIME_R = 65, 66, 84
 PARAM_FORMANT_MIX = 81
 # engine.FxKind
-DISTORTION, FORMANT, PHASER, CHORUS, DELAY, REVERB, WIDTH = range(7)
-FIXED = (DISTORTION, FORMANT, PHASER, CHORUS, DELAY, REVERB, WIDTH)
-REVERB_FIRST = (REVERB, FORMANT, PHASER, CHORUS, DELAY, DISTORTION, WIDTH)
-DELAY_FIRST = (DELAY, FORMANT, PHASER, CHORUS, DISTORTION, REVERB, WIDTH)
+VOCODER, DISTORTION, FORMANT, PHASER, CHORUS, DELAY, REVERB, WIDTH = range(8)
+# The vocoder (WP-451) is kind 0 and first in the default order: the numbers of
+# the orders of the seven before it (0 to 5039) name the same orders. It rests
+# at its mix of zero and stands first in every order here.
+FIXED = (VOCODER, DISTORTION, FORMANT, PHASER, CHORUS, DELAY, REVERB, WIDTH)
+REVERB_FIRST = (VOCODER, REVERB, FORMANT, PHASER, CHORUS, DELAY, DISTORTION, WIDTH)
+DELAY_FIRST = (VOCODER, DELAY, FORMANT, PHASER, CHORUS, DISTORTION, REVERB, WIDTH)
 # The formant in front of the distortion; the delay stays behind both. What
 # comes after the delay is linear in both orders, so that what the delay
 # gives back is in the output as it is: the output of a change is at most
 # the new sound and the echoes of the old one added. (With the distortion
 # behind the delay, the echoes of the old sound drive it harder for a
 # moment, and the wave is rightly steeper than either sound by itself.)
-FORMANT_FIRST = (FORMANT, DISTORTION, PHASER, CHORUS, DELAY, REVERB, WIDTH)
+FORMANT_FIRST = (VOCODER, FORMANT, DISTORTION, PHASER, CHORUS, DELAY, REVERB, WIDTH)
 
-FX_ORDERS = 5040
-NO_ORDER = 7000  # above the last order: no order
+FX_ORDERS = 40320  # engine.FX_ORDERS: 8!
+NO_ORDER = 50000  # above the last order: no order
 
 # The first note ends at MOVE_AT_S and the second starts PAUSE_S later (the
 # release of the first is 5 ms: a distortion in front of the room never has
@@ -89,10 +93,10 @@ def note_hz(note: int) -> float:
 
 
 def order_number(kinds) -> int:
-    """The number of an order of the seven effects, as the engine counts them (engine.fx_order_index)."""
+    """The number of an order of the eight effects, as the engine counts them (engine.fx_order_index)."""
     kinds = [int(kind) for kind in kinds]
     if sorted(kinds) != list(range(len(FIXED))):
-        raise ValueError(f"not an order of the seven effects: {kinds}")
+        raise ValueError(f"not an order of the eight effects: {kinds}")
     number, orders_of_the_rest = 0, FX_ORDERS
     for place, kind in enumerate(kinds):
         orders_of_the_rest //= len(kinds) - place
@@ -170,7 +174,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
             score = 10 if between <= -60.0 else 9 if between <= -55.0 else 8 if between <= -50.0 else 4 if between <= -40.0 else 0
             said = ("a number that is no order, asked for with the reverb in front: the order that was fixed, the distortion in front"
                     if spec.get("spoil") else "the distortion in front of the reverb")
-        return {**result, "objective_score": score, "passed": score >= 8, "between_db": between,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "between_db": between,
                 "detail": f"{said}: tones between the two notes at {between:.1f} dB against the second note"}
 
     steady_levels = short_levels(signal, sr, 0.2, MOVE_AT_S - 0.1)
@@ -198,7 +202,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
         silent = lowest <= 0.05
         returned = back >= 0.5
         score = 0 if not (silent and returned) else 10 if clicks <= 1.1 else 9 if clicks <= 1.3 else 8 if clicks <= 1.6 else 3
-        return {**result, "objective_score": score, "passed": score >= 8, "lowest": lowest, "back": back, "bend_ratio": clicks,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "lowest": lowest, "back": back, "bend_ratio": clicks,
                 "bend_change": bend_change / max(bend_steady, 1e-12), "bend_echo": bend_echo / max(bend_steady, 1e-12),
                 "detail": f"distortion and formant change places in front of a delay: the level goes down to {lowest:.3f} of what it was "
                           f"and is back at {back:.2f}; the sharpest bend of the wave is {bend_change / max(bend_steady, 1e-12):.2f} times "
@@ -210,7 +214,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
     highest = float(after_levels.max()) / steady
     still = lowest >= 0.98 and highest <= 1.02
     score = 10 if still else 8 if (lowest >= 0.95 and highest <= 1.05) else 0
-    return {**result, "objective_score": score, "passed": score >= 8, "lowest": lowest, "highest": highest,
+    return {**result, "objective_score": score, "passed": score >= TARGET, "lowest": lowest, "highest": highest,
             "detail": f"the order changes with no effect in the signal: the level stays between {lowest:.3f} and {highest:.3f} of what it was"}
 
 
@@ -247,7 +251,7 @@ def above_the_floor(results: list[dict], floor_db: float) -> None:
         score = 10 if above <= 3.0 else 9 if above <= 6.0 else 8 if above <= 10.0 else 4 if above <= 15.0 else 0
         result["above_floor_db"] = above
         result["objective_score"] = score
-        result["passed"] = score >= 8
+        result["passed"] = score >= TARGET
         result["detail"] += f"; without a distortion {floor_db:.1f} dB lie there: {above:+.1f} dB"
 
 

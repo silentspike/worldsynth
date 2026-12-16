@@ -40,7 +40,9 @@ import time
 import numpy as np
 
 from ..core.capture import record_raw, load_capture
+from ..core import reference_take
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 from .chorus_flanger_phaser import _note_hz, _steady
 from .fx_distortion import TOP_HZ, LINE_HZ, _spectrum
 from .fx_mix import between_harmonics_db
@@ -219,7 +221,7 @@ def _judge(load, close_db: float = 0.3, floor_db: float = 70.0) -> list[dict]:
         error = float(abs(off[worst]))
         score = 10 if error <= close_db else 9 if error <= 2 * close_db else 8 if error <= 3.5 * close_db else 6 if error <= 3.0 else 3
         judged.append({
-            "name": name, "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": name, "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"{len(at)} harmonics: largest distance from the bells {off[worst]:+.2f}dB at {at[worst]:.0f}Hz; strongest "
                       f"{at[highest]:.0f}Hz {measured[highest]:+.2f}dB (should be {should[highest]:+.2f})",
             "error_db": error, "peak_hz": float(at[highest]), "peak_db": float(measured[highest]), "points": int(len(at)),
@@ -236,11 +238,15 @@ def _judge(load, close_db: float = 0.3, floor_db: float = 70.0) -> list[dict]:
             continue
         steady_db = max(between_harmonics_db(steady[0], steady[1], hz, top_hz=TOP_HZ),
                         between_harmonics_db(quiet[0], quiet[1], hz, top_hz=TOP_HZ))
+        blind = reference_take.blind([steady, quiet], moved, hz, steady_db)
+        if blind:
+            judged.append(reference_take.not_judged(name, blind))
+            continue
         moved_db = between_harmonics_db(moved[0], moved[1], hz, top_hz=TOP_HZ)
         ideal = max(JUMP_IDEAL_DB[name], steady_db)
         score = 10 if moved_db <= ideal + 7.0 else 8 if moved_db <= ideal + 12.0 else 6 if moved_db <= ideal + 20.0 else 3
         judged.append({
-            "name": name, "objective_score": score, "passed": score >= 8, "gate": "quality",
+            "name": name, "objective_score": score, "passed": score >= TARGET, "gate": "quality",
             "detail": f"far from the tone {moved_db:.1f}dB (control at rest, where the tone is quietest, {steady_db:.1f}dB; gliding bells {JUMP_IDEAL_DB[name]:.0f}dB)",
             "between_db": moved_db, "between_steady_db": steady_db,
         })

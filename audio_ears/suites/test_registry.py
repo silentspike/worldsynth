@@ -198,7 +198,7 @@ _formant_descs = {
 for vowel, rv in [("A",0.0),("U",1.0)]:
     desc, scoring = _formant_descs.get(vowel, ("", ""))
     _reg(f"formant_{vowel}", "11-Formant",
-         dict(osc=4, ftype=3, cutoff=1000, reso=rv),
+         dict(osc=4, ftype=3, cutoff=1000, morph=rv),
          desc=desc, scoring=scoring)
 _agg("11-Formant", "hard", ["formant_A", "formant_U"],
      desc="Formant-Peaks: Erzeugt der Formant-Filter hoerbare Vokal-Resonanzen (F1/F2)?",
@@ -313,7 +313,7 @@ _agg("8-KeyTrack", "quality", ["kt_ref", "kt_36", "kt_60", "kt_84"],
 for step in range(5):
     rv = step / 4.0
     _reg(f"vowelmorph_{step}", "13-VowelMorph",
-         dict(osc=4, ftype=3, cutoff=1000, reso=rv),
+         dict(osc=4, ftype=3, cutoff=1000, morph=rv),
          desc=f"Vokal-Morph Schritt {step}/4: Noise durch Formant bei morph={rv:.2f}. Soll unterscheidbare Vokalfarbe erzeugen.",
          scoring="F1-Frequenz muss sich von anderen Schritten unterscheiden. Score 9: mindestens 4/5 unique F1-Werte.")
 _agg("13-VowelMorph", "quality", [f"vowelmorph_{s}" for s in range(5)],
@@ -341,12 +341,12 @@ _agg("16-Transient", "quality", [f"transient_{n}" for n in ["SVF","Ladder","K35"
      method="Saw mit schneller Envelope (1ms Attack). Crest-Faktor im Attack-Fenster (0-120ms). Pro Topologie eigene Zielwerte (SVF 4-8, Ladder 5-10, K35 3-6).")
 
 # ── 17-Zipper (1 recording, special capture) ──
-_reg("zipper", "17-Zipper", dict(osc=1, ftype=0, cutoff=1000, reso=0.5), dur=2.0, est=8.0,
-     desc="Zipper-Noise Test: Sine waehrend Cutoff-Sweep 200-8000Hz (hin und zurueck). Prueft ob schnelle Parameteraenderungen hoerbare Clicks/Zipper erzeugen.",
-     scoring="Click-Detection auf der Aufnahme. Score 10: 0 Clicks. Score 8: <3 Clicks. Score 5: <10 Clicks.")
+_reg("zipper", "17-Zipper", dict(osc=0, ftype=0, cutoff=200, reso=0.3), dur=3.0, est=8.0,
+     desc="Zipper-Noise Test: Sinus waehrend Cutoff-Fahrt 200-8000Hz in 80 Stufen (hin und zurueck). Prueft, ob die Stufen im Klang sind.",
+     scoring="Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen. Bewegt sich der Pegel um weniger als 1 dB, fuhr der Cutoff nicht: 0.")
 _agg("17-Zipper", "quality", ["zipper"],
-     desc="Zipper-Noise: Gibt es hoerbare Artefakte bei schnellen Cutoff-Aenderungen?",
-     method="Sine waehrend Cutoff-Sweep 200-8000Hz. Click-Detection auf der Aufnahme. Score 10: 0 Clicks.")
+     desc="Zipper-Noise: Sind die Stufen einer schnellen Cutoff-Fahrt im Klang?",
+     method="Sinus waehrend Cutoff-Fahrt 200-8000Hz. Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen.")
 
 # ── 18-GainMatch (5 recordings) ──
 for fn, ft in [("SVF",0),("Ladder",1),("Diode",5),("K35",6),("SallenKey",7)]:
@@ -370,12 +370,14 @@ _agg("19-Stereo", "quality", ["stereo_SVF", "stereo_Ladder"],
      method="Zwei Oszillatoren hart links/rechts gepannt. Stereo-Kohaerenz muss <0.7 sein (nicht mono). Score 9: Width >0.3.")
 
 # ── 20-CutMod (1 recording) ──
-_reg("cutmod", "20-CutMod", dict(osc=1, ftype=0, cutoff=1000, reso=0.5), dur=2.0,
-     desc="Cutoff-Modulation: Sine mit LFO@5Hz auf Cutoff (80% Depth). Prueft ob Parameter-Modulation sauber und click-frei funktioniert.",
-     scoring="Spectral Centroid Spread >500Hz = Score 10. Keine Clicks/Artefakte.")
+# The cutoff lies near the sine of 261 Hz: the LFO moves it by half an octave either way, which moves the level of the
+# sine by 4 dB there and by 0.4 dB around 1000 Hz.
+_reg("cutmod", "20-CutMod", dict(osc=0, ftype=0, cutoff=300, reso=0.5), dur=2.0,
+     desc="Cutoff-Modulation: Sinus mit LFO@5Hz auf Cutoff (80% Depth). Prueft, ob die Modulation ankommt und keine Stufen hat.",
+     scoring="Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen. Bewegt sich der Pegel um weniger als 1 dB, kam der LFO nicht an: 0.")
 _agg("20-CutMod", "quality", ["cutmod"],
-     desc="Cutoff-Modulation: Funktioniert LFO-Modulation des Cutoffs sauber?",
-     method="Sine mit LFO@5Hz auf Cutoff (80% Depth). Spectral Centroid muss sich periodisch aendern. Score 10: Centroid-Spread >500Hz.")
+     desc="Cutoff-Modulation: Kommt der LFO am Cutoff an, ohne Stufen?",
+     method="Sinus mit LFO@5Hz auf Cutoff (80% Depth). Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen.")
 
 # ── 22-NoiseFloor (4 recordings — alle relevanten Filter) ──
 for fn, ft in [("SVF",0),("Ladder",1),("Diode",5),("K35",6)]:
@@ -412,12 +414,12 @@ _agg("25-Aliasing", "quality", [f"alias_{n}" for n in ["SVF","Ladder","Diode","K
 # ── P1-Smoothness (3 recordings, special capture: sweep) ──
 for param in ["cutoff", "reso", "drive"]:
     _reg(f"sweep_{param}", "P1-Smoothness",
-         dict(osc=1, ftype=0, cutoff=1000, reso=0.5), dur=2.0, est=5.0,
-         desc=f"Smoothness Sweep {param}: Sine waehrend {param}-Sweep (hin und zurueck, 60 Stufen). Prueft auf Clicks/Artefakte bei Parameteraenderung.",
-         scoring="Click-Detection. Score 10: 0 Clicks ueber alle 3 Sweeps. Referenz: Zipper-Noise Literatur.")
+         dict(osc=0, ftype=0, cutoff=1000, reso=0.3), dur=3.0, est=5.0,
+         desc=f"Smoothness Sweep {param}: Sinus waehrend {param}-Fahrt (hin und zurueck, 60 Stufen). Prueft, ob die Stufen im Klang sind.",
+         scoring="Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen. Jedes Fenster gegen seine Nachbarn (50 ms), weil Drive und Resonanz die Wellenform aendern.")
 _agg("P1-Smoothness", "premium", ["sweep_cutoff", "sweep_reso", "sweep_drive"],
-     desc="Glattheit: Sind Parameter-Sweeps (Cutoff/Reso/Drive) click-frei?",
-     method="Sine waehrend 3 Sweeps (Cutoff 200-8kHz, Reso 0-0.95, Drive 0-0.9). Click-Detection auf allen 3 Aufnahmen. Score 10: 0 Clicks total.")
+     desc="Glattheit: Sind Parameterfahrten (Cutoff/Reso/Drive) ohne Stufen?",
+     method="Sinus waehrend 3 Fahrten (Cutoff 200-8kHz, Reso 0-0.95, Drive 0-0.9). Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen.")
 
 # ── P2-BassRetain (5 recordings) ──
 _reg("bass_base", "P2-BassRetain", dict(osc=1, ftype=1, cutoff=600, reso=0.0), note=33, dur=2.0,
@@ -500,7 +502,7 @@ _agg("P7-VoiceChar", "premium", ["voices"],
 # ── P8-VocalQual (5 recordings) ──
 for vowel, rv in [("A",0.0),("E",0.25),("I",0.5),("O",0.75),("U",1.0)]:
     _reg(f"vocal_{vowel}", "P8-VocalQual",
-         dict(osc=4, ftype=3, cutoff=1000, reso=rv),
+         dict(osc=4, ftype=3, cutoff=1000, morph=rv),
          desc=f"Vokal {vowel} Qualitaet: Noise durch Formant bei morph={rv}. Prueft ob der Vokal {vowel} wirklich nach {vowel} klingt.",
          scoring="Spectral Contrast (Peak-to-Valley) der Formant-Peaks. Score 10: Prominenz >8dB.")
 _agg("P8-VocalQual", "premium", [f"vocal_{v}" for v in "AEIOU"],
@@ -515,7 +517,7 @@ _reg("perf_32v", "21-Performance", dict(osc=1, ftype=0, cutoff=1000, reso=0.5), 
      desc="Performance 32 Voices: 32 gleichzeitige Noten. Maximale Polyphonie-Last.",
      scoring="Health-Check: kein Clipping, keine Dropouts, kein NaN.")
 _reg("perf_32v_auto", "21-Performance", dict(osc=1, ftype=0, cutoff=1000, reso=0.5), est=8.0,
-     desc="Performance 32 Voices + Automation: 32 Noten mit Filter-Cutoff Automation. Worst-Case Szenario.",
+     desc="Performance 32 Voices + Automation: 32 Noten, der Cutoff faehrt waehrend der Aufnahme 2000-500-2000 Hz.",
      scoring="Health-Check: kein Clipping, keine Dropouts, kein NaN.")
 _agg("21-Performance", "digital", ["perf_16v", "perf_32v", "perf_32v_auto"], info=True,
      desc="Performance: Laeuft der Synth bei 16/32 Stimmen ohne Dropouts?",

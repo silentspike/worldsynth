@@ -48,6 +48,9 @@ pub fn midi_mpe(eng: *Engine, data: []const u8) bool {
 pub fn mpe_note(eng: *Engine, on: bool, channel: u4, key: u7, velocity: u7, fine: f32, member: bool) void {
     eng.velocity_fine = fine;
     defer eng.velocity_fine = -1.0;
+    eng.midi_holds(on, key, channel);
+    eng.pending_host_channel = if (on) channel else -1;
+    defer eng.pending_host_channel = -1;
     if (!member) return eng.key_event(on, key, velocity, -1);
     const id = vm.mpe_note_id(channel, key);
     const bit = @as(u16, 1) << channel;
@@ -90,7 +93,7 @@ pub fn part_note(eng: *Engine, part: *Part, on: bool, note: u7, velocity: u7, no
     const down = on and velocity > 0;
     // A key the tuning leaves out (a .kbm's 'x', or beyond the audible) plays nothing (#535).
     if (down and !eng.tuning.keys.plays(note)) return;
-    const held = mono_mod.Held{ .key = note, .velocity = velocity, .velocity_fine = eng.velocity_fine, .note_id = note_id, .channel = eng.pending_channel };
+    const held = mono_mod.Held{ .key = note, .velocity = velocity, .velocity_fine = eng.velocity_fine, .note_id = note_id, .channel = eng.pending_channel, .host_channel = eng.pending_host_channel };
     const mode = mono_mod.mode_of(part.params_local.values[@intFromEnum(param.ParamID.voice_mode)]);
     const layer = &eng.mono[part.index];
     if (mode != layer.mode) {
@@ -109,11 +112,19 @@ pub fn part_note(eng: *Engine, part: *Part, on: bool, note: u7, velocity: u7, no
     _ = layer.key(down, held, .poly, .last, false);
     if (down) {
         const idx = eng.voice_manager.note_on_at(note, velocity, @intCast(part.index), note_id);
+        take_host_channel(eng, idx, held);
         eng.voice_mod.assign(idx, part.index, note, velocity, note_info(eng, part, held, legato));
         Engine.note_begins(part, velocity);
     } else {
         eng.voice_manager.note_off_note(note, @intCast(part.index), note_id);
     }
+}
+
+/// The voice is the host's note on that channel: what the host sends to it
+/// names the channel as well.
+fn take_host_channel(eng: *Engine, idx: voice.VoiceIndex, held: mono_mod.Held) void {
+    const loc = voice.VoicePool.voice_loc(idx);
+    eng.voice_pool.cold[loc.chunk].host_channel[loc.slot] = held.host_channel;
 }
 
 /// What a note brings to its voice (#541): its velocity to its full
@@ -149,6 +160,7 @@ pub fn mono_note(eng: *Engine, part: *Part, down: bool, held: mono_mod.Held, mod
         .none => {},
         .start => |start| {
             const idx = eng.voice_manager.note_on_at(start.held.key, start.held.velocity, @intCast(part.index), start.held.note_id);
+            take_host_channel(eng, idx, start.held);
             const loc = voice.VoicePool.voice_loc(idx);
             layer.voice = idx;
             layer.age = eng.voice_pool.cold[loc.chunk].age[loc.slot];
@@ -178,6 +190,7 @@ pub fn mono_move(eng: *Engine, part: *Part, to: mono_mod.Held, retrigger: bool, 
     const layer = &eng.mono[part.index];
     const idx: voice.VoiceIndex = @intCast(layer.voice.?);
     eng.voice_manager.retarget(idx, to.key, to.velocity, to.note_id);
+    take_host_channel(eng, idx, to);
     const v = &part.params_local.values;
     const only_legato = v[@intFromEnum(param.ParamID.glide_legato)] >= 0.5;
     const glides = v[@intFromEnum(param.ParamID.glide_time)] > 0.0 and (!only_legato or legato);
