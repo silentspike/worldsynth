@@ -1050,6 +1050,12 @@ pub fn number_of(layer: usize, id: ParamID) u32 {
 pub const MOD_MATRIX_BASE: usize = 220;
 pub const MOD_MATRIX_SLOT_STRIDE: usize = 3;
 pub const MOD_MATRIX_SLOT_COUNT: usize = 8;
+
+/// Whether a number is the amount of a route of the modulation matrix.
+pub fn is_route_amount(id: usize) bool {
+    return id >= MOD_MATRIX_BASE and id < MOD_MATRIX_BASE + MOD_MATRIX_SLOT_COUNT * MOD_MATRIX_SLOT_STRIDE and
+        (id - MOD_MATRIX_BASE) % MOD_MATRIX_SLOT_STRIDE == 2;
+}
 pub const LFO_STEP_BASE: usize = 300;
 pub const LFO_DRAW_BASE: usize = 400;
 pub const LFO_STEP_COUNT: usize = 16;
