@@ -27,6 +27,7 @@
    4 audio_ears/tests/test_levels.py
    2 audio_ears/tests/test_lfo_env_times.py
  113 audio_ears/tests/test_loop_verdicts.py
+   2 audio_ears/tests/test_loop_silence.py
    4 audio_ears/tests/test_loudness.py
   39 audio_ears/tests/test_machine.py
    2 audio_ears/tests/test_measure_aliasing.py
@@ -35,7 +36,7 @@
    8 audio_ears/tests/test_noise_and_tier_checks.py
   58 audio_ears/tests/test_off_course.py
    7 audio_ears/tests/test_one_core.py
-   5 audio_ears/tests/test_one_target.py
+   8 audio_ears/tests/test_one_target.py
    4 audio_ears/tests/test_osc_click_grid.py
    6 audio_ears/tests/test_osc_noise_color.py
    8 audio_ears/tests/test_osc_sync_switch.py

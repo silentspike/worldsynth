@@ -21,6 +21,7 @@ import numpy as np
 
 from ..analyzers.objective import courses as co
 from ..core.checks import Check, Rig, Takes, recording_map, run_checks
+from ..core.levels import LOOP_SILENT_DB
 from ..core.reading import Reading, at_most, near
 from ..core.transport import TransportAdapter
 
@@ -179,7 +180,8 @@ def judge_mapping(takes: Takes) -> list[Reading]:
     black, sr = takes.mono("tuning_map_61")
     return (pitch_reading(takes, "tuning_map_62", "D4, degree 1 (9/8)", C4_JUST * 9.0 / 8.0, where, "a white key plays its degree")
             + pitch_reading(takes, "tuning_map_65", "F4, degree 3 (4/3)", C4_JUST * 4.0 / 3.0, where, "the black keys take no degree")
-            + [at_most("C#4, mapped 'x': its level", level_db(black, sr), nine=-100.0, ten=-120.0, unit="dB", where=where,
+            + [at_most("C#4, mapped 'x': its level", level_db(black, sr), nine=takes.limit(-100.0, LOOP_SILENT_DB),
+                       ten=takes.limit(-120.0, LOOP_SILENT_DB - 5.0), unit="dB", where=where,
                        hint="a key the mapping leaves out takes no voice")])
 
 

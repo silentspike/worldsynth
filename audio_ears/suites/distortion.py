@@ -4,6 +4,7 @@ import numpy as np
 from ..core.capture import record_and_load, SAMPLE_RATE
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_gain
+from ..core.loop_verdicts import judge_copies
 from ..core.reading import TARGET
 from ..analyzers.objective import (
     rms_db, measure_thd, measure_aliasing,
@@ -32,13 +33,12 @@ def off_period_peaks(signal: np.ndarray, sr: int, f0: float, max_periods: int = 
 
 # Which gate reads each test, and the recordings that stand for it (the UR22
 # copies of these are compared). Without both, no gate read this suite and
-# its loopback was never compared (#538 A3). The harshness has no bar of its
-# own yet (a fixed 8 before, #538 A14): informational.
+# its loopback was never compared (#538 A3).
 GATES = {
     "1-THDvsDrive": "quality",
     "2-Aliasing": "hard",
     "3-DCShift": "hard",
-    "4-Harshness": "digital",
+    "4-Harshness": "quality",
     "5-NoiseFloor": "quality",
     "6-ClickFree": "hard",
 }
@@ -50,6 +50,7 @@ def get_result_recording_map() -> dict[str, list[str]]:
         "1-THDvsDrive": [f"dist_thd_d{d:.1f}" for d in (0.0, 0.3, 0.6, 1.0)],
         "2-Aliasing": ["dist_alias_clean", "dist_alias_driven"],
         "3-DCShift": ["dist_dc_shift"],
+        "4-Harshness": ["dist_harshness_clean", "dist_harshness"],
         "5-NoiseFloor": ["dist_nf_clean", "dist_nf_driven"],
         "6-ClickFree": ["dist_clicks_extreme"],
     }
@@ -66,6 +67,33 @@ def harshness_score(clean: dict, driven: dict) -> tuple[int, float, int]:
     if lift <= 10.0 and added <= 3:
         return 7, lift, added
     return 4, lift, added
+
+
+def judge_harshness(takes: list[tuple[np.ndarray, int]]) -> dict:
+    """The saw without drive and with all of it, inside the engine or their copies over the loop."""
+    (clean, sr), (driven, driven_sr) = takes
+    without, with_drive = measure_harshness(clean[int(sr * 0.3):], sr), measure_harshness(driven[int(driven_sr * 0.3):], driven_sr)
+    score, lift, added = harshness_score(without, with_drive)
+    return {"objective_score": score, "detail": f"lift {lift:+.1f}dB over no drive, {added} narrow peaks added",
+            "perceptual_raw": {"harshness": with_drive, "clean": without}}
+
+
+def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
+    """The harshness on its copies by the rule of the capture; the lower score stands.
+
+    A narrow peak counts from a level inside the engine on, so the gain of the loop is taken out first;
+    where it was not measured there is nothing to count from.
+    """
+    from ..core.capture import calibration_offsets_db
+    if calibration_offsets_db(calibration) is None:
+        for result in results:
+            if result.get("name") == "4-Harshness":
+                result.update(ur22_semantic=True, ur22_score=0.0, ur22_detail="not judged: the level of the loop was not calibrated")
+        return
+    gain = 10.0 ** (float(calibration["gain_offset_db"]) / 20.0)
+    through_ui = any(str(entry.get("name", "")).startswith("ui_") for result in results for entry in result.get("ur22_recordings") or [])
+    takes = [("ui_" if through_ui else "") + name for name in get_result_recording_map()["4-Harshness"]]
+    judge_copies(results, calibration, {"4-Harshness": (takes, lambda copies: judge_harshness([(take / gain, sr) for take, sr in copies]))})
 
 
 def run_distortion_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]:
@@ -156,15 +184,11 @@ def run_distortion_suite(adapter: TransportAdapter, calibration: dict) -> list[d
     sig_clean, s = play_and_record("dist_harshness_clean", note=60)
     setup(wave=1, drive=1.0, mix=1.0)
     sig, s = play_and_record("dist_harshness", note=60)
-    clean = measure_harshness(sig_clean[int(s*0.3):], s)
-    harsh = measure_harshness(sig[int(s*0.3):], s)
-    score, lift, added = harshness_score(clean, harsh)
+    judged = judge_harshness([(sig_clean, s), (sig, s)])
+    clean, harsh = judged["perceptual_raw"]["clean"], judged["perceptual_raw"]["harshness"]
     print(f"    clean ratio={clean['harsh_ratio_db']:.1f}dB peaks={clean['narrow_peaks_2_6k']}, "
-          f"driven ratio={harsh['harsh_ratio_db']:.1f}dB peaks={harsh['narrow_peaks_2_6k']}: "
-          f"lift {lift:+.1f} dB, {added} peaks added")
-    results.append({"name": "4-Harshness", "objective_score": score, "passed": score >= TARGET,
-                     "detail": f"lift {lift:+.1f}dB over no drive, {added} narrow peaks added",
-                     "perceptual_raw": {"harshness": harsh, "clean": clean}})
+          f"driven ratio={harsh['harsh_ratio_db']:.1f}dB peaks={harsh['narrow_peaks_2_6k']}: {judged['detail']}")
+    results.append({"name": "4-Harshness", "passed": judged["objective_score"] >= TARGET, **judged})
 
     # ── 5: Noise Floor increase ──────────────────────────────────
     print("\n  [5/6] Noise Floor with drive...")
