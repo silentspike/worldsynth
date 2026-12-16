@@ -98,6 +98,7 @@
   11 audio_ears/tests/test_vocoder_suite.py
   18 audio_ears/tests/test_voice_range_courses.py
   23 audio_ears/tests/test_voice_range_suite.py
+  36 audio_ears/tests/test_window_takes.py
    2 audio_ears/tests/test_ws_notes_playing.py
    9 test_arp_suite.py
    5 test_audible_level.py
