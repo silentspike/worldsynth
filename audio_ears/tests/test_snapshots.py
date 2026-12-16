@@ -33,26 +33,27 @@ def _load_ctx():
 
 
 def test_snapshot_zipper_scores():
-    """Zipper test: known click counts → known scores (deterministic)."""
+    """Zipper test: known bends → known scores, and 0 where the cutoff never moved (deterministic)."""
     ctx = _load_ctx()
     td = ctx.test_defs["17-Zipper"]
     health = HealthResult(ok=True, findings=[])
 
     expected = {
-        0: (10.0, "PASS"),
-        1: (9.0, "PASS"),
-        2: (8.0, "PASS"),
-        4: (5.0, "FAIL"),
-        10: (3.0, "FAIL"),
+        1.0: (10.0, "PASS"),
+        1.4: (9.0, "PASS"),
+        2.4: (8.0, "PASS"),
+        8.5: (5.0, "FAIL"),
+        40.0: (3.0, "FAIL"),
     }
 
-    for clicks, (exp_score, exp_status) in expected.items():
-        r = evaluate_test(td, {"click_count": clicks}, health=health)
+    for bend, (exp_score, exp_status) in expected.items():
+        r = evaluate_test(td, {"worst_bend": bend, "swing_db": 6.0}, health=health)
         assert r.score == exp_score, \
-            f"clicks={clicks}: expected score={exp_score}, got {r.score}"
+            f"bend={bend}: expected score={exp_score}, got {r.score}"
         assert r.status.value == exp_status, \
-            f"clicks={clicks}: expected status={exp_status}, got {r.status.value}"
+            f"bend={bend}: expected status={exp_status}, got {r.status.value}"
 
+    assert evaluate_test(td, {"worst_bend": 1.0, "swing_db": 0.0}, health=health).status.value == "FAIL"
     print("  PASS: Zipper scores deterministic (5 scenarios)")
 
 

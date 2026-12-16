@@ -93,6 +93,7 @@ pub const dsp = struct {
         pub const spectrum = @import("dsp/utilities/spectrum.zig");
         pub const oversampling = @import("dsp/utilities/oversampling.zig");
         pub const fast_math = @import("dsp/utilities/fast_math.zig");
+        pub const band_edge = @import("dsp/utilities/band_edge.zig");
         pub const fractional_delay = @import("dsp/utilities/fractional_delay.zig");
     };
     pub const sub_harmonics = @import("dsp/sub_harmonics.zig");
