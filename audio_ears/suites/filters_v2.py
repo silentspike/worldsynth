@@ -643,7 +643,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
         elif group == "20-CutMod":
             for rn in group_recs:
                 _cap(rn)
-                setup(osc=0, ftype=0, cutoff=1000, reso=0.5)
+                setup(**RECORDINGS["cutmod"].setup)
                 adapter.set_param(50, 0)    # sine LFO
                 adapter.set_param(51, 5.0)  # 5Hz
                 adapter.set_param(52, 0.8)  # 80% depth

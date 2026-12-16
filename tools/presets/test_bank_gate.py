@@ -20,6 +20,14 @@ def char(b=0.5, w=0.5, m=0.2, r=0.5, a=0.8, hz=800.0, ms=10.0, flat=0.01, width=
             "mod_rate": rate, "mod_rate_hz": rate_hz, "movement_hold": hold}
 
 
+ASKED_OF_ALL = ("1-Note", "2-Chord", "3-Again", "4-FullChord", "5-DiesAway")
+
+
+def judged(preset, without=None):
+    """The suite's results of `preset` in the tests it asks of every sound."""
+    return [{"name": f"{preset}:{t}", "preset": preset, "objective_score": 9.4, "passed": True} for t in ASKED_OF_ALL if t != without]
+
+
 class Gate(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir=TMP_ROOT)
@@ -27,20 +35,24 @@ class Gate(unittest.TestCase):
         self.bank = Path(tmp.name) / "factory"
         self.chars: dict[str, dict] = {}
         self.checks: dict[str, dict] = {}
+        self.sounds: dict[str, dict] = {}
         self.sustained: dict[str, dict] = {}
 
-    def preset(self, family, name, category="bass", c=None, passed=True):
+    def preset(self, family, name, category="bass", c=None, passed=True, sound=True):
         d = self.bank / family
         d.mkdir(parents=True, exist_ok=True)
         path = d / f"{name}.wsp"
         path.write_text(json.dumps({"worldsynth_preset": 2, "meta": {"name": name, "category": category}, "layers": []}))
         self.chars[str(path)] = dict(c or char(), path=str(path))
         self.checks[str(path)] = {"path": str(path), "passed": passed, "findings": [] if passed else [{"code": "loudness"}]}
+        self.sounds[str(path)] = {"path": str(path), "passed": sound,
+                                  "findings": [] if sound else [{"code": "1-Note", "score": 0.0, "detail": "silent"}],
+                                  "scores": {"1-Note": 10.0 if sound else 0.0}}
         return str(path)
 
     def run_gate(self, profiles=None, compare=lambda t, a, b: True, quotas=None):
         return bank_gate.gate("tool", self.bank, profiles or {}, compare=compare, quotas=quotas,
-                              check_fn=lambda files: self.checks,
+                              check_fn=lambda files: self.checks, sound_fn=lambda files: self.sounds,
                               analyse_fn=lambda tool, files, phrase=None: [
                                   dict(self.chars[str(f)], **(self.sustained.get(str(f), {}) if phrase == "sustain" else {}))
                                   for f in files])
@@ -158,6 +170,58 @@ class Gate(unittest.TestCase):
         r = self.run_gate()
         for p in (a, b, c):
             self.assertNotIn("duplicate", r["presets"][p]["failed"])
+
+    def test_a_preset_below_9_in_the_ears_suite_fails_the_sound_gate(self):
+        ok = self.preset("fm", "a", c=char(b=0.4))
+        silent = self.preset("fm", "b", c=char(b=0.45), sound=False)
+        r = self.run_gate(compare=lambda t, a, b: False)
+        p = r["presets"]
+        self.assertTrue(p[ok]["gates"]["sound"]["pass"])
+        self.assertEqual(p[ok]["gates"]["sound"]["scores"], {"1-Note": 10.0})
+        self.assertFalse(p[silent]["gates"]["sound"]["pass"])
+        self.assertIn("sound", p[silent]["failed"])
+        self.assertEqual(p[silent]["gates"]["sound"]["findings"], [{"code": "1-Note", "score": 0.0, "detail": "silent"}])
+        self.assertEqual(r["summary"]["failures_by_gate"].get("sound"), 1)
+
+    def test_the_ears_suite_results_as_each_files_verdict(self):
+        bank = self.bank
+        a, b, c = bank / "fm" / "a.wsp", bank / "fm" / "b.wsp", bank / "fm" / "c.wsp"
+        res = [*judged("fm/a.wsp"), {"name": "fm/a.wsp:6-Plugin", "preset": "fm/a.wsp", "objective_score": 10.0, "passed": True},
+               *judged("fm/b.wsp", without="3-Again"),
+               # 8.96 shows as 9.0 and fails: `passed` is the suite's, on the unrounded score
+               {"name": "fm/b.wsp:3-Again", "preset": "fm/b.wsp", "objective_score": 8.96, "passed": False,
+                "detail": "second strike 3.2 dB below the first"}]
+        v = bank_gate.sound_of(res, [a, b, c], bank)
+        self.assertTrue(v[str(a)]["passed"])
+        self.assertEqual(v[str(a)]["scores"], dict.fromkeys(ASKED_OF_ALL, 9.4) | {"6-Plugin": 10.0})
+        self.assertFalse(v[str(b)]["passed"])
+        self.assertEqual(v[str(b)]["findings"], [{"code": "3-Again", "score": 8.96, "detail": "second strike 3.2 dB below the first"}])
+        # A preset the suite did not judge fails: no result is no pass.
+        self.assertFalse(v[str(c)]["passed"])
+        self.assertEqual(v[str(c)]["findings"][0]["code"], "not judged")
+
+    def test_a_test_that_does_not_fit_the_sound_is_neither_passed_nor_failed(self):
+        drum, few, unheard = (self.bank / "fm" / f"{n}.wsp" for n in ("drum", "few", "unheard"))
+        no_key = {"objective_score": 0.0, "passed": False, "not_run": "the sound has no key"}
+        res = [*judged("fm/drum.wsp"), {"name": "fm/drum.wsp:8-InTune", "preset": "fm/drum.wsp", **no_key},
+               *judged("fm/few.wsp", without="4-FullChord"), {"name": "fm/few.wsp:8-InTune", "preset": "fm/few.wsp", **no_key},
+               {"name": "fm/unheard.wsp:8-InTune", "preset": "fm/unheard.wsp", **no_key}]
+        v = bank_gate.sound_of(res, [drum, few, unheard], self.bank)
+        self.assertEqual((v[str(drum)]["passed"], v[str(drum)]["findings"]), (True, []))
+        self.assertEqual(v[str(drum)]["scores"], dict.fromkeys(ASKED_OF_ALL, 9.4))
+        self.assertEqual(v[str(drum)]["not_applicable"], {"8-InTune": "the sound has no key"})
+        # Four good tests, or nothing but tests that do not fit: nobody judged it.
+        for f, n in ((few, 4), (unheard, 0)):
+            self.assertFalse(v[str(f)]["passed"])
+            self.assertEqual([(x["code"], x["detail"][:7]) for x in v[str(f)]["findings"]], [("not judged", f"{n} tests")])
+
+    def test_the_report_counts_how_often_a_test_did_not_fit(self):
+        for name, fits in (("a", False), ("b", False), ("c", True)):
+            p = self.preset("fm", name, category="percussion")
+            if not fits:
+                self.sounds[p]["not_applicable"] = {"8-InTune": "the sound has no key"}
+        r = self.run_gate(compare=lambda t, a, b: False)
+        self.assertEqual(r["summary"]["not_applicable"], {"movement": 0, "8-InTune": 2})
 
     def test_main_exit_codes(self):
         self.assertEqual(bank_gate.main(["gate", "--tool", "t", "--bank", str(self.bank / "none"),
