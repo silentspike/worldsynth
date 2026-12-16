@@ -235,6 +235,25 @@ test "presets: the offline renderer plays a preset the same twice, it sounds, an
     try testing.expect(std.math.isFinite(a.loudness.integrated));
 }
 
+test "presets: a take with samples that were no number has no character" {
+    var take = render.Take{
+        .left = try testing.allocator.alloc(f32, render.RATE),
+        .right = try testing.allocator.alloc(f32, render.RATE),
+        .release_frame = render.RATE,
+    };
+    defer take.deinit(testing.allocator);
+    for (take.left, take.right, 0..) |*l, *r, i| {
+        l.* = @sin(@as(f32, @floatFromInt(i)) * 0.03);
+        r.* = l.*;
+    }
+    const whole = try take.character(testing.allocator);
+    try testing.expectApproxEqAbs(@as(f64, 1.0), whole.correlation, 1e-6);
+    // The engine set one sample to zero: what is left measures well, and is not the sound.
+    take.left[1000] = 0;
+    take.sanitized = 1;
+    try testing.expectError(error.NotANumber, take.character(testing.allocator));
+}
+
 test "presets: a phrase moves to another key and not off the keyboard" {
     const moved = try render.scoreOf(.chord).from(62);
     for (moved.notes, [_]u8{ 62, 66, 69, 73 }) |n, key| try testing.expectEqual(key, moved.keyOf(n));

@@ -2072,3 +2072,115 @@ test "filter: 64 voices through the ladder at full resonance stay at full scale,
         try std.testing.expect(all[1] <= 1.0);
     };
 }
+
+/// How much more sharply a held sine of `hz` bends at its worst place than it does around it, each bend held against the
+/// size of the sine at that sample: 1 where nothing happens. Windows of 4 ms, each against the middle of those 50 ms
+/// about it (a drive adds partials, and they bend too).
+fn sharpest_bend(x: []const f32, hz: f64, rate: f64) f64 {
+    const size: usize = @intFromFloat(0.004 * rate);
+    var tops: [2048]f64 = undefined;
+    const count = @min(tops.len, (x.len - 2) / size);
+    const quarter = 2.0 * @sin(2.0 * std.math.pi * hz / rate);
+    for (tops[0..count], 0..) |*top, w| {
+        top.* = 0.0;
+        for (1 + w * size..1 + (w + 1) * size) |i| {
+            const beside = (@as(f64, x[i + 1]) - x[i - 1]) / quarter;
+            const size_here = @sqrt(@as(f64, x[i]) * x[i] + beside * beside);
+            top.* = @max(top.*, @abs(@as(f64, x[i + 1]) - 2.0 * @as(f64, x[i]) + x[i - 1]) / size_here);
+        }
+    }
+    var worst: f64 = 0.0;
+    for (0..count) |w| {
+        var near: [25]f64 = undefined;
+        const from = w -| 12;
+        const to = @min(count, w + 13);
+        @memcpy(near[0 .. to - from], tops[from..to]);
+        std.mem.sort(f64, near[0 .. to - from], {}, std.sort.asc(f64));
+        worst = @max(worst, tops[w] / near[(to - from) / 2]);
+    }
+    return worst;
+}
+
+test "filter: the first step of a knob under a held sine makes no kink, wherever in the wave it falls, both filters" {
+    const Control = struct { id: param.ParamID, rest: f64, step: f64 };
+    // A step: a 59th of the knob's ride, as from a hand or a host.
+    const controls = [_]Control{
+        .{ .id = .filter_cutoff, .rest = 1000.0, .step = 132.0 },
+        .{ .id = .filter_resonance, .rest = 0.0, .step = 0.0161 },
+        .{ .id = .filter_drive, .rest = 0.0, .step = 0.01525 },
+        .{ .id = .filter_drive, .rest = 0.3, .step = 0.01525 },
+        .{ .id = .filter_morph, .rest = 0.0, .step = 0.017 },
+        .{ .id = .filter2_cutoff, .rest = 1000.0, .step = 132.0 },
+        .{ .id = .filter2_resonance, .rest = 0.0, .step = 0.0161 },
+        .{ .id = .filter2_drive, .rest = 0.0, .step = 0.01525 },
+        .{ .id = .filter2_drive, .rest = 0.3, .step = 0.01525 },
+        .{ .id = .osc1_warp1_amount, .rest = 0.0, .step = 0.017 },
+        .{ .id = .osc1_warp1_amount, .rest = 0.3, .step = 0.017 },
+    };
+    var failed = false;
+    for (controls) |c| {
+        var worst: f64 = 0.0;
+        var least: f64 = std.math.inf(f64);
+        for (0..24) |phase| {
+            const eng = try test_support.sine_test_engine(0);
+            defer destroy_test_engine(eng);
+            eng.param_state.set_param(.filter_bypass, 0.0);
+            eng.param_state.set_param(.filter_cutoff, 1000.0);
+            eng.param_state.set_param(.filter_resonance, 0.3);
+            if (@intFromEnum(c.id) >= @intFromEnum(param.ParamID.filter2_type) and c.id != .filter_drive) {
+                eng.param_state.set_param(.filter2_type, 1.0);
+                eng.param_state.set_param(.filter2_cutoff, 1000.0);
+            }
+            if (c.id == .osc1_warp1_amount) eng.param_state.set_param(.osc1_warp1_mode, 1.0);
+            eng.param_state.set_param(c.id, c.rest);
+            eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+            var left: [(60 + 24 + 64) * BLOCK_SIZE]f32 = undefined;
+            var right: [(60 + 24 + 64) * BLOCK_SIZE]f32 = undefined;
+            const at = (60 + phase) * BLOCK_SIZE;
+            const end = at + 64 * BLOCK_SIZE;
+            render_bus(eng, left[0..at], right[0..at]);
+            eng.param_state.set_param(c.id, c.rest + c.step);
+            render_bus(eng, left[at..end], right[at..end]);
+            const bend = sharpest_bend(left[at - 24 * BLOCK_SIZE .. end], 261.6255653, eng.sample_rate);
+            worst = @max(worst, bend);
+            least = @min(least, bend);
+        }
+        std.debug.print("\n[knob] {s} from {d}: sharpest bend {d:.3} at the worst of 24 places, {d:.3} at the best\n", .{ @tagName(c.id), c.rest, worst, least });
+        if (worst > 1.15) failed = true;
+    }
+    try std.testing.expect(!failed);
+}
+
+test "filter offset: a note that begins driven after a silence has the blocker whole from its first block, whatever the filter; one driven on its way has not" {
+    for ([_]param.ParamID{ .filter_drive, .filter2_drive }, [_]param.ParamID{ .filter_type, .filter2_type }) |drive, kind_of| for (0..8) |kind| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.env_release, 0.001);
+        eng.param_state.set_param(kind_of, @floatFromInt(kind));
+        const offset = &eng.part_at(0).driven_offset;
+        var left: [200 * BLOCK_SIZE]f32 = undefined;
+        var right: [200 * BLOCK_SIZE]f32 = undefined;
+        // A note without the drive, then silence: the engine rests.
+        eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+        render_bus(eng, left[0 .. 4 * BLOCK_SIZE], right[0 .. 4 * BLOCK_SIZE]);
+        eng.handle_midi_event(&[_]u8{ 0x80, 48, 0 });
+        render_bus(eng, &left, &right);
+        try std.testing.expect(!eng.voice_manager.any_active() and !offset.awake);
+        eng.param_state.set_param(drive, 0.4);
+        eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+        render_bus(eng, left[0..BLOCK_SIZE], right[0..BLOCK_SIZE]);
+        // Filter 2 of type 0 is off, and its drive still wakes the blocker, as before.
+        try std.testing.expect(offset.awake and offset.up == 1.0);
+    };
+    // The drive turned up from 0 under the note: the corner rises.
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    var left: [4 * BLOCK_SIZE]f32 = undefined;
+    var right: [4 * BLOCK_SIZE]f32 = undefined;
+    eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+    render_bus(eng, &left, &right);
+    eng.param_state.set_param(.filter_drive, 0.4);
+    render_bus(eng, left[0..BLOCK_SIZE], right[0..BLOCK_SIZE]);
+    const offset = &eng.part_at(0).driven_offset;
+    try std.testing.expect(offset.awake and offset.up > 0.0 and offset.up < 1.0);
+}
