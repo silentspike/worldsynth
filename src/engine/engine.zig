@@ -2472,7 +2472,7 @@ pub const Engine = struct {
                 const osc_idx = Gear.oscillator(bit);
                 switch (Gear.kind(bit)) {
                     .granular => self.granular_pool[voice_idx][osc_idx] = granular_mod.GranularEngine.init(self.sample_rate, &self.parts[0].live_source),
-                    .spectral => self.spectral_pool[voice_idx][osc_idx] = SpectralRuntimeState.init(self.sample_rate),
+                    .spectral => self.spectral_pool[voice_idx][osc_idx] = SpectralRuntimeState.init(),
                     .physical => self.physical_pool[voice_idx][osc_idx] = physical_engine_mod.PhysicalEngine.init(.karplus, self.sample_rate),
                     .formant_engine => self.formant_engine_pool[voice_idx][osc_idx] = formant_engine_mod.FormantEngine.init(self.sample_rate),
                 }

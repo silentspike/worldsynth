@@ -137,13 +137,25 @@ fn clamp01(v: f32) f32 {
     return std.math.clamp(v, 0.0, 1.0);
 }
 
+/// What every transform of FFT_SIZE reads and none writes: one copy for all.
+/// Each voice's own copies were 12 KB more to fetch for every frame.
+const Tables = struct {
+    bitrev: [FFT_SIZE]u16,
+    twiddle_re: [HALF_SIZE]f32,
+    twiddle_im: [HALF_SIZE]f32,
+};
+const TABLES: Tables = tables: {
+    @setEvalBranchQuota(200_000);
+    var t: Tables = undefined;
+    fillBitReverseTable(FFT_SIZE, &t.bitrev);
+    fillTwiddleTables(FFT_SIZE, &t.twiddle_re, &t.twiddle_im);
+    break :tables t;
+};
+
 pub const SpectralEngine = struct {
     const Self = @This();
 
     sample_rate: f32,
-    bitrev: [FFT_SIZE]u16,
-    twiddle_re: [HALF_SIZE]f32,
-    twiddle_im: [HALF_SIZE]f32,
     fft_buffer_re: [FFT_SIZE]f32,
     fft_buffer_im: [FFT_SIZE]f32,
     magnitude: [HALF_SIZE]f32,
@@ -153,11 +165,8 @@ pub const SpectralEngine = struct {
     frozen: bool,
 
     pub fn init(sample_rate: f32) Self {
-        var self = Self{
+        return .{
             .sample_rate = sanitizeSampleRate(sample_rate),
-            .bitrev = undefined,
-            .twiddle_re = undefined,
-            .twiddle_im = undefined,
             .fft_buffer_re = .{0.0} ** FFT_SIZE,
             .fft_buffer_im = .{0.0} ** FFT_SIZE,
             .magnitude = .{0.0} ** HALF_SIZE,
@@ -166,10 +175,6 @@ pub const SpectralEngine = struct {
             .frozen_phase = .{0.0} ** HALF_SIZE,
             .frozen = false,
         };
-
-        fillBitReverseTable(FFT_SIZE, &self.bitrev);
-        fillTwiddleTables(FFT_SIZE, &self.twiddle_re, &self.twiddle_im);
-        return self;
     }
 
     pub fn reset(self: *Self) void {
@@ -192,9 +197,9 @@ pub const SpectralEngine = struct {
             FFT_SIZE,
             &self.fft_buffer_re,
             &self.fft_buffer_im,
-            &self.bitrev,
-            &self.twiddle_re,
-            &self.twiddle_im,
+            &TABLES.bitrev,
+            &TABLES.twiddle_re,
+            &TABLES.twiddle_im,
             false,
         );
         self.capturePolarFromComplex();
@@ -205,9 +210,9 @@ pub const SpectralEngine = struct {
             FFT_SIZE,
             &self.fft_buffer_re,
             &self.fft_buffer_im,
-            &self.bitrev,
-            &self.twiddle_re,
-            &self.twiddle_im,
+            &TABLES.bitrev,
+            &TABLES.twiddle_re,
+            &TABLES.twiddle_im,
             true,
         );
         for (0..FFT_SIZE) |i| {
@@ -757,11 +762,24 @@ fn wrap_pi(x: f32) f32 {
     return x - std.math.tau * @round(x / std.math.tau);
 }
 
+/// The periodic Hann window: overlapped, its squares add up to a constant.
+const WINDOW: [FFT_SIZE]f32 = window: {
+    @setEvalBranchQuota(20_000);
+    var w: [FFT_SIZE]f32 = undefined;
+    for (&w, 0..) |*v, i| {
+        const x = std.math.tau * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(FFT_SIZE));
+        v.* = @floatCast(0.5 - 0.5 * @cos(x));
+    }
+    break :window w;
+};
+
+/// Holds only what one frame leaves for the next. With three oscillators and
+/// 64 voices there are 192 of these in use: with the tables and the buffers of
+/// the transform in each, they did not fit the cache, and a block that only
+/// copies ready samples waited for memory.
 pub const PhaseVocoder = struct {
     const Self = @This();
 
-    fft: SpectralEngine,
-    window: [FFT_SIZE]f32,
     /// The analysis phase of each bin in the frame before.
     last_phase: [HALF_SIZE]f32,
     /// The phase of each bin as it is played.
@@ -783,21 +801,18 @@ pub const PhaseVocoder = struct {
     ola: [FFT_SIZE]f32,
     ready: [HOP]f32,
     ready_at: usize,
+    /// Moves the next voice's samples on by a block of them. A whole number of
+    /// pages from voice to voice would put them all in the same few places of
+    /// the cache.
+    apart: [566]u8 = undefined,
 
-    pub fn init(sample_rate: f32) Self {
+    pub fn init() Self {
         var self: Self = undefined;
-        self.fft = SpectralEngine.init(sample_rate);
-        for (&self.window, 0..) |*w, i| {
-            // Periodic: the windows overlap to a constant sum.
-            const x = std.math.tau * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(FFT_SIZE));
-            w.* = @floatCast(0.5 - 0.5 * @cos(x));
-        }
         self.reset();
         return self;
     }
 
     pub fn reset(self: *Self) void {
-        self.fft.reset();
         self.last_phase = .{0.0} ** HALF_SIZE;
         self.play_phase = .{0.0} ** HALF_SIZE;
         self.last_move = .{NO_MOVE} ** HALF_SIZE;
@@ -846,16 +861,17 @@ pub const PhaseVocoder = struct {
         var freq: [HALF_SIZE]f32 = undefined;
         var phase: [HALF_SIZE]f32 = undefined;
         const first = !self.primed;
+        var transform: SpectralEngine = undefined;
         if (!(freeze_on and self.frozen)) {
             var windowed: [FFT_SIZE]f32 = undefined;
-            for (&windowed, source, self.window) |*w, x, win| w.* = if (@abs(x) <= LOUDEST) x * win else 0.0;
-            self.fft.fft(&windowed);
+            for (&windowed, source, &WINDOW) |*w, x, win| w.* = if (@abs(x) <= LOUDEST) x * win else 0.0;
+            transform.fft(&windowed);
             for (0..HALF_SIZE) |k| {
                 const expected = expected_step * @as(f32, @floatFromInt(k));
-                const ph = self.fft.phase[k];
+                const ph = transform.phase[k];
                 freq[k] = if (self.primed) expected + wrap_pi(ph - self.last_phase[k] - expected) else expected;
                 self.last_phase[k] = ph;
-                mag[k] = self.fft.magnitude[k];
+                mag[k] = transform.magnitude[k];
                 phase[k] = ph;
             }
             self.primed = true;
@@ -981,9 +997,12 @@ pub const PhaseVocoder = struct {
             peak_gain[k] = if (first) 1.0 else lobe_gain(way - @as(f32, @floatFromInt(move)));
             peak_phase[k] = if (first) phase[k] else wrap_pi(self.play_phase[@intCast(@max(dst, 0))] + freq[k] * ratio);
         }
+        self.last_move = .{NO_MOVE} ** HALF_SIZE;
         for (1..HALF_SIZE) |k| {
             const p = owner[k];
             if (p == 0 or peak_move[p] == std.math.maxInt(isize)) continue;
+            // The first frame went by the bins' centres: nothing to keep to.
+            if (!first) self.last_move[k] = @intCast(peak_move[p]);
             const dst_i = @as(isize, @intCast(k)) + peak_move[p];
             if (dst_i <= 0 or dst_i >= HALF_SIZE) continue;
             const dst: usize = @intCast(dst_i);
@@ -1008,15 +1027,10 @@ pub const PhaseVocoder = struct {
             }
         }
         self.play_phase = out_phase;
-        // The first frame went by the bins' centres: nothing to keep to.
-        for (&self.last_move, owner) |*last, p| {
-            const none = first or p == 0 or peak_move[p] == std.math.maxInt(isize);
-            last.* = if (none) NO_MOVE else @intCast(peak_move[p]);
-        }
-        self.fft.rebuildComplexFromPolar(&out_mag, &out_phase);
+        transform.rebuildComplexFromPolar(&out_mag, &out_phase);
         var y: [FFT_SIZE]f32 = undefined;
-        self.fft.ifft(&y);
-        for (&self.ola, y, self.window) |*o, v, win| o.* += v * win * OLA_GAIN;
+        transform.ifft(&y);
+        for (&self.ola, y, &WINDOW) |*o, v, win| o.* += v * win * OLA_GAIN;
         @memcpy(&self.ready, self.ola[0..HOP]);
         std.mem.copyForwards(f32, self.ola[0 .. FFT_SIZE - HOP], self.ola[HOP..]);
         @memset(self.ola[FFT_SIZE - HOP ..], 0.0);
@@ -1089,7 +1103,7 @@ test "phase vocoder: a sine comes through at its level, held without a click whe
     // not as a 46 ms loop with a jump), and twelve semitones up.
     const f: f64 = 440.3 / 48_000.0;
     var pv: PhaseVocoder = undefined;
-    pv = PhaseVocoder.init(48_000.0);
+    pv = PhaseVocoder.init();
     var out: [16 * FFT_SIZE]f32 = undefined;
     for ([_]struct { freeze: bool, shift: f32, want: f64 }{
         .{ .freeze = false, .shift = 0.0, .want = f },
@@ -1107,6 +1121,14 @@ test "phase vocoder: a sine comes through at its level, held without a click whe
         try std.testing.expect(db < -50.0);
         try std.testing.expect(@abs(peak - 0.5) < 0.05);
     }
+}
+
+test "phase vocoder: the next voice's samples lie a block of them further on in the cache" {
+    const PAGE = 4096;
+    const on = @sizeOf(PhaseVocoder) % PAGE;
+    try std.testing.expect(on >= BLOCK_SIZE * @sizeOf(f32) and on <= PAGE - BLOCK_SIZE * @sizeOf(f32));
+    // The tables of the transform and its buffers alone are 45 KB.
+    try std.testing.expect(@sizeOf(PhaseVocoder) < 42 * 1024);
 }
 
 /// The frequency (cycles a sample) of a sine, from its first rising zero
@@ -1172,7 +1194,7 @@ test "phase vocoder: a sine on a bin or between two is shifted to its pitch, at 
     std.debug.print("\n", .{});
     for (rows) |row| {
         const rate = row.rate;
-        pv.* = PhaseVocoder.init(rate);
+        pv.* = PhaseVocoder.init();
         for (row.shifts) |shift| {
             const ratio = std.math.exp2(@as(f64, shift) / 12.0);
             var worst_cents: f64 = 0.0;
@@ -1219,13 +1241,13 @@ test "phase vocoder: a source that is no number for a moment leaves nothing behi
     const pv = try std.testing.allocator.create(PhaseVocoder);
     defer std.testing.allocator.destroy(pv);
     for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32), 1.0e38 }) |bad| for ([_]f32{ 0.0, 0.5 }) |blur| for ([_]f32{ 0.0, 12.0 }) |shift| {
-        pv.* = PhaseVocoder.init(48_000.0);
+        pv.* = PhaseVocoder.init();
         var src = Src{ .sine = .{ .freq = 440.0 / 48_000.0 }, .bad = bad };
         var clean = Src{ .sine = .{ .freq = 440.0 / 48_000.0 }, .bad = 0.0 };
         var out: [40 * HOP]f32 = undefined;
         var want: [40 * HOP]f32 = undefined;
         pv.render(&src, Src.fill, false, blur, shift, &out);
-        pv.* = PhaseVocoder.init(48_000.0);
+        pv.* = PhaseVocoder.init();
         pv.render(&clean, Src.fill, false, blur, shift, &want);
         // The same as with a sample of silence in its place, to the bit.
         try std.testing.expectEqualSlices(f32, &want, &out);
@@ -1253,7 +1275,7 @@ test "phase vocoder: a shift that glides over the edge between two bins keeps th
     defer std.testing.allocator.free(out);
     const pv = try std.testing.allocator.create(PhaseVocoder);
     defer std.testing.allocator.destroy(pv);
-    pv.* = PhaseVocoder.init(48_000.0);
+    pv.* = PhaseVocoder.init();
     var src = PvTestSource{ .freq = bin / @as(f64, FFT_SIZE) };
     var at: usize = 0;
     var before: f64 = ways[0];
@@ -1297,7 +1319,7 @@ test "phase vocoder: blur smears a sine into a wash around it, without blur it s
     // free: much of the power is no longer the sine.
     const f: f64 = 440.3 / 48_000.0;
     var pv: PhaseVocoder = undefined;
-    pv = PhaseVocoder.init(48_000.0);
+    pv = PhaseVocoder.init();
     var out: [16 * FFT_SIZE]f32 = undefined;
     var residues: [3]f64 = undefined;
     var levels: [3]f64 = undefined;

@@ -1500,7 +1500,7 @@ test "short blocks: the spectral oscillator gives the same samples in pieces of 
     }
     const states = try allocator.create([2]block_engines.SpectralRuntimeState);
     defer allocator.destroy(states);
-    for (states) |*state| state.* = block_engines.SpectralRuntimeState.init(48_000.0);
+    for (states) |*state| state.* = block_engines.SpectralRuntimeState.init();
     const len = 64 * BLOCK_SIZE;
     var whole: [len]f32 = undefined;
     var pieces: [len]f32 = undefined;
