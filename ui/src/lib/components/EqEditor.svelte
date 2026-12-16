@@ -56,7 +56,8 @@
 
   function setGain(b: number, gain: number): void {
     const g = clampGain(gain);
-    paramStore.send(GAIN_PARAM + b, Math.abs(g) < ZERO_SNAP_DB ? 0 : g);
+    // What steps of a tenth leave over at the line is the line (0.1 up and 0.1 down are 0, not 1.5e-9).
+    paramStore.send(GAIN_PARAM + b, Math.abs(g) < 0.001 ? 0 : g);
   }
   function setFreq(b: number, freq: number): void {
     if (!analog) return; // acts in Analog only
@@ -100,7 +101,8 @@
     const freq = xToFreq(p.x);
     if (Math.abs(Math.log2(freq / band.freq)) > 1 / 96) setFreq(dragging, freq);
     const gain = yToGain(p.y);
-    if (Math.abs(gain - band.gainDb) > 0.01) setGain(dragging, gain);
+    // Near the line a hand means the line; a key or a number says what it means.
+    if (Math.abs(gain - band.gainDb) > 0.01) setGain(dragging, Math.abs(gain) < ZERO_SNAP_DB ? 0 : gain);
   }
   function onUp(): void {
     dragging = null;
@@ -216,7 +218,7 @@
         min={MIN_GAIN} max={MAX_GAIN} step={0.1} defaultValue={0}
         value={bands[selected].gainDb} format={(db) => `${db > 0 ? '+' : ''}${db.toFixed(1)} dB`}
         title="Gain of band {selected + 1}: drag, wheel, arrow keys, or double-click to type"
-        onchange={(db) => paramStore.send(GAIN_PARAM + selected, db)}
+        onchange={(db) => setGain(selected, db)}
       />
       <ScrubField
         label="EQ band {selected + 1} Q" caption="Q" testid="field-eq-q" paramId={EQ_Q_PARAMS[selected]}

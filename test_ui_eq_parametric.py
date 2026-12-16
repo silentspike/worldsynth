@@ -148,6 +148,14 @@ class ParametricEq(unittest.TestCase):
     def test_the_number_fields_set_the_band_that_is_chosen_and_no_other(self):
         before = self.held(*range(FREQ, FREQ + 8), *range(GAIN, GAIN + 8), *range(Q, Q + 8))
         self.client.click(testid="radio-eq-band-6")
+        # A tenth of a dB is one, by the number and by the fine step of the keys: only a drag goes to 0 near the line.
+        self.client.set_knob(testid="field-eq-gain", value=0.1)
+        time.sleep(0.4)
+        self.assertAlmostEqual(self.held(GAIN + 5)[GAIN + 5], 0.1, delta=1e-4)
+        for key, gain in (("ArrowDown", 0.0), ("ArrowUp", 0.1), ("ArrowUp", 0.2)):
+            self.client.key(key, testid="handle-eq-band-6", modifiers=["shift"])
+            time.sleep(0.3)
+            self.assertAlmostEqual(self.held(GAIN + 5)[GAIN + 5], gain, delta=1e-4 if gain else 0.0, msg=key)
         for field, value in (("field-eq-freq", 3456.7), ("field-eq-gain", -4.3), ("field-eq-q", 2.345)):
             self.client.set_knob(testid=field, value=value)
         time.sleep(0.4)
