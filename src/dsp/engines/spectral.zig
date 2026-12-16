@@ -744,6 +744,15 @@ const NO_MOVE: i16 = std.math.maxInt(i16);
 /// to here the squares in a frame stay far from the end of an f32.
 const LOUDEST: f32 = 1.0e6;
 
+/// What a partial loses whose frames stand `off` bins beside its pitch, made
+/// up for: one over the transform of the two windows there (a Hann squared),
+/// 0.863 dB half a bin off and 1.353 dB five eighths. The polynomial is
+/// within 0.001 dB of it up to there.
+inline fn lobe_gain(off: f32) f32 {
+    const x = @min(off * off, (0.5 + MOVE_STAYS) * (0.5 + MOVE_STAYS));
+    return 1.0 + x * (0.39306 + x * 0.09949);
+}
+
 fn wrap_pi(x: f32) f32 {
     return x - std.math.tau * @round(x / std.math.tau);
 }
@@ -953,6 +962,7 @@ pub const PhaseVocoder = struct {
         var free_bins: [HALF_SIZE]bool = .{false} ** HALF_SIZE;
         var peak_phase: [HALF_SIZE]f32 = undefined;
         var peak_move: [HALF_SIZE]isize = undefined;
+        var peak_gain: [HALF_SIZE]f32 = undefined;
         for (1..HALF_SIZE) |k| {
             if (owner[k] != k) continue;
             const at = freq[k] / expected_step;
@@ -968,6 +978,7 @@ pub const PhaseVocoder = struct {
                 continue;
             }
             peak_move[k] = move;
+            peak_gain[k] = if (first) 1.0 else lobe_gain(way - @as(f32, @floatFromInt(move)));
             peak_phase[k] = if (first) phase[k] else wrap_pi(self.play_phase[@intCast(@max(dst, 0))] + freq[k] * ratio);
         }
         for (1..HALF_SIZE) |k| {
@@ -976,7 +987,7 @@ pub const PhaseVocoder = struct {
             const dst_i = @as(isize, @intCast(k)) + peak_move[p];
             if (dst_i <= 0 or dst_i >= HALF_SIZE) continue;
             const dst: usize = @intCast(dst_i);
-            out_mag[dst] += mag[k];
+            out_mag[dst] += mag[k] * peak_gain[p];
             if (mag[k] > strongest[dst]) {
                 strongest[dst] = mag[k];
                 out_phase[dst] = wrap_pi(peak_phase[p] + (phase[k] - phase[p]));
@@ -1123,7 +1134,8 @@ test "phase vocoder: a sine on a bin or between two is shifted to its pitch, at 
     // bins (a hop's rate) apart, at G(e + 4 n). At e = 1/2 that is
     //   the level lost:      G(1/2) / G(0) = -0.863 dB,
     //   the images together:                 -47.05 dB under the sine.
-    const LEAST_LEVEL_DB = -0.87;
+    // The level is made up for (lobe_gain), the images keep their distance.
+    const LEAST_LEVEL_DB = -0.02;
     // A real sine has a mirror at the negative frequency, and near the bottom
     // of the spectrum the window lets some of it into the phase measured,
     // times the ratio. This vocoder in double precision, of one sine at the
@@ -1178,7 +1190,7 @@ test "phase vocoder: a sine on a bin or between two is shifted to its pitch, at 
                 lowest_db = @min(lowest_db, level);
                 highest_db = @max(highest_db, level);
             }
-            const good = @abs(worst_cents) < MOST_CENTS and worst_db < row.most_beside_db and lowest_db > LEAST_LEVEL_DB and highest_db < 0.01;
+            const good = @abs(worst_cents) < MOST_CENTS and worst_db < row.most_beside_db and lowest_db > LEAST_LEVEL_DB and highest_db < 0.02;
             std.debug.print("  rate {d:.0}, from bin {d:.0}, shift {d}: {d:.4} cents off at most, beside the sine {d:.2} dB at most, its level {d:.3} to {d:.3} dB: {s}\n", .{ rate, low_bin, shift, worst_cents, worst_db, lowest_db, highest_db, if (good) "held" else "FAILED" });
             held = held and good;
         }
@@ -1217,12 +1229,12 @@ test "phase vocoder: a source that is no number for a moment leaves nothing behi
 
 test "phase vocoder: a shift that glides over the edge between two bins keeps the level and makes no click" {
     // A partial keeps the way it went until it is MOVE_STAYS past the half
-    // bin. Held there, 5/8 of a bin beside, G (above) gives 1.35 dB lost and
-    // the images 45.40 dB under the sine. Where it goes over, the frames of
+    // bin. Held there, 5/8 of a bin beside, G (above) gives 1.35 dB lost, which
+    // lobe_gain makes up for, and the images 45.40 dB under the sine. Where it goes over, the frames of
     // both ways lie over each other for four hops: the level dips by 1.39 dB
     // at most, the phase swings by 24 degrees, and what a sine's own
     // recurrence leaves is 0.05 % of the peak. A step of 1 % is a click.
-    const LEAST_LEVEL_DB = -1.36;
+    const LEAST_LEVEL_DB = -0.02;
     const MOST_BESIDE_DB = -45.3;
     const MOST_STEP = 0.001;
     const HOLD = 40;
@@ -1264,8 +1276,9 @@ test "phase vocoder: a shift that glides over the edge between two bins keeps th
         const beside = pv_residue_db(held, (bin + to) / FFT_SIZE);
         std.debug.print("  {d:.2} bins up: level {d:.3} dB, beside the sine {d:.2} dB\n", .{ to, level, beside });
         try std.testing.expect(level > LEAST_LEVEL_DB and beside < MOST_BESIDE_DB);
-        // Both are past the half, on the way there and on the way back.
-        if (part == 1 or part == 3) try std.testing.expect(level < -1.2);
+        // Both are past the half, on the way there and on the way back: the
+        // images say so.
+        if (part == 1 or part == 3) try std.testing.expect(beside > -46.0);
     }
     std.debug.print("  largest step against a sine {d:.4} % of the peak\n", .{100.0 * most_step});
     try std.testing.expect(most_step < MOST_STEP);
