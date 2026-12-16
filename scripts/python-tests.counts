@@ -1,4 +1,51 @@
 # Tests in each file (scripts/python-tests.py --write-counts).
+   9 test_arp_suite.py
+   5 test_audible_level.py
+   2 test_calibrate_flow.py
+   3 test_check_part_copies.py
+   4 test_chord_suite.py
+   5 test_chorus_suite.py
+   3 test_click_detector.py
+   7 test_engine_info.py
+  14 test_engine_status.py
+  11 test_engine_token.py
+   6 test_eq_bands.py
+  11 test_eq_suite.py
+   6 test_formant_suite.py
+  11 test_fx_distortion_suite.py
+   2 test_fx_mix_suite.py
+  14 test_fx_order_suite.py
+   5 test_gesture_corners.py
+  21 test_layers_suite.py
+  12 test_lfo_env_steps.py
+   3 test_lfo_env_suite.py
+   5 test_listening_workflow.py
+  10 test_midi_timing_suite.py
+  11 test_path_scoring.py
+   8 test_phaser_suite.py
+   5 test_pitch_estimate.py
+   5 test_quality_tiers_switch.py
+  12 test_recorder_suite.py
+  11 test_report_v2.py
+   3 test_scene_morph_switch.py
+   1 test_spectrum_bins.py
+   5 test_sub_osc_analyzer.py
+   2 test_transient.py
+  14 test_transport.py
+   9 test_turned_without_step.py
+  14 test_ui_client_frames.py
+   2 test_ui_ctl_port.py
+   7 test_ui_points.py
+   4 test_ui_wav_import.py
+  34 test_ur22_align.py
+   2 test_ur22_copier.py
+   1 test_ur22_local_links.py
+   7 test_ur22_loopback_dropouts.py
+  10 test_ur22_segment.py
+   2 test_validators.py
+   9 test_wheels_suite.py
+   7 test_wt_morph_suite.py
+   5 test_wt_shape_measure.py
    9 audio_ears/tests/test_analyzers.py
    5 audio_ears/tests/test_apt_packages.py
    8 audio_ears/tests/test_bands.py
@@ -9,6 +56,7 @@
    5 audio_ears/tests/test_checks.py
    2 audio_ears/tests/test_chord_balance.py
    7 audio_ears/tests/test_compare_partials.py
+  25 audio_ears/tests/test_cross_mod_lines.py
    5 audio_ears/tests/test_cutoff_accuracy.py
    7 audio_ears/tests/test_echoes.py
   24 audio_ears/tests/test_filter_sweeps.py
@@ -79,51 +127,4 @@
   18 audio_ears/tests/test_voice_range_courses.py
   22 audio_ears/tests/test_voice_range_suite.py
    2 audio_ears/tests/test_ws_notes_playing.py
-   9 test_arp_suite.py
-   5 test_audible_level.py
-   2 test_calibrate_flow.py
-   3 test_check_part_copies.py
-   4 test_chord_suite.py
-   5 test_chorus_suite.py
-   3 test_click_detector.py
-   7 test_engine_info.py
-  14 test_engine_status.py
-  11 test_engine_token.py
-   6 test_eq_bands.py
-  11 test_eq_suite.py
-   6 test_formant_suite.py
-  11 test_fx_distortion_suite.py
-   2 test_fx_mix_suite.py
-  14 test_fx_order_suite.py
-   5 test_gesture_corners.py
-  21 test_layers_suite.py
-  12 test_lfo_env_steps.py
-   3 test_lfo_env_suite.py
-   5 test_listening_workflow.py
-  10 test_midi_timing_suite.py
-  11 test_path_scoring.py
-   8 test_phaser_suite.py
-   5 test_pitch_estimate.py
-   5 test_quality_tiers_switch.py
-  12 test_recorder_suite.py
-  11 test_report_v2.py
-   3 test_scene_morph_switch.py
-   1 test_spectrum_bins.py
-   5 test_sub_osc_analyzer.py
-   2 test_transient.py
-  14 test_transport.py
-   9 test_turned_without_step.py
-  14 test_ui_client_frames.py
-   2 test_ui_ctl_port.py
-   7 test_ui_points.py
-   4 test_ui_wav_import.py
-  34 test_ur22_align.py
-   2 test_ur22_copier.py
-   1 test_ur22_local_links.py
-   7 test_ur22_loopback_dropouts.py
-  10 test_ur22_segment.py
-   2 test_validators.py
-   9 test_wheels_suite.py
-   7 test_wt_morph_suite.py
-   5 test_wt_shape_measure.py
   19 tools/presets/test_bank_gate.py
