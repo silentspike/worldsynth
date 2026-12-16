@@ -171,25 +171,30 @@ class HandlesByPointer(unittest.TestCase):
         self.assertEqual(self.adapter.ledger.errors, [])
 
     def test_a_handle_stays_under_the_pointer(self):
-        """The decay handle of the filter envelope is taken to the right and down: where the engine's decay and
-        sustain put it on the screen against where the pointer is."""
-        self.adapter.set_param(275, 0.1)
-        self.adapter.set_param(276, 0.8)
-        self.adapter.flush_ui()
-        self.client.click(testid="tab-env-flt", instant=True)
-        scale = abs(self.client.control_state(["handle-fenv-curve"], reach=True)["handle-fenv-curve"]["unit"]) / 30.0
-        size = self.client.control_state(["handle-fenv-decay"], reach=True)["handle-fenv-decay"]["height"]
-        width = lambda seconds: math.log(1 + seconds / 0.01) / math.log(1 + 10 / 0.01) * 70.0
-        before = self.adapter._read_layer(0)
-        across, down = 20.0, 12.0
-        self.client.draw([[0.5, 0.5], [0.5 + across / size, 0.5 + down / size]], testid="handle-fenv-decay")
-        time.sleep(0.3)
-        after = self.adapter._read_layer(0)
-        x = (width(after[275]) - width(before[275])) * scale
-        y = (before[276] - after[276]) * 63.0 * scale
-        print(f"  pointer moved {across:+.0f} across and {down:+.0f} down, the handle {x:+.2f} and {y:+.2f} pixels (a unit of the drawing is {scale:.3f} pixels)")
-        self.assertAlmostEqual(x, across, delta=1.01)
-        self.assertAlmostEqual(y, down, delta=1.01)
+        """The decay handle of two envelopes is taken to the right and down: where the engine's decay and sustain put
+        it on the screen against where the pointer is. The window stands at its own size here, close to the shape of
+        the drawing; fields of other shapes are in ui/tests/drawing.test.ts."""
+        def width(seconds):
+            return math.log(1 + seconds / 0.01) / math.log(1 + 10 / 0.01) * 70.0
+
+        self.client.click(testid="tab-env-flt")
+        unit = self.client.control_state(["handle-fenv-curve"], reach=True)["handle-fenv-curve"]["unit"]
+        scale = abs(unit) / 30.0  # pixels for a unit of the drawing; the two drawings have one size
+        for tab, testid, decay, sustain in (("flt", "handle-fenv-decay", 275, 276), ("amp", "handle-env-decay", 41, 42)):
+            with self.subTest(handle=testid):
+                self.client.click(testid=f"tab-env-{tab}")
+                for number, value in ((decay, 0.1), (sustain, 0.8)):
+                    ws_send_text(self.ws, json.dumps({"cmd": "set_param", "id": number, "val": value}))
+                time.sleep(0.5)
+                size = self.client.control_state([testid], reach=True)[testid]["height"]
+                across, down = 34.0, 12.0
+                self.client.draw([[0.5, 0.5], [0.5 + across / size, 0.5 + down / size]], testid=testid)
+                time.sleep(0.4)
+                x = (width(engine_value(decay)) - width(0.1)) * scale
+                y = (0.8 - engine_value(sustain)) * 63.0 * scale
+                print(f"  {testid}: the pointer moved {across:.0f} across and {down:.0f} down, the handle {x:.2f} and {y:.2f} pixels")
+                self.assertAlmostEqual(x, across, delta=1.01)
+                self.assertAlmostEqual(y, down, delta=1.01)
 
 
 if __name__ == "__main__":
