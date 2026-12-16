@@ -1557,12 +1557,12 @@ test "a note the pedal holds is over for the host when the pedal is up and it ha
 }
 
 /// How often each of many notes was reported as over, by its id.
-const Counted = struct {
+const KeysEnded = struct {
     times: [120]u8 = .{0} ** 120,
     strange: usize = 0,
 
     fn push(events: *const clap_output_events_t, hdr: *const clap_event_header_t) callconv(.c) bool {
-        const self: *Counted = @ptrCast(@alignCast(events.ctx.?));
+        const self: *KeysEnded = @ptrCast(@alignCast(events.ctx.?));
         if (hdr.type != CLAP_EVENT_NOTE_END) return true;
         const note = @as(*const clap_event_note_t, @ptrCast(@alignCast(hdr))).*;
         const id: usize = @intCast(note.note_id);
@@ -1581,10 +1581,10 @@ test "120 notes of a host on four layers, 480 voices: each is over once, and loo
         // The layers are over one after the other: the note is with the last.
         engine.layer_state(l).set_param(.env_release, 0.05 * @as(f64, @floatFromInt(l + 1)));
     }
-    var ends: Counted = .{};
+    var ends: KeysEnded = .{};
     var ctx: ProcessTestCtx = .{};
     ctx.init(null);
-    ctx.output_events = .{ .ctx = @ptrCast(&ends), .try_push = Counted.push };
+    ctx.output_events = .{ .ctx = @ptrCast(&ends), .try_push = KeysEnded.push };
     var key: i16 = 0;
     while (key < 120) : (key += 4) {
         var notes: [4]clap_event_note_t = undefined;
