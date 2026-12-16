@@ -955,6 +955,65 @@ test "filter: the SVF from any mode to any other leaves no burst above 6 kHz und
     }
 }
 
+/// A held chord whose SVF goes from `from` to `to` at block 0, into `out`; a
+/// block later, in the midst of the fade, one more note begins if `second`.
+fn render_note_in_a_mode_change(from: u32, to: u32, second: bool, out: []f32) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const ps = &eng.param_state;
+    ps.set_param(.osc1_engine, 0.0);
+    ps.set_param(.filter_type, 0.0);
+    ps.set_param(.filter_cutoff, 1500.0);
+    ps.set_param(.filter_resonance, 0.4);
+    ps.set_param(.filter_sub_mode, @floatFromInt(from));
+    for ([_]u8{ 48, 55, 60 }) |n| eng.handle_midi_event(&[_]u8{ 0x90, n, 60 });
+    var l: [BLOCK_SIZE * 40]f32 = undefined;
+    var r: [BLOCK_SIZE * 40]f32 = undefined;
+    render_bus(eng, &l, &r);
+    ps.set_param(.filter_sub_mode, @floatFromInt(to));
+    render_bus(eng, out[0..BLOCK_SIZE], r[0..BLOCK_SIZE]);
+    if (second) eng.handle_midi_event(&[_]u8{ 0x90, 72, 60 });
+    render_bus(eng, out[BLOCK_SIZE..], r[0 .. out.len - BLOCK_SIZE]);
+}
+
+test "filter: a note that begins while the mode of the SVF fades goes into the new mode as one held in it does" {
+    // The note alone is what it adds to the chord. With the fade behind it and
+    // its filter settled it is the note that began in the new mode, and on the
+    // way it is no rougher than in the rougher of the two modes.
+    const blocks = 32;
+    const n = BLOCK_SIZE * blocks;
+    const Take = struct {
+        fn note(from: u32, to: u32, out: *[n]f32) !void {
+            var chord: [n]f32 = undefined;
+            try render_note_in_a_mode_change(from, to, true, out);
+            try render_note_in_a_mode_change(from, to, false, &chord);
+            for (out, chord) |*x, c| x.* -= c;
+        }
+    };
+    var faded: [n]f32 = undefined;
+    var old: [n]f32 = undefined;
+    var new: [n]f32 = undefined;
+    var worst_after: f64 = 0.0;
+    var worst_rough: f64 = 0.0;
+    for (0..7) |from| {
+        const to: u32 = @intCast((from + 1) % 7);
+        try Take.note(@intCast(from), to, &faded);
+        try Take.note(@intCast(from), @intCast(from), &old);
+        try Take.note(to, to, &new);
+        var off: f64 = 0.0;
+        for (faded[n / 2 ..], new[n / 2 ..]) |a, b| off = @max(off, @abs(a - b));
+        var peak: f64 = 0.0;
+        for (new[n / 2 ..]) |x| peak = @max(peak, @abs(x));
+        try std.testing.expect(peak > 1e-3);
+        worst_after = @max(worst_after, off / peak);
+        const held = @max(largest_fourth_difference(&old), largest_fourth_difference(&new));
+        worst_rough = @max(worst_rough, largest_fourth_difference(&faded) / held);
+    }
+    std.debug.print("\n  a note in the fade of the mode: {d:.6} of its peak beside the new mode after it, {d:.3} times as rough as the modes held\n", .{ worst_after, worst_rough });
+    try std.testing.expect(worst_after < 1e-3);
+    try std.testing.expect(worst_rough < 1.5);
+}
+
 test "param change affects filter" {
     const eng = try create_test_engine();
     defer destroy_test_engine(eng);
