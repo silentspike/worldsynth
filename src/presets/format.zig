@@ -193,6 +193,7 @@ pub fn migrateValues(table: []const ValueStep, doc: *Document) bool {
 
 pub const NAME_MAX: usize = 64;
 pub const AUTHOR_MAX: usize = 64;
+pub const BUILD_MAX: usize = 64;
 pub const DESCRIPTION_MAX: usize = 1024;
 
 pub const Meta = struct {
@@ -218,6 +219,10 @@ pub const Meta = struct {
     /// build that does not know them passes them by, so no new version.
     width: ?f64 = null,
     mod_rate_hz: ?f64 = null,
+    /// The build whose held note of it was silent, so that this build does
+    /// not measure it at every start; empty: none was. Written in the object
+    /// of `character`, alone or beside the one its sound had before.
+    silent_in: []const u8 = "",
 
     /// What was measured of it, together; null: not analysed.
     pub fn analysis(self: *const Meta) ?Analysis {
@@ -228,6 +233,7 @@ pub const Meta = struct {
         self.character = if (found) |a| a.axes else null;
         self.width = if (found) |a| a.width else null;
         self.mod_rate_hz = if (found) |a| a.mod_rate_hz else null;
+        self.silent_in = "";
     }
 };
 
@@ -431,7 +437,9 @@ fn readMetaValue(a: std.mem.Allocator, value: std.json.Value, report: *Report) E
         } else if (std.mem.eql(u8, key, "engines")) {
             meta.engines = try stringsOr(a, v, report, key);
         } else if (std.mem.eql(u8, key, "character")) {
-            meta.character = characterOr(v, report);
+            const silent_in = if (v == .object) v.object.get("silent_in") else null;
+            if (silent_in) |build| meta.silent_in = stringOr(build, report, "silent_in", BUILD_MAX);
+            if (silent_in == null or v.object.count() > 1) meta.character = characterOr(v, report);
             if (meta.character != null) {
                 meta.width = rangedOr(v.object.get("width"), 0, 1, report, "width");
                 meta.mod_rate_hz = rangedOr(v.object.get("mod_rate_hz"), 0, MOD_RATE_MAX_HZ, report, "mod_rate_hz");
@@ -807,7 +815,7 @@ pub fn write(w: *std.Io.Writer, src: *const Source) !void {
     try w.print("    \"created\": {d},\n    \"modified\": {d},\n", .{ m.created, m.modified });
     try w.writeAll("    \"engines\": ");
     try writeStrings(w, m.engines);
-    if (m.analysis()) |a| try writeCharacter(w, a);
+    if (m.analysis() != null or m.silent_in.len > 0) try writeCharacter(w, m.analysis(), m.silent_in);
     try w.writeAll("\n  },\n  \"layers\": [\n");
 
     const fields = comptime std.meta.fields(param.ParamID);
@@ -890,21 +898,26 @@ pub fn sourceOfDocument(doc: *const Document, meta: Meta) Source {
 
 const CHARACTER_LINE = ",\n    \"character\": {";
 
-fn writeCharacter(w: *std.Io.Writer, a: Analysis) !void {
+fn writeCharacter(w: *std.Io.Writer, found: ?Analysis, silent_in: []const u8) !void {
     try w.writeAll(CHARACTER_LINE);
-    for (CHARACTER_AXES, a.axes, 0..) |axis, value, i| {
-        if (i > 0) try w.writeAll(", ");
-        try w.print("\"{s}\": {d:.4}", .{ axis, value });
+    if (found) |a| {
+        for (CHARACTER_AXES, a.axes, 0..) |axis, value, i| {
+            if (i > 0) try w.writeAll(", ");
+            try w.print("\"{s}\": {d:.4}", .{ axis, value });
+        }
+        if (a.width) |v| try w.print(", \"width\": {d:.4}", .{v});
+        if (a.mod_rate_hz) |v| try w.print(", \"mod_rate_hz\": {d:.4}", .{v});
+        if (silent_in.len > 0) try w.writeAll(", ");
     }
-    if (a.width) |v| try w.print(", \"width\": {d:.4}", .{v});
-    if (a.mod_rate_hz) |v| try w.print(", \"mod_rate_hz\": {d:.4}", .{v});
+    if (silent_in.len > 0) try w.print("\"silent_in\": {f}", .{std.json.fmt(silent_in, .{})});
     try w.writeByte('}');
 }
 
-/// `text`, as `write` lays it out, with its character set to `a` and every
+/// `text`, as `write` lays it out, with its character set to `a` and the
+/// build it is silent in to `silent_in` (one of them is given), and every
 /// other byte as it was: what this build does not know, or would clamp,
 /// stays. NotAPreset when the text is laid out otherwise.
-pub fn withCharacter(allocator: std.mem.Allocator, text: []const u8, a: Analysis) Error![]u8 {
+pub fn withCharacter(allocator: std.mem.Allocator, text: []const u8, a: ?Analysis, silent_in: []const u8) Error![]u8 {
     // A line break inside a string is escaped: only the meta has this line.
     const engines_line = "\n    \"engines\": [";
     const start = std.mem.indexOf(u8, text, engines_line) orelse return error.NotAPreset;
@@ -919,7 +932,7 @@ pub fn withCharacter(allocator: std.mem.Allocator, text: []const u8, a: Analysis
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     out.writer.writeAll(head) catch return error.OutOfMemory;
-    writeCharacter(&out.writer, a) catch return error.OutOfMemory;
+    writeCharacter(&out.writer, a, silent_in) catch return error.OutOfMemory;
     out.writer.writeAll(tail) catch return error.OutOfMemory;
     return out.toOwnedSlice() catch error.OutOfMemory;
 }
@@ -1373,7 +1386,7 @@ test "format: a character set into a file leaves every other byte as it was, nam
     const later = try std.mem.replaceOwned(u8, testing.allocator, plain, "\"params\": {", "\"params\": {\n        \"of_a_later_build\": 1e30,");
     defer testing.allocator.free(later);
     const found = Analysis{ .axes = .{ 0.25, 0.5, 0.125, 1, 0 }, .width = 0.375, .mod_rate_hz = 3.5 };
-    const with = try withCharacter(testing.allocator, later, found);
+    const with = try withCharacter(testing.allocator, later, found, "");
     defer testing.allocator.free(with);
     var meta = try readMeta(testing.allocator, with);
     defer meta.deinit();
@@ -1383,16 +1396,44 @@ test "format: a character set into a file leaves every other byte as it was, nam
     measured_src.meta.setAnalysis(found);
     const written = try writeAlloc(testing.allocator, &measured_src);
     defer testing.allocator.free(written);
-    const plain_with = try withCharacter(testing.allocator, plain, found);
+    const plain_with = try withCharacter(testing.allocator, plain, found, "");
     defer testing.allocator.free(plain_with);
     try testing.expectEqualStrings(written, plain_with);
     try testing.expectEqual(later.len + (written.len - plain.len), with.len);
     try testing.expect(std.mem.indexOf(u8, with, "\"of_a_later_build\": 1e30,") != null);
     // A second one takes the place of the first.
-    const second = try withCharacter(testing.allocator, with, found);
+    const second = try withCharacter(testing.allocator, with, found, "");
     defer testing.allocator.free(second);
     try testing.expectEqualStrings(with, second);
-    try testing.expectError(error.NotAPreset, withCharacter(testing.allocator, "{}", found));
+    try testing.expectError(error.NotAPreset, withCharacter(testing.allocator, "{}", found, ""));
+}
+
+test "format: the build a preset was silent in stands alone or beside the character before, and a new character takes its place" {
+    var layers: [LAYERS][param.PARAM_COUNT]f64 = undefined;
+    for (&layers, 0..) |*l, i| l.* = param.ParamSnapshot.init_defaults_of(i).values;
+    const src = testSource(&layers, .{ .name = "Still", .category = "pad" });
+    const plain = try writeAlloc(testing.allocator, &src);
+    defer testing.allocator.free(plain);
+    const found = Analysis{ .axes = .{ 0.25, 0.5, 0.125, 1, 0 }, .width = 0.375, .mod_rate_hz = 3.5 };
+    const heard = try withCharacter(testing.allocator, plain, found, "");
+    defer testing.allocator.free(heard);
+    for ([_]?Analysis{ null, found }) |had| {
+        const still = try withCharacter(testing.allocator, plain, had, "0123456789ab");
+        defer testing.allocator.free(still);
+        var report = Report{};
+        const doc = try parse(testing.allocator, still, &report);
+        defer doc.deinit();
+        try testing.expectEqual(@as(usize, 0), report.count);
+        try testing.expectEqualStrings("0123456789ab", doc.meta.silent_in);
+        try testing.expectEqual(had, doc.meta.analysis());
+        // As `write` writes what was read, and gone with a new character.
+        const again = try writeAlloc(testing.allocator, &sourceOfDocument(doc, doc.meta));
+        defer testing.allocator.free(again);
+        try testing.expectEqualStrings(still, again);
+        const sounds = try withCharacter(testing.allocator, still, found, "");
+        defer testing.allocator.free(sounds);
+        try testing.expectEqualStrings(heard, sounds);
+    }
 }
 
 test "format: a file from before the physical string's pluck color plays the white burst on every layer; one of now keeps its color, an off layer's default among it (WP-530)" {
