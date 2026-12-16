@@ -1572,9 +1572,9 @@ pub const Engine = struct {
     test_notes: if (builtin.is_test) TestNotes else void = if (builtin.is_test) .{} else {},
     /// Tests: every unison voice through the scalar path, to hold the
     /// vector kernel to it (#544).
+    test_unison_way: if (builtin.is_test) enum { as_it_is, loop, one_by_one } else void = if (builtin.is_test) .as_it_is else {},
     /// The voices whose unisons went through the block, over all blocks.
     test_unison_runs: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
-    test_unison_way: if (builtin.is_test) enum { as_it_is, loop, one_by_one } else void = if (builtin.is_test) .as_it_is else {},
     /// The master EQ, Analog (eq_design 1), and the lines of the other
     /// buses: pages of their own beside the engine, like the scope (#483).
     eq_far: *EqFar = undefined,
@@ -4846,6 +4846,10 @@ pub const Engine = struct {
             inline for (0..voice.WARP_SLOT_COUNT) |slot_idx| {
                 const smoother = &part.warp_smoothers[osc_idx][slot_idx];
                 smoother.set_target(std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(WARP_AMOUNT_PARAMS[osc_idx][slot_idx])])), 0.0, 1.0));
+                // Below 1e-6 a slot does nothing. On the way to 0 the glide
+                // reached its end only where the numbers do, 1.8 s later, and
+                // as long the voices were worked out sample by sample.
+                if (smoother.target <= 1e-6 and smoother.current <= 1e-6) smoother.current = smoother.target;
                 if (!smoother.is_settled()) warp_moving = true;
             }
         }

@@ -249,8 +249,8 @@ noinline fn voice(
     }
     // The phase the next block goes on from is rounded once, not at every
     // sample: a held note stays where its pitch puts it.
-    var end = phase + @as(f64, inc * from.ratio) * along.end;
-    if (moves) end += @as(f64, inc * (now.ratio - from.ratio)) * along.bent_end;
+    var end = phase + @as(f64, inc) * from.ratio * along.end;
+    if (moves) end += @as(f64, inc) * (@as(f64, now.ratio) - from.ratio) * along.bent_end;
     return oscillator.sanitize_phase(@floatCast(end - @floor(end)));
 }
 
@@ -296,7 +296,7 @@ test "unison run: a voice is what it is sample by sample, at rest, bent, detuned
         worst_phase = @max(worst_phase, @min(apart, 1.0 - apart));
     };
     std.debug.print("\n  a voice run against one added up: {e} apart at most, its phase {e} cycles\n", .{ worst, worst_phase });
-    // Rounded once, to a 32-bit number below 1, and the two products of it.
+    // Rounded once, to a 32-bit number below 1.
     try testing.expect(worst_phase < 2e-7);
     // The phase of a sample is off by 2^-24 of the cycles gone by (27 at
     // most, at the highest pitch, whose table is a sine) and of the cycle.
@@ -323,8 +323,9 @@ test "unison run: a note held for a minute stays on its pitch" {
             render(.saw, inc, &phase, &none, &along, &.{take}, null, BLOCK, &left, &right, null);
             for (0..BLOCK) |_| added = oscillator.in_cycle(added + step);
         }
-        const true_phase = @as(f64, @as(f32, 0.2)) + @as(f64, step) * @as(f64, blocks * BLOCK);
-        for ([_]f32{ phase, added }, [_]*f64{ &worst, &worst_added }) |p, w| {
+        // The loop's step is a 32-bit number, the run's the product itself.
+        for ([_]f32{ phase, added }, [_]f64{ @as(f64, inc) * take.ratio, step }, [_]*f64{ &worst, &worst_added }) |p, by, w| {
+            const true_phase = @as(f64, @as(f32, 0.2)) + by * @as(f64, blocks * BLOCK);
             const apart = @abs(@as(f64, p) - (true_phase - @floor(true_phase)));
             w.* = @max(w.*, @min(apart, 1.0 - apart));
         }
