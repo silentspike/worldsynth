@@ -280,6 +280,8 @@ pub fn effect_of(name: []const u8) ?Effect {
 
 pub const WsApp = struct {
     param_state: *ParamState,
+    /// Held while a list of the presets is made and sent (sendPresetList).
+    list_mutex: std.Thread.Mutex = .{},
     /// The parameters of every layer, A first (WP-499). Without them only
     /// layer A has parameters here.
     layer_states: ?[param_mod.LAYER_COUNT]*ParamState = null,
@@ -1495,6 +1497,10 @@ pub const WsApp = struct {
     /// null): after a save, a delete or an upgrade every UI shows the new list.
     fn sendPresetList(self: *WsApp, to: ?*const anyopaque) void {
         const library = self.presets orelse return;
+        // Made and sent under one lock: of two threads the later list is
+        // the one the windows keep.
+        self.list_mutex.lock();
+        defer self.list_mutex.unlock();
         // On the heap: the room of both banks at their longest (preset_library.LIST_ROOM).
         const list_buf = std.heap.page_allocator.alloc(u8, PRESET_LIST_ROOM) catch return;
         defer std.heap.page_allocator.free(list_buf);
@@ -3162,6 +3168,45 @@ test "preset commands: save with what the sound is, load from either bank, upgra
     len = app.processCommand("{\"cmd\":\"preset_upgrade\"}", &buf);
     try std.testing.expectEqualStrings("{\"ok\":true,\"action\":\"preset_upgraded\",\"name\":\"\",\"converted\":1,\"current\":1,\"unreadable\":0,\"kept\":0,\"measuring\":true}", buf[0..len]);
     library.measurer.waitIdle();
+
+    // A window is told what was measured after its save, then the list.
+    if (@import("builtin").os.tag == .linux) {
+        const pair = try TestPair.open();
+        defer pair.close();
+        var conn = testConn(pair.ours);
+        try std.testing.expect(app.addClient(&conn));
+        defer app.removeClient(&conn);
+        app.clientAnswered(&conn);
+        app.listenToPresets(true);
+        layers[0].set_param(.filter_cutoff, 3000);
+        try library.save("Told");
+        var got: [1 << 16]u8 = undefined;
+        var n: usize = 0;
+        while (std.mem.indexOf(u8, got[0..n], "\"type\":\"preset_list\"") == null) {
+            var wait = [_]std.posix.pollfd{.{ .fd = pair.peer, .events = std.posix.POLL.IN, .revents = 0 }};
+            if (try std.posix.poll(&wait, 60_000) == 0) return error.NothingTold;
+            const read = try std.posix.read(pair.peer, got[n..]);
+            if (read == 0 or n + read == got.len) return error.TestUnexpectedResult;
+            n += read;
+        }
+        const told = std.mem.indexOf(u8, got[0..n], "{\"type\":\"preset_measured\",\"name\":\"Told\",\"character\":\"measured\"}") orelse return error.TestUnexpectedResult;
+        try std.testing.expect(told < std.mem.indexOf(u8, got[0..n], "\"type\":\"preset_list\"").?);
+        library.measurer.waitIdle();
+        // Stopped, it hears nothing more.
+        app.listenToPresets(false);
+        var rest: [1 << 16]u8 = undefined;
+        while (true) {
+            var fds = [_]std.posix.pollfd{.{ .fd = pair.peer, .events = std.posix.POLL.IN, .revents = 0 }};
+            if (try std.posix.poll(&fds, 0) == 0) break;
+            _ = try std.posix.read(pair.peer, &rest);
+        }
+        layers[0].set_param(.filter_cutoff, 4000);
+        try library.save("Told");
+        library.measurer.waitIdle();
+        var fds = [_]std.posix.pollfd{.{ .fd = pair.peer, .events = std.posix.POLL.IN, .revents = 0 }};
+        try std.testing.expectEqual(@as(usize, 0), try std.posix.poll(&fds, 0));
+        try library.delete("Told");
+    }
 
     // Nothing older left: nothing to measure.
     len = app.processCommand("{\"cmd\":\"preset_upgrade\"}", &buf);
