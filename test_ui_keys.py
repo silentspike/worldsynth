@@ -21,7 +21,7 @@ from ui_test import UITestClient
 
 ENV_ATTACK, ENV_SUSTAIN = 40, 42
 MACRO_1, MACRO_2 = 250, 251
-SLOT0 = 220  # source, target, amount
+SLOT0, SLOTS = 220, 8  # source, target, amount of each route
 SRC_VEL, DST_PAN = 4, 4
 
 
@@ -88,7 +88,10 @@ class Keys(unittest.TestCase):
 
     def test_a_route_of_the_matrix_is_made_changed_and_taken_out(self):
         cell = "cell-mod-vel-pan"
-        slot = [SLOT0, SLOT0 + 1, SLOT0 + 2]
+        # A new sound may have a route already: the new one takes the first free slot.
+        amounts = self.held(*(SLOT0 + 3 * n + 2 for n in range(SLOTS)))
+        first = SLOT0 + 3 * next(n for n, amount in enumerate(amounts) if abs(amount) <= 0.001)
+        slot = [first, first + 1, first + 2]
         self.press(cell, "Enter")
         self.assertEqual([SRC_VEL, DST_PAN, 0.5], self.held(*slot))
         self.press(cell, "+")
