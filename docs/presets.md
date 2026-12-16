@@ -12,6 +12,7 @@ The authoritative descriptions live in the code; this page points to them.
 | The character of a saved or imported preset, measured beside the save | `src/io/preset_measure.zig` (header comment), `src/presets/sound_meta.zig` |
 | Loudness (ITU-R BS.1770-4) and true peak | `src/presets/loudness.zig` |
 | Checks, limits, comparison with a reference | `src/presets/check.zig` |
+| Sound files a preset names: valid names, where they are looked for | `src/presets/sample_names.zig` |
 | Offline rendering, phrases per category | `src/presets/render.zig` |
 | Character of a sound (brightness, warmth, movement, richness, attack; width and modulation rate for the gate) | `src/presets/character.zig` |
 | Semantic search and "similar" in the browser | `ui/src/lib/stores/presetSemantic.ts` |
@@ -44,6 +45,19 @@ User presets live in `$XDG_DATA_HOME/worldsynth/presets` (else
 `~/.local/share/worldsynth/presets`). `upgrade` rewrites older files there as
 the current version and keeps each original in `.v1-backup/`. One that holds a
 parameter this build does not know stays as it is.
+
+### Sound files of a preset
+
+The wav files of a bank lie in `samples/` of its folder. A layer that plays some
+names them, one entry per oscillator: `"samples": ["drums/kick.wav", null, null]`.
+A name is relative, ends in `.wav`, has no `..` and leads over no link; that is
+checked when a preset is loaded too, not only when it is written.
+
+`check` and the tool's other commands look in the bank the file lies in: its folder,
+or the one above when that folder is a family's (`fm`, `init`). A file the
+bank does not have is `missing_sample`: that oscillator is silent and `check` fails.
+A sound file named by its path in the `tail` plays on one machine only, and `check`
+fails it too (`sample_path`).
 
 A later version of the format can rename a parameter (`RENAMES` in
 `src/presets/format.zig`, by the version it came with) or change what its
