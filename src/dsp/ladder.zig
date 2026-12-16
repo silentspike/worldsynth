@@ -40,7 +40,7 @@ pub fn coeffs_for(g: f64, resonance: f32) LadderCoeffs {
 }
 
 /// Fast tanh via [3,2] Padé approximant.
-/// Max error < 0.05 for |x| <= 3. Beyond about 2.7 it goes over ±1, and far out it
+/// Max error < 0.05 for |x| <= 3. Beyond 2.33 it goes over ±1, and far out it
 /// is x / 6. It is smooth everywhere and is taken as it is: the feedback's
 /// was cut off at 4, and that corner folded a sine of 3 (three oscillators
 /// at full) at full resonance back at -83 dB.
@@ -99,7 +99,8 @@ pub inline fn process_sample(input: f32, state: *[4]f64, coeffs: LadderCoeffs) f
     const comp = 1.0 + reso_factor * (0.25 + 0.40 * cutoff_factor) * @max(0.3, extreme_reso_atten);
     // Nothing limits what leaves. The feedback's curve is x / 6, which keeps
     // the loop far from ringing, and at most 0.66 more: the output is bounded
-    // by the input alone (the test below), and a voice has room for it. A corner stood here, a slope of 0.1 from 0.95 on: one
+    // by the input alone while the cutoff is held (the test below), and a voice has
+    // room for it. A corner stood here, a slope of 0.1 from 0.95 on: one
     // sine at full level went into it and left with partials at -43 dB that
     // fell so slowly that the 57th folded back at -103 dBFS.
     return @floatCast(x * comp);
@@ -373,7 +374,7 @@ test "fast_tanh accuracy" {
         const err = @abs(approx - exact);
         try std.testing.expect(err < 0.03); // ~1-3% error acceptable for audio
     }
-    // [3,2] Padé exceeds ±1 for |x| > ~2.7 — this is by design:
+    // [3,2] Padé exceeds ±1 for |x| > 2.33 — this is by design:
     // stronger feedback provides extra damping in the filter loop.
     // Key property: function is monotonically increasing and odd.
     try std.testing.expect(fast_tanh(0.5) < fast_tanh(1.0));
@@ -471,7 +472,7 @@ fn linear_peak(coeffs: LadderCoeffs, k: f64) f64 {
     return sum;
 }
 
-test "ladder: what leaves is bounded by the input, at any cutoff, resonance and rate" {
+test "ladder: what leaves is bounded by the input, at any cutoff that is held, any resonance and rate" {
     // The feedback's curve, z (15 + z²) / (15 + 6 z²), is z / 6 and a rest,
     // 12.5 z / (15 + 6 z²), that is nowhere more than at z² = 2.5: 0.6588. So
     // the loop is the linear one with a sixth of the feedback (at most 0.7,
