@@ -20,7 +20,7 @@ export interface UndoStep {
   id: number;
   params: number;
   objects: number;
-  object: 'mseg' | 'pattern' | 'tuning' | null;
+  object: 'mseg' | 'pattern' | 'tuning' | 'sample' | null;
 }
 
 interface UndoState {
@@ -54,6 +54,7 @@ export function describeStep(step: UndoStep | null): string {
   if (step.object === 'mseg') return `${layer}MSEG shape`;
   if (step.object === 'pattern') return `${layer}sequencer pattern`;
   if (step.object === 'tuning') return 'tuning';
+  if (step.object === 'sample') return `${layer}oscillator ${step.id + 1} sample`;
   return 'change';
 }
 
