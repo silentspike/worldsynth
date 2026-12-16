@@ -3230,6 +3230,9 @@ test "a pitch above the sampling rate and back: every oscillator stays in its cy
         for (&peaks, [_]f64{ 3.0, 0.0 }) |*peak, octave| {
             const eng = try create_test_engine();
             defer destroy_test_engine(eng);
+            // The unit tests start without it, and a wavetable oscillator silent.
+            eng.wt_factory = try engine_zig.shared_wavetables.factory();
+            for (&eng.parts) |*part| part.wt_engine = eng.wt_factory.?;
             configure_osc1_engine_only(eng, 1.0);
             eng.param_state.set_param(.filter_bypass, 1.0);
             const engines = [_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine };
