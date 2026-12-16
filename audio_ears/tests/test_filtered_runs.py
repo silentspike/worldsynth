@@ -4,6 +4,7 @@ import pytest
 
 from audio_ears.core import capture
 from audio_ears.suites import filters_v2
+from audio_ears.suites.filter_limits import RANGE_TONE_HZ
 from audio_ears.suites.test_registry import AGGREGATES, RECORDINGS
 
 SR = 48000
@@ -107,7 +108,17 @@ def test_a_recording_of_a_sweep_is_judged_by_the_rule_of_its_test(takes, group, 
         assert scores[name] == scores[group], scores
 
 
+def test_the_range_beside_another_note_is_no_measurement(takes):
+    # Every take here holds the saw at 220 Hz. Taken for the note at 440 Hz, its own lines would be the noise, or left out with it.
+    r = next(r for r in filters_v2._analyze_all([], {}, test_filter={"24-DynRange"}) if r["name"] == "24-DynRange")
+    assert r["objective_score"] < 9 and r["passed"] is False and "NOT MEASURED" in r["detail"], r
+    assert not {"noise_beside_tone_db", "dynamic_range_db"} & set(r) and r["detail"].count("the loudest line is at 220 Hz") == 4, r
+
+
 def test_every_rule_asks_for_what_its_analysis_measured(takes, monkeypatch):
+    # The range is measured beside the note its test plays, and no other tone is taken for it.
+    for name in AGGREGATES["24-DynRange"].recordings:
+        write(takes, name, 0.2 * np.sin(2 * np.pi * RANGE_TONE_HZ * np.arange(3 * SR) / SR))
     asked, rule = {}, filters_v2.score_recording
 
     def score(name, metrics):
