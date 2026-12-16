@@ -19,6 +19,7 @@ const builtin = @import("builtin");
 const sample_paths = @import("../engine/sample_paths.zig");
 const mod_shapes = @import("../engine/mod_shapes.zig");
 const seq_patterns = @import("../engine/seq_patterns.zig");
+const taxonomy = @import("taxonomy.zig");
 
 pub const LAYERS = sample_paths.LAYERS;
 pub const OSCS = sample_paths.OSCS;
@@ -27,8 +28,6 @@ pub const Paths = sample_paths.Paths;
 pub const FOLDER = "samples";
 const ENDING = ".wav";
 pub const NAME_MAX: usize = 255;
-/// How many folders deep a preset lies in its bank at most, itself counted.
-const DEPTH_MAX = 4;
 
 /// The names of a preset, by layer and oscillator.
 pub const Names = [LAYERS][OSCS]?[]const u8;
@@ -105,21 +104,27 @@ fn wantedPath(banks: []const []const u8, name: []const u8, buf: *[sample_paths.P
     return null;
 }
 
-/// The folder of the bank the preset file at `path` lies in: the nearest
-/// above it with a folder of sound files, up to the depth of a bank's own
-/// folders. A part of `path`, or "." for one named without a folder.
+/// Where the bank of the preset file at `path` can be: its folder, and where
+/// that is the folder of a family in a bank (`fm`, `init`), the one above. Not
+/// above any other: a folder `samples` is common in a home folder, and its
+/// file of the same name would play in place of the preset's.
+fn bankFolders(path: []const u8) [2]?[]const u8 {
+    const own = std.fs.path.dirname(path) orelse return .{ ".", null };
+    const last = std.fs.path.basename(own);
+    if (taxonomy.familyById(last) == null and !std.mem.eql(u8, last, "init")) return .{ own, null };
+    return .{ own, std.fs.path.dirname(own) orelse "." };
+}
+
+/// The folder of the bank the preset file at `path` lies in: the first of
+/// `bankFolders` with a folder of sound files.
 pub fn bankOf(path: []const u8) ?[]const u8 {
-    var at: ?[]const u8 = std.fs.path.dirname(path) orelse ".";
-    for (0..DEPTH_MAX) |_| {
-        const bank = at orelse return null;
+    for (bankFolders(path)) |at| {
+        const bank = at orelse continue;
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const folder = std.fmt.bufPrint(&buf, "{s}/" ++ FOLDER, .{bank}) catch return null;
-        if (std.fs.cwd().openDir(folder, .{ .no_follow = true })) |found| {
-            var dir = found;
-            dir.close();
-            return bank;
-        } else |_| {}
-        at = std.fs.path.dirname(bank);
+        var dir = std.fs.cwd().openDir(folder, .{ .no_follow = true }) catch continue;
+        dir.close();
+        return bank;
     }
     return null;
 }
@@ -302,6 +307,36 @@ test "sample names: a file is found in the first bank that has it, and not behin
         "user/samples/../../elsewhere/out.wav",
         "user/samplesbeside/own.wav",
     }) |file| try testing.expectEqual(@as(?[]const u8, null), nameOf(&at.banks, try std.fmt.bufPrint(&want, "{s}/{s}", .{ at.root, file })));
+}
+
+test "sample names: the bank of a preset is its folder, or the one above its family; not a home folder with sounds in it" {
+    const Case = struct { []const u8, []const u8, ?[]const u8 };
+    for ([_]Case{
+        .{ "/b/fm/x.wsp", "/b/fm", "/b" },
+        .{ "/b/init/x.wsp", "/b/init", "/b" },
+        .{ "/b/bass/x.wsp", "/b/bass", null },
+        .{ "/x.wsp", "/", null },
+        .{ "fm/x.wsp", "fm", "." },
+        .{ "x.wsp", ".", null },
+        .{ "../x.wsp", "..", null },
+        .{ "b/../x.wsp", "b/..", null },
+    }) |case| {
+        const at = bankFolders(case[0]);
+        try testing.expectEqualStrings(case[1], at[0].?);
+        try testing.expectEqualStrings(case[2] orelse "none", at[1] orelse "none");
+    }
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.makePath("home/samples");
+    try tmp.dir.makePath("home/downloads/fm");
+    try tmp.dir.makePath("home/fm");
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmp.dir.realpath("home", &root_buf);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    for ([_][]const u8{ "x.wsp", "fm/x.wsp" }) |name|
+        try testing.expectEqualStrings(root, bankOf(try std.fmt.bufPrint(&buf, "{s}/{s}", .{ root, name })).?);
+    for ([_][]const u8{ "downloads/x.wsp", "downloads/fm/x.wsp" }) |name|
+        try testing.expectEqual(@as(?[]const u8, null), bankOf(try std.fmt.bufPrint(&buf, "{s}/{s}", .{ root, name })));
 }
 
 test "sample names: a missing file gets no path where a link or anything else lies in its place" {

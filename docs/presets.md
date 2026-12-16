@@ -53,7 +53,8 @@ names them, one entry per oscillator: `"samples": ["drums/kick.wav", null, null]
 A name is relative, ends in `.wav`, has no `..` and leads over no link; that is
 checked when a preset is loaded too, not only when it is written.
 
-`check` and the tool's other commands look in the bank the file lies in. A file the
+`check` and the tool's other commands look in the bank the file lies in: its folder,
+or the one above when that folder is a family's (`fm`, `init`). A file the
 bank does not have is `missing_sample`: that oscillator is silent and `check` fails.
 A sound file named by its path in the `tail` plays on one machine only, and `check`
 fails it too (`sample_path`).
