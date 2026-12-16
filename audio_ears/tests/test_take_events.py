@@ -1,7 +1,6 @@
 """Where a take's notes landed, against the check's plan (2026-12-02).
 
-The events file is the engine's (feat/wp-538-lag-frames): its example from the engine's test is used
-as it is, and once with its note_on acknowledged 50 ms late.
+The events file is the engine's (src/io/capture_writer.zig), used as it is and once with its note_on 50 ms late.
 """
 import json
 from types import SimpleNamespace
@@ -13,7 +12,7 @@ from audio_ears.core.take_events import Planned, TakeTimingError, check_take
 
 SR = 48000
 # The engine's example: note_on at frame 50, note_off at frame 1155.
-EXAMPLE = {"run_id": "with_record", "sample_rate": SR, "lag_frames": 128, "dropped": 0,
+EXAMPLE = {"sample_rate": SR, "dropped": 0,
            "events": [{"kind": "note_on", "note": 64, "velocity": 90, "frame": 50},
                       {"kind": "note_off", "note": 64, "velocity": 0, "frame": 1155}]}
 PLAN = [Planned("note_on", 64, 50 / SR), Planned("note_off", 64, 1155 / SR)]
@@ -27,7 +26,7 @@ def late(events: dict, seconds: float) -> dict:
 
 def test_notes_where_they_were_planned_pass_and_say_how_close():
     line = check_take("1-EchoTime", "delay_echo", PLAN, EXAMPLE)
-    assert "2 note event(s) within 0.0 ms" in line and "lag 2.7 ms" in line
+    assert "2 note event(s) within 0.0 ms" in line
 
 
 def test_a_note_acknowledged_50_ms_late_stops_the_run_with_test_plan_and_place():
@@ -51,11 +50,6 @@ def test_dropped_events_are_an_error():
     dropped = dict(EXAMPLE, dropped=3)
     with pytest.raises(TakeTimingError, match="dropped 3"):
         check_take("t", "take", PLAN, dropped)
-
-
-def test_an_engine_without_the_file_is_unchecked_not_an_error():
-    assert "timing unchecked" in check_take("t", "take", PLAN, None)
-    assert "lag 0.0 ms" in check_take("t", "take", [], dict(EXAMPLE, lag_frames=None, events=[]))
 
 
 class FakeAdapter:
@@ -86,7 +80,7 @@ def test_rig_record_checks_the_notes_it_played_against_the_engine(monkeypatch):
         rig.at(started, 0.2)
         rig.note_on(60)
 
-    on_time = {"sample_rate": SR, "lag_frames": 128, "dropped": 0,
+    on_time = {"sample_rate": SR, "dropped": 0,
                "events": [{"kind": "note_on", "note": 60, "velocity": 100, "frame": int(0.2 * SR)}]}
     monkeypatch.setattr(take_events, "fetch", lambda run_id, local_dir, name: on_time)
     rig.record("onset_take", 0.5, play)
@@ -126,16 +120,13 @@ def test_a_take_without_a_run_id_asks_nobody(tmp_path, monkeypatch):
     assert take_events.fetch("", tmp_path, "stand_in") is None
 
 
-@pytest.mark.parametrize("said, outcome", [("scp: /srv/run_x.events.json: No such file or directory", None),
+@pytest.mark.parametrize("said, outcome", [("scp: /srv/run_x.events.json: No such file or directory", TakeTimingError),
                                            ("no such identity: /keys/rig: No such file or directory\nrig: Permission denied (publickey).",
                                             capture.CaptureError),
                                            ("rig: Permission denied (publickey).", capture.CaptureError)])
-def test_an_events_file_that_did_not_arrive_is_not_one_the_engine_did_not_write(said, outcome, tmp_path, monkeypatch):
+def test_a_recording_without_its_events_is_an_error_that_says_whose(said, outcome, tmp_path, monkeypatch):
     monkeypatch.setenv("WORLDSYNTH_EARS_SITE", "remote")
     monkeypatch.setattr(capture.time, "sleep", lambda _s: None)
     monkeypatch.setattr("subprocess.run", lambda *_a, **_k: SimpleNamespace(returncode=1, stdout="", stderr=said))
-    if outcome is None:
-        assert take_events.fetch("run_x", tmp_path, "take") is None
-    else:
-        with pytest.raises(outcome, match="Permission denied"):
-            take_events.fetch("run_x", tmp_path, "take")
+    with pytest.raises(outcome, match="Permission denied" if outcome is capture.CaptureError else "the engine wrote no run_x.events.json"):
+        take_events.fetch("run_x", tmp_path, "take")

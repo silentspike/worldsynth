@@ -485,6 +485,9 @@ fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
     const stats_detail = io.rt_stats.detail.load(.monotonic);
     const cpu0: u64 = if (stats_detail) io.rt_stats.threadCpuNs() else 0;
 
+    // A capture requested before now starts with this block.
+    if (comptime build_options.enable_alsa) io.alsa.AlsaClient.capture_writer.startBlock();
+
     // ── Sine test mode: pure 440Hz sine, bypass engine entirely ──
     if (test_sine_mode.load(.monotonic)) {
         const sr: f32 = if (global_engine) |e| e.sample_rate else 48000.0;
@@ -514,6 +517,7 @@ fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
         var placed: [SOFT_MIDI_SIZE]io.midi_timing.Placed = undefined;
         const anchor = io.midi_timing.takeAnchor();
         const placed_count = io.midi_timing.collect(@TypeOf(soft_midi), &soft_midi, &held_midi, anchor, n_frames, eng.sample_rate, &placed);
+        if (comptime build_options.enable_alsa) io.alsa.AlsaClient.capture_writer.notesPlaced(placed[0..placed_count]);
         var had_note_on = false;
         for (placed[0..placed_count]) |m| {
             if (m.bytes[0] & 0xF0 == 0x90 and m.bytes[2] > 0) had_note_on = true;
