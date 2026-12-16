@@ -65,8 +65,8 @@ class UiSyncBarrierTests(unittest.TestCase):
         adapter.note_off_many([48, 55], settle_s=0.0)
         self.assertEqual(desk.log, [
             ("ui", "note_on", 60, 100), ("ui", "note_off", 60, None),
-            ("ui", "note_on", 48, 90), ("ui", "note_on", 55, 90),
-            ("ui", "note_off", 48, None), ("ui", "note_off", 55, None),
+            # A chord goes as one message, so that its notes begin in one block.
+            ("ui", "chord", (48, 55), 90), ("ui", "chord_off", (48, 55), None),
         ])
 
     def test_selects_are_applied_before_knobs(self):

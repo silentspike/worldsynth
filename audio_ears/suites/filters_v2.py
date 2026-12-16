@@ -474,9 +474,9 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
         adapter.set_param("filter2_resonance", 0.0)
         # FX
         adapter.fx_bypass()
-        adapter.set_param(68, 0.0)  # fx_reverb_enabled
-        adapter.set_param(69, 0.0)  # fx_delay_enabled
-        adapter.set_param(70, 0.0)  # fx_distortion_enabled
+        adapter.set_param(68, 0.0)  # fx_chorus_mix
+        adapter.set_param(69, 0.0)  # fx_chorus_rate
+        adapter.set_param(70, 0.0)  # fx_chorus_depth
         # Envelope (full known-good state)
         adapter.set_param("env_attack", 0.005)
         adapter.set_param("env_decay", 0.1)
@@ -643,7 +643,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
         elif group == "20-CutMod":
             for rn in group_recs:
                 _cap(rn)
-                setup(osc=0, ftype=0, cutoff=1000, reso=0.5)
+                setup(**RECORDINGS["cutmod"].setup)
                 adapter.set_param(50, 0)    # sine LFO
                 adapter.set_param(51, 5.0)  # 5Hz
                 adapter.set_param(52, 0.8)  # 80% depth
@@ -2757,6 +2757,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict, use_ui: bool 
 
     # ── Phase 2b: UR22 analysis (same analyzers on UR22 signal) ──
     try:
+        from ..core.path_scoring import fail_silent_copies
         from ..core.ur22 import get_ur22_start_time
         if get_ur22_start_time() is not None:
             # The atomic analyzers first (a test the second pass does not
@@ -2764,6 +2765,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict, use_ui: bool 
             _add_ur22_scores(results, calibration)
             same = _add_ur22_same_analysis(results, captures, calibration, test_filter=test_filter)
             print(f"  UR22 scoring: {same} tests by the same analysis as internal")
+            fail_silent_copies(results, get_result_recording_map(), calibration)
     except Exception as e:
         import traceback
         print(f"  UR22 scoring: {e}")

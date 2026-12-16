@@ -80,7 +80,8 @@ pub const FmEngine = struct {
 
             // Advance phase
             self.ops[i].phase += phase_inc;
-            if (self.ops[i].phase >= 1.0) self.ops[i].phase -= 1.0;
+            // Whole turns: an operator of a high key at a ratio of 16 goes round more than once a sample.
+            if (self.ops[i].phase >= 1.0) self.ops[i].phase -= @floor(self.ops[i].phase);
         }
 
         // Update stored outputs for next sample's feedback

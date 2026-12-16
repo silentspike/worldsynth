@@ -17,6 +17,9 @@ const PS_LEN: u32 = 2048;
 const PS_MASK: u32 = PS_LEN - 1;
 const PS_MARGIN: f32 = 2.0;
 const PS_SPAN: f32 = @as(f32, @floatFromInt(PS_LEN)) - 4.0;
+/// Where the grains of the two intervals stand at power-up.
+const PS_PHASE_0: f32 = 0.0;
+const PS_PHASE_2: f32 = 0.25;
 const DENORMAL_FLUSH_THRESHOLD: f32 = 1.0e-20;
 
 inline fn sanitize_audio_sample(x: f32) f32 {
@@ -495,8 +498,8 @@ pub const StereoDelay = struct {
             .freeze = false,
             .resonator = false,
             .ps_grain_buf = [_]f32{0.0} ** PS_LEN,
-            .ps_phase_0 = 0,
-            .ps_phase_2 = 0.25,
+            .ps_phase_0 = PS_PHASE_0,
+            .ps_phase_2 = PS_PHASE_2,
             .ks_lp_state_l = 0,
             .ks_lp_state_r = 0,
             .ducking = 0,
@@ -961,11 +964,15 @@ pub const StereoDelay = struct {
         };
     }
 
-    /// The modulation and the tape's wow from their start, as at
-    /// power-up: two takes after a System Reset move alike (#513).
+    /// The modulation, the tape's wow and the grains of the pitch shifter
+    /// from their start, as at power-up: two takes after a System Reset move
+    /// alike (#513; the grains went on, and an echo an octave up came out
+    /// another one for every wait before the note).
     pub fn reset_motion(self: *Self) void {
         self.mod_phase = 0;
         self.tape_wow_phase = 0;
+        self.ps_phase_0 = PS_PHASE_0;
+        self.ps_phase_2 = PS_PHASE_2;
     }
 
     /// Clear all delay state.
@@ -996,8 +1003,8 @@ pub const StereoDelay = struct {
         self.char_lp_state_r = 0;
         // Pitch shift
         @memset(&self.ps_grain_buf, 0.0);
-        self.ps_phase_0 = 0;
-        self.ps_phase_2 = 0.25;
+        self.ps_phase_0 = PS_PHASE_0;
+        self.ps_phase_2 = PS_PHASE_2;
         self.ks_lp_state_l = 0;
         self.ks_lp_state_r = 0;
     }

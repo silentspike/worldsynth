@@ -139,6 +139,7 @@ pub const PluginWindow = struct {
         self.app.token = &self.token;
         self.app.sample_rate = @intFromFloat(@max(0.0, synth.sample_rate));
         self.app.plugin = .{ .ctx = self, .midi = hookMidi, .gesture = hookGesture, .changed = hookChanged, .state_changed = hookStateChanged };
+        self.app.host_load = &synth.host_load;
         if (self.presets == null) self.presets = clap_presets.openLibrary(synth);
         self.app.presets = self.presets;
         // The load: the block's frames and the longest block, as the
@@ -176,6 +177,7 @@ pub const PluginWindow = struct {
         while (self.meter_running.load(.acquire)) {
             self.synth.window_io.feed.publish();
             self.showHostValues();
+            self.showHostLoad();
             std.Thread.sleep(meter_feed.INTERVAL_MS * std.time.ns_per_ms);
         }
     }
@@ -190,6 +192,19 @@ pub const PluginWindow = struct {
             const named = param.numbered(hv.number) orelse continue;
             self.app.echoes.note(named.layer, @intFromEnum(named.id), hv.value, null);
         }
+    }
+
+    /// The sound the host loaded, to every client of the window. The
+    /// window's own steps were steps of the sound before.
+    fn showHostLoad(self: *PluginWindow) void {
+        self.app_lock.lock();
+        defer self.app_lock.unlock();
+        const told = &self.synth.host_load;
+        // Without a server (between two activations) it waits for the next.
+        if (self.server == null or !told.fresh.swap(false, .acq_rel)) return;
+        self.app.history.clear();
+        var buf: [ws_server.WsApp.CURRENT_ROOM]u8 = undefined;
+        self.app.tellLoaded(told.copy(&buf));
     }
 
     // ── The window ────────────────────────────────────────────────
@@ -367,18 +382,12 @@ pub fn wire_engine(app: *ws_server.WsApp, e: *Engine) void {
     app.grain_scope = &e.grain_scope;
     // The files of the sample engines (#530): loaded into the plugin's
     // engine, saved with its state (state_tail.zig).
-    app.sample_loader = .{ .ctx = e, .load = loadSampleFile };
-}
-
-fn loadSampleFile(ctx: *anyopaque, layer: usize, osc: usize, path: ?[]const u8) anyerror!ws_server.SampleInfo {
-    const e: *Engine = @ptrCast(@alignCast(ctx));
-    const info = try e.set_sample_file(layer, osc, path);
-    return .{ .frames = info.frames, .rate = info.rate };
+    app.sample_loader = @import("ws_samples.zig").Loader.of(e);
 }
 
 /// The setters of the standalone's server the plugin's window does without:
 /// the host plays the notes (they are not stamped by the window's time).
-const STANDALONE_ONLY = [_][]const u8{ "set_inject_midi_at_ns", "set_inject_midi_plan" };
+const STANDALONE_ONLY = [_][]const u8{ "set_inject_midi_at_ns", "set_inject_midi_plan", "set_presets" };
 
 /// The fields of the standalone's server the plugin's window does without:
 /// the origins of the standalone's own sockets, the period of its card and

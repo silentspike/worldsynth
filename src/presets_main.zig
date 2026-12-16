@@ -10,6 +10,7 @@ const std = @import("std");
 const param = @import("engine/param.zig");
 const scenes_mod = @import("engine/scenes.zig");
 const format = @import("presets/format.zig");
+const sample_names = @import("presets/sample_names.zig");
 const convert = @import("presets/convert.zig");
 const taxonomy = @import("presets/taxonomy.zig");
 const render_mod = @import("presets/render.zig");
@@ -19,6 +20,7 @@ const wav = @import("presets/wav.zig");
 const build_info = @import("io/build_info.zig");
 const preset_library = @import("io/preset_library.zig");
 const character = @import("presets/character.zig");
+const genome = @import("engine/genome.zig");
 const genome_check = @import("presets/genome_check.zig");
 
 const USAGE =
@@ -235,7 +237,12 @@ fn loadDocument(allocator: std.mem.Allocator, path: []const u8, report: *format.
     defer allocator.free(bytes);
     if (format.looksLikeJson(bytes)) {
         legacy.* = false;
-        return format.parse(allocator, bytes, report);
+        const doc = try format.parse(allocator, bytes, report);
+        errdefer doc.deinit();
+        // Its sound files lie in the bank the file is in.
+        const bank = sample_names.bankOf(path);
+        try doc.placeSamples(if (bank) |b| &.{b} else &.{}, report);
+        return doc;
     }
     legacy.* = true;
     const stem = std.fs.path.stem(path);
@@ -298,7 +305,15 @@ fn cmdSpec() !void {
         if (i > 0) try w.writeByte(',');
         try w.print("{{\"name\":\"{s}\",\"base\":{d},\"count\":{d}}}", .{ b.name, b.base, b.count });
     }
-    try w.writeAll("],\"scene_params\":[");
+    // The genes of the genetic oscillator and their ranges (engine/genome.zig,
+    // where the engine holds them): the partials, then the control genes in
+    // the order of the block "genome".
+    try w.print("],\"genome_genes\":{{\"partials\":{d},\"partial\":{{\"min\":{d},\"max\":{d}}},\"controls\":[", .{ genome.PARTIALS, genome.PARTIAL_RANGE.min, genome.PARTIAL_RANGE.max });
+    for (genome.CONTROL_RANGES, 0..) |r, i| {
+        if (i > 0) try w.writeByte(',');
+        try w.print("{{\"name\":\"{s}\",\"min\":{d},\"max\":{d}}}", .{ r.name, r.min, r.max });
+    }
+    try w.writeAll("]},\"scene_params\":[");
     inline for (format.SCENE_IDS, 0..) |id, i| {
         if (i > 0) try w.writeByte(',');
         try w.print("\"{s}\"", .{@tagName(id)});
@@ -357,6 +372,7 @@ fn checkOne(job: *Job, index: usize) void {
     o.tags = dupeTags(a, doc.meta.tags) catch &.{};
     if (o.legacy) o.verdict.add(.warn, "format", "an older file (format 1): upgrade it", .{});
     check.judgeReport(&report, &o.verdict);
+    check.judgePaths(doc, &o.verdict);
     const folder = if (std.fs.path.dirname(o.path)) |d| std.fs.path.basename(d) else null;
     check.lintMeta(&doc.meta, .{
         .factory = job.factory,
@@ -759,7 +775,8 @@ fn cmdNew(allocator: std.mem.Allocator, args: []const []const u8) !void {
         return usage("the meta is not valid: a category of the taxonomy, at most {d} tags without one twice, author at most {d} and description at most {d} bytes, no control characters", .{ taxonomy.TAGS_PER_PRESET_MAX, format.AUTHOR_MAX, format.DESCRIPTION_MAX });
     var manager_ptrs: [param.LAYER_COUNT]*const scenes_mod.SceneManager = undefined;
     for (&manager_ptrs, &managers) |*p, *m| p.* = m;
-    const src = convert.sourceOf(snaps, manager_ptrs, tail, meta);
+    var src = convert.sourceOf(snaps, manager_ptrs, tail, meta);
+    if (doc) |d| src.samples = d.samples;
     const text = try format.writeAlloc(allocator, &src);
     defer allocator.free(text);
     try std.fs.cwd().writeFile(.{ .sub_path = target, .data = text });
@@ -920,9 +937,7 @@ fn cmdAnalyse(allocator: std.mem.Allocator, args: []const []const u8) !void {
             continue;
         }
         var meta = doc.meta;
-        meta.character = c.axes();
-        meta.width = c.width;
-        meta.mod_rate_hz = c.mod_rate_hz;
+        meta.setAnalysis(.{ .axes = c.axes(), .width = c.width, .mod_rate_hz = c.mod_rate_hz });
         // --add-tags: the tags the character speaks for, beside the preset's own.
         var all_tags: std.ArrayList([]const u8) = .empty;
         defer all_tags.deinit(allocator);

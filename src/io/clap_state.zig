@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const clap_plugin = @import("clap_plugin.zig");
+const host_load = @import("host_load.zig");
 const param = @import("../engine/param.zig");
 const Engine = @import("../engine/engine.zig").Engine;
 const flatbuf = @import("flatbuf.zig");
@@ -600,7 +601,8 @@ fn state_load(plugin: *const clap_plugin.clap_plugin_t, stream: *const clap_istr
     if (synth.engine) |engine| {
         for (states, engine.layer_states()) |from, to| to.replace_with(from);
     }
-    tellHostValuesChanged(synth);
+    tell_host_values_changed(synth);
+    host_load.project(synth);
     return true;
 }
 
@@ -612,7 +614,7 @@ fn state_load(plugin: *const clap_plugin.clap_plugin_t, stream: *const clap_istr
 const CLAP_PARAM_RESCAN_VALUES: u32 = 1 << 0;
 const CLAP_PARAM_RESCAN_TEXT: u32 = 1 << 1;
 
-fn tellHostValuesChanged(synth: *clap_plugin.SynthPlugin) void {
+pub fn tell_host_values_changed(synth: *clap_plugin.SynthPlugin) void {
     const params = synth.host_params orelse return;
     if (params.rescan) |rescan| rescan(synth.host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
 }
@@ -650,17 +652,18 @@ pub fn holds_state(bytes: []const u8) bool {
 }
 
 /// A preset file (version 2 text, or the bytes of an older one) into the
-/// plugin, as a state the host loads: into the plugin's own states first,
+/// plugin, as a state the host loads (`banks`: the folders its sound files
+/// are looked for in): into the plugin's own states first,
 /// which nothing renders from, then each layer of a running engine takes
-/// its new state whole (#537). Returns the values of the file that were not
-/// taken as they stand, or null when the bytes hold no preset (then
-/// nothing was written).
-pub fn load_into_plugin(synth: *clap_plugin.SynthPlugin, bytes: []const u8) ?usize {
-    var report = preset_format.Report{};
+/// its new state whole (#537). `report` is told what of the file was not
+/// taken as it stands. False when the bytes hold no preset (then nothing
+/// was written).
+pub fn load_into_plugin(synth: *clap_plugin.SynthPlugin, bytes: []const u8, banks: []const []const u8, report: *preset_format.Report) bool {
     const doc: ?*preset_format.Document = if (preset_format.looksLikeJson(bytes))
-        preset_format.parse(std.heap.page_allocator, bytes, &report) catch return null
-    else if (holds_state(bytes)) null else return null;
+        preset_format.parse(std.heap.page_allocator, bytes, report) catch return false
+    else if (holds_state(bytes)) null else return false;
     defer if (doc) |d| d.deinit();
+    if (doc) |d| d.placeSamples(banks, report) catch return false;
 
     const workers_ran = if (synth.engine) |engine| engine.pause_scene_workers() else false;
     defer if (synth.engine) |engine| engine.resume_scene_workers(workers_ran);
@@ -669,12 +672,12 @@ pub fn load_into_plugin(synth: *clap_plugin.SynthPlugin, bytes: []const u8) ?usi
     const tail = plugin_tail(synth);
     if (doc) |d| {
         preset_format.apply(d, states, managers);
-        tail.read(tail.ctx, d.tail);
-    } else if (!decode_state(states, managers, tail, bytes)) return null;
+        tail.read(tail.ctx, d.engine_tail);
+    } else if (!decode_state(states, managers, tail, bytes)) return false;
     if (synth.engine) |engine| {
         for (states, engine.layer_states()) |from, to| to.replace_with(from);
     }
-    return report.count;
+    return true;
 }
 
 /// The layers a preset is saved from (the engine's while it runs), their
@@ -1828,7 +1831,9 @@ test "a preset file goes into the plugin as a state the host loads: version 2 an
     const text = try preset_format.writeAlloc(std.testing.allocator, &src);
     defer std.testing.allocator.free(text);
 
-    try std.testing.expectEqual(@as(?usize, 0), load_into_plugin(synth, text));
+    var report = preset_format.Report{};
+    try std.testing.expect(load_into_plugin(synth, text, &.{}, &report));
+    try std.testing.expectEqual(@as(usize, 0), report.count);
     var snap: param.ParamSnapshot = undefined;
     engine.layer_state(0).copy_latest(&snap);
     try std.testing.expectEqual(@as(f64, 1717), snap.values[@intFromEnum(param.ParamID.filter_cutoff)]);
@@ -1844,12 +1849,13 @@ test "a preset file goes into the plugin as a state the host loads: version 2 an
     const state = encode_state(states_of(synth), scene_managers_of(synth), plugin_tail(synth), &state_buf).?;
     engine.layer_state(0).set_param(.filter_cutoff, 20000);
     try std.testing.expect(holds_state(state));
-    try std.testing.expectEqual(@as(?usize, 0), load_into_plugin(synth, state));
+    try std.testing.expect(load_into_plugin(synth, state, &.{}, &report));
+    try std.testing.expectEqual(@as(usize, 0), report.count);
     engine.layer_state(0).copy_latest(&snap);
     try std.testing.expectEqual(@as(f64, 333), snap.values[@intFromEnum(param.ParamID.filter_cutoff)]);
 
     // No preset: nothing changes.
-    try std.testing.expect(load_into_plugin(synth, "no preset") == null);
+    try std.testing.expect(!load_into_plugin(synth, "no preset", &.{}, &report));
     try std.testing.expect(!holds_state("no preset"));
     engine.layer_state(0).copy_latest(&snap);
     try std.testing.expectEqual(@as(f64, 333), snap.values[@intFromEnum(param.ParamID.filter_cutoff)]);

@@ -33,28 +33,45 @@ pub const Path = struct {
 
 pub const Paths = [LAYERS][OSCS]Path;
 
+/// What is known of a file: its length in samples and its rate, or that it
+/// could not be read (the drive unplugged, the file moved). A file missing
+/// keeps its path: the state saved next still names it, and it sounds again
+/// when it is back.
+pub const Info = struct { frames: usize = 0, rate: u32 = 0, missing: bool = false };
+pub const Infos = [LAYERS][OSCS]Info;
+
 /// The paths of the files loaded, kept beside the engine (off the audio
-/// thread: set when a file is loaded, read when a state is written).
+/// thread: set when a file is loaded, read when a state is written). The
+/// one record of what the sample engines hold: the clients are shown it
+/// (io/ws_samples.zig), so a preset, a host's state, INIT and undo show as
+/// a file loaded by hand does.
 pub const PathStore = struct {
+    /// Held while an engine's file and its path change together: a command,
+    /// a preset, an undo and the host load on threads of their own, and the
+    /// hand-over to the audio thread is made for one writer. Before `mutex`.
+    loading: std.Thread.Mutex = .{},
     mutex: std.Thread.Mutex = .{},
     paths: Paths = [_][OSCS]Path{[_]Path{.{}} ** OSCS} ** LAYERS,
+    infos: Infos = [_][OSCS]Info{[_]Info{.{}} ** OSCS} ** LAYERS,
+    /// One more with each change.
+    version: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
 
-    /// `path` for the oscillator from now on; null: none.
-    pub fn set(self: *PathStore, layer: usize, osc: usize, path: ?[]const u8) void {
+    /// `path` for the oscillator from now on, and what is known of it;
+    /// null: none.
+    pub fn set(self: *PathStore, layer: usize, osc: usize, path: ?[]const u8, info: Info) void {
         if (layer >= LAYERS or osc >= OSCS) return;
         self.mutex.lock();
         defer self.mutex.unlock();
         const p = &self.paths[layer][osc];
-        const new = path orelse {
-            p.len = 0;
-            return;
-        };
-        if (new.len > PATH_MAX) {
-            p.len = 0;
-            return;
-        }
+        const new = if (path) |t| (if (t.len > PATH_MAX) "" else t) else "";
+        const known: Info = if (new.len == 0) .{} else info;
+        // A file loaded again counts: it may hold something else by now.
+        const was_empty = p.len == 0 and new.len == 0;
+        if (was_empty or (known.missing and self.infos[layer][osc].missing and std.mem.eql(u8, p.text(), new))) return;
         @memcpy(p.bytes[0..new.len], new);
         p.len = new.len;
+        self.infos[layer][osc] = known;
+        _ = self.version.fetchAdd(1, .release);
     }
 
     pub fn write_section(self: *PathStore, out: []u8) usize {
@@ -69,6 +86,22 @@ pub const PathStore = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
         return self.paths;
+    }
+
+    /// The paths and what is known of them, of one moment.
+    pub fn snapshot_with(self: *PathStore, infos: *Infos) Paths {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        infos.* = self.infos;
+        return self.paths;
+    }
+
+    /// The path of one oscillator (empty: none).
+    pub fn path_of(self: *PathStore, layer: usize, osc: usize) Path {
+        if (layer >= LAYERS or osc >= OSCS) return .{};
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        return self.paths[layer][osc];
     }
 };
 
@@ -125,10 +158,17 @@ const testing = std.testing;
 
 test "sample paths: what is written comes back, the empty ones stay empty, an older state has none (#530)" {
     var store = PathStore{};
-    store.set(0, 0, "/a/piano.wav");
-    store.set(3, 2, "/b/drum loop.wav");
-    store.set(1, 1, "/c/gone.wav");
-    store.set(1, 1, null);
+    store.set(0, 0, "/a/piano.wav", .{ .frames = 10, .rate = 48_000 });
+    store.set(3, 2, "/b/drum loop.wav", .{ .missing = true }); // a missing one is saved as the others
+    store.set(1, 1, "/c/gone.wav", .{});
+    store.set(1, 1, null, .{});
+    // None or missing once more is no change; a file loaded again is one.
+    const version = store.version.load(.acquire);
+    store.set(3, 2, "/b/drum loop.wav", .{ .missing = true });
+    store.set(1, 1, null, .{ .frames = 3 });
+    try testing.expectEqual(version, store.version.load(.acquire));
+    store.set(0, 0, "/a/piano.wav", .{ .frames = 10, .rate = 48_000 });
+    try testing.expectEqual(version + 1, store.version.load(.acquire));
     var buf: [SECTION_MAX]u8 = undefined;
     const n = store.write_section(&buf);
     var back: Paths = undefined;
@@ -142,6 +182,6 @@ test "sample paths: what is written comes back, the empty ones stay empty, an ol
     try testing.expectEqual(@as(usize, 0), back[0][0].len);
     // A path too long is not kept.
     const long = [_]u8{'x'} ** (PATH_MAX + 1);
-    store.set(2, 0, &long);
+    store.set(2, 0, &long, .{});
     try testing.expectEqual(@as(usize, 0), store.snapshot()[2][0].len);
 }
