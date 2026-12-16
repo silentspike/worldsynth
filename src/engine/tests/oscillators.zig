@@ -2179,7 +2179,7 @@ test "unison phase: in FIX two notes of a unison are alike to the sample, in RND
     try std.testing.expect(random_diff > 0.1 * peak);
 }
 
-test "unison level: voices without detune, and with little, are as loud as one voice, every wave and warp, 2 to 16 voices" {
+test "unison level: voices without detune, and with little, are as loud as one voice, every wave and warp, 2 to 16 voices in turn" {
     const Voices = struct {
         eng: *Engine,
 
