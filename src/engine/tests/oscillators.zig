@@ -9,6 +9,7 @@ const param = @import("../param.zig");
 const voice = @import("../../dsp/voice.zig");
 const quality_mod = @import("../../dsp/quality.zig");
 const spectrum_mod = @import("../../dsp/utilities/spectrum.zig");
+const unison = @import("../../dsp/unison.zig");
 const std = @import("std");
 const warp = @import("../../dsp/warp.zig");
 
@@ -2176,6 +2177,68 @@ test "unison phase: in FIX two notes of a unison are alike to the sample, in RND
     try std.testing.expect(peak > 0.05);
     try std.testing.expectEqual(@as(f32, 0.0), fixed_diff);
     try std.testing.expect(random_diff > 0.1 * peak);
+}
+
+test "unison level: voices without detune, and with little, are as loud as one voice, every wave and warp, 2 to 16 voices" {
+    const Voices = struct {
+        eng: *Engine,
+
+        /// The power of a note's first 0.2 s, both sides together.
+        fn power(self: @This(), count: usize, detune: f64, width: f64, knob: f64) !f64 {
+            const eng = self.eng;
+            eng.param_state.set_param(.osc1_uni_count, @floatFromInt(count));
+            eng.param_state.set_param(.osc1_uni_detune, detune);
+            eng.param_state.set_param(.osc1_uni_spread, width);
+            eng.param_state.set_param(.osc1_uni_phase, knob);
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            eng.process(&l, &r, BLOCK_SIZE);
+            eng.handle_midi_event(&[_]u8{ 0x90, 84, 100 });
+            var sum: f64 = 0.0;
+            for (0..70) |_| {
+                eng.process(&l, &r, BLOCK_SIZE);
+                for (l, r) |x, y| sum += @as(f64, x) * x + @as(f64, y) * y;
+            }
+            eng.handle_midi_event(&[_]u8{ 0x80, 84, 0 });
+            for (0..12) |_| eng.process(&l, &r, BLOCK_SIZE);
+            return sum / (70.0 * 2.0 * BLOCK_SIZE);
+        }
+    };
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_level, 0.1); // under the knee of the output stage with all in step
+    eng.param_state.set_param(.drift_amount, 0.0);
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    eng.param_state.set_param(.env_attack, 0.001);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    eng.param_state.set_param(.env_release, 0.005);
+    const voices = Voices{ .eng = eng };
+    const counts = [_]usize{ 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    std.debug.print("\n", .{});
+    var lowest: f64 = 100.0;
+    var turn: usize = 0;
+    for ([_]f64{ 0.0, 1.0, 2.0, 3.0 }) |wave| {
+        eng.param_state.set_param(.osc1_engine, wave);
+        for (0..10) |warp_mode| {
+            eng.param_state.set_param(.osc1_warp1_mode, @floatFromInt(warp_mode));
+            eng.param_state.set_param(.osc1_warp1_amount, 0.8);
+            const one = try voices.power(1, 0.0, 0.0, 0.5);
+            try std.testing.expect(10.0 * @log10(one) > -60.0);
+            // Every number of voices without a warp; with one, four of them in turn.
+            const tried: usize = if (warp_mode == 0) counts.len else 4;
+            for (0..tried) |_| {
+                const count = counts[turn % counts.len];
+                turn += 1;
+                for ([_][3]f64{ .{ 0.0, 0.0, 0.5 }, .{ 0.0, 1.0, 1.0 }, .{ 2.0, 0.0, 0.5 } }) |how| {
+                    const db = 10.0 * @log10(try voices.power(count, how[0], how[1], how[2]) / one);
+                    lowest = @min(lowest, db);
+                    errdefer std.debug.print("wave {d}, warp {d}, {d} voices, detune {d} ct, width {d}, knob {d}: {d:.2} dB of one voice\n", .{ wave, warp_mode, count, how[0], how[1], how[2], db });
+                    try std.testing.expect(db >= unison.START_FLOOR_DB);
+                }
+            }
+        }
+    }
+    std.debug.print("    the quietest unison: {d:.2} dB of one voice\n", .{lowest});
 }
 
 const UnisonImage = struct {
