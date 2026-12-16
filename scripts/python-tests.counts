@@ -34,7 +34,7 @@
   39 audio_ears/tests/test_machine.py
    2 audio_ears/tests/test_measure_aliasing.py
    3 audio_ears/tests/test_measure_thd.py
-  70 audio_ears/tests/test_missing_reference.py
+  73 audio_ears/tests/test_missing_reference.py
   38 audio_ears/tests/test_mix_parts.py
    4 audio_ears/tests/test_mod_shapes_suite.py
    8 audio_ears/tests/test_noise_and_tier_checks.py
@@ -79,7 +79,7 @@
    4 audio_ears/tests/test_slope_floor.py
   10 audio_ears/tests/test_snapshots.py
    7 audio_ears/tests/test_suite_table.py
-   3 audio_ears/tests/test_suites_on_appliance.py
+   5 audio_ears/tests/test_suites_on_appliance.py
   12 audio_ears/tests/test_take_events.py
    7 audio_ears/tests/test_target_profiles.py
    8 audio_ears/tests/test_taste_baseline.py
