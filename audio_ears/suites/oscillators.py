@@ -1056,6 +1056,8 @@ def _analyze_all(captures: list[dict], calibration: dict,
             continue
 
         ctx = _build_context(rec_name)
+        if "held_hz" in ctx:
+            ctx["held_sides"], _ = _load(rec_name, stereo=True)
 
         # Health check (one side at a time)
         if ctx.get("skip_health_check"):
@@ -1171,6 +1173,14 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             if "chord" in ctx:
                 # The levels of the notes without the response of the loop.
                 ctx["engine_signal"], _ = _load(rn)
+            if "held_hz" in ctx:
+                ctx["held_sides"] = np.stack([left * gain_l, right * gain_r], axis=1).astype(np.float32)
+            if "held_stairs" in ctx:
+                # No converter keeps the edges of the stairs: the copy is held to the capture of the same take.
+                ctx["held_capture"], own_sr = _load(rn, stereo=True)
+                if len(ctx["held_capture"]) <= 100 or own_sr != seg_sr:
+                    open_reasons.append("not measured: no capture of the engine to hold the copy to")
+                    continue
             if "mix" in ctx:
                 # What the loop makes of a lone saw, against the engine's.
                 alone = load_ur22_segment("osc_mix_1osc", SAMPLE_RATE, calibration)
