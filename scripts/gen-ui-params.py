@@ -25,7 +25,7 @@ UI_SRC = ROOT / "ui" / "src"
 CONSTANTS = ("PARAM_COUNT", "MOD_MATRIX_BASE", "MOD_MATRIX_SLOT_COUNT", "MOD_MATRIX_SLOT_STRIDE",
              "LFO_STEP_BASE", "LFO_STEP_COUNT", "LFO_DRAW_BASE", "LFO_DRAW_COUNT",
              "WT_USER_BASE", "WT_USER_KEYS", "WT_USER_HARMONICS",
-             "MOD_REC_BASE", "MOD_REC_KNOTS", "LAYER_COUNT", "LAYER_STRIDE")
+             "MOD_REC_BASE", "MOD_REC_KNOTS", "GENOME_BASE", "GENOME_PARTIALS", "LAYER_COUNT", "LAYER_STRIDE")
 
 # Where a parameter is addressed: the argument of send/stored, a paramId, a constant that holds an id.
 BARE_NUMBER = (
