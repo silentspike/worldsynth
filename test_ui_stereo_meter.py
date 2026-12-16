@@ -82,7 +82,7 @@ class StereoMeter(unittest.TestCase):
             cls.client.close()
 
     def settle(self):
-        time.sleep(0.6)  # a few meter intervals, the UI's next frames
+        time.sleep(0.9)  # the half second the figures are taken over, the UI's next frames
         corr, width = frame_stereo()
         return corr, width, shown(self.client)
 
