@@ -7,6 +7,7 @@ const filter = @import("../../dsp/filter.zig");
 const std = @import("std");
 const voice = @import("../../dsp/voice.zig");
 const filter_track = @import("../../dsp/filter_track.zig");
+const dc_block = @import("../../dsp/utilities/dc_block.zig");
 const formant_mod = @import("../../dsp/formant_filter.zig");
 const drift_mod = @import("../../dsp/drift.zig");
 const param = @import("../param.zig");
@@ -125,6 +126,70 @@ test "filter: the SVF with drive is silent a second after its input, at every cu
     try std.testing.expect(quietest_note > 0.01);
     // Under the noise of 16 bits.
     try std.testing.expect(loudest < -98.0);
+}
+
+test "filter: at any drive a quiet sound goes through the SVF as without it, only by as much louder as the stage in front of it, both filters" {
+    // Where that stage is straight the drive may move neither the cutoff nor
+    // the resonance: what comes out, over the stage's gain, is the sound
+    // without the drive, sample for sample and so at every frequency. A saw
+    // at C2 has a partial every 65 Hz; 55 dB down the clip bends it by less
+    // than 1e-4. The bound, 60 dB under the sound, is a cutoff off by 0.1 %.
+    // Behind a driven filter the layer takes the offset out, with a corner of
+    // 5 Hz (driven_offset.zig): the sound compared with goes through it too.
+    const n = 160 * BLOCK_SIZE;
+    const settled = n - 32 * BLOCK_SIZE;
+    var plain: [n]f32 = undefined;
+    var driven: [n]f32 = undefined;
+    var held = true;
+    for ([_]bool{ false, true }) |second| for ([_]f64{ 300.0, 2000.0, 9000.0 }) |cutoff| for ([_]f64{ 0.0, 0.05, 0.1, 0.25, 0.5, 0.75, 1.0 }) |drive| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const ps = &eng.param_state;
+        ps.set_param(.osc1_engine, 1.0);
+        ps.set_param(.osc1_level, 0.002);
+        ps.set_param(.env_sustain, 1.0);
+        ps.set_param(.filter_cutoff, if (second) 20000.0 else cutoff);
+        if (second) {
+            ps.set_param(.filter2_type, 1.0);
+            ps.set_param(.filter2_cutoff, cutoff);
+            ps.set_param(.filter2_resonance, 0.7);
+            ps.set_param(.filter2_drive, drive);
+        } else {
+            ps.set_param(.filter_type, 0.0);
+            ps.set_param(.filter_resonance, 0.7);
+            ps.set_param(.filter_drive, drive);
+        }
+        eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        // The controls glide to their values first.
+        for (0..400) |_| eng.process(&l, &r, BLOCK_SIZE);
+        const out: []f32 = if (drive == 0.0) &plain else &driven;
+        var right: [n]f32 = undefined;
+        render_bus(eng, out, &right);
+        if (drive == 0.0) {
+            try std.testing.expect(rms_db(&plain) > -100.0);
+            const keep = dc_block.keep_for(5.0, eng.sample_rate);
+            var x_before: f32 = plain[0];
+            var y_before: f32 = plain[0];
+            for (&plain) |*x| x.* = dc_block.step(f32, x.*, &x_before, &y_before, keep);
+            continue;
+        }
+        const stage = FilterDrive.at(@floatCast(drive), .svf);
+        const gain: f64 = @as(f64, stage.gain) * stage.back;
+        var apart: f64 = 0.0;
+        var whole: f64 = 0.0;
+        for (plain[settled..], driven[settled..]) |x, y| {
+            const d = @as(f64, y) / gain - x;
+            apart += d * d;
+            whole += @as(f64, x) * x;
+        }
+        const db = 10.0 * std.math.log10(apart / whole + 1e-20);
+        const good = db < -60.0;
+        std.debug.print("\n  filter {d}, cutoff {d} Hz, drive {d}: {d:.2} dB louder, {d:.1} dB from the sound without it: {s}\n", .{ @as(u8, if (second) 2 else 1), cutoff, drive, 20.0 * std.math.log10(gain), db, if (good) "held" else "FAILED" });
+        held = held and good;
+    };
+    try std.testing.expect(held);
 }
 
 test "filter 2: its drive leaves the cutoff and the resonance where they are, and the level" {
