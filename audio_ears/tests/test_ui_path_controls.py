@@ -657,6 +657,25 @@ def test_a_move_in_a_take_goes_by_its_control_step_by_step():
     assert adapter.ledger.errors == [] and adapter.ledger.counts() == (1, 0) and raw_sets(desk) == []
 
 
+@pytest.mark.parametrize("through_the_window", [True, False])
+def test_two_values_in_a_row_are_two_to_the_engine_on_either_path(through_the_window, monkeypatch):
+    """A volume thrown up and back while a limiter is recorded: the window got both in one moment, and the limiter
+    was never down."""
+    adapter, desk = rig()
+    adapter.internal_mode = not through_the_window
+    record(adapter, 60.0, "run_1")
+    left = []
+    name = "_move" if through_the_window else "_direct"
+    go = getattr(adapter, name)
+    monkeypatch.setattr(adapter, name, lambda *args: (left.append(time.monotonic()), go(*args)))
+    began = time.monotonic()
+    adapter.set_param("filter_cutoff", 5000.0)
+    adapter.set_param("filter_cutoff", 440.0)
+    assert left[1] - left[0] >= transport.AFTER_A_VALUE_S
+    assert time.monotonic() - began < 10 * transport.AFTER_A_VALUE_S
+    assert [entry[3] for entry in desk.log if entry[1] == "set_param"] == [5000.0, 440.0]
+
+
 def test_a_move_in_a_take_by_a_wrong_control_fails_that_take():
     adapter, desk = rig(controls(knob_cutoff={"param": 99}))
     record(adapter, 60.0, "run_1")
