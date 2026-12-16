@@ -13,6 +13,10 @@
 //! of it, brown hardly any. The gain is worked out from the filter's own
 //! curve and the noise's spectrum, so that every key and every colour comes
 //! out at the level the noise has without the filter.
+//!
+//! Where the amount, the note or the colour moves, the corner and the level
+//! go there over the block in equal steps of the logarithm; in and out the
+//! filter goes by a cross-fade with the noise as it is.
 
 const std = @import("std");
 
@@ -38,46 +42,105 @@ pub fn corner_of(note_hz: f64, amount: f64, sample_rate: f64) ?f64 {
     return @min(fc, HIGHEST_SHARE * sample_rate);
 }
 
+/// The grid kept_power sums on: equal steps of the logarithm of the warped
+/// frequency tan(pi * share), the bilinear transform's, where the filter's
+/// curve is one shape for every corner and half the rate lies at infinity:
+/// the sum closes on the integral exponentially with the points. As shares
+/// of the rate, so that one table does for every rate.
+const GRID = 64;
+const LANES = 4;
+const Grid = struct {
+    share: [GRID]f64,
+    warped: [GRID]f64,
+    /// d(log f) at the point, in steps of the grid.
+    weight: [GRID]f64,
+};
+const grid: Grid = blk: {
+    @setEvalBranchQuota(200_000);
+    var g: Grid = undefined;
+    // From a seventh of a hertz at 192 kHz to where white noise has 1/10000 of its power left.
+    const lo = -13.0;
+    const step = (9.0 - lo) / @as(f64, GRID);
+    for (0..GRID) |i| {
+        const t = @exp(lo + (@as(f64, i) + 0.5) * step);
+        g.warped[i] = t;
+        g.share[i] = std.math.atan(t) / std.math.pi;
+        g.weight[i] = t / ((1.0 + t * t) * std.math.pi * g.share[i]);
+    }
+    break :blk g;
+};
+
 /// The power the noise of `color` keeps through the low-pass at `fc`, as a
 /// share of what it has without it: its spectrum (flat, 1/f, 1/f², each
 /// above the second-order highpass at 10 Hz of the coloured ones) times the
-/// filter's curve, summed on a logarithmic grid from 1 Hz to half the rate.
+/// filter's curve, summed on `grid`. A moving amount asks for it once a
+/// block and voice.
 pub fn kept_power(color: Color, fc: f64, sample_rate: f64) f64 {
-    const points = 512;
-    const lo: f64 = 1.0;
-    const hi = 0.5 * sample_rate;
-    const step = @log(hi / lo) / @as(f64, points);
-    const wc = @tan(std.math.pi * fc / sample_rate);
-    var all: f64 = 0.0;
-    var kept: f64 = 0.0;
-    for (0..points) |i| {
-        const f = lo * @exp((@as(f64, @floatFromInt(i)) + 0.5) * step);
+    const V = @Vector(LANES, f64);
+    const one: V = @splat(1.0);
+    const wc: V = @splat(1.0 / @tan(std.math.pi * fc / sample_rate));
+    const per_corner: V = @splat(sample_rate / INFRASONIC_HZ);
+    var all: V = @splat(0.0);
+    var kept: V = @splat(0.0);
+    var i: usize = 0;
+    while (i < GRID) : (i += LANES) {
+        const f: V = grid.share[i..][0..LANES].*;
+        const warped: V = grid.warped[i..][0..LANES].*;
+        // The highpass of the coloured noises.
+        const r = f * per_corner;
+        const r4 = r * r * r * r;
         // d(log f): the density a hertz times f.
-        const psd: f64 = switch (color) {
+        const density: V = switch (color) {
             .white => f,
-            .pink => 1.0,
-            .brown => 1.0 / f,
-        };
-        const hp: f64 = if (color == .white) 1.0 else blk: {
-            const r = f / INFRASONIC_HZ;
-            break :blk (r * r * r * r) / (1.0 + r * r * r * r);
+            .pink => r4 / (one + r4),
+            .brown => r4 / ((one + r4) * f),
         };
         // The Butterworth low-pass, bilinear: the analog curve at the warped frequency.
-        const w = @tan(std.math.pi * f / sample_rate) / wc;
-        const lp = 1.0 / (1.0 + w * w * w * w);
-        all += psd * hp;
-        kept += psd * hp * lp;
+        const w = warped * wc;
+        const w2 = w * w;
+        const part = density * @as(V, grid.weight[i..][0..LANES].*);
+        all += part;
+        kept += part / (one + w2 * w2);
     }
-    return kept / all;
+    return @reduce(.Add, kept) / @reduce(.Add, all);
 }
+
+pub const Coeffs = struct {
+    g: f64,
+    gk: f64,
+    a1: f64,
+    gain: f64,
+
+    pub fn of(fc: f64, color: Color, sample_rate: f64) Coeffs {
+        const g = @tan(std.math.pi * fc / sample_rate);
+        return .{ .g = g, .gk = g + K, .a1 = 1.0 / (1.0 + g * (g + K)), .gain = 1.0 / @sqrt(kept_power(color, fc, sample_rate)) };
+    }
+};
+
+/// 1 / Q, Q = 1 / sqrt(2).
+const K: f64 = std.math.sqrt2;
+
+/// What a voice's noise filters do over one block: stand at `at`, or go from
+/// there by a factor a sample.
+pub const Block = struct {
+    at: Coeffs,
+    moves: bool = false,
+    g_ratio: f64 = 1.0,
+    gain_ratio: f64 = 1.0,
+    /// How much of the filtered noise there is, the rest is the noise as it is.
+    wet: f64 = 1.0,
+    wet_step: f64 = 0.0,
+};
 
 /// The filter of one noise stream.
 pub const Filter = struct {
     ic1: f64 = 0.0,
     ic2: f64 = 0.0,
 
-    /// The low-pass on `out` in place, its level given back by `gain`.
-    pub fn process(self: *Filter, c: Coeffs, out: []f32) void {
+    /// The low-pass on `out` in place, its level given back by the gain.
+    pub fn process(self: *Filter, b: *const Block, out: []f32) void {
+        if (b.moves) return self.process_moving(b, out);
+        const c = b.at;
         var s1 = self.ic1;
         var s2 = self.ic2;
         for (out) |*y| {
@@ -94,18 +157,29 @@ pub const Filter = struct {
         self.ic1 = s1;
         self.ic2 = s2;
     }
-};
 
-pub const Coeffs = struct {
-    g: f64,
-    gk: f64,
-    a1: f64,
-    gain: f64,
-
-    pub fn of(fc: f64, color: Color, sample_rate: f64) Coeffs {
-        const g = @tan(std.math.pi * fc / sample_rate);
-        const k = std.math.sqrt2; // 1 / Q, Q = 1 / sqrt(2)
-        return .{ .g = g, .gk = g + k, .a1 = 1.0 / (1.0 + g * (g + k)), .gain = 1.0 / @sqrt(kept_power(color, fc, sample_rate)) };
+    fn process_moving(self: *Filter, b: *const Block, out: []f32) void {
+        var s1 = self.ic1;
+        var s2 = self.ic2;
+        var g = b.at.g;
+        var gain = b.at.gain;
+        var wet = b.wet;
+        for (out) |*y| {
+            g *= b.g_ratio;
+            gain *= b.gain_ratio;
+            wet += b.wet_step;
+            const x: f64 = y.*;
+            const hp = (x - (g + K) * s1 - s2) / (1.0 + g * (g + K));
+            const v1 = g * hp;
+            const bp = v1 + s1;
+            s1 = bp + v1;
+            const v2 = g * bp;
+            const lp = v2 + s2;
+            s2 = lp + v2;
+            y.* = @floatCast(x + (lp * gain - x) * wet);
+        }
+        self.ic1 = s1;
+        self.ic2 = s2;
     }
 };
 
@@ -121,22 +195,46 @@ pub fn Voice(comptime streams: usize) type {
         color: Color = .white,
         rate: f64 = 0.0,
         coeffs: ?Coeffs = null,
+        /// Nothing sounded yet: the first block stands where it is asked to.
+        fresh: bool = true,
 
-        /// At a note's start: the filters empty.
+        /// At a note's start: the filters empty, nothing to come from.
         pub fn note_start(self: *Self) void {
             self.filters = .{Filter{}} ** streams;
+            self.fresh = true;
         }
 
-        /// The coefficients for this block; null: no filter.
-        pub fn coeffs_for(self: *Self, note_hz: f64, amount: f64, color: Color, sample_rate: f64) ?Coeffs {
-            if (note_hz != self.note_hz or amount != self.amount or color != self.color or sample_rate != self.rate) {
-                self.note_hz = note_hz;
-                self.amount = amount;
-                self.color = color;
-                self.rate = sample_rate;
-                self.coeffs = if (corner_of(note_hz, amount, sample_rate)) |fc| Coeffs.of(fc, color, sample_rate) else null;
+        /// What the filters do over this block of `frames`; null: no filter.
+        /// Once a block, at no amount too: the block that takes the filter
+        /// out still has it.
+        pub fn block(self: *Self, note_hz: f64, amount: f64, color: Color, sample_rate: f64, frames: usize) ?Block {
+            const fresh = self.fresh;
+            self.fresh = false;
+            if (note_hz == self.note_hz and amount == self.amount and color == self.color and sample_rate == self.rate) {
+                return if (self.coeffs) |c| .{ .at = c } else null;
             }
-            return self.coeffs;
+            self.note_hz = note_hz;
+            self.amount = amount;
+            self.color = color;
+            self.rate = sample_rate;
+            const before = self.coeffs;
+            self.coeffs = if (corner_of(note_hz, amount, sample_rate)) |fc| Coeffs.of(fc, color, sample_rate) else null;
+            const per_frame = 1.0 / @as(f64, @floatFromInt(frames));
+            const to = self.coeffs orelse {
+                const from = before orelse return null;
+                return if (fresh) null else .{ .at = from, .moves = true, .wet = 1.0, .wet_step = -per_frame };
+            };
+            if (fresh) return .{ .at = to };
+            const from = before orelse {
+                self.filters = .{Filter{}} ** streams;
+                return .{ .at = to, .moves = true, .wet = 0.0, .wet_step = per_frame };
+            };
+            return .{
+                .at = from,
+                .moves = true,
+                .g_ratio = @exp(@log(to.g / from.g) * per_frame),
+                .gain_ratio = @exp(@log(to.gain / from.gain) * per_frame),
+            };
         }
     };
 }
@@ -179,12 +277,12 @@ test "noise keytrack: white noise through the filter keeps its level, and its ce
             plain += @as(f64, x.*) * x.*;
         }
         var v = Voice(1){};
-        const c = v.coeffs_for(note, 1.0, .white, rate).?;
+        const c = v.block(note, 1.0, .white, rate, buf.len).?;
         // Settle, then measure.
         var settle: [4096]f32 = undefined;
         for (&settle) |*x| x.* = r.float(f32) * 2.0 - 1.0;
-        v.filters[0].process(c, &settle);
-        v.filters[0].process(c, &buf);
+        v.filters[0].process(&c, &settle);
+        v.filters[0].process(&c, &buf);
         var sq: f64 = 0.0;
         for (buf, 0..) |x, i| {
             sq += @as(f64, x) * x;
@@ -219,4 +317,73 @@ test "noise keytrack: the gain for pink and brown follows their spectra (brown k
     try testing.expect(brown > 0.95);
     // White: about the filter's noise bandwidth (1.11 times the corner) over the band.
     try testing.expectApproxEqRel(@as(f64, 1.1107 * 1046.5 / 24_000.0), white, 0.03);
+}
+
+test "noise keytrack: the power kept is the integral's, at every rate, corner and colour" {
+    var worst: f64 = 0.0;
+    for ([_]f64{ 44_100.0, 48_000.0, 96_000.0, 192_000.0 }) |rate| {
+        for ([_]Color{ .white, .pink, .brown }) |color| {
+            for ([_]f64{ 130.0, 523.0, 1046.5, 4186.0, 9000.0, 19_800.0 }) |fc| {
+                // The same sum on a grid far finer, down to a tenth of a hertz.
+                const points = 20_000;
+                const step = @log(0.5 * rate / 0.1) / @as(f64, points);
+                const wc = @tan(std.math.pi * fc / rate);
+                var all: f64 = 0.0;
+                var kept: f64 = 0.0;
+                for (0..points) |i| {
+                    const f = 0.1 * @exp((@as(f64, @floatFromInt(i)) + 0.5) * step);
+                    const r4 = std.math.pow(f64, f / INFRASONIC_HZ, 4.0);
+                    const psd = switch (color) {
+                        .white => f,
+                        .pink => r4 / (1.0 + r4),
+                        .brown => r4 / (1.0 + r4) / f,
+                    };
+                    all += psd;
+                    kept += psd / (1.0 + std.math.pow(f64, @tan(std.math.pi * f / rate) / wc, 4.0));
+                }
+                worst = @max(worst, @abs(10.0 * @log10(kept_power(color, fc, rate) / (kept / all))));
+            }
+        }
+    }
+    std.debug.print("\n    [noise keytrack] power kept, against a grid of 20000: at most {d:.4} dB off\n", .{worst});
+    try testing.expect(worst < 0.02);
+}
+
+test "noise keytrack: a change of the amount goes over its block, into the filter and out of it as well" {
+    const frames = 128;
+    const rate: f64 = 48_000.0;
+    // A constant through the filter comes out at its gain: what the gain
+    // does from sample to sample is all there is to see.
+    for ([_][2]f64{ .{ 0.4, 0.6 }, .{ 0.6, 0.4 }, .{ 0.0, 0.5 }, .{ 0.5, 0.0 } }) |ride| {
+        var v = Voice(1){};
+        var last: f32 = 1.0;
+        for (0..40) |_| {
+            var buf = [_]f32{1.0} ** frames;
+            if (v.block(65.406, ride[0], .white, rate, frames)) |b| v.filters[0].process(&b, &buf);
+            last = buf[frames - 1];
+        }
+        const before = last;
+        var most: f32 = 0.0;
+        for (0..40) |_| {
+            var buf = [_]f32{1.0} ** frames;
+            if (v.block(65.406, ride[1], .white, rate, frames)) |b| v.filters[0].process(&b, &buf);
+            for (buf) |y| {
+                most = @max(most, @abs(y - last));
+                last = y;
+            }
+        }
+        const way = @abs(last - before);
+        std.debug.print("\n    [noise keytrack] {d:.1} to {d:.1}: level {d:.3} to {d:.3}, the highest step {d:.1} % of the way\n", .{ ride[0], ride[1], before, last, 100.0 * most / way });
+        try testing.expect(way > 0.1);
+        try testing.expect(most < 0.05 * way);
+    }
+}
+
+test "noise keytrack: a new note begins where it is, not on its way from the note before" {
+    var v = Voice(1){};
+    _ = v.block(65.406, 1.0, .white, 48_000.0, 128);
+    v.note_start();
+    const b = v.block(130.81, 1.0, .white, 48_000.0, 128).?;
+    try testing.expect(!b.moves);
+    try testing.expectEqual(Coeffs.of(corner_of(130.81, 1.0, 48_000.0).?, .white, 48_000.0), b.at);
 }
