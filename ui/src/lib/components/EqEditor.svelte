@@ -1,6 +1,7 @@
 <script lang="ts">
   import { P } from '$lib/params/engine';
   import { paramStore } from '$lib/stores/params.svelte';
+  import { pointIn } from '$lib/utils/drawing';
   import {
     EQ_BAND_FREQS, EQ_Q, EQ_FREQ_MIN, EQ_FREQ_MAX, bandShape, eqResponseDb, movedFreq, movedQ, formatFreq,
     type EqBandSpec,
@@ -83,12 +84,6 @@
   const gainToY = (g: number) => TOP + ((MAX_GAIN - g) / (MAX_GAIN - MIN_GAIN)) * (H - TOP - BOTTOM);
   const yToGain = (y: number) => clampGain(MAX_GAIN - ((y - TOP) / (H - TOP - BOTTOM)) * (MAX_GAIN - MIN_GAIN));
 
-  function svgPoint(e: PointerEvent): { x: number; y: number } {
-    const ctm = svgEl?.getScreenCTM();
-    if (!ctm) return { x: 0, y: 0 };
-    return { x: (e.clientX - ctm.e) / ctm.a, y: (e.clientY - ctm.f) / ctm.d };
-  }
-
   function onBandDown(b: number, e: PointerEvent): void {
     dragging = b;
     selected = b;
@@ -98,7 +93,7 @@
   }
   function onMove(e: PointerEvent): void {
     if (dragging === null) return;
-    const p = svgPoint(e);
+    const p = pointIn(svgEl, e);
     const band = bands[dragging];
     // Only what moved: a drag straight up or down leaves the frequency as it is.
     const freq = xToFreq(p.x);

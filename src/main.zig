@@ -167,6 +167,7 @@ pub const io = struct {
     pub const clap_params = @import("io/clap_params.zig");
     pub const clap_process = @import("io/clap_process.zig");
     pub const clap_state = @import("io/clap_state.zig");
+    pub const host_load = @import("io/host_load.zig");
     pub const clap_latency = @import("io/clap_latency.zig");
     pub const clap_multi_out = @import("io/clap_multi_out.zig");
     pub const clap_note_mod = @import("io/clap_note_mod.zig");
@@ -2518,6 +2519,7 @@ test {
     _ = io.clap_params;
     _ = io.clap_process;
     _ = io.clap_state;
+    _ = io.host_load;
     _ = io.clap_latency;
     _ = io.clap_multi_out;
     _ = io.clap_note_mod;
