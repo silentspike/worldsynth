@@ -431,9 +431,10 @@ class UITestClient:
         """Set a dropdown/select value by data-testid (preferred) or aria-label."""
         return self._send_and_wait("select", label=label, value=value, testid=testid, instant=instant)
 
-    def draw(self, points: list[list[float]], *, testid: str | None = None) -> dict:
-        """Draw on the LFO draw canvas. Points are [[x,y], ...] in 0-1 range."""
-        return self._send_and_wait("draw", points=points, testid=testid)
+    def draw(self, points: list[list[float]], *, testid: str | None = None, pixels: bool = False) -> dict:
+        """Draw on the LFO draw canvas, or drag what has the testid. Points are [[x,y], ...] in 0-1 range,
+        or with `pixels` pixels from its middle, which holds also while it is drawn larger or smaller."""
+        return self._send_and_wait("draw", points=points, testid=testid, **({"pixels": True} if pixels else {}))
 
     def key(self, key: str, *, testid: str | None = None, phase: str | None = None,
             modifiers: list[str] | None = None, instant: bool = False) -> dict:
