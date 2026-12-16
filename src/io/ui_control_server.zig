@@ -519,3 +519,45 @@ test "a new file of the window's control server is never one that is there, nor 
     const new = try createNew(tmp.dir, "tests", "new.json");
     new.close();
 }
+
+/// In the place of the GTK thread: takes the one picture asked for.
+fn takePicture(dir: std.fs.Dir) void {
+    for (0..500) |_| {
+        if (gtk_window.screenshot_pending.load(.acquire)) break;
+        std.Thread.sleep(10 * std.time.ns_per_ms);
+    } else return;
+    defer gtk_window.screenshot_pending.store(false, .release);
+    var pictures = dir.openDir("docs/screenshots", .{ .iterate = true }) catch return;
+    defer pictures.close();
+    var it = pictures.iterate();
+    const entry = (it.next() catch return) orelse return;
+    pictures.writeFile(.{ .sub_path = entry.name, .data = "picture" }) catch {};
+}
+
+test "synth-ctl gets a picture from the window, its refusal of a name, and nothing without the token" {
+    const client = @import("ui_control_client.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var running = std.atomic.Value(bool).init(true);
+    var app = UiControlApp{ .running = &running, .token = &test_token, .base = tmp.dir };
+    const free = try listener();
+    std.posix.close(free.fd);
+    var server = try UiControlServer.init(std.testing.allocator, &app, free.port);
+    defer server.deinit();
+    try server.startInThread();
+    var out: [1024]u8 = undefined;
+
+    const gtk = try std.Thread.spawn(.{}, takePicture, .{tmp.dir});
+    const answer = client.screenshot(std.testing.allocator, free.port, &test_token, "the-window", &out);
+    gtk.join();
+    const Taken = struct { ok: bool, path: []const u8 };
+    const taken = try std.json.parseFromSlice(Taken, std.testing.allocator, try answer, .{ .ignore_unknown_fields = true });
+    defer taken.deinit();
+    var read: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("picture", try std.fs.cwd().readFile(taken.value.path, &read));
+    try std.testing.expect(std.mem.indexOf(u8, taken.value.path, "/docs/screenshots/the-window") != null);
+
+    try std.testing.expectEqualStrings(BAD_NAME, try client.screenshot(std.testing.allocator, free.port, &test_token, "../x\"", &out));
+    const wrong: ws_auth.Token = ("5b" ** 16).*;
+    try std.testing.expect(std.meta.isError(client.screenshot(std.testing.allocator, free.port, &wrong, "x", &out)));
+}
