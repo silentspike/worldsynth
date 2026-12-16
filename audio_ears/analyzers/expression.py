@@ -1,4 +1,4 @@
-"""Pitch and level of two notes of a unison patch while one of them is played with MPE expression (O24, #359).
+"""Pitch and level of two notes of a unison patch while one of them is played with MPE expression (O24).
 
 The take: two saws of three unison voices each, on member channels 2 and 3,
 in 19 equal steps to the octave, with a pulse of the timbre that runs on
