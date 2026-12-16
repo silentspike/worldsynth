@@ -179,6 +179,7 @@ def test_a_cutoff_read_once_in_a_block_is_told_from_one_that_glides(every, at_mo
 class Engine:
     """Keeps what a capture sends it, in order."""
     client = ws_send = None
+    fixture = {}
 
     def __init__(self):
         self.sent = []
