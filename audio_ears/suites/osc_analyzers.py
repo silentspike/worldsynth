@@ -2215,7 +2215,8 @@ class OscPerfAnalyzer(BaseAnalyzer):
         try:
             import json
             from ..core.capture import WAV_DIR
-            cpu_file = WAV_DIR / f"{rec_name}_cpu.json"
+            from ..core.window_takes import file_name
+            cpu_file = WAV_DIR / f"{file_name(rec_name)}_cpu.json"
             if cpu_file.exists():
                 cpu_data = json.loads(cpu_file.read_text())
                 latency_ms = cpu_data.get("latency_ms_avg", 0.0)

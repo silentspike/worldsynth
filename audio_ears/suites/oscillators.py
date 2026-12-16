@@ -13,7 +13,7 @@ import numpy as np
 from pathlib import Path
 from datetime import datetime
 from ..core.capture import record_and_load, load_capture, SAMPLE_RATE, WAV_DIR
-from ..core import engine_status
+from ..core import engine_status, window_takes
 from ..core.transport import TransportAdapter
 from .osc_test_registry import ENGINE_FM, ENGINE_WT, WT_SHAPE_REFERENCES
 from .osc_analyzers import is_clipped, is_finite
@@ -187,6 +187,7 @@ def _note_to_freq(note: int | list[int]) -> float:
 def _load(name: str, stereo: bool = False) -> tuple[np.ndarray, int]:
     """Load an f32raw recording from WAV_DIR.
     If stereo=True, returns shape (N, 2) array. Otherwise mono (N,)."""
+    name = window_takes.file_name(name)
     path = WAV_DIR / f"{name}.f32raw"
     sample_rate = _read_capture_sr(name)
     if not path.exists():
@@ -196,7 +197,7 @@ def _load(name: str, stereo: bool = False) -> tuple[np.ndarray, int]:
             if stereo:
                 n = min(len(left), len(right))
                 return np.column_stack([left[:n], right[:n]]).astype(np.float32), sample_rate
-            return ((left + right) * 0.5).astype(np.float32), sample_rate
+            return window_takes.mono(left, right), sample_rate
         return np.zeros(1, dtype=np.float32), sample_rate
     raw = np.fromfile(path, dtype=np.float32)
     if len(raw) > 100:
@@ -205,7 +206,7 @@ def _load(name: str, stereo: bool = False) -> tuple[np.ndarray, int]:
         if stereo:
             n = min(len(left), len(right))
             return np.column_stack([left[:n], right[:n]]), sample_rate
-        mono = ((left + right) * 0.5).astype(np.float32)
+        mono = window_takes.mono(left, right)
         return mono, sample_rate
     return raw, sample_rate
 
@@ -986,7 +987,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
 
             # O21-Perf: measure CPU timing via separate WS connection
             if sp.group == "O21-Perf" and rn != "osc_perf_denormal":
-                cpu_file = WAV_DIR / f"{rn}_cpu.json"
+                cpu_file = WAV_DIR / f"{name_prefix}{rn}_cpu.json"
                 # A failed reading leaves no figure of an earlier run behind.
                 cpu_file.unlink(missing_ok=True)
                 try:
@@ -1062,16 +1063,17 @@ def _analyze_all(captures: list[dict], calibration: dict,
         if "held_hz" in ctx:
             ctx["held_sides"], _ = _load(rec_name, stereo=True)
 
-        # Health check (needs mono)
-        health_signal = mono[:, 0] if mono.ndim == 2 else mono
+        # Health check (one side at a time)
         if ctx.get("skip_health_check"):
-            health = {"is_finite": True, "clipped": False}
+            checks = [{"is_finite": True, "clipped": False}]
         else:
-            health = audio_health_check(health_signal, s, rec_name)
+            # Both sides of a stereo take: the right one was never looked at.
+            checks = [audio_health_check(side, s, rec_name) for side in (mono.T if mono.ndim == 2 else [mono])]
         # (Both findings were read where the health check does not keep
         # them: a recording with NaN or with clipping was never marked.)
-        if not is_finite(health):
-            results.append(failure_result(rec_name, spec.group, f"HEALTH FAIL: {health.get('issues', [])}"))
+        if not all(is_finite(health) for health in checks):
+            issues = [issue for health in checks for issue in health.get("issues", [])]
+            results.append(failure_result(rec_name, spec.group, f"HEALTH FAIL: {issues}"))
             continue
 
         # Analyze with context
@@ -1081,7 +1083,7 @@ def _analyze_all(captures: list[dict], calibration: dict,
         detail = m.get("detail", "")
 
         # Health penalty
-        if is_clipped(health):
+        if any(is_clipped(health) for health in checks):
             score = min(score, 5)
             detail += " [CLIP]"
 
@@ -1279,54 +1281,23 @@ def _loop_response(rate: int, calibration: dict, gain_l: float, gain_r: float,
 
 def _add_ui_scores(results: list[dict], calibration: dict,
                    test_filter: set | None = None) -> None:
-    """Analyze UI recordings (ui_*.f32raw) with same analyzers as Internal."""
-    from .osc_analyzers import analyze_osc_recording
+    """Each recording's score through the window from the same analysis as its internal one."""
     from .osc_test_registry import RECORDINGS
 
-    ui_scored = 0
+    def recordings_of(rec_name: str) -> list[str]:
+        reference = _reference_of(rec_name, RECORDINGS[rec_name].group) if rec_name in RECORDINGS else None
+        return [rec_name] if reference is None else [rec_name, reference]
+
+    def sides(file_name: str):
+        both, _ = _load(file_name, stereo=True)
+        return (both[:, 0], both[:, 1]) if both.ndim == 2 and len(both) >= 100 else None
+
+    through = window_takes.judge(results, recordings_of, sides,
+                                 lambda only: _analyze_all([], calibration, test_filter=only or test_filter))
     for r in results:
-        rec_name = r.get("name", "")
-        ui_path = WAV_DIR / f"ui_{rec_name}.f32raw"
-        if not ui_path.exists():
-            r["ui_score"] = None
-            r["ui_detail"] = "no UI recording"
-            continue
-
-        raw = np.fromfile(ui_path, dtype=np.float32)
-        if len(raw) < 200:
-            r["ui_score"] = None
-            r["ui_detail"] = "UI recording too short"
-            continue
-
-        left = raw[0::2]
-        right = raw[1::2]
-        mono = ((left + right) * 0.5).astype(np.float32)
-
-        group = RECORDINGS[rec_name].group if rec_name in RECORDINGS else ""
-        ctx = _build_context(rec_name)
-        ui_reference = _reference_of(rec_name, group)
-        if ui_reference is not None:
-            # The take of this path or none: what _build_context put there is
-            # the internal path's.
-            ctx.pop("ref_signal", None)
-            ctx.pop("ref_sr", None)
-            ref_mono, ref_rate = _load(f"ui_{ui_reference}")
-            if len(ref_mono) > 100:
-                ctx["ref_signal"] = ref_mono
-                ctx["ref_sr"] = ref_rate
-        if "held_hz" in ctx:
-            ctx["held_sides"], _ = _load(f"ui_{rec_name}", stereo=True)
-        # At the rate it was recorded at: O27's takes run at 44.1 and 96 kHz
-        # too, and were taken for 48 kHz here before.
-        m = analyze_osc_recording(rec_name, mono, _read_capture_sr(f"ui_{rec_name}"), group, **ctx)
-
-        if group == "O9-WaveChar":
-            r["ui_wave"] = {k: m[k] for k in WAVE_FEATURES if k in m}
-        r["ui_score"] = m["score"]
-        r["ui_detail"] = m["detail"]
-        ui_scored += 1
-
-    print(f"  UI scoring: {ui_scored}/{len(results)} OSC tests with UI data")
+        # The waves are told apart later, and scored by it: not one that is no recording of the window.
+        if r.get("group") == "O9-WaveChar" and r["name"] in through:
+            r["ui_wave"] = {k: through[r["name"]][k] for k in WAVE_FEATURES if k in through[r["name"]]}
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1356,6 +1327,7 @@ def _judge_waves_by_distance(atomics: list[dict], path: str) -> None:
     engine's capture, by how far it lies from the nearest other wave of the same path; and it has to be the wave of
     its own capture: nearer to it than to any other's, and by less than what makes two waves. Far from the others
     is a hum too."""
+    from ..core.reading import TARGET
     taken = [(r, r[f"{path}_wave"]) for r in atomics if r.get(f"{path}_wave")]
     for r, features in taken:
         others = [(_wave_distance(features, other), q["name"]) for q, other in taken if q is not r]
@@ -1373,6 +1345,8 @@ def _judge_waves_by_distance(atomics: list[dict], path: str) -> None:
             if own >= 1.0 or near < own:
                 score, detail = min(score, 5), f"{detail}: another wave than the capture, nearest to {whose}"
         r[f"{path}_score"] = score
+        if path == "ui":
+            r["ui_passed"] = score >= TARGET
         r[f"{path}_detail"] = f"{r.get(f'{path}_detail', '')} | {detail}"
 
 
@@ -1489,9 +1463,15 @@ def _aggregate_to_groups(atomic_results: list[dict], aggregates: dict) -> list[d
             gr["ur22_score"] = None
             gr["ur22_detail"] = "no UR22 data"
 
-        # UI aggregated
-        if ui_scores:
+        # UI aggregated: a take that is not there leaves the group without a verdict, not to its other takes.
+        no_take = [r["name"] for r in scoring_atomics if r.get("ui_score") is None and r.get("ui_passed") is False]
+        if no_take:
+            gr["ui_score"] = None
+            gr["ui_passed"] = False
+            gr["ui_detail"] = f"no recording through the window for: {', '.join(no_take)}"
+        elif ui_scores:
             gr["ui_score"] = round(float(np.min(ui_scores)), 1)
+            gr["ui_passed"] = all(r.get("ui_passed", True) for r in scoring_atomics)
             ui_parts = [f"{r['name']}={r.get('ui_score', '?')}" for r in atomics if r.get("ui_score") is not None]
             gr["ui_detail"] = ", ".join(ui_parts)
         else:
@@ -1598,10 +1578,14 @@ def run_oscillator_suite(adapter: TransportAdapter, calibration: dict,
     # too (#538): the recordings at a rate or period of their own follow
     # after it, each with a UR22 take of its own.
     from ..core.ur22 import get_ur22_start_time
-    ur22_session_on = get_ur22_start_time() is not None
-    print(f"\n  ═══ PHASE 1a: OSC CAPTURE (Internal + UR22 parallel) ═══")
-    captures = _capture_all(adapter, use_ui=False, test_filter=test_filter,
-                            runtime_takes=False if ur22_session_on else None)
+    # The rerun through the window keeps the direct recordings of the first pass: its scores of them are not read.
+    window_only = use_ui and getattr(adapter, "window_only", False)
+    ur22_session_on = get_ur22_start_time() is not None and not window_only
+    captures = []
+    if not window_only:
+        print(f"\n  ═══ PHASE 1a: OSC CAPTURE (Internal + UR22 parallel) ═══")
+        captures = _capture_all(adapter, use_ui=False, test_filter=test_filter,
+                                runtime_takes=False if ur22_session_on else None)
 
     # UR22 stop + SCP
     try:
@@ -1658,7 +1642,7 @@ def run_oscillator_suite(adapter: TransportAdapter, calibration: dict,
     try:
         from ..core.path_scoring import fail_silent_copies
         from ..core.ur22 import get_ur22_start_time
-        if get_ur22_start_time() is not None:
+        if get_ur22_start_time() is not None and not window_only:
             _add_ur22_scores(results, calibration)
             fail_silent_copies(results, {}, calibration)  # every result here is one recording
     except Exception as e:

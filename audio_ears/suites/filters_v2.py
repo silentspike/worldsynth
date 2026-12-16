@@ -11,6 +11,7 @@ import json
 import numpy as np
 from pathlib import Path
 from datetime import datetime
+from ..core import window_takes
 from ..core.capture import record_and_load, load_capture, record_raw, SAMPLE_RATE, WAV_DIR
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
@@ -145,6 +146,12 @@ def get_result_recording_map() -> dict[str, list[str]]:
     }
 
 
+def get_judged_recordings() -> dict[str, list[str]]:
+    """Test -> every recording it is judged on: the load test's three too, which have no copy on the loopback scored."""
+    from .test_registry import AGGREGATES
+    return {name: list(spec.recordings) for name, spec in AGGREGATES.items()}
+
+
 # ══════════════════════════════════════════════════════════════════════
 # PHASE 1: CAPTURE — zero analysis, engine under RT load
 # ══════════════════════════════════════════════════════════════════════
@@ -273,108 +280,6 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             r["ur22_detail"] = "no UR22 segments"
 
     print(f"  UR22 scoring: {ur22_scored}/{len(results)} tests with analog data")
-
-
-def _add_ui_scores(results: list[dict], calibration: dict, test_filter: set | None = None) -> None:
-    """Analyze UI recordings (ui_*.f32raw) with same analyzers as Internal.
-    Adds ui_score and ui_detail to each result."""
-    from .analyzers import analyze_recording
-    from .test_registry import RECORDINGS as _ALL_RECS
-    from ..core.capture import load_capture
-
-    recording_map = get_result_recording_map()
-    all_recording_names = set()
-    for recs in recording_map.values():
-        all_recording_names.update(recs)
-
-    _SLOPE_CTX = {"SVF": {"expected_slope": 12, "tolerance": 4},
-                  "Ladder": {"expected_slope": 24, "tolerance": 6},
-                  "Diode": {"expected_slope": 24, "tolerance": 6},
-                  "SallenKey": {"expected_slope": 12, "tolerance": 4}}
-    _FORMANT_CTX = {"A": {"f1_target": 730, "f2_target": 1100},
-                    "U": {"f1_target": 300, "f2_target": 870}}
-    _VOWEL_F1 = {'A': 730, 'E': 530, 'I': 270, 'O': 570, 'U': 300}
-
-    ui_scored = 0
-    for r in results:
-        test_name = r.get("name", "")
-        recordings = recording_map.get(test_name, [])
-        if not recordings and test_name in all_recording_names:
-            recordings = [test_name]
-        if not recordings:
-            r["ui_score"] = None
-            r["ui_detail"] = "no recordings mapped"
-            continue
-
-        ui_scores = []
-        ui_details = []
-        for rec_name in recordings:
-            ui_path = WAV_DIR / f"ui_{rec_name}.f32raw"
-            if not ui_path.exists():
-                continue
-            left, right, sr = load_capture(ui_path)
-            mono = ((left + right) * 0.5).astype(np.float32)
-            if len(mono) < 100:
-                continue
-
-            group = _ALL_RECS[rec_name].group if rec_name in _ALL_RECS else ""
-            ctx = {}
-            if group == "2-Slope":
-                filter_name = rec_name.replace("slope_", "")
-                ctx = _SLOPE_CTX.get(filter_name, {})
-            elif group == "11-Formant":
-                vowel = rec_name.replace("formant_", "")
-                ctx = _FORMANT_CTX.get(vowel, {})
-            elif group == "13-VowelMorph":
-                step = int(rec_name.replace("vowelmorph_", ""))
-                vowels = ['A', 'E', 'I', 'O', 'U']
-                ctx = {"expected_f1": _VOWEL_F1.get(vowels[step], 500)}
-            elif group == "9-CutoffAcc":
-                if "ref" in rec_name:
-                    ctx = {"is_reference": True}
-                else:
-                    fc_str = rec_name.replace("cutoff_", "")
-                    fc = int(fc_str) if fc_str.isdigit() else 0
-                    ctx = {"expected_hz": svf_lowpass_minus3db_hz(fc, 0.0, SAMPLE_RATE)}
-            elif group == "12-Stability":
-                rec_setup = _ALL_RECS[rec_name].setup if rec_name in _ALL_RECS else {}
-                ctx = {"silence_expected": rec_setup.get("cutoff", 9999) < 30 and rec_setup.get("reso", 1.0) < 0.1}
-            elif group == "P4-ChordStab":
-                # The open chord is the reference of the others, not judged.
-                open_path = WAV_DIR / "ui_chord_open.f32raw"
-                if rec_name == "chord_open" or not open_path.exists():
-                    continue
-                open_l, open_r, _ = load_capture(open_path)
-                ctx = {"filter_name": rec_name.replace("chord_", ""),
-                       "open": ((open_l + open_r) * 0.5).astype(np.float32)}
-            elif group == "16-Transient":
-                filter_name = rec_name.replace("transient_", "")
-                ctx = {"filter_name": filter_name}
-            elif group == "19-Stereo":
-                ctx = {"left": left, "right": right}
-            elif group == "5-BassComp":
-                ctx = {"recording_name": rec_name}
-            elif group == "P2-BassRetain":
-                ctx = {"is_reference": "base" in rec_name}
-
-            m = analyze_recording(rec_name, mono, SAMPLE_RATE, group, **ctx)
-            ui_scores.append(m["score"])
-            ui_details.append(m["detail"])
-
-        if ui_scores:
-            if len(ui_scores) == 1:
-                r["ui_score"] = ui_scores[0]
-                r["ui_detail"] = ui_details[0]
-            else:
-                avg = float(np.mean(ui_scores))
-                r["ui_score"] = round(avg)
-                r["ui_detail"] = f"avg={avg:.1f} ({len(ui_scores)} seg)"
-            ui_scored += 1
-        else:
-            r["ui_score"] = None
-            r["ui_detail"] = "no UI recordings"
-
-    print(f"  UI scoring: {ui_scored}/{len(results)} tests with UI data")
 
 
 def _load_engine_defaults() -> dict:
@@ -613,7 +518,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                 time.sleep(0.8)
                 zp = [None]
                 def _zrec():
-                    zp[0] = record_raw(adapter.ws_send, "zipper", 3.0)
+                    zp[0] = record_raw(adapter.ws_send, f"{name_prefix}zipper", 3.0)
                 zt = threading.Thread(target=_zrec)
                 zt.start()
                 time.sleep(0.3)
@@ -672,7 +577,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                 adapter.note_on(60, 100)
                 time.sleep(0.8)
                 sp_path = [None]
-                def _srec(n=f"sweep_{sweep_name}"):
+                def _srec(n=f"{name_prefix}sweep_{sweep_name}"):
                     sp_path[0] = record_raw(adapter.ws_send, n, 3.0)
                 st = threading.Thread(target=_srec)
                 st.start()
@@ -719,7 +624,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                 for n in range(48, 64):
                     adapter.note_on(n, 80); time.sleep(0.01)
                 time.sleep(0.5)
-                record_and_load(adapter.ws_send, "perf_16v", 1.5)
+                record_and_load(adapter.ws_send, f"{name_prefix}perf_16v", 1.5)
                 captures.append({"name": "perf_16v", "sr": sr})
                 if len(group_recs) > 1:
                     _cap(group_recs[1])
@@ -728,13 +633,13 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                 for n in range(64, 80):
                     adapter.note_on(n, 80); time.sleep(0.01)
                 time.sleep(0.5)
-                record_and_load(adapter.ws_send, "perf_32v", 1.5)
+                record_and_load(adapter.ws_send, f"{name_prefix}perf_32v", 1.5)
                 captures.append({"name": "perf_32v", "sr": sr})
                 if len(group_recs) > 2:
                     _cap(group_recs[2])
                 # The cutoff moves WHILE it is recorded: set before, as it
                 # was, this is the second recording once more, only darker.
-                running = threading.Thread(target=record_raw, args=(adapter.ws_send, "perf_32v_auto", 1.5))
+                running = threading.Thread(target=record_raw, args=(adapter.ws_send, f"{name_prefix}perf_32v_auto", 1.5))
                 running.start()
                 time.sleep(0.2)
                 for cutoff in np.concatenate([np.geomspace(2000.0, 500.0, 30), np.geomspace(500.0, 2000.0, 30)]):
@@ -792,20 +697,33 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
 _UR22_SOURCE: dict = {"calibration": None}
 
 
+def _capture_path(name: str) -> Path:
+    """Where the recording lies on the path being judged: the engine's, or the window's (core/window_takes.py)."""
+    return WAV_DIR / f"{window_takes.file_name(name)}.f32raw"
+
+
+def _is_there(name: str) -> bool:
+    path = _capture_path(name)
+    return path.exists() and path.stat().st_size > 0
+
+
 def _load(name: str) -> tuple[np.ndarray, int]:
     """Load a recording by name, return (mono_signal, sr).
     Fail-fast: raises if recording contains all-NaN (A.3g)."""
     calibration = _UR22_SOURCE["calibration"]
     if calibration is not None:
         return _load_ur22_copy(name, calibration)
-    path = WAV_DIR / f"{name}.f32raw"
-    if not path.exists() or path.stat().st_size == 0:
+    path = _capture_path(name)
+    if not _is_there(name):
+        if window_takes.active():
+            # The analysis goes on, as for a missing UR22 copy; its test gets no score.
+            return np.zeros(100, dtype=np.float32), SAMPLE_RATE
         # No recording is no silence: 100 zeros have no clicks and no
         # instability, and a test that counts those gave them a 10
         # (audit 2026-11-25, H1).
         raise RuntimeError(f"FAIL-FAST: recording '{name}' is missing or empty ({path})")
     left, right, sr = load_capture(path)
-    mono = ((left + right) * 0.5).astype(np.float32)
+    mono = window_takes.mono(left, right)
     if np.all(np.isnan(mono)):
         raise RuntimeError(
             f"FAIL-FAST: Recording '{name}' is all-NaN. "
@@ -834,10 +752,9 @@ def _load_stereo(name: str) -> tuple[np.ndarray, np.ndarray, int] | None:
         if gains is not None:
             left, right = left / gains[0], right / gains[1]
         return np.asarray(left, dtype=np.float32), np.asarray(right, dtype=np.float32), sr
-    path = WAV_DIR / f"{name}.f32raw"
-    if not path.exists() or path.stat().st_size == 0:
+    if not _is_there(name):
         return None
-    left, right, sr = load_capture(path)
+    left, right, sr = load_capture(_capture_path(name))
     return left, right, sr
 
 
@@ -930,6 +847,24 @@ def _add_ur22_same_analysis(results: list[dict], captures: list[dict], calibrati
         r["ur22_passed"] = bool(a.get("passed"))
         scored += 1
     return scored
+
+
+def _add_ui_same_analysis(results: list[dict], calibration: dict, test_filter: set | None = None) -> None:
+    """Each test's score through the window from the same analysis as its internal one."""
+    from .test_registry import AGGREGATES
+
+    def sides(file_name: str):
+        path = WAV_DIR / f"{file_name}.f32raw"
+        return load_capture(path)[:2] if path.exists() and path.stat().st_size else None
+
+    saved_idx = _progress_state["ana_idx"]
+    _progress_state["ana_idx"] = 0
+    try:
+        # No captures named: the analysis only counts their UR22 copies, and the window's recordings have none.
+        window_takes.judge(results, lambda test: AGGREGATES[test].recordings if test in AGGREGATES else [test], sides,
+                           lambda only: _analyze_all([], calibration, test_filter=only or test_filter))
+    finally:
+        _progress_state["ana_idx"] = saved_idx
 
 
 UR22_SAME_ANALYSIS_PREFIX = "same analysis on the UR22 copies: "
@@ -1035,7 +970,8 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
             from ..core.capture import load_ur22_segment
             ur22_mono = None
             # Raw, as the converter gave it: it is checked for analog clipping.
-            ur22_seg = load_ur22_segment(name, sr)
+            # The copy is one of the direct recording, not of the window's.
+            ur22_seg = None if window_takes.active() else load_ur22_segment(name, sr)
             if ur22_seg is not None:
                 left, right, _ = ur22_seg
                 ur22_mono = ((left + right) * 0.5).astype(np.float32)
@@ -1303,8 +1239,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     for rec_name in (needed if needed else set(_ALL_RECS.keys())):
         if rec_name not in _ALL_RECS:
             continue
-        path = WAV_DIR / f"{rec_name}.f32raw"
-        if not path.exists() or path.stat().st_size == 0:
+        if not _is_there(rec_name):
             continue
         sig, s = _load(rec_name)
         has_nan = bool(np.any(np.isnan(sig)))
@@ -1679,8 +1614,8 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         # Parallel and split (#529): the same pair (LP 3 kHz, HP 500 Hz).
         # Beside each other the bass of the LP and the highs of the HP stay,
         # which the chain takes both; split puts the LP left, the HP right.
-        par_path = WAV_DIR / "dual_parallel.f32raw"
-        split_path = WAV_DIR / "dual_split.f32raw"
+        par_path = _capture_path("dual_parallel")
+        split_path = _capture_path("dual_split")
         split = _load_stereo("dual_split") if par_path.exists() and split_path.exists() else None
         if split is not None:
             recordings += ["dual_parallel", "dual_split"]
@@ -2701,13 +2636,17 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict, use_ui: bool 
         pass  # SSH issue — continue, will fail at first recording if disk full
 
     # ── Phase 1a: INT Capture + UR22 parallel ──
-    print(f"\n  ═══ PHASE 1a: CAPTURE (Internal + UR22 parallel) ═══")
-    captures = _capture_all(adapter, use_ui=False, test_filter=test_filter)
+    # The rerun through the window keeps the direct recordings of the first pass: its scores of them are not read.
+    window_only = use_ui and getattr(adapter, "window_only", False)
+    captures = []
+    if not window_only:
+        print(f"\n  ═══ PHASE 1a: CAPTURE (Internal + UR22 parallel) ═══")
+        captures = _capture_all(adapter, use_ui=False, test_filter=test_filter)
 
     # UR22 stop + SCP after INT captures (before UI captures)
     try:
         from ..core.ur22 import ur22_capture_stop, get_ur22_start_time
-        if get_ur22_start_time() is not None:
+        if get_ur22_start_time() is not None and not window_only:
             ur22_capture_stop()
             from ..core.calibrate import recalibrate_ur22
             recalibrate_ur22(calibration)
@@ -2764,7 +2703,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict, use_ui: bool 
     try:
         from ..core.path_scoring import fail_silent_copies
         from ..core.ur22 import get_ur22_start_time
-        if get_ur22_start_time() is not None:
+        if get_ur22_start_time() is not None and not window_only:
             # The atomic analyzers first (a test the second pass does not
             # give stays with them), then the same analysis as internal.
             _add_ur22_scores(results, calibration)
@@ -2778,7 +2717,7 @@ def run_filter_suite(adapter: TransportAdapter, calibration: dict, use_ui: bool 
 
     # ── Phase 2c: UI analysis (same analyzers on UI recordings) ──
     if ui_captures:
-        _add_ui_scores(results, calibration, test_filter=test_filter)
+        _add_ui_same_analysis(results, calibration, test_filter=test_filter)
 
     # ── Gate Summary ──
     _gate_config = {

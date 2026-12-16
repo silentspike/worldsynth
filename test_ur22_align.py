@@ -375,7 +375,8 @@ class ScoreTests(unittest.TestCase):
             np.zeros(2 * SR * 2, dtype=np.float32).tofile(str(wav / "s.f32raw"))
             (wav / "s.run_id").write_text("run_s_0001")
             (wav / "s.ur22").write_text(f"{2 * SR * 6},{4 * SR * 6}")
-            calibration = {"ur22_ref_db": -16.0, "gain_offset_db": -4.6, "ur22_noise_floor_db": -86.0}
+            calibration = {"ur22_ref_db": -16.0, "gain_offset_db": -4.6, "ur22_noise_floor_db": -89.0,
+                           "ur22_noise_floor_l_db": -86.0, "ur22_noise_floor_r_db": -86.0}
             with mock.patch.object(capture_module, "WAV_DIR", wav), \
                     mock.patch.object(scoring, "WAV_DIR", wav), \
                     mock.patch.object(capture_module, "_is_local_appliance", return_value=False), \
