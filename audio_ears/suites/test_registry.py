@@ -399,7 +399,7 @@ for fn, ft in [("SVF",0),("Ladder",1),("Diode",5),("K35",6)]:
     _reg(f"dr_{fn}", "24-DynRange",
          dict(osc=0, ftype=ft, cutoff=5000, reso=0.0), note=69,
          desc=f"{fn} Dynamic Range: Sine@A4 bei Vollpegel durch {fn}. Misst nutzbaren Pegelbereich (Peak minus Noise Floor).",
-         scoring="Rauschen neben dem Ton unter -127 dBFS = 9, unter -137 = 10; Abstand ueber 90 dB.")
+         scoring="Rauschen neben dem Ton unter -127 dBFS und Abstand ueber 110 dB = 9, unter -137 und ueber 120 = 10.")
 _agg("24-DynRange", "quality", [f"dr_{n}" for n in ["SVF","Ladder","Diode","K35"]],
      desc="Dynamikumfang: Wie gross ist der nutzbare Pegelbereich?",
      method="Sinus bei Vollpegel durch den Filter, Rauschpegel im ganzen Band. Der schlechteste der vier Filter entscheidet.")

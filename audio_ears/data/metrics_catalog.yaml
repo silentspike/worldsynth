@@ -494,7 +494,7 @@ metrics:
       allow_null: false
       only_finite: true
 
-  stereo_own_side_db:
+  stereo_pan_off_db:
     analyzer: stereo_v1
     function: np.corrcoef
     preprocessing:

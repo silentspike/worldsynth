@@ -967,7 +967,7 @@ tests:
     description: "Two oscillators panned apart are wide, each on its side; one in the middle is the same on both"
     health_profile: normal
     weight: 1.0
-    metrics: [stereo_correlation, stereo_width, stereo_side_db, stereo_decorrelation, stereo_centre_correlation, stereo_centre_apart_db, stereo_own_side_db]
+    metrics: [stereo_correlation, stereo_width, stereo_side_db, stereo_decorrelation, stereo_centre_correlation, stereo_centre_apart_db, stereo_pan_off_db]
     pass_if:
       all:
         - {metric: stereo_width, op: gte, value: 0.01}
@@ -976,13 +976,13 @@ tests:
         - {metric: stereo_correlation, op: lt, value: 0.9995}
         - {metric: stereo_centre_correlation, op: gt, value: 0.99}
         - {metric: stereo_centre_apart_db, op: lt, value: 0.1}
-        - {metric: stereo_own_side_db, op: gt, value: 0}
+        - {metric: stereo_pan_off_db, op: lte, value: 1.0}
     score_if:
       perfect_pass:
         all:
           - {metric: stereo_centre_correlation, op: gt, value: 0.99}
           - {metric: stereo_centre_apart_db, op: lt, value: 0.1}
-          - {metric: stereo_own_side_db, op: gt, value: 0}
+          - {metric: stereo_pan_off_db, op: lte, value: 1.0}
           - {metric: stereo_width, op: gte, value: 0.05}
           - {metric: stereo_correlation, op: lt, value: 0.99}
           - {metric: stereo_side_db, op: gte, value: -30}
@@ -991,7 +991,7 @@ tests:
         all:
           - {metric: stereo_centre_correlation, op: gt, value: 0.99}
           - {metric: stereo_centre_apart_db, op: lt, value: 0.1}
-          - {metric: stereo_own_side_db, op: gt, value: 0}
+          - {metric: stereo_pan_off_db, op: lte, value: 1.0}
           - {metric: stereo_width, op: gte, value: 0.03}
           - {metric: stereo_side_db, op: gte, value: -30}
           - {metric: stereo_decorrelation, op: gte, value: 0.01}
@@ -1000,7 +1000,7 @@ tests:
         all:
           - {metric: stereo_centre_correlation, op: gt, value: 0.99}
           - {metric: stereo_centre_apart_db, op: lt, value: 0.1}
-          - {metric: stereo_own_side_db, op: gt, value: 0}
+          - {metric: stereo_pan_off_db, op: lte, value: 1.0}
           - {metric: stereo_width, op: gte, value: 0.01}
           - {metric: stereo_side_db, op: gte, value: -40}
           - {metric: stereo_decorrelation, op: gte, value: 0.0005}
@@ -1010,7 +1010,7 @@ tests:
           - {metric: stereo_width, op: gte, value: 0.003}
           - {metric: stereo_centre_correlation, op: gt, value: 0.99}
           - {metric: stereo_centre_apart_db, op: lt, value: 0.1}
-          - {metric: stereo_own_side_db, op: gt, value: 0}
+          - {metric: stereo_pan_off_db, op: lte, value: 1.0}
 
   - id: "20-CutMod"
     suite: filters
@@ -1145,6 +1145,7 @@ tests:
     # Listeners hear a 1 kHz tone move from a deviation of 2.3 Hz on (Moore,
     # Mariathasan and Sek 2019, table 1, 2 Hz rate). A sine of that deviation
     # has a standard deviation of 1.63 Hz, which is 1.6 us of the period.
+    # jitter_us is that standard deviation, not the peak (2.3 us).
     description: "The period of the self-oscillation at 1 kHz wanders by less than is heard: 1.6 us"
     health_profile: normal
     weight: 1.0
@@ -1163,22 +1164,22 @@ tests:
     gate: C
     class: quality
     title: "Dynamic Range"
-    description: "The noise beside a tone stays 10 dB below that of a very good converter (as 22-NoiseFloor), the tone 90 dB above it"
+    description: "The noise beside a tone stays 10 dB below that of a very good converter (as 22-NoiseFloor), the tone 110 dB above it"
     health_profile: normal
     weight: 1.0
     metrics: [noise_beside_tone_db, dynamic_range_db]
     pass_if:
       all:
-        - {metric: dynamic_range_db, op: gt, value: 90}
+        - {metric: dynamic_range_db, op: gt, value: 110}
         - {metric: noise_beside_tone_db, op: lt, value: -127}
     score_if:
       perfect_pass:
         all:
-          - {metric: dynamic_range_db, op: gt, value: 90}
+          - {metric: dynamic_range_db, op: gt, value: 120}
           - {metric: noise_beside_tone_db, op: lt, value: -137}
       strong_pass:
         all:
-          - {metric: dynamic_range_db, op: gt, value: 90}
+          - {metric: dynamic_range_db, op: gt, value: 110}
           - {metric: noise_beside_tone_db, op: lt, value: -127}
 
   # ========= GATE E — PREMIUM TESTS (8) =========

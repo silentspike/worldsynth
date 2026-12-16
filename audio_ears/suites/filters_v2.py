@@ -543,10 +543,10 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                     time.sleep(0.2)
                     rec(rn, note=60)
                     continue
-                adapter.set_param(14, -0.8)   # osc1_pan
+                adapter.set_param(14, -filter_limits.PAN)   # osc1_pan
                 adapter.set_param(18, 1.0)    # osc2_level
                 adapter.set_param(15, 1)      # osc2_engine = saw
-                adapter.set_param(19, 0.8)    # osc2_pan
+                adapter.set_param(19, filter_limits.PAN)    # osc2_pan
                 adapter.set_param(16, 7.0)    # osc2_detune
                 time.sleep(0.2)
                 adapter.note_on(60, 100)
@@ -784,6 +784,32 @@ def _load_stereo(name: str) -> tuple[np.ndarray, np.ndarray, int] | None:
         return None
     left, right, sr = load_capture(_capture_path(name))
     return left, right, sr
+
+
+def _each_channel(prefix: str, filters: list[str], measure) -> dict[str, dict]:
+    """What is measured in each channel of a recording for each filter.
+
+    Their mean stood here: a hum in one channel counts half in it, one with
+    the signs swapped not at all, and a channel that is dead does not show.
+    """
+    found = {}
+    for name in filters:
+        both = _load_stereo(prefix + name)
+        if both is None:
+            found[name] = measure(*_load(prefix + name))
+        else:
+            left, right, sr = both
+            found.update({f"{name} left": measure(left, sr), f"{name} right": measure(right, sr)})
+    return found
+
+
+def _by_recording(prefix: str, found: dict[str, dict], metric: str) -> dict[str, dict]:
+    """Of each recording the channel with more of it."""
+    of = {}
+    for channel, its in found.items():
+        name = prefix + channel.split()[0]
+        of[name] = filter_limits.louder(of[name], its, metric) if name in of else its
+    return of
 
 
 def _load_ur22_copy(name: str, calibration: dict) -> tuple[np.ndarray, int]:
@@ -2037,7 +2063,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         # and passed: a pan that does nothing is what the test is there for.
         found = {"stereo_width": width, "stereo_correlation": corr, "stereo_side_db": side_db,
                  "stereo_decorrelation": decorrelation,
-                 **filter_limits.worst(apart, "stereo_own_side_db", min),
+                 **filter_limits.worst(apart, "stereo_pan_off_db", max),
                  **filter_limits.worst(middle, "stereo_centre_correlation", min),
                  **filter_limits.worst(middle, "stereo_centre_apart_db", max)}
         score, ok = filter_limits.verdict("19-Stereo", found)
@@ -2070,15 +2096,15 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     # NoiseFloor: the worst filter decides.
     if _need("22-NoiseFloor"):
         print("  [22] NoiseFloor...")
-        found = {name: filter_limits.noise_floor(*_load(f"nf_{name}")) for name in ["SVF", "Ladder", "Diode", "K35"]}
-        _atomic_metrics.update({f"nf_{name}": f for name, f in found.items()})
+        found = _each_channel("nf_", ["SVF", "Ladder", "Diode", "K35"], filter_limits.noise_floor)
+        _atomic_metrics.update(_by_recording("nf_", found, "silence_level_db"))
         metrics = {**filter_limits.worst(found, "silence_level_db", max), **filter_limits.worst(found, "sounding_level_db", min)}
         _judged("22-NoiseFloor", found, metrics)
     # DynRange: every filter that is recorded (Diode and K35 were, and never looked at)
     if _need("24-DynRange"):
         print("  [24] DynRange...")
-        found = {name: filter_limits.dynamic_range(*_load(f"dr_{name}")) for name in ["SVF", "Ladder", "Diode", "K35"]}
-        _atomic_metrics.update({f"dr_{name}": f for name, f in found.items()})
+        found = _each_channel("dr_", ["SVF", "Ladder", "Diode", "K35"], filter_limits.dynamic_range)
+        _atomic_metrics.update(_by_recording("dr_", found, "noise_beside_tone_db"))
         _judged("24-DynRange", found, {**filter_limits.worst(found, "noise_beside_tone_db", max),
                                        **filter_limits.worst(found, "dynamic_range_db", min)})
     # Aliasing

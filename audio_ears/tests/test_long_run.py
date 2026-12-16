@@ -29,7 +29,8 @@ def test_four_segments_modulated_while_they_are_recorded_pass():
 
 def test_a_note_held_still_is_no_modulated_one():
     r = judged(*[swept(depth_db=0.0)] * 4)
-    assert not r["passed"] and r["objective_score"] < 9 and r["segment_moved_db"] == [0.0] * 4, r
+    # A window of 50 ms holds 13.08 periods of this note: its level swings by up to 0.11 dB without any sweep.
+    assert not r["passed"] and r["objective_score"] < 9 and max(r["segment_moved_db"]) < 0.2, r
 
 
 def jump(take):
@@ -38,11 +39,24 @@ def jump(take):
     return take
 
 
-@pytest.mark.parametrize("last", [swept(depth_db=0.0), swept(level_db=-20.0), jump(swept()), np.zeros(int(SR * SECONDS), np.float32)],
-                         ids=["still", "quieter", "a jump", "silent"])
+def still_after(seconds):
+    take = swept()
+    at = int(SR * seconds)
+    take[at:] = swept(depth_db=0.0)[at:]
+    return take
+
+
+@pytest.mark.parametrize("last", [swept(depth_db=0.0), still_after(3.0), still_after(12.0), swept(level_db=-20.0), jump(swept()), np.zeros(int(SR * SECONDS), np.float32)],
+                         ids=["still", "still after one cycle", "still in the last cycle", "quieter", "a jump", "silent"])
 def test_one_segment_of_the_four_is_enough_to_fail(last):
     r = judged(swept(), swept(), swept(), last)
     assert not r["passed"] and r["objective_score"] < 9, r
+
+
+def test_less_than_the_minute_is_not_the_minute():
+    for takes in ([swept()[:3 * SR]] * 4, [swept()] * 3):
+        r = judged(*takes)
+        assert not r["passed"] and r["objective_score"] < 9 and "were asked for" in r["detail"], r
 
 
 class Engine:
@@ -64,7 +78,8 @@ class Engine:
         begin, until = len(self.cutoffs), time.monotonic() + 2.0
         while len(self.cutoffs) < begin + 60 and time.monotonic() < until:  # one turn of the sweep is 60 steps
             time.sleep(0.005)
-        heard = np.log2(self.cutoffs[begin - 1:])
+        # What is heard is that turn, as often as it fits into the recording.
+        heard = np.tile(np.log2(self.cutoffs[begin - 1:]), int(SECONDS / stress.LONG_RUN_CYCLE_S))
         t = np.arange(int(SR * SECONDS)) / SR
         cutoff = 2 ** np.interp(t / SECONDS, np.linspace(0, 1, len(heard)), heard)
         return (0.12 * (1 + (261.6256 / cutoff) ** 2) ** -2 * np.sin(2 * np.pi * 261.6256 * t)).astype(np.float32), SR

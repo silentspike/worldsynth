@@ -99,14 +99,36 @@ def test_a_clean_tone_has_the_range(monkeypatch):
     assert r["passed"] and r["objective_score"] == 10, r
 
 
+@pytest.mark.parametrize("right", [0.0, -1.0], ids=["in the left alone", "with the signs swapped"])
+@pytest.mark.parametrize("test_id, names, take, level", [("22-NoiseFloor", FLOORS, note_then(np.zeros(SR)), -126), ("24-DynRange", RANGES, tone(440, 3.0), -126)])
+def test_noise_counts_in_the_channel_that_has_more_of_it(monkeypatch, test_id, names, take, level, right):
+    """The mean of both channels has half of the first and nothing of the second."""
+    fault = noise(3.0, level)
+    both = {n: (take + fault, take + right * fault) for n in names}
+    r = judged(monkeypatch, test_id, {n: (left + r) / 2 for n, (left, r) in both.items()}, both)
+    assert not r["passed"] and r["objective_score"] < 9, r
+
+
+@pytest.mark.parametrize("test_id, names, take", [("22-NoiseFloor", FLOORS, note_then(np.zeros(SR))), ("24-DynRange", RANGES, tone(440, 3.0))])
+def test_both_channels_sound_or_the_test_fails(monkeypatch, test_id, names, take):
+    both = {n: (take, take) for n in names}
+    assert judged(monkeypatch, test_id, {n: take for n in names}, both)["objective_score"] == 10
+    both[names[1]] = (take, np.zeros(len(take)))
+    r = judged(monkeypatch, test_id, {n: (left + r) / 2 for n, (left, r) in both.items()}, both)
+    assert not r["passed"] and r["objective_score"] < 9, r
+
+
 def behind_a_lowpass(x, hz=5000, order=4):
     from scipy.signal import butter, sosfilt
     return sosfilt(butter(order, hz, fs=SR, output="sos"), x)
 
 
 @pytest.mark.parametrize("take", [tone(440, 1.5) + noise(1.5, -115), tone(440, 1.5) + behind_a_lowpass(noise(1.5, -110)),
-                                  tone(440, 1.5) + tone(60, 1.5, -97), np.zeros(int(1.5 * SR)), noise(1.5, -20)],
-                         ids=["noise beside it", "noise behind a lowpass", "a hum under the note", "silent", "only noise"])
+                                  tone(440, 1.5) + tone(60, 1.5, -97), np.zeros(int(1.5 * SR)), noise(1.5, -20),
+                                  tone(440, 1.5, -20) + tone(20, 1.5, -10), tone(466, 1.5, -14) * np.r_[np.ones(int(1.5 * SR) - 1), np.nan],
+                                  tone(440, 1.5, -30) + noise(1.5, -130)],
+                         ids=["noise beside it", "noise behind a lowpass", "a hum under the note", "silent", "only noise",
+                              "a rumble louder than the note", "no number", "a note 100 dB above its noise"])
 def test_the_range_fails_on(monkeypatch, take):
     takes = {n: tone(440, 1.5) for n in RANGES}
     takes["dr_Diode"] = take
@@ -142,8 +164,14 @@ ONE = saw(261.6256, 1.5, -24) + saw(523.2511, 1.5, -24)
 TWO = saw(261.6256 * 2 ** (7 / 1200), 1.5, -24) + saw(523.2511 * 2 ** (7 / 1200), 1.5, -24)
 
 
+def at_pan(pan):
+    """The two at this pan to each side, at equal power."""
+    near, far = np.sin((1 + pan) * np.pi / 4), np.cos((1 + pan) * np.pi / 4)
+    return ONE * near + TWO * far, ONE * far + TWO * near
+
+
 def panned(middle=None, apart=None):
-    apart = apart or (ONE * 0.9 + TWO * 0.1, ONE * 0.1 + TWO * 0.9)
+    apart = apart or at_pan(0.8)
     middle = middle or (ONE, ONE)
     return {**{f"stereo_{n}": apart for n in ("SVF", "Ladder")}, **{f"stereo_centre_{n}": middle for n in ("SVF", "Ladder")}}
 
@@ -157,8 +185,8 @@ def test_panned_apart_is_wide_and_the_middle_is_the_same_on_both_sides(monkeypat
     assert r["passed"] and r["objective_score"] >= 9, r
 
 
-@pytest.mark.parametrize("apart", [(ONE + TWO, ONE + TWO), (ONE * 0.1 + TWO * 0.9, ONE * 0.9 + TWO * 0.1)],
-                         ids=["a pan that does nothing", "the sides swapped"])
+@pytest.mark.parametrize("apart", [at_pan(0), at_pan(-0.8), at_pan(0.08), at_pan(0.7), at_pan(1.0)],
+                         ids=["a pan that does nothing", "the sides swapped", "a tenth of the way", "a little less", "all the way"])
 def test_the_stereo_fails_on(monkeypatch, apart):
     r = stereo_result(monkeypatch, panned(apart=apart))
     assert not r["passed"] and r["objective_score"] < 9, r

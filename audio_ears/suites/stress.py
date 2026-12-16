@@ -43,13 +43,21 @@ def moved_db(signal: np.ndarray, sr: int, window_s: float = 0.05) -> float:
     return float(np.percentile(levels, 95) - np.percentile(levels, 5))
 
 
+def moved_throughout_db(signal: np.ndarray, sr: int) -> float:
+    """How far the level moves in the cycle of the sweep in which it moves least; what is left at the end counts with the last."""
+    cycle = int(LONG_RUN_CYCLE_S * sr)
+    starts = [*range(0, len(signal) - cycle + 1, cycle), len(signal) - cycle] if len(signal) >= cycle else [0]
+    return min(moved_db(signal[start:start + cycle], sr) for start in starts)
+
+
 def judge_long_run(takes: list[tuple[np.ndarray, int]]) -> dict:
     """S4 from its recordings: healthy, as loud as each other, without a step, and modulated while each was recorded."""
     rms_values, seg_issues, seg_bends, seg_moved = [], [], [], []
+    seconds = [len(sig) / sr for sig, sr in takes]
     for seg, (sig, sr) in enumerate(takes):
         steady = sig[int(sr * 0.3):]
         rms_values.append(rms_db(steady))
-        seg_moved.append(moved_db(steady, sr))
+        seg_moved.append(moved_throughout_db(steady, sr))
         hs = audio_health_check(steady, sr, f"S4-LongRun-{seg}")
         if not hs["healthy"]:
             seg_issues.append(f"segment {seg}: {', '.join(hs['issues'])}")
@@ -57,14 +65,16 @@ def judge_long_run(takes: list[tuple[np.ndarray, int]]) -> dict:
 
     rms_spread = max(rms_values) - min(rms_values)
     healthy = not seg_issues
+    whole = len(takes) == LONG_RUN_SEGMENTS and min(seconds) >= 0.9 * LONG_RUN_SEGMENT_S
     modulated = all(m >= LONG_RUN_MOVED_DB for m in seg_moved)
     long_ok = (rms_spread < LONG_RUN_SPREAD_DB and all(r > -40 for r in rms_values) and healthy
-               and modulated)
+               and modulated and whole)
     score = 3 if not healthy else step_score(max(seg_bends)) if long_ok else 5
     long_ok = long_ok and score >= TARGET
-    detail = (f"{LONG_RUN_SEGMENTS * LONG_RUN_SEGMENT_S:.0f}s, spread={rms_spread:.2f}dB over "
+    detail = (f"{sum(seconds):.0f}s, spread={rms_spread:.2f}dB over "
               f"{len(rms_values)} segments, bend at most {', '.join(f'{b:.2f}' for b in seg_bends)} times what the sine itself does, "
-              f"level moved {', '.join(f'{m:.1f}' for m in seg_moved)} dB")
+              f"level moved at least {', '.join(f'{m:.1f}' for m in seg_moved)} dB in each cycle")
+    if not whole: detail += f" | {len(takes)} recordings, the shortest of {min(seconds):.1f}s: {LONG_RUN_SEGMENTS} of {LONG_RUN_SEGMENT_S:.0f}s were asked for"
     if seg_issues: detail += f" | HEALTH: {'; '.join(seg_issues)}"
     return {"name": "S4-LongRun", "objective_score": score, "passed": long_ok,
             "gate": "rt_safety", "detail": detail,
