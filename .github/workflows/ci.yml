@@ -229,7 +229,7 @@ jobs:
           # Filtered when run: the summary then counts that one test
           # ("1 passed; 0 skipped; 0 failed; N filtered out"); unfiltered the
           # runner says only "All N tests passed."
-          ./zig-out/bin/test --test-filter="eight runs through the engine" 2>&1 | tee reference.log
+          ./zig-out/bin/test --test-filter="nine runs through the engine" 2>&1 | tee reference.log
           grep -q "1 passed; 0 skipped; 0 failed" reference.log
 
       # No way from the audio thread to a lock, a system call, a spin loop or
