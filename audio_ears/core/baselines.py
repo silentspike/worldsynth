@@ -26,7 +26,8 @@ import yaml
 SUITES_WITH_BASELINES = ("taste", "golden", "regression")
 
 NO_BASELINE = "no baseline"
-REGISTRY = Path(__file__).parent.parent / "data" / "baseline_registry.yaml"
+DATA = Path(__file__).parent.parent / "data"
+REGISTRY = DATA / "baseline_registry.yaml"
 FOLDER = Path("quality_results/baselines")
 
 _engine: dict | None = None  # the engine whose recordings become baselines, None in a normal run
@@ -73,7 +74,7 @@ def checksum(path: Path) -> str:
 
 def _name(path: Path) -> str:
     """How the registry names a file: from its folder `baselines` on."""
-    parts = path.parts
+    parts = path.absolute().parts
     return "/".join(parts[len(parts) - 1 - parts[::-1].index("baselines"):]) if "baselines" in parts else path.name
 
 
@@ -90,11 +91,34 @@ def unapproved(path: Path) -> str | None:
     return None
 
 
+def _version(catalog: str) -> str:
+    return str(yaml.safe_load((DATA / f"{catalog}.yaml").read_text())["version"])
+
+
+def _without(text: str, names) -> str:
+    """The registry without the entries of these files; every other line of it stays, the comments too."""
+    lines, kept, at = text.splitlines(keepends=True), [], 0
+    while at < len(lines):
+        end = at + 1
+        if lines[at].startswith("  - "):
+            while end < len(lines) and lines[end].startswith("    "):
+                end += 1
+            if yaml.safe_load("".join(lines[at:end]))[0].get("baseline_file") in names:
+                at = end
+                continue
+        kept += lines[at:end]
+        at = end
+    return "".join(kept)
+
+
 def approve(files: list[Path], by: str) -> list[str]:
     """Enter `files` into the registry, each in the place of what stood there under its name; returns their names.
-    Only what `--new-baselines` recorded: a file that names no engine is refused, and then nothing is entered."""
+    Only what `--new-baselines` recorded: a file that names no engine is refused, and then nothing is entered.
+    One that is approved already keeps its entry, with what it was approved by."""
     new = {}
     for path in files:
+        if unapproved(path) is None:
+            continue
         kept = json.loads(path.read_text())
         if not kept.get("engine_commit") or not kept.get("recorded"):
             raise ValueError(f"{path} names no engine and no day: record it with --new-baselines")
@@ -102,12 +126,24 @@ def approve(files: list[Path], by: str) -> list[str]:
         new[name] = {"patch_id": path.stem, "baseline_file": name,
                      "suite": "regression" if path.parent.name == "regression" else "golden" if path.stem.startswith("gp_") else "taste",
                      "file_hash": checksum(path), "engine_commit": kept["engine_commit"], "recorded": kept["recorded"],
-                     "approved_by": by, "approved_at": date.today().isoformat()}
-    text = REGISTRY.read_text()
-    registry = yaml.safe_load(text)
-    registry["baselines"] = [e for e in registry["baselines"] if e.get("baseline_file") not in new] + [new[n] for n in sorted(new)]
-    head = text[:text.index("version:")]  # the rules above the entries stay as they are written
-    REGISTRY.write_text(head + yaml.safe_dump(registry, sort_keys=False, allow_unicode=True, width=200))
+                     "approved_by": " ".join(by.split()), "approved_at": date.today().isoformat(),
+                     # What catalog._validate_baselines holds against the catalogs of the day.
+                     "compatibility": {"tests_catalog_version": _version("tests_catalog"),
+                                       "metrics_catalog_version": _version("metrics_catalog")}}
+    if not new:
+        return []
+    before = REGISTRY.read_text()
+    text = _without(before, new).rstrip("\n") + "\n"
+    for name in sorted(new):
+        text += "".join(f"  {line}\n" for line in yaml.safe_dump([new[name]], sort_keys=False, allow_unicode=True, width=10**6).splitlines())
+    others = [e for e in yaml.safe_load(before)["baselines"] if e.get("baseline_file") not in new]
+    try:
+        holds = yaml.safe_load(text)["baselines"] == others + [new[n] for n in sorted(new)]
+    except yaml.YAMLError:
+        holds = False
+    if not holds:
+        raise ValueError(f"{REGISTRY} is not written as this command can add to it: nothing was entered")
+    REGISTRY.write_text(text)
     return sorted(new)
 
 
@@ -126,15 +162,23 @@ def tally(results: list[dict]) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Enter recorded baselines into the registry")
     parser.add_argument("--approve", metavar="BY", required=True, help="what they are approved by")
-    parser.add_argument("files", nargs="*", type=Path, help="default: every one in quality_results/baselines that names its engine")
+    parser.add_argument("files", nargs="*", type=Path, help="default: every one in quality_results/baselines that names its engine and is not approved yet")
     args = parser.parse_args()
-    files = args.files or [p for p in sorted(FOLDER.rglob("*.json")) if "engine_commit" in json.loads(p.read_text())]
+    files = args.files
     if not files:
-        raise SystemExit(f"nothing recorded in {FOLDER}")
+        engine_of = {p: json.loads(p.read_text()).get("engine_commit") for p in sorted(FOLDER.rglob("*.json"))}
+        files = [p for p, engine in engine_of.items() if engine and unapproved(p)]
+        if not files:
+            raise SystemExit(f"nothing in {FOLDER} that was recorded and waits for approval")
+        # One reason stands for one recording. Files of another engine have one of their own.
+        if len(engines := sorted({engine_of[p] for p in files})) > 1:
+            raise SystemExit(f"recorded from {len(engines)} engines ({', '.join(engines)}): name the files that are approved by this")
     try:
         names = approve(files, args.approve)
     except ValueError as error:
         raise SystemExit(str(error)) from None
+    if kept := len(files) - len(names):
+        print(f"{kept} approved already, left as entered")
     print(f"{len(names)} entered into {REGISTRY}: {', '.join(names)}")
 
 
