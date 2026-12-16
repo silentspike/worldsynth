@@ -43,14 +43,14 @@ def node() -> str | None:
 
 
 def why_not() -> str | None:
-    if node():
+    # What is kept first: the registry asks this at every import, and to ask for Node starts a program.
+    kept = READER.exists() and json.loads(READ.read_text())["reader_sha256"] == _sha256(READER)
+    if kept or node():
         return None
     why = "this machine has no Node 22.18 or later to run the UI's import, and "
     if not READER.exists():
         return why + f"{READER.relative_to(ROOT)} is not here to say which version of it was kept"
-    if json.loads(READ.read_text())["reader_sha256"] != _sha256(READER):
-        return why + "what is kept was read by another version of it"
-    return None
+    return why + "what is kept was read by another version of it"
 
 
 def _sha256(path: Path) -> str:

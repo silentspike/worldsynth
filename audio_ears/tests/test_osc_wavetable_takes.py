@@ -180,6 +180,13 @@ def test_without_a_node_what_was_read_before_counts_for_this_reader_and_this_fil
         wav_import.read_as_the_ui_does(the_file(tmp_path))
 
 
+def test_no_program_is_started_to_load_the_suite(monkeypatch):
+    def asked():
+        raise AssertionError("asked for Node, though what is kept is of this reader")
+    monkeypatch.setattr(wav_import, "node", asked)
+    assert wav_import.why_not() is None
+
+
 def test_without_a_node_and_without_the_reader_the_take_says_so_and_the_suite_loads(monkeypatch):
     monkeypatch.setattr(wav_import, "node", lambda: None)
     monkeypatch.setattr(wav_import, "READER", wav_import.ROOT / "ui" / "gone.ts")
