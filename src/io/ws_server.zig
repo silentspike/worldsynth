@@ -8,6 +8,7 @@ const voice_mod = @import("../dsp/voice.zig");
 const ParamID = param_mod.ParamID;
 const ParamState = param_mod.ParamState;
 const scenes_mod = @import("../engine/scenes.zig");
+const preset_format = @import("../presets/format.zig");
 const preset_library = @import("preset_library.zig");
 const midi_map_file = @import("midi_map_file.zig");
 const grain_scope_mod = @import("../engine/grain_scope.zig");
@@ -24,12 +25,15 @@ const ctl_socket = @import("ctl_socket.zig");
 const audio_in_mod = @import("../engine/audio_in.zig");
 const microtuning_mod = @import("../engine/microtuning.zig");
 const ws_tuning = @import("ws_tuning.zig");
+const ws_samples = @import("ws_samples.zig");
+const sample_paths_mod = @import("../engine/sample_paths.zig");
 const undo_mod = @import("../engine/undo.zig");
 const mseg_mod = @import("../dsp/mseg.zig");
 const MeteringSource = ctl_socket.MeteringSource;
 
 const ws = if (build_options.enable_websocket) @import("websocket") else struct {};
 const ws_listener = @import("ws_listener.zig");
+const ServerMemory = @import("ws_memory.zig").ServerMemory;
 const audio_period = @import("audio_period.zig");
 
 const log = std.log.scoped(.ws_server);
@@ -226,6 +230,7 @@ pub const COMMAND_EFFECTS = [_]struct { name: []const u8, effect: Effect }{
     .{ .name = "scene_recall", .effect = .params },
     // Played: notes and controllers, as from a keyboard.
     .{ .name = "note_on", .effect = .none },
+    .{ .name = "notes_plan", .effect = .none },
     .{ .name = "note_off", .effect = .none },
     .{ .name = "notes_on", .effect = .none },
     .{ .name = "notes_off", .effect = .none },
@@ -318,18 +323,18 @@ pub const WsApp = struct {
     /// When the running binary was written (Unix seconds; 0: unknown),
     /// for engine_info.
     binary_written: i64 = 0,
-    /// Loads a file into the sample engine of an oscillator (#530).
-    sample_loader: ?SampleLoader = null,
-    /// What each oscillator's sample engine holds, for every client: one
-    /// that connects later, or a second UI, sees the files loaded (#530).
-    samples_shown: SamplesShown = .{},
+    /// Loads a file into the sample engine of an oscillator and holds what
+    /// each has (ws_samples.zig); null: none (tests).
+    sample_loader: ?ws_samples.Loader = null,
+    sample_pusher: ws_samples.Pusher = .{},
     /// The file the vocoders hear, as `audio_in_state` names it.
     audio_in_shown: AudioInShown = .{},
     /// Commands come on several threads. `files_loading` is held while a
-    /// file is loaded and noted: what is shown is what plays. `files_shown`
-    /// is held while one of the two above is written, or read and sent:
-    /// whole names, and every window is told the changes in their order.
-    /// Taken in this order, and both before `mutex`.
+    /// file is loaded and noted: what is shown is what plays, and a step of
+    /// the history goes from the file that was to the one that is.
+    /// `files_shown` is held while the names are read and sent, so that every
+    /// window is told the changes in their order. Taken in this order, and
+    /// both before `mutex`.
     files_loading: std.Thread.Mutex = .{},
     files_shown: std.Thread.Mutex = .{},
     /// Where the controller mappings are kept (#540); null: not kept.
@@ -349,10 +354,21 @@ pub const WsApp = struct {
     /// midi_timing.nowNs): the notes of a chord, stamped once, begin on one
     /// sample (#513). Null where messages are not stamped (the plugin).
     inject_midi_at_ns: ?*const fn (*const [3]u8, i64) void = null,
+    /// A message of a plan: its time, the plan's number and its distance in
+    /// samples from the plan's first message (the audio thread places the
+    /// first by its time and the others at that distance). False when the
+    /// queue to the audio thread is full.
+    inject_midi_plan: ?*const fn (*const [3]u8, i64, u32, u32) bool = null,
+    /// The number of the last plan (notes_plan), from 1 upward. Commands
+    /// come from several threads, and each plan needs a number of its own.
+    plan_number: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     /// The plugin's hooks (#524); the standalone leaves them null. A plugin
     /// runs one server for each instance, and what its window plays,
     /// begins and ends goes to that instance, not to a global.
     plugin: ?PluginHooks = null,
+    /// The plugin's: which sound was loaded last, by its host past this server
+    /// or here, for a window that opens later (host_load.zig).
+    host_load: ?*@import("host_load.zig").Told = null,
     running: std.atomic.Value(bool),
     metering_enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(true),
 
@@ -363,6 +379,8 @@ pub const WsApp = struct {
     clients: [MAX_CLIENTS]ClientSlot,
     client_count: std.atomic.Value(u32),
     mutex: std.Thread.Mutex,
+    /// The connections past their handshake, for the server's stop.
+    handlers: ws_listener.Handlers = .{},
 
     // Waveform/FFT + active notes data (written by monitor thread via seqlock)
     waveform_buf: *const [512]f32,
@@ -496,6 +514,10 @@ pub const WsApp = struct {
         self.inject_midi_at_ns = f;
     }
 
+    pub fn set_inject_midi_plan(self: *WsApp, f: *const fn (*const [3]u8, i64, u32, u32) bool) void {
+        self.inject_midi_plan = f;
+    }
+
     /// The engine's MSEG shapes and the positions it shows (#540).
     pub fn set_mod_shapes(self: *WsApp, store: *mod_shapes_mod.ShapeStore, shown: *const [mod_shapes_mod.LAYERS][mod_shapes_mod.COUNT]std.atomic.Value(u32)) void {
         self.mod_shapes = store;
@@ -505,12 +527,15 @@ pub const WsApp = struct {
     // ── The history (#535, engine/undo.zig) ──
 
     /// Everything a step of the history can hold, as it stands: the
-    /// parameters of every layer, the MSEG shapes, the patterns, the tuning.
+    /// parameters of every layer, the MSEG shapes, the patterns, the tuning
+    /// and the files of the sample engines (a preset brings its own: root,
+    /// start and loop came back over the preset's file).
     const Whole = struct {
         snaps: [param_mod.LAYER_COUNT]param_mod.ParamSnapshot,
         shapes: mod_shapes_mod.Shapes,
         patterns: seq_patterns_mod.Patterns,
         tuning: microtuning_mod.Definition,
+        samples: sample_paths_mod.Paths,
     };
 
     /// The state before a change of the whole (on the heap: some 200 KB).
@@ -527,6 +552,7 @@ pub const WsApp = struct {
             w.patterns[l][k] = if (self.seq_patterns) |store| store.get(l, k).? else std.mem.zeroes(@TypeOf(w.patterns[l][k]));
         };
         if (self.tuning) |store| store.get(&w.tuning) else w.tuning = .{};
+        w.samples = if (self.sample_loader) |l| l.paths.snapshot() else [_][sample_paths_mod.OSCS]sample_paths_mod.Path{[_]sample_paths_mod.Path{.{}} ** sample_paths_mod.OSCS} ** sample_paths_mod.LAYERS;
         return w;
     }
 
@@ -558,6 +584,9 @@ pub const WsApp = struct {
         };
         if (!microtuning_mod.same(&before.tuning, &after.tuning))
             step.add_object(alloc, .tuning, 0, 0, std.mem.asBytes(&before.tuning), std.mem.asBytes(&after.tuning)) catch return step.deinit(alloc);
+        for (&before.samples, &after.samples, 0..) |*was, *is, l| for (was, is, 0..) |*x, *y, o| {
+            if (!std.mem.eql(u8, x.text(), y.text())) step.add_object(alloc, .sample, @intCast(l), @intCast(o), x.text(), y.text()) catch return step.deinit(alloc);
+        };
         self.history.commit(&step);
     }
 
@@ -595,6 +624,7 @@ pub const WsApp = struct {
                 @memcpy(std.mem.asBytes(&def), bytes);
                 store.set(&def);
             },
+            .sample => if (self.sample_loader) |l| l.restore(l.ctx, layer, idx, bytes),
         }
     }
 
@@ -900,7 +930,13 @@ pub const WsApp = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
         for (&self.clients) |*slot| {
-            if (slot.conn == conn) slot.unanswered = false;
+            if (slot.conn != conn) continue;
+            slot.unanswered = false;
+            // What was loaded before this window was open.
+            const told = self.host_load orelse continue;
+            var buf: [CURRENT_ROOM]u8 = undefined;
+            const current = told.copy(&buf);
+            if (current.len > 0) sendOrDrop(&self.client_count, slot, .text, current);
         }
     }
 
@@ -1027,20 +1063,7 @@ pub const WsApp = struct {
             self.sendAudioInState(from);
             return 0;
         } else if (std.mem.eql(u8, cmd.cmd, "sample_file")) {
-            self.files_loading.lock();
-            defer self.files_loading.unlock();
-            var info: SampleInfo = .{ .frames = 0, .rate = 0 };
-            const len = sampleFileReplyInfo(self.sample_loader, cmd, buf, &info);
-            if (len > 0 and std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null) {
-                {
-                    self.files_shown.lock();
-                    defer self.files_shown.unlock();
-                    self.samples_shown.note(cmd);
-                    self.samples_shown.set_info(cmd.layer orelse 0, cmd.osc orelse 0, info.frames, info.rate);
-                }
-                self.sendSampleState(null);
-            }
-            return len;
+            return self.handleSampleFile(cmd, buf, from);
         } else if (std.mem.eql(u8, cmd.cmd, "sample_state")) {
             self.sendSampleState(from);
             return 0;
@@ -1134,6 +1157,8 @@ pub const WsApp = struct {
             return self.handleMidiMapGet(buf);
         } else if (std.mem.eql(u8, cmd.cmd, "notes_on") or std.mem.eql(u8, cmd.cmd, "notes_off")) {
             return self.handleNotes(std.mem.eql(u8, cmd.cmd, "notes_on"), cmd, data, buf);
+        } else if (std.mem.eql(u8, cmd.cmd, "notes_plan")) {
+            return self.handleNotesPlan(data, buf);
         } else if (std.mem.eql(u8, cmd.cmd, "mseg_set") or std.mem.eql(u8, cmd.cmd, "mseg_get")) {
             return self.handleMseg(std.mem.eql(u8, cmd.cmd, "mseg_set"), data, buf, from);
         } else if (std.mem.eql(u8, cmd.cmd, "seq_set") or std.mem.eql(u8, cmd.cmd, "seq_get")) {
@@ -1315,6 +1340,98 @@ pub const WsApp = struct {
         return writeOk(buf, if (on) "notes_on" else "notes_off");
     }
 
+    /// The most messages of one plan: the engine holds what is due in a
+    /// later block in a list of 256 (`midi_timing.Held`), and played notes
+    /// need room in it next to a plan.
+    pub const NOTES_PLAN_MAX = 128;
+    const PLAN_WAIT_MS = 200;
+
+    /// `notes_plan`: the notes of a whole take in one message, each at its
+    /// time from one base, {"cmd":"notes_plan","events":[{"ms":0,"on":true,
+    /// "notes":[60],"val":100},{"ms":500,"on":false,"notes":[60]}]}. Sent
+    /// one by one in real time, every note after the first landed in a
+    /// block of its own each take, and two takes of the same patch parted
+    /// at the first note-off. Stamped ahead, the engine holds each
+    /// until its time and plays it on the same sample in every take. Not in
+    /// the plugin: the host's notes are the only ones with a time there.
+    fn handleNotesPlan(self: *WsApp, data: []const u8, buf: []u8) usize {
+        const at = self.inject_midi_at_ns orelse return writeError(buf, "notes_plan: no engine clock to plan against");
+        if (self.plugin != null) return writeError(buf, "notes_plan: not in the plugin, the host plays the notes");
+        const Event = struct { ms: f64 = 0.0, on: bool = true, notes: []const u32 = &.{}, val: f64 = 100.0 };
+        var fba_buf: [16384]u8 = undefined;
+        var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
+        const parsed = std.json.parseFromSlice(struct { events: []const Event = &.{} }, fba.allocator(), data, .{ .ignore_unknown_fields = true }) catch |err|
+            return writeError(buf, if (err == error.OutOfMemory) "notes_plan: 1 to 128 notes in all" else "notes_plan requires 'events' ({ms, on, notes, val})");
+        const events = parsed.value.events;
+        // All checked before anything is played: half a plan is no take.
+        var messages: usize = 0;
+        for (events) |e| {
+            if (e.notes.len == 0) return writeError(buf, "notes_plan: an event without notes");
+            if (!(e.ms >= 0.0 and e.ms <= 600_000.0)) return writeError(buf, "notes_plan: ms 0 to 600000");
+            for (e.notes) |n| if (n > 127) return writeError(buf, "note must be 0-127");
+            messages += e.notes.len;
+        }
+        if (events.len == 0 or messages > NOTES_PLAN_MAX) return writeError(buf, "notes_plan: 1 to 128 notes in all");
+        // In the order they sound (every event has a note, so at most 128):
+        // the engine places the first by its time and the others at their
+        // distance in samples from it, so the first has to come first.
+        var order: [NOTES_PLAN_MAX]u8 = undefined;
+        for (0..events.len) |i| order[i] = @intCast(i);
+        std.sort.insertion(u8, order[0..events.len], events, struct {
+            fn lessThan(evs: []const Event, a: u8, b: u8) bool {
+                return evs[a].ms < evs[b].ms;
+            }
+        }.lessThan);
+        const first_samples = planSamples(events[order[0]].ms, self.sample_rate);
+        var plan = self.plan_number.fetchAdd(1, .monotonic) +% 1;
+        if (plan == 0) plan = self.plan_number.fetchAdd(1, .monotonic) +% 1; // 0 is no plan
+        const base = midi_timing.nowNs();
+        for (order[0..events.len]) |i| {
+            const e = events[i];
+            const t_ns = base + planOffsetNs(e.ms, self.sample_rate);
+            const vel_u8 = noteVelocity(e.val);
+            for (e.notes) |n| {
+                const midi_bytes = if (e.on) [3]u8{ 0x90, @intCast(n), vel_u8 } else [3]u8{ 0x80, @intCast(n), 0 };
+                if (self.inject_midi_plan) |planned| {
+                    if (self.sample_rate != 0) {
+                        // The audio thread empties the queue every block. Full for
+                        // longer than this, it does not run, and nothing sounds.
+                        const plan_at: u32 = @intCast(planSamples(e.ms, self.sample_rate) - first_samples);
+                        var tries: u32 = 0;
+                        while (!planned(&midi_bytes, t_ns, plan, plan_at)) : (tries += 1) {
+                            if (tries == PLAN_WAIT_MS) return writeError(buf, "notes_plan: the engine takes no notes (is the audio running?)");
+                            std.Thread.sleep(std.time.ns_per_ms);
+                        }
+                        continue;
+                    }
+                }
+                at(&midi_bytes, t_ns);
+            }
+        }
+        return writeOk(buf, "notes_plan");
+    }
+
+    /// An event's time in whole samples of the engine's rate (0: no rate).
+    fn planSamples(ms: f64, rate: u32) u64 {
+        if (rate == 0) return 0;
+        return @intFromFloat(@round(ms * @as(f64, @floatFromInt(rate)) / 1000.0));
+    }
+
+    /// Where an event of a plan lies from its base, in ns: in whole samples
+    /// of the engine's rate. The engine places a message at the sample its
+    /// time falls in, counted from the block; the base lies elsewhere in a
+    /// block every take, and offsets in ns put a later note one sample
+    /// earlier or later each take (two takes of vocal_stab parted at the
+    /// second note, 247.85 ms in). Whole samples keep every note at the
+    /// same number of samples from the first. Without a rate (tests, a
+    /// host not started), ns as they are.
+    fn planOffsetNs(ms: f64, rate: u32) i64 {
+        if (rate == 0) return @intFromFloat(@round(ms * std.time.ns_per_ms));
+        const r: f64 = @floatFromInt(rate);
+        const samples = @round(ms * r / 1000.0);
+        return @intFromFloat(@round(samples * std.time.ns_per_s / r));
+    }
+
     /// The MIDI velocity of a `note_on`'s `val`: a MIDI velocity 1..127, or a
     /// fraction below 1 (of 127) from an older client. The fraction 100/127
     /// came out as 99.99… and was cut to 99, and a velocity of 1 was read
@@ -1366,6 +1483,10 @@ pub const WsApp = struct {
         };
         // And standard tuning (#535); the UIs hear of it from the pusher.
         if (self.tuning) |store| store.set(null);
+        // And no file in the sample engines: the next sound that
+        // chose one played the last one's file.
+        if (self.sample_loader) |l| for (0..sample_paths_mod.LAYERS) |layer| for (0..sample_paths_mod.OSCS) |osc| l.restore(l.ctx, layer, osc, "");
+        if (self.host_load) |told| told.keep("");
         self.broadcastParamValues();
         return writeOk(buf, ack);
     }
@@ -1389,15 +1510,10 @@ pub const WsApp = struct {
             // chance: what sounds rings on (System Reset with 1).
             const chance_only = [3]u8{ 0xFF, 1, 0 };
             self.injectMidi(&chance_only);
-            self.broadcastParamValues();
-            self.emitAllSceneStates();
-            // Every UI shows which preset sounds, and what of it was not
-            // taken as it stands (values clamped, names this build lacks).
-            var current_buf: [512]u8 = undefined;
-            var w = std.Io.Writer.fixed(&current_buf);
-            if (w.print("{{\"type\":\"preset_current\",\"name\":{f},\"bank\":\"{s}\",\"issues\":{d}}}", .{ std.json.fmt(name, .{}), @tagName(bank), library.last_report.count })) |_| {
-                self.broadcastTextToAll(w.buffered());
-            } else |_| {}
+            var current_buf: [CURRENT_ROOM]u8 = undefined;
+            const current = currentMessage(name, bank, &library.last_report, &current_buf);
+            if (self.host_load) |told| told.keep(current);
+            self.tellLoaded(current);
             return writePresetOk(buf, "preset_loaded", name);
         }
         const id = cmd.id orelse return writeError(buf, "preset_load requires 'id_str' (a name) or 'id' 0 (init)");
@@ -1405,21 +1521,59 @@ pub const WsApp = struct {
         return self.handleReset(buf, "preset_loaded");
     }
 
+    /// Another sound is loaded, by a client or by the plugin's host: every UI
+    /// gets its values and what its scenes hold, shows which preset it is and
+    /// what of that was not taken as it stands (values clamped, names this
+    /// build lacks). `current` is a `currentMessage`; empty when a later load
+    /// has told its own.
+    pub fn tellLoaded(self: *WsApp, current: []const u8) void {
+        self.broadcastParamValues();
+        self.emitAllSceneStates();
+        if (current.len > 0) self.broadcastTextToAll(current);
+    }
+
+    /// Every sound file of a preset missing, each at its longest.
+    pub const CURRENT_ROOM: usize = 1024 + 12 * 400;
+
+    /// `preset_current`: which preset sounds, how much of it was not taken
+    /// as it stands, and the sound files its bank does not have.
+    pub fn currentMessage(name: []const u8, bank: preset_library.Bank, report: *const preset_format.Report, buf: []u8) []const u8 {
+        var w = std.Io.Writer.fixed(buf);
+        w.print("{{\"type\":\"preset_current\",\"name\":{f},\"bank\":\"{s}\",\"issues\":{d}", .{ std.json.fmt(name, .{}), @tagName(bank), report.count }) catch return "";
+        var missing: usize = 0;
+        for (report.list()) |*issue| {
+            if (issue.kind != .missing_sample) continue;
+            w.writeAll(if (missing == 0) ",\"missing_samples\":[" else ",") catch return "";
+            w.print("{{\"layer\":{d},\"osc\":{d},\"name\":{f}}}", .{ issue.layer, @as(u32, @intFromFloat(issue.value)), std.json.fmt(issue.name(), .{}) }) catch return "";
+            missing += 1;
+        }
+        w.writeAll(if (missing > 0) "]}" else "}") catch return "";
+        return w.buffered();
+    }
+
     fn handlePresetSave(self: *WsApp, cmd: WsCommand, buf: []u8) usize {
         const library = self.presets orelse return writeError(buf, "presets: none in this engine");
         const name = cmd.id_str orelse return writeError(buf, "preset_save requires 'id_str' (the name)");
-        const found = library.saveFound(name, .{
+        const saved = library.saveFound(name, .{
             .category = cmd.category,
             .tags = cmd.tags,
             .author = cmd.author,
             .description = cmd.description,
         }) catch |err| return writeError(buf, presetError(err));
         self.sendPresetList(null);
+        // It is the preset that sounds now, in every window, and still lacks
+        // the sound files that are not there.
+        var current_buf: [CURRENT_ROOM]u8 = undefined;
+        const current = currentMessage(name, .user, &saved.lacks, &current_buf);
+        if (self.host_load) |told| told.keep(current);
+        self.broadcastTextToAll(current);
         // Its character: kept, or being measured beside the save;
         // `preset_measured` then says how that went (hearMeasured).
         var w = std.Io.Writer.fixed(buf);
-        w.print("{{\"ok\":true,\"action\":\"preset_saved\",\"name\":{f},\"character\":\"{s}\"", .{ std.json.fmt(name, .{}), found.outcome.name() }) catch return writeError(buf, "preset: reply too long");
-        if (found.err) |err| w.print(",\"character_error\":\"{s}\"", .{@errorName(err)}) catch return writeError(buf, "preset: reply too long");
+        w.print("{{\"ok\":true,\"action\":\"preset_saved\",\"name\":{f},\"character\":\"{s}\"", .{ std.json.fmt(name, .{}), saved.character.outcome.name() }) catch return writeError(buf, "preset: reply too long");
+        // Sound files in no bank: the preset has their paths on this machine.
+        if (saved.outside > 0) w.print(",\"outside_samples\":{d}", .{saved.outside}) catch return writeError(buf, "preset: reply too long");
+        if (saved.character.err) |err| w.print(",\"character_error\":\"{s}\"", .{@errorName(err)}) catch return writeError(buf, "preset: reply too long");
         w.writeAll("}") catch return writeError(buf, "preset: reply too long");
         return w.buffered().len;
     }
@@ -1474,10 +1628,29 @@ pub const WsApp = struct {
         return writePresetOk(buf, "preset_deleted", name);
     }
 
+    /// `sample_file`: a file loaded or emptied is a step of the history;
+    /// every client hears of it from the pusher.
+    fn handleSampleFile(self: *WsApp, cmd: WsCommand, buf: []u8, from: ?*const anyopaque) usize {
+        const l = self.sample_loader orelse return ws_samples.command(null, null, null, null, buf);
+        const layer: usize = cmd.layer orelse 0;
+        const osc: usize = cmd.osc orelse 0;
+        self.files_loading.lock();
+        defer self.files_loading.unlock();
+        const before = l.paths.path_of(layer, osc);
+        const len = ws_samples.command(l, cmd.layer, cmd.osc, cmd.path, buf);
+        // What the command did, not what stands there by now: the host may
+        // have given the project another state meanwhile.
+        if (!std.mem.startsWith(u8, buf[0..len], "{\"ok\":true")) return len;
+        const after = ws_samples.wanted(cmd.path) orelse "";
+        if (!std.mem.eql(u8, before.text(), after))
+            self.history.object(from, .sample, @intCast(layer), @intCast(osc), before.text(), after, nowMs());
+        return len;
+    }
+
     /// The file the vocoders hear to client `to`, or to all of them: a window
     /// opened while one played took it for the live input.
     fn sendAudioInState(self: *WsApp, to: ?*const anyopaque) void {
-        var buf: [SamplesShown.NAME_ROOM * 6 + 64]u8 = undefined;
+        var buf: [AudioInShown.NAME_ROOM * 6 + 64]u8 = undefined;
         self.files_shown.lock();
         defer self.files_shown.unlock();
         const text = self.audio_in_shown.format(&buf);
@@ -1486,10 +1659,12 @@ pub const WsApp = struct {
 
     /// The sample engines' files to client `to`, or to all of them (#530).
     fn sendSampleState(self: *WsApp, to: ?*const anyopaque) void {
-        var buf: [3 * param_mod.LAYER_COUNT * (SamplesShown.NAME_ROOM * 2 + 96) + 64]u8 = undefined;
+        const l = self.sample_loader orelse return;
         self.files_shown.lock();
         defer self.files_shown.unlock();
-        const text = self.samples_shown.format(&buf);
+        const buf = std.heap.page_allocator.alloc(u8, ws_samples.STATE_ROOM) catch return;
+        defer std.heap.page_allocator.free(buf);
+        const text = ws_samples.format_state(l.paths, buf);
         if (text.len > 0) self.sendTextTo(to, text);
     }
 
@@ -2166,6 +2341,7 @@ pub const WsHandler = struct {
         }
         if (!app.addClient(conn)) return refuse(conn, "HTTP/1.1 503 Service Unavailable\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n");
         std.debug.print("WS: client {f} (origin {s})\n", .{ conn.address, origin orelse "none" });
+        app.handlers.came();
         return .{ .conn = conn, .app = app };
     }
 
@@ -2179,7 +2355,7 @@ pub const WsHandler = struct {
     /// compile in the version we use (it calls preHandOffWrite without the
     /// connection), and for an error it does not know it answers
     /// "400 unknown". Written as preHandOffWrite would, under the lock.
-    fn refuse(conn: *ws.server.Conn, response: []const u8) error{Close} {
+    pub fn refuse(conn: *ws.server.Conn, response: []const u8) error{Close} {
         conn.lock.lock();
         defer conn.lock.unlock();
         if (!conn.isClosed()) {
@@ -2209,7 +2385,9 @@ pub const WsHandler = struct {
     }
 
     pub fn close(self: *WsHandler) void {
-        self.app.removeClient(self.conn);
+        const app = self.app;
+        defer app.handlers.went();
+        app.removeClient(self.conn);
     }
 };
 
@@ -2219,7 +2397,9 @@ pub const WsServer = struct {
     server: ws.server.Server(WsHandler),
     app: *WsApp,
     metering_thread: ?std.Thread,
-    listener: ws_listener.Listener = .{},
+    /// Set: the metering thread ends, out of its sleep too.
+    metering_stop: std.Thread.ResetEvent = .{},
+    listener: ws_listener.Listener,
 
     pub fn init(allocator: std.mem.Allocator, app: *WsApp, port: u16) !WsServer {
         return initAt(allocator, app, "0.0.0.0", port);
@@ -2228,7 +2408,9 @@ pub const WsServer = struct {
     /// `init` on one address: a plugin's server takes only its own machine
     /// (127.0.0.1), where its window runs (#524).
     pub fn initAt(allocator: std.mem.Allocator, app: *WsApp, address: []const u8, port: u16) !WsServer {
-        var server = try ws.server.Server(WsHandler).init(allocator, .{
+        const memory = try ServerMemory.create(allocator);
+        errdefer memory.destroy();
+        var server = try ws.server.Server(WsHandler).init(memory.allocator(), .{
             .port = port,
             .address = address,
             .max_conn = LIBRARY_MAX_CONN,
@@ -2248,6 +2430,7 @@ pub const WsServer = struct {
             .server = server,
             .app = app,
             .metering_thread = null,
+            .listener = .{ .memory = memory },
         };
     }
 
@@ -2257,7 +2440,8 @@ pub const WsServer = struct {
         self.app.running.store(true, .release);
 
         // Start metering broadcast thread
-        self.metering_thread = try std.Thread.spawn(.{}, meteringLoop, .{self.app});
+        self.metering_stop.reset();
+        self.metering_thread = try std.Thread.spawn(.{}, meteringLoop, .{ self.app, &self.metering_stop });
 
         self.listener.start(&self.server, self.app) catch |err| {
             self.stopMetering();
@@ -2268,12 +2452,14 @@ pub const WsServer = struct {
 
     fn stopMetering(self: *WsServer) void {
         self.app.running.store(false, .release);
+        self.metering_stop.set();
         if (self.metering_thread) |t| t.join();
         self.metering_thread = null;
     }
 
     pub fn stop(self: *WsServer) void {
         self.app.running.store(false, .release);
+        self.metering_stop.set();
         // Back from here, no measured preset is told any more.
         self.app.listenToPresets(false);
         self.listener.stop(&self.server);
@@ -2287,16 +2473,16 @@ pub const WsServer = struct {
 
     pub fn deinit(self: *WsServer) void {
         self.stop();
-        self.server.deinit();
+        self.listener.deinit(&self.server);
     }
 };
 
 // -- Metering broadcast loop (dedicated thread, 20 Hz) ------------------------
 
-fn meteringLoop(app: *WsApp) void {
+fn meteringLoop(app: *WsApp, stop: *std.Thread.ResetEvent) void {
     log.info("metering broadcast thread started ({}ms interval)", .{METERING_INTERVAL_MS});
-    while (app.running.load(.acquire)) {
-        std.Thread.sleep(METERING_INTERVAL_MS * std.time.ns_per_ms);
+    while (true) {
+        if (stop.timedWait(METERING_INTERVAL_MS * std.time.ns_per_ms)) break else |_| {}
         app.broadcastMetering();
         app.broadcastCc();
         // WP-193: Scene-Push-Queue leeren. Worker-Thread ist Producer,
@@ -2310,6 +2496,12 @@ fn meteringLoop(app: *WsApp) void {
         if (app.seq_patterns) |store| app.shape_pusher.tick_patterns(store, app, WsApp.broadcastTextToAll);
         // The tuning, when it or its reference changed (#535).
         if (app.tuning) |store| app.tuning_pusher.tick(store, app.param_state, app, WsApp.broadcastTextToAll);
+        // The files of the sample engines, when one changed.
+        if (app.sample_loader) |l| {
+            app.files_shown.lock();
+            defer app.files_shown.unlock();
+            app.sample_pusher.tick(l.paths, app, WsApp.broadcastTextToAll);
+        }
         // The pitch of the audio input, while something uses it (#535).
         if (app.input_pitch) |ip| app.input_pitch_pusher.tick(ip, app, WsApp.broadcastTextToAll);
         // The MIDI clock: one came or went, started or stopped, its tempo.
@@ -2566,7 +2758,8 @@ fn presetError(err: preset_library.Error) []const u8 {
 /// The file the vocoders hear, by its name without its folder; none: the
 /// live input, or silence.
 pub const AudioInShown = struct {
-    name: [SamplesShown.NAME_ROOM]u8 = undefined,
+    pub const NAME_ROOM: usize = 128;
+    name: [NAME_ROOM]u8 = undefined,
     name_len: usize = 0,
 
     /// After a successful `audio_in_file`.
@@ -2590,118 +2783,20 @@ pub const AudioInShown = struct {
 
 test "audio in state: the name of the file the vocoders hear, null without one, whole letters at the longest" {
     var shown = AudioInShown{};
-    var buf: [SamplesShown.NAME_ROOM * 6 + 64]u8 = undefined;
+    var buf: [AudioInShown.NAME_ROOM * 6 + 64]u8 = undefined;
     try std.testing.expectEqualStrings("{\"type\":\"audio_in_state\",\"file\":null}", shown.format(&buf));
     shown.note("/x/y/speech \"a\".wav");
     try std.testing.expectEqualStrings("{\"type\":\"audio_in_state\",\"file\":\"speech \\\"a\\\".wav\"}", shown.format(&buf));
     shown.note("off");
     try std.testing.expectEqualStrings("{\"type\":\"audio_in_state\",\"file\":null}", shown.format(&buf));
-    shown.note("/x/a" ++ "\u{e4}" ** SamplesShown.NAME_ROOM);
+    shown.note("/x/a" ++ "\u{e4}" ** AudioInShown.NAME_ROOM);
     try std.testing.expect(std.unicode.utf8ValidateSlice(shown.name[0..shown.name_len]));
-    try std.testing.expectEqual(SamplesShown.NAME_ROOM - 1, shown.name_len);
+    try std.testing.expectEqual(AudioInShown.NAME_ROOM - 1, shown.name_len);
     // A name of letters that JSON writes in six bytes each still fits.
-    shown.note("/x/" ++ "\x01" ** SamplesShown.NAME_ROOM);
+    shown.note("/x/" ++ "\x01" ** AudioInShown.NAME_ROOM);
     try std.testing.expect(shown.format(&buf).len > 0);
     shown.note(null);
     try std.testing.expectEqualStrings("{\"type\":\"audio_in_state\",\"file\":null}", shown.format(&buf));
-}
-
-/// The files the sample engines hold, by layer and oscillator.
-pub const SamplesShown = struct {
-    pub const NAME_ROOM: usize = 128;
-    const Entry = struct { name: [NAME_ROOM]u8 = undefined, name_len: usize = 0, frames: usize = 0, rate: u32 = 0 };
-    entries: [param_mod.LAYER_COUNT][3]Entry = [_][3]Entry{[_]Entry{.{}} ** 3} ** param_mod.LAYER_COUNT,
-
-    /// After a successful `sample_file`: what it loaded, or none.
-    pub fn note(self: *SamplesShown, cmd: WsCommand) void {
-        const layer = cmd.layer orelse 0;
-        const osc = cmd.osc orelse return;
-        if (layer >= param_mod.LAYER_COUNT or osc >= 3) return;
-        const e = &self.entries[layer][osc];
-        const path = cmd.path orelse "off";
-        if (std.mem.eql(u8, path, "off")) {
-            e.* = .{};
-            return;
-        }
-        const name = std.fs.path.basename(path);
-        e.name_len = @min(name.len, NAME_ROOM);
-        @memcpy(e.name[0..e.name_len], name[0..e.name_len]);
-    }
-
-    pub fn set_info(self: *SamplesShown, layer: usize, osc: usize, frames: usize, rate: u32) void {
-        if (layer >= param_mod.LAYER_COUNT or osc >= 3) return;
-        self.entries[layer][osc].frames = frames;
-        self.entries[layer][osc].rate = rate;
-    }
-
-    /// `{"type":"sample_state","files":[{"layer":0,"osc":0,"name":"…","frames":N,"rate":R},…]}`,
-    /// without the oscillators that hold none.
-    pub fn format(self: *const SamplesShown, buf: []u8) []const u8 {
-        var w = std.Io.Writer.fixed(buf);
-        w.writeAll("{\"type\":\"sample_state\",\"files\":[") catch return "";
-        var first = true;
-        for (self.entries, 0..) |row, layer| for (row, 0..) |e, osc| {
-            if (e.name_len == 0) continue;
-            if (!first) w.writeByte(',') catch return "";
-            first = false;
-            w.print("{{\"layer\":{d},\"osc\":{d},\"name\":{f},\"frames\":{d},\"rate\":{d}}}", .{ layer, osc, std.json.fmt(e.name[0..e.name_len], .{}), e.frames, e.rate }) catch return "";
-        };
-        w.writeAll("]}") catch return "";
-        return w.buffered();
-    }
-};
-
-test "sample state: what the sample engines hold, for every client, without the empty ones (#530)" {
-    var shown = SamplesShown{};
-    var buf: [512]u8 = undefined;
-    try std.testing.expectEqualStrings("{\"type\":\"sample_state\",\"files\":[]}", shown.format(&buf));
-    shown.note(.{ .cmd = "sample_file", .layer = 1, .osc = 2, .path = "/x/y/piano \"a\".wav" });
-    shown.set_info(1, 2, 96000, 48000);
-    try std.testing.expectEqualStrings("{\"type\":\"sample_state\",\"files\":[{\"layer\":1,\"osc\":2,\"name\":\"piano \\\"a\\\".wav\",\"frames\":96000,\"rate\":48000}]}", shown.format(&buf));
-    shown.note(.{ .cmd = "sample_file", .layer = 1, .osc = 2, .path = "off" });
-    try std.testing.expectEqualStrings("{\"type\":\"sample_state\",\"files\":[]}", shown.format(&buf));
-}
-
-/// How the server reaches the engine's sample engine without knowing the
-/// engine: `load(ctx, layer, osc, path)`, null to empty it.
-pub const SampleLoader = struct {
-    ctx: *anyopaque,
-    load: *const fn (ctx: *anyopaque, layer: usize, osc: usize, path: ?[]const u8) anyerror!SampleInfo,
-};
-pub const SampleInfo = struct { frames: usize, rate: u32 };
-
-/// `{"cmd":"sample_file","layer":0,"osc":0,"path":"/abs/piano.wav"}`: the
-/// file for the sample engine of oscillator `osc` (0 to 2) of `layer` (A
-/// when not given), WAV of 16 or 24-bit PCM or 32-bit float at any rate;
-/// `"path":"off"` or none empties it. The reply names it with its length
-/// and rate (#530).
-fn sampleFileReply(loader: ?SampleLoader, cmd: WsCommand, buf: []u8) usize {
-    return sampleFileReplyInfo(loader, cmd, buf, null);
-}
-
-fn sampleFileReplyInfo(loader: ?SampleLoader, cmd: WsCommand, buf: []u8, info_out: ?*SampleInfo) usize {
-    const l = loader orelse return writeError(buf, "sample_file: this engine has no sample engine");
-    const layer = cmd.layer orelse 0;
-    const osc = cmd.osc orelse return writeError(buf, "sample_file requires 'osc' (0 to 2)");
-    const off = cmd.path == null or std.mem.eql(u8, cmd.path.?, "off");
-    const path = if (off) null else cmd.path;
-    const info = l.load(l.ctx, layer, osc, path) catch |err| return writeError(buf, switch (err) {
-        error.OutOfRange => "sample_file: 'layer' is 0 to 3 and 'osc' 0 to 2",
-        error.FileNotFound => "sample_file: no such file",
-        error.UnsupportedFormat => "sample_file: only 16 or 24-bit PCM or 32-bit float WAV",
-        error.NotWave => "sample_file: not a WAV file",
-        error.Empty => "sample_file: the file holds no samples",
-        error.OutOfMemory => "sample_file: out of memory",
-        else => "sample_file: the file could not be read",
-    });
-    if (info_out) |o| o.* = info;
-    if (off) {
-        const r = std.fmt.bufPrint(buf, "{{\"ok\":true,\"action\":\"sample_file off\",\"layer\":{d},\"osc\":{d}}}", .{ layer, osc }) catch return 0;
-        return r.len;
-    }
-    const name = std.fs.path.basename(path.?);
-    const r = std.fmt.bufPrint(buf, "{{\"ok\":true,\"action\":\"sample_file\",\"layer\":{d},\"osc\":{d},\"name\":{f},\"frames\":{d},\"rate\":{d}}}", .{ layer, osc, std.json.fmt(name, .{}), info.frames, info.rate }) catch return 0;
-    return r.len;
 }
 
 fn writeOk(buf: []u8, action: []const u8) usize {
@@ -3094,6 +3189,20 @@ test "mseg_set and seq_set are answered with what plays; get gives it back; too 
     try std.testing.expect(std.mem.endsWith(u8, buf[0..len], "\"locks\":[]}"));
 }
 
+test "preset current: a preset whose bank lacks a sound file names it and the oscillator" {
+    var report = preset_format.Report{};
+    var buf: [WsApp.CURRENT_ROOM]u8 = undefined;
+    try std.testing.expectEqualStrings("{\"type\":\"preset_current\",\"name\":\"A\",\"bank\":\"user\",\"issues\":0}", WsApp.currentMessage("A", .user, &report, &buf));
+    report.add(.out_of_range, 0, "filter_cutoff", 9);
+    report.add(.missing_sample, 1, "drums/\x01k.wav", 2);
+    report.add(.missing_sample, 3, "x" ** 47 ++ "\u{e4}.wav", 0);
+    try std.testing.expectEqualStrings("{\"type\":\"preset_current\",\"name\":\"A\",\"bank\":\"factory\",\"issues\":3,\"missing_samples\":[{\"layer\":1,\"osc\":2,\"name\":\"drums/\\u0001k.wav\"},{\"layer\":3,\"osc\":0,\"name\":\"" ++ "x" ** 47 ++ "\"}]}", WsApp.currentMessage("A", .factory, &report, &buf));
+    // All twelve, at the length that takes the most room.
+    report = .{};
+    for (0..12) |i| report.add(.missing_sample, i / 3, "\x01" ** 60, @floatFromInt(i % 3));
+    try std.testing.expect(std.mem.endsWith(u8, WsApp.currentMessage("\x01" ** 64, .factory, &report, &buf), "}]}"));
+}
+
 test "preset commands: save with what the sound is, load from either bank, upgrade older files; wrong ones are refused with their reason (#202)" {
     var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
     state.init();
@@ -3425,7 +3534,11 @@ test "a window that connects while a file plays is told its name, and every wind
     defer in.deinit(std.heap.page_allocator);
     app.audio_in = &in;
     app.sample_rate = 48_000;
-    app.samples_shown.note(.{ .cmd = "sample_file", .layer = 0, .osc = 1, .path = "/x/piano.wav" });
+    const sampler = try allocator.create(TestSampler);
+    defer allocator.destroy(sampler);
+    sampler.* = .{};
+    sampler.sample_paths.set(0, 1, "/x/piano.wav", .{ .missing = true });
+    app.sample_loader = ws_samples.Loader.of(sampler);
 
     const first = try TestPair.open();
     defer first.close();
@@ -3469,12 +3582,12 @@ test "a window that connects while a file plays is told its name, and every wind
     try std.testing.expect(std.mem.indexOf(u8, came(second.peer, got), none) != null);
     // Two windows load in turns, each on its thread: no name is put together
     // from two, and what is told last is what is shown.
-    var long: [2][SamplesShown.NAME_ROOM - 4]u8 = undefined;
+    var long: [2][AudioInShown.NAME_ROOM - 4]u8 = undefined;
     var loads: [2][]const u8 = undefined;
     var load_bufs: [2][std.fs.max_path_bytes + 256]u8 = undefined;
     for (&long, &loads, &load_bufs, "ab") |*name, *cmd, *cmd_room, letter| {
         @memset(name, letter);
-        var file_buf: [SamplesShown.NAME_ROOM]u8 = undefined;
+        var file_buf: [AudioInShown.NAME_ROOM]u8 = undefined;
         try tmp.dir.writeFile(.{ .sub_path = try std.fmt.bufPrint(&file_buf, "{s}.wav", .{name}), .data = &wav });
         cmd.* = try std.fmt.bufPrint(cmd_room, "{{\"cmd\":\"audio_in_file\",\"path\":\"{s}/{s}.wav\"}}", .{ dir, name });
     }
@@ -3491,7 +3604,7 @@ test "a window that connects while a file plays is told its name, and every wind
         Window.run(&app, &first_conn, loads[0], reply);
     }
     const heard = came(first.peer, got);
-    var state_buf: [SamplesShown.NAME_ROOM * 6 + 64]u8 = undefined;
+    var state_buf: [AudioInShown.NAME_ROOM * 6 + 64]u8 = undefined;
     var told_of: usize = 0;
     var told_last: usize = 0;
     for (&long) |*name| {
@@ -3934,6 +4047,7 @@ test "audio_in_file: a WAV at the engine's rate is the modulator from then on, '
 
 test {
     _ = ws_tuning;
+    _ = ws_samples;
     _ = ws_input_pitch;
     _ = ws_clock;
 }
@@ -4047,6 +4161,223 @@ test "undo and redo through the commands: a value, a gesture of two values, an M
     var msg: [1024]u8 = undefined;
     const n = undo_mod.format_status(app.history.status(), &msg);
     try std.testing.expect(std.mem.startsWith(u8, msg[0..n], "{\"type\":\"undo_state\",\"undo\":5,\"redo\":0,\"next_undo\":{\"kind\":\"init\",\"label\":\"INIT\""));
+}
+
+/// The sample engines of a test: the slots and paths of `Engine`, without it.
+const TestSampler = struct {
+    const sample_slots = @import("../engine/sample_slots.zig");
+    const Layer = struct { samples: sample_slots.Slots = .{ .{}, .{}, .{} } };
+    layers: [sample_paths_mod.LAYERS]Layer = [_]Layer{.{}} ** sample_paths_mod.LAYERS,
+    sample_paths: sample_paths_mod.PathStore = .{},
+
+    pub fn part_at(self: *TestSampler, layer: usize) *Layer {
+        return &self.layers[layer];
+    }
+
+    pub fn set_sample_file(self: *TestSampler, layer: usize, osc: usize, path: ?[]const u8) !sample_slots.Loaded {
+        if (layer >= sample_paths_mod.LAYERS or osc >= sample_paths_mod.OSCS) return error.OutOfRange;
+        return sample_slots.load(&self.part_at(layer).samples[osc], &self.sample_paths, layer, osc, path);
+    }
+
+    /// The length of what the oscillator plays (0: nothing).
+    fn plays(self: *TestSampler, layer: usize, osc: usize) usize {
+        return if (self.part_at(layer).samples[osc].current.load(.seq_cst)) |sample| sample.frames else 0;
+    }
+
+    // The part of a state this test needs, as engine/state_tail.zig reads it.
+    fn write_tail(ctx: *anyopaque, out: []u8) usize {
+        const self: *TestSampler = @ptrCast(@alignCast(ctx));
+        return self.sample_paths.write_section(out);
+    }
+    fn read_tail(ctx: *anyopaque, bytes: []const u8) void {
+        const self: *TestSampler = @ptrCast(@alignCast(ctx));
+        var paths: sample_paths_mod.Paths = undefined;
+        _ = sample_paths_mod.read_paths(bytes, &paths);
+        sample_slots.load_paths(self, &paths);
+    }
+};
+
+/// A mono 16-bit WAV of `frames` samples; its whole path, the caller's.
+fn write_test_wav(dir: std.fs.Dir, name: []const u8, comptime frames: u32) ![]u8 {
+    var bytes = [_]u8{0} ** (44 + 2 * frames);
+    @memcpy(bytes[0..4], "RIFF");
+    std.mem.writeInt(u32, bytes[4..8], 36 + 2 * frames, .little);
+    @memcpy(bytes[8..16], "WAVEfmt ");
+    std.mem.writeInt(u32, bytes[16..20], 16, .little);
+    std.mem.writeInt(u16, bytes[20..22], 1, .little);
+    std.mem.writeInt(u16, bytes[22..24], 1, .little);
+    std.mem.writeInt(u32, bytes[24..28], 48_000, .little);
+    std.mem.writeInt(u32, bytes[28..32], 96_000, .little);
+    std.mem.writeInt(u16, bytes[32..34], 2, .little);
+    std.mem.writeInt(u16, bytes[34..36], 16, .little);
+    @memcpy(bytes[36..40], "data");
+    std.mem.writeInt(u32, bytes[40..44], 2 * frames, .little);
+    for (0..frames) |i| std.mem.writeInt(i16, bytes[44 + 2 * i ..][0..2], if (i % 2 == 0) 8000 else -8000, .little);
+    try dir.writeFile(.{ .sub_path = name, .data = &bytes });
+    return dir.realpathAlloc(std.testing.allocator, name);
+}
+
+test "the files of the sample engines go with a preset, INIT and undo, and every client is told which play now" {
+    const allocator = std.testing.allocator;
+    const layers = try allocator.create([param_mod.LAYER_COUNT]ParamState);
+    defer allocator.destroy(layers);
+    const managers = try allocator.create([param_mod.LAYER_COUNT]scenes_mod.SceneManager);
+    defer allocator.destroy(managers);
+    const sampler = try allocator.create(TestSampler);
+    defer allocator.destroy(sampler);
+    sampler.* = .{};
+    defer for (&sampler.layers) |*s| TestSampler.sample_slots.deinit(&s.samples);
+    var host = preset_library.Host{ .states = undefined, .managers = undefined, .tail = .{ .ctx = sampler, .write = TestSampler.write_tail, .read = TestSampler.read_tail } };
+    for (layers, managers, &host.states, &host.managers, 0..) |*s, *m, *sp, *mp, i| {
+        s.* = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+        s.init_of(i);
+        m.* = .{};
+        sp.* = s;
+        mp.* = m;
+    }
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(0);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&layers[0], &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    app.history = undo_mod.History.init(allocator);
+    defer app.history.deinit();
+    app.set_layer_states(host.states);
+    app.set_scene_managers(host.managers);
+    app.sample_loader = ws_samples.Loader.of(sampler);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.makePath("user");
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmp.dir.realpath(".", &root_buf);
+    var user_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const library = try preset_library.PresetLibrary.init(allocator, host, try std.fmt.bufPrint(&user_buf, "{s}/user", .{root}));
+    defer library.deinit();
+    app.presets = library;
+    const piano = try write_test_wav(tmp.dir, "piano.wav", 300);
+    defer allocator.free(piano);
+    const drum = try write_test_wav(tmp.dir, "drum.wav", 120);
+    defer allocator.free(drum);
+
+    // What the clients are told, by the thread that tells them.
+    const Told = struct {
+        text: [8192]u8 = undefined,
+        len: usize = 0,
+        count: usize = 0,
+        fn send(self: *@This(), data: []const u8) void {
+            self.len = @min(data.len, self.text.len);
+            @memcpy(self.text[0..self.len], data[0..self.len]);
+            self.count += 1;
+        }
+        fn holds(self: *const @This(), what: []const u8) bool {
+            return std.mem.indexOf(u8, self.text[0..self.len], what) != null;
+        }
+    };
+    var told = Told{};
+    const tick = struct {
+        fn run(a: *WsApp, t: *Told) void {
+            a.sample_pusher.tick(a.sample_loader.?.paths, t, Told.send);
+        }
+    }.run;
+    const ok = "\"ok\":true";
+    var buf: [RESP_BUF_SIZE]u8 = undefined;
+    var cmd_buf: [2 * std.fs.max_path_bytes]u8 = undefined;
+
+    // A file loaded by hand: a step of its own, answered with its path, told to all.
+    var len = app.processCommand(try std.fmt.bufPrint(&cmd_buf, "{{\"cmd\":\"sample_file\",\"osc\":0,\"path\":\"{s}\"}}", .{piano}), &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], ok) != null);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], piano) != null);
+    try std.testing.expectEqual(@as(usize, 300), sampler.plays(0, 0));
+    tick(&app, &told);
+    try std.testing.expect(told.holds(piano) and told.holds("\"frames\":300,\"rate\":48000,\"missing\":false"));
+    app.history.tick(nowMs() + 10 * undo_mod.IDLE_MS);
+    try std.testing.expectEqual(@as(usize, 1), app.history.status().undo);
+    try std.testing.expectEqual(undo_mod.ObjectKind.sample, app.history.status().next_undo.?.object_kind.?);
+    // Nothing changed: nothing told. A refused file is no step and no change.
+    tick(&app, &told);
+    len = app.processCommand("{\"cmd\":\"sample_file\",\"osc\":0,\"path\":\"/nonexistent/x.wav\"}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "no such file") != null);
+    tick(&app, &told);
+    try std.testing.expectEqual(@as(usize, 1), told.count);
+
+    // A preset with the piano; then the drum on layer B and none on A.
+    len = app.processCommand("{\"cmd\":\"preset_save\",\"id_str\":\"Piano\",\"category\":\"keys\"}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], ok) != null);
+    len = app.processCommand("{\"cmd\":\"sample_file\",\"osc\":0,\"path\":\"off\"}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "sample_file off") != null);
+    len = app.processCommand(try std.fmt.bufPrint(&cmd_buf, "{{\"cmd\":\"sample_file\",\"layer\":1,\"osc\":2,\"path\":\"{s}\"}}", .{drum}), &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], ok) != null);
+    tick(&app, &told);
+    try std.testing.expect(told.holds("drum.wav") and !told.holds("piano.wav"));
+
+    // The preset: its file plays and is told, the drum is gone. One undo: the other way round.
+    len = app.processCommand("{\"cmd\":\"preset_load\",\"id_str\":\"Piano\"}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], ok) != null);
+    tick(&app, &told);
+    try std.testing.expectEqual(@as(usize, 300), sampler.plays(0, 0));
+    try std.testing.expectEqual(@as(usize, 0), sampler.plays(1, 2));
+    try std.testing.expect(told.holds("piano.wav") and !told.holds("drum.wav"));
+    _ = app.processCommand("{\"cmd\":\"undo\"}", &buf);
+    tick(&app, &told);
+    try std.testing.expectEqual(@as(usize, 0), sampler.plays(0, 0));
+    try std.testing.expectEqual(@as(usize, 120), sampler.plays(1, 2));
+    try std.testing.expect(told.holds("drum.wav") and !told.holds("piano.wav"));
+    _ = app.processCommand("{\"cmd\":\"redo\"}", &buf);
+    try std.testing.expectEqual(@as(usize, 300), sampler.plays(0, 0));
+    try std.testing.expectEqual(@as(usize, 0), sampler.plays(1, 2));
+
+    // INIT holds no file; its undo brings the preset's back.
+    _ = app.processCommand("{\"cmd\":\"reset\"}", &buf);
+    tick(&app, &told);
+    try std.testing.expectEqual(@as(usize, 0), sampler.plays(0, 0));
+    try std.testing.expect(told.holds("\"files\":[]"));
+    // The file moved away meanwhile: silent, but named as missing, and saved so.
+    try tmp.dir.rename("piano.wav", "elsewhere.wav");
+    _ = app.processCommand("{\"cmd\":\"undo\"}", &buf);
+    tick(&app, &told);
+    try std.testing.expectEqual(@as(usize, 0), sampler.plays(0, 0));
+    try std.testing.expect(told.holds(piano) and told.holds("\"missing\":true"));
+    try std.testing.expectEqualStrings(piano, sampler.sample_paths.path_of(0, 0).text());
+    // Back in its place, the preset plays it again.
+    try tmp.dir.rename("elsewhere.wav", "piano.wav");
+    _ = app.processCommand("{\"cmd\":\"preset_load\",\"id_str\":\"Piano\"}", &buf);
+    tick(&app, &told);
+    try std.testing.expectEqual(@as(usize, 300), sampler.plays(0, 0));
+    try std.testing.expect(told.holds("\"missing\":false"));
+}
+
+test "files loaded on two threads at once: the one that is named is the one that plays" {
+    const allocator = std.testing.allocator;
+    const sampler = try allocator.create(TestSampler);
+    defer allocator.destroy(sampler);
+    sampler.* = .{};
+    defer for (&sampler.layers) |*s| TestSampler.sample_slots.deinit(&s.samples);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const piano = try write_test_wav(tmp.dir, "piano.wav", 300);
+    defer allocator.free(piano);
+    const drum = try write_test_wav(tmp.dir, "drum.wav", 120);
+    defer allocator.free(drum);
+    const Loads = struct {
+        fn run(s: *TestSampler, path: []const u8) void {
+            for (0..20) |_| TestSampler.sample_slots.restore(s, 0, 0, path);
+        }
+    };
+    for (0..20) |_| {
+        const other = try std.Thread.spawn(.{}, Loads.run, .{ sampler, drum });
+        Loads.run(sampler, piano);
+        other.join();
+        const named = sampler.sample_paths.path_of(0, 0);
+        const frames: usize = if (std.mem.eql(u8, named.text(), piano)) 300 else 120;
+        try std.testing.expectEqual(frames, sampler.plays(0, 0));
+    }
 }
 
 test "a client dropped for a send that failed leaves no gesture open in the history" {
@@ -4398,4 +4729,99 @@ test "ws server: a program started while a server listens holds none of its stop
     for (named[0..pipes]) |name| try std.testing.expectEqual(@as(usize, 2), try ends(table, name));
     server.stop();
     for (named[0..pipes]) |name| try std.testing.expectEqual(@as(usize, 0), try ends(table, name));
+}
+
+test "notes_plan stamps a take's notes ahead from one base; a plan with a bad event plays nothing" {
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(2667);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, atoms.source(), record_chord, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    var buf: [RESP_BUF_SIZE]u8 = undefined;
+    // Without the engine's clock there is nothing to plan against.
+    var len = app.processCommand("{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[60]}]}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "\"ok\":false") != null);
+    app.set_inject_midi_at_ns(record_chord_at);
+    chord_count = 0;
+    len = app.processCommand("{\"cmd\":\"notes_plan\",\"events\":[" ++
+        "{\"ms\":0,\"on\":true,\"notes\":[48,60],\"val\":90}," ++
+        "{\"ms\":250.5,\"on\":false,\"notes\":[48,60]}," ++
+        "{\"ms\":500,\"on\":true,\"notes\":[67]}]}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null);
+    try std.testing.expectEqual(@as(usize, 5), chord_count);
+    try std.testing.expectEqual([3]u8{ 0x90, 48, 90 }, chord_seen[0]);
+    try std.testing.expectEqual([3]u8{ 0x80, 60, 0 }, chord_seen[3]);
+    try std.testing.expectEqual([3]u8{ 0x90, 67, 100 }, chord_seen[4]);
+    // One base: the times apart are the plan's to the nanosecond.
+    try std.testing.expectEqual(chord_stamps[0], chord_stamps[1]);
+    try std.testing.expectEqual(@as(i64, 250_500_000), chord_stamps[2] - chord_stamps[0]);
+    try std.testing.expectEqual(chord_stamps[2], chord_stamps[3]);
+    try std.testing.expectEqual(@as(i64, 500_000_000), chord_stamps[4] - chord_stamps[0]);
+    // At the engine's rate an event lies a whole number of samples from the
+    // base: 250.51 ms at 48 kHz is 12024.48 samples, it goes at 12024, the
+    // same sample from the first note in every take.
+    app.sample_rate = 48_000;
+    chord_count = 0;
+    len = app.processCommand("{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[60]},{\"ms\":250.51,\"notes\":[62]},{\"ms\":1000.003,\"notes\":[64]}]}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null);
+    try std.testing.expectEqual(@as(i64, 250_500_000), chord_stamps[1] - chord_stamps[0]);
+    try std.testing.expectEqual(@as(i64, 1_000_000_000), chord_stamps[2] - chord_stamps[0]);
+    // As many events as a plan may have, each a note, all of them arrive; a full queue is tried again.
+    const planned = struct {
+        var count: usize = 0;
+        var refuse: usize = 0;
+        var numbers: [2]u32 = undefined;
+        fn take(_: *const [3]u8, _: i64, plan: u32, plan_at: u32) bool {
+            if (refuse > 0) {
+                refuse -= 1;
+                return false;
+            }
+            if (plan_at == 0) numbers = .{ numbers[1], plan };
+            count += 1;
+            return true;
+        }
+    };
+    app.set_inject_midi_plan(planned.take);
+    var many: [16384]u8 = undefined;
+    for ([_]usize{ 128, 129 }) |events| {
+        var w = std.Io.Writer.fixed(&many);
+        try w.writeAll("{\"cmd\":\"notes_plan\",\"events\":[");
+        for (0..events) |i| try w.print("{s}{{\"ms\":{d}.125,\"on\":{},\"notes\":[{d}],\"val\":100}}", .{ if (i == 0) "" else ",", i * 250, i % 2 == 0, 36 + i / 2 % 60 });
+        try w.writeAll("]}");
+        for (0..2) |_| {
+            planned.count = 0;
+            planned.refuse = 3;
+            len = app.processCommand(w.buffered(), &buf);
+            try std.testing.expectEqual(events == 128, std.mem.indexOf(u8, buf[0..len], "\"ok\":true") != null);
+            try std.testing.expectEqual(if (events == 128) @as(usize, 128) else 0, planned.count);
+        }
+    }
+    try std.testing.expectEqual(planned.numbers[0] + 1, planned.numbers[1]);
+    // The audio thread does not run: the answer says so.
+    planned.refuse = std.math.maxInt(usize);
+    len = app.processCommand("{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[60]}]}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "\"ok\":false") != null);
+    app.inject_midi_plan = null;
+    app.sample_rate = 0;
+    chord_count = 5;
+    // A bad event anywhere: nothing of the plan is played.
+    for ([_][]const u8{
+        "{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[60]},{\"ms\":10,\"notes\":[200]}]}",
+        "{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[60]},{\"ms\":-1,\"notes\":[61]}]}",
+        "{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[]}]}",
+        "{\"cmd\":\"notes_plan\",\"events\":[]}",
+    }) |bad| {
+        len = app.processCommand(bad, &buf);
+        try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "\"ok\":false") != null);
+    }
+    try std.testing.expectEqual(@as(usize, 5), chord_count);
 }

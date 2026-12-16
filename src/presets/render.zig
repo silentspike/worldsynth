@@ -89,6 +89,9 @@ pub const Score = struct {
     seed: u32 = 0,
     /// Semitones every key is moved by.
     shift: i8 = 0,
+    /// Only with every sample file the preset names: without one, what is
+    /// left is another sound (error.SampleMissing before a block is played).
+    whole: bool = false,
 
     /// Moved so that its first note is `key`; an error when a note would leave the keyboard.
     pub fn from(self: Score, key: u7) error{OffTheKeyboard}!Score {
@@ -240,7 +243,8 @@ pub fn renderUntil(allocator: std.mem.Allocator, doc: *const format.Document, sc
     // The whole tail, as the standalone and the plugin read it: the MSEG
     // shapes, the patterns, the sample engines' files and the tuning. Without the
     // tuning a tuned preset is checked, compared and measured untuned.
-    state_tail.read(eng, doc.tail);
+    state_tail.read(eng, doc.engine_tail);
+    if (score.whole and state_tail.lacksFile(eng, doc.engine_tail)) return error.SampleMissing;
     buildTables(eng);
     if (score.seed != 0) playedBefore(eng, score.seed);
 
