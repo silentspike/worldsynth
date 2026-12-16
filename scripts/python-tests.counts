@@ -59,6 +59,7 @@
    4 audio_ears/tests/test_slope_floor.py
   10 audio_ears/tests/test_snapshots.py
    7 audio_ears/tests/test_suite_table.py
+   3 audio_ears/tests/test_suites_on_appliance.py
    8 audio_ears/tests/test_take_events.py
    7 audio_ears/tests/test_target_profiles.py
    8 audio_ears/tests/test_taste_baseline.py

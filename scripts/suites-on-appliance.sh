@@ -27,16 +27,31 @@ HOST="${WS_APPLIANCE:-${WORLDSYNTH_APPLIANCE_NAME:-localhost}}"
 ROOT="${WS_SUITES_DIR:-/tmp/ws-suites}"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 
+# What became of the last chain, in a word: none, done, running or died. Its log alone does not tell the last two apart:
+# a chain that was killed leaves the log of one that runs. One runs while it, or a suite it began, works in its copy of the code.
+chain_state() {
+  ssh -o BatchMode=yes "${HOST}" "bash -s -- ${ROOT}" <<'STATE'
+grep -qs '^START' "$1/out/chain.log" || { echo none; exit; }
+! grep -qs '^CHAIN DONE' "$1/out/chain.log" || { echo done; exit; }
+for p in $(pgrep -f '[c]hain\.sh|[a]udio_ears(_appliance)? --suite'); do
+  [ ! "/proc/$p/cwd" -ef "$1/synth" ] || { echo running; exit; }
+done
+echo died
+STATE
+}
+
 case "${1:-}" in
   start)
     shift
     mode=internal
     if [[ "${1:-}" == --ui ]]; then mode=ui; shift; fi
     [[ $# -gt 0 ]] || { echo "name at least one suite" >&2; exit 2; }
-    if ssh -o BatchMode=yes "${HOST}" "grep -qs '^START' ${ROOT}/out/chain.log && ! grep -qs '^CHAIN DONE' ${ROOT}/out/chain.log"; then
+    state=$(chain_state)
+    if [[ "$state" == running ]]; then
       echo "A chain is running on ${HOST}; see '$0 status'." >&2
       exit 2
     fi
+    [[ "$state" != died ]] || echo "The last chain on ${HOST} ended before its last suite; its log goes with this start."
     ssh -o BatchMode=yes "${HOST}" "mkdir -p ${ROOT}/synth ${ROOT}/bin && rm -rf ${ROOT}/out && mkdir -p ${ROOT}/out"
     # The Python side of the repository and the committed results; no
     # recordings, no build output, nothing of the UI or the engine source.
@@ -142,6 +157,7 @@ CHAIN
     ;;
   status)
     ssh -o BatchMode=yes "${HOST}" "cat ${ROOT}/out/chain.log 2>/dev/null || echo 'no chain has run'; pgrep -af '[a]udio_ears(_appliance)? --suite' | cut -c1-120 || true"
+    [[ "$(chain_state)" != died ]] || echo "THE CHAIN DIED: it ended before its last suite"
     ;;
   fetch)
     [[ -n "${2:-}" ]] || { echo "name a directory" >&2; exit 2; }
