@@ -568,7 +568,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the level of a filter's type, which went in steps under a moving
     // cutoff or resonance (filter_track.GainLine).
     // And for the Sallen-Key's output, which had a corner at 0.95.
-    0x7d5230abf12b8204,
+    // And for filter 2 and the bypass, which the run turns under its notes:
+    // they fade without a step or a corner.
+    0x9ae7fbcecbdcfc87,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at
