@@ -987,14 +987,16 @@ pub const PhaseVocoder = struct {
             const dst_i = @as(isize, @intCast(k)) + peak_move[p];
             if (dst_i <= 0 or dst_i >= HALF_SIZE) continue;
             const dst: usize = @intCast(dst_i);
-            out_mag[dst] += mag[k] * peak_gain[p];
+            // The main lobe of a Hann window is two bins either side: it
+            // stays locked, what the blur spread beyond it runs free, on the
+            // middle of its bin: there its frames lose nothing to make up for.
+            const free = blur > 0.0 and (k > p + 2 or k + 2 < p);
+            out_mag[dst] += if (free) mag[k] else mag[k] * peak_gain[p];
             if (mag[k] > strongest[dst]) {
                 strongest[dst] = mag[k];
                 out_phase[dst] = wrap_pi(peak_phase[p] + (phase[k] - phase[p]));
             }
-            // The main lobe of a Hann window is two bins either side: it
-            // stays locked, what the blur spread beyond it runs free.
-            if (blur > 0.0 and (k > p + 2 or k + 2 < p)) free_bins[dst] = true;
+            if (free) free_bins[dst] = true;
         }
         // Under blur the bins between the peaks run free, each at its own
         // centre frequency: their phases no longer add up to the partial.
