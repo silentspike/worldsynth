@@ -29,6 +29,7 @@ import numpy as np
 from ..core.capture import record_raw, load_capture
 from ..core import reference_take
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 from .chorus_flanger_phaser import _note_hz, _steady
 
 _RECORDING_MAP: dict[str, list[str]] = {}
@@ -107,7 +108,7 @@ def _judge(load) -> list[dict]:
             found = between_harmonics_db(_steady(left + right, sr), sr, tone_hz)
             score = reference_take.moved_score(found, steady)
             judged.append({
-                "name": test, "objective_score": score, "passed": score >= 8, "gate": "quality",
+                "name": test, "objective_score": score, "passed": score >= TARGET, "gate": "quality",
                 "detail": f"between the harmonics {found:.1f}dB (steady {steady:.1f}dB)",
                 "between_db": found, "between_steady_db": steady,
             })

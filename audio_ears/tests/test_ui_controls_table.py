@@ -1,5 +1,6 @@
 """The table of the window's controls: how it is made, and that what the suites name by hand agrees with it."""
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
@@ -134,6 +135,18 @@ def test_every_parameter_has_a_control_or_a_reason_for_none():
     assert sorted(window & without) == [] and sorted(without - engine) == []
 
 
+def test_the_engines_said_to_hide_the_warps_are_those_the_window_hides_them_for():
+    # One too many, and a control that is missing there would go unseen: the suites would set it under another engine.
+    page = (ROOT / "ui/src/lib/components/OscSection.svelte").read_text()
+    names = re.findall(r"'([^']+)'", re.search(r"const ENGINES = \[(.*?)\]", page, re.S)[1])
+    values = [int(value) for value in re.search(r"const ENGINE_PARAM_MAP = \[(.*?)\]", page)[1].split(",")]
+    own = re.findall(r"'([^']+)'", re.search(r"const OWN_SOUND = new Set<string>\(\[(.*?)\]\)", page)[1])
+    rule = re.search(r"function takesWarps\(i: number\): boolean \{\s*return (.*?);", page)[1]
+    assert rule == "!OWN_SOUND.has(oscEngines[i]) && oscEngines[i] !== 'Phase Distortion'"
+    hidden = sorted(value for name, value in zip(names, values, strict=True) if name in own or name == "Phase Distortion")
+    assert [sorted(entry["engines"]) for entry in load_fixture("worldsynth")["ui_hidden_by_engine"].values()] == [hidden] * 3
+
+
 def test_what_the_fixture_names_by_hand_is_what_the_window_has():
     fixture = load_fixture("worldsynth")
     window = fixture["ui_window"]
@@ -144,3 +157,21 @@ def test_what_the_fixture_names_by_hand_is_what_the_window_has():
     # The engine select stands beside the waveform select of the same parameter; a cell and a point are surfaces of their own.
     off = {number: (testid, window[number]["testid"]) for number, testid in fixture["ui_knobs"].items() if testid != window[number]["testid"]}
     assert off == {}
+
+
+def test_the_fixture_names_each_choice_as_the_window_does():
+    # A name the list does not have chooses nothing: the first entry of a warp reads "Warp 1", not "None".
+    fixture = load_fixture("worldsynth")
+    window = fixture["ui_window"]
+    lists = {number: entry["values"] for number, entry in fixture["ui_selects"].items() if window[number]["kind"] == "select"}
+    assert len(lists) >= 10
+    off = {(number, value): (name, window[number]["choices"].get(str(value))) for number, names in lists.items()
+           for value, name in enumerate(names) if name and name != window[number]["choices"].get(str(value))}
+    assert off == {}
+
+
+def test_the_routes_of_the_fm_matrix_take_a_value_in_the_window():
+    window = load_fixture("worldsynth")["ui_window"]
+    assert [window[number]["kind"] for number in range(181, 190)] == ["knob"] * 9
+    page = (ROOT / "ui/src/lib/components/FmMatrix.svelte").read_text()
+    assert "use:takesValue" in page and "data-step={0.01}" in page  # by these two the harness lists a control as one with a value

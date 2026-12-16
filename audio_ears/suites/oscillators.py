@@ -15,7 +15,7 @@ from datetime import datetime
 from ..core.capture import record_and_load, load_capture, SAMPLE_RATE, WAV_DIR
 from ..core import engine_status
 from ..core.transport import TransportAdapter
-from .osc_test_registry import WT_SHAPE_REFERENCES
+from .osc_test_registry import ENGINE_FM, ENGINE_WT, WT_SHAPE_REFERENCES
 from .osc_analyzers import is_clipped, is_finite
 
 
@@ -249,6 +249,12 @@ RUNTIME_SETTINGS = ("sample_rate", "buffer_size")
 # engine from its first sample to its last (audit 2026-11-25, K1).
 SET_DURING_THE_TAKE = ("engine_switch_to",)
 
+
+def played_engines(spec) -> set[int]:
+    """The engines an oscillator has at any time of a take, by their numbers."""
+    later = [(spec.extra_setup or {}).get(name) for name in ("osc2_engine", "osc3_engine", "engine_switch_to")]
+    return {int(engine) for engine in (spec.setup.get("osc", 1), *later) if engine is not None}
+
 # The engine's period outside O26.
 ENGINE_PERIOD = 128
 
@@ -261,6 +267,8 @@ def _reference_of(rec_name: str, group: str) -> str | None:
         return "osc_noise_white"
     if group == "O26-BufSizeSens" and rec_name != f"osc_bufsz_{ENGINE_PERIOD}":
         return f"osc_bufsz_{ENGINE_PERIOD}"
+    if group == "O27-SampleRateSens" and rec_name != f"osc_sr_{SAMPLE_RATE}":
+        return f"osc_sr_{SAMPLE_RATE}"
     return WT_SHAPE_REFERENCES.get(rec_name)
 
 
@@ -380,12 +388,7 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O23-EngineSwitch":
         ctx["expected_hz"] = _note_to_freq(spec.note)
     elif group == "O11-CrossMod":
-        ctx["carrier_freq"] = _note_to_freq(spec.note)
-        extra = spec.extra_setup or {}
-        detune = extra.get("osc2_detune", 0)
-        ctx["mod_freq"] = ctx["carrier_freq"] * (2 ** (detune / 1200)) if detune else ctx["carrier_freq"]
-        xmod = extra.get("osc2_xmod_mode", 0)
-        ctx["mod_type"] = {0: "none", 1: "PM", 2: "RM", 3: "AM"}.get(xmod, "none")
+        ctx.update(_cross_mod_of(spec))
     elif group == "O12-MultiOsc":
         ctx["mix_hz"] = _note_to_freq(spec.note)
         ctx["mix"], ctx["mix_gain"] = _mix_of(spec)
@@ -480,6 +483,15 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
                     ctx["ref_signal"] = ref_mono
     elif group == "O27-SampleRateSens":
         ctx["expected_freq"] = _note_to_freq(spec.note)
+        # The take at 48 kHz, at its own rate; that take itself is the
+        # reference (the analyzer fails the others without it).
+        reference = _reference_of(rec_name, group)
+        ctx["rate_reference"] = reference is None
+        if reference is not None:
+            ref_mono, ref_rate = _load(reference)
+            if len(ref_mono) > 100:
+                ctx["ref_signal"] = ref_mono
+                ctx["ref_sr"] = ref_rate
     elif group == "O28-QuantizeMotion":
         if rec_name == "osc_quantize_click":
             ctx["held_hz"] = _note_to_freq(spec.note)
@@ -608,18 +620,22 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         adapter.set_param("osc2_warp2_amount", 0.0)
         adapter.set_param("osc3_warp2_mode", 0)
         adapter.set_param("osc3_warp2_amount", 0.0)
-        adapter.set_param("wt_frame_pos", 0.0)
-        adapter.set_param("wt_table_spread", 0.0)
-        adapter.set_param("fm_ratio_1", 1.0)
-        adapter.set_param("fm_ratio_2", 1.0)
-        adapter.set_param("fm_ratio_3", 1.0)
-        adapter.set_param("fm_level_1", 0.0)
-        adapter.set_param("fm_level_2", 0.0)
-        adapter.set_param("fm_level_3", 0.0)
-        adapter.set_param("fm_feedback", 0.0)
-        for row in range(3):
-            for col in range(3):
-                adapter.set_param(f"fm_matrix_{row}{col}", 0.0)
+        # What only one engine reads, and the window shows for that engine alone, is set where it plays. Elsewhere the reset has put it at its default.
+        plays = played_engines(spec)
+        if ENGINE_WT in plays:
+            adapter.set_param("wt_frame_pos", 0.0)
+            adapter.set_param("wt_table_spread", 0.0)
+        if ENGINE_FM in plays:
+            adapter.set_param("fm_ratio_1", 1.0)
+            adapter.set_param("fm_ratio_2", 1.0)
+            adapter.set_param("fm_ratio_3", 1.0)
+            adapter.set_param("fm_level_1", 0.0)
+            adapter.set_param("fm_level_2", 0.0)
+            adapter.set_param("fm_level_3", 0.0)
+            adapter.set_param("fm_feedback", 0.0)
+            for row in range(3):
+                for col in range(3):
+                    adapter.set_param(f"fm_matrix_{row}{col}", 0.0)
         # Sub must default to OFF. Otherwise stale sub settings leak into
         # core oscillator tests and dominate pitch/THD at subharmonic ratios.
         adapter.set_param("sub_level", 0.0)
@@ -934,6 +950,8 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
             rec(sp.name, note=sp.note, dur=sp.dur, sync_note_on=(sp.group in ("O12-MultiOsc", "O19-Phase")))
 
     prev_group = [None]
+    # The rates whose loop response this run has recorded (O27).
+    responded: set[int] = set()
 
     # Process recordings in group order
     seen_groups = []
@@ -976,6 +994,19 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
                 _plog(f"    Engine period → {target_period} frames")
                 active_period = _set_engine_period(adapter, target_period)
                 time.sleep(0.3)
+            if runtime_takes and sp.group == "O27-SampleRateSens" and active_sample_rate not in responded:
+                # The loop's frequency response at this rate, before O27's
+                # first take at it: the converters answer each rate a little
+                # differently, and O27 compares the loop's take with the
+                # engine's at the same rate through it (ur22_response).
+                import dataclasses
+                cal_name = f"cal_resp_{active_sample_rate}"
+                noise = dataclasses.replace(RECORDINGS["osc_noise_white"], name=cal_name, dur=RESPONSE_TAKE_S)
+                _plog(f"    {cal_name}: white noise {RESPONSE_TAKE_S:.0f} s for the loop's response")
+                osc_setup(noise)
+                with Ur22Take(f"{name_prefix}{cal_name}", active_sample_rate, WAV_DIR):
+                    rec(cal_name, note=noise.note, dur=noise.dur)
+                responded.add(active_sample_rate)
             osc_setup(sp)
             # The take starts once the engine runs at the recording's rate
             # and period; the UR22's capture takes both over (#538).
@@ -1065,6 +1096,8 @@ def _analyze_all(captures: list[dict], calibration: dict,
             continue
 
         ctx = _build_context(rec_name)
+        if "held_hz" in ctx:
+            ctx["held_sides"], _ = _load(rec_name, stereo=True)
 
         # Health check (needs mono)
         health_signal = mono[:, 0] if mono.ndim == 2 else mono
@@ -1138,6 +1171,7 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
     for recs in recording_map.values():
         all_recording_names.update(recs)
     ur22_scored = 0
+    responses: dict[int, dict | None] = {}
 
     for r in results:
         rec_name = r.get("name", "")
@@ -1150,6 +1184,7 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
 
         ur22_scores = []
         ur22_details = []
+        open_reasons = []
         for rn in recordings:
             seg = load_ur22_segment(rn, SAMPLE_RATE, calibration)
             if seg is None:
@@ -1177,12 +1212,31 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             if "chord" in ctx:
                 # The levels of the notes without the response of the loop.
                 ctx["engine_signal"], _ = _load(rn)
+            if "held_hz" in ctx:
+                ctx["held_sides"] = np.stack([left * gain_l, right * gain_r], axis=1).astype(np.float32)
+            if "held_stairs" in ctx:
+                # No converter keeps the edges of the stairs: the copy is held to the capture of the same take.
+                ctx["held_capture"], own_sr = _load(rn, stereo=True)
+                if len(ctx["held_capture"]) <= 100 or own_sr != seg_sr:
+                    open_reasons.append("not measured: no capture of the engine to hold the copy to")
+                    continue
             if "mix" in ctx:
                 # What the loop makes of a lone saw, against the engine's.
                 alone = load_ur22_segment("osc_mix_1osc", SAMPLE_RATE, calibration)
                 if alone is not None:
                     ctx["loop_saw"] = ((alone[0] * gain_l + alone[1] * gain_r) * 0.5, _load("osc_mix_1osc")[0])
             ur22_reference = _reference_of(rn, group)
+            if group == "O27-SampleRateSens":
+                # Not the loop's take at 48 kHz: that compares the
+                # converters' response at two rates (0.15 dB at 2 kHz),
+                # not the synth's. The engine's own take at
+                # this rate, and the loop's response at it.
+                ur22_reference = None
+                own, own_sr = _load(rn)
+                if len(own) > 100:
+                    ctx["ref_signal"] = own
+                    ctx["ref_sr"] = own_sr
+                ctx["loop_response"] = _loop_response(seg_sr, calibration, gain_l, gain_r, responses)
             if ur22_reference is not None:
                 ref_seg = load_ur22_segment(ur22_reference, SAMPLE_RATE, calibration)
                 if ref_seg is not None:
@@ -1190,8 +1244,14 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
                     ref_mono = ((ref_l * gain_l + ref_r * gain_r) * 0.5).astype(np.float32)
                     if len(ref_mono) > 100:
                         ctx["ref_signal"] = ref_mono
+                        ctx["ref_sr"] = SAMPLE_RATE
             # A take of its own runs at the recording's rate (O27, #538).
             m = analyze_osc_recording(rn, signal, seg_sr, group, **ctx)
+            if group == "O27-SampleRateSens" and m.get("rate_harmonic_diff_db", 0.0) is None and not m.get("rate_error"):
+                # Not compared: no score, so that nothing reads it as passed
+                # (Gate D counts it as not held, with this reason).
+                open_reasons.append(m["detail"])
+                continue
             if group == "O9-WaveChar":
                 r["ur22_wave"] = {k: m[k] for k in WAVE_FEATURES if k in m}
             ur22_scores.append(m["score"])
@@ -1201,11 +1261,52 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             r["ur22_score"] = ur22_scores[0] if len(ur22_scores) == 1 else round(float(np.min(ur22_scores)), 1)
             r["ur22_detail"] = ur22_details[0] if len(ur22_details) == 1 else f"avg={np.mean(ur22_scores):.1f}"
             ur22_scored += 1
+        elif open_reasons:
+            r["ur22_score"] = None
+            r["ur22_detail"] = open_reasons[0]
+            ur22_scored += 1
         else:
             r["ur22_score"] = None
             r["ur22_detail"] = "no UR22 segments"
 
     print(f"  UR22 scoring: {ur22_scored}/{len(results)} OSC tests with analog data")
+    for rate, resp in sorted(responses.items()):
+        from ..core.ur22_response import summary
+        print(f"  UR22 response {summary(resp) if resp else f'{rate} Hz: not measured'}")
+    calibration["ur22_response"] = {str(k): v for k, v in responses.items() if v}
+
+
+# Seconds of white noise for the loop's response at a rate: 3 s give 34
+# Welch segments (0.17 s, half over each other) at every rate.
+RESPONSE_TAKE_S = 3.0
+
+
+def _loop_response(rate: int, calibration: dict, gain_l: float, gain_r: float,
+                   cache: dict) -> dict | None:
+    """The loop's response at `rate` from this run's `cal_resp_<rate>`, for the mono mix the analysis uses.
+
+    None when the run recorded none (no UR22 take, or the suite ran
+    without O27's rates): the comparison is then OFFEN (UR22), not judged.
+    """
+    if rate in cache:
+        return cache[rate]
+    from ..core.capture import load_ur22_segment
+    from ..core.ur22_response import measure
+    name = f"cal_resp_{rate}"
+    cache[rate] = None
+    seg = load_ur22_segment(name, SAMPLE_RATE, calibration)
+    sent, sent_sr = _load(name)
+    if seg is None or len(sent) < 100 or sent_sr != rate:
+        return None
+    left, right, seg_sr = seg
+    if seg_sr != rate:
+        return None
+    received = (left * gain_l + right * gain_r) * 0.5
+    try:
+        cache[rate] = measure(sent, received, rate)
+    except ValueError as e:
+        _plog(f"  UR22 response at {rate} Hz: {e}")
+    return cache[rate]
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1241,10 +1342,19 @@ def _add_ui_scores(results: list[dict], calibration: dict,
         ctx = _build_context(rec_name)
         ui_reference = _reference_of(rec_name, group)
         if ui_reference is not None:
-            ref_mono, _ = _load(f"ui_{ui_reference}")
+            # The take of this path or none: what _build_context put there is
+            # the internal path's.
+            ctx.pop("ref_signal", None)
+            ctx.pop("ref_sr", None)
+            ref_mono, ref_rate = _load(f"ui_{ui_reference}")
             if len(ref_mono) > 100:
                 ctx["ref_signal"] = ref_mono
-        m = analyze_osc_recording(rec_name, mono, SAMPLE_RATE, group, **ctx)
+                ctx["ref_sr"] = ref_rate
+        if "held_hz" in ctx:
+            ctx["held_sides"], _ = _load(f"ui_{rec_name}", stereo=True)
+        # At the rate it was recorded at: O27's takes run at 44.1 and 96 kHz
+        # too, and were taken for 48 kHz here before.
+        m = analyze_osc_recording(rec_name, mono, _read_capture_sr(f"ui_{rec_name}"), group, **ctx)
 
         if group == "O9-WaveChar":
             r["ui_wave"] = {k: m[k] for k in WAVE_FEATURES if k in m}
@@ -1633,3 +1743,15 @@ def run_oscillator_suite(adapter: TransportAdapter, calibration: dict,
         pass
 
     return results
+
+
+def _cross_mod_of(spec) -> dict:
+    """What a take of O11 plays: the pitch of the oscillator heard and of oscillator 1, the mode and its amount."""
+    extra = spec.extra_setup or {}
+    heard = next(n for n in (2, 3) if extra.get(f"osc{n}_level"))
+    note = _note_to_freq(spec.note)
+    return {"modulator_hz": note,
+            "carrier_hz": note * 2.0 ** (extra.get(f"osc{heard}_octave", 0) + extra.get(f"osc{heard}_detune", 0.0) / 1200.0),
+            "xmod_mode": int(extra.get(f"osc{heard}_xmod_mode", 0)), "xmod_amount": float(extra.get(f"osc{heard}_xmod_amount", 0.0)),
+            # Every take of the suite strikes 100 of 127 (rec) at a master of 0.8 (_apply_setup).
+            "voice_gain": 100.0 / 127.0 * extra.get("master_volume", 0.8)}
