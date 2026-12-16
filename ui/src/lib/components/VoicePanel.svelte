@@ -103,7 +103,7 @@
       ? 'The most notes this layer sounds at a time. A note let go gives way first, the quietest of them; then the oldest held, but not the lowest'
       : 'A mono or legato layer sounds one note: the limit is for POLY'}
   >
-    <Knob label="Voice Limit" displayLabel="Voices" paramId={P.voice_limit} min={0} max={128} step={1} value={voiceLimit} color="var(--color-mod)" defaultValue={SPEC[P.voice_limit].default} format={limitFormat} />
+    <Knob label="Voice Limit" displayLabel="Limit" paramId={P.voice_limit} min={0} max={128} step={1} value={voiceLimit} color="var(--color-mod)" defaultValue={SPEC[P.voice_limit].default} format={limitFormat} />
   </div>
 
   <div class="group">
