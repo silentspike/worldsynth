@@ -291,6 +291,26 @@ def test_what_the_engine_hides_already_is_set_by_another_and_the_engine_chosen_a
         assert chosen(desk)[0] == ("select-engine", "Subtractive") and chosen(desk)[-1] == ("select-engine", "Wavetable")
 
 
+def test_a_control_that_no_engine_shows_is_still_an_error():
+    for engine in (0.0, 7.0):
+        adapter, desk = warps({OSC: engine})
+        del desk.controls["select-warp"]
+        adapter.set_param("osc1_engine", 7)
+        adapter.set_param(WARP, 2)
+        adapter.flush_ui()
+        assert len(adapter.ledger.errors) == 1 and "select-warp is not in the page" in adapter.ledger.errors[0]
+        assert desk.engine[WARP] == 0.0 and desk.engine[OSC] == 7.0
+
+
+def test_a_knob_of_two_places_is_proved_by_the_other():
+    for value, other in ((0.0, 1.0), (1.0, 0.0)):
+        adapter, desk = rig(controls(knob_reso={"step": 1.0}), values={RESO: value})
+        adapter.set_param("filter_resonance", value)
+        adapter.flush_ui()
+        assert adapter.ledger.errors == [] and desk.engine[RESO] == value
+        assert [command["value"] for batch in desk.batches for command in batch] == [other, value]
+
+
 def test_a_hidden_value_that_stands_already_turns_no_engine():
     adapter, desk = warps({OSC: 7.0})
     adapter.set_param(WARP, 0)

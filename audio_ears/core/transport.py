@@ -920,7 +920,13 @@ class TransportAdapter:
             low, high = float(state.get("min") or 0.0), float(state.get("max") or 1.0)
         # A tenth of the way, or more where the control is coarser than that.
         way = max(0.1 * (high - low), TransportAdapter._step(want, state), 4.0 * near)
-        return goal + way if goal + way <= high else goal - way if goal - way >= low else None
+        if goal + way <= high:
+            return goal + way
+        if goal - way >= low:
+            return goal - way
+        # No room for that: the end farther off, if it is another value at all (a knob of two places, off and on).
+        end = high if high - goal >= goal - low else low
+        return end if abs(end - goal) > near else None
 
     @staticmethod
     def _command(want: Want, value: float) -> dict | None:
