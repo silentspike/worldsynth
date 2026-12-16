@@ -10,7 +10,7 @@ from audio_ears.core import baselines
 from audio_ears.core.capture import CaptureError
 from audio_ears.core.transport import NotHeld, TransportAdapter
 from audio_ears.suites import golden_runner
-from audio_ears.tests.test_ui_path_controls import RESO, SPAN, SUB, controls, raw_sets, rig
+from audio_ears.tests.test_ui_path_controls import FIXTURE, RESO, SPAN, SUB, controls, raw_sets, rig
 
 
 class Engine:
@@ -194,11 +194,16 @@ def test_in_the_window_a_value_without_a_control_is_read_back_too(monkeypatch):
     assert adapter.ready() == [] and raw_sets(desk) == [(SUB, 0.5)]
 
 
-def test_a_value_sent_past_the_window_is_forgotten_once_its_control_is_asked():
-    # The list has no fifth entry, so 5 goes past it. Then it is asked for 2 and brings 0: its failure, and no loss of the 5.
-    adapter, desk = rig(controls(select_tier={"param": 99, "brings": {SPAN: 0.0}}))
+def test_a_value_sent_past_the_window_is_forgotten_once_its_control_is_asked(monkeypatch):
+    # Three buttons and none for 5, so 5 goes past them. Then 2 is asked for, and its button brings 0: its failure, and no loss of the 5.
+    monkeypatch.setitem(FIXTURE, "ui_selects", {number: entry for number, entry in FIXTURE["ui_selects"].items() if number != SPAN})
+    monkeypatch.setitem(FIXTURE, "ui_window", {SPAN: {"testid": "btn-tier-0", "kind": "choice", "choices": {str(n): f"btn-tier-{n}" for n in range(3)}}})
+    page = controls()
+    del page["select-tier"]
+    page |= {f"btn-tier-{n}": {"param": 99, "kind": "choice", "sets": float(n), "brings": {SPAN: 0.0}} for n in range(3)}
+    adapter, desk = rig(page)
     adapter.set_param(SPAN, 5)
     adapter.set_param(SPAN, 2)
     assert adapter.ready() == []
     assert raw_sets(desk) == [(SPAN, 5)] and desk.engine[SPAN] == 0.0
-    assert any("select-tier" in error and "moved parameter 99" in error for error in adapter.ledger.errors)
+    assert any("btn-tier-2" in error and "moved parameter 99" in error for error in adapter.ledger.errors)
