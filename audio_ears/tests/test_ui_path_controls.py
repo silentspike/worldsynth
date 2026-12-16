@@ -1190,3 +1190,36 @@ def test_a_course_is_judged_also_when_its_parameter_is_set_back_before_anything_
     assert adapter.ledger.errors == [] and adapter.held("filter_cutoff") == 1000.0
     assert list(adapter.ledger.take_invalid()) == (["run_1"] if late_s else [])
     assert any("filter_cutoff (31), 1 courses" in line for line in adapter.ledger.lines())
+
+
+def on_time(_sent_s):
+    return 0.12
+
+
+def late_all_the_way(_sent_s):
+    return 0.32
+
+
+def stands_at_the_end(sent_s):
+    """The window stands still from 0.2 s before the end of the recording, for 0.4 s, and then sends what waited."""
+    return 3.2 - sent_s if 2.8 <= sent_s < 3.2 else 0.0
+
+
+@pytest.mark.parametrize("delay, invalid", [(on_time, []), (late_all_the_way, ["run_1"]), (stands_at_the_end, ["run_1"])])
+def test_a_sweep_that_goes_on_after_the_recording_is_judged_by_what_was_sent_in_it(monkeypatch, delay, invalid):
+    # A recording of 3 s, the sweep up and down again from 0.3 s on, a value every 30 ms: 3.6 s of it.
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    adapter, desk = rig()
+    adapter._held.add(60)
+    record(adapter, 3.0, "run_1")
+    began, up = clock[0], [200.0 + 7800.0 * i / 59 for i in range(60)]
+    for i, value in enumerate([*up, *up[::-1]]):
+        clock[0] = began + 0.3 + 0.03 * i
+        desk.late_s = delay(clock[0] - began)
+        adapter.set_param("filter_cutoff", value)
+    clock[0] += 0.5
+    adapter._held.discard(60)
+    adapter.finish_ui()
+    assert adapter.ledger.errors == []
+    assert list(adapter.ledger.take_invalid()) == invalid

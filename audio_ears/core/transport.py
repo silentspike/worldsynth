@@ -98,9 +98,12 @@ class Want:
 
 @dataclass
 class Course:
-    """What was sent to one control during one recording."""
+    """What was sent to one control during one recording, and what went to it afterwards."""
     before: float | None  # what the engine held when it began
     sent: list[tuple[float, float]] = field(default_factory=list)  # (time.monotonic(), value)
+    # A sweep can go on when the recording is over. These are not judged, and have to be known: what the engine holds just
+    # after the end may be one of them.
+    after: list[tuple[float, float]] = field(default_factory=list)
 
 # Rows of tabs: one of a row is open, and a click on it opens it whatever is open now.
 TABS = ("tab-", "radio-", "btn-mseg-tab-", "btn-header-keys", "btn-header-seq", "btn-header-arp", "btn-header-chord", "btn-header-voice",
@@ -619,24 +622,24 @@ class TransportAdapter:
         name = self.name_of(want.param_id)
         for key in [key for key in self._courses if key[1] == want.param_id]:
             course = self._courses.pop(key)
-            goals = {value: self._goal(replace(want, value=value), state) for _at, value in course.sent}
+            goals = {value: self._goal(replace(want, value=value), state) for _at, value in [*course.sent, *course.after]}
             came = [entry for entry in self._arrivals.of(want.param_id) if entry[0] >= course.sent[0][0]]
             self.ledger.course(name, len(course.sent), len(came))
             if not self._arrivals.alive:
                 self.ledger.invalid(key[0], f"{name}: the connection that listens for its course was lost")
                 continue
             near = lambda sent, holds: abs(goals[sent][0] - holds) <= goals[sent][1]  # noqa: E731
-            early = next((why for value, (goal, near) in goals.items()
-                          if value != want.value and (why := self._ends_early(want, value, goal, near))), None)
+            early = next((why for value in dict.fromkeys(value for _at, value in course.sent)
+                          if value != want.value and (why := self._ends_early(want, value, *goals[value]))), None)
             if early is not None:
                 self._failed(want, f"{early}, on its way")
-            late = behind(course.sent, came, course.before, near)
+            late = behind(course.sent, came, course.before, near, course.after)
             if late is not None:
                 what = (f"{name}: {late - course.sent[0][0]:.2f} s into its course the engine was "
                         f"more than {COURSE_GAP_S} s behind {want.control.testid}")
                 self.ledger.invalid(key[0], what)
                 # It lasted until the engine had the value; one that never came, until now.
-                end = caught_up(course.sent, came, late, near)
+                end = caught_up([*course.sent, *course.after], came, late, near)
                 self._window_late(key[0], late, time.monotonic() if end is None else end, what)
 
     def _leave_other_engines(self, layer: int, selects: list[Want], held: dict) -> None:
@@ -972,9 +975,13 @@ class TransportAdapter:
             self._stood = self._read_layers(range(LAYER_COUNT))
         self._movers[want.param_id] = want
         known = self._values.get(want.param_id)
-        if in_take:
-            course = self._courses.setdefault((self._take_id or "", want.param_id), Course(known))
-            course.sent.append((time.monotonic(), value))
+        current = self._courses.setdefault((self._take_id or "", want.param_id), Course(known)) if in_take else None
+        now = time.monotonic()
+        if current is not None:
+            current.sent.append((now, value))
+        for (_take, param_id), course in self._courses.items():
+            if param_id == want.param_id and course is not current:
+                course.after.append((now, value))
         if known is None and not in_take:
             known = self._read_layer(layer).get(want.number)
         if kind in ("point", "step"):
