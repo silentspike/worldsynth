@@ -11,8 +11,8 @@ KEYS = {"tuning_map_62": tuning.C4_JUST * 9.0 / 8.0, "tuning_map_65": tuning.C4_
 class Copies:
     """The takes of 4-KeyboardMapping; the key left out holds `tone_db` (effective) in the noise of a loop."""
 
-    def __init__(self, path, tone_db, noise_db):
-        self.path, self.tone_db, self.noise_db = path, tone_db, noise_db
+    def __init__(self, path, tone_db, noise_db, tone_hz):
+        self.path, self.tone_db, self.noise_db, self.tone_hz = path, tone_db, noise_db, tone_hz
 
     def limit(self, internal, ur22):
         return ur22 if self.path == UR22 else internal
@@ -22,12 +22,12 @@ class Copies:
         noise = 10.0 ** (self.noise_db / 20.0) * np.random.default_rng(1).standard_normal(SR) if self.noise_db else 0.0
         if name in KEYS:
             return 0.1 * np.sin(2 * np.pi * KEYS[name] * t) + noise, SR
-        tone = 0.0 if self.tone_db is None else np.sqrt(2.0) * 10.0 ** (self.tone_db / 20.0) * np.sin(2 * np.pi * 277.2 * t)
+        tone = 0.0 if self.tone_db is None else np.sqrt(2.0) * 10.0 ** (self.tone_db / 20.0) * np.sin(2 * np.pi * self.tone_hz * t)
         return tone + noise + np.zeros(SR), SR
 
 
-def score(path, tone_db=None, noise_db=None):
-    silent = [r for r in tuning.judge_mapping(Copies(path, tone_db, noise_db)) if "its level" in r.what]
+def score(path, tone_db=None, noise_db=None, tone_hz=277.2):
+    silent = [r for r in tuning.judge_mapping(Copies(path, tone_db, noise_db, tone_hz)) if "its level" in r.what]
     assert len(silent) == 1
     return silent[0].score
 
@@ -36,6 +36,12 @@ def test_the_loop_alone_is_silent_on_the_copy_and_would_not_be_inside_the_engine
     assert score(UR22, noise_db=-99.5) == 10.0
     assert score(INTERNAL, noise_db=-99.5) < 9.0
     assert score(INTERNAL) == 10.0
+
+
+def test_what_the_loop_wanders_below_hearing_is_no_key_that_sounds():
+    assert score(UR22, -88.0, -99.5, tone_hz=4.0) == 10.0
+    assert score(UR22, -85.0, -99.5, tone_hz=40.0) < 9.0
+    assert score(INTERNAL, -88.0, tone_hz=4.0) < 9.0
 
 
 def test_a_key_that_sounds_is_red_however_quiet():
