@@ -366,6 +366,8 @@ test "alsa: a stamp older than the buffer is not of this wake: not counted, no M
 }
 
 // Rawmidi (pub for midi_forward.zig)
+/// snd_rawmidi_open comes back at once where the port is taken (alsa/rawmidi.h).
+pub const SND_RAWMIDI_NONBLOCK: c_int = 2;
 pub extern "asound" fn snd_rawmidi_open(in_rmidi: ?*?*snd_rawmidi_t, out_rmidi: ?*?*snd_rawmidi_t, name: [*:0]const u8, mode: c_int) c_int;
 pub extern "asound" fn snd_rawmidi_close(rmidi: *snd_rawmidi_t) c_int;
 pub extern "asound" fn snd_rawmidi_write(rmidi: *snd_rawmidi_t, buffer: [*]const u8, size: usize) c_long;
@@ -1162,16 +1164,28 @@ pub fn openRawMidi() struct { rawmidi: ?*snd_rawmidi_t, card: u8 } {
 /// the card asked for (`--midi`), or else the first that opens.
 pub const clock_port: midi_clock.Port = .{ .open = open_clock_out, .write = write_clock_byte, .close = close_clock_out };
 
+/// A MIDI output for writing that waits (a byte is out when the write is
+/// back). Opened without waiting: where another program holds the port, the
+/// open would come back only when that one lets go, and the sender could not
+/// be stopped until then.
+fn open_out(out: *?*snd_rawmidi_t, name: [*:0]const u8) bool {
+    if (snd_rawmidi_open(null, out, name, SND_RAWMIDI_NONBLOCK) != 0) return false;
+    if (snd_rawmidi_nonblock(out.*.?, 0) == 0) return true;
+    _ = snd_rawmidi_close(out.*.?);
+    out.* = null;
+    return false;
+}
+
 fn open_clock_out() ?*anyopaque {
     var out: ?*snd_rawmidi_t = null;
     const preferred = AlsaClient.preferred_midi_card;
     if (preferred != 0xFF) {
         const mname = AlsaClient.midiName(preferred);
-        if (snd_rawmidi_open(null, &out, @ptrCast(&mname), 0) == 0) return out;
+        if (open_out(&out, @ptrCast(&mname))) return out;
     }
     for (0..AlsaClient.MAX_CARDS) |mi| {
         const mname = AlsaClient.midiName(@intCast(mi));
-        if (snd_rawmidi_open(null, &out, @ptrCast(&mname), 0) == 0) {
+        if (open_out(&out, @ptrCast(&mname))) {
             std.debug.print("midi clock: sending to hw:{d},0\n", .{mi});
             return out;
         }
