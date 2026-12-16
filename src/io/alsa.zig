@@ -475,6 +475,23 @@ pub const AlsaClient = struct {
         return true;
     }
 
+    const RECORD_DIR_MAX = instance.EARS_ROOT.len + 1 + instance.NAME_MAX;
+    pub const RECORD_PATH_MAX = RECORD_DIR_MAX + 1 + CAPTURE_ID_MAX + ".raw".len;
+
+    /// The length a recording asked to be `duration_ms` long gets.
+    pub fn recordMs(duration_ms: u32) u32 {
+        return std.math.clamp(duration_ms, RECORD_MIN_MS, RECORD_MAX_MS);
+    }
+
+    /// Where `requestRecording` writes for `run_id` (`isCaptureId`, or null).
+    pub fn recordingPath(out: *[RECORD_PATH_MAX]u8, run_id: ?[]const u8) []const u8 {
+        const inst = &instance.current;
+        const rid = run_id orelse return inst.path(out, CAPTURE_FALLBACK_BASE, ".raw") catch unreachable;
+        var dir_buf: [RECORD_DIR_MAX]u8 = undefined;
+        const dir = inst.ears_dir(&dir_buf, instance.EARS_ROOT) catch unreachable;
+        return std.fmt.bufPrint(out, "{s}/{s}.raw", .{ dir, rid }) catch unreachable;
+    }
+
     /// Request a recording of `duration_ms` milliseconds into
     /// `/srv/ears/{run_id}.raw` (`/srv/ears/{instance}/{run_id}.raw` for a
     /// named instance, instance.zig), with a `.ready` marker when it is
@@ -493,13 +510,9 @@ pub const AlsaClient = struct {
                 return .no_own_dir;
             }
         }
-        const ms = std.math.clamp(duration_ms, RECORD_MIN_MS, RECORD_MAX_MS);
-        var dir_buf: [instance.EARS_ROOT.len + 1 + instance.NAME_MAX]u8 = undefined;
-        var path_buf: [dir_buf.len + 1 + CAPTURE_ID_MAX + ".raw".len]u8 = undefined;
-        const path = if (run_id) |rid| blk: {
-            const dir = inst.ears_dir(&dir_buf, instance.EARS_ROOT) catch unreachable;
-            break :blk std.fmt.bufPrint(&path_buf, "{s}/{s}.raw", .{ dir, rid }) catch unreachable;
-        } else inst.path(&path_buf, CAPTURE_FALLBACK_BASE, ".raw") catch unreachable;
+        const ms = recordMs(duration_ms);
+        var path_buf: [RECORD_PATH_MAX]u8 = undefined;
+        const path = recordingPath(&path_buf, run_id);
         const accepted = capture_writer.request(path, ms);
         if (accepted) {
             std.debug.print("ALSA: recording requested ({d}ms) → {s}\n", .{ ms, path });
