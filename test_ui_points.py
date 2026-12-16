@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The points of the EQ and the bends of the two envelopes are dragged in the UI, from where they stand to where they are set.
+"""The points of the EQ and the bends of the two envelopes are dragged in the UI, from where they stand to where they are set;
+the bars of the user's wavetable are drawn on at the height of their value.
 
 Run: python3 -m unittest test_ui_points -v
 """
@@ -121,6 +122,45 @@ class Bends(unittest.TestCase):
         self.assertEqual(self.desk.keys, [])
         self.assertAlmostEqual(self.desk.engine[295], -0.6, delta=1.0 / PER_BEND)
         self.assertEqual(self.adapter.ledger.errors, [])
+
+
+class Bars(unittest.TestCase):
+    """The partials of the user's wavetable: 32 bars for the key frame whose button is on, four key frames."""
+    HEIGHT = 140.0
+
+    def setUp(self):
+        self.defaults = {number: value for number, value in engine_defaults().items() if 700 <= number < 828}
+        page = {f"handle-wavetable-harmonic-{n}": [{"param": 700 + 32 * key + n, "kind": "step", "height": self.HEIGHT, "tab": f"btn-wavetable-key-{key + 1}",
+                                                    "home": self.defaults[700 + 32 * key + n]} for key in range(4)] for n in range(32)}
+        self.desk = Desk(page, self.defaults)
+        self.desk.tab = "btn-wavetable-key-1"
+        self.adapter = TransportAdapter(self.desk.send, client=self.desk, fixture=load_fixture(), read_layer=self.desk.read)
+        self.adapter._ui_layer = 0
+
+    def set(self, values):
+        for number, value in values.items():
+            self.adapter.set_param(number, value)
+        self.adapter.flush_ui()
+
+    def test_each_partial_is_drawn_in_its_own_key_frame(self):
+        want = {700: 0.8, 703: 0.25, 735: 0.4, 763: 0.6, 827: 0.3}
+        self.set(want)
+        self.assertEqual(self.adapter.ledger.errors, [])
+        for number, value in self.defaults.items():
+            self.assertAlmostEqual(self.desk.engine[number], want.get(number, value), delta=1.0 / self.HEIGHT if number in want else 0.0, msg=number)
+        self.assertEqual(self.adapter.ledger.direct(), {})  # nothing went past the window
+
+    def test_the_default_of_every_bar_is_its_home_key_and_exact(self):
+        self.set({number: 0.5 if value != 0.5 else 0.7 for number, value in self.defaults.items()})
+        self.set(self.defaults)
+        self.assertEqual(self.desk.engine, self.defaults)
+        self.assertEqual(self.adapter.ledger.errors, [])
+        self.assertEqual({key for _testid, key in self.desk.keys}, {"Home"})
+
+    def test_a_bar_that_sets_another_partial_is_an_error(self):
+        self.desk.controls["handle-wavetable-harmonic-3"][1]["param"] = 736
+        self.set({735: 0.4})
+        self.assertEqual(len(self.adapter.ledger.errors), 1, self.adapter.ledger.errors)
 
 
 if __name__ == "__main__":

@@ -3,14 +3,13 @@
   import { P, WT_USER_BASE, WT_USER_HARMONICS, WT_USER_KEYS } from '$lib/params/engine';
   import { paramStore } from '$lib/stores/params.svelte';
   import { follow } from '$lib/stores/follow.svelte';
+  import { barAt, stroke, type BarAt } from '$lib/utils/bars';
 
   // The user's own wavetable. Its key frames are engine parameters: each a
   // sine series of WT_USER_HARMONICS partials, from WT_USER_BASE on. The
   // engine fills the frames between the key frames with their transport
   // (or fades between them: the Fade / Travel choice of the oscillator).
   const SAMPLES = 2048;
-  // Partials that have a bar. The ones above come from a drawn or dropped wave.
-  const BARS = 16;
   const DPR = 2;
 
   // What a new engine holds: a sine, and a saw of eight partials.
@@ -41,7 +40,8 @@
   // A wave while it is being drawn; null when the key frame itself is shown.
   let sketch = $state<Float32Array | null>(null);
   let lastDrawn = -1;
-  let draggingHarmonic = $state<number | null>(null);
+  // The bar drawn last while the pointer is down; null when it is up.
+  let lastBar: BarAt | null = null;
   let canvas: HTMLCanvasElement | undefined = $state();
   let dragOver = $state(false);
 
@@ -60,7 +60,7 @@
   }
 
   let waveformData = $derived(sketch ?? waveOf(keys[currentKey]));
-  let harmonics = $derived(keys[currentKey].slice(0, BARS).map((v) => Math.abs(v)));
+  let harmonics = $derived(keys[currentKey].map((v) => Math.abs(v)));
 
   function setPartial(key: number, n: number, value: number): void {
     keys[key][n] = value;
@@ -147,26 +147,39 @@
     takeWave(wave);
   }
 
-  function onHarmonicPointerDown(idx: number, e: PointerEvent): void {
-    draggingHarmonic = idx;
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+  /** A bar is the size of its partial; which way round the partial swings stays as it is. */
+  function setSize(n: number, size: number): void {
+    setPartial(currentKey, n, keys[currentKey][n] < 0 ? -size : size);
   }
 
-  function onHarmonicPointerMove(e: PointerEvent): void {
-    if (draggingHarmonic === null) return;
-    const target = (e.currentTarget as HTMLElement).closest('.harmonics-container');
-    if (!target) return;
-    const rect = target.getBoundingClientRect();
-    const ny = 1 - (e.clientY - rect.top) / rect.height;
-    setPartial(currentKey, draggingHarmonic, Math.max(0, Math.min(1, ny)));
+  /** The bars are drawn like a curve: each takes the height of the pointer that passes over it. */
+  function drawBars(e: PointerEvent): void {
+    const grid = e.currentTarget as HTMLElement;
+    const [first, last] = [grid.firstElementChild, grid.lastElementChild].map((column) => column?.firstElementChild?.getBoundingClientRect());
+    if (!first || !last) return;
+    const to = barAt(e, { left: first.left, top: first.top, width: last.right - first.left, height: first.height }, WT_USER_HARMONICS);
+    for (const { index, size } of stroke(lastBar, to)) setSize(index, size);
+    lastBar = to;
   }
 
-  function onHarmonicPointerUp(): void {
-    draggingHarmonic = null;
+  function onBarsPointerDown(e: PointerEvent): void {
+    lastBar = null;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    drawBars(e);
   }
 
-  function nudgeHarmonic(idx: number, by: number): void {
-    setPartial(currentKey, idx, Math.max(0, Math.min(1, Math.abs(keys[currentKey][idx]) + by)));
+  function onBarsPointerMove(e: PointerEvent): void {
+    if (lastBar) drawBars(e);
+  }
+
+  // A bar by the keys: up and down by a twentieth, Home to what a new sound has.
+  function onBarKey(n: number, e: KeyboardEvent): void {
+    const now = harmonics[n];
+    if (e.key === 'Home') setPartial(currentKey, n, fallback(currentKey, n));
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowRight') setSize(n, Math.min(1, now + 0.05));
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') setSize(n, Math.max(0, now - 0.05));
+    else return;
+    e.preventDefault();
   }
 
   function onDrop(e: DragEvent): void {
@@ -304,34 +317,35 @@
       {/if}
     </div>
 
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div
-      class="harmonics-container"
-      onpointermove={onHarmonicPointerMove}
-      onpointerup={onHarmonicPointerUp}
-    >
+    <div class="harmonics-container">
       <span class="harm-label">HARMONICS</span>
-      <div class="harmonics-grid">
+      <div
+        class="harmonics-grid"
+        role="group"
+        aria-label="Sizes of the harmonics of key frame {currentKey + 1}"
+        onpointerdown={onBarsPointerDown}
+        onpointermove={onBarsPointerMove}
+        onpointerup={() => (lastBar = null)}
+        onpointercancel={() => (lastBar = null)}
+      >
         {#each harmonics as h, i}
           <div class="harmonic-col">
             <div
-              class="harmonic-bar"
+              class="harmonic-track"
               role="slider"
               tabindex="0"
               aria-label="Harmonic {i + 1}"
               aria-valuenow={Math.round(h * 100)}
               aria-valuemin="0"
               aria-valuemax="100"
+              title="Harmonic {i + 1}: draw across the bars, or the arrow keys; Home for its default"
               data-testid="handle-wavetable-harmonic-{i}"
               data-param-id={paramOf(currentKey, i)} data-shown={h}
-              style:height="{h * 100}%"
-              onpointerdown={(e) => onHarmonicPointerDown(i, e)}
-              onkeydown={(e) => {
-                if (e.key === 'ArrowUp') nudgeHarmonic(i, 0.05);
-                if (e.key === 'ArrowDown') nudgeHarmonic(i, -0.05);
-              }}
-            ></div>
-            <!-- Sixteen numbers do not fit under sixteen narrow bars: the first and every fourth. -->
+              onkeydown={(e) => onBarKey(i, e)}
+            >
+              <div class="harmonic-bar" style:height="{h * 100}%"></div>
+            </div>
+            <!-- Thirty-two numbers do not fit under the bars: the first and every fourth. -->
             <span class="harm-num">{i === 0 || (i + 1) % 4 === 0 ? i + 1 : ''}</span>
           </div>
         {/each}
@@ -449,7 +463,7 @@
   }
 
   .harmonics-container {
-    width: 120px;
+    width: 236px;
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
@@ -468,8 +482,9 @@
   .harmonics-grid {
     flex: 1;
     display: flex;
-    gap: 1px;
-    align-items: flex-end;
+    min-height: 0;
+    cursor: ns-resize;
+    touch-action: none;
     background: var(--bg-recessed);
     border-radius: 4px;
     padding: 4px 2px;
@@ -477,27 +492,39 @@
   }
 
   .harmonic-col {
-    flex: 1;
+    flex: 1 1 0;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: flex-end;
-    height: 100%;
+  }
+
+  /* The room of a bar: the same for all, with a number below or without. */
+  .harmonic-track {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
   }
 
   .harmonic-bar {
-    width: 100%;
+    position: absolute;
+    left: 0;
+    right: 1px;
+    bottom: 0;
+    min-height: 2px;
     background: var(--color-osc);
     border-radius: 1px 1px 0 0;
-    min-height: 2px;
-    cursor: ns-resize;
     opacity: 0.8;
     transition: opacity 0.1s;
   }
 
-  .harmonic-bar:hover,
-  .harmonic-bar:focus-visible {
+  .harmonic-track:hover .harmonic-bar,
+  .harmonic-track:focus-visible .harmonic-bar {
     opacity: 1;
+  }
+
+  .harmonic-track:focus-visible {
     outline: 1px solid var(--color-osc);
   }
 
@@ -506,5 +533,9 @@
     font-size: 0.625rem;
     color: var(--text-dim);
     margin-top: 2px;
+    height: 0.75rem;
+    line-height: 0.75rem;
+    white-space: nowrap;
+    pointer-events: none;
   }
 </style>

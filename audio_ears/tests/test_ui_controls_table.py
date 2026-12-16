@@ -128,7 +128,9 @@ def test_the_engine_is_asked_again_when_it_does_not_answer(made):
 
 def test_every_parameter_has_a_control_or_a_reason_for_none():
     fixture = load_fixture("worldsynth")
+    bars = fixture["ui_bars"]
     window, without = set(fixture["ui_window"]), set(fixture["ui_without_control"])
+    window |= set(range(bars["first"], bars["first"] + bars["keys"] * bars["of_a_key"]))
     engine = {number for number in engine_defaults() if number < LAYER_STRIDE}
     assert sorted(engine - window - without) == []
     assert sorted(window & without) == [] and sorted(without - engine) == []
