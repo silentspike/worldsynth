@@ -157,6 +157,15 @@ class Bars(unittest.TestCase):
         self.assertEqual(self.adapter.ledger.errors, [])
         self.assertEqual({key for _testid, key in self.desk.keys}, {"Home"})
 
+    def test_a_partial_turned_over_goes_past_its_bar_and_comes_back_by_it(self):
+        """A bar stops at 0: -0.45 pressed on it became 0, and the suite heard another sound than it asked for."""
+        self.set({702: -0.45})
+        self.assertEqual(self.desk.engine[702], -0.45)
+        self.assertEqual(list(self.adapter.ledger.direct()), [self.adapter.name_of(702)])
+        self.set({702: 0.3})
+        self.assertAlmostEqual(self.desk.engine[702], 0.3, delta=1.0 / self.HEIGHT)
+        self.assertEqual(self.adapter.ledger.errors, [])
+
     def test_a_bar_that_sets_another_partial_is_an_error(self):
         self.desk.controls["handle-wavetable-harmonic-3"][1]["param"] = 736
         self.set({735: 0.4})
