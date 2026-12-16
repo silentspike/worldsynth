@@ -22,7 +22,6 @@ Every reading names the place in reverb_fdn.zig its value comes from.
 from __future__ import annotations
 
 import math
-import time
 
 import numpy as np
 from scipy.signal import butter, sosfilt
@@ -30,10 +29,10 @@ from scipy.signal import butter, sosfilt
 from ..analyzers.objective.echoes import burst_onset, level_db
 from ..analyzers.objective.room import (
     OCTAVES_HZ, band_level_db, channel_correlation, decay_time, jot_t60_hz, lines_over_envelope,
-    model_band_t60, mono_loss_db, octave_band, response_from,
+    model_band_fall_db, model_band_t60, mono_loss_db, octave_band, response_from,
 )
 from ..analyzers.objective.spectrum import audible_rms_db
-from ..analyzers.objective.transient import turned_without_step
+from ..analyzers.objective.transient import sine_bend, turned_without_step
 from ..core.checks import INTERNAL, UR22, Check, MissingTake, Rig, Takes, recording_map, run_checks
 from ..core.reading import Reading, at_least, at_most, near
 from ..core.transport import TransportAdapter
@@ -42,7 +41,7 @@ WHERE = "src/dsp/effects/reverb_fdn.zig"
 RUN = "src/engine/engine.zig (fx_run_reverb)"
 
 # ParamIDs (src/engine/param.zig).
-OSC_WAVE, OSC_PAN, FILTER_BYPASS = 10, 14, 28
+OSC_WAVE, OSC_LEVEL, OSC_PAN, FILTER_BYPASS = 10, 13, 14, 28
 ENV_ATTACK, ENV_DECAY, ENV_SUSTAIN, ENV_RELEASE = 40, 41, 42, 43
 MIX, SIZE, DECAY, DAMPING, TYPE = 61, 62, 63, 64, 83
 NOISE_COLOR = 191
@@ -135,7 +134,7 @@ BURST_S = 0.02
 RELEASE_S = 0.005
 # The release falls by exp(-5) in RELEASE_S and stops at 1e-4 (envelope.zig): 1.84 releases.
 RELEASE_TAIL_S = 1.84 * RELEASE_S
-# How late a note-off may come after the sleep that times it (a block or two of the engine, and the link).
+# How much later than the burst and its release a decay is read from: a block or two of the engine, and the onset found late.
 TIMING_S = 0.012
 # A decay read from past the early part of the answer begins at the highest
 # block within this of where that part ends (one pass of a short line).
@@ -175,10 +174,10 @@ def room(rig: Rig, *, kind: int = 0, size: float = 0.5, knob: float = 0.1, dampi
 
 
 def burst(rig: Rig, started: float, hold: float = BURST_S) -> None:
+    """Noise for `hold`, both ends in one message to the engine. Sent one by one, the release came later than that by the
+    pause after a note-on and the way of the message: the burst was about twice as long as the decays take it to be."""
     rig.at(started, BURST_AT_S)
-    rig.note_on(NOTE, 100)
-    time.sleep(hold)
-    rig.note_off(NOTE)
+    rig.press(NOTE, 100, hold)
 
 
 def decay_take_s(t60: float) -> float:
@@ -310,6 +309,15 @@ DAMPED = ((0.1, 0.4), (0.1, 0.9), (0.3, 0.4), (0.3, 0.9))
 LOW_BANDS = (125.0, 250.0, 500.0)
 
 
+# The tail that rings while the damping is turned: the level of a band in a
+# tenth of a second before the turn and in one after it, from the burst on.
+RINGING, RINGING_KNOB, RINGING_DAMPING, RINGING_TURN_S = "rev_damp_ringing", 0.3, 0.9, 0.3
+RINGING_BEFORE_S, RINGING_AFTER_S = (0.15, 0.25), (0.6, 0.7)
+# How far from the law the highs may fall for a 9: a turn that comes a tenth of a second late is 6 dB off it at 4 kHz and
+# 5 at 8 kHz, a damping that settles at 0.7 instead of 0.9 is 13 off it at 8 kHz.
+RINGING_NINE_DB = 8.0
+
+
 def _damped_name(knob: float, damping: float) -> str:
     return f"rev_damp_{round(knob * 100)}_{round(damping * 100)}"
 
@@ -318,6 +326,57 @@ def play_damping(rig: Rig) -> None:
     for knob, damping in DAMPED:
         room(rig, knob=knob, damping=damping)
         rig.record(_damped_name(knob, damping), decay_take_s(decay_s(knob)), during=lambda started: burst(rig, started))
+    # Turned while the room rings, and no note after it: in the takes above the
+    # control stands before the reverb wakes, which takes it at once.
+    room(rig, knob=RINGING_KNOB, damping=0.0)
+
+    def turned(started: float) -> None:
+        burst(rig, started)
+        rig.at(started, BURST_AT_S + RINGING_TURN_S)
+        rig.set(DAMPING, RINGING_DAMPING)
+
+    rig.record(RINGING, BURST_AT_S + RINGING_AFTER_S[1] + 0.1, during=turned)
+
+
+def ringing_fall_db(centre: float, sr: int, damping: float = RINGING_DAMPING, late_s: float = 0.0) -> float:
+    """What the law takes off a band from before the turn to after it, the turn `late_s` later than asked for."""
+    return model_band_fall_db(law(0, 0.5, RINGING_KNOB, 0.0, sr), law(0, 0.5, RINGING_KNOB, damping, sr),
+                              RINGING_TURN_S + late_s, RINGING_BEFORE_S, RINGING_AFTER_S, centre, sr)
+
+
+def judge_ringing(takes: Takes) -> list[Reading]:
+    """Damping reaches a tail that rings: the highs fall as its law says from there on, the lows go on as Decay says."""
+    left, right, sr = takes.stereo(RINGING)
+    begins = burst_onset(np.abs(left) + np.abs(right), sr)
+    before, after = (slice(begins + int(a * sr), begins + int(b * sr)) for a, b in (RINGING_BEFORE_S, RINGING_AFTER_S))
+    # As in octave_decays: the floor of the path from before the burst.
+    quiet = slice(int(0.1 * sr), max(int(0.1 * sr) + 1, begins - int(0.02 * sr)))
+    readings = []
+    for centre in (500.0, 4000.0, 8000.0):
+        power = sum(octave_band(side, sr, centre) ** 2 for side in (left, right))
+        was, now = float(np.mean(power[before])), float(np.mean(power[after]))
+        if len(power[after]) < int(0.09 * sr) or was <= 0.0:
+            raise MissingTake(f"'{RINGING}' holds no tail before and after the turn at {_hz(centre)}")
+        floor = float(np.mean(power[quiet])) / was
+
+        def over_the_floor(damping: float) -> float:
+            return 10.0 * math.log10(10.0 ** (ringing_fall_db(centre, sr, damping) / 10.0) + floor)
+
+        fell = 10.0 * math.log10(max(now, 1e-30) / was)
+        wanted, undamped = over_the_floor(RINGING_DAMPING), over_the_floor(0.0)
+        what = f"damping 0 to {RINGING_DAMPING:g} while the room rings: {_hz(centre)} after the turn against before it"
+        where = f"{WHERE} (set_damping, aim_absorption, settle2 of damp_now)"
+        hint = (f"by the law {ringing_fall_db(centre, sr):.1f} dB, undamped {ringing_fall_db(centre, sr, 0.0):.1f} dB; "
+                f"the floor of the path is at {10.0 * math.log10(max(floor, 1e-30)):.0f} dB")
+        if centre in LOW_BANDS:
+            # A tenth of a second of an octave at 500 Hz, both sides, scatters by 0.5 dB, the difference of two by 0.7:
+            # three and a half times that for a 10, between five and six times for a 9.
+            readings.append(near(what, fell, wanted, nine=4.0, ten=2.5, unit="dB", where=where, hint=hint))
+            continue
+        if undamped - wanted < 2.0 * RINGING_NINE_DB:
+            raise MissingTake(f"'{RINGING}': the floor of the path hides what the damping takes at {_hz(centre)}")
+        readings.append(near(what, fell, wanted, nine=RINGING_NINE_DB, ten=0.5 * RINGING_NINE_DB, unit="dB", where=where, hint=hint))
+    return readings
 
 
 def judge_damping(takes: Takes) -> list[Reading]:
@@ -340,7 +399,7 @@ def judge_damping(takes: Takes) -> list[Reading]:
                                           hint=f"by the law: Nyquist rings {hf_ratio(damping):.3f} of {decay_s(knob):.2f} s "
                                                f"(0.05^damping), between the shelves' knee at {DAMP_SHELF_HZ:g} Hz",
                                           curvature=model_curvature(by_law, centre, sr), grain=grain_s())
-    return readings
+    return readings + judge_ringing(takes)
 
 
 # ── 3: the colour of the tail ───────────────────────────────────────────
@@ -551,8 +610,16 @@ TURNS = ((1.0, SIZE, 0.3, "size 0.8 to 0.3", "set_size, process_sample: size_fad
 SINE_NOTE = 76  # 659 Hz
 
 
+# The room rings up on a held sine, by how much depends on where its modulation
+# stands. Above 0.9 the output stage of the engine rounds the tops (engine.zig,
+# process): a bend as well, but not the reverb's, which is what is measured.
+TURNED_LEVEL = 0.5
+KNEE = 0.90
+
+
 def play_turned(rig: Rig) -> None:
     rig.set(OSC_WAVE, WAVE_SINE)
+    rig.set(OSC_LEVEL, TURNED_LEVEL)
     room(rig, size=0.8, knob=0.7, damping=0.3)
     rig.note_on(SINE_NOTE, 100)
     try:
@@ -569,15 +636,29 @@ def play_turned(rig: Rig) -> None:
 
 
 def judge_turned(takes: Takes) -> list[Reading]:
-    mono, sr = takes.mono("rev_turned")
-    turned = turned_without_step(mono, sr, [at for at, *_ in TURNS])
+    left, right, sr = takes.stereo("rev_turned")
+    peak = max(float(np.max(np.abs(side))) for side in (left, right))
+    if peak >= KNEE:
+        raise MissingTake(f"'rev_turned' reaches {peak:.2f}: from {KNEE:g} on the output stage rounds the tops, "
+                          "and what bends then is not the reverb alone")
+    # Not a share of the peak that is asked for, only that there is a sine: the floor of a loop stands near 1e-4.
+    silent = [name for name, side in (("left", left), ("right", right)) if float(np.max(np.abs(side))) < 0.01]
+    if silent:
+        raise MissingTake(f"'rev_turned' holds no sine on the {' and the '.join(silent)}")
+    moments = [at for at, *_ in TURNS]
+    # Held against what a sine bends by, not against the start of the take: the
+    # room has not rung up there, and over a loop its floor bends more than the
+    # sine does. Each side by itself: a step on one is half as high in their sum.
+    steady = sine_bend(440.0 * 2.0 ** ((SINE_NOTE - 69) / 12.0), sr)
+    sides = [turned_without_step(side, sr, moments, steady=steady)["against"] for side in (left, right)]
     # A sine bends by its level times the square of its frequency and no
-    # more; 15 % over the steady sound is the measurement (step_score), a
+    # more; 15 % over that is the measurement (step_score), a
     # half more is a step that can be seen and not yet heard.
-    return [at_most(f"{label} under a held 659 Hz sine: the sharpest bend against the steady sound", ratio,
+    return [at_most(f"{label} under a held 659 Hz sine, {side}: the sharpest bend against that of the sine", ratio,
                     nine=1.5, ten=1.15, unit="x", where=f"{WHERE} ({place})",
                     hint="a control that jumps instead of gliding or fading")
-            for (_at, _param, _value, label, place), ratio in zip(TURNS, turned["against"])]
+            for side, against in zip(("left", "right"), sides)
+            for (_at, _param, _value, label, place), ratio in zip(TURNS, against)]
 
 
 # ── 7-12: each type as its tables say ───────────────────────────────────
@@ -690,7 +771,7 @@ TYPE_CHECKS = [
 CHECKS = [
     Check("1-DecayTime", "hard", play_decay, judge_decay, tuple(f"rev_decay_{round(k * 100)}" for k in DECAYS),
           about="every octave from 125 Hz to 8 kHz rings 0.2 + 9.8 d seconds without damping"),
-    Check("2-Damping", "quality", play_damping, judge_damping, tuple(_damped_name(k, d) for k, d in DAMPED),
+    Check("2-Damping", "quality", play_damping, judge_damping, (*(_damped_name(k, d) for k, d in DAMPED), RINGING),
           about="the lows ring as Decay says, the highs by the damping's law"),
     Check("3-Colour", "quality", play_colour, judge_colour, ("rev_colour",),
           about="no line of the reverb's answer to a click stands out of its neighbours more than chance allows"),

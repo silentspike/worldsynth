@@ -65,9 +65,12 @@ class Arrivals:
 
 
 def behind(sent: Sequence[tuple[float, float]], came: Sequence[tuple[float, float]], before: float | None,
-           near: Callable[[float, float], bool]) -> float | None:
+           near: Callable[[float, float], bool], after: Sequence[tuple[float, float]] = ()) -> float | None:
     """The time of the first value of a course that the engine had neither itself nor one sent after it
-    COURSE_GAP_S later; None when it kept up all the way. `before`: what it held when the course began."""
+    COURSE_GAP_S later; None when it kept up all the way. `before`: what it held when the course began.
+    `after`: what went to the same control when the recording was over; an engine that has one of these is ahead of the
+    course, not behind it."""
+    way = [*sent, *after]
     if before is not None and not any(sent[0][0] <= when <= sent[-1][0] + COURSE_GAP_S for when, _value in came):
         # Nothing was heard of it. A short course that ends where it began would look as if it had kept up.
         return next((at for at, value in sent if not near(value, before)), None)
@@ -79,7 +82,7 @@ def behind(sent: Sequence[tuple[float, float]], came: Sequence[tuple[float, floa
                 break
             if when >= sent[0][0]:
                 holds = value
-        if holds is None or not any(near(value, holds) for when, value in sent[i:] if when <= due):
+        if holds is None or not any(near(value, holds) for when, value in way[i:] if when <= due):
             return at
     return None
 

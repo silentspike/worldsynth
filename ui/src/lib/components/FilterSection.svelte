@@ -6,6 +6,7 @@
   import { paramStore } from '$lib/stores/params.svelte';
   import { follow } from '$lib/stores/follow.svelte';
   import { layerStore, LAYER_COUNT, LAYER_STRIDE } from '$lib/stores/layer.svelte';
+  import { view } from '$lib/stores/view.svelte';
 
   // 8 filter algorithms (must match engine FilterAlgorithm enum order)
   const FILTER_TYPES = ['SVF', 'Ladder', 'Comb', 'Formant', 'Phaser', 'Diode', 'K35', 'SallenKey'] as const;
@@ -63,25 +64,24 @@
     paramStore.send(FILTER_BYPASS_PARAM_ID, filterBypassed ? 0 : 1);
   }
 
-  let filterTab = $state(1);
   let layerOffset = $derived(layerStore.active * LAYER_STRIDE);
   let filterType = $derived(
-    filterTab === 1 ? allFilters[layerStore.active].type : allFilters2[layerStore.active].type
+    view.filter === 1 ? allFilters[layerStore.active].type : allFilters2[layerStore.active].type
   );
   let cutoff = $state(8000);
   let resonance = $state(0);
 
   // Is current filter 1 type SVF?
-  let isSvf = $derived(filterTab === 1 && filterType === 'SVF');
+  let isSvf = $derived(view.filter === 1 && filterType === 'SVF');
   // Morph is the character control of the filter types that have one: the
   // blend LP-BP-HP of the SVF, the damping of the comb (from the metallic comb
   // to a string that loses its highs), the vowel of the formant filter. The
   // knob used to exist for the SVF only, so the other two could not be reached.
-  let usesMorph = $derived(filterTab === 1 && (filterType === 'SVF' || filterType === 'Comb' || filterType === 'Formant'));
+  let usesMorph = $derived(view.filter === 1 && (filterType === 'SVF' || filterType === 'Comb' || filterType === 'Formant'));
   let morphLabel = $derived(filterType === 'Comb' ? 'Damp' : filterType === 'Formant' ? 'Vowel' : 'Morph');
   // The formant filter's cutoff is where its formants stand and its resonance
   // how sharp they are (WP-444, formant_filter.zig): named as what they do.
-  let isFormant = $derived(filterTab === 1 && filterType === 'Formant');
+  let isFormant = $derived(view.filter === 1 && filterType === 'Formant');
   let cutoffLabel = $derived(isFormant ? 'Place' : 'Cutoff');
   let resoLabel = $derived(isFormant ? 'Sharp' : 'Reso');
   let cutoffHint = $derived(isFormant ? 'Where the formants stand: at 1000 Hz as sung, each moved by the cube root of the ratio (Hz)' : '');
@@ -89,22 +89,22 @@
   let morphHint = $derived(isFormant ? 'The vowel: A 0, E 0.25, I 0.5, O 0.75, U 1, glided between' : '');
 
   // Dynamic ParamIDs
-  let typeParamId = $derived(filterTab === 1 ? 30 + layerOffset : 44 + layerOffset);
-  let cutoffParamId = $derived(filterTab === 1 ? 31 + layerOffset : 45 + layerOffset);
-  let resoParamId = $derived(filterTab === 1 ? 32 + layerOffset : 46 + layerOffset);
-  let driveParamId = $derived(filterTab === 1 ? 33 + layerOffset : 47 + layerOffset);
+  let typeParamId = $derived(view.filter === 1 ? 30 + layerOffset : 44 + layerOffset);
+  let cutoffParamId = $derived(view.filter === 1 ? 31 + layerOffset : 45 + layerOffset);
+  let resoParamId = $derived(view.filter === 1 ? 32 + layerOffset : 46 + layerOffset);
+  let driveParamId = $derived(view.filter === 1 ? 33 + layerOffset : 47 + layerOffset);
   let subModeParamId = $derived(38 + layerOffset);
   let morphParamId = $derived(39 + layerOffset);
   let keyTrackParamId = $derived(48 + layerOffset);
   // The morph as the engine holds it: the formant curve shows its vowel.
   let morph = $derived(paramStore.stored(morphParamId, 0));
 
-  let currentTypes = $derived(filterTab === 1 ? FILTER_TYPES : FILTER2_TYPES);
+  let currentTypes = $derived(view.filter === 1 ? FILTER_TYPES : FILTER2_TYPES);
 
   // Layer/tab switch → load values
   $effect(() => {
     const li = layerStore.active;
-    const tab = filterTab;
+    const tab = view.filter;
     untrack(() => {
       const src = tab === 1 ? allFilters[li] : allFilters2[li];
       cutoff = src.cutoff;
@@ -118,7 +118,7 @@
     const r = resonance;
     untrack(() => {
       const li = layerStore.active;
-      if (filterTab === 1) {
+      if (view.filter === 1) {
         allFilters[li] = { ...allFilters[li], cutoff: c, resonance: r };
       } else {
         allFilters2[li] = { ...allFilters2[li], cutoff: c, resonance: r };
@@ -130,7 +130,7 @@
 
   function onTypeChange(newType: string): void {
     const li = layerStore.active;
-    if (filterTab === 1) {
+    if (view.filter === 1) {
       allFilters = allFilters.map((f, i) => (i === li ? { ...f, type: newType } : f));
       paramStore.send(P.filter_type + layerOffset, FILTER_TYPES.indexOf(newType as typeof FILTER_TYPES[number]));
     } else {
@@ -208,7 +208,7 @@
     // Filter 2 and the SVF of filter 1 are the same state-variable filter:
     // their curve is computed. (A sketch of a low-pass stood for all of
     // filter 2's types, and for "Off".)
-    const svfMode = filterTab === 2
+    const svfMode = view.filter === 2
       ? ft
       : ft === 'SVF' ? SVF_MODES[allFilters[layerStore.active]?.subMode ?? 0] : null;
     const dbToY = (db: number): number =>
@@ -304,10 +304,10 @@
     } else {
       // LP-style: SVF, Ladder, Diode, K35, SallenKey (+ SVF sub-modes)
       const subMode = allFilters[layerStore.active]?.subMode ?? 0;
-      const isHP = (ft === 'SVF' && filterTab === 1 && subMode === 1) ||
-                   (filterTab === 2 && filterType === 'HP');
-      const isBP = (ft === 'SVF' && filterTab === 1 && subMode === 2) ||
-                   (filterTab === 2 && filterType === 'BP');
+      const isHP = (ft === 'SVF' && view.filter === 1 && subMode === 1) ||
+                   (view.filter === 2 && filterType === 'HP');
+      const isBP = (ft === 'SVF' && view.filter === 1 && subMode === 2) ||
+                   (view.filter === 2 && filterType === 'BP');
       const steep = ft === 'Ladder' || ft === 'Diode' || ft === 'K35'; // 24dB vs 12dB
 
       ctx.beginPath();
@@ -380,26 +380,26 @@
       <button
         class="tab-btn"
         data-testid="tab-filter-1"
-        class:active={filterTab === 1}
-        aria-pressed={filterTab === 1}
+        class:active={view.filter === 1}
+        aria-pressed={view.filter === 1}
         aria-label="Filter 1"
-        onclick={() => filterTab = 1}
+        onclick={() => view.filter = 1}
       >1</button>
       <button
         class="tab-btn"
         data-testid="tab-filter-2"
-        class:active={filterTab === 2}
-        aria-pressed={filterTab === 2}
+        class:active={view.filter === 2}
+        aria-pressed={view.filter === 2}
         aria-label="Filter 2"
-        onclick={() => filterTab = 2}
+        onclick={() => view.filter = 2}
       >2</button>
     </div>
     <select
       class="type-select"
-      data-testid="select-filter-{filterTab}-type"
+      data-testid="select-filter-{view.filter}-type"
       data-param-id={typeParamId}
       value={filterType}
-      aria-label="Filter {filterTab} Type"
+      aria-label="Filter {view.filter} Type"
       onchange={(e) => onTypeChange((e.target as HTMLSelectElement).value)}
     >
       {#each currentTypes as ft, t}
@@ -409,7 +409,7 @@
     {#if isSvf}
       <select
         class="type-select sub-mode-select"
-        data-testid="select-filter-{filterTab}-submode"
+        data-testid="select-filter-{view.filter}-submode"
         data-param-id={subModeParamId}
         value={SVF_MODES[allFilters[layerStore.active]?.subMode ?? 0]}
         aria-label="SVF Sub-Mode"
@@ -421,7 +421,7 @@
       </select>
     {/if}
     <!-- In the header: under the knobs it sat on the card's lower edge. -->
-    {#if filterTab === 2}
+    {#if view.filter === 2}
     <div class="routing-toggle" role="radiogroup" aria-label="Filter Routing" title="How filter 2 stands to filter 1: in series, in parallel, or split">
       {#each ['SER', 'PAR', 'SPLIT'] as mode, idx}
         <button
@@ -458,7 +458,7 @@
     {#if usesMorph}
       <Knob label="Filter Morph" displayLabel={morphLabel} hint={morphHint} paramId={morphParamId} min={0} max={1} value={0} color="var(--color-filter)" defaultValue={0} />
     {/if}
-    {#if filterTab === 1}
+    {#if view.filter === 1}
       <Knob label="Filter Key Track" displayLabel="KeyTrk" paramId={keyTrackParamId} min={0} max={1} value={0} color="var(--color-filter)" defaultValue={0} />
     {/if}
   </div>

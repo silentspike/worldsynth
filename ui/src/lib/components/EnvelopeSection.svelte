@@ -11,10 +11,10 @@
     { id: 'flt', label: 'FLT', title: 'Filter envelope: moves the cutoff of filter 1 by its amount' },
     { id: 'mod', label: 'MOD', title: 'Mod envelope: a source of the matrix (Mod Env)' },
   ] as const;
-  let kind = $state<'amp' | 'flt' | 'mod'>('amp');
   import { paramStore } from '$lib/stores/params.svelte';
   import { layerStore, LAYER_COUNT, LAYER_STRIDE } from '$lib/stores/layer.svelte';
   import { pointIn } from '$lib/utils/drawing';
+  import { view } from '$lib/stores/view.svelte';
 
   // Per-layer ADSR state
   interface EnvState {
@@ -197,19 +197,19 @@
       {#each KINDS as k}
         <button
           class="env-tab"
-          class:active={kind === k.id}
+          class:active={view.envelope === k.id}
           role="tab"
-          aria-selected={kind === k.id}
+          aria-selected={view.envelope === k.id}
           aria-label="Envelope {k.label}"
           data-testid="tab-env-{k.id}"
           title={k.title}
-          onclick={() => kind = k.id}
+          onclick={() => view.envelope = k.id}
         >{k.label}</button>
       {/each}
     </div>
   </div>
 
-  {#if kind === 'amp'}
+  {#if view.envelope === 'amp'}
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <svg
@@ -292,7 +292,7 @@
     <Knob label="Env Release" displayLabel="Release" paramId={P.env_release + layerOffset} min={0.001} max={10} scale="log" bind:value={releaseTime} unit="s" color="var(--color-mod)" defaultValue={0.5} />
   </div>
   {:else}
-    <ModEnvelopeView {kind} />
+    <ModEnvelopeView kind={view.envelope} />
   {/if}
 </section>
 

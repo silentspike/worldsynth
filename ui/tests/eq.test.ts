@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  EQ_Q, bellDb, bellQDb, shelfDb, bandDb, eqResponseDb, bandShape, movedFreq, movedQ, formatFreq,
+  EQ_Q, bellDb, bellQDb, shelfDb, bandDb, eqResponseDb, bandShape, movedFreq, movedQ, formatFreq, parseFreq,
 } from '../src/lib/utils/eq.ts';
 
 const near = (a: number, b: number, tol: number, what: string) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} against ${b}`);
@@ -89,4 +89,12 @@ test('only band 1 can be the low shelf and band 8 the high shelf; drags and the 
   assert.equal(formatFreq(60), '60 Hz');
   assert.equal(formatFreq(1234), '1.23 kHz');
   assert.equal(formatFreq(12000), '12.0 kHz');
+});
+
+test('a typed frequency is read with and without its unit', () => {
+  for (const [text, hz] of [['1500', 1500], ['1.5k', 1500], ['1,5 kHz', 1500], ['60 Hz', 60], ['12.0 kHz', 12000], [' 440.5 ', 440.5],
+    ['1 500', 1500], ['1,500', 1500], ['12.000 Hz', 12000], ['1 500,5', 1500.5], ['1.234k', 1234], ['1,234 kHz', 1234], ['99.9', 99.9]] as const) {
+    assert.equal(parseFreq(text), hz, text);
+  }
+  assert.ok(Number.isNaN(parseFreq('low')));
 });

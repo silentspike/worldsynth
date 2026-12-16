@@ -14,6 +14,8 @@
     label?: string;
     value?: number;
     points?: [number, number][];
+    /** The points of a draw are pixels from the middle of the element, not shares of its size. */
+    pixels?: boolean;
     key?: string;
     /** `key`: only press ('down') or only release ('up'); both without. */
     phase?: 'down' | 'up';
@@ -404,7 +406,8 @@
         break;
       }
     }
-    if (!matched) found.value = String(cmd.value);
+    // A value the list does not have would leave it empty, and what listens to it would send no number at all.
+    if (!matched) return sendError('select', `No option "${cmd.value}" in "${cmd.testid || cmd.label}"`, cmd.seq);
     found.dispatchEvent(new Event('change', { bubbles: true }));
     if (!cmd.instant) await waitForDom();
     recordEvent({ action: 'select', label: cmd.label, value: cmd.value });
@@ -421,7 +424,10 @@
     if (!canvas) return sendError('draw', 'Draw canvas not found', cmd.seq);
 
     const rect = canvas.getBoundingClientRect();
-    const points = cmd.points;
+    // The middle of a point stays where it is while the point grows or shrinks; its size does not.
+    const points = cmd.pixels
+      ? cmd.points.map(([x, y]) => [0.5 + x / rect.width, 0.5 + y / rect.height])
+      : cmd.points;
 
     // pointerdown on first point + cursor
     const [x0, y0] = points[0];

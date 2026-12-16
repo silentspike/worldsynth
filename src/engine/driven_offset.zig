@@ -22,6 +22,10 @@ const dc_block = @import("../dsp/utilities/dc_block.zig");
 
 /// The corner, as in the distortion and the reverb: 0.14 dB at A0.
 const HZ: f32 = 5.0;
+/// How long the corner takes to come up from 0 under a sound that was there
+/// before. At its corner from one sample to the next, it bent a sine at C4
+/// by half as much again as the sine itself bends, on its crest.
+const RISE_S: f32 = 0.02;
 /// -120 dBFS: what is left of the offset may stop here.
 const SILENT: f32 = 1e-6;
 
@@ -32,6 +36,10 @@ pub const DrivenOffset = struct {
     awake: bool = false,
     x_before: Pair = @splat(0.0),
     y_before: Pair = @splat(0.0),
+    /// Asleep: a voice was in the block before.
+    heard: bool = false,
+    /// How far the corner is up, 0 to 1.
+    up: f32 = 1.0,
 
     /// One block of the layer's bus; `sounding`: a voice is in it. Once at
     /// work it stays so until the voices are gone and what it still gives
@@ -40,15 +48,27 @@ pub const DrivenOffset = struct {
     pub fn run(self: *DrivenOffset, snap: *const param.ParamSnapshot, left: []f32, right: []f32, sounding: bool, sample_rate: f32) void {
         if (left.len == 0) return;
         if (!self.awake) {
-            if (!sounding or !driven(snap)) return;
+            if (!sounding or !driven(snap)) {
+                self.heard = sounding;
+                return;
+            }
             // It starts on the sound as it stands and lets the offset go
             // from there: no step when the drive is turned up under a note.
             self.awake = true;
             self.x_before = .{ left[0], right[0] };
             self.y_before = self.x_before;
+            // A note that begins driven has it at work from its first sample.
+            self.up = if (self.heard) 0.0 else 1.0;
+        }
+        var from: usize = 0;
+        while (self.up < 1.0 and from < left.len) : (from += 1) {
+            const y = dc_block.step(Pair, .{ left[from], right[from] }, &self.x_before, &self.y_before, @splat(dc_block.keep_for(HZ * self.up, sample_rate)));
+            left[from] = y[0];
+            right[from] = y[1];
+            self.up = @min(1.0, self.up + 1.0 / (RISE_S * sample_rate));
         }
         const keep: Pair = @splat(dc_block.keep_for(HZ, sample_rate));
-        for (left, right) |*l, *r| {
+        for (left[from..], right[from..]) |*l, *r| {
             const y = dc_block.step(Pair, .{ l.*, r.* }, &self.x_before, &self.y_before, keep);
             l.* = y[0];
             r.* = y[1];
@@ -124,6 +144,66 @@ fn turned_under_a_note(control: param.ParamID, out: f64, in: f64) !void {
     right = left;
     offset.run(&snap, &left, &right, true, 48000.0);
     try std.testing.expectEqualSlices(f32, &(.{0.25} ** 128), &left);
+}
+
+test "filter offset: the drive turned up under a sine, or the bypass of a driven filter let go, bends it nowhere more than it bends itself" {
+    for ([_]param.ParamID{ .filter_drive, .filter2_drive, .filter_bypass }) |control| for ([_]f32{ 44100.0, 48000.0, 96000.0, 192000.0 }) |rate| {
+        const turn = 2.0 * std.math.pi * 261.6255653 / @as(f64, rate);
+        const own = 2.0 - 2.0 * @cos(turn);
+        var worst: f64 = 0.0;
+        // Wherever in the wave it falls.
+        for (0..24) |place| {
+            var snap = param.ParamSnapshot.init_defaults();
+            if (control == .filter_bypass) snap.values[@intFromEnum(param.ParamID.filter_drive)] = 0.01;
+            var offset: DrivenOffset = .{};
+            var out: [3]f64 = .{0.0} ** 3;
+            // 64 blocks: the corner is up after 20 ms, at any of the rates.
+            for (0..64) |block| {
+                snap.values[@intFromEnum(control)] = if (control == .filter_bypass) (if (block < 2) 1.0 else 0.0) else if (block < 2) 0.0 else 0.01;
+                var left: [128]f32 = undefined;
+                for (&left, 0..) |*l, i| l.* = @floatCast(0.5 * @sin(turn * @as(f64, @floatFromInt(block * 128 + i)) + std.math.pi * @as(f64, @floatFromInt(place)) / 24.0));
+                var right = left;
+                offset.run(&snap, &left, &right, true, rate);
+                for (left, 0..) |l, i| {
+                    out = .{ out[1], out[2], l };
+                    if (block > 0 or i > 1) worst = @max(worst, @abs(out[2] - 2.0 * out[1] + out[0]) / (0.5 * own));
+                }
+            }
+            try std.testing.expect(offset.awake and offset.up == 1.0);
+        }
+        std.debug.print("\n[offset] {s} under a sine at {d:.0} Hz: it bends {d:.4} times as sharply as by itself\n", .{ @tagName(control), rate, worst });
+        try std.testing.expect(worst < 1.01);
+    };
+}
+
+test "filter offset: a note that begins driven has the whole corner from its first sample, after an undriven one too" {
+    var snap = param.ParamSnapshot.init_defaults();
+    const rate: f32 = 48000.0;
+    const keep = dc_block.keep_for(HZ, rate);
+    for ([_]bool{ false, true }) |undriven_before| {
+        var offset: DrivenOffset = .{};
+        var left: [128]f32 = undefined;
+        var right: [128]f32 = undefined;
+        snap.values[@intFromEnum(param.ParamID.filter_drive)] = 0.0;
+        if (undriven_before) for ([_]bool{ true, true, false }) |sounding| {
+            @memset(&left, 0.3);
+            right = left;
+            offset.run(&snap, &left, &right, sounding, rate);
+        };
+        snap.values[@intFromEnum(param.ParamID.filter_drive)] = 0.4;
+        var x_before: f32 = 0.0;
+        var y_before: f32 = 0.0;
+        for (0..40) |block| {
+            for (&left, 0..) |*l, i| l.* = 0.25 - 0.25 * @cos(0.03 * @as(f32, @floatFromInt(block * 128 + i)));
+            right = left;
+            var plain = left;
+            if (block == 0) x_before, y_before = .{ plain[0], plain[0] };
+            for (&plain) |*x| x.* = dc_block.step(f32, x.*, &x_before, &y_before, keep);
+            offset.run(&snap, &left, &right, true, rate);
+            try std.testing.expectEqualSlices(f32, &plain, &left);
+            try std.testing.expectEqualSlices(f32, &plain, &right);
+        }
+    }
 }
 
 test "filter offset: the lowest key of a piano loses at most 0.2 dB" {

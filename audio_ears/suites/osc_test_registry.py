@@ -227,12 +227,12 @@ for wave_idx, wave_name in [(WAVE_SAW, "saw"), (WAVE_SQUARE, "sq")]:
     _reg(f"osc_click_noteon_{wave_name}", "O7-ClickFree",
          dict(osc=wave_idx), note=NOTE_C4, dur=1.5,
          desc=f"Click-Freiheit bei Note-On ({wave_name.upper()})",
-         scoring="0 Clicks=9, ≤1=8")
+         scoring="Links und rechts je höchstens 0,5 % der Spitze neben der Welle, die der Ton selbst zeigt, vom ersten Sample an: im Anschlag mal seine Gerade")
     _reg(f"osc_click_noteoff_{wave_name}", "O7-ClickFree",
          dict(osc=wave_idx), note=NOTE_C4, dur=1.5,
          extra={"env_release": 0.001},
          desc=f"Click-Freiheit bei Note-Off mit schnellem Release ({wave_name.upper()})",
-         scoring="0 Clicks=9")
+         scoring="Gegen die fortgesetzte Welle mal ihre Hüllkurve, links und rechts je höchstens 0,5 % der Spitze")
     _reg(f"osc_click_sweep_{wave_name}", "O7-ClickFree",
          dict(osc=wave_idx), note=NOTE_C4, dur=2.0,
          desc=f"Click-Freiheit bei Pitch-Sweep ({wave_name.upper()})",
@@ -242,7 +242,7 @@ _agg("O7-ClickFree", "quality",
      [f"osc_click_{s}_{w}" for s in ["noteon", "noteoff", "sweep"]
       for w in ["saw", "sq"]],
      desc="Click-Freiheit bei Note-On/Off und Parameter-Automation",
-     method="detect_clicks() 3-Layer Detector auf vollem Signal")
+     method="Note-On und Note-Off: off_beginning und off_ending, was der Ton selbst nicht erklärt, je Seite; Pitch-Sweep: detect_clicks() auf vollem Signal")
 
 # ── O8-NoiseFloor (2) ───────────────────────────────────────
 _reg("osc_nf_silent", "O8-NoiseFloor",
@@ -878,7 +878,7 @@ _reg("osc_quantize_click", "O28-QuantizeMotion",
      dict(osc=WAVE_SAW), note=NOTE_C4, dur=2.0,
      extra={"osc1_warp1_mode": 5, "osc1_warp1_amount": 0.8},
      desc="Quantize warp held at a high amount: no step in it",
-     scoring="the farthest a sample lies off its stair: 10 up to 0.5 % of the peak, red above")
+     scoring="the farthest a sample lies off its stair, and a copy off its capture: 10 up to 0.5 % of the peak, red above")
 
 _agg("O28-QuantizeMotion", "quality",
      ["osc_quantize_sweep", "osc_quantize_click"],

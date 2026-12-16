@@ -246,6 +246,41 @@ class ModShapesInTheUi(unittest.TestCase):
         c.click(testid="btn-seq-on"); time.sleep(0.2)
         self.assertEqual(self.failed, [])
 
+    def test_typed_numbers_go_to_the_point_and_the_step_they_were_typed_for(self):
+        """Typed and not ended with Enter; then another point or step is pressed: that one stays as it was."""
+        c = self.c
+
+        def type_and_press(field, text, pressed):
+            c.dblclick(testid=field)
+            c.fill(f"{field}-typed", text)
+            c.draw([[0, 0], [0, 0]], testid=pressed, pixels=True)
+            c.key("Tab", testid=pressed)  # the press gives it the keyboard; a key it has no use for
+            time.sleep(0.5)
+
+        shape = [[0, 0, 0, 0, 0], [0.3, 1, 0, 0, 0], [0.7, 0.4, 0, 0, 0], [1, 0, 0, 0, 0]]
+        c.click(testid="btn-mseg-tab-2")
+        for field, at, value in (("field-mseg-bend", 2, 0.37), ("field-mseg-jitter", 3, 0.37)):
+            for pressed in ("handle-mseg-node-2", "handle-mseg-bend-2"):
+                other_client({"cmd": "mseg_set", "layer": 0, "idx": 1, "points": shape, "loop": None, "release": 0})
+                time.sleep(0.2)
+                c.key("Tab", testid="handle-mseg-node-1")  # chooses point 2
+                type_and_press(field, str(value), pressed)
+                points = mseg(1)["points"]
+                self.check(f"{field} typed for point 2, then {pressed}: point 2 has it", abs(points[1][at] - value) < 1e-4, str(points))
+                self.check(f"{field} typed for point 2, then {pressed}: point 3 has not", abs(points[2][at]) < 1e-4, str(points))
+
+        note = [1, 0, 100, 0.5, 100, 0, 1, 2, 0, 1, 0, 0]
+        c.click(testid="btn-header-seq"); time.sleep(0.5)
+        for field, text, at, value in (("note", "7", 1, 7), ("velocity", "64", 2, 64), ("step-length", "2", 3, 2), ("chance", "50", 4, 50)):
+            other_client({"cmd": "seq_set", "layer": 0, "pattern": 0, "length": 16, "next": -1, "steps": [note] * 16, "locks": []})
+            time.sleep(0.2)
+            c.key("Tab", testid="cell-seq-step-1")  # chooses step 2
+            type_and_press(f"field-seq-{field}", text, "cell-seq-step-5")
+            steps = seq(0)["steps"]
+            self.check(f"{field} typed for step 2: step 2 has it", abs(steps[1][at] - value) < 1e-4, str(steps[1]))
+            self.check(f"{field} typed for step 2, then step 6 pressed: step 6 is as it was", abs(steps[5][at] - note[at]) < 1e-4 and steps[5][0] == 1, str(steps[5]))
+        self.assertEqual(self.failed, [])
+
     def test_undo(self):
         """Shapes and patterns are steps of undo and redo like the knobs: changed in the UI, undone, redone, read from the engine."""
         c = self.c

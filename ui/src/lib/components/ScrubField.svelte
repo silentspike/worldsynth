@@ -57,6 +57,7 @@
   let el: HTMLDivElement | undefined = $state();
   let editing = $state(false);
   let typed = $state('');
+  let touched = false; // whether anything was typed: a field left as it opened sets nothing
   let drag: { y: number; value: number } | null = null;
 
   // The scale a drag and a step move on: the value, or its logarithm.
@@ -158,18 +159,38 @@
   function startEdit(): void {
     if (disabled) return;
     typed = format(value);
+    touched = false;
     editing = true;
   }
 
   function finishEdit(accept: boolean): void {
     if (!editing) return;
     editing = false;
-    if (accept) {
+    if (accept && touched) {
       set(parse(typed));
       oncommit?.();
     }
-    el?.focus();
+    // Ended by a key it keeps the keyboard; what the hand went on to has it otherwise.
+    if (el?.contains(document.activeElement)) el.focus();
   }
+
+  // What is typed belongs to what the field stood for when it was typed. A
+  // press or the wheel on another point (a band of the EQ, a point of an MSEG,
+  // a step of the sequencer) chooses that one at once, while the field loses
+  // the keyboard only after it or, with the wheel, not at all. So the number
+  // is set before the press arrives there: the window hears it first.
+  $effect(() => {
+    if (!editing) return;
+    const elsewhere = (e: Event) => {
+      if (!el?.contains(e.target as Node)) finishEdit(true);
+    };
+    window.addEventListener('pointerdown', elsewhere, true);
+    window.addEventListener('wheel', elsewhere, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', elsewhere, true);
+      window.removeEventListener('wheel', elsewhere, { capture: true });
+    };
+  });
 
   function focusInput(node: HTMLInputElement): void {
     node.focus();
@@ -208,6 +229,7 @@
       data-testid="{testid}-typed"
       aria-label="{label} (typed)"
       bind:value={typed}
+      oninput={() => (touched = true)}
       use:focusInput
       onkeydown={(e) => {
         if (e.key === 'Enter') finishEdit(true);

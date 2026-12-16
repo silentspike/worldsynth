@@ -332,6 +332,40 @@ test "layers: the live source of a layer holds its own sound and nothing of the 
     try std.testing.expect(eng.part_at(0).live_write_pos > a_at);
 }
 
+test "layers: the live source holds every sample of a layer that sounds, however soft" {
+    // Samples under the level of silence were left out one by one, so a sine
+    // lost some at its zero crossings, the more the softer it was. One that is
+    // missing turns the sine by a step, 0.063 of the peak here.
+    for ([_]f64{ 0.5, 0.005 }) |level| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, 0.0);
+        eng.param_state.set_param(.osc1_level, level);
+        eng.param_state.set_param(.env_sustain, 1.0);
+        eng.prepare_realtime();
+        var buses: OutputBuses = .{};
+        eng.process_multi(&buses, BLOCK_SIZE);
+        eng.handle_midi_event(&[_]u8{ 0x90, 69, 110 });
+        for (0..200) |_| eng.process_multi(&buses, BLOCK_SIZE);
+        const from = eng.part_at(0).live_write_pos + eng.part_at(0).live_recorder.count;
+        for (0..200) |_| eng.process_multi(&buses, BLOCK_SIZE);
+        const to = eng.part_at(0).live_write_pos;
+        // The silent ones at the very end wait for what comes after them.
+        try std.testing.expectEqual(@as(u32, 200 * BLOCK_SIZE), to + eng.part_at(0).live_recorder.count - from);
+        const x = eng.part_at(0).live_source[from..to];
+        const turn = 2.0 * @cos(std.math.tau * 440.0 / 44100.0);
+        var peak: f64 = 0.0;
+        var off: f64 = 0.0;
+        for (1..x.len - 1) |i| {
+            peak = @max(peak, @abs(x[i]));
+            off = @max(off, @abs(@as(f64, x[i + 1]) - turn * x[i] + x[i - 1]));
+        }
+        std.debug.print("\nlive source: a sine of {d:.5}, {d:.6} of the peak beside itself\n", .{ peak, off / peak });
+        try std.testing.expect(peak > 1e-4);
+        try std.testing.expect(off < 0.01 * peak);
+    }
+}
+
 test "layers: the recorder of a layer that stops running is shown at rest, not where it stood (WP-499)" {
     const eng = try create_test_engine();
     defer destroy_test_engine(eng);
