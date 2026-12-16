@@ -52,6 +52,7 @@
   11 audio_ears/tests/test_public_content.py
    9 audio_ears/tests/test_read_cpu_timing.py
    9 audio_ears/tests/test_reading.py
+  95 audio_ears/tests/test_reference_take.py
    7 audio_ears/tests/test_regressions.py
    2 audio_ears/tests/test_retrigger_shape.py
   10 audio_ears/tests/test_reverb_suite.py
