@@ -13,7 +13,7 @@ import json
 import time
 import unittest
 
-from audio_ears.core.ws import engine_param_values, ws_connect, ws_send_text
+from audio_ears.core.ws import engine_param_values, start_drain, ws_connect, ws_send_text
 from ui_test import UITestClient
 
 DELAY_L, DELAY_R, DELAY_LINK, DELAY_RESONATOR = 66, 84, 85, 111
@@ -25,6 +25,7 @@ class FullState(unittest.TestCase):
     def setUpClass(cls):
         cls.client = UITestClient()
         cls.sock = ws_connect()
+        start_drain(cls.sock)
 
     @classmethod
     def tearDownClass(cls):
