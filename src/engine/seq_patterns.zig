@@ -20,6 +20,8 @@ pub const PatternStore = struct {
     patterns: Patterns = std.mem.zeroes(Patterns),
     boxes: [LAYERS][PATTERNS]Mailbox(sequencer.Pattern) = undefined,
     version: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// How often each pattern became another one (`told_since`).
+    changes: [LAYERS][PATTERNS]u32 = std.mem.zeroes([LAYERS][PATTERNS]u32),
 
     /// Which boxes hold something new (bit layer * PATTERNS + index).
     due: mailbox.Due = std.mem.zeroes(mailbox.Due),
@@ -32,6 +34,7 @@ pub const PatternStore = struct {
         self.mutex = .{};
         self.due = std.mem.zeroes(mailbox.Due);
         self.version = std.atomic.Value(u32).init(0);
+        self.changes = std.mem.zeroes([LAYERS][PATTERNS]u32);
         // The boxes are ready zeroed (mailbox.zig): nothing of them is written.
     }
 
@@ -41,6 +44,7 @@ pub const PatternStore = struct {
         const clean = sequencer.sanitize(pattern, param.LAYER_STRIDE);
         self.mutex.lock();
         defer self.mutex.unlock();
+        if (!std.mem.eql(u8, std.mem.asBytes(&self.patterns[layer][idx]), std.mem.asBytes(&clean))) self.changes[layer][idx] +%= 1;
         self.patterns[layer][idx] = clean;
         self.boxes[layer][idx].write(clean);
         self.due.mark(layer * PATTERNS + idx);
@@ -52,6 +56,15 @@ pub const PatternStore = struct {
         if (layer >= LAYERS or idx >= PATTERNS) return null;
         self.mutex.lock();
         defer self.mutex.unlock();
+        return self.patterns[layer][idx];
+    }
+
+    /// As mod_shapes.ShapeStore.told_since: a pattern that changed since `told`.
+    pub fn told_since(self: *PatternStore, layer: usize, idx: usize, told: *u32) ?sequencer.Pattern {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (self.changes[layer][idx] == told.*) return null;
+        told.* = self.changes[layer][idx];
         return self.patterns[layer][idx];
     }
 

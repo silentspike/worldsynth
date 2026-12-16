@@ -258,6 +258,11 @@ pub const VoiceManager = struct {
         self.pool.cold[c].xmod_dc_y2[s] = 0.0;
         self.pool.cold[c].xmod_dc_x3[s] = 0.0;
         self.pool.cold[c].xmod_dc_y3[s] = 0.0;
+        self.pool.cold[c].xmod_dc_x2_r[s] = 0.0;
+        self.pool.cold[c].xmod_dc_y2_r[s] = 0.0;
+        self.pool.cold[c].xmod_dc_x3_r[s] = 0.0;
+        self.pool.cold[c].xmod_dc_y3_r[s] = 0.0;
+        self.pool.cold[c].xmod_dc_sides[s] = .{ false, false };
         // The corrections of the slave's jumps under hard sync: a stolen
         // voice carried up to 32 samples of the old note's into the new
         // one, a step of up to 2 at its start (#530).
