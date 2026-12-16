@@ -126,6 +126,25 @@ def test_a_copy_far_from_the_other_waves_has_to_be_the_wave_of_its_capture():
         assert "another wave than the capture" in judged["ur22_detail"]
 
 
+def _bent_cosine(knee, f0=C4, seconds=1.5):
+    """Phase distortion: a cosine whose first half takes `knee` of the period (0.5: an even one)."""
+    phase = np.mod(np.arange(int(seconds * SR)) / SR * f0, 1.0)
+    bent = np.where(phase < knee, 0.5 * phase / knee, 0.5 + 0.5 * (phase - knee) / (1.0 - knee))
+    return -0.2 * np.cos(2 * np.pi * bent)
+
+
+def test_a_copy_of_another_phase_distortion_and_a_silent_one_are_not_the_capture():
+    pd = _bent_cosine(0.3)
+    for what, copy in {"bent further": _bent_cosine(0.08), "hardly bent": _bent_cosine(0.48), "silence": np.zeros(pd.size),
+                       "the noise of the loop": 1e-5 * np.random.default_rng(3).standard_normal(pd.size)}.items():
+        group, judged = _o9(_results_over_the_loop(pd, copy))
+        print(what, judged["ur22_detail"])
+        assert judged["objective_score"] == 9, judged["detail"]
+        assert judged["ur22_score"] <= 5 and group["ur22_score"] <= 5, (what, judged["ur22_detail"])
+    _, judged = _o9(_results_over_the_loop(pd, pd))
+    assert judged["ur22_score"] == 9, judged["ur22_detail"]
+
+
 def test_a_copy_with_the_loops_band_and_noise_is_the_wave_of_its_capture():
     from scipy.signal import butter, sosfilt
     pd = _wave({1: 1.0, 2: 0.3, 3: 0.15, 4: 0.08, 5: 0.04, 6: 0.02, 7: 0.01})
