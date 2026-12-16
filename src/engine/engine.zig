@@ -1369,6 +1369,8 @@ pub const Part = struct {
     /// How far the filters are in the signal: 1 in, 0 out (`filter_bypass`),
     /// in between while the switch fades over FILTER_FADE_S.
     filter_mix: f32 = 1.0,
+    /// Where that fade goes, 1 or 0.
+    filter_mix_to: f32 = 1.0,
     /// The filter type in effect, and while a change of type fades over
     /// FILTER_FADE_S the type that was and the samples of the fade still to go.
     filt_algo_now: voice.FilterAlgorithm = .svf,
@@ -2086,6 +2088,7 @@ pub const Engine = struct {
         part.mod_reso_prev = 0.0;
         part.mod_morph_prev = 0.0;
         part.filter_mix = 1.0;
+        part.filter_mix_to = 1.0;
         part.stereo_width = 1.0;
         init_filter_smoothers(part, sample_rate);
     }
@@ -4365,8 +4368,12 @@ pub const Engine = struct {
         // and the voice passes as it is. The switch fades over a few
         // milliseconds, because the filtered and the unfiltered voice differ
         // in level and phase and a hard change is a click.
-        const fmix_target: f32 = if (snap.values[@intFromEnum(param.ParamID.filter_bypass)] > 0.5) 0.0 else 1.0;
-        if (part.rest_snap_pending) part.filter_mix = fmix_target;
+        // Called back on its way, it goes to its end first, as the fades of
+        // the types do: turned round there it had a corner.
+        const fmix_wanted: f32 = if (snap.values[@intFromEnum(param.ParamID.filter_bypass)] > 0.5) 0.0 else 1.0;
+        if (part.rest_snap_pending) part.filter_mix = fmix_wanted;
+        if (part.rest_snap_pending or part.filter_mix == part.filter_mix_to) part.filter_mix_to = fmix_wanted;
+        const fmix_target = part.filter_mix_to;
         const fmix_start = part.filter_mix;
         const fmix_per_sample = 1.0 / (FILTER_FADE_S * self.sample_rate);
         const fmix_step: f32 = if (fmix_target > fmix_start) fmix_per_sample else if (fmix_target < fmix_start) -fmix_per_sample else 0.0;

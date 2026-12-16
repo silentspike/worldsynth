@@ -672,12 +672,12 @@ test "filter: a change of type fades, the switch stands out no more than the typ
 }
 
 /// The sound of render_arrangements.
-const Held = struct { name: []const u8, oscillators: usize, unison: bool = false, place: f64 = 0.0 };
+const Held = struct { name: []const u8, oscillators: usize, unison: bool = false, place: f64 = 0.0, drive: f64 = 0.0, every: usize = 24 };
 
 /// A held chord of sines through both filters while filter 2 goes from one
 /// `[type, routing, bypass]` to the next, all pairs of them one after the
-/// other, `every` blocks each (or held at `held`): left and right.
-fn render_arrangements(sound: Held, ways: []const [3]f64, every: usize, held: ?usize, left: []f32, right: []f32) !void {
+/// other, so many blocks each (or held at `held`): left and right.
+fn render_arrangements(sound: Held, ways: []const [3]f64, held: ?usize, left: []f32, right: []f32) !void {
     const eng = try create_test_engine();
     defer destroy_test_engine(eng);
     const ps = &eng.param_state;
@@ -699,6 +699,8 @@ fn render_arrangements(sound: Held, ways: []const [3]f64, every: usize, held: ?u
     ps.set_param(.filter_resonance, 0.4);
     ps.set_param(.filter2_cutoff, 500.0);
     ps.set_param(.filter2_resonance, 0.4);
+    ps.set_param(.filter_drive, sound.drive);
+    ps.set_param(.filter2_drive, sound.drive);
     const set = struct {
         fn set(state: anytype, way: [3]f64) void {
             state.set_param(.filter2_type, way[0]);
@@ -713,7 +715,7 @@ fn render_arrangements(sound: Held, ways: []const [3]f64, every: usize, held: ?u
     var at: usize = 0;
     for (0..ways.len) |from| for (from + 1..ways.len) |to| for ([_]usize{ from, to }) |way| {
         if (held == null) set(ps, ways[way]);
-        for (0..every) |_| {
+        for (0..sound.every) |_| {
             eng.process(left[at..][0..BLOCK_SIZE], right[at..][0..BLOCK_SIZE], BLOCK_SIZE);
             at += BLOCK_SIZE;
         }
@@ -729,26 +731,39 @@ test "filter 2: switched on, off, to another type or place under a held chord, i
     // burst above 6 kHz.
     const alloc = std.testing.allocator;
     const ways = [_][3]f64{ .{ 0.0, 0.0, 0.0 }, .{ 1.0, 0.0, 0.0 }, .{ 2.0, 0.0, 0.0 }, .{ 2.0, 1.0, 0.0 }, .{ 2.0, 2.0, 0.0 }, .{ 3.0, 2.0, 0.0 }, .{ 2.0, 2.0, 1.0 } };
-    const every = 24;
-    const frames = ways.len * (ways.len - 1) * every * BLOCK_SIZE;
-    const left = try alloc.alloc(f32, frames);
-    defer alloc.free(left);
-    const right = try alloc.alloc(f32, frames);
-    defer alloc.free(right);
+    const most = ways.len * (ways.len - 1) * 24 * BLOCK_SIZE;
+    const room = try alloc.alloc(f32, 2 * most);
+    defer alloc.free(room);
     for ([_]Held{
         .{ .name = "one oscillator", .oscillators = 1 },
         .{ .name = "two oscillators", .oscillators = 2 },
         .{ .name = "two oscillators off the center", .oscillators = 2, .place = 0.6 },
         .{ .name = "a unison of three", .oscillators = 1, .unison = true },
+        // Both driven: the clipper in front of filter 2, and the blocker of
+        // the offset behind them.
+        .{ .name = "two oscillators, both filters driven", .oscillators = 2, .drive = 0.5 },
+        // Faster than the 8 ms of a fade: what comes during one waits for its
+        // end. A bypass called back on its way turned round there: 0.0045,
+        // where the places held have 0.0001.
+        .{ .name = "two oscillators, changed every 2 blocks", .oscillators = 2, .every = 2 },
+        // Not judged: the same with both filters driven. Filter 1 alone into
+        // filter 2 has highs of its own then, up to 0.00251 in a millisecond
+        // above 6 kHz where the other places have 0.00009, and is heard for
+        // 10 ms at a time: the count takes it for a burst, and a step of 1 %
+        // of the peak (0.0005 there) lies under it.
+        .{ .name = "a unison of three, changed every 2 blocks", .oscillators = 1, .unison = true, .every = 2 },
     }) |sound| {
+        const frames = ways.len * (ways.len - 1) * sound.every * BLOCK_SIZE;
+        const left = room[0..frames];
+        const right = room[most..][0..frames];
         var roughest: f32 = 0.0;
         for (0..ways.len) |way| {
-            try render_arrangements(sound, &ways, every, way, left, right);
+            try render_arrangements(sound, &ways, way, left, right);
             const rough = @max(largest_fourth_difference(left), largest_fourth_difference(right));
             try std.testing.expect(rough > 0.0);
             roughest = @max(roughest, rough);
         }
-        try render_arrangements(sound, &ways, every, null, left, right);
+        try render_arrangements(sound, &ways, null, left, right);
         const switched = [2]f32{ largest_fourth_difference(left), largest_fourth_difference(right) };
         var bursts = [2]usize{ 0, 0 };
         var at: [64]usize = undefined;
@@ -758,6 +773,53 @@ test "filter 2: switched on, off, to another type or place under a held chord, i
         try std.testing.expect(@max(switched[0], switched[1]) <= 1.5 * roughest);
         try std.testing.expectEqual([2]usize{ 0, 0 }, bursts);
     }
+}
+
+test "filter 2: it changes in the very block in which a drive leaves 0, without a step or a corner" {
+    // With the first drive the layer's blocker of the offset wakes
+    // (driven_offset.zig), over the same samples in which the arrangement
+    // begins to fade. Every way from one arrangement to another, each in an
+    // engine of its own: it wakes once under a held note.
+    const ways = [_][3]f64{ .{ 0.0, 0.0, 0.0 }, .{ 1.0, 0.0, 0.0 }, .{ 2.0, 1.0, 0.0 }, .{ 2.0, 2.0, 0.0 }, .{ 2.0, 2.0, 1.0 } };
+    var worst: f32 = 0.0;
+    for ([_]param.ParamID{ .filter_drive, .filter2_drive }) |control| for (ways) |from| for (ways) |to| {
+        if (std.meta.eql(from, to)) continue;
+        // The drive alone, the change alone, and both at once.
+        var rough: [3]f32 = undefined;
+        for (&rough, [_][2]bool{ .{ true, false }, .{ false, true }, .{ true, true } }) |*got, does| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            const ps = &eng.param_state;
+            ps.set_param(.osc1_engine, 0.0);
+            ps.set_param(.filter_cutoff, 1500.0);
+            ps.set_param(.filter2_cutoff, 900.0);
+            const set = struct {
+                fn set(state: anytype, way: [3]f64) void {
+                    state.set_param(.filter2_type, way[0]);
+                    state.set_param(.filter_routing, way[1]);
+                    state.set_param(.filter_bypass, way[2]);
+                }
+            }.set;
+            set(ps, from);
+            eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+            var sound: [2][40 * BLOCK_SIZE]f32 = undefined;
+            for (0..60) |_| eng.process(sound[0][0..BLOCK_SIZE], sound[1][0..BLOCK_SIZE], BLOCK_SIZE);
+            for (0..40) |b| {
+                if (b == 4 and does[0]) ps.set_param(control, 0.01);
+                if (b == 4 and does[1]) set(ps, to);
+                eng.process(sound[0][b * BLOCK_SIZE ..][0..BLOCK_SIZE], sound[1][b * BLOCK_SIZE ..][0..BLOCK_SIZE], BLOCK_SIZE);
+            }
+            got.* = @max(largest_fourth_difference(&sound[0]), largest_fourth_difference(&sound[1]));
+        }
+        if (rough[2] > worst) std.debug.print("\n  {s}, from {d:.0} {d:.0} {d:.0} to {d:.0} {d:.0} {d:.0}: fourth difference {d:.8} with the drive alone, {d:.8} with the change alone, {d:.8} with both", .{ @tagName(control), from[0], from[1], from[2], to[0], to[1], to[2], rough[0], rough[1], rough[2] });
+        worst = @max(worst, rough[2]);
+    };
+    // Where the two fall together they add: 5.4e-6 at most. With the corner
+    // of the blocker there from one sample to the next it was 1.6e-4. The
+    // sine's peak is about 0.2, so 1e-5 is a step 96 dB under it (3.3e-6),
+    // or a corner 63 dB under its steepest slope.
+    std.debug.print("\n  both at once at most {d:.8}\n", .{worst});
+    try std.testing.expect(worst > 0.0 and worst <= 1e-5);
 }
 
 test "filter 2: switched on while nothing sounds, the note after it begins where its controls stand" {
