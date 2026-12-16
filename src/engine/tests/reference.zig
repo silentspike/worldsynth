@@ -588,7 +588,7 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // goes by its frequency, not by the number of the bin it stands in, and is
     // as loud between two bins as on one. (What its blur lets run free lies on
     // the middle of a bin and is made no louder.)
-    0x3d1302121ada1522,
+    0x7a86b8c61a2d9ecd,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
