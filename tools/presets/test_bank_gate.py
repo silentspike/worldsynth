@@ -223,6 +223,22 @@ class Gate(unittest.TestCase):
         r = self.run_gate(compare=lambda t, a, b: False)
         self.assertEqual(r["summary"]["not_applicable"], {"movement": 0, "8-InTune": 2})
 
+    def test_what_a_test_could_not_measure_is_named_and_changes_no_verdict(self):
+        good, bad, few = (self.bank / "fm" / f"{n}.wsp" for n in ("good", "bad", "few"))
+        left = {"not_measured": ["C#5 in the chord"]}
+        res = [*judged("fm/good.wsp"), {"name": "fm/good.wsp:8-InTune", "preset": "fm/good.wsp", "objective_score": 10.0, "passed": True, **left},
+               *judged("fm/bad.wsp"), {"name": "fm/bad.wsp:8-InTune", "preset": "fm/bad.wsp", "objective_score": 4.0, "passed": False, **left},
+               *judged("fm/few.wsp", without="4-FullChord")]
+        v = bank_gate.sound_of(res, [good, bad, few], self.bank)
+        self.assertEqual([v[str(f)]["passed"] for f in (good, bad, few)], [True, False, False])
+        self.assertEqual([v[str(f)]["not_measured"] for f in (good, bad, few)], [{"8-InTune": ["C#5 in the chord"]}] * 2 + [{}])
+        for name in ("a", "b"):
+            p = self.preset("fm", name)
+        self.sounds[p]["not_measured"] = v[str(good)]["not_measured"]
+        r = self.run_gate(compare=lambda t, a, b: False)
+        self.assertEqual(r["summary"]["not_measured"], {"8-InTune": 1})
+        self.assertEqual([x for x in bank_gate.preset_lines(r) if x.startswith("NOT MEASURED")], [f"NOT MEASURED  {p}  8-InTune: C#5 in the chord"])
+
     def test_main_exit_codes(self):
         self.assertEqual(bank_gate.main(["gate", "--tool", "t", "--bank", str(self.bank / "none"),
                                          "--profiles", "p.json", "--report", "r.json"]), 2)
