@@ -133,7 +133,7 @@ def get_result_recording_map() -> dict[str, list[str]]:
         "20-CutMod": ["cutmod"],
         "22-NoiseFloor": [f"nf_{name}" for name in ["SVF", "Ladder", "Diode", "K35"]],
         "23-Jitter": [f"jitter_{name}" for name in ["SVF", "Ladder"]],
-        "24-DynRange": [f"dr_{name}" for name in ["SVF", "Ladder"]],
+        "24-DynRange": [f"dr_{name}" for name in ["SVF", "Ladder", "Diode", "K35"]],
         "25-Aliasing": [f"alias_{name}" for name in ["SVF", "Ladder", "Diode", "K35"]],
         "P1-Smoothness": [f"sweep_{name}" for name in ["cutoff", "reso", "drive"]],
         "P2-BassRetain": ["bass_base", "bass_reso08", "bass_drive08", "bass_both", "bass_modulated"],
@@ -2076,7 +2076,8 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     if _need("24-DynRange"):
         print("  [24] DynRange...")
         dr_vals = {}
-        for name in ["SVF","Ladder"]:
+        # All four that are recorded: Diode and K35 were, and nothing read them.
+        for name in ["SVF","Ladder","Diode","K35"]:
             sig, s = _load(f"dr_{name}")
             dr = measure_dynamic_range(sig, s)
             dr_vals[name] = dr["dynamic_range_db"]
