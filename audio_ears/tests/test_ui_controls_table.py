@@ -159,3 +159,21 @@ def test_what_the_fixture_names_by_hand_is_what_the_window_has():
     # The engine select stands beside the waveform select of the same parameter; a cell and a point are surfaces of their own.
     off = {number: (testid, window[number]["testid"]) for number, testid in fixture["ui_knobs"].items() if testid != window[number]["testid"]}
     assert off == {}
+
+
+def test_the_fixture_names_each_choice_as_the_window_does():
+    # A name the list does not have chooses nothing: the first entry of a warp reads "Warp 1", not "None".
+    fixture = load_fixture("worldsynth")
+    window = fixture["ui_window"]
+    lists = {number: entry["values"] for number, entry in fixture["ui_selects"].items() if window[number]["kind"] == "select"}
+    assert len(lists) >= 10
+    off = {(number, value): (name, window[number]["choices"].get(str(value))) for number, names in lists.items()
+           for value, name in enumerate(names) if name and name != window[number]["choices"].get(str(value))}
+    assert off == {}
+
+
+def test_the_routes_of_the_fm_matrix_take_a_value_in_the_window():
+    window = load_fixture("worldsynth")["ui_window"]
+    assert [window[number]["kind"] for number in range(181, 190)] == ["knob"] * 9
+    page = (ROOT / "ui/src/lib/components/FmMatrix.svelte").read_text()
+    assert "use:takesValue" in page and "data-step={0.01}" in page  # by these two the harness lists a control as one with a value

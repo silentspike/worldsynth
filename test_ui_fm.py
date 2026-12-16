@@ -19,9 +19,10 @@ import unittest
 import numpy as np
 
 from audio_ears.core.capture import record_and_load
-from audio_ears.core.ws import ws_connect, ws_send_text
-from ui_test import UITestClient
+from audio_ears.core.ws import engine_param_values, ws_connect, ws_send_text
+from ui_test import TestError, UITestClient
 
+FM_A_A = 181  # fm_matrix_00: operator A into itself
 FM_A_B = 182  # fm_matrix_01: operator A into B
 FM_B_C = 186  # fm_matrix_12: operator B into C, the one that sounds
 OSC1_ENGINE, OSC2_ENGINE, ENGINE_FM = 10, 15, 6
@@ -89,6 +90,28 @@ class Fm(unittest.TestCase):
         top = [v for _, v in sent(self.client.ws_log_stop())]
         self.assertTrue(top)
         self.assertEqual(10.0, max(top), "held at the engine's top, not at 1")
+
+    def test_each_route_is_set_as_the_suites_set_it_and_taken_out(self):
+        names = [f"handle-fm-{a}-{b}" for a in "abc" for b in "abc"]
+        for n, name in enumerate(names):
+            self.client.set_knob(testid=name, value=1.25 + n / 2)
+        time.sleep(0.3)
+        routes = range(FM_A_A, FM_A_A + 9)
+        held = engine_param_values(list(routes))
+        self.assertEqual([1.25 + n / 2 for n in range(9)], [round(held[number], 4) for number in routes])
+        self.client.key("Home", testid=names[0])
+        self.client.dblclick(testid=names[8])
+        time.sleep(0.3)
+        held = engine_param_values(list(routes))
+        self.assertEqual([0.0, *(1.25 + n / 2 for n in range(1, 8)), 0.0], [round(held[number], 4) for number in routes])
+
+    def test_a_choice_that_the_list_does_not_have_is_refused(self):
+        self.engine(OSC1_ENGINE, 1)  # the saw: the warps are shown
+        self.client.ws_log_start("set_param")
+        with self.assertRaises(TestError):
+            self.client.select(testid="select-osc-1-warp-1", value="None", instant=True)
+        time.sleep(0.3)
+        self.assertEqual([], sent(self.client.ws_log_stop()))
 
     def test_an_index_from_the_matrix_widens_the_sound(self):
         # Only operator C sounds (fm_engine.zig): A into B is heard through B into C.
