@@ -1,12 +1,3 @@
-/** One sound of the breeder. */
-export interface Child {
-  id: number;
-  selected: boolean;
-  playing: boolean;
-  /** Values by the number of the parameter in a layer. */
-  params: Record<number, number>;
-}
-
 /**
  * What the window shows of the synth: the open tab, the chosen point, band or
  * route. None of it is a parameter, and the engine knows nothing of it.
@@ -38,8 +29,4 @@ export const view = $state({
   /** How the breeder breeds. */
   breedMode: 'quick' as 'quick' | 'deep',
   mutation: 0.3,
-  /** The eight sounds bred last, and how often they were bred. */
-  children: Array.from({ length: 8 }, (_, id): Child => ({ id, selected: false, playing: false, params: {} })),
-  generation: 0,
-  seeded: false,
 });

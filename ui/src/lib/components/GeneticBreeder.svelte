@@ -26,28 +26,41 @@
     return held(meta, value + amount * (meta.max - meta.min));
   }
 
-  // The children are kept when the section is made anew (view.svelte.ts); the sound that was playing is not theirs any more.
-  for (const child of view.children) child.playing = false;
+  interface Child {
+    id: number;
+    selected: boolean;
+    playing: boolean;
+    /** Values by the number of the parameter in a layer. */
+    params: Record<number, number>;
+  }
+
+  let children = $state<Child[]>(
+    Array.from({ length: 8 }, (_, i) => ({
+      id: i, selected: false, playing: false, params: {}
+    }))
+  );
+  let generation = $state(0);
+  let seeded = $state(false);
 
   function seedFromCurrent(): void {
     const deep = view.breedMode === 'deep';
-    view.children = view.children.map((_, i) => {
+    children = children.map((_, i) => {
       const params: Record<number, number> = {};
       for (const meta of GENES) {
         params[meta.id] = mutate(meta, paramStore.stored(meta.id, meta.defaultValue), view.mutation, deep);
       }
       return { id: i, selected: false, playing: false, params };
     });
-    view.seeded = true;
-    view.generation = 0;
+    seeded = true;
+    generation = 0;
   }
 
   function breed(): void {
-    const parents = view.children.filter(c => c.selected);
+    const parents = children.filter(c => c.selected);
     if (parents.length < 1) return;
     const deep = view.breedMode === 'deep';
-    view.generation++;
-    view.children = view.children.map((_, i) => {
+    generation++;
+    children = children.map((_, i) => {
       const parentA = parents[Math.floor(Math.random() * parents.length)];
       const parentB = parents[Math.floor(Math.random() * parents.length)];
       const params: Record<number, number> = {};
@@ -62,22 +75,22 @@
   }
 
   function play(idx: number): void {
-    view.children.forEach(c => c.playing = false);
-    view.children[idx].playing = true;
+    children.forEach(c => c.playing = false);
+    children[idx].playing = true;
     // Into the layer shown, changed values only.
     for (const meta of GENES) {
-      const value = view.children[idx].params[meta.id];
+      const value = children[idx].params[meta.id];
       if (value === undefined || value === paramStore.stored(meta.id, NaN)) continue;
       paramStore.send(meta.id, value);
     }
   }
 
   function toggleSelect(idx: number): void {
-    view.children[idx].selected = !view.children[idx].selected;
-    view.children = [...view.children];
+    children[idx].selected = !children[idx].selected;
+    children = [...children];
   }
 
-  let selectedCount = $derived(view.children.filter(c => c.selected).length);
+  let selectedCount = $derived(children.filter(c => c.selected).length);
   /** Four controls the cells show as bars (where each stands in its range). */
   const SHOWN = GENES.filter((m) => !isChoice(m)).slice(0, 4);
 </script>
@@ -89,7 +102,7 @@
       <span class="nav-sep"> / </span>
     {/if}
     <span class="nav-label active">BREED</span>
-    <span class="gen-badge">G{view.generation}</span>
+    <span class="gen-badge">G{generation}</span>
     <div class="mode-toggle" role="radiogroup" aria-label="Breed mode">
       <button
         class="mode-btn"
@@ -112,13 +125,13 @@
     </div>
   </div>
 
-  {#if !view.seeded}
+  {#if !seeded}
     <div class="seed-area">
       <button class="seed-btn" aria-label="Seed from current" data-testid="btn-breed-seed" onclick={seedFromCurrent}>SEED</button>
     </div>
   {:else}
     <div class="breed-grid">
-      {#each view.children as child, i}
+      {#each children as child, i}
         <div
           class="breed-cell"
           class:selected={child.selected}

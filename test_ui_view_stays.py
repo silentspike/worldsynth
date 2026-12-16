@@ -132,21 +132,21 @@ class ViewStays(unittest.TestCase):
         time.sleep(0.5)
         self.assertEqual("S6", self.text("label-seq-step"), "after a look at the keyboard")
 
-    def test_what_the_breeder_has_bred(self):
+    def test_how_the_breeder_breeds(self):
         self.client.click(testid="btn-mod-breed")
         time.sleep(0.3)
+        rate = lambda: float(self.client.control_state(["input-breed-mutation"])["input-breed-mutation"]["value"])
         try:
             self.client.click(testid="radio-breed-mode-deep")
-            self.client.click(testid="btn-breed-seed")
-            self.client.click(testid="btn-breed-play-3")
-            time.sleep(0.3)
-            self.assertTrue(self.is_on("radio-breed-mode-deep")["radio-breed-mode-deep"])
-            self.assertIsNotNone(self.client.control_state(["btn-breed-play-3"])["btn-breed-play-3"], "SEED made eight sounds")
-            self.init()
-            self.assertTrue(self.is_on("radio-breed-mode-deep")["radio-breed-mode-deep"], "after INIT")
-            self.assertIsNotNone(self.client.control_state(["btn-breed-play-3"])["btn-breed-play-3"], "the eight sounds are gone after INIT")
+            self.client.fill("input-breed-mutation", "0.6")
+            time.sleep(0.2)
+            self.assertEqual((True, 0.6), (self.is_on("radio-breed-mode-deep")["radio-breed-mode-deep"], rate()))
+            for what, act in (("INIT", self.init), ("layer B", lambda: self.layer("b")), ("layer A", lambda: self.layer("a"))):
+                act()
+                self.assertEqual((True, 0.6), (self.is_on("radio-breed-mode-deep")["radio-breed-mode-deep"], rate()), f"after {what}")
         finally:
             self.client.click(testid="radio-breed-mode-quick")
+            self.client.fill("input-breed-mutation", "0.3")
             self.client.click(testid="btn-breed-to-mod")
 
 

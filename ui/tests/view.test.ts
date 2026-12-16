@@ -19,6 +19,9 @@ const STARTS_OVER: Record<string, string> = {
   'LfoSection.activeLfo': 'App keeps it and hands it in (modLfo)',
   'LfoSection.chaosAmount': 'set from the route of the matrix as soon as the section stands',
   'LfoSection.depthBefore': 'the depth before DRAW took over, learned again from the engine',
+  'GeneticBreeder.children': 'SEED stands only while nothing is bred: kept, there would be no way back to it',
+  'GeneticBreeder.generation': 'as children',
+  'GeneticBreeder.seeded': 'as children',
   'FxTab.slots': 'set from the bypass parameters as soon as the section stands',
   'OscSection.smpPath': 'set from the path in the engine as soon as the section stands',
   'OscSection.smpEditing': 'lasts while the field has the focus',
@@ -70,7 +73,7 @@ test('a section that is made anew keeps no choice of the player to itself', () =
 test('the sections that have views take them from the store', () => {
   const views: Record<string, string[]> = {
     EnvelopeSection: ['envelope'], FilterSection: ['filter'], MSEG: ['mseg', 'msegPoint'], ModMatrix: ['route'], EqEditor: ['eqBand'],
-    WavetableEditor: ['wavetableKey'], GeneticBreeder: ['breedMode', 'mutation', 'children', 'generation', 'seeded'], Sequencer: ['seqStep'],
+    WavetableEditor: ['wavetableKey'], GeneticBreeder: ['breedMode', 'mutation'], Sequencer: ['seqStep'],
   };
   const store = readFileSync(`${SRC}lib/stores/view.svelte.ts`, 'utf8');
   const all = [...store.slice(store.indexOf('export const view')).matchAll(/^  (\w+):/gm)].map((m) => m[1]);
