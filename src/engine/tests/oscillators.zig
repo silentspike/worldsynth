@@ -2947,6 +2947,65 @@ fn note_take(eng: *Engine, key: u8, out: []f32) void {
     }
 }
 
+test "hard sync under a glide: the resets lie at the same places in short blocks as in long ones" {
+    // A glide gives every sample its pitch, however the blocks are cut. Read
+    // from the tables (under PM), the slave's reset was placed by the pitch
+    // at the end of the block: beside its place, and in blocks of 16
+    // elsewhere than in blocks of 128. An octave in 10 ms, heard while it
+    // glides. 60 dB under the sound, the limit for a step of any control. A
+    // sine has no levels of a table that change with the block's pitch, and
+    // at a quarter of the level the output stage has nothing to hold down.
+    const BLOCKS = 4;
+    const P = param.ParamID;
+    var held = true;
+    for ([_]bool{ true, false }) |two| for ([_]f64{ 1.0, 5.0 }) |voices| {
+        var takes: [2][BLOCKS * BLOCK_SIZE]f32 = undefined;
+        for (&takes, [_]u32{ BLOCK_SIZE, 16 }) |*take, frames| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            const p = &eng.param_state;
+            p.set_param(.osc1_level, 0.0);
+            p.set_param(if (two) P.osc2_engine else P.osc3_engine, 0.0);
+            p.set_param(if (two) P.osc2_level else P.osc3_level, 0.25);
+            p.set_param(if (two) P.osc2_detune else P.osc3_detune, 700.0);
+            p.set_param(if (two) P.osc2_sync else P.osc3_sync, 1.0);
+            p.set_param(if (two) P.osc2_xmod_mode else P.osc3_xmod_mode, 1.0);
+            p.set_param(if (two) P.osc2_xmod_amount else P.osc3_xmod_amount, 0.0);
+            p.set_param(if (two) P.osc2_uni_count else P.osc3_uni_count, voices);
+            p.set_param(if (two) P.osc2_uni_detune else P.osc3_uni_detune, 20.0);
+            p.set_param(.env_sustain, 1.0);
+            p.set_param(.filter_bypass, 1.0);
+            p.set_param(.voice_mode, 2.0);
+            p.set_param(.glide_time, 0.01);
+            p.set_param(.glide_curve, 0.0);
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            for (0..20) |_| eng.process(&l, &r, BLOCK_SIZE);
+            eng.handle_midi_event(&[_]u8{ 0x90, 76, 100 });
+            for (0..20) |_| eng.process(&l, &r, BLOCK_SIZE);
+            eng.handle_midi_event(&[_]u8{ 0x90, 88, 100 });
+            var at: usize = 0;
+            while (at < take.len) : (at += frames) {
+                eng.process(l[0..frames], r[0..frames], frames);
+                @memcpy(take[at..][0..frames], l[0..frames]);
+            }
+        }
+        var diff: f64 = 0.0;
+        var level: f64 = 0.0;
+        for (takes[0], takes[1]) |long, short| {
+            const d: f64 = @as(f64, long) - short;
+            diff += d * d;
+            level += @as(f64, long) * long;
+        }
+        const db = 10.0 * @log10(diff / level + 1e-20);
+        const loud = @sqrt(level / @as(f64, @floatFromInt(takes[0].len)));
+        const good = loud > 0.01 and db < -60.0;
+        held = held and good;
+        std.debug.print("\n  oscillator {d}, unison {d}: blocks of 16 against 128 {d:.1} dB, level {d:.3}: {s}\n", .{ @as(u8, if (two) 2 else 3), voices, db, loud, if (good) "held" else "FAILED" });
+    };
+    try std.testing.expect(held);
+}
+
 test "FM on oscillator 2: its own engine at its own pitch, not oscillator 1's (#530)" {
     // Oscillator 2 on FM an octave up, oscillator 1 silent: the tone is an
     // octave above the note. The FM engine was one per voice, played at
