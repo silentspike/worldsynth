@@ -64,7 +64,7 @@ case "${1:-}" in
       --exclude=/quality_results/wav/ --exclude=/quality_results/archive/ --exclude='/quality_results/*.html' \
       "${HERE}/" "${HOST}:${ROOT}/synth/"
     # The table of the parameters: what the engine has to hold after INIT is read from it (audio_ears/core/engine_defaults.py).
-    (cd "${HERE}" && rsync -aR src/engine/param.zig "${HOST}:${ROOT}/synth/")
+    (cd "${HERE}" && rsync -aR src/engine/param.zig ui/src/lib/audio/wav.ts "${HOST}:${ROOT}/synth/")
     ssh -o BatchMode=yes "${HOST}" "rsync -a --delete --exclude=/wav/ ${ROOT}/synth/quality_results/ ${ROOT}/quality_results.pristine/"
 
     # The suites reach the appliance through ssh in many places. On the

@@ -880,7 +880,8 @@ def _mpe_wanted(play: dict) -> tuple[float, float]:
     """(cents, dB) of the note played, as the engine reads what was sent."""
     at = {**_MPE_REST, **play}
     cents = 100.0 * mw.bend_semitones(mw.bend_value(at["bend"], MPE_BEND_RANGE_ST), MPE_BEND_RANGE_ST)
-    slide = 0.0 if at["slide"] == 64 else 2.0 * at["slide"] / 127.0 - 1.0  # 64 is the rest of controller 74
+    # -1 to 1 about the rest of controller 74, 64: in 64 steps below it and in 63 above (slide_of, src/engine/mpe.zig).
+    slide = at["slide"] / 64.0 - 1.0 if at["slide"] <= 64 else (at["slide"] - 64) / 63.0
     level = 1.0 + MPE_PRESSURE_AMOUNT * at["pressure"] / 127.0 + MPE_SLIDE_AMOUNT * slide
     if not 0.0 < level <= 2.0:
         raise ValueError(f"{play}: a level of {level:g} lies outside what the engine plays (0 to 2)")

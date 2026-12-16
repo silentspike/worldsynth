@@ -2041,7 +2041,7 @@ class OscMPEAnalyzer(BaseAnalyzer):
         apart = max((row["apart_db"] for row in found["stretches"]), key=abs)
         # As for the notes of a chord of one velocity: without it, a note too soft in both takes would be as it should.
         readings = [near("without expression: the upper note against the lower", apart, 0.0, nine=KEPT_WITHIN_DB, ten=LEVEL_TOP_DB,
-                         unit="dB", where="src/engine/voice_manager.zig (two notes struck alike)")]
+                         unit="dB", where="src/dsp/voice_manager.zig (two notes struck alike)")]
         for when, row, (cents, db) in zip(self.WHEN, found["stretches"], ctx["played"]):
             for note, limits, asked in ((0, self.OWN, (cents, db)), (1, self.OTHER, (0.0, 0.0))):
                 for unit, off, target in (("ct", row["cents"][note], asked[0]), ("dB", row["db"][note], asked[1])):

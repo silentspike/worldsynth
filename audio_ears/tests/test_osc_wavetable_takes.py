@@ -132,11 +132,43 @@ def test_silence_is_no_take(name):
     assert judged(name, np.zeros(int(RECORDINGS[name].dur * SR)))["score"] < 5.0
 
 
-def test_the_import_of_the_ui_gives_back_the_series_of_the_file_or_the_take_says_why_not(tmp_path):
-    if wav_import.why_not():
-        assert RECORDINGS["osc_wt_import"].not_built == (wav_import.why_not(), None)
-        return
-    assert RECORDINGS["osc_wt_import"].not_built is None
+def the_file(tmp_path):
     wav_import.write_wav(tmp_path / "t.wav", WT_IMPORT_SERIES)
-    got = wav_import.read_as_the_ui_does(tmp_path / "t.wav")
+    return tmp_path / "t.wav"
+
+
+def test_the_import_of_the_ui_gives_back_the_series_of_the_file(tmp_path):
+    """With a Node by the code of the UI itself, and what is kept for a machine without one is what that reads."""
+    assert wav_import.why_not() is None and RECORDINGS["osc_wt_import"].not_built is None
+    got = wav_import.read_as_the_ui_does(the_file(tmp_path))
     assert np.allclose(got, np.pad(WT_IMPORT_SERIES, (0, 32 - len(WT_IMPORT_SERIES))), atol=1e-4), json.dumps(got)
+    assert got == json.loads(wav_import.READ.read_text())["series"]
+
+
+def test_without_a_node_what_was_read_before_counts_for_this_reader_and_this_file_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(wav_import, "node", lambda: None)
+    path = the_file(tmp_path)
+    assert wav_import.why_not() is None
+    assert wav_import.read_as_the_ui_does(path) == json.loads(wav_import.READ.read_text())["series"]
+    path.write_bytes(path.read_bytes()[:-1] + b"\1")
+    with pytest.raises(RuntimeError, match="not run on this file"):
+        wav_import.read_as_the_ui_does(path)
+    # One character of the reader is another.
+    other = tmp_path / "wav.ts"
+    other.write_text(wav_import.READER.read_text().replace("32768", "32769", 1))
+    assert other.read_bytes() != wav_import.READER.read_bytes()
+    monkeypatch.setattr(wav_import, "READER", other)
+    assert "another version" in wav_import.why_not()
+    with pytest.raises(RuntimeError, match="not run on this file"):
+        wav_import.read_as_the_ui_does(the_file(tmp_path))
+
+
+def test_without_a_node_and_without_the_reader_the_take_says_so_and_the_suite_loads(monkeypatch):
+    monkeypatch.setattr(wav_import, "node", lambda: None)
+    monkeypatch.setattr(wav_import, "READER", wav_import.ROOT / "ui" / "gone.ts")
+    assert "ui/gone.ts is not here" in wav_import.why_not()
+
+
+def test_a_node_that_is_not_where_it_is_said_to_be_is_none(monkeypatch, tmp_path):
+    monkeypatch.setenv("WORLDSYNTH_NODE", str(tmp_path / "node"))
+    assert wav_import.node() is None

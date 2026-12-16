@@ -1,22 +1,30 @@
 """A wavetable file through the UI's own import: the engine reads no file, the editor does and sends the series.
 
 The file is written here and read by the code of the UI (ui/src/lib/audio/wav.ts),
-run in Node. A machine without one cannot take this measurement; it is not
-replaced by a second reader written in Python, which would measure itself.
+run in Node. It is not replaced by a second reader written in Python, which
+would measure itself. For a machine without Node, data/wav_import_read.json
+holds what that code read, and from what: it counts for the same reader and the
+same file only, byte for byte. Where there is a Node, a test reads the file
+anew and compares. After a change of either:
+
+    python -m audio_ears.core.wav_import
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
 import struct
 import subprocess
+import tempfile
 from pathlib import Path
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 READER = ROOT / "ui" / "src" / "lib" / "audio" / "wav.ts"
+READ = ROOT / "audio_ears" / "data" / "wav_import_read.json"
 CYCLE = 1000  # not the 2048 an importer might take for granted: the file says so in its `clm ` chunk
 
 
@@ -25,16 +33,27 @@ def node() -> str | None:
     path = os.environ.get("WORLDSYNTH_NODE") or shutil.which("node")
     if path is None:
         return None
-    said = subprocess.run([path, "--version"], capture_output=True, text=True).stdout.strip().lstrip("v")
     try:
+        said = subprocess.run([path, "--version"], capture_output=True, text=True).stdout.strip().lstrip("v")
         major, minor = (int(part) for part in said.split(".")[:2])
-    except ValueError:
+    except (OSError, ValueError):  # no program there, or one that says no version
         return None
     return path if (major, minor) >= (22, 18) else None
 
 
 def why_not() -> str | None:
-    return None if node() else "this machine has no Node 22.18 or later to run the UI's import"
+    if node():
+        return None
+    why = "this machine has no Node 22.18 or later to run the UI's import, and "
+    if not READER.exists():
+        return why + f"{READER.relative_to(ROOT)} is not here to say which version of it was kept"
+    if json.loads(READ.read_text())["reader_sha256"] != _sha256(READER):
+        return why + "what is kept was read by another version of it"
+    return None
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def write_wav(path: Path, series: list[float], cycles: int = 4) -> None:
@@ -56,13 +75,34 @@ def write_wav(path: Path, series: list[float], cycles: int = 4) -> None:
 
 def read_as_the_ui_does(path: Path) -> list[float]:
     """The series the editor would send for this file."""
+    if not node():
+        read = json.loads(READ.read_text())
+        if (read["reader_sha256"], read["file_sha256"]) != (_sha256(READER), _sha256(path)):
+            raise RuntimeError("no Node 22.18 or later here, and the UI's import was not run on this file before")
+        return read["series"]
     program = (f"import {{ readFileSync }} from 'node:fs'; import {{ firstCycle, parseWav, sineSeries }} from {json.dumps(READER.as_uri())};"
                "const b = readFileSync(process.argv[1]); const wav = parseWav(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));"
                "console.log(JSON.stringify(wav && sineSeries(firstCycle(wav, 2048), 32)));")
-    ran = subprocess.run([node() or "node", "--input-type=module", "-e", program, str(path)], capture_output=True, text=True, timeout=60)
+    ran = subprocess.run([node(), "--input-type=module", "-e", program, str(path)], capture_output=True, text=True, timeout=60)
     if ran.returncode != 0:
         raise RuntimeError(f"the UI's import did not run: {ran.stderr.strip()[-400:]}")
     series = json.loads(ran.stdout)
     if not series:
         raise RuntimeError("the UI's import refused the file")
     return series
+
+
+def record(series: list[float]) -> None:
+    """Keep what the UI's import reads from the file of this series, for a machine that cannot run it."""
+    if not node():
+        raise RuntimeError("no Node 22.18 or later to run the UI's import")
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "table.wav"
+        write_wav(path, series)
+        read = {"reader_sha256": _sha256(READER), "file_sha256": _sha256(path), "series": read_as_the_ui_does(path)}
+    READ.write_text(json.dumps(read, indent=1) + "\n")
+
+
+if __name__ == "__main__":
+    from audio_ears.suites.osc_test_registry import WT_IMPORT_SERIES
+    record(WT_IMPORT_SERIES)

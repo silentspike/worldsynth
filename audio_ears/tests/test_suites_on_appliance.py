@@ -1,5 +1,6 @@
 """scripts/suites-on-appliance.sh: a chain that was killed does not stand in the way of the next one, and what a suite wrote is kept."""
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -78,7 +79,9 @@ def test_the_summary_and_the_report_of_each_suite_are_kept_and_never_an_older_on
     results = tmp_path / "synth" / "quality_results"
     (results / "eq_summary.json").write_text("old")
     (results / "eq_report.html").write_text("old")
-    program = 'echo "$3 ${5:-whole}" | tee quality_results/$3_summary.json > quality_results/$3_report.html\n' if writes else "exit 3\n"
+    # python3 -m audio_ears --suite eq [--groups Low,High] --via-ui …
+    program = ('[ "$5" = --groups ] && only=$6\necho "$4 ${only:-whole}" | tee quality_results/$4_summary.json > quality_results/$4_report.html\n'
+               if writes else "exit 3\n")
     tools = {"python3": program, "find": "exit 0\n",  # the chain deletes old recordings with it
              "rsync": "rm -f quality_results/*\n"}  # back to what is checked in
     for name, body in tools.items():
@@ -92,3 +95,10 @@ def test_the_summary_and_the_report_of_each_suite_are_kept_and_never_an_older_on
         assert "no report" not in log and "no summary" not in log
     else:
         assert kept == {} and log.count("no report written (rc=3)") == 2 == log.count("no summary written (rc=3)")
+
+
+def test_what_the_suites_read_of_the_folders_that_stay_here_goes_along():
+    from audio_ears.core import wav_import
+    copied = re.search(r'rsync -aR (.*?) "', SCRIPT.read_text())[1].split()
+    assert {"src/engine/param.zig", str(wav_import.READER.relative_to(wav_import.ROOT))} <= set(copied)
+    assert all((SCRIPT.parents[1] / name).is_file() for name in copied)
