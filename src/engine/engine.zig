@@ -665,10 +665,11 @@ inline fn apply_wave_warp_slots_v(slots: [voice.WARP_SLOT_COUNT]voice.WarpSlotSt
     return out;
 }
 
-/// What a voice at High or Ultra keeps between its blocks so that oscillator
-/// 1, warped at twice or four times the rate, is heard with the rest (#545).
+/// How a note has sounded so far (voice_width).
 const VoiceWidth = enum(u8) { new, middle, sides };
 
+/// What a voice at High or Ultra keeps between its blocks so that oscillator
+/// 1, warped at twice or four times the rate, is heard with the rest (#545).
 const OsAlign = struct {
     /// The last samples of the mix of the oscillators that went into the
     /// delay, left and right.
