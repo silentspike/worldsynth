@@ -56,12 +56,16 @@ pub inline fn reads_tables(wave_type: WaveType) bool {
 /// the waves of the tables (reads_tables): unison voices eight at a time
 /// (#544). Lane by lane what read_sample gives.
 pub inline fn read_sample_v(comptime N: comptime_int, wave_type: WaveType, levels: *const [N]usize, phase: @Vector(N, f32)) @Vector(N, f32) {
-    const wave: mip.Wave = switch (wave_type) {
+    return mip.read_v(N, table_of(wave_type), levels, phase);
+}
+
+/// The table of a wave that reads one (reads_tables).
+pub inline fn table_of(wave_type: WaveType) mip.Wave {
+    return switch (wave_type) {
         .square => .square,
         .triangle => .triangle,
         else => .saw,
     };
-    return mip.read_v(N, wave, levels, phase);
 }
 
 /// A pitched waveform needs a phase in [0, 1). The phase slot of a voice is

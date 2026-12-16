@@ -1579,7 +1579,7 @@ const UnisonCase = struct {
 fn render_unison_case(case: UnisonCase, scalar: bool, out: *[24 * BLOCK_SIZE]f32) !void {
     const eng = try create_test_engine();
     defer destroy_test_engine(eng);
-    eng.test_scalar_unison = scalar;
+    eng.test_unison_way = if (scalar) .one_by_one else .as_it_is;
     eng.param_state.set_param(.quality_tier, case.tier);
     eng.param_state.set_param(.drift_amount, 0.0);
     const oscs = [_][7]param.ParamID{
