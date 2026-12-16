@@ -82,17 +82,19 @@ def test_gate_d_is_not_given_the_references_of_a_group():
     assert warp and "osc_warp_none" not in warp
 
 
-def _results_over_the_loop(pd_signal):
-    """The O9 takes as the suite keeps them, each judged in the engine's capture and over the loop."""
+def _results_over_the_loop(pd_signal, pd_copy=None):
+    """The O9 takes as the suite keeps them, each judged in the engine's capture and over the loop (`pd_copy`: what
+    comes back for the phase distortion, else the same)."""
     saw = _wave({k: 1.0 / k for k in range(1, _top() + 1)})
     square = _wave({k: 1.0 / k for k in range(1, _top() + 1, 2)})
     results = []
     for name, wave, signal in (("osc_char_saw", "saw", saw), ("osc_char_sq", "sq", square),
                                ("osc_char_pd", "pd", pd_signal)):
         got = _judge(signal, wave)
+        copy = _judge(pd_copy, wave) if name == "osc_char_pd" and pd_copy is not None else got
         results.append({"name": name, "group": "O9-WaveChar", "objective_score": got["score"], "passed": got["score"] >= 9,
-                        "detail": got["detail"], "ur22_score": got["score"], "ur22_detail": got["detail"],
-                        "ur22_wave": {k: got[k] for k in WAVE_FEATURES if k in got},
+                        "detail": got["detail"], "ur22_score": copy["score"], "ur22_detail": copy["detail"],
+                        "ur22_wave": {k: copy[k] for k in WAVE_FEATURES if k in copy},
                         **{k: got[k] for k in WAVE_FEATURES if k in got}})
     return results
 
@@ -110,3 +112,26 @@ def test_phase_distortion_is_judged_over_the_loop_as_in_the_capture():
     # One that comes out as a saw is none: the same verdict on both paths.
     group, pd = _o9(_results_over_the_loop(_wave({k: 1.0 / k for k in range(1, _top() + 1)})))
     assert pd["objective_score"] == 5 and pd["ur22_score"] == 5 and group["ur22_score"] == 5
+
+
+def test_a_copy_far_from_the_other_waves_has_to_be_the_wave_of_its_capture():
+    # Judged only by how far it lies from the other copies, a hum was a 9.
+    pd = _wave({1: 1.0, 2: 0.3, 3: 0.15, 4: 0.08, 5: 0.04, 6: 0.02, 7: 0.01})
+    wrong = {"partials 1, 2, 4 and 8": _wave({1: 1.0, 2: 0.4, 4: 0.2, 8: 0.1}), "the second one loudest": _wave({1: 0.1, 2: 1.0}),
+             "a hum": _wave({1: 1.0}, f0=50.0)}
+    for what, copy in wrong.items():
+        group, judged = _o9(_results_over_the_loop(pd, copy))
+        assert judged["objective_score"] == 9, judged["detail"]
+        assert judged["ur22_score"] == 5 and group["ur22_score"] == 5, (what, judged["ur22_detail"])
+        assert "another wave than the capture" in judged["ur22_detail"]
+
+
+def test_a_copy_with_the_loops_band_and_noise_is_the_wave_of_its_capture():
+    from scipy.signal import butter, sosfilt
+    pd = _wave({1: 1.0, 2: 0.3, 3: 0.15, 4: 0.08, 5: 0.04, 6: 0.02, 7: 0.01})
+    noise = np.random.default_rng(5).standard_normal(pd.size)
+    for floor_db in (-99.0, -85.0):
+        copy = sosfilt(butter(6, 21000.0, fs=SR, output="sos"), 0.99 * pd) + 10.0 ** (floor_db / 20.0) * noise
+        _, judged = _o9(_results_over_the_loop(pd, copy))
+        print(floor_db, judged["ur22_detail"])
+        assert judged["ur22_score"] == 9, judged["ur22_detail"]

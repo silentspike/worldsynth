@@ -1294,7 +1294,8 @@ class OscNoiseColorAnalyzer(BaseAnalyzer):
         kHz ends and the filtered noise has nothing: over the loop the white
         noise lost 0.6 dB and the filtered one seemed that much too loud. So
         both are read to 20 kHz, and what the white noise has over it, flat
-        to half the rate, is added from there. What the filtered one has over
+        to half the rate, is added from there (`sr` is the engine's rate as
+        well as the recording's: the suite runs at 48 kHz). What the filtered one has over
         it is 0.00002 dB in the engine's capture (C4) and is left out."""
         from scipy.signal import welch
         from .colored_noise import _crossing_hz

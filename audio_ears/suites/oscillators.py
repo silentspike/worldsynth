@@ -1202,14 +1202,27 @@ def _distinct_score(d: float) -> int:
 
 def _judge_waves_by_distance(atomics: list[dict], path: str) -> None:
     """A wave without a series of its own (phase distortion) is judged over `path` ("ur22", "ui") as it is in the
-    engine's capture: by how far it lies from the nearest other wave of the same path."""
+    engine's capture, by how far it lies from the nearest other wave of the same path; and it has to be the wave of
+    its own capture: nearer to it than to any other's, and by less than what makes two waves. Far from the others
+    is a hum too."""
     taken = [(r, r[f"{path}_wave"]) for r in atomics if r.get(f"{path}_wave")]
     for r, features in taken:
         others = [(_wave_distance(features, other), q["name"]) for q, other in taken if q is not r]
-        if features.get("char_score", 0) is None and others:
-            d, name = min(others)
-            r[f"{path}_score"] = _distinct_score(d)
-            r[f"{path}_detail"] = f"{r.get(f'{path}_detail', '')} | nearest other wave {name} d={d:.2f} (9 from 1.0)"
+        if features.get("char_score", 0) is not None or not others:
+            continue
+        d, name = min(others)
+        score, detail = _distinct_score(d), f"nearest other wave {name} d={d:.2f} (9 from 1.0)"
+        if "centroid_hz" not in r:
+            score, detail = 0, "no capture of the engine to hold it against"
+        else:
+            captures = [(_wave_distance(features, q), q["name"]) for q in atomics if "centroid_hz" in q]
+            own = _wave_distance(features, r)
+            near, whose = min(captures)
+            detail += f", its own capture d={own:.2f} (under 1.0)"
+            if own >= 1.0 or near < own:
+                score, detail = min(score, 5), f"{detail}: another wave than the capture, nearest to {whose}"
+        r[f"{path}_score"] = score
+        r[f"{path}_detail"] = f"{r.get(f'{path}_detail', '')} | {detail}"
 
 
 def _aggregate_to_groups(atomic_results: list[dict], aggregates: dict) -> list[dict]:
