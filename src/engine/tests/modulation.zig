@@ -1057,7 +1057,8 @@ test "matrix: a sound as it begins goes 0.65 octaves either way with the first L
             ps.set_param(.lfo_rate, 1.0);
             ps.set_param(.lfo_depth, depth);
             if (!route) ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), 0.0);
-            eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+            // The partials of this note stand around the cutoff: its level tells where the cutoff is.
+            eng.handle_midi_event(&[_]u8{ 0x90, 84, 100 });
             var left: [BLOCK_SIZE]f32 = undefined;
             var right: [BLOCK_SIZE]f32 = undefined;
             var power: [2]f64 = .{ 0.0, 0.0 };
