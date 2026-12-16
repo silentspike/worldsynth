@@ -460,6 +460,7 @@ class TransportAdapter:
     def _through_controls(self, layer: int, wants: list[Want]) -> None:
         """Selects first (they decide which controls exist), then the switches (a time gives way to a note value with
         SYNC on), then the rest; points and cells one by one."""
+        wants = self._with_the_engine_that_shows_it(layer, self._before_it_is_hidden(layer, wants))
         # A list that a switch brings comes after it. What a list brings is written as "its test id=the text".
         brought = [want for want in wants if want.control.kind == "select" and "=" not in want.control.spec.get("with", "=")]
         selects = [want for want in wants if want.control.kind == "select" and want not in brought]
@@ -478,6 +479,73 @@ class TransportAdapter:
         self._by_view(layer, brought)
         self._by_view(layer, [want for want in wants if want.control.kind == "knob"])
         self._by_view(layer, [want for want in wants if want.control.kind in ("point", "step")])
+
+    def _before_it_is_hidden(self, layer: int, wants: list[Want]) -> list[Want]:
+        """What an engine leaves out of the window (the warps, for Phase Distortion) keeps its value there. A player
+        sets it first and chooses the engine after it, from an engine that shows it. What is left to set."""
+        for number, entry in (self.fixture.get("ui_hidden_by_engine") or {}).items():
+            if not any(want.number in entry["hides"] for want in wants):
+                continue
+            held = self._read_layer(layer)
+            now = held.get(number, 0.0)
+            chosen = next((want for want in wants if want.number == number), None)
+            if round(now if chosen is None else float(chosen.value)) not in entry["engines"]:
+                continue
+            first = [want for want in wants if want.number in entry["hides"]]
+            if round(now) in entry["engines"]:
+                select = self.fixture["ui_selects"][number]
+                if all(self._near(held, want, float(want.value), READ_BACK_REL * max(1.0, abs(float(want.value)))) for want in first):
+                    # Nothing to set, and nothing proved either.
+                    for want in first:
+                        self._values[want.param_id] = held[want.number]
+                        self.ledger.stood(self.name_of(want.param_id), f"left out by the choice of {select['testid']}")
+                    wants = [want for want in wants if want not in first]
+                    continue
+                rejected = self._batch([{"action": "select", "testid": select["testid"], "value": select["values"][0]}])
+                now_shown = self._read_until(layer, lambda holds, number=number, entry=entry: round(holds.get(number, 0.0)) not in entry["engines"])
+                if rejected or round(now_shown.get(number, 0.0)) in entry["engines"]:
+                    self.ledger.fail(f"select {select['testid']}", f"{select['testid']} did not bring {select['values'][0]} {rejected or ''}".rstrip())
+                    continue
+                # What this choice moved beside the engine: a failure unless it names it, and put back either way.
+                moves = {number, *self._control_of(number, 0.0).spec.get("moves", ())}
+                for other, value in now_shown.items():
+                    if other not in moves and value != held.get(other):
+                        name = self.name_of(layer * LAYER_STRIDE + other)
+                        self.ledger.fail(name, f"{name}: moved from {held.get(other)} to {value:g} by {select['testid']}", moved=name)
+                wants = list(wants)
+                if chosen is None:
+                    wants.append(Want(layer * LAYER_STRIDE + number, number, now, self._control_of(number, now)))
+                self._bring_back(layer, wants, held)
+            self._through_controls(layer, first)
+            wants = [want for want in wants if want not in first]
+        return wants
+
+    def _with_the_engine_that_shows_it(self, layer: int, wants: list[Want]) -> list[Want]:
+        """What the window shows for one engine only (the operators, for FM) is set by a player who wants another engine
+        in the end too: choose that one, set it, and choose the other again. What is left to set."""
+        for number in self.fixture.get("ui_hidden_by_engine") or {}:
+            select = self.fixture["ui_selects"][number]
+            for text in dict.fromkeys(want.control.spec.get("with", "") for want in wants):
+                testid, _, engine = text.partition("=")
+                if testid != select["testid"] or engine not in select["values"]:
+                    continue
+                shows = select["values"].index(engine)
+                held = self._read_layer(layer)
+                last = next((want for want in wants if want.number == number), None)
+                if last is None:
+                    last = Want(layer * LAYER_STRIDE + number, number, held.get(number, 0.0), self._control_of(number, held.get(number, 0.0)))
+                if round(float(last.value)) == shows:
+                    continue
+                first = [want for want in wants if want.control.spec.get("with") == text
+                         and not self._near(held, want, float(want.value), READ_BACK_REL * max(1.0, abs(float(want.value))))]
+                there = self._states(first) if first else {}
+                first = [want for want in first if there.get(want.control.testid) is None]
+                if not first:
+                    continue
+                self._through_controls(layer, [Want(last.param_id, number, float(shows), self._control_of(number, float(shows))), *first])
+                self._through_controls(layer, [last])
+                wants = [want for want in wants if want not in first and want is not last]
+        return wants
 
     def _bring_back(self, layer: int, wants: list[Want], before: dict) -> None:
         """A choice may bring values of its own, those it names (`moves`; `_try` fails one that brings others). What
@@ -1114,6 +1182,10 @@ class TransportAdapter:
                         # A control that names another parameter leaves its own without one.
                         self.ledger.fail(self.name_of(param_id), f"{self.name_of(param_id)}: no control of the window says it sets "
                                          "it, and it is not among those known to have none (ui_without_control)")
+                    elif not self._live() and abs(self._read_layer(param_id // LAYER_STRIDE).get(param_id % LAYER_STRIDE, math.nan)
+                                                  - float(value)) <= READ_BACK_REL * max(1.0, abs(float(value))):
+                        # A drawing that stands there already: nothing to set, and nothing proved either.
+                        self.ledger.stood(self.name_of(param_id), f"{entry['testid']} is drawn by hand, and it stands at that value")
                     else:
                         # It could be set by hand: sent past its control it would count for nothing and pass.
                         self.ledger.fail(self.name_of(param_id), f"{self.name_of(param_id)}: {entry['testid']} sets it in the "
