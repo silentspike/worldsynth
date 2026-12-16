@@ -10,25 +10,26 @@ pub const PlayWatch = struct {
     /// there before them, and voices have played all the way since.
     silent_run: u32 = 0,
     inside: bool = false,
-    /// Samples since the last loud one, and for how long after it silence is
-    /// a gap and not the end of a note that dies away.
-    since_loud: u32 = std.math.maxInt(u32),
-    near: u32,
+    /// The last sample that was not silent.
+    last: f32 = 0.0,
 
     stutters: u32 = 0,
     longest: u32 = 0,
     /// Samples in gaps inside a sound, whether it came back or not.
     silent_samples: u32 = 0,
     /// The loudest sample while no voice played, from `near` samples after
-    /// the last one on: until then the output still holds its end.
+    /// the last one on (20 ms): until then the output still holds its end.
     noise: f32 = 0.0,
+    near: u32,
     since_voice: u32 = std.math.maxInt(u32),
 
     /// Below this a sample is silent (-100 dBFS).
     const SILENT: f32 = 0.00001;
-    /// From here on a sample is loud (-60 dBFS). A note dying away stays
-    /// under SILENT for a millisecond again and again before it is gone.
-    const LOUD: f32 = 0.001;
+    /// A sound breaks off where the last sample before the silence is this
+    /// loud (-80 dBFS). A note that dies away, slowly or within milliseconds,
+    /// goes into the silence step by step: what stays under SILENT for a
+    /// millisecond was hardly above it before.
+    const BROKEN_OFF: f32 = 0.0001;
 
     pub fn init(sample_rate: u32) PlayWatch {
         return .{ .gap = sample_rate / 1000, .near = sample_rate / 50 };
@@ -38,7 +39,6 @@ pub const PlayWatch = struct {
         const level = @max(@abs(left), @abs(right));
         self.since_voice = if (voices) 0 else self.since_voice +| 1;
         if (self.since_voice > self.near) self.noise = @max(self.noise, level);
-        self.since_loud = if (level >= LOUD) 0 else self.since_loud +| 1;
         if (level > SILENT) {
             if (self.inside and voices and self.silent_run >= self.gap) {
                 self.stutters += 1;
@@ -46,9 +46,10 @@ pub const PlayWatch = struct {
             }
             self.silent_run = 0;
             self.inside = voices;
+            self.last = level;
             return;
         }
-        if (self.silent_run == 0 and self.since_loud > self.near) self.inside = false;
+        if (self.silent_run == 0 and self.last < BROKEN_OFF) self.inside = false;
         self.silent_run +|= 1;
         // With its last voice the sound is over: what is silent now is the
         // silence before the next note.
@@ -94,6 +95,25 @@ test "play watch: a note that dies away is no stutter, though its wave stays und
         try std.testing.expect(longest >= w.gap);
         try std.testing.expectEqual(@as(u32, 0), w.stutters);
         try std.testing.expectEqual(@as(u32, 0), w.silent_samples);
+    }
+}
+
+test "play watch: a pluck that is gone within milliseconds under a held key is no stutter, however long it is silent" {
+    for ([_]u32{ 44100, 48000, 96000, 192000 }) |rate| {
+        // From -60 to -100 dBFS in 2 to 20 ms, on three pitches; the voice is
+        // held for another second, then the next note comes.
+        for ([_]f64{ 2.0, 5.0, 10.0, 20.0 }) |ms| for ([_]f64{ 55.0, 440.0, 3000.0 }) |hz| {
+            var w = PlayWatch.init(rate);
+            for (0..2) |_| {
+                for (0..rate / 2) |n| {
+                    const t = @as(f64, @floatFromInt(n)) / @as(f64, @floatFromInt(rate));
+                    const x: f32 = @floatCast(0.5 * std.math.pow(f64, 10.0, -2000.0 / ms * t) * @sin(std.math.tau * hz * t));
+                    w.sample(x, x, true);
+                }
+            }
+            try std.testing.expectEqual(@as(u32, 0), w.stutters);
+            try std.testing.expectEqual(@as(u32, 0), w.silent_samples);
+        };
     }
 }
 
