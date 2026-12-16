@@ -236,7 +236,7 @@ class Desk:
             self._from_ui(control, control["home"])
         return {"ok": True}
 
-    def draw(self, points, *, testid=None) -> dict:
+    def draw(self, points, *, testid=None, pixels=False) -> dict:
         control = self.controls.get(testid)
         if control is None:
             raise RuntimeError("Draw canvas not found")
@@ -245,9 +245,10 @@ class Desk:
             self._from_ui(control, 1.0 - points[-1][1])
         else:
             # A pointer stands on whole pixels.
+            # It is drawn smaller here than when it was asked for its height: one chosen before shrinks meanwhile.
             height = control.get("height", 24.0)
-            pixels = round((points[-1][1] - points[0][1]) * height)
-            self._from_ui(control, self._holds(control) + pixels / control.get("drawn", control["unit"]))
+            travel = round((points[-1][1] - points[0][1]) * (1.0 if pixels else height / 1.2))
+            self._from_ui(control, self._holds(control) + travel / control.get("drawn", control["unit"]))
             control["height"] = 1.6 * control.get("at_rest", height)  # touched, it is drawn larger
         return {"ok": True}
 

@@ -1024,17 +1024,17 @@ class TransportAdapter:
             return
         if want.control.kind == "step":
             y = min(0.999, max(0.001, 1.0 - goal))
-            points = [[0.5, y], [0.5, y]]
+            points, pixels = [[0.5, y], [0.5, y]], False
         else:
             start = float(want.control.spec.get("rest", 0.0) if stands is None else stands)
-            # Asked for before each drag: the harness counts in heights of the point, and one that was touched is drawn larger.
+            # In pixels: a point that was touched is drawn larger, and one that is left shrinks while it is asked for its height.
             state = self._states([want]).get(want.control.testid) or {}
-            if not state.get("unit") or not state.get("height"):
+            if not state.get("unit"):
                 raise NotSet("does not say how far it is dragged for a unit")
-            travel = (goal - start) * float(state["unit"]) / float(state["height"])
-            points = [[0.5, 0.5], [0.5, 0.5 + 0.5 * travel], [0.5, 0.5 + travel]]
+            travel = (goal - start) * float(state["unit"])
+            points, pixels = [[0.0, 0.0], [0.0, 0.5 * travel], [0.0, travel]], True
         try:
-            self._ui_call(f"drag of {want.control.testid}", lambda: self.client.draw(points, testid=want.control.testid))
+            self._ui_call(f"drag of {want.control.testid}", lambda: self.client.draw(points, testid=want.control.testid, pixels=pixels))
         except TimeoutError:
             raise
         except Exception as error:  # the harness rejected it (not in the page)
