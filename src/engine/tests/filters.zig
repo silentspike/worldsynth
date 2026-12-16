@@ -1037,37 +1037,66 @@ test "filter offset: a host's reset leaves nothing of it ringing" {
 
 test "reset: the first note after it starts on the values of the controls, not on the way from those of the last take" {
     const S = struct {
-        var first: [BLOCK_SIZE * 40]f32 = undefined;
-        var again: [BLOCK_SIZE * 40]f32 = undefined;
-        var right: [BLOCK_SIZE * 40]f32 = undefined;
+        var first: [2][BLOCK_SIZE * 80]f32 = undefined;
+        var again: [2][BLOCK_SIZE * 80]f32 = undefined;
     };
-    const eng = try test_support.create_test_engine();
-    defer destroy_test_engine(eng);
     const ID = param.ParamID;
-    // The song's start, and its end: what the host has automated by then.
-    const start = [_]struct { ID, f64, f64 }{
-        .{ .filter_cutoff, 500.0, 8300.0 },   .{ .filter_resonance, 0.1, 0.8 }, .{ .filter_drive, 0.0, 0.6 },
-        .{ .filter2_cutoff, 900.0, 12000.0 }, .{ .master_pan, 0.0, 0.7 },
+    const Value = struct { id: ID, start: f64, end: f64 };
+    // Where the song starts, and where the host has automated it to by its end.
+    const voices = [_]Value{
+        .{ .id = .filter_cutoff, .start = 500.0, .end = 8300.0 }, .{ .id = .filter_resonance, .start = 0.1, .end = 0.8 },
+        .{ .id = .filter_drive, .start = 0.0, .end = 0.6 },       .{ .id = .filter2_cutoff, .start = 900.0, .end = 12000.0 },
+        .{ .id = .master_pan, .start = 0.0, .end = 0.7 },
     };
-    eng.param_state.set_param(.osc1_engine, 1.0);
-    for (start) |v| eng.param_state.set_param(v[0], v[1]);
-    // Both takes from the same chance: a host's reset leaves that alone.
-    eng.handle_midi_event(&[_]u8{0xFF});
-    eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
-    test_support.render_bus(eng, &S.first, &S.right);
-    try std.testing.expect(test_support.rms_of(&S.first) > 0.001);
-    for (start) |v| eng.param_state.set_param(v[0], v[2]);
-    test_support.render_bus(eng, &S.again, &S.right);
-    // Back to the start: the reset, then the first block with its values.
-    eng.reset_processing();
-    eng.handle_midi_event(&[_]u8{0xFF});
-    for (start) |v| eng.param_state.set_param(v[0], v[1]);
-    eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
-    test_support.render_bus(eng, &S.again, &S.right);
-    var apart: f32 = 0.0;
-    for (S.first, S.again) |a, b| apart = @max(apart, @abs(a - b));
-    std.debug.print("\nafter a reset: the two takes {d:.6} apart, of {d:.4} rms\n", .{ apart, test_support.rms_of(&S.first) });
-    try std.testing.expectEqualSlices(f32, &S.first, &S.again);
+    const effects = voices ++ [_]Value{
+        .{ .id = .fx_delay_mix, .start = 0.5, .end = 0.9 },       .{ .id = .fx_delay_time_l, .start = 30.0, .end = 400.0 },
+        .{ .id = .fx_delay_feedback, .start = 0.3, .end = 0.8 },  .{ .id = .fx_reverb_mix, .start = 0.3, .end = 0.8 },
+        .{ .id = .fx_reverb_size, .start = 0.3, .end = 0.9 },     .{ .id = .fx_reverb_decay, .start = 0.3, .end = 0.9 },
+        .{ .id = .eq_band_3_gain, .start = 6.0, .end = -12.0 },   .{ .id = .eq_band_3_freq, .start = 400.0, .end = 5000.0 },
+        .{ .id = .eq_band_3_q, .start = 1.0, .end = 8.0 },        .{ .id = .fx_stereo_width, .start = 0.2, .end = -0.8 },
+    };
+    const Case = struct { what: []const u8, values: []const Value, layers: usize };
+    for ([_]Case{
+        .{ .what = "a note", .values = &voices, .layers = 1 },
+        .{ .what = "two layers with delay, reverb and EQ", .values = &effects, .layers = 2 },
+    }) |case| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const Song = struct {
+            fn at(e: *Engine, c: Case, end: bool) void {
+                for (0..c.layers) |layer| {
+                    for (c.values) |v| e.layer_state(layer).set_param(v.id, if (end) v.end else v.start);
+                }
+            }
+        };
+        for (0..case.layers) |layer| {
+            eng.layer_state(layer).set_param(.layer_on, 1.0);
+            eng.layer_state(layer).set_param(.osc1_engine, 1.0);
+        }
+        Song.at(eng, case, false);
+        // Both takes from the same chance: a host's reset leaves that alone.
+        eng.handle_midi_event(&[_]u8{0xFF});
+        eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+        render_bus(eng, &S.first[0], &S.first[1]);
+        Song.at(eng, case, true);
+        render_bus(eng, &S.again[0], &S.again[1]);
+        // Back to the start: the reset, then the first block with its values.
+        eng.reset_processing();
+        eng.handle_midi_event(&[_]u8{0xFF});
+        Song.at(eng, case, false);
+        eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+        render_bus(eng, &S.again[0], &S.again[1]);
+        var apart: f32 = 0.0;
+        var at: usize = 0;
+        for (S.first, S.again) |one, two| for (one, two, 0..) |a, b, n| if (@abs(a - b) > apart) {
+            apart = @abs(a - b);
+            at = n;
+        };
+        const loud = rms_of(&S.first[0]);
+        std.debug.print("\nafter a reset, {s}: the two takes {d:.6} apart at most (sample {d}), of {d:.4} rms\n", .{ case.what, apart, at, loud });
+        try std.testing.expect(loud > 0.001);
+        try std.testing.expectEqual(@as(f32, 0.0), apart);
+    }
 }
 
 test "filter offset: once the drive has come and gone a note sounds as if it had never been there, bit for bit" {
