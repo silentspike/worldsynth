@@ -78,7 +78,7 @@ pub inline fn sanitize_phase(phase: f32) f32 {
 /// waits for the phase of the one before, so what stands here is paid in
 /// full: rounding in each step made a block of a plain saw a sixth longer.
 /// Below the sampling rate one turn is all there can be, and the jump to the
-/// rest is never taken.
+/// rest is never taken. For phases from 0 up: one below stays where it is.
 pub inline fn in_cycle(phase: anytype) @TypeOf(phase) {
     const once = if (phase >= 1.0) phase - 1.0 else phase;
     if (once >= 1.0) {
