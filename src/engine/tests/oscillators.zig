@@ -1911,12 +1911,15 @@ test "unison: a level, a detune and a wheel that move go in a line, no step from
     // difference. At 8 Hz a corner bends by 1.5e-3 of the height from one
     // sample to the next, a phase 1e-3 of a cycle off is a step of 4e-3, and
     // all sixteen voices take it at once.
-    const Case = struct { id: ID, from: f64, to: f64 };
+    // No id: the pitch wheel, in 14 bits.
+    const Case = struct { id: ?ID, from: f64, to: f64 };
     for ([_]Case{
         .{ .id = .osc1_level, .from = 0.2, .to = 0.9 },
         .{ .id = .osc1_pan, .from = -0.6, .to = 0.6 },
         .{ .id = .osc1_uni_detune, .from = 10.0, .to = 60.0 },
         .{ .id = .osc1_uni_blend, .from = 0.2, .to = 1.0 },
+        .{ .id = null, .from = 8192.0, .to = 16_383.0 },
+        .{ .id = null, .from = 16_383.0, .to = 8192.0 },
     }) |case| {
         // What is at rest is taken from the voice loop: a step the block makes
         // there too does not hide in it.
@@ -1930,7 +1933,7 @@ test "unison: a level, a detune and a wheel that move go in a line, no step from
             e.param_state.set_param(.osc1_uni_count, 16.0);
             e.param_state.set_param(.osc1_uni_detune, 20.0);
             e.param_state.set_param(.filter_bypass, 1.0);
-            e.param_state.set_param(case.id, case.from);
+            set_control(e, case.id, case.from);
             e.handle_midi_event(&[_]u8{ 0x90, 0, 100 });
         }
         var l: [BLOCK_SIZE]f32 = undefined;
@@ -1945,7 +1948,7 @@ test "unison: a level, a detune and a wheel that move go in a line, no step from
         var most: [3]f32 = .{0.0} ** 3;
         for (&most, 0..) |*m, stage| for (0..each) |b| {
             for ([_]*Engine{ eng, loop }, &last, 0..) |e, *two, k| {
-                if (stage == 1) e.param_state.set_param(case.id, case.from + (case.to - case.from) * @as(f64, @floatFromInt(b + 1)) / each);
+                if (stage == 1) set_control(e, case.id, case.from + (case.to - case.from) * @as(f64, @floatFromInt(b + 1)) / each);
                 e.process(&l, &r, BLOCK_SIZE);
                 for (l) |v| {
                     if ((stage == 1) == (k == 0)) m.* = @max(m.*, @abs(v - 2.0 * two[1] + two[0]));
@@ -1954,10 +1957,66 @@ test "unison: a level, a detune and a wheel that move go in a line, no step from
             }
         };
         const rest = @max(most[0], most[2]);
-        std.debug.print("\n  unison, {s} moved: second difference {e}, at rest {e} before and {e} after: {d:.2} times\n", .{ @tagName(case.id), most[1], most[0], most[2], most[1] / rest });
+        std.debug.print("\n  unison, {s} moved: second difference {e}, at rest {e} before and {e} after: {d:.2} times\n", .{ if (case.id) |id| @tagName(id) else "wheel", most[1], most[0], most[2], most[1] / rest });
         // On the way it is as loud as at one of the ends, and as many corners
         // may meet as there.
         try std.testing.expect(most[1] < 3.0 * rest);
+    }
+}
+
+/// A control set as a host sets it; no id: the pitch wheel, in 14 bits.
+fn set_control(eng: *Engine, id: ?param.ParamID, value: f64) void {
+    if (id) |control| return eng.param_state.set_param(control, value);
+    const at: u14 = @intFromFloat(value);
+    eng.handle_midi_event(&[_]u8{ 0xE0, @intCast(at & 0x7F), @intCast(at >> 7) });
+}
+
+test "unison: an oscillator turned to nothing in one step fades over the block, on each of the three" {
+    const ID = param.ParamID;
+    const levels = [_]ID{ .osc1_level, .osc2_level, .osc3_level };
+    for (0..3) |k| {
+        var cut: f32 = 0.0; // what a cut would have stepped by
+        var step: f32 = 0.0;
+        var rest: f32 = 0.0;
+        var peak: f32 = 0.0;
+        // At eight places of the wave: at some of them it stands near nothing.
+        for (0..8) |place| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            for ([_]ID{ .osc1_engine, .osc2_engine, .osc3_engine }) |id| eng.param_state.set_param(id, 3.0);
+            for ([_]ID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count }) |id| eng.param_state.set_param(id, 16.0);
+            for (levels, 0..) |id, o| eng.param_state.set_param(id, if (o == k) 0.6 else 0.0);
+            eng.param_state.set_param(.sub_level, 0.0);
+            eng.param_state.set_param(.filter_bypass, 1.0);
+            eng.param_state.set_param(.env_sustain, 1.0);
+            eng.handle_midi_event(&[_]u8{ 0x90, 33, 100 });
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            for (0..200 + place) |_| eng.process(&l, &r, BLOCK_SIZE);
+            var last = l[BLOCK_SIZE - 1];
+            for (0..12) |_| {
+                eng.process(&l, &r, BLOCK_SIZE);
+                for (l) |v| {
+                    rest = @max(rest, @abs(v - last));
+                    peak = @max(peak, @abs(v));
+                    last = v;
+                }
+            }
+            cut = @max(cut, @abs(last));
+            eng.param_state.set_param(levels[k], 0.0);
+            for (0..4) |_| {
+                eng.process(&l, &r, BLOCK_SIZE);
+                for (l) |v| {
+                    step = @max(step, @abs(v - last));
+                    last = v;
+                }
+            }
+        }
+        // As steep as the wave was, and the line from its height to nothing.
+        const most = 1.1 * (rest + peak / @as(f32, BLOCK_SIZE));
+        std.debug.print("\n  unison, oscillator {d} to nothing: step {e}, at rest {e}, allowed {e}, a cut would be {e}\n", .{ k + 1, step, rest, most, cut });
+        try std.testing.expect(step < most);
+        try std.testing.expect(cut > 3.0 * most);
     }
 }
 

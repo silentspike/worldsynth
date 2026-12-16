@@ -279,15 +279,20 @@ fn slowly(wave: mip.Wave, phase: f64, inc: f64, pitch: ?[]const f32, now: Take, 
 
 test "unison run: a voice is what it is sample by sample, at rest, bent, detuned on the way and in blocks of any length" {
     mip.init();
-    var ramp: [BLOCK]f32 = undefined;
-    for (&ramp, 0..) |*p, i| p.* = std.math.exp2(@as(f32, @floatFromInt(i)) / 128.0 / 6.0);
+    // Two semitones up in a block, and down: there the highest pitch is the first.
+    var up: [BLOCK]f32 = undefined;
+    var down: [BLOCK]f32 = undefined;
+    for (&up, &down, 0..) |*u, *d, i| {
+        u.* = std.math.exp2(@as(f32, @floatFromInt(i)) / 128.0 / 6.0);
+        d.* = std.math.exp2(@as(f32, @floatFromInt(BLOCK - 1 - i)) / 128.0 / 6.0);
+    }
     var worst: f64 = 0.0;
     var worst_phase: f64 = 0.0;
-    for ([_]f32{ 0.000_19, 0.0031, 0.047, 0.21 }) |inc| for ([_]usize{ 128, 64, 37, 1 }) |frames| for ([_]bool{ false, true }) |bent| for ([_]bool{ false, true }) |moves| {
+    for ([_]f32{ 0.000_19, 0.0031, 0.047, 0.21 }) |inc| for ([_]usize{ 128, 64, 37, 1 }) |frames| for ([_]?*const [BLOCK]f32{ null, &up, &down }) |ramp| for ([_]bool{ false, true }) |moves| {
         const now = Take.of(0.22, 0.3, 0.7, 0.5);
         const from = if (moves) Take.of(-0.16, 0.6, 0.1, 0.2) else now;
         var along: Along = undefined;
-        along.of(if (bent) &ramp else null, frames, moves);
+        along.of(if (ramp) |p| p else null, frames, moves);
         var left: [BLOCK]f32 = @splat(0.0);
         var right: [BLOCK]f32 = @splat(0.0);
         var mono: [BLOCK]f32 = @splat(0.0);
@@ -295,8 +300,13 @@ test "unison run: a voice is what it is sample by sample, at rest, bent, detuned
         var none = [1]f32{0.0};
         render(.saw, inc, &end, &none, &along, &.{now}, if (moves) &.{from} else null, frames, &left, &right, &mono);
         var want: [BLOCK]f32 = @splat(0.0);
-        const level = mip.level_of(inc * along.top * @max(now.ratio, from.ratio));
-        const want_end = slowly(.saw, @as(f32, 0.37), inc, if (bent) &ramp else null, now, from, want[0..frames], level);
+        // The highest pitch on the way, from the ramp itself and not from `along`.
+        var top: f32 = 1.0;
+        if (ramp) |p| for (p[0..frames]) |x| {
+            top = @max(top, x);
+        };
+        const level = mip.level_of(inc * top * @max(now.ratio, from.ratio));
+        const want_end = slowly(.saw, @as(f32, 0.37), inc, if (ramp) |p| p else null, now, from, want[0..frames], level);
         for (left[0..frames], want[0..frames]) |a, b| worst = @max(worst, @abs(@as(f64, a) - b));
         const apart = @abs(@as(f64, end) - want_end);
         worst_phase = @max(worst_phase, @min(apart, 1.0 - apart));
