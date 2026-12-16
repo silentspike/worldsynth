@@ -343,7 +343,7 @@ _agg("16-Transient", "quality", [f"transient_{n}" for n in ["SVF","Ladder","K35"
 # ── 17-Zipper (1 recording, special capture) ──
 _reg("zipper", "17-Zipper", dict(osc=0, ftype=0, cutoff=200, reso=0.3), dur=3.0, est=8.0,
      desc="Zipper-Noise Test: Sinus waehrend Cutoff-Fahrt 200-8000Hz in 80 Stufen (hin und zurueck). Prueft, ob die Stufen im Klang sind.",
-     scoring="Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen. Bewegt sich der Pegel um weniger als 1 dB, fuhr der Cutoff nicht: 0.")
+     scoring="Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen. Jedes Fenster gegen seine Nachbarn (50 ms), weil der Boden der Schleife den leisen Teil der Fahrt staerker biegt. Bewegt sich der Pegel um weniger als 1 dB, fuhr der Cutoff nicht: 0.")
 _agg("17-Zipper", "quality", ["zipper"],
      desc="Zipper-Noise: Sind die Stufen einer schnellen Cutoff-Fahrt im Klang?",
      method="Sinus waehrend Cutoff-Fahrt 200-8000Hz. Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen.")

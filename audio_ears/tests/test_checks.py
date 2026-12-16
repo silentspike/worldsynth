@@ -98,8 +98,10 @@ def test_a_recording_that_is_not_there_is_no_silence(rig_dir):
         pass  # records nothing
 
     check = Check("3-Nothing", "quality", play, lambda takes: [near("x", takes.mono("never_made")[0][0], 0, nine=1, ten=0.1, unit="")])
-    with pytest.raises(checks.MissingTake, match="never_made"):
-        run_checks(StandIn(), {}, [check])
+    result, after = run_checks(StandIn(), {}, [check, _level_check()])
+    assert result["objective_score"] == 0.0 and result["passed"] is False
+    assert result["detail"].startswith("NO VERDICT: recording 'never_made' is missing")
+    assert after["passed"] is True  # the run goes on
 
 
 def test_a_clipped_recording_caps_the_check(rig_dir):
