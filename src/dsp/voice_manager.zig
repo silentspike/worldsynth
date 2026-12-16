@@ -326,7 +326,10 @@ pub const VoiceManager = struct {
     /// but not the lowest of all, the new one among them, while there is
     /// another: the bass carries the chord. A note struck and let go between
     /// two blocks counts as held until it has sounded: it has no level yet,
-    /// and would be the quietest before anyone heard it.
+    /// and would be the quietest before anyone heard it. A held note that has
+    /// decayed to a sustain of 0 (a pluck) is silent and counts as let go:
+    /// as the bass it would keep its place for good, and one that is heard
+    /// would give way.
     fn next_to_go(self: *const VoiceManager, note: u7, list: []const voice.VoiceIndex) usize {
         var quietest: ?usize = null;
         var level: f32 = 0.0;
@@ -339,7 +342,8 @@ pub const VoiceManager = struct {
             const hot = &self.pool.hot[loc.chunk];
             const cold = &self.pool.cold[loc.chunk];
             const unheard = if (self.heard) |h| h[v] != cold.age[loc.slot] else false;
-            if (hot.env_stage[loc.slot] == .release and !unheard) {
+            const decayed = hot.env_stage[loc.slot] == .sustain and hot.env_value[loc.slot] == 0.0;
+            if (decayed or (hot.env_stage[loc.slot] == .release and !unheard)) {
                 const own = hot.env_value[loc.slot] * hot.amplitude[loc.slot];
                 if (quietest == null or own < level) {
                     quietest = i;

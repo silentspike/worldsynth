@@ -128,6 +128,29 @@ test "voice limit: a release that rings counts, and the note the pedal holds is 
     try std.testing.expectEqualSlices(u8, &.{ 50, 79, 81 }, keys_of(eng, 0, &out));
 }
 
+test "voice limit: a held note that has decayed to nothing gives way before one that is heard, held or let go" {
+    var out: [128]u8 = undefined;
+    for ([_]bool{ false, true }) |rings| {
+        const eng = try limited_engine(2.0);
+        defer destroy_test_engine(eng);
+        set(eng, .env_decay, 0.05);
+        set(eng, .env_sustain, 0.0);
+        set(eng, .env_release, 8.0);
+        run(eng, 1);
+        // A pluck under a key that stays down, the bass: silent after twice its decay, its voice still there.
+        strike(eng, 0, 48);
+        run(eng, 100);
+        strike(eng, 0, 60);
+        run(eng, 8);
+        if (rings) let_go(eng, 0, 60);
+        run(eng, 2);
+        try std.testing.expectEqualSlices(u8, &.{ 48, 60 }, keys_of(eng, 0, &out));
+        strike(eng, 0, 64);
+        run(eng, 8);
+        try std.testing.expectEqualSlices(u8, &.{ 60, 64 }, keys_of(eng, 0, &out));
+    }
+}
+
 test "voice limit: MPE, each note a channel of its own, one key on two channels two notes" {
     var out: [128]u8 = undefined;
     const eng = try limited_engine(2.0);
