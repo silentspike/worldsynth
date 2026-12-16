@@ -1035,6 +1035,41 @@ test "filter offset: a host's reset leaves nothing of it ringing" {
     try std.testing.expectEqual(@as(f32, 0.0), loudest);
 }
 
+test "reset: the first note after it starts on the values of the controls, not on the way from those of the last take" {
+    const S = struct {
+        var first: [BLOCK_SIZE * 40]f32 = undefined;
+        var again: [BLOCK_SIZE * 40]f32 = undefined;
+        var right: [BLOCK_SIZE * 40]f32 = undefined;
+    };
+    const eng = try test_support.create_test_engine();
+    defer destroy_test_engine(eng);
+    const ID = param.ParamID;
+    // The song's start, and its end: what the host has automated by then.
+    const start = [_]struct { ID, f64, f64 }{
+        .{ .filter_cutoff, 500.0, 8300.0 },   .{ .filter_resonance, 0.1, 0.8 }, .{ .filter_drive, 0.0, 0.6 },
+        .{ .filter2_cutoff, 900.0, 12000.0 }, .{ .master_pan, 0.0, 0.7 },
+    };
+    eng.param_state.set_param(.osc1_engine, 1.0);
+    for (start) |v| eng.param_state.set_param(v[0], v[1]);
+    // Both takes from the same chance: a host's reset leaves that alone.
+    eng.handle_midi_event(&[_]u8{0xFF});
+    eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+    test_support.render_bus(eng, &S.first, &S.right);
+    try std.testing.expect(test_support.rms_of(&S.first) > 0.001);
+    for (start) |v| eng.param_state.set_param(v[0], v[2]);
+    test_support.render_bus(eng, &S.again, &S.right);
+    // Back to the start: the reset, then the first block with its values.
+    eng.reset_processing();
+    eng.handle_midi_event(&[_]u8{0xFF});
+    for (start) |v| eng.param_state.set_param(v[0], v[1]);
+    eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+    test_support.render_bus(eng, &S.again, &S.right);
+    var apart: f32 = 0.0;
+    for (S.first, S.again) |a, b| apart = @max(apart, @abs(a - b));
+    std.debug.print("\nafter a reset: the two takes {d:.6} apart, of {d:.4} rms\n", .{ apart, test_support.rms_of(&S.first) });
+    try std.testing.expectEqualSlices(f32, &S.first, &S.again);
+}
+
 test "filter offset: once the drive has come and gone a note sounds as if it had never been there, bit for bit" {
     const S = struct {
         var notes: [2][BLOCK_SIZE * 100]f32 = undefined;

@@ -7577,6 +7577,10 @@ pub const Engine = struct {
         self.sustain_down = false;
         self.sustained = [_]bool{false} ** 128;
         for (&self.parts) |*part| {
+            // Nothing sounds that a jump could be heard in: what glides is
+            // put on its value. A song played again from its start swept
+            // the filter from where the last take had left it.
+            part.rest_snap_pending = true;
             part.arp.reset();
             part.driven_offset = .{};
             part.delay_stereo.clear();
