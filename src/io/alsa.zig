@@ -368,6 +368,7 @@ test "alsa: a stamp older than the buffer is not of this wake: not counted, no M
 // Rawmidi (pub for midi_forward.zig)
 pub extern "asound" fn snd_rawmidi_open(in_rmidi: ?*?*snd_rawmidi_t, out_rmidi: ?*?*snd_rawmidi_t, name: [*:0]const u8, mode: c_int) c_int;
 pub extern "asound" fn snd_rawmidi_close(rmidi: *snd_rawmidi_t) c_int;
+pub extern "asound" fn snd_rawmidi_write(rmidi: *snd_rawmidi_t, buffer: [*]const u8, size: usize) c_long;
 pub extern "asound" fn snd_rawmidi_read(rmidi: *snd_rawmidi_t, buffer: [*]u8, size: usize) c_long;
 pub extern "asound" fn snd_rawmidi_nonblock(rmidi: *snd_rawmidi_t, nonblock: c_int) c_int;
 pub extern "asound" fn snd_rawmidi_poll_descriptors_count(rmidi: *snd_rawmidi_t) c_int;
@@ -1155,6 +1156,36 @@ pub fn openRawMidi() struct { rawmidi: ?*snd_rawmidi_t, card: u8 } {
         }
     }
     return .{ .rawmidi = null, .card = 0xFF };
+}
+
+/// Where a MIDI clock is sent (midi_clock.Sender): the rawmidi output of
+/// the card asked for (`--midi`), or else the first that opens.
+pub const clock_port: midi_clock.Port = .{ .open = open_clock_out, .write = write_clock_byte, .close = close_clock_out };
+
+fn open_clock_out() ?*anyopaque {
+    var out: ?*snd_rawmidi_t = null;
+    const preferred = AlsaClient.preferred_midi_card;
+    if (preferred != 0xFF) {
+        const mname = AlsaClient.midiName(preferred);
+        if (snd_rawmidi_open(null, &out, @ptrCast(&mname), 0) == 0) return out;
+    }
+    for (0..AlsaClient.MAX_CARDS) |mi| {
+        const mname = AlsaClient.midiName(@intCast(mi));
+        if (snd_rawmidi_open(null, &out, @ptrCast(&mname), 0) == 0) {
+            std.debug.print("midi clock: sending to hw:{d},0\n", .{mi});
+            return out;
+        }
+    }
+    return null;
+}
+
+fn write_clock_byte(port: *anyopaque, byte: u8) bool {
+    // Blocking: one byte goes out in 320 us on a DIN cable, at once on USB.
+    return snd_rawmidi_write(@ptrCast(port), @ptrCast(&byte), 1) == 1;
+}
+
+fn close_clock_out(port: *anyopaque) void {
+    _ = snd_rawmidi_close(@ptrCast(port));
 }
 
 /// Read MIDI from `rm` until `running` falls, each message handed on as

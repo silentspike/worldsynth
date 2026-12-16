@@ -1,4 +1,4 @@
-// The MIDI clock that comes into the standalone (io/ws_clock.zig). The
+// The MIDI clock of the standalone, in and out (io/ws_clock.zig). The
 // engine pushes `clock_state` when it changes; this holds what it said last.
 
 import { bridge } from '../bridge';
@@ -8,6 +8,10 @@ export interface ClockState {
   available: boolean;
   /** The switch: a clock that comes in leads the tempo. */
   follow: boolean;
+  /** The switch: the synth sends a clock. */
+  send: boolean;
+  /** There is a MIDI output, and it is open for it. */
+  port: boolean;
   /** A clock comes in. */
   heard: boolean;
   /** It leads the tempo. */
@@ -19,7 +23,7 @@ export interface ClockState {
   dropped: number;
 }
 
-const NONE: ClockState = { available: false, follow: true, heard: false, leading: false, running: false, bpm: 0, dropped: 0 };
+const NONE: ClockState = { available: false, follow: true, send: false, port: false, heard: false, leading: false, running: false, bpm: 0, dropped: 0 };
 
 let state = $state<ClockState>(NONE);
 let refused = $state('');
@@ -46,5 +50,10 @@ export const clockStore = {
   setFollow(on: boolean): void {
     refused = '';
     bridge.sendCommand({ cmd: 'clock_set', follow: on });
+  },
+
+  setSend(on: boolean): void {
+    refused = '';
+    bridge.sendCommand({ cmd: 'clock_set', send: on });
   },
 };

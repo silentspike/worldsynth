@@ -4,7 +4,8 @@
   // The MIDI clock that comes into the standalone: SYNC follows it (its
   // tempo and beat lead synced LFOs, delays, the arpeggiator and the mod
   // recorder), and the tempo measured from it is shown whether followed or
-  // not. In a plugin there is none: the host's transport leads.
+  // not. CLK OUT sends one at the tempo in effect. In a plugin there is
+  // neither: the host's transport leads.
 
   let s = $derived(clockStore.state);
   let heard = $derived(s.heard ? `${s.bpm.toFixed(1)} BPM, ${s.running ? 'started' : 'not started'}` : '');
@@ -15,6 +16,13 @@
         : 'SYNC on: a MIDI clock that comes in leads the tempo; none comes now. Click to switch off.'
       : `SYNC off: ${heard ? `a MIDI clock comes in (${heard}) and is` : 'a MIDI clock that comes in is'} not followed. Click to follow it.`)
     + (s.dropped > 0 ? ` ${s.dropped} of its messages came while no audio ran and were dropped; the position was taken up again.` : ''),
+  );
+  let outTitle = $derived(
+    !s.send
+      ? 'CLK OUT off. Click to send a MIDI clock (Start, then 24 ticks a beat) at the tempo in effect.'
+      : s.port
+        ? 'CLK OUT: a MIDI clock is sent at the tempo in effect. Click to end it with Stop.'
+        : 'CLK OUT on, but there is no MIDI output that could be opened. Connect one, then switch off and on again.',
   );
 </script>
 
@@ -32,6 +40,18 @@
       <span class="led" class:lit={s.leading} class:run={s.leading && s.running}></span>SYNC
     </button>
     <span class="value" class:none={!s.heard} data-testid="clock-bpm" data-test-text {title}>{s.heard ? s.bpm.toFixed(1) : '---'}</span>
+    <button
+      class="clock-btn"
+      class:on={s.send}
+      class:fault={s.send && !s.port}
+      data-testid="btn-clock-out"
+      aria-pressed={s.send}
+      aria-label="Send MIDI clock"
+      title={outTitle}
+      onclick={() => clockStore.setSend(!s.send)}
+    >
+      <span class="led" class:lit={s.send && s.port}></span>CLK OUT
+    </button>
     {#if clockStore.refused}
       <!-- Shown where it was asked for, until read or the next click on SYNC. -->
       <div role="alert">
@@ -77,6 +97,10 @@
   .clock-btn.on {
     color: var(--color-master);
     border-color: color-mix(in srgb, var(--color-master) 50%, var(--border-subtle));
+  }
+
+  .clock-btn.fault {
+    color: var(--color-warning, #e0a040);
   }
 
   .clock-error {

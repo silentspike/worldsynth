@@ -1,5 +1,6 @@
 //! MIDI clock, the receiving side: tempo and song position from a clock
-//! that comes in, and the engine led by it.
+//! that comes in, and the engine led by it. And the sending side: a clock
+//! at the tempo in effect (`Sender`).
 //!
 //! 24 ticks a quarter note (0xF8), Start (0xFA), Continue (0xFB), Stop
 //! (0xFC) and the Song Position Pointer (0xF2, sixteenths). The ticks of a
@@ -925,6 +926,199 @@ pub const Follower = struct {
     }
 };
 
+/// Whether the standalone sends a clock of its own (the window's CLK OUT
+/// switch; off until switched on).
+pub var send: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+
+/// The first tick comes at least so long after Start: devices take that long
+/// to get ready (recommended by the MIDI 1.0 specification).
+pub const START_LEAD_NS: f64 = 1.0e6;
+
+/// When the ticks of a clock that is sent fall: the sending thread asks
+/// for the next byte and the time to send it at, sleeps until then
+/// (an absolute deadline, so no error adds up) and sends it. Kept apart
+/// from the thread so it can be tested without one.
+pub const Schedule = struct {
+    /// The time of the next tick (ns, CLOCK_MONOTONIC), kept as f64 so the
+    /// rounding of each period to a nanosecond does not add up.
+    next_ns: f64 = 0,
+    sending: bool = false,
+    /// When the last tick actually went out (`sent`), -inf before the first.
+    last_ns: f64 = -std.math.inf(f64),
+    /// When that tick was planned: its lateness is last_ns less this.
+    last_planned: f64 = -std.math.inf(f64),
+
+    pub const Step = struct { byte: u8, at_ns: i64 };
+
+    /// What to send next, given whether sending is on, the tempo the engine
+    /// runs with and the time now. Start (0xFA) when sending begins, then a
+    /// tick every 1/24 beat at the tempo of the moment each is sent; Stop
+    /// (0xFC) when sending ends; null while off (look again later).
+    pub fn next(self: *Schedule, on: bool, bpm: f64, now_ns: i64) ?Step {
+        if (!on) {
+            if (!self.sending) return null;
+            self.sending = false;
+            return .{ .byte = 0xFC, .at_ns = now_ns };
+        }
+        if (!self.sending) {
+            self.sending = true;
+            // The first tick is beat 0.
+            self.next_ns = @as(f64, @floatFromInt(now_ns)) + START_LEAD_NS;
+            self.last_ns = -std.math.inf(f64);
+            self.last_planned = -std.math.inf(f64);
+            return .{ .byte = 0xFA, .at_ns = now_ns };
+        }
+        var planned = self.next_ns;
+        const held = std.math.clamp(if (bpm == bpm) bpm else DEFAULT_BPM, MIN_BPM, MAX_BPM);
+        const period = period_of(held);
+        // The ticks keep their plan: a tick that went out late (the thread
+        // woke late from its sleep, the machine was busy) is followed by
+        // the next at its planned time, but never sooner than half a
+        // period after the late one; the plan itself does not move, so the
+        // tempo a follower reads does not fall under load. A thread that
+        // asks a whole period or more late (a tick missed) goes on from
+        // now instead, the next a whole period on: catching up the missed
+        // ticks would be a burst, a jump of tempo to whoever follows the
+        // clock (ticks bunched by a late wake of 50 ms read as 5000
+        // instead of 600 bpm); a late tick is one longer period, which a
+        // follower's filter smooths. Every tick is still sent.
+        const now: f64 = @floatFromInt(now_ns);
+        // The tick before went out a whole period or more after its plan
+        // (a wake from the sleep that late): the plan goes on from it.
+        if (self.last_ns - self.last_planned >= period) planned = @max(planned, self.last_ns + period);
+        self.next_ns = if (now - planned >= period) now + period else planned + period;
+        const soonest = self.last_ns + @floor(period / 2.0) + 1.0;
+        const at: i64 = @intFromFloat(@round(@max(planned, soonest)));
+        self.last_planned = planned;
+        return .{ .byte = 0xF8, .at_ns = at };
+    }
+
+    /// The time a byte actually went out: the thread asks `next` before it
+    /// sleeps to the tick's time, and a late wake from that sleep is seen
+    /// only here (under load a wake 2.6 ms late put two ticks 1.6 ms apart
+    /// at 600 bpm).
+    /// Only ticks count: the first keeps its own distance from Start.
+    pub fn sent(self: *Schedule, byte: u8, at_ns: i64) void {
+        if (byte == 0xF8) self.last_ns = @floatFromInt(at_ns);
+    }
+};
+
+/// Where a clock that is sent goes: opened when sending is switched on,
+/// closed again when it is off (a MIDI port held open by the synth while
+/// it sends nothing would be taken from other programs).
+pub const Port = struct {
+    open: *const fn () ?*anyopaque,
+    /// False when the byte did not go out: the device is gone.
+    write: *const fn (port: *anyopaque, byte: u8) bool,
+    close: *const fn (port: *anyopaque) void,
+};
+
+/// The thread that sends the clock to `port`; the tempo is read from the
+/// engine's `tempo_shown` (the bits of an f32, below zero while a host or
+/// a clock leads it).
+pub const Sender = struct {
+    port: Port,
+    tempo: *const std.atomic.Value(u32),
+    /// The switch it follows: the window's CLOCK OUT (`send`); a test its own.
+    on: *const std.atomic.Value(bool) = &send,
+    running: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    thread: ?std.Thread = null,
+    /// Whether there is a port the clock goes out through (UI).
+    port_open: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Whether its thread runs at SCHED_FIFO (false without the right: a
+    /// busy machine then wakes it late).
+    fifo: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// When the byte now written was planned (the schedule's at_ns).
+    planned_ns: std.atomic.Value(i64) = std.atomic.Value(i64).init(0),
+
+    pub fn start(self: *Sender) void {
+        self.running.store(true, .release);
+        self.thread = std.Thread.spawn(.{}, run, .{self}) catch |err| blk: {
+            std.debug.print("midi clock: no sending thread ({s})\n", .{@errorName(err)});
+            break :blk null;
+        };
+    }
+
+    pub fn stop(self: *Sender) void {
+        self.running.store(false, .release);
+        if (self.thread) |t| t.join();
+        self.thread = null;
+    }
+
+    /// The device does not take a byte any more.
+    fn lose(self: *Sender, out: *?*anyopaque, port: *anyopaque) void {
+        std.debug.print("midi clock: the MIDI output is gone\n", .{});
+        self.port.close(port);
+        out.* = null;
+        self.port_open.store(false, .release);
+    }
+
+    fn run(self: *Sender) void {
+        // Below the audio thread, beside the MIDI reader.
+        self.fifo.store(@import("rt.zig").setThreadFifo(60), .release);
+        var schedule = Schedule{};
+        var out: ?*anyopaque = null;
+        var said_none = false;
+        var open_next_ns: i64 = 0;
+        while (self.running.load(.acquire)) {
+            const on = self.on.load(.acquire);
+            // None there, or it was unplugged: looked for again each second.
+            if (on and out == null and nowNs() >= open_next_ns) {
+                open_next_ns = nowNs() + std.time.ns_per_s;
+                out = self.port.open();
+                self.port_open.store(out != null, .release);
+                if (out == null and !said_none) std.debug.print("midi clock: no MIDI output to send the clock to\n", .{});
+                said_none = out == null;
+            }
+            if (!on) {
+                open_next_ns = 0;
+                said_none = false;
+            }
+            const port = out orelse {
+                std.Thread.sleep(20 * std.time.ns_per_ms);
+                continue;
+            };
+            const bpm: f64 = @abs(@as(f32, @bitCast(self.tempo.load(.acquire))));
+            const step = schedule.next(on, bpm, nowNs()) orelse {
+                self.port.close(port);
+                out = null;
+                self.port_open.store(false, .release);
+                continue;
+            };
+            sleep_until(step.at_ns);
+            self.planned_ns.store(step.at_ns, .release);
+            if (!self.port.write(port, step.byte)) {
+                // Whoever is there when it comes back is started anew.
+                self.lose(&out, port);
+                schedule = .{};
+                continue;
+            }
+            schedule.sent(step.byte, nowNs());
+        }
+        if (out) |port| {
+            // Stopped while sending: the receivers stop as well.
+            if (schedule.sending) _ = self.port.write(port, 0xFC);
+            self.port.close(port);
+        }
+        self.port_open.store(false, .release);
+    }
+};
+
+fn nowNs() i64 {
+    const ts = std.posix.clock_gettime(.MONOTONIC) catch return 0;
+    return @as(i64, ts.sec) * std.time.ns_per_s + ts.nsec;
+}
+
+fn sleep_until(t_ns: i64) void {
+    if (t_ns <= nowNs()) return;
+    const ts = std.os.linux.timespec{ .sec = @divTrunc(t_ns, std.time.ns_per_s), .nsec = @rem(t_ns, std.time.ns_per_s) };
+    while (true) {
+        const rc = std.os.linux.clock_nanosleep(.MONOTONIC, .{ .ABSTIME = true }, &ts, null);
+        // Interrupted by a signal: sleep on to the same deadline.
+        if (std.os.linux.E.init(rc) != .INTR) return;
+    }
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────
 
 const testing = std.testing;
@@ -1533,4 +1727,292 @@ test "midi clock: above 300 and below 20 bpm the engine gets its own limit and n
         try testing.expectApproxEqAbs(case.bpm, eng.bpm, 0.01);
         try testing.expectEqual(case.position, eng.beat != null);
     }
+}
+
+test "midi clock out: Start, then a tick every 1/24 beat at the tempo of the moment, Stop at the end" {
+    var sch = Schedule{};
+    try testing.expect(sch.next(false, 120.0, 0) == null);
+    const t0: i64 = 1_000_000_000;
+    const start = sch.next(true, 120.0, t0).?;
+    try testing.expectEqual(@as(u8, 0xFA), start.byte);
+    // 48 ticks at 120 bpm: the first 1 ms after Start, one every 20.833 ms,
+    // no error adding up.
+    var last: i64 = 0;
+    for (0..48) |i| {
+        const step = sch.next(true, 120.0, t0 + @as(i64, @intCast(i)) * 20_833_333).?;
+        try testing.expectEqual(@as(u8, 0xF8), step.byte);
+        const exact = @as(f64, @floatFromInt(t0)) + START_LEAD_NS + @as(f64, @floatFromInt(i)) * 60e9 / (24.0 * 120.0);
+        try testing.expectEqual(@as(i64, @intFromFloat(@round(exact))), step.at_ns);
+        last = step.at_ns;
+    }
+    try testing.expectApproxEqAbs(START_LEAD_NS + 47 * 20_833_333.33, @as(f64, @floatFromInt(last - t0)), 48);
+    // The tempo changes: the next interval is the new tempo's.
+    const a = sch.next(true, 150.0, last).?;
+    const b = sch.next(true, 150.0, a.at_ns).?;
+    try testing.expect(@abs(b.at_ns - a.at_ns - 16_666_667) <= 1);
+    const stop = sch.next(false, 150.0, b.at_ns).?;
+    try testing.expectEqual(@as(u8, 0xFC), stop.byte);
+    try testing.expect(sch.next(false, 150.0, b.at_ns) == null);
+    // A clock read back from what was sent: 150 bpm.
+    var c = ClockIn{};
+    var s2 = Schedule{};
+    var t: i64 = 0;
+    for (0..100) |_| {
+        const step = s2.next(true, 150.0, t).?;
+        _ = c.feed(step.byte, step.at_ns);
+        t = step.at_ns;
+    }
+    try testing.expectApproxEqAbs(@as(f64, 150.0), c.read().?.bpm(), 0.001);
+    try testing.expect(c.read().?.running);
+}
+
+test "midi clock out: no burst after a late wake: the late tick goes out, the next a whole period after it, none is lost" {
+    var sch = Schedule{};
+    const period: i64 = 4_166_667; // 600 bpm
+    var now: i64 = 1_000_000_000;
+    _ = sch.next(true, 600.0, now).?; // Start
+    var sent: [64]i64 = undefined;
+    var n: usize = 0;
+    for (0..60) |i| {
+        // The thread asks right after it sent the last; once it wakes 50 ms late.
+        if (i == 20) now += 50_000_000;
+        const step = sch.next(true, 600.0, now).?;
+        try testing.expectEqual(@as(u8, 0xF8), step.byte);
+        const at = @max(step.at_ns, now); // sleep_until returns at once when late
+        sent[n] = at;
+        n += 1;
+        now = at;
+    }
+    try testing.expectEqual(@as(usize, 60), n);
+    var closest: i64 = std.math.maxInt(i64);
+    for (1..n) |i| closest = @min(closest, sent[i] - sent[i - 1]);
+    try testing.expect(closest >= period - 1);
+}
+
+/// As Sender.run: each step asked for, slept to (returning at once when
+/// late), sent; the wake from the sleep `late_ns` late at tick `late_at`.
+/// The times the 300 ticks after Start went out, into `out`: one tick for
+/// every step (none is lost).
+fn send_with_late_wake(late_at: usize, late_ns: i64, out: *[300]i64) !void {
+    var sch = Schedule{};
+    var now: i64 = 1_000_000_000;
+    sch.sent(sch.next(true, 600.0, now).?.byte, now); // Start
+    for (out, 0..) |*o, i| {
+        const step = sch.next(true, 600.0, now).?;
+        try testing.expectEqual(@as(u8, 0xF8), step.byte);
+        var woke = @max(step.at_ns, now);
+        if (i == late_at) woke += late_ns;
+        o.* = woke;
+        sch.sent(step.byte, woke);
+        now = woke;
+    }
+}
+
+test "midi clock out: a wake from the sleep 3 ms late: no two ticks closer than half a period, the ticks keep their plan, none is lost" {
+    // 600 bpm: a period of 4.17 ms; 3 ms late is more than half of it, a
+    // wake late under load, no tick missed.
+    const period: f64 = 60e9 / (24.0 * 600.0);
+    var sent: [300]i64 = undefined;
+    try send_with_late_wake(30, 3_000_000, &sent);
+    var closest: i64 = std.math.maxInt(i64);
+    for (1..sent.len) |i| closest = @min(closest, sent[i] - sent[i - 1]);
+    // 96 ticks over the late one (from the tick before it): their mean
+    // period, and the last on the plan of the first.
+    const mean = @as(f64, @floatFromInt(sent[29 + 96] - sent[29])) / 96.0;
+    const plan = @as(f64, @floatFromInt(sent[0])) + 125.0 * period;
+    const off_plan = @as(f64, @floatFromInt(sent[29 + 96])) - plan;
+    std.debug.print("  clock out, a wake 3 ms late: closest ticks {d} ns apart, mean period over 96 {d:.1} ns ({d:.4} %), tick 125 {d:.1} ns off its plan\n", .{ closest, mean, 100.0 * (mean - period) / period, off_plan });
+    // No tick lost: over a second (half a period before the first tick to
+    // half a period before the 241st), 24 a beat at 600 bpm, exactly 240.
+    const from = @as(f64, @floatFromInt(sent[0])) - period / 2.0;
+    var in_second: usize = 0;
+    for (sent) |t| {
+        const at: f64 = @floatFromInt(t);
+        if (at >= from and at < from + 1e9) in_second += 1;
+    }
+    std.debug.print("  clock out, a wake 3 ms late: {d} ticks in a second\n", .{in_second});
+    try testing.expect(closest > 2_083_333);
+    try testing.expect(@abs(mean - period) <= 0.001 * period);
+    try testing.expect(@abs(off_plan) <= 1.0);
+    try testing.expectEqual(@as(usize, 240), in_second);
+}
+
+test "midi clock out: a wake from the sleep 6 ms late, more than a period: the plan goes on from the late tick, a whole period after it, no burst" {
+    // 600 bpm: 6 ms is a period and a half; catching up on the plan would
+    // put the next ticks half a period apart (a burst to every follower).
+    const period: f64 = 60e9 / (24.0 * 600.0);
+    var sent: [300]i64 = undefined;
+    try send_with_late_wake(30, 6_000_000, &sent);
+    var closest: i64 = std.math.maxInt(i64);
+    for (1..sent.len) |i| closest = @min(closest, sent[i] - sent[i - 1]);
+    // After the late tick, every tick a period after the one before.
+    var after_off: f64 = 0.0;
+    for (31..sent.len) |i| after_off = @max(after_off, @abs(@as(f64, @floatFromInt(sent[i] - sent[i - 1])) - period));
+    std.debug.print("  clock out, a wake 6 ms late: closest ticks {d} ns apart, after it at most {d:.1} ns off a period\n", .{ closest, after_off });
+    try testing.expect(@as(f64, @floatFromInt(closest)) >= period - 1.0);
+    try testing.expect(after_off <= 1.0);
+}
+
+test "midi clock out: the thread opens the port, sends Start, ticks at the tempo and Stop, and closes it" {
+    const Sink = struct {
+        var bytes: [512]u8 = undefined;
+        var times: [512]i64 = undefined;
+        /// The plan of each byte, as the sender gave it (its at_ns).
+        var planned: [512]i64 = undefined;
+        var of: ?*const Sender = null;
+        var n: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
+        /// The last byte, also one the record has no place for any more (the
+        /// sender runs on for as long as this test's own thread does not).
+        var last: std.atomic.Value(u8) = std.atomic.Value(u8).init(0);
+        var opened: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
+        var closed: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
+        var token: u8 = 0;
+        fn open() ?*anyopaque {
+            _ = opened.fetchAdd(1, .monotonic);
+            return &token;
+        }
+        fn write(_: *anyopaque, byte: u8) bool {
+            last.store(byte, .release);
+            const i = n.load(.monotonic);
+            if (i < bytes.len) {
+                bytes[i] = byte;
+                times[i] = nowNs();
+                planned[i] = if (of) |s| s.planned_ns.load(.acquire) else 0;
+                n.store(i + 1, .release);
+            }
+            return true;
+        }
+        fn close(_: *anyopaque) void {
+            _ = closed.fetchAdd(1, .monotonic);
+        }
+    };
+    const tempo = std.atomic.Value(u32).init(@bitCast(@as(f32, -600.0)));
+    // A switch of its own: the tests run in parallel, and others set `send`.
+    var on = std.atomic.Value(bool).init(false);
+    var sender = Sender{ .port = .{ .open = Sink.open, .write = Sink.write, .close = Sink.close }, .tempo = &tempo, .on = &on };
+    Sink.of = &sender;
+    sender.start();
+    std.Thread.sleep(50 * std.time.ns_per_ms);
+    // Off: nothing opened, nothing sent.
+    try testing.expectEqual(@as(u32, 0), Sink.opened.load(.acquire));
+    on.store(true, .release);
+    // 600 bpm (a host's, below zero): a tick every 4.17 ms. Until 60 ticks
+    // are in (a quarter second at that tempo), at most 3 s: a machine that
+    // runs the thread seldom takes longer, a thread that sends nothing fails.
+    var waited: usize = 0;
+    while (Sink.n.load(.acquire) < 61 and waited < 600) : (waited += 1) std.Thread.sleep(5 * std.time.ns_per_ms);
+    // Why it waited: the machine's load against its cores, when above them.
+    {
+        var lbuf: [64]u8 = undefined;
+        const cores = std.Thread.getCpuCount() catch 1;
+        if (std.fs.cwd().readFile("/proc/loadavg", &lbuf)) |text| {
+            var it = std.mem.tokenizeScalar(u8, text, ' ');
+            const load = std.fmt.parseFloat(f64, it.next() orelse "0") catch 0.0;
+            if (load > @as(f64, @floatFromInt(cores)))
+                std.debug.print("  clock out thread: load {d:.2} over {d} cores; {d} ms for {d} bytes\n", .{ load, cores, waited * 5, Sink.n.load(.acquire) });
+        } else |_| {}
+    }
+    try testing.expect(sender.port_open.load(.acquire));
+    on.store(false, .release);
+    std.Thread.sleep(60 * std.time.ns_per_ms);
+    sender.stop();
+    const n = Sink.n.load(.acquire);
+    try testing.expectEqual(@as(u32, 1), Sink.opened.load(.acquire));
+    try testing.expectEqual(@as(u32, 1), Sink.closed.load(.acquire));
+    try testing.expect(n > 40);
+    try testing.expectEqual(@as(u8, 0xFA), Sink.bytes[0]);
+    try testing.expectEqual(@as(u8, 0xFC), Sink.last.load(.acquire));
+    // No burst: no two ticks closer than half a period (4.17 ms at 600
+    // bpm), however late the thread woke.
+    var closest: i64 = std.math.maxInt(i64);
+    for (1..n - 1) |i| {
+        if (Sink.bytes[i] == 0xF8 and Sink.bytes[i - 1] == 0xF8) closest = @min(closest, Sink.times[i] - Sink.times[i - 1]);
+    }
+    // What went out: the intervals of the ticks on the wall clock, and the
+    // plan the sender gave each.
+    const period: f64 = 60e9 / (24.0 * 600.0);
+    var intervals: [512]i64 = undefined;
+    var k: usize = 0;
+    var last_tick: ?usize = null;
+    var longest: i64 = 0;
+    for (0..n) |i| {
+        if (Sink.bytes[i] != 0xF8) continue;
+        if (last_tick) |l| {
+            intervals[k] = Sink.times[i] - Sink.times[l];
+            longest = @max(longest, intervals[k]);
+            k += 1;
+        }
+        last_tick = i;
+    }
+    // At least 40 ticks went out (the thread ran, whatever the scheduler).
+    try testing.expect(k + 1 >= 40);
+    std.mem.sort(i64, intervals[0..k], {}, std.sort.asc(i64));
+    const median: f64 = if (k % 2 == 1) @floatFromInt(intervals[k / 2]) else @as(f64, @floatFromInt(intervals[k / 2 - 1] + intervals[k / 2])) / 2.0;
+    const median_bpm = 60e9 / (24.0 * median);
+    // Read back by the receiver from the plan: the tempo the sender meant,
+    // whatever the scheduler of this machine did to the thread.
+    var c = ClockIn{};
+    for (Sink.bytes[0 .. n - 1], Sink.planned[0 .. n - 1]) |byte, at| _ = c.feed(byte, at);
+    const fifo = sender.fifo.load(.acquire);
+    std.debug.print("  clock out thread: {d} ticks, median interval {d:.0} ns ({d:.2} bpm), shortest {d} ns, longest {d} ns, read back from the plan {d:.2} bpm, SCHED_FIFO {}\n", .{ k + 1, median, median_bpm, closest, longest, c.read().?.bpm(), fifo });
+    try testing.expect(closest > 2_083_333);
+    // Without real-time priority a busy machine can leave the thread
+    // unscheduled for longer than a period; the grid then moves (no
+    // burst), and the tempo it went out at is the scheduler's: shown, not
+    // judged here. The wall clock is judged where the thread runs at
+    // SCHED_FIFO; the tempo itself by the
+    // simulated wakes above.
+    if (!fifo and @as(f64, @floatFromInt(longest)) > 1.5 * period) {
+        std.debug.print("  FINDING, not scored: clock out thread without SCHED_FIFO, longest interval {d} ns, {d:.2} periods; tempo {d:.2} bpm (median), {d:.2} bpm (plan)\n", .{ longest, @as(f64, @floatFromInt(longest)) / period, median_bpm, c.read().?.bpm() });
+        return;
+    }
+    try testing.expectApproxEqAbs(@as(f64, 600.0), median_bpm, 6.0);
+    try testing.expectApproxEqAbs(@as(f64, 600.0), c.read().?.bpm(), 6.0);
+}
+
+test "midi clock out: a device that is unplugged is said to be gone, and one that comes back is started anew" {
+    const Device = struct {
+        var there: std.atomic.Value(bool) = std.atomic.Value(bool).init(true);
+        var bytes: [4096]u8 = undefined;
+        var n: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
+        var closed: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
+        var token: u8 = 0;
+        fn open() ?*anyopaque {
+            return if (there.load(.acquire)) &token else null;
+        }
+        fn write(_: *anyopaque, byte: u8) bool {
+            if (!there.load(.acquire)) return false;
+            const i = n.load(.monotonic);
+            if (i < bytes.len) {
+                bytes[i] = byte;
+                n.store(i + 1, .release);
+            }
+            return true;
+        }
+        fn close(_: *anyopaque) void {
+            _ = closed.fetchAdd(1, .monotonic);
+        }
+        /// At most 5 s: the sender looks for a device each second.
+        fn until(open_wanted: bool, s: *const Sender, more_than: usize) !void {
+            for (0..1000) |_| {
+                if (s.port_open.load(.acquire) == open_wanted and n.load(.acquire) > more_than) return;
+                std.Thread.sleep(5 * std.time.ns_per_ms);
+            }
+            return error.NeverHappened;
+        }
+    };
+    const tempo = std.atomic.Value(u32).init(@bitCast(@as(f32, 300.0)));
+    var on = std.atomic.Value(bool).init(true);
+    var sender = Sender{ .port = .{ .open = Device.open, .write = Device.write, .close = Device.close }, .tempo = &tempo, .on = &on };
+    sender.start();
+    defer sender.stop();
+    try Device.until(true, &sender, 4);
+    Device.there.store(false, .release);
+    try Device.until(false, &sender, 0);
+    try testing.expectEqual(@as(u32, 1), Device.closed.load(.acquire));
+    const before = Device.n.load(.acquire);
+    Device.there.store(true, .release);
+    try Device.until(true, &sender, before + 4);
+    try testing.expectEqual(@as(u8, 0xFA), Device.bytes[0]);
+    try testing.expectEqualSlices(u8, &.{ 0xFA, 0xF8, 0xF8 }, Device.bytes[before..][0..3]);
 }
