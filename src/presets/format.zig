@@ -1051,6 +1051,8 @@ pub fn apply(doc: *const Document, states: [LAYERS]*param.ParamState, managers: 
                 manager.saved[idx] = false;
             }
         }
+        // The morph takes all its parameters in the new state.
+        manager.take_all = true;
     }
 }
 
