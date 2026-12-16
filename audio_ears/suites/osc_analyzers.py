@@ -414,8 +414,10 @@ class OscRateAnalyzer(OscAliasingAnalyzer):
     UR22: the loop's take minus the loop's response at its rate
     (ur22_response, measured in the same run) against the engine's take at
     the same rate, within RATE_UR22_PASS_DB. Its take at 48 kHz is no
-    reference: the converters answer each rate differently. Without a
-    measured response the comparison is OFFEN (UR22), not judged.
+    reference: the converters answer each rate differently. So over the
+    loop this finds a take that is not what the engine sent; a synth that
+    is itself louder at one rate is found by the internal path alone.
+    Without a measured response the comparison is OFFEN (UR22), not judged.
     """
 
     # Derived, not measured plus a margin: what depends on the rate in this
