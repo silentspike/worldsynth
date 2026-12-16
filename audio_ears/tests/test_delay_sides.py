@@ -44,7 +44,9 @@ AGAINST_MONO = {"ur22_ref_db": -26.1, "engine_ref_db": -20.2, "gain_offset_db": 
 def test_what_the_loop_does_to_one_side_is_not_the_delays(monkeypatch, loop_db):
     result = _judged(monkeypatch, UR22, loop_db=loop_db, calibration=_calibrated(loop_db))
     assert result["objective_score"] == 10.0
-    assert f"the loop's {loop_db:+.2f} dB taken off" in result["detail"]
+    # The detail names the reading nearest to its limit, and here all are at 0 dB: the one on the right says it.
+    second = next(r for r in result["readings"] if r["what"].startswith("second repeat"))
+    assert f"the loop's {loop_db:+.2f} dB taken off" in second["what"]
 
 
 @pytest.mark.parametrize("right_db", [0.31, -0.31])
@@ -56,7 +58,7 @@ def test_a_delay_that_is_uneven_by_more_than_the_limit_fails_over_a_loop_that_is
 
 def test_the_engines_own_take_is_taken_as_it_is(monkeypatch):
     result = _judged(monkeypatch, INTERNAL)
-    assert result["objective_score"] == 10.0 and "taken off" not in result["detail"]
+    assert result["objective_score"] == 10.0 and not any("taken off" in r["what"] for r in result["readings"])
     assert _judged(monkeypatch, INTERNAL, right_db=0.11, calibration=_calibrated(0.11))["objective_score"] < 9.0
 
 
