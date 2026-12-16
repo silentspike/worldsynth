@@ -4,8 +4,11 @@ import pytest
 
 from audio_ears.analyzers import cross_mod_lines as cm
 from audio_ears.analyzers.unison_voices import VOICE_PEAK
+from audio_ears.core import calibrate, capture, path_scoring
 from audio_ears.core.engine_defaults import engine_ranges
 from audio_ears.core.fixtures import load_fixture
+from audio_ears.core.gates import evaluate_gate_d
+from audio_ears.suites import oscillators
 from audio_ears.suites.osc_analyzers import analyze_osc_recording
 from audio_ears.suites.osc_test_registry import RECORDINGS
 from audio_ears.suites.oscillators import _build_context
@@ -104,6 +107,40 @@ def test_over_the_loop_too_a_wrong_or_missing_modulation_fails(name):
     amount = _build_context(name)["xmod_amount"]
     assert judged(name, play(name, xmod_mode=0), path="ur22")["score"] < 5.0
     assert judged(name, play(name, xmod_amount=0.9 * amount), path="ur22")["score"] < 9.0
+
+
+def over_the_loop(name, folder, monkeypatch, quieter_db):
+    """The take recorded over a loop of -5 dB that is `quieter_db` below its calibration, judged as a run judges it:
+    the group's result and gate D over it."""
+    monkeypatch.setattr(capture, "WAV_DIR", folder)
+    monkeypatch.setattr(path_scoring, "WAV_DIR", folder)
+    monkeypatch.setattr(calibrate, "recalibrate_ur22", lambda _cal: None)
+    sound = play(name)
+    np.repeat(sound, 2).astype("<f4").tofile(folder / f"{name}.f32raw")
+    before = SR // 2
+    loop = np.concatenate([np.zeros(before), sound * 10.0 ** ((-5.0 - quieter_db) / 20.0), np.zeros(SR)])
+    whole = np.repeat(np.round(loop * (2 ** 23 - 1)).astype("<i4"), 2)
+    whole.view(np.uint8).reshape(-1, 4)[:, :3].tofile(folder / "_ur22_session.raw")
+    (folder / f"{name}.ur22").write_text(f"{before * 6},{(before + len(sound)) * 6}")
+    cal = {"ur22_ref_db": -20.0, "gain_offset_db": -5.0, "ur22_level_offset": -5.0, "ur22_noise_floor_db": -96.0}
+    takes = [{"name": name}]
+    oscillators._add_ur22_scores(takes, cal)
+    group = {"name": "O11-CrossMod", "gate": "quality", "objective_score": 10.0, "passed": True, "ur22_score": takes[0]["ur22_score"]}
+    path_scoring.attach_ur22_scores([group], {"O11-CrossMod": [name]}, cal, SR)
+    return group, evaluate_gate_d(cal, [], [group])
+
+
+@pytest.mark.parametrize("name", TAKES)
+def test_a_loop_far_off_its_calibration_fails_the_run(name, tmp_path, monkeypatch):
+    # The lines are held against each other there, so their own score cannot tell: the comparison of the copy with
+    # the capture does (path_scoring.UR22_LEVEL_TOLERANCE_DB), and gate D takes the lower one.
+    (tmp_path / "well").mkdir()
+    (tmp_path / "quiet").mkdir()
+    group, gate = over_the_loop(name, tmp_path / "well", monkeypatch, quieter_db=0.3)
+    assert group["ur22_score"] == 10.0 and group["ur22_verify_min"] == 10.0 and gate.passed, (group, gate.summary)
+    group, gate = over_the_loop(name, tmp_path / "quiet", monkeypatch, quieter_db=20.0)
+    assert group["ur22_verify_min"] <= 5.0 and "level off by 20.0dB" in group["ur22_verify_worst"], group
+    assert not gate.passed
 
 
 def test_another_pitch_than_asked_for_fails():
