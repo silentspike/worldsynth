@@ -88,7 +88,7 @@ export const recorder = {
   },
   /** Runs with the tempo: the gesture has a length in beats, or the next one will get one. */
   get sync(): boolean {
-    return this.recorded ? beats() >= 0.5 : syncWanted;
+    return beats() >= 0.5 || (!this.recorded && syncWanted);
   },
   get keyStart(): boolean {
     return on(P.rec_trigger);

@@ -24,7 +24,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 
-from . import matrix
+from . import fx_order, matrix
 from .arrivals import COURSE_GAP_S, Arrivals, behind, caught_up
 from .machine import Machine
 from .ui_ledger import UiLedger
@@ -77,7 +77,7 @@ PASSES_THE_CONTROLS = {"ping", "metering", "sync_params", "ui_test", "engine_inf
 @dataclass
 class Control:
     """The control of the UI a value goes to."""
-    kind: str  # "select", "toggle", "choice" (a row of buttons, one for each value), "knob", "point", "step"
+    kind: str  # "select", "toggle", "choice" (a row of buttons, one for each value), "knob", "point", "step", "order"
     testid: str
     values: list = field(default_factory=list)  # select: the text of each value
     spec: dict = field(default_factory=dict)    # point, and what is in a panel: its entry in the fixture
@@ -110,6 +110,9 @@ TABS = ("tab-", "radio-", "btn-mseg-tab-", "btn-header-keys", "btn-header-seq", 
 def _choice(choices: dict, value: float) -> str | None:
     """What stands for this value in a row or a list: 1/3 is written as 0.333333 in the table."""
     return next((what for key, what in choices.items() if abs(float(key) - value) <= 1e-5), None)
+
+
+DRAGGED = ("point", "step", "order")
 
 
 class NotSet(Exception):
@@ -475,7 +478,7 @@ class TransportAdapter:
         self._by_view(layer, [want for want in wants if want.control.kind in ("toggle", "choice")])
         self._by_view(layer, brought)
         self._by_view(layer, [want for want in wants if want.control.kind == "knob"])
-        self._by_view(layer, [want for want in wants if want.control.kind in ("point", "step")])
+        self._by_view(layer, [want for want in wants if want.control.kind in DRAGGED])
 
     def _before_it_is_hidden(self, layer: int, wants: list[Want]) -> list[Want]:
         """What an engine leaves out of the window (the warps, for Phase Distortion) keeps its value there. A player
@@ -805,7 +808,7 @@ class TransportAdapter:
                    if (command := self._command(want, value)) is not None}
             rejected |= {row.get(testid, testid): why for testid, why in self._batch(batch).items()}
         for want, value, _near in targets:
-            if want.control.kind in ("point", "step") and want.control.testid not in rejected:
+            if want.control.kind in DRAGGED and want.control.testid not in rejected:
                 try:
                     self._drag(want, value, before.get(want.number))
                 except NotSet as error:
@@ -906,6 +909,8 @@ class TransportAdapter:
         """A value the control can show that is clearly not the goal."""
         if want.control.kind == "toggle":
             return float(want.control.spec.get("off", 0.0) if TransportAdapter._is_on(want, goal) else want.control.spec.get("on", 1.0))
+        if want.control.kind == "order":
+            return float(int(goal) ^ 1)  # the last two exchanged
         choices = want.control.spec.get("choices")
         if choices:
             there = [float(value) for value in choices if abs(float(value) - goal) > near]
@@ -966,6 +971,9 @@ class TransportAdapter:
             except Exception as error:  # the harness rejected it (not in the page)
                 raise NotSet(str(error)) from error
             return
+        if want.control.kind == "order":
+            fx_order.work(self, want.control.spec["chips"], goal, UI_FOLLOWS_S)
+            return
         if want.control.kind == "step":
             y = min(0.999, max(0.001, 1.0 - goal))
             points = [[0.5, y], [0.5, y]]
@@ -1013,7 +1021,7 @@ class TransportAdapter:
             course.sent.append((time.monotonic(), value))
         if known is None and not in_take:
             known = self._read_layer(layer).get(want.number)
-        if kind in ("point", "step"):
+        if kind in DRAGGED:
             try:
                 self._drag(want, value, known)
             except NotSet:
@@ -1087,6 +1095,9 @@ class TransportAdapter:
         point = self.fixture.get("ui_points", {}).get(number)
         if point is not None:
             return Control("point", point["testid"], spec=point)
+        order = self.fixture.get("ui_order", {}).get(number)
+        if order is not None and fx_order.is_order(float(value)):
+            return Control("order", order["testid"], spec=order)
         # Switches, and what is in a panel that has to be opened (core/panels.py).
         entry = self.fixture.get("ui_panel", {}).get(number)
         if entry is not None:
@@ -1149,6 +1160,8 @@ class TransportAdapter:
                     without = self.fixture.get("ui_without_control", {}).get(param_id % LAYER_STRIDE)
                     if entry is None and without is not None:
                         self.ledger.only_direct(self.name_of(param_id), without)
+                    elif param_id in self.fixture.get("ui_order", {}):
+                        self.ledger.only_direct(self.name_of(param_id), f"{value:g} is the number of no order: no hand can set it")
                     elif entry is None:
                         # A control that names another parameter leaves its own without one.
                         self.ledger.fail(self.name_of(param_id), f"{self.name_of(param_id)}: no control of the window says it sets "

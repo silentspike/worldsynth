@@ -986,7 +986,10 @@
         entry.min = number('aria-valuemin') ?? entry.min ?? null;
         entry.max = number('aria-valuemax') ?? entry.max ?? null;
         entry.step = number('data-step') ?? number('step');
-        entry.height = el.getBoundingClientRect().height;
+        const box = el.getBoundingClientRect();
+        entry.height = box.height;
+        entry.left = box.left;
+        entry.width = box.width;
         // A point of a drawing says how far down it goes for one unit of its value, in the drawing's own units; here in pixels.
         const unit = number('data-drag-unit');
         if (unit !== null) entry.unit = unit * ((el instanceof SVGGraphicsElement && el.getScreenCTM()?.d) || 1);

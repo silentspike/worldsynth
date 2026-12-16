@@ -28,6 +28,7 @@ import time
 import numpy as np
 
 from ..core.capture import record_raw, load_capture
+from ..core.fx_order import ORDERS as FX_ORDERS, order_number
 from ..core.transport import TransportAdapter
 
 _RECORDING_MAP: dict[str, list[str]] = {}
@@ -55,7 +56,6 @@ DELAY_FIRST = (VOCODER, DELAY, FORMANT, PHASER, CHORUS, DISTORTION, REVERB, WIDT
 # moment, and the wave is rightly steeper than either sound by itself.)
 FORMANT_FIRST = (VOCODER, FORMANT, DISTORTION, PHASER, CHORUS, DELAY, REVERB, WIDTH)
 
-FX_ORDERS = 40320  # engine.FX_ORDERS: 8!
 NO_ORDER = 50000  # above the last order: no order
 
 # The first note ends at MOVE_AT_S and the second starts PAUSE_S later (the
@@ -89,18 +89,6 @@ def get_result_recording_map() -> dict[str, list[str]]:
 
 def note_hz(note: int) -> float:
     return 440.0 * 2.0 ** ((note - 69) / 12.0)
-
-
-def order_number(kinds) -> int:
-    """The number of an order of the eight effects, as the engine counts them (engine.fx_order_index)."""
-    kinds = [int(kind) for kind in kinds]
-    if sorted(kinds) != list(range(len(FIXED))):
-        raise ValueError(f"not an order of the eight effects: {kinds}")
-    number, orders_of_the_rest = 0, FX_ORDERS
-    for place, kind in enumerate(kinds):
-        orders_of_the_rest //= len(kinds) - place
-        number += sum(1 for later in kinds[place + 1:] if later < kind) * orders_of_the_rest
-    return number
 
 
 # ── measurements ─────────────────────────────────────────────────────

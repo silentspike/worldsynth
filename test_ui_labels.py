@@ -26,7 +26,7 @@ class Labels(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         try:
-            cls.client.select(testid="select-osc-1-engine", value="Subtraktiv")
+            cls.client.select(testid="select-osc-1-engine", value="Subtractive")
             cls.client.click(testid="btn-header-osc-view")
         finally:
             cls.client.close()

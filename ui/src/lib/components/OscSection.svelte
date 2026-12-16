@@ -9,7 +9,7 @@
   let { onenginechange }: { onenginechange?: (engines: string[]) => void } = $props();
 
   const ENGINES = [
-    'Subtraktiv', 'FM', 'Wavetable', 'Granular', 'Spectral',
+    'Subtractive', 'FM', 'Wavetable', 'Granular', 'Spectral',
     'Physical', 'Phase Distortion', 'Formant', 'Sample',
     'Neural', 'Genetic',
   ] as const;
@@ -26,14 +26,14 @@
     return !OWN_SOUND.has(oscEngines[i]) && oscEngines[i] !== 'Phase Distortion';
   }
   function takesUnison(i: number): boolean {
-    return !OWN_SOUND.has(oscEngines[i]) && !(oscEngines[i] === 'Subtraktiv' && oscWaveforms[i] === 'Noise');
+    return !OWN_SOUND.has(oscEngines[i]) && !(oscEngines[i] === 'Subtractive' && oscWaveforms[i] === 'Noise');
   }
   // Engine param values: 0..5 stay reserved for subtractive waveforms.
   // Specialized engines start at 6 so square/noise/supersaw remain addressable.
   const ENGINE_PARAM_MAP = [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
 
 
-  // WP-186: Waveform selection for Subtraktiv engine
+  // WP-186: Waveform selection for Subtractive engine
   const WAVEFORMS = ['Sine', 'Saw', 'Square', 'Triangle', 'Noise', 'Supersaw'] as const;
   // WP-186: Noise color selection (only visible when waveform=Noise)
   const NOISE_COLORS = ['White', 'Pink', 'Brown'] as const;
@@ -52,7 +52,7 @@
   function storedEngine(layer: number, osc: number): string {
     const value = storedIntIn(layer, 10 + osc * 5);
     const index = (ENGINE_PARAM_MAP as readonly number[]).indexOf(value);
-    return value >= 6 && index > 0 ? ENGINES[index] : 'Subtraktiv';
+    return value >= 6 && index > 0 ? ENGINES[index] : 'Subtractive';
   }
   function storedWaveform(layer: number, osc: number): string {
     return WAVEFORMS[storedIntIn(layer, 10 + osc * 5)] ?? 'Sine';
@@ -106,7 +106,7 @@
 
   function onEngineChange(oscIdx: number): void {
     const engineIndex = ENGINES.indexOf(oscEngines[oscIdx] as typeof ENGINES[number]);
-    if (oscEngines[oscIdx] === 'Subtraktiv') {
+    if (oscEngines[oscIdx] === 'Subtractive') {
       // Send waveform value (not ENGINE_PARAM_MAP which is always 0=sine)
       const wfIndex = WAVEFORMS.indexOf(oscWaveforms[oscIdx] as typeof WAVEFORMS[number]);
       paramStore.send(paramBase(oscIdx), Math.max(0, wfIndex));
@@ -136,7 +136,7 @@
   }
 
   // The first oscillator that plays noise: the noise's own controls stand there.
-  let firstNoise = $derived(OSCS.findIndex((i) => oscEngines[i] === 'Subtraktiv' && oscWaveforms[i] === 'Noise'));
+  let firstNoise = $derived(OSCS.findIndex((i) => oscEngines[i] === 'Subtractive' && oscWaveforms[i] === 'Noise'));
   // The physical string's pluck (WP-530): one colour a layer, from a
   // white burst (0, "Noise") to a 1/k spectrum (1, "Pluck"); its knob stands
   // with the first oscillator that plays the Physical engine.
@@ -347,7 +347,7 @@
           >
             {#each ENGINES as engine, e}
               <!-- Engines that are not whole yet stay selectable and say what is missing. -->
-              <option data-value={engine === 'Subtraktiv' ? Math.max(0, WAVEFORMS.indexOf(oscWaveforms[i] as typeof WAVEFORMS[number])) : ENGINE_PARAM_MAP[e]} value={engine} title={NOT_WHOLE[engine]?.title}>{NOT_WHOLE[engine]?.label ?? engine}</option>
+              <option data-value={engine === 'Subtractive' ? Math.max(0, WAVEFORMS.indexOf(oscWaveforms[i] as typeof WAVEFORMS[number])) : ENGINE_PARAM_MAP[e]} value={engine} title={NOT_WHOLE[engine]?.title}>{NOT_WHOLE[engine]?.label ?? engine}</option>
             {/each}
           </select>
           {#if oscEngines[i] === 'Sample'}
@@ -369,7 +369,7 @@
               {/if}
             </span>
           {/if}
-          {#if oscEngines[i] === 'Subtraktiv'}
+          {#if oscEngines[i] === 'Subtractive'}
             <select
               class="waveform-select"
               data-testid="select-osc-{i + 1}-waveform"

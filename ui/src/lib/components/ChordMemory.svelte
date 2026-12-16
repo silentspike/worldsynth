@@ -5,6 +5,7 @@
    */
   import { P } from '$lib/params/engine';
   import { paramStore } from '$lib/stores/params.svelte';
+  import NumberField from './NumberField.svelte';
 
   const CHORD_TYPES = [
     { label: 'MAJ', intervals: [0, 4, 7] },
@@ -64,9 +65,15 @@
   // Note names for display
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
+  /** The key of an octave a note falls on; a note below the key too. */
+  const inOctave = (semitones: number) => ((semitones % 12) + 12) % 12;
+
   let chordDisplay = $derived(
-    activeIntervals.map((i) => NOTE_NAMES[i % 12]).join('+'),
+    activeIntervals.map((i) => NOTE_NAMES[inOctave(i)]).join('+'),
   );
+
+  const formatInterval = (i: number) => (i === 0 ? '–' : i > 0 ? `+${i}` : `${i}`);
+  const parseInterval = (text: string) => (/^[–-]?$/.test(text) ? 0 : parseInt(text, 10));
 
   function selectChordType(idx: number): void {
     learning = false;
@@ -129,6 +136,17 @@
           data-param-id={INTERVAL_PARAMS.join(' ')} data-value={addedOf(chord.intervals).join(' ')}
           onclick={() => selectChordType(i)}
         >{chord.label}</button>
+      {/each}
+    </div>
+
+    <!-- Each added note as the engine holds it, from two octaves below the key to two above. -->
+    <div class="chord-notes" role="group" aria-label="Added notes, in semitones from the key">
+      {#each INTERVAL_PARAMS as id, n (id)}
+        <NumberField
+          paramId={id} label="Chord note {n + 2}" testid="field-chord-note-{n + 2}"
+          min={-24} max={24} value={0} format={formatInterval} parse={parseInterval}
+          title="Note {n + 2} of the chord, in semitones from the key played (– plays none): drag, wheel, arrow keys, or double-click to type"
+        />
       {/each}
     </div>
 
@@ -233,6 +251,11 @@
   }
 
   .chord-btn:focus-visible { outline: 1px solid var(--color-mod); }
+
+  .chord-notes {
+    display: flex;
+    gap: 2px;
+  }
 
   .chord-display {
     margin-left: auto;

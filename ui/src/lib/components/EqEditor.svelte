@@ -2,8 +2,9 @@
   import { P } from '$lib/params/engine';
   import { paramStore } from '$lib/stores/params.svelte';
   import { pointIn } from '$lib/utils/drawing';
+  import ScrubField from './ScrubField.svelte';
   import {
-    EQ_BAND_FREQS, EQ_Q, EQ_FREQ_MIN, EQ_FREQ_MAX, bandShape, eqResponseDb, movedFreq, movedQ, formatFreq,
+    EQ_BAND_FREQS, EQ_Q, EQ_FREQ_MIN, EQ_FREQ_MAX, EQ_Q_MIN, EQ_Q_MAX, bandShape, eqResponseDb, movedFreq, movedQ, formatFreq, parseFreq,
     type EqBandSpec,
   } from '$lib/utils/eq';
 
@@ -152,7 +153,8 @@
 </script>
 
 <div class="eq-editor-wrap">
-  <div class="eq-design" role="radiogroup" aria-label="EQ Design">
+  <div class="eq-design">
+    <div class="eq-bands" role="radiogroup" aria-label="EQ Design">
     <button
       class="shelf-btn"
       class:active={!analog}
@@ -173,6 +175,21 @@
       title="Analog: parametric, each band's frequency, Q and the two shelves act; 23 samples of latency, told to the host"
       onclick={() => paramStore.send(EQ_DESIGN_PARAM, 1)}
     >ANALOG</button>
+    </div>
+    <div class="eq-bands" role="radiogroup" aria-label="EQ Band">
+      {#each bands as band, i}
+        <button
+          class="shelf-btn"
+          class:active={i === selected}
+          role="radio"
+          aria-checked={i === selected}
+          aria-label="EQ band {i + 1}"
+          data-testid="radio-eq-band-{i + 1}"
+          title="{bandText(i, band)}: choose it for the number fields"
+          onclick={() => { selected = i; }}
+        >{i + 1}</button>
+      {/each}
+    </div>
   </div>
   <div class="eq-head">
     <button
@@ -186,7 +203,29 @@
       title={analog ? 'Band 1 as a low shelf: its gain below its corner frequency instead of a bell around it' : 'Band 1 as a low shelf: acts in Analog only'}
       onclick={() => { if (analog) paramStore.send(EQ_LOW_SHELF_PARAM, lowShelf ? 0 : 1); }}
     >1 SHELF</button>
-    <span class="eq-readout" data-testid="label-eq-band" data-test-text title="The band last touched: its shape, frequency, gain and Q">{bandText(selected, bands[selected])}</span>
+    <div class="eq-fields" role="group" aria-label={bandText(selected, bands[selected])}>
+      <ScrubField
+        label="EQ band {selected + 1} frequency" testid="field-eq-freq" paramId={EQ_FREQ_PARAMS[selected]}
+        min={EQ_FREQ_MIN} max={EQ_FREQ_MAX} step={0.1} log defaultValue={EQ_BAND_FREQS[selected]}
+        value={bands[selected].freq} disabled={!analog} format={formatFreq} parse={parseFreq}
+        title={analog ? `Frequency of band ${selected + 1}: drag, wheel, arrow keys, or double-click to type (1.5k is 1500 Hz)` : 'Classic plays its bands at fixed frequencies; this acts in Analog'}
+        onchange={(hz) => setFreq(selected, hz)}
+      />
+      <ScrubField
+        label="EQ band {selected + 1} gain" testid="field-eq-gain" paramId={GAIN_PARAM + selected}
+        min={MIN_GAIN} max={MAX_GAIN} step={0.1} defaultValue={0}
+        value={bands[selected].gainDb} format={(db) => `${db > 0 ? '+' : ''}${db.toFixed(1)} dB`}
+        title="Gain of band {selected + 1}: drag, wheel, arrow keys, or double-click to type"
+        onchange={(db) => paramStore.send(GAIN_PARAM + selected, db)}
+      />
+      <ScrubField
+        label="EQ band {selected + 1} Q" caption="Q" testid="field-eq-q" paramId={EQ_Q_PARAMS[selected]}
+        min={EQ_Q_MIN} max={EQ_Q_MAX} step={0.001} log defaultValue={EQ_Q}
+        value={bands[selected].q} disabled={!analog} format={(q) => q.toFixed(2)}
+        title={analog ? `Q of band ${selected + 1}: drag, wheel, arrow keys, or double-click to type` : 'Classic plays its bands at a fixed Q; this acts in Analog'}
+        onchange={(q) => setQ(selected, q)}
+      />
+    </div>
     <button
       class="shelf-btn"
       class:active={highShelf}
@@ -246,6 +285,7 @@
           onpointerdown={(e) => onBandDown(i, e)}
           onwheel={(e) => onBandWheel(i, e)}
           onkeydown={(e) => onBandKey(i, e)}
+          onfocus={() => { selected = i; }}
         ><title>{bandTitle(i, band)}</title></circle>
         <text x={freqToX(band.freq)} y={gainToY(band.gainDb) - BAND_R - 3} fill="var(--text-dim)" font-size="10"
           text-anchor="middle" font-family="'JetBrains Mono', monospace" pointer-events="none">{i + 1}</text>
@@ -267,19 +307,21 @@
     align-items: center;
     gap: 0.25rem;
   }
-  .eq-readout {
+  .eq-fields {
     flex: 1;
-    font-size: 0.625rem;
-    color: var(--text-dim);
-    text-align: center;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    display: flex;
+    justify-content: center;
+    gap: 0.25rem;
+    min-width: 0;
+  }
+  .eq-bands {
+    display: flex;
+    gap: 2px;
   }
   .eq-design {
     display: flex;
     gap: 4px;
-    justify-content: center;
+    justify-content: space-between;
     margin-bottom: 4px;
   }
 

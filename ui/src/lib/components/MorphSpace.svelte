@@ -8,6 +8,7 @@
   import { paramStore } from '$lib/stores/params.svelte';
   import { sceneStateStore } from '$lib/stores/sceneState.svelte';
   import { bridge } from '$lib/bridge';
+  import ScrubField from './ScrubField.svelte';
 
   const PARAM_MORPH_X = P.scene_morph_x;
   const PARAM_MORPH_Y = P.scene_morph_y;
@@ -184,6 +185,21 @@
           {c.label}: {Math.round(weights[i] * 100)}%
         </span>
       {/each}
+    </div>
+
+    <div class="place" role="group" aria-label="Place in the morph space">
+      <ScrubField
+        label="Scene morph X" caption="X" testid="field-scene-morph-x" paramId={PARAM_MORPH_X}
+        min={0} max={1} step={0.001} value={cursorX} disabled={!padEnabled} format={(v) => v.toFixed(3)}
+        title="From A and C (0) to B and D (1): drag, wheel, arrow keys, or double-click to type"
+        onchange={(x) => paramStore.send(PARAM_MORPH_X, x)}
+      />
+      <ScrubField
+        label="Scene morph Y" caption="Y" testid="field-scene-morph-y" paramId={PARAM_MORPH_Y}
+        min={0} max={1} step={0.001} value={cursorY} disabled={!padEnabled} format={(v) => v.toFixed(3)}
+        title="From A and B (0) to C and D (1): drag, wheel, arrow keys, or double-click to type"
+        onchange={(y) => paramStore.send(PARAM_MORPH_Y, y)}
+      />
     </div>
 
     <button
@@ -439,6 +455,11 @@
   .weight-tag.dominant {
     color: var(--color-master);
     text-shadow: 0 0 4px color-mix(in srgb, var(--color-master) 35%, transparent);
+  }
+
+  .place {
+    display: flex;
+    gap: 4px;
   }
 
   .enable-btn {

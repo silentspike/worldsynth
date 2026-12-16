@@ -135,10 +135,33 @@ class ParametricEq(unittest.TestCase):
         self.client.wheel(h, delta_y=-100, count=12)
         time.sleep(0.4)
         self.assertAlmostEqual(self.held(Q + 2)[Q + 2], 4 * DEFAULT_Q, delta=0.02, msg="twelve notches up double the Q")
-        text = (self.client.control_state(["label-eq-band"])["label-eq-band"] or {}).get("text", "")
-        self.assertIn("Band 3 (bell)", text)
-        self.assertIn("620 Hz", text)
-        self.assertIn("+3.0 dB", text)
+        self.assertEqual(("620 Hz", "+3.0 dB", "5.63"), self.fields(3))
+
+    def fields(self, band):
+        """What the three number fields say, with `band` the one that is chosen."""
+        names = ["field-eq-freq", "field-eq-gain", "field-eq-q"]
+        state = self.client.control_state([f"radio-eq-band-{band}", *names], valuetext=True)
+        self.assertTrue(state[f"radio-eq-band-{band}"]["on"], f"band {band} is chosen: {state}")
+        return tuple(state[name]["valuetext"] for name in names)
+
+    def test_the_number_fields_set_the_band_that_is_chosen_and_no_other(self):
+        before = self.held(*range(FREQ, FREQ + 8), *range(GAIN, GAIN + 8), *range(Q, Q + 8))
+        self.client.click(testid="radio-eq-band-6")
+        for field, value in (("field-eq-freq", 3456.7), ("field-eq-gain", -4.3), ("field-eq-q", 2.345)):
+            self.client.set_knob(testid=field, value=value)
+        time.sleep(0.4)
+        after = self.held(*before)
+        self.assertAlmostEqual(after[FREQ + 5], 3456.7, delta=0.01)
+        self.assertAlmostEqual(after[GAIN + 5], -4.3, delta=1e-4)
+        self.assertAlmostEqual(after[Q + 5], 2.345, delta=1e-4)
+        mine = (FREQ + 5, GAIN + 5, Q + 5)
+        self.assertEqual({n: v for n, v in before.items() if n not in mine}, {n: v for n, v in after.items() if n not in mine})
+        self.client.dblclick(testid="field-eq-freq")
+        self.client.fill("field-eq-freq-typed", "1.5k")
+        self.client.key("Enter", testid="field-eq-freq-typed")
+        time.sleep(0.4)
+        self.assertAlmostEqual(self.held(FREQ + 5)[FREQ + 5], 1500.0, delta=0.01)
+        self.client.screenshot("eq-number-fields")
 
     def test_a_drag_moves_only_what_it_goes_along(self):
         h = "handle-eq-band-5"
@@ -182,8 +205,9 @@ class ParametricEq(unittest.TestCase):
         self.assertAlmostEqual(DEFAULT_Q, v[Q], delta=1e-3, msg=f"Classic leaves the Q: {v}")
         self.assertEqual(0.0, v[LOW_SHELF], f"Classic leaves the shelf: {v}")
         self.assertEqual(0.5, v[GAIN], f"the gain acts in Classic as well: {v}")
-        text = (self.client.control_state(["label-eq-band"])["label-eq-band"] or {}).get("text", "")
-        self.assertIn("Band 1 (bell): 60 Hz", text, "the band where Classic plays it, not at its stored 1000 Hz")
+        self.assertEqual(("60 Hz", "+0.5 dB", "1.41"), self.fields(1), "the band where Classic plays it, not at its stored 1000 Hz")
+        state = self.client.control_state(["field-eq-freq", "field-eq-gain", "field-eq-q"])
+        self.assertEqual([True, False, True], [state[name]["disabled"] for name in ("field-eq-freq", "field-eq-gain", "field-eq-q")])
         self.client.assert_state("element_exists", True, selector='[data-testid="btn-eq-low-shelf"][aria-disabled="true"]')
         self.client.screenshot("wp483-eq-classic")
 
@@ -195,8 +219,7 @@ class ParametricEq(unittest.TestCase):
             self.assertTrue((self.client.control_state([testid])[testid] or {}).get("on"), f"{testid} shows it is on")
         self.client.key("ArrowUp", testid="handle-eq-band-1")
         time.sleep(0.3)
-        text = (self.client.control_state(["label-eq-band"])["label-eq-band"] or {}).get("text", "")
-        self.assertIn("Band 1 (low shelf)", text)
+        self.client.assert_state("element_exists", True, selector='[data-testid="handle-eq-band-1"][aria-label^="Band 1 (low shelf)"]')
         self.client.screenshot("wp483-eq-parametric")
         self.client.click(testid="btn-eq-low-shelf")
         time.sleep(0.3)
