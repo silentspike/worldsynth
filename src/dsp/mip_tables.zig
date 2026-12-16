@@ -430,13 +430,18 @@ test "read_v of eight lanes, laid out in the registers, gives what it gave lane 
             var p: V = undefined;
             inline for (0..N) |l| p[l] = @as(f32, @floatFromInt(l)) * 0.123 + 0.01;
             const inc: V = @splat(0.0137);
+            var loudest = [_]f32{0.0} ** N;
             for (0..400) |_| {
                 const a = read_v(N, wave, &levels, p);
                 const b = read_v_lanes(N, wave, &levels, p);
                 try std.testing.expect(@reduce(.And, a == b));
+                inline for (0..N) |l| loudest[l] = @max(loudest[l], @abs(a[l]));
                 p += inc;
                 p = @select(f32, p >= @as(V, @splat(1.0)), p - @as(V, @splat(1.0)), p);
             }
+            // Two silent tables would be equal as well: every level with
+            // harmonics has its fundamental.
+            for (levels, loudest) |level, x| try std.testing.expect((x > 0.3) == (level < SOUNDING));
             // The last phase before 1, and 1 itself: the last step of a table.
             for ([_]f32{ std.math.nextAfter(f32, 1.0, 0.0), 1.0 }) |edge| {
                 p = @splat(edge);
