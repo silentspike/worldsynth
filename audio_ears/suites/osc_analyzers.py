@@ -518,17 +518,18 @@ STEP_LIMIT = 0.005
 
 
 def _step_in_held_note(sides: np.ndarray, sr: int, hz: float, beside: str = "", moved: bool = False,
-                       stairs: float | None = None, capture: np.ndarray | None = None) -> dict:
+                       stairs: float | None = None, capture: np.ndarray | None = None, how: str = "") -> dict:
     """The largest step or spike in a held note that has edges of its own, as a share of its peak, and the score of it.
 
     `sides`: the take, left and right. Each is asked alone and the worse one counts: in their mean a fault on one of them
     is half as large. What cannot be read in such a take is named, and the take is not passed: it needs another measure.
     `capture`, for a copy over the loop of a note on stairs: the engine's own take. It is held to its stairs and the copy
-    to it."""
+    to it. `how`: "glides", the pitch moves under the note, or "ends", it is let go in the take; a copy of these is held
+    to its capture too."""
     skip = int(0.3 * sr)  # the attack fills the middle between the partials as a step does
     takes = [sides] if sides.ndim == 1 else list(sides.T)
     captures = [None] * len(takes) if capture is None else list(capture.T)
-    found = [_step_on_one_side(take[skip:], sr, hz, beside, moved, stairs, None if own is None else own[skip:])
+    found = [_step_on_one_side(take[skip:], sr, hz, beside, moved, stairs, None if own is None else own[skip:], how)
              for take, own in zip(takes, captures, strict=True)]
     worst = int(np.argmax([one["step_share"] for one in found]))
     where = f" on the {('left', 'right')[worst]}" if len(takes) == 2 else ""
@@ -540,14 +541,20 @@ def _step_in_held_note(sides: np.ndarray, sr: int, hz: float, beside: str = "", 
 
 
 def _step_on_one_side(take: np.ndarray, sr: int, hz: float, beside: str, moved: bool, stairs: float | None,
-                      capture: np.ndarray | None) -> dict:
+                      capture: np.ndarray | None, how: str = "") -> dict:
     """`_step_in_held_note` of one channel, its attack cut off. `read`: the measure applies; if not, the share is infinite."""
     from ..analyzers.off_copy import off_copy
     from ..analyzers.off_course import off_course, off_stairs
-    if stairs and not (beside or moved):
-        found = off_stairs(take if capture is None else capture, sr, hz, stairs)
+    from ..analyzers.off_glide import off_ending, off_glide
+    if (stairs or how) and not (beside or moved):
+        own = take if capture is None else capture
+        found = off_stairs(own, sr, hz, stairs) if stairs else off_glide(own, sr, hz) if how == "glides" else off_ending(own, sr, hz)
         share = found["worst"]
-        detail = f"a sample {100 * share:.2f} % of the peak off its stair at {found['at_s'] + 0.3:.3f} s, {stairs:g} stairs"
+        at = f"{100 * share:.2f} % of the peak at {found['at_s'] + 0.3:.3f} s"
+        detail = (f"a sample {100 * share:.2f} % of the peak off its stair at {found['at_s'] + 0.3:.3f} s, {stairs:g} stairs" if stairs else
+                  f"largest step on the glide {at}, the phase jumps by {found['jump']:.2f} samples at most" if how == "glides" else
+                  f"largest step in the note and its release {at}" if np.isfinite(share) else
+                  f"no release that can be read before the take is silent at {found['at_s'] + 0.3:.3f} s")
         if capture is not None:
             copy = off_copy(take, capture, sr)
             share = max(share, copy["worst"])
@@ -570,8 +577,13 @@ class OscClickAnalyzer(BaseAnalyzer):
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
         if ctx.get("held_hz"):
             found = _step_in_held_note(ctx.get("held_sides", signal), sr, ctx["held_hz"], *ctx.get("held_with", ()),
-                                       stairs=ctx.get("held_stairs"), capture=ctx.get("held_capture"))
-            return {**found, "detail": found["step_detail"]}
+                                       stairs=ctx.get("held_stairs"), capture=ctx.get("held_capture"), how=ctx.get("held_how", ""))
+            if not ctx.get("held_onset"):
+                return {**found, "detail": found["step_detail"]}
+            # The beginning of the note is asked for the clicks around it, what follows for steps.
+            onset = self.analyze(signal, sr, **{k: v for k, v in ctx.items() if k != "held_hz"})
+            return {**onset, **found, "step_score": min(found["step_score"], self.score(onset)),
+                    "detail": f"{found['step_detail']}; at the onset {onset['detail']}"}
         windows = ctx.get("analysis_windows_s") or []
         if windows:
             filtered = {"click_count": 0, "onset_only_count": 0, "periodic_count": 0}
