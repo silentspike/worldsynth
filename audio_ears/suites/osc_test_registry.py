@@ -227,7 +227,7 @@ for wave_idx, wave_name in [(WAVE_SAW, "saw"), (WAVE_SQUARE, "sq")]:
     _reg(f"osc_click_noteon_{wave_name}", "O7-ClickFree",
          dict(osc=wave_idx), note=NOTE_C4, dur=1.5,
          desc=f"Click-Freiheit bei Note-On ({wave_name.upper()})",
-         scoring="Links und rechts je höchstens 0,5 % der Spitze neben der Welle, die der Ton selbst zeigt; am Anfang dazu kein Click")
+         scoring="Links und rechts je höchstens 0,5 % der Spitze neben der Welle, die der Ton selbst zeigt, vom ersten Sample an: im Anschlag mal seine Gerade")
     _reg(f"osc_click_noteoff_{wave_name}", "O7-ClickFree",
          dict(osc=wave_idx), note=NOTE_C4, dur=1.5,
          extra={"env_release": 0.001},
@@ -242,7 +242,7 @@ _agg("O7-ClickFree", "quality",
      [f"osc_click_{s}_{w}" for s in ["noteon", "noteoff", "sweep"]
       for w in ["saw", "sq"]],
      desc="Click-Freiheit bei Note-On/Off und Parameter-Automation",
-     method="off_course, off_glide und off_ending: was der Ton selbst nicht erklärt, je Seite; dazu detect_clicks() auf vollem Signal")
+     method="off_beginning, off_glide und off_ending: was der Ton selbst nicht erklärt, je Seite")
 
 # ── O8-NoiseFloor (2) ───────────────────────────────────────
 _reg("osc_nf_silent", "O8-NoiseFloor",

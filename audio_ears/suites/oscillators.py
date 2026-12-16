@@ -374,13 +374,10 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         ctx["allow_periodic_spikes"] = True
         ctx["held_hz"] = _note_to_freq(spec.note)
         ctx["held_with"] = _held_with(rec_name, spec)
-        ctx["held_how"] = "glides" if "sweep" in rec_name else "ends" if "noteoff" in rec_name else ""
-        ctx["held_onset"] = "noteon" in rec_name
+        ctx["held_how"] = "glides" if "sweep" in rec_name else "ends" if "noteoff" in rec_name else "begins"
         if "sweep" not in rec_name:
             ctx["expected_freq"] = _note_to_freq(spec.note)
-        if "noteon" in rec_name:
-            ctx["analysis_windows_s"] = ((0.0, 0.35),)
-        elif "noteoff" in rec_name:
+        if "noteoff" in rec_name:
             event_t = max(0.35, float(spec.dur) * 0.5)
             ctx["analysis_windows_s"] = ((max(0.0, event_t - 0.18), min(float(spec.dur), event_t + 0.22)),)
     elif group == "O8-NoiseFloor":
@@ -1180,7 +1177,7 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             if "held_hz" in ctx:
                 ctx["held_sides"] = np.stack([left * gain_l, right * gain_r], axis=1).astype(np.float32)
             if "held_stairs" in ctx or ctx.get("held_how"):
-                # No converter keeps the edges of the stairs, and the loop bends the curve of a release: the copy is held
+                # No converter keeps the edges of the stairs, and the loop bends the curve of an attack and a release: the copy is held
                 # to the capture of the same take.
                 ctx["held_capture"], own_sr = _load(rn, stereo=True)
                 if len(ctx["held_capture"]) <= 100 or own_sr != seg_sr:

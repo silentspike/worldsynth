@@ -223,3 +223,41 @@ def test_every_path_asks_each_side_alone(path, name, tmp_path, monkeypatch):
 def test_a_copy_without_its_capture_is_not_measured(tmp_path, monkeypatch):
     score, detail = judged(tmp_path, monkeypatch, None, both(TAKE, 4))
     assert score is None and "not measured" in detail
+
+
+@pytest.mark.parametrize("late", [0, 734, -734, 1400])
+def test_what_is_read_of_a_copy_is_said(late):
+    take = np.r_[np.zeros(SR // 20), TAKE]
+    found = off_copy(over_loop(take, late), take, SR, 0)
+    assert found["from_s"] == pytest.approx(max(late, 0) / SR + 0.002, abs=0.001)
+    assert found["to_s"] == pytest.approx((len(take) + min(late, 0) - 256) / SR, abs=0.001)
+
+
+def test_a_take_under_the_noise_of_the_loop_is_called_quiet_and_not_another_loop():
+    quiet = TAKE * 10.0 ** (-55 / 20) / np.max(np.abs(TAKE))
+    assert off_copy(over_loop(quiet), quiet, SR, 0)["quiet"] and not off_copy(over_loop(TAKE), TAKE, SR, 0)["quiet"]
+
+
+def test_a_path_is_kept_only_if_its_own_take_passes(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    noise = np.random.default_rng(3).normal(0.0, 0.05, 2 * SR)
+    noise[:SR // 10] = 0.0
+    torn = np.r_[noise[:SR], noise[SR + 500:], np.zeros(500)]
+    root = Path(__file__).resolve().parents[2]
+    folder = tmp_path / "audio_ears" / "analyzers"
+    folder.mkdir(parents=True)
+    for package in (folder.parent, folder):
+        (package / "__init__.py").write_text("")
+    (folder / "off_copy.py").write_text((root / "audio_ears/analyzers/off_copy.py").read_text())
+    for name, sent, works in (("clean", noise, True), ("torn", torn, False)):
+        np.column_stack([sent, sent]).astype("<f4").tofile(tmp_path / f"{name}.f32raw")
+        sides = both(noise)
+        np.savez(tmp_path / f"{name}.ur22copy.npz", left=sides[:, 0], right=sides[:, 1])
+        (folder / "loop_path.json").unlink(missing_ok=True)
+        ran = subprocess.run([sys.executable, "-m", "audio_ears.analyzers.off_copy", str(tmp_path / name), "0000000"], cwd=tmp_path,
+                             env={**os.environ, "PYTHONPATH": str(tmp_path)}, capture_output=True, text=True)
+        assert (ran.returncode == 0) == works == (folder / "loop_path.json").exists(), ran.stderr

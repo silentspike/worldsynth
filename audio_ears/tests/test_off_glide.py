@@ -3,13 +3,14 @@ import numpy as np
 import pytest
 
 from audio_ears.analyzers.off_copy import COUPLED_HZ
-from audio_ears.analyzers.off_glide import off_ending, off_glide
+from audio_ears.analyzers.off_glide import off_beginning, off_ending, off_glide
 from audio_ears.suites import osc_analyzers, oscillators
 from audio_ears.suites.osc_analyzers import STEP_LIMIT
 from audio_ears.tests.test_off_copy import both, over_loop
 
 SR = 48_000
 C4 = 261.6256
+START = 1056  # where a note begins in its take
 
 
 def _wave(shape: str, hz: np.ndarray, top: int) -> np.ndarray:
@@ -83,12 +84,44 @@ def test_a_note_let_go_is_clean_and_a_fault_around_its_end_is_found(shape):
         assert off_ending(y, SR, C4)["worst"] > STEP_LIMIT, at - let_go
 
 
+def _beginning(shape: str) -> np.ndarray:
+    """1.5 s of a note that rises out of 22 ms of silence on a straight line of 5 ms."""
+    n = np.arange(int(1.5 * SR)) - START
+    return _wave(shape, np.full(len(n), C4), 84) * np.clip(n / 240, 0.0, 1.0)
+
+
+@pytest.mark.parametrize("shape", ["saw", "square"])
+def test_a_note_begins_clean_and_a_fault_is_found_from_its_first_sample_on(shape):
+    x = _beginning(shape)
+    peak = np.max(np.abs(x))
+    assert off_beginning(x, SR, C4)["worst"] < 0.8 * STEP_LIMIT
+    for after in (-200, 10, 60, 150, 239, 250, 2000, 14300, 14500, 15400, 19100, 19300, 20200, 40000):
+        for until in (START + after + 1, None):
+            y = x.copy()
+            y[START + after:until] += 0.01 * peak
+            # The least is read for a step that begins within the attack and bends its line: 0.61 %.
+            assert off_beginning(y, SR, C4)["worst"] > STEP_LIMIT, (after, until)
+
+
+def test_an_attack_that_is_not_a_line_and_a_note_that_begins_at_once_do_not_pass():
+    n = np.arange(int(1.5 * SR)) - START
+    wave = _wave("saw", np.full(len(n), C4), 84)
+    for curve in (n >= 0, np.where(n < 120, np.clip(n / 240, 0.0, 1.0), 1.0)):
+        assert off_beginning(wave * curve, SR, C4)["worst"] > STEP_LIMIT
+    assert not np.isfinite(off_beginning(np.zeros(SR), SR, C4)["worst"])
+
+
 def test_silence_and_a_note_that_never_ends_do_not_pass():
     still = _wave("saw", np.full(SR, C4), 84)
     for measure in (off_glide, off_ending):
         assert measure(np.zeros(SR), SR, C4)["worst"] > STEP_LIMIT
         assert measure(np.full(SR, np.nan), SR, C4)["worst"] > STEP_LIMIT
     assert off_ending(still, SR, C4)["worst"] > STEP_LIMIT
+
+
+def _of(name: str) -> np.ndarray:
+    return (_wave("saw", _glide(1.5), 84) if "sweep" in name else _beginning("saw") if "noteon" in name
+            else np.r_[_ending("square"), np.zeros(SR // 4)])
 
 
 def _scored(name: str, sides: np.ndarray, capture: np.ndarray | None = None) -> dict:
@@ -98,28 +131,27 @@ def _scored(name: str, sides: np.ndarray, capture: np.ndarray | None = None) -> 
 
 @pytest.mark.parametrize("name", ["osc_click_noteon_saw", "osc_click_noteoff_sq", "osc_click_sweep_saw"])
 def test_the_suite_fails_a_take_for_a_fault_on_one_side_alone(name):
-    n = np.arange(int(1.5 * SR))
-    mono = (_wave("saw", _glide(1.5), 84) if "sweep" in name else np.r_[_ending("square"), np.zeros(SR // 4)] if "noteoff" in name
-            else _wave("saw", np.full(len(n), C4), 84))
+    mono = _of(name)
     sides = np.stack([mono, mono], axis=1)
     assert _scored(name, sides)["score"] >= 9
     for side in (0, 1):
-        faulty = sides.copy()
-        faulty[int(0.7 * SR), side] += 0.01 * np.max(np.abs(mono))
-        found = _scored(name, faulty)
-        assert found["score"] < 9 and ("left", "right")[side] in found["detail"], found
+        for at in (int(0.7 * SR),) + (START + 60, START + 2000) * ("noteon" in name):
+            faulty = sides.copy()
+            faulty[at, side] += 0.01 * np.max(np.abs(mono))
+            found = _scored(name, faulty)
+            assert found["score"] < 9 and ("left", "right")[side] in found["detail"], (at, found)
 
 
-@pytest.mark.parametrize("name", ["osc_click_noteoff_sq", "osc_click_sweep_saw"])
+@pytest.mark.parametrize("name", ["osc_click_noteon_saw", "osc_click_noteoff_sq", "osc_click_sweep_saw"])
 def test_the_suite_fails_a_copy_for_a_fault_on_one_side_alone(name):
     """The capture is clean, its copy went through the loop and is wrong on one side: by one sample in
-    the sound, by a step where the note ends, or by 10 ms of silence."""
-    mono = _wave("saw", _glide(1.5), 84) if "sweep" in name else np.r_[_ending("square"), np.zeros(SR // 4)]
+    the sound, by a step where the note begins or ends, or by 10 ms of silence."""
+    mono = _of(name)
     capture = np.stack([mono, mono], axis=1)
     copy = both(mono)
     found = _scored(name, copy, capture)
     assert found["score"] >= 9, found
-    end, one = int(0.75 * SR) + 37, 0.01 * np.max(np.abs(mono))
+    end, one = START + 60 if "noteon" in name else int(0.75 * SR) + 37, 0.01 * np.max(np.abs(mono))
     for side in (0, 1):
         for at, until, wrong in ((int(0.6 * SR), int(0.6 * SR) + 1, one), (end, None, one), (int(0.6 * SR), int(0.61 * SR), None)):
             faulty = copy.copy()

@@ -1,15 +1,19 @@
-"""A step in a held note whose pitch glides, or that is let go within the take.
+"""A step in a held note whose pitch glides, or that begins or is let go within the take.
 
 `off_course` reads the middle between the partials of a pitch that stands. A
 glide fills it, and so does the end of a note. Here a gliding note is first
 brought to a standing pitch, read where its own phase is equally far on, and
 the end of a note is held against its own wave, carried on from the periods
-before and times the curve of the release.
+before and times the curve of the release; its beginning against the wave
+carried back, times the line it rises on.
 
 The phase of a wave with edges stands in its edges, so each is a point of the
 way back. A sample left out or doubled would be bent straight with it: the
 distance between the edges before and after tells it, and it counts as the step
 it leaves in a saw, two peaks a period.
+
+The first and the last 4 periods of a glide are not judged: what leads from
+one edge to the next needs edges on both sides.
 """
 from __future__ import annotations
 
@@ -178,3 +182,43 @@ def off_ending(signal: np.ndarray, sr: int, f0: float) -> dict:
     worst, at_s = max((found["worst"], found["at_s"]), (found["spike"], found["spike_at_s"]), (float(off[at]) / peak, (tail + at) / sr),
                       (float(np.max(np.abs(x[end:]), initial=0.0)) / peak, end / sr))
     return {"worst": worst, "at_s": at_s}
+
+
+def off_beginning(signal: np.ndarray, sr: int, f0: float) -> dict:
+    """{"worst", "at_s", "start_s"} of a held note that begins in the take, out of silence and from its first sample on.
+
+    The first 0.4 s are held against the wave of the eight periods after them, carried back, times the attack: nothing,
+    from some sample on a straight line, then one. The line is read in the take. From 0.3 s on it is a held note, whose
+    measure needs the 0.1 s before what it judges.
+    """
+    x = np.asarray(signal, dtype=np.float64)
+    peak = float(np.max(np.abs(x))) if len(x) else 0.0
+    if not 0.0 < peak < np.inf:
+        return {**NOTHING, "start_s": 0.0}
+    start = int(np.flatnonzero(np.abs(x) > 1e-4 * peak)[0])
+    nothing = {**NOTHING, "at_s": start / sr, "start_s": start / sr}
+    held = start + int(0.4 * sr)
+    if len(x) - held < int(0.3 * sr):
+        return nothing
+    period = sr / own_pitch(x[held:], sr, f0)
+    n = np.arange(start, held)
+    on = 1 + np.floor((held - n) / period).astype(int)
+    fine, pad = _finer(x)
+    wave = np.mean([_read(fine, pad, n + (on + k) * period) for k in range(8)], axis=0)
+    cut = x[start:held]
+    ratio = np.divide(cut, wave, out=np.full(len(n), np.nan), where=np.abs(wave) > 0.2 * peak)
+    full = int(np.argmax(ratio > 0.97))
+    use = np.flatnonzero((np.arange(len(n)) < full) & (ratio > 0.03))
+    if len(use) < 6:  # no attack that can be read
+        return nothing
+    for _ in range(3):
+        slope, at_start = np.polyfit(use, ratio[use], 1)
+        miss = np.abs(ratio[use] - slope * use - at_start)
+        use = use[miss <= max(3 * np.median(miss), 1e-4)]
+    off = np.abs(cut - wave * np.clip(slope * np.arange(len(n)) + at_start, 0.0, 1.0))
+    at = int(np.argmax(off))
+    after = held - int(0.1 * sr)
+    found = off_course(x[after:], sr, f0)
+    worst, at_s = max((float(off[at]) / peak, (start + at) / sr), (found["worst"], after / sr + found["at_s"]),
+                      (found["spike"], after / sr + found["spike_at_s"]))
+    return {"worst": worst, "at_s": at_s, "start_s": start / sr}
