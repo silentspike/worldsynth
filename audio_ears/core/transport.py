@@ -464,15 +464,19 @@ class TransportAdapter:
         """Selects first (they decide which controls exist), then the switches (a time gives way to a note value with
         SYNC on), then the rest; points and cells one by one."""
         wants = self._with_the_engine_that_shows_it(layer, self._before_it_is_hidden(layer, wants))
-        # A list that a switch brings comes after it. What a list brings is written as "its test id=the text".
-        brought = [want for want in wants if want.control.kind == "select" and "=" not in want.control.spec.get("with", "=")]
-        selects = [want for want in wants if want.control.kind == "select" and want not in brought]
+        # A list that a switch brings comes after it, and one that a list brings ("its test id=the text") or may hide after that one.
+        lists = [want for want in wants if want.control.kind == "select"]
+        hidden = {number for entries in (self.fixture.get("ui_hidden_by_engine") or {}).values() for entry in entries for number in entry["hides"]}
+        by_a_list = [want for want in lists if "=" in want.control.spec.get("with", "") or want.number in hidden]
+        selects = [want for want in lists if "with" not in want.control.spec and want not in by_a_list]
+        brought = [want for want in lists if want not in selects and want not in by_a_list]
         linked = [want for want in wants if want.control.kind != "select" and want.control.spec.get("moves")]
         if selects:
             before = self._read_layer(layer)
             self._leave_other_engines(layer, selects, before)
             self._by_view(layer, selects)
             self._bring_back(layer, wants, before)
+        self._by_view(layer, by_a_list)
         if linked:
             before = self._read_layer(layer)
             self._by_view(layer, linked)
@@ -484,9 +488,10 @@ class TransportAdapter:
         self._by_view(layer, [want for want in wants if want.control.kind in DRAGGED])
 
     def _before_it_is_hidden(self, layer: int, wants: list[Want]) -> list[Want]:
-        """What an engine leaves out of the window (the warps, for Phase Distortion) keeps its value there. A player
-        sets it first and chooses the engine after it, from an engine that shows it. What is left to set."""
-        for number, entry in (self.fixture.get("ui_hidden_by_engine") or {}).items():
+        """What an engine leaves out of the window (the warps for Phase Distortion, the unison for noise), or a type of the
+        filter (the morph, for the ladder), keeps its value there. A player sets it first and chooses the engine after it, from one that shows it. What is left to set."""
+        hidden = self.fixture.get("ui_hidden_by_engine") or {}
+        for number, entry in ((number, entry) for number, entries in hidden.items() for entry in entries):
             if not any(want.number in entry["hides"] for want in wants):
                 continue
             held = self._read_layer(layer)
@@ -504,17 +509,28 @@ class TransportAdapter:
                         self.ledger.stood(self.name_of(want.param_id), f"left out by the choice of {select['testid']}")
                     wants = [want for want in wants if want not in first]
                     continue
-                rejected = self._batch([{"action": "select", "testid": select["testid"], "value": select["values"][0]}])
-                now_shown = self._read_until(layer, lambda holds, number=number, entry=entry: round(holds.get(number, 0.0)) not in entry["engines"])
+                # The first type of the filter shows them all, the subtractive engine too, but for its noise: it comes with
+                # the waveform it had last.
+                waves = (self.fixture.get("ui_waveform_selects") or {}).get(number)
+                now_shown, rejected = held, {}
+                if (control := self._control_of(number, now)) is not None:
+                    self._show_via(Want(layer * LAYER_STRIDE + number, number, now, control))
+                for select in [select] if waves is None else [waves] if round(now) < len(waves["values"]) else [select, waves]:
+                    was = round(now_shown.get(number, 0.0))
+                    if rejected or was not in entry["engines"]:
+                        break
+                    rejected = self._batch([{"action": "select", "testid": select["testid"], "value": select["values"][0]}])
+                    now_shown = self._read_until(layer, lambda holds, number=number, was=was: round(holds.get(number, 0.0)) != was)
+                    chose = select
                 if rejected or round(now_shown.get(number, 0.0)) in entry["engines"]:
-                    self.ledger.fail(f"select {select['testid']}", f"{select['testid']} did not bring {select['values'][0]} {rejected or ''}".rstrip())
+                    self.ledger.fail(f"select {chose['testid']}", f"{chose['testid']} did not bring {chose['values'][0]} {rejected or ''}".rstrip())
                     continue
                 # What this choice moved beside the engine: a failure unless it names it, and put back either way.
                 moves = {number, *self._control_of(number, 0.0).spec.get("moves", ())}
                 for other, value in now_shown.items():
                     if other not in moves and value != held.get(other):
                         name = self.name_of(layer * LAYER_STRIDE + other)
-                        self.ledger.fail(name, f"{name}: moved from {held.get(other)} to {value:g} by {select['testid']}", moved=name)
+                        self.ledger.fail(name, f"{name}: moved from {held.get(other)} to {value:g} by {chose['testid']}", moved=name)
                 wants = list(wants)
                 if chosen is None:
                     wants.append(Want(layer * LAYER_STRIDE + number, number, now, self._control_of(number, now)))
@@ -524,10 +540,10 @@ class TransportAdapter:
         return wants
 
     def _with_the_engine_that_shows_it(self, layer: int, wants: list[Want]) -> list[Want]:
-        """What the window shows for one engine only (the operators, for FM) is set by a player who wants another engine
-        in the end too: choose that one, set it, and choose the other again. What is left to set."""
-        for number in self.fixture.get("ui_hidden_by_engine") or {}:
-            select = self.fixture["ui_selects"][number]
+        """What the window shows for one engine only (the operators, for FM) or one waveform (the colour, for noise) is set
+        by a player who wants another in the end too: choose that one, set it, and choose the other again. What is left to set."""
+        for number, select in ((number, self.fixture[lists][number]) for number in self.fixture.get("ui_hidden_by_engine") or {}
+                               for lists in ("ui_selects", "ui_waveform_selects") if number in self.fixture.get(lists, {})):
             for text in dict.fromkeys(want.control.spec.get("with", "") for want in wants):
                 testid, _, engine = text.partition("=")
                 if testid != select["testid"] or engine not in select["values"]:
@@ -542,6 +558,10 @@ class TransportAdapter:
                 first = [want for want in wants if want.control.spec.get("with") == text
                          and not self._near(held, want, float(want.value), READ_BACK_REL * max(1.0, abs(float(want.value))))]
                 there = self._states(first) if first else {}
+                if last in wants and (now := [want for want in first if there.get(want.control.testid) is not None]):
+                    # In the page as it stands, and the choice asked for may take it away.
+                    self._through_controls(layer, now)
+                    wants = [want for want in wants if want not in now]
                 first = [want for want in first if there.get(want.control.testid) is None]
                 if not first:
                     continue

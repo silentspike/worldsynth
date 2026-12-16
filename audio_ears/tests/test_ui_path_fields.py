@@ -21,7 +21,8 @@ def quick(monkeypatch):
 
 def rig(page, values):
     desk = Desk(page, values)
-    adapter = TransportAdapter(desk.send, client=desk, fixture=load_fixture(), read_layer=desk.read)
+    adapter = TransportAdapter(desk.send, client=desk, fixture=load_fixture(), read_layer=desk.read, arrivals=desk,
+                               defaults=lambda: desk.defaults, machine=desk.machine)
     adapter._ui_layer = 0
     return adapter, desk
 

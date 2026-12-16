@@ -263,7 +263,7 @@ def warps(values):
     page["select-warp"] = {"param": WARP, "kind": "select", "values": ["Off", "Bend", "PWM"], "shown": lambda engine: round(engine[OSC]) != 7}
     adapter, desk = rig(page, values={WARP: 0.0, **values})
     adapter.fixture = {**FIXTURE, "ui_selects": {**FIXTURE["ui_selects"], WARP: {"testid": "select-warp", "values": ["Off", "Bend", "PWM"]}},
-                       "ui_hidden_by_engine": {OSC: {"engines": [7], "hides": [WARP]}}}
+                       "ui_hidden_by_engine": {OSC: [{"engines": [7], "hides": [WARP]}]}}
     return adapter, desk
 
 
@@ -347,6 +347,59 @@ def test_what_the_choice_on_the_way_moves_beside_the_engine_is_a_failure_and_com
     assert desk.engine[RESO] == 0.2 and desk.engine[WARP] == 2.0 and desk.engine[OSC] == 7.0
 
 
+UNISON = 155
+
+
+def unison(values, last_wave=1):
+    """The window leaves the warp out for the engine 7, the unison for it and for the noise (4) of the subtractive one,
+    which comes back with the waveform it had last."""
+    adapter, desk = warps({UNISON: 1.0, **values})
+    desk.controls["knob-unison"] = {"param": UNISON, "kind": "knob", "min": 1.0, "max": 16.0, "step": 1.0, "shown": lambda engine: round(engine[OSC]) not in (4, 7)}
+    adapter.fixture = {**adapter.fixture, "ui_window": {UNISON: {"testid": "knob-unison", "kind": "knob"}},
+                       "ui_hidden_by_engine": {OSC: [{"engines": [7], "hides": [WARP]}, {"engines": [4, 7], "hides": [UNISON]}]}}
+    work = desk._from_ui
+    desk._from_ui = lambda control, value: work(control, last_wave if control is desk.controls["select-engine"] and value == 0 else value)
+    return adapter, desk
+
+
+@pytest.mark.parametrize("held, asked, last_wave, engines", [
+    (4.0, None, 4, [("select-wave", "Sine"), ("select-wave", "Noise")]),
+    (4.0, 4, 4, [("select-wave", "Sine"), ("select-wave", "Noise")]),
+    (1.0, 4, 1, [("select-wave", "Noise")]),
+    (7.0, None, 1, [("select-engine", "Subtractive"), ("select-engine", "Wavetable")]),
+    (7.0, None, 4, [("select-engine", "Subtractive"), ("select-wave", "Sine"), ("select-engine", "Wavetable")]),
+    (4.0, 7, 4, [("select-wave", "Sine"), ("select-engine", "Wavetable")]),
+])
+def test_what_noise_hides_is_set_by_another_waveform_and_the_noise_chosen_again(held, asked, last_wave, engines):
+    adapter, desk = unison({OSC: held}, last_wave)
+    if asked is not None:
+        adapter.set_param("osc1_engine", asked)
+    adapter.set_param(UNISON, 5)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == []
+    assert desk.engine[UNISON] == 5.0 and desk.engine[OSC] == (held if asked is None else asked)
+    turned = [one for one in chosen(desk) if one[0] != "knob-unison"]
+    assert turned[:1] == engines[:1] and turned[-1] == engines[-1] and [one for one in turned if one in engines] == engines
+
+
+def test_the_warp_and_the_unison_are_set_on_one_way_round():
+    adapter, desk = unison({OSC: 7.0}, last_wave=4)
+    adapter.set_param(WARP, 2)
+    adapter.set_param(UNISON, 5)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and (desk.engine[WARP], desk.engine[UNISON], desk.engine[OSC]) == (2.0, 5.0, 7.0)
+    assert chosen(desk).count(("select-engine", "Subtractive")) == 1 and chosen(desk)[-1] == ("select-engine", "Wavetable")
+
+
+def test_a_unison_that_no_engine_shows_is_still_an_error_and_the_noise_comes_back():
+    adapter, desk = unison({OSC: 4.0}, last_wave=4)
+    del desk.controls["knob-unison"]
+    adapter.set_param(UNISON, 5)
+    adapter.flush_ui()
+    assert len(adapter.ledger.errors) == 1 and "knob-unison is not in the page" in adapter.ledger.errors[0]
+    assert desk.engine[UNISON] == 1.0 and desk.engine[OSC] == 4.0
+
+
 LEVEL = 178
 
 
@@ -355,12 +408,13 @@ def operators(values, shown_for=6):
     page = controls()
     page["knob-level"] = {"param": LEVEL, "kind": "knob", "min": 0.0, "max": 1.0, "step": 0.01, "shown": lambda engine: round(engine[OSC]) == shown_for}
     adapter, desk = rig(page, values={LEVEL: 1.0, **values})
-    adapter.fixture = {**FIXTURE, "ui_hidden_by_engine": {OSC: {"engines": [], "hides": []}},
+    adapter.fixture = {**FIXTURE, "ui_hidden_by_engine": {OSC: [{"engines": [], "hides": []}]},
                        "ui_window": {LEVEL: {"testid": "knob-level", "kind": "knob", "with": "select-engine=FM"}}}
     return adapter, desk
 
 
 @pytest.mark.parametrize("held, asked, last", [(1.0, None, ("select-wave", "Saw")), (1.0, 0, ("select-wave", "Sine")), (1.0, 7, ("select-engine", "Wavetable")),
+                                               (6.0, 1, ("select-wave", "Saw")), (6.0, 7, ("select-engine", "Wavetable")),
                                                (7.0, None, ("select-engine", "Wavetable"))])
 def test_what_one_engine_shows_is_set_with_it_and_the_engine_asked_for_chosen_again(held, asked, last):
     adapter, desk = operators({OSC: held})
@@ -370,7 +424,7 @@ def test_what_one_engine_shows_is_set_with_it_and_the_engine_asked_for_chosen_ag
     adapter.flush_ui()
     assert adapter.ledger.errors == []
     assert desk.engine[LEVEL] == 0.25 and desk.engine[OSC] == (held if asked is None else asked)
-    assert chosen(desk)[-1] == last and ("select-engine", "FM") in chosen(desk)
+    assert chosen(desk)[-1] == last and (held == 6.0 or ("select-engine", "FM") in chosen(desk))
 
 
 def test_what_one_engine_shows_turns_no_engine_where_it_stands_already_or_plays():
@@ -384,6 +438,69 @@ def test_what_one_engine_shows_turns_no_engine_where_it_stands_already_or_plays(
     adapter.flush_ui()
     assert adapter.ledger.errors == [] and desk.engine[LEVEL] == 0.25 and desk.engine[OSC] == 6.0
     assert [testid for testid, _value in chosen(desk)].count("select-engine") == 1
+
+
+TYPE, MODE, MORPH = 30, 38, 39
+
+
+@pytest.mark.parametrize("held, asked", [(0.0, 1), (1.0, None), (1.0, 4), (1.0, 0), (1.0, 2)])
+def test_what_a_filter_type_hides_is_set_where_it_is_shown_behind_its_tab(held, asked):
+    page = {**controls(), "select-type": {"param": TYPE, "kind": "select", "values": ["SVF", "Ladder", "Comb", "Formant", "Phaser"]},
+            "select-mode": {"param": MODE, "kind": "select", "values": ["LP", "HP", "BP"], "shown": lambda engine: engine[TYPE] == 0},
+            "knob-morph": {"param": MORPH, "kind": "knob", "min": 0.0, "max": 1.0, "step": 0.01, "shown": lambda engine: engine[TYPE] in (0, 2, 3)}}
+    adapter, desk = rig(page, values={TYPE: held, MODE: 0.0, MORPH: 0.0})
+    tab = {"via": ["tab-filter-1"]}
+    adapter.fixture = {**FIXTURE, "ui_selects": {**FIXTURE["ui_selects"], TYPE: {"testid": "select-type", "values": page["select-type"]["values"]}},
+                       "ui_hidden_by_engine": {TYPE: [{"engines": [1, 2, 3, 4], "hides": [MODE]}, {"engines": [1, 4], "hides": [MORPH]}]},
+                       "ui_window": {TYPE: {"testid": "select-type", "kind": "select", "choices": {str(n): name for n, name in enumerate(page["select-type"]["values"])}, **tab},
+                                     MODE: {"testid": "select-mode", "kind": "select", "choices": {"0": "LP", "1": "HP", "2": "BP"}, **tab},
+                                     MORPH: {"testid": "knob-morph", "kind": "knob", **tab}}}
+    for mode, morph in ((2, 0.4), (1, 0.7)):  # the second time each is proved, and they go together
+        if asked is not None:
+            adapter.set_param(TYPE, asked)
+        adapter.set_param(MODE, mode)
+        adapter.set_param(MORPH, morph)
+        adapter.flush_ui()
+        assert adapter.ledger.errors == []
+        assert (desk.engine[TYPE], desk.engine[MODE], desk.engine[MORPH]) == pytest.approx((held if asked is None else asked, mode, morph))
+    assert desk.clicks and set(desk.clicks) == {"tab-filter-1"}
+
+
+COLOUR = 191
+
+
+def noise(values):
+    """The window shows the colour of the noise, a list, for one waveform."""
+    page = controls()
+    page["select-colour"] = {"param": COLOUR, "kind": "select", "values": ["White", "Pink", "Brown"], "shown": lambda engine: round(engine[OSC]) == 4}
+    adapter, desk = rig(page, values={COLOUR: 0.0, **values})
+    colours = {"testid": "select-colour", "kind": "select", "choices": {"0": "White", "1": "Pink", "2": "Brown"}, "with": "select-wave=Noise"}
+    adapter.fixture = {**FIXTURE, "ui_hidden_by_engine": {OSC: [{"engines": [], "hides": []}]}, "ui_window": {COLOUR: colours}}
+    return adapter, desk
+
+
+@pytest.mark.parametrize("first", ["the colour", "the waveform"])
+@pytest.mark.parametrize("held", [1.0, 7.0])
+def test_a_list_that_another_list_brings_comes_after_it_also_once_both_are_proved(held, first):
+    adapter, desk = noise({OSC: held})
+    for colour, wave in ((1, 4), (2, 4), (0, 1), (1, 4)):
+        both = [(COLOUR, colour), (OSC, wave)]
+        for number, value in both if first == "the colour" else both[::-1]:
+            adapter.set_param(number, value)
+        adapter.flush_ui()
+        assert adapter.ledger.errors == [] and (desk.engine[COLOUR], desk.engine[OSC]) == (colour, wave)
+
+
+@pytest.mark.parametrize("held, asked, last", [(1.0, None, ("select-wave", "Saw")), (4.0, 1, ("select-wave", "Saw")), (4.0, 7, ("select-engine", "Wavetable")),
+                                               (7.0, None, ("select-engine", "Wavetable"))])
+def test_what_one_waveform_shows_is_set_with_it_and_what_is_to_play_chosen_after_it(held, asked, last):
+    adapter, desk = noise({OSC: held, COLOUR: 2.0})
+    if asked is not None:
+        adapter.set_param(OSC, asked)
+    adapter.set_param(COLOUR, 0)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == []
+    assert desk.engine[COLOUR] == 0.0 and desk.engine[OSC] == (held if asked is None else asked) and chosen(desk)[-1] == last
 
 
 def test_what_no_engine_shows_is_still_an_error_and_the_engine_comes_back():
