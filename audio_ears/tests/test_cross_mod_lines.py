@@ -32,8 +32,8 @@ def play(name, leak=0.0, **changed):
     return (VOICE_PEAK * ctx["voice_gain"] * (sound + leak * modulator)).astype(np.float32)
 
 
-def judged(name, sound):
-    return analyze_osc_recording(name, sound, SR, RECORDINGS[name].group, **_build_context(name))
+def judged(name, sound, path="internal"):
+    return analyze_osc_recording(name, sound, SR, RECORDINGS[name].group, **{**_build_context(name), "path": path})
 
 
 def test_the_bessel_functions_are_those_of_the_tables():
@@ -87,6 +87,23 @@ def test_a_tone_on_or_beside_a_weak_line_of_the_modulation_is_heard(name, beside
         tone = 2.0 * amplitude + heard
         extra = VOICE_PEAK * ctx["voice_gain"] * tone * np.sin(2 * np.pi * (hz + beside_hz) * t)
         assert judged(name, play(name) + extra.astype(np.float32))["score"] < 9.0, f"{hz:.0f} Hz"
+
+
+@pytest.mark.parametrize("name", TAKES)
+def test_the_level_of_the_loop_is_not_the_modulations(name):
+    # A loop is calibrated to a few tenths of a dB, and that lies in every line alike.
+    quieter = play(name) * np.float32(10.0 ** (-0.7 / 20.0))
+    assert judged(name, quieter)["score"] < 9.0
+    over_loop = judged(name, quieter, path="ur22")
+    assert over_loop["score"] == 10.0
+    assert over_loop["level_off_db"] == pytest.approx(-0.7, abs=0.01)
+
+
+@pytest.mark.parametrize("name", MODULATED)
+def test_over_the_loop_too_a_wrong_or_missing_modulation_fails(name):
+    amount = _build_context(name)["xmod_amount"]
+    assert judged(name, play(name, xmod_mode=0), path="ur22")["score"] < 5.0
+    assert judged(name, play(name, xmod_amount=0.9 * amount), path="ur22")["score"] < 9.0
 
 
 def test_another_pitch_than_asked_for_fails():

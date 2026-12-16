@@ -2111,7 +2111,7 @@ tests:
     gate: C
     class: quality
     title: "Cross-Modulation (PM/RM/AM)"
-    description: "Jede Seitenlinie von PM, RM und AM mit ihrem gerechneten Pegel, nichts daneben"
+    description: "Jede Seitenlinie von PM, RM und AM mit ihrem gerechneten Pegel, nichts daneben (Grenzen intern; über die UR22 75 statt 90 dB, CLEAN_DB in osc_analyzers.py, und die Linien gegeneinander)"
     health_profile: normal
     weight: 1.0
     metrics: [line_off_db, foreign_db]
@@ -2127,7 +2127,7 @@ tests:
       soft_fail:
         all: [{metric: line_off_db, op: lte, value: 1.0}, {metric: foreign_db, op: gte, value: 70}]
       hard_fail:
-        all: [{metric: foreign_db, op: lt, value: 70}]
+        any: [{metric: line_off_db, op: gt, value: 1.0}, {metric: foreign_db, op: lt, value: 70}]
 
   # ── O12-MultiOsc (6 recordings) ───────────────────────────
   - id: "O12-MultiOsc"

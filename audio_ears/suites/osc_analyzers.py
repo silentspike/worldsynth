@@ -1050,7 +1050,7 @@ class OscCrossModAnalyzer(BaseAnalyzer):
 
         nine, ten = CLEAN_DB[ctx.get("path", "internal")]
         got = cm.measure(signal, sr, ctx["xmod_mode"], ctx["xmod_amount"], ctx["carrier_hz"], ctx["modulator_hz"],
-                         ctx["voice_gain"], foreign_limit_db=nine)
+                         ctx["voice_gain"], foreign_limit_db=nine, relative=ctx.get("path") == "ur22")
         worst = got["worst"]
         where = "src/dsp/cross_mod.zig, src/engine/engine.zig (the cross modulation of oscillators 2 and 3)"
         readings = [
@@ -1063,6 +1063,8 @@ class OscCrossModAnalyzer(BaseAnalyzer):
         ]
         return {
             "line_off_db": abs(worst["off_db"]), "line_off_hz": worst["hz"],
+            # Over the UR22 the level of the loop, taken off every line; told, not scored.
+            "level_off_db": got["level_db"],
             "foreign_db": got["foreign_db"], "foreign_hz": got["foreign_hz"],
             **_score_of(readings, "cross modulation"),
         }

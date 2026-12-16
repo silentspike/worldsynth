@@ -27,7 +27,9 @@ READ_ABOVE_DB = 25.0
 # Where a line may stand without counting as foreign: far under what the
 # foreign ones are held to.
 KNOWN_DB = 140.0
-SKIP_S = 0.2            # after the first sound: attack and level are settled
+# From the start of the take: the suite records a note 0.8 s after it is
+# struck, so this is only the edge of the recording.
+SKIP_S = 0.2
 
 
 def bessel(order: int, x: float, points: int = 512) -> float:
@@ -64,13 +66,18 @@ def _top_db(magnitude: np.ndarray, top: int) -> float:
 
 
 def measure(signal: np.ndarray, sr: int, mode: int, amount: float, carrier_hz: float, modulator_hz: float,
-            gain: float, foreign_limit_db: float = 90.0, band_hz: tuple[float, float] = (20.0, 20000.0)) -> dict:
+            gain: float, foreign_limit_db: float = 90.0, band_hz: tuple[float, float] = (20.0, 20000.0),
+            relative: bool = False) -> dict:
     """Each line against what it should be, and the largest that should not be there.
 
     `gain`: what velocity and master leave of a voice; `foreign_limit_db`: how
-    far under the strongest line a foreign one has to be. Returns `lines`
-    (hz, dB expected, dB off), `worst` (the one furthest off), `foreign_db`
-    (the largest other line, under the strongest expected one) and `foreign_hz`.
+    far under the strongest line a foreign one has to be. `relative`: the
+    lines against each other only, for a path with a level of its own (a loop
+    through an interface is calibrated to a few tenths of a dB, and that lies
+    in every line alike). Returns `lines` (hz, dB expected, dB off), `worst`
+    (the one furthest off), `foreign_db` (the largest other line, under the
+    strongest expected one), `foreign_hz` and `level_db` (the level all lines
+    have in common against the one computed: taken off them if `relative`).
     """
     expected = lines(mode, amount, carrier_hz, modulator_hz)
     freqs, magnitude = _spectrum(np.asarray(signal, dtype=np.float64)[int(SKIP_S * sr):], sr)
@@ -78,7 +85,7 @@ def measure(signal: np.ndarray, sr: int, mode: int, amount: float, carrier_hz: f
     strongest = max(expected.values())
     known = np.zeros(len(freqs), dtype=bool)
     read = []
-    beside = []             # amplitude and frequency of what a weak line has too much or too little
+    weak = []               # amplitude found, amplitude due and frequency of the lines too weak to be held to a level
     for hz, amplitude in sorted(expected.items()):
         centre = hz / bin_hz
         lo, hi = max(0, int(np.floor(centre - MAIN_LOBE_BINS))), int(np.ceil(centre + MAIN_LOBE_BINS)) + 1
@@ -89,17 +96,28 @@ def measure(signal: np.ndarray, sr: int, mode: int, amount: float, carrier_hz: f
         # Anywhere under the lobe, not only at its middle: something louder may stand beside the line.
         found = _top_db(magnitude, lo + int(np.argmax(magnitude[lo:hi])))
         if amplitude < strongest * 10.0 ** ((READ_ABOVE_DB - foreign_limit_db) / 20.0):
-            beside.append((abs(10.0 ** (found / 20.0) - 10.0 ** (due / 20.0)), hz))
+            weak.append((10.0 ** (found / 20.0), 10.0 ** (due / 20.0), hz))
             continue
         read.append(dict(hz=hz, due_db=float(due), off_db=float(found - due)))
     if not read:
         raise ValueError("cross modulation: no line of it lies in the band")
+    # By the power of all lines read: one that is off moves it by no more than its share.
+    have, should = (sum(10.0 ** (level / 10.0) for level in levels)
+                    for levels in ([line["due_db"] + line["off_db"] for line in read], [line["due_db"] for line in read]))
+    level_db = float(10.0 * np.log10(max(have, 1e-30) / should))
+    path = 10.0 ** (level_db / 20.0) if relative else 1.0
+    if relative:
+        for line in read:
+            line["off_db"] -= level_db
+    # What a weak line has too much or too little counts as foreign.
+    beside = [(abs(found - path * due), hz) for found, due, hz in weak]
     foreign = (~known) & (freqs >= band_hz[0]) & (freqs <= band_hz[1])
     at = int(np.argmax(np.where(foreign, magnitude, 0.0)))
     largest, largest_hz = max([(float(magnitude[at]), float(freqs[at])), *beside])
     return {
         "lines": read,
         "worst": max(read, key=lambda line: abs(line["off_db"])),
-        "foreign_db": float(20.0 * np.log10(strongest * VOICE_PEAK * gain / max(largest, 1e-15))),
+        "foreign_db": float(20.0 * np.log10(path * strongest * VOICE_PEAK * gain / max(largest, 1e-15))),
         "foreign_hz": float(largest_hz),
+        "level_db": level_db,
     }

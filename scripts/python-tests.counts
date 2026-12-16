@@ -10,7 +10,7 @@
    2 audio_ears/tests/test_chord_balance.py
    7 audio_ears/tests/test_clap_host.py
    7 audio_ears/tests/test_compare_partials.py
-  25 audio_ears/tests/test_cross_mod_lines.py
+  40 audio_ears/tests/test_cross_mod_lines.py
    5 audio_ears/tests/test_cutoff_accuracy.py
    7 audio_ears/tests/test_echoes.py
   26 audio_ears/tests/test_filter_sweeps.py
