@@ -345,3 +345,77 @@ test "arpeggiator synced to the host: the steps lie on its grid, and a loop that
     for (offs, [_]f64{ 2646.0, 5402.25, 8960.0, 11716.25 }) |f, want| try expect_frame(want, f);
     std.debug.print("\n[#537] synced: note-ons on frames {any}, note-offs on {any}\n", .{ ons, offs });
 }
+
+test "arpeggiator on a MIDI clock: one first step, on the one, wherever between two ticks Start comes, and where the clock begins with it" {
+    const midi_clock = @import("../../io/midi_clock.zig");
+    const FS = 44100.0;
+    const Case = struct { share: f64, ran: bool, bpm: f64 = 120.0, frames: u32 = BLOCK_SIZE };
+    for ([_]Case{
+        .{ .share = 0.02, .ran = true },                               .{ .share = 0.5, .ran = true },
+        .{ .share = 0.9, .ran = true },                                .{ .share = 0.98, .ran = true },
+        .{ .share = 0.02, .ran = true, .frames = 1024 },               .{ .share = 0.9, .ran = true, .frames = 1024 },
+        .{ .share = 0.02, .ran = false },                              .{ .share = 0.98, .ran = false },
+        .{ .share = 0.5, .ran = false, .bpm = 90.0 },                  .{ .share = 0.98, .ran = false, .bpm = 174.0 },
+        .{ .share = 0.5, .ran = false, .bpm = 174.0, .frames = 1024 }, .{ .share = 0.5, .ran = true, .bpm = 43.0 },
+    }) |case| {
+        var rig = midi_clock.TestRig{};
+        rig.setup();
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        set_arp_sixteenths(eng, 0.5);
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        eng.process(&l, &r, BLOCK_SIZE); // on before the key comes
+        eng.test_notes.frame = 0;
+        eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+        const period: f64 = 60e9 / (24.0 * case.bpm);
+        const span: f64 = @as(f64, @floatFromInt(case.frames)) * 1e9 / FS;
+        const zero = 1e9 + 48.0 * period;
+        const start = zero - period + case.share * period;
+        var tick: usize = if (case.ran) 0 else 48;
+        var started: ?u64 = null;
+        var sound: std.ArrayList(f32) = .{};
+        defer sound.deinit(std.testing.allocator);
+        var b: usize = 0;
+        while (1e9 + @as(f64, @floatFromInt(b)) * span < zero + 26.0 * period) : (b += 1) {
+            const to = 1e9 + @as(f64, @floatFromInt(b + 1)) * span;
+            while (true) {
+                const at = 1e9 + @as(f64, @floatFromInt(tick)) * period;
+                if (started == null and start <= @min(to, at)) {
+                    rig.device.offer(0xFA, @intFromFloat(start));
+                    started = eng.test_notes.frame;
+                } else if (at <= to) {
+                    rig.device.offer(0xF8, @intFromFloat(at));
+                    tick += 1;
+                } else break;
+            }
+            rig.follower.lead(eng, @intFromFloat(to), case.frames);
+            for (0..case.frames / BLOCK_SIZE) |_| {
+                eng.process(&l, &r, BLOCK_SIZE);
+                try sound.appendSlice(std.testing.allocator, &l);
+            }
+        }
+        // The beats the notes began at from Start on: the four sixteenths of
+        // the first beat and the next one's first, each once.
+        var n: usize = 0;
+        for (eng.test_notes.entries[0..eng.test_notes.count]) |e| {
+            if (!e.on or e.frame < started.?) continue;
+            const beat = (1e9 + @as(f64, @floatFromInt(e.frame)) * 1e9 / FS - zero) / (24.0 * period);
+            const want = 0.25 * @as(f64, @floatFromInt(n));
+            // The one to the sample; the others nearer to their own tick
+            // than to any other (the tempo is known from the second tick).
+            const tolerance = if (n == 0) 1.5 * 1e9 / FS / (24.0 * period) else 0.5 / 24.0;
+            if (@abs(beat - want) > tolerance or n > 4) {
+                std.debug.print("\n  Start {d:.2} between ticks, clock before it {}, {d:.0} bpm, {d} frames: step {d} at beat {d:.5}\n", .{ case.share, case.ran, case.bpm, case.frames, n, beat });
+                return error.TestUnexpectedResult;
+            }
+            // And it is heard: the 23 ms from its first sample.
+            var sum: f64 = 0.0;
+            const from: usize = @intCast(e.frame);
+            for (sound.items[from..@min(from + 1024, sound.items.len)]) |x| sum += @as(f64, x) * x;
+            try std.testing.expect(@sqrt(sum / 1024.0) > 0.01);
+            n += 1;
+        }
+        try std.testing.expectEqual(@as(usize, 5), n);
+    }
+}

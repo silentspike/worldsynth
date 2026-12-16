@@ -158,6 +158,7 @@ pub const io = struct {
     pub const ui_control_server = if (build_options.enable_websocket and build_options.enable_webkit) @import("io/ui_control_server.zig") else struct {};
     pub const midi_forward = @import("io/midi_forward.zig");
     pub const midi_clock = @import("io/midi_clock.zig");
+    pub const ws_clock = @import("io/ws_clock.zig");
     pub const io_uring = @import("io/io_uring.zig");
     pub const flatbuf = @import("io/flatbuf.zig");
     pub const cas = @import("io/cas.zig");
@@ -534,8 +535,12 @@ fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
             }
         }
 
-        // 1b. The MIDI clock that comes in: its ticks since the last block.
-        io.midi_clock.receive();
+        // 1b. A MIDI clock that comes in leads tempo and beat, as a plugin's
+        // host does: synced LFOs, delays and the arpeggiator follow it. The
+        // block stands for the period that ended at the anchor, so its first
+        // sample is the clock's beat one period before: a tick and a note
+        // sent together are heard together.
+        io.midi_clock.lead(eng, anchor, n_frames);
 
         // 2. Process audio in chunks.
         var block = BlockRender{ .eng = eng, .out_l = out_l, .out_r = out_r };
@@ -2260,6 +2265,13 @@ pub fn main() void {
         ws_app.grain_scope = &eng.grain_scope;
         ws_app.input_pitch = &eng.input_pitch;
         ws_app.clock = .{};
+        {
+            // Whether a MIDI clock is followed, as it was left.
+            var clock_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+            if (io.ws_clock.default_path(&clock_path_buf)) |path| {
+                if (io.ws_clock.load(path)) |on| io.midi_clock.follow.store(on, .release);
+            }
+        }
         ws_app.audio_in = &eng.audio_in;
         ws_app.binary_written = binaryWritten();
         ws_app.sample_loader = io.ws_samples.Loader.of(eng);
@@ -2502,6 +2514,7 @@ test {
     _ = io.x11_embed;
     _ = io.midi;
     _ = io.midi_clock;
+    _ = io.ws_clock;
     _ = io.ableton_link;
     _ = io.triple_buffer;
     _ = io.ws_shapes;
