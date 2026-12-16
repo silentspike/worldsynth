@@ -60,6 +60,17 @@ def test_a_morph_that_leaves_something_out_is_heard():
         assert stuck["corners_distinct"] and not stuck["center_is_mix"], stuck
 
 
+def test_a_middle_mixed_by_one_axis_alone_or_by_the_two_exchanged_is_heard():
+    """The corners right each time: they say nothing about how the engine mixes between them."""
+    wrong = {"by x alone": lambda x, y: (x, 0.0), "by y alone": lambda x, y: (0.0, y), "x and y exchanged": lambda x, y: (y, x)}
+    for how, place in wrong.items():
+        def morph(d, w, x, y):
+            x, y = place(x, y) if (x, y) == SCN2_MIDDLE else (x, y)
+            return bilinear_expected(d, x, y), bilinear_expected(w, x, y)
+        found = scenes(morph)
+        assert found["corners_distinct"] and not found["center_is_mix"], (how, found)
+
+
 def test_a_middle_beside_the_right_one_is_heard():
     # The warp a tenth too deep: other than every corner, and not the sound of the middle.
     found = scenes(lambda d, w, x, y: (bilinear_expected(d, x, y), bilinear_expected(w, x, y) + (0.04 if (x, y) == SCN2_MIDDLE else 0.0)))

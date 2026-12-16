@@ -313,7 +313,8 @@ def _record_static(
 
 # How far the pitch of a corner may be off the detune of its scene: the engine is within 0.03.
 SCN2_CENTS = 1.0
-# How far a partial of the center may be off the same sound set without a morph.
+# How far a partial of the center may be off the same sound set without a morph. Two recordings of one sound are within
+# 0.2 dB (spectrum.py), about 1 dB is heard, and a warp that is 0.005 off moves one by 0.55 dB.
 SCN2_PARTIAL_DB = 0.5
 # Where the middle is heard. Not at (0.5, 0.5): the detunes cancel there to the 0 cents of a pitch that was reset. And
 # where one corner weighs more than KIND_CHANGES_AT: under that the engine keeps the kind of warp of the corner played
