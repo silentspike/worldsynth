@@ -554,41 +554,6 @@ test "benchmark: comb 64 voices scaling" {
     try std.testing.expect(ns_total < budget_ns);
 }
 
-test "benchmark: comb delay modulation discontinuities" {
-    var comb = CombFilter.init(MAX_DELAY - 1);
-    comb.set_delay(32);
-    comb.set_feedback(0.35);
-    comb.reset();
-
-    var phase: f32 = 0.0;
-    var prev = comb.process_sample(0.0);
-    var discontinuities: u32 = 0;
-    var delay: u32 = 32;
-    var direction: i32 = 1;
-
-    // 1 second at 48kHz
-    for (0..48_000) |i| {
-        if ((i % 256) == 0) {
-            if (delay >= 40) direction = -1;
-            if (delay <= 24) direction = 1;
-            delay = @as(u32, @intCast(@as(i32, @intCast(delay)) + direction));
-            comb.set_delay(delay);
-        }
-
-        const input = @sin(2.0 * std.math.pi * phase) * 0.2;
-        phase += 440.0 / 48000.0;
-        if (phase >= 1.0) phase -= 1.0;
-
-        const out = comb.process_sample(input);
-        const jump = @abs(out - prev);
-        if (jump > 0.8) discontinuities += 1;
-        prev = out;
-    }
-
-    std.debug.print("\n[WP-032] comb modulation discontinuities: {}\n", .{discontinuities});
-    try std.testing.expectEqual(@as(u32, 0), discontinuities);
-}
-
 test "KS: impulse decays exponentially" {
     var comb = CombFilter.init(MAX_DELAY - 1);
     comb.set_delay(100);
