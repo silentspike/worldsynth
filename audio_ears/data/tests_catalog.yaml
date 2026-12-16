@@ -934,6 +934,10 @@ tests:
       hard_fail:
         all:
           - {metric: worst_bend, op: gt, value: 10.0}
+          - {metric: swing_db, op: gte, value: 1.0}
+      total_fail:  # the cutoff never moved: nothing was tested
+        all:
+          - {metric: swing_db, op: lt, value: 1.0}
 
   - id: "18-GainMatch"
     suite: filters
@@ -1219,9 +1223,14 @@ tests:
       soft_fail:
         all:
           - {metric: worst_bend, op: lte, value: 10.0}
+          - {metric: swing_db, op: gte, value: 1.0}
       hard_fail:
         all:
           - {metric: worst_bend, op: gt, value: 10.0}
+          - {metric: swing_db, op: gte, value: 1.0}
+      total_fail:  # the cutoff never moved: nothing was tested
+        all:
+          - {metric: swing_db, op: lt, value: 1.0}
 
   - id: "P2-BassRetain"
     suite: filters
