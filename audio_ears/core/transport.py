@@ -65,7 +65,8 @@ REPLACES_THE_SOUND = {"reset", "preset_load"}
 
 # These leave every parameter where it is: what a control moved beside its own is still told apart after them. Any other
 # command (a scene, a MIDI controller) may set parameters of its own accord.
-LEAVES_THE_PARAMETERS = {"scene_save", "preset_save", "tuning_load", "tuning_off", "mseg_set", "seq_set", "audio_in_file", "pitch_bend"}
+LEAVES_THE_PARAMETERS = {"scene_save", "preset_save", "tuning_load", "tuning_off", "mseg_set", "seq_set", "audio_in_file", "pitch_bend",
+                         "notes_plan"}
 
 # What a suite asks or plays without changing what a control stands for: no
 # need to let the controls catch up first. Everything else (a preset, a scene,
@@ -158,6 +159,7 @@ class TransportAdapter:
         self._lock = threading.RLock()  # a recording is started from a thread of its own
         self._held: set[int] = set()  # keys down
         self._take_until = 0.0  # time.monotonic() at which the running recording ends
+        self._plan_until = 0.0  # and the last event of a plan of notes
         self._take_id: str | None = None
         self._wants: dict[int, Want] = {}  # values that wait for their control
         self._values: dict[int, float] = {}  # what the engine holds of what was set, as read back
@@ -259,6 +261,7 @@ class TransportAdapter:
                         want.takes = (*want.takes, self._take_id)
             elif command == "midi_panic":
                 self._held.clear()
+                self._plan_until = 0.0
             else:
                 if command in ("note_on", "notes_on"):
                     self._held |= {int(note) for note in message.get("notes", [message.get("id", -1)])}
@@ -274,7 +277,7 @@ class TransportAdapter:
         """Every value is replaced now: nothing waits, sounds or is known any more. Called before the engine is told."""
         self._compare_moved()
         self._held.clear()
-        self._take_until = 0.0
+        self._take_until = self._plan_until = 0.0
         self._wants.clear()
         self._routes.clear()
         self._opens.clear()
@@ -290,7 +293,7 @@ class TransportAdapter:
 
     def _live(self) -> bool:
         """Something sounds or is recorded: a control tried now, and turned away first, would be heard."""
-        return bool(self._held) or self._in_take()
+        return bool(self._held) or self._in_take() or time.monotonic() < self._plan_until
 
     def name_of(self, param_id: int) -> str:
         """The name a parameter has in the fixture, for what is reported of it."""
@@ -408,7 +411,7 @@ class TransportAdapter:
         still down, or a recording that runs on, ends here: nothing is measured any more."""
         with self._lock:
             self._held.clear()
-            self._take_until = 0.0
+            self._take_until = self._plan_until = 0.0
             self.flush_ui()
 
     def spoilt(self) -> dict[str, str]:
@@ -718,7 +721,8 @@ class TransportAdapter:
                 if other is None:
                     self._failed(want, "has no other value to prove it by")
                 else:
-                    away.append((want, other, near))
+                    # As near as that value can be set: the one asked for may be exact, by a key.
+                    away.append((want, other, self._goal(replace(want, value=other), states[want.control.testid])[1]))
         turned_back = self._operate(layer, away, before) if away else before
         useless = [want for want, other, near in away if not self._near(turned_back, want, other, near)]
         shown = [entry for entry in shown if entry[0] not in useless]
@@ -826,6 +830,8 @@ class TransportAdapter:
                 self.ledger.beyond(self.name_of(want.param_id), f"{value:g}, the control ends at {goal:g}")
             if abs(goal - rest) < float(spec.get("snap", 0.0)):
                 goal = rest
+            if self._is_home(want, goal):
+                return float(spec["home"]), rounding  # by the key, exactly
             unit = abs(float(state.get("unit") or 0.0))  # pixels; one that does not say has no tolerance, and is not dragged
             return goal, (1.0 / unit if unit else 0.0) + rounding
         low, high = state.get("min"), state.get("max")
@@ -906,9 +912,24 @@ class TransportAdapter:
             return {"action": "click", "testid": control.testid}
         return None  # dragged or pressed one after the other: the UI follows one pointer at a time
 
+    @staticmethod
+    def _is_home(want: Want, goal: float) -> bool:
+        """Whether the Home key puts this point where it is to go."""
+        home = want.control.spec.get("home")
+        return want.control.kind == "point" and home is not None and abs(goal - float(home)) <= READ_BACK_REL
+
     def _drag(self, want: Want, goal: float, stands: float | None) -> None:
-        """A point is dragged from where it stands, as far as its drawing says a unit is; a cell of the step LFO
-        is pressed at the height of its value (#527)."""
+        """A point is dragged from where it stands, as far as its drawing says a unit is, and put at the value of its
+        Home key with that key; a cell of the step LFO is pressed at the height of its value (#527)."""
+        if self._is_home(want, goal):
+            testid = want.control.testid
+            try:
+                self._ui_call(f"Home on {testid}", lambda: self.client.key("Home", testid=testid))
+            except TimeoutError:
+                raise
+            except Exception as error:  # the harness rejected it (not in the page)
+                raise NotSet(str(error)) from error
+            return
         if want.control.kind == "step":
             y = min(0.999, max(0.001, 1.0 - goal))
             points = [[0.5, y], [0.5, y]]
@@ -1176,6 +1197,12 @@ class TransportAdapter:
             # milliseconds apart the partials they share met in another
             # phase every time, and a chord sounded different each take.
             self.ws_send(json.dumps({"cmd": "notes_on", "notes": notes, "val": velocity}))
+        elif len(notes) > 1:
+            # Through the UI as well: its harness strikes the chord as one
+            # message. Key by key the UI sent each note on its own, and the
+            # notes of a chord began in different blocks.
+            self._held |= set(notes)
+            fire_and_forget(self.client, "chord", notes=notes, velocity=velocity)
         else:
             for note in notes:
                 self._note("note_on", note, velocity)
@@ -1189,6 +1216,9 @@ class TransportAdapter:
         notes = [int(n) for n in notes]
         if notes and not (self.client and not self.internal_mode):
             self.ws_send(json.dumps({"cmd": "notes_off", "notes": notes}))
+        elif len(notes) > 1:
+            self._held -= set(notes)
+            fire_and_forget(self.client, "chord_off", notes=notes)
         else:
             for note in notes:
                 self._note("note_off", note)
@@ -1196,6 +1226,26 @@ class TransportAdapter:
             self._event_log.append((time.time(), "note_off_many", note, 0))
         if notes:
             time.sleep(settle_s)
+
+    def play_plan(self, groups) -> bool:
+        """Hand the engine a take's notes at once, each at its time from one
+        base (ws_server notes_plan): `groups` of (kind "on"/"off",
+        seconds, velocity, notes). Sent in real time, every note after the
+        first landed in a block of its own each take. Through the UI its
+        harness hands the plan to the engine (once, not as well raw)."""
+        self.flush_ui()
+        events = [{"ms": round(t_s * 1000.0, 3), "on": kind == "on", "notes": [int(n) for n in notes], "val": velocity}
+                  for kind, t_s, velocity, notes in groups]
+        # Its notes sound from now to the last event: a control moved meanwhile is heard.
+        self._plan_until = time.monotonic() + max((t_s for _kind, t_s, *_ in groups), default=0.0)
+        if self.client and not self.internal_mode:
+            fire_and_forget(self.client, "notes_plan", events=events)
+        else:
+            self.ws_send(json.dumps({"cmd": "notes_plan", "events": events}))
+        for kind, t_s, velocity, notes in groups:
+            for note in notes:
+                self._event_log.append((time.time() + t_s, f"plan_{kind}", int(note), velocity))
+        return True
 
     def fx_bypass(self) -> None:
         """Bypass all FX (from fixture config)."""

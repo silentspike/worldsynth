@@ -299,6 +299,18 @@ def _unison_of(spec) -> dict:
                              float(extra.get("osc1_uni_spread", 0.0)), int(extra.get("osc1_uni_curve", 1)))}
 
 
+def _held_with(rec_name: str, spec) -> tuple[str, bool]:
+    """What the take knows of its held note that the measure of steps has to know: what sounds beside it, and whether
+    the run leads a control under it (analyzers/off_course.py)."""
+    put = {**spec.setup, **(spec.extra_setup or {})}
+    others = isinstance(spec.note, (list, tuple)) or any(
+        float(put.get(level, 0.0)) > 0.0 for level in ("osc2_level", "osc3_level", "sub_level", "noise_level"))
+    voices = int(put.get("osc1_uni_count", 1)) > 1
+    far = voices and float(put.get("osc1_uni_detune", 0.0)) > 30.0
+    return ("others" if others or far else "voices" if voices else "",
+            rec_name.startswith("osc_motion_") or rec_name == "osc_quantize_sweep")
+
+
 def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     """Build analyzer context dict for a recording based on its group."""
     from .osc_test_registry import RECORDINGS
@@ -425,6 +437,9 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         ctx["expected_freq"] = _note_to_freq(spec.note)
         if rec_name == "osc_perf_denormal":
             ctx["denormal_check"] = True
+        elif not isinstance(spec.note, list):  # sixteen pitches leave no middle between their partials
+            ctx["held_hz"] = _note_to_freq(spec.note)
+            ctx["held_with"] = _held_with(rec_name, spec)
     elif group == "O23-EngineSwitch":
         ctx["switch_time_s"] = float(spec.dur) * 0.5
     elif group == "O24-MPECombo":
@@ -446,6 +461,11 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O27-SampleRateSens":
         ctx["expected_freq"] = _note_to_freq(spec.note)
     elif group == "O28-QuantizeMotion":
+        if rec_name == "osc_quantize_click":
+            ctx["held_hz"] = _note_to_freq(spec.note)
+            ctx["held_with"] = _held_with(rec_name, spec)
+            # The stairs of a period, as the engine counts them (src/dsp/warp.zig, quantize).
+            ctx["held_stairs"] = 256.0 - 252.0 * float((spec.extra_setup or {})["osc1_warp1_amount"])
         ctx["ignore_onset_only"] = True
         ctx["allow_periodic_spikes"] = True
         ctx["expected_freq"] = _note_to_freq(spec.note)
@@ -754,7 +774,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
             sweep_interval = spec.dur / max(1, steps)
             for i in range(steps + 1):
                 t = i / steps
-                adapter.set_param("osc1_detune", 600.0 * t)
+                adapter.set_param("osc1_detune", 100.0 * t)  # the whole way of the parameter (param.zig)
                 time.sleep(sweep_interval)
             rec_thread.join()
             adapter.note_off(note)
@@ -1095,6 +1115,8 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
                         ctx["ref_signal"] = ref_mono
             # A take of its own runs at the recording's rate (O27, #538).
             m = analyze_osc_recording(rn, signal, seg_sr, group, **ctx)
+            if group == "O9-WaveChar":
+                r["ur22_wave"] = {k: m[k] for k in WAVE_FEATURES if k in m}
             ur22_scores.append(m["score"])
             ur22_details.append(m["detail"])
 
@@ -1147,6 +1169,8 @@ def _add_ui_scores(results: list[dict], calibration: dict,
                 ctx["ref_signal"] = ref_mono
         m = analyze_osc_recording(rec_name, mono, SAMPLE_RATE, group, **ctx)
 
+        if group == "O9-WaveChar":
+            r["ui_wave"] = {k: m[k] for k in WAVE_FEATURES if k in m}
         r["ui_score"] = m["score"]
         r["ui_detail"] = m["detail"]
         ui_scored += 1
@@ -1157,6 +1181,49 @@ def _add_ui_scores(results: list[dict], calibration: dict,
 # ══════════════════════════════════════════════════════════════
 # AGGREGATE ATOMIC → GROUP-LEVEL RESULTS
 # ══════════════════════════════════════════════════════════════
+
+# What two waves are told apart by (O9): each path's takes against that path's.
+WAVE_FEATURES = ("centroid_hz", "flatness", "odd_even_db", "h2_h1_db", "h3_h1_db", "char_score")
+
+
+def _wave_distance(a: dict, b: dict) -> float:
+    """How far two waves lie from each other by the feature they differ most in; from 1.0 on they are two waves."""
+    log_cent = abs(np.log2(max(a.get("centroid_hz", 1.0), 1.0) / max(b.get("centroid_hz", 1.0), 1.0)))
+    log_flat = abs(np.log10(max(a.get("flatness", 1e-12), 1e-12) / max(b.get("flatness", 1e-12), 1e-12)))
+    odd_even = abs(float(a.get("odd_even_db", 0.0)) - float(b.get("odd_even_db", 0.0))) / 20.0
+    h2_h1 = abs(float(a.get("h2_h1_db", 0.0)) - float(b.get("h2_h1_db", 0.0))) / 12.0
+    h3_h1 = abs(float(a.get("h3_h1_db", 0.0)) - float(b.get("h3_h1_db", 0.0))) / 10.0
+    return float(max(log_cent / 0.35, log_flat / 0.25, odd_even, h2_h1, h3_h1))
+
+
+def _distinct_score(d: float) -> int:
+    return 9 if d >= 1.0 else 8 if d >= 0.7 else 5
+
+
+def _judge_waves_by_distance(atomics: list[dict], path: str) -> None:
+    """A wave without a series of its own (phase distortion) is judged over `path` ("ur22", "ui") as it is in the
+    engine's capture, by how far it lies from the nearest other wave of the same path; and it has to be the wave of
+    its own capture: nearer to it than to any other's, and by less than what makes two waves. Far from the others
+    is a hum too."""
+    taken = [(r, r[f"{path}_wave"]) for r in atomics if r.get(f"{path}_wave")]
+    for r, features in taken:
+        others = [(_wave_distance(features, other), q["name"]) for q, other in taken if q is not r]
+        if features.get("char_score", 0) is not None or not others:
+            continue
+        d, name = min(others)
+        score, detail = _distinct_score(d), f"nearest other wave {name} d={d:.2f} (9 from 1.0)"
+        if "centroid_hz" not in r:
+            score, detail = 0, "no capture of the engine to hold it against"
+        else:
+            captures = [(_wave_distance(features, q), q["name"]) for q in atomics if "centroid_hz" in q]
+            own = _wave_distance(features, r)
+            near, whose = min(captures)
+            detail += f", its own capture d={own:.2f} (under 1.0)"
+            if own >= 1.0 or near < own:
+                score, detail = min(score, 5), f"{detail}: another wave than the capture, nearest to {whose}"
+        r[f"{path}_score"] = score
+        r[f"{path}_detail"] = f"{r.get(f'{path}_detail', '')} | {detail}"
+
 
 def _aggregate_to_groups(atomic_results: list[dict], aggregates: dict) -> list[dict]:
     """Aggregate per-recording atomic results into group-level results.
@@ -1197,6 +1264,9 @@ def _aggregate_to_groups(atomic_results: list[dict], aggregates: dict) -> list[d
             })
             continue
 
+        if group_name == "O9-WaveChar":
+            for path in ("ur22", "ui"):
+                _judge_waves_by_distance(scoring_atomics, path)
         int_scores = [r["objective_score"] for r in scoring_atomics if "objective_score" in r]
         ur22_scores = [r["ur22_score"] for r in scoring_atomics if r.get("ur22_score") is not None]
         ui_scores = [r["ui_score"] for r in scoring_atomics if r.get("ui_score") is not None]
@@ -1206,12 +1276,7 @@ def _aggregate_to_groups(atomic_results: list[dict], aggregates: dict) -> list[d
             nearest = {r["name"]: float("inf") for r in scoring_atomics}
             for i, a in enumerate(scoring_atomics):
                 for b in scoring_atomics[i + 1:]:
-                    log_cent = abs(np.log2(max(a.get("centroid_hz", 1.0), 1.0) / max(b.get("centroid_hz", 1.0), 1.0)))
-                    log_flat = abs(np.log10(max(a.get("flatness", 1e-12), 1e-12) / max(b.get("flatness", 1e-12), 1e-12)))
-                    odd_even = abs(float(a.get("odd_even_db", 0.0)) - float(b.get("odd_even_db", 0.0))) / 20.0
-                    h2_h1 = abs(float(a.get("h2_h1_db", 0.0)) - float(b.get("h2_h1_db", 0.0))) / 12.0
-                    h3_h1 = abs(float(a.get("h3_h1_db", 0.0)) - float(b.get("h3_h1_db", 0.0))) / 10.0
-                    pair_score = max(log_cent / 0.35, log_flat / 0.25, odd_even, h2_h1, h3_h1)
+                    pair_score = _wave_distance(a, b)
                     nearest[a["name"]] = min(nearest[a["name"]], float(pair_score))
                     nearest[b["name"]] = min(nearest[b["name"]], float(pair_score))
                     if pair_score < closest_score:
@@ -1220,21 +1285,18 @@ def _aggregate_to_groups(atomic_results: list[dict], aggregates: dict) -> list[d
 
             from ..core.reading import TARGET
 
-            def distinct_score(d: float) -> int:
-                return 9 if d >= 1.0 else 8 if d >= 0.7 else 5
-
             # A wave without a series of its own (phase distortion) is judged
             # by how far it lies from the nearest other wave.
             for r in scoring_atomics:
                 if r.get("char_score", 0) is None:
                     d = nearest[r["name"]]
-                    r["objective_score"] = distinct_score(d)
+                    r["objective_score"] = _distinct_score(d)
                     r["internal_score"] = r["objective_score"]
                     r["passed"] = r["objective_score"] >= TARGET
                     r["detail"] = f"{r.get('detail', '')} | nearest other wave d={d:.2f} (9 from 1.0)"
             int_scores = [r["objective_score"] for r in scoring_atomics if "objective_score" in r]
             # The group: its waves apart from one another, and each as its series has it.
-            group_score = min(distinct_score(closest_score), round(float(np.min(int_scores)), 1))
+            group_score = min(_distinct_score(closest_score), round(float(np.min(int_scores)), 1))
         else:
             # The group is as good as its worst take. Not rounded to a whole
             # number: 8.6 is no 9.
@@ -1443,9 +1505,11 @@ def run_oscillator_suite(adapter: TransportAdapter, calibration: dict,
 
     # ── Phase 2b: UR22 ──
     try:
+        from ..core.path_scoring import fail_silent_copies
         from ..core.ur22 import get_ur22_start_time
         if get_ur22_start_time() is not None:
             _add_ur22_scores(results, calibration)
+            fail_silent_copies(results, {}, calibration)  # every result here is one recording
     except Exception as e:
         import traceback
         print(f"  UR22 scoring: {e}")

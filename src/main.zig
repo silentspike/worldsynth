@@ -18,6 +18,7 @@ pub const engine = struct {
     pub const optimal_transport = @import("engine/optimal_transport.zig");
     pub const voice_freeze = @import("engine/voice_freeze.zig");
     pub const wavetable_builder = @import("engine/wavetable_builder.zig");
+    pub const driven_offset = @import("engine/driven_offset.zig");
     pub const genome = @import("engine/genome.zig");
     pub const mod_recorder = @import("engine/mod_recorder.zig");
     pub const osc_scope = @import("engine/osc_scope.zig");
@@ -92,6 +93,7 @@ pub const dsp = struct {
         pub const spectrum = @import("dsp/utilities/spectrum.zig");
         pub const oversampling = @import("dsp/utilities/oversampling.zig");
         pub const fast_math = @import("dsp/utilities/fast_math.zig");
+        pub const band_edge = @import("dsp/utilities/band_edge.zig");
         pub const fractional_delay = @import("dsp/utilities/fractional_delay.zig");
     };
     pub const sub_harmonics = @import("dsp/sub_harmonics.zig");
@@ -133,6 +135,7 @@ pub const io = struct {
     pub const cuda = @import("io/cuda.zig");
     pub const tensorrt = @import("io/tensorrt.zig");
     pub const audio_backend = @import("io/audio_backend.zig");
+    pub const audio_period = @import("io/audio_period.zig");
     pub const osc = @import("io/osc.zig");
     pub const midi_learn = @import("io/midi_learn.zig");
     pub const meter_feed = @import("io/meter_feed.zig");
@@ -146,6 +149,7 @@ pub const io = struct {
     pub const ws_shapes = @import("io/ws_shapes.zig");
     pub const ctl_socket = @import("io/ctl_socket.zig");
     pub const ws_server = if (build_options.enable_websocket) @import("io/ws_server.zig") else struct {};
+    pub const ws_samples = if (build_options.enable_websocket) @import("io/ws_samples.zig") else struct {};
     pub const ws_auth = @import("io/ws_auth.zig");
     pub const instance = @import("io/instance.zig");
     pub const gtk_window = if (build_options.enable_webkit) @import("io/gtk_window.zig") else struct {};
@@ -163,6 +167,7 @@ pub const io = struct {
     pub const clap_params = @import("io/clap_params.zig");
     pub const clap_process = @import("io/clap_process.zig");
     pub const clap_state = @import("io/clap_state.zig");
+    pub const host_load = @import("io/host_load.zig");
     pub const clap_latency = @import("io/clap_latency.zig");
     pub const clap_multi_out = @import("io/clap_multi_out.zig");
     pub const clap_note_mod = @import("io/clap_note_mod.zig");
@@ -428,6 +433,12 @@ fn injectMidi(bytes: *const [3]u8) void {
 /// chord from the WebSocket, one stamp for all, begin on one sample (#513).
 fn injectMidiStamped(bytes: *const [3]u8, t_ns: i64) void {
     _ = soft_midi.push(.{ .bytes = bytes.*, .t_ns = t_ns });
+}
+
+/// A message of a plan (notes_plan): the first of the plan by its time,
+/// the others at their distance in samples from it. False: no room.
+fn injectMidiPlanned(bytes: *const [3]u8, t_ns: i64, plan: u32, plan_at: u32) bool {
+    return soft_midi.push(.{ .bytes = bytes.*, .t_ns = t_ns, .plan = plan, .plan_at = plan_at });
 }
 
 /// A message at a sample of the next block (JACK's time in its cycle).
@@ -1654,6 +1665,7 @@ fn openPresetLibrary(eng: *Engine) ?*io.preset_library.PresetLibrary {
     // The factory bank beside the program and in the data folders (#202).
     const factory = library.addDefaultFactoryDirs();
     std.debug.print("Presets: {s} ({d} factory folders)\n", .{ dir, factory });
+    library.catchUp();
     return library;
 }
 
@@ -1692,13 +1704,6 @@ fn binaryWritten() i64 {
     const path = std.fs.selfExePath(&path_buf) catch return 0;
     const stat = std.fs.cwd().statFile(path) catch return 0;
     return @intCast(@divFloor(stat.mtime, std.time.ns_per_s));
-}
-
-/// The WebSocket's way to the sample engine (#530).
-fn loadSampleFile(ctx: *anyopaque, layer: usize, osc: usize, path: ?[]const u8) anyerror!io.ws_server.SampleInfo {
-    const eng: *engine.engine_core.Engine = @ptrCast(@alignCast(ctx));
-    const info = try eng.set_sample_file(layer, osc, path);
-    return .{ .frames = info.frames, .rate = info.rate };
 }
 
 /// The control server's port when none is given (one window at a time).
@@ -1856,12 +1861,11 @@ pub fn main() void {
         }
     }
     if (buffer_size_override) |frames| {
-        if (comptime build_options.enable_alsa) {
-            if (io.alsa.AlsaClient.setPreferredPeriod(frames)) {
-                std.debug.print("ALSA: buffer-size override → {d} frames\n", .{frames});
-            } else {
-                std.debug.print("ALSA: --buffer-size takes 32, 64, 128, 256, 512 or 1024; keeping {d} frames\n", .{io.alsa.AlsaClient.preferredPeriod()});
-            }
+        if (std.mem.indexOfScalar(u32, &io.audio_period.SIZES, frames) == null) {
+            std.debug.print("--buffer-size takes one of {any} frames; {d} is left out\n", .{ io.audio_period.SIZES, frames });
+            buffer_size_override = null;
+        } else if (comptime build_options.enable_alsa) {
+            _ = io.alsa.AlsaClient.setPreferredPeriod(frames);
         }
     }
 
@@ -2013,7 +2017,7 @@ pub fn main() void {
             }
 
             // The window's control server (native screenshots), on its own port.
-            var ui_ctl_app = io.ui_control_server.UiControlApp{ .running = gtk_running, .ws_url = ws_url orelse "" };
+            var ui_ctl_app = io.ui_control_server.UiControlApp{ .running = gtk_running, .ws_url = ws_url orelse "", .token = if (ui_token) |*t| t else null };
             var ui_ctl_server = io.ui_control_server.UiControlServer.init(
                 std.heap.page_allocator,
                 &ui_ctl_app,
@@ -2073,6 +2077,9 @@ pub fn main() void {
             std.debug.print("Backend: JACK @ {d}Hz\n", .{sample_rate});
         },
         .alsa => std.debug.print("Backend: ALSA hw: mmap @ {d}Hz\n", .{sample_rate}),
+    }
+    if (buffer_size_override) |frames| {
+        std.debug.print("{s}: a buffer of {d} frames {s}\n", .{ @tagName(backend), frames, if (backend.begin_with(frames)) "is asked for" else "was refused" });
     }
     // The modulator input (#451) is read beside the ALSA playback only.
     if (comptime build_options.enable_alsa) {
@@ -2160,14 +2167,8 @@ pub fn main() void {
     // The period in frames, for engine_info (#538).
     var audio_period_frames_val = std.atomic.Value(u32).init(period_size);
 
-    // Share latency atomic with ALSA backend for dynamic updates (XRun adaptation)
-    switch (backend) {
-        .alsa => {
-            io.alsa.AlsaClient.setLatencyAtomic(&audio_period_us_val);
-            io.alsa.AlsaClient.setPeriodAtomic(&audio_period_frames_val);
-        },
-        else => {},
-    }
+    // The backend keeps both as they change.
+    backend.show_period(.{ .frames = &audio_period_frames_val, .latency_us = &audio_period_us_val });
 
     // The engine's WebSocket token (#536), made on the first start.
     const engine_ws_token: ?io.ws_auth.Token = if (ws_port != 0) wsTokenOf(ws_token_file, .create) else null;
@@ -2204,6 +2205,7 @@ pub fn main() void {
         ws_app.allowed_origins = ws_allow_origins[0..ws_allow_origin_count];
         ws_app.sample_rate = sample_rate;
         ws_app.audio_period_frames = &audio_period_frames_val;
+        ws_app.period_control = backend.period_control();
     }
     var ws_srv: ?if (build_options.enable_websocket) io.ws_server.WsServer else void = if (comptime build_options.enable_websocket) blk: {
         if (ws_port == 0) {
@@ -2242,6 +2244,7 @@ pub fn main() void {
     if (comptime build_options.enable_websocket) {
         ws_app.set_scene_managers(eng.layer_scene_managers());
         ws_app.set_inject_midi_at_ns(injectMidiStamped);
+        ws_app.set_inject_midi_plan(injectMidiPlanned);
         ws_app.set_mod_shapes(&eng.mod_shapes, &eng.mseg_shown);
         ws_app.set_tuning(&eng.tuning.store);
         ws_app.set_seq_patterns(&eng.seq_patterns, &eng.seq_shown);
@@ -2250,7 +2253,7 @@ pub fn main() void {
         ws_app.set_layer_recorder_phases(.{ eng.rec_phase_of(1), eng.rec_phase_of(2), eng.rec_phase_of(3) });
         ws_app.set_tempo_shown(&eng.tempo_shown);
         ws_app.set_osc_scope(eng.osc_scope);
-        ws_app.presets = openPresetLibrary(eng);
+        ws_app.set_presets(openPresetLibrary(eng));
         ws_app.midi_map_path = loadMidiMap(&eng.midi_learn);
         ws_app.block_frames = &mon_n_frames;
         ws_app.render_ns = &mon_render_ns;
@@ -2260,7 +2263,7 @@ pub fn main() void {
         ws_app.clock = .{};
         ws_app.audio_in = &eng.audio_in;
         ws_app.binary_written = binaryWritten();
-        ws_app.sample_loader = .{ .ctx = eng, .load = loadSampleFile };
+        ws_app.sample_loader = io.ws_samples.Loader.of(eng);
         if (comptime build_options.enable_alsa) ws_app.device_xruns = &io.alsa.AlsaClient.device_xruns;
         const notifier = io.ws_server.make_notifier(&ws_app);
         eng.start_scene_workers(notifier) catch |err| {
@@ -2371,11 +2374,14 @@ pub fn main() void {
     mon_thread.join();
     if (test_thread) |t| t.join();
 
-    // Stop WebSocket server
+    // Stop the WebSocket server before the backend: it asks it for buffer
+    // sizes (period_control).
     if (comptime build_options.enable_websocket) {
         if (ws_srv) |*srv| {
             srv.deinit();
         }
+        // Its measurements end, before what they tell of is gone.
+        if (ws_app.presets) |library| library.deinit();
     }
 
     // Stop control socket
@@ -2405,6 +2411,7 @@ test {
     _ = engine.optimal_transport;
     _ = engine.voice_freeze;
     _ = engine.wavetable_builder;
+    _ = engine.driven_offset;
     _ = engine.genome;
     _ = engine.mod_recorder;
     _ = engine.preset_migration;
@@ -2424,6 +2431,7 @@ test {
     _ = io.cuda;
     _ = io.tensorrt;
     _ = io.audio_backend;
+    _ = io.audio_period;
     _ = dsp.voice;
     _ = dsp.drift;
     _ = dsp.comb_filter;
@@ -2471,9 +2479,9 @@ test {
     _ = dsp.effects.vocoder_clear;
     _ = dsp.effects.fx_chain;
     _ = dsp.utilities.dc_blocker;
+    _ = dsp.utilities.dc_block;
     _ = dsp.utilities.k_weighting;
     _ = dsp.utilities.glide;
-    _ = dsp.utilities.dc_block;
     _ = dsp.utilities.halfband;
     _ = dsp.utilities.spectrum;
     _ = dsp.utilities.oversampling;
@@ -2511,6 +2519,7 @@ test {
     _ = io.clap_params;
     _ = io.clap_process;
     _ = io.clap_state;
+    _ = io.host_load;
     _ = io.clap_latency;
     _ = io.clap_multi_out;
     _ = io.clap_note_mod;

@@ -158,6 +158,29 @@ test "tuning: a mono glide ends on the tuned pitch of its key and passes between
     try testing.expect(passing > 440.5 and passing < target - 0.5);
 }
 
+test "tuning: a poly glide sets off from the tuned pitch of the note before, not from its key number" {
+    const eng = try sine_engine();
+    defer destroy_test_engine(eng);
+    try load(eng, "19-EDO");
+    set(eng, .glide_time, 1.0);
+    settle(eng);
+    // Key 88 is an octave above A4 in 19-EDO, 19 semitones by its number.
+    var rec: [BLOCK_SIZE * 120]f32 = undefined;
+    sound_of(eng, 88, &rec);
+    try testing.expect(@abs(cents(measured_hz(&rec), 880.0)) < 0.05);
+    note_off(eng, 88);
+    var skip: [2][BLOCK_SIZE * 40]f32 = undefined;
+    render_bus(eng, &skip[0], &skip[1]);
+    note_on(eng, 69);
+    // The first 12 ms of a glide of a second: still close to where it began.
+    var start: [2][BLOCK_SIZE * 4]f32 = undefined;
+    render_bus(eng, &start[0], &start[1]);
+    const first = measured_hz(&start[0]);
+    std.debug.print("  the glide begins at {d:.1} Hz, the note before it sounded at 880.0\n", .{first});
+    try testing.expect(rms_of(&start[0]) > 0.01);
+    try testing.expect(@abs(cents(first, 880.0)) < 100.0);
+}
+
 test "tuning: a key the keyboard mapping leaves out is silent, the mapped keys play (#535)" {
     const eng = try sine_engine();
     defer destroy_test_engine(eng);
