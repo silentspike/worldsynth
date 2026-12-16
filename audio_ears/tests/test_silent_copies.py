@@ -10,7 +10,9 @@ NOISE = (np.random.default_rng(1).standard_normal(SR) * 10.0 ** (-90.0 / 20.0)).
 
 
 def _loop(monkeypatch, engine, copies):
-    monkeypatch.setattr(path_scoring, "_steady_mono_from_capture", lambda name, sr=SR: engine)
+    """`engine`: what every take sounds like inside, on both sides, or a pair of them."""
+    sides = engine if isinstance(engine, tuple) else (engine, engine)
+    monkeypatch.setattr(path_scoring, "_steady_sides_from_capture", lambda name, sr=SR: sides)
     monkeypatch.setattr(path_scoring, "load_ur22_segment", lambda name, sr=SR, calibration=None: copies.get(name))
 
 
@@ -29,11 +31,28 @@ def test_what_is_silent_in_the_engine_may_be_silent_over_the_loop(monkeypatch):
     assert path_scoring.fail_silent_copies(results, {}, {}) == 0 and results[0]["ur22_score"] == 10
 
 
-def test_one_channel_is_enough_and_a_missing_score_stays_missing(monkeypatch):
-    _loop(monkeypatch, TONE, {"left": (TONE, NOISE, SR), "b": (NOISE, NOISE, SR)})
-    results = [{"name": "left", "ur22_score": 9}, {"name": "b", "ur22_score": None}, {"name": "gone", "ur22_score": 7}]
+@pytest.mark.parametrize("copy, side", [((TONE, NOISE, SR), "right"), ((NOISE, TONE, SR), "left")])
+def test_a_side_that_is_gone_is_zero(monkeypatch, copy, side):
+    # One cable out, or one output of the engine that plays nothing.
+    _loop(monkeypatch, TONE, {"a": copy})
+    results = [{"name": "a", "ur22_score": 10}]
+    assert path_scoring.fail_silent_copies(results, {}, {}) == 1 and results[0]["ur22_score"] == 0.0
+    assert f"silent: a ({side} side)" in results[0]["ur22_detail"]
+
+
+def test_a_sound_on_one_side_may_be_one_on_its_copy(monkeypatch):
+    _loop(monkeypatch, (TONE, NOISE), {"a": (TONE, NOISE, SR), "other": (NOISE, TONE, SR)})
+    results = [{"name": "a", "ur22_score": 9}, {"name": "other", "ur22_score": 9}]
+    assert path_scoring.fail_silent_copies(results, {}, {}) == 1
+    # The sides changed over: the one that sounds is gone.
+    assert [r["ur22_score"] for r in results] == [9, 0.0]
+
+
+def test_a_missing_score_stays_missing(monkeypatch):
+    _loop(monkeypatch, TONE, {"b": (NOISE, NOISE, SR)})
+    results = [{"name": "b", "ur22_score": None}, {"name": "gone", "ur22_score": 7}]
     assert path_scoring.fail_silent_copies(results, {}, {}) == 0
-    assert [r["ur22_score"] for r in results] == [9, None, 7]
+    assert [r["ur22_score"] for r in results] == [None, 7]
 
 
 def _run(monkeypatch, suite, name, recording, copy):

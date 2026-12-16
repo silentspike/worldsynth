@@ -26,6 +26,7 @@ import numpy as np
 from ..analyzers.objective.spectrum import compare_partials, partial_levels_db
 from ..core.capture import record_raw, load_capture
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 
 _RECORDING_MAP: dict[str, list[str]] = {}
 
@@ -116,7 +117,7 @@ def judge_one(name: str, loaded: dict) -> dict:
         level = 20.0 * np.log10(max(np.sqrt(np.mean(steady(b, sr) ** 2)), 1e-12) / max(np.sqrt(np.mean(steady(a, sr) ** 2)), 1e-12))
         d = apart["difference_db"]
         score = 10 if d <= 0.5 and abs(level) <= 0.5 else 9 if d <= SAME_DB and abs(level) <= 1.0 else 0
-        return {**result, "objective_score": score, "passed": score >= 8, "difference_db": d, "level_db": level,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "difference_db": d, "level_db": level,
                 "detail": f"layer B alone against layer A alone, the same parameters: partials {d:.2f} dB apart (rms), "
                           f"level {level:+.2f} dB"}
 
@@ -127,7 +128,7 @@ def judge_one(name: str, loaded: dict) -> dict:
         a_kept = low["difference_db"] <= SAME_DB
         b_changed = high["difference_db"] >= OTHER_DB
         score = 10 if a_kept and b_changed and low["difference_db"] <= 0.5 else 9 if a_kept and b_changed else 0
-        return {**result, "objective_score": score, "passed": score >= 8,
+        return {**result, "objective_score": score, "passed": score >= TARGET,
                 "a_difference_db": low["difference_db"], "b_difference_db": high["difference_db"],
                 "detail": f"the cutoff of layer B turned: layer A's note {low['difference_db']:.2f} dB apart from before, "
                           f"layer B's {high['difference_db']:.2f} dB"}
@@ -140,7 +141,7 @@ def judge_one(name: str, loaded: dict) -> dict:
         sine = low_share <= -30.0
         saw = high_share >= -6.0
         score = 10 if sine and saw else 0
-        return {**result, "objective_score": score, "passed": score >= 8, "low_share_db": low_share, "high_share_db": high_share,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "low_share_db": low_share, "high_share_db": high_share,
                 "detail": f"the key below the split (layer A, sine): partials above the fundamental at {low_share:.1f} dB; "
                           f"the key above it (layer B, saw): {high_share:.1f} dB"}
 
@@ -166,7 +167,7 @@ def judge_one(name: str, loaded: dict) -> dict:
         summed = abs(a_sine - a_saw) / tolerance <= a_both <= (a_sine + a_saw) * tolerance
         a_heard = abs(both[0] - saw[0]) >= OTHER_DB
         score = 10 if upper <= 0.5 and summed and a_heard else 9 if upper <= SAME_DB and summed and a_heard else 0
-        return {**result, "objective_score": score, "passed": score >= 8, "upper_db": upper,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "upper_db": upper,
                 "fundamental_db": float(both[0] - sine[0]), "fundamental_vs_b_db": float(both[0] - saw[0]),
                 "detail": f"one key, layers A (sine) and B (saw): partials above the fundamental {upper:.2f} dB from B alone (rms), "
                           f"fundamental {both[0] - sine[0]:+.1f} dB against A alone, {both[0] - saw[0]:+.1f} dB against B alone "
@@ -178,7 +179,7 @@ def judge_one(name: str, loaded: dict) -> dict:
         off = abs(level - HALF_LEVEL_DB)
         colour = compare_partials(steady(full, sr), steady(half, sr), sr, note_hz(NOTE))["difference_db"]
         score = 10 if off <= 0.3 and colour <= 0.5 else 9 if off <= 0.6 and colour <= SAME_DB else 0
-        return {**result, "objective_score": score, "passed": score >= 8, "level_db": level, "colour_db": colour,
+        return {**result, "objective_score": score, "passed": score >= TARGET, "level_db": level, "colour_db": colour,
                 "detail": f"layer B alone at half its level: {level:+.2f} dB (expected {HALF_LEVEL_DB:+.2f}), "
                           f"partials {colour:.2f} dB apart (rms)"}
 
@@ -195,7 +196,7 @@ def judge_one(name: str, loaded: dict) -> dict:
     falls = at_500ms <= 0.8 * at_100ms
     end = float(np.median(short_levels(signal, sr, RECORD_S - 0.2, RECORD_S - 0.05))) / before
     score = 10 if rings and falls else 0
-    return {**result, "objective_score": score, "passed": score >= 8, "at_100ms": at_100ms, "at_500ms": at_500ms, "end": end,
+    return {**result, "objective_score": score, "passed": score >= TARGET, "at_100ms": at_100ms, "at_500ms": at_500ms, "end": end,
             "detail": f"layer B switched off under a held note: 100 ms later {at_100ms:.2f} of the level before, "
                       f"500 ms later {at_500ms:.2f}, at the end {end:.3f} (a new key in between: not heard)"}
 
