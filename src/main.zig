@@ -1663,6 +1663,7 @@ fn openPresetLibrary(eng: *Engine) ?*io.preset_library.PresetLibrary {
     // The factory bank beside the program and in the data folders (#202).
     const factory = library.addDefaultFactoryDirs();
     std.debug.print("Presets: {s} ({d} factory folders)\n", .{ dir, factory });
+    library.catchUp();
     return library;
 }
 
@@ -2257,7 +2258,7 @@ pub fn main() void {
         ws_app.set_layer_recorder_phases(.{ eng.rec_phase_of(1), eng.rec_phase_of(2), eng.rec_phase_of(3) });
         ws_app.set_tempo_shown(&eng.tempo_shown);
         ws_app.set_osc_scope(eng.osc_scope);
-        ws_app.presets = openPresetLibrary(eng);
+        ws_app.set_presets(openPresetLibrary(eng));
         ws_app.midi_map_path = loadMidiMap(&eng.midi_learn);
         ws_app.block_frames = &mon_n_frames;
         ws_app.render_ns = &mon_render_ns;
@@ -2384,6 +2385,8 @@ pub fn main() void {
         if (ws_srv) |*srv| {
             srv.deinit();
         }
+        // Its measurements end, before what they tell of is gone.
+        if (ws_app.presets) |library| library.deinit();
     }
 
     // Stop control socket

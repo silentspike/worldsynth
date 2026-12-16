@@ -378,7 +378,7 @@ fn loadSampleFile(ctx: *anyopaque, layer: usize, osc: usize, path: ?[]const u8) 
 
 /// The setters of the standalone's server the plugin's window does without:
 /// the host plays the notes (they are not stamped by the window's time).
-const STANDALONE_ONLY = [_][]const u8{ "set_inject_midi_at_ns", "set_inject_midi_plan" };
+const STANDALONE_ONLY = [_][]const u8{ "set_inject_midi_at_ns", "set_inject_midi_plan", "set_presets" };
 
 /// The fields of the standalone's server the plugin's window does without:
 /// the origins of the standalone's own sockets, the period of its card and

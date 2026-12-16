@@ -502,6 +502,8 @@ export class SynthBridge {
           presetStore.receiveDone(msg);
         } else if (msg.ok === false && typeof msg.error === 'string' && msg.error.startsWith('preset')) {
           presetStore.receiveError(msg.error);
+        } else if (msg.type === 'preset_measured') {
+          presetStore.receiveMeasured(msg);
         } else if (msg.type === 'preset_current') {
           presetStore.receiveCurrent(msg);
         } else if (msg.type === 'undo_state') {
