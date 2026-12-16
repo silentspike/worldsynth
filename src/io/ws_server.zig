@@ -365,7 +365,8 @@ pub const WsApp = struct {
     /// runs one server for each instance, and what its window plays,
     /// begins and ends goes to that instance, not to a global.
     plugin: ?PluginHooks = null,
-    /// What the plugin's host loaded past this server (host_load.zig).
+    /// The plugin's: which sound was loaded last, by its host past this server
+    /// or here, for a window that opens later (host_load.zig).
     host_load: ?*@import("host_load.zig").Told = null,
     running: std.atomic.Value(bool),
     metering_enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(true),
@@ -928,7 +929,7 @@ pub const WsApp = struct {
         for (&self.clients) |*slot| {
             if (slot.conn != conn) continue;
             slot.unanswered = false;
-            // What the host loaded before this window was open.
+            // What was loaded before this window was open.
             const told = self.host_load orelse continue;
             var buf: [CURRENT_ROOM]u8 = undefined;
             const current = told.copy(&buf);
@@ -1482,7 +1483,7 @@ pub const WsApp = struct {
         // And no file in the sample engines: the next sound that
         // chose one played the last one's file.
         if (self.sample_loader) |l| for (0..sample_paths_mod.LAYERS) |layer| for (0..sample_paths_mod.OSCS) |osc| l.restore(l.ctx, layer, osc, "");
-        if (self.host_load) |told| told.clear();
+        if (self.host_load) |told| told.keep("");
         self.broadcastParamValues();
         return writeOk(buf, ack);
     }
@@ -1506,9 +1507,10 @@ pub const WsApp = struct {
             // chance: what sounds rings on (System Reset with 1).
             const chance_only = [3]u8{ 0xFF, 1, 0 };
             self.injectMidi(&chance_only);
-            if (self.host_load) |told| told.clear();
             var current_buf: [CURRENT_ROOM]u8 = undefined;
-            self.tellLoaded(currentMessage(name, bank, &library.last_report, &current_buf));
+            const current = currentMessage(name, bank, &library.last_report, &current_buf);
+            if (self.host_load) |told| told.keep(current);
+            self.tellLoaded(current);
             return writePresetOk(buf, "preset_loaded", name);
         }
         const id = cmd.id orelse return writeError(buf, "preset_load requires 'id_str' (a name) or 'id' 0 (init)");
@@ -1555,7 +1557,10 @@ pub const WsApp = struct {
             .author = cmd.author,
             .description = cmd.description,
         }) catch |err| return writeError(buf, presetError(err));
-        if (self.host_load) |told| told.clear();
+        if (self.host_load) |told| {
+            var current_buf: [CURRENT_ROOM]u8 = undefined;
+            told.keep(currentMessage(name, .user, &.{}, &current_buf));
+        }
         self.sendPresetList(null);
         // Its character: kept, or being measured beside the save;
         // `preset_measured` then says how that went (hearMeasured).

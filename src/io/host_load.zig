@@ -17,28 +17,24 @@ const ROOM = WsApp.CURRENT_ROOM;
 
 pub const Told = struct {
     lock: std.Thread.Mutex = .{},
-    /// The `preset_current` of what the host loaded last, a project without a
-    /// name. Empty once the window has chosen a sound of its own.
+    /// The `preset_current` of what was loaded last, by the host or in the
+    /// window; a project has no name. Empty for the init patch.
     current: [ROOM]u8 = undefined,
     len: usize = 0,
     /// The windows that are open are still to be told.
     fresh: std.atomic.Value(bool) = .init(false),
 
     fn put(self: *Told, current: []const u8) void {
-        {
-            self.lock.lock();
-            defer self.lock.unlock();
-            @memcpy(self.current[0..current.len], current);
-            self.len = current.len;
-        }
+        self.keep(current);
         self.fresh.store(true, .release);
     }
 
-    /// The window chose a sound: what the host had loaded plays no more.
-    pub fn clear(self: *Told) void {
+    /// Chosen in a window, and told by it: only for one that opens later.
+    pub fn keep(self: *Told, current: []const u8) void {
         self.lock.lock();
         defer self.lock.unlock();
-        self.len = 0;
+        @memcpy(self.current[0..current.len], current);
+        self.len = current.len;
     }
 
     pub fn copy(self: *Told, buf: *[ROOM]u8) []const u8 {
@@ -231,7 +227,7 @@ test "host load: a preset of the host's browser and a project reach the plugin's
     defer last.stream.close();
     _ = try last.hears(PROJECT);
 
-    // The window chooses a sound itself: one that opens now is told of nothing.
+    // The window goes back to the init patch: one that opens now has nothing to be told.
     _ = window.app.processCommand("{\"cmd\":\"preset_load\",\"id\":0}", rooms[1][0 .. 64 * 1024]);
     var buf: [ROOM]u8 = undefined;
     try testing.expectEqualStrings("", synth.host_load.copy(&buf));
