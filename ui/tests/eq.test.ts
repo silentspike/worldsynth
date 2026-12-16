@@ -92,7 +92,8 @@ test('only band 1 can be the low shelf and band 8 the high shelf; drags and the 
 });
 
 test('a typed frequency is read with and without its unit', () => {
-  for (const [text, hz] of [['1500', 1500], ['1.5k', 1500], ['1,5 kHz', 1500], ['60 Hz', 60], ['12.0 kHz', 12000], [' 440.5 ', 440.5]] as const) {
+  for (const [text, hz] of [['1500', 1500], ['1.5k', 1500], ['1,5 kHz', 1500], ['60 Hz', 60], ['12.0 kHz', 12000], [' 440.5 ', 440.5],
+    ['1 500', 1500], ['1,500', 1500], ['12.000 Hz', 12000], ['1 500,5', 1500.5], ['1.234k', 1234], ['1,234 kHz', 1234], ['99.9', 99.9]] as const) {
     assert.equal(parseFreq(text), hz, text);
   }
   assert.ok(Number.isNaN(parseFreq('low')));

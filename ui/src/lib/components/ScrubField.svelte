@@ -170,8 +170,27 @@
       set(parse(typed));
       oncommit?.();
     }
-    el?.focus();
+    // Ended by a key it keeps the keyboard; what the hand went on to has it otherwise.
+    if (el?.contains(document.activeElement)) el.focus();
   }
+
+  // What is typed belongs to what the field stood for when it was typed. A
+  // press or the wheel on another point (a band of the EQ, a point of an MSEG,
+  // a step of the sequencer) chooses that one at once, while the field loses
+  // the keyboard only after it or, with the wheel, not at all. So the number
+  // is set before the press arrives there: the window hears it first.
+  $effect(() => {
+    if (!editing) return;
+    const elsewhere = (e: Event) => {
+      if (!el?.contains(e.target as Node)) finishEdit(true);
+    };
+    window.addEventListener('pointerdown', elsewhere, true);
+    window.addEventListener('wheel', elsewhere, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', elsewhere, true);
+      window.removeEventListener('wheel', elsewhere, { capture: true });
+    };
+  });
 
   function focusInput(node: HTMLInputElement): void {
     node.focus();
