@@ -25,7 +25,7 @@ class ViewStays(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         try:
-            for first in ("radio-layer-a", "btn-header-keys", "tab-env-amp", "tab-filter-1", "radio-eq-band-1", "btn-mseg-tab-1"):
+            for first in ("radio-layer-a", "btn-header-keys", "tab-env-amp", "tab-filter-1", "tab-lfo-lfo", "radio-lfo-1", "radio-eq-band-1", "btn-mseg-tab-1"):
                 cls.client.click(testid=first)
             cls.client.init()
         finally:
@@ -64,6 +64,11 @@ class ViewStays(unittest.TestCase):
 
     def test_the_envelope(self):
         self.stays("tab-env-mod", "tab-env-amp")
+
+    def test_the_tab_and_the_number_of_the_lfo(self):
+        self.stays("tab-lfo-step", "tab-lfo-lfo")
+        self.client.click(testid="tab-lfo-lfo")
+        self.stays("radio-lfo-2", "radio-lfo-1")
 
     def test_the_filter(self):
         self.stays("tab-filter-2", "tab-filter-1")
@@ -131,11 +136,12 @@ class ViewStays(unittest.TestCase):
         self.client.click(testid="btn-header-seq")
         time.sleep(0.5)
         self.assertEqual("S6", self.text("label-seq-step"), "after a look at the keyboard")
+        self.client.click(testid="btn-header-keys")
 
     def test_how_the_breeder_breeds(self):
         self.client.click(testid="btn-mod-breed")
         time.sleep(0.3)
-        rate = lambda: float(self.client.control_state(["input-breed-mutation"])["input-breed-mutation"]["value"])
+        rate = lambda: float((self.client.control_state(["input-breed-mutation"])["input-breed-mutation"] or {}).get("value", -1))
         try:
             self.client.click(testid="radio-breed-mode-deep")
             self.client.fill("input-breed-mutation", "0.6")
@@ -145,9 +151,10 @@ class ViewStays(unittest.TestCase):
                 act()
                 self.assertEqual((True, 0.6), (self.is_on("radio-breed-mode-deep")["radio-breed-mode-deep"], rate()), f"after {what}")
         finally:
-            self.client.click(testid="radio-breed-mode-quick")
-            self.client.fill("input-breed-mutation", "0.3")
-            self.client.click(testid="btn-breed-to-mod")
+            if self.client.control_state(["btn-breed-to-mod"])["btn-breed-to-mod"]:
+                self.client.click(testid="radio-breed-mode-quick")
+                self.client.fill("input-breed-mutation", "0.3")
+                self.client.click(testid="btn-breed-to-mod")
 
 
 if __name__ == "__main__":

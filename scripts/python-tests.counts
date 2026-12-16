@@ -137,7 +137,7 @@
   14 test_ui_client_frames.py
    2 test_ui_ctl_port.py
   11 test_ui_points.py
-   9 test_ui_view_stays.py
+  10 test_ui_view_stays.py
    4 test_ui_wav_import.py
   34 test_ur22_align.py
    2 test_ur22_copier.py

@@ -7,6 +7,9 @@
  * sections, these choices went back to the first tab each time: whoever had
  * MSEG 2 open then worked on MSEG 1 without noticing.
  *
+ * App.svelte keeps the views it chooses between itself (the LFO section's tab,
+ * breeder or matrix, the panel at the bottom): it is never made anew.
+ *
  * A choice that is not there any more (a point of a shape that has fewer now)
  * falls back to the last one there is; the section that shows it sees to that.
  */
