@@ -1149,6 +1149,28 @@ test "format: a layer that is off holds only what is not its default; one at its
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "\"master_volume\""));
 }
 
+test "format: a route taken out stays out when the sound is saved and loaded, on a layer that is off, too" {
+    const amount = param.MOD_MATRIX_BASE + 2;
+    var values: [LAYERS][param.PARAM_COUNT]f64 = undefined;
+    for (&values, 0..) |*v, i| v.* = param.ParamSnapshot.init_defaults_of(i).values;
+    for ([_]usize{ 0, 2 }) |i| {
+        // Every layer begins with it: the first LFO to the cutoff.
+        try testing.expect(values[i][amount] != 0);
+        values[i][amount] = 0;
+    }
+    const text = try writeAlloc(testing.allocator, &.{
+        .layers = .{ &values[0], &values[1], &values[2], &values[3] },
+        .scenes = .{.{null} ** SCENES} ** LAYERS,
+        .tail = &.{},
+        .meta = .{},
+    });
+    defer testing.allocator.free(text);
+    var report = Report{};
+    const doc = try parse(testing.allocator, text, &report);
+    defer doc.deinit();
+    for (values, doc.layers) |was, layer| try testing.expectEqual(was[amount], layer.values[amount]);
+}
+
 test "format: the amount of a route beyond its range is held at its end and reported, the others stay" {
     const text =
         \\{"worldsynth_preset": 2, "meta": {"name": "x"}, "layers": [{"params": {}, "mod_matrix":
