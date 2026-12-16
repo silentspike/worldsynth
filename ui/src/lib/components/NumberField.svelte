@@ -45,6 +45,7 @@
   let el: HTMLDivElement | undefined = $state();
   let editing = $state(false);
   let typed = $state('');
+  let touched = false; // whether anything was typed: a field left as it opened sets nothing
   let drag: { y: number; value: number } | null = null;
 
   let value = $derived.by(() => {
@@ -118,13 +119,14 @@
 
   function startTyping(): void {
     typed = shown;
+    touched = false;
     editing = true;
   }
 
   function endTyping(keep: boolean): void {
     if (!editing) return;
     editing = false;
-    if (keep) set(parse(typed.trim()));
+    if (keep && touched) set(parse(typed.trim()));
   }
 
   function focusInput(node: HTMLInputElement): void {
@@ -164,6 +166,7 @@
       type="text"
       aria-label="{label}, typed"
       bind:value={typed}
+      oninput={() => (touched = true)}
       use:focusInput
       onblur={() => endTyping(true)}
       onkeydown={(e) => {

@@ -15,6 +15,7 @@
   let el: HTMLDivElement | undefined = $state();
   let editing = $state(false);
   let typed = $state('');
+  let touched = false; // whether anything was typed: a field left as it opened sets nothing
   let drag: { y: number; value: number } | null = null;
 
   // In a host the tempo is the host's: the field shows it and cannot set it.
@@ -88,13 +89,14 @@
   function startTyping(): void {
     if (fromHost) return;
     typed = shown;
+    touched = false;
     editing = true;
   }
 
   function endTyping(keep: boolean): void {
     if (!editing) return;
     editing = false;
-    if (keep) set(parseFloat(typed.replace(',', '.')));
+    if (keep && touched) set(parseFloat(typed.replace(',', '.')));
   }
 
   function focusInput(node: HTMLInputElement): void {
@@ -139,6 +141,7 @@
       inputmode="decimal"
       aria-label="Tempo in beats a minute"
       bind:value={typed}
+      oninput={() => (touched = true)}
       use:focusInput
       onblur={() => endTyping(true)}
       onkeydown={(e) => {
