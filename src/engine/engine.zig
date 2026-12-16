@@ -978,7 +978,7 @@ const PartBlock = struct {
     filt_fade_start: bool,
     filt_fade_pos: u32,
     filt_fade_len: u32,
-    svf_sub_mode: filter.Mode,
+    svf_sub_mode: filter_track.Mode,
     keytrack_amt: f32,
     cutoff_buf: [BLOCK_SIZE]f32,
     reso_buf: [BLOCK_SIZE]f32,
@@ -1375,6 +1375,8 @@ pub const Part = struct {
     filt_fade_from: voice.FilterAlgorithm = .svf,
     filt_fade_len: u32 = 0,
     filt_fade_left: u32 = 0,
+    /// The mode of the SVF, and while it changes the one it was.
+    svf_mode: filter_track.ModeChange = .{},
     /// Filter 2, and while its type or its place changes what it was.
     two: filter_two.Change = .{},
     /// Stereo width in the signal right now: 1 is unity, 0 mono, 2 double.
@@ -2240,7 +2242,11 @@ pub const Engine = struct {
                         filter.make_voice_coeffs(std.math.clamp(c.cutoff_buf[i] * c.keytrack_ratio, 20.0, 20000.0), c.reso_buf[i], self.sample_rate)
                     else
                         c.svf_coeffs_buf[i];
-                    s_out.* = filter.process_sample_at(s_in, &state[0], &state[1], coeffs, c.svf_sub_mode, c.morph_buf[i]);
+                    const m = c.svf_sub_mode;
+                    s_out.* = if (m.len == 0)
+                        filter.process_sample_at(s_in, &state[0], &state[1], coeffs, m.to, c.morph_buf[i])
+                    else
+                        filter.process_sample_between(s_in, &state[0], &state[1], coeffs, m.from, m.to, m.by(i), c.morph_buf[i]);
                 }
             },
             .ladder => {
@@ -4412,7 +4418,12 @@ pub const Engine = struct {
         }
         // SVF sub-mode: LP/HP/BP/Notch/Peak/Shelf/Allpass (only when algo=SVF)
         const svf_sub_val: u3 = @intFromFloat(@max(0.0, @min(6.0, @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.filter_sub_mode)])))));
-        const svf_sub_mode: filter.Mode = @enumFromInt(svf_sub_val);
+        const svf_sub_mode = part.svf_mode.next(
+            @enumFromInt(svf_sub_val),
+            part.rest_snap_pending or !part.had_voice,
+            @max(1, @as(u32, @intFromFloat(FILTER_FADE_S * self.sample_rate))),
+            frames,
+        );
         // Key tracking: MIDI note → cutoff modulation (0=off, 1=full tracking, C4=pivot)
         const keytrack_amt: f32 = std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.filter_keytrack)])), 0.0, 1.0);
         const need_svf_coeffs = (filt_algo == .svf or (filt_fade_len > 0 and filt_fade_from == .svf)) and keytrack_amt <= 0.0;
@@ -8006,7 +8017,7 @@ const FilterChannelCtx = struct {
     /// The part's phaser coefficients, null where the voice's own are needed
     /// (key tracking, a filter of the voice's own).
     phaser_coeffs_buf: ?*const [BLOCK_SIZE]filter.SvfCoeffs,
-    svf_sub_mode: filter.Mode,
+    svf_sub_mode: filter_track.Mode,
     params_moving: bool,
     voice_cutoff: f32,
     reso: f32,

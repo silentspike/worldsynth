@@ -250,9 +250,64 @@ pub fn crossfade_faded_in(new: []f32, old: []const f32, pos: u32, len: u32) void
     }
 }
 
+/// What the SVF plays in a block: its mode, and while a change of mode fades
+/// the one that was, the samples of the fade behind the block, and the whole
+/// of it (0: no fade).
+pub const Mode = struct {
+    to: filter.Mode = .lp,
+    from: filter.Mode = .lp,
+    pos: u32 = 0,
+    len: u32 = 0,
+
+    /// How far the sample `i` of the block is from `from` to `to`.
+    pub inline fn by(self: Mode, i: usize) f32 {
+        return fade_weight(self.pos, i, self.len);
+    }
+};
+
+/// The mode of a part's SVF from block to block. Changed at the edge of a
+/// block, a held note clicked: 41 of 42 changes were heard above 6 kHz, the
+/// loudest 13.6 dB under the sound.
+pub const ModeChange = struct {
+    now: filter.Mode = .lp,
+    from: filter.Mode = .lp,
+    left: u32 = 0,
+    len: u32 = 0,
+
+    /// The block ahead. `at_rest`: nothing of the part sounds, there is
+    /// nothing to fade. What is called for during a fade is followed once it
+    /// has run out: turned round on its way it would be a step.
+    pub fn next(self: *ModeChange, wanted: filter.Mode, at_rest: bool, len: u32, frames: usize) Mode {
+        if (at_rest) self.* = .{ .now = wanted };
+        if (self.left == 0 and wanted != self.now) {
+            self.from = self.now; // before `now` is written
+            self.now = wanted;
+            self.left = len;
+            self.len = len;
+        }
+        defer self.left -|= @intCast(frames);
+        if (self.left == 0) return .{ .to = self.now };
+        return .{ .to = self.now, .from = self.from, .pos = self.len - self.left, .len = self.len };
+    }
+};
+
 // ── Tests ─────────────────────────────────────────────────────────────
 
 const testing = std.testing;
+
+test "filter track: a mode called for during a fade is followed once the fade has run out" {
+    var change = ModeChange{};
+    // Nothing sounds: no fade.
+    try testing.expectEqual(Mode{ .to = .hp }, change.next(.hp, true, 300, 128));
+    for ([_]u32{ 0, 128, 256 }) |pos| {
+        const got = change.next(if (pos == 0) .bp else .notch, false, 300, 128);
+        try testing.expectEqual(Mode{ .to = .bp, .from = .hp, .pos = pos, .len = 300 }, got);
+        try testing.expect(got.by(0) > 0.0 and got.by(0) < 1.0);
+    }
+    try testing.expectEqual(Mode{ .to = .notch, .from = .bp, .pos = 0, .len = 300 }, change.next(.notch, false, 300, 128));
+    for (0..2) |_| _ = change.next(.notch, false, 300, 128);
+    try testing.expectEqual(Mode{ .to = .notch }, change.next(.notch, false, 300, 128));
+}
 
 test "filter track: g stands for its cutoff to a thousandth of a cent, 20 Hz to 0.499 fs" {
     for ([_]f32{ 44_100.0, 48_000.0, 96_000.0, 192_000.0 }) |fs| {

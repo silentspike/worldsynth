@@ -222,6 +222,16 @@ pub inline fn process_sample_at(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs
     return process_sample_start(input, z1, z2, given, mode, morph);
 }
 
+/// One sample while the filter goes from mode `from` to `to`, `by` (0 to 1) of
+/// the way. The modes are outputs of one filter, what it keeps is the same in
+/// each: so the two are blended, and nothing begins anew.
+pub inline fn process_sample_between(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs, from: Mode, to: Mode, by: f32, morph: f32) f32 {
+    var at = [2]f64{ z1.*, z2.* };
+    const was = process_sample_at(input, &at[0], &at[1], given, from, morph);
+    const is = process_sample_at(input, z1, z2, given, to, morph);
+    return was + (is - was) * by;
+}
+
 /// Process a block of 128 samples through the SVF.
 pub fn process_block(
     in: *const [BLOCK_SIZE]f32,

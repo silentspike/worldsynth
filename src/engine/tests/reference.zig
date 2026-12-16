@@ -570,7 +570,13 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the Sallen-Key's output, which had a corner at 0.95.
     // And for filter 2 and the bypass, which the run turns under its notes:
     // they fade without a step or a corner.
-    0x9ae7fbcecbdcfc87,
+    // And for the SVF's mode, which fades. The run changes it every round, but
+    // with the morph up from the second one on, which has the say over it: what
+    // is heard of a change is the block in which the morph leaves its rest, the
+    // first of the second round. The samples differ there by up to 0.021 of a
+    // peak of 0.55, and by less than 1e-5 while the offset blocker settles.
+    // Switched at once the run gives the number it had, 0x9ae7fbcecbdcfc87.
+    0x2a219f3a579f802a,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at

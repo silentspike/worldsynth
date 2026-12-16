@@ -899,6 +899,62 @@ test "filter: a voice that comes to a fade on its way hears nothing of an older 
     try std.testing.expect(clean);
 }
 
+/// The sine chord of `render_filter_switches` through the SVF, its mode changed
+/// every `every` blocks so that each of the 42 ordered pairs comes once (or
+/// held at `held`), with the morph at `morph`.
+fn render_mode_changes(every: usize, held: ?u32, morph: f64, out: []f32) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const ps = &eng.param_state;
+    ps.set_param(.osc1_engine, 0.0);
+    ps.set_param(.filter_type, 0.0);
+    ps.set_param(.filter_cutoff, 1500.0);
+    ps.set_param(.filter_resonance, 0.4);
+    ps.set_param(.filter_morph, morph);
+    ps.set_param(.filter_sub_mode, @floatFromInt(held orelse 0));
+    for ([_]u8{ 48, 55, 60, 64, 67 }) |n| eng.handle_midi_event(&[_]u8{ 0x90, n, 90 });
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    for (0..40) |_| eng.process(&l, &r, BLOCK_SIZE);
+    var mode: usize = 0;
+    var step: usize = 1;
+    for (0..out.len / BLOCK_SIZE) |block| {
+        if (held == null and block % every == 0 and block > 0) {
+            // Round by steps of 1 to 6: from every mode to every other.
+            mode = (mode + step) % 7;
+            if ((block / every) % 7 == 0) step += 1;
+            ps.set_param(.filter_sub_mode, @floatFromInt(mode));
+        }
+        eng.process(&l, &r, BLOCK_SIZE);
+        @memcpy(out[block * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
+    }
+}
+
+test "filter: the SVF from any mode to any other leaves no burst above 6 kHz under a held chord" {
+    // Changed at the edge of a block, 41 of the 42 were heard, the loudest
+    // 13.6 dB under the signal.
+    const under_db = 80.0;
+    const every: usize = 17;
+    const alloc = std.testing.allocator;
+    const buf = try alloc.alloc(f32, BLOCK_SIZE * every * 43);
+    defer alloc.free(buf);
+    var at: [64]usize = undefined;
+    var under: [64]f64 = undefined;
+    // With the morph in its first hundredth too, where mode and morph are mixed.
+    for ([_]f64{ 0.0, 0.004 }) |morph| {
+        for (0..7) |mode| {
+            try render_mode_changes(every, @intCast(mode), morph, buf);
+            try std.testing.expectEqual(@as(usize, 0), try hf_bursts_of(buf, 44100.0, under_db, &at, &under));
+        }
+        try render_mode_changes(every, null, morph, buf);
+        const count = try hf_bursts_of(buf, 44100.0, under_db, &at, &under);
+        var loudest: f64 = 200.0;
+        for (under[0..@min(count, under.len)]) |db| loudest = @min(loudest, db);
+        std.debug.print("\n  morph {d}: {d} bursts in 42 changes of the mode, the loudest {d:.1} dB under the signal\n", .{ morph, count, loudest });
+        try std.testing.expectEqual(@as(usize, 0), count);
+    }
+}
+
 test "param change affects filter" {
     const eng = try create_test_engine();
     defer destroy_test_engine(eng);
