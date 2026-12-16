@@ -22,7 +22,9 @@
 //! one that runs, at the latest after the block being rendered (128
 //! frames), the reading of the preset's own samples or the analysis of the
 //! one take, and those that wait. Their files have
-//! no character, so the next start finds them (`catchUp`). Not for the
+//! no character, so the next start finds them (`catchUp`). A silent preset
+//! has none to find: its file says in which build (`silent_in`), and only
+//! another build measures it again. Not for the
 //! audio thread.
 
 const std = @import("std");
