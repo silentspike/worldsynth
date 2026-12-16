@@ -518,18 +518,19 @@ STEP_LIMIT = 0.005
 
 
 def _step_in_held_note(sides: np.ndarray, sr: int, hz: float, beside: str = "", moved: bool = False,
-                       stairs: float | None = None, capture: np.ndarray | None = None, how: str = "") -> dict:
+                       stairs: float | None = None, capture: np.ndarray | None = None, how: str = "",
+                       attack_s: float = 0.0) -> dict:
     """The largest step or spike in a held note that has edges of its own, as a share of its peak, and the score of it.
 
     `sides`: the take, left and right. Each is asked alone and the worse one counts: in their mean a fault on one of them
     is half as large. What cannot be read in such a take is named, and the take is not passed: it needs another measure.
     `capture`, for a copy over the loop of a note on stairs: the engine's own take. It is held to its stairs and the copy
     to it. `how`: "glides", the pitch moves under the note, "ends", it is let go in the take, or "begins", it is judged
-    from its first sample on; a copy of these is held to its capture too."""
+    from its first sample on, with the attack it was given, `attack_s`; a copy of these is held to its capture too."""
     skip = 0 if how == "begins" else int(0.3 * sr)  # the attack fills the middle between the partials as a step does
     takes = [sides] if sides.ndim == 1 else list(sides.T)
     captures = [None] * len(takes) if capture is None else list(capture.T)
-    found = [_step_on_one_side(take, sr, hz, beside, moved, stairs, own, how, skip, side)
+    found = [_step_on_one_side(take, sr, hz, beside, moved, stairs, own, how, skip, side, attack_s)
              for side, (take, own) in enumerate(zip(takes, captures, strict=True))]
     worst = int(np.argmax([one["step_share"] for one in found]))
     where = f" on the {('left', 'right')[worst]}" if len(takes) == 2 else ""
@@ -541,7 +542,7 @@ def _step_in_held_note(sides: np.ndarray, sr: int, hz: float, beside: str = "", 
 
 
 def _step_on_one_side(take: np.ndarray, sr: int, hz: float, beside: str, moved: bool, stairs: float | None,
-                      capture: np.ndarray | None, how: str, skip: int, side: int) -> dict:
+                      capture: np.ndarray | None, how: str, skip: int, side: int, attack_s: float) -> dict:
     """`_step_in_held_note` of one channel, its attack, `skip` samples, not judged. `read`: the measure applies; if not, the share is infinite."""
     from ..analyzers.off_copy import off_copy
     from ..analyzers.off_course import off_course, off_stairs
@@ -549,7 +550,7 @@ def _step_on_one_side(take: np.ndarray, sr: int, hz: float, beside: str, moved: 
     if (stairs or how) and not (beside or moved):
         own = (take if capture is None else capture)[skip:]
         found = (off_stairs(own, sr, hz, stairs) if stairs else
-                 {"glides": off_glide, "ends": off_ending, "begins": off_beginning}[how](own, sr, hz))
+                 off_beginning(own, sr, hz, attack_s) if how == "begins" else {"glides": off_glide, "ends": off_ending}[how](own, sr, hz))
         share = found["worst"]
         at = f"{100 * share:.2f} % of the peak at {found['at_s'] + skip / sr:.3f} s"
         detail = (f"a sample {100 * share:.2f} % of the peak off its stair at {found['at_s'] + 0.3:.3f} s, {stairs:g} stairs" if stairs else
@@ -586,7 +587,8 @@ class OscClickAnalyzer(BaseAnalyzer):
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
         if ctx.get("held_hz"):
             found = _step_in_held_note(ctx.get("held_sides", signal), sr, ctx["held_hz"], *ctx.get("held_with", ()),
-                                       stairs=ctx.get("held_stairs"), capture=ctx.get("held_capture"), how=ctx.get("held_how", ""))
+                                       stairs=ctx.get("held_stairs"), capture=ctx.get("held_capture"), how=ctx.get("held_how", ""),
+                                       attack_s=ctx.get("held_attack_s", 0.0))
             return {**found, "detail": found["step_detail"]}
         windows = ctx.get("analysis_windows_s") or []
         if windows:

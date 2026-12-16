@@ -184,12 +184,14 @@ def off_ending(signal: np.ndarray, sr: int, f0: float) -> dict:
     return {"worst": worst, "at_s": at_s}
 
 
-def off_beginning(signal: np.ndarray, sr: int, f0: float) -> dict:
+def off_beginning(signal: np.ndarray, sr: int, f0: float, attack_s: float) -> dict:
     """{"worst", "at_s", "start_s"} of a held note that begins in the take, out of silence and from its first sample on.
 
     The first 0.4 s are held against the wave of the eight periods after them, carried back, times the attack: nothing,
-    from some sample on a straight line, then one. The line is read in the take. From 0.3 s on it is a held note, whose
-    measure needs the 0.1 s before what it judges.
+    then a straight line over `attack_s`, then one. Only where the line begins is read in the take, its slope is the one
+    that was set and the silence before it is held to it as well: a note that jumps up at its first sample moves the line
+    ahead of itself, and the jump stands in what is left. From 0.3 s on it is a held note, whose measure needs the 0.1 s
+    before what it judges.
     """
     x = np.asarray(signal, dtype=np.float64)
     peak = float(np.max(np.abs(x))) if len(x) else 0.0
@@ -198,27 +200,25 @@ def off_beginning(signal: np.ndarray, sr: int, f0: float) -> dict:
     start = int(np.flatnonzero(np.abs(x) > 1e-4 * peak)[0])
     nothing = {**NOTHING, "at_s": start / sr, "start_s": start / sr}
     held = start + int(0.4 * sr)
-    if len(x) - held < int(0.3 * sr):
+    rise = attack_s * sr
+    before = start - int(rise) - 1
+    if before < 0 or len(x) - held < int(0.3 * sr):
         return nothing
     period = sr / own_pitch(x[held:], sr, f0)
-    n = np.arange(start, held)
+    n = np.arange(before, held)
     on = 1 + np.floor((held - n) / period).astype(int)
     fine, pad = _finer(x)
     wave = np.mean([_read(fine, pad, n + (on + k) * period) for k in range(8)], axis=0)
-    cut = x[start:held]
+    cut = x[before:held]
     ratio = np.divide(cut, wave, out=np.full(len(n), np.nan), where=np.abs(wave) > 0.2 * peak)
-    full = int(np.argmax(ratio > 0.97))
-    use = np.flatnonzero((np.arange(len(n)) < full) & (ratio > 0.03))
+    use = np.flatnonzero((n >= start) & (n < start + 2 * rise) & (ratio > 0.03) & (ratio < 0.97))
     if len(use) < 6:  # no attack that can be read
         return nothing
-    for _ in range(3):
-        slope, at_start = np.polyfit(use, ratio[use], 1)
-        miss = np.abs(ratio[use] - slope * use - at_start)
-        use = use[miss <= max(3 * np.median(miss), 1e-4)]
-    off = np.abs(cut - wave * np.clip(slope * np.arange(len(n)) + at_start, 0.0, 1.0))
+    zero = float(np.median(use - ratio[use] * rise))
+    off = np.abs(cut - wave * np.clip((np.arange(len(n)) - zero) / rise, 0.0, 1.0))
     at = int(np.argmax(off))
     after = held - int(0.1 * sr)
     found = off_course(x[after:], sr, f0)
-    worst, at_s = max((float(off[at]) / peak, (start + at) / sr), (found["worst"], after / sr + found["at_s"]),
+    worst, at_s = max((float(off[at]) / peak, (before + at) / sr), (found["worst"], after / sr + found["at_s"]),
                       (found["spike"], after / sr + found["spike_at_s"]))
     return {"worst": worst, "at_s": at_s, "start_s": start / sr}

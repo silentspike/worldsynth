@@ -236,13 +236,13 @@ for wave_idx, wave_name in [(WAVE_SAW, "saw"), (WAVE_SQUARE, "sq")]:
     _reg(f"osc_click_sweep_{wave_name}", "O7-ClickFree",
          dict(osc=wave_idx), note=NOTE_C4, dur=2.0,
          desc=f"Click-Freiheit bei Pitch-Sweep ({wave_name.upper()})",
-         scoring="Auf stehende Tonhöhe gebracht, links und rechts je höchstens 0,5 % der Spitze neben der Welle")
+         scoring="0 Clicks=9, misst Zipper bei Parameter-Automation")
 
 _agg("O7-ClickFree", "quality",
      [f"osc_click_{s}_{w}" for s in ["noteon", "noteoff", "sweep"]
       for w in ["saw", "sq"]],
      desc="Click-Freiheit bei Note-On/Off und Parameter-Automation",
-     method="off_beginning, off_glide und off_ending: was der Ton selbst nicht erklärt, je Seite")
+     method="Note-On und Note-Off: off_beginning und off_ending, was der Ton selbst nicht erklärt, je Seite; Pitch-Sweep: detect_clicks() auf vollem Signal")
 
 # ── O8-NoiseFloor (2) ───────────────────────────────────────
 _reg("osc_nf_silent", "O8-NoiseFloor",

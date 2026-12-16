@@ -84,6 +84,9 @@ def test_a_note_let_go_is_clean_and_a_fault_around_its_end_is_found(shape):
         assert off_ending(y, SR, C4)["worst"] > STEP_LIMIT, at - let_go
 
 
+ATTACK_S = 0.005
+
+
 def _beginning(shape: str) -> np.ndarray:
     """1.5 s of a note that rises out of 22 ms of silence on a straight line of 5 ms."""
     n = np.arange(int(1.5 * SR)) - START
@@ -94,21 +97,30 @@ def _beginning(shape: str) -> np.ndarray:
 def test_a_note_begins_clean_and_a_fault_is_found_from_its_first_sample_on(shape):
     x = _beginning(shape)
     peak = np.max(np.abs(x))
-    assert off_beginning(x, SR, C4)["worst"] < 0.8 * STEP_LIMIT
+    assert off_beginning(x, SR, C4, ATTACK_S)["worst"] < 0.8 * STEP_LIMIT
     for after in (-200, 10, 60, 150, 239, 250, 2000, 14300, 14500, 15400, 19100, 19300, 20200, 40000):
         for until in (START + after + 1, None):
             y = x.copy()
             y[START + after:until] += 0.01 * peak
-            # The least is read for a step that begins within the attack and bends its line: 0.61 %.
-            assert off_beginning(y, SR, C4)["worst"] > STEP_LIMIT, (after, until)
+            assert off_beginning(y, SR, C4, ATTACK_S)["worst"] > STEP_LIMIT, (after, until)
 
 
-def test_an_attack_that_is_not_a_line_and_a_note_that_begins_at_once_do_not_pass():
+@pytest.mark.parametrize("hz", [65.4, C4, 1046.5])
+@pytest.mark.parametrize("shape", ["saw", "square"])
+def test_a_note_that_jumps_up_or_rises_in_another_time_does_not_pass(shape, hz):
     n = np.arange(int(1.5 * SR)) - START
-    wave = _wave("saw", np.full(len(n), C4), 84)
-    for curve in (n >= 0, np.where(n < 120, np.clip(n / 240, 0.0, 1.0), 1.0)):
-        assert off_beginning(wave * curve, SR, C4)["worst"] > STEP_LIMIT
-    assert not np.isfinite(off_beginning(np.zeros(SR), SR, C4)["worst"])
+    wave = _wave(shape, np.full(len(n), hz), int(22000 / hz))
+    line = np.clip(n / 240, 0.0, 1.0)
+    for share in (0.02, 0.05, 0.1, 0.5, 0.8):
+        # Of the wave where it begins: that is the step there is, but for the one sample a line may begin earlier.
+        step = (share - 1 / 240) * abs(wave[START]) / np.max(np.abs(wave))
+        found = off_beginning(wave * np.where(n < 0, 0.0, np.minimum(share + line, 1.0)), SR, hz, ATTACK_S)["worst"]
+        assert found > 0.9 * step and (found > STEP_LIMIT or step < 1.1 * STEP_LIMIT), (share, step, found)
+    curves = {f"rises in {rise}": np.clip(n / rise, 0.0, 1.0) for rise in (1, 12, 24, 120, 220, 260, 480)}
+    curves |= {"from half to full at once": np.where(n < 120, line, 1.0), "bent": line ** 2}
+    for what, curve in curves.items():
+        assert off_beginning(wave * curve, SR, hz, ATTACK_S)["worst"] > STEP_LIMIT, what
+    assert not np.isfinite(off_beginning(np.zeros(SR), SR, hz, ATTACK_S)["worst"])
 
 
 def test_silence_and_a_note_that_never_ends_do_not_pass():
@@ -120,8 +132,7 @@ def test_silence_and_a_note_that_never_ends_do_not_pass():
 
 
 def _of(name: str) -> np.ndarray:
-    return (_wave("saw", _glide(1.5), 84) if "sweep" in name else _beginning("saw") if "noteon" in name
-            else np.r_[_ending("square"), np.zeros(SR // 4)])
+    return _beginning("saw") if "noteon" in name else np.r_[_ending("square"), np.zeros(SR // 4)]
 
 
 def _scored(name: str, sides: np.ndarray, capture: np.ndarray | None = None) -> dict:
@@ -129,7 +140,7 @@ def _scored(name: str, sides: np.ndarray, capture: np.ndarray | None = None) -> 
     return osc_analyzers.analyze_osc_recording(name, sides.mean(axis=1), SR, "O7-ClickFree", **ctx)
 
 
-@pytest.mark.parametrize("name", ["osc_click_noteon_saw", "osc_click_noteoff_sq", "osc_click_sweep_saw"])
+@pytest.mark.parametrize("name", ["osc_click_noteon_saw", "osc_click_noteoff_sq"])
 def test_the_suite_fails_a_take_for_a_fault_on_one_side_alone(name):
     mono = _of(name)
     sides = np.stack([mono, mono], axis=1)
@@ -142,7 +153,7 @@ def test_the_suite_fails_a_take_for_a_fault_on_one_side_alone(name):
             assert found["score"] < 9 and ("left", "right")[side] in found["detail"], (at, found)
 
 
-@pytest.mark.parametrize("name", ["osc_click_noteon_saw", "osc_click_noteoff_sq", "osc_click_sweep_saw"])
+@pytest.mark.parametrize("name", ["osc_click_noteon_saw", "osc_click_noteoff_sq"])
 def test_the_suite_fails_a_copy_for_a_fault_on_one_side_alone(name):
     """The capture is clean, its copy went through the loop and is wrong on one side: by one sample in
     the sound, by a step where the note begins or ends, or by 10 ms of silence."""

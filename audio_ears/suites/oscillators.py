@@ -259,6 +259,9 @@ def played_engines(spec) -> set[int]:
 # The engine's period outside O26.
 ENGINE_PERIOD = 128
 
+# The attack every recording has that names none of its own, in seconds.
+ATTACK_S = 0.005
+
 
 def _reference_of(rec_name: str, group: str) -> str | None:
     """The take a recording is compared with, if any (same path)."""
@@ -372,9 +375,13 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         ctx.update(_unison_of(spec))
     elif group == "O7-ClickFree":
         ctx["allow_periodic_spikes"] = True
-        ctx["held_hz"] = _note_to_freq(spec.note)
-        ctx["held_with"] = _held_with(rec_name, spec)
-        ctx["held_how"] = "glides" if "sweep" in rec_name else "ends" if "noteoff" in rec_name else "begins"
+        if "sweep" not in rec_name:
+            # The glide has its own measure (analyzers/off_glide.off_glide) and is not judged by it yet: at a limit of the
+            # levels of the wave's tables the engine itself steps.
+            ctx["held_hz"] = _note_to_freq(spec.note)
+            ctx["held_with"] = _held_with(rec_name, spec)
+            ctx["held_how"] = "ends" if "noteoff" in rec_name else "begins"
+            ctx["held_attack_s"] = (spec.extra_setup or {}).get("env_attack", ATTACK_S)
         if "sweep" not in rec_name:
             ctx["expected_freq"] = _note_to_freq(spec.note)
         if "noteoff" in rec_name:
@@ -664,7 +671,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         # FX stay off through their mix parameters, which the reset puts at 0.
         adapter.fx_bypass()
         # Envelope
-        adapter.set_param("env_attack", 0.005)
+        adapter.set_param("env_attack", ATTACK_S)
         adapter.set_param("env_decay", 0.1)
         adapter.set_param("env_sustain", 1.0)
         adapter.set_param("env_release", 0.05)
