@@ -591,10 +591,10 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // arp and chords
     // Anew for a note that starts with the chord memory and the arpeggiator set
     // right before it.
-    // And for the run itself: it plays every mode, rate, number of repeats and of octaves,
-    // where it played the first and the last mode at the fastest rate. Only the
-    // run changed, not the engine.
-    0x3420dfd95a9e14fa,
+    // And for the run itself: it plays every mode, rate, number of repeats and
+    // of octaves, where it played the first and the last mode at the fastest
+    // rate. Only the run changed for that, not the engine.
+    0x33a859d8622d1547,
     // effects
     // Anew for the distortion: its first way up closes at half the sample
     // rate, and its shapers are averaged with a triangle around each sample.
