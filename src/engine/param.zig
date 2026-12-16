@@ -1272,6 +1272,44 @@ pub const ParamState = struct {
         self.latest.store(dst, .seq_cst);
     }
 
+    /// `set_param_batch` for a writer that comes back to the same parameters
+    /// again and again and is not their only one (the morph). One that
+    /// no longer holds what this writer left there (`left`) was set by
+    /// somebody else: it is `theirs` from then on, whatever it holds later,
+    /// and stays as it is. `all`: the writer takes them all again. Looked at
+    /// and written under one lock, or a value set in between were lost.
+    /// Whether it wrote: where nothing changes there is no new version.
+    pub fn set_where_left(self: *ParamState, ids: []const ParamID, values: []const f64, left: []f64, theirs: []bool, all: bool) bool {
+        std.debug.assert(ids.len == values.len and ids.len == left.len and ids.len == theirs.len);
+        self.mutex.lock();
+        defer self.mutex.unlock();
+
+        const src = self.latest.load(.seq_cst);
+        const held = &self.snapshots[src].values;
+        var to: ?u8 = null;
+        for (ids, values, left, theirs) |id, value, *kept, *others| {
+            const k = @intFromEnum(id);
+            if (all) {
+                others.* = false;
+                kept.* = held[k];
+            } else if (held[k] != kept.*) others.* = true;
+            if (others.*) continue;
+            const next = within_range(k, value) orelse continue;
+            if (next == held[k]) continue;
+            const dst = to orelse free_slot(src, self.reading.load(.seq_cst));
+            if (to == null) self.catch_up(dst, src);
+            to = dst;
+            kept.* = next;
+            self.snapshots[dst].values[k] = next;
+            self.mark_written(dst, k);
+            self.wrote(k);
+        }
+        const dst = to orelse return false;
+        self.snapshots[dst].version = self.snapshots[src].version + 1;
+        self.latest.store(dst, .seq_cst);
+        return true;
+    }
+
     /// `set_param_batch` for the audio thread: it never waits. Returns the
     /// version it published, or null while a writer on another thread holds
     /// the lock; the caller keeps its changes and tries again with the next
