@@ -1,5 +1,7 @@
 """SCN2 checks the morph's parameters against the corners weighted bilinearly (#538, A12)."""
-from audio_ears.suites.scene_morph import bilinear_expected
+import numpy as np
+
+from audio_ears.suites.scene_morph import NOTE_HZ, SCN2_MIDDLE, bilinear_expected, scenes_heard
 
 
 def test_the_corners_weighted_as_the_engine_weights_them():
@@ -16,3 +18,61 @@ def test_a_morph_that_ignores_y_is_told_apart():
     detune = [-24.0, 24.0, -12.0, 12.0]
     x_only = (1 - 0.25) * detune[0] + 0.25 * detune[1]
     assert abs(x_only - bilinear_expected(detune, 0.25, 0.75)) > 1.0
+
+
+# ── What is heard of the scenes ──────────────────────────────────
+
+PATCHES = [{11: -24.0, 140: 0, 141: 0.0}, {11: 24.0, 140: 0, 141: 0.0}, {11: -12.0, 140: 1, 141: 0.85}, {11: 12.0, 140: 1, 141: 0.85}]
+
+
+def sound(cents: float, warp: float) -> np.ndarray:
+    """A sine folded back on itself the further the more warp there is."""
+    phase = 2 * np.pi * NOTE_HZ * 2.0 ** (cents / 1200.0) * np.arange(48000) / 48000
+    return 0.1 * np.sin((1.0 + 2.0 * warp) * np.pi / 2 * np.sin(phase)) if warp > 0.0 else 0.1 * np.sin(phase)
+
+
+def scenes(morph, kind: int = 1) -> dict:
+    """What is heard where the engine plays the detune and the warp `morph` gives at each place, the middle with a warp of `kind`."""
+    detune, warp = [p[11] for p in PATCHES], [p[141] for p in PATCHES]
+    played = [sound(*morph(detune, warp, x, y)) for x, y in ((0, 0), (1, 0), (0, 1), (1, 1))]
+    cents, amount = morph(detune, warp, *SCN2_MIDDLE)
+    middle = sound(cents, amount if kind else 0.0)
+    direct = sound(bilinear_expected(detune, *SCN2_MIDDLE), bilinear_expected(warp, *SCN2_MIDDLE) if kind else 0.0)
+    return scenes_heard(played, middle, direct, 48000, PATCHES, kind)
+
+
+def test_four_scenes_and_their_middle_are_heard():
+    found = scenes(lambda d, w, x, y: (bilinear_expected(d, x, y), bilinear_expected(w, x, y)))
+    assert found["corners_distinct"] and found["center_is_mix"], found
+
+
+def test_a_morph_that_leaves_something_out_is_heard():
+    no_detune = scenes(lambda d, w, x, y: (0.0, bilinear_expected(w, x, y)))
+    no_warp = scenes(lambda d, w, x, y: (bilinear_expected(d, x, y), 0.0))
+    no_y = scenes(lambda d, w, x, y: (bilinear_expected(d, x, 0), bilinear_expected(w, x, 0)))
+    for found in (no_detune, no_warp, no_y):
+        assert not found["corners_distinct"], found
+    # The corners right and the middle left on one of them.
+    for corner in range(4):
+        stuck = scenes(lambda d, w, x, y: (d[corner], w[corner]) if (x, y) == SCN2_MIDDLE else (bilinear_expected(d, x, y), bilinear_expected(w, x, y)))
+        assert stuck["corners_distinct"] and not stuck["center_is_mix"], stuck
+
+
+def test_a_middle_beside_the_right_one_is_heard():
+    # The warp a tenth too deep: other than every corner, and not the sound of the middle.
+    found = scenes(lambda d, w, x, y: (bilinear_expected(d, x, y), bilinear_expected(w, x, y) + (0.04 if (x, y) == SCN2_MIDDLE else 0.0)))
+    assert found["corners_distinct"] and not found["center_is_mix"] and found["center_off_db"] > 0.5, found
+
+
+def test_a_middle_that_fell_back_to_the_defaults_is_heard():
+    # The pitch reset to 0 cents, and the warp off: both are the sound the engine says it plays there.
+    reset = scenes(lambda d, w, x, y: (0.0 if (x, y) == SCN2_MIDDLE else bilinear_expected(d, x, y), bilinear_expected(w, x, y)))
+    assert reset["corners_distinct"] and not reset["center_is_mix"] and reset["center_off_db"] < 0.5, reset
+    off = scenes(lambda d, w, x, y: (bilinear_expected(d, x, y), bilinear_expected(w, x, y)), kind=0)
+    assert off["corners_distinct"] and not off["center_is_mix"] and off["center_off_db"] < 0.5, off
+
+
+def test_silence_is_no_scene():
+    silent = np.zeros(48000)
+    found = scenes_heard([silent] * 4, silent, silent, 48000, PATCHES, 1)
+    assert not found["corners_distinct"] and not found["center_is_mix"]

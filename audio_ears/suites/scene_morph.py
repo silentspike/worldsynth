@@ -2,7 +2,8 @@
 
 Tests the 4-corner bilinear morph system:
   SCN1-MorphClickFree      No steps during a 2s morph_x sweep (Engine + UR22)
-  SCN2-BilinearSpectrum    Center (0.5,0.5) centroid ≈ mean of 4 corner centroids
+  SCN2-BilinearSpectrum    Each corner sounds with the pitch and the warp of its scene, the
+                           middle (0.6,0.7) at their weighted mean
   SCN3-DiscreteHysteresis  Engine dominance switches at x≥0.55 after 50 ms dwell,
                            no chatter in the deadband x=0.50±0.02 for 500 ms.
 
@@ -24,9 +25,13 @@ from pathlib import Path
 
 import numpy as np
 
+from ..analyzers.objective.pitch import fundamental_hz
 from ..analyzers.objective.spectrum import (
-    compare_spectra,
+    PARTIALS_DIFFERENT_DB,
+    PARTIALS_FLOOR_DB,
+    compare_partials,
     measure_spectral_centroid,
+    partial_levels_db,
     rms_db,
 )
 from ..analyzers.objective.transient import level_swing_db, step_score, swept_without_step
@@ -304,26 +309,80 @@ def _record_static(
     return mono, sr, centroid
 
 
+# How far the pitch of a corner may be off the detune of its scene: the engine is within 0.03.
+SCN2_CENTS = 1.0
+# How far a partial of the center may be off the same sound set without a morph.
+SCN2_PARTIAL_DB = 0.5
+# Where the middle is heard. Not at (0.5, 0.5): the detunes cancel there to the 0 cents of a pitch that was reset, and
+# the kind of the warp is a draw of two corners each, decided by the corner played before.
+SCN2_MIDDLE = (0.6, 0.7)
+# The pitch, the kind of the warp and its amount: what the four scenes differ in.
+SCN2_PARAMS = [11, 140, 141]
+
+
+def partials_off_db(signal: np.ndarray, wanted: np.ndarray, sr: int) -> float:
+    """The partial that is furthest off the one of the sound it should be, of those less than 60 dB below the strongest."""
+    found = [fundamental_hz(s, sr, NOTE_HZ) for s in (signal, wanted)]
+    if not all(f["hz"] > 0 for f in found):
+        return float("inf")
+    a, b = (partial_levels_db(s, sr, f["hz"]) for s, f in zip((signal, wanted), found))
+    partials = min(len(a), len(b))
+    a, b = a[:partials], b[:partials]
+    floor = max(a.max(), b.max()) - PARTIALS_FLOOR_DB
+    return float(np.max(np.abs(np.maximum(a, floor) - np.maximum(b, floor))))
+
+
+def scenes_heard(
+    corners: list[np.ndarray], center: np.ndarray, direct: np.ndarray, sr: int, patches: list[dict], center_kind: int
+) -> dict:
+    """Whether four corners and the center sound as their scenes say: the pitch by the detune (11), the partials by the warp (141).
+
+    `direct` is the sound of the center set without a morph: the center has to be that sound, not only another one than the
+    corners. It is set with the kind of warp the engine holds there (`center_kind`), which has to be that of the corner
+    with the most weight: two sines without a warp are alike at every amount of it.
+
+    The correlation of the whole spectra stood here. Two corners without warp
+    are two sines, and what it compared was the noise of the arithmetic 190 dB
+    below them: 0.87 or 0.96 for the same two sounds, at a limit of 0.90.
+    """
+    detune, warp = [float(p[11]) for p in patches], [float(p[141]) for p in patches]
+    found = [fundamental_hz(signal, sr, NOTE_HZ) for signal in (*corners, center)]
+    wanted = [*detune, bilinear_expected(detune, *SCN2_MIDDLE)]
+    cents_off = [f["cents_off"] - cents if f["hz"] > 0 else float("inf") for f, cents in zip(found, wanted)]
+
+    def apart(a: int, b: int) -> float:
+        if not (found[a]["hz"] > 0 and found[b]["hz"] > 0):
+            return 0.0
+        return compare_partials(corners[a], corners[b], sr, found[a]["hz"], f0_b=found[b]["hz"])["difference_db"]
+
+    dry, warped = [i for i in range(4) if warp[i] == 0.0], [i for i in range(4) if warp[i] > 0.0]
+    corners_db = min(apart(i, j) for i in dry for j in warped)
+    center_off_db = partials_off_db(center, direct, sr)
+    nearest = max(range(4), key=lambda i: bilinear_expected([float(i == k) for k in range(4)], *SCN2_MIDDLE))
+    kind_ok = center_kind == patches[nearest][140]
+    return {
+        "cents_off": cents_off,
+        "corners_apart_db": corners_db,
+        "center_off_db": center_off_db,
+        "corners_distinct": all(abs(c) <= SCN2_CENTS for c in cents_off[:4]) and corners_db >= PARTIALS_DIFFERENT_DB,
+        "center_kind_ok": kind_ok,
+        "center_is_mix": kind_ok and abs(cents_off[4]) <= SCN2_CENTS and center_off_db <= SCN2_PARTIAL_DB,
+    }
+
+
 def _test_scn2_bilinear_spectrum(
     adapter: TransportAdapter, cal=None, ur22=None, name_prefix: str = "scn2"
 ) -> dict:
-    """4 distinct-timbre corners, record each pure corner + the center (0.5,0.5).
+    """4 distinct-timbre corners, record each pure corner + a middle beside the center.
 
-    Bilinear-Eigenschaft: der Center-Morph muss ein *distinktes* Signal ergeben,
-    das nicht identisch zu einem einzelnen Corner ist, aber spektralen Overlap
-    mit allen 4 Corners hat. Centroid-Mittelwert als Metric ist ungeeignet weil
-    spectral centroid nicht linear über Amplituden-Mischungen ist.
+    Each corner has to sound with the pitch of its detune, the corners with a
+    warp with other partials than those without, and the center as the same
+    sound does that is set without a morph, from the values the engine holds
+    there (scenes_heard). A centroid is no measure here: that of a mix is not
+    the mean of the centroids.
 
-    Metric: log-magnitude FFT-Korrelation (compare_spectra).
-      * Pair-wise Korrelation Corner_i↔Corner_j muss für alle sechs Paare klein sein (distinct).
-      * Korrelation Center↔Corner_i darf nicht zu nahe 1.0 sein (Center != Corner).
-      * Mindest-RMS > -60 dB pro Aufnahme.
-
-    Score:
-      + 4 base points wenn center RMS > -60 dB
-      + 3 points wenn max(corner-corner) corr < 0.90 (alle Corners distinct)
-      + 3 points wenn max(center-corner) corr < 0.98 (Center ist keine Kopie)
-    Max 10, PASS ab 8.
+    Score: 4 for a sound in every recording, 3 for the corners, 3 for the
+    center; at most 4 where a parameter is off the weighted corners.
     """
     _clean_setup(adapter)
 
@@ -352,13 +411,14 @@ def _test_scn2_bilinear_spectrum(
         corner_rms.append(rms_db(mono))
         time.sleep(0.1)
 
-    # Record at exact center (0.5, 0.5)
-    set_morph(adapter.ws_send, 0.5, 0.5)
+    set_morph(adapter.ws_send, *SCN2_MIDDLE)
     time.sleep(0.3)
     center_mono, sr, center_centroid = _record_static(
         adapter, f"{name_prefix}_center"
     )
     center_rms = rms_db(center_mono)
+    from ..core.ws import engine_param_values
+    center_values = engine_param_values(SCN2_PARAMS)
 
     # Bilinear where it is decided, on the parameters: at three points that
     # are no corner, each continuous parameter must be the corners' values
@@ -368,38 +428,21 @@ def _test_scn2_bilinear_spectrum(
 
     toggle_enable(adapter.ws_send, False)
 
+    # The center once more, as a sound of its own.
+    _apply_corner_patch(adapter, center_values)
+    time.sleep(0.3)
+    direct_mono, sr, _ = _record_static(adapter, f"{name_prefix}_direct")
+
     # Trim all signals to the same length for fair spectrum compare
     min_len = min(len(s) for s in corner_signals + [center_mono])
     corner_signals = [s[:min_len] for s in corner_signals]
     center_mono = center_mono[:min_len]
 
-    # Pair-wise corner correlations (must be distinct)
-    corner_corrs: list[float] = []
-    for i in range(4):
-        for j in range(i + 1, 4):
-            corner_corrs.append(
-                compare_spectra(corner_signals[i], corner_signals[j], sr)[
-                    "correlation"
-                ]
-            )
-    min_corner_corr = min(corner_corrs) if corner_corrs else 1.0
-    # Every pair: with min() one pair told apart passed four corners of
-    # which three sounded alike (#538, A12).
-    max_corner_corr = max(corner_corrs) if corner_corrs else 1.0
+    heard = scenes_heard(corner_signals, center_mono, direct_mono, sr, patches, round(center_values[140]))
 
-    # Center-vs-each-corner correlations
-    center_vs_corner_corrs: list[float] = []
-    for sig in corner_signals:
-        center_vs_corner_corrs.append(
-            compare_spectra(center_mono, sig, sr)["correlation"]
-        )
-    max_center_corr = max(center_vs_corner_corrs) if center_vs_corner_corrs else 1.0
-
-    # Scoring — direct bilinear property measurement
     score = 0.0
     rms_ok = center_rms > -60.0 and all(r > -60.0 for r in corner_rms)
-    corners_distinct = max_corner_corr < 0.90
-    center_is_mix = max_center_corr < 0.98
+    corners_distinct, center_is_mix = heard["corners_distinct"], heard["center_is_mix"]
 
     if rms_ok:
         score += 4.0
@@ -422,13 +465,10 @@ def _test_scn2_bilinear_spectrum(
             "center_centroid_hz": round(center_centroid, 1),
             "corner_rms_db": [round(r, 1) for r in corner_rms],
             "center_rms_db": round(center_rms, 1),
-            "pairwise_corner_correlations": [round(c, 3) for c in corner_corrs],
-            "min_corner_correlation": round(min_corner_corr, 3),
-            "max_corner_correlation": round(max_corner_corr, 3),
-            "center_vs_corner_correlations": [
-                round(c, 3) for c in center_vs_corner_corrs
-            ],
-            "max_center_correlation": round(max_center_corr, 3),
+            "cents_off": [round(c, 2) for c in heard["cents_off"]],
+            "corners_apart_db": round(heard["corners_apart_db"], 1),
+            "center_off_db": round(heard["center_off_db"], 3),
+            "center_values": center_values,
             "rms_ok": rms_ok,
             "corners_distinct": corners_distinct,
             "center_is_mix": center_is_mix,
@@ -689,6 +729,7 @@ def get_result_recording_map() -> dict[str, list[str]]:
             "scn2_corner_c",
             "scn2_corner_d",
             "scn2_center",
+            "scn2_direct",
         ],
         "SCN3-DiscreteHysteresis": ["scn3_sweep_ab", "scn3_chatter"],
     }

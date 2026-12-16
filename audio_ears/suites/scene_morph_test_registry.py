@@ -34,12 +34,14 @@ CAPTURE_REGISTRY: dict[str, SceneMorphTestSpec] = {
         name="SCN2-BilinearSpectrum",
         description=(
             "4 scenes with detune + warp differences. Record each corner at "
-            "pure (0/1, 0/1); record center at (0.5, 0.5). Compare center "
-            "centroid against mean of 4 corner centroids."
+            "pure (0/1, 0/1); record a middle at (0.6, 0.7). Compare pitch and "
+            "partials of each with what its scene says."
         ),
         scoring=(
-            "deviation_pct = |center-mean|/mean. Score = clip(10 - dev_pct/0.5). "
-            "Passed when dev ≤ 5 % (plan target). Graded."
+            "4 for a sound in every recording, 3 for four corners within 1 cent of "
+            "their detune and 2 dB between warp and no warp, 3 for a middle within "
+            "1 cent and 0.5 dB a partial of the same sound set without a morph. "
+            "All three to pass."
         ),
     ),
     "SCN3-DiscreteHysteresis": SceneMorphTestSpec(
