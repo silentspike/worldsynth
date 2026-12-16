@@ -1832,3 +1832,71 @@ test "filter level: a thrown resonance or cutoff moves the level without a step 
     }
     try std.testing.expect(held);
 }
+
+test "a voice that gets two sides while it sounds goes on as it was, through every filter and way" {
+    // A unison of oscillator 3 at no level: nothing of it is heard, and it
+    // takes every voice from the middle to two sides and back. The one beside
+    // it plays the same without.
+    const ID = param.ParamID;
+    const Case = struct { name: []const u8, set: []const struct { ID, f64 } };
+    const cases = [_]Case{
+        .{ .name = "svf", .set = &.{.{ .filter_type, 0 }} },
+        .{ .name = "ladder", .set = &.{.{ .filter_type, 1 }} },
+        .{ .name = "comb", .set = &.{.{ .filter_type, 2 }} },
+        .{ .name = "formant", .set = &.{.{ .filter_type, 3 }} },
+        .{ .name = "phaser", .set = &.{.{ .filter_type, 4 }} },
+        .{ .name = "diode", .set = &.{.{ .filter_type, 5 }} },
+        .{ .name = "k35", .set = &.{.{ .filter_type, 6 }} },
+        .{ .name = "sallen-key", .set = &.{.{ .filter_type, 7 }} },
+        .{ .name = "filter 2 behind it", .set = &.{ .{ .filter2_type, 1 }, .{ .filter2_cutoff, 900 }, .{ .filter2_resonance, 0.6 }, .{ .filter_routing, 0 } } },
+        .{ .name = "filter 2 beside it", .set = &.{ .{ .filter2_type, 1 }, .{ .filter2_cutoff, 900 }, .{ .filter2_resonance, 0.6 }, .{ .filter_routing, 1 } } },
+        .{ .name = "filter 2 on the right", .set = &.{ .{ .filter2_type, 1 }, .{ .filter2_cutoff, 900 }, .{ .filter2_resonance, 0.6 }, .{ .filter_routing, 2 } } },
+        .{ .name = "with a sub", .set = &.{.{ .sub_level, 0.5 }} },
+        .{ .name = "High", .set = &.{.{ .quality_tier, 1 }} },
+        .{ .name = "High, bent", .set = &.{ .{ .quality_tier, 1 }, .{ .osc1_warp1_mode, 1 }, .{ .osc1_warp1_amount, 0.4 } } },
+        .{ .name = "Ultra, bent", .set = &.{ .{ .quality_tier, 2 }, .{ .osc1_warp1_mode, 1 }, .{ .osc1_warp1_amount, 0.4 } } },
+        .{ .name = "from one filter to the next", .set = &.{.{ .filter_type, 0 }} },
+    };
+    const FIRST = 40;
+    const BLOCKS = 24;
+    var held = true;
+    for (cases, 0..) |case, nr| {
+        var engines: [2]*Engine = undefined;
+        var made: usize = 0;
+        defer for (engines[0..made]) |e| destroy_test_engine(e);
+        for (&engines) |*e| {
+            e.* = try create_test_engine();
+            made += 1;
+            const state = &e.*.param_state;
+            // Quiet: the curves of the filters are straight there, and a
+            // filter in the middle and two at the sides are the same.
+            for ([_]ID{ .osc1_level, .osc1_pan, .env_sustain, .drift_amount, .filter_cutoff, .filter_resonance }, [_]f64{ 0.01, -0.6, 1.0, 0.0, 700.0, 0.7 }) |id, value| state.set_param(id, value);
+            for (case.set) |pair| state.set_param(pair[0], pair[1]);
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            for (0..200) |_| e.*.process(&l, &r, BLOCK_SIZE);
+            e.*.handle_midi_event(&[_]u8{ 0x90, 45, 100 });
+            for (0..FIRST) |_| e.*.process(&l, &r, BLOCK_SIZE);
+        }
+        var out: [2][2][BLOCKS * BLOCK_SIZE]f32 = undefined;
+        for (0..BLOCKS) |b| {
+            // To the sides, back, and to the sides again.
+            engines[1].param_state.set_param(.osc3_uni_count, if (b < 8 or b >= 16) 2.0 else 1.0);
+            // Both change the filter just before: two run while the one fades.
+            if (nr == cases.len - 1 and b == 0) for (engines) |e| e.param_state.set_param(.filter_type, 1.0);
+            for (engines, &out) |e, *o| render_bus(e, o[0][b * BLOCK_SIZE ..][0..BLOCK_SIZE], o[1][b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+        }
+        var apart: [2]f64 = undefined;
+        for (&apart, out[0], out[1]) |*db, a, b| {
+            var most: f64 = 0.0;
+            for (a, b) |x, y| most = @max(most, @abs(@as(f64, x) - y));
+            db.* = 20.0 * @log10(@max(most, 1.0e-12) / rms_of(&a));
+        }
+        // The largest difference anywhere, under what the noise of a click
+        // is heard at beside a tone.
+        const fine = apart[0] < -60.0 and apart[1] < -60.0;
+        std.debug.print("\n  two sides under a held note, {s}: left {d:.1} dB, right {d:.1} dB{s}\n", .{ case.name, apart[0], apart[1], if (fine) "" else " <-- apart" });
+        held = held and fine;
+    }
+    try std.testing.expect(held);
+}

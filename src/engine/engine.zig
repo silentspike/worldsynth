@@ -667,6 +667,8 @@ inline fn apply_wave_warp_slots_v(slots: [voice.WARP_SLOT_COUNT]voice.WarpSlotSt
 
 /// What a voice at High or Ultra keeps between its blocks so that oscillator
 /// 1, warped at twice or four times the rate, is heard with the rest (#545).
+const VoiceWidth = enum(u8) { new, middle, sides };
+
 const OsAlign = struct {
     /// The last samples of the mix of the oscillators that went into the
     /// delay, left and right.
@@ -1770,6 +1772,9 @@ pub const Engine = struct {
     /// The age (VoiceCold.age) of the note each voice last started: another
     /// age in the pool is a new note.
     note_age: [voice.MAX_VOICES]u32 = [_]u32{vm.NO_NOTE_AGE} ** voice.MAX_VOICES,
+    /// Whether the note of a voice has sounded, and in the middle or with two
+    /// sides. Two sides stay until the note ends (see part_voice).
+    voice_width: [voice.MAX_VOICES]VoiceWidth = [_]VoiceWidth{.new} ** voice.MAX_VOICES,
     /// What is left (in samples) of the block's length that a note let go
     /// before it sounded gets; 0 for every other voice.
     sound_left: [voice.MAX_VOICES]u16 = [_]u16{0} ** voice.MAX_VOICES,
@@ -2454,6 +2459,44 @@ pub const Engine = struct {
             al.push_tail_slots(in.len, al.warp_now);
         }
         if (four) os.downsample_4x(up, out) else os.downsample_2x_only(up, out);
+    }
+
+    /// A voice that sounded in the middle has two sides from here on: a
+    /// second oscillator came in, or a unison. In the middle its place comes
+    /// behind the filters, at the sides before them. So what the filters hold
+    /// is taken to each side as the sound itself was. (The left went on with
+    /// what it held, 3 dB too much, and the right from nothing: a click.)
+    noinline fn part_voice(self: *Engine, voice_idx: usize, cold: *voice.VoiceCold, si: usize, to_left: f32, to_right: f32, split: bool, fading: bool) void {
+        const l: f64 = to_left;
+        const r: f64 = to_right;
+        // In split the right has been filter 2's all along.
+        if (!split) cold.flt2_state_r[si] = cold.flt2_state[si];
+        for (&cold.flt2_state[si]) |*x| x.* *= l;
+        for (&cold.flt2_state_r[si]) |*x| x.* *= r;
+        for (&cold.flt_state[si], &cold.flt_state_r[si]) |*a, *b| {
+            b.* = a.* * r;
+            a.* *= l;
+        }
+        if (fading) for (&self.flt_fade_state[voice_idx], &self.flt_fade_state_r[voice_idx]) |*a, *b| {
+            b.* = a.* * r;
+            a.* *= l;
+        };
+        cold.mix_dc_x_r[si] = cold.mix_dc_x_l[si] * to_right;
+        cold.mix_dc_y_r[si] = cold.mix_dc_y_l[si] * to_right;
+        cold.mix_dc_x_l[si] *= to_left;
+        cold.mix_dc_y_l[si] *= to_left;
+        if (self.os_latency[voice_idx] > 0) {
+            const al = &self.os_align[voice_idx];
+            for (&al.mix_l, &al.mix_r) |*a, *b| {
+                b.* = a.* * to_right;
+                a.* *= to_left;
+            }
+            al.gain_r = al.gain_l * to_right;
+            al.gain_l *= to_left;
+        }
+        const gear_used = self.gear_fresh[voice_idx];
+        if (gear_used & Gear.comb != 0) self.comb_pool[voice_idx].part(&self.comb_pool_r[voice_idx], to_left, to_right);
+        if (gear_used & Gear.formant_filter != 0) self.formant_pool[voice_idx].part(&self.formant_pool_r[voice_idx], to_left, to_right);
     }
 
     noinline fn build_gear(self: *Engine, voice_idx: usize, bit: u16) void {
@@ -4684,7 +4727,12 @@ pub const Engine = struct {
         const any_unison = uni1.voice_count() > 1 or uni2.voice_count() > 1 or uni3.voice_count() > 1;
         // The granular engine pans its grains, so a voice with it is stereo.
         const granular_stereo = osc1_is_granular or (osc2_is_granular and osc2_level > 0.001) or (osc3_is_granular and osc3_level > 0.001);
-        const use_per_osc_stereo = any_unison or has_multi_osc or granular_stereo;
+        // The sub stands in the middle. With oscillator 1 beside it the two
+        // have places of their own; the sub went along with the pan of
+        // oscillator 1 while no other oscillator played, and to the middle
+        // when one came in.
+        const sub_beside = osc1_pan_val != 0.0 and @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.sub_level)])) > 0.001;
+        const use_per_osc_stereo = any_unison or has_multi_osc or granular_stereo or sub_beside;
 
         // Wavetable params (WP-183)
         const any_wt = osc1_is_wt or osc2_is_wt or osc3_is_wt;
@@ -5166,7 +5214,6 @@ pub const Engine = struct {
         const uni2 = pb.uni2;
         const uni3 = pb.uni3;
         const any_unison = pb.any_unison;
-        const use_per_osc_stereo = pb.use_per_osc_stereo;
         const any_wt = pb.any_wt;
         const any_granular = pb.any_granular;
         const any_spectral = pb.any_spectral;
@@ -5267,6 +5314,7 @@ pub const Engine = struct {
 
                 if (note_started) {
                     self.note_age[voice_idx] = cold.age[si];
+                    self.voice_width[voice_idx] = .new;
                     // Reset per-voice state that lives outside VoiceCold/VoiceHot.
                     // Without this, reused voices can leak formant/comb history into
                     // the next note and create hard attack clicks.
@@ -5329,6 +5377,15 @@ pub const Engine = struct {
                 // phase is its note's: the last block of its own put it back).
                 // The analog drift moves its cutoff on either way.
                 const drift_cutoff = self.drift.cutoff_offset(@intCast(voice_idx), drift_intensity);
+                const stereo_noise = noise_stereo and wave == .noise;
+                const width = self.voice_width[voice_idx];
+                const use_per_osc_stereo = pb.use_per_osc_stereo or (width == .sides and !stereo_noise);
+                if (width != .sides and (use_per_osc_stereo or stereo_noise)) {
+                    @branchHint(.unlikely);
+                    if (width == .middle) self.part_voice(voice_idx, cold, si, osc1_pan_l, osc1_pan_r, f2_active and f2_routing == .split and filter_stage != .out, filt_fade_len > 0);
+                    self.voice_width[voice_idx] = .sides;
+                } else if (width == .new) self.voice_width[voice_idx] = .middle;
+
                 const own: voice_mod_mod.Out = if (vm_active or self.voice_mod.live[voice_idx]) blk: {
                     const out = self.voice_mod.block(voice_idx, part.index, &vm_ctx, drift_cutoff / 12.0);
                     hot.phase_inc[si] = out.inc;
@@ -6548,7 +6605,7 @@ pub const Engine = struct {
                 }
 
                 // WP-186/368: Stereo noise, unison, or multi-OSC → use separate L/R filter + output.
-                const use_stereo_buf = use_per_osc_stereo or (noise_stereo and wave == .noise);
+                const use_stereo_buf = use_per_osc_stereo or stereo_noise;
                 // Filter 2 in split: filter 1 on the left, filter 2 on the right (#529).
                 const split = f2_active and f2_routing == .split and filter_stage != .out;
                 const split_mono = split and !use_stereo_buf;
