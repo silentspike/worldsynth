@@ -88,6 +88,17 @@ pub inline fn in_cycle(phase: anytype) @TypeOf(phase) {
     return once;
 }
 
+/// `in_cycle` for the voices of a unison side by side.
+pub inline fn in_cycle_v(comptime N: comptime_int, phase: @Vector(N, f32)) @Vector(N, f32) {
+    const one: @Vector(N, f32) = @splat(1.0);
+    const once = @select(f32, phase >= one, phase - one, phase);
+    if (@reduce(.Or, once >= one)) {
+        @branchHint(.unlikely);
+        return once - @floor(once);
+    }
+    return once;
+}
+
 // ── Sine (#538, B14) ─────────────────────────────────────────────────
 // sin(2*pi*phase) as an odd polynomial in f64, the phase folded onto a
 // quarter period: the Taylor series to the 13th power leaves 6.6e-10 at
@@ -436,7 +447,7 @@ pub fn naive_sync_advance(w: SyncWave, p: f32, inc: f32, reset_since: ?f32, b: *
         naive_sync_edges(w, p, next, inc, 0.0, b);
         b.since_reset = @min(b.since_reset + 1.0, 1.0e9);
     }
-    next -= @floor(next);
+    next = in_cycle(next);
     return if (next >= 1.0 or !(next >= 0.0)) 0.0 else next;
 }
 
@@ -465,6 +476,13 @@ test "a phase comes back into its cycle by whole turns, to the bit" {
                 try std.testing.expectEqual(at - @floor(at), in_cycle(at));
             }
         }
+    }
+    // Side by side: none over a turn, some, and some by more than one.
+    for (0..4000) |n| {
+        var phases: [8]f32 = undefined;
+        for (&phases, 0..) |*p, k| p.* = @as(f32, @floatFromInt(n)) * 0.000_83 * @as(f32, @floatFromInt(k + 1));
+        const got: [8]f32 = in_cycle_v(8, phases);
+        for (phases, got) |p, g| try std.testing.expectEqual(p - @floor(p), g);
     }
 }
 
