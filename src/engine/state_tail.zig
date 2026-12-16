@@ -19,6 +19,21 @@ pub fn write(eng: *Engine, out: []u8) usize {
     return shapes + patterns + paths + eng.tuning.store.write_section(out[shapes + patterns + paths ..]);
 }
 
+/// Whether an oscillator that the tail in `bytes`, read into `eng`, names a
+/// sample file for plays none: the file could not be read. The sections
+/// begin alike: a name, a version (u16), the length of what follows (u32).
+pub fn lacksFile(eng: *Engine, bytes: []const u8) bool {
+    var at: usize = 0;
+    while (at + 10 <= bytes.len and !std.mem.eql(u8, bytes[at..][0..4], &sample_paths.MAGIC))
+        at +|= 10 + @as(usize, std.mem.readInt(u32, bytes[at + 6 ..][0..4], .little));
+    var paths: sample_paths.Paths = undefined;
+    _ = sample_paths.read_paths(bytes[@min(at, bytes.len)..], &paths);
+    for (paths, 0..) |row, layer| for (row, 0..) |p, osc| {
+        if (p.len > 0 and eng.part_at(layer).samples[osc].current.load(.seq_cst) == null) return true;
+    };
+    return false;
+}
+
 /// The tail in `bytes` into `eng`. A section missing (an older state) gives
 /// its defaults: the default shapes, empty patterns, no sample files,
 /// standard tuning. The
