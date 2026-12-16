@@ -189,7 +189,8 @@ def test_ur22_the_loops_take_corrected_by_its_response_is_the_engines_take():
     assert m["score"] <= 5, m["detail"]
 
 
-def test_ur22_a_synth_that_changes_with_the_rate_is_still_found_through_the_loop():
+def test_ur22_a_take_that_is_not_what_the_engine_sent_is_found_through_the_loop():
+    # The loop's take alone is louder here. A synth louder at this rate is so in both takes: the internal path finds it.
     rate, tilt = 96000, 0.03
     engine = _saw(rate)
     noise = _noise(rate)

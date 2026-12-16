@@ -1299,8 +1299,8 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
     calibration["ur22_response"] = {str(k): v for k, v in responses.items() if v}
 
 
-# Seconds of white noise for the loop's response at a rate: 3 s give some
-# 70 Welch segments at 96 kHz.
+# Seconds of white noise for the loop's response at a rate: 3 s give 34
+# Welch segments (0.17 s, half over each other) at every rate.
 RESPONSE_TAKE_S = 3.0
 
 
