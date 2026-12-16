@@ -168,6 +168,30 @@ def test_a_wave_that_is_no_recording_of_the_window_is_not_scored_by_its_distance
     assert pd["ui_score"] == 0 and pd["ui_passed"] is False and "silent on the right" in pd["ui_detail"], pd
 
 
+def spread(cents, seed=1):
+    """Saws a few cents apart, the lower ones to the left: two sides as the unison voices make them."""
+    phases = np.random.default_rng(seed).random(len(cents))
+    voices = [0.1 * (2 * ((261.63 * 2 ** (c / 1200) * np.arange(2 * SR) / SR + p) % 1.0) - 1) for c, p in zip(cents, phases)]
+    half = len(voices) // 2
+    return sum(voices[:half]) + 0.3 * sum(voices[half:]), 0.3 * sum(voices[:half]) + sum(voices[half:])
+
+
+STEREO_TAKES = ["osc_supersaw_C4_wide", "osc_uni_8_default", "osc_stereo_wide", "osc_noise_stereo"]
+
+
+@pytest.mark.parametrize("side", [0, 1])
+@pytest.mark.parametrize("name", STEREO_TAKES)
+def test_a_stereo_take_with_one_side_only_is_red_through_the_window(takes, name, side):
+    both = list(spread([-15, -8, -3, 3, 8, 15]))
+    write(takes, name, *both)
+    both[side] = np.zeros_like(both[side])
+    write(takes, f"ui_{name}", *both)
+    results = oscillators._analyze_all([], {}, test_filter={name})
+    oscillators._add_ui_scores(results, {}, {name})
+    assert results[0]["ui_score"] == 0 and results[0]["ui_passed"] is False, results[0]
+    assert f"silent on the {('left', 'right')[side]}" in results[0]["ui_detail"]
+
+
 def test_the_width_of_two_sides_is_judged_on_both_through_the_window(takes):
     # The window's recordings were mixed to one side first: a wide sound read "width 0" there.
     noise = np.random.default_rng(3).standard_normal((2, 2 * SR)) * 0.1
