@@ -341,12 +341,12 @@ _mix_configs = [
 for suffix, setup, extra, desc in _mix_configs:
     _reg(f"osc_mix_{suffix}", "O12-MultiOsc",
          setup, note=NOTE_C4, dur=1.5, extra=extra,
-         desc=desc, scoring="Band-Balance, Mix-Klarheit, kein Matsch")
+         desc=desc, scoring="Jeder Oszillator einzeln gegen Reihe und Mischgesetz: höchstens 1 dB daneben (10 Punkte: 0,5 dB)")
 
 _agg("O12-MultiOsc", "quality",
      [f"osc_mix_{s}" for s, _, _, _ in _mix_configs],
-     desc="Multi-OSC Mischqualität: Klarheit, Band-Balance, Sub-Integration",
-     method="measure_band_rms() Bass/Mid/Treble + Spectral Flatness")
+     desc="Multi-OSC Mischung: jeder Oszillator und der Sub mit dem Pegel des Mischgesetzes",
+     method="mix_parts: Teiltöne nach Betrag und Phase, jeder Teil und drei Bänder gegen den gerechneten Mix")
 
 # ── O13-Warp (12) ───────────────────────────────────────────
 _warp_modes = [
@@ -425,7 +425,7 @@ _agg("O13-Warp", "quality",
 _reg("osc_chord_4note", "O22-ChordPoly",
      dict(osc=WAVE_SAW), note=[60, 64, 67, 72], dur=2.0, est=5.0,
      desc="4-stimmiger Akkord (C-E-G-C) — Polyphonie-Health-Check",
-     scoring="Band-Balance, keine Dropouts, kein Matsch")
+     scoring="jede Note einzeln gelesen: höchstens 1 dB neben den anderen (10 Punkte: 0,5 dB), keine fremde Note; Band-Balance")
 
 _reg("osc_voicesteal", "O22-ChordPoly",
      dict(osc=WAVE_SAW), note=[60, 64, 67, 72, 76, 79], dur=2.0, est=5.0,
@@ -438,30 +438,33 @@ _reg("osc_voicesteal", "O22-ChordPoly",
 # ══════════════════════════════════════════════════════════════
 
 # ── O11-CrossMod (6) ────────────────────────────────────────
+# Two sines. Oscillator 1 modulates and is not heard itself (level 0: the
+# modulation takes it before its level); oscillator 2 or 3 is heard, an octave
+# and a semitone up (2.119 to 1), so that every line stands alone. At C6 the
+# lowest of them is at 124 Hz: at C4 one only 7 dB under the strongest was at
+# 31 Hz, where the coupling of an audio interface already takes from it.
+# (name, oscillator heard, osc*_xmod_mode, amount, what it is)
 _xmod_configs = [
-    ("pm_off", "none", 0, "PM aus — Baseline"),
-    ("pm_5th", "pm", 0.3, "PM Quinte — OSC2 moduliert OSC1 Phase"),
-    ("pm_oct", "pm", 0.5, "PM Oktave — stärkere Phase Modulation"),
-    ("rm_off", "none", 0, "RM aus — Baseline"),
-    ("rm_5th", "rm", 0.5, "RM Quinte — Ring Modulation"),
-    ("am", "am", 0.5, "AM — Amplitude Modulation, subtiler als RM"),
+    ("off", 2, 0, 0.0, "aus: nur der Ton von OSC2, nichts von OSC1"),
+    ("pm", 2, 1, 0.3, "Phase, mittel (Hub 0,94 rad)"),
+    ("pm_deep", 3, 1, 0.8, "Phase an OSC3, tief (Hub 2,5 rad)"),
+    ("rm", 2, 2, 0.5, "Ring, halb"),
+    ("rm_full", 3, 2, 1.0, "Ring an OSC3, ganz: der Träger verschwindet"),
+    ("am", 2, 3, 0.5, "Amplitude, halb"),
 ]
-for suffix, mod_type, amount, desc in _xmod_configs:
-    xmod_mode = {"none": 0, "pm": 1, "rm": 2, "am": 3}.get(mod_type, 0)
-    extra = {"osc2_waveform": WAVE_SAW, "osc2_level": 1.0,
-             "osc2_xmod_mode": xmod_mode, "osc2_xmod_amount": amount}
-    if suffix in ("pm_5th", "rm_5th"):
-        extra["osc2_detune"] = 700  # ~5th
-    elif suffix == "pm_oct":
-        extra["osc2_detune"] = 1200  # octave
+for suffix, heard, xmod_mode, amount, desc in _xmod_configs:
     _reg(f"osc_xmod_{suffix}", "O11-CrossMod",
-         dict(osc=WAVE_SAW), note=NOTE_C4, dur=2.0, extra=extra,
-         desc=desc, scoring="Sideband-Accuracy, Pitch-Stabilität")
+         dict(osc=WAVE_SINE), note=NOTE_C6, dur=2.0,
+         extra={"osc_level": 0.0, f"osc{heard}_waveform": WAVE_SINE, f"osc{heard}_level": 1.0,
+                f"osc{heard}_octave": 1, f"osc{heard}_detune": 100.0,
+                f"osc{heard}_xmod_mode": xmod_mode, f"osc{heard}_xmod_amount": amount},
+         desc=desc, scoring="Jede Linie höchstens 0,5 dB neben ihrem gerechneten Pegel (10 Punkte: 0,1 dB), "
+                            "jede fremde 90 dB unter der stärksten (10 Punkte: 100 dB)")
 
 _agg("O11-CrossMod", "quality",
      [f"osc_xmod_{s}" for s, *_ in _xmod_configs],
-     desc="Cross-Modulation (PM/RM/AM) Qualität und Sideband-Accuracy",
-     method="find_spectral_peaks() für Sideband-Verifikation, PM pitch-stabil")
+     desc="Cross-Modulation (PM/RM/AM): jede Seitenlinie mit ihrem gerechneten Pegel",
+     method="cross_mod_lines: Besselreihe und Ringgesetz gegen das Spektrum zweier Sinustöne")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -727,7 +730,7 @@ _reg("osc_chord_8note", "O22-ChordPoly",
      dict(osc=WAVE_SAW), note=[48, 52, 55, 60, 64, 67, 72, 76], dur=2.0, est=5.0,
      extra={"master_volume": _volume_for(8)},
      desc="8-stimmiger Akkord — Polyphonie-Stress",
-     scoring="Band-Balance, keine Dropouts")
+     scoring="jede Note einzeln gelesen: höchstens 1 dB neben den anderen (10 Punkte: 0,5 dB), keine fremde Note; Band-Balance")
 
 _reg("osc_chord_uni_chord", "O22-ChordPoly",
      dict(osc=WAVE_SAW), note=[60, 64, 67, 72], dur=2.0, est=5.0,
@@ -753,7 +756,7 @@ _agg("O22-ChordPoly", "quality",
      ["osc_chord_4note", "osc_voicesteal", "osc_chord_8note",
       "osc_chord_uni_chord", "osc_chord_steal_fast", "osc_chord_legato"],
      desc="Polyphonie und Akkord-Qualität: 4/8-stimmig, Unison, Voice-Steal, Legato",
-     method="Band-Balance + Click-Detection + Health-Check")
+     method="Jede Note einzeln (chord_notes) + Band-Balance + Click-Detection + Health-Check")
 
 # ── O23-EngineSwitch (3) ────────────────────────────────────
 # Use a stable carrier patch so the metric measures the runtime engine switch

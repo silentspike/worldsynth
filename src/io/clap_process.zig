@@ -1515,6 +1515,47 @@ test "a held key that a mono layer comes back to is not over for the host while 
     try std.testing.expectEqual(@as(i32, 1), ends.notes[1].note_id);
 }
 
+test "a note the pedal holds is over for the host when the pedal is up and it has rung out, a choked one at once, with a name or none" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    const engine = synth.engine.?;
+    engine.param_state.set_param(.env_release, 0.05);
+    var ends: Ends = .{};
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    ctx.output_events = .{ .ctx = @ptrCast(&ends), .try_push = Ends.push };
+    const a = Address{ .key = 60, .channel = 3, .note_id = 21 };
+    engine.handle_midi_event(&[_]u8{ 0xB0, 64, 127 });
+    run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_ON, a)});
+    run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, a)});
+    for (0..100) |_| run_notes(synth, &ctx, &.{});
+    try std.testing.expectEqual(@as(usize, 0), ends.len);
+    engine.handle_midi_event(&[_]u8{ 0xB0, 64, 0 });
+    for (0..400) |_| {
+        run_notes(synth, &ctx, &.{});
+        if ((try state_of(engine, 60)).voices == 0) break;
+        try std.testing.expectEqual(@as(usize, 0), ends.len);
+    }
+    try std.testing.expectEqual(@as(usize, 1), ends.len);
+    try std.testing.expectEqual(@as(i32, 21), ends.notes[0].note_id);
+    try std.testing.expectEqual(@as(i16, 3), ends.notes[0].channel);
+    // Choked, the pedal up and down: no note-off follows. One the host gave
+    // neither an id nor a channel held its key for good.
+    var told: usize = 1;
+    for ([_]u8{ 0, 127 }) |pedal| for ([_]Address{ a, .{ .key = 62, .channel = -1, .note_id = -1 } }) |to| {
+        engine.handle_midi_event(&[_]u8{ 0xB0, 64, pedal });
+        run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_ON, to)});
+        for (0..20) |_| run_notes(synth, &ctx, &.{});
+        try std.testing.expectEqual(told, ends.len);
+        run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_CHOKE, to)});
+        for (0..20) |_| run_notes(synth, &ctx, &.{});
+        told += 1;
+        try std.testing.expectEqual(told, ends.len);
+        try std.testing.expectEqual(to.note_id, ends.notes[told - 1].note_id);
+        try std.testing.expectEqual(@as(u32, 0), (try state_of(engine, @intCast(to.key))).held);
+    };
+}
+
 test "a note struck again on its key, and one that plays nothing, are over for the host as well" {
     const synth = try create_test_synth();
     defer destroy_test_synth(synth);

@@ -166,12 +166,13 @@ pub fn choke_from_host(eng: *Engine, key: ?u7, note_id: i32, channel: i16) void 
         eng.voice_manager.choke(null, -1, -1);
         return;
     }
-    // By its id or its channel: the voices that carry them, and the keys
-    // that were pressed with them, for what they started in the chord
-    // memory (a note of two chords goes on for the other one) or in the
-    // arpeggiator (its voices have no name).
-    choke_named(eng, name);
+    // By its id or its channel: the keys that were pressed with them, for
+    // what they started in the chord memory (a note of two chords goes on
+    // for the other one) or in the arpeggiator (its voices have no name),
+    // and then the voices that carry them. (A mono voice that went back to
+    // the key under it carries the name of that one by then.)
     for (0..128) |k| choke_key(eng, @intCast(k), name, false);
+    choke_named(eng, name);
 }
 
 /// The voices of that name end now, but those a held chord asks for.
@@ -185,6 +186,19 @@ fn choke_named(eng: *Engine, name: Name) void {
     }
 }
 
+/// The notes of a key let go that are to end now. No note-off follows a
+/// choke, and the pedal holds none of them; in a mono layer the key under it
+/// takes the voice back.
+fn let_go_now(eng: *Engine, key: u7, channels: u16, plain: bool) void {
+    const pedal = eng.sustain_down;
+    eng.sustain_down = false;
+    defer eng.sustain_down = pedal;
+    eng.mpe_sustained[key] &= ~channels;
+    if (plain) eng.sustained[key] = false;
+    let_go_of(eng, key, channels);
+    if (plain) plain_key(eng, false, key, 0, .{});
+}
+
 fn choke_key(eng: *Engine, key: u7, name: Name, by_key: bool) void {
     // The layers the key went through a chord memory or an arpeggiator in.
     var through: u8 = 0;
@@ -196,9 +210,8 @@ fn choke_key(eng: *Engine, key: u7, name: Name, by_key: bool) void {
     // The voices of the key that carry the name (a voice of another note of
     // the key is not let go either).
     if (through == 0) {
+        let_go_now(eng, key, channels, plain);
         if (by_key) eng.voice_manager.choke(key, name.id, name.channel);
-        let_go_of(eng, key, channels);
-        if (plain) plain_key(eng, false, key, 0, .{});
         return;
     }
     // A name the key is not held by is that of another note (or of none: a
@@ -213,16 +226,7 @@ fn choke_key(eng: *Engine, key: u7, name: Name, by_key: bool) void {
         chord_notes[p] = part.chord_started[key];
         chord_counts[p] = part.chord_started_count[key];
     }
-    // The pedal holds nothing that is to end now.
-    {
-        const pedal = eng.sustain_down;
-        eng.sustain_down = false;
-        defer eng.sustain_down = pedal;
-        eng.mpe_sustained[key] &= ~channels;
-        if (plain) eng.sustained[key] = false;
-        let_go_of(eng, key, channels);
-        if (plain) plain_key(eng, false, key, 0, .{});
-    }
+    let_go_now(eng, key, channels, plain);
     for (&eng.parts, 0..) |*part, p| {
         const layer: u2 = @intCast(part.index);
         // A key that went straight to the voices in this layer: they end.
