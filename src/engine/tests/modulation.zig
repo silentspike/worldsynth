@@ -998,3 +998,42 @@ test "LFO random: a rate beyond its range plays as the end of the range, soundin
         eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
     }
 }
+
+test "matrix: the amount of the one route goes through zero and nothing else begins to move" {
+    // With no slot above 0.001 the engine took the first LFO to the cutoff
+    // by itself, 0.65 octaves either way. A route from that LFO to the pitch
+    // whose amount was turned through zero moved the cutoff just there. The
+    // sound with the amount at zero is the sound without the LFO.
+    const blocks = 64;
+    var still: [blocks * BLOCK_SIZE]f32 = undefined;
+    var at_zero: [blocks * BLOCK_SIZE]f32 = undefined;
+    var as_begun: [blocks * BLOCK_SIZE]f32 = undefined;
+    for ([_]*[blocks * BLOCK_SIZE]f32{ &still, &at_zero, &as_begun }, [_]f64{ 0.0, 1.0, 1.0 }, [_]bool{ true, true, false }) |out, depth, routed| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const ps = &eng.param_state;
+        ps.set_param(.osc1_engine, 1.0); // saw
+        ps.set_param(.filter_cutoff, 1000.0);
+        ps.set_param(.lfo_rate, 8.0);
+        ps.set_param(.lfo_depth, depth);
+        if (routed) {
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE), 0.0);
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 1), 2.0); // the pitch
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), 0.0);
+        }
+        eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+        var right: [BLOCK_SIZE]f32 = undefined;
+        for (0..blocks) |b| eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &right, BLOCK_SIZE);
+    }
+    var peak: f32 = 0.0;
+    var moved: [2]f32 = .{ 0.0, 0.0 };
+    for (still, at_zero, as_begun) |x, y, z| {
+        peak = @max(peak, @abs(x));
+        moved = .{ @max(moved[0], @abs(y - x)), @max(moved[1], @abs(z - x)) };
+    }
+    std.debug.print("\nroute at zero: the sound moves by {d:.6} of a peak of {d:.3}; as the sound begins, with its route, by {d:.6}\n", .{ moved[0], peak, moved[1] });
+    try std.testing.expect(peak > 0.01);
+    try std.testing.expectEqual(@as(f32, 0.0), moved[0]);
+    // The depth of the LFO moves the cutoff of a sound that has not been touched.
+    try std.testing.expect(moved[1] > 0.01 * peak);
+}
