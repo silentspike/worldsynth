@@ -1303,6 +1303,67 @@ test "reset all controllers: the wheels rest, the pressure is gone, the pedal le
     try std.testing.expectEqual(voice.EnvStage.release, stage_of(eng, 60).?);
 }
 
+/// Two keys of the host through the chord memory, root, third and fifth: 48 on
+/// channel 0 (48, 52, 55) and 55 on channel 5 (55, 59, 62), five notes.
+fn two_chords() !*Engine {
+    const eng = try create_test_engine();
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    eng.param_state.set_param(.env_sustain, 1.0);
+    eng.param_state.set_param(.chord_on, 1.0);
+    eng.param_state.set_param(.chord_interval_1, 4.0);
+    eng.param_state.set_param(.chord_interval_2, 7.0);
+    eng.process(&l, &r, BLOCK_SIZE);
+    eng.key_from_host(true, 48, 100, 11, 0);
+    eng.key_from_host(true, 55, 100, 12, 5);
+    for (0..10) |_| eng.process(&l, &r, BLOCK_SIZE);
+    return eng;
+}
+
+test "voices: a choke by channel leaves a note the chord of another channel still holds" {
+    // The note both chords have is one voice and carries the channel of the
+    // first: a choke of that channel ended it for both.
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    for ([_][2]i32{ .{ -1, 0 }, .{ 11, -1 }, .{ 11, 0 } }) |name| {
+        const eng = try two_chords();
+        defer destroy_test_engine(eng);
+        try std.testing.expectEqual(@as(u32, 5), eng.voice_manager.active_count());
+        eng.choke_from_host(null, name[0], @intCast(name[1]));
+        for (0..4) |_| eng.process(&l, &r, BLOCK_SIZE);
+        for ([_]u8{ 48, 52 }) |note| try std.testing.expect(voice_of(eng, note, 0) == null);
+        for ([_]u8{ 55, 59, 62 }) |note| try std.testing.expect(voice_of(eng, note, 0) != null);
+        // And the other channel's ends with its own choke.
+        eng.choke_from_host(null, -1, 5);
+        for (0..4) |_| eng.process(&l, &r, BLOCK_SIZE);
+        try std.testing.expectEqual(@as(u32, 0), eng.voice_manager.active_count());
+    }
+}
+
+test "voices: a choke ends a chord the pedal holds" {
+    // It was only noted for the pedal's way up, and sounded on.
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    for ([_]bool{ false, true }) |let_go| {
+        const eng = try two_chords();
+        defer destroy_test_engine(eng);
+        eng.handle_midi_event(&[_]u8{ 0xB0, 64, 127 });
+        if (let_go) eng.key_from_host(false, 48, 0, 11, 0);
+        for (0..4) |_| eng.process(&l, &r, BLOCK_SIZE);
+        try std.testing.expectEqual(@as(u32, 5), eng.voice_manager.active_count());
+        eng.choke_from_host(48, 11, 0);
+        for (0..4) |_| eng.process(&l, &r, BLOCK_SIZE);
+        for ([_]u8{ 48, 52 }) |note| try std.testing.expect(voice_of(eng, note, 0) == null);
+        for ([_]u8{ 55, 59, 62 }) |note| try std.testing.expect(voice_of(eng, note, 0) != null);
+        // The pedal still holds what is let go after it.
+        eng.key_from_host(false, 55, 0, 12, 5);
+        for (0..4) |_| eng.process(&l, &r, BLOCK_SIZE);
+        try std.testing.expectEqual(@as(u32, 3), eng.voice_manager.active_count());
+        eng.handle_midi_event(&[_]u8{ 0xB0, 64, 0 });
+        for (eng.part_at(0).chord_asked) |asked| try std.testing.expectEqual(@as(u8, 0), asked);
+    }
+}
+
 test "voices: a voice taken while its envelope is still in its attack starts the new note" {
     // A new note was known by its stage: `attack` on a voice whose envelope
     // was not in its attack. Taken while it still was, the voice went on

@@ -2933,8 +2933,11 @@ pub const Engine = struct {
         } else {
             if (note_id >= 0 and self.key_note_id[key] >= 0 and self.key_note_id[key] != note_id) return;
             if (!self.key_on_channel(key, channel)) return;
-            self.key_note_id[key] = -1;
-            self.key_channel[key] = -1;
+            // What the pedal holds keeps its name: a choke may still end it.
+            if (!self.sustain_down) {
+                self.key_note_id[key] = -1;
+                self.key_channel[key] = -1;
+            }
         }
         self.pending_host_channel = if (on) channel else -1;
         defer self.pending_host_channel = -1;
@@ -2990,6 +2993,8 @@ pub const Engine = struct {
         for (&self.sustained, 0..) |*held, k| {
             if (!held.*) continue;
             held.* = false;
+            self.key_note_id[k] = -1;
+            self.key_channel[k] = -1;
             self.key_event(false, @intCast(k), 0, -1);
         }
     }
@@ -3042,14 +3047,21 @@ pub const Engine = struct {
             self.let_go_of_every_key();
             self.voice_manager.choke(null, -1, -1);
         } else {
-            // By its id or its channel: the voices that carry them, and the
-            // keys that were pressed with them, for what they started in the
-            // chord memory or the arpeggiator (their voices carry no id).
-            self.voice_manager.choke(null, note_id, channel);
+            // By its id or its channel: the keys that were pressed with them,
+            // for what they started in the chord memory or the arpeggiator
+            // (their voices carry no id), and then the voices that carry
+            // them. A note that the chord of another key still asks for was
+            // struck by this one and carries its channel: it sounds on.
             for (0..128) |k| {
                 if (note_id >= 0 and self.key_note_id[k] != note_id) continue;
                 if (channel >= 0 and self.key_channel[k] != channel) continue;
                 self.choke_key(@intCast(k), note_id, channel);
+            }
+            for (&self.voice_pool.hot, &self.voice_pool.cold) |*hot, *cold| {
+                for (0..voice.CHUNK_SIZE) |si| {
+                    if (!hot.active[si] or !cold.is_named(si, null, note_id, channel)) continue;
+                    if (self.part_at(cold.layer[si]).chord_asked[cold.note[si] & 0x7F] == 0) hot.env_stage[si] = .choke;
+                }
             }
         }
     }
@@ -3083,7 +3095,14 @@ pub const Engine = struct {
             chord_notes[p] = part.chord_started[key];
             chord_counts[p] = part.chord_started_count[key];
         }
-        self.key_from_host(false, key, 0, note_id, channel);
+        // The pedal holds nothing that is to end now.
+        {
+            const pedal = self.sustain_down;
+            self.sustain_down = false;
+            defer self.sustain_down = pedal;
+            self.sustained[key] = false;
+            self.key_from_host(false, key, 0, note_id, channel);
+        }
         for (&self.parts, 0..) |*part, p| {
             const layer: u2 = @intCast(part.index);
             // A key that went straight to the voices in this layer: they end.
