@@ -268,7 +268,9 @@ def test_the_rerun_through_the_window_records_the_window_only(monkeypatch, suite
     import socket
     import subprocess
     import types
+    from audio_ears.core import ur22
     made = []
+    monkeypatch.setattr(ur22, "_ur22_start_time", None)  # no session: with one a suite looks for the device first
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr=""))
     monkeypatch.setattr(socket, "socket", lambda *a, **k: types.SimpleNamespace(settimeout=lambda t: None, connect=lambda a: None, close=lambda: None))
     monkeypatch.setattr(suite, "time", types.SimpleNamespace(sleep=lambda s: None))
