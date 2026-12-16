@@ -27,11 +27,11 @@ const V = @Vector(LANES, f32);
 pub const Along = struct {
     /// The sum of the pitch before each sample.
     at: [BLOCK]f32 align(32),
-    end: f32,
+    end: f64,
     /// The same with each step weighted by how much of the block is over: what
     /// a detune adds that goes in a straight line from one value to another.
     bent: [BLOCK]f32 align(32),
-    bent_end: f32,
+    bent_end: f64,
     /// The highest pitch in the block, at least 1.
     top: f32,
 
@@ -52,9 +52,9 @@ pub const Along = struct {
                 sum += p;
                 self.top = @max(self.top, p);
             }
-            self.end = @floatCast(sum);
+            self.end = sum;
             // The lanes beyond the last sample are read and thrown away.
-            @memset(self.at[frames..], self.end);
+            @memset(self.at[frames..], @floatCast(sum));
         } else {
             self.at = REST;
             self.end = @floatFromInt(frames);
@@ -66,8 +66,8 @@ pub const Along = struct {
             x.* = @floatCast(sum);
             sum += @as(f64, if (pitch) |ramp| ramp[i] else 1.0) * step * @as(f64, @floatFromInt(i + 1));
         }
-        self.bent_end = @floatCast(sum);
-        @memset(self.bent[frames..], self.bent_end);
+        self.bent_end = sum;
+        @memset(self.bent[frames..], @floatCast(sum));
     }
 };
 
@@ -247,9 +247,11 @@ noinline fn voice(
             mono[k..][0..LANES].* = @mulAdd(V, wave, to_g, mono[k..][0..LANES].*);
         }
     }
-    var end = @mulAdd(f32, inc * from.ratio, along.end, phase);
-    if (moves) end = @mulAdd(f32, inc * (now.ratio - from.ratio), along.bent_end, end);
-    return end - @floor(end);
+    // The phase the next block goes on from is rounded once, not at every
+    // sample: a held note stays where its pitch puts it.
+    var end = phase + @as(f64, inc * from.ratio) * along.end;
+    if (moves) end += @as(f64, inc * (now.ratio - from.ratio)) * along.bent_end;
+    return oscillator.sanitize_phase(@floatCast(end - @floor(end)));
 }
 
 const testing = std.testing;
@@ -294,8 +296,42 @@ test "unison run: a voice is what it is sample by sample, at rest, bent, detuned
         worst_phase = @max(worst_phase, @min(apart, 1.0 - apart));
     };
     std.debug.print("\n  a voice run against one added up: {e} apart at most, its phase {e} cycles\n", .{ worst, worst_phase });
-    // The phase runs to 27 cycles at most: half a unit of its last place is 1e-6.
-    try testing.expect(worst_phase < 2e-6);
-    // The steepest table rises by 2 in one part of its length: phase times slope.
-    try testing.expect(worst < 1e-3);
+    // Rounded once, to a 32-bit number below 1, and the two products of it.
+    try testing.expect(worst_phase < 2e-7);
+    // The phase of a sample is off by 2^-24 of the cycles gone by (27 at
+    // most, at the highest pitch, whose table is a sine) and of the cycle.
+    try testing.expect(worst < 2e-5);
+}
+
+test "unison run: a note held for a minute stays on its pitch" {
+    mip.init();
+    const take = Take.of(0.1, 0.1, 0.1, 0.1);
+    var along: Along = undefined;
+    along.of(null, BLOCK, false);
+    var left: [BLOCK]f32 = @splat(0.0);
+    var right: [BLOCK]f32 = @splat(0.0);
+    var worst: f64 = 0.0;
+    var worst_added: f64 = 0.0;
+    // C2, A4, E7 and a pitch at 11 kHz, at 44.1 kHz.
+    for ([_]f32{ 65.406 / 44_100.0, 440.0 / 44_100.0, 2637.0 / 44_100.0, 11_000.0 / 44_100.0 }) |inc| {
+        var phase: f32 = 0.2;
+        var added: f32 = 0.2;
+        var none = [1]f32{0.0};
+        const step = inc * take.ratio;
+        const blocks = 60 * 44_100 / BLOCK;
+        for (0..blocks) |_| {
+            render(.saw, inc, &phase, &none, &along, &.{take}, null, BLOCK, &left, &right, null);
+            for (0..BLOCK) |_| added = oscillator.in_cycle(added + step);
+        }
+        const true_phase = @as(f64, @as(f32, 0.2)) + @as(f64, step) * @as(f64, blocks * BLOCK);
+        for ([_]f32{ phase, added }, [_]*f64{ &worst, &worst_added }) |p, w| {
+            const apart = @abs(@as(f64, p) - (true_phase - @floor(true_phase)));
+            w.* = @max(w.*, @min(apart, 1.0 - apart));
+        }
+    }
+    std.debug.print("\n  after a minute: the phase of a run {e} cycles off, added up sample by sample {e}\n", .{ worst, worst_added });
+    // 20672 blocks, each rounded by 2^-25 of a cycle at most.
+    try testing.expect(worst < 7e-4);
+    // 2.6 million samples rounded so: what the voice loop does.
+    try testing.expect(worst_added < 0.08);
 }

@@ -6484,6 +6484,8 @@ pub const Engine = struct {
                     }
                 } else {
                     // ─��� Block Path (fast, no sync/ring) ──
+                    // #540: the noise's low-pass follows the key.
+                    const block_noise_lp = if ((wave == .noise or (osc2_wave == .noise and osc2_level > 0.001) or (osc3_wave == .noise and osc3_level > 0.001)) and pb.noise_keytrack > 0.0) cold.noise_track[si].coeffs_for(note_hz_of(&self.tuning.keys, cold.note[si]), pb.noise_keytrack, @enumFromInt(noise_color), self.sample_rate) else null;
                     var along: unison_run.Along = undefined;
                     if (run_unison) along.of(if (pitch_moving) pitch_ramp[0..frames] else null, frames, pb.unison_takes.bends);
                     const uni_takes = &pb.unison_takes;
@@ -6508,8 +6510,6 @@ pub const Engine = struct {
                                 oscillator.process_block_n(&hot.phase[si], effective_phase_inc, wave, self.voice_buf[0..frames]);
                             }
                         }
-                        // #540: the noise's low-pass follows the key.
-                        const block_noise_lp = if ((wave == .noise or (osc2_wave == .noise and osc2_level > 0.001) or (osc3_wave == .noise and osc3_level > 0.001)) and pb.noise_keytrack > 0.0) cold.noise_track[si].coeffs_for(note_hz_of(&self.tuning.keys, cold.note[si]), pb.noise_keytrack, @enumFromInt(noise_color), self.sample_rate) else null;
                         if (wave == .noise) if (block_noise_lp) |c| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC1_L].process(c, self.voice_buf[0..frames]);
                         if (record_dry) @memcpy(self.os_raw_buf[0..frames], self.voice_buf[0..frames]);
                         if (scope_tap) {
