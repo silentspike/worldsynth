@@ -237,15 +237,17 @@ test "raw MIDI: a device pulled out leaves no key down, no pedal and no bent pit
 }
 
 test "raw MIDI: after a loss the rest of a broken exclusive message is no note, and the keys that were down are let go" {
-    // As a port says it in its answer, and as a device counts it.
-    for ([_]Script.Step{ .{ .answer = -28 }, .ran_over }) |loss| {
+    // As a port says it in its answer, and as a device counts it; with the
+    // message's begin still there, and lost: its data then follow a note's
+    // status, which holds for what comes without one.
+    for ([_]Script.Step{ .{ .answer = -28 }, .ran_over }) |loss| for ([_][]const u8{ &.{ 0x90, 60, 100, 0xF0, 1, 2 }, &.{ 0x90, 60, 100 } }) |kept| {
         const before = losses.load(.acquire);
         const got = try Script.run(&.{
-            .{ .bytes = &.{ 0x90, 60, 100, 0xF0, 1, 2 } },
+            .{ .bytes = kept },
             loss,
             .{ .bytes = &.{ 0x3C, 0x64, 0xF7, 0x90, 62, 100, 0x80, 62, 0 } },
         }, -19);
         try testing.expectEqualSlices([3]u8, &.{ .{ 0x90, 60, 100 }, .{ 0x80, 60, 0 }, .{ 0x90, 62, 100 }, .{ 0x80, 62, 0 } }, got.events);
         try testing.expectEqual(before + 1, losses.load(.acquire));
-    }
+    };
 }
