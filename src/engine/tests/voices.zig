@@ -2455,7 +2455,11 @@ test "a note inside a block: the same take wherever in its block the note falls,
         }
         std.debug.print("\n  note at 37 against 91 in its block, {s}: peak {d:.3}, apart {e:.2} (first at {d}), in the second half {e:.2}", .{ v.name, peak, apart, first, late });
         try std.testing.expect(peak > 0.03);
-        try std.testing.expectEqual(@as(f32, 0.0), apart);
+        // A unison rounds its phases at the end of a block, and here the ends
+        // lie elsewhere: two such takes are the same down to -120 dBFS, about
+        // 105 dB under the peak. That holds for the length of this take; how
+        // far the phase of a held note may go is unison_run.zig's minute.
+        try std.testing.expect(apart <= @as(f32, if (v.unison) 1e-6 else 0.0));
     }
 }
 

@@ -1711,14 +1711,19 @@ test "unison: voice by voice through the block is what the voice loop makes, als
         // Where the way changes the two are no further apart than around it.
         var changes: usize = 0;
         var most_at_change: f32 = 0.0;
+        // How long after the first warp is turned off the block takes over.
+        var back: usize = 0;
         for (2..288) |b| {
             if (runs[b] == runs[b - 1]) continue;
             changes += 1;
+            if (changes == 2) back = b - script[1].at;
             const around = @max(@max(loudest[b - 2], loudest[b - 1]), @max(loudest[b + 1], loudest[b + 2]));
             most_at_change = @max(most_at_change, loudest[b] / @max(around, 1e-9));
         }
-        std.debug.print("\n  unison, wave {d:.0}: the block against the loop {d:.1} dB under the sound, at most {e}, the phases {e} cycles in a block; {d} changes of the way, there at most {d:.2} times what is around\n", .{ wave, db, std.mem.max(f32, &loudest), worst_phase, changes, most_at_change });
+        std.debug.print("\n  unison, wave {d:.0}: the block against the loop {d:.1} dB under the sound, at most {e}, the phases {e} cycles in a block; {d} changes of the way, there at most {d:.2} times what is around; {d} blocks after a warp is off it is back\n", .{ wave, db, std.mem.max(f32, &loudest), worst_phase, changes, most_at_change, back });
         try std.testing.expectEqual(@as(usize, script.len), changes);
+        // 13.1 time constants of 20 ms down to 1e-6, and the fade of the path.
+        try std.testing.expect(back <= 95);
         try std.testing.expect(most_at_change < 2.0);
         try std.testing.expect(db < -80.0);
         // 128 samples, each rounded by 2^-25 of a cycle: 3.8e-6.
