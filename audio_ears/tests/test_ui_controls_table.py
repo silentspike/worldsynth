@@ -77,7 +77,7 @@ def test_the_walk_finds_what_a_choice_moves_without_a_word(made):
 class Window:
     """A window of one tab a row and one drawer with a switch in it; `drawer_open`: as a test before left it."""
 
-    TABS = ("tab-filter-1", "tab-env-amp", "tab-lfo-lfo", "radio-lfo-1", "btn-mseg-tab-1", "btn-header-keys", "btn-header-osc-view")
+    TABS = ("tab-filter-1", "tab-env-amp", "tab-lfo-lfo", "radio-lfo-1", "btn-mseg-tab-1", "radio-eq-band-1", "btn-header-keys", "btn-header-osc-view")
 
     def __init__(self, drawer_open):
         self.drawer_open = drawer_open
@@ -168,6 +168,24 @@ def test_the_engines_said_to_hide_a_control_are_those_the_window_hides_it_for():
                 due[frozenset(params)] = engines
         said = {frozenset(entry["hides"]): set(entry["engines"]) for entry in fixture["ui_hidden_by_engine"][engine]}
         assert said == due, f"oscillator {osc}"
+    assert set(fixture["ui_hidden_by_engine"]) == {10, 15, 20, 30}
+
+
+def test_the_filter_types_said_to_hide_a_control_are_those_the_window_hides_it_for():
+    page = (ROOT / "ui/src/lib/components/FilterSection.svelte").read_text()
+    fixture = load_fixture("worldsynth")
+    types = re.findall(r"'(\w+)'", page.split("const FILTER_TYPES = [")[1].split("]")[0])
+    assert types == fixture["ui_selects"][30]["values"]
+    shown = {name: set(re.findall(r"filterType === '(\w+)'", page.split(f"let {name} = $derived(filterTab === 1 && ")[1].split(";")[0]))
+             for name in ("isSvf", "usesMorph")}
+    # What stands around a control in the page: the last of these conditions before it.
+    around = re.compile(r"\{#if (\w+)[^}]*\}")
+    assert around.findall(page[:page.index("-submode")])[-1] == "isSvf" and around.findall(page[:page.index('label="Filter Morph"')])[-1] == "usesMorph"
+    number = {testid: param for param, testid in ((param, entry["testid"]) for param, entry in fixture["ui_window"].items())}
+    due = {number["select-filter-1-submode"]: shown["isSvf"], number["knob-filter-morph"]: shown["usesMorph"]}
+    said = {param: {types[n] for n in range(len(types)) if n not in entry["engines"]} for entry in fixture["ui_hidden_by_engine"][30] for param in entry["hides"]}
+    assert said == due
+    assert all(types[0] in names for names in shown.values())  # the way round goes by the first of them
 
 
 def test_what_the_fixture_names_by_hand_is_what_the_window_has():

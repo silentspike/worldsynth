@@ -286,8 +286,12 @@ worldsynth:
 
   # What an oscillator's engine leaves out of the window because it does not use it (OscSection.svelte, takesWarps and
   # takesUnison), by the engine's parameter: the engines (4 is the noise of the subtractive one), and the parameters: the
-  # warps, the unison, the cross modulation. The engine keeps their values, so a player sets them first.
+  # warps, the unison, the cross modulation. The engine keeps their values, so a player sets them first. The type of
+  # filter 1 (30) does the same to the mode of the SVF and to the morph (FilterSection.svelte, isSvf and usesMorph).
   ui_hidden_by_engine:
+    30:
+      - {engines: [1, 2, 3, 4, 5, 6, 7], hides: [38]}
+      - {engines: [1, 4, 5, 6, 7], hides: [39]}
     10:
       - {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [140, 141, 196, 197]}
       - {engines: [4, 6, 8, 9, 10, 12, 13, 14], hides: [155, 156, 157, 158, 159, 160]}

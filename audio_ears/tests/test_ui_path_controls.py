@@ -405,6 +405,7 @@ def operators(values, shown_for=6):
 
 
 @pytest.mark.parametrize("held, asked, last", [(1.0, None, ("select-wave", "Saw")), (1.0, 0, ("select-wave", "Sine")), (1.0, 7, ("select-engine", "Wavetable")),
+                                               (6.0, 1, ("select-wave", "Saw")), (6.0, 7, ("select-engine", "Wavetable")),
                                                (7.0, None, ("select-engine", "Wavetable"))])
 def test_what_one_engine_shows_is_set_with_it_and_the_engine_asked_for_chosen_again(held, asked, last):
     adapter, desk = operators({OSC: held})
@@ -414,7 +415,7 @@ def test_what_one_engine_shows_is_set_with_it_and_the_engine_asked_for_chosen_ag
     adapter.flush_ui()
     assert adapter.ledger.errors == []
     assert desk.engine[LEVEL] == 0.25 and desk.engine[OSC] == (held if asked is None else asked)
-    assert chosen(desk)[-1] == last and ("select-engine", "FM") in chosen(desk)
+    assert chosen(desk)[-1] == last and (held == 6.0 or ("select-engine", "FM") in chosen(desk))
 
 
 def test_what_one_engine_shows_turns_no_engine_where_it_stands_already_or_plays():
@@ -428,6 +429,69 @@ def test_what_one_engine_shows_turns_no_engine_where_it_stands_already_or_plays(
     adapter.flush_ui()
     assert adapter.ledger.errors == [] and desk.engine[LEVEL] == 0.25 and desk.engine[OSC] == 6.0
     assert [testid for testid, _value in chosen(desk)].count("select-engine") == 1
+
+
+TYPE, MODE, MORPH = 30, 38, 39
+
+
+@pytest.mark.parametrize("held, asked", [(0.0, 1), (1.0, None), (1.0, 4), (1.0, 0), (1.0, 2)])
+def test_what_a_filter_type_hides_is_set_where_it_is_shown_behind_its_tab(held, asked):
+    page = {**controls(), "select-type": {"param": TYPE, "kind": "select", "values": ["SVF", "Ladder", "Comb", "Formant", "Phaser"]},
+            "select-mode": {"param": MODE, "kind": "select", "values": ["LP", "HP", "BP"], "shown": lambda engine: engine[TYPE] == 0},
+            "knob-morph": {"param": MORPH, "kind": "knob", "min": 0.0, "max": 1.0, "step": 0.01, "shown": lambda engine: engine[TYPE] in (0, 2, 3)}}
+    adapter, desk = rig(page, values={TYPE: held, MODE: 0.0, MORPH: 0.0})
+    tab = {"via": ["tab-filter-1"]}
+    adapter.fixture = {**FIXTURE, "ui_selects": {**FIXTURE["ui_selects"], TYPE: {"testid": "select-type", "values": page["select-type"]["values"]}},
+                       "ui_hidden_by_engine": {TYPE: [{"engines": [1, 2, 3, 4], "hides": [MODE]}, {"engines": [1, 4], "hides": [MORPH]}]},
+                       "ui_window": {TYPE: {"testid": "select-type", "kind": "select", "choices": {str(n): name for n, name in enumerate(page["select-type"]["values"])}, **tab},
+                                     MODE: {"testid": "select-mode", "kind": "select", "choices": {"0": "LP", "1": "HP", "2": "BP"}, **tab},
+                                     MORPH: {"testid": "knob-morph", "kind": "knob", **tab}}}
+    for mode, morph in ((2, 0.4), (1, 0.7)):  # the second time each is proved, and they go together
+        if asked is not None:
+            adapter.set_param(TYPE, asked)
+        adapter.set_param(MODE, mode)
+        adapter.set_param(MORPH, morph)
+        adapter.flush_ui()
+        assert adapter.ledger.errors == []
+        assert (desk.engine[TYPE], desk.engine[MODE], desk.engine[MORPH]) == pytest.approx((held if asked is None else asked, mode, morph))
+    assert desk.clicks and set(desk.clicks) == {"tab-filter-1"}
+
+
+COLOUR = 191
+
+
+def noise(values):
+    """The window shows the colour of the noise, a list, for one waveform."""
+    page = controls()
+    page["select-colour"] = {"param": COLOUR, "kind": "select", "values": ["White", "Pink", "Brown"], "shown": lambda engine: round(engine[OSC]) == 4}
+    adapter, desk = rig(page, values={COLOUR: 0.0, **values})
+    colours = {"testid": "select-colour", "kind": "select", "choices": {"0": "White", "1": "Pink", "2": "Brown"}, "with": "select-wave=Noise"}
+    adapter.fixture = {**FIXTURE, "ui_hidden_by_engine": {OSC: [{"engines": [], "hides": []}]}, "ui_window": {COLOUR: colours}}
+    return adapter, desk
+
+
+@pytest.mark.parametrize("first", ["the colour", "the waveform"])
+@pytest.mark.parametrize("held", [1.0, 7.0])
+def test_a_list_that_another_list_brings_comes_after_it_also_once_both_are_proved(held, first):
+    adapter, desk = noise({OSC: held})
+    for colour, wave in ((1, 4), (2, 4), (0, 1), (1, 4)):
+        both = [(COLOUR, colour), (OSC, wave)]
+        for number, value in both if first == "the colour" else both[::-1]:
+            adapter.set_param(number, value)
+        adapter.flush_ui()
+        assert adapter.ledger.errors == [] and (desk.engine[COLOUR], desk.engine[OSC]) == (colour, wave)
+
+
+@pytest.mark.parametrize("held, asked, last", [(1.0, None, ("select-wave", "Saw")), (4.0, 1, ("select-wave", "Saw")), (4.0, 7, ("select-engine", "Wavetable")),
+                                               (7.0, None, ("select-engine", "Wavetable"))])
+def test_what_one_waveform_shows_is_set_with_it_and_what_is_to_play_chosen_after_it(held, asked, last):
+    adapter, desk = noise({OSC: held, COLOUR: 2.0})
+    if asked is not None:
+        adapter.set_param(OSC, asked)
+    adapter.set_param(COLOUR, 0)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == []
+    assert desk.engine[COLOUR] == 0.0 and desk.engine[OSC] == (held if asked is None else asked) and chosen(desk)[-1] == last
 
 
 def test_what_no_engine_shows_is_still_an_error_and_the_engine_comes_back():
