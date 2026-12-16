@@ -405,6 +405,7 @@ pub fn openLibrary(synth: *clap_plugin.SynthPlugin) ?*preset_library.PresetLibra
     const user = locations.user orelse return null;
     const library = preset_library.PresetLibrary.init(std.heap.page_allocator, pluginHost(synth), user) catch return null;
     for (0..locations.dirs.count) |i| _ = library.addFactoryDir(locations.dirs.path(i));
+    library.catchUp();
     return library;
 }
 
