@@ -99,6 +99,9 @@ pub const Stand = struct {
     takes: [OSCS][unison.MAX_UNISON]Take = undefined,
 };
 
+/// An oscillator at this level or under it is left out.
+const HEARD: f32 = 0.001;
+
 /// What the unisons of a part take from a block, the same for all its notes.
 pub const Takes = struct {
     now: Stand,
@@ -129,7 +132,10 @@ pub const Takes = struct {
             self.now.level[k] = levels[k];
             self.now.detune[k] = configs[k].detune;
             if (n <= 1) continue;
-            if (!oscillator.reads_tables(waves[k])) all = false;
+            // One that is not heard does not keep the others from it. The
+            // first is read by the scope and the recorder at any level.
+            const heard = k == 0 or levels[k] > HEARD or (if (before) |b| b.count[k] == n and b.level[k] > HEARD else false);
+            if (heard and !oscillator.reads_tables(waves[k])) all = false;
             self.now.wave[k] = oscillator.table_of(waves[k]);
             for (self.now.takes[k][0..n], configs[k].voices[0..n]) |*take, v| {
                 const theta = (std.math.clamp(pans[k] + v.pan, -1.0, 1.0) + 1.0) * (std.math.pi / 4.0);
@@ -150,7 +156,7 @@ pub const Takes = struct {
 
     /// Whether oscillator `k` is a unison heard in this block.
     pub inline fn sounds(self: *const Takes, k: usize) bool {
-        return self.now.count[k] > 1 and (self.now.level[k] > 0.001 or (self.moves[k] and self.was.level[k] > 0.001));
+        return self.now.count[k] > 1 and (self.now.level[k] > HEARD or (self.moves[k] and self.was.level[k] > HEARD));
     }
 
     /// The voices of oscillator `k` for a note, added to `left`, `right` and

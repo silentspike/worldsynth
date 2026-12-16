@@ -6501,7 +6501,8 @@ pub const Engine = struct {
                         @memset(&self.voice_buf_r, 0.0);
                         const mono: ?*[BLOCK_SIZE]f32 = if (record_dry) &self.os_raw_buf else if (scope_tap) &self.osc_buf else null;
                         if (mono) |m| @memset(m, 0.0);
-                        uni_takes.play(0, effective_phase_inc, &hot.phase[si], &cold.uni_phases1[si], &along, frames, &self.voice_buf, &self.voice_buf_r, mono);
+                        // Not heard, it rests as the other two do.
+                        if (mono != null or uni_takes.sounds(0)) uni_takes.play(0, effective_phase_inc, &hot.phase[si], &cold.uni_phases1[si], &along, frames, &self.voice_buf, &self.voice_buf_r, mono);
                         if (scope_tap) {
                             self.osc_scope.put_block(0, mono.?[0..frames]);
                             self.osc_scope.set_pitch(0, effective_phase_inc);
