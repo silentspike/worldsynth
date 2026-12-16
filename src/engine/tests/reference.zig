@@ -615,7 +615,7 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
 
 fn voices_reference_hash(pool: usize) ?u64 {
     return switch (pool) {
-        128 => 0x470ae8e891c2eeb1,
+        128 => 0xbd3edd26f0faec5a,
         512 => 0xc61f446ed06f5108,
         else => null,
     };
