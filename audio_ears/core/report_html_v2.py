@@ -94,7 +94,7 @@ def _load_baseline_count() -> int:
             return 0
         with open(bl_path) as f:
             data = yaml.safe_load(f)
-        return len(data.get("baselines", []))
+        return len(data.get("baselines") or [])
     except Exception:
         return 0
 
@@ -959,7 +959,9 @@ def save_html_report_v2(
     cal_display_order = [
         ("sample_rate", "Sample Rate"),
         ("engine_noise_floor_db", "Engine Noise Floor"),
-        ("ur22_noise_floor_db", "UR22 Noise Floor (global)"),
+        ("ur22_noise_floor_db", "UR22 Noise Floor above 20 Hz (mean of both sides)"),
+        ("ur22_noise_floor_l_db", "UR22 Noise Floor above 20 Hz L"),
+        ("ur22_noise_floor_r_db", "UR22 Noise Floor above 20 Hz R"),
         ("noise_floor_l_dbfs", "UR22 Noise Floor L"),
         ("noise_floor_r_dbfs", "UR22 Noise Floor R"),
         ("engine_ref_db", "Engine Reference Level"),

@@ -2,8 +2,8 @@
 """The vocoder's card against the engine (WP-451, WP-540).
 
 End-to-end: needs the engine (with the vocoder and its modulator input) and
-one UI window with the test harness on the same machine (the modulator file
-is read by the engine). The card is worked as a hand works it; what it sets
+one UI window with the test harness. The engine reads the modulator file: on
+another machine it gets a copy. The card is worked as a hand works it; what it sets
 is read back from the engine over a second connection.
 
 Run: WORLDSYNTH_WS_HOST=127.0.0.1 python3 -m unittest test_ui_vocoder -v
@@ -15,6 +15,7 @@ import unittest
 import wave
 from pathlib import Path
 
+from audio_ears.core.capture import for_the_engine, remove_for_the_engine
 from audio_ears.core.ws import engine_param_values, ws_connect, ws_send_text
 from ui_test import UITestClient
 
@@ -47,22 +48,26 @@ def write_voice(path: Path, rate: int, seconds: float = 1.0) -> None:
 class VocoderCard(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Taken back by cleanups, which run too when a step of this fails.
         cls.client = UITestClient()
+        cls.addClassCleanup(cls.client.close)
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.voice = Path(cls.tmp.name) / "voice.wav"
-        cls.wrong_rate = Path(cls.tmp.name) / "voice-22k.wav"
-        write_voice(cls.voice, RATE)
-        write_voice(cls.wrong_rate, 22050)
+        cls.addClassCleanup(cls.tmp.cleanup)
+        voice, wrong_rate = Path(cls.tmp.name) / "voice.wav", Path(cls.tmp.name) / "voice-22k.wav"
+        write_voice(voice, RATE)
+        write_voice(wrong_rate, 22050)
+        # Where the engine reads them, and the name the card shows.
+        cls.voice = for_the_engine(voice)
+        cls.addClassCleanup(remove_for_the_engine, cls.voice)
+        cls.wrong_rate = for_the_engine(wrong_rate)
+        cls.addClassCleanup(remove_for_the_engine, cls.wrong_rate)
+        cls.voice_name = Path(cls.voice).name
         engine_send([{"cmd": "reset"}])
         time.sleep(1.0)
 
     @classmethod
     def tearDownClass(cls):
-        try:
-            engine_send([{"cmd": "audio_in_file", "path": "off"}, {"cmd": "reset"}])
-        finally:
-            cls.client.close()
-            cls.tmp.cleanup()
+        engine_send([{"cmd": "audio_in_file", "path": "off"}, {"cmd": "reset"}])
 
     def label(self) -> str:
         return (self.client.control_state(["label-vocoder-input"])["label-vocoder-input"] or {}).get("text", "")
@@ -102,15 +107,15 @@ class VocoderCard(unittest.TestCase):
         self.assertEqual(5040, round(engine_param_values([FX_ORDER]).get(FX_ORDER, -1)))
 
     def test_a_modulator_file_is_played_refused_and_ended(self):
-        self.client.fill("input-vocoder-file", str(self.voice))
+        self.client.fill("input-vocoder-file", self.voice)
         self.client.click(testid="btn-vocoder-file-play")
         time.sleep(1.0)
-        self.assertEqual("voice.wav", self.label())
-        self.client.fill("input-vocoder-file", str(self.wrong_rate))
+        self.assertEqual(self.voice_name, self.label())
+        self.client.fill("input-vocoder-file", self.wrong_rate)
         self.client.click(testid="btn-vocoder-file-play")
         time.sleep(1.0)
         self.assertEqual("the file is not at the engine's sample rate", self.label())
-        self.client.fill("input-vocoder-file", str(self.voice) + ".missing")
+        self.client.fill("input-vocoder-file", self.voice + ".missing")
         self.client.click(testid="btn-vocoder-file-play")
         time.sleep(1.0)
         self.assertEqual("no such file", self.label())
@@ -120,13 +125,13 @@ class VocoderCard(unittest.TestCase):
 
     def test_a_window_is_told_the_file_another_one_plays_and_names_it_after_a_reload(self):
         # From a second connection, as another window would: this one is told.
-        engine_send([{"cmd": "audio_in_file", "path": str(self.voice)}])
+        engine_send([{"cmd": "audio_in_file", "path": self.voice}])
         time.sleep(1.0)
-        self.assertEqual("voice.wav", self.label())
+        self.assertEqual(self.voice_name, self.label())
         # A window that opens while the file plays.
         self.client.reload()
         time.sleep(1.0)
-        self.assertEqual("voice.wav", self.label())
+        self.assertEqual(self.voice_name, self.label())
         self.client.screenshot("vocoder-file-after-reload")
         engine_send([{"cmd": "audio_in_file", "path": "off"}])
         time.sleep(1.0)

@@ -31,7 +31,7 @@ const param = @import("param.zig");
 pub const MAX_STEPS: usize = 200;
 /// The most values all steps together keep (a preset is some 1200).
 pub const MAX_VALUES: usize = 100_000;
-/// The most bytes all steps together keep of shapes, patterns and tunings.
+/// The most bytes all steps together keep of shapes, patterns, tunings and scenes.
 pub const MAX_BYTES: usize = 64 << 20;
 /// The most clients with a step open at once (the server's MAX_CLIENTS).
 pub const MAX_OPEN: usize = 16;
@@ -41,7 +41,8 @@ pub const LABEL_MAX: usize = 64;
 
 /// `sample`: the path of the file of one oscillator's sample engine (`idx`:
 /// the oscillator; empty: none), loaded again when it is put back.
-pub const ObjectKind = enum(u8) { mseg = 0, pattern = 1, tuning = 2, sample = 3 };
+/// `scenes`: the four scenes of a layer and what its morph moved (scenes.Kept).
+pub const ObjectKind = enum(u8) { mseg = 0, pattern = 1, tuning = 2, sample = 3, scenes = 4 };
 
 pub const Kind = enum(u8) { edit = 0, init = 1, preset = 2, scene = 3, tuning = 4 };
 
@@ -50,6 +51,10 @@ pub const ParamChange = struct {
     id: u16,
     before: f64,
     after: f64,
+    /// Whether the morph moved it before the change (scenes.SceneManager):
+    /// undone, it does again; done again, it does not. Null: not a matter of
+    /// this step.
+    morphs: ?bool = null,
 };
 
 pub const ObjectChange = struct {
@@ -93,14 +98,14 @@ pub const Step = struct {
     }
 
     /// A value changed: the first value before stays, the last after counts.
-    pub fn add_param(self: *Step, alloc: std.mem.Allocator, layer: u8, id: u16, before: f64, after: f64) !void {
+    pub fn add_param(self: *Step, alloc: std.mem.Allocator, layer: u8, id: u16, before: f64, after: f64, morphs: ?bool) !void {
         for (self.params.items) |*p| {
             if (p.layer == layer and p.id == id) {
                 p.after = after;
                 return;
             }
         }
-        try self.params.append(alloc, .{ .layer = layer, .id = id, .before = before, .after = after });
+        try self.params.append(alloc, .{ .layer = layer, .id = id, .before = before, .after = after, .morphs = morphs });
     }
 
     /// An object changed (its bytes are copied).
@@ -154,8 +159,29 @@ fn same_value(a: f64, b: f64) bool {
 /// Where undo and redo put values back: the ways a client sets them.
 pub const Target = struct {
     ctx: *anyopaque,
-    set_param: *const fn (ctx: *anyopaque, layer: u8, id: u16, value: f64) void,
+    /// `morphs`: whether the morph moves it from now on, null as it is.
+    set_param: *const fn (ctx: *anyopaque, layer: u8, id: u16, value: f64, morphs: ?bool) void,
     set_object: *const fn (ctx: *anyopaque, kind: ObjectKind, layer: u8, idx: u8, bytes: []const u8) void,
+    /// Around all of it but the files, which take their time to load and
+    /// come first: the morphs stand still, so that none meets half a sound.
+    hold: ?*const fn (ctx: *anyopaque, held: bool) void = null,
+
+    const Way = enum { before, after };
+
+    fn put(self: *const Target, step: *const Step, comptime way: Way) void {
+        for (step.objects.items) |*o| {
+            if (o.kind == .sample) self.set_object(self.ctx, o.kind, o.layer, o.idx, @field(o, @tagName(way)));
+        }
+        if (self.hold) |hold| hold(self.ctx, true);
+        defer if (self.hold) |hold| hold(self.ctx, false);
+        for (step.objects.items) |*o| {
+            if (o.kind != .sample) self.set_object(self.ctx, o.kind, o.layer, o.idx, @field(o, @tagName(way)));
+        }
+        for (step.params.items) |p| switch (way) {
+            .before => self.set_param(self.ctx, p.layer, p.id, p.before, p.morphs),
+            .after => self.set_param(self.ctx, p.layer, p.id, p.after, if (p.morphs != null) false else null),
+        };
+    }
 };
 
 /// What the clients are shown of the next step to undo or redo.
@@ -271,11 +297,11 @@ pub const History = struct {
     }
 
     /// A client set a parameter (the value it had, the value it has).
-    pub fn param(self: *History, client: ?*const anyopaque, layer: u8, id: u16, before: f64, after: f64, now_ms: i64) void {
+    pub fn param(self: *History, client: ?*const anyopaque, layer: u8, id: u16, before: f64, after: f64, morphs: ?bool, now_ms: i64) void {
         self.mutex.lock();
         defer self.mutex.unlock();
         const open = self.open_of(client, now_ms) orelse return;
-        open.step.add_param(self.allocator, layer, id, before, after) catch return;
+        open.step.add_param(self.allocator, layer, id, before, after, morphs) catch return;
         open.last_ms = now_ms;
     }
 
@@ -393,18 +419,7 @@ pub const History = struct {
         self.turning.lock();
         defer self.turning.unlock();
         var step, const commits = self.take(&self.undos) orelse return false;
-        var i = step.objects.items.len;
-        while (i > 0) {
-            i -= 1;
-            const o = step.objects.items[i];
-            target.set_object(target.ctx, o.kind, o.layer, o.idx, o.before);
-        }
-        i = step.params.items.len;
-        while (i > 0) {
-            i -= 1;
-            const p = step.params.items[i];
-            target.set_param(target.ctx, p.layer, p.id, p.before);
-        }
+        target.put(&step, .before);
         self.give(&self.redos, &step, commits);
         return true;
     }
@@ -414,8 +429,7 @@ pub const History = struct {
         self.turning.lock();
         defer self.turning.unlock();
         var step, const commits = self.take(&self.redos) orelse return false;
-        for (step.params.items) |p| target.set_param(target.ctx, p.layer, p.id, p.after);
-        for (step.objects.items) |o| target.set_object(target.ctx, o.kind, o.layer, o.idx, o.after);
+        target.put(&step, .after);
         self.give(&self.undos, &step, commits);
         return true;
     }
@@ -517,7 +531,7 @@ const Board = struct {
     fn target(self: *Board) Target {
         return .{ .ctx = self, .set_param = set_param, .set_object = set_object };
     }
-    fn set_param(ctx: *anyopaque, layer: u8, id: u16, value: f64) void {
+    fn set_param(ctx: *anyopaque, layer: u8, id: u16, value: f64, _: ?bool) void {
         const self: *Board = @ptrCast(@alignCast(ctx));
         self.values[layer][id] = value;
         self.sets += 1;
@@ -530,7 +544,7 @@ const Board = struct {
     }
     /// A client sets a value: the board and the history.
     fn set(self: *Board, h: *History, client: ?*const anyopaque, layer: u8, id: u16, value: f64, now: i64) void {
-        h.param(client, layer, id, self.values[layer][id], value, now);
+        h.param(client, layer, id, self.values[layer][id], value, null, now);
         self.values[layer][id] = value;
     }
 };
@@ -639,16 +653,52 @@ test "undo: objects go back as their bytes; a whole step diffs every layer; the 
     try testing.expectEqual(@as(f64, a[1].values[64]), board.values[1][64]);
 }
 
+test "undo: the files of a step go back first, all the rest while the target holds still" {
+    const Log = struct {
+        held: bool = false,
+        said: [16]u8 = undefined,
+        n: usize = 0,
+        fn say(ctx: *anyopaque, what: u8) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.said[self.n] = if (self.held) std.ascii.toUpper(what) else what;
+            self.n += 1;
+        }
+        fn set_param(ctx: *anyopaque, _: u8, _: u16, _: f64, _: ?bool) void {
+            say(ctx, 'p');
+        }
+        fn set_object(ctx: *anyopaque, kind: ObjectKind, _: u8, _: u8, _: []const u8) void {
+            say(ctx, if (kind == .sample) 'f' else 'o');
+        }
+        fn hold(ctx: *anyopaque, held: bool) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            std.debug.assert(self.held != held);
+            self.held = held;
+        }
+    };
+    var h = History.init(testing.allocator);
+    defer h.deinit();
+    h.param(&ui_a, 0, 5, 0.0, 1.0, null, 0);
+    h.object(&ui_a, .sample, 0, 0, "a.wav", "b.wav", 1);
+    h.object(&ui_a, .scenes, 0, 0, "a", "b", 2);
+    h.object(&ui_a, .sample, 0, 1, "a.wav", "b.wav", 3);
+    h.tick(1_000_000);
+    var log = Log{};
+    const target = Target{ .ctx = &log, .set_param = Log.set_param, .set_object = Log.set_object, .hold = Log.hold };
+    try testing.expect(h.undo(target) and h.redo(target));
+    try testing.expectEqualStrings("ffOPffOP", log.said[0..log.n]);
+    try testing.expect(!log.held);
+}
+
 test "undo: while a step is put back the history is free, and a change made meanwhile leaves nothing to redo" {
     const Slow = struct {
         history: *History,
         changes: bool,
         /// As a client does that moves a control while a file is read.
-        fn set_param(ctx: *anyopaque, _: u8, _: u16, _: f64) void {
+        fn set_param(ctx: *anyopaque, _: u8, _: u16, _: f64, _: ?bool) void {
             const self: *@This() = @ptrCast(@alignCast(ctx));
             self.history.tick(0);
             if (!self.changes) return;
-            self.history.param(&ui_b, 0, 9, 1.0, 2.0, 0);
+            self.history.param(&ui_b, 0, 9, 1.0, 2.0, null, 0);
             self.history.tick(1_000_000);
         }
         fn set_object(_: *anyopaque, _: ObjectKind, _: u8, _: u8, _: []const u8) void {}
@@ -658,7 +708,7 @@ test "undo: while a step is put back the history is free, and a change made mean
         defer h.deinit();
         var slow = Slow{ .history = &h, .changes = changes };
         const target = Target{ .ctx = &slow, .set_param = Slow.set_param, .set_object = Slow.set_object };
-        h.param(&ui_a, 0, 5, 0.0, 1.0, 0);
+        h.param(&ui_a, 0, 5, 0.0, 1.0, null, 0);
         h.tick(1_000_000);
         try testing.expect(h.undo(target));
         try testing.expectEqual(@as(usize, if (changes) 0 else 1), h.status().redo);
@@ -689,7 +739,7 @@ test "undo: a cleared history has nothing to undo or redo, not from a gesture st
     h.tick(8000);
     const Loading = struct {
         h: *History,
-        fn set_param(ctx: *anyopaque, _: u8, _: u16, _: f64) void {
+        fn set_param(ctx: *anyopaque, _: u8, _: u16, _: f64, _: ?bool) void {
             const self: *@This() = @ptrCast(@alignCast(ctx));
             self.h.clear();
         }

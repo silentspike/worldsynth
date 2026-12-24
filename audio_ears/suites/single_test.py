@@ -137,7 +137,7 @@ def _rec(adapter, name, note=60, dur=1.5):
 
 
 def _capture_zipper(adapter):
-    _setup(adapter, osc=0, ftype=0, cutoff=200, reso=0.3)
+    _setup(adapter, **RECORDINGS["zipper"].setup, extra=RECORDINGS["zipper"].extra_setup)
     adapter.note_on(60, 100)
     time.sleep(0.8)
     p = [None]
@@ -155,7 +155,7 @@ def _capture_zipper(adapter):
 
 
 def _capture_cutmod(adapter):
-    _setup(adapter, **RECORDINGS["cutmod"].setup)
+    _setup(adapter, **RECORDINGS["cutmod"].setup, extra=RECORDINGS["cutmod"].extra_setup)
     adapter.set_param(50, 0)
     adapter.set_param(51, 5.0)
     adapter.set_param(52, 0.8)
@@ -172,7 +172,7 @@ def _capture_smoothness(adapter):
         (32, "reso", 0.0, 0.95),
         (33, "drive", 0.0, 0.9),
     ]:
-        _setup(adapter, osc=0, ftype=0, cutoff=1000, reso=0.3)
+        _setup(adapter, **RECORDINGS[f"sweep_{sweep_name}"].setup, extra=RECORDINGS[f"sweep_{sweep_name}"].extra_setup)
         if pid == 31:
             adapter.set_param(31, start)
         adapter.note_on(60, 100)

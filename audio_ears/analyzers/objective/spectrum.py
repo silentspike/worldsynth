@@ -190,6 +190,36 @@ def measure_spectral_flatness(signal: np.ndarray, sr: int) -> float:
     return float(np.mean(flatness))
 
 
+# A measure of a held sound reads only frames that lie whole in it. librosa fills up with zeros at both ends, and the edge
+# this makes in a tone is wide band; how wide hangs on where in its period the take was cut: the same triangle, cut up
+# to 161 samples later, had a flatness of 3e-6 to 8e-5.
+HELD_FRAME = 2048
+
+
+def _whole_frames(signal: np.ndarray) -> np.ndarray:
+    """Magnitudes of the Hann-windowed frames that lie whole in `signal`."""
+    import librosa
+    if len(signal) < HELD_FRAME:
+        raise ValueError(f"{len(signal)} samples are shorter than one frame of {HELD_FRAME}")
+    return np.abs(librosa.stft(np.asarray(signal, dtype=np.float32), n_fft=HELD_FRAME, hop_length=HELD_FRAME // 4, center=False))
+
+
+def held_flatness(signal: np.ndarray, floor_dbfs: float) -> float:
+    """Spectral flatness of a held sound (0: tonal, 1: noise) over white noise at `floor_dbfs`.
+
+    Between the partials of a clean tone there is nothing in the engine and the noise of the loop in its copy. A floor
+    over both keeps the measure to the sound."""
+    import librosa
+    floor = 10.0 ** (floor_dbfs / 10.0) * float(np.sum(librosa.filters.get_window("hann", HELD_FRAME) ** 2))
+    return float(np.mean(librosa.feature.spectral_flatness(S=_whole_frames(signal), amin=floor)[0]))
+
+
+def held_centroid(signal: np.ndarray, sr: int) -> float:
+    """Mean spectral centroid of a held sound, in Hz: what moves in it, and not where it was cut."""
+    import librosa
+    return float(np.mean(librosa.feature.spectral_centroid(S=_whole_frames(signal), sr=sr)[0]))
+
+
 def measure_spectral_centroid(signal: np.ndarray, sr: int) -> float:
     """Mean spectral centroid in Hz."""
     import librosa

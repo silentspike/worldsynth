@@ -717,7 +717,7 @@ def _validate_baselines(baselines: dict, catalog: dict, pack: dict, metrics: dic
     errors = []
     catalog_ver = catalog.get("version", "unknown")
     metrics_ver = metrics.get("version", "unknown")
-    for bl in baselines.get("baselines", []):
+    for bl in baselines.get("baselines") or []:
         if not isinstance(bl, dict):
             continue
         compat = bl.get("compatibility", {})

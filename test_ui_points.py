@@ -32,9 +32,9 @@ class Points(unittest.TestCase):
         self.set(92, -12.0)
         (first_id, first), (second_id, second) = self.desk.drags
         self.assertEqual(first_id, "handle-eq-band-5")
-        self.assertEqual(first[0], [0.5, 0.5])
-        self.assertAlmostEqual(first[-1][1], 0.5 - 12.0 * PER_DB / HEIGHT, places=5)   # up
-        self.assertAlmostEqual(second[-1][1], 0.5 + 24.0 * PER_DB / (1.6 * HEIGHT), places=5)  # down, from +12, in heights of the point now larger
+        self.assertEqual(first[0], [0.0, 0.0])  # its middle
+        self.assertAlmostEqual(first[-1][1], -12.0 * PER_DB, places=5)   # up, in pixels
+        self.assertAlmostEqual(second[-1][1], 24.0 * PER_DB, places=5)  # down, from +12, whatever the size of the point is now
         self.assertEqual(self.adapter.ledger.errors, [])
         self.assertAlmostEqual(self.desk.engine[92], -12.0, delta=0.12)  # a pixel
 
@@ -43,7 +43,7 @@ class Points(unittest.TestCase):
             self.adapter.set_param(88, gain)
         self.set(88, 9.0)
         self.assertEqual(len(self.desk.drags), 1)
-        self.assertAlmostEqual(self.desk.drags[0][1][-1][1], 0.5 - 9.0 * PER_DB / HEIGHT, places=5)
+        self.assertAlmostEqual(self.desk.drags[0][1][-1][1], -9.0 * PER_DB, places=5)
 
     def test_two_points_are_dragged_one_after_the_other_and_not_in_a_batch(self):
         self.adapter.set_param(88, 6.0)

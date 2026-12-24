@@ -2,6 +2,7 @@
 import json
 import os
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -104,6 +105,33 @@ def test_the_watch_hears_of_sleepers_that_are_held():
         for pid in sleepers:
             os.kill(pid, signal.SIGCONT)
         assert watch.verdict(start, time.monotonic()).startswith("the machine stood still for")
+    finally:
+        watch._child.kill()
+
+
+def test_the_watch_hears_of_sleepers_held_between_waking_and_the_next_sleep(tmp_path):
+    """Every sleeper stops itself there, on a sign: no part of its round goes unwatched."""
+    sign = tmp_path / "stop"
+    code = machine._WATCH.replace("LATE", repr(machine.STALL_S))
+    for before, line in (("        told", "        held = False\n"),
+                         ("            due = ", f"            if not held and os.path.exists({str(sign)!r}): held = True; os.kill(os.getpid(), {int(signal.SIGSTOP)})\n")):
+        assert code.count(before) >= 1
+        code = code.replace(before, line + before, 1)
+    watch = Machine([sys.executable, "-I", "-S", "-c", code])
+    watch.start()
+    try:
+        main = watch._child.pid
+        sleepers = [int(pid) for pid in Path(f"/proc/{main}/task/{main}/children").read_text().split()]
+        assert len(sleepers) == watch._cpus
+        start = time.monotonic()
+        sign.touch()
+        while any(Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] != "T" for pid in sleepers):
+            assert time.monotonic() - start < 10, "a sleeper did not stop"
+            time.sleep(0.01)
+        time.sleep(0.5)
+        for pid in sleepers:
+            os.kill(pid, signal.SIGCONT)
+        assert (watch.verdict(start, time.monotonic()) or "nothing").startswith("the machine stood still for")
     finally:
         watch._child.kill()
 

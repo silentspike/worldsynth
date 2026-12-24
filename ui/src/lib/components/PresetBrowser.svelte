@@ -367,9 +367,9 @@
       </svg>
 
       {#if selected && !selected.character}
-        <span class="not-connected" data-testid="label-preset-timbre">timbre: not analysed yet</span>
+        <span class="not-connected" data-testid="label-preset-timbre" data-test-text>timbre: not analysed yet</span>
       {:else if selected?.character}
-        <span class="timbre-values" data-testid="label-preset-timbre">{TIMBRAL_AXES.map((a, i) => `${a.slice(0, 3)} ${Math.round((selected?.character?.[i] ?? 0) * 100)}`).join(' · ')}</span>
+        <span class="timbre-values" data-testid="label-preset-timbre" data-test-text>{TIMBRAL_AXES.map((a, i) => `${a.slice(0, 3)} ${Math.round((selected?.character?.[i] ?? 0) * 100)}`).join(' · ')}</span>
       {/if}
 
       <div class="radar-info">

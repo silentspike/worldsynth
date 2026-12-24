@@ -19,7 +19,7 @@ from typing import Callable
 
 import numpy as np
 
-from .reading import NotApplicable, NotMeasured, Reading, judge, not_applicable, not_built
+from .reading import NotApplicable, NotMeasured, Reading, judge, no_verdict, not_applicable, not_built
 
 INTERNAL = "internal"
 UR22 = "ur22"
@@ -73,6 +73,19 @@ class Takes:
         """A limit that differs by path: what the engine can do, and what the loop resolves."""
         return ur22 if self.path == UR22 else internal
 
+    def right_over_left_db(self) -> float:
+        """How much louder this path returns the right side than the left (dB): the two inputs of an interface
+        differ in gain, and what compares one side with the other has to take that off."""
+        if self.path != UR22:
+            return 0.0
+        from .capture import calibration_offsets_db
+        offsets = calibration_offsets_db(self.calibration)
+        # Without the engine's own level for each side, both offsets are taken from one mono level, or are one and the
+        # same: neither says what the loop alone does to a side.
+        if offsets is None or not {"engine_ref_l_db", "engine_ref_r_db"} <= self.calibration.keys():
+            raise MissingTake("the calibration holds no level of the UR22 loop for each side")
+        return offsets[1] - offsets[0]
+
     def _health(self, name: str, mono: np.ndarray, sr: int) -> None:
         from ..analyzers.objective.health import check_clipping, check_finite
         finite = check_finite(mono)
@@ -113,14 +126,28 @@ class Rig:
         self._plan("note_off", note)
         self.adapter.note_off(note)
 
-    def _plan(self, kind: str, note: int) -> None:
+    def press(self, note: int, velocity: int, held_s: float) -> None:
+        """A note held for `held_s`, both ends in one message to the engine: for a check that judges when it was let
+        go. Sent at its own time, the release came as late as the window took to hand it on (16 ms, a picture)."""
+        play_plan = getattr(self.adapter, "play_plan", None)
+        if play_plan is None:
+            self.note_on(note, velocity)
+            time.sleep(held_s)
+            self.note_off(note)
+            return
+        self._plan("note_on", note)
+        self._plan("note_off", note, later_s=held_s)
+        play_plan([("on", 0.0, velocity, [note]), ("off", held_s, 0, [note])])
+        time.sleep(held_s)
+
+    def _plan(self, kind: str, note: int, later_s: float = 0.0) -> None:
         """A note played while a take records: where the check means it, the offset it waited for with
         `at`, else the time since the take began."""
         if self._planned is None:
             return
         from .take_events import Planned
         at = self._waited_for if self._waited_for is not None else time.time() - self._started
-        self._planned.append(Planned(kind, int(note), float(at)))
+        self._planned.append(Planned(kind, int(note), float(at) + later_s))
 
     def record(self, name: str, seconds: float, during: Callable[[float], None] | None = None) -> None:
         """Record `seconds`; `during(started)` runs while the recording does (the time it began is passed)."""
@@ -215,7 +242,10 @@ def run_checks(adapter, calibration: dict, checks: list[Check], *, test_filter: 
             check.play(rig)
         finally:
             adapter.ws_send(json.dumps({"cmd": "midi_panic"}))
-        result = _judged(check, Takes(INTERNAL, calibration))
+        try:
+            result = _judged(check, Takes(INTERNAL, calibration))
+        except MissingTake as missing:
+            result = no_verdict(check.name, check.gate, str(missing))
         result["internal_score"] = result["objective_score"]
         result["internal_detail"] = result["detail"]
         print(f"    {result['objective_score']:g}  {result['detail']}", flush=True)

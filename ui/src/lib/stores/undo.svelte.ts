@@ -12,6 +12,7 @@
 import { bridge } from '../bridge';
 import { PARAM_BY_ID } from '../params/registry';
 import { LAYER_STRIDE } from '../params/engine';
+import { historyStep } from './lastOn';
 
 export interface UndoStep {
   kind: 'edit' | 'init' | 'preset' | 'scene' | 'tuning';
@@ -96,10 +97,12 @@ export const undoStore = {
   },
 
   undo(): void {
+    historyStep(state.next_undo?.kind);
     bridge.sendCommand({ cmd: 'undo' });
   },
 
   redo(): void {
+    historyStep(state.next_redo?.kind);
     bridge.sendCommand({ cmd: 'redo' });
   },
 } as const;

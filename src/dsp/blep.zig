@@ -138,6 +138,8 @@ pub const BlepState = struct {
 // the cutoff away.
 
 const minblep_table = @import("minblep_table.zig");
+/// How many reads the residual of an edge lasts.
+pub const RESIDUAL_LENGTH = minblep_table.LENGTH;
 
 /// How far behind the ideal step the minimum-phase step lies, in samples:
 /// the integral of 1 - S. The naive waveform is read this much late, and
@@ -407,6 +409,16 @@ pub const SyncBlep = struct {
     const Edge = struct { step: ?f32 = null, ramp: ?f32 = null, curve: ?f32 = null };
 
     fn add(self: *SyncBlep, since_raw: f32, edge: Edge) void {
+        add_to(self.residual[self.pos..][0..minblep_table.LENGTH], since_raw, edge);
+    }
+
+    /// As add_edge, into `dst`, the residuals of the next LENGTH reads: for a
+    /// caller that lays the residuals of a whole block out in one line.
+    pub fn add_edge_to(dst: *[minblep_table.LENGTH]f32, since: f32, step: f32, per_sample: f32, per_sample_squared: f32) void {
+        add_to(dst, since, .{ .step = step, .ramp = per_sample, .curve = per_sample_squared });
+    }
+
+    fn add_to(dst: *[minblep_table.LENGTH]f32, since_raw: f32, edge: Edge) void {
         const since = @max(0.0, @min(1.0, since_raw));
         const at = since * @as(f32, @floatFromInt(minblep_table.OVERSAMPLE));
         const row: usize = @min(@as(usize, @intFromFloat(at)), minblep_table.OVERSAMPLE - 1);
@@ -416,7 +428,6 @@ pub const SyncBlep = struct {
         const delay: Taps = @splat(SYNC_BLEP_DELAY);
         const before = x < delay;
         const zero: Taps = @splat(0.0);
-        const dst = self.residual[self.pos..][0..minblep_table.LENGTH];
         var sum: Taps = dst.*;
         if (edge.step) |amplitude| {
             const a: Taps = minblep_table.RESIDUAL[row];
@@ -454,6 +465,19 @@ pub const SyncBlep = struct {
         const len = minblep_table.LENGTH;
         self.residual[0..len].* = self.residual[len..].*;
         @memset(self.residual[len..], 0.0);
+        self.pos = 0;
+    }
+
+    /// What is still to come, at the front of `line`; the rest of it cleared.
+    pub fn lay_out(self: *const SyncBlep, line: []f32) void {
+        line[0..minblep_table.LENGTH].* = self.residual[self.pos..][0..minblep_table.LENGTH].*;
+        @memset(line[minblep_table.LENGTH..], 0.0);
+    }
+
+    /// The residuals still to come from a line of which the reads are done.
+    pub fn take_back(self: *SyncBlep, rest: *const [minblep_table.LENGTH]f32) void {
+        self.residual[0..minblep_table.LENGTH].* = rest.*;
+        @memset(self.residual[minblep_table.LENGTH..], 0.0);
         self.pos = 0;
     }
 

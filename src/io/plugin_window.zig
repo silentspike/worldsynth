@@ -383,6 +383,8 @@ pub fn wire_engine(app: *ws_server.WsApp, e: *Engine) void {
     // The files of the sample engines (#530): loaded into the plugin's
     // engine, saved with its state (state_tail.zig).
     app.sample_loader = @import("ws_samples.zig").Loader.of(e);
+    // What its audio thread reports, as the standalone's server has it.
+    app.audio_errors = e.error_queue;
 }
 
 /// The setters of the standalone's server the plugin's window does without:

@@ -3,6 +3,9 @@ a clean preset scores at least 9 in every test, and each fault it is there
 to find (silence, a second strike that does not sound, the output limiter,
 a sound that does not end) takes its test below 9."""
 import json
+import socket
+import struct
+
 import numpy as np
 import pytest
 
@@ -648,3 +651,56 @@ def test_the_four_layer_file_holds_layer_a_on_every_layer(tmp_path):
     doc = json.loads((tmp_path / "four.wsp").read_text())
     assert len(doc["layers"]) == 4
     assert all(l["params"]["osc1_engine"] == 9 and l["params"]["layer_on"] == 1 and l["wt_user"] == [1] for l in doc["layers"])
+
+
+class _Engine:
+    """Stands in for the engine at the other end of real connections, which the suite reads with its own `ws_recv`: every
+    client hears `preset_current` before the one that asked has its answer."""
+
+    def __init__(self, says):
+        self.says, self.ends = says, {}
+
+    @staticmethod
+    def frame(message: dict) -> bytes:
+        body = json.dumps(message).encode()
+        return b"\x81" + (bytes([len(body)]) if len(body) < 126 else b"\x7e" + struct.pack(">H", len(body))) + body
+
+    def ws_connect(self):
+        ours, its = socket.socketpair()
+        self.ends[ours] = its
+        # A plugin's window is told at once what was loaded before it came.
+        its.sendall(self.frame({"type": "preset_current", "name": "sample/before.wsp", "issues": 1, "missing_samples": [{"name": "old.wav"}]}))
+        return ours
+
+    def ws_send_text(self, s, text):
+        ref = json.loads(text)["id_str"]
+        for ours, its in self.ends.items():
+            if self.says is not None and ours.fileno() >= 0:
+                its.sendall(self.frame({"type": "preset_current", "name": ref, **self.says}))
+        self.ends[s].sendall(self.frame({"ok": True, "action": "preset_loaded", "name": ref}))
+
+
+@pytest.mark.parametrize("through_the_window", [False, True])
+def test_a_preset_whose_recording_is_not_there_is_not_judged(monkeypatch, through_the_window):
+    from audio_ears.core import ws
+    ref = "sample/keys.wsp"
+    rig = None
+    if through_the_window:
+        adapter = type("Adapter", (), {"_ui_active": lambda self: True, "flush_ui": lambda self: None, "client": None})()
+        rig = type("Rig", (), {"adapter": adapter})()
+        monkeypatch.setattr(presets, "_load_through_ui", lambda _client, ref: presets._ask({"cmd": "preset_load", "id_str": ref}, ("preset_loaded",)))
+
+    def engine(says):
+        one = _Engine(says)
+        for name in ("ws_connect", "ws_send_text"):
+            monkeypatch.setattr(ws, name, getattr(one, name))
+    for whole in ({"issues": 0}, {"issues": 1}):  # a value that was clamped is no recording that is missing
+        engine(whole)
+        presets.load(ref, rig)
+    engine({"issues": 2, "missing_samples": [{"layer": 0, "osc": 1, "name": "felt.wav"}]})
+    with pytest.raises(RuntimeError, match="sample/keys.wsp: the bank has no recording felt.wav"):
+        presets.load(ref, rig)
+    engine(None)
+    monkeypatch.setattr(presets._told_of, "__defaults__", (0.05,))
+    with pytest.raises(RuntimeError, match="did not say"):
+        presets.load(ref, rig)
