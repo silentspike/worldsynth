@@ -5,7 +5,9 @@ const vm = @import("../dsp/voice_manager.zig");
 const param = @import("param.zig");
 const scenes = @import("scenes.zig");
 const fx_motion = @import("fx_motion.zig");
+const clear_ahead = @import("clear_ahead.zig");
 const driven_offset = @import("driven_offset.zig");
+const filter_two = @import("filter_two.zig");
 const dc_block = @import("../dsp/utilities/dc_block.zig");
 const oscillator = @import("../dsp/oscillator.zig");
 const warp = @import("../dsp/warp.zig");
@@ -67,6 +69,7 @@ const fm_mod = @import("../dsp/engines/fm_engine.zig");
 pub const sample_paths_mod = @import("sample_paths.zig");
 const sample_slots = @import("sample_slots.zig");
 const block_engines = @import("block_engines.zig");
+const live_recorder = @import("live_recorder.zig");
 const unison_sync = @import("unison_sync.zig");
 const SpectralRuntimeState = block_engines.SpectralRuntimeState;
 const granular_mod = @import("../dsp/engines/granular.zig");
@@ -778,18 +781,8 @@ inline fn any_pwm_warp_slots(slots: [voice.WARP_SLOT_COUNT]voice.WarpSlotState) 
 /// stands where the material these engines start with stands. (It was taken
 /// behind the volume: a turn of the volume changed what they played, and
 /// with a voice at its level of today it came back 9 dB lower.)
-fn capture_live_source(part: *Part, left: []const f32, right: []const f32) void {
-    for (left, right) |l, r| {
-        const mono = 0.5 * (l + r);
-        if (@abs(mono) > 1e-5) {
-            part.live_source[@as(usize, @intCast(part.live_write_pos))] = mono;
-            part.live_write_pos += 1;
-            if (part.live_write_pos >= granular_mod.SOURCE_SIZE) {
-                part.live_write_pos = 0;
-                part.live_wrapped = true;
-            }
-        }
-    }
+fn capture_live_source(part: *Part, sample_rate: f32, left: []const f32, right: []const f32) void {
+    if (part.live_recorder.take(&part.live_source, &part.live_write_pos, sample_rate, left, right)) part.live_wrapped = true;
 }
 
 /// The gear of a voice: state that only some patches use (the comb and the
@@ -808,6 +801,7 @@ const Gear = struct {
     const oversampler: u16 = 1 << 3;
     // One bit per oscillator from here on.
     const granular: u16 = 1 << 4;
+    const grains: u16 = granular * 0b111;
     const spectral: u16 = 1 << 7;
     /// These two are new objects for every note; the pieces below them are
     /// built once and reset.
@@ -1110,12 +1104,11 @@ const PartBlock = struct {
     sub_shape_val: u8,
     sub_octave_val: u8,
     multi_osc_headroom: f32,
-    f2_active: bool,
+    /// Filter 2 and how it stands to filter 1 (filter_two.zig).
+    two: filter_two.Block,
     /// Filter 2 sample by sample: smoothed coefficients and drive (#529).
     f2_coeffs_buf: [BLOCK_SIZE]filter.SvfCoeffs,
     f2_drive_buf: [BLOCK_SIZE]f32,
-    f2_mode: filter.Mode,
-    f2_routing: FilterRouting,
     block_warp_slots: [voice.OSC_COUNT][voice.WARP_SLOT_COUNT]voice.WarpSlotState,
     /// While a warp amount glides: the slots of each sample (warp_moving).
     warp_moving: bool,
@@ -1193,8 +1186,13 @@ pub const Part = struct {
     /// the audio thread (Engine.set_sample_file) and handed over here.
     samples: sample_slots.Slots = .{ .{}, .{}, .{} },
     live_write_pos: u32 = 0,
+    live_recorder: live_recorder.LiveRecorder = .{},
     /// The output has been all the way round `live_source` since the last reset.
     live_wrapped: bool = false,
+    /// Up to here `live_source` is still to be made its seed again, and
+    /// whether that or an effect of the layer is (clear_ahead.zig).
+    source_stale: u32 = 0,
+    clearing: bool = false,
     /// The level and the place of the layer (layer_level, master_pan).
     level_glide: MixGlide = .{ .target = 1.0, .line = .{ .now = 1.0, .goal = .{ .first = 1.0, .now = 1.0 } } },
     balance_l: f32 = 1.0,
@@ -1369,12 +1367,16 @@ pub const Part = struct {
     /// How far the filters are in the signal: 1 in, 0 out (`filter_bypass`),
     /// in between while the switch fades over FILTER_FADE_S.
     filter_mix: f32 = 1.0,
+    /// Where that fade goes, 1 or 0.
+    filter_mix_to: f32 = 1.0,
     /// The filter type in effect, and while a change of type fades over
     /// FILTER_FADE_S the type that was and the samples of the fade still to go.
     filt_algo_now: voice.FilterAlgorithm = .svf,
     filt_fade_from: voice.FilterAlgorithm = .svf,
     filt_fade_len: u32 = 0,
     filt_fade_left: u32 = 0,
+    /// Filter 2, and while its type or its place changes what it was.
+    two: filter_two.Change = .{},
     /// Stereo width in the signal right now: 1 is unity, 0 mono, 2 double.
     /// It glides to what the parameter says.
     stereo_width: f32 = 1.0,
@@ -1559,6 +1561,8 @@ pub const Engine = struct {
     /// Tests only: NaN and infinities into the stereo output of `process`,
     /// where a fault of the engine would leave them, before its guard.
     test_nan_into_stereo: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
+    /// Tests only: bytes the last piece cleared (clear_ahead.zig).
+    test_cleared: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
     /// Tests: the notes the layers were given, with the frame they came on.
     test_notes: if (builtin.is_test) TestNotes else void = if (builtin.is_test) .{} else {},
     /// Tests: every unison voice through the scalar path, to hold the
@@ -1713,6 +1717,9 @@ pub const Engine = struct {
     /// (4.3 MB, a region of its own: inside the engine it moved everything
     /// after it, and voices without a unison took 8 to 16 % longer.)
     unison_edge_pool: *[unison_edges.POOL_VOICES][voice.OSC_COUNT]unison_edges.UnisonEdges = undefined,
+    /// The work space of the unison's passes over a block, one for all
+    /// voices: they render one after another.
+    unison_scratch: *unison_edges.Scratch = undefined,
     /// What they render for a block, the side voices of a sample next to
     /// one another (lane u - 1), and how much of it they take.
     unison_edge_out: [voice.OSC_COUNT][BLOCK_SIZE][unison_edges.ROOM]f32 = undefined,
@@ -1735,6 +1742,8 @@ pub const Engine = struct {
     /// The unfiltered voice while the filters fade in or out.
     dry_buf: [BLOCK_SIZE]f32 = undefined,
     dry_buf_r: [BLOCK_SIZE]f32 = undefined,
+    /// Beside a split that comes or goes, what is the same on both sides.
+    mono_buf: [BLOCK_SIZE]f32 = undefined,
     /// The filter type fading out after a change of type, left and right.
     fade_buf: [BLOCK_SIZE]f32 = undefined,
     fade_buf_r: [BLOCK_SIZE]f32 = undefined,
@@ -1743,6 +1752,8 @@ pub const Engine = struct {
     /// whose layout the voice loop is sensitive to.
     flt_fade_state: [voice.MAX_VOICES][16]f64 = undefined,
     flt_fade_state_r: [voice.MAX_VOICES][16]f64 = undefined,
+    /// The same for filter 2.
+    two_fades: filter_two.Fades(voice.MAX_VOICES) = .{},
     /// Bit per piece of a voice's gear (see `Gear`) that has been built.
     gear_made: [voice.MAX_VOICES]u16 = [_]u16{0} ** voice.MAX_VOICES,
     /// Bit per piece that is in its start state for the note the voice
@@ -1798,6 +1809,16 @@ pub const Engine = struct {
     /// Tests: lets the test allocator notice an engine that is never destroyed.
     leak_canary: if (builtin.is_test) ?*u8 else void = if (builtin.is_test) null else {},
 
+    /// A voice comes to its filters, by a note that begins or out of a
+    /// bypass. A change of the part's filters may be fading already, and then
+    /// what fades out starts in this voice at rest as well: it went on from
+    /// where a fade of the note before had left it.
+    fn filter_fades_begin(self: *Engine, voice_idx: usize) void {
+        self.flt_fade_state[voice_idx] = .{0.0} ** 16;
+        self.flt_fade_state_r[voice_idx] = .{0.0} ** 16;
+        self.two_fades.note_begins(voice_idx);
+    }
+
     /// Allocate and initialize an engine.
     ///
     /// The memory comes from the kernel as zero pages and only what is not
@@ -1838,11 +1859,14 @@ pub const Engine = struct {
         errdefer zero_pages.destroy(osc_scope_mod.OscScope, self.osc_scope);
         self.unison_edge_pool = try zero_pages.create(UnisonEdgePool);
         errdefer zero_pages.destroy(UnisonEdgePool, self.unison_edge_pool);
+        self.unison_scratch = try zero_pages.create(unison_edges.Scratch);
+        errdefer zero_pages.destroy(unison_edges.Scratch, self.unison_scratch);
         self.eq_far = try zero_pages.create(EqFar);
     }
 
     fn destroy_regions(self: *Engine) void {
         zero_pages.destroy(EqFar, self.eq_far);
+        zero_pages.destroy(unison_edges.Scratch, self.unison_scratch);
         zero_pages.destroy(UnisonEdgePool, self.unison_edge_pool);
         zero_pages.destroy(osc_scope_mod.OscScope, self.osc_scope);
     }
@@ -1937,6 +1961,7 @@ pub const Engine = struct {
         self.mod_shapes.init();
         self.tuning.init();
         self.voice_manager.key_hz = &self.tuning.keys.hz;
+        self.voice_manager.heard = &self.note_age;
         self.voice_mod.keys = &self.tuning.keys;
         self.seq_patterns.init();
         for (&self.seq_shown) |*a| a.* = std.atomic.Value(u32).init(std.math.maxInt(u32));
@@ -2058,6 +2083,10 @@ pub const Engine = struct {
         part.mod_sources_used = 0;
         part.recorder = .{};
         part.rec_values = null;
+        // Zero pages have no seed, and xorshift stays at 0: until the first
+        // reset the random order played the lowest key alone, and no step was
+        // ever left out.
+        part.arp.reset_chance();
         part.chord = .{};
         part.chord_on = false;
         part.chord_asked = [_]u8{0} ** 128;
@@ -2070,15 +2099,11 @@ pub const Engine = struct {
         part.mod_reso_prev = 0.0;
         part.mod_morph_prev = 0.0;
         part.filter_mix = 1.0;
+        part.filter_mix_to = 1.0;
         part.stereo_width = 1.0;
         init_filter_smoothers(part, sample_rate);
     }
 
-    /// Get ready for a real-time thread: build what is otherwise built at
-    /// its first use and make every page of the engine resident, so that
-    /// the audio thread neither computes start states nor takes page faults.
-    /// Changes nothing about what the engine plays. Takes milliseconds: call
-    /// it before the first block, from a thread that may block.
     /// The voice of the newest note that sounds (NO_SCOPE_VOICE: none); the
     /// scopes follow its note.
     noinline fn newest_voice(self: *Engine) usize {
@@ -2096,6 +2121,11 @@ pub const Engine = struct {
         return found;
     }
 
+    /// Get ready for a real-time thread: build what is otherwise built at
+    /// its first use and make every page of the engine resident, so that
+    /// the audio thread neither computes start states nor takes page faults.
+    /// Changes nothing about what the engine plays. Takes milliseconds: call
+    /// it before the first block, from a thread that may block.
     pub fn prepare_realtime(self: *Engine) void {
         if (!self.granular_seeded) self.seed_granular();
         for (&self.parts) |*part| {
@@ -2110,6 +2140,7 @@ pub const Engine = struct {
         zero_pages.populate(Engine, self);
         zero_pages.populate(osc_scope_mod.OscScope, self.osc_scope);
         zero_pages.populate(UnisonEdgePool, self.unison_edge_pool);
+        zero_pages.populate(unison_edges.Scratch, self.unison_scratch);
         zero_pages.populate(EqFar, self.eq_far);
     }
 
@@ -2475,8 +2506,15 @@ pub const Engine = struct {
             else => {
                 const osc_idx = Gear.oscillator(bit);
                 switch (Gear.kind(bit)) {
-                    .granular => self.granular_pool[voice_idx][osc_idx] = granular_mod.GranularEngine.init(self.sample_rate, &self.parts[0].live_source),
-                    .spectral => self.spectral_pool[voice_idx][osc_idx] = SpectralRuntimeState.init(self.sample_rate),
+                    .granular => {
+                        const gran = &self.granular_pool[voice_idx][osc_idx];
+                        gran.* = granular_mod.GranularEngine.init(self.sample_rate, &self.parts[0].live_source);
+                        // A row of its own for each voice and oscillator (none is 0,
+                        // where it would stand still): from one start, the notes of
+                        // a chord after a reset scattered their grains alike.
+                        gran.rng_state ^= @as(u32, @intCast(voice_idx * voice.OSC_COUNT + osc_idx)) *% 0x9E3779B9;
+                    },
+                    .spectral => self.spectral_pool[voice_idx][osc_idx] = SpectralRuntimeState.init(),
                     .physical => self.physical_pool[voice_idx][osc_idx] = physical_engine_mod.PhysicalEngine.init(.karplus, self.sample_rate),
                     .formant_engine => self.formant_engine_pool[voice_idx][osc_idx] = formant_engine_mod.FormantEngine.init(self.sample_rate),
                 }
@@ -2595,21 +2633,14 @@ pub const Engine = struct {
             // only where the output had written, the rest stayed zero.
             for (&self.parts) |*part| {
                 part.live_write_pos = 0;
+                part.live_recorder.count = 0;
                 part.live_wrapped = false;
+                part.source_stale = 0;
             }
             self.seed_granular();
             return;
         }
-        for (&self.parts) |*part| {
-            // Only what the layer wrote since the last seed differs from it:
-            // up to where it writes, or all of it once it went round. The
-            // whole source of four layers was 4 MiB copied on the audio
-            // thread at every reset between two tests (#537).
-            const written: usize = if (part.live_wrapped) granular_mod.SOURCE_SIZE else part.live_write_pos;
-            @memcpy(part.live_source[0..written], self.granular_seed[0..written]);
-            part.live_write_pos = 0;
-            part.live_wrapped = false;
-        }
+        for (&self.parts) |*part| clear_ahead.source(part);
     }
 
     /// Compute the seed and give it to the live source wherever the output
@@ -2637,7 +2668,14 @@ pub const Engine = struct {
     fn reset_chance(self: *Engine) void {
         self.voice_manager.reset_chance();
         self.voice_mod.reset_chance();
-        for (&self.parts) |*part| part.arp.reset_chance();
+        for (&self.parts) |*part| {
+            part.arp.reset_chance();
+            part.seq.seq.reset_chance();
+        }
+        // The grains of a voice draw from a row of its own, which ran on from
+        // note to note: the next note builds them anew (one that sounds has
+        // its gear and keeps it).
+        for (&self.gear_made) |*made| made.* &= ~Gear.grains;
     }
 
     /// A layer's motion and effects as at power-up (fx_motion.zig).
@@ -2650,6 +2688,7 @@ pub const Engine = struct {
         // command after All Sound Off; handled here because this runs on the
         // audio thread, which owns the source buffer.
         if (data.len >= 1 and data[0] == MIDI_SYSTEM_RESET) {
+            if (data.len >= 3 and data[1] == mpe_mod.SLIDE_RESTS) return note_route.slide_rests(self, @truncate(data[2]));
             // A second byte 1 (not MIDI's: System Reset has none): only the
             // chance, for a preset loaded while it may sound.
             const chance_only = data.len >= 2 and data[1] == CHANCE_ONLY;
@@ -3253,6 +3292,8 @@ pub const Engine = struct {
             @intFromEnum(param.ParamID.osc1_uni_count),
             @intFromEnum(param.ParamID.osc2_uni_count),
             @intFromEnum(param.ParamID.osc3_uni_count),
+            @intFromEnum(param.ParamID.voice_limit),
+            @intFromEnum(param.ParamID.voice_mode), // the limit is for POLY
             @intFromEnum(param.ParamID.chord_on)...@intFromEnum(param.ParamID.chord_interval_5),
             @intFromEnum(param.ParamID.arp_on),
             @intFromEnum(param.ParamID.tuning_root)...@intFromEnum(param.ParamID.tuning_ref_hz),
@@ -3505,6 +3546,10 @@ pub const Engine = struct {
         // The sub's octave, for where its phase starts.
         const sub_octave: u8 = @intFromFloat(std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.sub_octave)])), 0.0, 2.0));
         self.voice_manager.sub_divs[part.index] = @as(f32, @floatFromInt(@as(u32, 2) << @intCast(sub_octave)));
+        const limit: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.voice_limit)]);
+        // A mono or legato layer has one voice: the limit is for POLY, and what rang there rings out.
+        const poly = mono_mod.mode_of(snap.values[@intFromEnum(param.ParamID.voice_mode)]) == .poly;
+        self.voice_manager.note_limit[part.index] = if (poly and limit == limit) @intFromFloat(std.math.clamp(@round(limit), 0.0, 128.0)) else 0;
         // Where the side voices of a unison start, by the same mode (#470).
         const phases = [_]param.ParamID{ .osc1_uni_phase, .osc2_uni_phase, .osc3_uni_phase };
         const counts = [_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count };
@@ -4065,7 +4110,8 @@ pub const Engine = struct {
                 right[i] = dry_r + mix_now * (wet[1] - dry_r);
             }
             if (!part.dly_glide.active()) {
-                part.delay_stereo.clear();
+                part.delay_stereo.clear_later();
+                part.clearing = true;
                 part.delay_resting = true;
             }
         }
@@ -4118,7 +4164,8 @@ pub const Engine = struct {
                 right[i] = dry_r + mix_now * (wet[1] - dry_r);
             }
             if (!part.rev_glide.active()) {
-                part.reverb.clear();
+                part.reverb.clear_later();
+                part.clearing = true;
                 part.reverb_resting = true;
             }
         }
@@ -4349,8 +4396,12 @@ pub const Engine = struct {
         // and the voice passes as it is. The switch fades over a few
         // milliseconds, because the filtered and the unfiltered voice differ
         // in level and phase and a hard change is a click.
-        const fmix_target: f32 = if (snap.values[@intFromEnum(param.ParamID.filter_bypass)] > 0.5) 0.0 else 1.0;
-        if (part.rest_snap_pending) part.filter_mix = fmix_target;
+        // Called back on its way, it goes to its end first, as the fades of
+        // the types do: turned round there it had a corner.
+        const fmix_wanted: f32 = if (snap.values[@intFromEnum(param.ParamID.filter_bypass)] > 0.5) 0.0 else 1.0;
+        if (part.rest_snap_pending) part.filter_mix = fmix_wanted;
+        if (part.rest_snap_pending or part.filter_mix == part.filter_mix_to) part.filter_mix_to = fmix_wanted;
+        const fmix_target = part.filter_mix_to;
         const fmix_start = part.filter_mix;
         const fmix_per_sample = 1.0 / (FILTER_FADE_S * self.sample_rate);
         const fmix_step: f32 = if (fmix_target > fmix_start) fmix_per_sample else if (fmix_target < fmix_start) -fmix_per_sample else 0.0;
@@ -4382,6 +4433,18 @@ pub const Engine = struct {
         const filt_fade_pos: u32 = part.filt_fade_len - part.filt_fade_left;
         const filt_fade_from = part.filt_fade_from;
         part.filt_fade_left -= @min(part.filt_fade_left, @as(u32, @intCast(frames)));
+        // Filter 2 the same way, with its place (filter_two.zig).
+        const two = part.two.next(
+            filter_two.Arrangement.from(@floatCast(snap.values[@intFromEnum(param.ParamID.filter2_type)]), snap.values[@intFromEnum(param.ParamID.filter_routing)]),
+            part.rest_snap_pending or !part.had_voice,
+            @max(1, @as(u32, @intFromFloat(FILTER_FADE_S * self.sample_rate))),
+            frames,
+        );
+        if (two.wakes) {
+            part.f2_cutoff_smoother.current = part.f2_cutoff_smoother.target;
+            part.f2_reso_smoother.current = part.f2_reso_smoother.target;
+            part.f2_drive_smoother.current = part.f2_drive_smoother.target;
+        }
         // SVF sub-mode: LP/HP/BP/Notch/Peak/Shelf/Allpass (only when algo=SVF)
         const svf_sub_val: u3 = @intFromFloat(@max(0.0, @min(6.0, @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.filter_sub_mode)])))));
         const svf_sub_mode: filter.Mode = @enumFromInt(svf_sub_val);
@@ -4759,7 +4822,10 @@ pub const Engine = struct {
         const any_physical = osc1_is_physical or osc2_is_physical or osc3_is_physical;
         const any_formant_engine = osc1_is_formant_engine or osc2_is_formant_engine or osc3_is_formant_engine;
         // Both read the live source, which holds its seed from here on.
-        if ((any_granular or any_spectral) and !self.granular_seeded) self.seed_granular();
+        if (any_granular or any_spectral) {
+            if (!self.granular_seeded) self.seed_granular();
+            if (part.source_stale != 0) clear_ahead.finish_source(part, &self.granular_seed);
+        }
         const any_neural = osc1_is_neural or osc2_is_neural or osc3_is_neural;
         const any_genetic = osc1_is_genetic or osc2_is_genetic or osc3_is_genetic;
         const any_pd = osc1_is_pd or osc2_is_pd or osc3_is_pd;
@@ -4838,10 +4904,7 @@ pub const Engine = struct {
         const sub_octave_val: u8 = @intFromFloat(std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.sub_octave)])), 0.0, 2.0));
         const multi_osc_headroom: f32 = mixer_gain(.{ osc1_level, osc2_level, osc3_level, sub_level_val });
 
-        // Filter 2 parameters (serial, type 0 = off)
-        const f2_type_raw: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.filter2_type)]);
-        const f2_active = f2_type_raw > 0.5;
-        if (f2_active) {
+        if (two.runs()) {
             // Smoothed as filter 1 is; one set of values while they rest.
             const f2_static = !self.force_per_sample_filter_params and part.f2_cutoff_smoother.is_settled() and
                 part.f2_reso_smoother.is_settled() and part.f2_drive_smoother.is_settled();
@@ -4857,10 +4920,6 @@ pub const Engine = struct {
                 @memset(pb.f2_drive_buf[1..frames], pb.f2_drive_buf[0]);
             }
         }
-        const routing_raw: f64 = snap.values[@intFromEnum(param.ParamID.filter_routing)];
-        pb.f2_routing = @enumFromInt(@as(u2, @intFromFloat(std.math.clamp(@round(routing_raw), 0.0, 2.0))));
-        const f2_type_val: u3 = if (f2_active) @intFromFloat(@max(0.0, @min(6.0, f2_type_raw - 1.0))) else 0;
-        const f2_mode: filter.Mode = @enumFromInt(f2_type_val);
 
         // Update phase modes on voice manager (applied on next note_on)
         self.configure_note_start(part, snap);
@@ -5071,8 +5130,7 @@ pub const Engine = struct {
         pb.sub_shape_val = sub_shape_val;
         pb.sub_octave_val = sub_octave_val;
         pb.multi_osc_headroom = multi_osc_headroom;
-        pb.f2_active = f2_active;
-        pb.f2_mode = f2_mode;
+        pb.two = two;
         pb.block_warp_slots = block_warp_slots;
         pb.any_warp = any_warp;
         pb.any_wave_warp = any_wave_warp;
@@ -5254,9 +5312,7 @@ pub const Engine = struct {
         const sub_shape_val = pb.sub_shape_val;
         const sub_octave_val = pb.sub_octave_val;
         const multi_osc_headroom = pb.multi_osc_headroom;
-        const f2_active = pb.f2_active;
-        const f2_mode = pb.f2_mode;
-        const f2_routing = pb.f2_routing;
+        const two = &pb.two;
         const block_warp_slots = pb.block_warp_slots;
         const any_warp = pb.any_warp;
         const any_wave_warp = pb.any_wave_warp;
@@ -5350,6 +5406,7 @@ pub const Engine = struct {
                     self.note_on_material[voice_idx] = pb.readers_alone;
                     self.material_pos[voice_idx] = 0;
                     self.gear_fresh[voice_idx] = 0;
+                    self.filter_fades_begin(voice_idx);
                     if (self.eager_gear) self.refresh_all_gear(voice_idx);
                     // #545: the latency of the note, kept until it ends: a
                     // quality chosen while it sounds is for the notes after.
@@ -5629,9 +5686,9 @@ pub const Engine = struct {
                     const ub3 = UnisonBlock.of(&uni3, uni3_n, osc3_phase_inc, osc3_level, osc3_pan_eff);
                     // #530: the side voices of a unison on the warp path (unison_edges.zig).
                     const uni_paths: ?*[voice.OSC_COUNT]unison_edges.UnisonEdges = if (voice_idx < unison_edges.POOL_VOICES) &self.unison_edge_pool[voice_idx] else null;
-                    const sides1_edged = unison_edges.side_voices(if (uni_paths) |p| &p[0] else null, edges1_live, edge_block1, &uni1, uni1_n, &ub1.ratio, &cold.uni_phases1[si], &self.unison_edge_out[0], self.unison_edge_weight[0][0..frames]);
-                    const sides2_edged = unison_edges.side_voices(if (uni_paths) |p| &p[1] else null, edges2_live and osc2_basic, edge_block2, &uni2, uni2_n, &ub2.ratio, &cold.uni_phases2[si], &self.unison_edge_out[1], self.unison_edge_weight[1][0..frames]);
-                    const sides3_edged = unison_edges.side_voices(if (uni_paths) |p| &p[2] else null, edges3_live and osc3_basic, edge_block3, &uni3, uni3_n, &ub3.ratio, &cold.uni_phases3[si], &self.unison_edge_out[2], self.unison_edge_weight[2][0..frames]);
+                    const sides1_edged = unison_edges.side_voices(if (uni_paths) |p| &p[0] else null, edges1_live, edge_block1, &uni1, uni1_n, &ub1.ratio, &cold.uni_phases1[si], &self.unison_edge_out[0], self.unison_edge_weight[0][0..frames], self.unison_scratch);
+                    const sides2_edged = unison_edges.side_voices(if (uni_paths) |p| &p[1] else null, edges2_live and osc2_basic, edge_block2, &uni2, uni2_n, &ub2.ratio, &cold.uni_phases2[si], &self.unison_edge_out[1], self.unison_edge_weight[1][0..frames], self.unison_scratch);
+                    const sides3_edged = unison_edges.side_voices(if (uni_paths) |p| &p[2] else null, edges3_live and osc3_basic, edge_block3, &uni3, uni3_n, &ub3.ratio, &cold.uni_phases3[si], &self.unison_edge_out[2], self.unison_edge_weight[2][0..frames], self.unison_scratch);
                     const scalar_unison = if (builtin.is_test) self.test_scalar_unison else false;
                     const fast1 = !scalar_unison and uni1_n > 1 and !osc1_is_wt and !osc1_is_pd and oscillator.reads_tables(wave);
                     // Under hard sync the side voices are reset one by one (#530).
@@ -5640,15 +5697,17 @@ pub const Engine = struct {
                     var sides1 = if (fast1) UnisonSides.of(&ub1, &uni1, uni1_n, effective_phase_inc, &cold.uni_phases1[si]) else UnisonSides{};
                     var sides2 = if (fast2) UnisonSides.of(&ub2, &uni2, uni2_n, osc2_phase_inc, &cold.uni_phases2[si]) else UnisonSides{};
                     var sides3 = if (fast3) UnisonSides.of(&ub3, &uni3, uni3_n, osc3_phase_inc, &cold.uni_phases3[si]) else UnisonSides{};
-                    var spectral_buf1: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var spectral_buf2: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var spectral_buf3: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var physical_buf1: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var physical_buf2: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var physical_buf3: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var formant_engine_buf1: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var formant_engine_buf2: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var formant_engine_buf3: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
+                    // Written where their engine plays, and read only there: cleared for
+                    // every voice they were 4.6 KB of stores a block for nothing.
+                    var spectral_buf1: [BLOCK_SIZE]f32 = undefined;
+                    var spectral_buf2: [BLOCK_SIZE]f32 = undefined;
+                    var spectral_buf3: [BLOCK_SIZE]f32 = undefined;
+                    var physical_buf1: [BLOCK_SIZE]f32 = undefined;
+                    var physical_buf2: [BLOCK_SIZE]f32 = undefined;
+                    var physical_buf3: [BLOCK_SIZE]f32 = undefined;
+                    var formant_engine_buf1: [BLOCK_SIZE]f32 = undefined;
+                    var formant_engine_buf2: [BLOCK_SIZE]f32 = undefined;
+                    var formant_engine_buf3: [BLOCK_SIZE]f32 = undefined;
                     // Noise is aperiodic: phase warps, sync and unison detune do not apply.
                     // It is rendered per block from its PRNG and read back per sample.
                     // read_sample() returns 0 for .noise, so without this the noise
@@ -6616,8 +6675,10 @@ pub const Engine = struct {
                 // WP-186/368: Stereo noise, unison, or multi-OSC → use separate L/R filter + output.
                 const use_stereo_buf = use_per_osc_stereo or (noise_stereo and wave == .noise);
                 // Filter 2 in split: filter 1 on the left, filter 2 on the right (#529).
-                const split = f2_active and f2_routing == .split and filter_stage != .out;
-                const split_mono = split and !use_stereo_buf;
+                const split_mono = two.splits() and filter_stage != .out and !use_stereo_buf;
+                // Beside it a sound that is the same on both sides: while a
+                // split comes or goes, and while the filters do (mono_buf).
+                var mono_beside = split_mono and filter_stage == .fading;
 
                 // WP-186: Sub-oscillator (after OSC mix, before filter)
                 if (sub_level_val > 0.001) {
@@ -6693,6 +6754,7 @@ pub const Engine = struct {
                             cold.flt2_state[si] = .{0.0} ** 4;
                             cold.flt_state_r[si] = .{0.0} ** 16;
                             cold.flt2_state_r[si] = .{0.0} ** 4;
+                            self.filter_fades_begin(voice_idx);
                             self.gear_fresh[voice_idx] &= ~(Gear.comb | Gear.formant_filter);
                         }
                     }
@@ -6787,10 +6849,10 @@ pub const Engine = struct {
                     } else filter_gain.apply(self.filter_buf[0..frames]);
 
                     // WP-182/186: Stereo unison or stereo noise — filter R channel with separate state
-                    // (in split the right goes through filter 2 instead, below).
+                    // (in split nobody hears it, but it runs on: the other places take it from there).
                     // The right through the same filter with its own state and
                     // pools (#529), faded as the left.
-                    if (use_stereo_buf and !split) {
+                    if (use_stereo_buf) {
                         const f1_in_r = if (filt_fading) filter_track.fade_in(self.voice_buf_r[0..frames], faded_in[0..frames], filt_fade_pos, filt_fade_len) else self.voice_buf_r[0..frames];
                         self.run_filter_channel(filt_algo, fctx, f1_in_r, self.filter_buf_r[0..frames], &cold.flt_state_r[si], &self.comb_pool_r[voice_idx], &self.formant_pool_r[voice_idx], voice_idx, false);
                         if (filt_fading) {
@@ -6803,43 +6865,32 @@ pub const Engine = struct {
                         } else filter_gain.apply(self.filter_buf_r[0..frames]);
                     }
 
-                    // Filter 2 (if active: type > 0), as the routing says (#529):
-                    // after filter 1, beside it on the voice, or on the right.
-                    if (f2_active) {
-                        const f2c = pb.f2_coeffs_buf[0..frames];
-                        const f2d = pb.f2_drive_buf[0..frames];
-                        switch (f2_routing) {
-                            .serial => {
-                                run_filter2(self.filter_buf[0..frames], self.filter_buf[0..frames], &cold.flt2_state[si], f2c, f2d, f2_mode);
-                                if (use_stereo_buf) run_filter2(self.filter_buf_r[0..frames], self.filter_buf_r[0..frames], &cold.flt2_state_r[si], f2c, f2d, f2_mode);
-                            },
-                            .parallel => {
-                                // Half of each: two equal filters sound as one.
-                                run_filter2(self.voice_buf[0..frames], self.voice_buf[0..frames], &cold.flt2_state[si], f2c, f2d, f2_mode);
-                                for (self.filter_buf[0..frames], self.voice_buf[0..frames]) |*y, f2| y.* = 0.5 * (y.* + f2);
-                                if (use_stereo_buf) {
-                                    run_filter2(self.voice_buf_r[0..frames], self.voice_buf_r[0..frames], &cold.flt2_state_r[si], f2c, f2d, f2_mode);
-                                    for (self.filter_buf_r[0..frames], self.voice_buf_r[0..frames]) |*y, f2| y.* = 0.5 * (y.* + f2);
-                                }
-                            },
-                            .split => {
-                                // Filter 1 on the left, filter 2 on the right; a mono
-                                // voice gives the right its own copy.
-                                const right_in = if (use_stereo_buf) self.voice_buf_r[0..frames] else self.voice_buf[0..frames];
-                                run_filter2(right_in, self.filter_buf_r[0..frames], &cold.flt2_state_r[si], f2c, f2d, f2_mode);
-                            },
-                        }
+                    if (mono_beside) @memset(self.mono_buf[0..frames], 0.0);
+                    if (two.runs()) {
+                        const both = filter_two.Voice{
+                            .frames = frames,
+                            .stereo = use_stereo_buf,
+                            .out = .{ &self.filter_buf, &self.filter_buf_r },
+                            .in = .{ &self.voice_buf, &self.voice_buf_r },
+                            .state = .{ &cold.flt2_state[si], &cold.flt2_state_r[si] },
+                            .coeffs = pb.f2_coeffs_buf[0..frames],
+                            .drive = pb.f2_drive_buf[0..frames],
+                        };
+                        if (self.two_fades.run(voice_idx, two, &both, &self.mono_buf)) mono_beside = true;
                     }
 
                     if (filter_stage == .fading) {
                         for (0..frames) |i| {
-                            const mix = std.math.clamp(fmix_start + fmix_step * @as(f32, @floatFromInt(i + 1)), 0.0, 1.0);
-                            self.filter_buf[i] = self.dry_buf[i] + mix * (self.filter_buf[i] - self.dry_buf[i]);
-                            if (use_stereo_buf) {
-                                self.filter_buf_r[i] = self.dry_buf_r[i] + mix * (self.filter_buf_r[i] - self.dry_buf_r[i]);
-                            } else if (split_mono) {
-                                self.filter_buf_r[i] = self.dry_buf[i] + mix * (self.filter_buf_r[i] - self.dry_buf[i]);
+                            // A straight line has a corner at either end.
+                            const mix = filter_track.smoothstep(std.math.clamp(fmix_start + fmix_step * @as(f32, @floatFromInt(i + 1)), 0.0, 1.0));
+                            if (split_mono) {
+                                self.mono_buf[i] = self.dry_buf[i] + mix * (self.mono_buf[i] - self.dry_buf[i]);
+                                self.filter_buf[i] *= mix;
+                                self.filter_buf_r[i] *= mix;
+                                continue;
                             }
+                            self.filter_buf[i] = self.dry_buf[i] + mix * (self.filter_buf[i] - self.dry_buf[i]);
+                            if (use_stereo_buf) self.filter_buf_r[i] = self.dry_buf_r[i] + mix * (self.filter_buf_r[i] - self.dry_buf_r[i]);
                         }
                     }
                 }
@@ -6872,6 +6923,8 @@ pub const Engine = struct {
                 if (split_mono) {
                     for (self.filter_buf[0..frames]) |*x| x.* *= pan_l;
                     for (self.filter_buf_r[0..frames]) |*x| x.* *= pan_r;
+                    // The sample before for a mono sound that comes later.
+                    if (!mono_beside) hot.prev_output[si] = 0.0;
                 }
                 const stereo_out = use_stereo_buf or split_mono;
 
@@ -6895,7 +6948,7 @@ pub const Engine = struct {
                 const p_lr: *const [BLOCK_SIZE]f32 = if (own.pan) &own_place[1] else pan_lr;
                 const p_rl: *const [BLOCK_SIZE]f32 = if (own.pan) &own_place[2] else pan_rl;
                 const p_rr: *const [BLOCK_SIZE]f32 = if (own.pan) &own_place[3] else pan_rr;
-                const plain = !placed and !fading and !level_moves and own.level == null and !self.force_voice_ramps;
+                const plain = !placed and !fading and !level_moves and own.level == null and !self.force_voice_ramps and !mono_beside;
                 if (plain and stereo_out) {
                     for (0..frames) |i| {
                         const env_val = env.process_sample();
@@ -6913,7 +6966,7 @@ pub const Engine = struct {
                         bus[0][i] += sample * pan_l + side;
                         bus[1][i] += sample * pan_r - side;
                     }
-                } else if (stereo_out) {
+                } else if (stereo_out and !mono_beside) {
                     // WP-182: True stereo unison / WP-186: Stereo noise — L/R separated
                     for (0..frames) |i| {
                         const env_val = env.process_sample();
@@ -6947,16 +7000,26 @@ pub const Engine = struct {
                         place_step_l = (size * @cos(to) - place_l) / @as(f32, @floatFromInt(frames));
                         place_step_r = (size * @sin(to) - place_r) / @as(f32, @floatFromInt(frames));
                     }
-                    for (0..frames) |i| {
-                        const env_val = env.process_sample();
-                        const sample = self.filter_buf[i] * amp * env_val * voice_ramp[i];
-                        const delayed = hot.prev_output[si];
-                        const side = delayed * stereo_spread;
-                        hot.prev_output[si] = sample;
-                        place_l += place_step_l;
-                        place_r += place_step_r;
-                        bus[0][i] += sample * place_l + side;
-                        bus[1][i] += sample * place_r - side;
+                    const mono: *const [BLOCK_SIZE]f32 = if (mono_beside) &self.mono_buf else &self.filter_buf;
+                    switch (mono_beside) {
+                        inline else => |split_too| for (0..frames) |i| {
+                            const env_val = env.process_sample();
+                            const sample = mono[i] * amp * env_val * voice_ramp[i];
+                            const delayed = hot.prev_output[si];
+                            const side = delayed * stereo_spread;
+                            hot.prev_output[si] = sample;
+                            place_l += place_step_l;
+                            place_r += place_step_r;
+                            bus[0][i] += sample * place_l + side;
+                            bus[1][i] += sample * place_r - side;
+                            if (split_too) {
+                                const gain = amp * env_val * voice_ramp[i];
+                                const left = self.filter_buf[i] * gain;
+                                const right = self.filter_buf_r[i] * gain;
+                                bus[0][i] += if (placed) left * p_ll[i] + right * p_rl[i] else left;
+                                bus[1][i] += if (placed) left * p_lr[i] + right * p_rr[i] else right;
+                            }
+                        },
                     }
                 }
 
@@ -7080,6 +7143,8 @@ pub const Engine = struct {
         self.host_beat_fresh = false;
         const beats = @as(f64, @floatFromInt(frames)) * @as(f64, self.bpm) / (60.0 * @as(f64, self.sample_rate));
         if (builtin.is_test) self.test_notes.frame += frames;
+        // What a reset left to clear: a piece of it.
+        clear_ahead.step(self, frames);
         for (&self.parts, 0..) |*part, p| {
             if (!runs(running, p)) continue;
             if (part.arp_on) part.arp_beat += beats;
@@ -7096,6 +7161,10 @@ pub const Engine = struct {
                 // No voice: the grain cloud gets an empty picture (#540).
                 if (self.grain_scope.wanted()) self.grain_scope.capture(null);
                 self.process_idle(output_buses, frames, running);
+                // The silence counts as the live source's pause too.
+                for (&self.parts, 0..) |*part, p| {
+                    if (runs(running, p) and snaps[p].values[@intFromEnum(param.ParamID.live_source_capture_enable)] > 0.5) part.live_recorder.rest(frames, self.sample_rate);
+                }
                 return frames;
             }
         }
@@ -7187,10 +7256,12 @@ pub const Engine = struct {
                     r.* *= FX_REFERENCE_GAIN;
                 }
             }
+            // The engine rests from the block the last voice ends in: it is not told of the silence.
+            if (part.quiet_before) part.driven_offset.heard = false;
             part.driven_offset.run(snaps[p], left, right, part.voice_on_bus, self.sample_rate);
             self.run_part_chain(part, snaps[p], left, right);
             follow_part(part, left, right);
-            if (part.part_block.live_source_capture_enabled) capture_live_source(part, left, right);
+            if (part.part_block.live_source_capture_enabled) capture_live_source(part, self.sample_rate, left, right);
             self.place_part(part, snaps[p], left, right);
             if (p != 0) part.rings = @max(block_peak(left), block_peak(right)) > FX_NOTHING;
             if (outputs[p] != 0) {
@@ -7646,24 +7717,19 @@ pub const Engine = struct {
         for (&self.parts) |*part| {
             part.quiet_before = true;
             part.arp.reset();
-            part.driven_offset = .{};
-            part.delay_stereo.clear();
-            part.reverb.clear();
             part.chorus = chorus_mod.Chorus.init(.chorus);
             part.phaser = fx_phaser_mod.Phaser.init();
             part.formant = fx_formant_mod.Formant.init();
             part.vocoder.halt();
             part.fx_distortion = .{};
-            part.dly_glide = .{};
-            part.rev_glide = .{};
-            part.dly_onset = .{};
-            part.rev_onset = .{};
-            part.chorus_resting = true;
             part.phaser_resting = true;
             part.formant_resting = true;
-            part.delay_resting = true;
-            part.reverb_resting = true;
         }
+        // What moves by itself or is drawn by chance starts again as well, and
+        // delay and reverb are emptied: the LFOs, the drift, the phases of the
+        // voices, the draws of the notes, the material the output recorded. A
+        // song rendered twice is the same (plugin.h: reset is a full one).
+        self.handle_midi_event(&[_]u8{MIDI_SYSTEM_RESET});
         self.eq_far.eq.reset();
         self.eq_l.reset();
         self.eq_r.reset();
@@ -7813,10 +7879,6 @@ fn init_filter_smoothers(part: *Part, sample_rate: f32) void {
     part.f2_reso_smoother = param_smooth_mod.ParamSmoother.init(f2_reso, 56.0, sample_rate);
     part.f2_drive_smoother = param_smooth_mod.ParamSmoother.init(f2_drive, 20.0, sample_rate);
 }
-
-/// How filter 2 stands to filter 1 (parameter filter_routing, #529). The UI
-/// offered the three; the engine ran every one as serial.
-pub const FilterRouting = enum(u2) { serial = 0, parallel = 1, split = 2 };
 
 /// Filter 2 (an SVF) over one channel, sample by sample with its smoothed
 /// coefficients, its drive in front of it as filter 1 has it
@@ -8066,7 +8128,9 @@ comptime {
         _ = @import("tests/effects.zig");
         _ = @import("tests/modulation.zig");
         _ = @import("tests/oscillators.zig");
+        _ = @import("tests/wave_folds.zig");
         _ = @import("tests/voice_range.zig");
+        _ = @import("tests/voice_limit.zig");
         _ = @import("tests/msegs.zig");
         _ = @import("mod_shapes.zig");
         _ = @import("mailbox.zig");
@@ -8075,6 +8139,7 @@ comptime {
         _ = @import("tests/sequencer.zig");
         _ = @import("tests/voices.zig");
         _ = @import("tests/note_start.zig");
+        _ = @import("tests/reset.zig");
         _ = @import("tests/tuning.zig");
         _ = @import("tests/input_pitch.zig");
         _ = @import("tests/every_param.zig");

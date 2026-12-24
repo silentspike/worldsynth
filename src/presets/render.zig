@@ -13,6 +13,7 @@ const param = @import("../engine/param.zig");
 const engine_zig = @import("../engine/engine.zig");
 const state_tail = @import("../engine/state_tail.zig");
 const format = @import("format.zig");
+const character_mod = @import("character.zig");
 const error_queue_mod = @import("../platform/error_queue.zig");
 const taxonomy = @import("taxonomy.zig");
 
@@ -177,6 +178,14 @@ pub const Take = struct {
     pub fn deinit(self: *Take, allocator: std.mem.Allocator) void {
         allocator.free(self.left);
         allocator.free(self.right);
+    }
+
+    /// What the take sounds like. One with samples that were no number has
+    /// no character: the zeros in their place would be measured as a quiet
+    /// stretch of the sound.
+    pub fn character(self: *const Take, allocator: std.mem.Allocator) (character_mod.Error || error{NotANumber})!character_mod.Character {
+        if (self.sanitized > 0) return error.NotANumber;
+        return character_mod.measure(allocator, self.left, self.right, self.rate, self.release_frame);
     }
 };
 
