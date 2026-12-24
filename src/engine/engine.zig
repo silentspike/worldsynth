@@ -1962,6 +1962,7 @@ pub const Engine = struct {
         self.mod_shapes.init();
         self.tuning.init();
         self.voice_manager.key_hz = &self.tuning.keys.hz;
+        self.voice_manager.heard = &self.note_age;
         self.voice_mod.keys = &self.tuning.keys;
         self.seq_patterns.init();
         for (&self.seq_shown) |*a| a.* = std.atomic.Value(u32).init(std.math.maxInt(u32));
@@ -2688,6 +2689,7 @@ pub const Engine = struct {
         // command after All Sound Off; handled here because this runs on the
         // audio thread, which owns the source buffer.
         if (data.len >= 1 and data[0] == MIDI_SYSTEM_RESET) {
+            if (data.len >= 3 and data[1] == mpe_mod.SLIDE_RESTS) return note_route.slide_rests(self, @truncate(data[2]));
             // A second byte 1 (not MIDI's: System Reset has none): only the
             // chance, for a preset loaded while it may sound.
             const chance_only = data.len >= 2 and data[1] == CHANCE_ONLY;
@@ -3291,6 +3293,8 @@ pub const Engine = struct {
             @intFromEnum(param.ParamID.osc1_uni_count),
             @intFromEnum(param.ParamID.osc2_uni_count),
             @intFromEnum(param.ParamID.osc3_uni_count),
+            @intFromEnum(param.ParamID.voice_limit),
+            @intFromEnum(param.ParamID.voice_mode), // the limit is for POLY
             @intFromEnum(param.ParamID.chord_on)...@intFromEnum(param.ParamID.chord_interval_5),
             @intFromEnum(param.ParamID.arp_on),
             @intFromEnum(param.ParamID.tuning_root)...@intFromEnum(param.ParamID.tuning_ref_hz),
@@ -3543,6 +3547,10 @@ pub const Engine = struct {
         // The sub's octave, for where its phase starts.
         const sub_octave: u8 = @intFromFloat(std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.sub_octave)])), 0.0, 2.0));
         self.voice_manager.sub_divs[part.index] = @as(f32, @floatFromInt(@as(u32, 2) << @intCast(sub_octave)));
+        const limit: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.voice_limit)]);
+        // A mono or legato layer has one voice: the limit is for POLY, and what rang there rings out.
+        const poly = mono_mod.mode_of(snap.values[@intFromEnum(param.ParamID.voice_mode)]) == .poly;
+        self.voice_manager.note_limit[part.index] = if (poly and limit == limit) @intFromFloat(std.math.clamp(@round(limit), 0.0, 128.0)) else 0;
         // Where the side voices of a unison start, by the same mode (#470).
         const phases = [_]param.ParamID{ .osc1_uni_phase, .osc2_uni_phase, .osc3_uni_phase };
         const counts = [_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count };
@@ -5480,6 +5488,11 @@ pub const Engine = struct {
                 // last, while a capture runs (#540).
                 const scope_tap = voice_idx == self.scope_voice;
 
+                // WP-186/368: Stereo noise, unison, or multi-OSC → use separate L/R filter + output.
+                // On either path: the loop left the right side to whatever the
+                // buffer held when a stereo noise was the only oscillator.
+                const use_stereo_buf = use_per_osc_stereo or (noise_stereo and wave == .noise);
+
                 // WP-176: Path selection — per-sample when warp/sync active
                 const use_per_sample = osc2_sync or osc3_sync or osc2_ring or osc3_ring or
                     any_xmod or // WP-179: Cross-Mod needs per-sample path
@@ -5711,7 +5724,7 @@ pub const Engine = struct {
                     var noise_buf3: [BLOCK_SIZE]f32 = undefined;
                     const osc1_noise_is_stereo = osc1_is_noise and noise_stereo;
                     // #540: the noise's low-pass follows the key.
-                    const noise_lp = if (pb.noise_keytrack > 0.0 and (osc1_is_noise or osc2_is_noise or osc3_is_noise)) cold.noise_track[si].coeffs_for(note_hz_of(&self.tuning.keys, cold.note[si]), pb.noise_keytrack, @enumFromInt(noise_color), self.sample_rate) else null;
+                    const noise_lp = if (osc1_is_noise or osc2_is_noise or osc3_is_noise) cold.noise_track[si].block(note_hz_of(&self.tuning.keys, cold.note[si]), pb.noise_keytrack, @enumFromInt(noise_color), self.sample_rate, frames) else null;
                     if (osc1_is_noise) {
                         render_noise_block(&hot.phase[si], &cold.pink_state[si][voice.NOISE_STREAM_OSC1_L], &cold.brown_state[si][voice.NOISE_STREAM_OSC1_L], noise_color, self.sample_rate, noise_buf1[0..frames]);
                         if (osc1_noise_is_stereo) {
@@ -5720,17 +5733,17 @@ pub const Engine = struct {
                                 cold.noise_phase_r[si] = @bitCast(@as(u32, @bitCast(hot.phase[si])) ^ 0xDEADBEEF);
                             }
                             render_noise_block(&cold.noise_phase_r[si], &cold.pink_state[si][voice.NOISE_STREAM_OSC1_R], &cold.brown_state[si][voice.NOISE_STREAM_OSC1_R], noise_color, self.sample_rate, noise_buf1_r[0..frames]);
-                            if (noise_lp) |c| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC1_R].process(c, noise_buf1_r[0..frames]);
+                            if (noise_lp) |*b| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC1_R].process(b, noise_buf1_r[0..frames]);
                         }
-                        if (noise_lp) |c| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC1_L].process(c, noise_buf1[0..frames]);
+                        if (noise_lp) |*b| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC1_L].process(b, noise_buf1[0..frames]);
                     }
                     if (osc2_is_noise) {
                         render_noise_block(&hot.osc2_phase[si], &cold.pink_state[si][voice.NOISE_STREAM_OSC2], &cold.brown_state[si][voice.NOISE_STREAM_OSC2], noise_color, self.sample_rate, noise_buf2[0..frames]);
-                        if (noise_lp) |c| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC2].process(c, noise_buf2[0..frames]);
+                        if (noise_lp) |*b| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC2].process(b, noise_buf2[0..frames]);
                     }
                     if (osc3_is_noise) {
                         render_noise_block(&hot.osc3_phase[si], &cold.pink_state[si][voice.NOISE_STREAM_OSC3], &cold.brown_state[si][voice.NOISE_STREAM_OSC3], noise_color, self.sample_rate, noise_buf3[0..frames]);
-                        if (noise_lp) |c| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC3].process(c, noise_buf3[0..frames]);
+                        if (noise_lp) |*b| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC3].process(b, noise_buf3[0..frames]);
                     }
                     if (osc1_is_spectral) {
                         self.gear(voice_idx, Gear.spectral << 0);
@@ -6424,7 +6437,7 @@ pub const Engine = struct {
                             }
 
                             // Step 6: Mix OSCs into stereo voice buffers
-                            if (use_per_osc_stereo) {
+                            if (use_stereo_buf) {
                                 // OSC2 → L/R (subvoice-panned or mono-panned)
                                 var osc2_l: f32 = 0.0;
                                 var osc2_r: f32 = 0.0;
@@ -6536,7 +6549,7 @@ pub const Engine = struct {
                     if (needs_os) {
                         os_run = true;
                         os_dc_guard = mix_dc_guard;
-                        if (!use_per_osc_stereo) {
+                        if (!use_stereo_buf) {
                             os_gain_l = osc1_level; // the mono mix takes s1 * osc1_level
                         } else if (uni1_n <= 1) {
                             os_gain_l = osc1_level * osc1_pan_l;
@@ -6564,8 +6577,8 @@ pub const Engine = struct {
                         }
                     }
                     // #540: the noise's low-pass follows the key.
-                    const block_noise_lp = if ((wave == .noise or (osc2_wave == .noise and osc2_level > 0.001) or (osc3_wave == .noise and osc3_level > 0.001)) and pb.noise_keytrack > 0.0) cold.noise_track[si].coeffs_for(note_hz_of(&self.tuning.keys, cold.note[si]), pb.noise_keytrack, @enumFromInt(noise_color), self.sample_rate) else null;
-                    if (wave == .noise) if (block_noise_lp) |c| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC1_L].process(c, self.voice_buf[0..frames]);
+                    const block_noise_lp = if (wave == .noise or (osc2_wave == .noise and osc2_level > 0.001) or (osc3_wave == .noise and osc3_level > 0.001)) cold.noise_track[si].block(note_hz_of(&self.tuning.keys, cold.note[si]), pb.noise_keytrack, @enumFromInt(noise_color), self.sample_rate, frames) else null;
+                    if (wave == .noise) if (block_noise_lp) |*b| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC1_L].process(b, self.voice_buf[0..frames]);
                     if (record_dry) @memcpy(self.os_raw_buf[0..frames], self.voice_buf[0..frames]);
                     if (scope_tap) {
                         self.osc_scope.put_block(0, self.voice_buf[0..frames]);
@@ -6578,7 +6591,7 @@ pub const Engine = struct {
                             cold.noise_phase_r[si] = @bitCast(@as(u32, @bitCast(hot.phase[si])) ^ 0xDEADBEEF);
                         }
                         noise_mod.noise_block_color_n(&cold.noise_phase_r[si], &cold.pink_state[si][voice.NOISE_STREAM_OSC1_R], &cold.brown_state[si][voice.NOISE_STREAM_OSC1_R], noise_color, self.sample_rate, self.voice_buf_r[0..frames]);
-                        if (block_noise_lp) |c| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC1_R].process(c, self.voice_buf_r[0..frames]);
+                        if (block_noise_lp) |*b| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC1_R].process(b, self.voice_buf_r[0..frames]);
                         // Two noises that have nothing in common, each at the
                         // level its side of the oscillator's pan has, as on
                         // the path that runs sample by sample: in the middle
@@ -6611,7 +6624,7 @@ pub const Engine = struct {
                                 oscillator.process_block_n(&hot.osc2_phase[si], osc2_phase_inc, osc2_wave, self.osc_buf[0..frames]);
                             }
                         }
-                        if (osc2_wave == .noise) if (block_noise_lp) |c| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC2].process(c, self.osc_buf[0..frames]);
+                        if (osc2_wave == .noise) if (block_noise_lp) |*b| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC2].process(b, self.osc_buf[0..frames]);
                         if (scope_tap) {
                             self.osc_scope.put_block(1, self.osc_buf[0..frames]);
                             self.osc_scope.set_pitch(1, if (osc2_wave == .noise) 0.0 else osc2_phase_inc);
@@ -6638,7 +6651,7 @@ pub const Engine = struct {
                                 oscillator.process_block_n(&hot.osc3_phase[si], osc3_phase_inc, osc3_wave, self.osc_buf[0..frames]);
                             }
                         }
-                        if (osc3_wave == .noise) if (block_noise_lp) |c| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC3].process(c, self.osc_buf[0..frames]);
+                        if (osc3_wave == .noise) if (block_noise_lp) |*b| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC3].process(b, self.osc_buf[0..frames]);
                         if (scope_tap) {
                             self.osc_scope.put_block(2, self.osc_buf[0..frames]);
                             self.osc_scope.set_pitch(2, if (osc3_wave == .noise) 0.0 else osc3_phase_inc);
@@ -6655,8 +6668,6 @@ pub const Engine = struct {
                     }
                 }
 
-                // WP-186/368: Stereo noise, unison, or multi-OSC → use separate L/R filter + output.
-                const use_stereo_buf = use_per_osc_stereo or (noise_stereo and wave == .noise);
                 // Filter 2 in split: filter 1 on the left, filter 2 on the right (#529).
                 const split_mono = two.splits() and filter_stage != .out and !use_stereo_buf;
                 // Beside it a sound that is the same on both sides: while a
@@ -8113,6 +8124,7 @@ comptime {
         _ = @import("tests/oscillators.zig");
         _ = @import("tests/wave_folds.zig");
         _ = @import("tests/voice_range.zig");
+        _ = @import("tests/voice_limit.zig");
         _ = @import("tests/msegs.zig");
         _ = @import("mod_shapes.zig");
         _ = @import("mailbox.zig");
