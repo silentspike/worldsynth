@@ -129,16 +129,22 @@ class Rig:
     def press(self, note: int, velocity: int, held_s: float) -> None:
         """A note held for `held_s`, both ends in one message to the engine: for a check that judges when it was let
         go. Sent at its own time, the release came as late as the window took to hand it on (16 ms, a picture)."""
+        self.play_keys([(0.0, note, velocity), (held_s, note, None)])
+
+    def play_keys(self, keys) -> None:
+        """Keys struck and let go, (seconds from now, note, velocity or None to let go), in one message to the engine.
+        Sent one by one, two at the same time came 20 ms apart: the adapter waits after each."""
+        for at, note, velocity in keys:
+            self._plan("note_off" if velocity is None else "note_on", note, later_s=at)
         play_plan = getattr(self.adapter, "play_plan", None)
-        if play_plan is None:
-            self.note_on(note, velocity)
-            time.sleep(held_s)
-            self.note_off(note)
-            return
-        self._plan("note_on", note)
-        self._plan("note_off", note, later_s=held_s)
-        play_plan([("on", 0.0, velocity, [note]), ("off", held_s, 0, [note])])
-        time.sleep(held_s)
+        begun = time.time()
+        if play_plan is not None:
+            play_plan([("off", at, 0, [note]) if velocity is None else ("on", at, velocity, [note])
+                       for at, note, velocity in keys])
+        for at, note, velocity in keys:
+            time.sleep(max(0.0, begun + at - time.time()))
+            if play_plan is None:
+                self.adapter.note_off(note) if velocity is None else self.adapter.note_on(note, velocity)
 
     def _plan(self, kind: str, note: int, later_s: float = 0.0) -> None:
         """A note played while a take records: where the check means it, the offset it waited for with
