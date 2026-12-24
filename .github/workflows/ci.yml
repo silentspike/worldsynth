@@ -81,6 +81,7 @@ jobs:
               - 'src/engine/genome.zig'
               - 'src/engine/param.zig'
               - 'src/dsp/lfo.zig'
+              - 'src/platform/error_queue.zig'
             python:
               - '**/*.py'
               - 'audio_ears/**'

@@ -5778,15 +5778,17 @@ pub const Engine = struct {
                     var sides1 = if (fast1) UnisonSides.of(&ub1, &uni1, uni1_n, effective_phase_inc, &cold.uni_phases1[si]) else UnisonSides{};
                     var sides2 = if (fast2) UnisonSides.of(&ub2, &uni2, uni2_n, osc2_phase_inc, &cold.uni_phases2[si]) else UnisonSides{};
                     var sides3 = if (fast3) UnisonSides.of(&ub3, &uni3, uni3_n, osc3_phase_inc, &cold.uni_phases3[si]) else UnisonSides{};
-                    var spectral_buf1: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var spectral_buf2: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var spectral_buf3: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var physical_buf1: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var physical_buf2: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var physical_buf3: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var formant_engine_buf1: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var formant_engine_buf2: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
-                    var formant_engine_buf3: [BLOCK_SIZE]f32 = .{0.0} ** BLOCK_SIZE;
+                    // Written where their engine plays, and read only there: cleared for
+                    // every voice they were 4.6 KB of stores a block for nothing.
+                    var spectral_buf1: [BLOCK_SIZE]f32 = undefined;
+                    var spectral_buf2: [BLOCK_SIZE]f32 = undefined;
+                    var spectral_buf3: [BLOCK_SIZE]f32 = undefined;
+                    var physical_buf1: [BLOCK_SIZE]f32 = undefined;
+                    var physical_buf2: [BLOCK_SIZE]f32 = undefined;
+                    var physical_buf3: [BLOCK_SIZE]f32 = undefined;
+                    var formant_engine_buf1: [BLOCK_SIZE]f32 = undefined;
+                    var formant_engine_buf2: [BLOCK_SIZE]f32 = undefined;
+                    var formant_engine_buf3: [BLOCK_SIZE]f32 = undefined;
                     // Noise is aperiodic: phase warps, sync and unison detune do not apply.
                     // It is rendered per block from its PRNG and read back per sample.
                     // read_sample() returns 0 for .noise, so without this the noise
