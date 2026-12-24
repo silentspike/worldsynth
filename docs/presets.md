@@ -95,6 +95,7 @@ its versions by itself, and there the step is from 3 to 4.
 zig build presets-tool -Doptimize=ReleaseFast --search-prefix "$HOME/worldsynth-sysroot"
 T=zig-out/bin/worldsynth-presets
 $T check --factory presets/factory          # every parameter, meta, loudness, peaks, DC, silence
+$T check --factory --phrase full presets/factory   # eight keys at full velocity: the peak
 $T lint --factory presets/factory           # the file checks alone
 $T render PRESET --out take.wav             # 44.1 kHz, 32-bit float stereo, no sound card
 $T render PRESET --out take.wav --output-stage off --seed 3 --key 60 --tail 8
@@ -125,8 +126,11 @@ python3 -I tools/presets/bank_gate.py gate --tool $T --bank presets/factory --ra
 Every take comes from a fresh engine of the build, so a check measures what
 the standalone and the plugin play, and the same preset gives the same samples
 on every run. The limits (`check.Limits`): true peak at most -1 dBTP,
-integrated loudness of the phrase between -26 and -10 LUFS, DC at most 0.01,
-the take rung out to -60 dBFS by its end (a warning).
+integrated loudness between -26 and -10 LUFS, DC at most 0.01, the take rung
+out to -60 dBFS by its end (a warning). The loudness is that of the phrase a
+category is played with, so that presets browsed one after another are about
+equally loud. Eight keys at full velocity (`--phrase full`) may be louder than
+that: up, the peak is their limit; down, it is the same.
 
 ## Genomes
 
