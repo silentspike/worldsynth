@@ -4,6 +4,7 @@ Each recording is what the engine is to give for a check (a tail that
 decays as Decay says, a law of damping, sides apart, silence, a type built
 by its tables), and then is spoiled in one way.
 """
+import math
 import time
 
 import numpy as np
@@ -328,14 +329,22 @@ def test_the_reverb_is_silent_once_its_tail_has_died_away_and_over_the_loop_adds
     assert _result("5-IdleFloor", FakeTakes({"rev_idle": hiss}))["objective_score"] < 9.0
     # Over the loop: its own floor, as the calibration measured it on a silence of its own.
     floor = [1e-4 * rng.standard_normal(len(quiet[0])) for _ in range(4)]
-    calibration = {"ur22_noise_floor_db": audible_rms_db((floor[2] + floor[3]) * 0.5, SR)}
+    calibration = {"ur22_noise_floor_db": audible_rms_db((floor[2] + floor[3]) * 0.5, SR),
+                   "ur22_noise_floor_l_db": audible_rms_db(floor[2], SR), "ur22_noise_floor_r_db": audible_rms_db(floor[3], SR)}
     loop = (quiet[0] + floor[0], quiet[1] + floor[1])
     assert _result("5-IdleFloor", FakeTakes({"rev_idle": loop}, UR22, calibration))["objective_score"] >= 9.0
     doubled = (loop[0] + floor[2], loop[1] + floor[3])
     assert _result("5-IdleFloor", FakeTakes({"rev_idle": doubled}, UR22, calibration))["objective_score"] < 9.0
+    # What is left on one side, and on one against the other: a tone 5 dB under the floor of a side adds 1.2 dB there. In the mean
+    # of both sides the first adds 0.6 dB and the second nothing.
+    left_over = 10.0 ** (-85.0 / 20.0) * math.sqrt(2.0) * np.sin(2.0 * np.pi * 1000.0 * np.arange(len(loop[0])) / SR)
+    for sides, where in (((left_over, 0.0), "left side"), ((0.0, left_over), "right side"), ((left_over, -left_over), "side;")):
+        idle = _result("5-IdleFloor", FakeTakes({"rev_idle": (loop[0] + sides[0], loop[1] + sides[1])}, UR22, calibration))
+        assert idle["objective_score"] < 9.0 and where in idle["detail"], idle["detail"]
     check = next(c for c in reverb.CHECKS if c.name == "5-IdleFloor")
-    with pytest.raises(MissingTake, match="ur22_noise_floor_db"):
-        check.judge(FakeTakes({"rev_idle": loop}, UR22, {}))
+    for held in ({}, {**calibration, "ur22_noise_floor_r_db": None}, {**calibration, "ur22_noise_floor_l_db": -200.0}):
+        with pytest.raises(MissingTake, match="holds no floor of the UR22 loop"):
+            check.judge(FakeTakes({"rev_idle": loop}, UR22, held))
 
 
 def test_controls_that_glide_pass_and_one_that_jumps_does_not():
