@@ -240,7 +240,8 @@ def test_a_wave_that_stands_still_is_still_in_its_centroid(analyzer):
     # One that jumps between dark and bright is not smooth: under the 0.7 a nine asks for.
     dark, bright = _wave({1: 1.0}), _wave({12: 1.0})
     jumps = np.where((np.arange(dark.size) // (SR // 5)) % 2 == 0, dark, bright)
-    assert analyzer().analyze(jumps, SR, carrier_freq=C4)["morph_smoothness"] < 0.6
+    rough = analyzer().analyze(jumps, SR, carrier_freq=C4)
+    assert rough["morph_smoothness"] < 0.6 and analyzer().score(rough) < 9, rough["detail"]
 
 
 def test_a_sound_that_stands_still_does_not_stray_and_one_that_opens_does():

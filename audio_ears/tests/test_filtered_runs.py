@@ -152,3 +152,38 @@ def test_one_sound_taken_at_three_moments_has_one_centroid_and_a_brighter_one_an
     opened = morph(dark, 0.7 * dark + 0.3 * bright, bright)
     assert opened["objective_score"] == 10 and opened["passed"], opened["detail"]
     assert not morph(bright, 0.7 * dark + 0.3 * bright, dark)["passed"]
+    # One that opens by less than 500 Hz moves, and is no nine.
+    little = morph(dark, 0.99 * dark + 0.01 * bright, 0.98 * dark + 0.02 * bright)
+    assert 200 < little["morph_spread_hz"] < 500 and little["objective_score"] < 9, little["detail"]
+
+
+def test_a_comb_that_changes_the_noise_in_a_sound_too_little_is_no_nine(takes):
+    noise = np.random.default_rng(1).standard_normal(SOUND.size) * 0.1
+
+    def comb(low, high):
+        for name, share in (("ks_lo", low), ("ks_hi", high)):
+            write(takes, name, ((1 - share) * SOUND + share * noise).astype(np.float32))
+        return next(r for r in filters_v2._analyze_all([], {}, test_filter={"14-CombChar"}) if r["name"] == "14-CombChar")
+
+    far, near = comb(0.02, 0.9), comb(0.88, 0.9)
+    assert far["objective_score"] >= 9 and far["comb_char_flatness_diff"] > 0.15, far["detail"]
+    assert near["objective_score"] < 9 and near["comb_char_flatness_diff"] < 0.02, near["detail"]
+
+
+def test_a_chord_that_stands_still_has_no_voice_character_wherever_its_take_was_cut(takes):
+    """It asks for a centroid that strays by more than 0.5 %. The frames that hung over the ends strayed by themselves."""
+    def voices(sound):
+        write(takes, "voices", sound.astype(np.float32))
+        return next(r for r in filters_v2._analyze_all([], {}, test_filter={"P7-VoiceChar"}) if r["name"] == "P7-VoiceChar")
+
+    t = np.arange(2 * SR + 400) / SR
+    still = 0.3 * sum(np.sin(2 * np.pi * k * 261.6256 * t) / k for k in range(1, 40))
+    for cut in (0, 61, 137, 300):
+        r = voices(still[cut:][:2 * SR])
+        assert r["centroid_cv"] < 1e-3 and r["objective_score"] < 9 and not r["passed"], r["detail"]
+    # Its upper partials come and go twice a second: by a little, and by enough.
+    dark = 0.3 * np.sin(2 * np.pi * 261.6256 * t)
+    sway = np.sin(2 * np.pi * 2.0 * t)
+    little, enough = (voices((dark + (1 + depth * sway) * (still - dark))[:2 * SR]) for depth in (0.01, 0.3))
+    assert little["centroid_cv"] < 0.005 and little["objective_score"] < 9, little["detail"]
+    assert enough["centroid_cv"] > 0.01 and enough["objective_score"] >= 9 and enough["passed"], enough["detail"]
