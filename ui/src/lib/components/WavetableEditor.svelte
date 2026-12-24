@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { firstCycle, parseWav } from '$lib/audio/wav';
+  import { firstCycle, parseWav, sineSeries } from '$lib/audio/wav';
   import { P, WT_USER_BASE, WT_USER_HARMONICS, WT_USER_KEYS } from '$lib/params/engine';
   import { paramStore } from '$lib/stores/params.svelte';
   import { follow } from '$lib/stores/follow.svelte';
@@ -98,19 +98,7 @@
    * same and keeps what 32 partials can hold.
    */
   function takeWave(wave: Float32Array): void {
-    const sizes: number[] = [];
-    for (let n = 1; n <= WT_USER_HARMONICS; n++) {
-      let sine = 0;
-      let cosine = 0;
-      for (let i = 0; i < SAMPLES; i++) {
-        const angle = (2 * Math.PI * n * i) / SAMPLES;
-        sine += wave[i] * Math.sin(angle);
-        cosine += wave[i] * Math.cos(angle);
-      }
-      sizes.push((Math.hypot(sine, cosine) * 2) / SAMPLES * (sine < 0 ? -1 : 1));
-    }
-    const largest = Math.max(1, ...sizes.map((v) => Math.abs(v)));
-    sizes.forEach((v, n) => setPartial(view.wavetableKey, n, Math.abs(v / largest) < 1e-4 ? 0 : v / largest));
+    sineSeries(wave, WT_USER_HARMONICS).forEach((v, n) => setPartial(view.wavetableKey, n, v));
   }
 
   function onCanvasPointerDown(e: PointerEvent): void {

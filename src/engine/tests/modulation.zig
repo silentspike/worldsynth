@@ -1062,3 +1062,81 @@ test "LFO random: a rate beyond its range plays as the end of the range, soundin
         eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
     }
 }
+
+/// The largest second difference of a recording: of a steady sine its size times the square of its angle a sample, of a step the step itself.
+fn sharpest_kink(samples: []const f32) f64 {
+    var largest: f64 = 0.0;
+    for (samples[0 .. samples.len - 2], samples[1 .. samples.len - 1], samples[2..]) |a, b, c|
+        largest = @max(largest, @abs(@as(f64, a) - 2.0 * @as(f64, b) + @as(f64, c)));
+    return largest;
+}
+
+test "expression: a note's bend, pressure and slide thrown under it move the sound without a step" {
+    // One sine on a member channel; the expression jumps over its way and
+    // back, sixteen times, each time elsewhere in the wave. The kink of each
+    // jump is held against that of the sine at rest, before or after, the
+    // larger of the two: for the bend that is the higher tone.
+    //
+    // The limit from the curvature. At rest the sine (C5 at 44.1 kHz) has a
+    // kink of 0.00556 of its size, an octave up 0.0222. The glide of the
+    // pressure and the slide (two poles of 2.5 ms, straight lines of 16
+    // samples) changes its slope by 0.00114 of the way a sample at most: 1.10
+    // times the kink at rest for the pressure's way, 1.14 for the slide's. A
+    // step of 1 % of the level adds 0.01: 2.8 times, against the higher tone
+    // 1.45. So 1.3 lets every glide through and no step of 1 %.
+    const LIMIT = 1.3;
+    const Case = struct { name: []const u8, source: f64, low: [3]u8, high: [3]u8, len: usize, kinks: f64 };
+    const octave: u14 = 8192 + 8191 / 4; // 12 of the 48 semitones of a member's bend
+    const cases = [_]Case{
+        // An octave up: twice the angle a sample, four times the kink of the sine at rest.
+        .{ .name = "bend", .source = 0.0, .low = .{ 0xE1, 0x00, 0x40 }, .high = .{ 0xE1, octave & 0x7F, octave >> 7 }, .len = 3, .kinks = 4.0 },
+        // To the level by -0.5: half as loud at the top.
+        .{ .name = "pressure", .source = 5.0, .low = .{ 0xD1, 0, 0 }, .high = .{ 0xD1, 127, 0 }, .len = 2, .kinks = 0.5 },
+        // Two-sided about its middle: from one and a half to a half.
+        .{ .name = "slide", .source = 16.0, .low = .{ 0xB1, 74, 0 }, .high = .{ 0xB1, 74, 127 }, .len = 3, .kinks = 1.0 / 3.0 },
+    };
+    const jumps = 16;
+    const each = 8 * BLOCK_SIZE; // 23 ms: more than nine time constants of the slowest
+    for (cases) |case| {
+        const eng = try sine_test_engine(0);
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.mpe_on, 1.0);
+        if (case.source != 0.0) {
+            const slot0 = param.MOD_MATRIX_BASE;
+            eng.param_state.set_param(@enumFromInt(slot0), case.source);
+            eng.param_state.set_param(@enumFromInt(slot0 + 1), 3.0); // the level
+            eng.param_state.set_param(@enumFromInt(slot0 + 2), -0.5);
+        }
+        var left: [(jumps + 1) * each]f32 = undefined;
+        var right: [(jumps + 1) * each]f32 = undefined;
+        test_support.render_bus(eng, left[0..BLOCK_SIZE], right[0..BLOCK_SIZE]); // a block takes the parameters: the note is a member's
+        eng.handle_midi_event(case.low[0..case.len]);
+        eng.handle_midi_event(&[_]u8{ 0x91, 72, 100 });
+        test_support.render_bus(eng, left[0 .. 64 * BLOCK_SIZE], right[0 .. 64 * BLOCK_SIZE]); // the note's start
+        for (0..jumps + 1) |jump| {
+            if (jump > 0) eng.handle_midi_event((if (jump % 2 == 1) case.high else case.low)[0..case.len]);
+            test_support.render_bus(eng, left[jump * each ..][0..each], right[jump * each ..][0..each]);
+        }
+        var worst: f64 = 0.0;
+        var planted: f64 = 0.0;
+        for (1..jumps + 1) |jump| {
+            // At rest: the last two blocks before the jump and after it.
+            const before = sharpest_kink(left[jump * each - 2 * BLOCK_SIZE .. jump * each]);
+            const after = sharpest_kink(left[(jump + 1) * each - 2 * BLOCK_SIZE .. (jump + 1) * each]);
+            // The jump arrived, and all of it.
+            try std.testing.expectApproxEqRel(case.kinks, if (jump % 2 == 1) after / before else before / after, 0.03);
+            var thrown = left[jump * each - 2 ..][0 .. 6 * BLOCK_SIZE].*;
+            worst = @max(worst, sharpest_kink(&thrown) / @max(before, after));
+            // The same with a step of 1 % put in, at a crest once the glide is nearly there.
+            var crest: usize = 2 * BLOCK_SIZE;
+            for (2 * BLOCK_SIZE..4 * BLOCK_SIZE) |i| {
+                if (@abs(thrown[i]) > @abs(thrown[crest])) crest = i;
+            }
+            for (thrown[crest..]) |*x| x.* *= 1.01;
+            planted = @max(planted, sharpest_kink(&thrown) / @max(before, after));
+        }
+        std.debug.print("\n[expression] {s}: the sharpest kink of {d} jumps is {d:.3} times that of the sine at rest, with a step of 1 % put in {d:.3} times\n", .{ case.name, jumps, worst, planted });
+        try std.testing.expect(worst < LIMIT);
+        try std.testing.expect(planted > LIMIT);
+    }
+}
