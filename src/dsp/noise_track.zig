@@ -238,7 +238,7 @@ pub fn Voice(comptime streams: usize) type {
         /// Once a block, at no amount too: a filter that is on its way out
         /// is still in.
         pub fn block(self: *Self, note_hz: f64, amount: f64, color: Color, sample_rate: f64, frames: usize) ?Block {
-            if (self.fresh or note_hz != self.note_hz or amount != self.amount or color != self.color or sample_rate != self.rate) {
+            if (note_hz != self.note_hz or amount != self.amount or color != self.color or sample_rate != self.rate) {
                 self.go(note_hz, amount, color, sample_rate);
             } else if (self.fresh) {
                 // The same key again: the filter is worked out already.
@@ -337,6 +337,14 @@ test "noise keytrack: the same key again in the middle of a way begins where the
     try testing.expectEqual(@as(usize, 0), a.moving);
     try testing.expectEqual(b.at, a.at);
     try testing.expectEqual(other.now, again.now);
+    // And it is the one it had, not one worked out again: marked, it comes
+    // back with its mark.
+    again.coeffs.?.gain = 123.0;
+    again.note_start();
+    try testing.expectEqual(@as(f64, 123.0), again.block(65.406, 0.9, .pink, rate, 32).?.at.gain);
+    // Another key is worked out.
+    again.note_start();
+    try testing.expect(again.block(130.81, 0.9, .pink, rate, 32).?.at.gain != 123.0);
 }
 
 test "noise keytrack: white noise through the filter keeps its level, and its centre of power rises an octave an octave" {
