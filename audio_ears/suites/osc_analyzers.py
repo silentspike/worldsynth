@@ -564,7 +564,7 @@ def _step_on_one_side(take: np.ndarray, sr: int, hz: float, beside: str, moved: 
                      or copy["to_s"] < (min(len(take), len(capture)) - skip) / sr - 0.02)
             share = float("inf") if short else max(share, copy["worst"])
             detail = (f"no verdict, the path of the loop does not fit, learn it again (analyzers/off_copy.py): the copy is "
-                      f"off from beginning to end, {100 * copy['worst']:.2f} % of the peak" if not copy["fits"] and not copy["quiet"] else
+                      f"off from beginning to end, {100 * copy['worst']:.2f} % of the peak" if copy["worst"] > STEP_LIMIT and not copy["fits"] and not copy["quiet"] else
                       f"no verdict, the copy can be read from {copy['from_s'] + skip / sr:.3f} to {copy['to_s'] + skip / sr:.3f} s only" if short else
                       f"no verdict, too quiet for the noise of the loop: the copy is {100 * copy['worst']:.2f} % of the peak off"
                       if copy["quiet"] and copy["worst"] > STEP_LIMIT else
@@ -741,14 +741,20 @@ class OscNoiseFloorAnalyzer(BaseAnalyzer):
         return 9 if nf < at_voice_level(-120) else 8 if nf < at_voice_level(-80) else 5
 
 
+# White noise at this level is the floor under the flatness of a wave (O9), the same on every path. The loop at rest has
+# -91 dBFS on each side; with noise of -75 on, a clean wave reads as another one. How quiet a path is, O8 judges.
+WAVE_FLOOR_DBFS = -80.0
+
+
 class OscSpectralCharAnalyzer(BaseAnalyzer):
     """Analyze spectral character (centroid + flatness) of a waveform."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import measure_spectral_centroid, measure_spectral_flatness
+        from ..analyzers.objective import held_flatness, power_centroid_hz
         steady = _steady(signal, sr)
-        centroid = measure_spectral_centroid(steady, sr)
-        flatness = measure_spectral_flatness(steady, sr)
+        # By power and without the ends of the take: a sine reads its own frequency, over the loop's noise too.
+        centroid = power_centroid_hz(steady, sr)
+        flatness = held_flatness(steady, WAVE_FLOOR_DBFS)
         rms = _rms_db(steady)
         fp = _harmonic_fingerprint(steady, sr, float(ctx.get("expected_freq", 0.0)))
         wave = str(ctx.get("wave", ""))
@@ -764,7 +770,7 @@ class OscSpectralCharAnalyzer(BaseAnalyzer):
         judged = self._judge(out)
         out.update(judged)
         out["detail"] = (
-            f"centroid={centroid:.0f}Hz flat={flatness:.3f} "
+            f"centroid={centroid:.1f}Hz flat={flatness:.1e} "
             f"odd/even={fp['odd_even_db']:.1f}dB RMS={rms:.1f}dB | {judged['char_detail']}"
         )
         return out
@@ -1304,11 +1310,17 @@ class OscMixAnalyzer(BaseAnalyzer):
 
 
 class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
-    """Chords by their notes, each at the level it has to have, and by their balance.
+    """Chords by their notes, each at the level it has to have, and by their balance; a take with a voice
+    limit by the notes that sound and how the others leave.
 
     The balance alone gave 8 or 9 points to a chord with any one of its notes missing."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        if "voice_limit" in ctx:
+            from ..analyzers.note_steal import read
+            first = ctx["strikes"][0][0]
+            strikes = [(at - first, key) for at, key in ctx["strikes"]]
+            return {"steal": True, **read(signal, sr, strikes, ctx["held_until"] - first, ctx["voice_limit"], ctx["attack_s"])}
         metrics = super().analyze(signal, sr, **ctx)
         if "chord" in ctx:
             from ..analyzers.chord_notes import read
@@ -1318,11 +1330,14 @@ class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
         return metrics
 
     def score(self, metrics: dict) -> int:
+        if "steal" in metrics:
+            # The wrong notes: the limit does not do what it is for. The right ones, one leaving with a click: 5.
+            return 10 if metrics["ok"] else 5 if not metrics.get("wrong_notes", True) else 3
         if not metrics.get("notes_ok", True):
             return 3
         from ..analyzers.chord_notes import LEVEL_TOP_DB
         score = super().score(metrics)
-        return 10 if score == 9 and metrics.get("notes_off_db", 99.0) <= LEVEL_TOP_DB else score
+        return 10 if score == 9 and max(metrics.get("notes_off_db", 99.0), metrics.get("loop_bent_db", 0.0)) <= LEVEL_TOP_DB else score
 
 
 class OscDriftAnalyzer(BaseAnalyzer):
@@ -1637,7 +1652,7 @@ class OscWTMorphAnalyzer(BaseAnalyzer):
     """Analyze wavetable morph smoothness: click-free + spectral continuity."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import detect_clicks, measure_spectral_centroid
+        from ..analyzers.objective import detect_clicks, held_centroid
         clicks = detect_clicks(signal, sr).get("click_count", 0)
 
         # Spectral continuity: centroid variance across time chunks
@@ -1647,7 +1662,7 @@ class OscWTMorphAnalyzer(BaseAnalyzer):
             centroids = []
             for i in range(n_chunks):
                 chunk = signal[i * chunk_size:(i + 1) * chunk_size]
-                c = measure_spectral_centroid(chunk, sr)
+                c = held_centroid(chunk, sr)
                 centroids.append(c)
             centroid_std = float(np.std(centroids))
             centroid_mean = float(np.mean(centroids))
@@ -1762,7 +1777,7 @@ class OscWTStabilityAnalyzer(BaseAnalyzer):
     """
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import measure_spectral_centroid
+        from ..analyzers.objective import held_centroid
         steady = _steady(signal, sr)
 
         # 1. Spectral stability: centroid variance across time chunks
@@ -1772,7 +1787,7 @@ class OscWTStabilityAnalyzer(BaseAnalyzer):
             centroids = []
             for i in range(n_chunks):
                 chunk = steady[i * chunk_size:(i + 1) * chunk_size]
-                centroids.append(measure_spectral_centroid(chunk, sr))
+                centroids.append(held_centroid(chunk, sr))
             centroid_std = float(np.std(centroids))
             centroid_mean = float(np.mean(centroids))
             smoothness = 1.0 - min(centroid_std / max(centroid_mean, 1), 1.0)
