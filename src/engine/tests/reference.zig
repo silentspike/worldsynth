@@ -568,9 +568,11 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the level of a filter's type, which went in steps under a moving
     // cutoff or resonance (filter_track.GainLine).
     // And for the Sallen-Key's output, which had a corner at 0.95.
+    // And for filter 2 and the bypass, which the run turns under its notes:
+    // they fade without a step or a corner.
     // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
     // brings them beside oscillator 1, not at places of their own.
-    0x61be58a0a2ea8497,
+    0x9ae7fbcecbdcfc87,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at
@@ -612,7 +614,10 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // effects
     // Anew for the distortion: its first way up closes at half the sample
     // rate, and its shapers are averaged with a triangle around each sample.
-    0x9b80844bc905ca97,
+    // And for the last steps of a glide in f32: the mix and the onset of the
+    // delay and the reverb go on where the first lowpass stood 1e-7 before its
+    // target. 7.5e-9 at most, 161.6 dB under the run.
+    0xd0c4b83c561d1a08,
     // voices
     voices_reference_hash(voice.MAX_VOICES) orelse 0,
     // rest
