@@ -2103,11 +2103,6 @@ pub const Engine = struct {
         init_filter_smoothers(part, sample_rate);
     }
 
-    /// Get ready for a real-time thread: build what is otherwise built at
-    /// its first use and make every page of the engine resident, so that
-    /// the audio thread neither computes start states nor takes page faults.
-    /// Changes nothing about what the engine plays. Takes milliseconds: call
-    /// it before the first block, from a thread that may block.
     /// The voice of the newest note that sounds (NO_SCOPE_VOICE: none); the
     /// scopes follow its note.
     noinline fn newest_voice(self: *Engine) usize {
@@ -2125,6 +2120,11 @@ pub const Engine = struct {
         return found;
     }
 
+    /// Get ready for a real-time thread: build what is otherwise built at
+    /// its first use and make every page of the engine resident, so that
+    /// the audio thread neither computes start states nor takes page faults.
+    /// Changes nothing about what the engine plays. Takes milliseconds: call
+    /// it before the first block, from a thread that may block.
     pub fn prepare_realtime(self: *Engine) void {
         if (!self.granular_seeded) self.seed_granular();
         for (&self.parts) |*part| {

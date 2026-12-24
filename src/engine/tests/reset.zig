@@ -219,6 +219,10 @@ test "the host's reset: a take after it is the first one, sample for sample, wha
 test "benchmark: the block a reset comes in, 32 frames, every buffer of four layers full" {
     const eng = try create_test_engine();
     defer destroy_test_engine(eng);
+    // As the program and the plugin do before the first block. Without it the
+    // first reset is the first to touch most of the engine, and pays for its
+    // pages.
+    eng.prepare_realtime();
     var l: [32]f32 = undefined;
     var r: [32]f32 = undefined;
     for ([_]Way{ .system, .host }) |way| {
