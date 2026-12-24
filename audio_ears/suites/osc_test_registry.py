@@ -25,6 +25,9 @@ class RecordingSpec:
     description: str = ""
     scoring: str = ""
     role: str = "test"  # "test" = normal, "baseline" = reference (excluded from group score)
+    # Notes struck and let go one after another in the take, instead of `note` held: (seconds from the start of the
+    # recording, "on" or "off", key[, velocity 100]). What still sounds at the end is let go after it (rec_steps).
+    steps: list[tuple] | None = None
     # (why, issue): the engine does not do this yet, or the take does not do
     # what its name says. Not recorded, listed with the reason, judged by
     # nothing. These takes used to play a held note and report a 9.
@@ -93,13 +96,13 @@ AGGREGATES: dict[str, AggregateSpec] = {}
 
 
 def _reg(name, group, setup, note=60, dur=1.5, extra=None, est=4.0, desc="", scoring="", role="test",
-         not_built=None):
+         not_built=None, steps=None):
     # Merge FILTER_OPEN defaults into setup (OSC tests always run filter open)
     merged = {**FILTER_OPEN, **setup}
     RECORDINGS[name] = RecordingSpec(
         name=name, group=group, setup=merged,
         note=note, dur=dur, extra_setup=extra, expected_dur_s=est,
-        description=desc, scoring=scoring, role=role, not_built=not_built)
+        description=desc, scoring=scoring, role=role, not_built=not_built, steps=steps)
 
 
 # What the engine does not do yet (audit of 2026-11-25, K3, K8, M5, M6).
@@ -108,14 +111,23 @@ NOT_BUILT = {
     "osc_mpe_slide": ("MPE per voice is not in the engine; the take sent no slide", 541),
     "osc_mpe_bend": ("MPE per voice is not in the engine; the take sent no bend", 541),
     "osc_mpe_combo": ("MPE per voice is not in the engine; the take sent nothing", 541),
-    "osc_voicesteal": ("no voice limit can be set: six notes of 512 voices steal nothing", 541),
-    "osc_chord_steal_fast": ("no voice limit can be set: eight notes of 512 voices steal nothing", 541),
     "osc_chord_legato": ("there is no mono or legato mode; the take was one held note", 541),
     "osc_wt_custom": ("the take loads no table of its own: it was frame0 once more (user tables: suite wt_morph)", None),
     "osc_wt_import": ("the take imports no table: it was frame0 once more (user tables: suite wt_morph)", None),
     "osc_wt_morph_slow": ("the take moves nothing: it was frame50 once more (the morph: suite wt_morph)", None),
     "osc_wt_morph_fast": ("the take moves nothing: it was frame50 once more (the morph: suite wt_morph)", None),
 }
+
+
+def _volume_for(voices: int) -> float:
+    """The master volume for a chord of that many voices, against the 0.8
+    every recording of this suite is made at: down with the root of their
+    number, as a player turns it down for a chord that large. The engine
+    used to turn every voice down by itself; it no longer does (#444), and
+    at 0.8 eight saws reach the output stage. These tests ask what the
+    voices do, and since the health check of this suite is read where it
+    is kept, a recording that reaches the stage is marked [CLIP]."""
+    return round(0.8 * min(1.0, 2.0 / voices ** 0.5), 3)
 
 
 def _agg(name, gate, recordings, weight=0.0, info=False, desc="", method=""):
@@ -427,10 +439,15 @@ _reg("osc_chord_4note", "O22-ChordPoly",
      desc="4-stimmiger Akkord (C-E-G-C) — Polyphonie-Health-Check",
      scoring="jede Note einzeln gelesen: höchstens 1 dB neben den anderen (10 Punkte: 0,5 dB), keine fremde Note; Band-Balance")
 
+# Sines: every note is one partial, and what a note leaves when it gives way is not hidden under the others' harmonics.
+# Half the volume: five of them in phase stay clear of the output stage, which would add partials of its own.
+_STEAL = {"voice_limit": 4, "env_attack": 0.005, "master_volume": _volume_for(16)}
+
 _reg("osc_voicesteal", "O22-ChordPoly",
-     dict(osc=WAVE_SAW), note=[60, 64, 67, 72, 76, 79], dur=2.0, est=5.0,
-     desc="Voice-Steal bei 6 Noten — saubere Übergänge",
-     scoring="0 Clicks bei Voice-Steal, kein DC-Sprung")
+     dict(osc=WAVE_SINE), note=60, dur=2.4, est=5.0, extra=_STEAL,
+     steps=[(0.15 + 0.15 * i, "on", k) for i, k in enumerate([60, 64, 67, 72, 76, 79])],
+     desc="Stimmengrenze 4, sechs Noten nacheinander: der Bass und die drei neuesten klingen",
+     scoring="genau diese vier Noten; beim Weichen nicht mehr als Blende und Attack selbst hinterlassen")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -691,17 +708,6 @@ _agg("O20-Stereo", "quality",
      desc="Stereo-Verhalten: Pan Law, Mono-Compat, Breite, Dekorrelation",
      method="Stereo-Width + Mono-Summe messen")
 
-def _volume_for(voices: int) -> float:
-    """The master volume for a chord of that many voices, against the 0.8
-    every recording of this suite is made at: down with the root of their
-    number, as a player turns it down for a chord that large. The engine
-    used to turn every voice down by itself; it no longer does (#444), and
-    at 0.8 eight saws reach the output stage. These tests ask what the
-    voices do, and since the health check of this suite is read where it
-    is kept, a recording that reaches the stage is marked [CLIP]."""
-    return round(0.8 * min(1.0, 2.0 / voices ** 0.5), 3)
-
-
 # ── O21-Perf (4) ────────────────────────────────────────────
 _perf_configs = [
     ("cpu", NOTE_C4, None, "CPU-Last bei Standard-Patch"),
@@ -743,9 +749,10 @@ _reg("osc_chord_uni_chord", "O22-ChordPoly",
      scoring="Kein Matsch, stabile Breite")
 
 _reg("osc_chord_steal_fast", "O22-ChordPoly",
-     dict(osc=WAVE_SAW), note=[60, 64, 67, 72, 76, 79, 84, 88], dur=2.0,
-     desc="Schnelles Voice-Stealing — 8 Noten, max Voices überschritten",
-     scoring="0 Clicks, saubere Übergänge")
+     dict(osc=WAVE_SINE), note=60, dur=2.0, extra=_STEAL,
+     steps=[(0.15 + 0.03 * i, "on", k) for i, k in enumerate([60, 64, 67, 72, 76, 79, 84, 88])],
+     desc="Stimmengrenze 4, acht Noten im Abstand von 30 ms: vier geben nach, während die nächsten kommen",
+     scoring="der Bass und die drei neuesten; beim Weichen nicht mehr als Blende und Attack selbst hinterlassen")
 
 _reg("osc_chord_legato", "O22-ChordPoly",
      dict(osc=WAVE_SAW), note=NOTE_C4, dur=2.0,
@@ -891,24 +898,24 @@ _reg("osc_motion_pwm", "O29-MotionPWM",
      dict(osc=WAVE_SAW), note=NOTE_C4, dur=3.0,
      extra={"osc1_warp1_mode": 4, "osc1_warp1_amount": 0.0},
      desc="PWM Warp Amount 0→1 über 3s — Click-Freiheit",
-     scoring="0 Clicks bei kontinuierlichem PWM-Sweep")
+     scoring="0 Clicks; Schwerpunkt je 100 ms höchstens 1 % neben dem aus warp.zig gerechneten Verlauf")
 
 _agg("O29-MotionPWM", "quality",
      ["osc_motion_pwm"],
      desc="PWM Motion: Warp-Amount Sweep ohne Clicks",
-     method="detect_clicks() + spectral_continuity()")
+     method="detect_clicks() + warp_course.off()")
 
 # ── Motion-WarpSweep (WP-178 Phase 1 Pflicht) ────────────────
 _reg("osc_motion_warp", "O30-MotionWarp",
      dict(osc=WAVE_SAW), note=NOTE_C4, dur=3.0,
      extra={"osc1_warp1_mode": 7, "osc1_warp1_amount": 0.0},
-     desc="Fold Warp Amount 0→1 über 3s — Spectral-Kontinuität",
-     scoring="Keine Clicks, glatter Spektral-Übergang")
+     desc="Fold Warp Amount 0→1 über 3s — der Klang geht den gerechneten Weg",
+     scoring="0 Clicks; Schwerpunkt je 100 ms höchstens 18 % neben dem aus warp.zig gerechneten Verlauf")
 
 _agg("O30-MotionWarp", "quality",
      ["osc_motion_warp"],
      desc="Warp Motion: Fold Amount Sweep ohne Artefakte",
-     method="detect_clicks() + spectral_continuity()")
+     method="detect_clicks() + warp_course.off()")
 
 
 # ══════════════════════════════════════════════════════════════

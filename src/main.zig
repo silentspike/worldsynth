@@ -162,6 +162,7 @@ pub const io = struct {
     };
     pub const ui_control_server = if (build_options.enable_websocket and build_options.enable_webkit) @import("io/ui_control_server.zig") else struct {};
     pub const midi_forward = @import("io/midi_forward.zig");
+    pub const raw_midi_in = @import("io/raw_midi_in.zig");
     pub const midi_clock = @import("io/midi_clock.zig");
     pub const io_uring = @import("io/io_uring.zig");
     pub const flatbuf = @import("io/flatbuf.zig");
@@ -412,20 +413,26 @@ var soft_midi: platform.midi_inbox.BoundedQueue(io.midi_timing.Timed, SOFT_MIDI_
 /// Messages that came after the start of the block being rendered: they
 /// belong to the next (#537). The audio thread's own.
 var held_midi: io.midi_timing.Held = .{};
-/// JACK says where in its cycle a message lies; the ALSA reader and the
-/// servers do not, and their messages are stamped when they come.
-var midi_from_jack = std.atomic.Value(bool).init(false);
 
 /// Inject a MIDI event from any thread. RT-safe on the read side. Stamped
 /// now: it sounds one period after it came, at the same place (#537).
 fn injectMidi(bytes: *const [3]u8) void {
-    _ = soft_midi.push(.{ .bytes = bytes.*, .t_ns = io.midi_timing.nowNs() });
+    push_midi(.{ .bytes = bytes.*, .t_ns = io.midi_timing.nowNs() });
 }
+
+/// Into the queue, or counted as lost.
+fn push_midi(message: io.midi_timing.Timed) void {
+    if (!soft_midi.push(message)) _ = io.raw_midi_in.losses.fetchAdd(1, .release);
+}
+
+/// What the reader of a device hands on: it waits for room, stamped with
+/// the time the message came. The reader's own.
+var reader_patience: io.raw_midi_in.Patience = .{};
 
 /// A message stamped with the time it counts as come at: the notes of a
 /// chord from the WebSocket, one stamp for all, begin on one sample (#513).
 fn injectMidiStamped(bytes: *const [3]u8, t_ns: i64) void {
-    _ = soft_midi.push(.{ .bytes = bytes.*, .t_ns = t_ns });
+    push_midi(.{ .bytes = bytes.*, .t_ns = t_ns });
 }
 
 /// A message of a plan (notes_plan): the first of the plan by its time,
@@ -436,7 +443,7 @@ fn injectMidiPlanned(bytes: *const [3]u8, t_ns: i64, plan: u32, plan_at: u32) bo
 
 /// A message at a sample of the next block (JACK's time in its cycle).
 fn injectMidiAt(bytes: *const [3]u8, sample: u32) void {
-    _ = soft_midi.push(.{ .bytes = bytes.*, .at = sample });
+    push_midi(.{ .bytes = bytes.*, .at = sample });
 }
 
 /// What the audio callback hands the engine between the messages of a block.
@@ -588,19 +595,29 @@ fn record_period(elapsed: u64, n_frames: u64, period: u64, rate: u64) void {
     if (elapsed > budget) _ = mon_xrun_count.fetchAdd(1, .monotonic);
 }
 
-// ── MIDI callback: MidiEvent → software MIDI ring buffer ─────────────
-// Thread-safe: works from JACK RT thread AND ALSA rawmidi thread.
+// ── MIDI callbacks: MidiEvent → software MIDI ring buffer ────────────
 // Events are dispatched to engine INSIDE audioCallback (single-threaded access).
-fn midiCallback(event: jack_mod.MidiEvent) void {
-    // Timestamp Note On arrival for latency measurement
+
+/// What a reader of a raw MIDI port calls, on a thread of its own: it may
+/// wait for room. Its messages are stamped when they come.
+fn readerMidiCallback(event: jack_mod.MidiEvent) bool {
+    return reader_patience.hand_over(&soft_midi, io.midi_timing.Timed{ .bytes = arrived(event), .t_ns = io.midi_timing.nowNs() });
+}
+
+/// What JACK calls, on its audio thread: it never waits. JACK says where in
+/// its cycle a message lies (#537).
+fn jackMidiCallback(event: jack_mod.MidiEvent) bool {
+    injectMidiAt(&arrived(event), event.time);
+    return true;
+}
+
+/// The bytes of a message that came just now; a note's time is taken for the
+/// latency measurement.
+fn arrived(event: jack_mod.MidiEvent) [3]u8 {
     if (event.status == .note_on and event.data2 > 0) {
         mon_midi_arrival_ns.store(@truncate(std.time.nanoTimestamp()), .release);
     }
-    var buf: [3]u8 = undefined;
-    buf[0] = (@as(u8, @intFromEnum(event.status)) << 4) | event.channel;
-    buf[1] = event.data1;
-    buf[2] = event.data2;
-    if (midi_from_jack.load(.monotonic)) injectMidiAt(&buf, event.time) else injectMidi(&buf);
+    return .{ (@as(u8, @intFromEnum(event.status)) << 4) | event.channel, event.data1, event.data2 };
 }
 
 // ── Monitor thread: reads ring buffer, performs ALL analysis ──────────
@@ -2046,7 +2063,7 @@ pub fn main() void {
     }
 
     // Audio backend detection (headless: ALSA first, normal: PipeWire first)
-    var backend = io.audio_backend.AudioBackend.detect_and_init(audioCallback, midiCallback, headless_mode) catch |err| {
+    var backend = io.audio_backend.AudioBackend.detect_and_init(audioCallback, readerMidiCallback, headless_mode) catch |err| {
         std.debug.print("Audio backend init failed: {}\n", .{err});
         // An engine without audio is a failed start, not a finished run:
         // it ended with 0, and a script took it for one (#538).
@@ -2057,9 +2074,9 @@ pub fn main() void {
 
     switch (backend) {
         .pipewire => std.debug.print("Backend: PipeWire @ {d}Hz\n", .{sample_rate}),
-        .jack => {
-            // JACK says where in its cycle a MIDI message lies (#537).
-            midi_from_jack.store(true, .release);
+        .jack => |*jack| {
+            // Before it starts: its messages come on the audio thread.
+            if (comptime build_options.enable_jack) jack.midi_fn = jackMidiCallback;
             std.debug.print("Backend: JACK @ {d}Hz\n", .{sample_rate});
         },
         .alsa => std.debug.print("Backend: ALSA hw: mmap @ {d}Hz\n", .{sample_rate}),

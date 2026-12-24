@@ -8,7 +8,7 @@ reference among them, although references are left out of its score.
 import numpy as np
 import pytest
 
-from audio_ears.analyzers.objective import held_centroid, held_flatness
+from audio_ears.analyzers.objective import held_centroid, held_course, held_flatness
 from audio_ears.suites.osc_analyzers import OscSpectralCharAnalyzer, OscWTMorphAnalyzer, OscWTStabilityAnalyzer
 from audio_ears.suites.osc_test_registry import AGGREGATES, RECORDINGS, get_result_recording_map
 from audio_ears.suites.oscillators import WAVE_FEATURES, _aggregate_to_groups, _wave_distance
@@ -233,11 +233,21 @@ def test_the_measures_of_a_held_sound_need_one_whole_frame():
 
 
 @pytest.mark.parametrize("analyzer", [OscWTMorphAnalyzer, OscWTStabilityAnalyzer])
-def test_a_wavetable_that_stands_still_is_still_in_its_centroid(analyzer):
+def test_a_wave_that_stands_still_is_still_in_its_centroid(analyzer):
     # 0.85 to 0.90 it read: the ends of every 100 ms piece, each cut elsewhere in the period.
     still = analyzer().analyze(_wave(TONES["tri"]), SR, carrier_freq=C4)
     assert still["morph_smoothness"] > 0.999, still["detail"]
     # One that jumps between dark and bright is not smooth: under the 0.7 a nine asks for.
     dark, bright = _wave({1: 1.0}), _wave({12: 1.0})
     jumps = np.where((np.arange(dark.size) // (SR // 5)) % 2 == 0, dark, bright)
-    assert analyzer().analyze(jumps, SR, carrier_freq=C4)["morph_smoothness"] < 0.6
+    rough = analyzer().analyze(jumps, SR, carrier_freq=C4)
+    assert rough["morph_smoothness"] < 0.6 and analyzer().score(rough) < 9, rough["detail"]
+
+
+def test_a_sound_that_stands_still_does_not_stray_and_one_that_opens_does():
+    still = [held_course(take, SR) for take in _cuts(TONES["tri"], count=20)]
+    assert max(c["centroid_cv"] for c in still) < 1e-3, still
+    assert max(c["bandwidth_hz"] for c in still) - min(c["bandwidth_hz"] for c in still) < 1.0, still
+    share = np.linspace(0.0, 1.0, _wave({1: 1.0}).size)
+    opens = held_course((1 - share) * _wave({1: 1.0}) + share * _wave(TONES["saw"]), SR)
+    assert opens["centroid_cv"] > 0.1 and opens["bandwidth_hz"] > still[0]["bandwidth_hz"], opens
