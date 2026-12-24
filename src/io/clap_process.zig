@@ -1407,6 +1407,95 @@ test "parameter events on the audio thread never wait for the UI thread" {
     try std.testing.expectEqual(@as(f64, 0.6), snap.values[reso_id]);
 }
 
+/// A plugin as a host makes and starts it, through the factory and activate.
+fn activated_plugin() !*const clap_plugin.clap_plugin_t {
+    const plugin = clap_plugin.plugin_factory.create_plugin.?(&clap_plugin.plugin_factory, &test_host, "io.worldsynth.worldsynth") orelse return error.PluginCreateFailed;
+    errdefer plugin.destroy.?(plugin);
+    try std.testing.expect(plugin.init.?(plugin));
+    try std.testing.expect(plugin.activate.?(plugin, 44100.0, 1, BLOCK_SIZE));
+    return plugin;
+}
+
+fn end_plugin(plugin: *const clap_plugin.clap_plugin_t) void {
+    plugin.deactivate.?(plugin);
+    plugin.destroy.?(plugin);
+}
+
+test "flush on the audio thread returns while the window's thread is in the middle of a write" {
+    const plugin = try activated_plugin();
+    defer end_plugin(plugin);
+    const engine = clap_plugin.get_synth(plugin).?.engine.?;
+    const cutoff_id = @intFromEnum(param.ParamID.filter_cutoff);
+
+    // The window's thread holds the lock until flush is back. The limit is
+    // against hanging only: a flush that waits for the lock gets it then.
+    const Window = struct {
+        mutex: *std.Thread.Mutex,
+        holds: std.Thread.ResetEvent = .{},
+        flush_is_back: std.Thread.ResetEvent = .{},
+        returned_meanwhile: bool = false,
+
+        fn write(self: *@This()) void {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            self.holds.set();
+            self.flush_is_back.timedWait(30 * std.time.ns_per_s) catch return;
+            self.returned_meanwhile = true;
+        }
+    };
+    var window = Window{ .mutex = &engine.param_state.mutex };
+    const thread = try std.Thread.spawn(.{}, Window.write, .{&window});
+    window.holds.wait();
+
+    const event = make_param_event(0, cutoff_id, 3000.0);
+    const headers = [_]*const clap_event_header_t{&event.header};
+    var list = MockEventList{ .headers = &headers };
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(&list);
+    clap_params.ext_params.flush.?(plugin, @ptrCast(&ctx.input_events), @ptrCast(&ctx.output_events));
+    window.flush_is_back.set();
+    thread.join();
+    try std.testing.expect(window.returned_meanwhile);
+    // The event is there for the next block, and goes out with it.
+    try std.testing.expectEqual(@as(f64, 3000.0), engine.part_at(0).params_local.values[cutoff_id]);
+    ctx.init(null);
+    _ = plugin.process.?(plugin, @ptrCast(&ctx.process));
+    try std.testing.expectEqual(@as(f64, 3000.0), engine.param_state.read_snapshot().values[cutoff_id]);
+}
+
+test "a call of the host with events inside it publishes the parameters once, not after each part of the block" {
+    const plugin = try activated_plugin();
+    defer end_plugin(plugin);
+    const engine = clap_plugin.get_synth(plugin).?.engine.?;
+    const cutoff_id = @intFromEnum(param.ParamID.filter_cutoff);
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    _ = plugin.process.?(plugin, @ptrCast(&ctx.process));
+
+    // Seven notes cut the block into eight parts, a new cutoff before each.
+    var notes: [7]clap_event_note_t = undefined;
+    var values: [8]clap_event_param_value_t = undefined;
+    var headers: [15]*const clap_event_header_t = undefined;
+    for (&values, 0..) |*value, i| {
+        const at: u32 = @intCast(i * BLOCK_SIZE / 8);
+        if (i > 0) {
+            notes[i - 1] = make_note_event(at, CLAP_EVENT_NOTE_ON, @intCast(60 + i), 0.8);
+            headers[2 * i - 1] = &notes[i - 1].header;
+        }
+        value.* = make_param_event(at, cutoff_id, 1000.0 + 100.0 * @as(f64, @floatFromInt(i)));
+        headers[2 * i] = &value.header;
+    }
+    var list = MockEventList{ .headers = &headers };
+    ctx.init(&list);
+    const before = engine.param_state.read_snapshot().version;
+    _ = plugin.process.?(plugin, @ptrCast(&ctx.process));
+    const after = engine.param_state.read_snapshot();
+    std.debug.print("\n    [audio thread] a block in eight parts: {d} publication(s)\n", .{after.version - before});
+    try std.testing.expectEqual(@as(u32, 7), engine.voice_manager.active_count());
+    try std.testing.expectEqual(@as(f64, 1700.0), after.values[cutoff_id]);
+    try std.testing.expectEqual(before + 1, after.version);
+}
+
 test "the UI and the host write the same parameter: the value written last counts (#442 AC-2)" {
     const engine = try Engine.create(std.testing.allocator, 44100.0);
     defer engine.destroy(std.testing.allocator);

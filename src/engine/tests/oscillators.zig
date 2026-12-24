@@ -5,6 +5,7 @@
 
 const granular_mod = @import("../../dsp/engines/granular.zig");
 const oscillator = @import("../../dsp/oscillator.zig");
+const clear_ahead = @import("../clear_ahead.zig");
 const param = @import("../param.zig");
 const voice = @import("../../dsp/voice.zig");
 const quality_mod = @import("../../dsp/quality.zig");
@@ -497,6 +498,7 @@ test "wp-191: MIDI system reset restores the granular source" {
     eng.handle_midi_event(&[_]u8{ MIDI_SYSTEM_RESET, 0, 0 });
 
     try std.testing.expectEqual(@as(u32, 0), eng.part_at(0).live_write_pos);
+    clear_ahead.finish(eng);
     try std.testing.expectEqualSlices(f32, &eng.granular_seed, &eng.part_at(0).live_source);
 }
 
@@ -515,6 +517,7 @@ test "system reset: a source that went round comes back whole, one never written
     for (c.live_source[0..100]) |*x| x.* = 0.125;
     c.live_write_pos = 100;
     eng.handle_midi_event(&[_]u8{ MIDI_SYSTEM_RESET, 0, 0 });
+    clear_ahead.finish(eng);
     for (0..PART_COUNT) |p| {
         try std.testing.expectEqualSlices(f32, &eng.granular_seed, &eng.part_at(p).live_source);
         try std.testing.expectEqual(@as(u32, 0), eng.part_at(p).live_write_pos);
@@ -1500,7 +1503,7 @@ test "short blocks: the spectral oscillator gives the same samples in pieces of 
     }
     const states = try allocator.create([2]block_engines.SpectralRuntimeState);
     defer allocator.destroy(states);
-    for (states) |*state| state.* = block_engines.SpectralRuntimeState.init(48_000.0);
+    for (states) |*state| state.* = block_engines.SpectralRuntimeState.init();
     const len = 64 * BLOCK_SIZE;
     var whole: [len]f32 = undefined;
     var pieces: [len]f32 = undefined;
@@ -2526,6 +2529,81 @@ fn noise_take(osc: usize, per_sample: bool, color: f64, keytrack: f64, note: u8)
     return .{ .rms = @sqrt(sq / @as(f64, @floatFromInt(n))), .bands = bands };
 }
 
+/// Both sides of one oscillator's noise in stereo around the block in which
+/// the noise's keytrack goes from `from` to `to`: 512 samples from that one
+/// on, rendered in blocks of `frames`.
+fn noise_ride(osc: usize, per_sample: bool, frames: u32, from: f64, to: f64, out: *[2][4 * BLOCK_SIZE]f32) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const levels = [_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level };
+    const engines = [_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine };
+    for (levels, 0..) |id, k| eng.param_state.set_param(id, if (k == osc) 0.25 else 0.0);
+    eng.param_state.set_param(engines[osc], 4.0); // noise
+    eng.param_state.set_param(.noise_stereo, 1.0);
+    eng.param_state.set_param(.noise_keytrack, from);
+    if (per_sample) eng.param_state.set_param(.osc3_sync, 1.0);
+    eng.param_state.set_param(.sub_level, 0.0);
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    eng.param_state.set_param(.env_attack, 0.001);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    var settle: [2][80 * BLOCK_SIZE]f32 = undefined;
+    test_support.render_bus(eng, settle[0][0..BLOCK_SIZE], settle[1][0..BLOCK_SIZE]);
+    eng.handle_midi_event(&[_]u8{ 0x90, 36, 100 });
+    test_support.render_bus(eng, &settle[0], &settle[1]);
+    eng.param_state.set_param(.noise_keytrack, to);
+    var output_buses: engine_zig.OutputBuses = .{};
+    var at: usize = 0;
+    while (at < out[0].len) : (at += frames) {
+        eng.process_multi(&output_buses, frames);
+        for (out, 0..) |*side, k| @memcpy(side[at..][0..frames], output_buses.buses[0][k][0..frames]);
+    }
+}
+
+test "noise keytrack: a move of the knob glides at every length of the blocks, on every oscillator, side and path" {
+    std.debug.print("\n", .{});
+    for ([_]u32{ 16, 32, 64, 128 }) |frames| for ([_]bool{ false, true }) |per_sample| for (0..3) |osc| for ([_][2]f64{ .{ 0.0, 1.0 }, .{ 1.0, 0.0 }, .{ 0.3, 1.0 } }) |ride| {
+        var stayed: [2][4 * BLOCK_SIZE]f32 = undefined;
+        var moved: [2][4 * BLOCK_SIZE]f32 = undefined;
+        try noise_ride(osc, per_sample, frames, ride[0], ride[0], &stayed);
+        try noise_ride(osc, per_sample, frames, ride[0], ride[1], &moved);
+        for (0..2) |side| {
+            // From the first sample that differs: the same noise either way,
+            // so the difference is what the move does.
+            var all: f64 = 0.0;
+            var first: usize = 0;
+            while (first < BLOCK_SIZE and stayed[side][first] == moved[side][first]) first += 1;
+            for (stayed[side], moved[side]) |a, b| all += (@as(f64, a) - b) * (@as(f64, a) - b);
+            var start: f64 = 0.0;
+            for (first..first + 4) |i| start += (@as(f64, stayed[side][i]) - moved[side][i]) * (@as(f64, stayed[side][i]) - moved[side][i]);
+            const share = @sqrt(start / 4.0) / @sqrt(all / @as(f64, 4 * BLOCK_SIZE));
+            std.debug.print("    blocks of {d}, oscillator {d}, {s}, side {d}, {d:.1} to {d:.1}: the first 4 samples have {d:.1} % of the difference after the move (rms {d:.5})\n", .{ frames, osc + 1, if (per_sample) "sample path" else "block path", side, ride[0], ride[1], 100.0 * share, @sqrt(all / @as(f64, 4 * BLOCK_SIZE)) });
+            try std.testing.expect(@sqrt(all / @as(f64, 4 * BLOCK_SIZE)) > 0.001);
+            try std.testing.expect(share < 0.1);
+        }
+    };
+}
+
+test "noise in stereo, the only oscillator: two noises as loud as each other on the block path and the sample path" {
+    std.debug.print("\n", .{});
+    for ([_]bool{ false, true }) |per_sample| {
+        var out: [2][4 * BLOCK_SIZE]f32 = undefined;
+        try noise_ride(0, per_sample, BLOCK_SIZE, 0.0, 0.0, &out);
+        var left: f64 = 0.0;
+        var right: f64 = 0.0;
+        var cross: f64 = 0.0;
+        for (out[0], out[1]) |l, r| {
+            left += @as(f64, l) * l;
+            right += @as(f64, r) * r;
+            cross += @as(f64, l) * r;
+        }
+        const level_db = 10.0 * @log10(right / left);
+        const likeness = cross / @sqrt(left * right);
+        std.debug.print("    {s}: right {d:.2} dB against left, correlation {d:.3}\n", .{ if (per_sample) "sample path" else "block path", level_db, likeness });
+        try std.testing.expect(@abs(level_db) < 1.0);
+        try std.testing.expect(@abs(likeness) < 0.2);
+    }
+}
+
 /// Where the power of `tracked` against `open` has fallen 3 dB under what
 /// it is far below the corner (the bands from 40 to 80 Hz), interpolated
 /// between two bands on the logarithm.
@@ -3517,4 +3595,61 @@ test "a pitch above the sampling rate and back: what leaves the engine peaks wit
         for (peaks[0], peaks[1]) |x, y| held = held and y > 0.01 and x > 0.5 * y and x < 2.0 * y;
     };
     try std.testing.expect(held);
+}
+
+/// How far the level of the partial at `hz` goes up and down once in
+/// `period` samples, as a share of the level.
+fn breath_of(x: []const f32, hz: f64, rate: f64, period: usize) f64 {
+    // Over windows of an eighth of the period, long enough to keep the
+    // partials beside it out with a Hann window.
+    const hop = period / 8;
+    const size = period / 2;
+    const count = ((x.len - size) / hop) / 8 * 8;
+    var mean: f64 = 0.0;
+    var re: f64 = 0.0;
+    var im: f64 = 0.0;
+    for (0..count) |k| {
+        var a: f64 = 0.0;
+        var b: f64 = 0.0;
+        for (x[k * hop ..][0..size], 0..) |v, i| {
+            const w = 0.5 - 0.5 * @cos(std.math.tau * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(size)));
+            const turn = std.math.tau * hz * @as(f64, @floatFromInt(k * hop + i)) / rate;
+            a += w * v * @cos(turn);
+            b += w * v * @sin(turn);
+        }
+        const level = @sqrt(a * a + b * b);
+        const at = std.math.tau * @as(f64, @floatFromInt(k % 8)) / 8.0;
+        mean += level;
+        re += level * @cos(at);
+        im += level * @sin(at);
+    }
+    return 2.0 * @sqrt(re * re + im * im) / mean;
+}
+
+test "spectral: freeze holds the level of a material that moves without it" {
+    // The built-in material breathes: 0.85 + 0.15 sin, once in 4096 samples.
+    // A Hann window half as long smooths that to 0.849 of it, 15.0 %.
+    const breath = 0.15 / 0.85 * 0.849;
+    for ([_]f32{ 44100.0, 48000.0 }) |rate| {
+        var moves: [2]f64 = undefined;
+        for (&moves, [_]f64{ 0.0, 1.0 }) |*m, freeze| {
+            const eng = try test_support.create_test_engine_at(rate);
+            defer destroy_test_engine(eng);
+            eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_SPECTRAL));
+            eng.param_state.set_param(.spec_freeze, freeze);
+            eng.param_state.set_param(.env_sustain, 1.0);
+            const out = try std.testing.allocator.alloc(f32, 700 * BLOCK_SIZE);
+            defer std.testing.allocator.free(out);
+            note_take(eng, 60, out);
+            const held = out[200 * BLOCK_SIZE ..];
+            var energy: f64 = 0.0;
+            for (held) |v| energy += @as(f64, v) * v;
+            try std.testing.expect(@sqrt(energy / @as(f64, @floatFromInt(held.len))) > 0.01);
+            m.* = breath_of(held, 110.0, rate, 4096);
+        }
+        std.debug.print("\n  spectral at {d} Hz: the level moves by {d:.3} % as it is, by {d:.4} % with freeze\n", .{ rate, 100.0 * moves[0], 100.0 * moves[1] });
+        try std.testing.expectApproxEqRel(breath, moves[0], 0.02);
+        // 0.17 dB between the loudest and the softest: less than one hears.
+        try std.testing.expect(moves[1] < 0.01);
+    }
 }

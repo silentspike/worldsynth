@@ -323,7 +323,9 @@ def main():
             try: ws.close()
             except: pass
             print("  Connections closed.")
-        all_passed = all(r.get("passed") for r in results) and not adapter.ledger.errors if results else False
+        from .core.path_scoring import ui_path_summary
+        window = ui_path_summary(results or [])
+        all_passed = bool(results) and all(r.get("passed") for r in results) and not adapter.ledger.errors and not (window and window["failed"])
         code = _open_code(results or [], adapter.ledger)
         sys.exit(code if code is not None else 0 if all_passed else 1)
 
@@ -630,7 +632,11 @@ def main():
 
                 print(f"\n  UI RERUN: {suite_name}")
                 print(f"  {'-'*56}")
-                ui_results = _run_suite_path(runner, use_ui=True)
+                adapter.window_only = True
+                try:
+                    ui_results = _run_suite_path(runner, use_ui=True)
+                finally:
+                    adapter.window_only = False
                 for result in ui_results:
                     result.setdefault("suite", suite_name)
                 merge_path_results(results, ui_results)

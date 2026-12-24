@@ -517,26 +517,68 @@ class OscDCOffsetAnalyzer(BaseAnalyzer):
 STEP_LIMIT = 0.005
 
 
-def _step_in_held_note(signal: np.ndarray, sr: int, hz: float, beside: str = "", moved: bool = False,
-                       stairs: float | None = None) -> dict:
+def _step_in_held_note(sides: np.ndarray, sr: int, hz: float, beside: str = "", moved: bool = False,
+                       stairs: float | None = None, capture: np.ndarray | None = None, how: str = "",
+                       attack_s: float = 0.0) -> dict:
     """The largest step or spike in a held note that has edges of its own, as a share of its peak, and the score of it.
-    What cannot be read in such a take is named, and the take is not passed: it needs another measure."""
+
+    `sides`: the take, left and right. Each is asked alone and the worse one counts: in their mean a fault on one of them
+    is half as large. What cannot be read in such a take is named, and the take is not passed: it needs another measure.
+    `capture`, for a copy over the loop of a note on stairs: the engine's own take. It is held to its stairs and the copy
+    to it. `how`: "glides", the pitch moves under the note, "ends", it is let go in the take, or "begins", it is judged
+    from its first sample on, with the attack it was given, `attack_s`; a copy of these is held to its capture too."""
+    skip = 0 if how == "begins" else int(0.3 * sr)  # the attack fills the middle between the partials as a step does
+    takes = [sides] if sides.ndim == 1 else list(sides.T)
+    captures = [None] * len(takes) if capture is None else list(capture.T)
+    found = [_step_on_one_side(take, sr, hz, beside, moved, stairs, own, how, skip, side, attack_s)
+             for side, (take, own) in enumerate(zip(takes, captures, strict=True))]
+    worst = int(np.argmax([one["step_share"] for one in found]))
+    where = f" on the {('left', 'right')[worst]}" if len(takes) == 2 else ""
+    share = found[worst]["step_share"]
+    if not found[worst]["read"]:
+        return {"step_score": 5, "step_detail": found[worst]["step_detail"] + where}
+    return {"step_share": share, "step_score": 10 if share <= STEP_LIMIT else 8 if share <= 2 * STEP_LIMIT else 5,
+            "step_detail": f"{found[worst]['step_detail']}{where} (limit {100 * STEP_LIMIT:g} %)"}
+
+
+def _step_on_one_side(take: np.ndarray, sr: int, hz: float, beside: str, moved: bool, stairs: float | None,
+                      capture: np.ndarray | None, how: str, skip: int, side: int, attack_s: float) -> dict:
+    """`_step_in_held_note` of one channel, its attack, `skip` samples, not judged. `read`: the measure applies; if not, the share is infinite."""
+    from ..analyzers.off_copy import off_copy
     from ..analyzers.off_course import off_course, off_stairs
-    skip = int(0.3 * sr)  # the attack fills the middle between the partials as a step does
-    if stairs and not (beside or moved):
-        found = off_stairs(signal[skip:], sr, hz, stairs)
+    from ..analyzers.off_glide import off_beginning, off_ending, off_glide
+    if (stairs or how) and not (beside or moved):
+        own = (take if capture is None else capture)[skip:]
+        found = (off_stairs(own, sr, hz, stairs) if stairs else
+                 off_beginning(own, sr, hz, attack_s) if how == "begins" else {"glides": off_glide, "ends": off_ending}[how](own, sr, hz))
         share = found["worst"]
-        return {"step_share": float(share), "step_score": 10 if share <= STEP_LIMIT else 8 if share <= 2 * STEP_LIMIT else 5,
-                "step_detail": (f"a sample {100 * share:.2f} % of the peak off its stair at {found['at_s'] + 0.3:.3f} s, "
-                                f"{stairs:g} stairs (limit {100 * STEP_LIMIT:g} %)")}
-    found = off_course(signal[skip:], sr, hz, beside, moved)
+        at = f"{100 * share:.2f} % of the peak at {found['at_s'] + skip / sr:.3f} s"
+        detail = (f"a sample {100 * share:.2f} % of the peak off its stair at {found['at_s'] + 0.3:.3f} s, {stairs:g} stairs" if stairs else
+                  f"largest step on the glide {at}, the phase jumps by {found['jump']:.2f} samples at most" if how == "glides" else
+                  f"largest step in the note and its {'attack' if how == 'begins' else 'release'} {at}" if np.isfinite(share) else
+                  f"no attack that can be read from {found['at_s']:.3f} s on" if how == "begins" else
+                  f"no release that can be read before the take is silent at {found['at_s'] + 0.3:.3f} s")
+        if capture is not None:
+            copy = off_copy(take, capture, sr, side, skip)
+            short = (copy["from_s"] > (found["start_s"] if how == "begins" else 0.01)
+                     or copy["to_s"] < (min(len(take), len(capture)) - skip) / sr - 0.02)
+            share = float("inf") if short else max(share, copy["worst"])
+            detail = (f"no verdict, the path of the loop does not fit, learn it again (analyzers/off_copy.py): the copy is "
+                      f"off from beginning to end, {100 * copy['worst']:.2f} % of the peak" if copy["worst"] > STEP_LIMIT and not copy["fits"] and not copy["quiet"] else
+                      f"no verdict, the copy can be read from {copy['from_s'] + skip / sr:.3f} to {copy['to_s'] + skip / sr:.3f} s only" if short else
+                      f"no verdict, too quiet for the noise of the loop: the copy is {100 * copy['worst']:.2f} % of the peak off"
+                      if copy["quiet"] and copy["worst"] > STEP_LIMIT else
+                      f"the copy {100 * copy['worst']:.2f} % of the peak off its capture at {copy['at_s'] + skip / sr:.3f} s, "
+                      f"in the capture {detail}")
+        return {"read": True, "step_share": float(share), "step_detail": detail}
+    found = off_course(take[skip:], sr, hz, beside, moved)
     if found["spike"] is None:
         step = "" if found["worst"] is None else f"largest step {100 * found['worst']:.2f} % of the peak, "
-        return {"step_score": 5, "step_detail": f"{step}{'steps and spikes' if not step else 'spikes'} not applicable: {found['why']}"}
-    share = max(found["worst"], found["spike"])
-    return {"step_share": float(share), "step_score": 10 if share <= STEP_LIMIT else 8 if share <= 2 * STEP_LIMIT else 5,
+        return {"read": False, "step_share": float("inf"),
+                "step_detail": f"{step}{'steps and spikes' if not step else 'spikes'} not applicable: {found['why']}"}
+    return {"read": True, "step_share": float(max(found["worst"], found["spike"])),
             "step_detail": (f"largest step {100 * found['worst']:.2f} % of the peak at {found['at_s'] + 0.3:.3f} s, "
-                            f"largest spike {100 * found['spike']:.2f} % at {found['spike_at_s'] + 0.3:.3f} s (limit {100 * STEP_LIMIT:g} %)")}
+                            f"largest spike {100 * found['spike']:.2f} % at {found['spike_at_s'] + 0.3:.3f} s")}
 
 
 class OscClickAnalyzer(BaseAnalyzer):
@@ -544,7 +586,9 @@ class OscClickAnalyzer(BaseAnalyzer):
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
         if ctx.get("held_hz"):
-            found = _step_in_held_note(signal, sr, ctx["held_hz"], *ctx.get("held_with", ()), stairs=ctx.get("held_stairs"))
+            found = _step_in_held_note(ctx.get("held_sides", signal), sr, ctx["held_hz"], *ctx.get("held_with", ()),
+                                       stairs=ctx.get("held_stairs"), capture=ctx.get("held_capture"), how=ctx.get("held_how", ""),
+                                       attack_s=ctx.get("held_attack_s", 0.0))
             return {**found, "detail": found["step_detail"]}
         windows = ctx.get("analysis_windows_s") or []
         if windows:
@@ -697,14 +741,20 @@ class OscNoiseFloorAnalyzer(BaseAnalyzer):
         return 9 if nf < at_voice_level(-120) else 8 if nf < at_voice_level(-80) else 5
 
 
+# White noise at this level is the floor under the flatness of a wave (O9), the same on every path. The loop at rest has
+# -91 dBFS on each side; with noise of -75 on, a clean wave reads as another one. How quiet a path is, O8 judges.
+WAVE_FLOOR_DBFS = -80.0
+
+
 class OscSpectralCharAnalyzer(BaseAnalyzer):
     """Analyze spectral character (centroid + flatness) of a waveform."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import measure_spectral_centroid, measure_spectral_flatness
+        from ..analyzers.objective import held_flatness, power_centroid_hz
         steady = _steady(signal, sr)
-        centroid = measure_spectral_centroid(steady, sr)
-        flatness = measure_spectral_flatness(steady, sr)
+        # By power and without the ends of the take: a sine reads its own frequency, over the loop's noise too.
+        centroid = power_centroid_hz(steady, sr)
+        flatness = held_flatness(steady, WAVE_FLOOR_DBFS)
         rms = _rms_db(steady)
         fp = _harmonic_fingerprint(steady, sr, float(ctx.get("expected_freq", 0.0)))
         wave = str(ctx.get("wave", ""))
@@ -720,7 +770,7 @@ class OscSpectralCharAnalyzer(BaseAnalyzer):
         judged = self._judge(out)
         out.update(judged)
         out["detail"] = (
-            f"centroid={centroid:.0f}Hz flat={flatness:.3f} "
+            f"centroid={centroid:.1f}Hz flat={flatness:.1e} "
             f"odd/even={fp['odd_even_db']:.1f}dB RMS={rms:.1f}dB | {judged['char_detail']}"
         )
         return out
@@ -1071,11 +1121,21 @@ class OscSyncAnalyzer(BaseAnalyzer):
         return metrics["reading_score"]
 
 
+# How far a sweep may lie off the course computed from warp.zig (analyzers/warp_course.py), at the piece of 100 ms that is
+# furthest off. Folding: the engine 5.5 to 6.1 % (at the sharp dips where the jump of the saw is gone), a way in 12 steps
+# for 60 30 %, one that stands still 41 %. Width of the pulse: the engine 0.01 to 0.03 %, a way up to 0.9 only 1.9 %.
+OFF_COURSE_AT_MOST = {"warp": 0.18, "pwm": 0.01}
+
+
 class OscMotionAnalyzer(BaseAnalyzer):
-    """Analyze continuous warp/PWM sweeps with periodic-click filtering."""
+    """A warp that goes from 0 to 1 while a note is held: free of clicks, and the sound takes the course the warp's formula says.
+
+    Until 2026-12-24 the folding was scored by how little its centroid strayed: a sound that stood still was perfect, and a
+    whole way, which moves the most, fell short of the nine."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import measure_spectral_centroid
+        from ..analyzers import warp_course
+        from ..analyzers.objective import held_centroid
 
         steady = _steady(signal, sr, skip_pct=0.15)
         rms = _rms_db(steady)
@@ -1087,48 +1147,35 @@ class OscMotionAnalyzer(BaseAnalyzer):
             expected_freq=float(ctx.get("expected_freq", 0.0)),
         )
 
-        chunk_size = max(2048, sr // 10)
-        n_chunks = len(steady) // chunk_size
-        if n_chunks >= 3:
-            centroids = []
-            for i in range(n_chunks):
-                chunk = steady[i * chunk_size:(i + 1) * chunk_size]
-                centroids.append(measure_spectral_centroid(chunk, sr))
-            centroid_std = float(np.std(centroids))
-            centroid_mean = float(np.mean(centroids))
-            smoothness = 1.0 - min(centroid_std / max(centroid_mean, 1.0), 1.0)
-        else:
-            centroid_std = 0.0
-            smoothness = 0.5
+        kind = ctx.get("motion_kind", "warp")
+        piece = int(round(warp_course.HOP_S * sr))
+        pieces = len(steady) // piece
+        course = {"off": float("inf")}
+        if pieces >= 3 and rms >= -60:
+            centroids = [held_centroid(steady[i * piece:(i + 1) * piece], sr) for i in range(pieces)]
+            starts = (len(signal) - len(steady)) / sr + warp_course.HOP_S * np.arange(pieces)
+            course = warp_course.off(centroids, starts, kind, float(ctx["expected_freq"]), ctx["sent_s"])
 
         return {
             "click_count": filtered["click_count"],
             "onset_only_count": filtered["onset_only_count"],
             "periodic_count": filtered["periodic_count"],
-            "morph_smoothness": float(smoothness),
-            "centroid_std_hz": float(centroid_std),
+            "off_course": course["off"],
             "rms_db": float(rms),
-            "motion_kind": ctx.get("motion_kind", "warp"),
+            "motion_kind": kind,
             "detail": (
                 f"clicks={filtered['click_count']} onset_only={filtered['onset_only_count']} "
-                f"periodic={filtered['periodic_count']} smooth={smoothness:.2f} "
-                f"centroid_std={centroid_std:.0f}Hz RMS={rms:.1f}dB"
+                f"periodic={filtered['periodic_count']} "
+                f"off its course by {100 * course['off']:.2f} % at the most (limit {100 * OFF_COURSE_AT_MOST[kind]:g} %"
+                f"{', at %.2f s' % course['at_s'] if 'at_s' in course else ''}) RMS={rms:.1f}dB"
             ),
         }
 
     def score(self, metrics: dict) -> int:
-        if metrics.get("rms_db", -200) < -60:
+        if metrics.get("rms_db", -200) < -60 or not metrics["off_course"] <= OFF_COURSE_AT_MOST[metrics["motion_kind"]]:
             return 3
         clicks = metrics.get("click_count", 99)
-        kind = metrics.get("motion_kind", "warp")
-        if kind == "pwm":
-            return 9 if clicks == 0 else 8 if clicks <= 1 else 5
-        smooth = metrics.get("morph_smoothness", 0.0)
-        if clicks == 0 and smooth > 0.7:
-            return 9
-        if clicks <= 1 and smooth > 0.3:
-            return 8
-        return 5 if clicks <= 3 else 3
+        return 9 if clicks == 0 else 8 if clicks <= 1 else 5
 
 
 class OscCrossModAnalyzer(BaseAnalyzer):
@@ -1260,11 +1307,17 @@ class OscMixAnalyzer(BaseAnalyzer):
 
 
 class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
-    """Chords by their notes, each at the level it has to have, and by their balance.
+    """Chords by their notes, each at the level it has to have, and by their balance; a take with a voice
+    limit by the notes that sound and how the others leave.
 
     The balance alone gave 8 or 9 points to a chord with any one of its notes missing."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        if "voice_limit" in ctx:
+            from ..analyzers.note_steal import read
+            first = ctx["strikes"][0][0]
+            strikes = [(at - first, key) for at, key in ctx["strikes"]]
+            return {"steal": True, **read(signal, sr, strikes, ctx["held_until"] - first, ctx["voice_limit"], ctx["attack_s"])}
         metrics = super().analyze(signal, sr, **ctx)
         if "chord" in ctx:
             from ..analyzers.chord_notes import read
@@ -1274,11 +1327,14 @@ class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
         return metrics
 
     def score(self, metrics: dict) -> int:
+        if "steal" in metrics:
+            # The wrong notes: the limit does not do what it is for. The right ones, one leaving with a click: 5.
+            return 10 if metrics["ok"] else 5 if not metrics.get("wrong_notes", True) else 3
         if not metrics.get("notes_ok", True):
             return 3
         from ..analyzers.chord_notes import LEVEL_TOP_DB
         score = super().score(metrics)
-        return 10 if score == 9 and metrics.get("notes_off_db", 99.0) <= LEVEL_TOP_DB else score
+        return 10 if score == 9 and max(metrics.get("notes_off_db", 99.0), metrics.get("loop_bent_db", 0.0)) <= LEVEL_TOP_DB else score
 
 
 class OscDriftAnalyzer(BaseAnalyzer):
@@ -1593,7 +1649,7 @@ class OscWTMorphAnalyzer(BaseAnalyzer):
     """Analyze wavetable morph smoothness: click-free + spectral continuity."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import detect_clicks, measure_spectral_centroid
+        from ..analyzers.objective import detect_clicks, held_centroid
         clicks = detect_clicks(signal, sr).get("click_count", 0)
 
         # Spectral continuity: centroid variance across time chunks
@@ -1603,7 +1659,7 @@ class OscWTMorphAnalyzer(BaseAnalyzer):
             centroids = []
             for i in range(n_chunks):
                 chunk = signal[i * chunk_size:(i + 1) * chunk_size]
-                c = measure_spectral_centroid(chunk, sr)
+                c = held_centroid(chunk, sr)
                 centroids.append(c)
             centroid_std = float(np.std(centroids))
             centroid_mean = float(np.mean(centroids))
@@ -1718,7 +1774,7 @@ class OscWTStabilityAnalyzer(BaseAnalyzer):
     """
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import measure_spectral_centroid
+        from ..analyzers.objective import held_centroid
         steady = _steady(signal, sr)
 
         # 1. Spectral stability: centroid variance across time chunks
@@ -1728,7 +1784,7 @@ class OscWTStabilityAnalyzer(BaseAnalyzer):
             centroids = []
             for i in range(n_chunks):
                 chunk = steady[i * chunk_size:(i + 1) * chunk_size]
-                centroids.append(measure_spectral_centroid(chunk, sr))
+                centroids.append(held_centroid(chunk, sr))
             centroid_std = float(np.std(centroids))
             centroid_mean = float(np.mean(centroids))
             smoothness = 1.0 - min(centroid_std / max(centroid_mean, 1), 1.0)
@@ -2175,7 +2231,8 @@ class OscPerfAnalyzer(BaseAnalyzer):
         try:
             import json
             from ..core.capture import WAV_DIR
-            cpu_file = WAV_DIR / f"{rec_name}_cpu.json"
+            from ..core.window_takes import file_name
+            cpu_file = WAV_DIR / f"{file_name(rec_name)}_cpu.json"
             if cpu_file.exists():
                 cpu_data = json.loads(cpu_file.read_text())
                 latency_ms = cpu_data.get("latency_ms_avg", 0.0)
@@ -2189,7 +2246,9 @@ class OscPerfAnalyzer(BaseAnalyzer):
         )
         if latency_ms > 0:
             detail += f" load={cpu_load:.1%} latency={latency_ms:.2f}ms"
-        found = _step_in_held_note(signal, sr, ctx["held_hz"], *ctx.get("held_with", ())) if ctx.get("held_hz") else {}
+        found = {}
+        if ctx.get("held_hz"):
+            found = _step_in_held_note(ctx.get("held_sides", signal), sr, ctx["held_hz"], *ctx.get("held_with", ()))
         if found:
             detail += f" {found['step_detail']}"
 

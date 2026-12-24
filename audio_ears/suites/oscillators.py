@@ -13,9 +13,10 @@ import numpy as np
 from pathlib import Path
 from datetime import datetime
 from ..core.capture import record_and_load, load_capture, SAMPLE_RATE, WAV_DIR
-from ..core import engine_status
+from ..core import engine_status, window_takes
 from ..core.transport import TransportAdapter
-from .osc_test_registry import WT_SHAPE_REFERENCES
+from . import led_take
+from .osc_test_registry import ENGINE_FM, ENGINE_WT, WT_SHAPE_REFERENCES
 from .osc_analyzers import is_clipped, is_finite
 
 
@@ -23,6 +24,10 @@ from .osc_analyzers import is_clipped, is_finite
 _PROGRESS_LOG = WAV_DIR.parent / "progress.log"
 _progress_state = {"cap_idx": 0, "ana_idx": 0, "total": 0}
 
+
+
+# A control goes its whole way while they record (led_take.py).
+LED_TAKES = ("osc_click_sweep_saw", "osc_click_sweep_sq", "osc_quantize_sweep", "osc_motion_pwm", "osc_motion_warp")
 
 
 def failure_result(rec_name: str, group: str, detail: str) -> dict:
@@ -187,6 +192,7 @@ def _note_to_freq(note: int | list[int]) -> float:
 def _load(name: str, stereo: bool = False) -> tuple[np.ndarray, int]:
     """Load an f32raw recording from WAV_DIR.
     If stereo=True, returns shape (N, 2) array. Otherwise mono (N,)."""
+    name = window_takes.file_name(name)
     path = WAV_DIR / f"{name}.f32raw"
     sample_rate = _read_capture_sr(name)
     if not path.exists():
@@ -196,7 +202,7 @@ def _load(name: str, stereo: bool = False) -> tuple[np.ndarray, int]:
             if stereo:
                 n = min(len(left), len(right))
                 return np.column_stack([left[:n], right[:n]]).astype(np.float32), sample_rate
-            return ((left + right) * 0.5).astype(np.float32), sample_rate
+            return window_takes.mono(left, right), sample_rate
         return np.zeros(1, dtype=np.float32), sample_rate
     raw = np.fromfile(path, dtype=np.float32)
     if len(raw) > 100:
@@ -205,7 +211,7 @@ def _load(name: str, stereo: bool = False) -> tuple[np.ndarray, int]:
         if stereo:
             n = min(len(left), len(right))
             return np.column_stack([left[:n], right[:n]]), sample_rate
-        mono = ((left + right) * 0.5).astype(np.float32)
+        mono = window_takes.mono(left, right)
         return mono, sample_rate
     return raw, sample_rate
 
@@ -249,8 +255,17 @@ RUNTIME_SETTINGS = ("sample_rate", "buffer_size")
 # engine from its first sample to its last (audit 2026-11-25, K1).
 SET_DURING_THE_TAKE = ("engine_switch_to",)
 
+
+def played_engines(spec) -> set[int]:
+    """The engines an oscillator has at any time of a take, by their numbers."""
+    later = [(spec.extra_setup or {}).get(name) for name in ("osc2_engine", "osc3_engine", "engine_switch_to")]
+    return {int(engine) for engine in (spec.setup.get("osc", 1), *later) if engine is not None}
+
 # The engine's period outside O26.
 ENGINE_PERIOD = 128
+
+# The attack every recording has that names none of its own, in seconds.
+ATTACK_S = 0.005
 
 
 def _reference_of(rec_name: str, group: str) -> str | None:
@@ -366,10 +381,15 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
     elif group == "O7-ClickFree":
         ctx["allow_periodic_spikes"] = True
         if "sweep" not in rec_name:
+            # The glide has its own measure (analyzers/off_glide.off_glide) and is not judged by it yet: at a limit of the
+            # levels of the wave's tables the engine itself steps.
+            ctx["held_hz"] = _note_to_freq(spec.note)
+            ctx["held_with"] = _held_with(rec_name, spec)
+            ctx["held_how"] = "ends" if "noteoff" in rec_name else "begins"
+            ctx["held_attack_s"] = (spec.extra_setup or {}).get("env_attack", ATTACK_S)
+        if "sweep" not in rec_name:
             ctx["expected_freq"] = _note_to_freq(spec.note)
-        if "noteon" in rec_name:
-            ctx["analysis_windows_s"] = ((0.0, 0.35),)
-        elif "noteoff" in rec_name:
+        if "noteoff" in rec_name:
             event_t = max(0.35, float(spec.dur) * 0.5)
             ctx["analysis_windows_s"] = ((max(0.0, event_t - 0.18), min(float(spec.dur), event_t + 0.22)),)
     elif group == "O8-NoiseFloor":
@@ -502,7 +522,12 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         # Dense chord/unison patches need a slightly later sustain window so
         # the balance metric measures the settled spectrum, not the attack bloom.
         ctx["steady_skip_pct"] = 0.4
-        if isinstance(spec.note, (list, tuple)):
+        if spec.steps and "voice_limit" in (spec.extra_setup or {}):
+            ctx["voice_limit"] = int(spec.extra_setup["voice_limit"])
+            ctx["attack_s"] = float(spec.extra_setup["env_attack"])
+            ctx["strikes"] = [(at, key) for at, kind, key, *_ in spec.steps if kind == "on"]
+            ctx["held_until"] = spec.dur
+        elif isinstance(spec.note, (list, tuple)):
             extra = spec.extra_setup or {}
             ctx["chord"] = list(spec.note)
             ctx["held_s"] = spec.dur
@@ -609,18 +634,22 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         adapter.set_param("osc2_warp2_amount", 0.0)
         adapter.set_param("osc3_warp2_mode", 0)
         adapter.set_param("osc3_warp2_amount", 0.0)
-        adapter.set_param("wt_frame_pos", 0.0)
-        adapter.set_param("wt_table_spread", 0.0)
-        adapter.set_param("fm_ratio_1", 1.0)
-        adapter.set_param("fm_ratio_2", 1.0)
-        adapter.set_param("fm_ratio_3", 1.0)
-        adapter.set_param("fm_level_1", 0.0)
-        adapter.set_param("fm_level_2", 0.0)
-        adapter.set_param("fm_level_3", 0.0)
-        adapter.set_param("fm_feedback", 0.0)
-        for row in range(3):
-            for col in range(3):
-                adapter.set_param(f"fm_matrix_{row}{col}", 0.0)
+        # What only one engine reads, and the window shows for that engine alone, is set where it plays. Elsewhere the reset has put it at its default.
+        plays = played_engines(spec)
+        if ENGINE_WT in plays:
+            adapter.set_param("wt_frame_pos", 0.0)
+            adapter.set_param("wt_table_spread", 0.0)
+        if ENGINE_FM in plays:
+            adapter.set_param("fm_ratio_1", 1.0)
+            adapter.set_param("fm_ratio_2", 1.0)
+            adapter.set_param("fm_ratio_3", 1.0)
+            adapter.set_param("fm_level_1", 0.0)
+            adapter.set_param("fm_level_2", 0.0)
+            adapter.set_param("fm_level_3", 0.0)
+            adapter.set_param("fm_feedback", 0.0)
+            for row in range(3):
+                for col in range(3):
+                    adapter.set_param(f"fm_matrix_{row}{col}", 0.0)
         # Sub must default to OFF. Otherwise stale sub settings leak into
         # core oscillator tests and dominate pitch/THD at subharmonic ratios.
         adapter.set_param("sub_level", 0.0)
@@ -652,11 +681,12 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         # FX stay off through their mix parameters, which the reset puts at 0.
         adapter.fx_bypass()
         # Envelope
-        adapter.set_param("env_attack", 0.005)
+        adapter.set_param("env_attack", ATTACK_S)
         adapter.set_param("env_decay", 0.1)
         adapter.set_param("env_sustain", 1.0)
         adapter.set_param("env_release", 0.05)
         # Default back to a mono single-voice OSC path unless a test overrides it.
+        adapter.set_param("voice_limit", 0)
         adapter.set_param("osc1_uni_count", 1)
         adapter.set_param("osc1_uni_detune", 0.0)
         adapter.set_param("osc1_uni_spread", 0.0)
@@ -686,25 +716,31 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
                 adapter.set_param(k, v)
         time.sleep(0.2)
 
-    def rec_motion(name, param_name, start_val, end_val, note=60, dur=3.0, steps=60):
+    def record_led(file_name, param_name, start_val, end_val, dur, steps):
+        """Record `file_name` while the control goes its whole way."""
+        import threading
+        from ..core.ws import engine_param_values
+        number = adapter.fixture[param_name]
+        led_take.beside(WAV_DIR, file_name).unlink(missing_ok=True)
+        rec_thread = threading.Thread(
+            target=record_and_load,
+            args=(adapter.ws_send, file_name, dur))
+        began = time.monotonic()
+        rec_thread.start()
+        try:
+            led = led_take.lead(lambda value: adapter.set_param(param_name, value),
+                                lambda: engine_param_values([number], timeout=0.5).get(number),
+                                start_val, end_val, dur, steps, began)
+        finally:
+            rec_thread.join()
+        led_take.write(WAV_DIR, file_name, led)
+
+    def rec_motion(name, param_name, start_val, end_val, note=60, dur=3.0, steps=led_take.STEPS):
         """Play note + sweep parameter during recording."""
         adapter.note_on(note, 100)
         time.sleep(0.3)
         file_name = f"{name_prefix}{name}"
-        # Start recording in background thread
-        import threading
-        rec_thread = threading.Thread(
-            target=record_and_load,
-            args=(adapter.ws_send, file_name, dur))
-        rec_thread.start()
-        # Sweep param over duration
-        sweep_interval = dur / steps
-        for i in range(steps + 1):
-            t = i / steps
-            val = start_val + (end_val - start_val) * t
-            adapter.set_param(param_name, val)
-            time.sleep(sweep_interval)
-        rec_thread.join()
+        record_led(file_name, param_name, start_val, end_val, dur, steps)
         adapter.note_off(note)
         time.sleep(0.2)
         _write_capture_sr(file_name, active_sample_rate)
@@ -742,6 +778,39 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         time.sleep(0.3)
         _write_capture_sr(file_name, active_sample_rate)
         captures.append({"name": name, "file_name": file_name, "sr": active_sample_rate})
+
+    def rec_steps(spec):
+        """Record, and play `spec.steps` against the start of the recording.
+
+        A note the engine played more than 20 ms from its step ends the run with
+        what was planned and what came (core/take_events.py), instead of a score.
+        """
+        from ..core.checks import Rig
+        file_name = f"{name_prefix}{spec.name}"
+        rig = Rig(adapter)
+        rig.test = spec.name
+        sounding: list[int] = []
+
+        def play(started):
+            for at, kind, key, *velocity in spec.steps:
+                rig.at(started, at)
+                if kind == "on":
+                    rig.note_on(key, *velocity)
+                    sounding.append(key)
+                elif kind == "off":
+                    rig.note_off(key)
+                    sounding.remove(key)
+                else:
+                    raise ValueError(f"{spec.name}: no step of the kind {kind!r}")
+
+        try:
+            rig.record(file_name, spec.dur, play)
+        finally:
+            for key in sounding:
+                adapter.note_off(key)
+        time.sleep(0.3)
+        _write_capture_sr(file_name, active_sample_rate)
+        captures.append({"name": spec.name, "file_name": file_name, "sr": active_sample_rate})
 
     def rec_retrigger(name, note=60, dur=1.5):
         """Record two fixed-phase note-ons in one file for retrigger comparison."""
@@ -800,17 +869,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         else:
             adapter.note_on(note, 100)
             time.sleep(0.1)
-            rec_thread = threading.Thread(
-                target=record_and_load,
-                args=(adapter.ws_send, file_name, spec.dur))
-            rec_thread.start()
-            steps = 48
-            sweep_interval = spec.dur / max(1, steps)
-            for i in range(steps + 1):
-                t = i / steps
-                adapter.set_param("osc1_detune", 100.0 * t)  # the whole way of the parameter (param.zig)
-                time.sleep(sweep_interval)
-            rec_thread.join()
+            record_led(file_name, "osc1_detune", 0.0, 100.0, spec.dur, 48)  # the whole way of the parameter (param.zig)
             adapter.note_off(note)
 
         time.sleep(0.3)
@@ -873,7 +932,9 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
     def record_one(sp, rn):
         """Play and record one recording the way its group needs."""
         # Motion-Tests: sweep warp amount 0→1 during recording
-        if rn.startswith("osc_motion_"):
+        if sp.steps:
+            rec_steps(sp)
+        elif rn.startswith("osc_motion_"):
             param = "osc1_warp1_amount"
             rec_motion(sp.name, param, 0.0, 1.0, note=sp.note, dur=sp.dur)
         elif rn == "osc_quantize_sweep":
@@ -972,7 +1033,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
 
             # O21-Perf: measure CPU timing via separate WS connection
             if sp.group == "O21-Perf" and rn != "osc_perf_denormal":
-                cpu_file = WAV_DIR / f"{rn}_cpu.json"
+                cpu_file = WAV_DIR / f"{name_prefix}{rn}_cpu.json"
                 # A failed reading leaves no figure of an earlier run behind.
                 cpu_file.unlink(missing_ok=True)
                 try:
@@ -1044,18 +1105,27 @@ def _analyze_all(captures: list[dict], calibration: dict,
             results.append(failure_result(rec_name, spec.group, "no recording found"))
             continue
 
-        ctx = _build_context(rec_name)
+        if rec_name in LED_TAKES and (why := led_take.why_not_whole(WAV_DIR, window_takes.file_name(rec_name), len(mono) / s)):
+            results.append(failure_result(rec_name, spec.group, why))
+            continue
 
-        # Health check (needs mono)
-        health_signal = mono[:, 0] if mono.ndim == 2 else mono
+        ctx = _build_context(rec_name)
+        if "motion_kind" in ctx:
+            ctx["sent_s"] = led_take.sent_s(WAV_DIR, window_takes.file_name(rec_name))
+        if "held_hz" in ctx:
+            ctx["held_sides"], _ = _load(rec_name, stereo=True)
+
+        # Health check (one side at a time)
         if ctx.get("skip_health_check"):
-            health = {"is_finite": True, "clipped": False}
+            checks = [{"is_finite": True, "clipped": False}]
         else:
-            health = audio_health_check(health_signal, s, rec_name)
+            # Both sides of a stereo take: the right one was never looked at.
+            checks = [audio_health_check(side, s, rec_name) for side in (mono.T if mono.ndim == 2 else [mono])]
         # (Both findings were read where the health check does not keep
         # them: a recording with NaN or with clipping was never marked.)
-        if not is_finite(health):
-            results.append(failure_result(rec_name, spec.group, f"HEALTH FAIL: {health.get('issues', [])}"))
+        if not all(is_finite(health) for health in checks):
+            issues = [issue for health in checks for issue in health.get("issues", [])]
+            results.append(failure_result(rec_name, spec.group, f"HEALTH FAIL: {issues}"))
             continue
 
         # Analyze with context
@@ -1065,7 +1135,7 @@ def _analyze_all(captures: list[dict], calibration: dict,
         detail = m.get("detail", "")
 
         # Health penalty
-        if is_clipped(health):
+        if any(is_clipped(health) for health in checks):
             score = min(score, 5)
             detail += " [CLIP]"
 
@@ -1146,6 +1216,10 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             if len(mono) < 100:
                 continue
 
+            if rn in LED_TAKES and (why := led_take.why_not_whole(WAV_DIR, rn, len(mono) / seg_sr)):
+                open_reasons.append(why)
+                continue
+
             group = RECORDINGS[rn].group if rn in RECORDINGS else ""
             # Same choice as the internal analysis (see _analyze_recordings).
             use_stereo = (
@@ -1154,11 +1228,22 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             )
             signal = np.stack([left * gain_l, right * gain_r], axis=1).astype(np.float32) if use_stereo else mono
             ctx = _build_context(rn)
+            if "motion_kind" in ctx:
+                ctx["sent_s"] = led_take.sent_s(WAV_DIR, rn)
             # An analyzer with a limit for each path takes the loop's here.
             ctx["path"] = "ur22"
             if "chord" in ctx:
                 # The levels of the notes without the response of the loop.
                 ctx["engine_signal"], _ = _load(rn)
+            if "held_hz" in ctx:
+                ctx["held_sides"] = np.stack([left * gain_l, right * gain_r], axis=1).astype(np.float32)
+            if "held_stairs" in ctx or ctx.get("held_how"):
+                # No converter keeps the edges of the stairs, and the loop bends the curve of an attack and a release: the copy is held
+                # to the capture of the same take.
+                ctx["held_capture"], own_sr = _load(rn, stereo=True)
+                if len(ctx["held_capture"]) <= 100 or own_sr != seg_sr:
+                    open_reasons.append("not measured: no capture of the engine to hold the copy to")
+                    continue
             if "mix" in ctx:
                 # What the loop makes of a lone saw, against the engine's.
                 alone = load_ur22_segment("osc_mix_1osc", SAMPLE_RATE, calibration)
@@ -1254,52 +1339,23 @@ def _loop_response(rate: int, calibration: dict, gain_l: float, gain_r: float,
 
 def _add_ui_scores(results: list[dict], calibration: dict,
                    test_filter: set | None = None) -> None:
-    """Analyze UI recordings (ui_*.f32raw) with same analyzers as Internal."""
-    from .osc_analyzers import analyze_osc_recording
+    """Each recording's score through the window from the same analysis as its internal one."""
     from .osc_test_registry import RECORDINGS
 
-    ui_scored = 0
+    def recordings_of(rec_name: str) -> list[str]:
+        reference = _reference_of(rec_name, RECORDINGS[rec_name].group) if rec_name in RECORDINGS else None
+        return [rec_name] if reference is None else [rec_name, reference]
+
+    def sides(file_name: str):
+        both, _ = _load(file_name, stereo=True)
+        return (both[:, 0], both[:, 1]) if both.ndim == 2 and len(both) >= 100 else None
+
+    through = window_takes.judge(results, recordings_of, sides,
+                                 lambda only: _analyze_all([], calibration, test_filter=only or test_filter))
     for r in results:
-        rec_name = r.get("name", "")
-        ui_path = WAV_DIR / f"ui_{rec_name}.f32raw"
-        if not ui_path.exists():
-            r["ui_score"] = None
-            r["ui_detail"] = "no UI recording"
-            continue
-
-        raw = np.fromfile(ui_path, dtype=np.float32)
-        if len(raw) < 200:
-            r["ui_score"] = None
-            r["ui_detail"] = "UI recording too short"
-            continue
-
-        left = raw[0::2]
-        right = raw[1::2]
-        mono = ((left + right) * 0.5).astype(np.float32)
-
-        group = RECORDINGS[rec_name].group if rec_name in RECORDINGS else ""
-        ctx = _build_context(rec_name)
-        ui_reference = _reference_of(rec_name, group)
-        if ui_reference is not None:
-            # The take of this path or none: what _build_context put there is
-            # the internal path's.
-            ctx.pop("ref_signal", None)
-            ctx.pop("ref_sr", None)
-            ref_mono, ref_rate = _load(f"ui_{ui_reference}")
-            if len(ref_mono) > 100:
-                ctx["ref_signal"] = ref_mono
-                ctx["ref_sr"] = ref_rate
-        # At the rate it was recorded at: O27's takes run at 44.1 and 96 kHz
-        # too, and were taken for 48 kHz here before.
-        m = analyze_osc_recording(rec_name, mono, _read_capture_sr(f"ui_{rec_name}"), group, **ctx)
-
-        if group == "O9-WaveChar":
-            r["ui_wave"] = {k: m[k] for k in WAVE_FEATURES if k in m}
-        r["ui_score"] = m["score"]
-        r["ui_detail"] = m["detail"]
-        ui_scored += 1
-
-    print(f"  UI scoring: {ui_scored}/{len(results)} OSC tests with UI data")
+        # The waves are told apart later, and scored by it: not one that is no recording of the window.
+        if r.get("group") == "O9-WaveChar" and r["name"] in through:
+            r["ui_wave"] = {k: through[r["name"]][k] for k in WAVE_FEATURES if k in through[r["name"]]}
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1329,6 +1385,7 @@ def _judge_waves_by_distance(atomics: list[dict], path: str) -> None:
     engine's capture, by how far it lies from the nearest other wave of the same path; and it has to be the wave of
     its own capture: nearer to it than to any other's, and by less than what makes two waves. Far from the others
     is a hum too."""
+    from ..core.reading import TARGET
     taken = [(r, r[f"{path}_wave"]) for r in atomics if r.get(f"{path}_wave")]
     for r, features in taken:
         others = [(_wave_distance(features, other), q["name"]) for q, other in taken if q is not r]
@@ -1346,6 +1403,8 @@ def _judge_waves_by_distance(atomics: list[dict], path: str) -> None:
             if own >= 1.0 or near < own:
                 score, detail = min(score, 5), f"{detail}: another wave than the capture, nearest to {whose}"
         r[f"{path}_score"] = score
+        if path == "ui":
+            r["ui_passed"] = score >= TARGET
         r[f"{path}_detail"] = f"{r.get(f'{path}_detail', '')} | {detail}"
 
 
@@ -1462,9 +1521,15 @@ def _aggregate_to_groups(atomic_results: list[dict], aggregates: dict) -> list[d
             gr["ur22_score"] = None
             gr["ur22_detail"] = "no UR22 data"
 
-        # UI aggregated
-        if ui_scores:
+        # UI aggregated: a take that is not there leaves the group without a verdict, not to its other takes.
+        no_take = [r["name"] for r in scoring_atomics if r.get("ui_score") is None and r.get("ui_passed") is False]
+        if no_take:
+            gr["ui_score"] = None
+            gr["ui_passed"] = False
+            gr["ui_detail"] = f"no recording through the window for: {', '.join(no_take)}"
+        elif ui_scores:
             gr["ui_score"] = round(float(np.min(ui_scores)), 1)
+            gr["ui_passed"] = all(r.get("ui_passed", True) for r in scoring_atomics)
             ui_parts = [f"{r['name']}={r.get('ui_score', '?')}" for r in atomics if r.get("ui_score") is not None]
             gr["ui_detail"] = ", ".join(ui_parts)
         else:
@@ -1571,10 +1636,14 @@ def run_oscillator_suite(adapter: TransportAdapter, calibration: dict,
     # too (#538): the recordings at a rate or period of their own follow
     # after it, each with a UR22 take of its own.
     from ..core.ur22 import get_ur22_start_time
-    ur22_session_on = get_ur22_start_time() is not None
-    print(f"\n  ═══ PHASE 1a: OSC CAPTURE (Internal + UR22 parallel) ═══")
-    captures = _capture_all(adapter, use_ui=False, test_filter=test_filter,
-                            runtime_takes=False if ur22_session_on else None)
+    # The rerun through the window keeps the direct recordings of the first pass: its scores of them are not read.
+    window_only = use_ui and getattr(adapter, "window_only", False)
+    ur22_session_on = get_ur22_start_time() is not None and not window_only
+    captures = []
+    if not window_only:
+        print(f"\n  ═══ PHASE 1a: OSC CAPTURE (Internal + UR22 parallel) ═══")
+        captures = _capture_all(adapter, use_ui=False, test_filter=test_filter,
+                                runtime_takes=False if ur22_session_on else None)
 
     # UR22 stop + SCP
     try:
@@ -1631,7 +1700,7 @@ def run_oscillator_suite(adapter: TransportAdapter, calibration: dict,
     try:
         from ..core.path_scoring import fail_silent_copies
         from ..core.ur22 import get_ur22_start_time
-        if get_ur22_start_time() is not None:
+        if get_ur22_start_time() is not None and not window_only:
             _add_ur22_scores(results, calibration)
             fail_silent_copies(results, {}, calibration)  # every result here is one recording
     except Exception as e:
