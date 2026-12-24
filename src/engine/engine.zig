@@ -5,6 +5,7 @@ const vm = @import("../dsp/voice_manager.zig");
 const param = @import("param.zig");
 const scenes = @import("scenes.zig");
 const fx_motion = @import("fx_motion.zig");
+const clear_ahead = @import("clear_ahead.zig");
 const driven_offset = @import("driven_offset.zig");
 const filter_two = @import("filter_two.zig");
 const dc_block = @import("../dsp/utilities/dc_block.zig");
@@ -1190,6 +1191,10 @@ pub const Part = struct {
     live_recorder: live_recorder.LiveRecorder = .{},
     /// The output has been all the way round `live_source` since the last reset.
     live_wrapped: bool = false,
+    /// Up to here `live_source` is still to be made its seed again, and
+    /// whether that or an effect of the layer is (clear_ahead.zig).
+    source_stale: u32 = 0,
+    clearing: bool = false,
     /// The level and the place of the layer (layer_level, master_pan).
     level_glide: MixGlide = .{ .target = 1.0, .line = .{ .now = 1.0, .goal = .{ .first = 1.0, .now = 1.0 } } },
     balance_l: f32 = 1.0,
@@ -1558,6 +1563,8 @@ pub const Engine = struct {
     /// Tests only: NaN and infinities into the stereo output of `process`,
     /// where a fault of the engine would leave them, before its guard.
     test_nan_into_stereo: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
+    /// Tests only: bytes the last piece cleared (clear_ahead.zig).
+    test_cleared: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
     /// Tests: the notes the layers were given, with the frame they came on.
     test_notes: if (builtin.is_test) TestNotes else void = if (builtin.is_test) .{} else {},
     /// Tests: every unison voice through the scalar path, to hold the
@@ -1959,6 +1966,7 @@ pub const Engine = struct {
         self.mod_shapes.init();
         self.tuning.init();
         self.voice_manager.key_hz = &self.tuning.keys.hz;
+        self.voice_manager.heard = &self.note_age;
         self.voice_mod.keys = &self.tuning.keys;
         self.seq_patterns.init();
         for (&self.seq_shown) |*a| a.* = std.atomic.Value(u32).init(std.math.maxInt(u32));
@@ -2656,21 +2664,12 @@ pub const Engine = struct {
                 part.live_write_pos = 0;
                 part.live_recorder.count = 0;
                 part.live_wrapped = false;
+                part.source_stale = 0;
             }
             self.seed_granular();
             return;
         }
-        for (&self.parts) |*part| {
-            // Only what the layer wrote since the last seed differs from it:
-            // up to where it writes, or all of it once it went round. The
-            // whole source of four layers was 4 MiB copied on the audio
-            // thread at every reset between two tests (#537).
-            const written: usize = if (part.live_wrapped) granular_mod.SOURCE_SIZE else part.live_write_pos;
-            @memcpy(part.live_source[0..written], self.granular_seed[0..written]);
-            part.live_write_pos = 0;
-            part.live_recorder.count = 0;
-            part.live_wrapped = false;
-        }
+        for (&self.parts) |*part| clear_ahead.source(part);
     }
 
     /// Compute the seed and give it to the live source wherever the output
@@ -3314,6 +3313,8 @@ pub const Engine = struct {
             @intFromEnum(param.ParamID.osc1_uni_count),
             @intFromEnum(param.ParamID.osc2_uni_count),
             @intFromEnum(param.ParamID.osc3_uni_count),
+            @intFromEnum(param.ParamID.voice_limit),
+            @intFromEnum(param.ParamID.voice_mode), // the limit is for POLY
             @intFromEnum(param.ParamID.chord_on)...@intFromEnum(param.ParamID.chord_interval_5),
             @intFromEnum(param.ParamID.arp_on),
             @intFromEnum(param.ParamID.tuning_root)...@intFromEnum(param.ParamID.tuning_ref_hz),
@@ -3566,6 +3567,10 @@ pub const Engine = struct {
         // The sub's octave, for where its phase starts.
         const sub_octave: u8 = @intFromFloat(std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.sub_octave)])), 0.0, 2.0));
         self.voice_manager.sub_divs[part.index] = @as(f32, @floatFromInt(@as(u32, 2) << @intCast(sub_octave)));
+        const limit: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.voice_limit)]);
+        // A mono or legato layer has one voice: the limit is for POLY, and what rang there rings out.
+        const poly = mono_mod.mode_of(snap.values[@intFromEnum(param.ParamID.voice_mode)]) == .poly;
+        self.voice_manager.note_limit[part.index] = if (poly and limit == limit) @intFromFloat(std.math.clamp(@round(limit), 0.0, 128.0)) else 0;
         // Where the side voices of a unison start, by the same mode (#470).
         const phases = [_]param.ParamID{ .osc1_uni_phase, .osc2_uni_phase, .osc3_uni_phase };
         const counts = [_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count };
@@ -4126,7 +4131,8 @@ pub const Engine = struct {
                 right[i] = dry_r + mix_now * (wet[1] - dry_r);
             }
             if (!part.dly_glide.active()) {
-                part.delay_stereo.clear();
+                part.delay_stereo.clear_later();
+                part.clearing = true;
                 part.delay_resting = true;
             }
         }
@@ -4179,7 +4185,8 @@ pub const Engine = struct {
                 right[i] = dry_r + mix_now * (wet[1] - dry_r);
             }
             if (!part.rev_glide.active()) {
-                part.reverb.clear();
+                part.reverb.clear_later();
+                part.clearing = true;
                 part.reverb_resting = true;
             }
         }
@@ -4841,7 +4848,10 @@ pub const Engine = struct {
         const any_physical = osc1_is_physical or osc2_is_physical or osc3_is_physical;
         const any_formant_engine = osc1_is_formant_engine or osc2_is_formant_engine or osc3_is_formant_engine;
         // Both read the live source, which holds its seed from here on.
-        if ((any_granular or any_spectral) and !self.granular_seeded) self.seed_granular();
+        if (any_granular or any_spectral) {
+            if (!self.granular_seeded) self.seed_granular();
+            if (part.source_stale != 0) clear_ahead.finish_source(part, &self.granular_seed);
+        }
         const any_neural = osc1_is_neural or osc2_is_neural or osc3_is_neural;
         const any_genetic = osc1_is_genetic or osc2_is_genetic or osc3_is_genetic;
         const any_pd = osc1_is_pd or osc2_is_pd or osc3_is_pd;
@@ -7171,6 +7181,8 @@ pub const Engine = struct {
         self.host_beat_fresh = false;
         const beats = @as(f64, @floatFromInt(frames)) * @as(f64, self.bpm) / (60.0 * @as(f64, self.sample_rate));
         if (builtin.is_test) self.test_notes.frame += frames;
+        // What a reset left to clear: a piece of it.
+        clear_ahead.step(self, frames);
         for (&self.parts, 0..) |*part, p| {
             if (!runs(running, p)) continue;
             if (part.arp_on) part.arp_beat += beats;
@@ -7744,8 +7756,7 @@ pub const Engine = struct {
             part.quiet_before = true;
             part.arp.reset();
             part.driven_offset = .{};
-            part.delay_stereo.clear();
-            part.reverb.clear();
+            clear_ahead.effects(part);
             part.chorus = chorus_mod.Chorus.init(.chorus);
             part.phaser = fx_phaser_mod.Phaser.init();
             part.formant = fx_formant_mod.Formant.init();
@@ -8161,6 +8172,7 @@ comptime {
         _ = @import("tests/oscillators.zig");
         _ = @import("tests/wave_folds.zig");
         _ = @import("tests/voice_range.zig");
+        _ = @import("tests/voice_limit.zig");
         _ = @import("tests/msegs.zig");
         _ = @import("mod_shapes.zig");
         _ = @import("mailbox.zig");
@@ -8169,6 +8181,7 @@ comptime {
         _ = @import("tests/sequencer.zig");
         _ = @import("tests/voices.zig");
         _ = @import("tests/note_start.zig");
+        _ = @import("tests/reset.zig");
         _ = @import("tests/tuning.zig");
         _ = @import("tests/input_pitch.zig");
         _ = @import("tests/every_param.zig");
