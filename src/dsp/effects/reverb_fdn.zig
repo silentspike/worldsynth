@@ -277,6 +277,11 @@ pub const FdnReverb = struct {
     glide_alpha: f32,
     switch_alpha: f32,
     size_alpha: f32,
+    /// Something went in since the last clear.
+    used: bool = false,
+    /// Buffers cleared but not yet overwritten: the lines, and one for all
+    /// the others (clear_later).
+    stale: u32 = 0,
 
     pub fn init() Self {
         var self = Self{
@@ -627,6 +632,7 @@ pub const FdnReverb = struct {
     pub fn process_sample(self: *Self, in_l: f32, in_r: f32) [2]f32 {
         const mask = MAX_DELAY - 1;
         const pd_mask = MAX_PRE_DELAY - 1;
+        if (self.stale != 0) self.clear_rest();
 
         // 0. Everything the controls ask for is approached.
         const glide_alpha = self.glide_alpha;
@@ -699,6 +705,8 @@ pub const FdnReverb = struct {
         // DC is blocked here, before both paths: the early reflections took
         // the input as it came and passed a DC offset to the output (#531).
         const mono_in = self.dc_block((in_l + in_r) * 0.5 * self.switch_now);
+
+        self.used = true;
 
         // 1. Pre-delay (old and new one faded while the size changes)
         self.predelay_buffer[self.predelay_write_pos & pd_mask] = mono_in;
@@ -783,10 +791,41 @@ pub const FdnReverb = struct {
 
     /// Clear all state (for type changes, preset switches etc.)
     pub fn clear(self: *Self) void {
-        for (&self.delay_lines) |*dl| @memset(dl, 0.0);
-        for (&self.diff_buffers) |*db| @memset(db, 0.0);
-        @memset(&self.er_buffer, 0.0);
-        @memset(&self.predelay_buffer, 0.0);
+        self.clear_later();
+        _ = self.clear_step(std.math.maxInt(usize));
+    }
+
+    /// Up to `bytes` of what a clear left in the buffers, in pieces of a
+    /// line (32 KiB; the last one is begun as long as any are left). Returns
+    /// how many it cleared.
+    pub fn clear_step(self: *Self, bytes: usize) usize {
+        var done: usize = 0;
+        while (self.stale > 0 and done < bytes) {
+            self.stale -= 1;
+            if (self.stale < N) {
+                @memset(&self.delay_lines[self.stale], 0.0);
+                done += @sizeOf([MAX_DELAY]f32);
+            } else {
+                for (&self.diff_buffers) |*db| @memset(db, 0.0);
+                @memset(&self.er_buffer, 0.0);
+                @memset(&self.predelay_buffer, 0.0);
+                done += @sizeOf(@TypeOf(self.diff_buffers)) + @sizeOf(@TypeOf(self.er_buffer)) + @sizeOf(@TypeOf(self.predelay_buffer));
+            }
+        }
+        return done;
+    }
+
+    /// The rest of it, before the reverb runs again.
+    noinline fn clear_rest(self: *Self) void {
+        _ = self.clear_step(std.math.maxInt(usize));
+    }
+
+    /// As `clear`, but for the buffers, 336 KiB: they are marked as old, for
+    /// `clear_step`; a sound that comes before that is done clears the rest
+    /// first. Buffers nothing went into since the last clear are empty.
+    pub fn clear_later(self: *Self) void {
+        if (self.used) self.stale = N + 1;
+        self.used = false;
         @memset(&self.shelf_s1, 0.0);
         @memset(&self.shelf_s2, 0.0);
         self.dc_prev_in = 0.0;
@@ -802,6 +841,38 @@ pub const FdnReverb = struct {
 };
 
 // ── Tests ────────────────────────────────────────────────────────────
+
+test "fdn reverb: cleared later it plays as a new one, and what nothing went into is not cleared again" {
+    const both = try std.testing.allocator.alloc(FdnReverb, 2);
+    defer std.testing.allocator.free(both);
+    for (both) |*r| {
+        r.* = FdnReverb.init();
+        r.set_decay(4.0, 48_000.0);
+        r.set_mix(1.0);
+    }
+    var prng = std.Random.DefaultPrng.init(7);
+    const random = prng.random();
+    // How much is cleared before the next sound: none, some lines, all.
+    for ([_]usize{ 0, 100_000, std.math.maxInt(usize) }) |bytes| {
+        for (0..30_000) |_| _ = both[0].process_sample(random.float(f32) - 0.5, random.float(f32) - 0.5);
+        both[0].clear_later();
+        // Again at once: nothing went in, and what is left stays left.
+        both[0].clear_later();
+        try std.testing.expectEqual(@as(u32, N + 1), both[0].stale);
+        _ = both[0].clear_step(bytes);
+        both[1].clear();
+        for (both) |*r| r.interp_state_from = [_]f32{0.0} ** N;
+        for (0..20_000) |i| {
+            const x = if (i < 500) random.float(f32) - 0.5 else 0.0;
+            const a = both[0].process_sample(x, -0.5 * x);
+            const b = both[1].process_sample(x, -0.5 * x);
+            try std.testing.expectEqual(b, a);
+        }
+    }
+    both[1].clear();
+    both[1].clear_later();
+    try std.testing.expectEqual(@as(usize, 0), both[1].clear_step(1));
+}
 
 fn rms_block(buf_l: []const f32, buf_r: []const f32) f32 {
     var sum: f64 = 0.0;
