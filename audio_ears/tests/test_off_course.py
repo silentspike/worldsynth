@@ -132,6 +132,46 @@ def test_held_stairs_are_no_step_and_the_comb_cannot_read_them():
         assert off_stairs(x[begin:], SR, C4 * 1.0003, STAIRS)["worst"] <= 0.005, begin
 
 
+# The stairs of the engine's own take at 0.8, as a share of its peak. A saw band-limited at its edge: the first lies in the
+# middle, the last, 0.4 of a stair wide, stands highest. Even stairs do not mislead the search, these do.
+PLAYED = np.array([
+    0.0, -0.9234, -0.8684, -0.8037, -0.7968, -0.759, -0.711, -0.6917, -0.6551, -0.6121, -0.5885, -0.5522, -0.5116, -0.486,
+    -0.4497, -0.4105, -0.3837, -0.3474, -0.3091, -0.2815, -0.2452, -0.2075, -0.1795, -0.143, -0.1058, -0.0775, -0.0409, -0.004,
+    0.0243, 0.0613, 0.0979, 0.1262, 0.1634, 0.1999, 0.2279, 0.2656, 0.3019, 0.3294, 0.3679, 0.4041, 0.4308, 0.4702,
+    0.5064, 0.5318, 0.5728, 0.6091, 0.6321, 0.6758, 0.7124, 0.7304, 0.7801, 0.8185, 0.8195, 0.8935, 1.0,
+])
+
+
+def held_from(begin, sr=SR):
+    """The height of each stair, and the stair of each sample of a take that starts `begin` of a period in."""
+    return 0.17 * PLAYED, np.floor((C4 * np.arange(int(1.2 * sr)) / sr + begin) % 1.0 * STAIRS).astype(int)
+
+
+# A period that is taken to begin one whole stair off is wrong at the last stair alone. The search took it so for some
+# beginnings of a take, 58/60 among them, and the sound note read 10.65 %.
+@pytest.mark.parametrize("sr", [44_100, 48_000])
+@pytest.mark.parametrize("begin", [0.0, 0.137, 0.5, 58 / 60])
+def test_the_period_is_found_wherever_the_take_begins(sr, begin):
+    height, stair = held_from(begin, sr)
+    assert off_stairs(height[stair], sr, C4, STAIRS)["worst"] <= 0.0005
+
+
+@pytest.mark.parametrize("sr", [44_100, 48_000])
+@pytest.mark.parametrize("wrong", ["a sample one percent up", "one percent down", "the height of the stair before", "of the first stair"])
+def test_a_fault_in_the_last_and_shortest_stair_is_found(sr, wrong):
+    """It is 1.35 samples wide: a whole sample allowed at each edge covered it, and the height of a stair beside it passed."""
+    height, stair = held_from(0.137, sr)
+    x, starts = height[stair], np.flatnonzero(np.diff((stair == 54).astype(int)) == 1) + 1
+    for at in starts[(starts > sr // 2)][:12]:
+        until = at + (2 if stair[at + 1] == 54 else 1)
+        y = x.copy()
+        if "percent" in wrong:
+            y[at] += 0.0017 if "up" in wrong else -0.0017
+        else:
+            y[at:until] = height[53 if "before" in wrong else 0]
+        assert off_stairs(y, sr, C4, STAIRS)["worst"] > 0.0075, at
+
+
 @pytest.mark.parametrize("by", [1, -1])
 def test_a_lasting_step_of_exactly_one_stair_is_found(by):
     """Every later sample lies on a stair there is, the one beside its own."""
