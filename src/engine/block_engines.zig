@@ -45,12 +45,18 @@ pub fn render_physical_block(
         engine.process_block(out);
         return;
     };
-    // The pitch moves (bend, glide): the length of the string follows it
-    // every PITCH_STEP samples, at the middle of each step, instead of
-    // jumping once a block (#530).
+    // The pitch moves (bend, glide): the length of the string is set exactly
+    // every PITCH_STEP samples and glides between them sample by sample
+    // (the allpass coefficient in a straight line, an addition a sample).
+    // Set alone, without the glide, it was a staircase in the loop's delay.
+    const last = ramp.len - 1;
     var at: usize = 0;
     while (at < BLOCK_SIZE) : (at += PITCH_STEP) {
-        engine.set_frequency(frequency_hz * ramp[@min(at + PITCH_STEP / 2, ramp.len - 1)]);
+        const to_at = at + PITCH_STEP;
+        // Past the block's last sample the ramp goes on as it went.
+        const to = if (to_at <= last) ramp[to_at] else if (last == 0) ramp[0] else ramp[last] + (ramp[last] - ramp[last - 1]) * @as(f32, @floatFromInt(to_at - last));
+        engine.set_frequency(frequency_hz * ramp[@min(at, last)]);
+        engine.glide_to(frequency_hz * to, PITCH_STEP);
         for (out[at..][0..PITCH_STEP]) |*v| v.* = engine.process_sample();
     }
 }

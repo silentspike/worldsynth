@@ -47,6 +47,35 @@ const LOOP_FILTER_DELAY: f32 = 0.5;
 /// samples) on 92.5 samples, 14 cents flat; the error grows with the pitch and
 /// reaches most of a semitone at C7. Tuning as in Jaffe & Smith, "Extensions
 /// of the Karplus-Strong Plucked-String Algorithm" (1983).
+/// What a test reads of a loop sample by sample (LoopTuning.trace).
+pub const LoopTrace = struct {
+    len: []usize,
+    coeff: []f32,
+    at: usize = 0,
+
+    fn note(self: *LoopTrace, tuning: *const LoopTuning) void {
+        if (self.at >= self.len.len) return;
+        self.len[self.at] = tuning.len;
+        self.coeff[self.at] = if (tuning.bypass) 0.0 else tuning.coeff;
+        self.at += 1;
+    }
+
+    /// The loop's whole delay at one sample: the whole part, the allpass's
+    /// phase delay at `omega` and the half sample of the lowpass.
+    pub fn delay(self: *const LoopTrace, i: usize, omega: f64) f64 {
+        const c: f64 = self.coeff[i];
+        // H = (c + z^-1) / (1 + c z^-1) at z = e^(j omega).
+        const num = std.math.Complex(f64).init(c + @cos(omega), -@sin(omega));
+        const den = std.math.Complex(f64).init(1.0 + c * @cos(omega), -c * @sin(omega));
+        const phase = std.math.atan2(num.im, num.re) - std.math.atan2(den.im, den.re);
+        return @as(f64, @floatFromInt(self.len[i])) - phase / omega + LOOP_FILTER_DELAY;
+    }
+};
+
+/// The most fraction of a sample a loop already set keeps on the allpass
+/// before its whole part is split anew (LoopTuning.set_frequency).
+const KEEP_MAX: f32 = 1.6;
+
 const LoopTuning = struct {
     /// Whole-sample part of the loop delay.
     len: usize = 100,
@@ -55,14 +84,21 @@ const LoopTuning = struct {
     bypass: bool = true,
     /// Total loop delay in samples.
     loop_delay: f32 = 100.0 + LOOP_FILTER_DELAY,
+    /// What the allpass coefficient moves by each sample while the pitch
+    /// glides to the next point (glide_to); 0 at rest.
+    coeff_step: f32 = 0.0,
     x1: f32 = 0.0,
     y1: f32 = 0.0,
+    /// Tests only (void in a build): the whole part and the allpass
+    /// coefficient each sample ran with, while set.
+    trace: if (builtin.is_test) ?LoopTrace else void = if (builtin.is_test) null else {},
 
     /// Loop of exactly `samples` + lowpass delay, without fractional part.
     fn set_len(self: *LoopTuning, samples: usize) void {
         self.len = clampDelayLen(samples);
         self.bypass = true;
         self.coeff = 0.0;
+        self.coeff_step = 0.0;
         self.loop_delay = @as(f32, @floatFromInt(self.len)) + LOOP_FILTER_DELAY;
     }
 
@@ -74,16 +110,49 @@ const LoopTuning = struct {
         const total = std.math.clamp(sample_rate / hz, min_total, max_total);
         // Split what the lowpass leaves into a whole part and an allpass
         // delay between 0.1 and 1.1 samples (a delay near zero would need a
-        // coefficient near one, where the allpass rings).
+        // coefficient near one, where the allpass rings). A loop already set
+        // keeps its whole part while the fraction stays within 0.1..1.6, so
+        // a moving pitch glides on the allpass alone; when it leaves that,
+        // it is split to the middle, 0.6..1.6, so that the next change of
+        // the whole part is half a sample of travel away. Split anew to
+        // 0.1..1.1 at each point instead, a pitch near a whole sample changed
+        // the whole part back and forth, each change a jump of the allpass's
+        // coefficient under its state; a falling glide from near 0.1 was
+        // clipped and the next point jumped (1.91 times the vibrato's own
+        // change in a sample, 1.03 with this). A pitch that stands
+        // is split once, as before.
         const remaining = total - LOOP_FILTER_DELAY;
-        const whole = @floor(remaining - 0.1);
+        const kept = remaining - @as(f32, @floatFromInt(self.len));
+        const keep = !self.bypass and kept >= 0.1 and kept <= KEEP_MAX;
+        const whole: f32 = if (keep) @floatFromInt(self.len) else if (self.bypass) @floor(remaining - 0.1) else @floor(remaining - 0.6);
         const fraction = remaining - whole;
         self.len = clampDelayLen(@intFromFloat(whole));
         // Coefficient for an exact phase delay of `fraction` at the fundamental.
         const omega = 2.0 * std.math.pi / total;
         self.coeff = @sin((1.0 - fraction) * omega * 0.5) / @sin((1.0 + fraction) * omega * 0.5);
+        self.coeff_step = 0.0;
         self.bypass = false;
         self.loop_delay = total;
+    }
+
+    /// From the loop set now to the one of `hz` over the next `steps`
+    /// samples: the whole part stays, the allpass coefficient goes there in
+    /// a straight line, one addition a sample.
+    /// The fraction may leave the range set_frequency keeps on the way (the
+    /// next point splits it anew); kept within 0.02..1.95, where the allpass
+    /// stays stable (its coefficient under 0.97). From where set_frequency
+    /// leaves it (0.1..1.6) a step reaches that bound only when the delay
+    /// moves by more than 0.08 samples in 16 (a vibrato of +-50 cents at
+    /// 5.5 Hz on C4 moves it 0.06).
+    fn glide_to(self: *LoopTuning, sample_rate: f32, hz: f32, steps: usize) void {
+        if (self.bypass or steps == 0 or !std.math.isFinite(hz) or hz <= 0.0) return;
+        const min_total: f32 = 2.0 + LOOP_FILTER_DELAY + 0.1;
+        const max_total: f32 = @as(f32, @floatFromInt(MAX_DELAY - 1)) + LOOP_FILTER_DELAY + 0.1;
+        const total = std.math.clamp(sample_rate / hz, min_total, max_total);
+        const fraction = std.math.clamp(total - LOOP_FILTER_DELAY - @as(f32, @floatFromInt(self.len)), 0.02, 1.95);
+        const omega = 2.0 * std.math.pi / total;
+        const target = @sin((1.0 - fraction) * omega * 0.5) / @sin((1.0 + fraction) * omega * 0.5);
+        self.coeff_step = (target - self.coeff) / @as(f32, @floatFromInt(steps));
     }
 
     fn reset(self: *LoopTuning) void {
@@ -92,10 +161,14 @@ const LoopTuning = struct {
     }
 
     inline fn tick(self: *LoopTuning, in: f32) f32 {
+        if (builtin.is_test) {
+            if (self.trace) |*t| t.note(self);
+        }
         if (self.bypass) return in;
         const out = self.coeff * in + self.x1 - self.coeff * self.y1;
         self.x1 = in;
         self.y1 = out;
+        self.coeff += self.coeff_step;
         return out;
     }
 };
@@ -140,6 +213,12 @@ pub const KarplusStrong = struct {
 
     pub fn set_frequency(self: *Self, hz: f32) void {
         self.tuning.set_frequency(self.sample_rate, hz);
+        self.delay_len = self.tuning.len;
+    }
+
+    /// Glide the loop to `hz` over the next `steps` samples (LoopTuning.glide_to).
+    pub fn glide_to(self: *Self, hz: f32, steps: usize) void {
+        self.tuning.glide_to(self.sample_rate, hz, steps);
         self.delay_len = self.tuning.len;
     }
 
@@ -323,6 +402,12 @@ pub const BowModel = struct {
         self.delay_len = self.tuning.len;
     }
 
+    /// Glide the loop to `hz` over the next `steps` samples (LoopTuning.glide_to).
+    pub fn glide_to(self: *Self, hz: f32, steps: usize) void {
+        self.tuning.glide_to(self.sample_rate, hz, steps);
+        self.delay_len = self.tuning.len;
+    }
+
     pub fn set_damping(self: *Self, damping: f32) void {
         self.damping = clampDamping(damping);
     }
@@ -414,6 +499,12 @@ pub const BlowModel = struct {
         self.delay_len = self.tuning.len;
     }
 
+    /// Glide the loop to `hz` over the next `steps` samples (LoopTuning.glide_to).
+    pub fn glide_to(self: *Self, hz: f32, steps: usize) void {
+        self.tuning.glide_to(self.sample_rate, hz, steps);
+        self.delay_len = self.tuning.len;
+    }
+
     pub fn set_damping(self: *Self, damping: f32) void {
         self.damping = clampDamping(damping);
     }
@@ -499,6 +590,12 @@ pub const StrikeModel = struct {
 
     pub fn set_frequency(self: *Self, hz: f32) void {
         self.tuning.set_frequency(self.sample_rate, hz);
+        self.delay_len = self.tuning.len;
+    }
+
+    /// Glide the loop to `hz` over the next `steps` samples (LoopTuning.glide_to).
+    pub fn glide_to(self: *Self, hz: f32, steps: usize) void {
+        self.tuning.glide_to(self.sample_rate, hz, steps);
         self.delay_len = self.tuning.len;
     }
 
@@ -588,6 +685,13 @@ pub const PhysicalEngine = union(enum) {
     pub fn set_frequency(self: *PhysicalEngine, hz: f32) void {
         switch (self.*) {
             inline else => |*model| model.set_frequency(hz),
+        }
+    }
+
+    /// Glide the loop to `hz` over the next `steps` samples.
+    pub fn glide_to(self: *PhysicalEngine, hz: f32, steps: usize) void {
+        switch (self.*) {
+            inline else => |*model| model.glide_to(hz, steps),
         }
     }
 
