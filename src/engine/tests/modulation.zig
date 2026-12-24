@@ -260,7 +260,7 @@ const PitchedSource = struct {
     key: u8,
 };
 
-test "pitch: a vibrato leaves nothing at the block rate beside the tone of the wavetable, FM, the sub, the string and the formant voice (#530)" {
+test "pitch: a vibrato leaves nothing at the block rate beside the tone of the wavetable, FM, the sub, the string and the formant voice" {
     // Each of them took its pitch once per block after the oscillators had
     // stopped doing so: the same staircase, 344.5 steps a second.
     const sources = [_]PitchedSource{
