@@ -404,26 +404,47 @@ tests:
       hard_fail:
         all: [{metric: diff_db, op: lte, value: 1.0}]
 
+  - id: "ae_spectral_reference"
+    suite: advanced_engines
+    gate: C
+    class: quality
+    title: "Spectral Pitch"
+    description: "With the live input off the first three partials of the spectral oscillator lie where the key has them"
+    health_profile: normal
+    weight: 1.0
+    metrics: [rms_db, peak, partials_cents_error]
+    pass_if:
+      all:
+        - {metric: rms_db, op: gt, value: -70}
+        - {metric: partials_cents_error, op: lte, value: 6.0}
+    score_if:
+      strong_pass:
+        all: [{metric: partials_cents_error, op: lte, value: 6.0}]
+      hard_fail:
+        all: [{metric: partials_cents_error, op: gt, value: 6.0}]
+
   - id: "ae_spectral_freeze"
     suite: advanced_engines
     gate: C
     class: quality
     title: "Spectral Freeze"
-    description: "Freeze holds one moment of a material whose level moves without it"
+    description: "Freeze holds one moment of a material whose level moves without it, at the pitch of the key"
     health_profile: normal
     weight: 1.0
-    metrics: [rms_db, peak, stable, breath_held, breath_free]
+    metrics: [rms_db, peak, stable, breath_held, beside_share, breath_free, partials_cents_error]
     pass_if:
       all:
         - {metric: rms_db, op: gt, value: -70}
         - {metric: stable, op: eq, value: true}
         - {metric: breath_held, op: lte, value: 0.01}
+        - {metric: beside_share, op: lte, value: 0.005}
         - {metric: breath_free, op: gte, value: 0.088}
+        - {metric: partials_cents_error, op: lte, value: 6.0}
     score_if:
       strong_pass:
-        all: [{metric: breath_held, op: lte, value: 0.01}, {metric: breath_free, op: gte, value: 0.088}]
+        all: [{metric: breath_held, op: lte, value: 0.01}, {metric: beside_share, op: lte, value: 0.005}, {metric: breath_free, op: gte, value: 0.088}, {metric: partials_cents_error, op: lte, value: 6.0}]
       hard_fail:
-        all: [{metric: breath_held, op: gt, value: 0.01}]
+        any: [{metric: breath_held, op: gt, value: 0.01}, {metric: beside_share, op: gt, value: 0.005}, {metric: partials_cents_error, op: gt, value: 6.0}]
 
   - id: "ae_spectral_blur"
     suite: advanced_engines
@@ -2827,7 +2848,7 @@ gate_aggregation:
 
   gate_c:
     hard_tests: ["1-Dispatch", "2-Slope", "3-SelfOsc", "9-CutoffAcc", "10-CombPitch", "11-Formant", "12-Stability", "15-DualRouting", "ae_physical_pitch_c4", "ae_physical_pitch_c5", "ae_physical_decay"]
-    quality_tests: ["4-ResoChar", "5-BassComp", "6-Drive", "7-Morph", "8-KeyTrack", "16-Transient", "17-Zipper", "18-GainMatch", "19-Stereo", "20-CutMod", "21-Performance", "25-Aliasing", "1-PinkSlope", "2-BrownSlope", "3-SubTriangle", "4-SubOct1", "5-SubOct2", "6-SubOct3", "1-QTAliasing", "2-QTSpectral", "3-QTLUFS", "ae_pd_signal", "ae_pd_character", "ae_pd_warp_bypass", "ae_formant_signal", "ae_formant_peaks", "ae_formant_stability", "ae_granular_density", "ae_granular_size", "ae_granular_scatter", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift", "ae_genetic_partials"]
+    quality_tests: ["4-ResoChar", "5-BassComp", "6-Drive", "7-Morph", "8-KeyTrack", "16-Transient", "17-Zipper", "18-GainMatch", "19-Stereo", "20-CutMod", "21-Performance", "25-Aliasing", "1-PinkSlope", "2-BrownSlope", "3-SubTriangle", "4-SubOct1", "5-SubOct2", "6-SubOct3", "1-QTAliasing", "2-QTSpectral", "3-QTLUFS", "ae_pd_signal", "ae_pd_character", "ae_pd_warp_bypass", "ae_formant_signal", "ae_formant_peaks", "ae_formant_stability", "ae_granular_density", "ae_granular_size", "ae_granular_scatter", "ae_spectral_reference", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift", "ae_genetic_partials"]
     informational_tests: ["22-NoiseFloor", "23-Jitter", "24-DynRange", "ae_neural_missing_model_silence", "ae_neural_no_va_fallback"]
     fail_if_any_hard_fail: true
     min_quality_average_score: 8.5

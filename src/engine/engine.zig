@@ -352,21 +352,22 @@ fn mod_sources_in_use(snap: anytype) u16 {
 }
 
 /// Deterministic source material for the granular and spectral engines:
-/// three partials (110 / 220 / 329.63 Hz) with a slow amplitude drift.
+/// the first three harmonics of C4, the key at which the engines play their
+/// source as it is, with a slow amplitude drift. It was a chord on A2 (110,
+/// 220 and 329.63 Hz): every key sounded 15 semitones under itself.
 /// Rotating phasors replace four sin() calls per sample; with them, seeding
 /// the 262144 samples was the bulk of Engine.create.
 pub fn seed_granular_source(buf: *[granular_mod.SOURCE_SIZE]f32, sample_rate: f32) void {
     const two_pi: f64 = 2.0 * std.math.pi;
     // Whole turns of each partial in the material, which is played round and
-    // round: its end goes on into its start. With 110, 220 and 329.63 Hz as
-    // they are it stepped by 0.86 there, a click every 5.9 s of a held note.
-    // The nearest are within 1 cent at 44.1 and 48 kHz and 2.2 at 192.
+    // round: its end goes on into its start. Without that it steps there, a
+    // click every 5.9 s of a held note. The nearest are within 0.3 cents of
+    // C4 at 44.1 and 48 kHz and 1 at 96 and 192.
     const size: f64 = granular_mod.SOURCE_SIZE;
-    const turns_a = @round(110.0 * size / sample_rate);
-    const turns_c = @round(329.63 * size / sample_rate);
-    var partial_a = SeedPhasor.init(two_pi * turns_a / size, 0.0);
-    var partial_b = SeedPhasor.init(two_pi * 2.0 * turns_a / size, 0.37);
-    var partial_c = SeedPhasor.init(two_pi * turns_c / size, 1.11);
+    const turns = @round(block_engines.KEY_ROOT_HZ * size / sample_rate);
+    var partial_a = SeedPhasor.init(two_pi * turns / size, 0.0);
+    var partial_b = SeedPhasor.init(two_pi * 2.0 * turns / size, 0.37);
+    var partial_c = SeedPhasor.init(two_pi * 3.0 * turns / size, 1.11);
     var drift_osc = SeedPhasor.init(two_pi / 4096.0, 0.0);
 
     for (buf) |*out| {
@@ -1079,9 +1080,13 @@ const PartBlock = struct {
     any_wt: bool,
     any_granular: bool,
     any_spectral: bool,
-    /// Nothing sounds in the layer but oscillators that play back a source:
-    /// its output would be what they read, quieter from turn to turn.
-    readers_alone: bool,
+    /// The grains, and the spectral oscillators, play the built-in material
+    /// and not the recording of the layer. Both do where nothing sounds in
+    /// the layer but oscillators that play back a source: its output would
+    /// be what they read, quieter from turn to turn. With the live input off
+    /// the spectral ones do.
+    grains_on_material: bool,
+    spectrum_on_material: bool,
     any_physical: bool,
     any_formant_engine: bool,
     any_neural: bool,
@@ -1184,6 +1189,11 @@ pub const Part = struct {
     /// the audio thread (Engine.set_sample_file) and handed over here.
     samples: sample_slots.Slots = .{ .{}, .{}, .{} },
     live_write_pos: u32 = 0,
+    /// How far a reader has gone round the recording since the live input
+    /// was turned off: a note that began on it reads on through it.
+    live_held_pos: u32 = 0,
+    /// One of the two went on in the last block.
+    live_moves: bool = false,
     live_recorder: live_recorder.LiveRecorder = .{},
     /// The output has been all the way round `live_source` since the last reset.
     live_wrapped: bool = false,
@@ -1382,6 +1392,15 @@ pub const Part = struct {
     /// tone loses a third of a dB over four periods of middle C, long
     /// enough that the edge of the dip stays out of the top of the band.
     pub const ENGINE_FADE_S: f32 = 0.001;
+
+    /// The recording begins anew at its start, as in a fresh engine.
+    fn rewind_live_source(self: *Part) void {
+        self.live_write_pos = 0;
+        self.live_recorder.count = 0;
+        self.live_held_pos = 0;
+        self.live_moves = false;
+        self.live_wrapped = false;
+    }
 
     /// A file has come for an oscillator that is heard on the sample engine.
     fn files_wait(self: *const Part) bool {
@@ -1755,10 +1774,12 @@ pub const Engine = struct {
     /// grains start there (at the start of the built-in material, if the
     /// note plays that).
     note_source_pos: [voice.MAX_VOICES]u32 = [_]u32{0} ** voice.MAX_VOICES,
-    /// The note of the voice plays the built-in material, not the output of
-    /// its layer (see `readers_alone`). Held until it ends: another source
-    /// in the middle of a note would be a step.
-    note_on_material: [voice.MAX_VOICES]bool = [_]bool{false} ** voice.MAX_VOICES,
+    /// The grains and the spectral oscillators of the voice's note play the
+    /// built-in material, not the output of its layer (see the same names in
+    /// `PartBlock`). Held until it ends: another source in the middle of a
+    /// note would be a step.
+    grains_on_material: [voice.MAX_VOICES]bool = [_]bool{false} ** voice.MAX_VOICES,
+    spectrum_on_material: [voice.MAX_VOICES]bool = [_]bool{false} ** voice.MAX_VOICES,
     /// How far into the built-in material the voice's note has come. It goes
     /// on with the time; `live_write_pos` stands still where the layer is
     /// next to silent, and a quiet note read from there was flat.
@@ -2611,11 +2632,7 @@ pub const Engine = struct {
             // Never seeded: all of every source takes the seed, what the
             // output wrote as well. It computed the seed and copied it back
             // only where the output had written, the rest stayed zero.
-            for (&self.parts) |*part| {
-                part.live_write_pos = 0;
-                part.live_recorder.count = 0;
-                part.live_wrapped = false;
-            }
+            for (&self.parts) |*part| part.rewind_live_source();
             self.seed_granular();
             return;
         }
@@ -2626,9 +2643,7 @@ pub const Engine = struct {
             // thread at every reset between two tests (#537).
             const written: usize = if (part.live_wrapped) granular_mod.SOURCE_SIZE else part.live_write_pos;
             @memcpy(part.live_source[0..written], self.granular_seed[0..written]);
-            part.live_write_pos = 0;
-            part.live_recorder.count = 0;
-            part.live_wrapped = false;
+            part.rewind_live_source();
         }
     }
 
@@ -5079,10 +5094,16 @@ pub const Engine = struct {
         pb.any_wt = any_wt;
         pb.any_granular = any_granular;
         pb.any_spectral = any_spectral;
-        pb.readers_alone = live_source_capture_enabled and sub_level_val <= 0.001 and
+        const readers_alone = sub_level_val <= 0.001 and
             (osc1_is_granular or osc1_is_spectral or osc1_level <= 0.001) and
             (osc2_is_granular or osc2_is_spectral or osc2_level <= 0.001) and
             (osc3_is_granular or osc3_is_spectral or osc3_level <= 0.001);
+        // The place of the spectral engine in a recording is where it is
+        // written. With the live input off that stood still, and the engine
+        // read the same 2048 samples again and again: every partial sounded
+        // at a multiple of the rate of the frames (93.75 Hz at 48 kHz).
+        pb.grains_on_material = live_source_capture_enabled and readers_alone;
+        pb.spectrum_on_material = readers_alone or !live_source_capture_enabled;
         pb.any_physical = any_physical;
         pb.any_formant_engine = any_formant_engine;
         pb.any_neural = any_neural;
@@ -5372,8 +5393,9 @@ pub const Engine = struct {
                     // start state when this note first uses it; see `Gear`.
                     // The built-in material swells by 3 dB: a note on it
                     // starts where every other does, to be as loud.
-                    self.note_source_pos[voice_idx] = if (pb.readers_alone) 0 else part.live_write_pos;
-                    self.note_on_material[voice_idx] = pb.readers_alone;
+                    self.note_source_pos[voice_idx] = if (pb.grains_on_material) 0 else part.live_write_pos;
+                    self.grains_on_material[voice_idx] = pb.grains_on_material;
+                    self.spectrum_on_material[voice_idx] = pb.spectrum_on_material;
                     self.material_pos[voice_idx] = 0;
                     self.gear_fresh[voice_idx] = 0;
                     self.filter_fades_begin(voice_idx);
@@ -5499,8 +5521,10 @@ pub const Engine = struct {
                         self.osc_scope.set_pitch(2, if (osc3_wave == .noise and !osc3_is_dedicated_engine) 0.0 else osc3_phase_inc);
                     }
                     const read_source = block_engines.LiveSource{
-                        .samples = if (self.note_on_material[voice_idx]) &self.granular_seed else &part.live_source,
-                        .write_pos = if (self.note_on_material[voice_idx]) self.material_pos[voice_idx] else part.live_write_pos,
+                        .samples = if (self.spectrum_on_material[voice_idx]) &self.granular_seed else &part.live_source,
+                        .write_pos = if (self.spectrum_on_material[voice_idx]) self.material_pos[voice_idx] else if (pb.live_source_capture_enabled) part.live_write_pos else (part.live_write_pos + part.live_held_pos) % granular_mod.SOURCE_SIZE,
+                        .moves = self.spectrum_on_material[voice_idx] or part.live_moves,
+                        .late = if (self.spectrum_on_material[voice_idx]) 0 else BLOCK_SIZE,
                     };
                     self.material_pos[voice_idx] = (self.material_pos[voice_idx] + @as(u32, @intCast(frames))) % granular_mod.SOURCE_SIZE;
                     if (any_granular) {
@@ -5510,7 +5534,7 @@ pub const Engine = struct {
                         inline for (0..voice.OSC_COUNT) |osc_idx| {
                             self.gear(voice_idx, Gear.granular << osc_idx);
                             const gran = &self.granular_pool[voice_idx][osc_idx];
-                            gran.source = read_source.samples;
+                            gran.source = if (self.grains_on_material[voice_idx]) &self.granular_seed else &part.live_source;
                             gran.source_len = granular_mod.SOURCE_SIZE;
                             gran.grain_rate = gran_density;
                             gran.grain_duration = gran_size;
@@ -7227,7 +7251,15 @@ pub const Engine = struct {
             part.driven_offset.run(snaps[p], left, right, part.voice_on_bus, self.sample_rate);
             self.run_part_chain(part, snaps[p], left, right);
             follow_part(part, left, right);
-            if (part.part_block.live_source_capture_enabled) capture_live_source(part, self.sample_rate, left, right);
+            if (part.part_block.live_source_capture_enabled) {
+                part.live_held_pos = 0;
+                const before = part.live_write_pos;
+                capture_live_source(part, self.sample_rate, left, right);
+                part.live_moves = part.live_write_pos != before;
+            } else {
+                part.live_held_pos = (part.live_held_pos + @as(u32, @intCast(frames))) % granular_mod.SOURCE_SIZE;
+                part.live_moves = true;
+            }
             self.place_part(part, snaps[p], left, right);
             if (p != 0) part.rings = @max(block_peak(left), block_peak(right)) > FX_NOTHING;
             if (outputs[p] != 0) {

@@ -460,7 +460,7 @@ fn test_rms(buf: []const f32) f32 {
 test "wp-191: seed_granular_source matches the closed-form definition" {
     // The phasor recurrence must give the documented signal: three partials
     // with a slow amplitude drift, each with whole turns in the material:
-    // 601, 1202 and 1800 at 48 kHz (110.05, 220.09 and 329.59 Hz). One
+    // 1429 at 48 kHz (261.66 Hz, C4), twice and three times as many. One
     // sample behind its end it is at its start.
     const size: f64 = granular_mod.SOURCE_SIZE;
     const buf = try std.testing.allocator.create([granular_mod.SOURCE_SIZE]f32);
@@ -472,9 +472,9 @@ test "wp-191: seed_granular_source matches the closed-form definition" {
     for (probes) |i| {
         const n: f64 = @floatFromInt(i);
         const drift = 0.85 + 0.15 * @sin(two_pi * n / 4096.0);
-        const sample = 0.55 * @sin(two_pi * 601.0 * n / size) +
-            0.30 * @sin(two_pi * 1202.0 * n / size + 0.37) +
-            0.15 * @sin(two_pi * 1800.0 * n / size + 1.11);
+        const sample = 0.55 * @sin(two_pi * 1429.0 * n / size) +
+            0.30 * @sin(two_pi * 2858.0 * n / size + 0.37) +
+            0.15 * @sin(two_pi * 4287.0 * n / size + 1.11);
         try std.testing.expectApproxEqAbs(@as(f32, @floatCast(sample * drift)), buf[i], 1e-5);
     }
 }
@@ -493,10 +493,16 @@ test "wp-191: MIDI system reset restores the granular source" {
         if (live != seed) changed = true;
     }
     try std.testing.expect(changed);
+    // With the live input off a reader goes on through the recording.
+    eng.param_state.set_param(.live_source_capture_enable, 0.0);
+    for (0..3) |_| eng.process(buf[0..BLOCK_SIZE], buf[BLOCK_SIZE..][0..BLOCK_SIZE], BLOCK_SIZE);
+    try std.testing.expectEqual(@as(u32, 3 * BLOCK_SIZE), eng.part_at(0).live_held_pos);
 
     eng.handle_midi_event(&[_]u8{ MIDI_SYSTEM_RESET, 0, 0 });
 
     try std.testing.expectEqual(@as(u32, 0), eng.part_at(0).live_write_pos);
+    try std.testing.expectEqual(@as(u32, 0), eng.part_at(0).live_held_pos);
+    try std.testing.expect(!eng.part_at(0).live_moves);
     try std.testing.expectEqualSlices(f32, &eng.granular_seed, &eng.part_at(0).live_source);
 }
 
@@ -1489,7 +1495,7 @@ test "short blocks: every oscillator engine plays what it plays in whole ones, h
     try std.testing.expect(held);
 }
 
-test "short blocks: the spectral oscillator gives the same samples in pieces of any length, from one source" {
+test "short blocks: the spectral oscillator gives the same samples in pieces of any length, from a source that goes on" {
     const block_engines = @import("../block_engines.zig");
     const allocator = std.testing.allocator;
     const source = try allocator.create([granular_mod.SOURCE_SIZE]f32);
@@ -1504,14 +1510,18 @@ test "short blocks: the spectral oscillator gives the same samples in pieces of 
     const len = 64 * BLOCK_SIZE;
     var whole: [len]f32 = undefined;
     var pieces: [len]f32 = undefined;
-    const live = block_engines.LiveSource{ .samples = source, .write_pos = 4096 };
+    const from = struct {
+        fn place(samples: *const [granular_mod.SOURCE_SIZE]f32, at: usize) block_engines.LiveSource {
+            return .{ .samples = samples, .write_pos = @intCast(4096 + at) };
+        }
+    }.place;
     var at: usize = 0;
-    while (at < len) : (at += BLOCK_SIZE) block_engines.render_spectral_block(live, &states[0], false, 0.3, 7.0, whole[at..][0..BLOCK_SIZE]);
+    while (at < len) : (at += BLOCK_SIZE) block_engines.render_spectral_block(from(source, at), &states[0], false, 0.3, 7.0, whole[at..][0..BLOCK_SIZE]);
     at = 0;
     var n: usize = 1;
     while (at < len) {
         const count = @min(n, len - at);
-        block_engines.render_spectral_block(live, &states[1], false, 0.3, 7.0, pieces[at..][0..count]);
+        block_engines.render_spectral_block(from(source, at), &states[1], false, 0.3, 7.0, pieces[at..][0..count]);
         at += count;
         n = n * 7 % 127 + 1;
     }
@@ -3316,7 +3326,7 @@ test "granular alone in a layer: a chord has the energy of its notes, within 1 d
     // Every note on the built-in material starts at the same place of it.
     // The keys play it at different speeds, so they do not cancel. It has
     // three partials (seed_granular_source), and no two of these keys' are
-    // nearer than 26 Hz; an octave or a fifth has some in common, which add
+    // nearer than 63 Hz; an octave or a fifth has some in common, which add
     // up in their level (1.3 dB for C, E and G over the C below).
     const chord = [_]u8{ 57, 62, 66, 72 };
     for ([_]f32{ 44100.0, 48000.0 }) |rate| {
@@ -3519,6 +3529,351 @@ test "a pitch above the sampling rate and back: what leaves the engine peaks wit
     try std.testing.expect(held);
 }
 
+/// The strongest line within three semitones of `hz`, read between the bins
+/// of a Hann window; `x` has a power of two of samples.
+fn line_near(x: []const f32, hz: f64, rate: f64) struct { hz: f64, level: f64 } {
+    const len: f64 = @floatFromInt(x.len);
+    const reach = std.math.exp2(3.0 / 12.0);
+    var around: [3]f64 = .{ 0.0, 0.0, 0.0 };
+    var best: f64 = 0.0;
+    var level: f64 = 0.0;
+    var bin = @floor(hz / reach * len / rate) - 1.0;
+    const last = @ceil(hz * reach * len / rate) + 1.0;
+    while (bin <= last) : (bin += 1.0) {
+        around = .{ around[1], around[2], 2.0 * line_at(x, bin * rate / len, rate) / len };
+        if (around[1] > level and around[1] >= around[0] and around[1] >= around[2]) {
+            level = around[1];
+            // Two neighbours of a Hann line give its place exactly.
+            const side = if (around[2] > around[0]) around[2] else -around[0];
+            const ratio = @abs(side) / around[1];
+            best = (bin - 1.0) + std.math.sign(side) * (2.0 * ratio - 1.0) / (ratio + 1.0);
+        }
+    }
+    return .{ .hz = best * rate / len, .level = level };
+}
+
+/// A C4 of the spectral oscillator, begun `into` samples into a block, against
+/// the first three harmonics of the key, which is what its material has:
+/// within 6 cents, and each as loud against the first as it is there, within
+/// 6 dB. With the live input off, after a saw a tritone higher that the layer
+/// recorded while it was on: nothing of it may sound.
+fn spectral_at_its_material(rate: f32, freeze: bool, live_input: bool, into: u32) !bool {
+    const eng = try test_support.create_test_engine_at(rate);
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    eng.param_state.set_param(.env_release, 0.01);
+    eng.param_state.set_param(.filter_cutoff, 20_000.0);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    if (!live_input) {
+        eng.param_state.set_param(.osc1_engine, 1.0);
+        eng.handle_midi_event(&[_]u8{ 0x90, 66, 100 });
+        for (0..100) |_| eng.process(&l, &r, BLOCK_SIZE);
+        eng.handle_midi_event(&[_]u8{ 0x80, 66, 0 });
+        for (0..100) |_| eng.process(&l, &r, BLOCK_SIZE);
+    }
+    eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_SPECTRAL));
+    eng.param_state.set_param(.spec_freeze, if (freeze) 1.0 else 0.0);
+    eng.param_state.set_param(.live_source_capture_enable, if (live_input) 1.0 else 0.0);
+    for (0..20) |_| eng.process(&l, &r, BLOCK_SIZE);
+    eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+    const lead: u32 = @intCast(BLOCK_SIZE - into);
+    if (into > 0) eng.process(l[0..lead], r[0..lead], lead);
+    for (0..100) |_| eng.process(&l, &r, BLOCK_SIZE);
+    const out = try std.testing.allocator.alloc(f32, 512 * BLOCK_SIZE);
+    defer std.testing.allocator.free(out);
+    var at: usize = 0;
+    while (at < out.len) : (at += BLOCK_SIZE) {
+        eng.process(&l, &r, BLOCK_SIZE);
+        @memcpy(out[at..][0..BLOCK_SIZE], &l);
+    }
+    var good = true;
+    var first: f64 = 0.0;
+    std.debug.print("\n  spectral at {d} Hz, freeze {}, live input {}, {d} samples into the block:", .{ rate, freeze, live_input, into });
+    for ([_]f64{ 0.55, 0.30, 0.15 }, 0..) |share, i| {
+        const hz = 440.0 * std.math.exp2((60.0 - 69.0) / 12.0) * @as(f64, @floatFromInt(i + 1));
+        const line = line_near(out, hz, rate);
+        if (i == 0) first = line.level;
+        const cents = 1200.0 * std.math.log2(line.hz / hz);
+        const against = 20.0 * std.math.log10((line.level + 1e-12) / (first + 1e-12) * 0.55 / share);
+        std.debug.print(" {d:.1} Hz ({d:.1} cents, {d:.1} dB)", .{ line.hz, cents, against });
+        good = good and line.level > 0.001 and @abs(cents) < 6.0 and @abs(against) < 6.0;
+    }
+    std.debug.print(": {s}\n", .{if (good) "held" else "FAILED"});
+    return good;
+}
+
+/// The places in a block of 128 a note begins at, below.
+const INTO_THE_BLOCK = [_]u32{ 0, 1, 37, 72, 127 };
+
+test "spectral: with the live input off a key sounds at its pitch, whatever the layer played before" {
+    // Its place in the recording of the layer stood still with the live
+    // input: each frame was the one before, and every partial sounded at a
+    // multiple of the rate of the frames, 93.75 Hz at 48 kHz.
+    var held = true;
+    for ([_]f32{ 44_100.0, 48_000.0, 96_000.0 }) |rate| {
+        for (INTO_THE_BLOCK) |into| held = try spectral_at_its_material(rate, false, false, into) and held;
+    }
+    try std.testing.expect(held);
+}
+
+test "spectral: a note that begins as the live input comes on sounds the same however long it was off" {
+    // While it is off a note on the recording reads on through it. How far
+    // that went was still added in the first block with the input on again:
+    // the first frame was read there, the second one was not.
+    var out: [2][40 * BLOCK_SIZE]f32 = undefined;
+    for (&out, [_]usize{ 10, 51 }) |*o, off| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        for ([_]param.ParamID{ .osc1_engine, .osc2_engine, .osc2_level, .env_attack, .env_release, .drift_amount }, [_]f64{ param.OSC_ENGINE_SPECTRAL, 1.0, 0.5, 0.001, 0.01, 0.0 }) |id, value| eng.param_state.set_param(id, value);
+        eng.param_state.set_param(.live_source_capture_enable, 1.0);
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+        for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
+        eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+        for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
+        // The layer has to sound meanwhile: while it is silent nothing goes on.
+        eng.param_state.set_param(.live_source_capture_enable, 0.0);
+        eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+        for (0..off) |_| eng.process(&l, &r, BLOCK_SIZE);
+        eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+        for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
+        try std.testing.expect(eng.part_at(0).live_held_pos >= off * BLOCK_SIZE);
+        eng.param_state.set_param(.live_source_capture_enable, 1.0);
+        // Oscillator 2 only keeps the layer from playing back itself.
+        eng.param_state.set_param(.osc2_level, 0.01);
+        eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+        var at: usize = 0;
+        while (at < o.len) : (at += BLOCK_SIZE) {
+            eng.process(&l, &r, BLOCK_SIZE);
+            @memcpy(o[at..][0..BLOCK_SIZE], &l);
+        }
+    }
+    const peak = peak_from(&out[0], 0);
+    const worst = diff_against_late(&out[0], &out[1], 0, 0);
+    std.debug.print("\n  live input off for 10 and for 51 blocks before a note: {e:.1} apart of a peak {d:.3}\n", .{ worst, peak });
+    try std.testing.expect(peak > 0.01);
+    try std.testing.expect(worst < 1e-4 * peak);
+}
+
+test "spectral: a frozen note sounds at its key's pitch, wherever in the block it begins" {
+    // A frame was read from where the source stood at the start of the block.
+    // 72 samples into one the first two lay 440 samples apart instead of 512,
+    // and freeze held what their phases told, up to five semitones too low.
+    var held = true;
+    for ([_]f32{ 44_100.0, 48_000.0, 96_000.0 }) |rate| {
+        for (INTO_THE_BLOCK) |into| held = try spectral_at_its_material(rate, true, true, into) and held;
+    }
+    try std.testing.expect(held);
+}
+
+test "spectral: the blocks a host asks for change neither the pitch nor the sound" {
+    // A frame was read from where the source stood at the block's start, and
+    // a block that is no power of two long has a frame begin inside it: the
+    // frames lay 480 and 576 samples apart in the source, 512 in the sound.
+    const HOST = [_][]const usize{ &.{BLOCK_SIZE}, &.{480}, &.{ 37, 128, 200, 1, 91 }, &.{441} };
+    // Three swells of the material: its side lines then stand where the
+    // window of the partials is zero.
+    const LEN = 96 * BLOCK_SIZE;
+    var held = true;
+    for ([_]bool{ false, true }) |live| for ([_]f32{ 44_100.0, 48_000.0 }) |rate| for ([_]u8{ 60, 69 }) |key| {
+        if (live and key != 60) continue;
+        // What lies beside the partials in blocks of 128, where every frame
+        // begins with a block: the vocoder's own share, which no other
+        // length may add to.
+        var own: f64 = 0.0;
+        var whole: [LEN + 512]f32 = undefined;
+        for (HOST, 0..) |sizes, turn_of_host| {
+            const eng = try test_support.create_test_engine_at(rate);
+            defer destroy_test_engine(eng);
+            // Live, a soft sine of oscillator 2 is what is played back, at
+            // C4, which the spectral oscillator plays as it is.
+            eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_SPECTRAL));
+            if (live) {
+                eng.param_state.set_param(.osc2_engine, 0.0);
+                eng.param_state.set_param(.osc2_level, 0.02);
+                eng.param_state.set_param(.live_source_capture_enable, 1.0);
+            }
+            eng.param_state.set_param(.filter_cutoff, 20_000.0);
+            eng.param_state.set_param(.env_attack, 0.001);
+            eng.param_state.set_param(.env_sustain, 1.0);
+            eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+            var out: [LEN + 512]f32 = undefined;
+            var right: [LEN + 512]f32 = undefined;
+            // Whole frames of the source first, then what is measured.
+            for ([_]usize{ 400 * BLOCK_SIZE, LEN }) |count| {
+                var at: usize = 0;
+                var turn: usize = 0;
+                while (at < count) : (turn += 1) {
+                    // As the plugin does: pieces of a block at most.
+                    var left = sizes[turn % sizes.len];
+                    while (left > 0 and at < count) {
+                        const n = @min(left, BLOCK_SIZE, count - at);
+                        const to = if (count == LEN) at else 0;
+                        eng.process(out[to..][0..n], right[to..][0..n], n);
+                        at += n;
+                        left -= n;
+                    }
+                }
+            }
+            const want = 440.0 * std.math.exp2((@as(f64, @floatFromInt(key)) - 69.0) / 12.0);
+            const off = 1200.0 * std.math.log2(strongest_hz(out[0..LEN], rate) / want);
+            const beside = beside_partials_db(out[0..LEN], want / rate, if (live) 0.0 else 1.0 / 4096.0);
+            if (turn_of_host == 0) {
+                own = beside;
+                @memcpy(&whole, &out);
+            }
+            // The same samples, whatever the blocks; -30 dB only says that
+            // the run compared with is a sound at all.
+            const worst = diff_against_late(out[0..LEN], whole[0..LEN], 0, 0);
+            const peak = peak_from(whole[0..LEN], 0);
+            const good = @abs(off) < 3.0 and beside < own + 1.0 and own < -30.0 and worst < 1e-3 * peak;
+            std.debug.print("\n  spectral {s} at {d} Hz, key {d}, blocks of {any}: {d:.2} cents, {d:.1} dB beside its partials, at most {e:.1} of a peak {d:.3} from blocks of 128: {s}\n", .{ if (live) "live" else "material", rate, key, sizes, off, beside, worst, peak, if (good) "held" else "FAILED" });
+            held = held and good;
+        }
+    };
+    try std.testing.expect(held);
+}
+
+/// What in `x` is no partial of `f` (cycles a sample), against what is, in dB:
+/// each partial fitted by itself under a Hann window. With the `swell` of the
+/// material (cycles a sample, 0 for none) its side lines belong to a partial:
+/// alone they stand 18.1 dB under it.
+fn beside_partials_db(x: []const f32, f: f64, swell: f64) f64 {
+    const len: f64 = @floatFromInt(x.len);
+    var all: f64 = 0.0;
+    var taken: f64 = 0.0;
+    var weight: f64 = 0.0;
+    for (x, 0..) |v, i| {
+        const w = 0.5 - 0.5 * @cos(std.math.tau * @as(f64, @floatFromInt(i)) / len);
+        all += w * w * @as(f64, v) * v;
+        weight += w * w;
+    }
+    var k: f64 = 1.0;
+    while (k * f < 0.5 and k <= 24.0) : (k += 1.0) for ([_]f64{ 0.0, -1.0, 1.0 }) |side| {
+        if (side != 0.0 and swell == 0.0) continue;
+        const line = k * f + side * swell;
+        var re: f64 = 0.0;
+        var im: f64 = 0.0;
+        for (x, 0..) |v, i| {
+            const at: f64 = @floatFromInt(i);
+            const w = 0.5 - 0.5 * @cos(std.math.tau * at / len);
+            re += w * w * v * @cos(std.math.tau * line * at);
+            im += w * w * v * @sin(std.math.tau * line * at);
+        }
+        taken += 2.0 * (re * re + im * im) / weight;
+    };
+    return 10.0 * std.math.log10(@max(all - taken, 1e-30) / taken);
+}
+
+/// How much of `x` is at `hz`, under a Hann window.
+fn line_at(x: []const f32, hz: f64, rate: f64) f64 {
+    const step = std.math.tau * hz / rate;
+    const turn = std.math.tau / @as(f64, @floatFromInt(x.len));
+    const cs = @cos(step);
+    const sn = @sin(step);
+    const wc = @cos(turn);
+    const ws = @sin(turn);
+    var c: f64 = 1.0;
+    var s: f64 = 0.0;
+    var hc: f64 = 1.0;
+    var hs: f64 = 0.0;
+    var re: f64 = 0.0;
+    var im: f64 = 0.0;
+    for (x) |v| {
+        const w = (1.0 - hc) * v;
+        re += w * c;
+        im += w * s;
+        const c_next = c * cs - s * sn;
+        s = s * cs + c * sn;
+        c = c_next;
+        const hc_next = hc * wc - hs * ws;
+        hs = hs * wc + hc * ws;
+        hc = hc_next;
+    }
+    return std.math.hypot(re, im);
+}
+
+/// The strongest partial of `x` between 40 and 2500 Hz.
+fn strongest_hz(x: []const f32, rate: f64) f64 {
+    // Two points in each half of the window's main lobe.
+    const coarse = rate / @as(f64, @floatFromInt(x.len));
+    var best: f64 = 40.0;
+    var most: f64 = 0.0;
+    var hz: f64 = 40.0;
+    while (hz < 2500.0) : (hz += coarse) {
+        const level = line_at(x, hz, rate);
+        if (level > most) {
+            most = level;
+            best = hz;
+        }
+    }
+    var step = 0.5 * coarse;
+    while (step > 1e-4) : (step *= 0.5) {
+        const under = line_at(x, best - step, rate);
+        const over = line_at(x, best + step, rate);
+        if (under > most and under >= over) {
+            most = under;
+            best -= step;
+        } else if (over > most) {
+            most = over;
+            best += step;
+        }
+    }
+    return best;
+}
+
+test "granular and spectral alone in a layer: a key sounds at its pitch, within 3 cents" {
+    // The built-in material was on A2 while the engines take what they play
+    // for a C4: every key sounded 15 semitones under itself.
+    const cases = [_]struct { name: []const u8, engine: f64 }{
+        .{ .name = "granular", .engine = GRANULAR_ENGINE_PARAM_VALUE },
+        .{ .name = "spectral", .engine = @floatFromInt(param.OSC_ENGINE_SPECTRAL) },
+    };
+    var held = true;
+    // What the measurement itself is off by: a sine of the key's pitch, as
+    // long as the recording, and one with the two overtones of the material.
+    // With the 0.3 cents the material is off to go round without a seam it
+    // is to stay far under the 3 that are asked.
+    for ([_]f64{ 44100.0, 48000.0 }) |rate| for ([_]u8{ 48, 60, 69, 84 }) |key| for ([_]f64{ 0.0, 0.5 }) |overtones| {
+        const want = 440.0 * std.math.exp2((@as(f64, @floatFromInt(key)) - 69.0) / 12.0);
+        var x: [80 * BLOCK_SIZE]f32 = undefined;
+        for (&x, 0..) |*v, i| {
+            const turn = std.math.tau * want * @as(f64, @floatFromInt(i)) / rate;
+            v.* = @floatCast(@sin(turn) + overtones * @sin(2.0 * turn) + 0.5 * overtones * @sin(3.0 * turn));
+        }
+        const off = 1200.0 * std.math.log2(strongest_hz(&x, rate) / want);
+        std.debug.print("\n  a sine at {d} Hz, key {d}, overtones {d:.1}: {d:.3} cents\n", .{ rate, key, overtones, off });
+        try std.testing.expect(@abs(off) < 0.3);
+    };
+    for (cases) |c| for ([_]f32{ 44100.0, 48000.0 }) |rate| for ([_]u8{ 48, 60, 69, 84 }) |key| {
+        const eng = try test_support.create_test_engine_at(rate);
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, c.engine);
+        eng.param_state.set_param(.filter_cutoff, 20000.0);
+        eng.param_state.set_param(.env_attack, 0.001);
+        eng.param_state.set_param(.env_sustain, 1.0);
+        // One grain by itself: a train of them has its lines at multiples
+        // of the rate they start at, not at the pitch they play.
+        eng.param_state.set_param(.gran_density, 2.0);
+        eng.param_state.set_param(.gran_size, 0.25);
+        eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+        var out: [80 * BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        // The phase vocoder has whole frames of the material by then.
+        if (c.engine != GRANULAR_ENGINE_PARAM_VALUE) for (0..100) |_| test_support.render_bus(eng, out[0..BLOCK_SIZE], &r);
+        for (0..80) |b| test_support.render_bus(eng, out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &r);
+        const want = 440.0 * std.math.exp2((@as(f64, @floatFromInt(key)) - 69.0) / 12.0);
+        const got = strongest_hz(&out, rate);
+        const off = 1200.0 * std.math.log2(got / want);
+        const good = test_rms(&out) > 0.001 and @abs(off) < 3.0;
+        std.debug.print("\n  {s} at {d} Hz, key {d}: {d:.2} Hz for {d:.2} Hz, {d:.2} cents: {s}\n", .{ c.name, rate, key, got, want, off, if (good) "held" else "FAILED" });
+        held = held and good;
+    };
+    try std.testing.expect(held);
+}
+
 /// How far the level of the partial at `hz` goes up and down once in
 /// `period` samples, as a share of the level.
 fn breath_of(x: []const f32, hz: f64, rate: f64, period: usize) f64 {
@@ -3567,7 +3922,7 @@ test "spectral: freeze holds the level of a material that moves without it" {
             var energy: f64 = 0.0;
             for (held) |v| energy += @as(f64, v) * v;
             try std.testing.expect(@sqrt(energy / @as(f64, @floatFromInt(held.len))) > 0.01);
-            m.* = breath_of(held, 110.0, rate, 4096);
+            m.* = breath_of(held, 261.63, rate, 4096);
         }
         std.debug.print("\n  spectral at {d} Hz: the level moves by {d:.3} % as it is, by {d:.4} % with freeze\n", .{ rate, 100.0 * moves[0], 100.0 * moves[1] });
         try std.testing.expectApproxEqRel(breath, moves[0], 0.02);

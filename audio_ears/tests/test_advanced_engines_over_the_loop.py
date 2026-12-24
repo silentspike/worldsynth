@@ -5,7 +5,7 @@ import pytest
 import audio_ears.core.capture as capture
 from audio_ears.core import genome_model
 from audio_ears.suites import advanced_engines as suite
-from audio_ears.suites.advanced_test_registry import AGGREGATES, RECORDINGS, expand_test_filter
+from audio_ears.suites.advanced_test_registry import AGGREGATES, RECORDINGS, SPECTRAL_PARTIALS_HZ, expand_test_filter
 from audio_ears.suites.advanced_analyzers import difference_score_db, spectral_corr
 
 SR = 48000
@@ -58,7 +58,7 @@ def judged(name: str, takes: dict[str, np.ndarray], monkeypatch, prefix: str = "
 
 
 def test_every_single_test_has_its_own_recordings_and_a_verdict(monkeypatch):
-    assert len(SINGLE) == 16
+    assert len(SINGLE) == 17
     recordings = suite.get_result_recording_map()
     for name in SINGLE:
         assert recordings[name][0] == name
@@ -204,11 +204,42 @@ def test_a_bare_sine_has_no_character_and_no_formants_on_the_copy(name, monkeypa
     assert rich["ur22_score"] == 9.0, rich["ur22_detail"]
 
 
-def material(moves: float, seconds: float = 1.8, level: float = 0.02) -> np.ndarray:
-    """What the spectral oscillator plays by itself, its level going up and down by `moves`."""
+def material(moves: float, seconds: float = 1.8, level: float = 0.02, hz=tuple(SPECTRAL_PARTIALS_HZ)) -> np.ndarray:
+    """What the spectral oscillator plays by itself, its level going up and down by `moves`, its partials at `hz`."""
     t = np.arange(int(seconds * SR)) / SR
-    partials = 0.55 * np.sin(2 * np.pi * 110 * t) + 0.3 * np.sin(2 * np.pi * 220 * t + 0.37) + 0.15 * np.sin(2 * np.pi * 329.63 * t + 1.11)
+    partials = sum(a * np.sin(2 * np.pi * f * t + phase) for a, f, phase in zip((0.55, 0.3, 0.15), hz, (0.0, 0.37, 1.11)))
     return level * partials * (1.0 + moves * np.sin(2 * np.pi * SR / 4096 * t))
+
+
+def test_the_partials_of_the_spectral_oscillator_are_those_of_its_key():
+    assert np.allclose(SPECTRAL_PARTIALS_HZ, [261.6256, 523.2511, 784.8767], atol=1e-3)
+
+
+@pytest.mark.parametrize("hz, score", [
+    (tuple(SPECTRAL_PARTIALS_HZ), 9.0),
+    (tuple(f * 2 ** (5.0 / 1200) for f in SPECTRAL_PARTIALS_HZ), 9.0),
+    (tuple(f * 2 ** (7.0 / 1200) for f in SPECTRAL_PARTIALS_HZ), 3.0),
+    # One frame over and over: multiples of the rate of the frames. Frames 440 samples apart, played 512 apart.
+    ((281.25, 562.5, 750.0), 3.0),
+    (tuple(f * 440 / 512 for f in SPECTRAL_PARTIALS_HZ), 3.0),
+    # Only the third is out of tune.
+    ((*SPECTRAL_PARTIALS_HZ[:2], 750.0), 3.0)])
+def test_a_spectral_oscillator_out_of_tune_is_red(hz, score, monkeypatch):
+    name = "ae_spectral_reference"
+    found = judged(name, {name: copy_of(material(0.176, hz=hz))}, monkeypatch)
+    assert found["ur22_score"] == score, found["ur22_detail"]
+    name = "ae_spectral_freeze"
+    found = judged(name, {name: copy_of(material(0.0, hz=hz), 3), "ae_spectral_moving": copy_of(material(0.176), 4)}, monkeypatch)
+    assert found["ur22_score"] == score, found["ur22_detail"]
+
+
+def test_a_wrong_pitch_and_a_moving_level_are_told_apart(monkeypatch):
+    name = "ae_spectral_freeze"
+    low = tuple(f * 440 / 512 for f in SPECTRAL_PARTIALS_HZ)
+    text = judged(name, {name: copy_of(material(0.0, hz=low), 3), "ae_spectral_moving": copy_of(material(0.176), 4)}, monkeypatch)["ur22_detail"]
+    assert "224.8 Hz (-262.4 cents" in text and "strongest line beside them 225.0 Hz, 0.0 dB" in text, text
+    text = judged(name, {name: copy_of(material(0.176), 3), "ae_spectral_moving": copy_of(material(0.176), 4)}, monkeypatch)["ur22_detail"]
+    assert "261.6 Hz (" in text and "strongest line beside them 273.3 Hz" in text and "level of the first moves by 17." in text, text
 
 
 @pytest.mark.parametrize("held, free, score", [
