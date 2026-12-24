@@ -3,6 +3,7 @@
 The events file is the engine's (src/io/capture_writer.zig), used as it is and once with its note_on 50 ms late.
 """
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -112,6 +113,19 @@ def test_a_note_held_for_a_time_goes_as_one_message_with_both_its_ends(monkeypat
     rig.record("held", 0.2, play)
     assert plans == [[("on", 0.0, 100, [60]), ("off", 0.1, 0, [60])]] and adapter.sent == []
     assert seen == [[Planned("note_on", 60, 0.05), Planned("note_off", 60, pytest.approx(0.15))]]
+
+
+def test_the_burst_of_the_delay_suite_plans_its_release_where_it_lets_go(monkeypatch):
+    # Slept out and let go by itself, the release was planned where the note began: 50 ms off in every take.
+    from audio_ears.suites import delay
+    adapter, plans = FakeAdapter(), []
+    adapter.play_plan = lambda groups: plans.append(groups)
+    rig = checks.Rig(adapter)
+    rig._planned = []
+    delay.burst(rig, time.time() - delay.BURST_AT_S)
+    assert rig._planned == [Planned("note_on", delay.C4, delay.BURST_AT_S),
+                            Planned("note_off", delay.C4, pytest.approx(delay.BURST_AT_S + delay.BURST_S))]
+    assert len(plans) == 1 and adapter.sent == []
 
 
 def test_a_take_without_a_run_id_asks_nobody(tmp_path, monkeypatch):
