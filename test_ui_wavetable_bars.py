@@ -79,6 +79,20 @@ class WavetableBars(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(self.partials()[0], engine_defaults()[FIRST])
 
+    def test_a_press_on_the_number_below_a_bar_leaves_the_partial(self):
+        self.press(0, 0.7)
+        time.sleep(0.3)
+        before = self.partials()
+        height = self.client.control_state(["handle-wavetable-harmonic-0"], reach=True)["handle-wavetable-harmonic-0"]["height"]
+        below = 1.0 + 5.0 / height  # five pixels under the foot: on the number, which is 12 px high
+        self.client.draw([[0.5, below], [0.5, below]], testid="handle-wavetable-harmonic-0")
+        time.sleep(0.3)
+        self.assertEqual(self.partials(), before)
+        # The same place at the end of a stroke is the foot: a hand that runs out below turns the partial off.
+        self.client.draw([[0.5, 0.5], [0.5, below]], testid="handle-wavetable-harmonic-0")
+        time.sleep(0.3)
+        self.assertEqual(self.partials()[0], 0.0)
+
     def test_one_stroke_draws_the_bars_it_passes(self):
         # From the first bar's middle three bars on (a bar is as wide as its own element), from low to high.
         self.client.draw([[0.5, 0.9], [3.5, 0.1]], testid="handle-wavetable-harmonic-8")
