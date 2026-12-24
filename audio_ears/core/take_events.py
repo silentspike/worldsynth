@@ -85,4 +85,6 @@ def check_take(test: str, take: str, planned: list[Planned], events: dict | None
     if faults:
         raise TakeTimingError(f"{test}, take {take}: "
                               + "; ".join(faults))
+    if not planned:
+        return f"{take}: no note planned in this take"
     return f"{take}: {len(planned)} note event(s) within {1000.0 * worst:.1f} ms of their plan"

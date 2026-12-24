@@ -129,14 +129,14 @@ class Rig:
     def press(self, note: int, velocity: int, held_s: float) -> None:
         """A note held for `held_s`, both ends in one message to the engine: for a check that judges when it was let
         go. Sent at its own time, the release came as late as the window took to hand it on (16 ms, a picture)."""
-        play_plan = getattr(self.adapter, "play_plan", None)
-        if play_plan is None:
-            self.note_on(note, velocity)
-            time.sleep(held_s)
-            self.note_off(note)
-            return
         self._plan("note_on", note)
         self._plan("note_off", note, later_s=held_s)
+        play_plan = getattr(self.adapter, "play_plan", None)
+        if play_plan is None:
+            self.adapter.note_on(note, velocity)
+            time.sleep(held_s)
+            self.adapter.note_off(note)
+            return
         play_plan([("on", 0.0, velocity, [note]), ("off", held_s, 0, [note])])
         time.sleep(held_s)
 

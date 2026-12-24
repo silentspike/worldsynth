@@ -128,6 +128,22 @@ def test_the_burst_of_the_delay_suite_plans_its_release_where_it_lets_go(monkeyp
     assert len(plans) == 1 and adapter.sent == []
 
 
+def test_a_note_held_without_a_plan_of_the_adapter_lets_go_where_it_was_meant_to():
+    # No play_plan: both ends by themselves, the release after the time held, not at the place of the beginning.
+    adapter = FakeAdapter()
+    rig = checks.Rig(adapter)
+    rig._planned = []
+    rig.at(time.time() - 0.4, 0.4)
+    rig.press(60, 100, 0.05)
+    assert rig._planned == [Planned("note_on", 60, 0.4), Planned("note_off", 60, pytest.approx(0.45))]
+    assert adapter.sent == [("on", 60), ("off", 60)]
+
+
+def test_a_take_without_a_planned_note_does_not_read_as_one_on_time():
+    said = check_take("t", "held", [], {"sample_rate": SR, "dropped": 0, "events": []})
+    assert "no note planned" in said and "within" not in said
+
+
 def test_a_take_without_a_run_id_asks_nobody(tmp_path, monkeypatch):
     import subprocess
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no copy without a run id"))
