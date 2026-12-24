@@ -804,6 +804,7 @@ const Gear = struct {
     const oversampler: u16 = 1 << 3;
     // One bit per oscillator from here on.
     const granular: u16 = 1 << 4;
+    const grains: u16 = granular * 0b111;
     const spectral: u16 = 1 << 7;
     /// These two are new objects for every note; the pieces below them are
     /// built once and reset.
@@ -2088,6 +2089,10 @@ pub const Engine = struct {
         part.mod_sources_used = 0;
         part.recorder = .{};
         part.rec_values = null;
+        // Zero pages have no seed, and xorshift stays at 0: until the first
+        // reset the random order played the lowest key alone, and no step was
+        // ever left out.
+        part.arp.reset_chance();
         part.chord = .{};
         part.chord_on = false;
         part.chord_asked = [_]u8{0} ** 128;
@@ -2105,11 +2110,6 @@ pub const Engine = struct {
         init_filter_smoothers(part, sample_rate);
     }
 
-    /// Get ready for a real-time thread: build what is otherwise built at
-    /// its first use and make every page of the engine resident, so that
-    /// the audio thread neither computes start states nor takes page faults.
-    /// Changes nothing about what the engine plays. Takes milliseconds: call
-    /// it before the first block, from a thread that may block.
     /// The voice of the newest note that sounds (NO_SCOPE_VOICE: none); the
     /// scopes follow its note.
     noinline fn newest_voice(self: *Engine) usize {
@@ -2127,6 +2127,11 @@ pub const Engine = struct {
         return found;
     }
 
+    /// Get ready for a real-time thread: build what is otherwise built at
+    /// its first use and make every page of the engine resident, so that
+    /// the audio thread neither computes start states nor takes page faults.
+    /// Changes nothing about what the engine plays. Takes milliseconds: call
+    /// it before the first block, from a thread that may block.
     pub fn prepare_realtime(self: *Engine) void {
         if (!self.granular_seeded) self.seed_granular();
         for (&self.parts) |*part| {
@@ -2542,7 +2547,14 @@ pub const Engine = struct {
             else => {
                 const osc_idx = Gear.oscillator(bit);
                 switch (Gear.kind(bit)) {
-                    .granular => self.granular_pool[voice_idx][osc_idx] = granular_mod.GranularEngine.init(self.sample_rate, &self.parts[0].live_source),
+                    .granular => {
+                        const gran = &self.granular_pool[voice_idx][osc_idx];
+                        gran.* = granular_mod.GranularEngine.init(self.sample_rate, &self.parts[0].live_source);
+                        // A row of its own for each voice and oscillator (none is 0,
+                        // where it would stand still): from one start, the notes of
+                        // a chord after a reset scattered their grains alike.
+                        gran.rng_state ^= @as(u32, @intCast(voice_idx * voice.OSC_COUNT + osc_idx)) *% 0x9E3779B9;
+                    },
                     .spectral => self.spectral_pool[voice_idx][osc_idx] = SpectralRuntimeState.init(),
                     .physical => self.physical_pool[voice_idx][osc_idx] = physical_engine_mod.PhysicalEngine.init(.karplus, self.sample_rate),
                     .formant_engine => self.formant_engine_pool[voice_idx][osc_idx] = formant_engine_mod.FormantEngine.init(self.sample_rate),
@@ -2697,7 +2709,14 @@ pub const Engine = struct {
     fn reset_chance(self: *Engine) void {
         self.voice_manager.reset_chance();
         self.voice_mod.reset_chance();
-        for (&self.parts) |*part| part.arp.reset_chance();
+        for (&self.parts) |*part| {
+            part.arp.reset_chance();
+            part.seq.seq.reset_chance();
+        }
+        // The grains of a voice draw from a row of its own, which ran on from
+        // note to note: the next note builds them anew (one that sounds has
+        // its gear and keeps it).
+        for (&self.gear_made) |*made| made.* &= ~Gear.grains;
     }
 
     /// A layer's motion and effects as at power-up (fx_motion.zig).
@@ -2710,6 +2729,7 @@ pub const Engine = struct {
         // command after All Sound Off; handled here because this runs on the
         // audio thread, which owns the source buffer.
         if (data.len >= 1 and data[0] == MIDI_SYSTEM_RESET) {
+            if (data.len >= 3 and data[1] == mpe_mod.SLIDE_RESTS) return note_route.slide_rests(self, @truncate(data[2]));
             // A second byte 1 (not MIDI's: System Reset has none): only the
             // chance, for a preset loaded while it may sound.
             const chance_only = data.len >= 2 and data[1] == CHANCE_ONLY;
@@ -7755,23 +7775,19 @@ pub const Engine = struct {
         for (&self.parts) |*part| {
             part.quiet_before = true;
             part.arp.reset();
-            part.driven_offset = .{};
-            clear_ahead.effects(part);
             part.chorus = chorus_mod.Chorus.init(.chorus);
             part.phaser = fx_phaser_mod.Phaser.init();
             part.formant = fx_formant_mod.Formant.init();
             part.vocoder.halt();
             part.fx_distortion = .{};
-            part.dly_glide = .{};
-            part.rev_glide = .{};
-            part.dly_onset = .{};
-            part.rev_onset = .{};
-            part.chorus_resting = true;
             part.phaser_resting = true;
             part.formant_resting = true;
-            part.delay_resting = true;
-            part.reverb_resting = true;
         }
+        // What moves by itself or is drawn by chance starts again as well, and
+        // delay and reverb are emptied: the LFOs, the drift, the phases of the
+        // voices, the draws of the notes, the material the output recorded. A
+        // song rendered twice is the same (plugin.h: reset is a full one).
+        self.handle_midi_event(&[_]u8{MIDI_SYSTEM_RESET});
         self.eq_far.eq.reset();
         self.eq_l.reset();
         self.eq_r.reset();
