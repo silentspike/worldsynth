@@ -1125,7 +1125,7 @@ class OscMotionAnalyzer(BaseAnalyzer):
     """Analyze continuous warp/PWM sweeps with periodic-click filtering."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import measure_spectral_centroid
+        from ..analyzers.objective import held_centroid
 
         steady = _steady(signal, sr, skip_pct=0.15)
         rms = _rms_db(steady)
@@ -1143,7 +1143,7 @@ class OscMotionAnalyzer(BaseAnalyzer):
             centroids = []
             for i in range(n_chunks):
                 chunk = steady[i * chunk_size:(i + 1) * chunk_size]
-                centroids.append(measure_spectral_centroid(chunk, sr))
+                centroids.append(held_centroid(chunk, sr))
             centroid_std = float(np.std(centroids))
             centroid_mean = float(np.mean(centroids))
             smoothness = 1.0 - min(centroid_std / max(centroid_mean, 1.0), 1.0)

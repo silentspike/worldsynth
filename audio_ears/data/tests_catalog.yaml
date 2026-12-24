@@ -1912,25 +1912,32 @@ tests:
     gate: E
     class: quality
     title: "Comb Filter Character"
-    description: "KS damping affects timbre: spectral flatness diff > 0.05 or RMS diff > 1dB"
+    description: "KS damping affects timbre: spectral flatness diff > 0.05, both takes above -40 dBFS"
     health_profile: comb_feedback
     weight: 1.0
-    metrics: [comb_char_diff_db, comb_char_flatness_diff, rms_db]
+    metrics: [comb_char_diff_db, comb_char_flatness_diff, comb_char_level_db, rms_db]
+    # Silence is flat in its own way: without a level, a take that is silent differs from one that sounds, and got 10 points.
     pass_if:
-      any:
+      all:
+        - {metric: comb_char_level_db, op: gt, value: -40.0}
         - {metric: comb_char_flatness_diff, op: gt, value: 0.05}
-        - {metric: comb_char_diff_db, op: gt, value: 1.0}
     score_if:
       perfect_pass:
-        all: [{metric: comb_char_flatness_diff, op: gt, value: 0.15}]
+        all:
+          - {metric: comb_char_level_db, op: gt, value: -40.0}
+          - {metric: comb_char_flatness_diff, op: gt, value: 0.15}
       strong_pass:
-        all: [{metric: comb_char_flatness_diff, op: gt, value: 0.08}]
+        all:
+          - {metric: comb_char_level_db, op: gt, value: -40.0}
+          - {metric: comb_char_flatness_diff, op: gt, value: 0.08}
       pass:
-        any:
+        all:
+          - {metric: comb_char_level_db, op: gt, value: -40.0}
           - {metric: comb_char_flatness_diff, op: gt, value: 0.05}
-          - {metric: comb_char_diff_db, op: gt, value: 1.0}
       soft_fail:
-        all: [{metric: comb_char_flatness_diff, op: gt, value: 0.02}]
+        all:
+          - {metric: comb_char_level_db, op: gt, value: -40.0}
+          - {metric: comb_char_flatness_diff, op: gt, value: 0.02}
       hard_fail:
         all: [{metric: comb_char_flatness_diff, op: lte, value: 0.02}]
 
