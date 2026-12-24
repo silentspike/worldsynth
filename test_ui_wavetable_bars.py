@@ -10,7 +10,7 @@ import time
 import unittest
 
 from audio_ears.core.engine_defaults import engine_defaults
-from audio_ears.core.ws import engine_param_values, ws_connect, ws_send_text
+from audio_ears.core.ws import engine_param_values, start_drain, ws_connect, ws_send_text
 from ui_test import UITestClient
 
 ENGINE, WAVETABLE = 10, 7
@@ -23,6 +23,7 @@ class WavetableBars(unittest.TestCase):
         cls.client = UITestClient()
         cls.addClassCleanup(cls.client.close)
         cls.ws = ws_connect()
+        start_drain(cls.ws)
         cls.addClassCleanup(cls.ws.close)
         cls.addClassCleanup(lambda: ws_send_text(cls.ws, json.dumps({"cmd": "reset"})))
 
