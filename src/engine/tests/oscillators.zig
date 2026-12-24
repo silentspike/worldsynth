@@ -5,6 +5,7 @@
 
 const granular_mod = @import("../../dsp/engines/granular.zig");
 const oscillator = @import("../../dsp/oscillator.zig");
+const clear_ahead = @import("../clear_ahead.zig");
 const param = @import("../param.zig");
 const voice = @import("../../dsp/voice.zig");
 const quality_mod = @import("../../dsp/quality.zig");
@@ -497,6 +498,7 @@ test "wp-191: MIDI system reset restores the granular source" {
     eng.handle_midi_event(&[_]u8{ MIDI_SYSTEM_RESET, 0, 0 });
 
     try std.testing.expectEqual(@as(u32, 0), eng.part_at(0).live_write_pos);
+    clear_ahead.finish(eng);
     try std.testing.expectEqualSlices(f32, &eng.granular_seed, &eng.part_at(0).live_source);
 }
 
@@ -515,6 +517,7 @@ test "system reset: a source that went round comes back whole, one never written
     for (c.live_source[0..100]) |*x| x.* = 0.125;
     c.live_write_pos = 100;
     eng.handle_midi_event(&[_]u8{ MIDI_SYSTEM_RESET, 0, 0 });
+    clear_ahead.finish(eng);
     for (0..PART_COUNT) |p| {
         try std.testing.expectEqualSlices(f32, &eng.granular_seed, &eng.part_at(p).live_source);
         try std.testing.expectEqual(@as(u32, 0), eng.part_at(p).live_write_pos);
