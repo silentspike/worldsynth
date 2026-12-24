@@ -50,12 +50,18 @@ test('every partial the engine plays has its bar', () => {
   // It showed the first 16 of 32.
   assert.match(editor, /let harmonics = \$derived\(keys\[[\w.]+\]\.map\(/);
   assert.match(editor, /\{#each harmonics as h, i\}/);
-  assert.match(editor, /barAt\(e, \{[^}]*\}, WT_USER_HARMONICS\)/);
+  assert.match(editor, /barAt\(e, field, WT_USER_HARMONICS\)/);
 });
 
 test('a bar is measured in its own room, not in the box with the headline and the numbers', () => {
   // Over the whole box the top of a bar stood off the pointer.
   assert.doesNotMatch(editor, /harmonics-container'\)/);
   assert.match(editor, /column\?\.firstElementChild\?\.getBoundingClientRect\(\)/);
+  assert.equal(editor.match(/const field = roomOf\(/g)?.length, 2);
   assert.match(editor, /class="harmonic-col">\s*<div\s+class="harmonic-track"/);
+});
+
+test('a press on the number below a bar is none on the bar', () => {
+  // It turned the partial off.
+  assert.match(editor, /if \(e\.button !== 0 \|\| !field \|\| e\.clientY >= field\.top \+ field\.height\) return;/);
 });
