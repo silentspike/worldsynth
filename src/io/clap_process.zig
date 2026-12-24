@@ -324,20 +324,21 @@ pub fn handle_event(engine: *Engine, hdr: *const clap_event_header_t) void {
             defer engine.velocity_fine = -1.0;
             // The way of every key: chord memory, arpeggiator, and what a
             // struck key sets off. (It went straight to the voices.)
-            engine.key_from_host(true, key, vel, note.note_id);
+            engine.key_from_host(true, key, vel, note.note_id, note.channel);
         },
         CLAP_EVENT_NOTE_OFF => {
             const note: *const clap_event_note_t = @ptrCast(@alignCast(hdr));
-            if (note.key < 0 or note.key > 127) return;
-            engine.key_from_host(false, @intCast(note.key), 0, note.note_id);
+            if (note.key > 127) return;
+            if (note.key < 0) return engine.keys_off_from_host(note.note_id, note.channel);
+            engine.key_from_host(false, @intCast(note.key), 0, note.note_id, note.channel);
         },
         CLAP_EVENT_NOTE_CHOKE => {
             // End the note now, without its release. A key of -1 means every
-            // key, an id of -1 every note of the key. (The event was not
-            // handled: a choke did nothing.)
+            // key, an id of -1 every note of the key, a channel of -1 each
+            // channel. (The event was not handled: a choke did nothing.)
             const note: *const clap_event_note_t = @ptrCast(@alignCast(hdr));
             if (note.key > 127) return;
-            engine.choke_from_host(if (note.key < 0) null else @intCast(note.key), note.note_id);
+            engine.choke_from_host(if (note.key < 0) null else @intCast(note.key), note.note_id, note.channel);
         },
         CLAP_EVENT_PARAM_VALUE => {
             const pv: *const clap_event_param_value_t = @ptrCast(@alignCast(hdr));
@@ -1198,6 +1199,183 @@ test "a note choke from the host ends the note within a few milliseconds" {
     try std.testing.expectEqual(@as(u32, 0), engine.voice_manager.active_count());
 }
 
+/// A host's note, and what it names: every field of its address.
+const Address = struct { key: i16 = -1, channel: i16 = -1, note_id: i32 = -1 };
+
+fn send_note(engine: *Engine, event_type: u16, to: Address) void {
+    var ev = make_note_event(0, event_type, to.key, 1.0);
+    ev.channel = to.channel;
+    ev.note_id = to.note_id;
+    handle_event(engine, &ev.header);
+}
+
+fn send_tuning(engine: *Engine, to: Address, semis: f64) void {
+    const ev = clap_note_mod.clap_event_note_expression_t{
+        .header = .{ .size = @sizeOf(clap_note_mod.clap_event_note_expression_t), .time = 0, .space_id = CLAP_CORE_EVENT_SPACE_ID, .type = clap_note_mod.CLAP_EVENT_NOTE_EXPRESSION, .flags = 0 },
+        .expression_id = clap_note_mod.CLAP_NOTE_EXPRESSION_TUNING,
+        .note_id = to.note_id,
+        .port_index = 0,
+        .channel = to.channel,
+        .key = to.key,
+        .value = semis,
+    };
+    handle_event(engine, &ev.header);
+}
+
+/// What the voices of a key hear: how many sound, how many of them are held,
+/// and the tuning the host gave them (all the same).
+const KeyState = struct { voices: u32 = 0, held: u32 = 0, tuning: f32 = 0.0 };
+
+fn state_of(engine: *const Engine, key: u8) !KeyState {
+    var got = KeyState{};
+    for (&engine.voice_pool.hot, &engine.voice_pool.cold, 0..) |*hot, *cold, c| {
+        for (hot.active, 0..) |active, s| {
+            if (!active or cold.note[s] != key) continue;
+            const tuning = engine.voice_mod.voices[c * hot.active.len + s].bend.target;
+            if (got.voices > 0) try std.testing.expectEqual(got.tuning, tuning);
+            got.tuning = tuning;
+            got.voices += 1;
+            if (hot.env_stage[s] != .release and hot.env_stage[s] != .choke) got.held += 1;
+        }
+    }
+    return got;
+}
+
+test "a host's event reaches the notes every field of its address fits, and no other" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    const engine = synth.engine.?;
+    engine.param_state.set_param(.env_release, 2.0);
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    send_note(engine, CLAP_EVENT_NOTE_ON, .{ .key = 60, .channel = 0, .note_id = 1 });
+    send_note(engine, CLAP_EVENT_NOTE_ON, .{ .key = 67, .channel = 5, .note_id = 2 });
+    for (0..3) |_| _ = ctx.run(synth);
+
+    // Tunings: the address, and what C4 and G4 have then.
+    const cases = [_]struct { Address, f32, f32 }{
+        .{ .{ .channel = 5 }, 0, 2 },
+        .{ .{ .channel = 0 }, 2, 0 },
+        .{ .{ .channel = 3 }, 0, 0 },
+        .{ .{}, 2, 2 },
+        .{ .{ .key = 60 }, 2, 0 },
+        .{ .{ .key = 60, .channel = 5 }, 0, 0 },
+        .{ .{ .key = 67, .channel = 5 }, 0, 2 },
+        .{ .{ .note_id = 2 }, 0, 2 },
+        .{ .{ .note_id = 2, .channel = 0 }, 0, 0 },
+        .{ .{ .note_id = 2, .key = 60 }, 0, 0 },
+        .{ .{ .note_id = 2, .key = 67, .channel = 5 }, 0, 2 },
+    };
+    for (cases) |case| {
+        send_tuning(engine, .{}, 0.0);
+        send_tuning(engine, case[0], 2.0);
+        try std.testing.expectEqual(case[1], (try state_of(engine, 60)).tuning);
+        try std.testing.expectEqual(case[2], (try state_of(engine, 67)).tuning);
+    }
+
+    // A note-off on another channel lets nothing go, one that names no key
+    // lets go what fits the rest.
+    send_note(engine, CLAP_EVENT_NOTE_OFF, .{ .key = 60, .channel = 5 });
+    send_note(engine, CLAP_EVENT_NOTE_OFF, .{ .channel = 3 });
+    send_note(engine, CLAP_EVENT_NOTE_OFF, .{ .note_id = 2, .channel = 0 });
+    for (0..3) |_| _ = ctx.run(synth);
+    try std.testing.expectEqual(@as(u32, 1), (try state_of(engine, 60)).held);
+    try std.testing.expectEqual(@as(u32, 1), (try state_of(engine, 67)).held);
+    send_note(engine, CLAP_EVENT_NOTE_OFF, .{ .note_id = 1 });
+    for (0..3) |_| _ = ctx.run(synth);
+    try std.testing.expectEqual(@as(u32, 0), (try state_of(engine, 60)).held);
+    try std.testing.expectEqual(@as(u32, 1), (try state_of(engine, 67)).held);
+    send_note(engine, CLAP_EVENT_NOTE_OFF, .{ .channel = 5 });
+    for (0..3) |_| _ = ctx.run(synth);
+    try std.testing.expectEqual(@as(u32, 0), (try state_of(engine, 67)).held);
+
+    // A choke: the tails of both sound on for two seconds, and the one of
+    // channel 5 ends at once.
+    try std.testing.expectEqual(@as(u32, 2), engine.voice_manager.active_count());
+    send_note(engine, CLAP_EVENT_NOTE_CHOKE, .{ .channel = 3 });
+    send_note(engine, CLAP_EVENT_NOTE_CHOKE, .{ .key = 60, .channel = 5 });
+    for (0..3) |_| _ = ctx.run(synth);
+    try std.testing.expectEqual(@as(u32, 2), engine.voice_manager.active_count());
+    send_note(engine, CLAP_EVENT_NOTE_CHOKE, .{ .channel = 5 });
+    for (0..3) |_| _ = ctx.run(synth);
+    try std.testing.expectEqual(@as(u32, 0), (try state_of(engine, 67)).voices);
+    try std.testing.expectEqual(@as(u32, 1), (try state_of(engine, 60)).voices);
+}
+
+test "a key struck on another channel is the new note: the note-off of the old one leaves it" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    const engine = synth.engine.?;
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    send_note(engine, CLAP_EVENT_NOTE_ON, .{ .key = 60, .channel = 0 });
+    _ = ctx.run(synth);
+    send_note(engine, CLAP_EVENT_NOTE_ON, .{ .key = 60, .channel = 5 });
+    send_note(engine, CLAP_EVENT_NOTE_OFF, .{ .key = 60, .channel = 0 });
+    for (0..8) |_| _ = ctx.run(synth);
+    try std.testing.expectEqual(@as(u32, 1), (try state_of(engine, 60)).held);
+    send_note(engine, CLAP_EVENT_NOTE_OFF, .{ .key = 60, .channel = 5 });
+    for (0..3) |_| _ = ctx.run(synth);
+    try std.testing.expectEqual(@as(u32, 0), (try state_of(engine, 60)).held);
+}
+
+test "a host that mixes MIDI and note events: a key is the note that holds it now" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    const engine = synth.engine.?;
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    const Midi = struct {
+        fn send(eng: *Engine, status: u8, key: u8) void {
+            const ev = clap_event_midi_t{
+                .header = .{ .size = @sizeOf(clap_event_midi_t), .time = 0, .space_id = CLAP_CORE_EVENT_SPACE_ID, .type = CLAP_EVENT_MIDI, .flags = 0 },
+                .port_index = 0,
+                .data = .{ status, key, 100 },
+            };
+            handle_event(eng, &ev.header);
+        }
+    };
+    // Struck by MIDI on channel 1, let go by its channel alone.
+    Midi.send(engine, 0x90, 60);
+    Midi.send(engine, 0x91, 67);
+    _ = ctx.run(synth);
+    send_tuning(engine, .{ .channel = 1 }, 2.0);
+    try std.testing.expectEqual(@as(f32, 0.0), (try state_of(engine, 60)).tuning);
+    try std.testing.expectEqual(@as(f32, 2.0), (try state_of(engine, 67)).tuning);
+    send_note(engine, CLAP_EVENT_NOTE_OFF, .{ .channel = 1 });
+    for (0..3) |_| _ = ctx.run(synth);
+    try std.testing.expectEqual(@as(u32, 1), (try state_of(engine, 60)).held);
+    try std.testing.expectEqual(@as(u32, 0), (try state_of(engine, 67)).held);
+    Midi.send(engine, 0x80, 60);
+    // A note of channel 3 with an id, let go by MIDI; the key struck again
+    // by MIDI is on channel 0 and has none.
+    send_note(engine, CLAP_EVENT_NOTE_ON, .{ .key = 62, .channel = 3, .note_id = 9 });
+    Midi.send(engine, 0x83, 62);
+    Midi.send(engine, 0x90, 62);
+    for (0..8) |_| _ = ctx.run(synth);
+    try std.testing.expectEqual(@as(u32, 1), (try state_of(engine, 62)).held);
+    send_note(engine, CLAP_EVENT_NOTE_OFF, .{ .key = 62, .channel = 0 });
+    for (0..3) |_| _ = ctx.run(synth);
+    try std.testing.expectEqual(@as(u32, 0), (try state_of(engine, 62)).held);
+}
+
+test "a host's expression by note id moves the note in every layer it plays in" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    const engine = synth.engine.?;
+    engine.layer_state(1).set_param(.layer_on, 1.0);
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    for (0..3) |_| _ = ctx.run(synth);
+    send_note(engine, CLAP_EVENT_NOTE_ON, .{ .key = 60, .channel = 0, .note_id = 4 });
+    for (0..3) |_| _ = ctx.run(synth);
+    send_tuning(engine, .{ .key = 60, .channel = 0, .note_id = 4 }, 2.0);
+    // Every voice of the key has the same tuning, or state_of fails.
+    const got = try state_of(engine, 60);
+    try std.testing.expectEqual(@as(u32, 2), got.voices);
+    try std.testing.expectEqual(@as(f32, 2.0), got.tuning);
+}
+
 test "parameter events on the audio thread never wait for the UI thread" {
     const engine = try Engine.create(std.testing.allocator, 44100.0);
     defer engine.destroy(std.testing.allocator);
@@ -1227,6 +1405,95 @@ test "parameter events on the audio thread never wait for the UI thread" {
     const snap = engine.param_state.read_snapshot();
     try std.testing.expectEqual(@as(f64, 3000.0), snap.values[cutoff_id]);
     try std.testing.expectEqual(@as(f64, 0.6), snap.values[reso_id]);
+}
+
+/// A plugin as a host makes and starts it, through the factory and activate.
+fn activated_plugin() !*const clap_plugin.clap_plugin_t {
+    const plugin = clap_plugin.plugin_factory.create_plugin.?(&clap_plugin.plugin_factory, &test_host, "io.worldsynth.worldsynth") orelse return error.PluginCreateFailed;
+    errdefer plugin.destroy.?(plugin);
+    try std.testing.expect(plugin.init.?(plugin));
+    try std.testing.expect(plugin.activate.?(plugin, 44100.0, 1, BLOCK_SIZE));
+    return plugin;
+}
+
+fn end_plugin(plugin: *const clap_plugin.clap_plugin_t) void {
+    plugin.deactivate.?(plugin);
+    plugin.destroy.?(plugin);
+}
+
+test "flush on the audio thread returns while the window's thread is in the middle of a write" {
+    const plugin = try activated_plugin();
+    defer end_plugin(plugin);
+    const engine = clap_plugin.get_synth(plugin).?.engine.?;
+    const cutoff_id = @intFromEnum(param.ParamID.filter_cutoff);
+
+    // The window's thread holds the lock until flush is back. The limit is
+    // against hanging only: a flush that waits for the lock gets it then.
+    const Window = struct {
+        mutex: *std.Thread.Mutex,
+        holds: std.Thread.ResetEvent = .{},
+        flush_is_back: std.Thread.ResetEvent = .{},
+        returned_meanwhile: bool = false,
+
+        fn write(self: *@This()) void {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            self.holds.set();
+            self.flush_is_back.timedWait(30 * std.time.ns_per_s) catch return;
+            self.returned_meanwhile = true;
+        }
+    };
+    var window = Window{ .mutex = &engine.param_state.mutex };
+    const thread = try std.Thread.spawn(.{}, Window.write, .{&window});
+    window.holds.wait();
+
+    const event = make_param_event(0, cutoff_id, 3000.0);
+    const headers = [_]*const clap_event_header_t{&event.header};
+    var list = MockEventList{ .headers = &headers };
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(&list);
+    clap_params.ext_params.flush.?(plugin, @ptrCast(&ctx.input_events), @ptrCast(&ctx.output_events));
+    window.flush_is_back.set();
+    thread.join();
+    try std.testing.expect(window.returned_meanwhile);
+    // The event is there for the next block, and goes out with it.
+    try std.testing.expectEqual(@as(f64, 3000.0), engine.part_at(0).params_local.values[cutoff_id]);
+    ctx.init(null);
+    _ = plugin.process.?(plugin, @ptrCast(&ctx.process));
+    try std.testing.expectEqual(@as(f64, 3000.0), engine.param_state.read_snapshot().values[cutoff_id]);
+}
+
+test "a call of the host with events inside it publishes the parameters once, not after each part of the block" {
+    const plugin = try activated_plugin();
+    defer end_plugin(plugin);
+    const engine = clap_plugin.get_synth(plugin).?.engine.?;
+    const cutoff_id = @intFromEnum(param.ParamID.filter_cutoff);
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    _ = plugin.process.?(plugin, @ptrCast(&ctx.process));
+
+    // Seven notes cut the block into eight parts, a new cutoff before each.
+    var notes: [7]clap_event_note_t = undefined;
+    var values: [8]clap_event_param_value_t = undefined;
+    var headers: [15]*const clap_event_header_t = undefined;
+    for (&values, 0..) |*value, i| {
+        const at: u32 = @intCast(i * BLOCK_SIZE / 8);
+        if (i > 0) {
+            notes[i - 1] = make_note_event(at, CLAP_EVENT_NOTE_ON, @intCast(60 + i), 0.8);
+            headers[2 * i - 1] = &notes[i - 1].header;
+        }
+        value.* = make_param_event(at, cutoff_id, 1000.0 + 100.0 * @as(f64, @floatFromInt(i)));
+        headers[2 * i] = &value.header;
+    }
+    var list = MockEventList{ .headers = &headers };
+    ctx.init(&list);
+    const before = engine.param_state.read_snapshot().version;
+    _ = plugin.process.?(plugin, @ptrCast(&ctx.process));
+    const after = engine.param_state.read_snapshot();
+    std.debug.print("\n    [audio thread] a block in eight parts: {d} publication(s)\n", .{after.version - before});
+    try std.testing.expectEqual(@as(u32, 7), engine.voice_manager.active_count());
+    try std.testing.expectEqual(@as(f64, 1700.0), after.values[cutoff_id]);
+    try std.testing.expectEqual(before + 1, after.version);
 }
 
 test "the UI and the host write the same parameter: the value written last counts (#442 AC-2)" {

@@ -17,15 +17,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from audio_ears.core.overall import NOT_MEASURED  # noqa: E402
+
 
 def _suite_names() -> list[str]:
     from audio_ears.suites.table import SUITE_RUNNERS
     return list(SUITE_RUNNERS)
 
-
-# The run ends with this when the machine did not run during recordings, however often they were repeated, and nothing
-# that was measured failed: neither passed nor failed.
-NOT_MEASURED = 76
 
 
 def _open_code(results, ledger, gates=()) -> int | None:
@@ -325,7 +323,9 @@ def main():
             try: ws.close()
             except: pass
             print("  Connections closed.")
-        all_passed = all(r.get("passed") for r in results) and not adapter.ledger.errors if results else False
+        from .core.path_scoring import ui_path_summary
+        window = ui_path_summary(results or [])
+        all_passed = bool(results) and all(r.get("passed") for r in results) and not adapter.ledger.errors and not (window and window["failed"])
         code = _open_code(results or [], adapter.ledger)
         sys.exit(code if code is not None else 0 if all_passed else 1)
 
@@ -375,6 +375,7 @@ def main():
     from .core.fixtures import load_fixture
     from .core.capture import WAV_DIR, collect_ur22_signal_results
     from .core.calibrate import calibrate_session, collect_run_metadata, metadata_problems, recalibrate_ur22
+    from .core.overall import overall_line
     from .core.path_scoring import attach_ur22_scores, merge_path_results, ui_path_summary, ui_path_line
     from .core.report_html_v2 import save_html_report_v2
     from .core.report_json import save_json_report
@@ -631,7 +632,11 @@ def main():
 
                 print(f"\n  UI RERUN: {suite_name}")
                 print(f"  {'-'*56}")
-                ui_results = _run_suite_path(runner, use_ui=True)
+                adapter.window_only = True
+                try:
+                    ui_results = _run_suite_path(runner, use_ui=True)
+                finally:
+                    adapter.window_only = False
                 for result in ui_results:
                     result.setdefault("suite", suite_name)
                 merge_path_results(results, ui_results)
@@ -732,10 +737,13 @@ def main():
         xrun_count = xrun_delta(xruns_before, xruns_after)
         print(f"  Engine xruns: before={xruns_before} after={xruns_after} → "
               f"{'not measured' if xrun_count is None else xrun_count}")
-        from .core.gates import name_the_gate
+        from .core.gates import hold_to_target, name_the_gate
         unnamed = name_the_gate(all_results)
         if unnamed:
             print(f"  {len(unnamed)} results named no gate and count as quality tests: {', '.join(unnamed[:8])}")
+        below = hold_to_target(all_results)
+        if below:
+            print(f"  {len(below)} tests said passed with less than the target and did not: {', '.join(below[:8])}")
         stress_results = [r for r in all_results if r.get("gate") == "rt_safety"]
         from .core.capture import _is_local_appliance
         gate_b = evaluate_gate_b(
@@ -901,20 +909,7 @@ def main():
                 print(f"    BLOCKER: {b}")
         print(f"  {'='*40}")
 
-        decisive_results = [r for r in all_results if not r.get("informational")]
-        info_count = len(all_results) - len(decisive_results)
-        # What was compared with nothing has no score to count.
-        unchecked = sum(1 for r in decisive_results if r.get("not_checked"))
-        decisive_results = [r for r in decisive_results if not r.get("not_checked")]
-        total = sum(r.get("objective_score", 0) for r in decisive_results)
-        max_s = len(decisive_results) * 10
-        pct = total / max(1, max_s) * 100
-        passed = sum(1 for r in decisive_results if r.get("passed"))
-        print(
-            f"\n  OVERALL: {total:.1f}/{max_s} ({pct:.0f}%) — "
-            f"{passed}/{len(decisive_results)} passed, {info_count} informational"
-            + (f", {unchecked} NOT CHECKED (no baseline)" if unchecked else "")
-        )
+        print(f"\n  {overall_line(all_results, decision, ui_path, len(run_problems), outcome_code)}")
         if ui_path is not None:
             print(
                 f"  UI PATH: {ui_path['points']:.1f}/{ui_path['max']} "

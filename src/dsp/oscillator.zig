@@ -74,9 +74,29 @@ pub inline fn sanitize_phase(phase: f32) f32 {
 }
 
 /// `phase` after a step, back in its cycle: whole turns come off, as many as
-/// it went. Above the sampling rate a step is more than one.
+/// it went. Above the sampling rate a step is more than one. Every sample
+/// waits for the phase of the one before, so what stands here is paid in
+/// full: rounding in each step made a block of a plain saw a sixth longer.
+/// Below the sampling rate one turn is all there can be, and the jump to the
+/// rest is never taken. For phases from 0 up: one below stays where it is.
 pub inline fn in_cycle(phase: anytype) @TypeOf(phase) {
-    return if (phase >= 1.0) phase - @floor(phase) else phase;
+    const once = if (phase >= 1.0) phase - 1.0 else phase;
+    if (once >= 1.0) {
+        @branchHint(.unlikely);
+        return once - @floor(once);
+    }
+    return once;
+}
+
+/// `in_cycle` for the voices of a unison side by side.
+pub inline fn in_cycle_v(comptime N: comptime_int, phase: @Vector(N, f32)) @Vector(N, f32) {
+    const one: @Vector(N, f32) = @splat(1.0);
+    const once = @select(f32, phase >= one, phase - one, phase);
+    if (@reduce(.Or, once >= one)) {
+        @branchHint(.unlikely);
+        return once - @floor(once);
+    }
+    return once;
 }
 
 // ── Sine (#538, B14) ─────────────────────────────────────────────────
@@ -427,7 +447,7 @@ pub fn naive_sync_advance(w: SyncWave, p: f32, inc: f32, reset_since: ?f32, b: *
         naive_sync_edges(w, p, next, inc, 0.0, b);
         b.since_reset = @min(b.since_reset + 1.0, 1.0e9);
     }
-    next -= @floor(next);
+    next = in_cycle(next);
     return if (next >= 1.0 or !(next >= 0.0)) 0.0 else next;
 }
 
@@ -443,6 +463,28 @@ pub fn naive_saw_block(phase_ptr: *f32, phase_inc: f32, out_buf: *[BLOCK_SIZE]f3
 }
 
 // ── Tests ────────────────────────────────────────────────────────────
+
+test "a phase comes back into its cycle by whole turns, to the bit" {
+    inline for (.{ f32, f64 }) |T| {
+        var phase: T = 0.0;
+        while (phase < 40.0) : (phase += 0.000_37) {
+            try std.testing.expectEqual(phase - @floor(phase), in_cycle(phase));
+        }
+        // At the edges: the last number under a turn, the turn, the next.
+        for ([_]T{ 1.0, 2.0, 3.0, 64.0 }) |turn| {
+            for ([_]T{ std.math.nextAfter(T, turn, 0.0), turn, std.math.nextAfter(T, turn, 100.0) }) |at| {
+                try std.testing.expectEqual(at - @floor(at), in_cycle(at));
+            }
+        }
+    }
+    // Side by side: none over a turn, some, and some by more than one.
+    for (0..4000) |n| {
+        var phases: [8]f32 = undefined;
+        for (&phases, 0..) |*p, k| p.* = @as(f32, @floatFromInt(n)) * 0.000_83 * @as(f32, @floatFromInt(k + 1));
+        const got: [8]f32 = in_cycle_v(8, phases);
+        for (phases, got) |p, g| try std.testing.expectEqual(p - @floor(p), g);
+    }
+}
 
 test "saw produces 128 finite samples" {
     var phase: f32 = 0.0;

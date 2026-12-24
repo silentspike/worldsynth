@@ -67,6 +67,7 @@ const fm_mod = @import("../dsp/engines/fm_engine.zig");
 pub const sample_paths_mod = @import("sample_paths.zig");
 const sample_slots = @import("sample_slots.zig");
 const block_engines = @import("block_engines.zig");
+const live_recorder = @import("live_recorder.zig");
 const unison_sync = @import("unison_sync.zig");
 const SpectralRuntimeState = block_engines.SpectralRuntimeState;
 const granular_mod = @import("../dsp/engines/granular.zig");
@@ -626,10 +627,8 @@ const UnisonSides = struct {
             right_sum += heard * @as(UniV, self.right[at..][0..UNI_LANES].*);
             raw_sum += raw * g;
             warped_sum += warped * g;
-            var next = p + @as(UniV, self.inc[at..][0..UNI_LANES].*) * @as(UniV, @splat(ramp));
-            // Whole turns: above the sampling rate a step is more than one.
-            next -= @floor(next);
-            self.phase[at..][0..UNI_LANES].* = next;
+            const next = p + @as(UniV, self.inc[at..][0..UNI_LANES].*) * @as(UniV, @splat(ramp));
+            self.phase[at..][0..UNI_LANES].* = oscillator.in_cycle_v(UNI_LANES, next);
         }
         return .{
             .gain = @reduce(.Add, gain_sum),
@@ -780,18 +779,8 @@ inline fn any_pwm_warp_slots(slots: [voice.WARP_SLOT_COUNT]voice.WarpSlotState) 
 /// stands where the material these engines start with stands. (It was taken
 /// behind the volume: a turn of the volume changed what they played, and
 /// with a voice at its level of today it came back 9 dB lower.)
-fn capture_live_source(part: *Part, left: []const f32, right: []const f32) void {
-    for (left, right) |l, r| {
-        const mono = 0.5 * (l + r);
-        if (@abs(mono) > 1e-5) {
-            part.live_source[@as(usize, @intCast(part.live_write_pos))] = mono;
-            part.live_write_pos += 1;
-            if (part.live_write_pos >= granular_mod.SOURCE_SIZE) {
-                part.live_write_pos = 0;
-                part.live_wrapped = true;
-            }
-        }
-    }
+fn capture_live_source(part: *Part, sample_rate: f32, left: []const f32, right: []const f32) void {
+    if (part.live_recorder.take(&part.live_source, &part.live_write_pos, sample_rate, left, right)) part.live_wrapped = true;
 }
 
 /// The gear of a voice: state that only some patches use (the comb and the
@@ -1195,6 +1184,7 @@ pub const Part = struct {
     /// the audio thread (Engine.set_sample_file) and handed over here.
     samples: sample_slots.Slots = .{ .{}, .{}, .{} },
     live_write_pos: u32 = 0,
+    live_recorder: live_recorder.LiveRecorder = .{},
     /// The output has been all the way round `live_source` since the last reset.
     live_wrapped: bool = false,
     /// The level and the place of the layer (layer_level, master_pan).
@@ -1715,6 +1705,9 @@ pub const Engine = struct {
     /// (4.3 MB, a region of its own: inside the engine it moved everything
     /// after it, and voices without a unison took 8 to 16 % longer.)
     unison_edge_pool: *[unison_edges.POOL_VOICES][voice.OSC_COUNT]unison_edges.UnisonEdges = undefined,
+    /// The work space of the unison's passes over a block, one for all
+    /// voices: they render one after another.
+    unison_scratch: *unison_edges.Scratch = undefined,
     /// What they render for a block, the side voices of a sample next to
     /// one another (lane u - 1), and how much of it they take.
     unison_edge_out: [voice.OSC_COUNT][BLOCK_SIZE][unison_edges.ROOM]f32 = undefined,
@@ -1776,6 +1769,10 @@ pub const Engine = struct {
     /// The host's id of the note each key holds (-1: none), so that a choke
     /// by id finds what the key started in the chord memory or the arpeggiator.
     key_note_id: [128]i32 = [_]i32{-1} ** 128,
+    /// The channel of the host's note that holds each key (-1: not known).
+    key_channel: [128]i16 = [_]i16{-1} ** 128,
+    /// The channel of the host's note being dispatched (-1: none).
+    pending_host_channel: i16 = -1,
     /// The layers each key was struck in, one bit a layer (WP-499).
     key_layers: [128]u8 = [_]u8{0} ** 128,
     /// The sustain pedal (CC 64) is down; keys let go while it is are in
@@ -1836,11 +1833,14 @@ pub const Engine = struct {
         errdefer zero_pages.destroy(osc_scope_mod.OscScope, self.osc_scope);
         self.unison_edge_pool = try zero_pages.create(UnisonEdgePool);
         errdefer zero_pages.destroy(UnisonEdgePool, self.unison_edge_pool);
+        self.unison_scratch = try zero_pages.create(unison_edges.Scratch);
+        errdefer zero_pages.destroy(unison_edges.Scratch, self.unison_scratch);
         self.eq_far = try zero_pages.create(EqFar);
     }
 
     fn destroy_regions(self: *Engine) void {
         zero_pages.destroy(EqFar, self.eq_far);
+        zero_pages.destroy(unison_edges.Scratch, self.unison_scratch);
         zero_pages.destroy(UnisonEdgePool, self.unison_edge_pool);
         zero_pages.destroy(osc_scope_mod.OscScope, self.osc_scope);
     }
@@ -1944,10 +1944,12 @@ pub const Engine = struct {
         self.mpe = .{};
         self.velocity_fine = -1.0;
         self.pending_channel = voice_mod_mod.NO_CHANNEL;
+        self.pending_host_channel = -1;
         self.choke_pos = [_]f32{0.0} ** voice.MAX_VOICES;
         self.note_age = [_]u32{vm.NO_NOTE_AGE} ** voice.MAX_VOICES;
         self.sound_left = [_]u16{0} ** voice.MAX_VOICES;
         self.key_note_id = [_]i32{-1} ** 128;
+        self.key_channel = [_]i16{-1} ** 128;
         self.key_layers = [_]u8{0} ** 128;
         self.sustain_down = false;
         self.sustained = [_]bool{false} ** 128;
@@ -2106,6 +2108,7 @@ pub const Engine = struct {
         zero_pages.populate(Engine, self);
         zero_pages.populate(osc_scope_mod.OscScope, self.osc_scope);
         zero_pages.populate(UnisonEdgePool, self.unison_edge_pool);
+        zero_pages.populate(unison_edges.Scratch, self.unison_scratch);
         zero_pages.populate(EqFar, self.eq_far);
     }
 
@@ -2472,7 +2475,7 @@ pub const Engine = struct {
                 const osc_idx = Gear.oscillator(bit);
                 switch (Gear.kind(bit)) {
                     .granular => self.granular_pool[voice_idx][osc_idx] = granular_mod.GranularEngine.init(self.sample_rate, &self.parts[0].live_source),
-                    .spectral => self.spectral_pool[voice_idx][osc_idx] = SpectralRuntimeState.init(self.sample_rate),
+                    .spectral => self.spectral_pool[voice_idx][osc_idx] = SpectralRuntimeState.init(),
                     .physical => self.physical_pool[voice_idx][osc_idx] = physical_engine_mod.PhysicalEngine.init(.karplus, self.sample_rate),
                     .formant_engine => self.formant_engine_pool[voice_idx][osc_idx] = formant_engine_mod.FormantEngine.init(self.sample_rate),
                 }
@@ -2591,6 +2594,7 @@ pub const Engine = struct {
             // only where the output had written, the rest stayed zero.
             for (&self.parts) |*part| {
                 part.live_write_pos = 0;
+                part.live_recorder.count = 0;
                 part.live_wrapped = false;
             }
             self.seed_granular();
@@ -2604,6 +2608,7 @@ pub const Engine = struct {
             const written: usize = if (part.live_wrapped) granular_mod.SOURCE_SIZE else part.live_write_pos;
             @memcpy(part.live_source[0..written], self.granular_seed[0..written]);
             part.live_write_pos = 0;
+            part.live_recorder.count = 0;
             part.live_wrapped = false;
         }
     }
@@ -2671,8 +2676,13 @@ pub const Engine = struct {
             const key: u7 = @intCast(data[1] & 0x7F);
             const velocity: u7 = @intCast(data[2] & 0x7F);
             if (status == 0x90 or status == 0x80) {
+                const on = status == 0x90 and velocity > 0;
+                const channel: i16 = data[0] & 0x0F;
+                self.midi_holds(on, key, channel);
+                self.pending_host_channel = if (on) channel else -1;
+                defer self.pending_host_channel = -1;
                 // MIDI has no names for its notes.
-                self.key_event(status == 0x90 and velocity > 0, key, velocity, -1);
+                self.key_event(on, key, velocity, -1);
                 return;
             }
             // `key` and `velocity` are a controller's number and value here.
@@ -2909,20 +2919,53 @@ pub const Engine = struct {
     /// These events went straight to the voices: in a host the chord memory
     /// and the arpeggiator did nothing, and no LFO started with a note.
     /// `note_id` is the host's name for the note; a note of a chord or of
-    /// the arpeggiator has none.
-    pub fn key_from_host(self: *Engine, on: bool, key: u7, velocity: u7, note_id: i32) void {
+    /// the arpeggiator has none. `channel` is the one it plays on.
+    pub fn key_from_host(self: *Engine, on: bool, key: u7, velocity: u7, note_id: i32, channel: i16) void {
         // The id the key is held with. A note-off that names another note
         // of the key lets nothing go: a host that plays the same key twice
         // in a row may send the note-off of the first note after the
         // note-on of the second, and the key holds one note, the second.
+        // The same holds for a note-off on another channel.
         if (on) {
             self.key_note_id[key] = note_id;
+            self.key_channel[key] = channel;
         } else {
             if (note_id >= 0 and self.key_note_id[key] >= 0 and self.key_note_id[key] != note_id) return;
-            self.key_note_id[key] = -1;
+            if (!self.key_on_channel(key, channel)) return;
+            // What the pedal holds keeps its name: a choke may still end it.
+            if (!self.sustain_down) {
+                self.key_note_id[key] = -1;
+                self.key_channel[key] = -1;
+            }
         }
+        self.pending_host_channel = if (on) channel else -1;
+        defer self.pending_host_channel = -1;
         // MIDI has no note-on with a velocity of nothing.
         self.key_event(on, key, if (on) @max(@as(u7, 1), velocity) else 0, note_id);
+    }
+
+    /// A note-off that names no key (CLAP: -1 is any): every key held with
+    /// that id, on that channel. It was dropped, and the note hung.
+    pub fn keys_off_from_host(self: *Engine, note_id: i32, channel: i16) void {
+        for (0..128) |k| {
+            if (self.key_layers[k] == 0) continue;
+            if (note_id >= 0 and self.key_note_id[k] != note_id) continue;
+            if (channel >= 0 and self.key_channel[k] != channel) continue;
+            self.key_from_host(false, @intCast(k), 0, note_id, channel);
+        }
+    }
+
+    /// A key struck or let go by MIDI. A host may send its notes as MIDI
+    /// and end them by a CLAP event, or the other way round: what is known
+    /// of the key is that of the note that holds it, not of one before.
+    pub fn midi_holds(self: *Engine, on: bool, key: u7, channel: i16) void {
+        self.key_note_id[key] = -1;
+        self.key_channel[key] = if (on) channel else -1;
+    }
+
+    /// Whether a key is held on the channel a host names (below 0: any).
+    fn key_on_channel(self: *const Engine, key: u7, channel: i16) bool {
+        return channel < 0 or self.key_channel[key] < 0 or self.key_channel[key] == channel;
     }
 
     /// Whether a key of the host goes through the chord memory or the
@@ -2949,6 +2992,8 @@ pub const Engine = struct {
         for (&self.sustained, 0..) |*held, k| {
             if (!held.*) continue;
             held.* = false;
+            self.key_note_id[k] = -1;
+            self.key_channel[k] = -1;
             self.key_event(false, @intCast(k), 0, -1);
         }
     }
@@ -2973,6 +3018,7 @@ pub const Engine = struct {
             while (part.arp.note_count > 0) part.arp.note_off(part.arp.held_notes[0]);
         }
         self.key_note_id = [_]i32{-1} ** 128;
+        self.key_channel = [_]i16{-1} ** 128;
         self.key_layers = [_]u8{0} ** 128;
         // Nothing is waiting for the pedal any more.
         self.sustained = [_]bool{false} ** 128;
@@ -2988,28 +3034,38 @@ pub const Engine = struct {
     }
 
     /// A note of the host is to end now, without its release (CLAP note
-    /// choke). A key, the id of a note, or both name it; neither: every note.
-    pub fn choke_from_host(self: *Engine, key: ?u7, note_id: i32) void {
+    /// choke). A key, the id of a note and a channel name it, each that is
+    /// given; none: every note.
+    pub fn choke_from_host(self: *Engine, key: ?u7, note_id: i32, channel: i16) void {
         if (key) |k| {
-            self.choke_key(k, note_id);
-        } else if (note_id < 0) {
+            self.choke_key(k, note_id, channel);
+        } else if (note_id < 0 and channel < 0) {
             // Every note. Not as a MIDI "all sound off": no controller was
             // moved, and MIDI learn and the controller display would take
             // it for one.
             self.let_go_of_every_key();
-            self.voice_manager.choke(null, -1);
+            self.voice_manager.choke(null, -1, -1);
         } else {
-            // By its id alone: the voices that carry it, and the key that
-            // was pressed with it, for what it started in the chord memory
-            // or the arpeggiator (their voices carry no id).
-            self.voice_manager.choke(null, note_id);
-            for (self.key_note_id, 0..) |held, k| {
-                if (held == note_id) self.choke_key(@intCast(k), note_id);
+            // By its id or its channel: the keys that were pressed with them,
+            // for what they started in the chord memory or the arpeggiator
+            // (their voices carry no id), and then the voices that carry
+            // them. A note that the chord of another key still asks for was
+            // struck by this one and carries its channel: it sounds on.
+            for (0..128) |k| {
+                if (note_id >= 0 and self.key_note_id[k] != note_id) continue;
+                if (channel >= 0 and self.key_channel[k] != channel) continue;
+                self.choke_key(@intCast(k), note_id, channel);
+            }
+            for (&self.voice_pool.hot, &self.voice_pool.cold) |*hot, *cold| {
+                for (0..voice.CHUNK_SIZE) |si| {
+                    if (!hot.active[si] or !cold.is_named(si, null, note_id, channel)) continue;
+                    if (self.part_at(cold.layer[si]).chord_asked[cold.note[si] & 0x7F] == 0) hot.env_stage[si] = .choke;
+                }
             }
         }
     }
 
-    fn choke_key(self: *Engine, key: u7, note_id: i32) void {
+    fn choke_key(self: *Engine, key: u7, note_id: i32, channel: i16) void {
         // The layers the key went through a chord memory or an arpeggiator in.
         var through: u8 = 0;
         for (&self.parts) |*part| {
@@ -3018,13 +3074,17 @@ pub const Engine = struct {
         if (through == 0) {
             // The voices of the key that carry the id (a voice of another
             // note of the key is not let go either).
-            self.voice_manager.choke(key, note_id);
-            if (note_id < 0 or self.key_note_id[key] == note_id) self.key_note_id[key] = -1;
+            self.voice_manager.choke(key, note_id, channel);
+            if ((note_id < 0 or self.key_note_id[key] == note_id) and self.key_on_channel(key, channel)) {
+                self.key_note_id[key] = -1;
+                self.key_channel[key] = -1;
+            }
             return;
         }
         // An id that is not the one the key is held with names another note
         // (or none: a key the host does not hold has no note to choke).
         if (note_id >= 0 and self.key_note_id[key] != note_id) return;
+        if (!self.key_on_channel(key, channel)) return;
         // What the key started is let go first (its chord in the chord
         // memory, the key in the arpeggiator), so that nothing goes on
         // asking for it; then its voices end now.
@@ -3034,21 +3094,28 @@ pub const Engine = struct {
             chord_notes[p] = part.chord_started[key];
             chord_counts[p] = part.chord_started_count[key];
         }
-        self.key_from_host(false, key, 0, note_id);
+        // The pedal holds nothing that is to end now.
+        {
+            const pedal = self.sustain_down;
+            self.sustain_down = false;
+            defer self.sustain_down = pedal;
+            self.sustained[key] = false;
+            self.key_from_host(false, key, 0, note_id, channel);
+        }
         for (&self.parts, 0..) |*part, p| {
             const layer: u2 = @intCast(part.index);
             // A key that went straight to the voices in this layer: they end.
             if (through & (@as(u8, 1) << layer) == 0) {
-                self.voice_manager.choke_in(key, note_id, layer);
+                self.voice_manager.choke_in(key, note_id, channel, layer);
                 continue;
             }
             // The key's own note may be part of another chord that is still held.
-            if (part.chord_asked[key] == 0) self.voice_manager.choke_in(key, -1, layer);
+            if (part.chord_asked[key] == 0) self.voice_manager.choke_in(key, -1, -1, layer);
             for (chord_notes[p][0..chord_counts[p]]) |note| {
-                if (part.chord_asked[note] == 0) self.voice_manager.choke_in(@intCast(note & 0x7F), -1, layer);
+                if (part.chord_asked[note] == 0) self.voice_manager.choke_in(@intCast(note & 0x7F), -1, -1, layer);
             }
             if (part.arp.note_count == 0) {
-                if (part.arp.sounding) |note| self.voice_manager.choke_in(@intCast(note & 0x7F), -1, layer);
+                if (part.arp.sounding) |note| self.voice_manager.choke_in(@intCast(note & 0x7F), -1, -1, layer);
             }
         }
     }
@@ -5327,8 +5394,10 @@ pub const Engine = struct {
                 // Nothing of its own: the part's, as always.
                 // A voice with nothing of its own is not asked (its step of
                 // phase is its note's: the last block of its own put it back).
+                // The analog drift moves its cutoff on either way.
+                const drift_cutoff = self.drift.cutoff_offset(@intCast(voice_idx), drift_intensity);
                 const own: voice_mod_mod.Out = if (vm_active or self.voice_mod.live[voice_idx]) blk: {
-                    const out = self.voice_mod.block(voice_idx, part.index, &vm_ctx);
+                    const out = self.voice_mod.block(voice_idx, part.index, &vm_ctx, drift_cutoff / 12.0);
                     hot.phase_inc[si] = out.inc;
                     break :blk out;
                 } else .{ .inc = 0.0 };
@@ -5561,9 +5630,9 @@ pub const Engine = struct {
                     const ub3 = UnisonBlock.of(&uni3, uni3_n, osc3_phase_inc, osc3_level, osc3_pan_eff);
                     // #530: the side voices of a unison on the warp path (unison_edges.zig).
                     const uni_paths: ?*[voice.OSC_COUNT]unison_edges.UnisonEdges = if (voice_idx < unison_edges.POOL_VOICES) &self.unison_edge_pool[voice_idx] else null;
-                    const sides1_edged = unison_edges.side_voices(if (uni_paths) |p| &p[0] else null, edges1_live, edge_block1, &uni1, uni1_n, &ub1.ratio, &cold.uni_phases1[si], &self.unison_edge_out[0], self.unison_edge_weight[0][0..frames]);
-                    const sides2_edged = unison_edges.side_voices(if (uni_paths) |p| &p[1] else null, edges2_live and osc2_basic, edge_block2, &uni2, uni2_n, &ub2.ratio, &cold.uni_phases2[si], &self.unison_edge_out[1], self.unison_edge_weight[1][0..frames]);
-                    const sides3_edged = unison_edges.side_voices(if (uni_paths) |p| &p[2] else null, edges3_live and osc3_basic, edge_block3, &uni3, uni3_n, &ub3.ratio, &cold.uni_phases3[si], &self.unison_edge_out[2], self.unison_edge_weight[2][0..frames]);
+                    const sides1_edged = unison_edges.side_voices(if (uni_paths) |p| &p[0] else null, edges1_live, edge_block1, &uni1, uni1_n, &ub1.ratio, &cold.uni_phases1[si], &self.unison_edge_out[0], self.unison_edge_weight[0][0..frames], self.unison_scratch);
+                    const sides2_edged = unison_edges.side_voices(if (uni_paths) |p| &p[1] else null, edges2_live and osc2_basic, edge_block2, &uni2, uni2_n, &ub2.ratio, &cold.uni_phases2[si], &self.unison_edge_out[1], self.unison_edge_weight[1][0..frames], self.unison_scratch);
+                    const sides3_edged = unison_edges.side_voices(if (uni_paths) |p| &p[2] else null, edges3_live and osc3_basic, edge_block3, &uni3, uni3_n, &ub3.ratio, &cold.uni_phases3[si], &self.unison_edge_out[2], self.unison_edge_weight[2][0..frames], self.unison_scratch);
                     const scalar_unison = if (builtin.is_test) self.test_scalar_unison else false;
                     const fast1 = !scalar_unison and uni1_n > 1 and !osc1_is_wt and !osc1_is_pd and oscillator.reads_tables(wave);
                     // Under hard sync the side voices are reset one by one (#530).
@@ -6592,7 +6661,6 @@ pub const Engine = struct {
                 // Analog drift moves each voice's cutoff along the same walk
                 // as its pitch (up to 2 semitones; #530: it was worked out
                 // and never applied). A voice with either has its own cutoff.
-                const drift_cutoff = self.drift.cutoff_offset(@intCast(voice_idx), drift_intensity);
                 const voice_tracks = keytrack_amt > 0.0 or drift_cutoff != 0.0;
                 const keytrack_ratio = if (voice_tracks) blk: {
                     const note_f: f32 = self.tuning.keys.key_semis(@intCast(cold.note[si] & 0x7F));
@@ -7029,6 +7097,10 @@ pub const Engine = struct {
                 // No voice: the grain cloud gets an empty picture (#540).
                 if (self.grain_scope.wanted()) self.grain_scope.capture(null);
                 self.process_idle(output_buses, frames, running);
+                // The silence counts as the live source's pause too.
+                for (&self.parts, 0..) |*part, p| {
+                    if (runs(running, p) and snaps[p].values[@intFromEnum(param.ParamID.live_source_capture_enable)] > 0.5) part.live_recorder.rest(frames, self.sample_rate);
+                }
                 return frames;
             }
         }
@@ -7120,10 +7192,12 @@ pub const Engine = struct {
                     r.* *= FX_REFERENCE_GAIN;
                 }
             }
+            // The engine rests from the block the last voice ends in: it is not told of the silence.
+            if (part.quiet_before) part.driven_offset.heard = false;
             part.driven_offset.run(snaps[p], left, right, part.voice_on_bus, self.sample_rate);
             self.run_part_chain(part, snaps[p], left, right);
             follow_part(part, left, right);
-            if (part.part_block.live_source_capture_enabled) capture_live_source(part, left, right);
+            if (part.part_block.live_source_capture_enabled) capture_live_source(part, self.sample_rate, left, right);
             self.place_part(part, snaps[p], left, right);
             if (p != 0) part.rings = @max(block_peak(left), block_peak(right)) > FX_NOTHING;
             if (outputs[p] != 0) {
@@ -7999,6 +8073,7 @@ comptime {
         _ = @import("tests/effects.zig");
         _ = @import("tests/modulation.zig");
         _ = @import("tests/oscillators.zig");
+        _ = @import("tests/wave_folds.zig");
         _ = @import("tests/voice_range.zig");
         _ = @import("tests/msegs.zig");
         _ = @import("mod_shapes.zig");

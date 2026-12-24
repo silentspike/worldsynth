@@ -18,13 +18,14 @@ import time
 import unittest
 
 from audio_ears.core.engine_info import engine_info
-from audio_ears.core.ws import ws_connect, ws_recv_metering, ws_send_text
+from audio_ears.core.ws import start_drain, ws_connect, ws_recv_metering, ws_send_text
 
 
 class SpectrumFrame(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.sock = ws_connect()
+        start_drain(cls.sock)
 
     @classmethod
     def tearDownClass(cls):
@@ -42,9 +43,10 @@ class SpectrumFrame(unittest.TestCase):
         ws_send_text(self.sock, json.dumps({"cmd": "note_on", "id": 81, "val": 100}))
         time.sleep(0.8)
         ratios, bins, crests = [], [], []
+        listening = ws_connect()
         try:
             for _ in range(30):
-                frame = ws_recv_metering(self.sock, wait=0.05)
+                frame = ws_recv_metering(listening, wait=0.05)
                 if frame is None:
                     continue
                 f = struct.unpack_from("<1028f", frame)
@@ -60,6 +62,7 @@ class SpectrumFrame(unittest.TestCase):
                 if len(ratios) >= 10:
                     break
         finally:
+            listening.close()
             ws_send_text(self.sock, json.dumps({"cmd": "note_off", "id": 81}))
         self.assertGreaterEqual(len(ratios), 5, "fewer than five frames with sound")
         self.assertAlmostEqual(math.sqrt(2), sum(crests) / len(crests), delta=0.1, msg="not a sine")
