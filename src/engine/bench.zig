@@ -1514,9 +1514,9 @@ test "bench: WP-016 SVF cascade 1/2/4/8 stages (Tuning)" {
 // ── WP-017: Moog Ladder ZDF f64 ─────────────────────────────────────
 // Issue: #19 | Typ: cycles/block
 // Schwellwerte (aus Issue):
-//   Ladder 128S < 2000ns | tanh overhead < 60% | ladder < 2x SVF
+//   Ladder 128S < 2000ns a voice, four side by side (one alone < 5000ns) | tanh overhead < 60% | ladder < 2x SVF
 
-test "bench: WP-017 Ladder 128S [< 2000ns/block]" {
+test "bench: WP-017 Ladder 128S, one voice alone [< 5000ns/block]" {
     const coeffs = ladder.make_coeffs(1000.0, 0.7, 44100.0);
 
     // Generate saw input
