@@ -104,8 +104,9 @@ def test_a_take_without_a_switch_shows_none():
 # ── what the engine does not do yet ──
 
 def test_takes_of_what_is_not_built_are_marked_with_their_reason():
-    # 11: osc_noise_keytrack is built since #602 and measured (O17).
-    assert len(NOT_BUILT) == 11
+    # 9: osc_noise_keytrack is built and measured (O17), so are the two takes of a voice limit (O22).
+    assert len(NOT_BUILT) == 9
+    assert not {"osc_voicesteal", "osc_chord_steal_fast"} & set(NOT_BUILT)
     assert "osc_noise_keytrack" not in NOT_BUILT and RECORDINGS["osc_noise_keytrack"].not_built is None
     for name, (why, issue) in NOT_BUILT.items():
         assert RECORDINGS[name].not_built == (why, issue)
