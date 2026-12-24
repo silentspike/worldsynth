@@ -8,7 +8,6 @@ const oscillator = @import("../../dsp/oscillator.zig");
 const param = @import("../param.zig");
 const voice = @import("../../dsp/voice.zig");
 const quality_mod = @import("../../dsp/quality.zig");
-const voice = @import("../../dsp/voice.zig");
 const spectrum_mod = @import("../../dsp/utilities/spectrum.zig");
 const unison = @import("../../dsp/unison.zig");
 const std = @import("std");
