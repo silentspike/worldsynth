@@ -78,3 +78,5 @@ docs/screenshots/
 /llm-*
 *.wav
 *.f32raw
+# The recordings of the factory presets (scripts/factory_samples.py).
+/presets/factory/samples/
