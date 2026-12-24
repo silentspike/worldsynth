@@ -898,24 +898,24 @@ _reg("osc_motion_pwm", "O29-MotionPWM",
      dict(osc=WAVE_SAW), note=NOTE_C4, dur=3.0,
      extra={"osc1_warp1_mode": 4, "osc1_warp1_amount": 0.0},
      desc="PWM Warp Amount 0→1 über 3s — Click-Freiheit",
-     scoring="0 Clicks bei kontinuierlichem PWM-Sweep")
+     scoring="0 Clicks; Schwerpunkt je 100 ms höchstens 1 % neben dem aus warp.zig gerechneten Verlauf")
 
 _agg("O29-MotionPWM", "quality",
      ["osc_motion_pwm"],
      desc="PWM Motion: Warp-Amount Sweep ohne Clicks",
-     method="detect_clicks() + spectral_continuity()")
+     method="detect_clicks() + warp_course.off()")
 
 # ── Motion-WarpSweep (WP-178 Phase 1 Pflicht) ────────────────
 _reg("osc_motion_warp", "O30-MotionWarp",
      dict(osc=WAVE_SAW), note=NOTE_C4, dur=3.0,
      extra={"osc1_warp1_mode": 7, "osc1_warp1_amount": 0.0},
-     desc="Fold Warp Amount 0→1 über 3s — Spectral-Kontinuität",
-     scoring="Keine Clicks, glatter Spektral-Übergang")
+     desc="Fold Warp Amount 0→1 über 3s — der Klang geht den gerechneten Weg",
+     scoring="0 Clicks; Schwerpunkt je 100 ms höchstens 18 % neben dem aus warp.zig gerechneten Verlauf")
 
 _agg("O30-MotionWarp", "quality",
      ["osc_motion_warp"],
      desc="Warp Motion: Fold Amount Sweep ohne Artefakte",
-     method="detect_clicks() + spectral_continuity()")
+     method="detect_clicks() + warp_course.off()")
 
 
 # ══════════════════════════════════════════════════════════════
