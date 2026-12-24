@@ -31,9 +31,18 @@ ON = {
     78: 31, 79: 0.69, 297: 1, 298: -4, 299: 60, 370: 0.18, 371: 0.36,  # vocoder
     80: 0.57, 81: 0.34, 213: -0.7, 214: 0.45,  # formant
 }
-# Layer B: every effect off, the delay in note values and as a resonator, its times linked.
-OFF = {**ON, **{mix: 0.0 for mix in MIX.values()}, 62: 0.14, 83: 1, 86: 3, 98: 3, 82: 2, 71: 0.91, 75: 0.08, 77: 10.5, 80: 0.22, 214: -0.3, 298: 9,
-       LINK: 1, SYNC: 1, DIVISION: 5, RESONATOR: 1, TIME_L: 20, TIME_R: 20, 104: 0}
+# Layer B: every effect off, the delay in note values and as a resonator, its times linked. No value is the one of A.
+OFF = {
+    **{mix: 0.0 for mix in MIX.values()},
+    62: 0.14, 63: 0.77, 64: 0.12, 83: 1,  # reverb
+    TIME_L: 20, TIME_R: 20, 67: 0.21, LINK: 1, 86: 3, SYNC: 1, 96: 9100, 97: 1300, 98: 3, 99: 0.26, 101: 0.83,  # delay
+    102: 0.72, 103: 0.17, 104: 0, 105: 4, 106: 6.4, 107: 0.74, DIVISION: 5, 109: 0.61, 110: -3, RESONATOR: 1,
+    69: 0.35, 70: 0.24,  # chorus
+    71: 0.91, 73: 0.88, 82: 2,  # distortion
+    75: 0.08, 76: 0.31, 77: 10.5, 154: 0.45,  # phaser
+    78: 12, 297: 0, 298: 9, 299: 150, 370: 0.93, 371: 0.64,  # vocoder
+    80: 0.22, 213: 0.6, 214: -0.3,  # formant
+}
 SET = {"A": ON, "B": OFF}
 # What a card does not show while another of its controls stands so: the times in note values, the note values in milliseconds.
 HIDDEN = {"A": {DIVISION}, "B": {TIME_L, TIME_R}}
@@ -106,6 +115,9 @@ class EffectCardsAfterAReload(unittest.TestCase):
         told_apart = {number for layer, state in SET.items() for number, value in state.items()
                       if number not in HIDDEN[layer] and abs(value - self.default[number]) > 0.04}
         self.assertEqual(set(ON), told_apart)
+        # Nor is the value of one layer the one of the other: a page that shows A's cards for B would pass.
+        self.assertEqual(set(ON), set(OFF))
+        self.assertEqual({}, {number: value for number, value in ON.items() if abs(value - OFF[number]) <= 0.04})
 
     def test_every_switch_is_on_where_the_engine_has_a_mix_and_off_where_it_has_none(self):
         self.assertEqual({"A": dict.fromkeys(MIX, True), "B": dict.fromkeys(MIX, False)}, self.switches)
