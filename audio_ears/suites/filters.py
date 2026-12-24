@@ -1046,7 +1046,7 @@ def judge_against_baseline(fingerprint: dict, baseline_path, issues: list[str] =
     SHAPE_TOLERANCE_DB; 10 within half of each, 9 within them, 5 beyond.
 
     Where there is nothing to compare with (no baseline, one of silence, one
-    without band levels) the verdict is `not_checked`, and nothing is
+    the registry did not approve, one without band levels) the verdict is `not_checked`, and nothing is
     written: only a run with `--new-baselines` writes one (core/baselines.py).
     It never keeps what is no sound: a failed capture stored as a baseline
     (RMS -200 dB) made every later run a drift of 170 dB. Nor what is not a
@@ -1075,6 +1075,8 @@ def judge_against_baseline(fingerprint: dict, baseline_path, issues: list[str] =
     baseline = json.loads(baseline_path.read_text())
     if baseline.get("rms", -200.0) < NOT_A_SOUND_DB:
         return baselines.not_checked(f"the baseline {baseline_path} is silence (RMS {baseline.get('rms')} dB)")
+    if why := baselines.unapproved(baseline_path):
+        return baselines.not_checked(why)
     d = baseline_drift(fingerprint, baseline)
     moved = (f"level {d['level_db']:.2f} dB, centroid {d['centroid_cents']:.0f} cents, shape "
              + (f"{d['shape_db']:.2f} dB" if d["shape_db"] is not None else "not in the baseline"))
