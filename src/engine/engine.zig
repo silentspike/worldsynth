@@ -1945,7 +1945,6 @@ pub const Engine = struct {
         // before any audio thread reads them (#530).
         oscillator.init_tables();
         self.voice_manager = vm.VoiceManager.init(&self.voice_pool, sample_rate);
-        self.voice_manager.reset_free_phases();
         self.param_state.init();
         for (&self.layer_params, 1..) |*state, layer| state.init_of(layer);
         self.force_per_sample_filter_params = false;

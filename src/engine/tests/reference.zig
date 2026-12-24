@@ -603,7 +603,8 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
     // And for a note that starts with the LFO's retrigger set right before it.
-    0xa97bdfb1de17d95e,
+    // And for the wavetable on oscillator 1, as the engines.
+    0xda507c0f1e9b6670,
     // arp and chords
     // Anew for a note that starts with the chord memory and the arpeggiator set
     // right before it.
@@ -612,8 +613,7 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // rate. Only the run changed for that, not the engine.
     // And for the seed of the arpeggiator, which a new engine did not have:
     // its random order played the lowest key alone.
-    // And for the wavetable on oscillator 1, as the engines.
-    0xda507c0f1e9b6670,
+    0xaf466105c8fd762a,
     // effects
     // Anew for the distortion: its first way up closes at half the sample
     // rate, and its shapers are averaged with a triangle around each sample.

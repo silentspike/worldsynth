@@ -60,6 +60,11 @@ pub const VoiceManager = struct {
     heard: ?*const [voice.MAX_VOICES]u32 = null,
     // xorshift32 PRNG for random phase (audio-safe: no heap, no branches, deterministic)
     prng_state: u32 = PRNG_START,
+    /// The voices that stand somewhere in their cycles, from a note they
+    /// played: one that has not played yet gets its place with its first
+    /// note. Set for all of them at power-up, every page of the 512 voices
+    /// was touched before a note was heard.
+    placed: std.StaticBitSet(voice.MAX_VOICES) = .initEmpty(),
     /// The frequency of each key as the engine's tuning has it (#535,
     /// engine/microtuning.zig); null: standard tuning (midi_to_freq).
     key_hz: ?*const [128]f32 = null,
@@ -98,7 +103,7 @@ pub const VoiceManager = struct {
     pub fn reset_free_phases(self: *VoiceManager) void {
         for (&self.pool.hot, 0..) |*hot, c| {
             for (0..voice.CHUNK_SIZE) |si| {
-                if (!hot.active[si]) self.pool.spread_phases(c * voice.CHUNK_SIZE + si);
+                if (!hot.active[si]) self.placed.unset(c * voice.CHUNK_SIZE + si);
             }
         }
     }
@@ -201,6 +206,10 @@ pub const VoiceManager = struct {
         const freq = self.freq_of(note);
         self.pool.hot[c].phase_inc[s] = freq / self.sample_rate;
 
+        if (!self.placed.isSet(idx)) {
+            self.placed.set(idx);
+            self.pool.spread_phases(idx);
+        }
         // Phase init per-OSC (0=fixed→0.0, 1=random, 2=free-running→keep),
         // as the layer of the note has it.
         const modes = self.phase_modes[layer];

@@ -2299,6 +2299,8 @@ fn unison_image(osc: usize, voices: usize, mode: UnisonMode, spread: f64, pan: f
     // FIX starts every oscillator at a phase of its own; here the three
     // start alike (FREE takes the phases where they stand).
     const pool = eng.voice_manager.pool;
+    // Placed by hand: the first note leaves them there.
+    eng.voice_manager.placed = .initFull();
     for (&pool.hot, &pool.cold) |*hot, *cold| for (0..voice.CHUNK_SIZE) |k| {
         hot.phase[k] = 0.25;
         hot.osc2_phase[k] = 0.25;
