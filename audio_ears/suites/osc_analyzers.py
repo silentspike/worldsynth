@@ -1125,7 +1125,7 @@ class OscMotionAnalyzer(BaseAnalyzer):
     """Analyze continuous warp/PWM sweeps with periodic-click filtering."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import measure_spectral_centroid
+        from ..analyzers.objective import held_centroid
 
         steady = _steady(signal, sr, skip_pct=0.15)
         rms = _rms_db(steady)
@@ -1143,7 +1143,7 @@ class OscMotionAnalyzer(BaseAnalyzer):
             centroids = []
             for i in range(n_chunks):
                 chunk = steady[i * chunk_size:(i + 1) * chunk_size]
-                centroids.append(measure_spectral_centroid(chunk, sr))
+                centroids.append(held_centroid(chunk, sr))
             centroid_std = float(np.std(centroids))
             centroid_mean = float(np.mean(centroids))
             smoothness = 1.0 - min(centroid_std / max(centroid_mean, 1.0), 1.0)
@@ -1310,11 +1310,17 @@ class OscMixAnalyzer(BaseAnalyzer):
 
 
 class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
-    """Chords by their notes, each at the level it has to have, and by their balance.
+    """Chords by their notes, each at the level it has to have, and by their balance; a take with a voice
+    limit by the notes that sound and how the others leave.
 
     The balance alone gave 8 or 9 points to a chord with any one of its notes missing."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        if "voice_limit" in ctx:
+            from ..analyzers.note_steal import read
+            first = ctx["strikes"][0][0]
+            strikes = [(at - first, key) for at, key in ctx["strikes"]]
+            return {"steal": True, **read(signal, sr, strikes, ctx["held_until"] - first, ctx["voice_limit"], ctx["attack_s"])}
         metrics = super().analyze(signal, sr, **ctx)
         if "chord" in ctx:
             from ..analyzers.chord_notes import read
@@ -1324,6 +1330,9 @@ class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
         return metrics
 
     def score(self, metrics: dict) -> int:
+        if "steal" in metrics:
+            # The wrong notes: the limit does not do what it is for. The right ones, one leaving with a click: 5.
+            return 10 if metrics["ok"] else 5 if not metrics.get("wrong_notes", True) else 3
         if not metrics.get("notes_ok", True):
             return 3
         from ..analyzers.chord_notes import LEVEL_TOP_DB
