@@ -93,6 +93,10 @@ COUNTS = ROOT / "scripts" / "python-tests.counts"
 
 STILL_RUNNING_S = 300
 
+# Loaded once for all processes of --jobs: scipy.signal alone takes 1.7 s, and most files need it. Packages of others
+# only, never one of ours: what a test changes in those must not be there for the next.
+PRELOADED = ["pytest", "numpy", "scipy.signal"]
+
 
 def read_counts() -> dict[str, int]:
     counts = {}
@@ -164,11 +168,13 @@ def run_file(command: list[str], name: str) -> tuple[str, int, Tally, float, str
 def run_side_by_side(command: list[str], files: list[str], jobs: int, tally: Tally) -> tuple[int, list[str]]:
     """Every file in one of so many processes; pytest's code, and the files without a result."""
     code, left = 0, dict.fromkeys(files)
-    # Started anew and not forked: a process begins as one that runs alone does. And it ends with its file: what one
-    # file left set in a module made another one red or green, by which of them the process had taken before.
+    # A process ends with its file: what one file left set in a module made another one red or green, by which of them
+    # the process had taken before. Every one is forked from a server that has run no test and holds PRELOADED only.
     # Never 2 or more to save time: Python 3.13 and 3.14 start no new process while they still count a free one, so the
     # pool stands still once every process has had its share (4 processes, 40 tasks: with 2 it stopped after 8).
-    with concurrent.futures.ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("spawn"),
+    context = multiprocessing.get_context("forkserver")
+    context.set_forkserver_preload(PRELOADED)
+    with concurrent.futures.ProcessPoolExecutor(jobs, mp_context=context,
                                                 initializer=end_with_the_parent, max_tasks_per_child=1) as pool:
         for done in concurrent.futures.as_completed([pool.submit(run_file, command, name) for name in files]):
             try:
