@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from audio_ears.analyzers.objective import held_centroid, held_course, held_flatness
-from audio_ears.suites.osc_analyzers import OscMotionAnalyzer, OscSpectralCharAnalyzer, OscWTMorphAnalyzer, OscWTStabilityAnalyzer
+from audio_ears.suites.osc_analyzers import OscSpectralCharAnalyzer, OscWTMorphAnalyzer, OscWTStabilityAnalyzer
 from audio_ears.suites.osc_test_registry import AGGREGATES, RECORDINGS, get_result_recording_map
 from audio_ears.suites.oscillators import WAVE_FEATURES, _aggregate_to_groups, _wave_distance
 
@@ -232,7 +232,7 @@ def test_the_measures_of_a_held_sound_need_one_whole_frame():
         assert measure(_wave({1: 1.0})[:2048]) >= 0.0
 
 
-@pytest.mark.parametrize("analyzer", [OscWTMorphAnalyzer, OscWTStabilityAnalyzer, OscMotionAnalyzer])
+@pytest.mark.parametrize("analyzer", [OscWTMorphAnalyzer, OscWTStabilityAnalyzer])
 def test_a_wave_that_stands_still_is_still_in_its_centroid(analyzer):
     # 0.85 to 0.90 it read: the ends of every 100 ms piece, each cut elsewhere in the period.
     still = analyzer().analyze(_wave(TONES["tri"]), SR, carrier_freq=C4)

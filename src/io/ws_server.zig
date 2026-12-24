@@ -1979,7 +1979,7 @@ pub const WsApp = struct {
             "\"rms\":{d:.4},\"dc_offset\":{d:.6}," ++
             "\"true_peak\":{d:.4}," ++
             "\"voices\":{d},\"cb_ns\":{d},\"render_ns\":{d}," ++
-            "\"xruns\":{d},\"device_xruns\":{d},\"clips\":{d}," ++
+            "\"xruns\":{d},\"device_xruns\":{d},\"midi_losses\":{d},\"clips\":{d}," ++
             "\"cpu\":{d:.1}}}", .{
             @as(f64, @floatFromInt(peak_l_raw)) / scale,
             @as(f64, @floatFromInt(peak_r_raw)) / scale,
@@ -1991,6 +1991,7 @@ pub const WsApp = struct {
             render_ns,
             xruns,
             device_xruns,
+            @import("raw_midi_in.zig").losses.load(.acquire),
             clips,
             cpu_pct,
         }) catch return 0;
