@@ -369,10 +369,10 @@ for fn, ft in [("SVF",0),("Ladder",1)]:
     _reg(f"stereo_centre_{fn}", "19-Stereo",
          dict(osc=1, ftype=ft, cutoff=2000, reso=0.3),
          desc=f"{fn} Mitte: Ein Oszillator in der Mitte durch {fn}. Links und rechts muss dasselbe ankommen.",
-         scoring="Korrelation links/rechts > 0,99.")
+         scoring="Korrelation links/rechts ueber 0,99, Pegel links/rechts weniger als 0,1 dB auseinander.")
 _agg("19-Stereo", "quality", ["stereo_SVF", "stereo_Ladder", "stereo_centre_SVF", "stereo_centre_Ladder"],
      desc="Stereo-Bild: Erzeugt der Synth ein echtes Stereobild mit Pan?",
-     method="Zwei Oszillatoren hart links/rechts gepannt. Stereo-Kohaerenz muss <0.7 sein (nicht mono). Score 9: Width >0.3.")
+     method="Zwei Oszillatoren hart links/rechts gepannt. Abstand jedes Oszillators vom Pan-Gesetz (16,0 dB zwischen den Kanaelen) und Mitte links gleich rechts. Grenzen im Katalog.")
 
 # ── 20-CutMod (1 recording) ──
 # The cutoff lies near the sine of 261 Hz: the LFO moves it by half an octave either way, which moves the level of the

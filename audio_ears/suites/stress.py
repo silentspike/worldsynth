@@ -116,7 +116,7 @@ def long_run(adapter) -> dict:
     finally:
         stop.set()
         modulator.join(timeout=2.0)
-    adapter.note_off(60)
+        adapter.note_off(60)  # a take that breaks off leaves no note to the next test
     time.sleep(0.3)
     return judge_long_run(takes)
 

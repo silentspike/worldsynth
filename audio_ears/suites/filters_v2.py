@@ -2387,11 +2387,8 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     # ── 23-Jitter ──
     if _need("23-Jitter"):
         print("  [23] Jitter...")
-        found = {}
-        for name in ["SVF", "Ladder"]:
-            sig, s = _load(f"jitter_{name}")
-            found[name] = filter_limits.jitter(_steady(sig, s, 0.5), s)
-        _atomic_metrics.update({f"jitter_{name}": f for name, f in found.items()})
+        found = _each_channel("jitter_", ["SVF", "Ladder"], lambda sig, s: filter_limits.jitter(_steady(sig, s, 0.5), s))
+        _atomic_metrics.update(_by_recording("jitter_", found, "jitter_us"))
         _judged("23-Jitter", found, filter_limits.worst(found, "jitter_us", max))
 
     # ── P7-VoiceChar ── (Weltklasse: spectral richness + inter-voice differentiation)

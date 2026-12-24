@@ -16,7 +16,7 @@
   11 audio_ears/tests/test_delay_sides.py
    7 audio_ears/tests/test_echoes.py
    4 audio_ears/tests/test_file_for_the_engine.py
-  49 audio_ears/tests/test_filter_limits.py
+  50 audio_ears/tests/test_filter_limits.py
   28 audio_ears/tests/test_filter_sweeps.py
   25 audio_ears/tests/test_filtered_runs.py
    8 audio_ears/tests/test_filters_ur22_same_analysis.py
@@ -33,7 +33,7 @@
  101 audio_ears/tests/test_in_tune.py
    4 audio_ears/tests/test_levels.py
    2 audio_ears/tests/test_lfo_env_times.py
-  10 audio_ears/tests/test_long_run.py
+  11 audio_ears/tests/test_long_run.py
    3 audio_ears/tests/test_loop_silence.py
  113 audio_ears/tests/test_loop_verdicts.py
    4 audio_ears/tests/test_loudness.py

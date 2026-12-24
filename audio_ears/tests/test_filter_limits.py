@@ -94,6 +94,15 @@ def test_the_jitter_fails_on(monkeypatch, take):
     assert not r["passed"] and r["objective_score"] < 9, r
 
 
+def test_the_jitter_of_one_channel_is_not_halved_and_a_dead_one_shows(monkeypatch):
+    still, trembles = wandering(0), wandering(3.0)
+    both = judged(monkeypatch, "23-Jitter", {}, {"jitter_SVF": (still, still), "jitter_Ladder": (still, still)})
+    assert both["passed"] and both["objective_score"] == 10, both
+    for fault in ((still, trembles), (trembles, still), (still, np.zeros(3 * SR))):
+        r = judged(monkeypatch, "23-Jitter", {}, {"jitter_SVF": (still, still), "jitter_Ladder": fault})
+        assert not r["passed"] and r["objective_score"] < 9, r
+
+
 def test_a_clean_tone_has_the_range(monkeypatch):
     r = judged(monkeypatch, "24-DynRange", {n: tone(440, 1.5) for n in RANGES})
     assert r["passed"] and r["objective_score"] == 10, r

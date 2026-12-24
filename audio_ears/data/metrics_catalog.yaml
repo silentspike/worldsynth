@@ -264,7 +264,7 @@ metrics:
     analyzer: spectrum_v1
     function: rms_db
     preprocessing:
-      channel_mode: mono_sum
+      channel_mode: stereo
     value_domain:
       type: float
       unit: dB
@@ -288,7 +288,7 @@ metrics:
     analyzer: dynamics_v1
     function: measure_dynamic_range
     preprocessing:
-      channel_mode: mono_sum
+      channel_mode: stereo
     value_domain:
       type: float
       unit: dB
@@ -342,7 +342,7 @@ metrics:
     analyzer: timing_v1
     function: measure_jitter
     preprocessing:
-      channel_mode: mono_sum
+      channel_mode: stereo
     value_domain:
       type: float
       unit: ms  # stored as microseconds but conceptually timing
@@ -484,7 +484,7 @@ metrics:
 
   stereo_centre_apart_db:
     analyzer: stereo_v1
-    function: np.corrcoef
+    function: filter_limits.centre
     preprocessing:
       channel_mode: stereo
     value_domain:
@@ -496,7 +496,7 @@ metrics:
 
   stereo_pan_off_db:
     analyzer: stereo_v1
-    function: np.corrcoef
+    function: filter_limits.sides
     preprocessing:
       channel_mode: stereo
     value_domain:
@@ -772,7 +772,7 @@ metrics:
 
   chord_notes_missing:
     analyzer: composite_v1
-    function: centroid_coefficient_of_variation
+    function: filter_limits.notes_missing
     description: "How many of the chord's seven notes are less than half as loud as its loudest"
     preprocessing:
       channel_mode: mono_sum

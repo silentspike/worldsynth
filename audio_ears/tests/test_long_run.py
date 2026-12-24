@@ -91,3 +91,15 @@ def test_the_cutoff_moves_while_each_segment_is_recorded(monkeypatch):
     monkeypatch.setattr(stress, "time", types.SimpleNamespace(sleep=lambda s: time.sleep(s / 10), time=lambda: time.time() * 10))
     r = stress.long_run(engine)
     assert min(r["segment_moved_db"]) > stress.LONG_RUN_MOVED_DB, r
+
+
+def test_a_segment_that_breaks_off_leaves_no_note(monkeypatch):
+    engine, released = Engine(), []
+    engine.note_off = released.append
+
+    def breaks_off(*_):
+        raise RuntimeError("no recording")
+    monkeypatch.setattr(stress, "record_and_load", breaks_off)
+    with pytest.raises(RuntimeError, match="no recording"):
+        stress.long_run(engine)
+    assert released == [60]
