@@ -1328,7 +1328,7 @@ class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
             return 3
         from ..analyzers.chord_notes import LEVEL_TOP_DB
         score = super().score(metrics)
-        return 10 if score == 9 and metrics.get("notes_off_db", 99.0) <= LEVEL_TOP_DB else score
+        return 10 if score == 9 and max(metrics.get("notes_off_db", 99.0), metrics.get("loop_bent_db", 0.0)) <= LEVEL_TOP_DB else score
 
 
 class OscDriftAnalyzer(BaseAnalyzer):
