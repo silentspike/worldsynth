@@ -41,6 +41,7 @@
 
 const std = @import("std");
 const param = @import("../engine/param.zig");
+const genome = @import("../engine/genome.zig");
 const scenes_mod = @import("../engine/scenes.zig");
 const preset_migration = @import("../engine/preset_migration.zig");
 const sample_names = @import("sample_names.zig");
@@ -569,6 +570,11 @@ fn numberOf(v: std.json.Value) ?f64 {
     };
 }
 
+/// The range of a gene in the block `genome`: the partials, then the controls.
+fn geneRange(k: usize) genome.GeneRange {
+    return if (k < genome.PARTIALS) genome.PARTIAL_RANGE else genome.CONTROL_RANGES[k - genome.PARTIALS];
+}
+
 /// A named parameter's value as the engine may take it: clamped into its
 /// range, whole ones rounded; null (keep the default) for no finite number.
 fn checkedValue(id: param.ParamID, layer: usize, name: []const u8, raw: ?f64, report: *Report) ?f64 {
@@ -640,8 +646,9 @@ fn readLayer(doc: *Document, layer: usize, value: std.json.Value, report: *Repor
                     if (param.is_route_amount(block.base + k)) values[block.base + k] = 0.0;
                     continue;
                 }
-                // The amount of a route has a range as a named parameter has.
-                const held = param.within_range(block.base + k, number) orelse continue;
+                // The amount of a route has a range as a named parameter has,
+                // and so has a gene.
+                const held = if (block.base == param.GENOME_BASE) std.math.clamp(number, geneRange(k).min, geneRange(k).max) else param.within_range(block.base + k, number) orelse continue;
                 if (held != number) report.add(.out_of_range, layer, key, number);
                 values[block.base + k] = held;
             }
@@ -1047,6 +1054,8 @@ pub fn apply(doc: *const Document, states: [LAYERS]*param.ParamState, managers: 
                 manager.saved[idx] = false;
             }
         }
+        // The morph takes all its parameters in the new state.
+        manager.take_all = true;
     }
 }
 
@@ -1085,7 +1094,11 @@ test "format: every value written comes back to the same bits, on every layer, w
             }
         }
         for (RAW_BLOCKS) |b| {
-            for (0..b.count) |k| layers[layer][b.base + k] = random.float(f64) * 2 - 1;
+            for (0..b.count) |k| {
+                // Two of the genes go from 0 to 1.
+                const low: f64 = if (b.base == param.GENOME_BASE) geneRange(k).min else -1;
+                layers[layer][b.base + k] = low + random.float(f64) * (1 - low);
+            }
         }
     }
     layers[1][@intFromEnum(param.ParamID.filter_cutoff)] = 321.25;
@@ -1199,6 +1212,24 @@ test "format: the amount of a route beyond its range is held at its end and repo
     try testing.expectEqualSlices(f64, &.{ 0, 2, 12, 1, 2, -12, 2, 0, 12, 4, 3, -0.5 }, matrix);
     try testing.expectEqual(@as(usize, 2), report.countOf(.out_of_range));
     try testing.expectEqual(@as(usize, 2), report.count);
+}
+
+test "format: a gene beyond its range is held at its end and reported, the others stay" {
+    // The fourth partial, the second (a sine series has signs) and, of the
+    // controls, formant (0 to 1) and motion (-1 to 1).
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "{\"worldsynth_preset\": 2, \"meta\": {\"name\": \"x\"}, \"layers\": [{\"params\": {}, \"genome\": [1, -3, -1, 1.5");
+    for (4..genome.PARTIALS) |_| try text.appendSlice(testing.allocator, ", 0");
+    try text.appendSlice(testing.allocator, ", -1, 1, -0.25, 1, -1.01]}]}");
+    var report = Report{};
+    const doc = try parse(testing.allocator, text.items, &report);
+    defer doc.deinit();
+    const genes = doc.layers[0].values[param.GENOME_BASE..][0..param.GENOME_COUNT];
+    try testing.expectEqualSlices(f64, &.{ 1, -1, -1, 1, 0 }, genes[0..5]);
+    try testing.expectEqualSlices(f64, &.{ -1, 1, 0, 1, -1 }, genes[genome.PARTIALS..]);
+    try testing.expectEqual(@as(usize, 4), report.countOf(.out_of_range));
+    try testing.expectEqual(@as(usize, 4), report.count);
 }
 
 test "format: values outside their range are clamped, whole ones rounded, unknown names left out, each reported" {
