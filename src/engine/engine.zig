@@ -5356,7 +5356,7 @@ pub const Engine = struct {
 
         // Whether an ordinary voice of this block leaves its ladder to the
         // queue (ladder_queue.zig); what a voice has of its own is asked below.
-        const ladders_wait = filt_algo == .ladder and filter_stage == .in and filt_fade_len == 0 and !f2_active and
+        const ladders_wait = filt_algo == .ladder and filter_stage == .in and filt_fade_len == 0 and !two.runs() and
             !pan_placed and !level_moves and !self.force_voice_ramps and
             drive_buf[0] <= FilterDrive.REST and drive_buf[frames - 1] <= FilterDrive.REST and
             !(builtin.is_test and self.test_ladders_alone);
@@ -6886,7 +6886,7 @@ pub const Engine = struct {
                     var faded_in: [BLOCK_SIZE]f32 = undefined;
                     const f1_in = if (filt_fading) filter_track.fade_in(self.voice_buf[0..frames], faded_in[0..frames], filt_fade_pos, filt_fade_len) else self.voice_buf[0..frames];
                     // The ladder on both sides at rest: the two in one loop.
-                    const ladder_pair = filt_algo == .ladder and !filt_fading and use_stereo_buf and !split and filter_at_rest(filt_algo, &fctx) and
+                    const ladder_pair = filt_algo == .ladder and !filt_fading and use_stereo_buf and filter_at_rest(filt_algo, &fctx) and
                         !(builtin.is_test and self.test_ladders_alone);
                     if (ladder_pair)
                         self.run_ladder_pair(fctx, f1_in, self.voice_buf_r[0..frames], self.filter_buf[0..frames], self.filter_buf_r[0..frames], &cold.flt_state[si], &cold.flt_state_r[si])

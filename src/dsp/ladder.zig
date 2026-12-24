@@ -710,8 +710,11 @@ test "ladder: from a whisper to far over full level the lanes of a vector are th
                 const a: i64 = @as(i32, @bitCast(want));
                 const b: i64 = @as(i32, @bitCast(got[l]));
                 worst_ulp = @max(worst_ulp, @as(u32, @intCast(@min(@abs(a - b), std.math.maxInt(u32)))));
-                peak.* = @max(peak.*, @abs(want));
-                feedback.* = @max(feedback.*, @abs(each[l].k * alone[l][3]));
+                // The one at resonance 1 sings by itself, however quiet its input.
+                if (resonances[l] < 1.0) {
+                    peak.* = @max(peak.*, @abs(want));
+                    feedback.* = @max(feedback.*, @abs(each[l].k * alone[l][3]));
+                }
                 for (0..4) |k| worst_state = @max(worst_state, @abs(lanes[k][l] - alone[l][k]) / @max(1e-3 * level, @abs(alone[l][k])));
             }
         }

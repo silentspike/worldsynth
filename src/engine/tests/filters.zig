@@ -1649,6 +1649,9 @@ const LadderScene = struct {
     /// Every key glides to its pitch, 2.8 blocks long: with key tracking its
     /// voice has a filter of its own that long, the others wait in the queue.
     glide: f64 = 0.0,
+    /// Filter 2 comes under the notes in block 20 and goes in block 40, at
+    /// this routing: the voices leave the queue and come back to it.
+    second: ?f64 = null,
 };
 
 const LADDER_BLOCKS = 100;
@@ -1686,6 +1689,10 @@ fn render_ladder_scene(scene: LadderScene, alone: bool, out: []f32, chains: *Lad
         eng.param_state.set_param(.osc2_level, 0.5);
         eng.param_state.set_param(.osc2_pan, 0.5);
     }
+    if (scene.second) |routing| {
+        eng.param_state.set_param(.filter_routing, routing);
+        eng.param_state.set_param(.filter2_cutoff, 700.0);
+    }
     eng.param_state.set_param(.env_release, 0.03);
     const blocks = LADDER_BLOCKS;
     for (0..blocks) |b| {
@@ -1703,6 +1710,7 @@ fn render_ladder_scene(scene: LadderScene, alone: bool, out: []f32, chains: *Lad
         if (b == 50) eng.handle_midi_event(&[_]u8{ 0x90, 51, 70 });
         if (b >= 60 and b % 3 == 0) eng.handle_midi_event(&[_]u8{ 0x80, @intCast(36 + 3 * @as(usize, @min((b - 60) / 3, 10))), 0 });
         if (scene.sweep) eng.param_state.set_param(.filter_cutoff, 300.0 + 60.0 * @as(f64, @floatFromInt(b)));
+        if (scene.second != null and (b == 20 or b == 40)) eng.param_state.set_param(.filter2_type, if (b == 20) 1.0 else 0.0);
         eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], out[(blocks + b) * BLOCK_SIZE ..][0..BLOCK_SIZE], BLOCK_SIZE);
         chains[b] = .{ eng.ladders.ran_in_four - before[0], eng.ladders.ran_short - before[1] };
     }
@@ -1718,6 +1726,8 @@ test "ladder: the voices' ladders run four at a time are bit for bit the voices 
         .{ .name = "stereo, key tracked, under a sweep", .unison = 3.0, .keytrack = 0.5, .sweep = true },
         .{ .name = "mono, resonance 0.95", .resonance = 0.95 },
         .{ .name = "key tracked, the new key glides beside the others", .keytrack = 0.5, .glide = 0.008 },
+        .{ .name = "mono, filter 2 on the right comes and goes", .second = 2.0 },
+        .{ .name = "stereo, filter 2 behind it comes and goes", .unison = 3.0, .second = 0.0 },
     };
     const blocks = LADDER_BLOCKS;
     const a = std.testing.allocator;
@@ -1751,6 +1761,11 @@ test "ladder: the voices' ladders run four at a time are bit for bit the voices 
             // cutoff stands at the sweep's start.)
             if (b > 0 and scene.sweep and scene.keytrack > 0.0) {
                 try std.testing.expectEqual([2]usize{ 0, 0 }, c);
+                continue;
+            }
+            // With filter 2 every voice goes its own way, until it has faded out.
+            if (scene.second != null and b >= 20 and b < 50) {
+                if (b < 40) try std.testing.expectEqual([2]usize{ 0, 0 }, c);
                 continue;
             }
             // Every key that is down goes through the queue, and at most two
