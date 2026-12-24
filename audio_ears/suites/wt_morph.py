@@ -25,7 +25,8 @@ between, at a level that goes in a straight line.
 
 Where a place begins in a recording the engine says: after each move of the
 frame position the suite ends a key that never sounded, and the engine writes
-the frame of that end beside the recording (core/take_events.py). By the clock
+the frame of that end beside the recording (core/take_events.py). Another such
+mark goes before each move: the place before it lasts until there. By the clock
 of the suite the places lay up to 0.3 s late on a computer that was too busy to
 play in time, and a sound without fault was held against its neighbour's model.
 """
@@ -155,8 +156,10 @@ def planned(places: int) -> list[float]:
 
 def places_of(recording: str, events: dict | None, places: int, seconds: float) -> list[float]:
     """Where the places begin in the recording: the frame at which the engine ended key `place`.
+    A place lasts until the end of key `places` + the next one, sent before the control moves on: through the
+    window the mark of a place comes after the engine was asked, by then the next move may be nearer than 400 ms.
     By the clock for a take that is no recording of the engine's (take_events.fetch gives None). A place
-    without its mark, or too short for its window before the next one begins, is no measurement (TakeTimingError)."""
+    without its marks, or too short for its window before the next move, is no measurement (TakeTimingError)."""
     if events is None:
         print(f"    {recording}: places by the clock of the suite (no recording of the engine's)")
         return planned(places)
@@ -167,11 +170,11 @@ def places_of(recording: str, events: dict | None, places: int, seconds: float) 
     for event in events["events"]:
         if event["kind"] == "note_off":
             ended.setdefault(int(event["note"]), event["frame"] / sr)
-    missing = [place for place in range(places) if place not in ended]
+    missing = [place for place in range(places) if place not in ended or places + place not in ended]
     if missing:
         raise take_events.TakeTimingError(f"{recording}: the recording does not hold the marks of places {missing}")
     starts = [ended[place] for place in range(places)]
-    for place, (start, end) in enumerate(zip(starts, [*starts[1:], seconds])):
+    for place, (start, end) in enumerate(zip(starts, [*(ended[places + place] for place in range(1, places)), seconds])):
         if end - start < WINDOW[1]:
             raise take_events.TakeTimingError(f"{recording}: place {place} lasts {1000 * (end - start):.0f} ms, "
                                               f"its window ends after {1000 * WINDOW[1]:.0f} ms")
@@ -328,7 +331,8 @@ def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
 
 
 def record_places(adapter: TransportAdapter, recording: str, places: int) -> tuple:
-    """One held note, the frame position through `places` places, each marked by the end of a key of its number."""
+    """One held note, the frame position through `places` places, each marked by the ends of two keys that never sound:
+    `places` + its number before the control moves there, its number once the engine holds the value."""
     adapter.note_on(NOTE, 100)
     time.sleep(0.3)
     box: dict = {}
@@ -338,6 +342,7 @@ def record_places(adapter: TransportAdapter, recording: str, places: int) -> tup
     recorder.start()
     for place in range(places):
         time.sleep(max(0.0, started + LEAD_S + place * PLACE_S - time.time()))
+        adapter.ws_send(json.dumps({"cmd": "note_off", "id": places + place}))
         adapter.set_param(PARAM_FRAME, place / (places - 1))
         # A mark of the measurement, nothing a player does: past the window also on its path, so not
         # before the engine holds what the control sent. Without that there is no mark.

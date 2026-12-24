@@ -82,9 +82,10 @@ class Judged(unittest.TestCase):
 
 
 def marks(places, early=0.0, **other):
-    """What the engine writes beside the recording: the held note's, and the end of key `place` where each begins."""
-    ends = [{"kind": "note_off", "note": place, "velocity": 0, "frame": int((W.LEAD_S + place * W.PLACE_S) * (1.0 - early) * SR)}
-            for place in range(places)]
+    """What the engine writes beside the recording: the end of key `place` where each begins, then those of the keys
+    `places` + `place`, each sent before the control moved there."""
+    ends = [{"kind": "note_off", "note": first + place, "velocity": 0,
+             "frame": int((W.LEAD_S + place * W.PLACE_S) * (1.0 - early) * SR)} for first in (0, places) for place in range(places)]
     return {"sample_rate": SR, "lag_frames": 64, "dropped": 0, "events": ends, **other}
 
 
@@ -111,12 +112,26 @@ class PlacesOfTheEngine(unittest.TestCase):
 
     def test_a_recording_whose_places_are_not_known_is_no_measurement(self):
         lost = marks(W.PLACES); del lost["events"][7]
+        unmoved = marks(W.PLACES); del unmoved["events"][W.PLACES + 9]
         short = marks(W.PLACES); short["events"][5]["frame"] += int(0.1 * SR)
-        for events, why in ((lost, r"\[7\]"), (short, "place 5 lasts 300 ms"), (marks(W.PLACES, dropped=2), "dropped 2")):
+        for events, why in ((lost, r"\[7\]"), (unmoved, r"\[9\]"), (short, "place 5 lasts 300 ms"), (marks(W.PLACES, dropped=2), "dropped 2")):
             with self.assertRaisesRegex(TakeTimingError, why):
                 W.places_of("wtm_fade", events, W.PLACES, self.SECONDS)
         with self.assertRaisesRegex(TakeTimingError, "place 15 lasts"):
             W.places_of("wtm_fade", marks(W.PLACES), W.PLACES, W.planned(W.PLACES)[-1] + 0.3)
+
+    def test_a_window_that_reaches_into_the_next_move_is_no_measurement(self):
+        """Through the window every mark waits for the engine's answer: all 60 ms late, they lie 400 ms apart as they
+        should, and the last 10 ms of each window hold the next place."""
+        late = marks(W.PLACES)
+        for event in late["events"][:W.PLACES]:
+            event["frame"] += int(0.06 * SR)
+        with self.assertRaisesRegex(TakeTimingError, "place 0 lasts 340 ms"):
+            W.places_of("wtm_fade", late, W.PLACES, self.SECONDS)
+        in_time = marks(W.PLACES)
+        for event in in_time["events"][:W.PLACES]:
+            event["frame"] += int(0.04 * SR)
+        self.assertAlmostEqual(W.places_of("wtm_fade", in_time, W.PLACES, self.SECONDS)[3], W.planned(W.PLACES)[3] + 0.04, places=3)
 
 
 class Recorded(unittest.TestCase):
@@ -142,14 +157,15 @@ class Recorded(unittest.TestCase):
         sent = self.record(marks(W.USER_PLACES, early=0.02))
         expected = []
         for place in range(W.USER_PLACES):
-            expected += [("set", W.PARAM_FRAME, place / (W.USER_PLACES - 1)), ("end", {"cmd": "note_off", "id": place})]
+            expected += [("end", {"cmd": "note_off", "id": W.USER_PLACES + place}), ("set", W.PARAM_FRAME, place / (W.USER_PLACES - 1)),
+                         ("end", {"cmd": "note_off", "id": place})]
         self.assertEqual(sent, expected)
         self.assertAlmostEqual(W._STARTS[W.USER_RECORDING][0], W.LEAD_S * 0.98, places=3)
-        self.assertNotIn(W.NOTE, range(W.PLACES))
+        self.assertNotIn(W.NOTE, range(2 * W.PLACES))
 
     def test_a_place_the_engine_does_not_hold_gets_no_mark(self):
         sent = self.record(marks(W.USER_PLACES), holds=lambda number, value, near: value != 0.5)
-        self.assertEqual([what["id"] for kind, what, *_ in sent if kind == "end"], [0, 1, 3, 4])
+        self.assertEqual([what["id"] for kind, what, *_ in sent if kind == "end" and what["id"] < W.USER_PLACES], [0, 1, 3, 4])
 
     def test_places_that_are_not_known_count_as_not_passed_and_say_so(self):
         lost = marks(W.USER_PLACES); del lost["events"][2]
