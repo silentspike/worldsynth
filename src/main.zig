@@ -19,6 +19,7 @@ pub const engine = struct {
     pub const voice_freeze = @import("engine/voice_freeze.zig");
     pub const wavetable_builder = @import("engine/wavetable_builder.zig");
     pub const driven_offset = @import("engine/driven_offset.zig");
+    pub const filter_two = @import("engine/filter_two.zig");
     pub const genome = @import("engine/genome.zig");
     pub const mod_recorder = @import("engine/mod_recorder.zig");
     pub const osc_scope = @import("engine/osc_scope.zig");
@@ -2413,6 +2414,7 @@ test {
     _ = engine.voice_freeze;
     _ = engine.wavetable_builder;
     _ = engine.driven_offset;
+    _ = engine.filter_two;
     _ = engine.genome;
     _ = engine.mod_recorder;
     _ = engine.preset_migration;
