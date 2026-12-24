@@ -30,6 +30,12 @@ _progress_state = {"cap_idx": 0, "ana_idx": 0, "total": 0}
 LED_TAKES = ("osc_click_sweep_saw", "osc_click_sweep_sq", "osc_quantize_sweep", "osc_motion_pwm", "osc_motion_warp")
 
 
+def keys_of(steps) -> list[tuple]:
+    """The steps of a take that are all notes, (seconds, "on" or "off", key[, velocity 100]), as Rig.play_keys takes them:
+    from the first on."""
+    return [(at - steps[0][0], key, (*velocity, 100)[0] if kind == "on" else None) for at, kind, key, *velocity in steps]
+
+
 def failure_result(rec_name: str, group: str, detail: str) -> dict:
     """A recording that is missing or holds NaN: the worst a test can find,
     a hard failure. Marked gate "C" it was read by no gate (#538 A2)."""
@@ -878,7 +884,8 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
             if all(kind in ("on", "off") for _, kind, *_ in spec.steps):
                 last = {key: kind for _, kind, key, *_ in spec.steps}
                 sounding.extend(key for key, kind in last.items() if kind == "on")
-                rig.play_notes(started, spec.steps)
+                rig.at(started, spec.steps[0][0])
+                rig.play_keys(keys_of(spec.steps))
                 return
             for at, kind, key, *velocity in spec.steps:
                 rig.at(started, at)
