@@ -61,7 +61,7 @@
    4 audio_ears/tests/test_patch_engine.py
    2 audio_ears/tests/test_power_centroid.py
    4 audio_ears/tests/test_preflight_ur22.py
-  66 audio_ears/tests/test_presets_suite.py
+  68 audio_ears/tests/test_presets_suite.py
   11 audio_ears/tests/test_public_content.py
   18 audio_ears/tests/test_python_tests_side_by_side.py
   12 audio_ears/tests/test_quiet_copies.py
@@ -119,6 +119,7 @@
   11 test_engine_token.py
    6 test_eq_bands.py
   11 test_eq_suite.py
+  13 test_factory_samples.py
    6 test_formant_suite.py
   11 test_fx_distortion_suite.py
    2 test_fx_mix_suite.py
