@@ -49,6 +49,11 @@ UR22_SILENCE_FALLBACK_DB = -75.0
 FLOORS = {"mean": "ur22_noise_floor_db", "left": "ur22_noise_floor_l_db", "right": "ur22_noise_floor_r_db"}
 
 
+def unmeasured_floors(calibration: dict) -> list[str]:
+    """Which floors of the loop the calibration does not hold. One without a recorded silence writes -200 for each."""
+    return [key for key in FLOORS.values() if not isinstance(calibration.get(key), (int, float)) or calibration[key] < -120.0]
+
+
 def _silence_limit_db(calibration: dict, floor_of: str = "ur22_noise_floor_db") -> float:
     floor = calibration.get(floor_of)
     if not isinstance(floor, (int, float)) or floor < -120.0 or floor > -40.0:
@@ -229,12 +234,13 @@ def heard_in_silence(engine: tuple[np.ndarray, np.ndarray], copy: tuple[np.ndarr
     `engine`, `copy`: the same stretch of both, left and right. Each side is
     asked, and the mean: a tone on one side is 6 dB lower in the mean and one
     against the other is none there, while one on both is 3 dB further above
-    the noise there. What the engine does send, at -80 dB or less, may arrive
-    beside the noise: a tone at -81 dB comes back over the limit, and is right.
+    the noise there. What the engine does send may arrive beside the noise: a
+    tone at -81 dB comes back over the limit, and is right. From about -79 dB
+    on it covers the noise: its level counts, with the tolerance it has
+    everywhere over the loop. A foreign part 4 dB under it or less is not seen.
     """
     from .capture import calibration_offsets_db
-    missing = [key for key in FLOORS.values() if not isinstance(calibration.get(key), (int, float))]
-    if missing:
+    if missing := unmeasured_floors(calibration):
         return f"the calibration holds no {', '.join(missing)}: silence over the loop cannot be judged, calibrate again"
     mean_offset = calibration.get("ur22_level_offset", calibration.get("gain_offset_db", -5.0))
     offsets = calibration_offsets_db(calibration) or (mean_offset, mean_offset)
@@ -244,9 +250,11 @@ def heard_in_silence(engine: tuple[np.ndarray, np.ndarray], copy: tuple[np.ndarr
     for where, (sent, came, offset) in asked.items():
         # What can be heard, as the floors are measured: the loop wanders below 20 Hz, the engine does not.
         heard, limit = audible_rms_db(came, sr), _silence_limit_db(calibration, FLOORS[where])
-        may = 10.0 * float(np.log10(10.0 ** (limit / 10.0) + 10.0 ** ((_rms_db(sent) + offset) / 10.0)))
+        level = _rms_db(sent)
+        may = max(10.0 * float(np.log10(10.0 ** (limit / 10.0) + 10.0 ** ((level + offset) / 10.0))), level + offset + UR22_LEVEL_TOLERANCE_DB)
         if not heard <= may:
-            over.append((heard - may, f"{heard:.1f}dB above 20 Hz on the loopback while the engine is silent "
+            engine_is = "silent" if engine_is_silent(engine) else f"at {level:.1f}dB"
+            over.append((heard - may, f"{heard:.1f}dB above 20 Hz on the loopback while the engine is {engine_is} "
                                       f"({'mean of both sides' if where == 'mean' else where}, limit {may:.1f}dB)"))
     return max(over)[1] if over else ""
 
@@ -269,7 +277,7 @@ def fail_silent_copies(results: list[dict], result_recording_map: dict[str, list
             engine = _steady_sides_from_capture(name, sr)
             # Under this level a side of the copy is near the loop's own floor anyway. (A sound on one side is one.)
             sounds = [] if engine is None else [k for k in (0, 1) if _rms_db(engine[k]) > UR22_CORR_MIN_LEVEL_DB]
-            still = engine is not None and engine_is_silent(engine)
+            still = engine is not None and not sounds
             copy = load_ur22_segment(name, sr, calibration) if sounds or still else None
             if copy is None:
                 continue
@@ -551,16 +559,19 @@ def score_ur22_recording(name: str, calibration: dict, sr: int = SAMPLE_RATE) ->
 
     engine_sides = _steady_sides_from_capture(name, sr)
     engine_silent = engine_is_silent(engine_sides)
-    heard = heard_in_silence(engine_sides, tuple(side[skip:] if skip < len(side) else side for side in (left, right)),
-                             sr, calibration) if engine_silent else ""
-    if engine_silent and not heard:
-        pass  # silent like the engine
-    elif engine_silent:
+    copy_sides = tuple(side[skip:] if skip < len(side) else side for side in (left, right))
+    # The louder side: a tone on one against the other is none in the mean, and does arrive.
+    sent = max(_rms_db(side) for side in engine_sides)
+    heard = heard_in_silence(engine_sides, copy_sides, sr, calibration) if sent <= UR22_CORR_MIN_LEVEL_DB else ""
+    if heard:
         score = 0.0
         issues.append(heard)
-    elif ur22_rms < -80:
+    elif engine_silent:
+        pass  # silent like the engine
+    elif (louder := max(audible_rms_db(side, sr) for side in copy_sides)) < min(-80.0, sent + level_offset - UR22_LEVEL_TOLERANCE_DB):
+        # A sound of -79 dB comes back at -85 and is right: silent is what is under the level it was sent at.
         score = 0.0
-        issues.append(f"silent {ur22_rms:.1f}dB")
+        issues.append(f"silent {louder:.1f}dB")
     elif level_diff > UR22_LEVEL_TOLERANCE_DB:
         score = min(score, 5.0)
         issues.append(f"level off by {level_diff:.1f}dB ({ur22_rms:.1f}dB exp~{expected_rms:.1f}dB)")
