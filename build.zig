@@ -127,19 +127,20 @@ pub fn build(b: *std.Build) void {
     _ = bench_step;
 
     // ── Target 4: synth-ctl CLI (WP-135) ────────────────────────────
-    // Standalone binary — connects to Unix socket, no engine dependencies.
+    // Connects to the engine's Unix socket, and for a picture to the window.
     const ctl_mod = b.createModule(.{
         .root_source_file = b.path("src/ctl_main.zig"),
         .target = target,
         .optimize = optimize,
     });
+    ctl_mod.addImport("websocket", b.dependency("websocket", .{ .target = target, .optimize = optimize }).module("websocket"));
     const ctl_exe = b.addExecutable(.{
         .name = "synth-ctl",
         .root_module = ctl_mod,
     });
     b.installArtifact(ctl_exe);
     const ctl_step = b.step("ctl", "Build synth-ctl CLI tool");
-    ctl_step.dependOn(&ctl_exe.step);
+    ctl_step.dependOn(&b.addInstallArtifact(ctl_exe, .{}).step);
 
     // ── Tests ──────────────────────────────────────────────────────
     // Full test module (all modules, needs system libs — slow build ~4min)
