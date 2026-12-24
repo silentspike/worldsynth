@@ -590,9 +590,10 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // goes by its frequency, not by the number of the bin it stands in, and is
     // as loud between two bins as on one. (What its blur lets run free lies on
     // the middle of a bin and is made no louder.)
-    // Anew: phase distortion reads the sine's polynomial, not libm's sin. The
-    // run moves by -126.9 dB under its own level.
-    0xd8d91af672cc21b5,
+    // And for the grains: each voice and oscillator draws from a start of its own.
+    // And for phase distortion: it reads the sine's polynomial, not libm's
+    // sin. The run moves by -126.9 dB under its own level.
+    0x7b54f6ab1df8a1e2,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
@@ -604,7 +605,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the run itself: it plays every mode, rate, number of repeats and
     // of octaves, where it played the first and the last mode at the fastest
     // rate. Only the run changed for that, not the engine.
-    0x33a859d8622d1547,
+    // And for the seed of the arpeggiator, which a new engine did not have:
+    // its random order played the lowest key alone.
+    0xaf466105c8fd762a,
     // effects
     // Anew for the distortion: its first way up closes at half the sample
     // rate, and its shapers are averaged with a triangle around each sample.
