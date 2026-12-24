@@ -903,7 +903,7 @@ _reg("osc_motion_warp", "O30-MotionWarp",
      dict(osc=WAVE_SAW), note=NOTE_C4, dur=3.0,
      extra={"osc1_warp1_mode": 7, "osc1_warp1_amount": 0.0},
      desc="Fold Warp Amount 0→1 über 3s — der Klang geht den gerechneten Weg",
-     scoring="0 Clicks; Schwerpunkt je 100 ms höchstens 25 % neben dem aus warp.zig gerechneten Verlauf")
+     scoring="0 Clicks; Schwerpunkt je 100 ms höchstens 18 % neben dem aus warp.zig gerechneten Verlauf")
 
 _agg("O30-MotionWarp", "quality",
      ["osc_motion_warp"],

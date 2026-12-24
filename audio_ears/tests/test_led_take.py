@@ -66,7 +66,11 @@ def _take(kind, amount_at, noise_db=None):
     from scipy.signal import lfilter, resample_poly
     over = 8
     t = np.arange(int(3.3 * SR * over)) / (SR * over)
-    amount, phase = np.clip(amount_at(t), 0.0, 1.0), (t * C4) % 1.0
+    # The engine's smoother of a warp amount: one pole, 20 ms.
+    kept = np.exp(-1.0 / (0.020 * SR * over))
+    asked = np.clip(amount_at(t), 0.0, 1.0)
+    amount, _ = lfilter([1.0 - kept], [1.0, -kept], asked, zi=[kept * asked[0]])
+    phase = (t * C4) % 1.0
     if kind == "warp":
         turns = 5.0 * amount
         bent = np.where(turns > 1e-6, np.sin(np.pi * turns * (2.0 * phase - 1.0)), 2.0 * phase - 1.0)
@@ -80,29 +84,38 @@ def _take(kind, amount_at, noise_db=None):
     return take.astype(np.float32)
 
 
-def _way(began=0.04, to=1.0, seconds=3.0, steps=60):
-    return lambda t: to * np.clip(np.floor((t - began) * steps / seconds) / steps, 0.0, 1.0)
+EVEN = np.arange(61) * 0.05  # 60 steps over 3 s, as they are sent on a machine that keeps up
 
 
-def _judge(take, kind):
-    return OscMotionAnalyzer().analyze_and_score(take, SR, expected_freq=C4, motion_kind=kind, way_s=3.0, way_steps=60)
+def _way(sent=EVEN, moved=0.04, to=1.0):
+    """The amount asked for: a step more at each time of `sent`, which lie `moved` later in the take."""
+    return lambda t: to * np.searchsorted(np.asarray(sent)[1:] + moved, t, side="right") / (len(sent) - 1)
+
+
+def _judge(take, kind, sent=EVEN):
+    return OscMotionAnalyzer().analyze_and_score(take, SR, expected_freq=C4, motion_kind=kind, sent_s=list(sent))
+
+
+HUNG = np.where((EVEN > 1.5) & (EVEN < 1.7), 1.7, EVEN)  # nothing for 0.2 s, then all of it at once
 
 
 @pytest.mark.parametrize("kind", ["warp", "pwm"])
-@pytest.mark.parametrize("began, noise_db", [(0.0, None), (0.11, None), (0.04, -94.0)])
-def test_a_whole_way_is_on_its_course_whenever_the_take_began(kind, began, noise_db):
-    # The noise is the sound card's.
-    got = _judge(_take(kind, _way(began), noise_db), kind)
-    assert got["off_course"] < 0.6 * OFF_COURSE_AT_MOST[kind] and got["score"] >= 9, got["detail"]
+@pytest.mark.parametrize("sent, moved, noise_db", [
+    (EVEN, 0.0, None), (EVEN, 0.11, None), (EVEN, 0.04, -94.0), (EVEN, -0.05, None), (EVEN, -0.12, None),
+    (np.arange(61) * 0.053, 0.03, None), (np.arange(61) * 0.0483, 0.03, None), (HUNG, 0.04, None),
+], ids=["at once", "late", "with the noise of a sound card", "before the take", "well before the take", "slower steps", "faster steps", "a step that hung"])
+def test_a_whole_way_is_on_its_course_whenever_its_steps_went_out(kind, sent, moved, noise_db):
+    got = _judge(_take(kind, _way(sent, moved), noise_db), kind, sent)
+    assert got["off_course"] < 0.5 * OFF_COURSE_AT_MOST[kind] and got["score"] >= 9, got["detail"]
 
 
 @pytest.mark.parametrize("kind", ["warp", "pwm"])
 @pytest.mark.parametrize("fault", [
-    _way(seconds=4.26),         # the timing of before: the take ends at 0.77
+    _way(np.arange(61) * 0.071),  # the timing of before: the take ends at 0.77
     _way(to=0.75), _way(to=0.5), _way(to=0.9),
-    lambda t: 0.0 * t,          # nothing moved
+    lambda t: 0.0 * t,            # nothing moved
     lambda t: 0.0 * t + 1.0,
-    lambda t: 1.0 - _way()(t),  # the wrong way round
+    lambda t: 1.0 - _way()(t),    # the wrong way round
 ], ids=["the timing of before", "to three quarters", "to a half", "to 0.9", "stands at 0", "stands at 1", "backwards"])
 def test_a_way_that_is_not_the_whole_one_is_red(kind, fault):
     for noise_db in (None, -94.0):
@@ -110,10 +123,24 @@ def test_a_way_that_is_not_the_whole_one_is_red(kind, fault):
         assert got["off_course"] > 1.4 * OFF_COURSE_AT_MOST[kind] and got["score"] <= 3, got["detail"]
 
 
-def test_folding_in_twelve_coarse_steps_is_red():
-    # The width of a pulse moves the centroid too little to tell 12 steps from 60: at most 0.9 % off, under its limit.
-    got = _judge(_take("warp", _way(steps=12)), "warp")
+@pytest.mark.parametrize("moved", [0.0, 0.04, 0.11])
+def test_folding_in_twelve_coarse_steps_is_red(moved):
+    # The closest of the faults. The width of a pulse moves the centroid too little to tell 12 steps from 60 (0.7 % at most).
+    got = _judge(_take("warp", _way(np.arange(13) * 0.25, moved)), "warp")
     assert got["off_course"] > 1.4 * OFF_COURSE_AT_MOST["warp"] and got["score"] <= 3, got["detail"]
+
+
+def test_the_steps_are_noted_when_they_go_out_and_an_answer_that_fails_is_asked_again(monkeypatch):
+    clock, asked = Clock(monkeypatch), []
+
+    def holds(value):
+        asked.append(value)
+        if len(asked) == 1:
+            raise ConnectionRefusedError
+        return value
+    led, sent = _lead(clock, waits=0.053, holds=holds)
+    assert led["sent_s"] == pytest.approx([at for at, _ in sent]) and led["sent_s"][-1] == pytest.approx(60 * 0.053)
+    assert len(asked) == 2 and led["held"] == 1.0
 
 
 def test_a_take_with_nothing_in_it_is_red():

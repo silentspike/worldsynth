@@ -535,13 +535,11 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         ctx["allow_periodic_spikes"] = True
         ctx["expected_freq"] = _note_to_freq(spec.note)
         ctx["motion_kind"] = "pwm"
-        ctx["way_s"], ctx["way_steps"] = spec.dur, led_take.STEPS
     elif group == "O30-MotionWarp":
         ctx["ignore_onset_only"] = True
         ctx["allow_periodic_spikes"] = True
         ctx["expected_freq"] = _note_to_freq(spec.note)
         ctx["motion_kind"] = "warp"
-        ctx["way_s"], ctx["way_steps"] = spec.dur, led_take.STEPS
 
     return ctx
 
@@ -723,10 +721,12 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
             args=(adapter.ws_send, file_name, dur))
         began = time.monotonic()
         rec_thread.start()
-        led = led_take.lead(lambda value: adapter.set_param(param_name, value),
-                            lambda: engine_param_values([number], timeout=0.5).get(number),
-                            start_val, end_val, dur, steps, began)
-        rec_thread.join()
+        try:
+            led = led_take.lead(lambda value: adapter.set_param(param_name, value),
+                                lambda: engine_param_values([number], timeout=0.5).get(number),
+                                start_val, end_val, dur, steps, began)
+        finally:
+            rec_thread.join()
         led_take.write(WAV_DIR, file_name, led)
 
     def rec_motion(name, param_name, start_val, end_val, note=60, dur=3.0, steps=led_take.STEPS):
@@ -1069,6 +1069,8 @@ def _analyze_all(captures: list[dict], calibration: dict,
             continue
 
         ctx = _build_context(rec_name)
+        if "motion_kind" in ctx:
+            ctx["sent_s"] = led_take.sent_s(WAV_DIR, window_takes.file_name(rec_name))
         if "held_hz" in ctx:
             ctx["held_sides"], _ = _load(rec_name, stereo=True)
 
@@ -1185,6 +1187,8 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             )
             signal = np.stack([left * gain_l, right * gain_r], axis=1).astype(np.float32) if use_stereo else mono
             ctx = _build_context(rn)
+            if "motion_kind" in ctx:
+                ctx["sent_s"] = led_take.sent_s(WAV_DIR, rn)
             # An analyzer with a limit for each path takes the loop's here.
             ctx["path"] = "ur22"
             if "chord" in ctx:

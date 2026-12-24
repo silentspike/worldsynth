@@ -1122,9 +1122,9 @@ class OscSyncAnalyzer(BaseAnalyzer):
 
 
 # How far a sweep may lie off the course computed from warp.zig (analyzers/warp_course.py), at the piece of 100 ms that is
-# furthest off. Folding: the engine 8.6 to 10.5 % (at the sharp dips where the jump of the saw is gone), a way in 12 steps
-# for 60 37 %, one that stands still 43 %. Width of the pulse: the engine 0.01 to 0.03 %, a way up to 0.9 only 2.1 %.
-OFF_COURSE_AT_MOST = {"warp": 0.25, "pwm": 0.01}
+# furthest off. Folding: the engine 5.5 to 6.1 % (at the sharp dips where the jump of the saw is gone), a way in 12 steps
+# for 60 30 %, one that stands still 41 %. Width of the pulse: the engine 0.01 to 0.03 %, a way up to 0.9 only 1.9 %.
+OFF_COURSE_AT_MOST = {"warp": 0.18, "pwm": 0.01}
 
 
 class OscMotionAnalyzer(BaseAnalyzer):
@@ -1154,7 +1154,7 @@ class OscMotionAnalyzer(BaseAnalyzer):
         if pieces >= 3 and rms >= -60:
             centroids = [held_centroid(steady[i * piece:(i + 1) * piece], sr) for i in range(pieces)]
             starts = (len(signal) - len(steady)) / sr + warp_course.HOP_S * np.arange(pieces)
-            course = warp_course.off(centroids, starts, kind, float(ctx["expected_freq"]), float(ctx["way_s"]), int(ctx["way_steps"]))
+            course = warp_course.off(centroids, starts, kind, float(ctx["expected_freq"]), ctx["sent_s"])
 
         return {
             "click_count": filtered["click_count"],

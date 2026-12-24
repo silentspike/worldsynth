@@ -4,7 +4,10 @@ The engine warps the naive saw and band-limits the edges that come out of it (sr
 period of the warped shape, up to where hearing ends, are what is heard. Folding makes the centroid fall three or four
 times on its way, wherever the folded saw meets itself at its return and the jump is gone; the width of the pulse
 makes it rise slowly. Both courses are compared by their form, each over its own mean, so no level and no roll-off of a
-path enters. The one thing taken from the take is when the way began: a recording starts a little after it is asked for.
+path enters. The engine approaches every new amount with a smoother of 20 ms, and so does the course: left out, the sharp
+dips lay up to 10 % off, with it 6 %. The steps
+lie where they were sent (suites/led_take.py): 2 ms more for each would put a sound without fault 25 % off a way of just
+3 s. The one thing taken from the take is where the way lies in it.
 """
 from __future__ import annotations
 
@@ -13,8 +16,9 @@ from functools import lru_cache
 import numpy as np
 
 HOP_S = 0.1               # one centroid for each piece of this length
-BEGINS_WITHIN_S = 0.3     # a take is 0.3 s longer than the way
+MOVED_WITHIN_S = (0.15, 0.3)  # a take begins up to so long after the way, or before it: it is 0.3 s longer
 AUDIBLE_HZ = 20000.0
+GLIDE_S = 0.020           # the time constant of the engine's smoother of a warp amount (warp_smoothers, engine.zig)
 _PERIOD = 1 << 14
 _AMOUNTS = np.linspace(0.0, 1.0, 501)
 
@@ -48,18 +52,25 @@ def expected(kind: str, hz: float, amount_at, starts_s: np.ndarray) -> np.ndarra
     return np.interp(amounts, _AMOUNTS, _centroids(kind, hz)).mean(axis=1)
 
 
-def in_steps(began_s: float, way_s: float, steps: int):
-    """0 to 1 in `steps` steps over `way_s`, from `began_s` on."""
-    return lambda t: np.clip(np.floor((t - began_s) * steps / way_s + 1e-6) / steps, 0.0, 1.0)
+def led(sent_s, glide_s: float = GLIDE_S):
+    """The amount over the time for a way from 0 to 1 in equal steps, the first at 0, each sent at its time in `sent_s`
+    and approached as the engine approaches it."""
+    sent = np.asarray(sent_s, dtype=float)[1:]
+    at = np.arange(sent[0] - 0.01, sent[-1] + 10 * glide_s, 0.001)
+    since = at[:, None] - sent[None, :]
+    amounts = np.where(since > 0, 1.0 - np.exp(-np.maximum(since, 0.0) / glide_s), 0.0).mean(axis=1)
+    return lambda t: np.interp(t, at, amounts, left=0.0, right=1.0)
 
 
-def off(centroids: np.ndarray, starts_s: np.ndarray, kind: str, hz: float, way_s: float, steps: int) -> dict:
-    """The largest distance of the form of `centroids` from that of a whole way, as a share of the mean, at the begin that fits best."""
+def off(centroids: np.ndarray, starts_s: np.ndarray, kind: str, hz: float, sent_s) -> dict:
+    """The largest distance of the form of `centroids` from that of the way sent at `sent_s`, as a share of the mean,
+    with the way moved in the take to where it fits best."""
     form = np.asarray(centroids, dtype=float) / float(np.mean(centroids))
+    way = led(sent_s)
     best = {"off": np.inf}
-    for began in np.arange(0.0, BEGINS_WITHIN_S + 1e-9, 0.005):
-        course = expected(kind, hz, in_steps(began, way_s, steps), starts_s)
+    for moved in np.arange(-MOVED_WITHIN_S[0], MOVED_WITHIN_S[1] + 1e-9, 0.005):
+        course = expected(kind, hz, lambda t: way(t - moved), starts_s)
         distance = np.abs(form - course / course.mean())
         if distance.max() < best["off"]:
-            best = {"off": float(distance.max()), "began_s": float(began), "at_s": float(starts_s[int(distance.argmax())])}
+            best = {"off": float(distance.max()), "moved_s": float(moved), "at_s": float(starts_s[int(distance.argmax())])}
     return best
