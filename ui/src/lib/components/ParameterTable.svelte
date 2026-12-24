@@ -1,13 +1,14 @@
 <script lang="ts">
   import { PARAM_REGISTRY, PARAM_GROUPS, type ParamMeta, type ParamGroup } from '$lib/params/registry';
   import { paramStore, inLayer } from '$lib/stores/params.svelte';
+  import { compareRows, gridMove, TABLE_COLUMNS, type SortKey, type SortRow } from '$lib/utils/paramTable';
   import { layerStore, LAYER_STRIDE, LAYER_NAMES } from '$lib/stores/layer.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
 
   let searchQuery = $state('');
   let filterGroup = $state<ParamGroup | 'All'>('All');
-  let sortKey = $state<'label' | 'id' | 'group' | 'value'>('group');
+  let sortKey = $state<SortKey>('group');
   let sortAsc = $state(true);
   let focusRow = $state(0);
   let focusCol = $state(0);
@@ -16,9 +17,9 @@
   // pointed at another parameter by the time it was committed (#539).
   let editing = $state<{ id: number; min: number; max: number } | null>(null);
   let editValue = $state('');
+  let touched = false; // whether anything was typed: a field left as it opened sets nothing
 
   const VALUE_COL = 1;
-  const COLUMNS = ['Parameter', 'Value', 'Min', 'Max', 'Unit', 'Group'] as const;
 
   // Check if multiple layers are enabled
   let multiLayer = $derived(layerStore.enabled.filter(Boolean).length > 1);
@@ -28,6 +29,13 @@
     layerIndex: number;
     resolvedId: number;
     displayLabel: string;
+  }
+
+  function sortRow(row: DisplayRow): SortRow {
+    const { min, max, unit, group } = row.param;
+    // Read only where it is asked for: else every value the engine pushes sorted the table again.
+    const value = sortKey === 'value' ? paramStore.storedExact(row.resolvedId, 0) : 0;
+    return { id: row.resolvedId, label: row.displayLabel, value, min, max, unit, group };
   }
 
   let filteredRows = $derived.by(() => {
@@ -59,25 +67,8 @@
       }
     }
 
-    // Sort
-    rows.sort((a, b) => {
-      let cmp = 0;
-      switch (sortKey) {
-        case 'label':
-          cmp = a.displayLabel.localeCompare(b.displayLabel);
-          break;
-        case 'id':
-          cmp = a.resolvedId - b.resolvedId;
-          break;
-        case 'group':
-          cmp = a.param.group.localeCompare(b.param.group) || a.resolvedId - b.resolvedId;
-          break;
-        case 'value':
-          cmp = paramStore.storedExact(a.resolvedId, 0) - paramStore.storedExact(b.resolvedId, 0);
-          break;
-      }
-      return sortAsc ? cmp : -cmp;
-    });
+    const keys = new Map(rows.map((row) => [row, sortRow(row)]));
+    rows.sort((a, b) => compareRows(keys.get(a)!, keys.get(b)!, sortKey, sortAsc));
 
     return rows;
   });
@@ -90,7 +81,7 @@
     return val.toFixed(2);
   }
 
-  function toggleSort(key: typeof sortKey): void {
+  function toggleSort(key: SortKey): void {
     if (sortKey === key) {
       sortAsc = !sortAsc;
     } else {
@@ -101,70 +92,69 @@
 
   function startEdit(rowIdx: number): void {
     const row = filteredRows[rowIdx];
-    if (!row) return;
+    if (!row || editing?.id === row.resolvedId) return; // a double-click in the open field marks its number
     editing = { id: row.resolvedId, min: row.param.min, max: row.param.max };
     editValue = formatValue(row);
+    touched = false;
+  }
+
+  // The grid has the keyboard from the start, and again after each edit.
+  let grid = $state<HTMLTableElement>();
+  $effect(() => grid?.focus({ preventScroll: true }));
+
+  /** The field of a value has the keyboard as soon as it opens, what it holds selected: the first key types over it. */
+  function takesKeys(field: HTMLInputElement): void {
+    field.focus();
+    field.select();
   }
 
   function commitEdit(): void {
     if (editing === null) return;
-    const val = parseFloat(editValue);
-    if (!isNaN(val)) paramStore.sendExact(editing.id, Math.max(editing.min, Math.min(editing.max, val)));
+    const val = parseFloat(editValue.replace(',', '.'));
+    if (touched && !isNaN(val)) paramStore.sendExact(editing.id, Math.max(editing.min, Math.min(editing.max, val)));
     editing = null;
   }
 
-  function cancelEdit(): void {
-    editing = null;
+  // The keys of an open field end here: on the grid the same Enter would open it again, the same Escape close the table.
+  function onFieldKeyDown(e: KeyboardEvent): void {
+    e.stopPropagation();
+    if (e.key === 'Enter') commitEdit();
+    else if (e.key === 'Escape') editing = null;
+    else return;
+    e.preventDefault();
+    grid?.focus({ preventScroll: true });
+  }
+
+  // The search field keeps its keys (Home, End and the arrows sideways move its cursor); down leads into the rows.
+  function onSearchKeyDown(e: KeyboardEvent): void {
+    if (e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    focusRow = 0;
+    grid?.focus({ preventScroll: true });
+  }
+
+  function onTableKeyDown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    onclose();
   }
 
   function onGridKeyDown(e: KeyboardEvent): void {
-    if (editing !== null) {
-      if (e.key === 'Enter') { commitEdit(); e.preventDefault(); }
-      else if (e.key === 'Escape') { cancelEdit(); e.preventDefault(); }
+    if (e.key === 'Enter' && focusCol === VALUE_COL) {
+      startEdit(focusRow);
+      e.preventDefault();
       return;
     }
-
-    switch (e.key) {
-      case 'ArrowDown':
-        focusRow = Math.min(focusRow + 1, filteredRows.length - 1);
-        e.preventDefault();
-        break;
-      case 'ArrowUp':
-        focusRow = Math.max(focusRow - 1, 0);
-        e.preventDefault();
-        break;
-      case 'ArrowRight':
-        focusCol = Math.min(focusCol + 1, COLUMNS.length - 1);
-        e.preventDefault();
-        break;
-      case 'ArrowLeft':
-        focusCol = Math.max(focusCol - 1, 0);
-        e.preventDefault();
-        break;
-      case 'Enter':
-        if (focusCol === VALUE_COL) {
-          startEdit(focusRow);
-          e.preventDefault();
-        }
-        break;
-      case 'Escape':
-        onclose();
-        e.preventDefault();
-        break;
-      case 'Home':
-        focusRow = 0;
-        e.preventDefault();
-        break;
-      case 'End':
-        focusRow = filteredRows.length - 1;
-        e.preventDefault();
-        break;
-    }
+    const to = gridMove(e.key, focusRow, focusCol, filteredRows.length);
+    if (to === null) return;
+    e.preventDefault();
+    [focusRow, focusCol] = to;
+    grid?.querySelector(`tbody tr:nth-child(${focusRow + 1})`)?.scrollIntoView({ block: 'nearest' });
   }
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="param-table-overlay" data-testid="panel-param-table" onkeydown={onGridKeyDown}>
+<div class="param-table-overlay" data-testid="panel-param-table" onkeydown={onTableKeyDown}>
   <div class="param-table-header">
     <input
       type="text"
@@ -172,12 +162,15 @@
       data-testid="input-param-table-search"
       placeholder="Search..."
       bind:value={searchQuery}
+      oninput={() => (focusRow = 0)}
+      onkeydown={onSearchKeyDown}
       aria-label="Search parameters"
     />
     <select
       class="param-group-filter"
       data-testid="select-param-table-group"
       bind:value={filterGroup}
+      onchange={() => (focusRow = 0)}
       aria-label="Filter by group"
     >
       <option value="All">All</option>
@@ -193,27 +186,26 @@
     <table
       class="param-grid"
       role="grid"
+      tabindex="0"
+      data-testid="grid-param-table"
+      bind:this={grid}
+      onkeydown={onGridKeyDown}
       aria-label="Parameter Table"
       aria-rowcount={filteredRows.length + 1}
     >
       <thead>
         <tr>
-          {#each COLUMNS as col, ci (ci)}
+          {#each TABLE_COLUMNS as col (col.key)}
             <th
               role="columnheader"
               class="col-header"
-              data-testid="btn-param-table-sort-{col.toLowerCase()}"
-              class:sorted={sortKey === (['label', 'value', 'id', 'id', 'id', 'group'][ci] as typeof sortKey)}
-              onclick={() => {
-                const key = (['label', 'value', 'id', 'id', 'id', 'group'] as const)[ci];
-                toggleSort(key);
-              }}
-              aria-sort={sortKey === (['label', 'value', 'id', 'id', 'id', 'group'][ci] as typeof sortKey)
-                ? (sortAsc ? 'ascending' : 'descending')
-                : 'none'}
+              data-testid="btn-param-table-sort-{col.name.toLowerCase()}"
+              class:sorted={sortKey === col.key}
+              onclick={() => toggleSort(col.key)}
+              aria-sort={sortKey !== col.key ? 'none' : sortAsc ? 'ascending' : 'descending'}
             >
-              {col}
-              {#if sortKey === (['label', 'value', 'id', 'id', 'id', 'group'][ci])}
+              {col.name}
+              {#if sortKey === col.key}
                 <span class="sort-indicator">{sortAsc ? '\u25B2' : '\u25BC'}</span>
               {/if}
             </th>
@@ -244,19 +236,15 @@
             >
               {#if editing?.id === row.resolvedId}
                 <input
-                  type="number"
+                  type="text"
+                  inputmode="decimal"
                   class="value-edit"
                   data-testid="input-param-value"
                   bind:value={editValue}
+                  oninput={() => (touched = true)}
                   onblur={commitEdit}
-                  onkeydown={(e) => {
-                    // Enter takes the value, Escape leaves the parameter as it was.
-                    if (e.key === 'Enter') commitEdit();
-                    else if (e.key === 'Escape') editing = null;
-                  }}
-                  min={row.param.min}
-                  max={row.param.max}
-                  step={row.param.step}
+                  onkeydown={onFieldKeyDown}
+                  use:takesKeys
                 />
               {:else}
                 {formatValue(row)}
@@ -367,6 +355,7 @@
   .param-grid {
     width: 100%;
     border-collapse: collapse;
+    outline: none; /* the cell that has the keyboard is outlined */
   }
 
   .col-header {
@@ -400,6 +389,7 @@
   }
 
   .param-row {
+    scroll-margin-top: 24px; /* below the head, which stays in place */
     border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 40%, transparent);
     transition: background 0.08s ease;
   }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { paramStore } from '$lib/stores/params.svelte';
+  import { pulled, type Press } from '$lib/utils/pull';
 
   // A whole number of a parameter, set by dragging, the wheel, the arrow
   // keys or typing (the way the tempo field works). The number belongs to
@@ -46,7 +47,7 @@
   let editing = $state(false);
   let typed = $state('');
   let touched = false; // whether anything was typed: a field left as it opened sets nothing
-  let drag: { y: number; value: number } | null = null;
+  let drag: (Press & { value: number; held: number }) | null = null; // held: as the engine has it, with every digit
 
   let value = $derived.by(() => {
     const stored = paramStore.stored(paramId, initial);
@@ -77,7 +78,7 @@
 
   function onPointerDown(e: PointerEvent): void {
     if (e.button !== 0 || editing) return;
-    drag = { y: e.clientY, value };
+    drag = { y: e.clientY, pulling: false, value, held: paramStore.stored(paramId, initial) };
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     } catch {
@@ -87,7 +88,11 @@
 
   function onPointerMove(e: PointerEvent): void {
     if (!drag) return;
-    set(drag.value + Math.round((drag.y - e.clientY) / DRAG_PX));
+    const up = pulled(drag, e.clientY);
+    if (up === null) return;
+    const steps = Math.round(up / DRAG_PX);
+    if (steps !== 0) set(drag.value + steps);
+    else if (drag.held !== paramStore.stored(paramId, initial)) paramStore.send(paramId, drag.held);
   }
 
   function onPointerUp(): void {
@@ -118,6 +123,7 @@
   }
 
   function startTyping(): void {
+    if (editing) return; // a double-click in the open field marks its number
     typed = shown;
     touched = false;
     editing = true;
