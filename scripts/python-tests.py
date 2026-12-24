@@ -163,6 +163,8 @@ def run_side_by_side(command: list[str], files: list[str], jobs: int, tally: Tal
     code, left = 0, dict.fromkeys(files)
     # Started anew and not forked: a process begins as one that runs alone does. And it ends with its file: what one
     # file left set in a module made another one red or green, by which of them the process had taken before.
+    # Never 2 or more to save time: Python 3.13 and 3.14 start no new process while they still count a free one, so the
+    # pool stands still once every process has had its share (4 processes, 40 tasks: with 2 it stopped after 8).
     with concurrent.futures.ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("spawn"),
                                                 initializer=end_with_the_parent, max_tasks_per_child=1) as pool:
         for done in concurrent.futures.as_completed([pool.submit(run_file, command, name) for name in files]):
