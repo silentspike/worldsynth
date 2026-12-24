@@ -2770,7 +2770,15 @@ test "vocoder clear: a note's first whitening and its period read the history fr
     try testing.expect(power / (120.0 * @as(f64, BLOCK)) > 1e-5);
 }
 
-test "benchmark: clear's dearest hop of a note's onset after silence, the handover's two syntheses and the ring of the whitened carrier included (WP-451)" {
+test "benchmark: clear's dearest hop of a note's onset after silence at 48 kHz, the handover's two syntheses and the ring of the whitened carrier included (WP-451)" {
+    try dearest_hop_of_an_onset(48000.0);
+}
+
+test "benchmark: clear's dearest hop of a note's onset after silence at 96 kHz (WP-451)" {
+    try dearest_hop_of_an_onset(96000.0);
+}
+
+fn dearest_hop_of_an_onset(rate: f32) !void {
     const alloc = std.testing.allocator;
     const v = try alloc.create(ClearVocoder);
     defer alloc.destroy(v);
@@ -2778,8 +2786,7 @@ test "benchmark: clear's dearest hop of a note's onset after silence, the handov
     // whose two periods are the most that is put through the synthesis
     // again there.
     var over: usize = 0;
-    for ([_][2]f32{ .{ 65.406, 48000.0 }, .{ 110.0, 48000.0 }, .{ 65.406, 96000.0 }, .{ 110.0, 96000.0 } }) |case| {
-        const hz, const rate = case;
+    for ([_]f32{ 65.406, 110.0 }) |hz| {
         v.* = .{};
         v.init_in(rate, try dispersion.for_rate(rate));
         v.reset();
