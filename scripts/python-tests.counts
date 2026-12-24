@@ -80,9 +80,9 @@
   30 audio_ears/tests/test_reverb_suite.py
   16 audio_ears/tests/test_room.py
    8 audio_ears/tests/test_runtime_takes.py
-   2 audio_ears/tests/test_scene_bilinear.py
+  11 audio_ears/tests/test_scene_bilinear.py
    9 audio_ears/tests/test_scoring_core.py
-  65 audio_ears/tests/test_silent_copies.py
+  85 audio_ears/tests/test_silent_copies.py
    3 audio_ears/tests/test_single_test_mode.py
    4 audio_ears/tests/test_site_defaults.py
    4 audio_ears/tests/test_slope_floor.py
