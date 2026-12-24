@@ -2489,13 +2489,10 @@ pub const Engine = struct {
     /// behind the filters, at the sides before them. So what the filters hold
     /// is taken to each side as the sound itself was. (The left went on with
     /// what it held, 3 dB too much, and the right from nothing: a click.)
-    noinline fn part_voice(self: *Engine, voice_idx: usize, cold: *voice.VoiceCold, si: usize, to_left: f32, to_right: f32, split: bool, fading: bool) void {
+    noinline fn part_voice(self: *Engine, voice_idx: usize, cold: *voice.VoiceCold, si: usize, to_left: f32, to_right: f32, two: *const filter_two.Block, fading: bool) void {
         const l: f64 = to_left;
         const r: f64 = to_right;
-        // In split the right has been filter 2's all along.
-        if (!split) cold.flt2_state_r[si] = cold.flt2_state[si];
-        for (&cold.flt2_state[si]) |*x| x.* *= l;
-        for (&cold.flt2_state_r[si]) |*x| x.* *= r;
+        self.two_fades.part(voice_idx, two, .{ &cold.flt2_state[si], &cold.flt2_state_r[si] }, .{ to_left, to_right });
         for (&cold.flt_state[si], &cold.flt_state_r[si]) |*a, *b| {
             b.* = a.* * r;
             a.* *= l;
@@ -5476,7 +5473,7 @@ pub const Engine = struct {
                 const use_per_osc_stereo = pb.use_per_osc_stereo or (width == .sides and !stereo_noise);
                 if (width != .sides and (use_per_osc_stereo or stereo_noise)) {
                     @branchHint(.unlikely);
-                    if (width == .middle) self.part_voice(voice_idx, cold, si, osc1_pan_l, osc1_pan_r, f2_active and f2_routing == .split and filter_stage != .out, filt_fade_len > 0);
+                    if (width == .middle) self.part_voice(voice_idx, cold, si, osc1_pan_l, osc1_pan_r, two, filt_fade_len > 0);
                     self.voice_width[voice_idx] = .sides;
                 } else if (width == .new) self.voice_width[voice_idx] = .middle;
 
