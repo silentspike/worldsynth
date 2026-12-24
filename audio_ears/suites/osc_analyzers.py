@@ -564,7 +564,7 @@ def _step_on_one_side(take: np.ndarray, sr: int, hz: float, beside: str, moved: 
                      or copy["to_s"] < (min(len(take), len(capture)) - skip) / sr - 0.02)
             share = float("inf") if short else max(share, copy["worst"])
             detail = (f"no verdict, the path of the loop does not fit, learn it again (analyzers/off_copy.py): the copy is "
-                      f"off from beginning to end, {100 * copy['worst']:.2f} % of the peak" if not copy["fits"] and not copy["quiet"] else
+                      f"off from beginning to end, {100 * copy['worst']:.2f} % of the peak" if copy["worst"] > STEP_LIMIT and not copy["fits"] and not copy["quiet"] else
                       f"no verdict, the copy can be read from {copy['from_s'] + skip / sr:.3f} to {copy['to_s'] + skip / sr:.3f} s only" if short else
                       f"no verdict, too quiet for the noise of the loop: the copy is {100 * copy['worst']:.2f} % of the peak off"
                       if copy["quiet"] and copy["worst"] > STEP_LIMIT else
@@ -1325,7 +1325,7 @@ class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
             return 3
         from ..analyzers.chord_notes import LEVEL_TOP_DB
         score = super().score(metrics)
-        return 10 if score == 9 and metrics.get("notes_off_db", 99.0) <= LEVEL_TOP_DB else score
+        return 10 if score == 9 and max(metrics.get("notes_off_db", 99.0), metrics.get("loop_bent_db", 0.0)) <= LEVEL_TOP_DB else score
 
 
 class OscDriftAnalyzer(BaseAnalyzer):

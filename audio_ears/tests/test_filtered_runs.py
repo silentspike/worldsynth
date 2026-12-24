@@ -170,6 +170,33 @@ def test_a_comb_that_changes_the_noise_in_a_sound_too_little_is_no_nine(takes):
     assert near["objective_score"] < 9 and near["comb_char_flatness_diff"] < 0.02, near["detail"]
 
 
+@pytest.mark.parametrize("low, high", [(1, 0), (0, 1), (0, 0), (1, 1e-3), (1e-3, 1), (0.01, 0.01), (1, 0.3)],
+                         ids=["high silent", "low silent", "both silent", "high 60 dB down", "low 60 dB down", "both 40 dB down", "the same sound, 10 dB down"])
+def test_a_comb_that_is_silent_or_only_quieter_has_no_character(takes, low, high):
+    """Silence differs from a sound in its flatness as well: a comb that gave nothing got 10 points."""
+    noise = np.random.default_rng(1).standard_normal(SOUND.size) * 0.1
+    dull, open_ = 0.98 * SOUND + 0.02 * noise, 0.1 * SOUND + 0.9 * noise
+    same = low == 1 and high == 0.3
+    write(takes, "ks_lo", (low * dull).astype(np.float32))
+    write(takes, "ks_hi", (high * (dull if same else open_)).astype(np.float32))
+    r = next(r for r in filters_v2._analyze_all([], {}, test_filter={"14-CombChar"}) if r["name"] == "14-CombChar")
+    assert not r["passed"] and r["objective_score"] == 3, r["detail"]
+
+
+@pytest.mark.parametrize("silent", [("ks_hi",), ("ks_lo",), ("ks_lo", "ks_hi")], ids=["high", "low", "both"])
+def test_the_noise_of_an_analog_loop_is_no_comb(takes, silent):
+    """An interface with nothing playing reads up to -67 dBFS, most of it below 20 Hz (analyzers/objective/spectrum.py)."""
+    rng = np.random.default_rng(2)
+    for name, share in (("ks_lo", 0.02), ("ks_hi", 0.9)):
+        sound = (1 - share) * SOUND + share * 0.1 * rng.standard_normal(SOUND.size)
+        drift = np.cumsum(rng.standard_normal(SOUND.size))
+        drift -= np.linspace(drift[0], drift[-1], drift.size)
+        loop = drift / np.sqrt(np.mean(drift ** 2)) * 10 ** (-67 / 20) + 1e-5 * rng.standard_normal(SOUND.size)
+        write(takes, name, (loop if name in silent else sound).astype(np.float32))
+    r = next(r for r in filters_v2._analyze_all([], {}, test_filter={"14-CombChar"}) if r["name"] == "14-CombChar")
+    assert not r["passed"] and r["objective_score"] == 3, r["detail"]
+
+
 def test_a_chord_that_stands_still_has_no_voice_character_wherever_its_take_was_cut(takes):
     """It asks for a centroid that strays by more than 0.5 %. The frames that hung over the ends strayed by themselves."""
     def voices(sound):
