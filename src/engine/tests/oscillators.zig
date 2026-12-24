@@ -7,6 +7,7 @@ const granular_mod = @import("../../dsp/engines/granular.zig");
 const oscillator = @import("../../dsp/oscillator.zig");
 const param = @import("../param.zig");
 const quality_mod = @import("../../dsp/quality.zig");
+const voice = @import("../../dsp/voice.zig");
 const spectrum_mod = @import("../../dsp/utilities/spectrum.zig");
 const std = @import("std");
 const warp = @import("../../dsp/warp.zig");
@@ -1927,6 +1928,86 @@ test "noise keytrack: its low-pass follows the key, an octave an octave, the lev
                 try std.testing.expect(@abs(off) < 0.05);
             }
         }
+    }
+}
+
+/// White noise of oscillator 1 at C4 through the low-pass at 1 kHz, the
+/// drift at `drift`: its power in bands of a twelfth of an octave over 65536
+/// samples, and the cutoff offset of its voice in semitones as the drift's
+/// walk gave it, the mean of every block of the take. The walk of every voice
+/// is set to half its way first (it is slow and may stand near zero for
+/// seconds) and walks on from there through the take. The noise is the same
+/// in every take: only the cutoff moves it.
+fn drift_cutoff_take(drift: f64, filtered: bool) !struct { bands: [NOISE_BANDS]f64, offset: f64 } {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_level, 0.25);
+    eng.param_state.set_param(.osc2_level, 0.0);
+    eng.param_state.set_param(.osc3_level, 0.0);
+    eng.param_state.set_param(.sub_level, 0.0);
+    eng.param_state.set_param(.osc1_engine, 4.0); // noise
+    eng.param_state.set_param(.noise_color, 0.0);
+    eng.param_state.set_param(.filter_bypass, if (filtered) 0.0 else 1.0);
+    eng.param_state.set_param(.filter_type, 0.0);
+    eng.param_state.set_param(.filter_cutoff, 1000.0);
+    eng.param_state.set_param(.filter_resonance, 0.0);
+    eng.param_state.set_param(.filter_keytrack, 0.0);
+    eng.param_state.set_param(.drift_amount, drift);
+    eng.param_state.set_param(.env_attack, 0.001);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    eng.process(&l, &r, BLOCK_SIZE);
+    eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+    for (0..80) |_| eng.process(&l, &r, BLOCK_SIZE);
+    for (&eng.drift.states) |*st| st.value = 0.5;
+    var at: ?usize = null;
+    for (&eng.voice_pool.hot, &eng.voice_pool.cold, 0..) |*hot, *cold, ci| {
+        for (0..voice.CHUNK_SIZE) |si| {
+            if (hot.active[si] and cold.note[si] == 60) at = ci * voice.CHUNK_SIZE + si;
+        }
+    }
+    const v = at orelse return error.NoVoice;
+    const n: usize = 1 << 16;
+    const re = try std.testing.allocator.alloc(f64, n);
+    defer std.testing.allocator.free(re);
+    const im = try std.testing.allocator.alloc(f64, n);
+    defer std.testing.allocator.free(im);
+    var offset: f64 = 0.0;
+    for (0..n / BLOCK_SIZE) |b| {
+        offset += eng.drift.cutoff_offset(@intCast(v), @floatCast(drift));
+        eng.process(&l, &r, BLOCK_SIZE);
+        for (l, 0..) |x, i| {
+            re[b * BLOCK_SIZE + i] = x;
+            im[b * BLOCK_SIZE + i] = 0.0;
+        }
+    }
+    spectrum_mod.transform(re, im);
+    var bands: [NOISE_BANDS]f64 = .{0.0} ** NOISE_BANDS;
+    const hz_per_line = @as(f64, eng.sample_rate) / @as(f64, @floatFromInt(n));
+    for (1..n / 2) |k| {
+        const f = @as(f64, @floatFromInt(k)) * hz_per_line;
+        if (f < 40.0) continue;
+        const band: usize = @intFromFloat(@floor(12.0 * std.math.log2(f / 40.0)));
+        if (band < NOISE_BANDS) bands[band] += re[k] * re[k] + im[k] * im[k];
+    }
+    return .{ .bands = bands, .offset = offset / @as(f64, @floatFromInt(n / BLOCK_SIZE)) };
+}
+
+test "drift: it moves the cutoff of its voice as far as its walk says, and none without it" {
+    const open = try drift_cutoff_take(0.0, false);
+    const still = try drift_cutoff_take(0.0, true);
+    const still_corner = noise_corner_hz(still.bands, open.bands);
+    std.debug.print("\n    drift 0: -3 dB at {d:.1} Hz, offset {d:.3} semitones\n", .{ still_corner, still.offset });
+    try std.testing.expectEqual(@as(f64, 0.0), still.offset);
+    for ([_]f64{ 0.5, 1.0 }) |amount| {
+        const drifted = try drift_cutoff_take(amount, true);
+        const corner = noise_corner_hz(drifted.bands, open.bands);
+        const moved = 12.0 * std.math.log2(corner / still_corner);
+        std.debug.print("    drift {d:.1}: -3 dB at {d:.1} Hz, moved {d:.3} semitones, the walk {d:.3}\n", .{ amount, corner, moved, drifted.offset });
+        // The walk is far enough from zero to tell, and the corner went where it says.
+        try std.testing.expect(@abs(drifted.offset) > 0.3);
+        try std.testing.expect(@abs(moved - drifted.offset) < 0.1 + 0.1 * @abs(drifted.offset));
     }
 }
 
