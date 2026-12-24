@@ -1,7 +1,8 @@
 """Filter test suite — 25 sub-tests for 8 filter algorithms."""
 import time
 import numpy as np
-from ..core.capture import record_and_load, load_ur22_segment, load_capture, SAMPLE_RATE, WAV_DIR
+from ..core import take_events
+from ..core.capture import record_and_load, load_ur22_segment, load_capture, get_run_id, SAMPLE_RATE, WAV_DIR
 from ..core.transport import TransportAdapter
 from ..core.timeline import Timeline
 from ..analyzers.objective import (
@@ -1021,10 +1022,19 @@ LEVEL_TOLERANCE_DB = 1.0
 CENTROID_TOLERANCE_CENTS = 50.0
 SHAPE_TOLERANCE_DB = 2.0
 SHAPE_RANGE_DB = 40.0
+# From the note to the first sound. Takes of one engine agree to the sample; a
+# sound one block of 128 samples late (2.7 ms at 48 kHz) is no longer the same.
+ONSET_TOLERANCE_MS = 2.0
+# From the first to the last sound of a take. Two onsets up to about 30 ms apart
+# melt into one for the ear. Takes of one engine agree to the sample; every note
+# 30 % shorter moves it by 358 to 569 ms.
+LENGTH_TOLERANCE_MS = 30.0
+TIME_TOLERANCES_MS = {"onset_ms": ONSET_TOLERANCE_MS, "length_ms": LENGTH_TOLERANCE_MS}
 
 
 def baseline_drift(fingerprint: dict, baseline: dict) -> dict:
-    """Level (dB), centroid (cents) and shape (dB, None without band levels) apart."""
+    """Level (dB), centroid (cents), shape (dB, None without band levels) and, where the
+    fingerprint has them, the times of TIME_TOLERANCES_MS (ms, None where one of the two is not known) apart."""
     import math
 
     level = abs(float(fingerprint["rms"]) - float(baseline["rms"]))
@@ -1036,14 +1046,19 @@ def baseline_drift(fingerprint: dict, baseline: dict) -> dict:
         strongest = max(bands_then)
         moves = [abs(a - b) for a, b in zip(bands_now, bands_then) if b >= strongest - SHAPE_RANGE_DB]
         shape = max(moves) if moves else 0.0
-    return {"level_db": level, "centroid_cents": cents, "shape_db": shape}
+    drift = {"level_db": level, "centroid_cents": cents, "shape_db": shape}
+    for name in TIME_TOLERANCES_MS.keys() & fingerprint.keys():
+        came, comes = baseline.get(name), fingerprint[name]
+        drift[name] = abs(comes - came) if came is not None and comes is not None else None
+    return drift
 
 
 def judge_against_baseline(fingerprint: dict, baseline_path, issues: list[str] = ()) -> dict:
     """What a recorded sound is against its baseline: {"passed", "score", "note"}.
 
     Passes within LEVEL_TOLERANCE_DB, CENTROID_TOLERANCE_CENTS and
-    SHAPE_TOLERANCE_DB; 10 within half of each, 9 within them, 5 beyond.
+    SHAPE_TOLERANCE_DB, and the TIME_TOLERANCES_MS where the fingerprint has
+    those times; 10 within half of each, 9 within them, 5 beyond.
 
     Where there is nothing to compare with (no baseline, one of silence, one
     the registry did not approve, one without band levels) the verdict is `not_checked`, and nothing is
@@ -1067,6 +1082,9 @@ def judge_against_baseline(fingerprint: dict, baseline_path, issues: list[str] =
                 "note": f"nothing was recorded (RMS {fingerprint['rms']:.1f} dB): no verdict, no baseline stored"}
     if baselines.recording() and issues:
         return {"passed": False, "score": 0, "note": f"no baseline stored of a sick recording: {', '.join(issues)}"}
+    if fingerprint.get("onset_ms", 0.0) is None:
+        return baselines.not_checked("when its first note was struck is not known: "
+                                     "the engine wrote no notes beside the take, or lost some")
     if baselines.recording():
         baselines.store(baseline_path, fingerprint)
         return baselines.not_checked(f"recorded as the new baseline {baseline_path}")
@@ -1082,10 +1100,15 @@ def judge_against_baseline(fingerprint: dict, baseline_path, issues: list[str] =
              + (f"{d['shape_db']:.2f} dB" if d["shape_db"] is not None else "not in the baseline"))
     if d["shape_db"] is None:
         return baselines.not_checked(f"the baseline {baseline_path} has no band levels ({moved})", drift=d)
+    times = {name: limit for name, limit in TIME_TOLERANCES_MS.items() if name in d}
+    for name in times:
+        if d[name] is None:
+            return baselines.not_checked(f"the baseline {baseline_path} has no {name.removesuffix('_ms')} ({moved})", drift=d)
+        moved += f", {name.removesuffix('_ms')} {d[name]:.2f} ms"
     ok = (d["level_db"] <= LEVEL_TOLERANCE_DB and d["centroid_cents"] <= CENTROID_TOLERANCE_CENTS
-          and d["shape_db"] <= SHAPE_TOLERANCE_DB)
+          and d["shape_db"] <= SHAPE_TOLERANCE_DB and all(d[name] <= limit for name, limit in times.items()))
     close = (d["level_db"] <= LEVEL_TOLERANCE_DB / 2 and d["centroid_cents"] <= CENTROID_TOLERANCE_CENTS / 2
-             and d["shape_db"] <= SHAPE_TOLERANCE_DB / 2)
+             and d["shape_db"] <= SHAPE_TOLERANCE_DB / 2 and all(d[name] <= limit / 2 for name, limit in times.items()))
     score = 10 if close else 9 if ok else 5
     of = f" of {baseline['engine_commit']}, {baseline.get('recorded')}" if baseline.get("engine_commit") else ""
     return {"passed": ok, "score": score, "drift": d,
@@ -1099,40 +1122,85 @@ def get_result_recording_map() -> dict[str, list[str]]:
             for patch_id, patch in GOLDEN_PATCHES.items()}
 
 
+TASTE_TAIL_S = 1.0  # recorded and judged after the last note of a phrase
+
+
+def taste_pattern(patch_id: str) -> dict:
+    """The phrase of a taste patch as golden_runner plays it: every note at its time on the engine's clock.
+
+    Python slept between the notes, and what the machine did meanwhile was in the take: the chord of the pad
+    was held for 2.9 s in one and 3.2 s in the next, 0.8 dB apart where the baseline allows 1 dB.
+    """
+    from .golden_runner import BEAT_S
+    notes, at_s = [], 0.0
+    for note, dur_ms in GOLDEN_PATCHES[patch_id]["phrase"]:
+        notes.append({"bar": 1, "beat": 1.0 + at_s / BEAT_S, "note": note, "velocity": 100, "length_beats": dur_ms / 1000.0 / BEAT_S})
+        if patch_id != "pad":  # the pad's is a chord
+            at_s += dur_ms / 1000.0 + 0.020
+    end_s = max((n["beat"] - 1.0 + n["length_beats"]) * BEAT_S for n in notes)
+    return {"bars": (end_s + TASTE_TAIL_S) / (4 * BEAT_S), "notes": notes, "heard_s": end_s + TASTE_TAIL_S}
+
+
+def _sounding(signal: np.ndarray) -> np.ndarray:
+    """The samples of a take within 60 dB of its peak; none in silence."""
+    size = np.abs(signal)
+    return np.flatnonzero(size > 1e-3 * np.max(size, initial=0.0))
+
+
+def first_sound(signal: np.ndarray) -> int | None:
+    """The first sample of a take within 60 dB of its peak; None in silence."""
+    loud = _sounding(signal)
+    return int(loud[0]) if len(loud) else None
+
+
+def length_ms(signal: np.ndarray, sr: int) -> float:
+    """From the first to the last sound of a take. Notes held too short, or a release cut off, hardly move the
+    level and the bands of a whole phrase: this moves."""
+    loud = _sounding(signal)
+    return round(1000.0 * (int(loud[-1]) - int(loud[0])) / sr, 2) if len(loud) else 0.0
+
+
+def onset_ms(signal: np.ndarray, sr: int, events: dict | None) -> float | None:
+    """From the engine's first note of a take (core/take_events.py) to the first sound.
+
+    What is judged from the first sound on does not see a sound that comes late: this does. None where the engine
+    wrote no notes beside the recording, or lost some of them.
+    """
+    begins = first_sound(signal)
+    struck = [e["frame"] for e in (events or {}).get("events", []) if e["kind"] == "note_on"]
+    if begins is None or not struck or events.get("dropped"):
+        return None
+    return round(1000.0 * (begins / sr - min(struck) / float(events["sample_rate"])), 2)
+
+
+def from_the_first_sound(signal: np.ndarray, sr: int, seconds: float) -> np.ndarray:
+    """So many seconds of a take from its first sound on.
+
+    How long a take waits for its first note is another time in every run. With the wait in it the frames of the
+    spectrum lay elsewhere in the notes, and a band moved by up to 1.7 dB between takes that are the same bit for
+    bit from the first note on.
+    """
+    begins = first_sound(signal)
+    if begins is None:
+        return signal  # silence: judge_against_baseline says so
+    end = begins + int(sr * seconds)
+    if end > len(signal):
+        raise RuntimeError(f"the take ends {(end - len(signal)) / sr:.2f} s before its phrase has died away")
+    return signal[begins:end]
+
+
 def run_taste_gate(adapter: TransportAdapter, calibration: dict) -> list[dict]:
     """Taste Gate: Golden Patches with musical phrases.
 
     Records each patch, measures its spectral fingerprint and compares it
     with the baseline; without one the patch is `not checked`.
     """
-    import json
     import librosa
     from pathlib import Path
-    from ..core.capture import record_and_load, SAMPLE_RATE
+    from . import golden_runner
 
     results = []
-    sr = adapter.fixture.get("sample_rate", SAMPLE_RATE)
     baseline_dir = Path("quality_results/baselines")
-
-    def play_phrase(phrase, simultaneous=False):
-        """Play a MIDI phrase. List of (note, duration_ms).
-        If simultaneous=True, all notes start together (chord)."""
-        if simultaneous:
-            for note, dur_ms in phrase:
-                adapter.note_on(note, 100)
-                time.sleep(0.02)
-            # Hold for the longest duration
-            max_dur = max(d for _, d in phrase) / 1000.0
-            time.sleep(max_dur)
-            for note, _ in phrase:
-                adapter.note_off(note)
-                time.sleep(0.02)
-        else:
-            for note, dur_ms in phrase:
-                adapter.note_on(note, 100)
-                time.sleep(dur_ms / 1000.0)
-                adapter.note_off(note)
-                time.sleep(0.02)
 
     for patch_id, patch in GOLDEN_PATCHES.items():
         print(f"\n  [Taste] {patch['name']}...")
@@ -1150,62 +1218,24 @@ def run_taste_gate(adapter: TransportAdapter, calibration: dict) -> list[dict]:
         adapter.fx_bypass()
         time.sleep(0.2)
 
-        # Play phrase + record
-        is_chord = patch_id == "pad"
-        phrase = patch["phrase"]
-
-        # Calculate total phrase duration
-        if is_chord:
-            total_dur = max(d for _, d in phrase) / 1000.0 + 0.5
-        else:
-            total_dur = sum(d for _, d in phrase) / 1000.0 + 0.5
-
-        # Record phrase in both tiers.
-        # Use threaded recording so phrase plays DURING capture.
-        import threading
-        from ..core.capture import record_raw, load_capture
-
-        def _record_with_phrase(rec_name, dur):
-            """Start recording, play phrase during it, return signal."""
-            path_box = [None]
-            def _rec():
-                path_box[0] = record_raw(adapter.ws_send, rec_name, dur + 1.0)
-            t = threading.Thread(target=_rec)
-            t.start()
-            time.sleep(0.3)  # let recording start
-
-            # Play the phrase
-            if is_chord:
-                for note, _ in phrase:
-                    adapter.note_on(note, 100)
-                    time.sleep(0.02)
-                time.sleep(max(d for _, d in phrase) / 1000.0)
-                for note, _ in phrase:
-                    adapter.note_off(note)
-                    time.sleep(0.02)
-            else:
-                for note, dur_ms in phrase:
-                    adapter.note_on(note, 100)
-                    time.sleep(dur_ms / 1000.0)
-                    adapter.note_off(note)
-                    time.sleep(0.02)
-
-            t.join(timeout=15)
-            time.sleep(0.3)
-            if path_box[0]:
-                left, right, sr_r = load_capture(path_box[0])
-                return ((left + right) * 0.5).astype(np.float32), sr_r
-            # No recording is no silence (audit 2026-11-25, H1).
-            raise RuntimeError(f"FAIL-FAST: no recording came back for '{name}'")
+        # Play the phrase and record it.
+        def take(rec_name):
+            pattern = taste_pattern(patch_id)
+            golden_runner._play_midi_pattern(adapter, pattern, rec_name)
+            left, right, sr_r = load_capture(WAV_DIR / f"{rec_name}.f32raw")
+            mono = ((left + right) * 0.5).astype(np.float32)
+            times = {"onset_ms": onset_ms(mono, sr_r, take_events.fetch(get_run_id(rec_name), WAV_DIR, rec_name)),
+                     "length_ms": length_ms(mono, sr_r)}
+            return from_the_first_sound(mono, sr_r, pattern["heard_s"]), sr_r, times
 
         # Tier 1: the patch is set (through the window, on the UI path), the notes go straight to the engine
         before = adapter.internal_mode
         adapter.internal_mode = True
-        sig_int, s = _record_with_phrase(f"taste_{patch_id}_int", total_dur)
+        take(f"taste_{patch_id}_int")
 
         # Tier 2: the notes by the way of this pass
         adapter.internal_mode = before
-        sig_ui, s = _record_with_phrase(f"taste_{patch_id}", total_dur)
+        sig_ui, s, times = take(f"taste_{patch_id}")
 
         # Analyze
         rms = float(20 * np.log10(np.sqrt(np.mean(sig_ui**2)) + 1e-30))
@@ -1220,6 +1250,7 @@ def run_taste_gate(adapter: TransportAdapter, calibration: dict) -> list[dict]:
             "centroid": round(centroid, 1),
             "flatness": round(flatness, 6),
             "bands_db": [round(b, 2) for b in band_levels_db(sig_ui, s)],
+            **times,
         }
 
         # Compare against baseline
