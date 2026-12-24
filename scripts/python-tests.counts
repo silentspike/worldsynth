@@ -19,7 +19,7 @@
    7 audio_ears/tests/test_echoes.py
    4 audio_ears/tests/test_file_for_the_engine.py
   46 audio_ears/tests/test_filter_sweeps.py
-  24 audio_ears/tests/test_filtered_runs.py
+  37 audio_ears/tests/test_filtered_runs.py
    8 audio_ears/tests/test_filters_ur22_same_analysis.py
    4 audio_ears/tests/test_fundamental_hz.py
    5 audio_ears/tests/test_gate_b_desktop.py
@@ -53,7 +53,7 @@
    7 audio_ears/tests/test_osc_noise_color.py
    8 audio_ears/tests/test_osc_sync_switch.py
    6 audio_ears/tests/test_osc_warp.py
-  18 audio_ears/tests/test_osc_wavechar.py
+  20 audio_ears/tests/test_osc_wavechar.py
   11 audio_ears/tests/test_output_stage_model.py
   13 audio_ears/tests/test_output_stage_suite.py
    7 audio_ears/tests/test_overall_line.py
