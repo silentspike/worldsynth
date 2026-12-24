@@ -1,6 +1,7 @@
 //! The engine's tests: what a reset empties, and when (clear_ahead.zig).
 
 const std = @import("std");
+const sequencer = @import("../../dsp/sequencer.zig");
 const clear_ahead = @import("../clear_ahead.zig");
 const param = @import("../param.zig");
 
@@ -144,16 +145,19 @@ test "reset: a note that comes at once, soon or late plays what it plays over bu
     };
 }
 
-const TAKE_BLOCKS = 60;
+/// Long enough for the fifth step of an arpeggio in thirty-seconds, the first
+/// that falls on a sample again (4 x 2756.25 frames after the first).
+const TAKE_BLOCKS = 96;
 const TAKE = 2 * TAKE_BLOCKS * BLOCK_SIZE;
+const CHORD = [_]u8{ 48, 60, 67 };
 
-/// Key 60 held for the length of `out`, both sides of a block one after the
+/// A chord held for the length of `out`, both sides of a block one after the
 /// other, then let go and left ringing for a while. Its peak.
 fn play_take(eng: *Engine, out: *[TAKE]f32) f32 {
     var l: [BLOCK_SIZE]f32 = undefined;
     var r: [BLOCK_SIZE]f32 = undefined;
     for (0..2) |_| eng.process(&l, &r, BLOCK_SIZE);
-    eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+    for (CHORD) |key| eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
     var peak: f32 = 0.0;
     for (0..TAKE_BLOCKS) |b| {
         eng.process(&l, &r, BLOCK_SIZE);
@@ -161,7 +165,7 @@ fn play_take(eng: *Engine, out: *[TAKE]f32) f32 {
         @memcpy(out[(2 * b + 1) * BLOCK_SIZE ..][0..BLOCK_SIZE], &r);
         for (l, r) |x, y| peak = @max(peak, @max(@abs(x), @abs(y)));
     }
-    eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+    for (CHORD) |key| eng.handle_midi_event(&[_]u8{ 0x80, key, 0 });
     for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
     return peak;
 }
@@ -177,6 +181,8 @@ test "the host's reset: a take after it is the first one, sample for sample, wha
         .{ .name = "LFO on the cutoff", .set = &.{ .{ .filter_cutoff, 1200.0 }, .{ .lfo_rate, 3.7 }, .{ .lfo_depth, 1.0 } } },
         .{ .name = "chorus and phaser", .set = &.{ .{ .fx_chorus_mix, 0.6 }, .{ .fx_chorus_rate, 0.7 }, .{ .fx_phaser_mix, 0.6 }, .{ .fx_phaser_rate, 0.3 } } },
         .{ .name = "delay and reverb", .set = &.{ .{ .fx_delay_mix, 0.4 }, .{ .fx_reverb_mix, 0.4 } } },
+        .{ .name = "an arpeggio in random order, some of its steps left out", .set = &.{ .{ .arp_on, 1.0 }, .{ .arp_mode, 1.0 }, .{ .arp_rate, 1.0 }, .{ .arp_octaves, 1.0 }, .{ .arp_probability, 0.6 } } },
+        .{ .name = "a sequencer, every other step by chance", .set = &.{ .{ .seq_on, 1.0 }, .{ .seq_rate, 0.0 } } },
         .{ .name = "granular", .set = &.{ .{ .osc1_engine, 8.0 }, .{ .osc2_engine, 8.0 }, .{ .osc2_level, 0.8 } } },
         .{ .name = "FM", .set = &.{.{ .osc1_engine, 6.0 }} },
         .{ .name = "wavetable", .set = &.{.{ .osc1_engine, 7.0 }} },
@@ -195,6 +201,9 @@ test "the host's reset: a take after it is the first one, sample for sample, wha
         for (&eng.parts) |*part| part.wt_engine = try shared_wavetables.factory();
         eng.param_state.set_param(.osc1_engine, 1.0);
         for (patch.set) |x| eng.param_state.set_param(x[0], x[1]);
+        var pattern = sequencer.Pattern{};
+        for (&pattern.steps, 0..) |*step, i| step.* = .{ .trig = 1, .note = @intCast(i % 12), .velocity = 100, .length = 0.5, .prob = sequencer.prob_stored(if (i % 2 == 0) 100 else 50) };
+        _ = eng.set_seq_pattern(0, 0, pattern).?;
         for (takes, 0..) |*take, n| {
             if (n == 1) eng.reset_processing();
             try std.testing.expect(play_take(eng, take) > 0.002);
@@ -249,4 +258,54 @@ test "benchmark: the block a reset comes in, 32 frames, every buffer of four lay
     std.mem.sort(u64, &reverb, {}, std.sort.asc(u64));
     std.mem.sort(u64, &source, {}, std.sort.asc(u64));
     std.debug.print("\n  a note right behind it: {d:.1} us for the rest of a reverb, {d:.1} us for that of a live source (medians)\n", .{ @as(f64, @floatFromInt(reverb[20])) / 1e3, @as(f64, @floatFromInt(source[20])) / 1e3 });
+}
+
+test "granular: each voice and oscillator scatters its grains from a start of its own, the same after every reset" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_engine, 8.0);
+    eng.param_state.set_param(.osc2_engine, 8.0);
+    eng.param_state.set_param(.osc2_level, 0.8);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    var rows: [2][2 * CHORD.len]u32 = undefined;
+    for (&rows) |*starts| {
+        eng.reset_processing();
+        for (CHORD) |key| eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+        eng.process(&l, &r, BLOCK_SIZE);
+        var n: usize = 0;
+        for (&eng.voice_pool.hot, 0..) |*hot, chunk| for (hot.active, 0..) |active, si| {
+            if (!active) continue;
+            for (eng.granular_pool[chunk * hot.active.len + si][0..2]) |*gran| {
+                if (n < starts.len) starts[n] = gran.rng_state;
+                n += 1;
+            }
+        };
+        try std.testing.expectEqual(starts.len, n);
+        for (starts, 0..) |a, i| for (starts[0..i]) |b| try std.testing.expect(a != b);
+    }
+    try std.testing.expectEqual(rows[0], rows[1]);
+}
+
+test "arpeggio: a new engine plays the random order at random and leaves steps out, before any reset" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    for ([_]struct { param.ParamID, f64 }{ .{ .arp_on, 1.0 }, .{ .arp_mode, 1.0 }, .{ .arp_rate, 1.0 }, .{ .arp_probability, 0.6 } }) |x| eng.param_state.set_param(x[0], x[1]);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    eng.process(&l, &r, BLOCK_SIZE);
+    for (CHORD) |key| eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+    // Forty steps of 2756.25 frames.
+    for (0..40 * 2756 / BLOCK_SIZE) |_| eng.process(&l, &r, BLOCK_SIZE);
+    var heard = [_]usize{0} ** 128;
+    var steps: usize = 0;
+    for (eng.test_notes.entries[0..eng.test_notes.count]) |*e| if (e.on) {
+        heard[e.note] += 1;
+        steps += 1;
+    };
+    var keys: usize = 0;
+    for (heard) |n| keys += @intFromBool(n > 0);
+    std.debug.print("  an arpeggio in random order in a new engine: {d} of 40 steps played, {d} keys\n", .{ steps, keys });
+    try std.testing.expect(keys >= 3);
+    try std.testing.expect(steps > 12 and steps < 36);
 }

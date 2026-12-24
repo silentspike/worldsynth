@@ -2064,6 +2064,10 @@ pub const Engine = struct {
         part.mod_sources_used = 0;
         part.recorder = .{};
         part.rec_values = null;
+        // Zero pages have no seed, and xorshift stays at 0: until the first
+        // reset the random order played the lowest key alone, and no step was
+        // ever left out.
+        part.arp.reset_chance();
         part.chord = .{};
         part.chord_on = false;
         part.chord_asked = [_]u8{0} ** 128;
@@ -2482,7 +2486,14 @@ pub const Engine = struct {
             else => {
                 const osc_idx = Gear.oscillator(bit);
                 switch (Gear.kind(bit)) {
-                    .granular => self.granular_pool[voice_idx][osc_idx] = granular_mod.GranularEngine.init(self.sample_rate, &self.parts[0].live_source),
+                    .granular => {
+                        const gran = &self.granular_pool[voice_idx][osc_idx];
+                        gran.* = granular_mod.GranularEngine.init(self.sample_rate, &self.parts[0].live_source);
+                        // A row of its own for each voice and oscillator (none is 0,
+                        // where it would stand still): from one start, the notes of
+                        // a chord after a reset scattered their grains alike.
+                        gran.rng_state ^= @as(u32, @intCast(voice_idx * voice.OSC_COUNT + osc_idx)) *% 0x9E3779B9;
+                    },
                     .spectral => self.spectral_pool[voice_idx][osc_idx] = SpectralRuntimeState.init(),
                     .physical => self.physical_pool[voice_idx][osc_idx] = physical_engine_mod.PhysicalEngine.init(.karplus, self.sample_rate),
                     .formant_engine => self.formant_engine_pool[voice_idx][osc_idx] = formant_engine_mod.FormantEngine.init(self.sample_rate),
@@ -2637,7 +2648,10 @@ pub const Engine = struct {
     fn reset_chance(self: *Engine) void {
         self.voice_manager.reset_chance();
         self.voice_mod.reset_chance();
-        for (&self.parts) |*part| part.arp.reset_chance();
+        for (&self.parts) |*part| {
+            part.arp.reset_chance();
+            part.seq.seq.reset_chance();
+        }
         // The grains of a voice draw from a row of its own, which ran on from
         // note to note: the next note builds them anew (one that sounds has
         // its gear and keeps it).
