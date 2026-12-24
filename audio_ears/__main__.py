@@ -901,7 +901,7 @@ def main():
             print(f"  RUN ERROR: {len(run_problems)} problem(s) with what was measured, see above")
             outcome_code = 2
         elif (code := _open_code(all_results, adapter.ledger, decision.gates.values())) is not None:
-            print(f"  NOT MEASURED: {len(adapter.ledger.unmeasured)} test(s), the machine did not run during their recordings; "
+            print(f"  NOT MEASURED: {len(adapter.ledger.unmeasured)} test(s), the machine did not run during their recordings or their notes came late; "
                   f"{adapter.ledger.unjudged} times a late window is to be judged (scripts/ui-lateness.py)")
             outcome_code = code
         if verdict == "NO-GO":

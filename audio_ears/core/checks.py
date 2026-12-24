@@ -96,6 +96,10 @@ class Takes:
             self.health_issues.append(f"{name}: clipped, peak {clip['peak']:.3f}")
 
 
+# From one value of a control led by `Rig.lead` to the next: `set_param` waits 20 ms after each.
+LEAD_STEP_S = 0.025
+
+
 class Rig:
     """What a check plays the engine with."""
 
@@ -108,9 +112,29 @@ class Rig:
         self._planned = None
         self._waited_for: float | None = None
         self._started = 0.0
+        self._late: list[str] = []
 
     def set(self, name_or_id, value) -> None:
         self.adapter.set_param(name_or_id, value)
+
+    def lead(self, started: float, offset_s: float, name_or_id, begin: float, end: float, seconds: float) -> None:
+        """A control led from `begin` to `end` in `seconds`, from `offset_s` after `started`, a value every LEAD_STEP_S.
+
+        A value that is due and cannot go out yet shifts all that follow: one
+        more than 20 ms behind its place makes the take invalid, as a late note does.
+        """
+        from .take_events import TOLERANCE_S
+        points = max(2, round(seconds / LEAD_STEP_S) + 1)
+        worst, where = 0.0, 0
+        for i in range(points):
+            share = i / (points - 1)
+            self.at(started, offset_s + seconds * share)
+            late = time.time() - started - self._waited_for
+            if late > worst:
+                worst, where = late, i
+            self.set(name_or_id, begin + (end - begin) * share)
+        if worst > TOLERANCE_S:
+            self._late.append(f"value {where + 1} of {points} of {name_or_id} went out {1000.0 * worst:.1f} ms late")
 
     def settle(self, seconds: float = 0.05) -> None:
         flush = getattr(self.adapter, "flush_ui", None)
@@ -126,19 +150,45 @@ class Rig:
         self._plan("note_off", note)
         self.adapter.note_off(note)
 
+    def midi(self, *messages) -> None:
+        """MIDI messages (bytes, or lists of them) to the engine. Their notes are planned like those of `note_on`;
+        what went out more than 20 ms behind its place in the take makes the take invalid, for a bend or a
+        pressure has no event of its own to be found by."""
+        from . import midi_wire
+        flat = [one for message in messages for one in (message if isinstance(message, list) else [message])]
+        for status, *data in flat:
+            if status & 0xF0 in (0x80, 0x90):
+                self._plan("note_on" if status & 0xF0 == 0x90 and data[1] else "note_off", data[0])
+        midi_wire.shared().send(*flat)
+        self._went_out("MIDI")
+
+    def _went_out(self, what: str) -> None:
+        """Whether `what` left at the place waited for. By the clock alone: what the take sounds like is not asked."""
+        from .take_events import TOLERANCE_S
+        if self._planned is not None and self._waited_for is not None:
+            late = time.time() - self._started - self._waited_for
+            if late > TOLERANCE_S:
+                self._late.append(f"{what} planned at {self._waited_for:.3f} s went out {1000.0 * late:.1f} ms late")
+
     def press(self, note: int, velocity: int, held_s: float) -> None:
         """A note held for `held_s`, both ends in one message to the engine: for a check that judges when it was let
         go. Sent at its own time, the release came as late as the window took to hand it on (16 ms, a picture)."""
+        self.play_keys([(0.0, note, velocity), (held_s, note, None)])
+
+    def play_keys(self, keys) -> None:
+        """Keys struck and let go, (seconds from now, note, velocity or None to let go), in one message to the engine.
+        Sent one by one, two at the same time came 20 ms apart: the adapter waits after each."""
+        for at, note, velocity in keys:
+            self._plan("note_off" if velocity is None else "note_on", note, later_s=at)
         play_plan = getattr(self.adapter, "play_plan", None)
-        if play_plan is None:
-            self.note_on(note, velocity)
-            time.sleep(held_s)
-            self.note_off(note)
-            return
-        self._plan("note_on", note)
-        self._plan("note_off", note, later_s=held_s)
-        play_plan([("on", 0.0, velocity, [note]), ("off", held_s, 0, [note])])
-        time.sleep(held_s)
+        begun = time.time()
+        if play_plan is not None:
+            play_plan([("off", at, 0, [note]) if velocity is None else ("on", at, velocity, [note])
+                       for at, note, velocity in keys])
+        for at, note, velocity in keys:
+            time.sleep(max(0.0, begun + at - time.time()))
+            if play_plan is None:
+                self.adapter.note_off(note) if velocity is None else self.adapter.note_on(note, velocity)
 
     def _plan(self, kind: str, note: int, later_s: float = 0.0) -> None:
         """A note played while a take records: where the check means it, the offset it waited for with
@@ -163,7 +213,7 @@ class Rig:
 
         thread = threading.Thread(target=run)
         started = time.time()
-        self._planned, self._waited_for, self._started = [], None, started
+        self._planned, self._waited_for, self._started, self._late = [], None, started, []
         thread.start()
         try:
             if during is not None:
@@ -178,6 +228,8 @@ class Rig:
         # Where the notes landed in the take, from the engine (take_events.py): one more than
         # 20 ms from its plan stops the run here, with the test, the take, plan and place.
         from . import capture, take_events
+        if self._late:
+            raise take_events.TakeTimingError(f"{self.test or '?'}, take {name}: " + "; ".join(self._late))
         events = take_events.fetch(capture.get_run_id(name), capture.WAV_DIR, name)
         print(f"    {take_events.check_take(self.test or '?', name, planned, events)}", flush=True)
 
