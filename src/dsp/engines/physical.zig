@@ -124,8 +124,8 @@ const LoopTuning = struct {
         // clipped and the next point jumped (1.91 times the vibrato's own
         // change in a sample, 1.03 with this). A pitch that stands
         // is split once, as before.
-        // Two samples are the least the delay line holds: at the very top
-        // (from 14 kHz on at 44.1 kHz) the fraction is what is left of them.
+        // Two samples are the least the delay line holds: after a leap to the
+        // very top (from 14 kHz on at 44.1 kHz) the fraction is what is left.
         const remaining = total - LOOP_FILTER_DELAY;
         const kept = remaining - @as(f32, @floatFromInt(self.len));
         const keep = !self.bypass and kept >= 0.1 and kept <= KEEP_MAX;
@@ -895,16 +895,20 @@ test "wp-191: strike is in tune between samples" {
 }
 
 test "loop tuning: a pitch that moves has the loop's delay of its frequency at every point, up to the highest" {
-    // Set again and again without a stop between, up and down, as under a
-    // bend: whatever the split into a whole part and a fraction, the two
-    // are the period less the lowpass's half sample. Down to a whole part of
-    // two samples, the least the delay line holds.
-    for ([_]f32{ 44_100.0, 48_000.0, 96_000.0 }) |rate| {
+    // Set again and again without a stop between, as under a bend: in small
+    // steps up and down, and leaping about among the same pitches. Whatever
+    // the split into a whole part and a fraction, the two are the period less
+    // the lowpass's half sample. Down to a whole part of two samples, the
+    // least the delay line holds: a leap to 14 kHz and more was split to a
+    // whole part of one, and the loop was a sample too long.
+    const POINTS = 4_000;
+    for ([_]f32{ 44_100.0, 48_000.0, 96_000.0 }) |rate| for ([_]usize{ 1, 1_531 }) |stride| {
         var tuning = LoopTuning{};
         var least: usize = MAX_DELAY;
         var worst: f64 = 0.0;
-        for (0..4_000) |i| {
-            const turn: f32 = @abs(@as(f32, @floatFromInt(i)) - 2_000.0) / 2_000.0;
+        for (0..POINTS) |i| {
+            const at = i * stride % POINTS;
+            const turn: f32 = @abs(@as(f32, @floatFromInt(at)) - POINTS / 2) / (POINTS / 2);
             const hz = 100.0 * std.math.pow(f32, rate / 2.7 / 100.0, 1.0 - turn);
             tuning.set_frequency(rate, hz);
             least = @min(least, tuning.len);
@@ -914,10 +918,10 @@ test "loop tuning: a pitch that moves has the loop's delay of its frequency at e
             const delay = @as(f64, @floatFromInt(tuning.len)) - phase / omega + LOOP_FILTER_DELAY;
             worst = @max(worst, @abs(1200.0 * std.math.log2(delay * hz / rate)));
         }
-        std.debug.print("\n[physical] {d} Hz: a loop set 4000 times up to {d:.0} Hz and back is at most {d:.4} cents off, least whole part {d}\n", .{ rate, rate / 2.7, worst, least });
+        std.debug.print("\n[physical] {d} Hz: a loop set {d} times up to {d:.0} Hz and back, {s}, is at most {d:.4} cents off, least whole part {d}\n", .{ rate, POINTS, rate / 2.7, if (stride == 1) "in small steps" else "in leaps", worst, least });
         try std.testing.expectEqual(@as(usize, 2), least);
         try std.testing.expect(worst < 0.1);
-    }
+    };
 }
 
 test "wp-191: loop tuning splits the period into whole samples and an allpass delay" {
