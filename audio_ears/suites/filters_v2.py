@@ -48,9 +48,15 @@ _CAP_DURATIONS = {
 _progress_state = {"cap_idx": 0, "ana_idx": 0, "total": 0}
 
 
+def _progress(mode: str):
+    """The log of the run, opened. Its folder is not in a fresh clone."""
+    Path(_PROGRESS_LOG).parent.mkdir(parents=True, exist_ok=True)
+    return open(_PROGRESS_LOG, mode)
+
+
 def _plog(line: str):
     print(line, flush=True)
-    with open(_PROGRESS_LOG, "a") as f:
+    with _progress("a") as f:
         f.write(line + "\n")
         f.flush()
 
@@ -451,7 +457,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
     _progress_state["cap_idx"] = 0
     _progress_state["ana_idx"] = 0
     total_dur = sum(RECORDINGS[n].expected_dur_s for n in needed if n in RECORDINGS)
-    with open(_PROGRESS_LOG, "w") as f:
+    with _progress("w") as f:
         f.write(f"═══ {datetime.now().strftime('%H:%M:%S')} {total_count} recordings ~{total_dur:.0f}s ═══\n")
 
     path_label = "UI" if use_ui else "Internal"
