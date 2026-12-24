@@ -98,6 +98,7 @@
   "field-seq-step-length": "object: the pattern of the sequencer (seq_set), no parameter of its own",
   "field-seq-velocity": "object: the pattern of the sequencer (seq_set), no parameter of its own",
   "field-tempo-typed": "typed value of the field around it, which names the parameter",
+  "grid-param-table": "parameter table: the testid is the parameter, a double click types its value",
   "grid-seq-steps": "object: the pattern of the sequencer (seq_set), no parameter of its own",
   "handle-layout-height-{}": "layout editor: moves and paints the window, not the sound",
   "handle-layout-ne-{}": "layout editor: moves and paints the window, not the sound",
