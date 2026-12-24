@@ -2836,7 +2836,7 @@ fn dearest_hop_of_an_onset(rate: f32) !void {
         const median = dearest[onsets / 2];
         // Clear's budget per block of 128 (as its steady cost's):
         // the dearest hop of an onset is a block like any other.
-        const threshold: u64 = if (@import("builtin").mode == .Debug) 20_000_000 else 100_000;
+        const threshold: u64 = if (@import("builtin").mode == .Debug) 10_000_000 else 100_000;
         std.debug.print("\n[WP-451] clear's dearest hop of an onset after silence, median over {d} onsets at {d:.0} Hz, {d:.0} kHz: {d} ns (the dearest onset {d} ns)\n", .{ onsets, hz, rate / 1000.0, median, dearest[onsets - 1] });
         if (median >= threshold) over += 1;
     }
