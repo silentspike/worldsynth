@@ -44,6 +44,7 @@ def test_the_take_through_the_window_is_not_measured(monkeypatch, tmp_path, name
     takes = {name: TONE, COMPARED[name]: TONE, f"ui_{name}": TONE} | ({} if OTHERS[why] is None else {f"ui_{COMPARED[name]}": OTHERS[why]})
     for module in (oscillators, capture):
         monkeypatch.setattr(module, "WAV_DIR", tmp_path)
+    monkeypatch.setattr(oscillators, "_PROGRESS_LOG", tmp_path / "progress.log")  # its folder is not in a fresh clone
     for take, signal in takes.items():
         np.stack([signal, signal], axis=1).astype(np.float32).tofile(tmp_path / f"{take}.f32raw")
     monkeypatch.setattr(oscillators, "_read_capture_sr", lambda _name: SR)
