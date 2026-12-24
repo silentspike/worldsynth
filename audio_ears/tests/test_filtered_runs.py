@@ -112,7 +112,7 @@ def test_the_range_beside_another_note_is_no_measurement(takes):
     # Every take here holds the saw at 220 Hz. Taken for the note at 440 Hz, its own lines would be the noise, or left out with it.
     r = next(r for r in filters_v2._analyze_all([], {}, test_filter={"24-DynRange"}) if r["name"] == "24-DynRange")
     assert r["objective_score"] < 9 and r["passed"] is False and "NOT MEASURED" in r["detail"], r
-    assert not {"noise_beside_tone_db", "dynamic_range_db"} & set(r) and r["detail"].count("the loudest line is at 220 Hz") == 4, r
+    assert not {"noise_beside_tone_db", "dynamic_range_db"} & set(r) and r["detail"].count("the loudest line is at 220 Hz") == 8, r  # four filters, each channel for itself
 
 
 def test_every_rule_asks_for_what_its_analysis_measured(takes, monkeypatch):
