@@ -1,7 +1,7 @@
 <script lang="ts">
 
   const LATENT_DIMS = 16;
-  // The neural engine has no latent position to steer yet (#461). This pad
+  // The neural engine has no latent position to steer yet. This pad
   // used to write into the vowel and the mix of the formant effect.
   const MAX_BOOKMARKS = 8;
 
@@ -238,7 +238,7 @@
 <div class="neural-nav" role="application" aria-label="Neural Latent Space Navigator">
   <div class="nav-header">
     <h3 class="nav-title">NEURAL</h3>
-    <span class="not-connected" data-testid="label-neural-not-connected" data-test-text title="The neural engine has no model yet (#461): this pad steers nothing until it has one">not connected (#461)</span>
+    <span class="not-connected" data-testid="label-neural-not-connected" data-test-text title="The neural engine has no model yet: this pad steers nothing until it has one">not connected</span>
     <div class="dim-selectors">
       <select
         class="dim-select"
@@ -434,7 +434,7 @@
   .bookmark-btn:focus-visible {
     outline: 1px solid var(--color-osc);
   }
-  /* Not connected yet (#461): the panel stays visible and says so. */
+  /* Not connected yet: the panel stays visible and says so. */
   .not-connected {
     font-size: 0.625rem;
     color: var(--text-dim);

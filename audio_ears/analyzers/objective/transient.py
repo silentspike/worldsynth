@@ -220,19 +220,30 @@ def bend_over_level(signal: np.ndarray) -> float:
     return float(np.abs(np.diff(signal, 2)).max() / top)
 
 
+def sine_bend(hz: float, sr: int) -> float:
+    """What `bend_over_level` reads of a sine of `hz` at most: the second difference of its samples at the top, over that top."""
+    return float((2.0 * np.sin(np.pi * hz / sr)) ** 2)
+
+
 def turned_without_step(signal: np.ndarray, sr: int, turned_at_s, pitch_factors=None,
-                        steady_s=(0.2, 0.85), window_s: float = 1.0, lead_s: float = 0.1) -> dict:
+                        steady_s=(0.2, 0.85), window_s: float = 1.0, lead_s: float = 0.1,
+                        steady: float | None = None) -> dict:
     """Controls turned under a held sine: how sharply the sound bends against the steady sound.
 
     `turned_at_s` are the moments (in the recording) at which a control was
     turned in one go; `pitch_factors` say by how much each may raise the
     pitch while it goes over (a gliding delay time: 1.5), 1 for the rest.
     Each window starts a little before its moment, as the moments are known
-    to a few hundredths of a second only. Returns the steady measure, the
-    measure of each window against what is allowed, and the worst of them.
+    to a few hundredths of a second only. `steady` is the bend of the sound
+    where it is known (`sine_bend`); without it, it is read from `steady_s`,
+    which has to be as loud as what comes after: a quiet stretch over the
+    floor of a loop bends more, and everything is held against that. Returns
+    the steady measure, the measure of each window against what is allowed,
+    and the worst of them.
     """
     signal = np.asarray(signal, dtype=np.float64)
-    steady = bend_over_level(signal[int(steady_s[0] * sr): int(steady_s[1] * sr)])
+    if steady is None:
+        steady = bend_over_level(signal[int(steady_s[0] * sr): int(steady_s[1] * sr)])
     factors = list(pitch_factors) if pitch_factors is not None else [1.0] * len(turned_at_s)
     against = []
     for at, factor in zip(turned_at_s, factors):

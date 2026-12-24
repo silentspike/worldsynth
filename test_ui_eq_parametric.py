@@ -34,7 +34,7 @@ import unittest
 import numpy as np
 
 from audio_ears.core.capture import record_and_load
-from audio_ears.core.ws import engine_param_values, ws_connect, ws_send_text
+from audio_ears.core.ws import engine_param_values, start_drain, ws_connect, ws_send_text
 from ui_bundle import node
 from ui_test import UITestClient
 
@@ -97,6 +97,7 @@ class ParametricEq(unittest.TestCase):
     def setUpClass(cls):
         cls.client = UITestClient()
         cls.sock = ws_connect()
+        start_drain(cls.sock)
 
     @classmethod
     def tearDownClass(cls):
@@ -107,11 +108,15 @@ class ParametricEq(unittest.TestCase):
             cls.client.close()
 
     def setUp(self):
-        ws_send_text(self.sock, json.dumps({"cmd": "reset"}))
-        time.sleep(0.6)
+        # Waits until the page has taken the whole state over. With a reset and a fixed pause it came later on a busy
+        # machine, while a number was being typed: the page builds the section anew on it, and the open field was gone.
+        self.client.init()
         # Frequency, Q and the shelves act in Analog; the tests of them set it (the default is Classic).
         self.engine(DESIGN, 1)
-        time.sleep(0.3)
+        end = time.monotonic() + 5
+        while self.client.control_state(["field-eq-freq"])["field-eq-freq"]["disabled"]:
+            self.assertLess(time.monotonic(), end, "the window does not show Analog")
+            time.sleep(0.05)
 
     def engine(self, pid, val):
         ws_send_text(self.sock, json.dumps({"cmd": "set_param", "id": pid, "val": val}))
@@ -134,11 +139,98 @@ class ParametricEq(unittest.TestCase):
         self.assertAlmostEqual(v[Q + 2], 2 * DEFAULT_Q, delta=0.01, msg=str(v))
         self.client.wheel(h, delta_y=-100, count=12)
         time.sleep(0.4)
-        self.assertAlmostEqual(self.held(Q + 2)[Q + 2], 4 * DEFAULT_Q, delta=0.02, msg="twelve notches up double the Q")
-        text = (self.client.control_state(["label-eq-band"])["label-eq-band"] or {}).get("text", "")
-        self.assertIn("Band 3 (bell)", text)
-        self.assertIn("620 Hz", text)
-        self.assertIn("+3.0 dB", text)
+        q = self.held(Q + 2)[Q + 2]
+        self.assertAlmostEqual(q, 4 * DEFAULT_Q, delta=0.02, msg="twelve notches up double the Q")
+        self.assertEqual(("620 Hz", "+3.0 dB", f"{q:.2f}"), self.fields(3))
+
+    def fields(self, band):
+        """What the three number fields say, with `band` the one that is chosen."""
+        names = ["field-eq-freq", "field-eq-gain", "field-eq-q"]
+        state = self.client.control_state([f"radio-eq-band-{band}", *names], valuetext=True)
+        self.assertTrue(state[f"radio-eq-band-{band}"]["on"], f"band {band} is chosen: {state}")
+        return tuple(state[name]["valuetext"] for name in names)
+
+    def test_the_number_fields_set_the_band_that_is_chosen_and_no_other(self):
+        before = self.held(*range(FREQ, FREQ + 8), *range(GAIN, GAIN + 8), *range(Q, Q + 8))
+        self.client.click(testid="radio-eq-band-6")
+        # A tenth of a dB is one, by the number and by the fine step of the keys: only a drag goes to 0 near the line.
+        self.client.set_knob(testid="field-eq-gain", value=0.1)
+        time.sleep(0.4)
+        self.assertAlmostEqual(self.held(GAIN + 5)[GAIN + 5], 0.1, delta=1e-4)
+        for key, gain in (("ArrowDown", 0.0), ("ArrowUp", 0.1), ("ArrowUp", 0.2)):
+            self.client.key(key, testid="handle-eq-band-6", modifiers=["shift"])
+            time.sleep(0.3)
+            self.assertAlmostEqual(self.held(GAIN + 5)[GAIN + 5], gain, delta=1e-4 if gain else 0.0, msg=key)
+        for field, value in (("field-eq-freq", 3456.7), ("field-eq-gain", -4.3), ("field-eq-q", 2.345)):
+            self.client.set_knob(testid=field, value=value)
+        time.sleep(0.4)
+        after = self.held(*before)
+        self.assertAlmostEqual(after[FREQ + 5], 3456.7, delta=0.01)
+        self.assertAlmostEqual(after[GAIN + 5], -4.3, delta=1e-4)
+        self.assertAlmostEqual(after[Q + 5], 2.345, delta=1e-4)
+        mine = (FREQ + 5, GAIN + 5, Q + 5)
+        self.assertEqual({n: v for n, v in before.items() if n not in mine}, {n: v for n, v in after.items() if n not in mine})
+        self.client.dblclick(testid="field-eq-freq")
+        self.client.fill("field-eq-freq-typed", "1.5k")
+        self.client.key("Enter", testid="field-eq-freq-typed")
+        time.sleep(0.4)
+        self.assertAlmostEqual(self.held(FREQ + 5)[FREQ + 5], 1500.0, delta=0.01)
+        self.client.screenshot("eq-number-fields")
+
+    def test_a_typed_number_goes_to_the_band_it_was_typed_for(self):
+        """Typed for band 2 and not ended with Enter; then the hand goes on to the point of band 7: by a press, the wheel or the keys."""
+        ways = {
+            "press": lambda h: self.client.draw([[0, 0], [0, 0]], testid=h, pixels=True),
+            "wheel": lambda h: self.client.wheel(h, delta_y=-100, count=1),
+            "keys": lambda h: None,
+        }
+        mine, other, h = 2, 7, "handle-eq-band-7"
+        ids = [*range(FREQ, FREQ + 8), *range(GAIN, GAIN + 8), *range(Q, Q + 8)]
+        for way, go in ways.items():
+            for field, text, base, value in (("freq", "1 234", FREQ, 1234.0), ("gain", "-6.5", GAIN, -6.5), ("q", "3.21", Q, 3.21)):
+                with self.subTest(way=way, field=field):
+                    self.setUp()
+                    self.client.click(testid=f"radio-eq-band-{mine}")
+                    before = self.held(*ids)
+                    self.client.dblclick(testid=f"field-eq-{field}")
+                    self.client.fill(f"field-eq-{field}-typed", text)
+                    go(h)
+                    # The point gets the keyboard, as a press or Tab gives it; a key it has no use for.
+                    told = self.client.key("Tab", testid=h)
+                    time.sleep(0.4)
+                    after = self.held(*ids)
+                    self.assertAlmostEqual(after[base + mine - 1], value, delta=1e-3, msg="the band it was typed for")
+                    if way == "wheel":  # its own work: the Q of the point it turned over
+                        self.assertAlmostEqual(after.pop(Q + other - 1), DEFAULT_Q * 2 ** (1 / 12), delta=1e-3)
+                        before.pop(Q + other - 1)
+                    for n in after:
+                        if n != base + mine - 1:
+                            self.assertAlmostEqual(after[n], before[n], delta=0.02, msg=f"parameter {n} was not typed")
+                    self.assertTrue(self.client.control_state([f"radio-eq-band-{other}"])[f"radio-eq-band-{other}"]["on"], "the other band is chosen")
+                    self.assertEqual(told.get("focused"), h, "and its point has the keyboard")
+
+    def curve_box(self):
+        """Where the curve's drawing stands in the window, and its size: the middles of two points that nobody moves."""
+        there = {entry["testid"]: (entry["x"], entry["y"]) for entry in self.client.controls()}
+        return there["handle-eq-band-3"], there["handle-eq-band-6"]
+
+    def test_a_point_goes_its_whole_way_also_while_it_shrinks_and_the_curve_stands_still(self):
+        # A point that is chosen is drawn larger; choosing another band lets it shrink for a tenth of a second.
+        box, per_pixel = self.curve_box(), None
+        for band, other in ((5, 2), (1, 8), (8, 1), (5, 4)) * 2:
+            h = f"handle-eq-band-{band}"
+            self.client.click(testid=f"radio-eq-band-{band}")
+            for field, value in (("field-eq-freq", 12345.6), ("field-eq-gain", 9.0), ("field-eq-q", 10.0)):
+                self.client.set_knob(testid=field, value=value)  # the longest texts of the fields
+            time.sleep(0.4)
+            self.assertEqual(self.curve_box(), box, f"the texts of band {band} move the curve")
+            self.client.click(testid=f"radio-eq-band-{other}")
+            unit = self.client.control_state([h], reach=True)[h]["unit"]
+            self.client.draw([[0, 0], [0, -4.5 * unit], [0, -9.0 * unit]], testid=h, pixels=True)
+            time.sleep(0.4)
+            per_pixel = 1 / abs(unit)
+            self.assertAlmostEqual(self.held(GAIN + band - 1)[GAIN + band - 1], 0.0, delta=per_pixel, msg=f"band {band} from +9 dB to 0")
+            self.assertEqual(self.curve_box(), box, f"a drag of band {band} moves the curve")
 
     def test_a_drag_moves_only_what_it_goes_along(self):
         h = "handle-eq-band-5"
@@ -182,8 +274,9 @@ class ParametricEq(unittest.TestCase):
         self.assertAlmostEqual(DEFAULT_Q, v[Q], delta=1e-3, msg=f"Classic leaves the Q: {v}")
         self.assertEqual(0.0, v[LOW_SHELF], f"Classic leaves the shelf: {v}")
         self.assertEqual(0.5, v[GAIN], f"the gain acts in Classic as well: {v}")
-        text = (self.client.control_state(["label-eq-band"])["label-eq-band"] or {}).get("text", "")
-        self.assertIn("Band 1 (bell): 60 Hz", text, "the band where Classic plays it, not at its stored 1000 Hz")
+        self.assertEqual(("60 Hz", "+0.5 dB", "1.41"), self.fields(1), "the band where Classic plays it, not at its stored 1000 Hz")
+        state = self.client.control_state(["field-eq-freq", "field-eq-gain", "field-eq-q"])
+        self.assertEqual([True, False, True], [state[name]["disabled"] for name in ("field-eq-freq", "field-eq-gain", "field-eq-q")])
         self.client.assert_state("element_exists", True, selector='[data-testid="btn-eq-low-shelf"][aria-disabled="true"]')
         self.client.screenshot("wp483-eq-classic")
 
@@ -195,8 +288,7 @@ class ParametricEq(unittest.TestCase):
             self.assertTrue((self.client.control_state([testid])[testid] or {}).get("on"), f"{testid} shows it is on")
         self.client.key("ArrowUp", testid="handle-eq-band-1")
         time.sleep(0.3)
-        text = (self.client.control_state(["label-eq-band"])["label-eq-band"] or {}).get("text", "")
-        self.assertIn("Band 1 (low shelf)", text)
+        self.client.assert_state("element_exists", True, selector='[data-testid="handle-eq-band-1"][aria-label^="Band 1 (low shelf)"]')
         self.client.screenshot("wp483-eq-parametric")
         self.client.click(testid="btn-eq-low-shelf")
         time.sleep(0.3)

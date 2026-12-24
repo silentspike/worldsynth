@@ -285,12 +285,12 @@ tests:
     pass_if:
       all:
         - {metric: rms_db, op: gt, value: -60}
-        - {metric: spectral_corr, op: gt, value: 0.97}
+        - {metric: spectral_corr, op: gt, value: 0.99}
     score_if:
       strong_pass:
-        all: [{metric: spectral_corr, op: gt, value: 0.97}]
+        all: [{metric: spectral_corr, op: gt, value: 0.99}]
       hard_fail:
-        all: [{metric: spectral_corr, op: lte, value: 0.97}]
+        all: [{metric: spectral_corr, op: lte, value: 0.99}]
 
   - id: "ae_formant_signal"
     suite: advanced_engines
@@ -409,19 +409,21 @@ tests:
     gate: C
     class: quality
     title: "Spectral Freeze"
-    description: "Spectral freeze path produces finite stable output"
+    description: "Freeze holds one moment of a material whose level moves without it"
     health_profile: normal
     weight: 1.0
-    metrics: [rms_db, peak, stable]
+    metrics: [rms_db, peak, stable, breath_held, breath_free]
     pass_if:
       all:
         - {metric: rms_db, op: gt, value: -70}
         - {metric: stable, op: eq, value: true}
+        - {metric: breath_held, op: lte, value: 0.01}
+        - {metric: breath_free, op: gte, value: 0.088}
     score_if:
       strong_pass:
-        all: [{metric: stable, op: eq, value: true}]
+        all: [{metric: breath_held, op: lte, value: 0.01}, {metric: breath_free, op: gte, value: 0.088}]
       hard_fail:
-        all: [{metric: stable, op: eq, value: false}]
+        all: [{metric: breath_held, op: gt, value: 0.01}]
 
   - id: "ae_spectral_blur"
     suite: advanced_engines
@@ -934,6 +936,10 @@ tests:
       hard_fail:
         all:
           - {metric: worst_bend, op: gt, value: 10.0}
+          - {metric: swing_db, op: gte, value: 1.0}
+      total_fail:  # the cutoff never moved: nothing was tested
+        all:
+          - {metric: swing_db, op: lt, value: 1.0}
 
   - id: "18-GainMatch"
     suite: filters
@@ -1179,9 +1185,14 @@ tests:
       soft_fail:
         all:
           - {metric: worst_bend, op: lte, value: 10.0}
+          - {metric: swing_db, op: gte, value: 1.0}
       hard_fail:
         all:
           - {metric: worst_bend, op: gt, value: 10.0}
+          - {metric: swing_db, op: gte, value: 1.0}
+      total_fail:  # the cutoff never moved: nothing was tested
+        all:
+          - {metric: swing_db, op: lt, value: 1.0}
 
   - id: "P2-BassRetain"
     suite: filters

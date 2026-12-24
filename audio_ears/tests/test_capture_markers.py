@@ -75,3 +75,43 @@ def test_from_elsewhere_the_marker_is_one_shell_test_and_a_failed_copy_an_error(
     assert "python3" not in calls[0], "the check must not depend on a script on the appliance"
     with pytest.raises(capture.CaptureError, match="failed 3 times: scp: Connection closed"):
         capture._copy_from_appliance("run_x", tmp_path / "x.raw")
+
+
+def _refused(monkeypatch, refuse: int, answer="ready"):
+    """The appliance turns the first `refuse` calls of ssh away, then says `answer`; every scp brings a file."""
+    monkeypatch.setenv("WORLDSYNTH_EARS_SITE", "remote")
+    clock = [1000.0]
+    monkeypatch.setattr(capture.time, "time", lambda: clock[0])
+    monkeypatch.setattr(capture.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    calls = []
+
+    def run(cmd, **_kwargs):
+        calls.append(cmd)
+        if cmd[0] == "scp":
+            np.zeros(9600, dtype=np.float32).tofile(cmd[-1])
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if sum(c[0] == "ssh" for c in calls) <= refuse:
+            return SimpleNamespace(returncode=255, stdout="", stderr="rig: Permission denied (publickey).")
+        return SimpleNamespace(returncode=0, stdout=f"{answer}\n", stderr="")
+    monkeypatch.setattr(subprocess, "run", run)
+    return calls
+
+
+def test_a_connection_turned_away_is_named_and_not_taken_for_an_unfinished_recording(ears, monkeypatch):
+    _refused(monkeypatch, refuse=10**6)
+    with pytest.raises(capture.CaptureError, match="not known: the appliance was not reached: .*Permission denied") as error:
+        capture.record_raw(lambda _text: None, "tone", 0.1)
+    assert "no .ready" not in str(error.value)
+
+
+def test_one_connection_turned_away_does_not_lose_the_recording(ears, monkeypatch):
+    calls = _refused(monkeypatch, refuse=1)
+    assert capture.record_raw(lambda _text: None, "tone", 0.1).stat().st_size == 9600 * 4
+    assert [c[0] for c in calls] == ["ssh", "ssh", "scp"]
+
+
+def test_the_ssh_settings_of_the_user_hold(ears, monkeypatch):
+    """`-F /dev/null` left them out: a key that only they name was not offered, and every recording was lost."""
+    calls = _refused(monkeypatch, refuse=0)
+    capture.record_raw(lambda _text: None, "tone", 0.1)
+    assert calls and all("-F" not in c and "BatchMode=yes" in c for c in calls)

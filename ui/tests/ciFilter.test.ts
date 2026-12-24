@@ -49,3 +49,12 @@ test('a source is found however a test names it, and not in a comment', () => {
   assert.deepEqual(sourcesIn("// as param.zig has it\n/* and lfo.zig */ const a = 1; // engine.zig"), []);
   assert.throws(() => sourcesIn("read('gone.zig')"), /no source gone\.zig/);
 });
+
+test('no workflow leaves tests out by name', () => {
+  // --skip-filter of src/test_runner.zig is for a quick look at a change: CI runs every test.
+  const folder = at('.github/');
+  const texts = readdirSync(folder, { recursive: true, encoding: 'utf8' }).filter((f) => /\.(ya?ml|sh)$/.test(f));
+  assert.ok(texts.includes('workflows/ci.yml'));
+  for (const f of texts) assert.doesNotMatch(readFileSync(new URL(f, folder), 'utf8'), /--skip-filter/, f);
+  assert.match(readFileSync(at('src/test_runner.zig'), 'utf8'), /"--skip-filter="/);
+});

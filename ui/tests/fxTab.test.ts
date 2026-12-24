@@ -20,6 +20,9 @@ const ENGINE = path.resolve(UI, '../src/engine/engine.zig');
 let vite: ViteDevServer;
 let FxTab: any;
 let paramStore: any;
+let layerStore: any;
+let undoStore: any;
+let fx: any;
 let P: Record<string, number>;
 let render: (component: any) => { body: string };
 
@@ -51,6 +54,9 @@ before(async () => {
   render = (await vite.ssrLoadModule('svelte/server')).render;
   FxTab = (await vite.ssrLoadModule('/src/lib/components/FxTab.svelte')).default;
   paramStore = (await vite.ssrLoadModule('/src/lib/stores/params.svelte.ts')).paramStore;
+  layerStore = (await vite.ssrLoadModule('/src/lib/stores/layer.svelte.ts')).layerStore;
+  undoStore = (await vite.ssrLoadModule('/src/lib/stores/undo.svelte.ts')).undoStore;
+  fx = await vite.ssrLoadModule('/src/lib/stores/fxSwitch.ts');
   P = (await vite.ssrLoadModule('/src/lib/params/engine.ts')).P;
 });
 
@@ -81,4 +87,92 @@ test('the FX tab draws a chip and a card for every effect, each of them first in
     const cards = [...html.matchAll(/data-testid="btn-fx-([a-z]+)-bypass"/g)].map((m) => m[1]);
     assert.deepEqual(cards.toSorted(), kinds.toSorted());
   }
+});
+
+// ── The switch of a card ──────────────────────────────────────────
+
+/** The effects by the names of their cards, and the engine number of a mix on a layer. */
+const effects = (): string[] => Object.keys(fx.FX_MIX_PARAM);
+const mixOf = (type: string, layer = 0): number => fx.FX_MIX_PARAM[type] + layer * 1000;
+const at = (type: string, layer = 0): number => paramStore.getExact(mixOf(type, layer));
+/** The engine's whole state, as after INIT, a preset or connecting. */
+const wholeState = (mix: number): void => {
+  const ids = [0, 1, 2, 3].flatMap((layer) => effects().map((type) => mixOf(type, layer)));
+  paramStore.receiveFull(ids, ids.map(() => mix));
+};
+
+test('every card has the switch of its effect, drawn as the engine has it', () => {
+  layerStore.select(0);
+  for (const on of [true, false]) {
+    wholeState(on ? 0.4 : 0);
+    const drawn = [...render(FxTab).body.matchAll(/aria-pressed="(true|false)" data-testid="btn-fx-([a-z]+)-bypass" data-param-id="(\d+)"/g)];
+    assert.deepEqual(drawn.map((m) => [m[2], Number(m[3]), m[1]]).sort(), effects().map((t) => [t.toLowerCase(), mixOf(t), String(on)]).sort());
+  }
+});
+
+test('an effect comes back with the mix it had on its own layer', () => {
+  wholeState(0);
+  // Every card of every layer at a mix of its own, the stereo width to the narrow side.
+  const own = (type: string, layer: number): number => (type === 'Stereo' ? -1 : 1) * (0.1 + 0.1 * effects().indexOf(type) + 0.02 * layer);
+  const each = (step: (type: string, layer: number) => void): void => {
+    for (const layer of [0, 1, 2, 3]) {
+      layerStore.select(layer);
+      for (const type of effects()) step(type, layer);
+    }
+  };
+  each((type, layer) => paramStore.send(fx.FX_MIX_PARAM[type], own(type, layer)));
+  each((type) => fx.switchEffect(type));
+  each((type, layer) => assert.equal(at(type, layer), 0, `${type} of layer ${layer} is off`));
+  each((type) => fx.switchEffect(type));
+  each((type, layer) => assert.equal(at(type, layer), own(type, layer), `${type} of layer ${layer}`));
+  layerStore.select(0);
+});
+
+test('the mix of another sound is not brought back', () => {
+  for (const type of effects()) {
+    wholeState(0.9);
+    fx.switchEffect(type);
+    wholeState(0);
+    fx.switchEffect(type);
+    assert.equal(at(type), fx.FX_MIX_DEFAULT[type], type);
+  }
+});
+
+test('undo and redo take the mix along', () => {
+  const id = mixOf('Reverb');
+  const step = (which: 'undo' | 'redo', kind: string, value: number): void => {
+    undoStore.receive({ undo: 5, redo: 5, next_undo: { kind }, next_redo: { kind } });
+    undoStore[which]();
+    paramStore.receive(id, value);
+  };
+  const back = (): number => { fx.switchEffect('Reverb'); return at('Reverb'); };
+  // Off at 0.3, on, up to 0.8, off; then back to the first off.
+  wholeState(0);
+  paramStore.send(id, 0.3);
+  fx.switchEffect('Reverb');
+  fx.switchEffect('Reverb');
+  paramStore.send(id, 0.8);
+  fx.switchEffect('Reverb');
+  for (const value of [0.8, 0.3, 0]) step('undo', 'edit', value);
+  assert.equal(back(), 0.3);
+  // Off at 0.6, undone and done again: 0.6.
+  paramStore.send(id, 0.6);
+  fx.switchEffect('Reverb');
+  step('undo', 'edit', 0.6);
+  step('redo', 'edit', 0);
+  assert.equal(back(), 0.6);
+  // Back over a preset: what stood in it is another sound's.
+  step('undo', 'preset', 0);
+  assert.equal(back(), fx.FX_MIX_DEFAULT.Reverb);
+});
+
+test('a fade to zero from elsewhere is no switch', () => {
+  wholeState(0);
+  paramStore.send(mixOf('Delay'), 0.7);
+  fx.switchEffect('Delay');
+  fx.switchEffect('Delay');
+  paramStore.receiveBatch([mixOf('Delay')], [0.01]);
+  paramStore.receiveBatch([mixOf('Delay')], [0]);
+  fx.switchEffect('Delay');
+  assert.equal(at('Delay'), 0.7);
 });
