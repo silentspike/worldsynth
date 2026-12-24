@@ -160,18 +160,26 @@
     setPartial(view.wavetableKey, n, swinging(size, turned[n]));
   }
 
+  /** The room of the bars alone, without the numbers below them. */
+  function roomOf(grid: HTMLElement): { left: number; top: number; width: number; height: number } | null {
+    const [first, last] = [grid.firstElementChild, grid.lastElementChild].map((column) => column?.firstElementChild?.getBoundingClientRect());
+    return first && last ? { left: first.left, top: first.top, width: last.right - first.left, height: first.height } : null;
+  }
+
   /** The bars are drawn like a curve: each takes the height of the pointer that passes over it. */
   function drawBars(e: PointerEvent): void {
     const grid = e.currentTarget as HTMLElement;
-    const [first, last] = [grid.firstElementChild, grid.lastElementChild].map((column) => column?.firstElementChild?.getBoundingClientRect());
-    if (!first || !last) return;
-    const to = barAt(e, { left: first.left, top: first.top, width: last.right - first.left, height: first.height }, WT_USER_HARMONICS);
+    const field = roomOf(grid);
+    if (!field) return;
+    const to = barAt(e, field, WT_USER_HARMONICS);
     for (const { index, size } of stroke(lastBar, to)) setSize(index, size);
     lastBar = to;
   }
 
   function onBarsPointerDown(e: PointerEvent): void {
-    if (e.button !== 0) return;
+    const field = roomOf(e.currentTarget as HTMLElement);
+    // A press on the number below a bar is none on the bar: it would turn its partial off. A stroke may run out there.
+    if (e.button !== 0 || !field || e.clientY >= field.top + field.height) return;
     lastBar = null;
     turned = readTurned();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
