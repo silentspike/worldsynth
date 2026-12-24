@@ -155,10 +155,10 @@ def planned(places: int) -> list[float]:
 
 def places_of(recording: str, events: dict | None, places: int, seconds: float) -> list[float]:
     """Where the places begin in the recording: the frame at which the engine ended key `place`.
-    By the clock where the engine writes no events. A place without its mark, or too short for its
-    window before the next one begins, is no measurement (TakeTimingError)."""
+    By the clock for a take that is no recording of the engine's (take_events.fetch gives None). A place
+    without its mark, or too short for its window before the next one begins, is no measurement (TakeTimingError)."""
     if events is None:
-        print(f"    {recording}: places by the clock of the suite (the engine wrote no events file)")
+        print(f"    {recording}: places by the clock of the suite (no recording of the engine's)")
         return planned(places)
     if events.get("dropped"):
         raise take_events.TakeTimingError(f"{recording}: the engine dropped {events['dropped']} note event(s)")
