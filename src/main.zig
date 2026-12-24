@@ -19,6 +19,7 @@ pub const engine = struct {
     pub const voice_freeze = @import("engine/voice_freeze.zig");
     pub const wavetable_builder = @import("engine/wavetable_builder.zig");
     pub const driven_offset = @import("engine/driven_offset.zig");
+    pub const filter_two = @import("engine/filter_two.zig");
     pub const genome = @import("engine/genome.zig");
     pub const mod_recorder = @import("engine/mod_recorder.zig");
     pub const osc_scope = @import("engine/osc_scope.zig");
@@ -156,6 +157,9 @@ pub const io = struct {
     pub const gtk_window = if (build_options.enable_webkit) @import("io/gtk_window.zig") else struct {};
     pub const page_uri = @import("io/page_uri.zig");
     pub const webkit_bridge = if (build_options.enable_webkit) @import("io/webkit_bridge.zig") else struct {};
+    pub const ui_control_client = if (build_options.enable_websocket) @import("io/ui_control_client.zig") else struct {
+        pub const DEFAULT_PORT: u16 = 9099;
+    };
     pub const ui_control_server = if (build_options.enable_websocket and build_options.enable_webkit) @import("io/ui_control_server.zig") else struct {};
     pub const midi_forward = @import("io/midi_forward.zig");
     pub const midi_clock = @import("io/midi_clock.zig");
@@ -393,18 +397,6 @@ test "main: the files of an instance carry its name, those of the engine without
     try std.testing.expectEqualStrings("/tmp/worldsynth-single-ears.wav", std.mem.span(single_wav_path.getZ().ptr));
 }
 
-// MIDI event ring buffer (lock-free, single producer RT → single consumer monitor)
-const MIDI_LOG_SIZE = 64;
-const MidiLogEntry = struct {
-    note: u8 = 0,
-    velocity: u8 = 0,
-    is_note_on: bool = false,
-    channel: u4 = 0,
-};
-var midi_log: [MIDI_LOG_SIZE]MidiLogEntry = [_]MidiLogEntry{.{}} ** MIDI_LOG_SIZE;
-var midi_log_write = std.atomic.Value(u32).init(0);
-var midi_log_read: u32 = 0; // only read from monitor thread
-
 // ── Sine test mode: bypass engine, pure 440Hz sine → ALSA output ──
 // Tests the ALSA conversion + output path in isolation.
 var test_sine_mode = std.atomic.Value(bool).init(false);
@@ -612,7 +604,6 @@ fn midiCallback(event: jack_mod.MidiEvent) void {
 // from the SPSC ring buffer. Detects peaks, clips, stutters, noise floor,
 // dropouts, discontinuities, DC offset — all outside the RT path.
 fn monitorThread(sample_rate_val: u32) void {
-    const note_names = [_][]const u8{ "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
     const sr: f64 = @floatFromInt(sample_rate_val);
 
     // ── Local analysis state (never touched by audio thread) ──
@@ -672,20 +663,6 @@ fn monitorThread(sample_rate_val: u32) void {
     }
 
     while (running.load(.acquire)) {
-        // ── MIDI events ──
-        const mw = midi_log_write.load(.acquire);
-        while (midi_log_read < mw) {
-            const entry = midi_log[midi_log_read % MIDI_LOG_SIZE];
-            const name = note_names[entry.note % 12];
-            const octave: i8 = @as(i8, @intCast(entry.note / 12)) - 1;
-            if (entry.is_note_on) {
-                std.debug.print("  MIDI: ON  {s}{d} (note={d}, vel={d}, ch={d})\n", .{ name, octave, entry.note, entry.velocity, entry.channel });
-            } else {
-                std.debug.print("  MIDI: OFF {s}{d} (note={d}, ch={d})\n", .{ name, octave, entry.note, entry.channel });
-            }
-            midi_log_read += 1;
-        }
-
         // ── Read ring buffer: process ALL new samples ──
         const head = mon_ring_head.load(.acquire);
         const voices = mon_voices.load(.acquire);
@@ -1708,7 +1685,11 @@ fn binaryWritten() i64 {
 }
 
 /// The control server's port when none is given (one window at a time).
-const UI_CTL_DEFAULT_PORT: u16 = 9099;
+const UI_CTL_DEFAULT_PORT = io.ui_control_client.DEFAULT_PORT;
+
+/// The audio thread's reports (a block with NaN in it), read by the
+/// WebSocket's metering thread.
+var audio_errors: platform.error_queue.ErrorQueue = .{};
 
 pub fn main() void {
     // The device's loops book each period's work here.
@@ -2265,6 +2246,9 @@ pub fn main() void {
         ws_app.audio_in = &eng.audio_in;
         ws_app.binary_written = binaryWritten();
         ws_app.sample_loader = io.ws_samples.Loader.of(eng);
+        // What the audio thread reports goes to the clients and the log.
+        eng.error_queue = &audio_errors;
+        ws_app.audio_errors = &audio_errors;
         if (comptime build_options.enable_alsa) ws_app.device_xruns = &io.alsa.AlsaClient.device_xruns;
         const notifier = io.ws_server.make_notifier(&ws_app);
         eng.start_scene_workers(notifier) catch |err| {
@@ -2413,6 +2397,7 @@ test {
     _ = engine.voice_freeze;
     _ = engine.wavetable_builder;
     _ = engine.driven_offset;
+    _ = engine.filter_two;
     _ = engine.genome;
     _ = engine.mod_recorder;
     _ = engine.preset_migration;
@@ -2501,6 +2486,7 @@ test {
     _ = io.window_io;
     _ = io.plugin_window;
     _ = io.ui_control_server;
+    _ = io.ui_control_client;
     _ = io.x11_embed;
     _ = io.midi;
     _ = io.midi_clock;
