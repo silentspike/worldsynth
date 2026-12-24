@@ -94,7 +94,7 @@ def _load_baseline_count() -> int:
             return 0
         with open(bl_path) as f:
             data = yaml.safe_load(f)
-        return len(data.get("baselines", []))
+        return len(data.get("baselines") or [])
     except Exception:
         return 0
 
