@@ -904,6 +904,17 @@ metrics:
       allow_null: false
       only_finite: true
 
+  comb_char_level_db:
+    analyzer: composite_v1
+    function: comb_char_analysis
+    description: "Level of the quieter one of the two Comb takes (dB)"
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
   reso_beauty_harsh_db:
     analyzer: composite_v1
     function: reso_beauty_analysis

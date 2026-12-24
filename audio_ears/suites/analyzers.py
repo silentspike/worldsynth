@@ -302,10 +302,8 @@ class MorphAtomicAnalyzer(BaseAnalyzer):
     """Analyze spectral centroid for a morph position."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        import librosa
-        steady = _steady(signal, sr)
-        cent = librosa.feature.spectral_centroid(y=steady, sr=sr)[0]
-        centroid = float(np.mean(cent))
+        from ..analyzers.objective import held_centroid
+        centroid = held_centroid(_steady(signal, sr), sr)
         return {"spectral_centroid_hz": centroid,
                 "detail": f"Centroid={centroid:.0f}Hz"}
 
@@ -355,10 +353,10 @@ class CombCharAtomicAnalyzer(BaseAnalyzer):
     """Analyze comb character (spectral flatness)."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective.spectrum import measure_spectral_flatness
+        from ..analyzers.objective import held_flatness
         steady = _steady(signal, sr)
         rms = _rms_db(steady)
-        flatness = measure_spectral_flatness(steady, sr)
+        flatness = held_flatness(steady, -80.0)
         return {"rms_db": rms, "spectral_flatness": flatness,
                 "detail": f"RMS={rms:.1f}dB flatness={flatness:.3f}"}
 
@@ -709,15 +707,12 @@ class VoiceCharAtomicAnalyzer(BaseAnalyzer):
     """Analyze voice character (spectral richness)."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        import librosa
+        from ..analyzers.objective import held_course, held_flatness
         steady = _steady(signal, sr)
         rms = _rms_db(steady)
-        cent = librosa.feature.spectral_centroid(y=steady, sr=sr)[0]
-        cent_cv = float(np.std(cent) / max(1, np.mean(cent)))
-        flatness = librosa.feature.spectral_flatness(y=steady)[0]
-        avg_flatness = float(np.mean(flatness))
-        bw = librosa.feature.spectral_bandwidth(y=steady, sr=sr)[0]
-        avg_bw = float(np.mean(bw))
+        course = held_course(steady, sr)
+        cent_cv, avg_bw = course["centroid_cv"], course["bandwidth_hz"]
+        avg_flatness = held_flatness(steady, -80.0)
         return {"spectral_bandwidth_hz": avg_bw, "centroid_cv": cent_cv,
                 "spectral_flatness": avg_flatness, "rms_db": rms,
                 "detail": f"bw={avg_bw:.0f}Hz cv={cent_cv:.4f} flat={avg_flatness:.3f}"}

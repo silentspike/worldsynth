@@ -171,7 +171,8 @@ pub const MidiEvent = struct {
 // ── JackAudioClient ──────────────────────────────────────────────────
 
 pub const ProcessFn = *const fn ([*]f32, [*]f32, JackNframes) void;
-pub const MidiEventFn = *const fn (MidiEvent) void;
+/// False when the message found no room (a reader with a thread of its own asks).
+pub const MidiEventFn = *const fn (MidiEvent) bool;
 
 pub const JackAudioClient = struct {
     client: *JackClient,
@@ -317,7 +318,7 @@ pub const JackAudioClient = struct {
                         for (raw_event.buffer[0..raw_event.size]) |byte| midi_clock.device.offer(byte, at);
                     }
                     if (MidiEvent.parse(raw_event.time, raw_event.buffer[0..raw_event.size])) |midi_event| {
-                        midi_handler(midi_event);
+                        _ = midi_handler(midi_event);
                     }
                 }
             }
