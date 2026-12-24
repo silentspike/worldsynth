@@ -4,6 +4,7 @@ The engine sends 20 metering frames a second to every client. One that takes non
 command of the test ends in a broken pipe. No engine needed: a partner here sends and drops the way the engine does.
 """
 import ast
+import collections
 import os
 import pathlib
 import socket
@@ -155,6 +156,44 @@ class HeldConnection(unittest.TestCase):
         self.assertEqual(texts, partner.texts[0])
         self.assertGreater(len(taken), 100)
         self.assertEqual([(i, 9000) for i in range(len(taken))], taken)
+
+    def test_two_readers_never_take_from_one_buffer_at_once(self):
+        # They rarely meet by themselves: taking a frame is made slow here, so that without the lock they do every time.
+        # A frame every 10 ms: no more than two slow readers take, or the partner drops them.
+        partner = self.partner(size=100, every=0.01)
+        inside, met = [], []
+        whole = ws.take_frame
+
+        def slow(buf):
+            me = threading.get_ident()
+            met.extend(other for other in inside if other != me)
+            inside.append(me)
+            try:
+                time.sleep(0.002)
+                return whole(buf)
+            finally:
+                inside.remove(me)
+
+        s = self.connect(partner)
+        mine = ws._PENDING.setdefault(s, bytearray())
+        reads = collections.Counter()
+
+        def counted(buf):
+            if buf is not mine:  # the reader of a test before, on its way out
+                return whole(buf)
+            reads[threading.get_ident()] += 1
+            return slow(buf)
+
+        with mock.patch.object(ws, "take_frame", counted):
+            ws.start_drain(s)
+            # Until both have had their turns, however busy the machine is: a lock owes nobody the next one.
+            end = time.monotonic() + 30.0
+            while (len(reads) < 2 or min(reads.values()) < 20) and time.monotonic() < end:
+                ws._read_frame(s, 0.0)
+                time.sleep(0.001)
+        self.assertEqual(2, len(reads), "only one of the two has read: this test proves nothing")
+        self.assertGreaterEqual(min(reads.values()), 20, "one of the two hardly read: this test proves nothing")
+        self.assertEqual([], met)
 
 
 def held(source: str) -> list[str]:

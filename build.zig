@@ -105,7 +105,8 @@ pub fn build(b: *std.Build) void {
         .source_dir = b.path("presets/factory"),
         .install_dir = .prefix,
         .install_subdir = "share/worldsynth/presets/factory",
-        .include_extensions = &.{".wsp"},
+        // samples/: the recordings (scripts/factory_samples.py fetch) and the text that says where they come from.
+        .include_extensions = &.{ ".wsp", ".wav", ".txt" },
     });
     b.getInstallStep().dependOn(&install_factory.step);
     shipped_step.dependOn(&install_factory.step);

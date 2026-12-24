@@ -20,7 +20,7 @@ import numpy as np
 from ..analyzers.objective.echoes import (
     burst_start, find_repeats, level_db, one_pole_lowpass_db, round_gain_db,
 )
-from ..core.checks import Check, Rig, Takes, recording_map, run_checks
+from ..core.checks import UR22, Check, Rig, Takes, recording_map, run_checks
 from ..core.reading import Reading, at_most, near
 from ..core.transport import TransportAdapter
 
@@ -233,6 +233,10 @@ def play_ping_pong(rig: Rig) -> None:
 
 def judge_ping_pong(takes: Takes) -> list[Reading]:
     left, right, sr = takes.stereo("delay_ping_pong")
+    # The right side is held against a burst on the left: what the path itself does to one side more is not the delay's.
+    loop_db = takes.right_over_left_db()
+    right = right * 10.0 ** (-loop_db / 20.0)
+    taken_off = f", the loop's {loop_db:+.2f} dB taken off" if takes.path == UR22 else ""
     onset = burst_start(left, sr)
     length = int(0.06 * sr)
     template = left[onset:onset + length]
@@ -246,7 +250,7 @@ def judge_ping_pong(takes: Takes) -> list[Reading]:
     where = f"{WHERE} (routing_for: ping_pong)"
     return [
         near("first repeat, left, against the burst", first["gain_db"], 0.0, nine=tight, ten=loose, unit="dB", where=where),
-        near("second repeat, right", second["gain_db"], fb_db, nine=tight, ten=loose, unit="dB", where=where),
+        near(f"second repeat, right{taken_off}", second["gain_db"], fb_db, nine=tight, ten=loose, unit="dB", where=where),
         near("third repeat, left", third["gain_db"], 2.0 * fb_db, nine=tight, ten=loose, unit="dB", where=where),
         at_most("right while the first repeat sounds left", other_side,
                 nine=takes.limit(-80.0, -50.0), ten=takes.limit(-100.0, -60.0), unit="dB", where=where,
