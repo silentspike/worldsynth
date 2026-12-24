@@ -124,10 +124,12 @@ const LoopTuning = struct {
         // clipped and the next point jumped (1.91 times the vibrato's own
         // change in a sample, 1.03 with this). A pitch that stands
         // is split once, as before.
+        // Two samples are the least the delay line holds: at the very top
+        // (from 14 kHz on at 44.1 kHz) the fraction is what is left of them.
         const remaining = total - LOOP_FILTER_DELAY;
         const kept = remaining - @as(f32, @floatFromInt(self.len));
         const keep = !self.bypass and kept >= 0.1 and kept <= KEEP_MAX;
-        const whole: f32 = if (keep) @floatFromInt(self.len) else if (self.bypass) @floor(remaining - 0.1) else @floor(remaining - 0.6);
+        const whole: f32 = if (keep) @floatFromInt(self.len) else if (self.bypass) @floor(remaining - 0.1) else @max(2.0, @floor(remaining - 0.6));
         const fraction = remaining - whole;
         self.len = clampDelayLen(@intFromFloat(whole));
         // Coefficient for an exact phase delay of `fraction` at the fundamental.
@@ -890,6 +892,32 @@ test "wp-191: strike is in tune between samples" {
         }
     }
     std.debug.print("\n[wp-191] strike tuning, worst of 14 notes: {d:.3} cent\n", .{worst});
+}
+
+test "loop tuning: a pitch that moves has the loop's delay of its frequency at every point, up to the highest" {
+    // Set again and again without a stop between, up and down, as under a
+    // bend: whatever the split into a whole part and a fraction, the two
+    // are the period less the lowpass's half sample. Down to a whole part of
+    // two samples, the least the delay line holds.
+    for ([_]f32{ 44_100.0, 48_000.0, 96_000.0 }) |rate| {
+        var tuning = LoopTuning{};
+        var least: usize = MAX_DELAY;
+        var worst: f64 = 0.0;
+        for (0..4_000) |i| {
+            const turn: f32 = @abs(@as(f32, @floatFromInt(i)) - 2_000.0) / 2_000.0;
+            const hz = 100.0 * std.math.pow(f32, rate / 2.7 / 100.0, 1.0 - turn);
+            tuning.set_frequency(rate, hz);
+            least = @min(least, tuning.len);
+            const omega = 2.0 * std.math.pi * @as(f64, hz) / rate;
+            const c: f64 = tuning.coeff;
+            const phase = std.math.atan2(-@sin(omega), c + @cos(omega)) - std.math.atan2(-c * @sin(omega), 1.0 + c * @cos(omega));
+            const delay = @as(f64, @floatFromInt(tuning.len)) - phase / omega + LOOP_FILTER_DELAY;
+            worst = @max(worst, @abs(1200.0 * std.math.log2(delay * hz / rate)));
+        }
+        std.debug.print("\n[physical] {d} Hz: a loop set 4000 times up to {d:.0} Hz and back is at most {d:.4} cents off, least whole part {d}\n", .{ rate, rate / 2.7, worst, least });
+        try std.testing.expectEqual(@as(usize, 2), least);
+        try std.testing.expect(worst < 0.1);
+    }
 }
 
 test "wp-191: loop tuning splits the period into whole samples and an allpass delay" {
