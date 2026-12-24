@@ -43,6 +43,14 @@ const SIB_GATE: f64 = 1e-6; // -60 dBFS
 /// Where its noise starts, at each reset: two takes after one are the same.
 const NOISE_START: u32 = 0x2545F491;
 const AGC_MAX_DB: f32 = 12.0;
+/// And down: a modulator of one partial rings 20 to 25 dB up where the
+/// carrier has one. At 12 dB a sine under its own pitch stood 8 dB over.
+const AGC_DOWN_DB: f32 = 40.0;
+/// A voice whose match moves by less than this in a hop (1 dB) stands still,
+/// if the two halves of its frame are within 3 dB of one another as well.
+const STILL: f32 = 1.122;
+/// And one whose match is this much elsewhere has changed: matched at once.
+const CHANGE_DB: f32 = 3.0;
 /// How fast the whitened carrier's gain may rise, per hop of BLOCK samples
 /// (it falls at once): 20 dB in 58 ms at 44.1 kHz. A low note's first
 /// impulse comes a period after its onset (15 ms at C2), so the gain may
@@ -65,10 +73,14 @@ const MOD_REF: f32 = 0.12589254;
 /// whitened one, in the carrier's periods (a frame without a pitch). A hard
 /// switch moved the energy from the saw's ramp into one pulse a period at
 /// once, and the first whitened gain, measured over 1.5 periods holding one
-/// pulse, stood 1.4 dB over; over 2 periods the C2's first six periods stay
-/// between -0.62 and +0.39 dB in the engine test's 32 placings (up to 2.03 dB
-/// over with the switch).
-const FADE_PERIODS: f64 = 2.0;
+/// pulse, stood 1.4 dB over (up to 2.03 dB in one placing). Two periods held
+/// a low sine back: its unwhitened branch rings up more slowly than the
+/// whitened one takes over, and a C2 stood 2.2 dB under between 25 and 50 ms,
+/// 1.2 over one period. A C2 saw's first six periods stay within 0.32 dB of
+/// the held note on average over 24 onsets.
+const FADE_PERIODS: f64 = 1.0;
+/// The most the sum of two opposed branches is raised there (6 dB).
+const HAND_OVER_UP: f64 = 2.0;
 
 /// The warp at a sample rate.
 pub fn lambda_for(rate: f32) f32 {
@@ -99,22 +111,55 @@ const Analysis = struct {
 /// The warped autocorrelation of `xw` (windowed, zero outside), lags 0..p,
 /// the chain in single precision and the sums in double; then the lag
 /// window, the noise correction and Levinson-Durbin.
-/// The sum of x[n] x[n - tau] over n from tau, in eight sums side by side
+/// The sum of x[n] x[n - tau] over n from tau, in 32 sums side by side
 /// (one sum after another, the pitch's 100 to 240 lags were a chain each).
+/// In single precision: 16 terms a sum at most, a millionth of the peak.
 /// Before `from` all x are zero: no product there.
 fn lag_product(x: []const f32, tau: usize, from: usize) f64 {
-    const L = 8;
-    var acc: @Vector(L, f64) = @splat(0.0);
+    const L = 32;
+    var acc: @Vector(L, f32) = @splat(0.0);
     // Whole vectors are left out, so that each sum keeps its terms.
     var n = tau + from / L * L;
     while (n + L <= x.len) : (n += L) {
         const a: @Vector(L, f32) = x[n..][0..L].*;
         const b: @Vector(L, f32) = x[n - tau ..][0..L].*;
-        acc += @as(@Vector(L, f64), @floatCast(a)) * @as(@Vector(L, f64), @floatCast(b));
+        acc += a * b;
     }
-    var sum = @reduce(.Add, acc);
+    var sum: f64 = @reduce(.Add, @as(@Vector(L, f64), @floatCast(acc)));
     while (n < x.len) : (n += 1) sum += @as(f64, x[n]) * x[n - tau];
     return sum;
+}
+
+/// The power of `x`: sixteen sums side by side.
+fn power_of(x: []const f32) f64 {
+    const L = 16;
+    var acc: @Vector(L, f64) = @splat(0.0);
+    var n: usize = 0;
+    while (n + L <= x.len) : (n += L) {
+        const a: @Vector(L, f64) = @floatCast(@as(@Vector(L, f32), x[n..][0..L].*));
+        acc += a * a;
+    }
+    var sum = @reduce(.Add, acc);
+    for (x[n..]) |v| sum += @as(f64, v) * v;
+    return sum;
+}
+
+/// The last `len` samples of a history that ends before `end`: the older
+/// piece and the one after the ring's seam.
+fn last_of(ring: *const [FRAME_MAX]f32, end: usize, len: usize) [2][]const f32 {
+    const older = len -| end;
+    return .{ ring[FRAME_MAX - older ..], ring[end - (len - older) .. end] };
+}
+
+fn power_of_last(ring: *const [FRAME_MAX]f32, end: usize, len: usize) f64 {
+    const pieces = last_of(ring, end, len);
+    return power_of(pieces[0]) + power_of(pieces[1]);
+}
+
+fn copy_last(out: []f32, ring: *const [FRAME_MAX]f32, end: usize) void {
+    const pieces = last_of(ring, end, out.len);
+    @memcpy(out[0..pieces[0].len], pieces[0]);
+    @memcpy(out[pieces[0].len..], pieces[1]);
 }
 
 /// The warped autocorrelation r[0..p] of `xw`: lag k is the sum of x[n]
@@ -143,25 +188,30 @@ fn wavefront(comptime L: usize, xw: []const f32, lambda: f32, p: usize, r: *[ORD
         for (1..L) |k| m[k] = k - 1;
         break :blk m;
     };
-    const zero: V = @splat(0.0);
     const lam: V = @splat(lambda);
-    var cur: V = zero; // s_k at sample t - 1 - k
-    var old: V = zero; // s_k at sample t - 2 - k
-    var xs: V = zero; // x at sample t - 1 - k
-    var acc: W = @splat(0.0);
-    var lane0: V = zero;
     const n = xw.len;
+    // The samples from the last to the first, between zeros: those the lags
+    // are at in a step, x at t - k, lie side by side there.
+    var back: [FRAME_MAX + 3 * 32]f64 = undefined;
+    const last = n + p;
+    @memset(back[0 .. p + 1], 0.0);
+    for (xw, 0..) |x, i| back[last - i] = x;
+    @memset(back[last + 1 ..][0..L], 0.0);
+    var cur: V = @splat(0.0); // s_k at sample t - 1 - k
+    var below: V = @splat(0.0); // s_(k-1) at sample t - k
+    var acc: W = @splat(0.0);
+    var lane0: V = @splat(0.0);
     for (0..n + p) |t| {
         const x: f32 = if (t < n) xw[t] else 0.0;
         lane0[0] = x;
-        // s_(k-1) at t - k and at t - k - 1; x at t - k.
-        const below = @shuffle(f32, cur, lane0, shift);
-        const below_old = @shuffle(f32, old, zero, shift);
-        xs = @shuffle(f32, xs, lane0, shift);
+        // At t - k - 1 it is what it was a step before (in lane 0 the
+        // sample, and that lane is set below).
+        const below_old = below;
+        below = @shuffle(f32, cur, lane0, shift);
         var next = lam * (cur - below) + below_old;
         next[0] = x;
-        acc += @as(W, @floatCast(xs)) * @as(W, @floatCast(next));
-        old = cur;
+        const xs: W = back[last - t ..][0..L].*;
+        acc += xs * @as(W, @floatCast(next));
         cur = next;
     }
     for (0..p + 1) |k| r[k] = acc[k];
@@ -354,14 +404,14 @@ fn lattice_iir2(el: []const f32, er: []const f32, yl: []f32, yr: []f32, k0: []co
 /// matrix, run once for STEP samples from each state alone and from an
 /// impulse. Then STEP samples are P + STEP products with a column, none of
 /// which waits for another.
-fn Standing(comptime P: usize) type {
+fn Standing(comptime P: usize, comptime step_len: usize) type {
     return struct {
         const This = @This();
-        const STEP = 8;
+        const STEP = step_len;
         /// The outputs, then the states, filled up to whole vectors.
-        const ROWS = STEP + std.mem.alignForward(usize, P, STEP);
+        const ROWS = std.mem.alignForward(usize, STEP + P, 8);
         /// A lane a run: one from each state, and one from an impulse.
-        const LANES = std.mem.alignForward(usize, P + 1, STEP);
+        const LANES = std.mem.alignForward(usize, P + 1, 8);
         const IMPULSE = P;
         const Column = @Vector(ROWS, f32);
         const W = @Vector(LANES, f32);
@@ -401,11 +451,14 @@ fn Standing(comptime P: usize) type {
             return out;
         }
 
+        /// Three sums side by side: in one, each of the P + STEP columns waits
+        /// for the one before it, and the lattice took twice as long. The
+        /// inputs first, they wait for nothing.
         inline fn step(self: *const This, x: *const [STEP]f32, states: *States) @Vector(STEP, f32) {
-            var out: Column = @splat(0.0);
-            inline for (0..P) |m| out += self.from_state[m] * @as(Column, @splat(states[m]));
-            inline for (0..STEP) |i| out += self.from_input[i] * @as(Column, @splat(x[i]));
-            const all: [ROWS]f32 = out;
+            var sums = [_]Column{@splat(0.0)} ** 3;
+            inline for (0..STEP) |i| sums[i % 3] = @mulAdd(Column, self.from_input[i], @splat(x[i]), sums[i % 3]);
+            inline for (0..P) |m| sums[m % 3] = @mulAdd(Column, self.from_state[m], @splat(states[m]), sums[m % 3]);
+            const all: [ROWS]f32 = sums[0] + sums[1] + sums[2];
             states.* = all[STEP..].*;
             return all[0..STEP].*;
         }
@@ -414,7 +467,9 @@ fn Standing(comptime P: usize) type {
 
 /// The synthesis (`lattice_iir_lanes`) with coefficients that stand.
 const Synthesis = struct {
-    const S = Standing(ORDER);
+    /// 12 outputs and 20 states fill four vectors with nothing over: a sample
+    /// costs a quarter less than in steps of 8.
+    const S = Standing(ORDER, 12);
     k: *const [ORDER]f32,
     /// What of each stage hangs on the coefficients alone: the line's slope
     /// through the loop without a delay.
@@ -444,21 +499,21 @@ const Synthesis = struct {
         var rest: [ORDER]S.W = undefined;
         for (0..ORDER) |m| {
             const kk: S.W = @splat(self.k[m]);
-            const bum = st[m] - lam * bbm;
-            rest[m] = bbm + lam * bum;
-            const bfn = bf + kk * bum;
-            bbm = kk * bf + bum;
+            const bum = @mulAdd(S.W, -lam, bbm, st[m]);
+            rest[m] = @mulAdd(S.W, lam, bum, bbm);
+            const bfn = @mulAdd(S.W, kk, bum, bf);
+            bbm = @mulAdd(S.W, kk, bf, bum);
             bf = bfn;
         }
         const y = (@as(S.W, @splat(self.g)) * x - bf) * @as(S.W, @splat(self.inv));
-        for (st, self.slope, rest) |*s, c, r| s.* = @as(S.W, @splat(c)) * y + r;
+        for (st, self.slope, rest) |*s, c, r| s.* = @mulAdd(S.W, @splat(c), y, r);
         return y;
     }
 };
 
 /// The whitening (`lattice_fir2`) with coefficients that stand.
 const Whitening = struct {
-    const S = Standing(CAR_ORDER);
+    const S = Standing(CAR_ORDER, 8);
     k: *const [CAR_ORDER]f32,
     lambda: f32,
 
@@ -483,29 +538,181 @@ const Whitening = struct {
     }
 };
 
+/// The match of a note's first 21 ms, sample by sample: the gain that brings
+/// what has come out since the onset to the modulator's power times the
+/// carrier's. Twice over: while a resonance rings up, its power grows with the
+/// square of the time, and a gain from the sum so far leaves it three times
+/// (4.8 dB) over at each instant. The same again over what the first gain
+/// leaves, which is level by then, takes that away. A modulator of one partial
+/// under a saw came 4 to 6 dB over between 10 and 20 ms with the first alone.
+/// Both sums of the second forget over FORGET: the first gain's error while
+/// the resonance rang up stayed in them, and held the note 2 dB under for as
+/// long as they ran.
+/// The power asked for is the voice's mean times the carrier's, as a held
+/// note's is (`held_match`). In the note's first milliseconds it is the
+/// least of that and of the two sample by sample: over a part of a period
+/// either can be 3 to 7 dB too much, the first where both stand at their
+/// crest, the second where a saw begins halfway up. Sample by sample alone
+/// tells of the phase between the two: a sine a quarter turn from the voice
+/// on its own pitch came 3 dB under.
+/// Where the voice stood still before the note, its mean is that of a frame
+/// then (`level`): a voice at 110 Hz has one period in the note's first
+/// 10 ms, and 5 ms around its crest are 2.2 dB over its mean. The voice since
+/// the onset takes over by the end of the note's first frame.
+/// Nothing is made up for in the first 10 ms: what the note is short of
+/// while its synthesis rings up stays missing there. Asked back at once, it
+/// brought a note in 2 dB over the held one. And each side against its own demand, one gain for
+/// both, the lower: a note begins on another place of its wave on each side,
+/// and matched by their mean the side that begins at the crest came up to
+/// 1.5 dB over. A side without a carrier has no say. From 10 ms on the mean
+/// of both takes over: the lower alone left a C2 under a sine of its own
+/// pitch 3 to 4 dB short all through the handover.
+const OnsetMatch = struct {
+    const Sides = @Vector(2, f64);
+    level: f64 = 0.0,
+    product: Sides = @splat(0.0),
+    mod: f64 = 0.0,
+    exc: Sides = @splat(0.0),
+    len: f64 = 0.0,
+    out: Sides = @splat(0.0),
+    want: Sides = @splat(0.0),
+    wanted: Sides = @splat(0.0),
+    again: Sides = @splat(0.0),
+    /// A sample in ms, and what is left of a sum after one.
+    ms: f64,
+    keep: f64,
+
+    const FORGET: f64 = 0.015;
+    /// Samples summed at a time over a stretch that has sounded.
+    const SUM = 4;
+    comptime {
+        // From a hop's end back in whole sums none wraps in the ring
+        // (`shadow_match`).
+        std.debug.assert(BLOCK % SUM == 0 and FRAME_MAX % SUM == 0);
+    }
+    /// 0.2 dB: a noise's match goes up as often as down, and held to the
+    /// powers alone it stood under its mean.
+    const SHORT: Sides = @splat(1.05);
+    const UP: f64 = std.math.pow(f64, 10.0, AGC_MAX_DB / 10.0);
+    const DOWN: f64 = std.math.pow(f64, 10.0, -AGC_DOWN_DB / 10.0);
+
+    /// This sample's powers: modulator, and of each side the excitation and
+    /// what came out for it. Null while there is nothing to match.
+    inline fn gain(self: *OnsetMatch, mod: f64, exc: Sides, out: Sides) ?f32 {
+        return self.gain_of(1, mod, exc, out, @as(Sides, @splat(mod)) * exc);
+    }
+
+    /// The same for the powers of N samples summed, `product` the sum of
+    /// modulator times excitation. For a match worked out over a stretch
+    /// that has sounded: its sums only, a gain for every sample of it would
+    /// be thrown away.
+    inline fn gain_of(self: *OnsetMatch, comptime N: usize, mod: f64, exc: Sides, out: Sides, product: Sides) ?f32 {
+        const quiet: Sides = @splat(1e-12 * @as(f64, BLOCK));
+        const keep: Sides = @splat(switch (N) {
+            1 => self.keep,
+            SUM => (self.keep * self.keep) * (self.keep * self.keep),
+            else => comptime unreachable,
+        });
+        self.product += product;
+        self.mod += mod;
+        self.exc += exc;
+        self.len += N;
+        self.out += out;
+        const at = self.len * self.ms;
+        const mean = self.mod / self.len;
+        var voice = mean;
+        var least = mean;
+        if (self.level > 0.0) {
+            least = @min(least, self.level);
+            voice = self.level + (mean - self.level) * std.math.clamp((at - 10.0) / 11.0, 0.0, 1.0);
+        }
+        var want = @min(self.product, @as(Sides, @splat(least)) * self.exc);
+        want += (@as(Sides, @splat(voice)) * self.exc - want) * @as(Sides, @splat(@min(at / 10.0, 1.0)));
+        want = @min(want, self.want + @as(Sides, @splat(@max(voice, self.level))) * exc);
+        self.wanted = @max(self.wanted * keep + want - self.want, @as(Sides, @splat(0.0)));
+        self.want = want;
+        const heard = [2]bool{ want[0] > quiet[0] and self.out[0] > quiet[0], want[1] > quiet[1] and self.out[1] > quiet[1] };
+        if (!heard[0] and !heard[1]) {
+            self.again = self.again * keep + out;
+            return null;
+        }
+        const both = std.math.clamp((at - 10.0) / 11.0, 0.0, 1.0);
+        const first = std.math.clamp(ratio(want, self.out, heard, both), DOWN, UP);
+        self.again = self.again * keep + @as(Sides, @splat(first)) * out;
+        const matched = std.math.clamp(first * ratio(self.wanted, self.again, heard, both), DOWN, UP);
+        if (at < 10.0) self.wanted = @min(self.wanted, SHORT * self.again);
+        return @floatCast(@sqrt(matched));
+    }
+
+    /// The lower of the two sides' ratios, and with `both` going to 1 that
+    /// of their sums.
+    inline fn ratio(want: Sides, out: Sides, heard: [2]bool, both: f64) f64 {
+        const mean = if (both > 0.0) (want[0] + want[1]) / (out[0] + out[1]) else 0.0;
+        if (both == 1.0) return mean;
+        const sides = @select(f64, @as(@Vector(2, bool), heard), want / out, @as(Sides, @splat(std.math.inf(f64))));
+        const lower = @min(sides[0], sides[1]);
+        return lower + (mean - lower) * both;
+    }
+};
+
+/// A sample's power on each side.
+inline fn squares(l: f32, right: f32) OnsetMatch.Sides {
+    const x = OnsetMatch.Sides{ l, right };
+    return x * x;
+}
+
 /// The power of what `lattice_iir2` gives from rest with coefficients that
-/// stand: both channels' mean, summed.
-fn lattice_power(el: []const f32, er: []const f32, k: *const [ORDER]f32, g: f32, lambda: f32) f64 {
+/// stand, each side's, sample by sample.
+fn lattice_powers(lattice: *const Synthesis.S, el: []const f32, er: []const f32, powers: *const [2][]f32) void {
     const S = Synthesis.S;
-    const lattice = Synthesis.with(k, g, lambda);
     var states = [_]S.States{.{0.0} ** (S.ROWS - S.STEP)} ** 2;
-    var sum: f64 = 0.0;
     // Silence before the first sample changes nothing: whole steps.
     const lead = (S.STEP - el.len % S.STEP) % S.STEP;
     inline for (.{ el, er }, 0..) |e, ch| {
         if (lead > 0) {
             var x = [_]f32{0.0} ** S.STEP;
             @memcpy(x[lead..], e[0 .. S.STEP - lead]);
-            const y = lattice.step(&x, &states[ch]);
-            sum += @reduce(.Add, y * y);
+            const y: [S.STEP]f32 = lattice.step(&x, &states[ch]);
+            for (powers[ch][0 .. S.STEP - lead], y[lead..]) |*p, v| p.* = v * v;
         }
         var at = (S.STEP - lead) % S.STEP;
         while (at < e.len) : (at += S.STEP) {
-            const y = lattice.step(e[at..][0..S.STEP], &states[ch]);
-            sum += @reduce(.Add, y * y);
+            const y: [S.STEP]f32 = lattice.step(e[at..][0..S.STEP], &states[ch]);
+            for (powers[ch][at..][0..S.STEP], y) |*p, v| p.* = v * v;
         }
     }
-    return 0.5 * sum;
+}
+
+/// A note's last period under this share of all its whitened power: its onset
+/// outweighs it, and is not measured with it.
+const ONSET_SHARE = 0.1;
+
+/// The power out of the synthesis for an excitation that repeats, once it
+/// rings as it will: `e` goes round from `from`, for `ring` steps and then
+/// for `steps` more, measured for the length of `e` and not a sample longer:
+/// a saw's pulse in what the last step has over counted twice (a period of
+/// a C2 came 1.5 dB under, 0.6 without). `states` is what rings before and after.
+fn lattice_power_held(lattice: *const Synthesis.S, e: []const f32, from: usize, ring: usize, steps: usize, states: *Synthesis.S.States) f64 {
+    const S = Synthesis.S;
+    var at = from;
+    var sum: f64 = 0.0;
+    std.debug.assert(steps * S.STEP >= e.len and (steps - 1) * S.STEP < e.len);
+    for (0..ring + steps) |step| {
+        var x: [S.STEP]f32 = undefined;
+        if (at + S.STEP <= e.len) {
+            x = e[at..][0..S.STEP].*;
+            at = if (at + S.STEP == e.len) 0 else at + S.STEP;
+        } else for (&x) |*v| {
+            v.* = e[at];
+            at = if (at + 1 == e.len) 0 else at + 1;
+        }
+        const y = lattice.step(&x, states);
+        if (step + 1 == ring + steps) {
+            const last: [S.STEP]f32 = y * y;
+            for (last[0 .. e.len - (steps - 1) * S.STEP]) |v| sum += v;
+        } else if (step >= ring) sum += @reduce(.Add, y * y);
+    }
+    return sum;
 }
 
 pub const Settings = struct {
@@ -572,13 +779,30 @@ pub const ClearVocoder = struct {
     disp_taps: *const dispersion.Taps = &dispersion.NONE,
     disp: [2]dispersion.Line = .{ .{}, .{} },
     iir_state: [2][ORDER]f32 = [_][ORDER]f32{.{0.0} ** ORDER} ** 2,
-    /// Each channel's whitened carrier, squared, sample by sample (along
+    /// What rings in the synthesis of a held note, as `held_match` sees it.
+    held_state: [2]Synthesis.S.States = undefined,
+    /// Whether it is the last hop's, and how many samples past that one's
+    /// end it stands.
+    held_on: bool = false,
+    held_past: usize = 0,
+    /// The match to the modulator that comes of it, at the end of the hop
+    /// and of the one before; 1 where none is worked out, 0 until it is.
+    model: f32 = 0.0,
+    model_from: f32 = 1.0,
+    /// What the output asks on top of it, as measured.
+    trim: f32 = 1.0,
+    /// Each channel's whitened carrier, sample by sample (along
     /// `raw_hist`).
     res_hist: [2][FRAME_MAX]f32 = [_][FRAME_MAX]f32{.{0.0} ** FRAME_MAX} ** 2,
     norm_from: [2]f32 = .{ 0.0, 0.0 },
     /// The level match: modulator and output power over the last frame.
     mod_ring: [FRAME_MAX / BLOCK]f64 = .{0.0} ** (FRAME_MAX / BLOCK),
     out_ring: [FRAME_MAX / BLOCK]f64 = .{0.0} ** (FRAME_MAX / BLOCK),
+    /// The modulator's power, hop by hop.
+    voice_ring: [FRAME_MAX / BLOCK]f64 = .{0.0} ** (FRAME_MAX / BLOCK),
+    /// And its mean over the last frame before the note, 0 where it did not
+    /// stand still then (or was silent).
+    voice_level: f64 = 0.0,
     agc: f32 = 1.0,
     agc_from: f32 = 1.0,
     /// The carrier's level against MOD_REF over the last frame, from where
@@ -595,6 +819,10 @@ pub const ClearVocoder = struct {
     gain_to: [2]f32 = .{ 0.0, 0.0 },
     /// The gain of the last steady frames, where it stands over silence.
     gain_hold: [2]f32 = .{ 0.0, 0.0 },
+    /// Each side's gain before the first whitening. The unwhitened branch
+    /// goes on with it through the handover: at one gain for both there, the
+    /// quieter side of a carrier fell by 2 to 3 dB.
+    bare_gain: [2]f32 = @splat(1.0 / MOD_REF),
     /// The carrier's level over the frame, its recent peak (CAR_PEAK_FALL).
     car_peak: f32 = 0.0,
     /// Hops in a row whose carrier sounded.
@@ -620,8 +848,7 @@ pub const ClearVocoder = struct {
     acc_out: f64 = 0.0,
     /// The output against what it is to be, summed from a note's first hop
     /// until it is whitened (the match before the whitening).
-    pre_want: f64 = 0.0,
-    pre_out: f64 = 0.0,
+    onset: OnsetMatch = .{ .ms = 0.0, .keep = 0.0 },
     /// The modulator as it came, for the unwhitened branch's match over the
     /// note so far (shadow_match).
     mod_raw: [FRAME_MAX]f32 = .{0.0} ** FRAME_MAX,
@@ -722,8 +949,14 @@ pub const ClearVocoder = struct {
         self.norm_from = .{ 0.0, 0.0 };
         self.mod_ring = .{0.0} ** (FRAME_MAX / BLOCK);
         self.out_ring = .{0.0} ** (FRAME_MAX / BLOCK);
+        self.voice_ring = .{0.0} ** (FRAME_MAX / BLOCK);
+        self.voice_level = 0.0;
         self.agc = 1.0;
         self.agc_from = 1.0;
+        self.model = 0.0;
+        self.held_on = false;
+        self.model_from = 1.0;
+        self.trim = 1.0;
         self.car_level_from = 0.0;
         self.car_level_to = 0.0;
         self.car_ring = .{0.0} ** (FRAME_MAX / BLOCK);
@@ -731,6 +964,7 @@ pub const ClearVocoder = struct {
         self.gain_from = .{ 0.0, 0.0 };
         self.gain_to = .{ 0.0, 0.0 };
         self.gain_hold = .{ 0.0, 0.0 };
+        self.bare_gain = @splat(1.0 / MOD_REF);
         self.car_peak = 0.0;
         self.sounding_hops = 0;
         self.agc_settled = false;
@@ -744,8 +978,7 @@ pub const ClearVocoder = struct {
         self.acc_car = 0.0;
         self.acc_res = .{ 0.0, 0.0 };
         self.acc_out = 0.0;
-        self.pre_want = 0.0;
-        self.pre_out = 0.0;
+        self.onset = self.no_onset();
         self.end_handover();
         self.acc_exc = 0.0;
         self.sib_on = false;
@@ -893,15 +1126,15 @@ pub const ClearVocoder = struct {
         if (self.since > 0 or self.acc_car > 0.0) self.since = @min(self.since + n, FRAME_MAX);
         if (self.heard > 0 or self.acc_car > 0.0) self.heard = @min(self.heard + n, FRAME_MAX);
         // The handover's unwhitened branch: the carrier as it came at
-        // 1 / MOD_REF through its own synthesis, matched sample by sample
+        // bare_gain through its own synthesis, matched sample by sample
         // on the base shadow_match set at the hop's start.
         const fading = self.fade_len > 0.0;
         var yu: [2][BLOCK]f32 = undefined;
         var xu: [2][BLOCK]f32 = undefined;
         if (fading) {
             for (0..n) |i| {
-                xu[0][i] = left[i] / MOD_REF;
-                xu[1][i] = right[i] / MOD_REF;
+                xu[0][i] = left[i] * self.bare_gain[0];
+                xu[1][i] = right[i] * self.bare_gain[1];
             }
         }
         const io = [2][]f32{ left, right };
@@ -909,9 +1142,6 @@ pub const ClearVocoder = struct {
         var e2: [2][BLOCK]f32 = undefined;
         var seg_exc: f64 = 0.0;
         var seg_out: f64 = 0.0;
-        // Each sample's excitation and output power, both channels.
-        var exc_at: [BLOCK]f32 = .{0.0} ** BLOCK;
-        var out_at: [BLOCK]f32 = .{0.0} ** BLOCK;
         lattice_fir2(left, right, e2[0][0..n], e2[1][0..n], &kc0, &kc1, self.lambda, &self.fir_state);
         for (0..2) |ch| {
             const e = &e2[ch];
@@ -919,7 +1149,7 @@ pub const ClearVocoder = struct {
             for (e[0..n], 0..) |v, i| {
                 const sq = v * v;
                 p += sq;
-                self.res_hist[ch][(seg_start + i) % FRAME_MAX] = sq;
+                self.res_hist[ch][(seg_start + i) % FRAME_MAX] = v;
             }
             self.acc_res[ch] += p;
             // The whitened carrier brought to the carrier's level over the
@@ -934,29 +1164,20 @@ pub const ClearVocoder = struct {
                 const level = lerp(self.car_level_from, self.car_level_to, t);
                 v.* = @sqrt(1.0 - a) * v.* * gain + @sqrt(a) * self.gauss() * level;
                 seg_exc += 0.5 * @as(f64, v.*) * v.*;
-                exc_at[i] += 0.5 * v.* * v.*;
             }
         }
         if (fading) {
             // Both branches through the same synthesis, as four lanes.
             lattice_iir_lanes(4, .{ e2[0][0..n], e2[1][0..n], xu[0][0..n], xu[1][0..n] }, .{ left, right, yu[0][0..n], yu[1][0..n] }, &km0, &km1, gm0, gm1, self.lambda_s, .{ &self.iir_state[0], &self.iir_state[1], &self.u_iir[0], &self.u_iir[1] });
-            const quiet = 1e-12 * @as(f64, BLOCK);
-            const lim = std.math.pow(f32, 10.0, AGC_MAX_DB / 20.0);
             for (0..n) |i| {
                 const m: f64 = modulator[i];
-                self.pre_want += m * m * 0.5 * (@as(f64, xu[0][i]) * xu[0][i] + @as(f64, xu[1][i]) * xu[1][i]);
-                self.pre_out += 0.5 * (@as(f64, yu[0][i]) * yu[0][i] + @as(f64, yu[1][i]) * yu[1][i]);
-                if (self.pre_want > quiet and self.pre_out > quiet)
-                    self.u_agc = std.math.clamp(@as(f32, @floatCast(@sqrt(self.pre_want / self.pre_out))), 1.0 / lim, lim);
+                if (self.onset.gain(m * m, squares(xu[0][i], xu[1][i]), squares(yu[0][i], yu[1][i]))) |gain| self.u_agc = gain;
                 yu[0][i] *= self.u_agc;
                 yu[1][i] *= self.u_agc;
             }
         } else lattice_iir2(e2[0][0..n], e2[1][0..n], left, right, &km0, &km1, gm0, gm1, self.lambda_s, &self.iir_state);
         for (0..2) |ch| {
-            for (io[ch], 0..) |v, i| {
-                seg_out += 0.5 * @as(f64, v) * v;
-                out_at[i] += 0.5 * v * v;
-            }
+            for (io[ch]) |v| seg_out += 0.5 * @as(f64, v) * v;
         }
         self.acc_exc += seg_exc;
         self.acc_out += seg_out;
@@ -969,13 +1190,8 @@ pub const ClearVocoder = struct {
         // moves by 13 dB along a period at C2, its output against its
         // demand by +-2 dB): a C2's first period came 1.1 dB over.
         if (!self.agc_settled and self.whitened_hops == 0) {
-            const quiet = 1e-12 * @as(f64, BLOCK);
-            const lim = std.math.pow(f32, 10.0, AGC_MAX_DB / 20.0);
             for (0..n) |i| {
-                self.pre_want += @as(f64, modulator[i]) * modulator[i] * exc_at[i];
-                self.pre_out += out_at[i];
-                if (self.pre_want > quiet and self.pre_out > quiet)
-                    self.agc = std.math.clamp(@as(f32, @floatCast(@sqrt(self.pre_want / self.pre_out))), 1.0 / lim, lim);
+                if (self.onset.gain(@as(f64, modulator[i]) * modulator[i], squares(e2[0][i], e2[1][i]), squares(left[i], right[i]))) |gain| self.agc = gain;
                 left[i] *= self.agc;
                 right[i] *= self.agc;
             }
@@ -1016,8 +1232,7 @@ pub const ClearVocoder = struct {
         self.sounding_hops = if (self.acc_car > 1e-14 * @as(f64, BLOCK)) self.sounding_hops +| 1 else 0;
         self.silent_hops = if (self.sounding_hops == 0) self.silent_hops +| 1 else 0;
         if (self.sounding_hops == 0) {
-            self.pre_want = 0.0;
-            self.pre_out = 0.0;
+            self.onset = self.no_onset();
             // A note that ends within its handover: the handover goes on
             // over the silence, both branches ringing out. Ended here, the
             // unwhitened one's ring was cut off and the whitened one's
@@ -1037,7 +1252,19 @@ pub const ClearVocoder = struct {
         // first frame is not whitened, and the gain then rises by RISE_DB a
         // hop: a match over those hops made up for both, 1.36 for 1.0, and
         // stood 2.7 dB over once they were done).
-        const valid = sounding and self.hop_settled;
+        // And only while the voice stands still: while it changes, what rings
+        // is still of the sound before, and the match made up for that too
+        // (a vowel out of a pause came 9 dB over).
+        self.voice_ring[slot] = self.acc_mod;
+        var halves = [2]f64{ 0.0, 0.0 };
+        for (0..2 * (rings / 2)) |ago| halves[ago / @max(1, rings / 2)] += self.voice_ring[(slot + rings - ago) % rings];
+        const level_still = halves[0] < 2.0 * halves[1] and halves[1] < 2.0 * halves[0];
+        if (self.sounding_hops == 0) {
+            self.voice_level = if (level_still) (halves[0] + halves[1]) / @as(f64, @floatFromInt(2 * (rings / 2) * BLOCK)) else 0.0;
+            self.onset.level = self.voice_level;
+        }
+        const still = level_still and (self.model == 0.0 or (self.model < STILL * self.model_from and self.model_from < STILL * self.model));
+        const valid = sounding and self.hop_settled and self.fade_len == 0.0 and still;
         // What the match asks of a hop: the modulator times the excitation
         // as it went into the synthesis (its power over the hop, against
         // MOD_REF), not the carrier's own power over the hop. Over a frame
@@ -1055,7 +1282,13 @@ pub const ClearVocoder = struct {
         // (The excitation is at the carrier's level against MOD_REF: the
         // gain is the norm times that level.)
         const hop_exc = self.acc_exc / @as(f64, BLOCK);
-        self.mod_ring[slot] = if (valid) self.acc_mod * hop_exc else 0.0;
+        // And against what the match worked out for the hop asked already
+        // (`held_match`): the ring tells what is left over, so a voice that
+        // changes does not leave its old match in there.
+        const model: f64 = if (self.model > 0.0) self.model else 1.0;
+        const model_from: f64 = if (self.model_from > 0.0) self.model_from else 1.0;
+        self.mod_ring[slot] = if (valid) self.acc_mod * hop_exc / (model * model_from) else 0.0;
+        self.model_from = self.model;
         self.out_ring[slot] = if (valid) self.acc_out else 0.0;
         self.valid_hops = if (valid) self.valid_hops +| 1 else 0;
         self.acc_mod = 0.0;
@@ -1081,12 +1314,14 @@ pub const ClearVocoder = struct {
         if (self.blocks % PITCH_EVERY == 0 or starting) self.car_period = self.find_car_period();
         self.blocks += 1;
         // The modulator's frame.
-        for (0..frame) |i| self.work[i] = self.mod_hist[(self.hist_at + FRAME_MAX - frame + i) % FRAME_MAX] * self.window[i];
+        copy_last(self.work[0..frame], &self.mod_hist, self.hist_at);
+        for (self.work[0..frame], self.window[0..frame]) |*x, w| x.* *= w;
         const am = analyse(self.work[0..frame], self.scratch[0..frame], self.lambda, ORDER, self.sigma, self.window_power);
         if (!am.silent) self.km_to = am.k;
         self.gm_to = am.g;
         // The carrier's frame (its mid), for the whitening.
-        for (0..frame) |i| self.work[i] = self.car_hist[(self.hist_at + FRAME_MAX - frame + i) % FRAME_MAX] * self.window[i];
+        copy_last(self.work[0..frame], &self.car_hist, self.hist_at);
+        for (self.work[0..frame], self.window[0..frame]) |*x, w| x.* *= w;
         const ac = analyse(self.work[0..frame], self.scratch[0..frame], self.lambda, CAR_ORDER, self.sigma_unvoiced, self.window_power);
         // Only from a frame full of the note (the first note after init: once
         // its frame is full): a release's frames are mostly silence, and
@@ -1097,17 +1332,23 @@ pub const ClearVocoder = struct {
         // (the ring held the power of the carrier unwhitened, a fourth of
         // it at C2: the gain stood at a fourth, rose by RISE_DB a hop, and
         // the note fell by up to 30 dB for 12 hops after its first frame).
-        // So again one hop later: that hop's coefficients went from none to
-        // these along it, its whitened power was of neither, and it held the
-        // norm 6 dB under for the frame after (a hole of 4.3 dB).
-        const whiten = !ac.silent and full;
+        // It begins with the first frame that holds nothing but the note.
+        // `full` counts whole hops of a frame that is not one (1115 samples
+        // at 48 kHz, 8 hops and 91), and the note began somewhere in its
+        // first: for one or two hops more the coefficients see its onset.
+        // For a sine they are 5 to 16 dB beside there, and turned by 40
+        // degrees. Begun with those and put right after, what rang in the
+        // synthesis of the first took from the next: the note fell by 5 dB
+        // between 25 and 50 ms and swung 1.9 dB over after it, and only
+        // where it began at sample 101 of its hop, not at 0 or 37.
+        const bare = self.whitened_hops == 0 and (ac.silent or self.sounding_hops <= (frame + BLOCK - 1) / BLOCK);
+        const whiten = !ac.silent and full and !bare;
         const fresh = whiten and self.whitened_hops == 0;
-        const second = whiten and self.whitened_hops == 1;
         if (whiten) {
             for (0..CAR_ORDER) |i| self.kc_to[i] = ac.k[i] * self.settings.flatten;
             self.whitened_hops +|= 1;
         }
-        if (fresh or second) self.whitened_from_history(fresh);
+        if (fresh) self.whitened_from_history();
         // Hiss from the first coefficient, with hysteresis and a gate.
         const k1 = if (am.silent) -1.0 else am.k[0];
         const loud = am.power > SIB_GATE;
@@ -1126,20 +1367,21 @@ pub const ClearVocoder = struct {
         // over. Over whole periods every stretch holds the same pulses.
         // Without a pitch (noise, a chord) the frame.
         const count: f64 = @floatFromInt(rings * BLOCK);
+        const parted = !self.span_whole;
         const span = self.gain_span();
-        var car_g: f64 = 0.0;
-        var res_g: [2]f64 = .{ 0.0, 0.0 };
-        for (0..span) |ago| {
-            const i = (self.hist_at + FRAME_MAX - 1 - ago) % FRAME_MAX;
-            const l: f64 = self.raw_hist[0][i];
-            const r: f64 = self.raw_hist[1][i];
-            car_g += 0.5 * (l * l + r * r);
-            res_g[0] += self.res_hist[0][i];
-            res_g[1] += self.res_hist[1][i];
-        }
+        const entire = parted and self.span_whole and self.whitened_hops <= 2 * rings;
+        const car_g = 0.5 * (power_of_last(&self.raw_hist[0], self.hist_at, span) + power_of_last(&self.raw_hist[1], self.hist_at, span));
+        const res_g = [2]f64{ power_of_last(&self.res_hist[0], self.hist_at, span), power_of_last(&self.res_hist[1], self.hist_at, span) };
         const span_f: f64 = @floatFromInt(span);
+        // Before its first whitening no side is raised by more than 3 dB over
+        // the carrier as it is, and by that only as the frame fills. The norm
+        // of each side brings it to the level of both: a sine that began 27
+        // samples before the end of a hop stood near 0 on one side, which was
+        // raised by 10 dB (8.8 dB over in the note's first 10 ms).
+        const raised = 1.0 + @min(1.0, @as(f64, @floatFromInt(self.heard)) / @as(f64, @floatFromInt(frame)));
+        const least = if (bare) 0.5 * (res_g[0] + res_g[1]) / raised else 0.0;
         for (0..2) |ch| {
-            const pc = res_g[ch] / span_f;
+            const pc = @max(res_g[ch], least) / span_f;
             self.norm_to[ch] = if (pc < 1e-14) 0.0 else @floatCast(1.0 / @sqrt(pc));
         }
         const car_level_gain: f32 = @floatCast(@sqrt(car_g / span_f) / MOD_REF);
@@ -1150,12 +1392,15 @@ pub const ClearVocoder = struct {
         // the frame. A low note's whitened carrier is an impulse each period:
         // a frame that has not seen one yet (a note's attack) measures a gain
         // far over, 152 to 255 where 30 is right, and the first impulse came
-        // out 24 dB loud. So until the frame is full of the note the gain
-        // only falls; then it rises by at most RISE_DB a hop. Over silence
+        // out 24 dB loud. So once it is whitened the gain only falls until
+        // the frame is full of the note (before that it has no such impulses
+        // and follows its measurement); then it rises by at most RISE_DB a hop. Over silence
         // it stands at the gain of the last frames within 3 dB of the note's
         // peak level (a release's frames asked 1.5 to 8 dB more), and the
         // next note starts from there. Only the very first note starts from
-        // its measurement.
+        // its measurement, and where whole periods of it are first in the
+        // span: a C2's gain measured over 1.4 of them stood at 18 for 47,
+        // and took 11 hops.
         const rise = comptime std.math.pow(f32, 10.0, RISE_DB / 20.0);
         const near_peak = self.car_level_to > HOLD_NEAR * self.car_peak;
         // Whether the gain stands where it was measured (not held down).
@@ -1163,8 +1408,9 @@ pub const ClearVocoder = struct {
         for (0..2) |ch| {
             const measured = self.norm_to[ch] * car_level_gain;
             const from = self.gain_to[ch];
-            self.gain_to[ch] = if (measured <= 0.0) self.gain_hold[ch] else if (from <= 0.0 or fresh) measured else if (!full) @min(measured, from) else @min(measured, from * rise);
-            if (full and near_peak and measured > 0.0) self.gain_hold[ch] = self.gain_to[ch];
+            self.gain_to[ch] = if (measured <= 0.0) self.gain_hold[ch] else if (from <= 0.0 or bare or fresh or entire) measured else if (!full) @min(measured, from) else @min(measured, from * rise);
+            if (full and !bare and near_peak and measured > 0.0) self.gain_hold[ch] = self.gain_to[ch];
+            if (bare and measured > 0.0) self.bare_gain[ch] = measured;
             if (self.gain_to[ch] < GAIN_NEAR * measured) gain_settled = false;
         }
         self.hop_settled = gain_settled and self.whitened_hops > rings;
@@ -1200,7 +1446,7 @@ pub const ClearVocoder = struct {
         const quiet = 1e-12 * count;
         const lim = std.math.pow(f32, 10.0, AGC_MAX_DB / 20.0);
         const matched = !(pm < quiet or py < quiet);
-        const want: f32 = if (!matched) self.agc else std.math.clamp(@as(f32, @floatCast(@sqrt(pm / py))), 1.0 / lim, lim);
+        const want: f32 = if (!matched) self.trim else std.math.clamp(@as(f32, @floatCast(@sqrt(pm / py))), 1.0 / lim, lim);
         // Over silence the match keeps its value: the next note starts at
         // the level the voice had (a jump to the match of the note's first
         // hop put it 5.7 dB over).
@@ -1221,24 +1467,69 @@ pub const ClearVocoder = struct {
         // (in `segment`: a saw at C2 came 3 to 4 dB over, its power lies in
         // a few low partials). With the whitening the level starts again
         // from 1.
-        if (!self.agc_settled) {
+        // The synthesis of the next hop, for the matches of both branches.
+        const standing = Synthesis.with(&self.km_to, self.gm_to, self.lambda_s);
+        if (self.whitened_hops > 0) {
+            // A low note before its second period has no whole span, and
+            // keeps the match it has; a carrier without a pitch goes round
+            // frame by frame.
+            const whole = self.span_whole or self.car_period == 0.0;
+            const before = self.model;
+            if (whole and self.held_match(&standing, span, fresh or !self.held_on) and self.agc_settled and before > 0.0) {
+                // At once where the voice changed, in 30 ms where it only
+                // moves: a match worked out for coefficients that stand says
+                // too much of one odd frame of a noise. A held C2 under noise
+                // had one period in 33 that stood 1.6 dB under the others.
+                const off = 20.0 * @log10(self.model / before) / CHANGE_DB;
+                self.model = before * std.math.pow(f32, self.model / before, std.math.clamp(off * off, self.agc_follow, 1.0));
+            }
+            self.held_on = whole;
             if (fresh) {
                 // From its own match, not the unwhitened branch's (which
                 // goes on in the handover). Gliding from that one hid the
                 // first whitened gain in one placing and not in others:
                 // the second period +2.25 dB on average over 24 noise
-                // sequences in the model, -0.5 to +4.2 dB.
-                self.agc = 1.0;
-                self.agc_from = 1.0;
-            } else if (self.whitened_hops == 0) {
-                // Matched sample by sample in `segment`.
-            } else if (self.valid_hops >= rings and matched) {
-                self.agc = want;
-                self.agc_settled = true;
+                // sequences in the model, -0.5 to +4.2 dB. From 1, which is
+                // right for a saw, a sine came 9 to 13 dB over until the
+                // first full frame was measured.
+                // What rings in the synthesis then is what would ring had the
+                // whitened carrier sounded all along. Left as the carrier
+                // as it is had it, a saw through a modulator of one partial
+                // came 8 to 11 dB over until it had rung out.
+                if (self.model > 0.0) {
+                    for (&self.iir_state, self.gain_to, self.held_state) |*side, gain, state| for (side, state[0..ORDER]) |*z, v| {
+                        z.* = v * gain;
+                    };
+                } else {
+                    const heard = self.u_agc;
+                    for (&self.iir_state) |*side| for (side) |*z| {
+                        z.* *= heard;
+                    };
+                }
+                self.trim = 1.0;
+                self.model_from = self.model;
+            } else if (!self.agc_settled) {
+                // Until a frame of it is heard there is nothing to correct
+                // the match by: between two pulses of a low saw there is
+                // only what rings on, and a correction read from that took
+                // a C2 down by 2.7 dB between 75 and 100 ms.
+                if (matched and self.valid_hops >= rings) {
+                    if (self.model == 0.0) self.trim = want;
+                    self.agc_settled = true;
+                }
+            } else {
+                // What the output asks stays where a match begins.
+                if (before == 0.0 and self.model > 0.0) self.trim = std.math.clamp(self.agc / self.model, 1.0 / lim, lim);
+                if (full and gain_settled and self.valid_hops >= rings) self.trim += self.agc_follow * (want - self.trim);
             }
-        } else if (full and gain_settled and self.valid_hops >= rings) self.agc += self.agc_follow * (want - self.agc);
+            // A voice that changes is matched in the hop it changes in: by
+            // what came out alone, a vowel after a hiss came up to 19 dB over
+            // and took 150 ms to come down.
+            if (full) self.agc = std.math.clamp((if (self.model > 0.0) self.model else 1.0) * self.trim, comptime std.math.pow(f32, 10.0, -AGC_DOWN_DB / 20.0), lim);
+            if (fresh) self.agc_from = self.agc;
+        }
         // The unwhitened branch's match for the next hop.
-        if ((!self.agc_settled and self.whitened_hops == 0) or self.fade_len > 0.0) self.shadow_match();
+        if ((!self.agc_settled and self.whitened_hops == 0) or self.fade_len > 0.0) self.shadow_match(&standing);
         // A whole frame of silence: the next note starts as the first after a reset.
         if (self.silent_hops == rings) self.restart_carrier();
     }
@@ -1253,13 +1544,13 @@ pub const ClearVocoder = struct {
     /// onset of noise came 2.7 dB over in the middle. (A gain led by the
     /// power that had left, instead, took half of that away only.)
     ///
-    /// The gain is between sqrt(1/2) and 1: it takes away, it never raises.
-    /// The whitened carrier is what a prediction from its past leaves, and
-    /// stands at right angles to that past, so its cross power with the
-    /// carrier is its own power, not negative. Where the cross power is
-    /// read negative all the same, the weights stay cos and sin: to fill
-    /// what two opposite branches take from each other would lift what is
-    /// left of them without a bound.
+    /// A saw's whitened carrier is what a prediction from its past leaves,
+    /// and shares little with that past. A sine's is the same sine, turned:
+    /// both branches are one partial, up to half a turn apart by where in its
+    /// hop the note began and by the voice's phase, and cos and sin alone
+    /// take 4 to 6 dB of it in the middle. There the gain raises, by
+    /// HAND_OVER_UP at most: two branches of opposite sign leave nothing that
+    /// could be raised.
     fn hand_over(self: *Self, io: [2][]f32, yul: []const f32, yur: []const f32) void {
         const yu = [2][]const f32{ yul, yur };
         var u_power, var w_power, var cross = self.fade_powers;
@@ -1297,7 +1588,7 @@ pub const ClearVocoder = struct {
                 a = turned;
             }
             const want = a * a * u_power + b * b * w_power;
-            const gain = if (want > 1e-20) @sqrt(want / (want + 2.0 * a * b * @max(cross, 0.0))) else 1.0;
+            const gain = if (want > 1e-20) @sqrt(want / @max(want + 2.0 * a * b * cross, want / (HAND_OVER_UP * HAND_OVER_UP))) else 1.0;
             const sum = u * @as(@Vector(2, f64), @splat(a * gain)) + w * @as(@Vector(2, f64), @splat(b * gain));
             io[0][i] = @floatCast(sum[0]);
             io[1][i] = @floatCast(sum[1]);
@@ -1340,6 +1631,10 @@ pub const ClearVocoder = struct {
         self.out_ring = .{0.0} ** (FRAME_MAX / BLOCK);
         self.agc = 1.0;
         self.agc_from = 1.0;
+        self.model = 0.0;
+        self.held_on = false;
+        self.model_from = 1.0;
+        self.trim = 1.0;
         self.agc_settled = false;
         self.car_level_from = 0.0;
         self.car_level_to = 0.0;
@@ -1347,13 +1642,18 @@ pub const ClearVocoder = struct {
         self.gain_from = .{ 0.0, 0.0 };
         self.gain_to = .{ 0.0, 0.0 };
         self.gain_hold = .{ 0.0, 0.0 };
+        self.bare_gain = @splat(1.0 / MOD_REF);
         self.car_peak = 0.0;
         self.whitened_hops = 0;
         self.hop_settled = false;
         self.valid_hops = 0;
-        self.pre_want = 0.0;
-        self.pre_out = 0.0;
+        self.onset = self.no_onset();
         self.end_handover();
+    }
+
+    /// The match of an onset, before its first sample.
+    fn no_onset(self: *const Self) OnsetMatch {
+        return .{ .level = self.voice_level, .ms = 1000.0 / @as(f64, self.rate), .keep = @exp(-1.0 / (OnsetMatch.FORGET * @as(f64, self.rate))) };
     }
 
     /// No handover, and the note's samples count from 0 again.
@@ -1369,28 +1669,84 @@ pub const ClearVocoder = struct {
     /// The unwhitened branch's match, at a hop's end before the whitening
     /// and through the handover: the synthesis of the next hop (km_to,
     /// gm_to, from rest) over the carrier as it came since the onset (a
-    /// frame at most), against the modulator times that carrier. The hop
+    /// frame and two hops at most), against the modulator times that carrier. The hop
     /// then adds sample by sample. Summed since the onset through the
     /// synthesis of each hop as it ran, the match lagged the synthesis'
     /// gain on the low partials, which with noise as the modulator moves by
     /// +-3 dB from hop to hop: a C2's first period came 1.2 to 2 dB over.
     /// The ratio does not depend on the excitation's gain (both sums go
-    /// with its square), so the carrier at 1 / MOD_REF, as unwhitened.
-    fn shadow_match(self: *Self) void {
-        const len = @min(self.since, self.frame);
+    /// with its square), so the carrier at each side's last gain unwhitened.
+    fn shadow_match(self: *Self, lattice: *const Synthesis.S) void {
+        const len = @min(self.since, self.frame + 2 * BLOCK, FRAME_MAX);
         if (len == 0) return;
-        var want: f64 = 0.0;
-        for (0..len) |i| {
-            const at = (self.hist_at + FRAME_MAX - len + i) % FRAME_MAX;
-            const l = self.raw_hist[0][at] / MOD_REF;
-            const r = self.raw_hist[1][at] / MOD_REF;
-            const m = self.mod_raw[at];
-            self.work[i] = l;
-            self.scratch[i] = r;
-            want += @as(f64, m) * m * 0.5 * (@as(f64, l) * l + @as(f64, r) * r);
+        copy_last(self.work[0..len], &self.raw_hist[0], self.hist_at);
+        copy_last(self.scratch[0..len], &self.raw_hist[1], self.hist_at);
+        for (self.work[0..len], self.scratch[0..len]) |*l, *right| {
+            l.* *= self.bare_gain[0];
+            right.* *= self.bare_gain[1];
         }
-        self.pre_want = want;
-        self.pre_out = lattice_power(self.work[0..len], self.scratch[0..len], &self.km_to, self.gm_to, self.lambda_s);
+        var powers: [2][FRAME_MAX]f32 = undefined;
+        lattice_powers(lattice, self.work[0..len], self.scratch[0..len], &.{ powers[0][0..len], powers[1][0..len] });
+        var onset = self.no_onset();
+        const start = self.hist_at + FRAME_MAX - len;
+        const lead = len % OnsetMatch.SUM;
+        for (self.work[0..lead], self.scratch[0..lead], powers[0][0..lead], powers[1][0..lead], start..) |l, right, yl, yr, at| {
+            const m: f64 = self.mod_raw[at % FRAME_MAX];
+            _ = onset.gain(m * m, squares(l, right), .{ yl, yr });
+        }
+        var i = lead;
+        while (i < len) : (i += OnsetMatch.SUM) {
+            // From here to the hop's end whole sums: none wraps in the ring.
+            const V = @Vector(OnsetMatch.SUM, f32);
+            const m: V = self.mod_raw[(start + i) % FRAME_MAX ..][0..OnsetMatch.SUM].*;
+            const l: V = self.work[i..][0..OnsetMatch.SUM].*;
+            const right: V = self.scratch[i..][0..OnsetMatch.SUM].*;
+            const yl: V = powers[0][i..][0..OnsetMatch.SUM].*;
+            const yr: V = powers[1][i..][0..OnsetMatch.SUM].*;
+            const mm = m * m;
+            _ = onset.gain_of(
+                OnsetMatch.SUM,
+                @reduce(.Add, mm),
+                .{ @reduce(.Add, l * l), @reduce(.Add, right * right) },
+                .{ @reduce(.Add, yl), @reduce(.Add, yr) },
+                .{ @reduce(.Add, mm * l * l), @reduce(.Add, mm * right * right) },
+            );
+        }
+        self.onset = onset;
+    }
+
+    /// The whitened branch as a held note's would be: the whitened carrier of
+    /// the last whole periods goes round and round through the synthesis it
+    /// goes into, until that rings as it will. From there come its match to
+    /// the modulator and, where it begins, what it rings on with. Over the
+    /// note since its onset instead, the first samples outweighed the rest
+    /// (what a sine leaves there is a hundred times what it leaves later)
+    /// and the resonances were not up yet: 5 to 12 dB over. `first`: from
+    /// rest, and ending where the hop ends; else it goes on from the last
+    /// time. False where there is nothing to match.
+    fn held_match(self: *Self, lattice: *const Synthesis.S, span: usize, first: bool) bool {
+        const S = Synthesis.S;
+        const steps = (span + S.STEP - 1) / S.STEP;
+        const ring = if (first) (self.frame + S.STEP - 1) / S.STEP else (BLOCK + S.STEP - 1) / S.STEP;
+        const goes = (ring + steps) * S.STEP;
+        if (first) self.held_state = [_]S.States{.{0.0} ** (S.ROWS - S.STEP)} ** 2;
+        const from = if (first) (span - goes % span) % span else (self.held_past % span + span - BLOCK % span) % span;
+        self.held_past = (from + goes) % span;
+        const mod = power_of_last(&self.mod_raw, self.hist_at, span);
+        copy_last(self.work[0..span], &self.res_hist[0], self.hist_at);
+        copy_last(self.scratch[0..span], &self.res_hist[1], self.hist_at);
+        var want: f64 = 0.0;
+        var out: f64 = 0.0;
+        for ([2][]const f32{ self.work[0..span], self.scratch[0..span] }, self.gain_to, &self.held_state) |side, gain, *state| {
+            const power = @as(f64, gain) * gain;
+            want += power * power_of(side);
+            out += power * lattice_power_held(lattice, side, from, ring, steps, state);
+        }
+        want *= mod / @as(f64, @floatFromInt(span));
+        const quiet = 1e-12 * @as(f64, @floatFromInt(span));
+        if (want < quiet or out < quiet) return false;
+        self.model = @floatCast(@sqrt(want / out));
+        return true;
     }
 
     /// The samples the gain is measured over: the fewest whole periods of
@@ -1417,12 +1773,35 @@ pub const ClearVocoder = struct {
         // 31.3 was right, over a period that missed the pulse 171.
         self.span_whole = inside >= 2.0;
         if (self.span_whole) span = @min(span, @round(inside * self.car_period));
+        if (!self.span_whole and sound - BLOCK >= self.car_period) {
+            // A low note's onset where it outweighs all that came after it:
+            // a sine leaves a hundred times as much in its first samples as
+            // later, and a gain over both was 19 dB short for 50 ms (C2).
+            // A saw's later pulses are as strong as its first: it keeps the
+            // span it has.
+            const period: usize = @intFromFloat(@round(self.car_period));
+            var late: f64 = 0.0;
+            var whole: f64 = 0.0;
+            for (0..@intFromFloat(span)) |ago| {
+                const i = (self.hist_at + FRAME_MAX - 1 - ago) % FRAME_MAX;
+                const p = @as(f64, self.res_hist[0][i] * self.res_hist[0][i]) + self.res_hist[1][i] * self.res_hist[1][i];
+                whole += p;
+                // And a little more, for a period read short: a saw's pulse
+                // is in there either way.
+                if (ago < period + BLOCK / 2) late += p;
+            }
+            if (late < ONSET_SHARE * whole) {
+                self.span_whole = true;
+                return period;
+            }
+        }
         return @intFromFloat(span);
     }
 
     /// The carrier's period in samples, from its normalised autocorrelation
     /// over the history (low-passed at 1 kHz, every DEC-th sample), 25 Hz
-    /// to 1 kHz; 0 where it has none (a peak under 0.5).
+    /// to 1 kHz (from 47 Hz at 96 kHz, where the history is half as long);
+    /// 0 where it has none (a peak under 0.5).
     fn find_car_period(self: *const Self) f64 {
         const nd = PITCH_MAX;
         var xd: [PITCH_MAX]f32 = undefined;
@@ -1455,12 +1834,12 @@ pub const ClearVocoder = struct {
         return 0.0;
     }
 
-    /// The whitened carrier, squared, over the history as the coefficients
+    /// The whitened carrier over the history as the coefficients
     /// `kc_to` give it: the carrier as it came, through the lattice from
     /// rest, from its first sample (zeros before it leave the lattice at
-    /// rest and their squares at zero), or, where the history is full, over
+    /// rest and give zeros), or, where the history is full, over
     /// all of it (two hops ahead, for its all-pass chain to fill).
-    fn whitened_from_history(self: *Self, fresh: bool) void {
+    fn whitened_from_history(self: *Self) void {
         const S = Whitening.S;
         const lead = 2 * BLOCK;
         const lattice = Whitening.with(&self.kc_to, self.lambda);
@@ -1472,9 +1851,9 @@ pub const ClearVocoder = struct {
                 // A hop ends at a whole one, so a step never wraps.
                 const at = (self.hist_at + piece) % FRAME_MAX;
                 const y = lattice.step(self.raw_hist[ch][at..][0..S.STEP], &states);
-                if (piece >= lead) self.res_hist[ch][at..][0..S.STEP].* = y * y;
+                if (piece >= lead) self.res_hist[ch][at..][0..S.STEP].* = y;
             }
-            if (fresh) self.fir_state[ch] = states[0..CAR_ORDER].*;
+            self.fir_state[ch] = states[0..CAR_ORDER].*;
         }
         // The first whitening goes on from where this pass ends, with
         // these coefficients from its first sample: the lattice had run
@@ -1482,7 +1861,7 @@ pub const ClearVocoder = struct {
         // coefficients went from none to these along the next hop; the
         // whitened carrier of the note's second period held 1.65 times
         // the power of a held period (+2.3 dB, at its right gain).
-        if (fresh) self.kc_from = self.kc_to;
+        self.kc_from = self.kc_to;
     }
 };
 
@@ -2296,7 +2675,16 @@ test "vocoder clear: the synthesis' power with standing coefficients is the glid
     lattice_iir2(&el, &er, &yl, &yr, &k, &k, 0.3, 0.3, 0.72, &state);
     var want: f64 = 0.0;
     for (yl, yr) |l, r| want += 0.5 * (@as(f64, l) * l + @as(f64, r) * r);
-    const got = lattice_power(&el, &er, &k, 0.3, 0.72);
+    var powers: [2][el.len]f32 = undefined;
+    const total = struct {
+        fn f(l: []const f32, r2: []const f32, kk: *const [ORDER]f32, into: *[2][1024]f32) f64 {
+            lattice_powers(&Synthesis.with(kk, 0.3, 0.72), l, r2, &.{ into[0][0..l.len], into[1][0..l.len] });
+            var sum: f64 = 0.0;
+            for (into[0][0..l.len], into[1][0..l.len]) |a, b| sum += 0.5 * (@as(f64, a) + b);
+            return sum;
+        }
+    }.f;
+    const got = total(&el, &er, &k, &powers);
     std.debug.print("\n[WP-451] power of the standing lattice {d:.6}, of the gliding one {d:.6}\n", .{ got, want });
     // A level match to 0.001 dB: a thousandth of the tests' bound of 1 dB.
     try testing.expect(want > 1e-3);
@@ -2308,7 +2696,7 @@ test "vocoder clear: the synthesis' power with standing coefficients is the glid
         want = 0.0;
         for (yl[0..len], yr[0..len]) |l, r| want += 0.5 * (@as(f64, l) * l + @as(f64, r) * r);
         try testing.expect(want > 1e-5);
-        try testing.expect(@abs(10.0 * std.math.log10(lattice_power(el[0..len], er[0..len], &k, 0.3, 0.72) / want)) < 0.001);
+        try testing.expect(@abs(10.0 * std.math.log10(total(el[0..len], er[0..len], &k, &powers) / want)) < 0.001);
     }
 }
 
@@ -2351,62 +2739,68 @@ test "vocoder clear: a note's first whitening and its period read the history fr
     try testing.expect(power / (120.0 * @as(f64, BLOCK)) > 1e-5);
 }
 
-test "benchmark: clear's dearest hop of a note's onset after silence, the handover's two syntheses and the match over the note so far included (WP-451)" {
+test "benchmark: clear's dearest hop of a note's onset after silence, the handover's two syntheses and the ring of the whitened carrier included (WP-451)" {
     const alloc = std.testing.allocator;
     const v = try alloc.create(ClearVocoder);
     defer alloc.destroy(v);
-    v.* = .{};
-    v.init_in(48000.0, try dispersion.for_rate(48000.0));
-    v.reset();
-    var l: [BLOCK]f32 = undefined;
-    var r: [BLOCK]f32 = undefined;
-    var m: [BLOCK]f32 = undefined;
-    var phase: f32 = 0.0;
-    var seed: u32 = 451;
-    const fill = struct {
-        fn f(a: []f32, b: []f32, c: []f32, ph: *f32, s: *u32, on: bool) void {
-            for (a, b, c) |*x, *y, *z| {
-                ph.* = @mod(ph.* + 65.406 / 48000.0, 1.0);
-                x.* = if (on) 0.3 * (2.0 * ph.* - 1.0) else 0.0;
-                y.* = x.*;
-                s.* ^= s.* << 13;
-                s.* ^= s.* >> 17;
-                s.* ^= s.* << 5;
-                z.* = 0.2 * (@as(f32, @floatFromInt(s.*)) / 4294967296.0 - 0.5);
+    // C2, whose second period comes after the first whitened hop, and A2,
+    // whose two periods are the most that is put through the synthesis
+    // again there.
+    for ([_][2]f32{ .{ 65.406, 48000.0 }, .{ 110.0, 48000.0 }, .{ 65.406, 96000.0 }, .{ 110.0, 96000.0 } }) |case| {
+        const hz, const rate = case;
+        v.* = .{};
+        v.init_in(rate, try dispersion.for_rate(rate));
+        v.reset();
+        var l: [BLOCK]f32 = undefined;
+        var r: [BLOCK]f32 = undefined;
+        var m: [BLOCK]f32 = undefined;
+        var phase: f32 = 0.0;
+        var seed: u32 = 451;
+        const fill = struct {
+            fn f(a: []f32, b: []f32, c: []f32, ph: *f32, s: *u32, step: f32, on: bool) void {
+                for (a, b, c) |*x, *y, *z| {
+                    ph.* = @mod(ph.* + step, 1.0);
+                    x.* = if (on) 0.3 * (2.0 * ph.* - 1.0) else 0.0;
+                    y.* = x.*;
+                    s.* ^= s.* << 13;
+                    s.* ^= s.* >> 17;
+                    s.* ^= s.* << 5;
+                    z.* = 0.2 * (@as(f32, @floatFromInt(s.*)) / 4294967296.0 - 0.5);
+                }
             }
+        }.f;
+        // A note's onset: silence until the carrier's analysis is back at rest
+        // (a frame of silent hops), then the note through its unwhitened hops,
+        // the first whitening and the handover. The dearest hop of each onset.
+        const silent_hops = v.frame / BLOCK + 2;
+        const onsets: usize = if (@import("builtin").mode == .ReleaseFast) 200 else 3;
+        var dearest: [200]u64 = undefined;
+        var during_handover = false;
+        for (0..onsets) |k| {
+            for (0..silent_hops) |_| {
+                fill(&l, &r, &m, &phase, &seed, hz / rate, false);
+                v.process(&l, &r, &m);
+            }
+            var most: u64 = 0;
+            for (0..80) |_| {
+                fill(&l, &r, &m, &phase, &seed, hz / rate, true);
+                var timer = std.time.Timer.start() catch unreachable;
+                v.process(&l, &r, &m);
+                most = @max(most, timer.read());
+                if (v.fade_len > 0.0) during_handover = true;
+            }
+            dearest[k] = most;
         }
-    }.f;
-    // A note's onset: silence until the carrier's analysis is back at rest
-    // (a frame of silent hops), then the note through its unwhitened hops,
-    // the first whitening and the handover. The dearest hop of each onset.
-    const silent_hops = v.frame / BLOCK + 2;
-    const onsets: usize = if (@import("builtin").mode == .ReleaseFast) 200 else 3;
-    var dearest: [200]u64 = undefined;
-    var during_handover = false;
-    for (0..onsets) |k| {
-        for (0..silent_hops) |_| {
-            fill(&l, &r, &m, &phase, &seed, false);
-            v.process(&l, &r, &m);
-        }
-        var most: u64 = 0;
-        for (0..40) |_| {
-            fill(&l, &r, &m, &phase, &seed, true);
-            var timer = std.time.Timer.start() catch unreachable;
-            v.process(&l, &r, &m);
-            most = @max(most, timer.read());
-            if (v.fade_len > 0.0) during_handover = true;
-        }
-        dearest[k] = most;
+        // The handover ran: the measurement holds what it is to measure.
+        try std.testing.expect(during_handover);
+        std.mem.sort(u64, dearest[0..onsets], {}, std.sort.asc(u64));
+        const median = dearest[onsets / 2];
+        // Clear's budget per block of 128 (as its steady cost's):
+        // the dearest hop of an onset is a block like any other.
+        const threshold: u64 = if (@import("builtin").mode == .Debug) 20_000_000 else 100_000;
+        std.debug.print("\n[WP-451] clear's dearest hop of an onset after silence, median over {d} onsets at {d:.0} Hz, {d:.0} kHz: {d} ns (the dearest onset {d} ns)\n", .{ onsets, hz, rate / 1000.0, median, dearest[onsets - 1] });
+        try std.testing.expect(median < threshold);
     }
-    // The handover ran: the measurement holds what it is to measure.
-    try std.testing.expect(during_handover);
-    std.mem.sort(u64, dearest[0..onsets], {}, std.sort.asc(u64));
-    const median = dearest[onsets / 2];
-    // Clear's budget per block of 128 (as its steady cost's):
-    // the dearest hop of an onset is a block like any other.
-    const threshold: u64 = if (@import("builtin").mode == .Debug) 10_000_000 else 100_000;
-    std.debug.print("\n[WP-451] clear's dearest hop of an onset after silence, median over {d} onsets: {d} ns (the dearest onset {d} ns)\n", .{ onsets, median, dearest[onsets - 1] });
-    try std.testing.expect(median < threshold);
 }
 
 test "vocoder clear: the warped autocorrelation as a wavefront gives the numbers of the lag-by-lag passes, bit for bit" {

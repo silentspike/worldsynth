@@ -1724,6 +1724,340 @@ fn far_from_tone_db(alloc: std.mem.Allocator, x: []const f32, tone: f64, rate: f
     return 10.0 * std.math.log10(far / (all + 1e-30) + 1e-30);
 }
 
+test "vocoder clear in the chain: the first note after silence comes in at its level, whatever the wave of its carrier and the voice" {
+    const alloc = std.testing.allocator;
+    const fx = try alloc.create(fx_vocoder_mod.VocoderFx);
+    defer alloc.destroy(fx);
+    const Wave = struct {
+        // Additive, so that a saw is a saw and nothing folded back.
+        fn at(saw: bool, hz: f64, t: f64) f64 {
+            const angle = 2.0 * std.math.pi * @mod(hz * t, 1.0);
+            if (!saw) return @sin(angle);
+            var sum: f64 = 0.0;
+            var k: f64 = 1.0;
+            // Each partial from the two before it.
+            var two = [2]f64{ 0.0, @sin(angle) };
+            while (k * hz < 12000.0) : (k += 1.0) {
+                sum += two[1] / k;
+                const next = 2.0 * @cos(angle) * two[1] - two[0];
+                two = .{ two[1], next };
+            }
+            return sum * 2.0 / std.math.pi;
+        }
+    };
+    // What the note is played with: the carrier's own pitch as a sine, the
+    // hardest there is (one partial, where the carrier's loudest is); someone
+    // holding a note already; and a sound that becomes another one, or
+    // begins or ends, 15 ms into the note.
+    const Voice = enum { sine, voice, hiss_then_voice, silence_then_voice, voice_then_hiss };
+    // Each is played twice: as the first note, and on a carrier that has
+    // been held for long, under the same voice. The first note is to come in
+    // no louder than the held one is then: half a second, of which the first
+    // quarter is the way there.
+    const SECONDS = 0.5;
+    const takes = try alloc.create([2][2][@intFromFloat(96000.0 * SECONDS)]f32);
+    defer alloc.destroy(takes);
+    // The held one under the voice that stays, which the sounds that become
+    // it are held to.
+    const steady = try alloc.create([2][@intFromFloat(96000.0 * SECONDS)]f32);
+    defer alloc.destroy(steady);
+    // One partial under a carrier at 65 Hz, of its own pitch: sides that are
+    // weaker than 1.5 dB under the held note in a piece of 25 ms.
+    const Side = struct {
+        rate: f64,
+        saw: bool,
+        place: usize = 0,
+        right: bool,
+        piece: usize,
+        db: f64,
+
+        fn of(list: []const @This(), rate: f64, saw: bool, place: usize, right: bool, k: usize) ?f64 {
+            for (list) |e| if (e.rate == rate and e.saw == saw and e.place == place and e.right == right and e.piece == k) return e.db;
+            return null;
+        }
+    };
+    // Not met, and open: known by their values. Worse is red, and so is
+    // better: then the side leaves this list. No other side belongs in it.
+    const known = [_]Side{
+        .{ .rate = 96000.0, .saw = false, .right = false, .piece = 1, .db = -1.9 },
+        .{ .rate = 96000.0, .saw = true, .right = false, .piece = 2, .db = -1.8 },
+        .{ .rate = 96000.0, .saw = true, .right = true, .piece = 2, .db = -1.8 },
+    };
+    // Between 25 and 50 ms the partial still rings up. A side may be as far
+    // off there as it was before the level was worked out (over the held
+    // note, all but the last), and no further.
+    const before_it = [_]Side{
+        .{ .rate = 48000.0, .saw = true, .right = false, .piece = 1, .db = 9.3 },
+        .{ .rate = 48000.0, .saw = true, .right = true, .piece = 1, .db = 9.7 },
+        .{ .rate = 96000.0, .saw = true, .right = false, .piece = 1, .db = 9.1 },
+        .{ .rate = 96000.0, .saw = true, .right = true, .piece = 1, .db = 10.4 },
+        .{ .rate = 48000.0, .saw = false, .place = 37, .right = false, .piece = 1, .db = 3.0 },
+        .{ .rate = 96000.0, .saw = false, .right = true, .piece = 1, .db = 4.2 },
+    };
+    var weakest: f64 = 0.0;
+    var worst: f64 = -300.0;
+    var first_worst: f64 = -300.0;
+    var sides: usize = 0;
+    var known_met: usize = 0;
+    var too_weak: usize = 0;
+    for ([_]f64{ 48000.0, 44100.0, 96000.0 }) |rate| for ([_]bool{ false, true }) |saw| for ([_]f64{ 65.41, 130.81, 261.63, 523.25, 987.77 }) |hz| for (std.enums.values(Voice)) |voice| for ([_]usize{ 0, 37, 101 }) |place| {
+        // Where in its block the note begins matters least: all three at
+        // one rate and for the sine.
+        if (place != 0 and (saw or rate != 48000.0 or voice != .sine)) continue;
+        // The other rates: a low and a high note each.
+        if (rate == 44100.0 and hz != 130.81 and hz != 987.77) continue;
+        if (rate == 96000.0 and hz != 65.41 and hz != 261.63) continue;
+        const changes = voice != .sine and voice != .voice;
+        if (changes and (rate != 48000.0 or (hz != 65.41 and hz != 261.63))) continue;
+        const blocks = @as(usize, @intFromFloat(rate * SECONDS)) / BLOCK_SIZE;
+        const before = @as(usize, @intFromFloat(rate * 0.25)) / BLOCK_SIZE;
+        const values = vocoder_values(1.0, 1.0, 20.0);
+        const becomes = voice == .hiss_then_voice or voice == .silence_then_voice;
+        for (takes, [_]bool{ false, true }) |*take, held| {
+            if (held and becomes) break;
+            fx.* = .{};
+            fx.init(@floatCast(rate), try dispersion.for_rate(@floatCast(rate)));
+            var seed: u32 = 7;
+            var last = [2]f64{ 0.0, 0.0 };
+            for (0..before + blocks) |b| {
+                var io: [2][BLOCK_SIZE]f32 = undefined;
+                var m: [BLOCK_SIZE]f32 = undefined;
+                for (&io[0], &io[1], &m, 0..) |*x, *y, *z, i| {
+                    const n = b * BLOCK_SIZE + i;
+                    const start = before * BLOCK_SIZE + place;
+                    const t = (@as(f64, @floatFromInt(n)) - @as(f64, @floatFromInt(start))) / rate;
+                    const silent = !held and n < start;
+                    x.* = if (silent) 0.0 else @floatCast(0.3 * Wave.at(saw, hz, t));
+                    y.* = if (silent) 0.0 else @floatCast(0.2 * Wave.at(saw, hz, t + 0.16 / hz));
+                    const note = 0.178 * Wave.at(voice != .sine, if (voice != .sine) 110.0 else hz, @as(f64, @floatFromInt(n)) / rate);
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    const white = @as(f64, @floatFromInt(seed)) / 4294967296.0 * 2.0 - 1.0;
+                    // Differenced twice: its highs alone, at about the note's level.
+                    const hiss = 0.07 * (white - 2.0 * last[0] + last[1]);
+                    last = .{ white, last[0] };
+                    const changed = n >= start + @as(usize, @intFromFloat(0.015 * rate));
+                    z.* = @floatCast(switch (voice) {
+                        .sine, .voice => note,
+                        .hiss_then_voice => if (changed) note else hiss,
+                        .silence_then_voice => if (changed) note else 0.0,
+                        .voice_then_hiss => if (changed) hiss else note,
+                    });
+                }
+                fx.quiet_before = b == 0;
+                _ = fx.run(&values, &io[0], &io[1], &m);
+                if (b >= before) for (io, take) |side, *out| @memcpy(out[(b - before) * BLOCK_SIZE ..][0..BLOCK_SIZE], &side);
+            }
+        }
+        const all = blocks * BLOCK_SIZE;
+        if (voice == .voice) steady.* = takes[1];
+        if (becomes) takes[1] = steady.*;
+        // Half a period of the note, 5 ms at least: in less the sine's own
+        // swing shows.
+        const width: usize = @intFromFloat(@round(@max(0.005 * rate, 0.5 * rate / hz)));
+        for (&takes[0], &takes[1], [_][]const u8{ "left", "right" }) |*out, *long, side| {
+            const Power = struct {
+                fn of(x: []const f32) f64 {
+                    var p: f64 = 0.0;
+                    for (x) |v| p += @as(f64, v) * v;
+                    return 10.0 * std.math.log10(p / @as(f64, @floatFromInt(x.len)) + 1e-30);
+                }
+            };
+            // The held note in the end, its loudest window in 100 ms.
+            var ends: f64 = -300.0;
+            var last = all - @as(usize, @intFromFloat(0.1 * rate));
+            while (last + width <= all) : (last += width / 4) ends = @max(ends, Power.of(long[last..][0..width]));
+            var over: f64 = -300.0;
+            var over_at: usize = 0;
+            var under_until: usize = 0;
+            var swing: f64 = 0.0;
+            var at = place + @as(usize, @intFromFloat(0.010 * rate));
+            while (at < all / 2) : (at += width / 4) {
+                const p = Power.of(out[at..][0..width]);
+                // The held note's loudest and quietest window around it, 25 ms
+                // to either side: two pitches beat, and a voice that changes
+                // is followed. Nor need the first be quieter than the held
+                // one is in the end.
+                const near: usize = @intFromFloat(0.025 * rate);
+                var held = [2]f64{ 300.0, ends };
+                var by = at -| near;
+                while (by + width <= @min(all, at + width + near)) : (by += width / 4) {
+                    const q = Power.of(long[by..][0..width]);
+                    held = .{ @min(held[0], q), @max(held[1], q) };
+                }
+                swing = @max(swing, held[1] - held[0]);
+                if (p - held[1] > over) {
+                    over = p - held[1];
+                    over_at = at;
+                }
+                if (p < held[0] - 1.5) under_until = at + width;
+            }
+            std.debug.print("[onset] {d:.1} kHz {s} {d:.0} Hz, modulator {s}, at sample {d}, {s}: {d:.1} dB over the held note's loudest window, {d:.0} ms in; within 1.5 dB of its quietest from {d:.0} ms on; it swings by {d:.1} dB", .{ rate / 1000.0, if (saw) "saw" else "sine", hz, @tagName(voice), place, side, over, 1000.0 * @as(f64, @floatFromInt(over_at - place)) / rate, 1000.0 * @as(f64, @floatFromInt(under_until -| place)) / rate, swing });
+            const piece: usize = @intFromFloat(0.025 * rate);
+            // And no weaker: in pieces of 25 ms, once the voice's resonances
+            // are up: they have 25 ms for that, and what begins or changes
+            // 15 ms into the note has 50 ms more.
+            const up: usize = if (voice == .voice or voice == .sine) 1 else 3;
+            // What comes before 10 ms, against the held note at that place.
+            const early = place + @as(usize, @intFromFloat(0.010 * rate));
+            var first: f64 = -300.0;
+            var there: f64 = ends;
+            var from = place;
+            while (from < early) : (from += width / 4) first = @max(first, Power.of(out[from..][0..width]));
+            from = 0;
+            while (from < early + width) : (from += width / 4) there = @max(there, Power.of(long[from..][0..width]));
+            std.debug.print("\n[onset] its first 10 ms at most {d:.1} dB over; against the held note, in pieces of 25 ms:", .{first - there});
+            var off: [8]f64 = undefined;
+            for (&off, 0..) |*o, k| {
+                o.* = Power.of(out[place + k * piece ..][0..piece]) - Power.of(long[place + k * piece ..][0..piece]);
+                std.debug.print(" {d:.1}", .{o.*});
+            }
+            std.debug.print("\n", .{});
+            for (off[up..], up..) |o, k| {
+                const low = voice == .sine and hz == 65.41;
+                const right = side[0] == 'r';
+                if (if (low) Side.of(&known, rate, saw, place, right, k) else null) |db| {
+                    if (@abs(o - db) <= 0.3) known_met += 1 else std.debug.print("[onset] piece {d}: {d:.2} dB, known at {d:.1}\n", .{ k, o, db });
+                    continue;
+                }
+                const most = @max(1.5, if (low) Side.of(&before_it, rate, saw, place, right, k) orelse 0.0 else 0.0);
+                if (o < -most) {
+                    too_weak += 1;
+                    std.debug.print("[onset] TOO WEAK in piece {d}: {d:.2} dB\n", .{ k, o });
+                }
+                weakest = @min(weakest, o);
+            }
+            sides += 1;
+            // It sounds at all, and is a number.
+            try std.testing.expect(over > -20.0 and ends > -60.0);
+            worst = @max(worst, over);
+            first_worst = @max(first_worst, first - there);
+            if (over > 1.5 or first > there) std.debug.print("[onset] TOO LOUD\n", .{});
+        }
+    };
+    std.debug.print("\n[onset] {d} sides: worst {d:.2} dB over, {d:.2} dB under; the first 10 ms {d:.2} dB over; {d} sides too weak, {d} of {d} known ones at their value\n", .{ sides, worst, weakest, first_worst, too_weak, known_met, known.len });
+    try std.testing.expect(worst < 1.5 and first_worst <= 0.0);
+    try std.testing.expectEqual(@as(usize, 0), too_weak);
+    try std.testing.expectEqual(known.len, known_met);
+}
+
+test "vocoder clear in the chain: a voice that changes under a held carrier is nowhere louder or weaker than its sounds" {
+    // The level of the output is the voice's. A vowel after a hiss or out of
+    // a pause came in up to 19 dB over and took 150 ms to come down, a hiss
+    // after a vowel 12 dB under: the match was read from what had come out,
+    // and told of the sound before. In pieces of 25 ms, from 25 ms after the
+    // change on (a frame of the analysis is 23 ms): no weaker than the second
+    // sound held, and no louder. Only in the first of these pieces the louder
+    // of the two counts for that: a vowel 33 dB over the hiss still rings
+    // there (the hiss alone stands up to 7.3 dB over itself, for a sine).
+    const alloc = std.testing.allocator;
+    const fx = try alloc.create(fx_vocoder_mod.VocoderFx);
+    defer alloc.destroy(fx);
+    const Sound = enum { vowel, hiss, pause };
+    const Carrier = struct { name: []const u8, hz: []const f64, saw: bool = true };
+    const rate: f64 = 48000.0;
+    const PIECE: usize = 1200;
+    const change: usize = 24000 / BLOCK_SIZE * BLOCK_SIZE;
+    const all: usize = 2 * change;
+    const room = try alloc.create([3][2][all]f32);
+    // A pause is one within the sound: the vowel, a quarter of a second of
+    // nothing, the vowel.
+    const pause: usize = 12000;
+    defer alloc.destroy(room);
+    const saw_at = struct {
+        fn at(saw: bool, hz: f64, t: f64) f64 {
+            const angle = 2.0 * std.math.pi * @mod(hz * t, 1.0);
+            if (!saw) return @sin(angle);
+            var sum: f64 = 0.0;
+            var k: f64 = 1.0;
+            var two = [2]f64{ 0.0, @sin(angle) };
+            while (k * hz < 12000.0) : (k += 1.0) {
+                sum += two[1] / k;
+                const next = 2.0 * @cos(angle) * two[1] - two[0];
+                two = .{ two[1], next };
+            }
+            return sum * 2.0 / std.math.pi;
+        }
+    }.at;
+    const power = struct {
+        fn of(x: []const f32) f64 {
+            var p: f64 = 0.0;
+            for (x) |v| p += @as(f64, v) * v;
+            return 10.0 * std.math.log10(p / @as(f64, @floatFromInt(x.len)) + 1e-30);
+        }
+    }.of;
+    const values = vocoder_values(1.0, 1.0, 20.0);
+    var most: f64 = -100.0;
+    var least: f64 = 100.0;
+    var ringing: f64 = -100.0;
+    for ([_]Carrier{
+        .{ .name = "a sine, 131 Hz", .hz = &.{130.81}, .saw = false },
+        .{ .name = "a saw, 65 Hz", .hz = &.{65.41} },
+        .{ .name = "a saw, 262 Hz", .hz = &.{261.63} },
+        .{ .name = "a chord of saws", .hz = &.{ 130.81, 164.81, 196.0 } },
+        .{ .name = "noise", .hz = &.{} },
+    }) |carrier| for ([_][2]Sound{ .{ .hiss, .vowel }, .{ .pause, .vowel }, .{ .vowel, .hiss } }) |way| {
+        // The change, and either sound held.
+        for (room, [_][2]Sound{ way, .{ way[1], way[1] }, .{ way[0], way[0] } }) |*take, sounds| {
+            fx.* = .{};
+            fx.init(@floatCast(rate), try dispersion.for_rate(@floatCast(rate)));
+            var seed: u32 = 7;
+            var own: u32 = 99;
+            var last = [2]f64{ 0.0, 0.0 };
+            for (0..all / BLOCK_SIZE) |b| {
+                var io: [2][BLOCK_SIZE]f32 = undefined;
+                var m: [BLOCK_SIZE]f32 = undefined;
+                for (&io[0], &io[1], &m, b * BLOCK_SIZE..) |*x, *y, *z, n| {
+                    const t = @as(f64, @floatFromInt(n)) / rate;
+                    for ([_]*u32{ &seed, &own }) |v| {
+                        v.* ^= v.* << 13;
+                        v.* ^= v.* >> 17;
+                        v.* ^= v.* << 5;
+                    }
+                    var sum = [2]f64{ 0.0, 0.0 };
+                    for (carrier.hz) |hz| {
+                        sum[0] += saw_at(carrier.saw, hz, t);
+                        sum[1] += saw_at(carrier.saw, hz, t + 0.16 / hz);
+                    }
+                    if (carrier.hz.len == 0) sum = @splat(@as(f64, @floatFromInt(own)) / 2147483648.0 - 1.0);
+                    const scale = 1.0 / @as(f64, @floatFromInt(@max(1, carrier.hz.len)));
+                    x.* = @floatCast(0.3 * scale * sum[0]);
+                    y.* = @floatCast(0.2 * scale * sum[1]);
+                    const white = @as(f64, @floatFromInt(seed)) / 2147483648.0 - 1.0;
+                    const hiss = 0.07 * (white - 2.0 * last[0] + last[1]);
+                    last = .{ white, last[0] };
+                    z.* = @floatCast(switch (if (n >= change) sounds[1] else if (sounds[0] == .pause and n < change - pause) sounds[1] else sounds[0]) {
+                        .vowel => 0.178 * saw_at(true, 110.0, t),
+                        .hiss => hiss,
+                        .pause => 0.0,
+                    });
+                }
+                fx.quiet_before = false;
+                _ = fx.run(&values, &io[0], &io[1], &m);
+                for (io, take) |side, *out| @memcpy(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &side);
+            }
+        }
+        for (&room[0], &room[1], &room[2], [_][]const u8{ "left", "right" }) |*changed, *steady, *before, side| {
+            std.debug.print("\n[the voice changes] {s}, {s} after {s}, {s}, in pieces of 25 ms:", .{ carrier.name, @tagName(way[1]), @tagName(way[0]), side });
+            for (0..10) |k| {
+                const from = change + k * PIECE;
+                const now = power(changed[from..][0..PIECE]);
+                const own = power(steady[from..][0..PIECE]);
+                const off = now - own;
+                std.debug.print(" {d:.1}", .{off});
+                try std.testing.expect(std.math.isFinite(off) and own > -60.0);
+                if (k == 0) continue;
+                most = @max(most, now - if (k == 1) @max(own, power(before[from..][0..PIECE])) else own);
+                if (k == 1) ringing = @max(ringing, off);
+                least = @min(least, off);
+            }
+        }
+    };
+    std.debug.print("\n[the voice changes] from 25 ms on at most {d:.2} dB over, {d:.2} dB under; between 25 and 50 ms up to {d:.2} dB over the second sound alone\n", .{ most, least, ringing });
+    try std.testing.expect(most < 1.5 and least > -1.5);
+}
+
 test "vocoder in the chain: switched off and on under a held tone, or from one kind to the other, it does not click on either side" {
     // As the suites ask it of the other effects: a held sine, the effect off
     // and on again, and whatever lies further than 500 Hz from the sine. The
@@ -2500,6 +2834,47 @@ test "benchmark: the vocoder per block of 128 at 48 kHz, Classic 20 and 40 bands
     if (strict) try std.testing.expect(pass);
 }
 
+test "benchmark: a note held through Clear at 44.1, 48 and 96 kHz, per block of 128, up to the longest stretch its match goes over (WP-451)" {
+    // The match goes over the fewest whole periods that span a frame, in
+    // every hop: a note whose period is a little shorter than the frame
+    // takes two of them, twice the stretch of one at 220 Hz.
+    const strict = @import("builtin").mode == .ReleaseFast or @import("builtin").mode == .ReleaseSmall;
+    const alloc = std.testing.allocator;
+    const v = try alloc.create(fx_vocoder_mod.VocoderFx);
+    defer alloc.destroy(v);
+    var pass = true;
+    for ([_]f32{ 44100.0, 48000.0, 96000.0 }, [_]f64{ 990.0, 1070.0, 1910.0 }) |rate, longest| {
+        for ([_]f64{ 220.0, 65.41, rate / longest }) |hz| {
+            v.* = .{};
+            v.init(rate, try dispersion.for_rate(rate));
+            const values = vocoder_values(1.0, 1.0, 20.0);
+            // The source counts in samples at 44.1 kHz.
+            var src = VocoderSource{ .carrier_hz = hz * 44100.0 / rate };
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            var m: [BLOCK_SIZE]f32 = undefined;
+            for (0..if (strict) 2000 else 60) |_| {
+                src.next(&l, &r, &m);
+                _ = v.run(&values, &l, &r, &m);
+            }
+            const iterations: u64 = if (strict) 8000 else 40;
+            var total: u64 = 0;
+            for (0..iterations) |_| {
+                src.next(&l, &r, &m);
+                var timer = std.time.Timer.start() catch unreachable;
+                std.mem.doNotOptimizeAway(v.run(&values, &l, &r, &m));
+                total += timer.read();
+                std.mem.doNotOptimizeAway(&l);
+            }
+            const ns = total / iterations;
+            pass = pass and ns < 100_000;
+            std.debug.print("\n[WP-451] clear holds {d:.0} Hz at {d:.1} kHz: {d} ns/block, {d:.2} % of it (budget 100000 ns)", .{ hz, rate / 1000.0, ns, @as(f64, @floatFromInt(ns)) * 1e-7 * rate / BLOCK_SIZE });
+        }
+    }
+    std.debug.print("\n", .{});
+    if (strict) try std.testing.expect(pass);
+}
+
 test "vocoder in the chain: halted and turned up again it plays as a new one, to the bit, in either kind" {
     // With the sibilance as a new sound has it too: its noise starts anew.
     for ([_]f64{ 0.0, 1.0, 0.0, 1.0 }, [_]f64{ 0.0, 0.0, 0.5, 0.5 }) |mode, sibilance| {
@@ -2728,4 +3103,43 @@ test "effects: every control of every card changes the sound by more than one pe
     }
     std.debug.print("\n  [card] {d} controls, {d} change the sound by less than one percent\n", .{ count, weak });
     try std.testing.expectEqual(@as(usize, 0), weak);
+}
+
+test "benchmark: 64 notes begin in one block after a silence, through Clear and without it: the dearest block of the first 40 (WP-451)" {
+    // A layer's vocoder is one for all its voices; its onset costs the most
+    // around the eighth hop, where 64 voices sound already.
+    const ONSETS = if (@import("builtin").mode == .ReleaseFast) 60 else 1;
+    for ([_]f64{ 0.0, 1.0 }) |mix| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.osc1_engine, 1.0);
+        eng.param_state.set_param(.env_release, 0.01);
+        eng.param_state.set_param(.fx_vocoder_mix, mix);
+        eng.param_state.set_param(.fx_vocoder_mode, 1.0);
+        var src: VocoderSource = .{ .voice_hz = 110.0 };
+        var unused: [2][BLOCK_SIZE]f32 = undefined;
+        var m: [BLOCK_SIZE]f32 = undefined;
+        var out: [2][BLOCK_SIZE]f32 = undefined;
+        var dearest: [ONSETS]u64 = undefined;
+        for (&dearest) |*most| {
+            for (0..120) |_| {
+                src.next(&unused[0], &unused[1], &m);
+                eng.set_live_input(&m, null);
+                eng.process(&out[0], &out[1], BLOCK_SIZE);
+            }
+            for (0..64) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(36 + i), 100 });
+            most.* = 0;
+            for (0..40) |_| {
+                src.next(&unused[0], &unused[1], &m);
+                eng.set_live_input(&m, null);
+                var timer = try std.time.Timer.start();
+                eng.process(&out[0], &out[1], BLOCK_SIZE);
+                most.* = @max(most.*, timer.read());
+            }
+            if (eng.voice_manager.active_count() != 64) return error.BenchVoiceCount;
+            for (0..64) |i| eng.handle_midi_event(&[_]u8{ 0x80, @intCast(36 + i), 0 });
+        }
+        std.mem.sortUnstable(u64, &dearest, {}, std.sort.asc(u64));
+        std.debug.print("\n[WP-451] 64 notes at once, {s}: the dearest of the first 40 blocks, median over {d} onsets {d} ns, the dearest onset {d} ns (a block lasts {d} ns)\n", .{ if (mix > 0.0) "Clear" else "no vocoder", ONSETS, dearest[ONSETS / 2], dearest[ONSETS - 1], @as(u64, BLOCK_SIZE) * 1_000_000_000 / 44100 });
+    }
 }
