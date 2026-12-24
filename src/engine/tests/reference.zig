@@ -578,7 +578,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // 0xe8b1001ac4253569.
     // And for a note that starts with the unison and the phases set right before
     // it, and for where a unison's voices start (unison.START_PLACES).
-    0x3f9acb0cd6be9da0,
+    // And for the phase mode FREE, which the run plays: its first notes start at
+    // places of their own, not all at 0.
+    0x3f42457b8f2924b4,
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
