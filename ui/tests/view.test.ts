@@ -22,7 +22,6 @@ const STARTS_OVER: Record<string, string> = {
   'GeneticBreeder.children': 'SEED stands only while nothing is bred: kept, there would be no way back to it',
   'GeneticBreeder.generation': 'as children',
   'GeneticBreeder.seeded': 'as children',
-  'FxTab.slots': 'set from the bypass parameters as soon as the section stands',
   'OscSection.smpPath': 'set from the path in the engine as soon as the section stands',
   'OscSection.smpEditing': 'lasts while the field has the focus',
 };

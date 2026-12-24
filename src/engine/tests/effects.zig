@@ -1596,6 +1596,7 @@ test "vocoder: a sine as modulator lets the layer's saw through near it, Classic
 
 const fx_vocoder_mod = @import("../fx_vocoder.zig");
 const dispersion = @import("../../dsp/utilities/dispersion.zig");
+const spectrum_mod = @import("../../dsp/utilities/spectrum.zig");
 
 /// The parameters at their defaults, the vocoder's as given.
 fn vocoder_values(mix: f64, mode: f64, bands: f64) [param.PARAM_COUNT]f64 {
@@ -1660,7 +1661,7 @@ fn vocoder_rms(out: []const f32) f64 {
     return @sqrt(p / @as(f64, @floatFromInt(out.len)));
 }
 
-test "vocoder in the chain: under a sound the mix glides over 5 ms, no step; out of silence it is there (WP-451)" {
+test "vocoder in the chain: under a sound the mix glides, no step; out of silence it is there (WP-451)" {
     const fx = try std.testing.allocator.create(fx_vocoder_mod.VocoderFx);
     defer std.testing.allocator.destroy(fx);
     fx.* = .{};
@@ -1672,27 +1673,143 @@ test "vocoder in the chain: under a sound the mix glides over 5 ms, no step; out
     var values = vocoder_values(0.25, 0.0, 20.0);
     src.next(&l, &r, &m);
     _ = fx.run(&values, &l, &r, &m);
-    try std.testing.expectEqual(@as(f32, 0.25), fx.mix_now);
+    try std.testing.expectEqual(@as(f32, 0.25), fx.mix_line.now);
     values = vocoder_values(1.0, 0.0, 20.0);
     src.next(&l, &r, &m);
     _ = fx.run(&values, &l, &r, &m);
-    // One block of 128 samples: 1 - exp(-128 / 220.5) = 0.440 of the way.
-    try std.testing.expectApproxEqAbs(@as(f32, 0.25 + 0.75 * 0.440), fx.mix_now, 0.01);
-    for (0..10) |_| {
+    // Two lowpasses of 8 ms, stepped every 16 samples: 0.0575 of the way in
+    // one block of 128, 0.999 in 25.
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25 + 0.75 * 0.0575), fx.mix_line.now, 0.001);
+    for (0..24) |_| {
         src.next(&l, &r, &m);
         _ = fx.run(&values, &l, &r, &m);
     }
-    try std.testing.expect(fx.mix_now > 0.99);
+    try std.testing.expect(fx.mix_line.now > 0.998);
     // Down to zero: it glides there and only then rests.
     values = vocoder_values(0.0, 0.0, 20.0);
     src.next(&l, &r, &m);
     _ = fx.run(&values, &l, &r, &m);
     try std.testing.expect(fx.awake);
-    for (0..20) |_| {
+    for (0..40) |_| {
         src.next(&l, &r, &m);
         _ = fx.run(&values, &l, &r, &m);
     }
     try std.testing.expect(!fx.awake);
+}
+
+/// The energy further than 500 Hz from `tone` against all of it above 20 Hz,
+/// in dB, under a Nuttall window: the suites' measure of a switched effect
+/// (`chorus_flanger_phaser.far_energy_db`). `x.len` is a power of two.
+fn far_from_tone_db(alloc: std.mem.Allocator, x: []const f32, tone: f64, rate: f64) !f64 {
+    const n = x.len;
+    const re = try alloc.alloc(f64, n);
+    defer alloc.free(re);
+    const im = try alloc.alloc(f64, n);
+    defer alloc.free(im);
+    for (x, re, im, 0..) |v, *a, *b, i| {
+        const turn = 2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n));
+        a.* = v * (0.355768 - 0.487396 * @cos(turn) + 0.144232 * @cos(2.0 * turn) - 0.012604 * @cos(3.0 * turn));
+        b.* = 0.0;
+    }
+    spectrum_mod.transform(re, im);
+    var far: f64 = 0.0;
+    var all: f64 = 0.0;
+    for (0..n / 2 + 1) |k| {
+        const hz = @as(f64, @floatFromInt(k)) * rate / @as(f64, @floatFromInt(n));
+        if (hz <= 20.0) continue;
+        const p = re[k] * re[k] + im[k] * im[k];
+        all += p;
+        if (@abs(hz - tone) > 500.0) far += p;
+    }
+    return 10.0 * std.math.log10(far / (all + 1e-30) + 1e-30);
+}
+
+test "vocoder in the chain: switched off and on under a held tone, or from one kind to the other, it does not click on either side" {
+    // As the suites ask it of the other effects: a held sine, the effect off
+    // and on again, and whatever lies further than 500 Hz from the sine. The
+    // modulator is the same sine, so the vocoded sound is one too. The right
+    // side has a level and a phase of its own.
+    const rate: f64 = 48000.0;
+    const tone: f64 = 987.77;
+    const len: usize = 131072;
+    const warm: usize = 48000 / BLOCK_SIZE;
+    // Off, on, off, on, in blocks, each at another place of the period: with
+    // half a second between them, so that it has gone to rest; and within the
+    // glide down, within the time it wakes unheard, and within the glide up.
+    const Turns = struct { name: []const u8, at: []const usize, rests: usize };
+    const schedules = [_]Turns{
+        .{ .name = "half a second apart", .at = &.{ 151, 342, 567, 755 }, .rests = 300 },
+        .{ .name = "on their way", .at = &.{ 100, 102, 104, 250, 262, 264, 420, 440, 464, 466, 600, 620 }, .rests = 100 },
+    };
+    const alloc = std.testing.allocator;
+    const fx = try alloc.create(fx_vocoder_mod.VocoderFx);
+    defer alloc.destroy(fx);
+    const takes = try alloc.alloc([2][len]f32, 4);
+    defer alloc.free(takes);
+    var worst: f64 = -400.0;
+    // What stands before the first turn and after the second, and what between
+    // them: a mix and a kind.
+    const Switched = struct { name: []const u8, on: [2]f64, off: [2]f64 };
+    const switches = [_]Switched{
+        .{ .name = "Classic off and on", .on = .{ 1.0, 0.0 }, .off = .{ 0.0, 0.0 } },
+        .{ .name = "Clear off and on", .on = .{ 1.0, 1.0 }, .off = .{ 0.0, 1.0 } },
+        .{ .name = "Classic to Clear and back", .on = .{ 1.0, 0.0 }, .off = .{ 1.0, 1.0 } },
+    };
+    for (schedules) |turns| for (switches) |what| {
+        // Held as it begins, held as it is between, switched; then the two
+        // held ones cut together hard.
+        for (0..3) |which| {
+            fx.* = .{};
+            fx.init(@floatCast(rate), try dispersion.for_rate(@floatCast(rate)));
+            var rested: usize = 0;
+            for (0..warm + len / BLOCK_SIZE) |b| {
+                var io: [2][BLOCK_SIZE]f32 = undefined;
+                var m: [BLOCK_SIZE]f32 = undefined;
+                for (&io[0], &io[1], &m, 0..) |*x, *y, *z, i| {
+                    const turn = 2.0 * std.math.pi * @mod(tone * @as(f64, @floatFromInt(b * BLOCK_SIZE + i)) / rate, 1.0);
+                    x.* = @floatCast(0.3 * @sin(turn));
+                    y.* = @floatCast(0.2 * @sin(turn + 1.0));
+                    z.* = @floatCast(0.126 * @sqrt(2.0) * @sin(turn));
+                }
+                var on = which != 1;
+                if (which == 2) for (turns.at) |t| {
+                    if (b >= warm + t) on = !on;
+                };
+                const setting = if (on) what.on else what.off;
+                const values = vocoder_values(setting[0], setting[1], 20.0);
+                // As the engine tells it: the tone sounded before this block.
+                fx.quiet_before = b == 0;
+                _ = fx.run(&values, &io[0], &io[1], &m);
+                if (which == 2 and !fx.awake) rested += 1;
+                if (b >= warm) for (io, &takes[which]) |side, *take| @memcpy(take[(b - warm) * BLOCK_SIZE ..][0..BLOCK_SIZE], &side);
+            }
+            // It was really off in between, and is really on at the end.
+            if (which == 2) {
+                if (what.off[0] == 0.0) try std.testing.expect(rested > turns.rests);
+                try std.testing.expect(fx.mix_line.now > 0.999);
+            }
+        }
+        for (0..2, [_][]const u8{ "left", "right" }) |ch, side| {
+            for (&takes[3][ch], takes[0][ch], takes[1][ch], 0..) |*y, wet, dry, i| {
+                var on = true;
+                for (turns.at) |t| {
+                    if (i >= t * BLOCK_SIZE) on = !on;
+                }
+                y.* = if (on) wet else dry;
+            }
+            const held = @max(try far_from_tone_db(alloc, &takes[0][ch], tone, rate), try far_from_tone_db(alloc, &takes[1][ch], tone, rate));
+            const switched = try far_from_tone_db(alloc, &takes[2][ch], tone, rate);
+            const hard = try far_from_tone_db(alloc, &takes[3][ch], tone, rate);
+            std.debug.print("\n[vocoder] {s} under a held sine, {s}, {s}: {d:.1} dB further than 500 Hz from it; held {d:.1}, cut hard {d:.1}\n", .{ what.name, turns.name, side, switched, held, hard });
+            // The suites' limit for the full score: 70 dB under the tone, or
+            // 3 dB over the held sound where that has more beside it (the
+            // bands of Classic follow a sine's level with a ripple).
+            const limit = @max(held + 3.0, -70.0);
+            try std.testing.expect(hard > limit);
+            worst = @max(worst, switched - limit);
+        }
+    };
+    try std.testing.expect(worst <= 0.0);
 }
 
 test "vocoder in the chain: a change of kind, back again, or of the number of bands leaves no hole (WP-451)" {
@@ -1963,7 +2080,7 @@ test "vocoder in the chain: the mix turned up under a held sound leaves no hole,
         var out: Take = undefined;
         for (0..80) |b| vocoder_take(fx, &src, &vocoder_values(0.0, mode, 20.0), from[b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
         for (0..80) |b| vocoder_take(fx, &src, &vocoder_values(1.0, mode, 20.0), out[b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
-        try std.testing.expectEqual(@as(f32, 1.0), fx.mix_now);
+        try std.testing.expectEqual(@as(f32, 1.0), fx.mix_line.now);
         for (0..80) |b| vocoder_take(fx, &src, &vocoder_values(1.0, mode, 20.0), to[b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
         const held = [2][2]f64{ vocoder_extremes(&from), vocoder_extremes(&to) };
         const quietest = @min(held[0][0], held[1][0]);
@@ -2482,4 +2599,133 @@ test "vocoder in the chain: the host's reset takes it out of the signal and work
     }
     // Before the reset and after it, the same note is heard.
     for (heard) |h| try std.testing.expect(h > 0.01);
+}
+
+/// Every effect with its mix up, one at a time, under two notes that end
+/// halfway: what one control of it changes, from its place to either end,
+/// with everything else on the card left where it is.
+const Turned = struct {
+    const Set = struct { param.ParamID, f64 };
+    const Card = struct { name: []const u8, on: []const Set };
+    const CARDS = [_]Card{
+        .{ .name = "fx_reverb_", .on = &.{.{ .fx_reverb_mix, 0.5 }} },
+        // Left and right apart, or the right time, the width and the cross
+        // feedback have nothing to act on.
+        .{ .name = "fx_delay_", .on = &.{ .{ .fx_delay_mix, 0.5 }, .{ .fx_delay_link, 0.0 }, .{ .fx_delay_time_l, 90.0 }, .{ .fx_delay_time_r, 110.0 }, .{ .fx_delay_feedback, 0.5 } } },
+        .{ .name = "fx_chorus_", .on = &.{.{ .fx_chorus_mix, 0.5 }} },
+        .{ .name = "fx_distortion_", .on = &.{.{ .fx_distortion_mix, 0.5 }} },
+        .{ .name = "fx_stereo_", .on = &.{} },
+        .{ .name = "fx_phaser_", .on = &.{.{ .fx_phaser_mix, 1.0 }} },
+        .{ .name = "fx_vocoder_", .on = &.{.{ .fx_vocoder_mix, 1.0 }} },
+        .{ .name = "fx_formant_", .on = &.{.{ .fx_formant_mix, 0.7 }} },
+    };
+    /// What else a control needs to act at all.
+    fn beside(id: param.ParamID) []const Set {
+        return switch (id) {
+            .fx_delay_saturation => &.{.{ .fx_delay_character, 1.0 }}, // the tape's
+            .fx_delay_mod_rate => &.{.{ .fx_delay_mod_depth, 0.3 }},
+            .fx_delay_note_div => &.{.{ .fx_delay_sync, 1.0 }},
+            .fx_delay_resonator => &.{.{ .fx_delay_time_l, 10.0 }}, // under 50 ms
+            else => &.{},
+        };
+    }
+    /// The vocoder's modulator: noise for what acts on the hiss and on how
+    /// fast the bands follow; else a saw, whose spectrum falls, so that a
+    /// shift of it is a shift of something.
+    fn voice(id: param.ParamID) ?f64 {
+        return switch (id) {
+            .fx_vocoder_sibilance, .fx_vocoder_response => null,
+            else => 110.0,
+        };
+    }
+
+    /// One percent of the sound. A waveform difference: it says that a
+    /// control changes the sound, not how loud the change is to an ear.
+    const LEAST_DB = -40.0;
+    const LENGTH = 240 * BLOCK_SIZE;
+    const Take = [2][LENGTH]f32;
+
+    fn play(card: Card, id: param.ParamID, value: ?f64, take: *Take) !void {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const ps = &eng.param_state;
+        ps.set_param(.osc1_engine, 1.0);
+        ps.set_param(.osc1_uni_count, 4.0);
+        ps.set_param(.osc1_uni_spread, 1.0);
+        ps.set_param(.filter_bypass, 1.0);
+        ps.set_param(.env_release, 0.05);
+        for (card.on) |s| ps.set_param(s[0], s[1]);
+        for (beside(id)) |s| ps.set_param(s[0], s[1]);
+        if (value) |v| ps.set_param(id, v);
+        var src: VocoderSource = .{ .voice_hz = voice(id) };
+        var unused: [2][BLOCK_SIZE]f32 = undefined;
+        var m: [BLOCK_SIZE]f32 = undefined;
+        for ([_]u8{ 48, 55 }) |key| eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+        for (0..LENGTH / BLOCK_SIZE) |b| {
+            if (b == LENGTH / BLOCK_SIZE / 2) for ([_]u8{ 48, 55 }) |key| eng.handle_midi_event(&[_]u8{ 0x80, key, 0 });
+            src.next(&unused[0], &unused[1], &m);
+            eng.set_live_input(&m, null);
+            test_support.render_bus(eng, take[0][b * BLOCK_SIZE ..][0..BLOCK_SIZE], take[1][b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+        }
+    }
+
+    fn level(take: *const Take) f64 {
+        var sum: f64 = 0.0;
+        for (take) |side| for (side) |x| {
+            sum += @as(f64, x) * x;
+        };
+        return @sqrt(sum / (2.0 * @as(f64, LENGTH)));
+    }
+
+    /// The difference of two takes against the level of the first, in dB.
+    fn apart(a: *const Take, b: *const Take) f64 {
+        var off: f64 = 0.0;
+        for (a, b) |as, bs| for (as, bs) |x, y| {
+            off += (@as(f64, x) - y) * (@as(f64, x) - y);
+        };
+        return 20.0 * @log10(@max(@sqrt(off / (2.0 * @as(f64, LENGTH))), 1e-15) / level(a));
+    }
+};
+
+test "effects: every control of every card changes the sound by more than one percent of it" {
+    const takes = try std.testing.allocator.create([3]Turned.Take);
+    defer std.testing.allocator.destroy(takes);
+    var weak: usize = 0;
+    var count: usize = 0;
+    for (Turned.CARDS) |card| {
+        var first = true;
+        for (std.enums.values(param.ParamID)) |id| {
+            if (!std.mem.startsWith(u8, @tagName(id), card.name)) continue;
+            const s = param.spec(id);
+            try Turned.play(card, id, null, &takes[0]);
+            // A silent card shows nothing.
+            std.testing.expect(Turned.level(&takes[0]) > 1e-3) catch |err| {
+                std.debug.print("\n{s}: the card is silent\n", .{@tagName(id)});
+                return err;
+            };
+            // The same setting twice is the same sound: what is measured
+            // below is the control.
+            if (first) {
+                try Turned.play(card, id, null, &takes[1]);
+                for (0..2) |side| try std.testing.expectEqualSlices(f32, &takes[0][side], &takes[1][side]);
+                first = false;
+            }
+            var ends: [2]f64 = undefined;
+            for (&ends, [_]f64{ s.min, s.max }, takes[1..]) |*db, value, *take| {
+                try Turned.play(card, id, value, take);
+                db.* = Turned.apart(&takes[0], take);
+            }
+            // One end against the other; a control whose one end is silence
+            // has no level to measure against there.
+            const whole = if (Turned.level(&takes[1]) > 1e-3) Turned.apart(&takes[1], &takes[2]) else ends[1];
+            // Written so that a value that is no number is not enough.
+            const enough = @max(ends[0], ends[1]) > Turned.LEAST_DB and std.math.isFinite(ends[0]) and std.math.isFinite(ends[1]);
+            std.debug.print("\n  [card] {s} ({d}): {d:.1} dB at {d}, {d:.1} dB at {d}, end to end {d:.1} dB{s}", .{ @tagName(id), @intFromEnum(id), ends[0], s.min, ends[1], s.max, whole, if (enough) "" else " TOO LITTLE" });
+            if (!enough) weak += 1;
+            count += 1;
+        }
+        try std.testing.expect(!first);
+    }
+    std.debug.print("\n  [card] {d} controls, {d} change the sound by less than one percent\n", .{ count, weak });
+    try std.testing.expectEqual(@as(usize, 0), weak);
 }

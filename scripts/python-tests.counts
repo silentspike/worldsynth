@@ -1,4 +1,5 @@
 # Tests in each file (scripts/python-tests.py --write-counts).
+  48 audio_ears/tests/test_advanced_engines_over_the_loop.py
    9 audio_ears/tests/test_analyzers.py
    5 audio_ears/tests/test_apt_packages.py
    8 audio_ears/tests/test_bands.py
@@ -13,10 +14,11 @@
    7 audio_ears/tests/test_compare_partials.py
   46 audio_ears/tests/test_cross_mod_lines.py
    5 audio_ears/tests/test_cutoff_accuracy.py
+  11 audio_ears/tests/test_delay_sides.py
    7 audio_ears/tests/test_echoes.py
-   3 audio_ears/tests/test_file_for_the_engine.py
-  26 audio_ears/tests/test_filter_sweeps.py
-  16 audio_ears/tests/test_filtered_runs.py
+   4 audio_ears/tests/test_file_for_the_engine.py
+  46 audio_ears/tests/test_filter_sweeps.py
+  24 audio_ears/tests/test_filtered_runs.py
    8 audio_ears/tests/test_filters_ur22_same_analysis.py
    4 audio_ears/tests/test_fundamental_hz.py
    5 audio_ears/tests/test_gate_b_desktop.py
@@ -25,7 +27,7 @@
   15 audio_ears/tests/test_genome_model.py
    8 audio_ears/tests/test_harmonics.py
    2 audio_ears/tests/test_harshness_score.py
-   4 audio_ears/tests/test_held_connection.py
+   5 audio_ears/tests/test_held_connection.py
   14 audio_ears/tests/test_held_sines.py
    3 audio_ears/tests/test_hf_bursts.py
  101 audio_ears/tests/test_in_tune.py
@@ -40,25 +42,26 @@
   40 audio_ears/tests/test_mix_parts.py
    6 audio_ears/tests/test_mod_shapes_suite.py
    8 audio_ears/tests/test_noise_and_tier_checks.py
-  38 audio_ears/tests/test_off_copy.py
+  71 audio_ears/tests/test_off_copy.py
   58 audio_ears/tests/test_off_course.py
+  67 audio_ears/tests/test_off_glide.py
    7 audio_ears/tests/test_one_core.py
    8 audio_ears/tests/test_one_target.py
    4 audio_ears/tests/test_osc_click_grid.py
    7 audio_ears/tests/test_osc_noise_color.py
    8 audio_ears/tests/test_osc_sync_switch.py
    6 audio_ears/tests/test_osc_warp.py
-  11 audio_ears/tests/test_osc_wavechar.py
+  18 audio_ears/tests/test_osc_wavechar.py
   11 audio_ears/tests/test_output_stage_model.py
   13 audio_ears/tests/test_output_stage_suite.py
    7 audio_ears/tests/test_overall_line.py
    4 audio_ears/tests/test_overview.py
    2 audio_ears/tests/test_param_numbers.py
    6 audio_ears/tests/test_partials.py
-   4 audio_ears/tests/test_patch_engine.py
+   5 audio_ears/tests/test_patch_engine.py
    2 audio_ears/tests/test_power_centroid.py
    4 audio_ears/tests/test_preflight_ur22.py
-  66 audio_ears/tests/test_presets_suite.py
+  68 audio_ears/tests/test_presets_suite.py
   11 audio_ears/tests/test_public_content.py
   18 audio_ears/tests/test_python_tests_side_by_side.py
   12 audio_ears/tests/test_quiet_copies.py
@@ -69,7 +72,7 @@
    7 audio_ears/tests/test_regressions.py
   54 audio_ears/tests/test_report_runner.py
    2 audio_ears/tests/test_retrigger_shape.py
-  10 audio_ears/tests/test_reverb_suite.py
+  30 audio_ears/tests/test_reverb_suite.py
   16 audio_ears/tests/test_room.py
    8 audio_ears/tests/test_runtime_takes.py
    2 audio_ears/tests/test_scene_bilinear.py
@@ -82,6 +85,7 @@
    7 audio_ears/tests/test_suite_table.py
    3 audio_ears/tests/test_suites_on_appliance.py
   12 audio_ears/tests/test_take_events.py
+  12 audio_ears/tests/test_takes_ready.py
    7 audio_ears/tests/test_target_profiles.py
    8 audio_ears/tests/test_taste_baseline.py
    5 audio_ears/tests/test_tb303_profile.py
@@ -99,7 +103,7 @@
  117 audio_ears/tests/test_unison_voices.py
   10 audio_ears/tests/test_ur22_kept.py
    8 audio_ears/tests/test_vocoder_formant_suite.py
-  11 audio_ears/tests/test_vocoder_suite.py
+  13 audio_ears/tests/test_vocoder_suite.py
   18 audio_ears/tests/test_voice_range_courses.py
   23 audio_ears/tests/test_voice_range_suite.py
   36 audio_ears/tests/test_window_takes.py
@@ -116,6 +120,7 @@
   11 test_engine_token.py
    6 test_eq_bands.py
   11 test_eq_suite.py
+  13 test_factory_samples.py
    6 test_formant_suite.py
   11 test_fx_distortion_suite.py
    2 test_fx_mix_suite.py
@@ -151,4 +156,4 @@
    9 test_wheels_suite.py
    7 test_wt_morph_suite.py
    5 test_wt_shape_measure.py
-  24 tools/presets/test_bank_gate.py
+  29 tools/presets/test_bank_gate.py
