@@ -107,7 +107,7 @@ test "reset: a layer whose effects and source nothing went into has nothing to c
     }
 }
 
-test "reset: a note that comes at once, soon or late plays what it plays over buffers cleared at once, to the bit (#513)" {
+test "reset: a note that comes at once, soon or late plays what it plays over buffers cleared at once, to the bit" {
     const ID = param.ParamID;
     const What = enum { effects, granular, spectral };
     const blocks = 120;
