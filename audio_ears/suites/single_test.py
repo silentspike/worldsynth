@@ -22,6 +22,9 @@ from ..core.capture import (
 )
 from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
+from ..core.reading import TARGET
+from .analyzers import CutModAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
+from .test_registry import RECORDINGS
 from ..analyzers.objective import rms_db, detect_clicks, find_spectral_peaks, measure_slope, pitch_track, audio_health_check
 
 FILTER_NAMES = ['SVF', 'Ladder', 'Comb', 'Formant', 'Phaser', 'Diode', 'K35', 'SallenKey']
@@ -53,10 +56,8 @@ def _setup(adapter, osc=0, ftype=0, cutoff=1000, reso=0.0, drive=0.0,
     adapter.set_param(37, 0.0)       # osc3_ring
     adapter.set_param(146, 0.0)      # osc2_xmod_mode
     adapter.set_param(147, 0.0)      # osc2_xmod_amount
-    adapter.set_param(148, 0.0)      # osc2_xmod_source
     adapter.set_param(149, 0.0)      # osc3_xmod_mode
     adapter.set_param(150, 0.0)      # osc3_xmod_amount
-    adapter.set_param(151, 0.0)      # osc3_xmod_source
     adapter.set_param(140, 0.0)      # osc1_warp1_mode
     adapter.set_param(141, 0.0)      # osc1_warp1_amount
     adapter.set_param(142, 0.0)      # osc2_warp1_mode
@@ -81,7 +82,7 @@ def _setup(adapter, osc=0, ftype=0, cutoff=1000, reso=0.0, drive=0.0,
     adapter.set_param(192, 0.0)      # noise_stereo
     adapter.set_param(193, 0.0)      # noise_keytrack
     adapter.set_param(152, 0.0)      # drift_amount
-    adapter.set_param(100, 0.0)      # quality_tier
+    adapter.set_param("quality_tier", 0.0)
     adapter.set_param(28, 0.0)       # filter_bypass: the filters are in the signal
     adapter.set_param(30, ftype)     # filter_type
     adapter.set_param(31, cutoff)    # filter_cutoff
@@ -97,9 +98,9 @@ def _setup(adapter, osc=0, ftype=0, cutoff=1000, reso=0.0, drive=0.0,
     # FX bypass — essential for clean measurements!
     for fx_pid in [61, 65, 72, 88, 89, 90, 91, 92, 93, 94, 95]:
         adapter.set_param(fx_pid, 0.0)
-    adapter.set_param(68, 0.0)       # fx_reverb_enabled
-    adapter.set_param(69, 0.0)       # fx_delay_enabled
-    adapter.set_param(70, 0.0)       # fx_distortion_enabled
+    adapter.set_param(68, 0.0)       # fx_chorus_mix
+    adapter.set_param(69, 0.0)       # fx_chorus_rate
+    adapter.set_param(70, 0.0)       # fx_chorus_depth
     adapter.set_param(40, 0.005)     # env_attack
     adapter.set_param(41, 0.1)       # env_decay
     adapter.set_param(42, 1.0)       # env_sustain
@@ -136,7 +137,7 @@ def _rec(adapter, name, note=60, dur=1.5):
 
 
 def _capture_zipper(adapter):
-    _setup(adapter, osc=0, ftype=0, cutoff=200, reso=0.3)
+    _setup(adapter, **RECORDINGS["zipper"].setup, extra=RECORDINGS["zipper"].extra_setup)
     adapter.note_on(60, 100)
     time.sleep(0.8)
     p = [None]
@@ -154,7 +155,7 @@ def _capture_zipper(adapter):
 
 
 def _capture_cutmod(adapter):
-    _setup(adapter, osc=0, ftype=0, cutoff=1000, reso=0.5)
+    _setup(adapter, **RECORDINGS["cutmod"].setup, extra=RECORDINGS["cutmod"].extra_setup)
     adapter.set_param(50, 0)
     adapter.set_param(51, 5.0)
     adapter.set_param(52, 0.8)
@@ -171,7 +172,7 @@ def _capture_smoothness(adapter):
         (32, "reso", 0.0, 0.95),
         (33, "drive", 0.0, 0.9),
     ]:
-        _setup(adapter, osc=0, ftype=0, cutoff=1000, reso=0.3)
+        _setup(adapter, **RECORDINGS[f"sweep_{sweep_name}"].setup, extra=RECORDINGS[f"sweep_{sweep_name}"].extra_setup)
         if pid == 31:
             adapter.set_param(31, start)
         adapter.note_on(60, 100)
@@ -233,7 +234,6 @@ def _capture_automation(adapter):
 
 
 def _capture_dispatch(adapter):
-    from .test_registry import RECORDINGS
 
     for name in FILTER_NAMES:
         spec = RECORDINGS[f"dispatch_{name}"]
@@ -262,7 +262,7 @@ def _capture_selfosc(adapter):
 
 def _capture_formant(adapter):
     for vowel, rv in [("A", 0.0), ("U", 1.0)]:
-        _setup(adapter, osc=4, ftype=3, cutoff=1000, reso=rv)
+        _setup(adapter, osc=4, ftype=3, cutoff=1000, morph=rv)
         _rec(adapter, f"formant_{vowel}")
     return ["formant_A", "formant_U"]
 
@@ -380,7 +380,7 @@ def _capture_dual(adapter):
 
 def _capture_vocalqual(adapter):
     for vowel, rv in [("A", 0.0), ("E", 0.25), ("I", 0.5), ("O", 0.75), ("U", 1.0)]:
-        _setup(adapter, osc=4, ftype=3, cutoff=1000, reso=rv)
+        _setup(adapter, osc=4, ftype=3, cutoff=1000, morph=rv)
         _rec(adapter, f"vocal_{vowel}")
     return [f"vocal_{v}" for v in ["A", "E", "I", "O", "U"]]
 
@@ -442,51 +442,24 @@ def _steady(sig, sr, skip=0.3):
     return sig[int(sr * skip):]
 
 
+def _judged(name: str, gate: str, score: int, detail: str) -> dict:
+    return {"name": name, "objective_score": score, "passed": score >= TARGET, "gate": gate, "detail": detail}
+
+
 def _analyze_zipper(recordings):
-    sig, s = _load("zipper")
-    steady = _steady(sig, s)
-    cc = detect_clicks(steady, s).get("click_count", 0)
-    cps = cc / 80
-    ok = cps <= 0.2
-    score = 10 if cc == 0 else 9 if cps <= 0.05 else 8 if cps <= 0.1 else 7 if ok else 5 if cps <= 0.5 else 3
-    return {"name": "17-Zipper", "objective_score": score, "passed": ok,
-            "gate": "quality", "detail": f"clicks={cc} ({cps:.2f}/step)"}
+    found = ZipperAtomicAnalyzer().analyze_and_score(*_load("zipper"))
+    return _judged("17-Zipper", "quality", found["score"], found["detail"])
 
 
 def _analyze_cutmod(recordings):
-    import librosa
-    sig, s = _load("cutmod")
-    steady = _steady(sig, s)
-    mod_clicks = detect_clicks(steady, s).get("click_count", 0)
-    cent = librosa.feature.spectral_centroid(y=steady, sr=s)[0]
-    cent_std = float(np.std(cent))
-    cent_in_range = 30 <= cent_std <= 400
-    ok = rms_db(steady) > -30 and mod_clicks <= 3 and cent_in_range
-    score = 10 if (mod_clicks <= 1 and 40 <= cent_std <= 300) else 8 if ok else 5 if (mod_clicks <= 8 and 20 <= cent_std <= 500) else 3
-    return {"name": "20-CutMod", "objective_score": score, "passed": ok,
-            "gate": "quality", "detail": f"clicks={mod_clicks} cent_std={cent_std:.0f}Hz"}
+    found = CutModAtomicAnalyzer().analyze_and_score(*_load("cutmod"))
+    return _judged("20-CutMod", "quality", found["score"], found["detail"])
 
 
 def _analyze_smoothness(recordings):
-    total_clicks = 0
-    max_var = 0
-    sr = SAMPLE_RATE
-    for sweep_name in ["cutoff", "reso", "drive"]:
-        sig, s = _load(f"sweep_{sweep_name}")
-        steady = _steady(sig, s, 0.5)
-        cc = detect_clicks(steady, s).get("click_count", 0)
-        total_clicks += cc
-        seg_len = len(steady) // 4
-        var = 0
-        if seg_len > 100:
-            rms_segs = [rms_db(steady[i * seg_len:(i + 1) * seg_len]) for i in range(4)]
-            var = max(rms_segs) - min(rms_segs)
-            max_var = max(max_var, var)
-    avg_clicks = total_clicks / 3
-    ok = avg_clicks <= 5 and max_var < 6
-    score = 10 if (avg_clicks == 0 and max_var < 2) else 9 if (avg_clicks <= 1 and max_var < 3) else 8 if (avg_clicks <= 3 and max_var < 4) else 7 if ok else 5
-    return {"name": "P1-Smoothness", "objective_score": score, "passed": ok,
-            "gate": "premium", "detail": f"avg_clicks={avg_clicks:.1f} max_var={max_var:.1f}dB"}
+    sweeps = [SmoothnessAtomicAnalyzer().analyze_and_score(*_load(f"sweep_{name}")) for name in ("cutoff", "reso", "drive")]
+    score = 0 if sweeps[0]["swing_db"] < 1.0 else min(found["score"] for found in sweeps)  # 0: the cutoff never moved
+    return _judged("P1-Smoothness", "premium", score, max(sweeps, key=lambda found: found["worst_bend"])["detail"])
 
 
 def _analyze_highvoice(recordings):

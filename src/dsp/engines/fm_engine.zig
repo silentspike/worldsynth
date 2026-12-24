@@ -1,4 +1,5 @@
 const std = @import("std");
+const in_cycle = @import("../oscillator.zig").in_cycle;
 const builtin = @import("builtin");
 const tables = @import("../../engine/tables.zig");
 
@@ -80,7 +81,8 @@ pub const FmEngine = struct {
 
             // Advance phase
             self.ops[i].phase += phase_inc;
-            if (self.ops[i].phase >= 1.0) self.ops[i].phase -= 1.0;
+            // Whole turns: an operator of a high key at a ratio of 16 goes round more than once a sample.
+            self.ops[i].phase = in_cycle(self.ops[i].phase);
         }
 
         // Update stored outputs for next sample's feedback

@@ -199,13 +199,13 @@ worldsynth:
       values: ["SVF", "Ladder", "Comb", "Formant", "Phaser", "Diode", "K35", "SallenKey"]
     10:
       testid: "select-osc-1-engine"
-      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural", "Genetic"]
+      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
     15:
       testid: "select-osc-2-engine"
-      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural", "Genetic"]
+      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
     20:
       testid: "select-osc-3-engine"
-      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural", "Genetic"]
+      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
     195:
       testid: "select-quality-tier"
       values: ["Eco", "High", "Ultra"]
@@ -217,22 +217,22 @@ worldsynth:
       values: ["TUBE", "TAPE", "FUZZ", "FOLD", "CRUSH", "RECT", "DIODE", "CLIP"]
     140:
       testid: "select-osc-1-warp-1"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 1", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     142:
       testid: "select-osc-2-warp-1"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 1", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     144:
       testid: "select-osc-3-warp-1"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 1", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     196:
       testid: "select-osc-1-warp-2"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 2", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     198:
       testid: "select-osc-2-warp-2"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 2", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     200:
       testid: "select-osc-3-warp-2"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 2", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
 
   ui_waveform_selects:
     10:
@@ -245,19 +245,24 @@ worldsynth:
       testid: "select-osc-3-waveform"
       values: ["Sine", "Saw", "Square", "Triangle", "Noise", "Supersaw"]
 
-  # Points that are dragged, not turned: the eight of the EQ. A point moves
-  # by 148/(24*12) of its own height for a dB (the plot is 148 units high
-  # for 24 dB, the point 12), upwards for more; within 0.15 dB of 0 the UI
-  # puts it on 0.
+  # Points that are dragged, not turned: the eight of the EQ and the bends of
+  # the filter and the mod envelope. How far for a dB (for 1) the drawing says
+  # itself (data-drag-unit); within `snap` of `rest` the UI puts a point there.
+  # `home`: the value the Home key gives it, the engine's default. A pointer
+  # stands on whole pixels, some 0.04 of a bend, so a hand takes the key too.
   ui_points:
-    88: {testid: "handle-eq-band-1", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
-    89: {testid: "handle-eq-band-2", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
-    90: {testid: "handle-eq-band-3", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
-    91: {testid: "handle-eq-band-4", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
-    92: {testid: "handle-eq-band-5", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
-    93: {testid: "handle-eq-band-6", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
-    94: {testid: "handle-eq-band-7", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
-    95: {testid: "handle-eq-band-8", heights_per_unit: -0.5138889, rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    88: {testid: "handle-eq-band-1", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    89: {testid: "handle-eq-band-2", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    90: {testid: "handle-eq-band-3", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    91: {testid: "handle-eq-band-4", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    92: {testid: "handle-eq-band-5", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    93: {testid: "handle-eq-band-6", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    94: {testid: "handle-eq-band-7", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    95: {testid: "handle-eq-band-8", rest: 0.0, snap: 0.15, range: [-12.0, 12.0]}
+    279: {testid: "handle-fenv-curve", rest: 0.0, snap: 0.05, range: [-1.0, 1.0], home: 1.0}
+    284: {testid: "handle-menv-curve", rest: 0.0, snap: 0.05, range: [-1.0, 1.0], home: 1.0}
+    295: {testid: "handle-fenv-attack-curve", rest: 0.0, snap: 0.05, range: [-1.0, 1.0], home: 0.21972245773362196}
+    296: {testid: "handle-menv-attack-curve", rest: 0.0, snap: 0.05, range: [-1.0, 1.0], home: 0.21972245773362196}
 
   # The steps of the step LFO (raw 300 to 315): a cell is pressed at the
   # height of its value, from 1 at its top to 0 at its bottom (#527).
@@ -278,6 +283,46 @@ worldsynth:
     313: "cell-step-13"
     314: "cell-step-14"
     315: "cell-step-15"
+
+  # What an oscillator's engine leaves out of the window because it does not use it (OscSection.svelte, takesWarps and
+  # takesUnison), by the engine's parameter: the engines (4 is the noise of the subtractive one), and the parameters: the
+  # warps, the unison, the cross modulation. The engine keeps their values, so a player sets them first. The type of
+  # filter 1 (30) does the same to the mode of the SVF and to the morph (FilterSection.svelte, isSvf and usesMorph).
+  ui_hidden_by_engine:
+    30:
+      - {engines: [1, 2, 3, 4, 5, 6, 7], hides: [38]}
+      - {engines: [1, 4, 5, 6, 7], hides: [39]}
+    10:
+      - {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [140, 141, 196, 197]}
+      - {engines: [4, 6, 8, 9, 10, 12, 13, 14], hides: [155, 156, 157, 158, 159, 160]}
+    15:
+      - {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [142, 143, 198, 199]}
+      - {engines: [4, 6, 8, 9, 10, 12, 13, 14], hides: [161, 162, 163, 164, 165, 166]}
+      - {engines: [6], hides: [146, 147]}
+    20:
+      - {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [144, 145, 200, 201]}
+      - {engines: [4, 6, 8, 9, 10, 12, 13, 14], hides: [167, 168, 169, 170, 171, 172]}
+      - {engines: [6], hides: [149, 150]}
+
+  # What the window has no control for, and why. A suite that sets one of
+  # these sends it to the engine, and the report names it as not tested
+  # through the window. Anything else without an entry in ui_controls.json is
+  # a failure: a control that names the wrong parameter leaves its own here.
+  ui_without_control:
+    100: "quality for a host; the control of the window sets the tier of the layer (195)"
+    125: "the length of a recorded gesture: REC sets it from what was played"
+    148: "the engine does not read it"
+    151: "the engine does not read it"
+    152: "the window has no control for the drift yet"
+    209: "the window has no control for the grain source yet"
+    271: "the window has no control for the output stage yet"
+    "464-661": "a recorded gesture: REC sets it from the moves of the XY pad"
+    "732-827": "keys 2 to 4 of the drawn wavetable: the editor shows one key at a time"
+
+  # Controls that end before the engine does, by parameter, and why. Any other
+  # control that cannot reach a value the engine takes (the range in
+  # param.zig) is a failure of the test that asked for it.
+  ui_ends_before_the_engine: {}
 
   # Static param_id -> testid mapping
   ui_knobs:

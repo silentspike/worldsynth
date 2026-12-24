@@ -46,7 +46,34 @@
 //!               (0.6 dB or 0.05 octave); of level and centroid the one that
 //!               strays more. On a log scale from 0.25 Hz (0) to 20 Hz (1);
 //!               0 with `mod_rate_hz` 0 when nothing moves periodically
-//!               (a decay, a sweep once, noise). The spectrum is the power of both
+//!               (a decay, a sweep once, noise).
+//!   movement_hold  the movement again, in the same arithmetic, but only
+//!               where the sound is held: from the same start (50 ms after
+//!               the level first comes within 3 dB of its loudest) until
+//!               it last lies within 12 dB of the loudest before the key is
+//!               let go. A sound that still stands when the key is let go is
+//!               measured from there, however loud it was struck and however
+//!               slowly it rose (`standing`). What comes back has not ended: a beating, a
+//!               tremolo and a gate stay inside, their silences as 30 dB
+//!               down; a decay does not, which over the whole note counts
+//!               as movement. Null where the sound is held for less than
+//!               half a second.
+//!   decay       how fast the sound falls while its key is down, in dB a
+//!               second (`decay_db_s`): the slope of a resistant line through
+//!               its level from where it first comes within 12 dB of its loudest
+//!               until it last lies within them. What is struck or plucked
+//!               falls, what is bowed or blown does not; how a player ends
+//!               a note lies outside that part, and what rises is 0. On a
+//!               log scale, because decay times are heard as ratios: 0 at
+//!               0 dB a second, 1 at 240 (12 dB in 50 ms).
+//!   fundamental whether a bass carries its fundamental: the power up to two
+//!               and a half times the pitch (the fundamental, its octave and
+//!               what a sub-oscillator adds below them) against all of it
+//!               from 20 Hz on (`fundamental_db`); 1 where nothing else sounds, 0
+//!               from 30 dB under the whole on. Only for a note whose pitch is
+//!               known (`fundamentalDb`), because a range of it counts for a
+//!               bass in its own register alone.
+//! The spectrum is the power of both
 //! channels from the frames within 20 dB of the loudest (a decay into
 //! silence or a reverb tail is not what a sound is). Not for the
 //! audio thread: it allocates (offline analysis).
@@ -72,9 +99,22 @@ pub const Character = struct {
     flatness: f64,
     width: f64 = 0,
     correlation: f64 = 1,
+    /// The same below LOW_HZ alone; null where hardly anything sounds there.
+    correlation_low: ?f64 = null,
     mod_rate: f64 = 0,
     mod_rate_hz: f64 = 0,
     mod_source: ModSource = .none,
+    /// The movement where the sound is held; null where that is under half a second.
+    movement_hold: ?f64 = null,
+    hold_s: f64 = 0,
+    decay: f64 = 0,
+    decay_db_s: f64 = 0,
+    /// Only of a note whose pitch is known, see `fundamentalDb`.
+    fundamental_db: ?f64 = null,
+
+    pub fn fundamental(self: *const Character) ?f64 {
+        return clamp01(1 + (self.fundamental_db orelse return null) / LOW_FLOOR_DB);
+    }
 
     pub fn axes(self: *const Character) [AXES.len]f64 {
         return .{ self.brightness, self.warmth, self.movement, self.richness, self.attack };
@@ -97,6 +137,262 @@ const MOD_SHARE = 0.4;
 /// The spread (in the units of the movement scale) a curve needs before its
 /// rate counts: a tenth of 6 dB or of half an octave.
 const MOD_MIN_SPREAD = 0.1;
+
+/// The held part of a sound ends where it last lies within HOLD_DROP_DB of
+/// its loudest; it counts from HOLD_MIN_S on. What is quieter than
+/// HOLD_FLOOR_DB under its loudest (the silence of a gate) counts as that.
+const HOLD_DROP_DB = 12.0;
+const HOLD_FLOOR_DB = 30.0;
+const HOLD_MIN_S = 0.5;
+
+/// A level is reached where it first comes within this of the loudest; the
+/// attack is over SETTLE_WINDOWS (50 ms) later.
+const REACHED_DB = 3.0;
+const SETTLE_WINDOWS = 25;
+
+/// The fastest decay told apart: HOLD_DROP_DB within SETTLE_WINDOWS.
+const DECAY_MAX_DB_S = HOLD_DROP_DB / (@as(comptime_float, SETTLE_WINDOWS) * ENV_MS / 1000.0);
+
+/// A bass that is gone in mono hides in the correlation of the whole sound:
+/// below LOW_HZ left and right are compared again, where the sound has more
+/// than LOW_FLOOR_DB under its whole power there.
+const LOW_HZ = 150.0;
+const LOW_FLOOR_DB = 30.0;
+
+/// Frames that tell the partials of a C1 apart (a bin of 5 to 6 Hz; those of
+/// FRAME have 21), and how far the fundamental and its octave reach.
+const LONG_FRAME = 8192;
+const FUNDAMENTAL_TO = 2.5;
+
+/// The sound begins where it first comes within this of its loudest.
+const ONSET_DB = 40.0;
+
+/// A part of the note while its key is down, in windows of the level.
+const Part = struct {
+    from: usize,
+    to: usize,
+
+    fn len(self: Part) usize {
+        return self.to - self.from;
+    }
+};
+
+/// As many windows as a sound has to be held for.
+const HOLD_MIN_WINDOWS: usize = @intFromFloat(HOLD_MIN_S * 1000.0 / ENV_MS);
+
+/// One past the last window from `from` on that lies within HOLD_DROP_DB of `level`.
+fn lastWithin(smooth: []const f64, from: usize, level: f64) usize {
+    var to = smooth.len;
+    while (to > from and smooth[to - 1] < level - HOLD_DROP_DB) to -= 1;
+    return to;
+}
+
+/// The held part of the level `smooth`, which ends where the key is let go.
+fn heldPart(smooth: []const f64, reached: usize, peak: f64) Part {
+    const from = @min(smooth.len, reached + SETTLE_WINDOWS);
+    const held = Part{ .from = from, .to = lastWithin(smooth, from, peak) };
+    if (held.to == smooth.len and held.len() >= HOLD_MIN_WINDOWS) return held;
+    const other = standing(smooth, peak) orelse return held;
+    return if (other.len() > held.len()) other else held;
+}
+
+/// The held part of a sound measured from its end: one struck so loud that
+/// what it holds lies more than HOLD_DROP_DB under it, or one that rises
+/// until the key is let go. It stands over its longest end, of twice
+/// HOLD_MIN_S at least, whose second half comes within REACHED_DB of the
+/// loudest of its first: half against half and not a fixed time, because a
+/// slow tremolo has its crest in both only where each is about as long as
+/// its period. What falls by more than 6 dB a second does not stand. It is
+/// held from where it has come within HOLD_DROP_DB of its level until it
+/// last lies within it.
+fn standing(smooth: []const f64, peak: f64) ?Part {
+    const n = smooth.len;
+    var start: usize = 0;
+    while (start + 2 * HOLD_MIN_WINDOWS <= n) : (start += 1) {
+        const middle = start + (n - start) / 2;
+        const level = std.mem.max(f64, smooth[middle..]);
+        if (level < std.mem.max(f64, smooth[start..middle]) - REACHED_DB) continue;
+        if (level < peak - HOLD_FLOOR_DB) return null;
+        var from = start;
+        while (smooth[from] < level - HOLD_DROP_DB) from += 1;
+        from = @min(n, from + SETTLE_WINDOWS);
+        return .{ .from = from, .to = lastWithin(smooth, from, level) };
+    }
+    return null;
+}
+
+/// How fast the level `smooth`, which ends where the key is let go, falls in dB
+/// a second where it lies within HOLD_DROP_DB of its loudest. Tukey's resistant
+/// line: the median of its first third against that of its last, so that the end
+/// a player gives a note does not count as decay (a least-squares line through
+/// 1.5 s falls by 1 dB a second from that alone).
+fn decayOf(allocator: std.mem.Allocator, smooth: []const f64, peak: f64, window_s: f64) !f64 {
+    var from: usize = 0;
+    while (from < smooth.len and smooth[from] < peak - HOLD_DROP_DB) from += 1;
+    const to = lastWithin(smooth, from, peak);
+    // Too short for a line: gone at once, or still rising when the key is let go.
+    if (to - from < SETTLE_WINDOWS) return if (to == smooth.len) 0 else DECAY_MAX_DB_S;
+    const third = (to - from) / 3;
+    const levels = try allocator.alloc(f64, third);
+    defer allocator.free(levels);
+    var medians: [2]f64 = undefined;
+    for (&medians, [_]usize{ from, to - third }) |*m, at| {
+        @memcpy(levels, smooth[at..][0..third]);
+        std.mem.sort(f64, levels, {}, std.sort.asc(f64));
+        m.* = 0.5 * (levels[(third - 1) / 2] + levels[third / 2]);
+    }
+    const apart_s = @as(f64, @floatFromInt(to - from - third)) * window_s;
+    return std.math.clamp((medians[0] - medians[1]) / apart_s, 0, DECAY_MAX_DB_S);
+}
+
+/// Movement: how far the centroid and the level stray from their trend (a
+/// decay or a filter closing steadily is not movement; a wobble is).
+fn movementOf(centroids: []const f64, levels: []const f64) f64 {
+    if (centroids.len < 3) return 0;
+    return @max(detrendedSpread(centroids) / 0.5, detrendedSpread(levels) / 6.0);
+}
+
+/// The spectrum of one frame of both channels, in buffers of the caller.
+const Spectrum = struct {
+    re: []f64,
+    im: []f64,
+    /// The power of each bin from lo_bin to hi_bin (one past it).
+    power: []f64,
+    bin_hz: f64,
+    lo_bin: usize,
+    hi_bin: usize,
+
+    /// The level (dB) of a frame and its centroid in octaves.
+    const Frame = struct { level: f64, centroid: f64 };
+
+    fn of(rate: u32, re: []f64, im: []f64, power: []f64) Spectrum {
+        const bin_hz = @as(f64, @floatFromInt(rate)) / FRAME;
+        return .{
+            .re = re,
+            .im = im,
+            .power = power,
+            .bin_hz = bin_hz,
+            // From the first bin above 20 Hz: the fundamental of C1 (32.7 Hz) is in.
+            .lo_bin = @max(1, @as(usize, @intFromFloat(@ceil(20.0 / bin_hz)))),
+            .hi_bin = @min(FRAME / 2, @as(usize, @intFromFloat(16000.0 / bin_hz))),
+        };
+    }
+
+    /// The frame from sample `at` on, its spectrum in `power`; null when it is silent.
+    fn frame(self: *const Spectrum, left: []const f32, right: []const f32, at: usize) ?Frame {
+        @memset(self.power, 0);
+        for ([_][]const f32{ left, right }) |channel| {
+            for (0..FRAME) |i| {
+                self.re[i] = channel[at + i] * hann(i);
+                self.im[i] = 0;
+            }
+            check.fft(self.re, self.im);
+            for (self.lo_bin..self.hi_bin) |b| self.power[b] += 0.5 * (self.re[b] * self.re[b] + self.im[b] * self.im[b]);
+        }
+        var sum: f64 = 0;
+        var weighted: f64 = 0;
+        for (self.lo_bin..self.hi_bin) |b| {
+            sum += self.power[b];
+            weighted += self.power[b] * @as(f64, @floatFromInt(b)) * self.bin_hz;
+        }
+        if (!(sum > 0)) return null;
+        return .{ .level = db(sum), .centroid = std.math.log2(@max(weighted / sum, 1.0)) };
+    }
+
+    /// What left and right have in common below LOW_HZ, in the units of `power`.
+    const Low = struct { ll: f64 = 0, rr: f64 = 0, lr: f64 = 0 };
+
+    /// The covariance of both channels below LOW_HZ in the frame from `at` on, added to `to`.
+    fn low(self: *const Spectrum, left: []const f32, right: []const f32, at: usize, to: *Low) void {
+        // Both in one transform: left is its even part, right its odd one.
+        for (0..FRAME) |i| {
+            self.re[i] = left[at + i] * hann(i);
+            self.im[i] = right[at + i] * hann(i);
+        }
+        check.fft(self.re, self.im);
+        const end = @min(self.hi_bin, @as(usize, @intFromFloat(LOW_HZ / self.bin_hz)) + 1);
+        for (self.lo_bin..end) |b| {
+            const m = FRAME - b;
+            const l_re = 0.5 * (self.re[b] + self.re[m]);
+            const l_im = 0.5 * (self.im[b] - self.im[m]);
+            const r_re = 0.5 * (self.im[b] + self.im[m]);
+            const r_im = 0.5 * (self.re[m] - self.re[b]);
+            to.ll += l_re * l_re + l_im * l_im;
+            to.rr += r_re * r_re + r_im * r_im;
+            to.lr += l_re * r_re + l_im * r_im;
+        }
+    }
+};
+
+/// The movement from sample `from` to `to`. A silence in between is
+/// movement: its frames count as HOLD_FLOOR_DB under the loudest.
+fn movementHeld(allocator: std.mem.Allocator, spectrum: *const Spectrum, left: []const f32, right: []const f32, from: usize, to: usize) !f64 {
+    const levels = try allocator.alloc(f64, (to - from - FRAME) / HOP + 1);
+    defer allocator.free(levels);
+    const centroids = try allocator.alloc(f64, levels.len);
+    defer allocator.free(centroids);
+    var loudest: f64 = -300;
+    for (levels, centroids, 0..) |*level, *centroid, k| {
+        const frame = spectrum.frame(left, right, from + k * HOP) orelse Spectrum.Frame{ .level = -300, .centroid = 0 };
+        level.* = frame.level;
+        centroid.* = frame.centroid;
+        loudest = @max(loudest, frame.level);
+    }
+    var heard: usize = 0;
+    for (levels, centroids) |*level, centroid| {
+        if (level.* < loudest - HOLD_FLOOR_DB) {
+            level.* = loudest - HOLD_FLOOR_DB;
+            continue;
+        }
+        centroids[heard] = centroid;
+        heard += 1;
+    }
+    return clamp01(movementOf(centroids[0..heard], levels));
+}
+
+/// How much of the power of a note of `hz` is its fundamental and octave, in
+/// dB, over the frames within 20 dB of the loudest before the key is let go.
+/// Null for a sound shorter than one frame, or without any power.
+pub fn fundamentalDb(allocator: std.mem.Allocator, left: []const f32, right: []const f32, rate: u32, release_frame: usize, hz: f64) !?f64 {
+    const n = @min(release_frame, left.len);
+    if (n < LONG_FRAME) return null;
+    const re = try allocator.alloc(f64, LONG_FRAME);
+    defer allocator.free(re);
+    const im = try allocator.alloc(f64, LONG_FRAME);
+    defer allocator.free(im);
+    const hop = LONG_FRAME / 2;
+    const frames = try allocator.alloc(struct { low: f64, all: f64 }, (n - LONG_FRAME) / hop + 1);
+    defer allocator.free(frames);
+    const bin_hz = @as(f64, @floatFromInt(rate)) / LONG_FRAME;
+    const from: usize = @intFromFloat(@ceil(20.0 / bin_hz));
+    const cut: usize = @intFromFloat(FUNDAMENTAL_TO * hz / bin_hz);
+    var loudest: f64 = 0;
+    for (frames, 0..) |*f, k| {
+        for (re, im, 0..) |*a, *b, i| {
+            const w = 0.5 - 0.5 * @cos(2 * std.math.pi * @as(f64, @floatFromInt(i)) / LONG_FRAME);
+            a.* = w * left[k * hop + i];
+            b.* = w * right[k * hop + i];
+        }
+        // Both channels in one transform: a bin and its mirror hold the power of both.
+        check.fft(re, im);
+        f.* = .{ .low = 0, .all = 0 };
+        for (from..LONG_FRAME / 2) |b| {
+            const m = LONG_FRAME - b;
+            const p = re[b] * re[b] + im[b] * im[b] + re[m] * re[m] + im[m] * im[m];
+            f.all += p;
+            if (b <= cut) f.low += p;
+        }
+        loudest = @max(loudest, f.all);
+    }
+    if (loudest < 1e-12) return null;
+    var low: f64 = 0;
+    var all: f64 = 0;
+    for (frames) |f| if (f.all >= 0.01 * loudest) {
+        low += f.low;
+        all += f.all;
+    };
+    return 10 * std.math.log10(@max(low / all, 1e-12));
+}
 
 fn clamp01(x: f64) f64 {
     if (!std.math.isFinite(x)) return 0;
@@ -122,16 +418,21 @@ pub fn measure(allocator: std.mem.Allocator, left: []const f32, right: []const f
     defer allocator.free(env);
     const smooth = try allocator.alloc(f64, windows);
     defer allocator.free(smooth);
-    var peak: f64 = -300;
     for (env, 0..) |*e, w| {
         var p: f64 = 0;
         for (left[w * win ..][0..win], right[w * win ..][0..win]) |l, r| p += 0.5 * (@as(f64, l) * l + @as(f64, r) * r);
         e.* = db(p / @as(f64, @floatFromInt(win)));
-        peak = @max(peak, e.*);
     }
-    if (peak < -90) return error.Silent;
+    // The loudest while the key is down: a release or an echo that grows
+    // louder than the note moves neither its attack nor its held part. A
+    // sound that only begins when the key is let go has its own loudest.
+    const loudest_of_all = std.mem.max(f64, env);
+    if (loudest_of_all < -90) return error.Silent;
+    const key_down = env[0..@min(windows, release_frame / win)];
+    var peak = if (key_down.len > 0) std.mem.max(f64, key_down) else loudest_of_all;
+    if (peak < loudest_of_all - ONSET_DB) peak = loudest_of_all;
     var onset: usize = 0;
-    while (onset < windows and env[onset] < peak - 40) onset += 1;
+    while (onset < windows and env[onset] < peak - ONSET_DB) onset += 1;
     // A 2 ms window holds a quarter period of 130 Hz: the level of a window
     // is the largest of the five around it (centred, so the attack's end
     // is not moved earlier).
@@ -141,14 +442,14 @@ pub fn measure(allocator: std.mem.Allocator, left: []const f32, right: []const f
         sm.* = top;
     }
     var reached = onset;
-    while (reached < windows and smooth[reached] < peak - 3) reached += 1;
+    while (reached < windows and smooth[reached] < peak - REACHED_DB) reached += 1;
     // In steps of the windows; a tone at full level within its first window: 1 ms.
     const attack_ms = @max(1.0, @as(f64, @floatFromInt(reached - onset)) * ENV_MS);
 
     // The frames after the attack (50 ms on) up to the release, or to the
     // end where the note is too short for three of them.
     const release = @min(release_frame, n);
-    const from = @min(n, (reached + 25) * win);
+    const from = @min(n, (reached + SETTLE_WINDOWS) * win);
     var to = release;
     if (to < from + FRAME + 2 * HOP) to = n;
     if (to < from + FRAME) return error.Silent;
@@ -172,6 +473,14 @@ pub fn measure(allocator: std.mem.Allocator, left: []const f32, right: []const f
         loudest = @max(loudest, fd.*);
     }
 
+    // Held to the end of the take: to its last sample, not its last whole window.
+    const before_release = smooth[0..@min(windows, release / win)];
+    const held = heldPart(before_release, reached, peak);
+    const decay_db_s = try decayOf(allocator, before_release, peak, @as(f64, @floatFromInt(win)) / @as(f64, @floatFromInt(rate)));
+    const hold_from = held.from * win;
+    const hold_to = if (held.to == before_release.len) release else held.to * win;
+    const hold_s = @as(f64, @floatFromInt(hold_to -| hold_from)) / @as(f64, @floatFromInt(rate));
+
     const re = try allocator.alloc(f64, FRAME);
     defer allocator.free(re);
     const im = try allocator.alloc(f64, FRAME);
@@ -186,10 +495,10 @@ pub fn measure(allocator: std.mem.Allocator, left: []const f32, right: []const f
     var levels: std.ArrayList(f64) = .empty;
     defer levels.deinit(allocator);
 
-    const bin_hz = @as(f64, @floatFromInt(rate)) / FRAME;
-    // From the first bin above 20 Hz: the fundamental of C1 (32.7 Hz) is in.
-    const lo_bin: usize = @max(1, @as(usize, @intFromFloat(@ceil(20.0 / bin_hz))));
-    const hi_bin: usize = @min(FRAME / 2, @as(usize, @intFromFloat(16000.0 / bin_hz)));
+    const spectrum = Spectrum.of(rate, re, im, power);
+    const bin_hz = spectrum.bin_hz;
+    const lo_bin = spectrum.lo_bin;
+    const hi_bin = spectrum.hi_bin;
     var spectral_frames: usize = 0;
     // The centroid of every frame in time order, for the modulation rate
     // (NaN where a frame is too quiet; filled from its neighbour below).
@@ -201,28 +510,14 @@ pub fn measure(allocator: std.mem.Allocator, left: []const f32, right: []const f
     var cov_ll: f64 = 0;
     var cov_rr: f64 = 0;
     var cov_lr: f64 = 0;
+    var below = Spectrum.Low{};
     for (frame_db, 0..) |fd, k| {
         if (fd < loudest - 30) continue;
         const at = from + k * HOP;
-        @memset(power, 0);
-        for ([_][]const f32{ left, right }) |channel| {
-            for (0..FRAME) |i| {
-                re[i] = channel[at + i] * hann(i);
-                im[i] = 0;
-            }
-            check.fft(re, im);
-            for (lo_bin..hi_bin) |b| power[b] += 0.5 * (re[b] * re[b] + im[b] * im[b]);
-        }
-        var sum: f64 = 0;
-        var weighted: f64 = 0;
-        for (lo_bin..hi_bin) |b| {
-            sum += power[b];
-            weighted += power[b] * @as(f64, @floatFromInt(b)) * bin_hz;
-        }
-        if (!(sum > 0)) continue;
-        try levels.append(allocator, db(sum));
-        try centroids.append(allocator, std.math.log2(@max(weighted / sum, 1.0)));
-        centroid_curve[k] = std.math.log2(@max(weighted / sum, 1.0));
+        const frame = spectrum.frame(left, right, at) orelse continue;
+        try levels.append(allocator, frame.level);
+        try centroids.append(allocator, frame.centroid);
+        centroid_curve[k] = frame.centroid;
         if (fd >= loudest - 20) {
             for (lo_bin..hi_bin) |b| mean[b] += power[b];
             spectral_frames += 1;
@@ -231,6 +526,7 @@ pub fn measure(allocator: std.mem.Allocator, left: []const f32, right: []const f
                 cov_rr += @as(f64, r) * r;
                 cov_lr += @as(f64, l) * r;
             }
+            spectrum.low(left, right, at, &below);
         }
     }
     if (spectral_frames == 0) return error.Silent;
@@ -261,14 +557,8 @@ pub fn measure(allocator: std.mem.Allocator, left: []const f32, right: []const f
     const arith = total / @as(f64, @floatFromInt(bins));
     const flatness = @exp(log_sum / @as(f64, @floatFromInt(bins))) / arith;
 
-    // Movement: how far the centroid and the level stray from their trend
-    // (a decay or a filter closing steadily is not movement; a wobble is).
-    var movement: f64 = 0;
-    if (centroids.items.len >= 3) {
-        const spread_oct = detrendedSpread(centroids.items);
-        const spread_db = detrendedSpread(levels.items);
-        movement = @max(spread_oct / 0.5, spread_db / 6.0);
-    }
+    const movement = movementOf(centroids.items, levels.items);
+    const movement_hold = if (hold_s >= HOLD_MIN_S) try movementHeld(allocator, &spectrum, left, right, hold_from, hold_to) else null;
 
     // Width: the smaller over the larger eigenvalue of the covariance.
     var width: f64 = 0;
@@ -278,6 +568,11 @@ pub fn measure(allocator: std.mem.Allocator, left: []const f32, right: []const f
         const disc = @sqrt(0.25 * (cov_ll - cov_rr) * (cov_ll - cov_rr) + cov_lr * cov_lr);
         if (half_trace + disc > 0) width = @max(0.0, half_trace - disc) / (half_trace + disc);
         if (cov_ll > 0 and cov_rr > 0) correlation = cov_lr / @sqrt(cov_ll * cov_rr) else correlation = 0;
+    }
+    var correlation_low: ?f64 = null;
+    if (db(0.5 * (below.ll + below.rr)) > db(total) - LOW_FLOOR_DB) {
+        const both = @sqrt(below.ll * below.rr);
+        correlation_low = if (both > 0) std.math.clamp(below.lr / both, -1.0, 1.0) else 0;
     }
 
     // The modulation rate: of the level curve and of the centroid curve.
@@ -340,12 +635,17 @@ pub fn measure(allocator: std.mem.Allocator, left: []const f32, right: []const f
     return .{
         .width = clamp01(width),
         .correlation = std.math.clamp(correlation, -1.0, 1.0),
+        .correlation_low = correlation_low,
         .mod_rate = if (mod_source == .none) 0 else clamp01(std.math.log2(mod.hz / MOD_LO_HZ) / std.math.log2(MOD_HI_HZ / MOD_LO_HZ)),
         .mod_rate_hz = if (mod_source == .none) 0 else mod.hz,
         .mod_source = mod_source,
         .brightness = clamp01(std.math.log2(@max(centroid, 1.0) / 150.0) / std.math.log2(6000.0 / 150.0)),
         .warmth = clamp01((db(low + 0.5 * mid_band) - db(high)) / 50.0),
         .movement = clamp01(movement),
+        .movement_hold = movement_hold,
+        .hold_s = hold_s,
+        .decay = std.math.log2(1 + decay_db_s) / std.math.log2(1 + DECAY_MAX_DB_S),
+        .decay_db_s = decay_db_s,
         .richness = clamp01(entropy / @log(@as(f64, @floatFromInt(bins)))),
         .attack = clamp01(1.0 - std.math.log10(attack_ms / 5.0) / std.math.log10(2000.0 / 5.0)),
         .centroid_hz = centroid,
@@ -580,7 +880,9 @@ fn saw220(t: f64, _: usize) f64 {
     return 0.15 * v;
 }
 
-var noise_state = std.Random.DefaultPrng.init(42);
+// What the sounds of the tests are made with. Each thread has its own: the
+// runner plays several tests at once, and one set the rate another was measuring.
+threadlocal var noise_state = std.Random.DefaultPrng.init(42);
 fn noise(_: f64, _: usize) f64 {
     return 0.2 * (noise_state.random().float(f64) * 2 - 1);
 }
@@ -589,7 +891,7 @@ fn swellSine(t: f64, _: usize) f64 {
     return @min(t / 1.2, 1.0) * 0.3 * @sin(2 * std.math.pi * 220 * t);
 }
 
-var sweep_phase: f64 = 0;
+threadlocal var sweep_phase: f64 = 0;
 fn sweptSine(t: f64, _: usize) f64 {
     // The pitch swings between 220 Hz and 880 Hz once in two seconds; the
     // phase is the running sum of the frequency (render calls in order).
@@ -696,8 +998,8 @@ test "character: a swell has a slow attack; a sweep moves; silence has no charac
 
 // ── Width and modulation rate (#202, the bank gate) ─────────────────
 
-var stereo_a = std.Random.DefaultPrng.init(7);
-var stereo_b = std.Random.DefaultPrng.init(8);
+threadlocal var stereo_a = std.Random.DefaultPrng.init(7);
+threadlocal var stereo_b = std.Random.DefaultPrng.init(8);
 
 fn stereoNoise(left: []f32, right: []f32, r: f64) void {
     // Left a, right r * a + sqrt(1 - r^2) * b: equal level, correlation r.
@@ -707,6 +1009,42 @@ fn stereoNoise(left: []f32, right: []f32, r: f64) void {
         l.* = @floatCast(a);
         rt.* = @floatCast(r * a + @sqrt(1 - r * r) * b);
     }
+}
+
+/// A low tone and a high one, the right channel of each times a factor.
+fn twoTones(left: []f32, right: []f32, low: f64, low_right: f64, high: f64, high_right: f64) void {
+    for (left, right, 0..) |*l, *rt, i| {
+        const t = @as(f64, @floatFromInt(i)) / @as(f64, RATE);
+        const a = low * @sin(2 * std.math.pi * 65.4 * t);
+        const b = high * @sin(2 * std.math.pi * 1046.5 * t);
+        l.* = @floatCast(a + b);
+        rt.* = @floatCast(low_right * a + high_right * b);
+    }
+}
+
+test "character: a bass that is gone in mono is heard below 150 Hz alone, where the whole sound hides it" {
+    const n = RATE * 5 / 2;
+    const l = try testing.allocator.alloc(f32, n);
+    defer testing.allocator.free(l);
+    const r = try testing.allocator.alloc(f32, n);
+    defer testing.allocator.free(r);
+
+    twoTones(l, r, 0.1, -1, 0.3, 1);
+    const gone = try measure(testing.allocator, l, r, RATE, n);
+    twoTones(l, r, 0.3, 1, 0.1, -1);
+    const kept = try measure(testing.allocator, l, r, RATE, n);
+    twoTones(l, r, 0.3, 0, 0.1, 1);
+    const one_side = try measure(testing.allocator, l, r, RATE, n);
+    // 40 dB under the sound: what is left there is no bass.
+    twoTones(l, r, 0.003, -1, 0.3, 1);
+    const none = try measure(testing.allocator, l, r, RATE, n);
+    std.debug.print("\nbass inverted: whole {d:.3}, below 150 Hz {d:.3}; highs inverted: whole {d:.3}, below {d:.3}; bass on one side: below {d:.3}; no bass: {?d}\n", .{ gone.correlation, gone.correlation_low.?, kept.correlation, kept.correlation_low.?, one_side.correlation_low.?, none.correlation_low });
+    // 0.1 against 0.3: (0.09 - 0.01) / (0.09 + 0.01).
+    try testing.expectApproxEqAbs(@as(f64, 0.8), gone.correlation, 0.01);
+    try testing.expect(gone.correlation_low.? < -0.99);
+    try testing.expect(kept.correlation_low.? > 0.99);
+    try testing.expectApproxEqAbs(@as(f64, 0), one_side.correlation_low.?, 0.02);
+    try testing.expectEqual(@as(?f64, null), none.correlation_low);
 }
 
 test "character: width is 0 for one source anywhere in the panorama, 1 for independent channels, (1 - r) / (1 + r) between (#202)" {
@@ -741,14 +1079,14 @@ test "character: width is 0 for one source anywhere in the panorama, 1 for indep
     try testing.expect(!contains(suggestTags(&mono, &tags_buf), "wide"));
 }
 
-var tremolo_hz: f64 = 0;
+threadlocal var tremolo_hz: f64 = 0;
 fn tremoloAt(t: f64, _: usize) f64 {
     // 220 Hz, its level wobbling 6 dB either way at tremolo_hz.
     const g = std.math.pow(f64, 10.0, (-6.0 + 6.0 * @sin(2 * std.math.pi * tremolo_hz * t)) / 20.0);
     return 0.3 * g * @sin(2 * std.math.pi * 220 * t);
 }
 
-var cutoff_curve: *const fn (t: f64) f64 = undefined;
+threadlocal var cutoff_curve: *const fn (t: f64) f64 = undefined;
 fn filteredSaw(t: f64, _: usize) f64 {
     // A saw of 220 Hz through a one-pole low-pass whose cutoff follows
     // cutoff_curve: partial k is weighted 1 / sqrt(1 + (k f / fc)^2).
@@ -770,8 +1108,8 @@ fn closing(t: f64) f64 {
     return 150.0 + 8000.0 * @exp(-t / 0.7);
 }
 
-var random_level_state = std.Random.DefaultPrng.init(99);
-var random_level: f64 = 0;
+threadlocal var random_level_state = std.Random.DefaultPrng.init(99);
+threadlocal var random_level: f64 = 0;
 fn randomLevel(t: f64, _: usize) f64 {
     // The level follows noise low-passed at about 10 Hz: it moves, not periodically.
     const target = random_level_state.random().floatNorm(f64) * 200.0;
@@ -826,5 +1164,239 @@ test "character: the rate of a tremolo and of a filter wobble is measured within
         try testing.expectEqual(ModSource.none, cp.mod_source);
         try testing.expect(cz.movement > 0.3);
         try testing.expectEqual(ModSource.none, cz.mod_source);
+    }
+}
+
+// ── The held part ────────────────────────────────────────────────────
+
+fn heldThenFalling(t: f64, _: usize) f64 {
+    // 220 Hz at one level for 1.5 s, then falling by 60 dB a second.
+    const g = std.math.pow(f64, 10.0, -60.0 * @max(0.0, t - 1.5) / 20.0);
+    return 0.3 * g * @sin(2 * std.math.pi * 220 * t);
+}
+
+/// How far a gate of 2 Hz shuts (dB): open and shut for 250 ms each.
+threadlocal var gate_db: f64 = 20.0;
+fn gated(t: f64, _: usize) f64 {
+    const shut = @mod(t * 2.0, 1.0) >= 0.5;
+    return 0.3 * (if (shut) std.math.pow(f64, 10.0, -gate_db / 20.0) else 1.0) * @sin(2 * std.math.pi * 220 * t);
+}
+
+fn struck(t: f64, _: usize) f64 {
+    // Falling by 60 dB a second from the start: 12 dB down after 0.2 s.
+    return 0.3 * std.math.pow(f64, 10.0, -60.0 * t / 20.0) * @sin(2 * std.math.pi * 220 * t);
+}
+
+test "character: a gate of 2 Hz moves, however deep it shuts, and its held part ends with its last pulse" {
+    for ([_]f64{ 20.0, 120.0 }) |deep| {
+        gate_db = deep;
+        const x = try render(gated, 3);
+        defer testing.allocator.free(x);
+        const c = try measureOf(x);
+        std.debug.print("\ngate of 2 Hz, {d:.0} dB deep: held part {d:.3} s, movement {d:.3} whole, {d:.3} held\n", .{ deep, c.hold_s, c.movement, c.movement_hold orelse -1.0 });
+        // The last pulse ends at 2.75 s; the held part starts some 50 ms in.
+        try testing.expectApproxEqAbs(@as(f64, 2.70), c.hold_s, 0.03);
+        // As long open as shut, a level strays from its middle by half the
+        // depth: 10 dB at 20 dB, 15 dB in silence (30 dB down). The scale
+        // ends at 6 dB, so both are 1 (the frames across the edges take 3 %
+        // off: 1.61 and 2.42 before the end of the scale). Without its
+        // silent frames the deep gate would come to 0.82.
+        try testing.expectEqual(@as(f64, 1.0), c.movement_hold.?);
+    }
+}
+
+fn louderWhenLetGo(t: f64, _: usize) f64 {
+    // A tremolo of 3 Hz for 2 s, then a tone 20 dB above it.
+    const g: f64 = if (t < 2.0) 0.03 * (1.0 + 0.5 * @sin(2 * std.math.pi * 3.0 * t)) else 0.3;
+    return g * @sin(2 * std.math.pi * 220 * t);
+}
+
+test "character: what grows louder after the key is let go does not end the held part" {
+    const x = try render(louderWhenLetGo, 3);
+    defer testing.allocator.free(x);
+    const c = try measure(testing.allocator, x, x, RATE, 2 * RATE);
+    std.debug.print("\ntremolo, 20 dB louder when let go: held part {d:.3} s, movement {d:.3} held\n", .{ c.hold_s, c.movement_hold orelse -1.0 });
+    // From the first crest (within 3 dB of it, and 50 ms) to the release.
+    try testing.expect(c.hold_s > 1.85 and c.hold_s < 2.0);
+    // The same as of the note by itself.
+    const alone = try measure(testing.allocator, x[0 .. 2 * RATE], x[0 .. 2 * RATE], RATE, 2 * RATE);
+    try testing.expectApproxEqAbs(alone.movement_hold.?, c.movement_hold.?, 1e-9);
+    try testing.expect(c.movement_hold.? > 0.3);
+    // A sound that only begins when the key is let go is measured there.
+    const late = try measure(testing.allocator, x, x, RATE, 0);
+    try testing.expectEqual(@as(?f64, null), late.movement_hold);
+}
+
+test "character: the held part ends where the sound falls 12 dB; a tremolo stays inside; a struck sound is not held" {
+    const f = try render(heldThenFalling, 3);
+    defer testing.allocator.free(f);
+    const cf = try measureOf(f);
+    std.debug.print("\nheld 1.5 s, then falling: held part {d:.3} s, movement {d:.3} whole, {d:.3} held\n", .{ cf.hold_s, cf.movement, cf.movement_hold.? });
+    // It starts 50 ms (and the 2 ms window the level is reached in) after
+    // the beginning and ends 12 dB down, 0.2 s into the fall: 1.65 s.
+    try testing.expectApproxEqAbs(@as(f64, 1.65), cf.hold_s, 0.02);
+    try testing.expect(cf.movement_hold.? < cf.movement);
+
+    // A tremolo of 12 dB in all comes back each time: the same frames as
+    // the whole note, the same movement.
+    tremolo_hz = 3.0;
+    const x = try render(tremoloAt, 3);
+    defer testing.allocator.free(x);
+    const ct = try measureOf(x);
+    try testing.expect(ct.movement > 0.3);
+    try testing.expectApproxEqAbs(ct.movement, ct.movement_hold.?, 1e-9);
+
+    const d = try render(struck, 2);
+    defer testing.allocator.free(d);
+    const cd = try measureOf(d);
+    try testing.expectEqual(@as(?f64, null), cd.movement_hold);
+    try testing.expect(cd.hold_s < 0.5);
+}
+
+/// Struck at 0.3 and down to a tenth of it (20 dB) with a time constant of
+/// 50 ms, under a tremolo, 6 dB either way; `strike` 0: without the strike.
+threadlocal var strike: f64 = 1.0;
+threadlocal var under_hz: f64 = 5.0;
+fn struckAndHeld(t: f64, _: usize) f64 {
+    const g = 0.1 + 0.9 * strike * @exp(-t / 0.05);
+    const tremolo = std.math.pow(f64, 10.0, 6.0 * (@sin(2 * std.math.pi * under_hz * t) - 1.0) / 20.0);
+    return 0.3 * g * tremolo * @sin(2 * std.math.pi * 220 * t);
+}
+
+fn swelling(t: f64, _: usize) f64 {
+    // Up by 12 dB a second, to its end at 5 s.
+    return 0.3 * std.math.pow(f64, 10.0, 12.0 * (t - 5.0) / 20.0) * @sin(2 * std.math.pi * 220 * t);
+}
+
+test "character: a sound is held while it stands, however loud it was struck and however slowly it rose" {
+    under_hz = 5.0;
+    var moves: [2]f64 = undefined;
+    for (&moves, [_]f64{ 1.0, 0.0 }) |*m, s| {
+        strike = s;
+        const x = try render(struckAndHeld, 3);
+        defer testing.allocator.free(x);
+        const c = try measureOf(x);
+        std.debug.print("\nstruck by {d:.0}, held 20 dB down with a tremolo: held part {d:.3} s, movement {d:.3} held\n", .{ s, c.hold_s, c.movement_hold orelse -1.0 });
+        try testing.expect(c.hold_s > 2.5);
+        m.* = c.movement_hold.?;
+    }
+    // The strike is no movement: closer than 0.02 is one to the gate.
+    try testing.expectApproxEqAbs(moves[1], moves[0], 0.02);
+    try testing.expect(moves[1] > 0.5);
+
+    // The last 12 dB of the rise take a second, the first 50 ms of it are
+    // left out; a steady rise is a trend and no movement.
+    const r = try render(swelling, 5);
+    defer testing.allocator.free(r);
+    const cr = try measureOf(r);
+    std.debug.print("\nrising by 12 dB a second: held part {d:.3} s, movement {d:.3} held\n", .{ cr.hold_s, cr.movement_hold orelse -1.0 });
+    try testing.expectApproxEqAbs(@as(f64, 0.95), cr.hold_s, 0.02);
+    try testing.expect(cr.movement_hold.? < 0.02);
+}
+
+threadlocal var falling_db_s: f64 = 8.0;
+fn decaying(t: f64, _: usize) f64 {
+    return 0.3 * std.math.pow(f64, 10.0, -falling_db_s * t / 20.0) * @sin(2 * std.math.pi * 220 * t);
+}
+
+test "character: a steady decay is held until it lies 12 dB down, whether or not it stands when the key is let go" {
+    // At 8 dB a second it falls 4 dB in half a second and does not stand. At
+    // 5 it falls 2.5 and does, but what is held from its end is 3 dB and
+    // half a second, 1.05 s, and the 12 dB from the start are longer.
+    for ([_]f64{ 8.0, 5.0 }) |rate| {
+        falling_db_s = rate;
+        const x = try render(decaying, 3);
+        defer testing.allocator.free(x);
+        const c = try measureOf(x);
+        std.debug.print("\nfalling by {d:.0} dB a second: held part {d:.3} s, movement {d:.3} held\n", .{ rate, c.hold_s, c.movement_hold orelse -1.0 });
+        // Less the 50 ms after the attack.
+        try testing.expectApproxEqAbs(12.0 / rate - 0.05, c.hold_s, 0.03);
+        // A steady fall is a trend and no movement.
+        try testing.expect(c.movement_hold.? < 0.02);
+    }
+}
+
+/// A tone held for a second and a half that its player then ends.
+fn endedByItsPlayer(t: f64, _: usize) f64 {
+    return if (t < 1.5) 0.3 * @sin(2 * std.math.pi * 220 * t) else 0.3 * @exp(-(t - 1.5) / 0.05) * @sin(2 * std.math.pi * 220 * t);
+}
+
+test "character: how fast a sound falls is measured within 3 %; what stands, rises, trembles or is ended by its player does not fall" {
+    for ([_]f64{ 2, 8, 30, 120 }) |rate| {
+        falling_db_s = rate;
+        const x = try render(decaying, 3);
+        defer testing.allocator.free(x);
+        const c = try measureOf(x);
+        std.debug.print("\nfalling by {d:.0} dB a second: measured {d:.2}, on the axis {d:.3}\n", .{ rate, c.decay_db_s, c.decay });
+        try testing.expectApproxEqRel(rate, c.decay_db_s, 0.03);
+        try testing.expectApproxEqAbs(std.math.log2(1 + rate) / std.math.log2(241.0), c.decay, 0.01);
+    }
+    for ([_]*const fn (f64, usize) f64{ sine220, swellSine, tremolo220, endedByItsPlayer }, [_][]const u8{ "a steady tone", "a swell", "a tremolo", "a tone its player ends" }) |f, name| {
+        const x = try testing.allocator.alloc(f32, 3 * RATE);
+        defer testing.allocator.free(x);
+        for (x, 0..) |*v, i| v.* = @floatCast(f(@as(f64, @floatFromInt(i)) / RATE, i));
+        const c = try measureOf(x);
+        std.debug.print("\n{s}: falls by {d:.2} dB a second\n", .{ name, c.decay_db_s });
+        try testing.expect(c.decay_db_s < 0.5);
+    }
+}
+
+/// The first four partials of a C1, equally loud: half their power is the fundamental and its octave.
+fn fourPartials(t: f64, _: usize) f64 {
+    var y: f64 = 0;
+    for (1..5) |k| y += 0.1 * @sin(2 * std.math.pi * 32.703 * @as(f64, @floatFromInt(k)) * t);
+    return y;
+}
+
+/// A C2 as a harpsichord has it: the third partial to the tenth, and no fundamental.
+fn withoutFundamental(t: f64, _: usize) f64 {
+    var y: f64 = 0;
+    for (3..11) |k| y += 0.05 * @sin(2 * std.math.pi * 65.406 * @as(f64, @floatFromInt(k)) * t);
+    return y;
+}
+
+/// A C2 that is all in the octave under it.
+fn subOnly(t: f64, _: usize) f64 {
+    return 0.3 * @sin(2 * std.math.pi * 32.703 * t);
+}
+
+test "character: what of a note is its fundamental and octave is measured down to C1, and an octave under it belongs to them" {
+    const Case = struct { f: *const fn (f64, usize) f64, hz: f64, db: f64, axis: f64, name: []const u8 };
+    for ([_]Case{
+        .{ .f = fourPartials, .hz = 32.703, .db = -3.01, .axis = 0.900, .name = "four partials alike on C1" },
+        .{ .f = withoutFundamental, .hz = 65.406, .db = -std.math.inf(f64), .axis = 0, .name = "no fundamental" },
+        .{ .f = subOnly, .hz = 65.406, .db = 0, .axis = 1, .name = "a sub alone" },
+    }) |case| {
+        const x = try testing.allocator.alloc(f32, 2 * RATE);
+        defer testing.allocator.free(x);
+        for (x, 0..) |*v, i| v.* = @floatCast(case.f(@as(f64, @floatFromInt(i)) / RATE, i));
+        const got = (try fundamentalDb(testing.allocator, x, x, RATE, x.len, case.hz)).?;
+        const c = Character{ .brightness = 0, .warmth = 0, .movement = 0, .richness = 0, .attack = 0, .centroid_hz = 0, .attack_ms = 0, .flatness = 0, .fundamental_db = got };
+        std.debug.print("\n{s}: {d:.2} dB, on the axis {d:.3}\n", .{ case.name, got, c.fundamental().? });
+        if (std.math.isFinite(case.db)) try testing.expectApproxEqAbs(case.db, got, 0.05) else try testing.expect(got < -40);
+        try testing.expectApproxEqAbs(case.axis, c.fundamental().?, 0.005);
+        // One channel alone is the same note.
+        const still = try testing.allocator.alloc(f32, x.len);
+        defer testing.allocator.free(still);
+        @memset(still, 0);
+        try testing.expectApproxEqAbs(@max(got, -40), @max((try fundamentalDb(testing.allocator, still, x, RATE, x.len, case.hz)).?, -40), 0.01);
+        // Shorter than a frame, or silent: no value, and not a zero.
+        try testing.expectEqual(@as(?f64, null), try fundamentalDb(testing.allocator, x[0..4000], x[0..4000], RATE, 4000, case.hz));
+        try testing.expectEqual(@as(?f64, null), try fundamentalDb(testing.allocator, still, still, RATE, still.len, case.hz));
+    }
+}
+
+test "character: a struck sound under a slow tremolo is held whole, wherever in the tremolo the key is let go" {
+    strike = 1.0;
+    for ([_]f64{ 1.0, 0.5 }) |rate| {
+        under_hz = rate;
+        for ([_]f64{ 3.0, 3.25, 3.5, 3.75, 4.0, 5.0 }) |seconds| {
+            const x = try render(struckAndHeld, seconds);
+            defer testing.allocator.free(x);
+            const c = try measureOf(x);
+            std.debug.print("\nstruck, tremolo of {d:.1} Hz, let go at {d:.2} s: held part {d:.3} s\n", .{ rate, seconds, c.hold_s });
+            // The strike is over after a fifth of a second, the rest is the sound.
+            try testing.expect(c.hold_s > seconds - 0.5);
+        }
     }
 }

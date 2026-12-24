@@ -1,6 +1,9 @@
 """The taste gate compares a golden patch with its baseline, and a baseline is a sound (#487)."""
 import json
 
+import pytest
+
+from audio_ears.core import baselines
 from audio_ears.suites.filters import NOT_A_SOUND_DB, judge_against_baseline
 
 BANDS = [-60.0, -40.0, -20.0, -8.0, -3.0, -6.0, -10.0, -14.0, -18.0, -22.0, -26.0, -30.0,
@@ -9,13 +12,19 @@ PATCH = {"rms": -23.1, "centroid": 165.0, "flatness": 0.3423, "bands_db": BANDS}
 SILENCE = {"rms": -200.0, "centroid": 0.0, "flatness": 1.000001}
 
 
-def test_first_run_stores_the_recording_as_baseline_and_is_no_verdict(tmp_path):
+@pytest.fixture(autouse=True)
+def approved(monkeypatch):
+    """Every file here counts as approved; what the registry asks is in test_baseline_registry.py."""
+    monkeypatch.setattr(baselines, "unapproved", lambda path: None)
+
+
+def test_a_run_without_a_baseline_writes_none_and_compares_nothing(tmp_path):
     path = tmp_path / "bass.json"
-    verdict = judge_against_baseline(PATCH, path)
-    assert not verdict["passed"] and verdict["score"] == 0 and "run again" in verdict["note"]
-    assert json.loads(path.read_text()) == PATCH
-    # The run after it compares.
-    assert judge_against_baseline(dict(PATCH), path)["passed"]
+    for _ in range(2):  # the second run used to pass against the first
+        verdict = judge_against_baseline(dict(PATCH), path)
+        assert not verdict["passed"] and verdict["score"] == 0
+        assert verdict["not_checked"] == "no baseline" and verdict["note"] == "not checked: no baseline"
+        assert list(tmp_path.iterdir()) == []
 
 
 def test_silence_is_never_stored_as_a_baseline(tmp_path):

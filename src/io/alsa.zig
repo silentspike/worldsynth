@@ -2,6 +2,7 @@ const std = @import("std");
 const jack_mod = @import("jack.zig");
 const rt = @import("rt.zig");
 const midi_timing = @import("midi_timing.zig");
+const midi_clock = @import("midi_clock.zig");
 const rt_stats = @import("rt_stats.zig");
 const alsa_capture = @import("alsa_capture.zig");
 
@@ -474,6 +475,23 @@ pub const AlsaClient = struct {
         return true;
     }
 
+    const RECORD_DIR_MAX = instance.EARS_ROOT.len + 1 + instance.NAME_MAX;
+    pub const RECORD_PATH_MAX = RECORD_DIR_MAX + 1 + CAPTURE_ID_MAX + ".raw".len;
+
+    /// The length a recording asked to be `duration_ms` long gets.
+    pub fn recordMs(duration_ms: u32) u32 {
+        return std.math.clamp(duration_ms, RECORD_MIN_MS, RECORD_MAX_MS);
+    }
+
+    /// Where `requestRecording` writes for `run_id` (`isCaptureId`, or null).
+    pub fn recordingPath(out: *[RECORD_PATH_MAX]u8, run_id: ?[]const u8) []const u8 {
+        const inst = &instance.current;
+        const rid = run_id orelse return inst.path(out, CAPTURE_FALLBACK_BASE, ".raw") catch unreachable;
+        var dir_buf: [RECORD_DIR_MAX]u8 = undefined;
+        const dir = inst.ears_dir(&dir_buf, instance.EARS_ROOT) catch unreachable;
+        return std.fmt.bufPrint(out, "{s}/{s}.raw", .{ dir, rid }) catch unreachable;
+    }
+
     /// Request a recording of `duration_ms` milliseconds into
     /// `/srv/ears/{run_id}.raw` (`/srv/ears/{instance}/{run_id}.raw` for a
     /// named instance, instance.zig), with a `.ready` marker when it is
@@ -492,13 +510,9 @@ pub const AlsaClient = struct {
                 return .no_own_dir;
             }
         }
-        const ms = std.math.clamp(duration_ms, RECORD_MIN_MS, RECORD_MAX_MS);
-        var dir_buf: [instance.EARS_ROOT.len + 1 + instance.NAME_MAX]u8 = undefined;
-        var path_buf: [dir_buf.len + 1 + CAPTURE_ID_MAX + ".raw".len]u8 = undefined;
-        const path = if (run_id) |rid| blk: {
-            const dir = inst.ears_dir(&dir_buf, instance.EARS_ROOT) catch unreachable;
-            break :blk std.fmt.bufPrint(&path_buf, "{s}/{s}.raw", .{ dir, rid }) catch unreachable;
-        } else inst.path(&path_buf, CAPTURE_FALLBACK_BASE, ".raw") catch unreachable;
+        const ms = recordMs(duration_ms);
+        var path_buf: [RECORD_PATH_MAX]u8 = undefined;
+        const path = recordingPath(&path_buf, run_id);
         const accepted = capture_writer.request(path, ms);
         if (accepted) {
             std.debug.print("ALSA: recording requested ({d}ms) → {s}\n", .{ ms, path });
@@ -925,6 +939,12 @@ pub const AlsaClient = struct {
                 continue;
             }
 
+            // The period's work starts here, at the wake: what follows
+            // until the last write is the thread's work, the wait above is not.
+            const woke = rt_stats.nowNs();
+            var frames_done: u64 = 0;
+            defer if (frames_done > 0) rt_stats.periodDone(rt_stats.nowNs() -| woke, frames_done, self.period_size, self.sample_rate);
+
             // The status page just before and after the look at the pointer:
             // the stamp of the pointer avail_update saw (#543).
             const probe_start = midi_timing.nowNs();
@@ -989,6 +1009,7 @@ pub const AlsaClient = struct {
                     self.handleXrun();
                     break; // re-enter outer loop (wait + avail_update)
                 }
+                frames_done += @intCast(ret);
                 avail -|= @intCast(ret);
             }
         }
@@ -1178,7 +1199,11 @@ pub fn readRawMidi(rm: *snd_rawmidi_t, handler: MidiEventFn, running: *const std
         }
 
         const count: usize = @intCast(n);
+        // The clock's bytes take their time here, as they come: the parser
+        // drops them, and the Song Position Pointer's data with them.
+        const now = midi_timing.nowNs();
         for (buf[0..count]) |byte| {
+            midi_clock.device.offer(byte, now);
             const message = parser.feed(byte) orelse continue;
             if (jack_mod.MidiEvent.parse(0, message.bytes[0..message.len])) |event| {
                 handler(event);
@@ -1712,6 +1737,39 @@ test "device opens with 128 frames unless another supported period is asked for"
     try std.testing.expect(!AlsaClient.setPreferredPeriod(0));
     try std.testing.expectEqual(@as(u32, 64), AlsaClient.preferredPeriod());
     try std.testing.expect(AlsaClient.setPreferredPeriod(AlsaClient.DEFAULT_PERIOD_FRAMES));
+}
+
+test "device: its period stays what it is however many xruns come, and nothing asks for another [serial]" {
+    // It was grown after 999 xruns, for good, by an adaptation meant to be
+    // off, and with it the latency of everything measured after.
+    const client = try std.testing.allocator.create(AlsaClient);
+    defer std.testing.allocator.destroy(client);
+    // ALSA's own device without hardware takes every period: one that asked
+    // for another would get it.
+    var pcm: ?*snd_pcm_t = null;
+    try std.testing.expectEqual(@as(c_int, 0), snd_pcm_open(&pcm, "null", SND_PCM_STREAM_PLAYBACK, 0));
+    defer _ = snd_pcm_close(pcm.?);
+    const active_before = AlsaClient.active_period_size.load(.acquire);
+    defer AlsaClient.active_period_size.store(active_before, .release);
+    const requested_before = AlsaClient.requested_period_size.load(.acquire);
+    defer AlsaClient.requested_period_size.store(requested_before, .release);
+    client.pcm = pcm.?;
+    client.format = .float_le;
+    client.sample_rate = 48_000;
+    client.xrun_count = 0;
+    AlsaClient.requested_period_size.store(0, .release);
+    try std.testing.expect(client.reconfigurePcm(256));
+    try std.testing.expectEqual(@as(u32, 256), client.period_size);
+    try std.testing.expect(client.reconfigurePcm(128));
+    try std.testing.expectEqual(@as(u32, 128), client.period_size);
+    const before = AlsaClient.device_xruns.load(.monotonic);
+    for (0..3000) |_| client.handleXrun();
+    try std.testing.expectEqual(@as(u32, 128), client.period_size);
+    try std.testing.expectEqual(@as(u32, 256), client.buffer_size);
+    try std.testing.expectEqual(@as(u32, 0), AlsaClient.requested_period_size.load(.acquire));
+    // Every one is counted, for the thread and for engine_info.
+    try std.testing.expectEqual(@as(u32, 3000), client.xrun_count);
+    try std.testing.expectEqual(@as(u32, 3000), @as(u32, @intCast(AlsaClient.device_xruns.load(.monotonic) - before)));
 }
 
 test "recordFrames converts milliseconds exactly" {

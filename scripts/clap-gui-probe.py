@@ -15,7 +15,13 @@ server (XWayland on the development desktop: DISPLAY=:0 and its XAUTHORITY).
    from the window's environment, as only its user can): a knob dragged
    with the pointer, and the host must see GESTURE_BEGIN, the values,
    GESTURE_END for that parameter
-5. gui.set_size: the window must follow; gui.destroy: it must end
+5. a preset loaded as from the host's browser, its recording missing: the
+   window must show its value, its name and the mark, the host's log must
+   name the file
+6. gui.set_size: the window must follow; gui.destroy: it must end
+7. a window opened after the load must show the same; the state saved before
+   it (a project, a step of the host's undo) must bring the value back and
+   take name and mark away
 
 Prints one line a check and ends with 1 if one fails.
 """
@@ -24,6 +30,7 @@ import json
 import os
 import pathlib
 import sys
+import tempfile
 import threading
 import time
 
@@ -47,6 +54,9 @@ class HostParams(C.Structure):
     _fields_ = [("rescan", C.CFUNCTYPE(None, C.POINTER(Host), C.c_uint32)),
                 ("clear", C.CFUNCTYPE(None, C.POINTER(Host), C.c_uint32, C.c_uint32)),
                 ("request_flush", HOST_FN)]
+
+class HostLog(C.Structure):
+    _fields_ = [("log", C.CFUNCTYPE(None, C.POINTER(Host), C.c_int32, C.c_char_p))]
 
 class Entry(C.Structure):
     _fields_ = [("clap_version", Version), ("init", C.CFUNCTYPE(C.c_bool, C.c_char_p)),
@@ -91,6 +101,18 @@ class Gui(C.Structure):
                 ("set_parent", C.CFUNCTYPE(C.c_bool, P, C.POINTER(Window))),
                 ("set_transient", C.c_void_p), ("suggest_title", C.c_void_p),
                 ("show", C.CFUNCTYPE(C.c_bool, P)), ("hide", C.CFUNCTYPE(C.c_bool, P))]
+
+class PresetLoad(C.Structure):
+    _fields_ = [("from_location", C.CFUNCTYPE(C.c_bool, P, C.c_uint32, C.c_char_p, C.c_char_p))]
+
+class Stream(C.Structure):
+    """clap_istream and clap_ostream: one function, the bytes and how many of them."""
+
+STREAM_FN = C.CFUNCTYPE(C.c_int64, C.POINTER(Stream), C.c_void_p, C.c_uint64)
+Stream._fields_ = [("ctx", C.c_void_p), ("move", STREAM_FN)]
+
+class State(C.Structure):
+    _fields_ = [("save", C.CFUNCTYPE(C.c_bool, P, C.POINTER(Stream))), ("load", C.CFUNCTYPE(C.c_bool, P, C.POINTER(Stream)))]
 
 class Header(C.Structure):
     _fields_ = [("size", C.c_uint32), ("time", C.c_uint32), ("space_id", C.c_uint16), ("type", C.c_uint16), ("flags", C.c_uint32)]
@@ -194,6 +216,69 @@ def until(cond, seconds):
     return cond()
 
 
+def window_access(container):
+    """Environment and server address of the window's program in `container`."""
+    pids = window_pids(container)
+    if not pids:
+        return pids, {}, [], ""
+    env = dict(kv.split("=", 1) for kv in pathlib.Path(f"/proc/{pids[0]}/environ").read_bytes().decode().split("\0") if "=" in kv)
+    cmdline = pathlib.Path(f"/proc/{pids[0]}/cmdline").read_bytes().decode().split("\0")
+    return pids, env, cmdline, cmdline[cmdline.index("--ws-url") + 1] if "--ws-url" in cmdline else ""
+
+
+def window_client(port):
+    """A client of the window's test harness, once its UI answers; None after 20 s."""
+    from ui_test import UITestClient
+    for _ in range(40):
+        client = None
+        try:
+            client = UITestClient(host="127.0.0.1", port=port)
+            client.control_state([CUTOFF_KNOB])
+            return client
+        except Exception:
+            if client:
+                client.close()
+            time.sleep(0.5)
+    return None
+
+
+CUTOFF, CUTOFF_KNOB = 31, "knob-filter-cutoff"  # layer A's filter_cutoff, as the host knows it
+NAME, MARK = "label-preset-current", "label-preset-warning"
+
+
+def preset_shown(client, cutoff, name, mark):
+    """Whether the window shows this cutoff, this name and the mark beside it or none; what it shows."""
+    def text(state):
+        return ((state or {}).get("text") or "").strip()
+    state = {}
+
+    def there():
+        state.update(client.control_state([CUTOFF_KNOB, NAME, MARK]))
+        value = (state[CUTOFF_KNOB] or {}).get("value")
+        return value is not None and abs(value - cutoff) < 1 and name in text(state[NAME]) and bool(state[MARK]) == mark
+    return until(there, 5), f"cutoff {(state[CUTOFF_KNOB] or {}).get('value')}, name {text(state[NAME])!r}, mark {text(state[MARK])!r}"
+
+
+def save_state(plugin, state):
+    kept = bytearray()
+
+    def write(_s, data, n):
+        kept.extend(C.string_at(data, n))
+        return n
+    return state.save(plugin, C.byref(Stream(None, STREAM_FN(write)))), bytes(kept)
+
+
+def load_state(plugin, state, kept):
+    at = [0]
+
+    def read(_s, data, n):
+        piece = kept[at[0]:at[0] + n]
+        C.memmove(data, piece, len(piece))
+        at[0] += len(piece)
+        return len(piece)
+    return state.load(plugin, C.byref(Stream(None, STREAM_FN(read))))
+
+
 def main():
     path = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "zig-out/lib/worldsynth.clap").resolve()
     lib = C.CDLL(str(path))
@@ -207,8 +292,12 @@ def main():
                         C.CFUNCTYPE(None, C.POINTER(Host), C.c_uint32, C.c_uint32)(lambda h, i, f: None),
                         HOST_FN(lambda h: flushes.__setitem__(0, flushes[0] + 1)))
 
+    logged = []
+    log = HostLog(HostLog._fields_[0][1](lambda _h, severity, text: logged.append((severity, text.decode()))))
+
     def host_ext(_h, name):
-        return C.cast(C.pointer(params), C.c_void_p).value if name == b"clap.params" else None
+        ext = {b"clap.params": params, b"clap.log": log}.get(name)
+        return C.cast(C.pointer(ext), C.c_void_p).value if ext is not None else None
 
     keep = [HOST_EXT(host_ext), HOST_FN(lambda h: None), HOST_FN(lambda h: None), HOST_FN(lambda h: None)]
     host = Host(Version(1, 2, 7), None, b"clap-gui-probe", b"worldsynth", b"", b"1", *keep)
@@ -303,11 +392,8 @@ def main():
         check("at the size the plugin was asked for", until(lambda: size_of(dpy, child_win) == (1600, 1000), 10), f"{size_of(dpy, child_win)}")
 
     # The window's program and its token (only its user can read its environment).
-    pids = window_pids(container)
+    pids, env, cmdline, url = window_access(container)
     check("the window's program runs", len(pids) == 1, " ".join(pids))
-    env = dict(kv.split("=", 1) for kv in pathlib.Path(f"/proc/{pids[0]}/environ").read_bytes().decode().split("\0") if "=" in kv) if pids else {}
-    cmdline = pathlib.Path(f"/proc/{pids[0]}/cmdline").read_bytes().decode().split("\0") if pids else []
-    url = cmdline[cmdline.index("--ws-url") + 1] if "--ws-url" in cmdline else ""
     check("the token is not on the command line", env.get("WORLDSYNTH_WS_TOKEN", "x") not in " ".join(cmdline))
     port = int(url.rsplit(":", 1)[1]) if url else 0
     os.environ.update({"WORLDSYNTH_WS_HOST": "127.0.0.1", "WORLDSYNTH_WS_PORT": str(port), "WORLDSYNTH_WS_TOKEN": env.get("WORLDSYNTH_WS_TOKEN", "")})
@@ -360,16 +446,7 @@ def main():
           f"last {words[2]} ns, longest {words[3]} ns" if words else "")
     check("and the load it shows is a figure, not 0", cpu is not None and cpu > 0, f"cpu {cpu:.4f}" if cpu is not None else "")
 
-    from ui_test import UITestClient
-    client = None
-    for _ in range(40):
-        try:
-            client = UITestClient()
-            client.control_state(["knob-filter-cutoff"])
-            break
-        except Exception:
-            client = None
-            time.sleep(0.5)
+    client = window_client(port)
     check("the window's UI answers through the instance's server", client is not None, url)
     if client:
         with lock:
@@ -378,8 +455,7 @@ def main():
         time.sleep(0.5)
         with lock:
             seen = list(events)
-        cutoff = 31  # layer A's filter_cutoff, as the host knows it
-        mine = [e for e in seen if e[1] == cutoff]
+        mine = [e for e in seen if e[1] == CUTOFF]
         kinds = [e[0] for e in mine]
         check("a drag: GESTURE_BEGIN, values, GESTURE_END (#524 AC-2)",
               len(kinds) >= 3 and kinds[0] == GESTURE_BEGIN and kinds[-1] == GESTURE_END and PARAM_VALUE in kinds,
@@ -387,11 +463,26 @@ def main():
         values = [e[2] for e in mine if e[0] == PARAM_VALUE]
         check("the value the host is told is the knob's", bool(values), f"{values[-1]:.1f} Hz" if values else "")
         # The host automates: the window shows it (#442 AC-3).
-        host_value[0] = (cutoff, 1234.5)
+        host_value[0] = (CUTOFF, 1234.5)
         shown = until(lambda: abs((client.control_state(["knob-filter-cutoff"]).get("knob-filter-cutoff") or {}).get("value", 0) - 1234.5) < 1, 5)
         state = client.control_state(["knob-filter-cutoff"]).get("knob-filter-cutoff")
         check("a value the host sets shows at the window's knob (#442 AC-3)", bool(shown), f"{state}")
+
+    # A preset of the host's browser: nothing of it comes through the window.
+    preset_load = C.cast(plugin.contents.get_extension(plugin, b"clap.preset-load/2"), C.POINTER(PresetLoad)).contents
+    state_ext = C.cast(plugin.contents.get_extension(plugin, b"clap.state"), C.POINTER(State)).contents
+    saved, before = save_state(plugin, state_ext)
+    check("the host saves the state", saved and len(before) > 0, f"{len(before)} bytes")
+    recording, name = "host-probe/none.wav", "A preset of the host"
+    with tempfile.TemporaryDirectory() as folder:
+        file = pathlib.Path(folder) / f"{name}.wsp"
+        file.write_text(json.dumps({"worldsynth_preset": 3, "meta": {"name": name}, "layers": [
+            {"params": {"osc1_engine": 13, "filter_cutoff": 432.0}, "samples": [recording, None, None]}]}))
+        check("the host loads a preset of its browser", preset_load.from_location(plugin, 0, str(file).encode(), None))
+    if client:
+        check("the window shows its value, its name and the mark", *preset_shown(client, 432.0, name, True))
         client.close()
+    check("the host's log names the recording that is missing", [severity for severity, text in logged if recording in text] == [2], f"{logged}")
 
     check("gui set_size", gui.set_size(plugin, 1280, 800))
     if container:
@@ -403,6 +494,22 @@ def main():
     ended = until(lambda: not window_pids(container), 5)
     check("gui destroy ends the window's program", ended)
     check("and takes the plugin's window out of the host's", until(lambda: not children(dpy, parent), 5), f"{children(dpy, parent)}")
+
+    # A window that opens after the load, and a state the host brings back.
+    check("the window opens again", gui.create(plugin, b"x11", False) and gui.set_parent(plugin, C.byref(Window(b"x11", parent))) and gui.show(plugin))
+    container = (children(dpy, parent) or [None])[0]
+    pids, env, _, url = until(lambda: (lambda got: got if got[3] else None)(window_access(container)), 20) or ([], {}, [], "")
+    os.environ["WORLDSYNTH_WS_TOKEN"] = env.get("WORLDSYNTH_WS_TOKEN", "")
+    client = window_client(int(url.rsplit(":", 1)[1])) if url else None
+    check("its UI answers", client is not None, url)
+    if client:
+        check("it shows the preset that was loaded before it opened", *preset_shown(client, 432.0, name, True))
+        check("the host brings the state from before the preset back", load_state(plugin, state_ext, before))
+        check("the window shows its value, calls it a project and shows no mark", *preset_shown(client, 1234.5, "Project", False))
+        client.close()
+    gui.hide(plugin)
+    gui.destroy(plugin)
+    check("gui destroy ends this window's program as well", until(lambda: not window_pids(container), 5))
 
     running[0] = False
     t.join()

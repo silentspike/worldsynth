@@ -19,8 +19,11 @@ import { presetStore } from './stores/presets.svelte';
 import { tuningStore } from './stores/tuning.svelte';
 import { sampleFilesStore } from './stores/sample-files.svelte';
 import { undoStore } from './stores/undo.svelte';
+import { vocoderInputStore } from './stores/vocoder-input.svelte';
 import { midiMappingStore } from './stores/midi-mapping.svelte';
 import { inputPitchStore } from './stores/input-pitch.svelte';
+import { clockStore } from './stores/clock.svelte';
+import { audioErrorStore } from './stores/audioErrors.svelte';
 import { modShapesStore } from './stores/mod-shapes.svelte';
 
 // ── Commands (UI → DSP) ────────────────────────────────────────────
@@ -28,6 +31,13 @@ import { modShapesStore } from './stores/mod-shapes.svelte';
 export interface ParamCommand {
   cmd: 'set_param' | 'note_on' | 'note_off' | 'preset_load' | 'pitch_bend' | 'mod_wheel' | 'gesture';
   id: number;
+  val: number;
+}
+
+/** A chord in one message (ws_server notes_on / notes_off). */
+export interface NotesCommand {
+  cmd: 'notes_on' | 'notes_off';
+  notes: number[];
   val: number;
 }
 
@@ -86,7 +96,7 @@ declare global {
     webkit?: {
       messageHandlers: {
         synth?: {
-          postMessage(msg: ParamCommand): void;
+          postMessage(msg: ParamCommand | NotesCommand): void;
         };
         // WP-193: Scene-Commands (registered in gtk_window.zig via
         // webkit_user_content_manager_register_script_message_handler).
@@ -219,6 +229,20 @@ export class SynthBridge {
     this.postMessage({ cmd: 'note_off', id: note, val: 0 });
   }
 
+  /** A chord struck or let go at once: one message, and the engine begins
+   *  or ends its notes in the same block. As single notes a few milliseconds
+   *  apart they fell into different blocks, and a chord sounded different
+   *  every time it was played. */
+  sendNotes(on: boolean, notes: number[], velocity = 100): void {
+    if (notes.length === 0) return;
+    const msg: NotesCommand = {
+      cmd: on ? 'notes_on' : 'notes_off',
+      notes: notes.map((n) => Math.round(n)),
+      val: on ? Math.round(Math.min(127, Math.max(1, velocity))) : 0,
+    };
+    this.postMessage(msg);
+  }
+
   loadPreset(id: number): void {
     this.postMessage({ cmd: 'preset_load', id, val: 0 });
   }
@@ -282,7 +306,7 @@ export class SynthBridge {
     );
   }
 
-  private postMessage(msg: ParamCommand): void {
+  private postMessage(msg: ParamCommand | NotesCommand): void {
     if (this.shouldUseWebSocketTransport()) {
       if (this.ws?.readyState === WebSocket.OPEN) {
         this.ws.send(JSON.stringify(msg));
@@ -317,7 +341,8 @@ export class SynthBridge {
     //           2) window.__SYNTH_WS_URL (injected via JS, may arrive late)
     //           3) VITE_SYNTH_WS_URL env var
     //           4) localhost fallback
-    const url = withEngineToken(this.resolveWsUrl() ?? 'ws://localhost:9090', window.location.search);
+    const engine = this.resolveWsUrl() ?? 'ws://localhost:9090';
+    const url = withEngineToken(engine, window.location.search);
 
     try {
       this.ws = new WebSocket(url);
@@ -329,7 +354,7 @@ export class SynthBridge {
 
     this.ws.onopen = () => {
       this.connected = true;
-      console.info('[bridge] WebSocket connected to engine at', url);
+      console.info('[bridge] WebSocket connected to engine at', engine);  // not `url`: the token is in it
       // The engine keeps running while the UI comes and goes: ask for the
       // values the controls have to show (answered as `param_values`).
       this.ws?.send(JSON.stringify({ cmd: 'sync_params' }));
@@ -340,6 +365,8 @@ export class SynthBridge {
       // And the shapes of the MSEGs and the sequencer's patterns: the engine
       // sends them only when they change (#29).
       modShapesStore.requestAll();
+      // And whether a MIDI clock comes in: sent only when that changes.
+      this.ws?.send(JSON.stringify({ cmd: 'clock_get' }));
       // Start ping/pong RTT measurement every 2 seconds
       this.wsPingTimer = setInterval(() => this.sendPing(), 2000);
     };
@@ -467,6 +494,10 @@ export class SynthBridge {
           modShapesStore.receivePattern(msg);
         } else if (msg.type === 'input_pitch') {
           inputPitchStore.receive(msg);
+        } else if (msg.type === 'clock_state') {
+          clockStore.receive(msg);
+        } else if (msg.type === 'audio_error') {
+          audioErrorStore.receive(msg);
         } else if (msg.type === 'midi_map') {
           midiMappingStore.receive(msg);
         } else if (msg.type === 'preset_list') {
@@ -475,6 +506,8 @@ export class SynthBridge {
           presetStore.receiveDone(msg);
         } else if (msg.ok === false && typeof msg.error === 'string' && msg.error.startsWith('preset')) {
           presetStore.receiveError(msg.error);
+        } else if (msg.type === 'preset_measured') {
+          presetStore.receiveMeasured(msg);
         } else if (msg.type === 'preset_current') {
           presetStore.receiveCurrent(msg);
         } else if (msg.type === 'undo_state') {
@@ -485,6 +518,12 @@ export class SynthBridge {
           tuningStore.receiveDone();
         } else if (msg.ok === false && typeof msg.error === 'string' && (msg.error.startsWith('tuning') || msg.error === 'no tuning here')) {
           tuningStore.receiveError(msg.error);
+        } else if (msg.type === 'audio_in_state') {
+          vocoderInputStore.receiveState(typeof msg.file === 'string' ? msg.file : null);
+        } else if (typeof msg.action === 'string' && msg.action.startsWith('audio_in_file') && msg.ok === true) {
+          vocoderInputStore.receiveDone(msg.action);
+        } else if (msg.ok === false && typeof msg.error === 'string' && msg.error.startsWith('audio_in_file')) {
+          vocoderInputStore.receiveError(msg.error);
         } else if (msg.type === 'sample_state' && Array.isArray(msg.files)) {
           sampleFilesStore.receiveState(msg.files);
         } else if (typeof msg.action === 'string' && msg.action.startsWith('sample_file') && msg.ok === true) {

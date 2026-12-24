@@ -15,6 +15,7 @@ import numpy as np
 
 from ..core.capture import record_raw, load_capture
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 from . import arp
 
 _RECORDING_MAP: dict[str, list[str]] = {}
@@ -86,7 +87,7 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
     else:
         score = 0
         detail = f"sounding: {list(heard)}, asked: {list(expected)}"
-    return {**result, "objective_score": score, "passed": score >= 8, "detail": detail}
+    return {**result, "objective_score": score, "passed": score >= TARGET, "detail": detail}
 
 
 def judge(load) -> list[dict]:

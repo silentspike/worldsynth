@@ -94,7 +94,7 @@ def _load_baseline_count() -> int:
             return 0
         with open(bl_path) as f:
             data = yaml.safe_load(f)
-        return len(data.get("baselines", []))
+        return len(data.get("baselines") or [])
     except Exception:
         return 0
 
@@ -141,12 +141,12 @@ TEST_INFO = {
     "13-VowelMorph": ("5 vowels have distinct F1 frequencies", ">=3 unique F1 values (50Hz bins)"),
     "14-CombChar": ("KS damping affects timbre (spectral flatness)", "flatness diff > 0.05 between reso=0.2 and 0.9"),
     "16-Transient": ("Filter attack crest per topology", "SVF/Ladder/K35 each in topology-specific target range"),
-    "17-Zipper": ("Cutoff sweep has no clicks", "max 2 clicks over 80 steps"),
+    "17-Zipper": ("Cutoff sweep leaves no steps", "bends at most 2.5x the sine's own"),
     "18-GainMatch": ("Filter types have similar output level", "spread < 3dB across 5 types"),
     "19-Stereo": ("Stereo width via per-OSC pan", "width>=0.01 with OSC1 L / OSC2 R panning"),
-    "20-CutMod": ("LFO modulation audible, no clicks", "max 1 click, centroid std 30-400Hz"),
+    "20-CutMod": ("LFO modulation audible, no steps", "level swings by 1dB or more, bends at most 2.5x the sine's own"),
     "21-Performance": ("32 voices play without clipping", "RMS>-40dB, peak<0.9, healthy"),
-    "P1-Smoothness": ("Param sweeps produce no clicks", "avg <=1 click, max var <4dB"),
+    "P1-Smoothness": ("Param sweeps leave no steps", "bends at most 2.5x the sine's own, max var <4dB"),
     "P2-BassRetain": ("Bass preserved under reso/drive/mod", "worst loss >=-3dB"),
     "P3-ResoBeauty": ("Resonance sounds musical, not harsh", "harsh <+3dB, bass >-20dB relative"),
     "P4-ChordStab": ("A chord keeps the balance the filter's design gives it", "within 1 dB of the model"),
@@ -313,8 +313,10 @@ def _result_matrix_row(test: dict) -> str:
     informational = test.get("informational", False)
     detail = escape(test.get("detail", ""))
     suite = escape(test.get("suite", ""))
-    status = "NOT RUN" if not_run else "INFO" if informational else "PASS" if passed else "FAIL"
-    status_color = "#666" if not_run else "#66ccff" if informational else "#00ff88" if passed else "#ff3355"
+    not_checked = test.get("not_checked")
+    status = ("NOT RUN" if not_run else "NOT CHECKED" if not_checked else "INFO" if informational
+              else "PASS" if passed else "FAIL")
+    status_color = "#666" if not_run else "#ffcc00" if not_checked else "#66ccff" if informational else "#00ff88" if passed else "#ff3355"
     internal_score = test.get("internal_score")
     if internal_score is None and not not_run:
         internal_score = test.get("objective_score")
@@ -450,6 +452,15 @@ def _test_row(test: dict, gate_color: str) -> str:
             f'<div style="background:{bar_color};height:14px;width:{bar_w}px;border-radius:3px"></div></div>'
             f' <span style="color:{bar_color};font-size:12px;font-weight:bold">{score:.1f}</span></td>'
             f'<td style="padding:4px 8px;font-size:11px;color:#7ec8ff">{detail} | digital-only informational</td>'
+            f'</tr>'
+        )
+    if test.get("not_checked"):
+        return (
+            f'<tr style="border-bottom:1px solid #222222">'
+            f'<td style="padding:4px 8px;color:#ffcc00;font-weight:bold;width:70px">NOT CHECKED</td>'
+            f'<td style="padding:4px 8px;color:{gate_color}">{name}</td>'
+            f'<td style="padding:4px 8px;width:220px;color:#ffcc00">nothing to compare with</td>'
+            f'<td style="padding:4px 8px;font-size:11px;color:#888888">{detail}</td>'
             f'</tr>'
         )
     passed = test.get("passed", False)
@@ -948,7 +959,9 @@ def save_html_report_v2(
     cal_display_order = [
         ("sample_rate", "Sample Rate"),
         ("engine_noise_floor_db", "Engine Noise Floor"),
-        ("ur22_noise_floor_db", "UR22 Noise Floor (global)"),
+        ("ur22_noise_floor_db", "UR22 Noise Floor above 20 Hz (mean of both sides)"),
+        ("ur22_noise_floor_l_db", "UR22 Noise Floor above 20 Hz L"),
+        ("ur22_noise_floor_r_db", "UR22 Noise Floor above 20 Hz R"),
         ("noise_floor_l_dbfs", "UR22 Noise Floor L"),
         ("noise_floor_r_dbfs", "UR22 Noise Floor R"),
         ("engine_ref_db", "Engine Reference Level"),
@@ -1108,7 +1121,7 @@ def save_html_report_v2(
 + '</table>' if metadata.get('via_ui') else '<div style="color:#555;font-size:11px">UI was not active in this run.</div>'}
 
 <h2 style="color:#ffcc00">Baseline Registry</h2>
-<div style="color:#888;font-size:11px">{'No baselines registered — first approved run creates initial baselines.' if not _load_baseline_count() else f'{_load_baseline_count()} baselines registered'}</div>
+<div style="color:#888;font-size:11px">{'No baselines registered.' if not _load_baseline_count() else f'{_load_baseline_count()} baselines registered'}</div>
 
 <h2 style="color:#ffcc00">Report Versions (v3)</h2>
 <table style="width:auto">
@@ -1135,7 +1148,12 @@ def save_html_report_v2(
 </div>
 
 <script>
-const RUNNER_URL = 'http://localhost:8891';
+// `./ear report` opens this page with the token of the runner it started.
+const RUNNER_URL = 'http://127.0.0.1:8891';
+const RUNNER_TOKEN = new URLSearchParams(location.hash.slice(1)).get('runner') ?? '';
+function askRunner(path, params) {{
+    return fetch(RUNNER_URL + path + '?' + new URLSearchParams({{ ...params, token: RUNNER_TOKEN }}));
+}}
 
 // Gate mapping: which test groups belong to which gate
 const GATE_MAP = {{
@@ -1248,7 +1266,7 @@ async function runTest(test, path) {{
     if (statusEl) {{ statusEl.textContent = '...'; statusEl.style.color = '#ff8'; }}
 
     try {{
-        const r = await fetch(RUNNER_URL + '/run?test=' + encodeURIComponent(test) + '&path=' + encodeURIComponent(path));
+        const r = await askRunner('/run', {{ test, path }});
         const j = await r.json();
         if (j.error) {{
             txt.style.color = '#f55';
@@ -1258,7 +1276,7 @@ async function runTest(test, path) {{
         }}
         const poll = setInterval(async () => {{
             try {{
-                const s = await fetch(RUNNER_URL + '/status');
+                const s = await askRunner('/status');
                 const st = await s.json();
                 if (!st.running) {{
                     clearInterval(poll);
@@ -1269,7 +1287,7 @@ async function runTest(test, path) {{
                         const score = scoreMatch ? parseFloat(scoreMatch[1]) : 0;
                         const dur = st.last_result.duration;
                         txt.style.color = pass ? '#0f8' : '#f55';
-                        txt.textContent = test + ': ' + score + '/10 ' + (pass?'PASS':'FAIL') + ' (' + dur.toFixed(1) + 's)';
+                        txt.textContent = test + ': ' + (scoreMatch ? score + '/10 ' : '') + (pass?'PASS':'FAIL') + ' (' + dur.toFixed(1) + 's)';
                         updateRow(test, score, pass, path, dur);
                         _testResults[test] = {{ score, passed: pass }};
                         updateGates();
@@ -1281,7 +1299,7 @@ async function runTest(test, path) {{
         }}, 1000);
     }} catch(e) {{
         txt.style.color = '#f55';
-        txt.textContent = 'Runner nicht aktiv. Starte: python3 audio_ears/test_runner_server.py';
+        txt.textContent = 'Runner nicht aktiv. Starte: ./ear report';
         if (statusEl) {{ statusEl.textContent = '---'; statusEl.style.color = '#666'; }}
     }}
 }}
@@ -1303,7 +1321,9 @@ function startListeningTest() {{
 function playListening(version) {{
     // Trigger test runner to render and play the patch
     const patch = _listeningPatches[_listeningPatch];
-    fetch(RUNNER_URL + '/run?test=listening_' + patch + '_' + version + '&path=internal').catch(() => {{}});
+    askRunner('/run', {{ test: 'listening_' + patch + '_' + version, path: 'internal' }}).then((r) => r.json())
+        .then((j) => {{ if (j.error) throw new Error(j.error); }})
+        .catch((e) => {{ document.getElementById('listening_results').textContent = patch + ' ' + version + ': ' + e.message; }});
 }}
 
 function voteListening(vote) {{

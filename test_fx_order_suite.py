@@ -30,9 +30,9 @@ def two_notes(together: bool) -> np.ndarray:
     first = np.sin(2 * np.pi * F1 * T) * np.where(T < F.MOVE_AT_S, 1.0, np.exp(-(T - F.MOVE_AT_S) / 0.4))
     second = np.sin(2 * np.pi * F2 * T) * (T >= second_at)
     if together:
-        return 0.3 * np.tanh(2.0 * (0.5 * first + 0.5 * second))
+        return 0.3 * np.tanh(4.0 * (0.5 * first + 0.5 * second))
     # Each note distorted by itself, then added (what a room behind the distortion does).
-    return 0.3 * (0.5 * np.tanh(2.0 * first) + 0.5 * np.tanh(2.0 * second))
+    return 0.3 * (0.5 * np.tanh(4.0 * first) + 0.5 * np.tanh(4.0 * second))
 
 
 def held(gap: bool = False, cut: bool = False, step_in_echo: bool = False) -> np.ndarray:
@@ -72,7 +72,7 @@ class Notes(unittest.TestCase):
 
     def test_a_distortion_that_has_both_makes_tones_between_them(self):
         result = F.judge_one("Reverb-Dist", two_notes(True), SR)
-        self.assertGreater(result["between_db"], -40.0)
+        self.assertGreater(result["between_db"], -35.0)
         self.assertTrue(result["passed"], result["detail"])
 
     def test_each_order_fails_on_the_sound_of_the_other(self):
@@ -157,7 +157,7 @@ const f = require(process.argv[2]);
 const numbers = [];
 for (let n = 0; n < f.FX_ORDERS; n++) numbers.push(f.fxOrderOf(n));
 const back = numbers.map((order) => f.fxOrderNumber(order));
-const odd = [NaN, Infinity, -Infinity, -1, -0.5, -0.4, 1.4, 5039.4, 5039.5, 5040, 7000].map((v) => f.fxOrderOf(v));
+const odd = [NaN, Infinity, -Infinity, -1, -0.5, -0.4, 1.4, 40319.4, 40319.5, 40320, 50000].map((v) => f.fxOrderOf(v));
 console.log(JSON.stringify({ count: f.FX_ORDERS, numbers, back, odd }));
 """
 
@@ -167,12 +167,16 @@ class Number(unittest.TestCase):
 
     def test_the_orders_are_counted_as_a_dictionary_lists_them(self):
         self.assertEqual(F.order_number(F.FIXED), 0)
-        self.assertEqual(F.order_number((0, 1, 2, 3, 4, 6, 5)), 1)  # as in the engine's test
-        self.assertEqual(F.order_number((6, 5, 4, 3, 2, 1, 0)), F.FX_ORDERS - 1)
-        for number, order in enumerate(itertools.permutations(range(7))):
+        self.assertEqual(F.order_number((0, 1, 2, 3, 4, 5, 7, 6)), 1)  # as in the engine's test
+        self.assertEqual(F.order_number((7, 6, 5, 4, 3, 2, 1, 0)), F.FX_ORDERS - 1)
+        for number, order in enumerate(itertools.permutations(range(8))):
             self.assertEqual(F.order_number(order), number)
         with self.assertRaises(ValueError):
-            F.order_number((0, 1, 2, 3, 4, 5, 5))
+            F.order_number((0, 1, 2, 3, 4, 5, 6, 6))
+        # The vocoder (WP-451) is kind 0: the orders of the seven before it, the
+        # vocoder first, keep their numbers (0 to 5039).
+        for number, order in enumerate(itertools.permutations(range(1, 8))):
+            self.assertEqual(F.order_number((0,) + order), number)
 
     def test_the_ui_counts_as_the_suite_does(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -182,7 +186,7 @@ class Number(unittest.TestCase):
             script.write_text(SCRIPT)
             out = json.loads(subprocess.run(["node", str(script), str(bundle)], check=True, capture_output=True, text=True).stdout)
         self.assertEqual(out["count"], F.FX_ORDERS)
-        orders = [list(order) for order in itertools.permutations(range(7))]
+        orders = [list(order) for order in itertools.permutations(range(8))]
         self.assertEqual(out["numbers"], orders)
         self.assertEqual(out["back"], list(range(F.FX_ORDERS)))
         fixed, last = orders[0], orders[-1]

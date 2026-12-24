@@ -12,6 +12,7 @@
 import { bridge } from '../bridge';
 import { PARAM_BY_ID } from '../params/registry';
 import { LAYER_STRIDE } from '../params/engine';
+import { historyStep } from './lastOn';
 
 export interface UndoStep {
   kind: 'edit' | 'init' | 'preset' | 'scene' | 'tuning';
@@ -20,7 +21,7 @@ export interface UndoStep {
   id: number;
   params: number;
   objects: number;
-  object: 'mseg' | 'pattern' | 'tuning' | null;
+  object: 'mseg' | 'pattern' | 'tuning' | 'sample' | null;
 }
 
 interface UndoState {
@@ -54,6 +55,7 @@ export function describeStep(step: UndoStep | null): string {
   if (step.object === 'mseg') return `${layer}MSEG shape`;
   if (step.object === 'pattern') return `${layer}sequencer pattern`;
   if (step.object === 'tuning') return 'tuning';
+  if (step.object === 'sample') return `${layer}oscillator ${step.id + 1} sample`;
   return 'change';
 }
 
@@ -95,10 +97,12 @@ export const undoStore = {
   },
 
   undo(): void {
+    historyStep(state.next_undo?.kind);
     bridge.sendCommand({ cmd: 'undo' });
   },
 
   redo(): void {
+    historyStep(state.next_redo?.kind);
     bridge.sendCommand({ cmd: 'redo' });
   },
 } as const;

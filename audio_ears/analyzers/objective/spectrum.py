@@ -76,6 +76,36 @@ def find_spectral_peaks(
     return [(float(freqs[p]), float(mag_dB[p])) for p in peaks]
 
 
+def smoothed_psd(signal: np.ndarray, sr: int, lo: float, hi: float) -> tuple[np.ndarray, np.ndarray]:
+    """The power spectrum between `lo` and `hi`, averaged over segments
+    (Welch, 8192 points) and smoothed over a sixth of an octave, in dB.
+
+    For noise through formants: one FFT of noise scatters by 5 dB and more
+    from bin to bin, and its peaks are the noise's, not the filter's."""
+    from scipy.signal import welch
+    x = np.asarray(signal, dtype=np.float64)
+    if x.ndim > 1:
+        x = x.mean(axis=1)
+    if len(x) < 4096 or not np.any(x):
+        return np.zeros(0), np.zeros(0)
+    freqs, power = welch(x, sr, nperseg=8192, noverlap=4096)
+    sel = (freqs >= lo / 1.06) & (freqs <= hi * 1.06)
+    f, pw = freqs[sel], power[sel]
+    smooth = np.array([pw[(f >= fc / 2 ** (1 / 12)) & (f <= fc * 2 ** (1 / 12))].mean() for fc in f])
+    inside = (f >= lo) & (f <= hi)
+    return f[inside], 10 * np.log10(smooth[inside] + 1e-300)
+
+
+def formant_peaks(signal: np.ndarray, sr: int, lo: float, hi: float, prominence_db: float = 6.0) -> list[tuple[float, float]]:
+    """The peaks of `smoothed_psd` that stand `prominence_db` over their surroundings: [(freq_Hz, dB), ...]."""
+    from scipy.signal import find_peaks
+    f, db = smoothed_psd(signal, sr, lo, hi)
+    if len(f) < 3:
+        return []
+    peaks, _ = find_peaks(db, prominence=prominence_db)
+    return [(float(f[p]), float(db[p])) for p in peaks]
+
+
 def compare_spectra(signal_a: np.ndarray, signal_b: np.ndarray, sr: int) -> dict:
     """Log-magnitude (dB) spectral correlation. <0.8 = sonically different.
     Uses dB scale because human hearing is logarithmic — linear magnitude
@@ -158,6 +188,36 @@ def measure_spectral_flatness(signal: np.ndarray, sr: int) -> float:
     import librosa
     flatness = librosa.feature.spectral_flatness(y=signal.astype(np.float32))[0]
     return float(np.mean(flatness))
+
+
+# A measure of a held sound reads only frames that lie whole in it. librosa fills up with zeros at both ends, and the edge
+# this makes in a tone is wide band; how wide hangs on where in its period the take was cut: the same triangle, cut up
+# to 161 samples later, had a flatness of 3e-6 to 8e-5.
+HELD_FRAME = 2048
+
+
+def _whole_frames(signal: np.ndarray) -> np.ndarray:
+    """Magnitudes of the Hann-windowed frames that lie whole in `signal`."""
+    import librosa
+    if len(signal) < HELD_FRAME:
+        raise ValueError(f"{len(signal)} samples are shorter than one frame of {HELD_FRAME}")
+    return np.abs(librosa.stft(np.asarray(signal, dtype=np.float32), n_fft=HELD_FRAME, hop_length=HELD_FRAME // 4, center=False))
+
+
+def held_flatness(signal: np.ndarray, floor_dbfs: float) -> float:
+    """Spectral flatness of a held sound (0: tonal, 1: noise) over white noise at `floor_dbfs`.
+
+    Between the partials of a clean tone there is nothing in the engine and the noise of the loop in its copy. A floor
+    over both keeps the measure to the sound."""
+    import librosa
+    floor = 10.0 ** (floor_dbfs / 10.0) * float(np.sum(librosa.filters.get_window("hann", HELD_FRAME) ** 2))
+    return float(np.mean(librosa.feature.spectral_flatness(S=_whole_frames(signal), amin=floor)[0]))
+
+
+def held_centroid(signal: np.ndarray, sr: int) -> float:
+    """Mean spectral centroid of a held sound, in Hz: what moves in it, and not where it was cut."""
+    import librosa
+    return float(np.mean(librosa.feature.spectral_centroid(S=_whole_frames(signal), sr=sr)[0]))
 
 
 def measure_spectral_centroid(signal: np.ndarray, sr: int) -> float:

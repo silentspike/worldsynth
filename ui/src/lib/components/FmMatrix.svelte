@@ -1,5 +1,6 @@
 <script lang="ts">
   import { paramStore } from '$lib/stores/params.svelte';
+  import { takesValue } from '$lib/utils/takesValue';
   import { P, SPEC } from '$lib/params/engine';
 
   // The nine routes from fm_matrix_00 on, row by row (WP-184).
@@ -83,14 +84,22 @@
     dragValue = null;
   }
 
+  function set(from: number, to: number, value: number): boolean {
+    if (!Number.isFinite(value)) return false;
+    paramStore.send(FM_MOD_BASE + from * 3 + to, Math.round(Math.max(0, Math.min(MAX_INDEX, value)) * 100) / 100);
+    return true;
+  }
+
   function onNodeKeyDown(from: number, to: number, e: KeyboardEvent): void {
     const step = e.shiftKey ? 0.01 : 0.1;
     const now = matrix[from][to];
     let next = now;
     if (e.key === 'ArrowUp') next = Math.min(MAX_INDEX, now + step);
     else if (e.key === 'ArrowDown') next = Math.max(0, now - step);
+    else if (e.key === 'Home') next = 0;
     else return;
-    paramStore.send(FM_MOD_BASE + from * 3 + to, Math.round(next * 100) / 100);
+    e.preventDefault();
+    set(from, to, next);
   }
 </script>
 
@@ -181,12 +190,17 @@
             class:set={matrix[from][to] > 0.01}
             class:below={to < from}
             data-testid="handle-fm-{operators[from].toLowerCase()}-{operators[to].toLowerCase()}"
+            data-param-id={FM_MOD_BASE + from * 3 + to}
             role="slider"
             tabindex="0"
             aria-label="Op {operators[from]} → Op {operators[to]} Modulation"
             aria-valuenow={matrix[from][to]}
             aria-valuemin="0"
             aria-valuemax={MAX_INDEX}
+            data-step={0.01}
+            title="Op {operators[from]} → Op {operators[to]}: drag up or down, the arrow keys (Shift finer), double-click or Home for none"
+            use:takesValue={(value) => set(from, to, value)}
+            ondblclick={() => set(from, to, 0)}
             style:left="{(mid.x / STAGE_W) * 100}%"
             style:top="{(mid.y / STAGE_H) * 100}%"
             onpointerdown={(e) => onNodePointerDown(from, to, e)}

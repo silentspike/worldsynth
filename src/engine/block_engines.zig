@@ -13,9 +13,9 @@ const fm_mod = @import("../dsp/engines/fm_engine.zig");
 
 pub const BLOCK_SIZE: usize = 128;
 
-fn excite_physical_engine(engine: *physical_engine_mod.PhysicalEngine, amplitude: f32) void {
+fn excite_physical_engine(engine: *physical_engine_mod.PhysicalEngine, amplitude: f32, color: f32) void {
     switch (engine.*) {
-        .karplus => |*model| model.excite(amplitude),
+        .karplus => |*model| model.excite_color(amplitude, color),
         .strike => |*model| model.strike(amplitude, 0.55),
         .bow => |*model| model.set_bow(0.5, amplitude),
         .blow => |*model| model.set_blow(amplitude, 0.5),
@@ -26,20 +26,26 @@ fn excite_physical_engine(engine: *physical_engine_mod.PhysicalEngine, amplitude
 /// (the string's delay line) takes it from the part's pitch ramp (#530).
 pub const PITCH_STEP: usize = 16;
 
+/// `out` holds the frames that are heard, up to a block of them: what is
+/// rendered beyond them would be missing from the next block.
 pub fn render_physical_block(
     engine: *physical_engine_mod.PhysicalEngine,
     frequency_hz: f32,
     pitch: ?[]const f32,
     note_started: bool,
-    out: *[BLOCK_SIZE]f32,
+    /// The color of the pluck's burst, phys_excite_color: 0 white, 1 1/k.
+    color: f32,
+    out: []f32,
 ) void {
     // The string's length before it is struck: the strike fills it.
-    engine.set_frequency(if (pitch) |p| frequency_hz * p[@min(PITCH_STEP / 2, p.len - 1)] else frequency_hz);
+    engine.set_frequency(if (pitch) |p| frequency_hz * p[0] else frequency_hz);
     engine.set_damping(0.9975);
-    if (note_started) excite_physical_engine(engine, physical_engine_mod.PLUCK_AMPLITUDE);
-    // At the saw's loudness (#44: physical.PLUCK_LEVEL).
+    if (note_started) excite_physical_engine(engine, physical_engine_mod.PLUCK_AMPLITUDE, color);
+    // At the saw's loudness: the make-up of the burst it was plucked
+    // with (PLUCK_LEVEL for a white one).
+    const level = engine.level();
     defer for (out) |*v| {
-        v.* *= physical_engine_mod.PLUCK_LEVEL;
+        v.* *= level;
     };
     const ramp = pitch orelse {
         engine.process_block(out);
@@ -51,13 +57,14 @@ pub fn render_physical_block(
     // Set alone, without the glide, it was a staircase in the loop's delay.
     const last = ramp.len - 1;
     var at: usize = 0;
-    while (at < BLOCK_SIZE) : (at += PITCH_STEP) {
-        const to_at = at + PITCH_STEP;
+    while (at < out.len) : (at += PITCH_STEP) {
+        const steps = @min(PITCH_STEP, out.len - at);
+        const to_at = at + steps;
         // Past the block's last sample the ramp goes on as it went.
         const to = if (to_at <= last) ramp[to_at] else if (last == 0) ramp[0] else ramp[last] + (ramp[last] - ramp[last - 1]) * @as(f32, @floatFromInt(to_at - last));
         engine.set_frequency(frequency_hz * ramp[@min(at, last)]);
-        engine.glide_to(frequency_hz * to, PITCH_STEP);
-        for (out[at..][0..PITCH_STEP]) |*v| v.* = engine.process_sample();
+        engine.glide_to(frequency_hz * to, steps);
+        for (out[at..to_at]) |*v| v.* = engine.process_sample();
     }
 }
 
@@ -65,12 +72,14 @@ pub fn render_formant_engine_block(
     engine: *formant_engine_mod.FormantEngine,
     frequency_hz: f32,
     pitch: ?[]const f32,
-    out: *[BLOCK_SIZE]f32,
+    note_started: bool,
+    out: []f32,
 ) void {
+    if (note_started) engine.start();
     engine.set_note(frequency_hz);
     engine.set_morph(.a, .e, 0.35);
     // Its exciter follows the part's pitch sample by sample (#530).
-    engine.process_block_ramp(out, pitch);
+    engine.process(out, pitch);
 }
 
 /// The spectral oscillator of a voice: the phase vocoder over the layer's
@@ -78,8 +87,8 @@ pub fn render_formant_engine_block(
 pub const SpectralRuntimeState = struct {
     vocoder: spectral_mod.PhaseVocoder,
 
-    pub fn init(sample_rate: f32) SpectralRuntimeState {
-        return .{ .vocoder = spectral_mod.PhaseVocoder.init(sample_rate) };
+    pub fn init() SpectralRuntimeState {
+        return .{ .vocoder = spectral_mod.PhaseVocoder.init() };
     }
 
     pub fn reset(self: *SpectralRuntimeState) void {
@@ -120,7 +129,7 @@ pub fn render_spectral_block(
     freeze_enabled: bool,
     blur_amount: f32,
     shift_semitones: f32,
-    out: *[BLOCK_SIZE]f32,
+    out: []f32,
 ) void {
     state.vocoder.render(&source, fill_live_source_frame, freeze_enabled, blur_amount, shift_semitones, out);
 }

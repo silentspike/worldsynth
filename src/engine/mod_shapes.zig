@@ -1,7 +1,8 @@
 const std = @import("std");
 const mseg = @import("../dsp/mseg.zig");
 const param = @import("param.zig");
-const Mailbox = @import("mailbox.zig").Mailbox;
+const mailbox = @import("mailbox.zig");
+const Mailbox = mailbox.Mailbox;
 
 // ── The shapes of the MSEGs: from the UI and the host to the audio thread (#540) ──
 // A shape is 64 points, more than the parameters of a layer have room for:
@@ -25,10 +26,21 @@ pub const ShapeStore = struct {
     boxes: [LAYERS][COUNT]Mailbox(mseg.Shape) = undefined,
     /// Counts every set: a reader of the UI side sees whether anything changed.
     version: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// How often each shape became another one (`told_since`).
+    changes: [LAYERS][COUNT]u32 = std.mem.zeroes([LAYERS][COUNT]u32),
+
+    /// Which boxes hold something new (bit layer * COUNT + index).
+    due: mailbox.Due = std.mem.zeroes(mailbox.Due),
+
+    comptime {
+        std.debug.assert(LAYERS * COUNT <= 32);
+    }
 
     pub fn init(self: *ShapeStore) void {
         self.mutex = .{};
+        self.due = std.mem.zeroes(mailbox.Due);
         self.version = std.atomic.Value(u32).init(0);
+        self.changes = std.mem.zeroes([LAYERS][COUNT]u32);
         // The boxes are ready zeroed (mailbox.zig): nothing of them is written.
     }
 
@@ -38,8 +50,10 @@ pub const ShapeStore = struct {
         const clean = mseg.sanitize(shape);
         self.mutex.lock();
         defer self.mutex.unlock();
+        if (!mseg.Shape.eql(&self.shapes[layer][idx], &clean)) self.changes[layer][idx] +%= 1;
         self.shapes[layer][idx] = clean;
         self.boxes[layer][idx].write(clean);
+        self.due.mark(layer * COUNT + idx);
         _ = self.version.fetchAdd(1, .release);
         return clean;
     }
@@ -50,6 +64,23 @@ pub const ShapeStore = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
         return self.shapes[layer][idx];
+    }
+
+    /// A shape that changed since `told`, which is brought up to date; null: it
+    /// did not. One that was changed and set back changed twice: whoever showed
+    /// it in between has to hear of it. Not for the audio thread.
+    pub fn told_since(self: *ShapeStore, layer: usize, idx: usize, told: *u32) ?mseg.Shape {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (self.changes[layer][idx] == told.*) return null;
+        told.* = self.changes[layer][idx];
+        return self.shapes[layer][idx];
+    }
+
+    /// The audio thread, each block: the shapes set since it last asked, a bit
+    /// each (layer * COUNT + index); `take` gives them.
+    pub inline fn take_due(self: *ShapeStore) u32 {
+        return self.due.take();
     }
 
     /// The audio thread: a shape set since it last looked, or null.

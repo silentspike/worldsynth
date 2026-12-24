@@ -8,6 +8,7 @@
    */
   import { P, SPEC } from '$lib/params/engine';
   import { paramStore } from '$lib/stores/params.svelte';
+  import { pointIn } from '$lib/utils/drawing';
   import Knob from './Knob.svelte';
 
   let { kind }: { kind: 'flt' | 'mod' } = $props();
@@ -47,6 +48,10 @@
   const TIME_KNEE_S = 0.01;
   const TIME_SPAN = Math.log(1 + MAX_TIME_S / TIME_KNEE_S);
   const CURVE_C = 5;
+  // A bend is dragged up or down: so far for 1, and this close to the straight line it is straight
+  // (a little more than a pixel, which a pointer cannot hit between).
+  const BEND_UNIT = 30;
+  const BEND_SNAP = 0.05;
 
   function timeToWidth(t: number): number {
     return (Math.log(1 + Math.max(0, t) / TIME_KNEE_S) / TIME_SPAN) * SEGMENT_W;
@@ -112,15 +117,9 @@
   let dragStartValue = 0;
   let svgEl: SVGSVGElement | undefined = $state();
 
-  function svgPoint(e: PointerEvent): { x: number; y: number } {
-    if (!svgEl) return { x: 0, y: 0 };
-    const rect = svgEl.getBoundingClientRect();
-    return { x: ((e.clientX - rect.left) / rect.width) * W, y: ((e.clientY - rect.top) / rect.height) * H };
-  }
-
   function onPointerDown(handle: string, e: PointerEvent): void {
     dragging = handle;
-    const pt = svgPoint(e);
+    const pt = pointIn(svgEl, e);
     dragStartY = pt.y;
     dragStartValue = handle === 'attackCurve' ? attackCurve : curve;
     (e.target as Element).setPointerCapture(e.pointerId);
@@ -128,7 +127,7 @@
 
   function onPointerMove(e: PointerEvent): void {
     if (!dragging) return;
-    const pt = svgPoint(e);
+    const pt = pointIn(svgEl, e);
     const level = Math.max(0, Math.min(1, 1 - (pt.y - PAD) / INNER_H));
     switch (dragging) {
       case 'attack':
@@ -147,8 +146,8 @@
       case 'attackCurve':
       case 'curve': {
         // Up bends the segment towards a quick start (as an analog one), down the other way.
-        const k = Math.max(-1, Math.min(1, dragStartValue + (dragStartY - pt.y) / 30));
-        paramStore.send(dragging === 'attackCurve' ? ids.attackCurve : ids.curve, k);
+        const k = Math.max(-1, Math.min(1, dragStartValue + (dragStartY - pt.y) / BEND_UNIT));
+        paramStore.send(dragging === 'attackCurve' ? ids.attackCurve : ids.curve, Math.abs(k) < BEND_SNAP ? 0 : k);
         break;
       }
     }
@@ -209,27 +208,27 @@
   <path d={path} fill="none" style:stroke={color} stroke-width="1.5" stroke-linecap="round" />
 
   <circle cx={(PAD + attackX) / 2} cy={attackCurveY} r="3" class="handle bend" style:--handle-color={color}
-    data-testid="handle-{ids.slug}-attack-curve" data-param-id={ids.attackCurve} tabindex="0" role="slider"
+    data-testid="handle-{ids.slug}-attack-curve" data-param-id={ids.attackCurve} data-drag-unit={-BEND_UNIT} tabindex="0" role="slider"
     aria-label="{ids.prefix} Attack Curve" aria-valuemin={-1} aria-valuemax={1} aria-valuenow={attackCurve}
     onpointerdown={(e) => onPointerDown('attackCurve', e)} onkeydown={(e) => onHandleKey('attackCurve', e)} />
   <circle cx={(attackX + decayX) / 2} cy={decayCurveY} r="3" class="handle bend" style:--handle-color={color}
-    data-testid="handle-{ids.slug}-curve" data-param-id={ids.curve} tabindex="0" role="slider"
+    data-testid="handle-{ids.slug}-curve" data-param-id={ids.curve} data-drag-unit={-BEND_UNIT} tabindex="0" role="slider"
     aria-label="{ids.prefix} Decay And Release Curve" aria-valuemin={-1} aria-valuemax={1} aria-valuenow={curve}
     onpointerdown={(e) => onPointerDown('curve', e)} onkeydown={(e) => onHandleKey('curve', e)} />
   <circle cx={attackX} cy={PAD} r="4" class="handle" style:--handle-color={color}
-    data-testid="handle-{ids.slug}-attack" tabindex="0" role="slider" aria-label="{ids.prefix} Attack Time"
+    data-testid="handle-{ids.slug}-attack" data-param-id={ids.attack} tabindex="0" role="slider" aria-label="{ids.prefix} Attack Time"
     aria-valuemin={SPEC[ids.attack].min} aria-valuemax={10} aria-valuenow={attack}
     onpointerdown={(e) => onPointerDown('attack', e)} onkeydown={(e) => onHandleKey('attack', e)} />
   <circle cx={decayX} cy={sustainY} r="4" class="handle" style:--handle-color={color}
-    data-testid="handle-{ids.slug}-decay" tabindex="0" role="slider" aria-label="{ids.prefix} Decay Time And Sustain Level"
+    data-testid="handle-{ids.slug}-decay" data-param-id="{ids.decay} {ids.sustain}" data-shown="{decay} {sustain}" tabindex="0" role="slider" aria-label="{ids.prefix} Decay Time And Sustain Level"
     aria-valuemin={0} aria-valuemax={1} aria-valuenow={sustain}
     onpointerdown={(e) => onPointerDown('decay', e)} onkeydown={(e) => onHandleKey('decay', e)} />
   <circle cx={(decayX + sustainEndX) / 2} cy={sustainY} r="4" class="handle" style:--handle-color={color}
-    data-testid="handle-{ids.slug}-sustain" tabindex="0" role="slider" aria-label="{ids.prefix} Sustain Level"
+    data-testid="handle-{ids.slug}-sustain" data-param-id={ids.sustain} tabindex="0" role="slider" aria-label="{ids.prefix} Sustain Level"
     aria-valuemin={0} aria-valuemax={1} aria-valuenow={sustain}
     onpointerdown={(e) => onPointerDown('sustain', e)} onkeydown={(e) => onHandleKey('sustain', e)} />
   <circle cx={releaseX} cy={yOf(0)} r="4" class="handle" style:--handle-color={color}
-    data-testid="handle-{ids.slug}-release" tabindex="0" role="slider" aria-label="{ids.prefix} Release Time"
+    data-testid="handle-{ids.slug}-release" data-param-id={ids.release} tabindex="0" role="slider" aria-label="{ids.prefix} Release Time"
     aria-valuemin={SPEC[ids.release].min} aria-valuemax={10} aria-valuenow={release}
     onpointerdown={(e) => onPointerDown('release', e)} onkeydown={(e) => onHandleKey('release', e)} />
 </svg>

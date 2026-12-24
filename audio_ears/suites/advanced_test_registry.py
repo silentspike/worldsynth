@@ -7,6 +7,8 @@ quality scoring keeps its existing semantics.
 """
 from dataclasses import dataclass
 
+from ..core.levels import LOOP_SILENT_DB
+
 
 @dataclass(frozen=True)
 class AdvancedRecordingSpec:
@@ -265,7 +267,9 @@ _reg(
     dur=1.5,
     desc="External warp slots do not double-process Phase Distortion engine",
     scoring="Spectral correlation against PD reference remains high",
-    analysis={"kind": "compare", "reference": "ae_pd_reference", "min_corr": 0.97},
+    # The same sound, and not 1: the two takes begin at other places of their period, which alone gives 0.996 to 1. A
+    # warp of 0.1 gives 0.957.
+    analysis={"kind": "compare", "reference": "ae_pd_reference", "min_corr": 0.99},
 )
 
 _agg(
@@ -419,16 +423,30 @@ _reg(
     role="baseline",
 )
 
+# With the capture off the place the engine reads at stands still and so does the sound, freeze or not. On, as a patch
+# has it, the engine alone in its layer goes through its built-in material, the same for every note.
 _reg(
-    "ae_spectral_freeze",
+    "ae_spectral_moving",
     "AE5-Spectral",
-    _setup(ENGINE_SPECTRAL, spec_freeze=1.0, spec_blur=0.0, spec_shift=0.0),
+    _setup(ENGINE_SPECTRAL, spec_freeze=0.0, spec_blur=0.0, spec_shift=0.0, live_source_capture_enable=1.0),
     note=NOTE_C4,
     dur=1.8,
     est=5.0,
-    desc="Spectral freeze path produces stable finite output",
-    scoring="Freeze remains finite/audible and does not explode",
-    analysis={"kind": "stability", "min_rms_db": -70.0},
+    desc="The spectral engine going through its material, for freeze",
+    analysis={"kind": "health"},
+    role="baseline",
+)
+
+_reg(
+    "ae_spectral_freeze",
+    "AE5-Spectral",
+    _setup(ENGINE_SPECTRAL, spec_freeze=1.0, spec_blur=0.0, spec_shift=0.0, live_source_capture_enable=1.0),
+    note=NOTE_C4,
+    dur=1.8,
+    est=5.0,
+    desc="Spectral freeze holds one moment of a material that moves",
+    scoring="The level stands still with freeze and moves with the material without it",
+    analysis={"kind": "freeze", "reference": "ae_spectral_moving", "partials_hz": [110.0, 220.0, 329.63], "min_rms_db": -70.0},
 )
 
 _reg(
@@ -458,14 +476,14 @@ _reg(
 _agg(
     "AE5-Spectral",
     "quality",
-    ["ae_spectral_reference", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift"],
+    ["ae_spectral_reference", "ae_spectral_moving", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift"],
     desc="Spectral freeze, blur and shift parameter reachability",
     method="Stability plus reference comparison",
 )
 
 
 # ══════════════════════════════════════════════════════════════
-# AE6/AE7: Neural and Genetic policy tests
+# AE6: Neural without a model, AE7: Genetic
 # ══════════════════════════════════════════════════════════════
 
 _reg(
@@ -476,7 +494,7 @@ _reg(
     dur=1.0,
     desc="Neural without configured ONNX model degrades to silence",
     scoring="No VA fallback signal; finite near-silence is expected until a real model path exists",
-    analysis={"kind": "expected_silence", "max_rms_db": -90.0},
+    analysis={"kind": "expected_silence", "max_rms_db": LOOP_SILENT_DB},
 )
 
 _reg(
@@ -487,7 +505,7 @@ _reg(
     dur=1.0,
     desc="Neural engine value does not fall through to VA/warp signal",
     scoring="No audible VA fallback signal when Neural has no model",
-    analysis={"kind": "expected_silence", "max_rms_db": -90.0},
+    analysis={"kind": "expected_silence", "max_rms_db": LOOP_SILENT_DB},
 )
 
 _agg(
@@ -500,21 +518,20 @@ _agg(
 )
 
 _reg(
-    "ae_genetic_no_va_fallback",
+    "ae_genetic_partials",
     "AE7-Genetic",
-    _setup(ENGINE_GENETIC),
+    _setup(ENGINE_GENETIC, filter_bypass=1.0),
     note=NOTE_C4,
     dur=1.0,
-    desc="Genetic placeholder does not produce fake VA audio",
-    scoring="No audible VA fallback signal; Genetic is non-audio scope on current main",
-    analysis={"kind": "expected_silence", "max_rms_db": -90.0},
+    desc="Genetic plays the partials of the genome a layer starts with",
+    scoring="Every partial the genome holds above -40 dB lies within 0.5 dB of it",
+    analysis={"kind": "genome", "expected_hz": FREQ_A4 * 2.0 ** (-9.0 / 12.0)},
 )
 
 _agg(
     "AE7-Genetic",
-    "digital",
-    ["ae_genetic_no_va_fallback"],
-    desc="Genetic placeholder no-fake-signal guard",
-    method="Expected silence; informational until a real Genetic audio engine exists",
-    info=True,
+    "quality",
+    ["ae_genetic_partials"],
+    desc="Genetic plays its genome",
+    method="Partial levels against the rule from genes to partials (core/genome_model.py)",
 )

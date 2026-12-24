@@ -132,6 +132,58 @@ pub inline fn read(wave: Wave, level: usize, phase: f32) f32 {
 /// read for a vector of phases, each lane at its own level: lane by lane
 /// what read gives.
 pub inline fn read_v(comptime N: comptime_int, wave: Wave, levels: *const [N]usize, phase: @Vector(N, f32)) @Vector(N, f32) {
+    if (N == 8) return read_v8(wave, levels, phase);
+    return read_v_lanes(N, wave, levels, phase);
+}
+
+/// read_v of eight lanes: each lane's four values (y, d, y next, d next)
+/// in one load of 16 bytes, laid into the four vectors by shuffles in the
+/// registers (an 8 by 4 transpose), not lane by lane through the stack.
+/// The same arithmetic as read_v_lanes, the same numbers.
+inline fn read_v8(wave: Wave, levels: *const [8]usize, phase: @Vector(8, f32)) @Vector(8, f32) {
+    const V = @Vector(8, f32);
+    const Q = @Vector(4, f32);
+    const table = &storage[@intFromEnum(wave)];
+    var q: [8]Q = undefined;
+    var frac: V = undefined;
+    inline for (0..8) |l| {
+        const lv = LEVEL_OF[levels[l]];
+        const x = phase[l] * lv.len_f;
+        const i: u32 = @min(@as(u32, @intFromFloat(x)), lv.len - 1);
+        frac[l] = x - @as(f32, @floatFromInt(i));
+        q[l] = table[lv.offset + 2 * i ..][0..4].*;
+    }
+    // Two lanes side by side: [y d y' d'] of lane a, then of lane b.
+    const pair = [8]i32{ 0, 1, 2, 3, ~@as(i32, 0), ~@as(i32, 1), ~@as(i32, 2), ~@as(i32, 3) };
+    const a01: V = @shuffle(f32, q[0], q[1], pair);
+    const a23: V = @shuffle(f32, q[2], q[3], pair);
+    const a45: V = @shuffle(f32, q[4], q[5], pair);
+    const a67: V = @shuffle(f32, q[6], q[7], pair);
+    // Four lanes: field 0 then field 1 (and 2 then 3) of each.
+    const lo = [8]i32{ 0, 4, ~@as(i32, 0), ~@as(i32, 4), 1, 5, ~@as(i32, 1), ~@as(i32, 5) };
+    const hi = [8]i32{ 2, 6, ~@as(i32, 2), ~@as(i32, 6), 3, 7, ~@as(i32, 3), ~@as(i32, 7) };
+    const b0: V = @shuffle(f32, a01, a23, lo);
+    const b1: V = @shuffle(f32, a01, a23, hi);
+    const c0: V = @shuffle(f32, a45, a67, lo);
+    const c1: V = @shuffle(f32, a45, a67, hi);
+    // Eight lanes of one field.
+    const first = [8]i32{ 0, 1, 2, 3, ~@as(i32, 0), ~@as(i32, 1), ~@as(i32, 2), ~@as(i32, 3) };
+    const second = [8]i32{ 4, 5, 6, 7, ~@as(i32, 4), ~@as(i32, 5), ~@as(i32, 6), ~@as(i32, 7) };
+    const a: V = @shuffle(f32, b0, c0, first);
+    const d1: V = @shuffle(f32, b0, c0, second);
+    const y2: V = @shuffle(f32, b1, c1, first);
+    const d2: V = @shuffle(f32, b1, c1, second);
+    const t = frac;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const h01 = @as(V, @splat(3.0)) * t2 - @as(V, @splat(2.0)) * t3;
+    const h10 = t3 - @as(V, @splat(2.0)) * t2 + t;
+    const h11 = t3 - t2;
+    return a + h01 * (y2 - a) + h10 * d1 + h11 * d2;
+}
+
+/// read_v lane by lane: every N.
+pub inline fn read_v_lanes(comptime N: comptime_int, wave: Wave, levels: *const [N]usize, phase: @Vector(N, f32)) @Vector(N, f32) {
     const V = @Vector(N, f32);
     const table = &storage[@intFromEnum(wave)];
     var y1: [N]f32 = undefined;
@@ -211,6 +263,9 @@ fn fill() void {
 }
 
 /// x[i] = sum_k X[k] e^(2 pi i k i / n), in place, n a power of two.
+/// Its own FFT in f64, not utilities/fft.zig (f32, a size fixed at compile
+/// time): it runs once at start for every level's length and keeps the
+/// tables exact to about 1e-16; in f32 they would be off by about 1e-7.
 fn inverse_fft(x: []Complex) void {
     const n = x.len;
     // Bit reversal.
@@ -362,4 +417,36 @@ test "mip tables: read gives the series at a table's samples and its slope there
         }
     }
     try std.testing.expect(worst < 2e-6);
+}
+
+test "read_v of eight lanes, laid out in the registers, gives what it gave lane by lane, sample for sample, every wave and level" {
+    init();
+    const N = 8;
+    const V = @Vector(N, f32);
+    for ([_]Wave{ .saw, .square, .triangle }) |wave| {
+        for (0..LEVELS - N + 1) |first| {
+            var levels: [N]usize = undefined;
+            for (&levels, 0..) |*l, k| l.* = first + (k * 5) % N;
+            var p: V = undefined;
+            inline for (0..N) |l| p[l] = @as(f32, @floatFromInt(l)) * 0.123 + 0.01;
+            const inc: V = @splat(0.0137);
+            var loudest = [_]f32{0.0} ** N;
+            for (0..400) |_| {
+                const a = read_v(N, wave, &levels, p);
+                const b = read_v_lanes(N, wave, &levels, p);
+                try std.testing.expect(@reduce(.And, a == b));
+                inline for (0..N) |l| loudest[l] = @max(loudest[l], @abs(a[l]));
+                p += inc;
+                p = @select(f32, p >= @as(V, @splat(1.0)), p - @as(V, @splat(1.0)), p);
+            }
+            // Two silent tables would be equal as well: every level with
+            // harmonics has its fundamental.
+            for (levels, loudest) |level, x| try std.testing.expect((x > 0.3) == (level < SOUNDING));
+            // The last phase before 1, and 1 itself: the last step of a table.
+            for ([_]f32{ std.math.nextAfter(f32, 1.0, 0.0), 1.0 }) |edge| {
+                p = @splat(edge);
+                try std.testing.expect(@reduce(.And, read_v(N, wave, &levels, p) == read_v_lanes(N, wave, &levels, p)));
+            }
+        }
+    }
 }
