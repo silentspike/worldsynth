@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const rt = @import("../io/rt.zig");
 const param = @import("param.zig");
 const optimal_transport = @import("optimal_transport.zig");
@@ -158,11 +159,16 @@ pub const UserWavetable = struct {
         const before = self.request_seq.load(.acquire);
         if (before == 0 or before % 2 == 1) return null;
         const copy = self.request;
-        // A read that writes, with release: the copy above cannot move past
-        // it, as it could past a plain acquire load, and a torn copy would
-        // pass for whole (#537).
-        if (self.request_seq.fetchAdd(0, .acq_rel) != before) return null;
+        if (!self.copied_whole(before)) return null;
         return .{ copy, before };
+    }
+
+    /// Whether nothing was written since the count stood at `before`. A read
+    /// that writes, with release: the copy before it cannot move past it, as
+    /// it could past a plain acquire load, and a torn copy would pass for
+    /// whole.
+    inline fn copied_whole(self: *Self, before: u32) bool {
+        return self.request_seq.fetchAdd(0, .acq_rel) == before;
     }
 
     /// Build a table if the key frames are not the ones the last was built
@@ -389,3 +395,47 @@ test "user wavetable: the worker builds what the parameters say and stops when t
     try std.testing.expect(second != first);
     try std.testing.expectApproxEqAbs(@as(f64, 0.5), level_of_partial(second, 0.0, 1), 1e-3);
 }
+
+test "user wavetable: a request the audio thread is still writing is not taken, nor one written over while it was copied" {
+    const b = try std.testing.allocator.create(UserWavetable);
+    defer std.testing.allocator.destroy(b);
+    b.* = .{};
+    try std.testing.expect(b.asked() == null); // nothing asked for yet
+    const source: Source = .{};
+    b.ask(&source);
+    try std.testing.expect(b.asked() != null);
+    // The audio thread between its two steps of the count: half written.
+    _ = b.request_seq.fetchAdd(1, .acq_rel);
+    try std.testing.expect(b.asked() == null);
+    _ = b.request_seq.fetchAdd(1, .release);
+    try std.testing.expect(b.asked() != null);
+    // A whole request written while the worker copied the one before: the
+    // count it finds after the copy is not the one it began with.
+    const before = b.request_seq.load(.acquire);
+    b.ask(&source);
+    try std.testing.expect(b.copied_whole(before) == false);
+    try std.testing.expect(b.copied_whole(b.request_seq.load(.acquire)));
+}
+
+test "user wavetable: the worker has the stack of a thread beside the audio thread, 2 MiB, not 16" {
+    // With mlockall every page of a stack is locked: twenty threads of
+    // 16 MiB held 320 MB.
+    if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
+    var user: UserWavetable = .{};
+    try user.start_worker();
+    defer user.stop_worker();
+    var attr: std.c.pthread_attr_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), pthread_getattr_np(user.worker_thread.?.getHandle(), &attr));
+    defer _ = pthread_attr_destroy(&attr);
+    var size: usize = 0;
+    try std.testing.expectEqual(@as(c_int, 0), pthread_attr_getstacksize(&attr, &size));
+    // glibc may hand on the stack of a thread that ended, if it has no more
+    // than four times the size asked for. With or without the guard page,
+    // which some versions count in and some do not.
+    const page = std.heap.pageSize();
+    try std.testing.expect(size >= rt.WORKER_STACK_SIZE - page and size <= 4 * rt.WORKER_STACK_SIZE + page);
+}
+
+extern "c" fn pthread_getattr_np(thread: std.c.pthread_t, attr: *std.c.pthread_attr_t) c_int;
+extern "c" fn pthread_attr_destroy(attr: *std.c.pthread_attr_t) c_int;
+extern "c" fn pthread_attr_getstacksize(attr: *const std.c.pthread_attr_t, size: *usize) c_int;
