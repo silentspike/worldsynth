@@ -2251,7 +2251,7 @@ const UnisonImage = struct {
     right: [IMAGE_BLOCKS * BLOCK_SIZE]f32,
 };
 const IMAGE_BLOCKS = 60;
-const UnisonMode = enum { plain, ring, amplitude, synced, synced_table, noise };
+const UnisonMode = enum { plain, ring, amplitude, synced, synced_table, noise, wavetable };
 
 /// A held A3 on oscillator `osc` alone, a saw in a unison of `voices`, on the
 /// voice bus without the output stage. Under ring and amplitude modulation and
@@ -2265,11 +2265,16 @@ fn unison_image(osc: usize, voices: usize, mode: UnisonMode, spread: f64, pan: f
         }
     }.one;
     for (0..3) |k| set(eng, .{ .osc1_level, .osc2_level, .osc3_level }, k, if (k == osc) 0.25 else 0.0);
-    set(eng, .{ .osc1_engine, .osc2_engine, .osc3_engine }, osc, @floatFromInt(@intFromEnum(@as(oscillator.WaveType, switch (mode) {
+    set(eng, .{ .osc1_engine, .osc2_engine, .osc3_engine }, osc, if (mode == .wavetable) WT_ENGINE_PARAM_VALUE else @floatFromInt(@intFromEnum(@as(oscillator.WaveType, switch (mode) {
         .synced_table => .triangle,
         .noise => .noise,
         else => .saw,
     }))));
+    if (mode == .wavetable) {
+        // The test engine has no tables of its own: the factory's.
+        eng.wt_factory = try shared_wavetables.factory();
+        for (&eng.parts) |*part| part.wt_engine = eng.wt_factory.?;
+    }
     set(eng, .{ .osc1_pan, .osc2_pan, .osc3_pan }, osc, pan);
     set(eng, .{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count }, osc, @floatFromInt(voices));
     set(eng, .{ .osc1_uni_detune, .osc2_uni_detune, .osc3_uni_detune }, osc, 50.0);
@@ -2280,7 +2285,7 @@ fn unison_image(osc: usize, voices: usize, mode: UnisonMode, spread: f64, pan: f
     eng.param_state.set_param(.sub_level, 0.0);
     eng.param_state.set_param(.filter_bypass, 1.0);
     switch (mode) {
-        .plain, .noise => {},
+        .plain, .noise, .wavetable => {},
         .ring, .amplitude => eng.param_state.set_param(if (osc == 1) .osc2_xmod_mode else .osc3_xmod_mode, if (mode == .ring) 2.0 else 3.0),
         .synced, .synced_table => eng.param_state.set_param(if (osc == 1) .osc2_sync else .osc3_sync, 1.0),
     }
@@ -2412,6 +2417,34 @@ test "unison: the count turned under a ring modulated note makes no step, at a l
             all_held = all_held and turned[part] <= held[part - 1] + held[part];
         }
     };
+    try std.testing.expect(all_held);
+}
+
+test "wavetable: on oscillator 1 it starts where its phase stands, as on oscillators 2 and 3, alone and in a unison" {
+    // It had a phase of its own, back at 0 with every note: FREE, RND and
+    // the phase knob did nothing for it.
+    const a = std.testing.allocator;
+    const first = try a.create(UnisonImage);
+    defer a.destroy(first);
+    const other = try a.create(UnisonImage);
+    defer a.destroy(other);
+    var all_held = true;
+    for ([_]usize{ 1, 7 }) |voices| {
+        try unison_image(0, voices, .wavetable, 1.0, 0.0, first);
+        for (1..3) |osc| {
+            try unison_image(osc, voices, .wavetable, 1.0, 0.0, other);
+            var peak: f32 = 0.0;
+            var worst: f32 = 0.0;
+            for (first.left, first.right, other.left, other.right) |l1, r1, l2, r2| {
+                peak = @max(peak, @max(@abs(l1), @abs(r1)));
+                worst = @max(worst, @max(@abs(l1 - l2), @abs(r1 - r2)));
+            }
+            std.debug.print("\n    wavetable, {d} voices: oscillator {d} against oscillator 1, largest difference {d:.7} of a peak {d:.4}\n", .{ voices, osc + 1, worst, peak });
+            try std.testing.expect(peak > 0.01);
+            // 90 dB under it, as for the waves above.
+            all_held = all_held and worst < 3.16e-5 * peak;
+        }
+    }
     try std.testing.expect(all_held);
 }
 

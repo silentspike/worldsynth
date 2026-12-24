@@ -186,10 +186,6 @@ pub const VoiceCold = struct {
     uni_phases1: [CHUNK_SIZE][MAX_UNISON]f32 = [_][MAX_UNISON]f32{[_]f32{0.0} ** MAX_UNISON} ** CHUNK_SIZE,
     uni_phases2: [CHUNK_SIZE][MAX_UNISON]f32 = [_][MAX_UNISON]f32{[_]f32{0.0} ** MAX_UNISON} ** CHUNK_SIZE,
     uni_phases3: [CHUNK_SIZE][MAX_UNISON]f32 = [_][MAX_UNISON]f32{[_]f32{0.0} ** MAX_UNISON} ** CHUNK_SIZE,
-    // Wavetable f64 phase accumulators — center voice only (WP-183)
-    wt_phase1: [CHUNK_SIZE]f64 = [_]f64{0.0} ** CHUNK_SIZE,
-    wt_phase2: [CHUNK_SIZE]f64 = [_]f64{0.0} ** CHUNK_SIZE,
-    wt_phase3: [CHUNK_SIZE]f64 = [_]f64{0.0} ** CHUNK_SIZE,
     // Sub-oscillator phase (WP-186)
     sub_phase: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
     // Colored noise filter state (WP-186)

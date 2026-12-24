@@ -234,11 +234,6 @@ pub const VoiceManager = struct {
         unison.start_phases(modes[1], spreads[1], counts[1], self.pool.hot[c].osc2_phase[s], &self.pool.cold[c].uni_phases2[s], self);
         unison.start_phases(modes[2], spreads[2], counts[2], self.pool.hot[c].osc3_phase[s], &self.pool.cold[c].uni_phases3[s], self);
 
-        // Initialize wavetable f64 phase accumulators (WP-183)
-        self.pool.cold[c].wt_phase1[s] = 0.0;
-        self.pool.cold[c].wt_phase2[s] = 0.0;
-        self.pool.cold[c].wt_phase3[s] = 0.0;
-
         // Reset filter state (prevents transient artifacts from previous note)
         self.pool.cold[c].flt_state[s] = .{0.0} ** 16;
         self.pool.cold[c].flt2_state[s] = .{0.0} ** 4;
