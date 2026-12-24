@@ -64,10 +64,26 @@ inline fn read_back(line: *const [MAX_DELAY]f32, wp: u32, back: f32) f32 {
     const idx = wp -% @as(u32, @intFromFloat(whole));
     // `line[i]`, not `line.*[i]`: the latter loads the whole line (1 MB)
     // to take one sample from it in a debug build.
-    const y0 = line[(idx -% 1) & MASK];
-    const y1 = line[idx & MASK];
-    const y2 = line[(idx +% 1) & MASK];
-    const y3 = line[(idx +% 2) & MASK];
+    return hermite(line[(idx -% 1) & MASK], line[idx & MASK], line[(idx +% 1) & MASK], line[(idx +% 2) & MASK], frac);
+}
+
+/// As read_back, for a line that holds old sound from the write position up
+/// to `stale` (StereoDelay.clear_later): that is read as the nothing it
+/// counts as. (Cleared before the read instead, the first sample of an echo
+/// of 1.9 s wrote 730 KB, in one block.)
+noinline fn read_past_stale(line: *const [MAX_DELAY]f32, wp: u32, back: f32, stale: u32) f32 {
+    const b = @max(back, 0.0);
+    const whole = @ceil(b);
+    const idx = wp -% @as(u32, @intFromFloat(whole));
+    var y: [4]f32 = undefined;
+    for (&y, 0..) |*v, k| {
+        const at = (idx -% 1 +% @as(u32, @intCast(k))) & MASK;
+        v.* = if (at >= wp and at < stale) 0.0 else line[at];
+    }
+    return hermite(y[0], y[1], y[2], y[3], whole - b);
+}
+
+inline fn hermite(y0: f32, y1: f32, y2: f32, y3: f32, frac: f32) f32 {
     const c1 = 0.5 * (y2 - y0);
     const c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
     const c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
@@ -893,9 +909,10 @@ pub const StereoDelay = struct {
         // The modulation moves the right the opposite way (stereo width).
         const far_l: f32 = @floatCast(self.time_now_l + mod_offset);
         const far_r: f32 = @floatCast(self.time_now_r - mod_offset);
-        if (self.stale != 0) self.clear_for(@max(far_l, far_r));
-        const delayed_l = sanitize_audio_sample(read_back(&self.delay_l, self.write_pos, far_l));
-        const delayed_r = sanitize_audio_sample(read_back(&self.delay_r, self.write_pos, far_r));
+        if (self.stale <= self.write_pos) self.stale = 0;
+        const old = self.stale != 0;
+        const delayed_l = sanitize_audio_sample(if (old) read_past_stale(&self.delay_l, self.write_pos, far_l, self.stale) else read_back(&self.delay_l, self.write_pos, far_l));
+        const delayed_r = sanitize_audio_sample(if (old) read_past_stale(&self.delay_r, self.write_pos, far_r, self.stale) else read_back(&self.delay_r, self.write_pos, far_r));
 
         // Feedback path: delayed → filter → character → pitch shift → write back
         const wp = self.write_pos & MASK;
@@ -993,11 +1010,7 @@ pub const StereoDelay = struct {
     /// Up to `bytes` of what a clear left in the lines, from the end down to
     /// where they have been written again. Returns how many it cleared.
     pub fn clear_step(self: *Self, bytes: usize) usize {
-        return self.clear_down_to(self.stale -| @min(bytes / (2 * @sizeOf(f32)), MAX_DELAY));
-    }
-
-    fn clear_down_to(self: *Self, wanted: usize) usize {
-        const to = @max(wanted, self.write_pos);
+        const to = @max(self.stale -| @min(bytes / (2 * @sizeOf(f32)), MAX_DELAY), self.write_pos);
         if (self.stale <= to) {
             if (self.stale <= self.write_pos) self.stale = 0;
             return 0;
@@ -1009,25 +1022,9 @@ pub const StereoDelay = struct {
         return 2 * @sizeOf(f32) * count;
     }
 
-    /// Before the lines are read `back` samples behind the write position:
-    /// what that read reaches. It reaches round the end of the lines, so
-    /// that the end is cleared first; and, read close to the write position,
-    /// up to two samples past it.
-    noinline fn clear_for(self: *Self, back: f32) void {
-        if (self.write_pos >= self.stale) {
-            self.stale = 0;
-            return;
-        }
-        const next = @min(self.write_pos + 3, self.stale);
-        @memset(self.delay_l[self.write_pos..next], 0.0);
-        @memset(self.delay_r[self.write_pos..next], 0.0);
-        const reach = @as(u32, @intFromFloat(@ceil(@max(back, 0.0)))) + 1;
-        if (reach > self.write_pos) _ = self.clear_down_to((MAX_DELAY + self.write_pos) -| reach);
-    }
-
     /// As `clear`, but for the lines, two megabytes: what they hold is
     /// marked as old, for `clear_step` to clear piece by piece. A sound
-    /// that comes before that is done never meets it (clear_for).
+    /// that comes before that is done never meets it (read_past_stale).
     pub fn clear_later(self: *Self) void {
         self.stale = if (self.went_round) MAX_DELAY else @max(self.stale, @min(self.write_pos, MAX_DELAY));
         self.went_round = false;
@@ -1107,8 +1104,8 @@ test "stereo delay: cleared piece by piece or not at all before the next sound, 
                 d.reset_motion();
                 d.duck_env = 0.0;
             }
-            // (A long echo has cleared most of it by reading.)
-            try std.testing.expect(both[0].stale > 0);
+            // Reading has cleared nothing, however long the echo.
+            try std.testing.expectEqual(@min(before, MAX_DELAY), both[0].stale);
             // Once longer than the lines, where nothing but the sound clears them.
             const long = bytes == 0 and time == 480.0;
             for (0..if (long) MAX_DELAY + 9_000 else 9_000) |i| {

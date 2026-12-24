@@ -1556,9 +1556,9 @@ pub const Engine = struct {
     /// Tests only: NaN and infinities into the stereo output of `process`,
     /// where a fault of the engine would leave them, before its guard.
     test_nan_into_stereo: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
-    /// Tests: the notes the layers were given, with the frame they came on.
-    /// Bytes the last piece cleared (clear_ahead.zig).
+    /// Tests only: bytes the last piece cleared (clear_ahead.zig).
     test_cleared: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
+    /// Tests: the notes the layers were given, with the frame they came on.
     test_notes: if (builtin.is_test) TestNotes else void = if (builtin.is_test) .{} else {},
     /// Tests: every unison voice through the scalar path, to hold the
     /// vector kernel to it (#544).

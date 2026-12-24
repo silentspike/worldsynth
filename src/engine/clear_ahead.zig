@@ -6,10 +6,11 @@
 //! written in the block the reset came in, on the audio thread: 0.75 to 1.1 ms,
 //! longer than a period of 32 samples lasts.
 //!
-//! Now the reset only marks what is old. Every block clears a piece, and
-//! whoever reads before that is done clears what it is about to read first
-//! (StereoDelay.clear_later, FdnReverb.clear_later, `finish_source`): nothing
-//! old is ever heard, however soon the next note comes.
+//! Now the reset only marks what is old, and every block clears a piece.
+//! Nothing old is ever heard, however soon the next note comes: a delay reads
+//! what is marked as nothing (StereoDelay.clear_later), a reverb clears its
+//! rest before it runs (FdnReverb.clear_later), and the live source is made
+//! whole before it is read (`finish_source`).
 //!
 //! `part` is the engine's Part, `eng` the engine: engine.zig only calls these.
 

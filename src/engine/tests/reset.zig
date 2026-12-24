@@ -167,4 +167,22 @@ test "benchmark: the block a reset comes in, 32 frames, every buffer of four lay
         std.mem.sort(u64, &later, {}, std.sort.asc(u64));
         std.debug.print("\n  {s} reset: its block {d:.1} us (median of 40), {d:.1} at most; the longest of the 600 blocks after it {d:.1} us (median)\n", .{ @tagName(way), @as(f64, @floatFromInt(first[20])) / 1e3, @as(f64, @floatFromInt(first[39])) / 1e3, @as(f64, @floatFromInt(later[20])) / 1e3 });
     }
+    // What a note in the next block does at once: the rest of a reverb, and
+    // of the live source of a layer when a granular or spectral oscillator plays.
+    var reverb: [40]u64 = undefined;
+    var source: [40]u64 = undefined;
+    for (&reverb, &source) |*a, *b| {
+        fill(eng);
+        Way.system.reset(eng);
+        eng.process(&l, &r, 32);
+        const part = &eng.parts[1];
+        var timer = try std.time.Timer.start();
+        try std.testing.expect(part.reverb.clear_step(std.math.maxInt(usize)) > 0);
+        a.* = timer.lap();
+        clear_ahead.finish_source(part, &eng.granular_seed);
+        b.* = timer.lap();
+    }
+    std.mem.sort(u64, &reverb, {}, std.sort.asc(u64));
+    std.mem.sort(u64, &source, {}, std.sort.asc(u64));
+    std.debug.print("\n  a note right behind it: {d:.1} us for the rest of a reverb, {d:.1} us for that of a live source (medians)\n", .{ @as(f64, @floatFromInt(reverb[20])) / 1e3, @as(f64, @floatFromInt(source[20])) / 1e3 });
 }
