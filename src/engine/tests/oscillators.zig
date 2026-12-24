@@ -1887,7 +1887,10 @@ const WorkedOut = struct {
         e.handle_midi_event(&[_]u8{ 0x90, key, 100 });
         var l: [BLOCK_SIZE]f32 = undefined;
         var r: [BLOCK_SIZE]f32 = undefined;
-        for (0..20) |_| e.process(&l, &r, BLOCK_SIZE);
+        // The same time at every rate: the note's own ways (its envelope, its
+        // levels) are still moving at first, and a block draws them otherwise
+        // than single samples do.
+        for (0..@intFromFloat(@ceil(20.0 * e.sample_rate / 44_100.0))) |_| e.process(&l, &r, BLOCK_SIZE);
     }
 };
 
