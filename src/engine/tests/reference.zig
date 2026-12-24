@@ -588,7 +588,13 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // 112 dB under the one before it differs from it.
     // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
     // brings them beside oscillator 1, not at places of their own.
-    0xf4c99b65bd7a09ae,
+    // And for the live source, which the run plays: it keeps the quiet samples
+    // of a sound too.
+    // And for the spectral oscillator: away from its source's key a partial
+    // goes by its frequency, not by the number of the bin it stands in, and is
+    // as loud between two bins as on one. (What its blur lets run free lies on
+    // the middle of a bin and is made no louder.)
+    0xf9ee9913db55c6ff,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
