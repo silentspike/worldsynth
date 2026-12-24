@@ -15,6 +15,7 @@ from datetime import datetime
 from ..core.capture import record_and_load, load_capture, SAMPLE_RATE, WAV_DIR
 from ..core import engine_status, window_takes
 from ..core.transport import TransportAdapter
+from . import led_take
 from .osc_test_registry import ENGINE_FM, ENGINE_WT, WT_SHAPE_REFERENCES
 from .osc_analyzers import is_clipped, is_finite
 
@@ -23,6 +24,10 @@ from .osc_analyzers import is_clipped, is_finite
 _PROGRESS_LOG = WAV_DIR.parent / "progress.log"
 _progress_state = {"cap_idx": 0, "ana_idx": 0, "total": 0}
 
+
+
+# A control goes its whole way while they record (led_take.py).
+LED_TAKES = ("osc_click_sweep_saw", "osc_click_sweep_sq", "osc_quantize_sweep", "osc_motion_pwm", "osc_motion_warp")
 
 
 def failure_result(rec_name: str, group: str, detail: str) -> dict:
@@ -530,11 +535,13 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         ctx["allow_periodic_spikes"] = True
         ctx["expected_freq"] = _note_to_freq(spec.note)
         ctx["motion_kind"] = "pwm"
+        ctx["way_s"], ctx["way_steps"] = spec.dur, led_take.STEPS
     elif group == "O30-MotionWarp":
         ctx["ignore_onset_only"] = True
         ctx["allow_periodic_spikes"] = True
         ctx["expected_freq"] = _note_to_freq(spec.note)
         ctx["motion_kind"] = "warp"
+        ctx["way_s"], ctx["way_steps"] = spec.dur, led_take.STEPS
 
     return ctx
 
@@ -705,25 +712,29 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
                 adapter.set_param(k, v)
         time.sleep(0.2)
 
-    def rec_motion(name, param_name, start_val, end_val, note=60, dur=3.0, steps=60):
+    def record_led(file_name, param_name, start_val, end_val, dur, steps):
+        """Record `file_name` while the control goes its whole way."""
+        import threading
+        from ..core.ws import engine_param_values
+        number = adapter.fixture[param_name]
+        led_take.beside(WAV_DIR, file_name).unlink(missing_ok=True)
+        rec_thread = threading.Thread(
+            target=record_and_load,
+            args=(adapter.ws_send, file_name, dur))
+        began = time.monotonic()
+        rec_thread.start()
+        led = led_take.lead(lambda value: adapter.set_param(param_name, value),
+                            lambda: engine_param_values([number], timeout=0.5).get(number),
+                            start_val, end_val, dur, steps, began)
+        rec_thread.join()
+        led_take.write(WAV_DIR, file_name, led)
+
+    def rec_motion(name, param_name, start_val, end_val, note=60, dur=3.0, steps=led_take.STEPS):
         """Play note + sweep parameter during recording."""
         adapter.note_on(note, 100)
         time.sleep(0.3)
         file_name = f"{name_prefix}{name}"
-        # Start recording in background thread
-        import threading
-        rec_thread = threading.Thread(
-            target=record_and_load,
-            args=(adapter.ws_send, file_name, dur))
-        rec_thread.start()
-        # Sweep param over duration
-        sweep_interval = dur / steps
-        for i in range(steps + 1):
-            t = i / steps
-            val = start_val + (end_val - start_val) * t
-            adapter.set_param(param_name, val)
-            time.sleep(sweep_interval)
-        rec_thread.join()
+        record_led(file_name, param_name, start_val, end_val, dur, steps)
         adapter.note_off(note)
         time.sleep(0.2)
         _write_capture_sr(file_name, active_sample_rate)
@@ -819,17 +830,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         else:
             adapter.note_on(note, 100)
             time.sleep(0.1)
-            rec_thread = threading.Thread(
-                target=record_and_load,
-                args=(adapter.ws_send, file_name, spec.dur))
-            rec_thread.start()
-            steps = 48
-            sweep_interval = spec.dur / max(1, steps)
-            for i in range(steps + 1):
-                t = i / steps
-                adapter.set_param("osc1_detune", 100.0 * t)  # the whole way of the parameter (param.zig)
-                time.sleep(sweep_interval)
-            rec_thread.join()
+            record_led(file_name, "osc1_detune", 0.0, 100.0, spec.dur, 48)  # the whole way of the parameter (param.zig)
             adapter.note_off(note)
 
         time.sleep(0.3)
@@ -1063,6 +1064,10 @@ def _analyze_all(captures: list[dict], calibration: dict,
             results.append(failure_result(rec_name, spec.group, "no recording found"))
             continue
 
+        if rec_name in LED_TAKES and (why := led_take.why_not_whole(WAV_DIR, window_takes.file_name(rec_name), len(mono) / s)):
+            results.append(failure_result(rec_name, spec.group, why))
+            continue
+
         ctx = _build_context(rec_name)
         if "held_hz" in ctx:
             ctx["held_sides"], _ = _load(rec_name, stereo=True)
@@ -1166,6 +1171,10 @@ def _add_ur22_scores(results: list[dict], calibration: dict) -> None:
             # same spectrum (#470).
             mono = ((left * gain_l + right * gain_r) * 0.5).astype(np.float32)
             if len(mono) < 100:
+                continue
+
+            if rn in LED_TAKES and (why := led_take.why_not_whole(WAV_DIR, rn, len(mono) / seg_sr)):
+                open_reasons.append(why)
                 continue
 
             group = RECORDINGS[rn].group if rn in RECORDINGS else ""

@@ -1121,10 +1121,20 @@ class OscSyncAnalyzer(BaseAnalyzer):
         return metrics["reading_score"]
 
 
+# How far a sweep may lie off the course computed from warp.zig (analyzers/warp_course.py), at the piece of 100 ms that is
+# furthest off. Folding: the engine 8.6 to 10.5 % (at the sharp dips where the jump of the saw is gone), a way in 12 steps
+# for 60 37 %, one that stands still 43 %. Width of the pulse: the engine 0.01 to 0.03 %, a way up to 0.9 only 2.1 %.
+OFF_COURSE_AT_MOST = {"warp": 0.25, "pwm": 0.01}
+
+
 class OscMotionAnalyzer(BaseAnalyzer):
-    """Analyze continuous warp/PWM sweeps with periodic-click filtering."""
+    """A warp that goes from 0 to 1 while a note is held: free of clicks, and the sound takes the course the warp's formula says.
+
+    Until 2026-12-24 the folding was scored by how little its centroid strayed: a sound that stood still was perfect, and a
+    whole way, which moves the most, fell short of the nine."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        from ..analyzers import warp_course
         from ..analyzers.objective import held_centroid
 
         steady = _steady(signal, sr, skip_pct=0.15)
@@ -1137,48 +1147,35 @@ class OscMotionAnalyzer(BaseAnalyzer):
             expected_freq=float(ctx.get("expected_freq", 0.0)),
         )
 
-        chunk_size = max(2048, sr // 10)
-        n_chunks = len(steady) // chunk_size
-        if n_chunks >= 3:
-            centroids = []
-            for i in range(n_chunks):
-                chunk = steady[i * chunk_size:(i + 1) * chunk_size]
-                centroids.append(held_centroid(chunk, sr))
-            centroid_std = float(np.std(centroids))
-            centroid_mean = float(np.mean(centroids))
-            smoothness = 1.0 - min(centroid_std / max(centroid_mean, 1.0), 1.0)
-        else:
-            centroid_std = 0.0
-            smoothness = 0.5
+        kind = ctx.get("motion_kind", "warp")
+        piece = int(round(warp_course.HOP_S * sr))
+        pieces = len(steady) // piece
+        course = {"off": float("inf")}
+        if pieces >= 3 and rms >= -60:
+            centroids = [held_centroid(steady[i * piece:(i + 1) * piece], sr) for i in range(pieces)]
+            starts = (len(signal) - len(steady)) / sr + warp_course.HOP_S * np.arange(pieces)
+            course = warp_course.off(centroids, starts, kind, float(ctx["expected_freq"]), float(ctx["way_s"]), int(ctx["way_steps"]))
 
         return {
             "click_count": filtered["click_count"],
             "onset_only_count": filtered["onset_only_count"],
             "periodic_count": filtered["periodic_count"],
-            "morph_smoothness": float(smoothness),
-            "centroid_std_hz": float(centroid_std),
+            "off_course": course["off"],
             "rms_db": float(rms),
-            "motion_kind": ctx.get("motion_kind", "warp"),
+            "motion_kind": kind,
             "detail": (
                 f"clicks={filtered['click_count']} onset_only={filtered['onset_only_count']} "
-                f"periodic={filtered['periodic_count']} smooth={smoothness:.2f} "
-                f"centroid_std={centroid_std:.0f}Hz RMS={rms:.1f}dB"
+                f"periodic={filtered['periodic_count']} "
+                f"off its course by {100 * course['off']:.2f} % at the most (limit {100 * OFF_COURSE_AT_MOST[kind]:g} %"
+                f"{', at %.2f s' % course['at_s'] if 'at_s' in course else ''}) RMS={rms:.1f}dB"
             ),
         }
 
     def score(self, metrics: dict) -> int:
-        if metrics.get("rms_db", -200) < -60:
+        if metrics.get("rms_db", -200) < -60 or not metrics["off_course"] <= OFF_COURSE_AT_MOST[metrics["motion_kind"]]:
             return 3
         clicks = metrics.get("click_count", 99)
-        kind = metrics.get("motion_kind", "warp")
-        if kind == "pwm":
-            return 9 if clicks == 0 else 8 if clicks <= 1 else 5
-        smooth = metrics.get("morph_smoothness", 0.0)
-        if clicks == 0 and smooth > 0.7:
-            return 9
-        if clicks <= 1 and smooth > 0.3:
-            return 8
-        return 5 if clicks <= 3 else 3
+        return 9 if clicks == 0 else 8 if clicks <= 1 else 5
 
 
 class OscCrossModAnalyzer(BaseAnalyzer):
