@@ -5,6 +5,7 @@ const vm = @import("../dsp/voice_manager.zig");
 const param = @import("param.zig");
 const scenes = @import("scenes.zig");
 const fx_motion = @import("fx_motion.zig");
+const clear_ahead = @import("clear_ahead.zig");
 const driven_offset = @import("driven_offset.zig");
 const dc_block = @import("../dsp/utilities/dc_block.zig");
 const oscillator = @import("../dsp/oscillator.zig");
@@ -1187,6 +1188,10 @@ pub const Part = struct {
     live_recorder: live_recorder.LiveRecorder = .{},
     /// The output has been all the way round `live_source` since the last reset.
     live_wrapped: bool = false,
+    /// Up to here `live_source` is still to be made its seed again, and
+    /// whether that or an effect of the layer is (clear_ahead.zig).
+    source_stale: u32 = 0,
+    clearing: bool = false,
     /// The level and the place of the layer (layer_level, master_pan).
     level_glide: MixGlide = .{ .target = 1.0, .line = .{ .now = 1.0, .goal = .{ .first = 1.0, .now = 1.0 } } },
     balance_l: f32 = 1.0,
@@ -1552,6 +1557,8 @@ pub const Engine = struct {
     /// where a fault of the engine would leave them, before its guard.
     test_nan_into_stereo: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
     /// Tests: the notes the layers were given, with the frame they came on.
+    /// Bytes the last piece cleared (clear_ahead.zig).
+    test_cleared: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
     test_notes: if (builtin.is_test) TestNotes else void = if (builtin.is_test) .{} else {},
     /// Tests: every unison voice through the scalar path, to hold the
     /// vector kernel to it (#544).
@@ -2596,21 +2603,12 @@ pub const Engine = struct {
                 part.live_write_pos = 0;
                 part.live_recorder.count = 0;
                 part.live_wrapped = false;
+                part.source_stale = 0;
             }
             self.seed_granular();
             return;
         }
-        for (&self.parts) |*part| {
-            // Only what the layer wrote since the last seed differs from it:
-            // up to where it writes, or all of it once it went round. The
-            // whole source of four layers was 4 MiB copied on the audio
-            // thread at every reset between two tests (#537).
-            const written: usize = if (part.live_wrapped) granular_mod.SOURCE_SIZE else part.live_write_pos;
-            @memcpy(part.live_source[0..written], self.granular_seed[0..written]);
-            part.live_write_pos = 0;
-            part.live_recorder.count = 0;
-            part.live_wrapped = false;
-        }
+        for (&self.parts) |*part| clear_ahead.source(part);
     }
 
     /// Compute the seed and give it to the live source wherever the output
@@ -4066,7 +4064,8 @@ pub const Engine = struct {
                 right[i] = dry_r + mix_now * (wet[1] - dry_r);
             }
             if (!part.dly_glide.active()) {
-                part.delay_stereo.clear();
+                part.delay_stereo.clear_later();
+                part.clearing = true;
                 part.delay_resting = true;
             }
         }
@@ -4119,7 +4118,8 @@ pub const Engine = struct {
                 right[i] = dry_r + mix_now * (wet[1] - dry_r);
             }
             if (!part.rev_glide.active()) {
-                part.reverb.clear();
+                part.reverb.clear_later();
+                part.clearing = true;
                 part.reverb_resting = true;
             }
         }
@@ -4760,7 +4760,10 @@ pub const Engine = struct {
         const any_physical = osc1_is_physical or osc2_is_physical or osc3_is_physical;
         const any_formant_engine = osc1_is_formant_engine or osc2_is_formant_engine or osc3_is_formant_engine;
         // Both read the live source, which holds its seed from here on.
-        if ((any_granular or any_spectral) and !self.granular_seeded) self.seed_granular();
+        if (any_granular or any_spectral) {
+            if (!self.granular_seeded) self.seed_granular();
+            if (part.source_stale != 0) clear_ahead.finish_source(part, &self.granular_seed);
+        }
         const any_neural = osc1_is_neural or osc2_is_neural or osc3_is_neural;
         const any_genetic = osc1_is_genetic or osc2_is_genetic or osc3_is_genetic;
         const any_pd = osc1_is_pd or osc2_is_pd or osc3_is_pd;
@@ -7081,6 +7084,8 @@ pub const Engine = struct {
         self.host_beat_fresh = false;
         const beats = @as(f64, @floatFromInt(frames)) * @as(f64, self.bpm) / (60.0 * @as(f64, self.sample_rate));
         if (builtin.is_test) self.test_notes.frame += frames;
+        // What a reset left to clear: a piece of it.
+        clear_ahead.step(self, frames);
         for (&self.parts, 0..) |*part, p| {
             if (!runs(running, p)) continue;
             if (part.arp_on) part.arp_beat += beats;
@@ -7654,8 +7659,7 @@ pub const Engine = struct {
             part.quiet_before = true;
             part.arp.reset();
             part.driven_offset = .{};
-            part.delay_stereo.clear();
-            part.reverb.clear();
+            clear_ahead.effects(part);
             part.chorus = chorus_mod.Chorus.init(.chorus);
             part.phaser = fx_phaser_mod.Phaser.init();
             part.formant = fx_formant_mod.Formant.init();
@@ -8083,6 +8087,7 @@ comptime {
         _ = @import("tests/sequencer.zig");
         _ = @import("tests/voices.zig");
         _ = @import("tests/note_start.zig");
+        _ = @import("tests/reset.zig");
         _ = @import("tests/tuning.zig");
         _ = @import("tests/input_pitch.zig");
         _ = @import("tests/every_param.zig");

@@ -167,6 +167,11 @@ pub const StereoDelay = struct {
     delay_l: [MAX_DELAY]f32,
     delay_r: [MAX_DELAY]f32,
     write_pos: u32,
+    /// The lines were written to their end since the last clear.
+    went_round: bool = false,
+    /// Cleared, but not yet overwritten: from the write position up to here
+    /// the lines still hold what was before (clear_later).
+    stale: u32 = 0,
 
     // Core parameters
     time_l: f32, // delay time L in samples
@@ -886,8 +891,11 @@ pub const StereoDelay = struct {
         self.glide_time(&self.time_now_r, &self.rate_r, if (self.freeze) @round(eff_time_r) else eff_time_r);
 
         // The modulation moves the right the opposite way (stereo width).
-        const delayed_l = sanitize_audio_sample(read_back(&self.delay_l, self.write_pos, @floatCast(self.time_now_l + mod_offset)));
-        const delayed_r = sanitize_audio_sample(read_back(&self.delay_r, self.write_pos, @floatCast(self.time_now_r - mod_offset)));
+        const far_l: f32 = @floatCast(self.time_now_l + mod_offset);
+        const far_r: f32 = @floatCast(self.time_now_r - mod_offset);
+        if (self.stale != 0) self.clear_for(@max(far_l, far_r));
+        const delayed_l = sanitize_audio_sample(read_back(&self.delay_l, self.write_pos, far_l));
+        const delayed_r = sanitize_audio_sample(read_back(&self.delay_r, self.write_pos, far_r));
 
         // Feedback path: delayed → filter → character → pitch shift → write back
         const wp = self.write_pos & MASK;
@@ -935,6 +943,7 @@ pub const StereoDelay = struct {
         // while frozen: the read distance then pointed at one and the same
         // sample, and "freeze" gave that one sample for ever, a constant.)
         self.write_pos +%= 1;
+        if (self.write_pos & MASK == 0) self.went_round = true;
 
         // Output: mono mode outputs same signal to both channels
         var out_l = delayed_l * way.out[0] + delayed_r * way.out[1];
@@ -977,8 +986,51 @@ pub const StereoDelay = struct {
 
     /// Clear all delay state.
     pub fn clear(self: *Self) void {
-        @memset(&self.delay_l, 0.0);
-        @memset(&self.delay_r, 0.0);
+        self.clear_later();
+        _ = self.clear_step(std.math.maxInt(usize));
+    }
+
+    /// Up to `bytes` of what a clear left in the lines, from the end down to
+    /// where they have been written again. Returns how many it cleared.
+    pub fn clear_step(self: *Self, bytes: usize) usize {
+        return self.clear_down_to(self.stale -| @min(bytes / (2 * @sizeOf(f32)), MAX_DELAY));
+    }
+
+    fn clear_down_to(self: *Self, wanted: usize) usize {
+        const to = @max(wanted, self.write_pos);
+        if (self.stale <= to) {
+            if (self.stale <= self.write_pos) self.stale = 0;
+            return 0;
+        }
+        const count = self.stale - to;
+        @memset(self.delay_l[to..self.stale], 0.0);
+        @memset(self.delay_r[to..self.stale], 0.0);
+        self.stale = if (to == self.write_pos) 0 else @intCast(to);
+        return 2 * @sizeOf(f32) * count;
+    }
+
+    /// Before the lines are read `back` samples behind the write position:
+    /// what that read reaches. It reaches round the end of the lines, so
+    /// that the end is cleared first; and, read close to the write position,
+    /// up to two samples past it.
+    noinline fn clear_for(self: *Self, back: f32) void {
+        if (self.write_pos >= self.stale) {
+            self.stale = 0;
+            return;
+        }
+        const next = @min(self.write_pos + 3, self.stale);
+        @memset(self.delay_l[self.write_pos..next], 0.0);
+        @memset(self.delay_r[self.write_pos..next], 0.0);
+        const reach = @as(u32, @intFromFloat(@ceil(@max(back, 0.0)))) + 1;
+        if (reach > self.write_pos) _ = self.clear_down_to((MAX_DELAY + self.write_pos) -| reach);
+    }
+
+    /// As `clear`, but for the lines, two megabytes: what they hold is
+    /// marked as old, for `clear_step` to clear piece by piece. A sound
+    /// that comes before that is done never meets it (clear_for).
+    pub fn clear_later(self: *Self) void {
+        self.stale = if (self.went_round) MAX_DELAY else @max(self.stale, @min(self.write_pos, MAX_DELAY));
+        self.went_round = false;
         self.write_pos = 0;
         self.settled = false;
         self.lp_state_l = 0;
@@ -1018,6 +1070,59 @@ fn heap_stereo_delay(sample_rate: f32) !*StereoDelay {
     const dly = try std.testing.allocator.create(StereoDelay);
     dly.* = StereoDelay.init(sample_rate);
     return dly;
+}
+
+test "stereo delay: cleared piece by piece or not at all before the next sound, it plays as a new one" {
+    // The lines full of old sound, written a little way or past their end.
+    for ([_]u32{ 6_000, MAX_DELAY + 5 }) |before| {
+        // The time in samples, and how much is cleared between two samples.
+        for ([_]f32{ 1.0, 3.4, 480.0, 18_000.0, 0.7 * @as(f32, MAX_DELAY), MAX_DELAY - 4 }) |time| for ([_]usize{ 0, 1024, std.math.maxInt(usize) }) |bytes| {
+            var both: [2]*StereoDelay = undefined;
+            both[0] = try heap_stereo_delay(48_000.0);
+            defer std.testing.allocator.destroy(both[0]);
+            both[1] = try heap_stereo_delay(48_000.0);
+            defer std.testing.allocator.destroy(both[1]);
+            for (both) |d| {
+                d.set_mix(1.0);
+                d.set_feedback(0.8);
+                d.set_link(true);
+                d.time_l = time;
+                // It reads up to 20 samples nearer and further.
+                d.set_mod_depth(1.0);
+                d.set_mod_rate(7.0);
+            }
+            var prng = std.Random.DefaultPrng.init(before);
+            const random = prng.random();
+            for (both[0].delay_l[0..@min(before, MAX_DELAY)], both[0].delay_r[0..@min(before, MAX_DELAY)]) |*l, *r| {
+                l.* = random.float(f32) - 0.5;
+                r.* = -l.*;
+            }
+            both[0].write_pos = before - 10;
+            for (0..10) |_| _ = both[0].process_stereo(0.5, 0.5);
+            // Twice: the second finds the first not done.
+            both[0].clear_later();
+            for (0..10) |_| _ = both[0].process_stereo(0.5, -0.5);
+            both[0].clear_later();
+            for (both) |d| {
+                d.reset_motion();
+                d.duck_env = 0.0;
+            }
+            try std.testing.expect(both[0].stale >= @min(before, MAX_DELAY));
+            // Once longer than the lines, where nothing but the sound clears them.
+            const long = bytes == 0 and time == 480.0;
+            for (0..if (long) MAX_DELAY + 9_000 else 9_000) |i| {
+                const l = if (i % 5_000 < 300) random.float(f32) - 0.5 else 0.0;
+                const a = both[0].process_stereo(l, -l);
+                const b = both[1].process_stereo(l, -l);
+                if (a[0] != b[0] or a[1] != b[1]) {
+                    std.debug.print("\n  after {d}, time {d}, {d} bytes a sample: sample {d} is {d} and {d}, of a new one {d} and {d}\n", .{ before, time, bytes, i, a[0], a[1], b[0], b[1] });
+                    return error.TestUnexpectedResult;
+                }
+                if (bytes > 0) _ = both[0].clear_step(bytes);
+            }
+            if (long or bytes > 0) try std.testing.expectEqual(@as(u32, 0), both[0].stale);
+        };
+    }
 }
 
 test "stereo delay: echo at correct time" {
