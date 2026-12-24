@@ -58,7 +58,7 @@
    4 audio_ears/tests/test_overview.py
    2 audio_ears/tests/test_param_numbers.py
    6 audio_ears/tests/test_partials.py
-   4 audio_ears/tests/test_patch_engine.py
+   5 audio_ears/tests/test_patch_engine.py
    2 audio_ears/tests/test_power_centroid.py
    4 audio_ears/tests/test_preflight_ur22.py
   68 audio_ears/tests/test_presets_suite.py
@@ -85,6 +85,7 @@
    7 audio_ears/tests/test_suite_table.py
    3 audio_ears/tests/test_suites_on_appliance.py
   12 audio_ears/tests/test_take_events.py
+  12 audio_ears/tests/test_takes_ready.py
    7 audio_ears/tests/test_target_profiles.py
    8 audio_ears/tests/test_taste_baseline.py
    5 audio_ears/tests/test_tb303_profile.py
