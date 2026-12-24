@@ -3,6 +3,7 @@
    9 audio_ears/tests/test_analyzers.py
    5 audio_ears/tests/test_apt_packages.py
    8 audio_ears/tests/test_bands.py
+  16 audio_ears/tests/test_baseline_registry.py
   16 audio_ears/tests/test_baselines_on_request.py
    8 audio_ears/tests/test_capture_markers.py
   11 audio_ears/tests/test_catalog_errors.py
@@ -43,7 +44,7 @@
    6 audio_ears/tests/test_mod_shapes_suite.py
    8 audio_ears/tests/test_noise_and_tier_checks.py
   71 audio_ears/tests/test_off_copy.py
-  58 audio_ears/tests/test_off_course.py
+  74 audio_ears/tests/test_off_course.py
   67 audio_ears/tests/test_off_glide.py
    7 audio_ears/tests/test_one_core.py
    8 audio_ears/tests/test_one_target.py
