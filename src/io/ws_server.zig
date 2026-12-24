@@ -5003,6 +5003,19 @@ test "notes_plan stamps a take's notes ahead from one base; a plan with a bad ev
     var len = app.processCommand("{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[60]}]}", &buf);
     try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "\"ok\":false") != null);
     app.set_inject_midi_at_ns(record_chord_at);
+    // In a plugin the host plays the notes: refused, and nothing reaches the queue.
+    var host: u32 = 0;
+    const Host = struct {
+        fn midi(_: *anyopaque, _: *const [3]u8) void {}
+        fn gesture(_: *anyopaque, _: u8, _: u16, _: bool) void {}
+        fn changed(_: *anyopaque) void {}
+    };
+    app.plugin = .{ .ctx = &host, .midi = Host.midi, .gesture = Host.gesture, .changed = Host.changed, .state_changed = Host.changed };
+    chord_count = 0;
+    len = app.processCommand("{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[60]}]}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "not in the plugin") != null);
+    try std.testing.expectEqual(@as(usize, 0), chord_count);
+    app.plugin = null;
     chord_count = 0;
     len = app.processCommand("{\"cmd\":\"notes_plan\",\"events\":[" ++
         "{\"ms\":0,\"on\":true,\"notes\":[48,60],\"val\":90}," ++
