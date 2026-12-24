@@ -1865,25 +1865,16 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         _atomic_metrics["ks_lo"] = {"rms_db": rms_lo_val, "spectral_flatness": flat_lo, "detail": f"RMS={rms_lo_val:.1f}dB flatness={flat_lo:.3f} (low damp)"}
         _atomic_metrics["ks_hi"] = {"rms_db": rms_hi_val, "spectral_flatness": flat_hi, "detail": f"RMS={rms_hi_val:.1f}dB flatness={flat_hi:.3f} (high damp)"}
         flat_diff = abs(flat_lo - flat_hi)
-        # Combined metric: RMS diff + flatness change
-        # flat_diff of 0.04+ means audible damping character change
-        # (KS damping morph 0.2→0.8 produces ~0.047 flatness delta)
-        ok = flat_diff > 0.04 or rms_diff > 1.0
-        if flat_diff > 0.15:
-            score = 10  # reference: very clear character difference
-        elif flat_diff > 0.08:
-            score = 9   # world-class
-        elif ok:
-            score = 8   # professional pass
-        elif flat_diff > 0.02:
-            score = 5   # weak
-        else:
-            score = 3   # poor
-        print(f"    rms_diff={rms_diff:.1f}dB flat_diff={flat_diff:.3f} (lo={flat_lo:.3f} hi={flat_hi:.3f}) {'PASS' if ok else 'FAIL'}")
+        level = min(rms_lo_val, rms_hi_val)
+        # The limits of the catalog, which has the last word (_analyze_all scores by it).
+        sounds = level > -40.0
+        ok = sounds and flat_diff > 0.05
+        score = 3 if not sounds else next((s for least, s in ((0.15, 10), (0.08, 9), (0.05, 8), (0.02, 5)) if flat_diff > least), 3)
+        print(f"    level={level:.1f}dB rms_diff={rms_diff:.1f}dB flat_diff={flat_diff:.3f} (lo={flat_lo:.3f} hi={flat_hi:.3f}) {'PASS' if ok else 'FAIL'}")
         r = {"name": "14-CombChar", "objective_score": score, "passed": ok,
              "gate": "quality", "weight": 0.05,
-             "detail": f"rms={rms_diff:.1f}dB flat={flat_diff:.3f}",
-             "comb_char_diff_db": rms_diff, "comb_char_flatness_diff": flat_diff}
+             "detail": f"level={level:.1f}dB rms={rms_diff:.1f}dB flat={flat_diff:.3f}",
+             "comb_char_level_db": level, "comb_char_diff_db": rms_diff, "comb_char_flatness_diff": flat_diff}
         results.append(_cap_score(r, ["ks_lo", "ks_hi"]))
 
     # ── 16-Transient ──
