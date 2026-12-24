@@ -5,6 +5,7 @@ const clear_ahead = @import("../clear_ahead.zig");
 const param = @import("../param.zig");
 
 const engine_zig = @import("../engine.zig");
+const shared_wavetables = engine_zig.shared_wavetables;
 const BLOCK_SIZE = engine_zig.BLOCK_SIZE;
 const Engine = engine_zig.Engine;
 const PART_COUNT = engine_zig.PART_COUNT;
@@ -141,6 +142,69 @@ test "reset: a note that comes at once, soon or late plays what it plays over bu
         try std.testing.expect(peak > 0.01);
         for (0..2) |side| for (takes[0][side], takes[1][side]) |a, b| try std.testing.expectEqual(b, a);
     };
+}
+
+const TAKE_BLOCKS = 60;
+const TAKE = 2 * TAKE_BLOCKS * BLOCK_SIZE;
+
+/// Key 60 held for the length of `out`, both sides of a block one after the
+/// other, then let go and left ringing for a while. Its peak.
+fn play_take(eng: *Engine, out: *[TAKE]f32) f32 {
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    for (0..2) |_| eng.process(&l, &r, BLOCK_SIZE);
+    eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+    var peak: f32 = 0.0;
+    for (0..TAKE_BLOCKS) |b| {
+        eng.process(&l, &r, BLOCK_SIZE);
+        @memcpy(out[2 * b * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
+        @memcpy(out[(2 * b + 1) * BLOCK_SIZE ..][0..BLOCK_SIZE], &r);
+        for (l, r) |x, y| peak = @max(peak, @max(@abs(x), @abs(y)));
+    }
+    eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+    for (0..200) |_| eng.process(&l, &r, BLOCK_SIZE);
+    return peak;
+}
+
+test "the host's reset: a take after it is the first one, sample for sample, whatever moves or draws by chance in it" {
+    // clap/plugin.h: reset is a full reset of the processing state, the
+    // oscillators and the LFOs among it. A song rendered twice is the same.
+    const Patch = struct { name: []const u8, set: []const struct { param.ParamID, f64 } };
+    const patches = [_]Patch{
+        .{ .name = "FREE unison and sub", .set = &.{ .{ .osc1_phase_mode, 2.0 }, .{ .osc1_uni_count, 5.0 }, .{ .sub_level, 0.5 } } },
+        .{ .name = "RND unison, sub and noise", .set = &.{ .{ .osc1_phase_mode, 1.0 }, .{ .osc1_uni_count, 4.0 }, .{ .osc1_uni_curve, 3.0 }, .{ .osc1_uni_phase, 1.0 }, .{ .sub_level, 0.5 }, .{ .osc2_engine, 4.0 }, .{ .osc2_level, 0.5 } } },
+        .{ .name = "drift", .set = &.{.{ .drift_amount, 1.0 }} },
+        .{ .name = "LFO on the cutoff", .set = &.{ .{ .filter_cutoff, 1200.0 }, .{ .lfo_rate, 3.7 }, .{ .lfo_depth, 1.0 } } },
+        .{ .name = "chorus and phaser", .set = &.{ .{ .fx_chorus_mix, 0.6 }, .{ .fx_chorus_rate, 0.7 }, .{ .fx_phaser_mix, 0.6 }, .{ .fx_phaser_rate, 0.3 } } },
+        .{ .name = "delay and reverb", .set = &.{ .{ .fx_delay_mix, 0.4 }, .{ .fx_reverb_mix, 0.4 } } },
+        .{ .name = "granular", .set = &.{ .{ .osc1_engine, 8.0 }, .{ .osc2_engine, 8.0 }, .{ .osc2_level, 0.8 } } },
+        .{ .name = "FM", .set = &.{.{ .osc1_engine, 6.0 }} },
+        .{ .name = "wavetable", .set = &.{.{ .osc1_engine, 7.0 }} },
+        .{ .name = "spectral", .set = &.{.{ .osc1_engine, 9.0 }} },
+        .{ .name = "physical", .set = &.{.{ .osc1_engine, 10.0 }} },
+        .{ .name = "phase distortion", .set = &.{.{ .osc1_engine, 11.0 }} },
+        .{ .name = "formant", .set = &.{.{ .osc1_engine, 12.0 }} },
+        .{ .name = "genetic", .set = &.{.{ .osc1_engine, 15.0 }} },
+    };
+    const takes = try std.testing.allocator.alloc([TAKE]f32, 2);
+    defer std.testing.allocator.free(takes);
+    var worst: f32 = 0.0;
+    for (patches) |patch| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        for (&eng.parts) |*part| part.wt_engine = try shared_wavetables.factory();
+        eng.param_state.set_param(.osc1_engine, 1.0);
+        for (patch.set) |x| eng.param_state.set_param(x[0], x[1]);
+        for (takes, 0..) |*take, n| {
+            if (n == 1) eng.reset_processing();
+            try std.testing.expect(play_take(eng, take) > 0.002);
+        }
+        var apart: f32 = 0.0;
+        for (takes[0], takes[1]) |a, b| apart = @max(apart, @abs(a - b));
+        std.debug.print("  the host's reset, {s}: takes apart by {e:.2}\n", .{ patch.name, apart });
+        worst = @max(worst, apart);
+    }
+    try std.testing.expectEqual(@as(f32, 0.0), worst);
 }
 
 test "benchmark: the block a reset comes in, 32 frames, every buffer of four layers full" {

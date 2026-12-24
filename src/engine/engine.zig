@@ -800,6 +800,7 @@ const Gear = struct {
     const oversampler: u16 = 1 << 3;
     // One bit per oscillator from here on.
     const granular: u16 = 1 << 4;
+    const grains: u16 = granular * 0b111;
     const spectral: u16 = 1 << 7;
     /// These two are new objects for every note; the pieces below them are
     /// built once and reset.
@@ -2637,6 +2638,10 @@ pub const Engine = struct {
         self.voice_manager.reset_chance();
         self.voice_mod.reset_chance();
         for (&self.parts) |*part| part.arp.reset_chance();
+        // The grains of a voice draw from a row of its own, which ran on from
+        // note to note: the next note builds them anew (one that sounds has
+        // its gear and keeps it).
+        for (&self.gear_made) |*made| made.* &= ~Gear.grains;
     }
 
     /// A layer's motion and effects as at power-up (fx_motion.zig).
@@ -7658,23 +7663,19 @@ pub const Engine = struct {
         for (&self.parts) |*part| {
             part.quiet_before = true;
             part.arp.reset();
-            part.driven_offset = .{};
-            clear_ahead.effects(part);
             part.chorus = chorus_mod.Chorus.init(.chorus);
             part.phaser = fx_phaser_mod.Phaser.init();
             part.formant = fx_formant_mod.Formant.init();
             part.vocoder.halt();
             part.fx_distortion = .{};
-            part.dly_glide = .{};
-            part.rev_glide = .{};
-            part.dly_onset = .{};
-            part.rev_onset = .{};
-            part.chorus_resting = true;
             part.phaser_resting = true;
             part.formant_resting = true;
-            part.delay_resting = true;
-            part.reverb_resting = true;
         }
+        // What moves by itself or is drawn by chance starts again as well, and
+        // delay and reverb are emptied: the LFOs, the drift, the phases of the
+        // voices, the draws of the notes, the material the output recorded. A
+        // song rendered twice is the same (plugin.h: reset is a full one).
+        self.handle_midi_event(&[_]u8{MIDI_SYSTEM_RESET});
         self.eq_far.eq.reset();
         self.eq_l.reset();
         self.eq_r.reset();
