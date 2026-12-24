@@ -1,4 +1,4 @@
-//! What a reset empties, a piece a block (#537).
+//! What a reset empties, a piece a block.
 //!
 //! A System Reset (INIT, a new patch) and the host's reset give back empty
 //! delays and reverbs and the material the granular and spectral engines

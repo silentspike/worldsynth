@@ -64,7 +64,7 @@ fn is_clear(eng: *Engine, source_too: bool) bool {
     return true;
 }
 
-test "reset: no block after it clears more than its share, whatever was full, and in 0.4 s all of it is clear (#537)" {
+test "reset: no block after it clears more than its share, whatever was full, and in 0.4 s all of it is clear" {
     for ([_]Way{ .system, .host }) |way| for ([_]u32{ 32, 128 }) |frames| {
         const eng = try create_test_engine();
         defer destroy_test_engine(eng);
@@ -107,7 +107,7 @@ test "reset: a layer whose effects and source nothing went into has nothing to c
     }
 }
 
-test "reset: a note that comes at once, soon or late plays what it plays over buffers cleared at once, to the bit (#513, #537)" {
+test "reset: a note that comes at once, soon or late plays what it plays over buffers cleared at once, to the bit (#513)" {
     const ID = param.ParamID;
     const What = enum { effects, granular, spectral };
     const blocks = 120;
@@ -143,7 +143,7 @@ test "reset: a note that comes at once, soon or late plays what it plays over bu
     };
 }
 
-test "benchmark: the block a reset comes in, 32 frames, every buffer of four layers full (#537)" {
+test "benchmark: the block a reset comes in, 32 frames, every buffer of four layers full" {
     const eng = try create_test_engine();
     defer destroy_test_engine(eng);
     var l: [32]f32 = undefined;
@@ -165,6 +165,6 @@ test "benchmark: the block a reset comes in, 32 frames, every buffer of four lay
         }
         std.mem.sort(u64, &first, {}, std.sort.asc(u64));
         std.mem.sort(u64, &later, {}, std.sort.asc(u64));
-        std.debug.print("\n  [#537] {s} reset: its block {d:.1} us (median of 40), {d:.1} at most; the longest of the 600 blocks after it {d:.1} us (median)\n", .{ @tagName(way), @as(f64, @floatFromInt(first[20])) / 1e3, @as(f64, @floatFromInt(first[39])) / 1e3, @as(f64, @floatFromInt(later[20])) / 1e3 });
+        std.debug.print("\n  {s} reset: its block {d:.1} us (median of 40), {d:.1} at most; the longest of the 600 blocks after it {d:.1} us (median)\n", .{ @tagName(way), @as(f64, @floatFromInt(first[20])) / 1e3, @as(f64, @floatFromInt(first[39])) / 1e3, @as(f64, @floatFromInt(later[20])) / 1e3 });
     }
 }
