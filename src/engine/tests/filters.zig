@@ -2144,7 +2144,10 @@ test "a voice that gets two sides while it sounds goes on as it was, through eve
     // takes every voice from the middle to two sides and back. The one beside
     // it plays the same without.
     const ID = param.ParamID;
-    const Case = struct { name: []const u8, set: []const struct { ID, f64 } };
+    // Both turn a control before block `at`: two filters run while the one
+    // fades. The voice gets its sides at blocks 0 and 16.
+    const Turn = struct { at: usize, id: ID, to: f64 };
+    const Case = struct { name: []const u8, set: []const struct { ID, f64 }, turn: ?Turn = null };
     const cases = [_]Case{
         .{ .name = "svf", .set = &.{.{ .filter_type, 0 }} },
         .{ .name = "ladder", .set = &.{.{ .filter_type, 1 }} },
@@ -2161,12 +2164,16 @@ test "a voice that gets two sides while it sounds goes on as it was, through eve
         .{ .name = "High", .set = &.{.{ .quality_tier, 1 }} },
         .{ .name = "High, bent", .set = &.{ .{ .quality_tier, 1 }, .{ .osc1_warp1_mode, 1 }, .{ .osc1_warp1_amount, 0.4 } } },
         .{ .name = "Ultra, bent", .set = &.{ .{ .quality_tier, 2 }, .{ .osc1_warp1_mode, 1 }, .{ .osc1_warp1_amount, 0.4 } } },
-        .{ .name = "from one filter to the next", .set = &.{.{ .filter_type, 0 }} },
+        .{ .name = "from one filter to the next", .set = &.{.{ .filter_type, 0 }}, .turn = .{ .at = 0, .id = .filter_type, .to = 1 } },
+        .{ .name = "filter 2 from behind to the right in this block", .set = &.{ .{ .filter2_type, 1 }, .{ .filter2_cutoff, 900 }, .{ .filter2_resonance, 0.6 }, .{ .filter_routing, 0 } }, .turn = .{ .at = 0, .id = .filter_routing, .to = 2 } },
+        .{ .name = "the same, a block before", .set = &.{ .{ .filter2_type, 1 }, .{ .filter2_cutoff, 900 }, .{ .filter2_resonance, 0.6 }, .{ .filter_routing, 0 } }, .turn = .{ .at = 15, .id = .filter_routing, .to = 2 } },
+        .{ .name = "filter 2 from the right to behind in this block", .set = &.{ .{ .filter2_type, 1 }, .{ .filter2_cutoff, 900 }, .{ .filter2_resonance, 0.6 }, .{ .filter_routing, 2 } }, .turn = .{ .at = 0, .id = .filter_routing, .to = 0 } },
+        .{ .name = "the same, a block before", .set = &.{ .{ .filter2_type, 1 }, .{ .filter2_cutoff, 900 }, .{ .filter2_resonance, 0.6 }, .{ .filter_routing, 2 } }, .turn = .{ .at = 15, .id = .filter_routing, .to = 0 } },
     };
     const FIRST = 40;
     const BLOCKS = 24;
     var held = true;
-    for (cases, 0..) |case, nr| {
+    for (cases) |case| {
         var engines: [2]*Engine = undefined;
         var made: usize = 0;
         defer for (engines[0..made]) |e| destroy_test_engine(e);
@@ -2188,8 +2195,7 @@ test "a voice that gets two sides while it sounds goes on as it was, through eve
         for (0..BLOCKS) |b| {
             // To the sides, back, and to the sides again.
             engines[1].param_state.set_param(.osc3_uni_count, if (b < 8 or b >= 16) 2.0 else 1.0);
-            // Both change the filter just before: two run while the one fades.
-            if (nr == cases.len - 1 and b == 0) for (engines) |e| e.param_state.set_param(.filter_type, 1.0);
+            if (case.turn) |turn| if (turn.at == b) for (engines) |e| e.param_state.set_param(turn.id, turn.to);
             for (engines, &out) |e, *o| render_bus(e, o[0][b * BLOCK_SIZE ..][0..BLOCK_SIZE], o[1][b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
         }
         var apart: [2]f64 = undefined;
