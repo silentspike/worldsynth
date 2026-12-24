@@ -1956,14 +1956,8 @@ test "vocoder clear in the chain: a voice that changes under a held carrier is n
     defer alloc.destroy(fx);
     const Sound = enum { vowel, hiss, pause };
     const Carrier = struct { name: []const u8, hz: []const f64, saw: bool = true };
-    const rate: f64 = 48000.0;
-    const PIECE: usize = 1200;
-    const change: usize = 24000 / BLOCK_SIZE * BLOCK_SIZE;
-    const all: usize = 2 * change;
-    const room = try alloc.create([3][2][all]f32);
-    // A pause is one within the sound: the vowel, a quarter of a second of
-    // nothing, the vowel.
-    const pause: usize = 12000;
+    const HALF: usize = 24000 / BLOCK_SIZE * BLOCK_SIZE;
+    const room = try alloc.create([3][2][4 * HALF]f32);
     defer alloc.destroy(room);
     const saw_at = struct {
         fn at(saw: bool, hz: f64, t: f64) f64 {
@@ -1997,7 +1991,15 @@ test "vocoder clear in the chain: a voice that changes under a held carrier is n
         .{ .name = "a saw, 262 Hz", .hz = &.{261.63} },
         .{ .name = "a chord of saws", .hz = &.{ 130.81, 164.81, 196.0 } },
         .{ .name = "noise", .hz = &.{} },
-    }) |carrier| for ([_][2]Sound{ .{ .hiss, .vowel }, .{ .pause, .vowel }, .{ .vowel, .hiss } }) |way| {
+    }) |carrier| for ([_]usize{ 1, 2 }) |times| for ([_][2]Sound{ .{ .hiss, .vowel }, .{ .pause, .vowel }, .{ .vowel, .hiss } }) |way| {
+        // At 96 kHz the matches of a hop take turns: 48 kHz tells nothing of it.
+        const rate: f64 = 48000.0 * @as(f64, @floatFromInt(times));
+        const PIECE = 1200 * times;
+        const change = HALF * times;
+        const all = 2 * change;
+        // A pause is one within the sound: the vowel, a quarter of a second
+        // of nothing, the vowel.
+        const pause = 12000 * times;
         // The change, and either sound held.
         for (room, [_][2]Sound{ way, .{ way[1], way[1] }, .{ way[0], way[0] } }) |*take, sounds| {
             fx.* = .{};
@@ -2039,7 +2041,7 @@ test "vocoder clear in the chain: a voice that changes under a held carrier is n
             }
         }
         for (&room[0], &room[1], &room[2], [_][]const u8{ "left", "right" }) |*changed, *steady, *before, side| {
-            std.debug.print("\n[the voice changes] {s}, {s} after {s}, {s}, in pieces of 25 ms:", .{ carrier.name, @tagName(way[1]), @tagName(way[0]), side });
+            std.debug.print("\n[the voice changes] {d:.0} kHz, {s}, {s} after {s}, {s}, in pieces of 25 ms:", .{ rate / 1000.0, carrier.name, @tagName(way[1]), @tagName(way[0]), side });
             for (0..10) |k| {
                 const from = change + k * PIECE;
                 const now = power(changed[from..][0..PIECE]);

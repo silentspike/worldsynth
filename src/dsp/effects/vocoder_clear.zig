@@ -785,6 +785,8 @@ pub const ClearVocoder = struct {
     /// end it stands.
     held_on: bool = false,
     held_past: usize = 0,
+    /// Hops since `held_match` was worked out last.
+    held_age: usize = 0,
     /// The match to the modulator that comes of it, at the end of the hop
     /// and of the one before; 1 where none is worked out, 0 until it is.
     model: f32 = 0.0,
@@ -955,6 +957,7 @@ pub const ClearVocoder = struct {
         self.agc_from = 1.0;
         self.model = 0.0;
         self.held_on = false;
+        self.held_age = 0;
         self.model_from = 1.0;
         self.trim = 1.0;
         self.car_level_from = 0.0;
@@ -1467,22 +1470,31 @@ pub const ClearVocoder = struct {
         // (in `segment`: a saw at C2 came 3 to 4 dB over, its power lies in
         // a few low partials). With the whitening the level starts again
         // from 1.
-        // The synthesis of the next hop, for the matches of both branches.
+        // The matches of both branches go through the synthesis of the next
+        // hop. At 96 kHz a hop is half as long as at 48, and one of the two
+        // is worked out in it, the other in the next: the voice is followed
+        // as closely in time, and no hop holds both.
+        const in_turn = self.rate > 72000.0;
         const standing = Synthesis.with(&self.km_to, self.gm_to, self.lambda_s);
+        var held_now = false;
         if (self.whitened_hops > 0) {
             // A low note before its second period has no whole span, and
             // keeps the match it has; a carrier without a pitch goes round
             // frame by frame.
             const whole = self.span_whole or self.car_period == 0.0;
             const before = self.model;
-            if (whole and self.held_match(&standing, span, fresh or !self.held_on) and self.agc_settled and before > 0.0) {
+            const first = fresh or !self.held_on;
+            held_now = whole and (!in_turn or first or before == 0.0 or self.held_age > 0);
+            if (held_now and self.held_match(&standing, span, first) and self.agc_settled and before > 0.0) {
                 // At once where the voice changed, in 30 ms where it only
                 // moves: a match worked out for coefficients that stand says
                 // too much of one odd frame of a noise. A held C2 under noise
                 // had one period in 33 that stood 1.6 dB under the others.
                 const off = 20.0 * @log10(self.model / before) / CHANGE_DB;
-                self.model = before * std.math.pow(f32, self.model / before, std.math.clamp(off * off, self.agc_follow, 1.0));
+                const follow = if (in_turn) self.agc_follow * (2.0 - self.agc_follow) else self.agc_follow;
+                self.model = before * std.math.pow(f32, self.model / before, std.math.clamp(off * off, follow, 1.0));
             }
+            self.held_age = if (held_now) 0 else self.held_age +| 1;
             self.held_on = whole;
             if (fresh) {
                 // From its own match, not the unwhitened branch's (which
@@ -1529,7 +1541,7 @@ pub const ClearVocoder = struct {
             if (fresh) self.agc_from = self.agc;
         }
         // The unwhitened branch's match for the next hop.
-        if ((!self.agc_settled and self.whitened_hops == 0) or self.fade_len > 0.0) self.shadow_match(&standing);
+        if (((!self.agc_settled and self.whitened_hops == 0) or self.fade_len > 0.0) and !(in_turn and held_now)) self.shadow_match(&standing);
         // A whole frame of silence: the next note starts as the first after a reset.
         if (self.silent_hops == rings) self.restart_carrier();
     }
@@ -1633,6 +1645,7 @@ pub const ClearVocoder = struct {
         self.agc_from = 1.0;
         self.model = 0.0;
         self.held_on = false;
+        self.held_age = 0;
         self.model_from = 1.0;
         self.trim = 1.0;
         self.agc_settled = false;
@@ -1727,10 +1740,12 @@ pub const ClearVocoder = struct {
     fn held_match(self: *Self, lattice: *const Synthesis.S, span: usize, first: bool) bool {
         const S = Synthesis.S;
         const steps = (span + S.STEP - 1) / S.STEP;
-        const ring = if (first) (self.frame + S.STEP - 1) / S.STEP else (BLOCK + S.STEP - 1) / S.STEP;
+        // As long as the hops since the last time: as much sound as at 48 kHz.
+        const passed = (self.held_age + 1) * BLOCK;
+        const ring = ((if (first) self.frame else passed) + S.STEP - 1) / S.STEP;
         const goes = (ring + steps) * S.STEP;
         if (first) self.held_state = [_]S.States{.{0.0} ** (S.ROWS - S.STEP)} ** 2;
-        const from = if (first) (span - goes % span) % span else (self.held_past % span + span - BLOCK % span) % span;
+        const from = if (first) (span - goes % span) % span else (self.held_past % span + span - passed % span) % span;
         self.held_past = (from + goes) % span;
         const mod = power_of_last(&self.mod_raw, self.hist_at, span);
         copy_last(self.work[0..span], &self.res_hist[0], self.hist_at);
