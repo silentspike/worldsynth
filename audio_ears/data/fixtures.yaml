@@ -149,6 +149,10 @@ worldsynth:
   env_decay: 41
   env_sustain: 42
   env_release: 43
+  # The filter envelope of each voice
+  fenv_amount: 273
+  fenv_attack: 274
+  fenv_sustain: 276
   # Master
   master_volume: 5
   master_pan: 6
