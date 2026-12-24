@@ -164,7 +164,8 @@ def judged(folder, monkeypatch, take, copy, name=NAME):
 
 def test_a_run_passes_the_clean_copy_and_fails_a_fault_on_either_side(tmp_path, monkeypatch):
     score, detail = judged(tmp_path, monkeypatch, TAKE, both(TAKE, 4))
-    assert score == 10, detail
+    # What is left of a clean copy lies everywhere, as with another loop, but it is within the limit: that is a verdict.
+    assert score == 10 and "no verdict" not in detail and "of the peak off its capture" in detail, detail
     fault = np.zeros(len(TAKE))
     fault[MIDDLE] = ONE
     score, detail = judged(tmp_path, monkeypatch, TAKE, both(TAKE, 4) + GAIN * fault[:, None])
