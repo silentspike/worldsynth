@@ -251,6 +251,70 @@ test "pitch: a vibrato from the matrix leaves nothing at the block rate beside t
     }
 }
 
+/// What plays in the vibrato test below besides the sine: each of these takes the pitch of the voice on a way of its own.
+const PitchedSource = struct {
+    name: []const u8,
+    /// What an oscillator plays, or null: the sub alone.
+    engine: ?u8,
+    /// The key at which its fundamental is 2093 Hz.
+    key: u8,
+};
+
+test "pitch: a vibrato leaves nothing at the block rate beside the tone of the wavetable, FM, the sub and the formant voice" {
+    // Each of them took its pitch once per block after the oscillators had
+    // stopped doing so: the same staircase, 344.5 steps a second. With it the
+    // formant voice is at -44 dB and the others at -50; as they are, -78.6 and
+    // -85.4, the sine's own. (The string is gone by the time this listens.)
+    const sources = [_]PitchedSource{
+        .{ .name = "wavetable", .engine = param.OSC_ENGINE_WAVETABLE, .key = 96 },
+        .{ .name = "FM", .engine = param.OSC_ENGINE_FM, .key = 96 },
+        // An octave under its key.
+        .{ .name = "sub", .engine = null, .key = 108 },
+        .{ .name = "formant", .engine = param.OSC_ENGINE_FORMANT, .key = 96 },
+    };
+    const tone_hz = 440.0 * std.math.pow(f64, 2.0, (96.0 - 69.0) / 12.0);
+    const blocks = 344;
+    const recording = try std.testing.allocator.alloc(f32, blocks * BLOCK_SIZE);
+    defer std.testing.allocator.free(recording);
+    const windowed = try std.testing.allocator.alloc(f64, recording.len);
+    defer std.testing.allocator.free(windowed);
+    var held = true;
+    // Each of the three oscillators has a line of its own for them; the sub is one.
+    for (sources) |source| for (0..if (source.engine == null) 1 else 3) |osc| {
+        const eng = try sine_test_engine(if (source.engine == null) 3 else osc);
+        defer destroy_test_engine(eng);
+        const plays = [_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine };
+        if (source.engine) |engine| eng.param_state.set_param(plays[osc], @floatFromInt(engine));
+        eng.wt_factory = try engine_zig.shared_wavetables.factory();
+        for (&eng.parts) |*part| part.wt_engine = eng.wt_factory.?;
+        eng.param_state.set_param(.lfo_rate, 6.0);
+        eng.param_state.set_param(.lfo_depth, 1.0);
+        // Slot 0: LFO 1 (source 0) to the pitch (target 2): a quarter of its 200 cents.
+        const slot0 = param.MOD_MATRIX_BASE;
+        eng.param_state.set_param(@enumFromInt(slot0), 0.0);
+        eng.param_state.set_param(@enumFromInt(slot0 + 1), 2.0);
+        eng.param_state.set_param(@enumFromInt(slot0 + 2), 0.25);
+        eng.handle_midi_event(&[_]u8{ 0x90, source.key, 100 });
+        var out_l: [BLOCK_SIZE]f32 = undefined;
+        var out_r: [BLOCK_SIZE]f32 = undefined;
+        for (0..60) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+        for (0..blocks) |block| {
+            eng.process(&out_l, &out_r, BLOCK_SIZE);
+            @memcpy(recording[block * BLOCK_SIZE ..][0..BLOCK_SIZE], &out_l);
+        }
+        const n: f64 = @floatFromInt(recording.len);
+        for (recording, windowed, 0..) |x, *w, i| w.* = @as(f64, x) * (0.5 - 0.5 * @cos(2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / n));
+        const around = band_energy(windowed, 44100.0, tone_hz - 150.0, tone_hz + 150.0);
+        // That there is a tone, and that its pitch moves.
+        const at_rest = band_energy(windowed, 44100.0, tone_hz - 10.0, tone_hz + 10.0) / around;
+        const beside_db = try block_rate_sidebands_db(recording, 44100.0, tone_hz, 44100.0 / @as(f64, BLOCK_SIZE));
+        const good = around > 1.0 and at_rest < 0.5 and beside_db < -75.0;
+        std.debug.print("\n  vibrato 6 Hz at 2093 Hz, {s}, oscillator {d}: energy {d:.1}, {d:.2} of the tone within 10 Hz of the note; at the block rate beside it {d:.1} dB: {s}\n", .{ source.name, osc + 1, around, at_rest, beside_db, if (good) "ok" else "WRONG" });
+        held = held and good;
+    };
+    try std.testing.expect(held);
+}
+
 /// The pitch of a steady tone from its upward zero crossings, each placed between two samples.
 fn pitch_to_the_cent(samples: []const f32, sample_rate: f64) f64 {
     var first: ?f64 = null;
