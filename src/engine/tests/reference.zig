@@ -568,7 +568,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the level of a filter's type, which went in steps under a moving
     // cutoff or resonance (filter_track.GainLine).
     // And for the Sallen-Key's output, which had a corner at 0.95.
-    0x7d5230abf12b8204,
+    // And for filter 2 and the bypass, which the run turns under its notes:
+    // they fade without a step or a corner.
+    0x9ae7fbcecbdcfc87,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at
@@ -582,7 +584,13 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
-    0x73f096fdcd68aba8,
+    // And for the live source, which the run plays: it keeps the quiet samples
+    // of a sound too.
+    // And for the spectral oscillator: away from its source's key a partial
+    // goes by its frequency, not by the number of the bin it stands in, and is
+    // as loud between two bins as on one. (What its blur lets run free lies on
+    // the middle of a bin and is made no louder.)
+    0x7a86b8c61a2d9ecd,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
@@ -598,7 +606,10 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // effects
     // Anew for the distortion: its first way up closes at half the sample
     // rate, and its shapers are averaged with a triangle around each sample.
-    0x9b80844bc905ca97,
+    // And for the last steps of a glide in f32: the mix and the onset of the
+    // delay and the reverb go on where the first lowpass stood 1e-7 before its
+    // target. 7.5e-9 at most, 161.6 dB under the run.
+    0xd0c4b83c561d1a08,
     // voices
     voices_reference_hash(voice.MAX_VOICES) orelse 0,
     // rest
