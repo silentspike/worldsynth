@@ -8,13 +8,18 @@ import time
 import numpy as np
 from pathlib import Path
 
-from ..core.capture import record_and_load, SAMPLE_RATE, WAV_DIR
+from ..core.capture import CAPTURE_READY_DEADLINE_S, record_and_load, SAMPLE_RATE, WAV_DIR
 from ..core.patch_engine import load_pack, apply_patch, apply_variant, hard_reset
 from ..analyzers.objective import rms_db
 
 
 BPM = 120  # Default tempo
 BEAT_S = 60.0 / BPM  # Seconds per beat
+
+# After its end a recording waits for its marker, and is then copied: three attempts of at most 30 s, 6 s between them.
+RECORDING_ENDS_S = CAPTURE_READY_DEADLINE_S + 120.0
+
+_recording = None  # the thread of the recording started last
 
 
 def _play_midi_pattern(adapter, pattern: dict, record_name: str, warmup_ms: int = 300) -> dict:
@@ -24,6 +29,7 @@ def _play_midi_pattern(adapter, pattern: dict, record_name: str, warmup_ms: int 
     Recording runs in a background thread while notes play in foreground.
     """
     import threading
+    global _recording
 
     notes = pattern.get("notes", [])
     bars = pattern.get("bars", 4)
@@ -43,49 +49,80 @@ def _play_midi_pattern(adapter, pattern: dict, record_name: str, warmup_ms: int 
     warmup_s = warmup_ms / 1000.0
     record_dur = total_dur_s + 0.5
 
+    # Recordings go one after the other: behind one that has not ended this
+    # one would begin somewhere in its notes, and nothing would say so.
+    if _recording is not None and _recording.is_alive():
+        raise RuntimeError("the recording before this one has not ended")
+
+    # Every value of the take is in the engine before its clock starts. The
+    # recording let the window's controls work first, in a thread of its own:
+    # seconds in which the clock of the notes ran already, and the pattern
+    # was squeezed behind them. What the engine does not take raises here:
+    # another sound is no take, and never a baseline.
+    for line in adapter.ready():
+        print(f"    {record_name}: {line}")
+
     # Start recording in background thread (record_raw is synchronous/blocking)
     from ..core.capture import record_raw
-    rec_result = [None]
+    failed: list[BaseException] = []
+
     def _do_record():
-        rec_result[0] = record_raw(adapter.ws_send, record_name, record_dur)
-    rec_thread = threading.Thread(target=_do_record)
+        try:
+            record_raw(adapter.ws_send, record_name, record_dur)
+        except Exception as error:  # raised below: in a thread it is only printed
+            failed.append(error)
+    rec_thread = _recording = threading.Thread(target=_do_record, daemon=True)
     rec_thread.start()
 
-    # Small delay to ensure recording is active before notes
-    time.sleep(0.3)
+    try:
+        # Small delay to ensure recording is active before notes
+        time.sleep(0.3)
 
-    # Play all note events with real-time timing. What falls on one moment
-    # goes as one chord: the notes of a chord begin in the same block (#513;
-    # one by one, 20 ms apart, a chord of twelve notes spread over 240 ms
-    # and sounded different every take).
-    t0 = time.time()
-    groups: list[tuple[str, float, int, list[int]]] = []
-    for typ, t_s, note, vel in events:
-        if groups and groups[-1][0] == typ and groups[-1][1] == t_s and groups[-1][2] == vel:
-            groups[-1][3].append(note)
-        else:
-            groups.append((typ, t_s, vel, [note]))
-    for typ, t_s, vel, chord in groups:
-        target = t0 + t_s
-        now = time.time()
-        if target > now:
-            time.sleep(target - now)
-        if typ == "on":
-            adapter.note_on_many(chord, vel)
-        else:
-            adapter.note_off_many(chord)
-
-    # Wait for recording thread to finish
-    rec_thread.join(timeout=record_dur + 10)
-
-    # All notes off (safety)
-    played_notes = set(n["note"] for n in notes)
-    for note in played_notes:
-        try:
-            adapter.note_off(note)
-        except Exception:
-            pass
+        # Play all note events with real-time timing. What falls on one moment
+        # goes as one chord: the notes of a chord begin in the same block (one
+        # by one, 20 ms apart, a chord of twelve notes spread over 240 ms
+        # and sounded different every take).
+        t0 = time.time()
+        groups: list[tuple[str, float, int, list[int]]] = []
+        for typ, t_s, note, vel in events:
+            if groups and groups[-1][0] == typ and groups[-1][1] == t_s and groups[-1][2] == vel:
+                groups[-1][3].append(note)
+            else:
+                groups.append((typ, t_s, vel, [note]))
+        # The whole take planned ahead from one base: sent in real time, every
+        # note after the first landed in another block each take, and two takes
+        # of vocal_stab parted at its first note-off, 248 ms in. Through
+        # the UI its harness hands the same plan to the engine.
+        play_plan = getattr(adapter, "play_plan", None)
+        planned = bool(groups) and play_plan is not None and play_plan(groups)
+        if planned:
+            rest = t0 + groups[-1][1] - time.time()
+            if rest > 0:
+                time.sleep(rest)
+        for typ, t_s, vel, chord in ([] if planned else groups):
+            target = t0 + t_s
+            now = time.time()
+            if target > now:
+                time.sleep(target - now)
+            if typ == "on":
+                adapter.note_on_many(chord, vel)
+            else:
+                adapter.note_off_many(chord)
+    finally:
+        # Also when the playing failed: the next take starts with no note held and no recording under way.
+        rec_thread.join(timeout=record_dur + RECORDING_ENDS_S)
+        for note in {n["note"] for n in notes}:
+            try:
+                adapter.note_off(note)
+            except Exception:
+                pass
     time.sleep(0.2)
+
+    # Without its recording the take has no result: the file of its name is the one of the run before.
+    if rec_thread.is_alive():
+        raise RuntimeError(f"recording {record_name} did not end")
+    if failed:
+        raise failed[0]
 
     return {"name": record_name, "sr": SAMPLE_RATE, "dur": record_dur}
 
@@ -171,7 +208,6 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
     variant_ids = list(variant_defs.keys())  # ['dry', 'slow_mod', 'extreme_mod']
 
     baseline_dir = Path("quality_results/baselines")
-    baseline_dir.mkdir(parents=True, exist_ok=True)
 
     results = []
     total = len(patches) * len(variant_ids)
@@ -225,10 +261,9 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
                     profile = None
 
                 # Against its baseline, by the rule of the taste gate: a
-                # recording that failed is never stored and never compared
-                # with, and a first run stores its baseline and does not
-                # pass. (A first run passed with 8 of 10 here, a recording of
-                # nothing included: `fp` above is RMS -200 dB then.)
+                # recording that failed is never compared with (`fp` above is
+                # RMS -200 dB then), and without a baseline the render is
+                # `not checked`.
                 from .filters import judge_against_baseline
                 fp_clean = {k: float(v) if hasattr(v, 'item') else v for k, v in fp.items()}
                 verdict = judge_against_baseline(fp_clean, baseline_dir / f"{render_name}.json")
@@ -241,6 +276,7 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
                     "passed": ok,
                     "gate": "taste",
                     "detail": detail,
+                    "not_checked": verdict.get("not_checked"),
                     "patch_id": patch_id,
                     "variant": var_id,
                     "fingerprint": fp,
@@ -265,7 +301,7 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
                 })
 
     # Summary
-    passed = sum(1 for r in results if r["passed"])
-    print(f"\n  Golden Patches: {passed}/{len(results)} passed")
+    from ..core.baselines import tally
+    print(f"\n  Golden Patches: {tally(results)}")
 
     return results

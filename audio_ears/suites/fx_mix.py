@@ -27,7 +27,9 @@ import time
 import numpy as np
 
 from ..core.capture import record_raw, load_capture
+from ..core import reference_take
 from ..core.transport import TransportAdapter
+from ..core.reading import TARGET
 from .chorus_flanger_phaser import _note_hz, _steady
 
 _RECORDING_MAP: dict[str, list[str]] = {}
@@ -42,7 +44,7 @@ GUARD_HZ = 400.0
 # name, mix parameter, what else to set (parameter, value)
 EFFECTS = (
     ("Distortion", 72, ((71, 0.3),)),          # a moderate drive
-    ("Delay", 65, ((66, 90.0), (84, 110.0))),  # short, so that echoes fall into the recording
+    ("Delay", 65, ((85, 0.0), (66, 90.0), (84, 110.0))),  # two short times, so that echoes fall into the recording; linked, the right one is not heard
     ("Reverb", 61, ()),
 )
 
@@ -93,20 +95,20 @@ def _judge(load) -> list[dict]:
             continue
         left, right, sr = static
         steady = between_harmonics_db(_steady(left + right, sr), sr, tone_hz)
+        rest = _steady(left + right, sr), sr
         for test, recording in ((f"{name}-Ride", f"mix_{key}_ride"), (f"{name}-OnOff", f"mix_{key}_onoff")):
             moved = load(recording)
             if moved is None:
                 continue
             left, right, sr = moved
+            blind = reference_take.blind([rest], (_steady(left + right, sr), sr), tone_hz, steady)
+            if blind:
+                judged.append(reference_take.not_judged(test, blind))
+                continue
             found = between_harmonics_db(_steady(left + right, sr), sr, tone_hz)
-            if found <= max(steady + 3.0, -70.0):
-                score = 10
-            elif found <= max(steady + 10.0, -60.0):
-                score = 7
-            else:
-                score = 3
+            score = reference_take.moved_score(found, steady)
             judged.append({
-                "name": test, "objective_score": score, "passed": score >= 8, "gate": "quality",
+                "name": test, "objective_score": score, "passed": score >= TARGET, "gate": "quality",
                 "detail": f"between the harmonics {found:.1f}dB (steady {steady:.1f}dB)",
                 "between_db": found, "between_steady_db": steady,
             })

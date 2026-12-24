@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const denormals = @import("../denormals.zig");
 const halfband = @import("../utilities/halfband.zig");
 const spectrum_mod = @import("../utilities/spectrum.zig");
 
@@ -56,6 +57,18 @@ const spectrum_mod = @import("../utilities/spectrum.zig");
 // sample above 0.985.
 
 pub const BLOCK_SIZE: u32 = 128;
+
+/// Tests only: how often the stage ran on this thread, and how often with
+/// denormals not flushed. The stage is called after the engine's
+/// block has put the floating point mode back, so each call sets it itself.
+pub const TestSeen = struct { calls: u32 = 0, unflushed: u32 = 0 };
+pub threadlocal var test_seen: TestSeen = .{};
+
+inline fn note_mode() void {
+    if (!builtin.is_test) return;
+    test_seen.calls += 1;
+    if (!denormals.enabled()) test_seen.unflushed += 1;
+}
 
 /// Up to here the curve is a straight line, and below it the stage is not
 /// in the signal at all.
@@ -286,6 +299,10 @@ pub const OutputStage = struct {
     resting: bool = true,
     /// Samples the hard bound behind the stage had to touch.
     clamped: u64 = 0,
+    /// Whether anything went in since the last `clear`. A plugin at rest
+    /// clears the stage and asks whether it is silent in every block; both
+    /// went over the whole line each time (#442 AC-B1).
+    touched: bool = true,
 
     /// Go to rest at once. What is in the line stays: it has yet to come out.
     pub fn rest(self: *Self) void {
@@ -322,10 +339,18 @@ pub const OutputStage = struct {
 
     /// Whether nothing is left to come out.
     pub fn silent(self: *const Self) bool {
-        for (self.past) |channel| {
-            for (channel) |sample| {
-                if (sample != 0.0) return false;
+        if (!self.touched) return true;
+        const lanes = 8;
+        const V = @Vector(lanes, f32);
+        for (&self.past) |*channel| {
+            var sounds: @Vector(lanes, bool) = @splat(false);
+            var i: usize = 0;
+            while (i + lanes <= PAST) : (i += lanes) {
+                const v: V = channel[i..][0..lanes].*;
+                sounds = sounds | (v != @as(V, @splat(0.0)));
             }
+            if (@reduce(.Or, sounds)) return false;
+            for (channel[i..]) |sample| if (sample != 0.0) return false;
         }
         return true;
     }
@@ -421,14 +446,16 @@ pub const OutputStage = struct {
     /// Rest, and the line empty: for when the stage is taken out of the
     /// signal, so that nothing old comes out when it is put back.
     pub fn clear(self: *Self) void {
+        if (!self.touched) return;
         const clamped = self.clamped;
-        self.* = .{ .clamped = clamped };
+        self.* = .{ .clamped = clamped, .touched = false };
     }
 
     /// A block of silence while nothing sounds. What is still in the line,
     /// and in the stage if it is in, comes out; after that this costs a
     /// look at the line.
     pub fn idle(self: *Self, left: []f32, right: []f32, sample_rate: f32) void {
+        note_mode();
         if (self.resting and self.silent()) return;
         self.process(left, right, sample_rate);
     }
@@ -438,7 +465,9 @@ pub const OutputStage = struct {
     /// not touched. They have to be numbers: the stage has a memory and
     /// would keep what is not one.
     pub fn process(self: *Self, left: []f32, right: []f32, sample_rate: f32) void {
+        note_mode();
         std.debug.assert(left.len == right.len);
+        self.touched = true;
         const rate: f64 = sample_rate;
         if (self.resting) {
             if (highest_of(left, right) <= KNEE) return self.pass(left, right);
@@ -530,6 +559,32 @@ fn play(stage: *OutputStage, position: *usize, hz: f64, amplitude: f64, blocks: 
         }
         stage.process(&left, &right, RATE);
         for (left, dry) |out, in| context.each(in, out);
+    }
+}
+
+test "cleared the stage is as new but for its count of clamped samples, and knows what is in its line wherever it lies (#442)" {
+    var stage = OutputStage{};
+    stage.clamped = 7;
+    stage.clear();
+    try std.testing.expect(stage.silent());
+    // One sample in the line, at each place of it in turn.
+    for (0..PAST) |k| {
+        for (0..2) |channel| {
+            var left = [_]f32{0.0} ** 1;
+            var right = [_]f32{0.0} ** 1;
+            for (0..k) |_| stage.process(&left, &right, RATE);
+            left[0] = if (channel == 0) 0.25 else 0.0;
+            right[0] = if (channel == 1) 0.25 else 0.0;
+            stage.process(&left, &right, RATE);
+            try std.testing.expect(!stage.silent());
+            stage.clear();
+            try std.testing.expect(stage.silent());
+            const fresh = OutputStage{ .clamped = 7, .touched = false };
+            try std.testing.expectEqual(fresh, stage);
+            // A second clear writes nothing and changes nothing.
+            stage.clear();
+            try std.testing.expectEqual(fresh, stage);
+        }
     }
 }
 

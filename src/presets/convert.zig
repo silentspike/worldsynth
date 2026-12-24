@@ -77,7 +77,23 @@ pub const Decoded = struct {
     }
 };
 
-/// The bytes of an older file as a version-2 preset with `meta` (the
+/// The text of a preset of an older version as one of today's: its names
+/// renamed (RENAMES) and its values turned (VALUE_STEPS) as loading does,
+/// written anew. Null when it is today's already. `report` holds what the
+/// reading did not take as it stood; a caller rewrites only a file whose
+/// report counts nothing, or it would lose what this build does not know.
+pub fn upgradeText(allocator: std.mem.Allocator, text: []const u8, report: *format.Report) format.Error!?Upgraded {
+    const doc = try format.parse(allocator, text, report);
+    defer doc.deinit();
+    if (doc.version >= format.VERSION) return null;
+    const src = format.sourceOfDocument(doc, doc.meta);
+    return .{ .text = try format.writeAlloc(allocator, &src), .version = doc.version };
+}
+
+/// A preset written anew (the caller frees `text`) and the version it had.
+pub const Upgraded = struct { text: []u8, version: u32 };
+
+/// The bytes of an older file as a preset of today with `meta` (the
 /// engines it plays are filled in). Null when the bytes hold no state.
 /// The caller frees the text.
 pub fn upgradeBytes(allocator: std.mem.Allocator, bytes: []const u8, meta: format.Meta) error{OutOfMemory}!?[]u8 {
@@ -91,4 +107,34 @@ pub fn upgradeBytes(allocator: std.mem.Allocator, bytes: []const u8, meta: forma
     with_engines.engines = format.enginesOf(layers, &engines_buf);
     const src = decoded.source(with_engines);
     return format.writeAlloc(allocator, &src) catch error.OutOfMemory;
+}
+
+test "presets: upgrade writes a JSON preset of an older version anew as today's and leaves a current one" {
+    const P = param.ParamID;
+    const old =
+        \\{"worldsynth_preset": 2, "meta": {"name": "Old Pad", "category": "pad"},
+        \\ "layers": [{"params": {"filter_cutoff": 900, "osc1_detune": 7}, "scenes": [{"osc1_detune": -4}, null, null, null]}]}
+    ;
+    var report = format.Report{};
+    const up = (try upgradeText(std.testing.allocator, old, &report)) orelse return error.TestUnexpectedResult;
+    defer std.testing.allocator.free(up.text);
+    try std.testing.expectEqual(@as(u32, 2), up.version);
+    try std.testing.expectEqual(@as(usize, 0), report.count);
+    // Today's version, the same values and the same scene.
+    var again = format.Report{};
+    const doc = try format.parse(std.testing.allocator, up.text, &again);
+    defer doc.deinit();
+    try std.testing.expectEqual(format.VERSION, doc.version);
+    try std.testing.expectEqual(@as(usize, 0), again.count);
+    try std.testing.expectEqualStrings("Old Pad", doc.meta.name);
+    try std.testing.expectEqual(@as(f64, 900), doc.layers[0].values[@intFromEnum(P.filter_cutoff)]);
+    try std.testing.expectEqual(@as(f64, -4), doc.layers[0].scenes[0].?[std.mem.indexOfScalar(param.ParamID, &format.SCENE_IDS, .osc1_detune).?]);
+    // Written anew it is current: nothing more to do.
+    var current = format.Report{};
+    try std.testing.expect((try upgradeText(std.testing.allocator, up.text, &current)) == null);
+    // A parameter this build does not know would be lost: the caller is told.
+    var unknown = format.Report{};
+    const lossy = (try upgradeText(std.testing.allocator, "{\"worldsynth_preset\": 2, \"layers\": [{\"params\": {\"no_such_param\": 1}}]}", &unknown)).?;
+    defer std.testing.allocator.free(lossy.text);
+    try std.testing.expectEqual(@as(usize, 1), unknown.count);
 }

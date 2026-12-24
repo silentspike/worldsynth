@@ -6,15 +6,15 @@ const voice_mod = @import("../engine/voice_mod.zig");
 
 // ── CLAP Per-Note Modulation (WP-085, #541) ─────────────────────────
 // Polyphonic note expressions: CLAP event type 4 (NOTE_EXPRESSION) goes to
-// every voice the event names (note_id, or key, -1 for any). It was type
+// every voice the event names (note_id, channel and key, -1 for any). It was type
 // 6, which is PARAM_MOD: a host's note expressions went nowhere and a
 // parameter modulation would have been read as one (#537).
 //
 // Since #541 each voice hears them (engine/voice_mod.zig), glided: tuning
-// bends the note, volume and expression (squared, as CC 11) set its level,
-// pan its place, pressure and brightness are sources of the matrix
-// (pressure as AT, brightness as Slide). Vibrato has no meaning of its own
-// in this synth and is not taken (CLAP leaves it to the plugin).
+// bends the note, vibrato is the depth of a sine on its pitch (voice_mod.zig,
+// VIBRATO_HZ), volume and expression (squared, as CC 11) set its level, pan
+// its place, pressure and brightness are sources of the matrix (pressure as
+// AT, brightness as Slide).
 
 // ── CLAP Note Expression Constants ─────────────────────────────────
 
@@ -74,14 +74,17 @@ pub fn find_voice_by_note(pool: *const voice.VoicePool, note_id: i32, key: i16) 
 
 // ── Expression Handler ─────────────────────────────────────────────
 
-/// Whether an event for `note_id` and `key` (each -1 for any) names the
-/// voice in chunk `c`, slot `s`. A note id names one note; without one
-/// the key does, and -1 every key (CLAP: a wildcard).
-fn names_voice(pool: *const voice.VoicePool, c: usize, s: usize, note_id: i32, key: i16) bool {
-    if (!pool.hot[c].active[s]) return false;
-    if (note_id >= 0) return pool.cold[c].note_id[s] == note_id;
-    if (key < 0) return true;
-    return key <= 127 and pool.cold[c].note[s] == @as(u8, @intCast(key));
+/// Whether an event names the voice in chunk `c`, slot `s`: by the id of
+/// its note, its channel and its key, each that is given (-1 is any). The
+/// channel was not looked at: what a host sent to the notes of one channel
+/// moved those of every channel. An id names the voices that carry it, not
+/// one without any on the same key.
+fn names_voice(pool: *const voice.VoicePool, c: usize, s: usize, event: *const clap_event_note_expression_t) bool {
+    if (!pool.hot[c].active[s] or event.key > 127) return false;
+    const cold = &pool.cold[c];
+    if (event.note_id >= 0 and cold.note_id[s] != event.note_id) return false;
+    const key: ?u7 = if (event.key < 0) null else @intCast(event.key);
+    return cold.is_named(s, key, event.note_id, event.channel);
 }
 
 /// Apply a CLAP note expression event to every voice it names: one note
@@ -93,6 +96,7 @@ pub fn handle_note_expression(pool: *const voice.VoicePool, mods: *voice_mod.Voi
         CLAP_NOTE_EXPRESSION_VOLUME => .volume,
         CLAP_NOTE_EXPRESSION_PAN => .pan,
         CLAP_NOTE_EXPRESSION_TUNING => .tuning,
+        CLAP_NOTE_EXPRESSION_VIBRATO => .vibrato,
         CLAP_NOTE_EXPRESSION_EXPRESSION => .expression,
         CLAP_NOTE_EXPRESSION_BRIGHTNESS => .brightness,
         CLAP_NOTE_EXPRESSION_PRESSURE => .pressure,
@@ -102,10 +106,10 @@ pub fn handle_note_expression(pool: *const voice.VoicePool, mods: *voice_mod.Voi
     const value = voice_mod.VoiceMods.expression_value(which, event.value) orelse return;
     for (0..pool.hot.len) |c| {
         for (0..voice.CHUNK_SIZE) |s| {
-            if (!names_voice(pool, c, s, event.note_id, event.key)) continue;
+            if (!names_voice(pool, c, s, event)) continue;
+            // Also the next one: a note has a voice in every layer it plays
+            // in, all with its id. (The search ended with the first.)
             mods.set_expression_value(c * voice.CHUNK_SIZE + s, which, value);
-            // A note id is one note's: the search ends with it.
-            if (event.note_id >= 0) return;
         }
     }
 }
@@ -123,6 +127,7 @@ fn activate_voice(pool: *voice.VoicePool, idx: u7, note: u8, note_id: i32) void 
     pool.hot[loc.chunk].active[loc.slot] = true;
     pool.cold[loc.chunk].note[loc.slot] = note;
     pool.cold[loc.chunk].note_id[loc.slot] = note_id;
+    pool.cold[loc.chunk].host_channel[loc.slot] = 0;
 }
 
 fn make_expression_event(expression_id: i32, note_id: i32, key: i16, value: f64) clap_event_note_expression_t {
@@ -174,7 +179,7 @@ test "AC-2: brightness expression is the voice's slide" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), mods.voices[0].slide.target, 1e-6);
 }
 
-test "AC-3: tuning, volume, expression and pan reach the voice in their units" {
+test "AC-3: tuning, volume, expression, pan and vibrato reach the voice in their units" {
     var pool = make_test_pool();
     const mods = try test_mods();
     defer std.testing.allocator.destroy(mods);
@@ -192,6 +197,9 @@ test "AC-3: tuning, volume, expression and pan reach the voice in their units" {
     event = make_expression_event(CLAP_NOTE_EXPRESSION_PAN, 42, 60, 0.0);
     handle_note_expression(&pool, mods, &event);
     try std.testing.expectEqual(@as(f32, 0.0), mods.voices[0].pan.target);
+    event = make_expression_event(CLAP_NOTE_EXPRESSION_VIBRATO, 42, 60, 1.5);
+    handle_note_expression(&pool, mods, &event);
+    try std.testing.expectEqual(@as(f32, 1.0), mods.voices[0].vibrato.target);
 }
 
 test "AC-N1: expression on non-existent voice is ignored" {

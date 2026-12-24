@@ -1,26 +1,14 @@
-<script module lang="ts">
-  // Amount each effect had when it was last switched off. Kept outside the
-  // component: the FX tab is rebuilt whenever the engine sends its whole
-  // state, and the amount should survive that.
-  const lastMix: Record<string, number> = {};
-</script>
-
 <script lang="ts">
   import { P } from '$lib/params/engine';
-  import { UNCONNECTED } from '$lib/params/unconnected';
   import FxOrder from '$lib/components/FxOrder.svelte';
   import Knob from '$lib/components/Knob.svelte';
   import { paramStore } from '$lib/stores/params.svelte';
+  import { vocoderInputStore } from '$lib/stores/vocoder-input.svelte';
   import { follow } from '$lib/stores/follow.svelte';
+  import { effectOn, FX_MIX_PARAM, switchEffect } from '$lib/stores/fxSwitch';
   import EqEditor from './EqEditor.svelte';
 
   // The gains of the eight bands stand one after the other in the engine.
-
-  interface FxSlot {
-    id: string;
-    type: string;
-    bypassed: boolean;
-  }
 
   interface FxParam {
     label: string;
@@ -92,9 +80,15 @@
       // notches narrow.
       { label: 'Phaser Feedback', displayLabel: 'Fdbk', paramId: P.fx_phaser_feedback, min: -1, max: 1, defaultValue: 0 },
     ],
+    // The ranges are the engine's (param.zig); Bands and Response belong to
+    // Classic, the filter bank: Clear, the linear prediction, has neither.
     Vocoder: [
-      { label: 'Vocoder Bands', displayLabel: 'Bands', paramId: UNCONNECTED.vocoder_bands, min: 8, max: 32, defaultValue: 16 },
-      { label: 'Vocoder Mix', displayLabel: 'Mix', paramId: UNCONNECTED.vocoder_mix, defaultValue: 0.5 },
+      { label: 'Vocoder Bands', displayLabel: 'Bands', paramId: P.fx_vocoder_bands, min: 8, max: 40, step: 1, defaultValue: 20 },
+      { label: 'Vocoder Response', displayLabel: 'Resp', paramId: P.fx_vocoder_response, min: 1, max: 200, scale: 'log', unit: 'ms', defaultValue: 10 },
+      { label: 'Vocoder Formant', displayLabel: 'Formant', paramId: P.fx_vocoder_formant, min: -12, max: 12, unit: 'st', defaultValue: 0 },
+      { label: 'Vocoder Sibilance', displayLabel: 'Sibil', paramId: P.fx_vocoder_sibilance, defaultValue: 0.5 },
+      { label: 'Vocoder Flatten', displayLabel: 'Flatten', paramId: P.fx_vocoder_flatten, defaultValue: 1 },
+      { label: 'Vocoder Mix', displayLabel: 'Mix', paramId: P.fx_vocoder_mix, defaultValue: 0 },
     ],
     Formant: [
       // 0 to 1 from A over E (0.25), I (0.5) and O (0.75) to U.
@@ -143,16 +137,14 @@
 
   const DISTORTION_MODES = ['TUBE', 'TAPE', 'FUZZ', 'FOLD', 'CRUSH', 'RECT', 'DIODE', 'CLIP'] as const;
 
-  let slots = $state<FxSlot[]>([
-    { id: 'rev', type: 'Reverb', bypassed: true },
-    { id: 'del', type: 'Delay', bypassed: true },
-    { id: 'cho', type: 'Chorus', bypassed: true },
-    { id: 'dis', type: 'Distortion', bypassed: true },
-    { id: 'ste', type: 'Stereo', bypassed: true },
-    { id: 'pha', type: 'Phaser', bypassed: true },
-    { id: 'voc', type: 'Vocoder', bypassed: true },
-    { id: 'fmt', type: 'Formant', bypassed: true },
-  ]);
+  // The vocoder's two ways (WP-451): Classic,
+  // a bank of band filters; Clear, linear prediction, the voice as spoken.
+  const VOCODER_MODES = ['CLASSIC', 'CLEAR'] as const;
+  /** The controls that only Classic has: shown in Clear as well, marked as not in use. */
+  const VOCODER_CLASSIC_ONLY = new Set<number>([P.fx_vocoder_bands, P.fx_vocoder_response]);
+
+  // The cards from left to right; the order of the chain is another thing (FxOrder).
+  const CARDS = ['Reverb', 'Delay', 'Chorus', 'Distortion', 'Stereo', 'Phaser', 'Vocoder', 'Formant'];
 
   // Selects, pills and time fields start from what the engine holds and
   // follow it (follow.svelte.ts). The tab is rebuilt on a whole state only:
@@ -168,6 +160,7 @@
   const readDelayResonator = () => held(111, 0) >= 0.5;
   const readDelayDivision = () => Math.round(held(108, 2));
   const readDistortionMode = () => Math.round(held(82, 0));
+  const readVocoderMode = () => Math.round(held(P.fx_vocoder_mode, 0));
   const readDelayTimeL = () => held(66, 375);
   const readDelayTimeR = () => held(84, 375);
   let reverbType = $state(readReverbType());
@@ -179,6 +172,8 @@
   let delayResonator = $state(readDelayResonator());
   let delayDivision = $state(readDelayDivision());
   let distortionMode = $state(readDistortionMode());
+  let vocoderMode = $state(readVocoderMode());
+  let vocoderFile = $state(vocoderInputStore.path);
   let delayTimeL = $state(readDelayTimeL());
   let delayTimeR = $state(readDelayTimeR());
   follow(readReverbType, (v) => (reverbType = v));
@@ -190,6 +185,7 @@
   follow(readDelayResonator, (v) => (delayResonator = v));
   follow(readDelayDivision, (v) => (delayDivision = v));
   follow(readDistortionMode, (v) => (distortionMode = v));
+  follow(readVocoderMode, (v) => (vocoderMode = v));
   follow(readDelayTimeL, (v) => (delayTimeL = v));
   follow(readDelayTimeR, (v) => (delayTimeR = v));
 
@@ -202,43 +198,12 @@
     if (type === 'Reverb') return 'reverb-card';
     if (type === 'Distortion') return 'distortion-card';
     if (type === 'Formant') return 'compact-card formant-card';
+    if (type === 'Vocoder') return 'compact-card vocoder-card';
     return 'compact-card';
   }
 
   function knobValue(param: FxParam): number {
     return param.defaultValue ?? 0;
-  }
-
-  // Effects the engine runs, with the parameter that carries their amount.
-  // Such an effect is on while that amount is away from zero (the stereo
-  // width goes both ways): the switch of its card shows that state and sets
-  // it. The other cards are not in the engine yet; their switch only marks
-  // the card.
-  const FX_MIX_PARAM: Record<string, number> = { Reverb: 61, Delay: 65, Chorus: 68, Distortion: 72, Stereo: 74, Phaser: 153, Formant: 81 };
-  // Amount an effect comes back with when it was never on before.
-  const FX_MIX_DEFAULT: Record<string, number> = { Reverb: 0.3, Delay: 0.25, Chorus: 0.5, Distortion: 0.5, Stereo: 0.5, Phaser: 1, Formant: 0.7 };
-  const FX_ON_ABOVE = 0.001;
-
-  function isBypassed(slot: FxSlot): boolean {
-    const mixId = FX_MIX_PARAM[slot.type];
-    if (mixId === undefined) return slot.bypassed;
-    return Math.abs(paramStore.stored(mixId, 0)) <= FX_ON_ABOVE;
-  }
-
-  function toggleBypass(idx: number): void {
-    const slot = slots[idx];
-    const mixId = FX_MIX_PARAM[slot.type];
-    if (mixId === undefined) {
-      slots[idx] = { ...slot, bypassed: !slot.bypassed };
-      return;
-    }
-    const mix = paramStore.stored(mixId, 0);
-    if (Math.abs(mix) > FX_ON_ABOVE) {
-      lastMix[slot.type] = mix;
-      paramStore.send(mixId, 0);
-    } else {
-      paramStore.send(mixId, lastMix[slot.type] ?? FX_MIX_DEFAULT[slot.type]);
-    }
   }
 
   function setReverbType(value: number): void {
@@ -292,6 +257,11 @@
     sendDiscrete(108, value);
   }
 
+  function setVocoderMode(index: number): void {
+    vocoderMode = index;
+    sendDiscrete(P.fx_vocoder_mode, index);
+  }
+
   function setDistortionMode(index: number): void {
     distortionMode = index;
     // The engine's modes in this order (dsp/effects/distortion.zig); the
@@ -329,26 +299,27 @@
         <FxOrder />
       </div>
       <div class="fx-chain">
-        {#each slots as slot, i}
+        {#each CARDS as type}
           <div
-            class="fx-card {cardKind(slot.type)}"
-            class:bypassed={isBypassed(slot)}
+            class="fx-card {cardKind(type)}"
+            class:bypassed={!effectOn(type)}
           >
             <div class="fx-header">
-              <span class="fx-name">{slot.type}</span>
+              <span class="fx-name">{type}</span>
               <button
                 class="bypass-btn"
-                class:active={!isBypassed(slot)}
-                aria-label="{slot.type} Bypass"
-                aria-pressed={!isBypassed(slot)}
-                data-testid="btn-fx-{slot.type.toLowerCase()}-bypass"
-                onclick={() => toggleBypass(i)}
+                class:active={effectOn(type)}
+                aria-label="{type} Bypass"
+                aria-pressed={effectOn(type)}
+                data-testid="btn-fx-{type.toLowerCase()}-bypass"
+                data-param-id={FX_MIX_PARAM[type]} data-value="on" data-off={0}
+                onclick={() => switchEffect(type)}
               >
-                {isBypassed(slot) ? 'OFF' : 'ON'}
+                {effectOn(type) ? 'ON' : 'OFF'}
               </button>
             </div>
 
-            {#if slot.type === 'Reverb'}
+            {#if type === 'Reverb'}
               <div class="fx-inline-panel fx-inline-panel--reverb">
                 <div class="fx-knob-grid fx-knob-grid--reverb">
                   {#each REVERB_KNOBS as param}
@@ -372,15 +343,16 @@
                     class="fx-select"
                     aria-label="Reverb Type"
                     data-testid="select-fx-reverb-type"
+                    data-param-id={P.fx_reverb_type}
                     onchange={(e) => setReverbType(Number(e.currentTarget.value))}
                   >
                     {#each REVERB_TYPES as type}
-                      <option value={type.value} selected={reverbType === type.value}>{type.label}</option>
+                      <option data-value={type.value} value={type.value} selected={reverbType === type.value}>{type.label}</option>
                     {/each}
                   </select>
                 </div>
               </div>
-            {:else if slot.type === 'Delay'}
+            {:else if type === 'Delay'}
               <div class="delay-toolbar">
                 <div class="delay-control-bank">
                   <span class="fx-control-label">MODE</span>
@@ -392,6 +364,7 @@
                         aria-label="Delay Mode {mode.label}"
                         aria-pressed={delayMode === mode.value}
                         data-testid="pill-fx-delay-mode-{mode.label.toLowerCase()}"
+                        data-param-id={P.fx_delay_mode} data-value={mode.value}
                         onclick={() => setDelayMode(mode.value)}
                       >{mode.label}</button>
                     {/each}
@@ -406,6 +379,7 @@
                       aria-label="Delay Link L/R"
                       aria-pressed={delayLink}
                       data-testid="pill-fx-delay-link"
+                      data-param-id={P.fx_delay_link} data-value={1} data-off={0} data-moves={P.fx_delay_time_r}
                       onclick={() => setDelayToggle('link')}
                     >LINK</button>
                     <button
@@ -414,6 +388,7 @@
                       aria-label="Delay Tempo Sync"
                       aria-pressed={delaySync}
                       data-testid="pill-fx-delay-sync"
+                      data-param-id={P.fx_delay_sync} data-value={1} data-off={0}
                       onclick={() => setDelayToggle('sync')}
                     >SYNC</button>
                   </div>
@@ -430,6 +405,7 @@
                         aria-label="Delay Character {character.label}"
                         aria-pressed={delayCharacter === character.value}
                         data-testid="pill-fx-delay-char-{character.label.toLowerCase()}"
+                        data-param-id={P.fx_delay_character} data-value={character.value}
                         onclick={() => setDelayCharacter(character.value)}
                       >{character.label}</button>
                     {/each}
@@ -444,6 +420,7 @@
                       aria-label="Delay Freeze"
                       aria-pressed={delayFreeze}
                       data-testid="pill-fx-delay-freeze"
+                      data-param-id={P.fx_delay_freeze} data-value={1} data-off={0}
                       onclick={() => setDelayToggle('freeze')}
                     >FRZ</button>
                     <button
@@ -452,6 +429,7 @@
                       aria-label="Delay Resonator"
                       aria-pressed={delayResonator}
                       data-testid="pill-fx-delay-resonator"
+                      data-param-id={P.fx_delay_resonator} data-value={1} data-off={0} data-moves={P.fx_delay_time_l}
                       onclick={() => setDelayToggle('resonator')}
                     >RES</button>
                   </div>
@@ -467,6 +445,7 @@
                           aria-label="Delay Division {division.label}"
                           aria-pressed={delayDivision === division.value}
                           data-testid="pill-fx-delay-div-{division.label}"
+                          data-param-id={P.fx_delay_note_div} data-value={division.value}
                           onclick={() => setDelayDivision(division.value)}
                         >{division.label}</button>
                       {/each}
@@ -518,7 +497,90 @@
                   {/if}
                 {/each}
               </div>
-            {:else if slot.type === 'Distortion'}
+            {:else if type === 'Vocoder'}
+              <div class="vocoder-toolbar">
+                <span class="fx-control-label">MODE</span>
+                <select
+                  class="fx-select"
+                  aria-label="Vocoder Mode"
+                  data-testid="select-fx-vocoder-mode"
+                  data-param-id={P.fx_vocoder_mode}
+                  onchange={(e) => setVocoderMode(Number(e.currentTarget.value))}
+                >
+                  {#each VOCODER_MODES as mode, index}
+                    <option data-value={index} value={index} selected={vocoderMode === index}>{mode}</option>
+                  {/each}
+                </select>
+                <!-- What the vocoder hears: a WAV file the engine plays to it,
+                     else the plugin's sidechain or the interface's first input
+                     (engine started with --modulator-input), else silence. -->
+                <div class="vocoder-input" data-testid="vocoder-input">
+                  <span class="fx-control-label">MODULATOR</span>
+                  <input
+                    class="vocoder-input__file"
+                    type="text"
+                    placeholder="/path/to/voice.wav"
+                    aria-label="Vocoder modulator file"
+                    data-testid="input-vocoder-file"
+                    bind:value={vocoderFile}
+                    onkeydown={(e) => { if (e.key === 'Enter') vocoderInputStore.play(vocoderFile); }}
+                  />
+                  <button
+                    class="fx-pill"
+                    data-testid="btn-vocoder-file-play"
+                    disabled={vocoderInputStore.busy}
+                    onclick={() => vocoderInputStore.play(vocoderFile)}
+                  >PLAY</button>
+                  <button
+                    class="fx-pill"
+                    data-testid="btn-vocoder-file-off"
+                    disabled={vocoderInputStore.busy || !vocoderInputStore.playing}
+                    onclick={() => vocoderInputStore.stop()}
+                  >OFF</button>
+                  <span
+                    class="vocoder-input__state"
+                    class:vocoder-input__state--error={vocoderInputStore.lastError !== ''}
+                    data-testid="label-vocoder-input"
+                    data-test-text
+                    title={vocoderInputStore.playing ? vocoderInputStore.file : 'Without a file: the plugin\'s sidechain or the interface\'s first input (--modulator-input), else silence'}
+                  >
+                    {#if vocoderInputStore.lastError}
+                      {vocoderInputStore.lastError}
+                    {:else if vocoderInputStore.playing}
+                      {vocoderInputStore.file.split('/').pop()}
+                    {:else}
+                      live input or silence
+                    {/if}
+                  </span>
+                </div>
+              </div>
+              <div class="fx-knob-grid fx-knob-grid--vocoder">
+                {#each FX_KNOBS.Vocoder as param}
+                  {@const idle = vocoderMode !== 0 && VOCODER_CLASSIC_ONLY.has(param.paramId)}
+                  <div
+                    class="vocoder-knob"
+                    class:vocoder-knob--idle={idle}
+                    title={idle ? `${param.displayLabel}: Classic only, Clear has no band filters` : undefined}
+                    data-testid="vocoder-knob-{param.displayLabel?.toLowerCase()}"
+                    data-idle={idle ? 'true' : 'false'}
+                  >
+                    <Knob
+                      label={param.label}
+                      displayLabel={param.displayLabel}
+                      paramId={param.paramId}
+                      value={knobValue(param)}
+                      min={param.min ?? 0}
+                      max={param.max ?? 1}
+                      step={param.step}
+                      scale={param.scale ?? 'linear'}
+                      unit={param.unit ?? ''}
+                      color="var(--color-fx)"
+                      defaultValue={param.defaultValue}
+                    />
+                  </div>
+                {/each}
+              </div>
+            {:else if type === 'Distortion'}
               <div class="fx-inline-panel fx-inline-panel--distortion">
                 <div class="fx-knob-grid fx-knob-grid--distortion">
                   {#each FX_KNOBS.Distortion as param}
@@ -542,17 +604,18 @@
                     class="fx-select"
                     aria-label="Distortion Mode"
                     data-testid="select-fx-distortion-mode"
+                    data-param-id={P.fx_distortion_mode}
                     onchange={(e) => setDistortionMode(Number(e.currentTarget.value))}
                   >
                     {#each DISTORTION_MODES as mode, index}
-                      <option value={index} selected={distortionMode === index}>{mode}</option>
+                      <option data-value={index} value={index} selected={distortionMode === index}>{mode}</option>
                     {/each}
                   </select>
                 </div>
               </div>
-            {:else if FX_KNOBS[slot.type]}
-              <div class="fx-knob-grid fx-knob-grid--compact" class:fx-knob-grid--five={FX_KNOBS[slot.type].length === 5}>
-                {#each FX_KNOBS[slot.type] as param}
+            {:else if FX_KNOBS[type]}
+              <div class="fx-knob-grid fx-knob-grid--compact" class:fx-knob-grid--five={FX_KNOBS[type].length === 5}>
+                {#each FX_KNOBS[type] as param}
                   <Knob
                     label={param.label}
                     displayLabel={param.displayLabel}
@@ -718,6 +781,88 @@
 
   .formant-card {
     grid-column: span 2;
+  }
+
+  /* Three columns, the last row's free ones with its own: what it sings with
+     and how in the line of its name, its six knobs in one row under it. In
+     one column the three lay over each other. */
+  .vocoder-card {
+    grid-column: span 3;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr);
+    column-gap: 10px;
+    row-gap: 3px;
+    align-items: center;
+  }
+
+  .vocoder-card > .fx-header {
+    display: contents;
+  }
+
+  .vocoder-card > .fx-header > .fx-name {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .vocoder-card > .fx-header > .bypass-btn {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .vocoder-card > .vocoder-toolbar {
+    grid-column: 2;
+    grid-row: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .vocoder-card > .fx-knob-grid--vocoder {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .vocoder-input {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin-left: 6px;
+  }
+
+  .vocoder-input__file {
+    flex: 1 1 6rem;
+    min-width: 0;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.625rem;
+    height: 20px;
+    padding: 2px 6px;
+    background: var(--bg-recessed);
+    color: var(--text-primary);
+    border: 1px solid var(--border-glow);
+    border-radius: 3px;
+  }
+
+  .vocoder-input__state {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.625rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 12rem;
+  }
+
+  .vocoder-input__state--error {
+    color: var(--color-filter);
+  }
+
+  .vocoder-knob--idle {
+    opacity: 0.45;
   }
 
   .distortion-card {
@@ -1048,16 +1193,4 @@
     min-height: 0;
   }
 
-
-
-
-  @media (max-width: 1400px) {
-    .fx-chain {
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-    }
-
-    .delay-card {
-      grid-column: span 3;
-    }
-  }
 </style>

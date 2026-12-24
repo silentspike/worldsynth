@@ -16,6 +16,7 @@ from .capture import (
     WAV_DIR, SAMPLE_RATE,
     record_raw, load_capture, load_ur22_segment, get_ur22_alignment,
 )
+from .path_scoring import FLOORS
 from .transport import fire_and_forget
 from .site import APPLIANCE_NFS
 
@@ -30,6 +31,18 @@ from audio_ears.analyzers.objective.spectrum import audible_rms_db  # noqa: E402
 def rms_db(signal: np.ndarray) -> float:
     r = np.sqrt(np.mean(signal ** 2))
     return 20 * np.log10(r) if r > 1e-20 else -200.0
+
+
+def _loop_floors(cal: dict, left: np.ndarray, right: np.ndarray, sr: int) -> None:
+    """The noise of the loop alone into `cal`: of what can be heard, for the mean of both sides and for each, and the plain levels.
+
+    Below 20 Hz the loop wanders by up to 30 dB from one second to the next (see audible_rms_db).
+    """
+    for where, signal in (("mean", (left + right) * 0.5), ("left", left), ("right", right)):
+        cal[FLOORS[where]] = float(audible_rms_db(signal, sr))
+    cal["noise_floor_l_dbfs"] = float(rms_db(left))
+    cal["noise_floor_r_dbfs"] = float(rms_db(right))
+    cal["lr_noise_delta_db"] = round(cal["noise_floor_l_dbfs"] - cal["noise_floor_r_dbfs"], 2)
 
 
 def _record_with_action(record_fn, action_fn, start_delay_s: float = 0.15):
@@ -86,14 +99,10 @@ def calibrate_session(
     ur22_silence = load_ur22_segment("cal_silence", sr)
     if ur22_silence:
         ur22_l, ur22_r, _ = ur22_silence
-        # The floor of what can be heard: below 20 Hz the loop wanders by
-        # up to 30 dB from one second to the next (see audible_rms_db).
-        cal["ur22_noise_floor_db"] = float(audible_rms_db((ur22_l + ur22_r) * 0.5, sr))
-        cal["noise_floor_l_dbfs"] = float(rms_db(ur22_l))
-        cal["noise_floor_r_dbfs"] = float(rms_db(ur22_r))
-        cal["lr_noise_delta_db"] = round(cal["noise_floor_l_dbfs"] - cal["noise_floor_r_dbfs"], 2)
+        _loop_floors(cal, ur22_l, ur22_r, sr)
     else:
-        cal["ur22_noise_floor_db"] = -200.0
+        for key in FLOORS.values():
+            cal[key] = -200.0
         cal["noise_floor_l_dbfs"] = -200.0
         cal["noise_floor_r_dbfs"] = -200.0
         cal["lr_noise_delta_db"] = 0.0
@@ -326,12 +335,7 @@ def recalibrate_ur22(cal: dict) -> dict:
     ur22_silence = load_ur22_segment("cal_silence", sr)
     if ur22_silence:
         ur22_l, ur22_r, _ = ur22_silence
-        # The floor of what can be heard: below 20 Hz the loop wanders by
-        # up to 30 dB from one second to the next (see audible_rms_db).
-        cal["ur22_noise_floor_db"] = float(audible_rms_db((ur22_l + ur22_r) * 0.5, sr))
-        cal["noise_floor_l_dbfs"] = float(rms_db(ur22_l))
-        cal["noise_floor_r_dbfs"] = float(rms_db(ur22_r))
-        cal["lr_noise_delta_db"] = round(cal["noise_floor_l_dbfs"] - cal["noise_floor_r_dbfs"], 2)
+        _loop_floors(cal, ur22_l, ur22_r, sr)
         updated = True
 
     # K2: Level / Gain Offset
@@ -382,6 +386,15 @@ def _engine_build() -> dict:
     }
 
 
+def _engine_oversampling() -> str:
+    """How often the engine's nonlinear stages run by the quality layer A is set to (dsp/quality.zig)."""
+    try:
+        from audio_ears.core.ws import engine_layer_values
+        return {0: "1x", 1: "2x", 2: "4x"}.get(round(engine_layer_values(0)[195]), "unknown")
+    except Exception:
+        return "unknown"
+
+
 def _source_commit() -> tuple[str, str]:
     """The commit and state of the audio_ears source this run came from: asked
     of the tree the module lies in, not of the directory the run started in
@@ -424,9 +437,9 @@ def collect_run_metadata() -> dict:
     git_commit = engine["engine_commit"]
     source_commit, git_dirty = _source_commit()
 
-    # Buffer size / oversampling: read from engine config or metering if available
-    buffer_size = "N/A"  # TODO: read from engine WS or config file
-    oversampling = "1x"  # TODO: read from engine quality_mode param
+    # The engine's own block and quality; what it does not say stays unknown.
+    buffer_size = engine["period_frames"] or "unknown"
+    oversampling = _engine_oversampling()
 
     return {
         "git_commit": git_commit,

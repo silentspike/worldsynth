@@ -6,9 +6,7 @@ pub const engine = struct {
     pub const handoff = @import("engine/handoff.zig");
     pub const sample_paths = @import("engine/sample_paths.zig");
     pub const state_tail = @import("engine/state_tail.zig");
-    pub const tables_adaa = @import("engine/tables_adaa.zig");
     pub const tables_approx = @import("engine/tables_approx.zig");
-    pub const tables_simd = @import("engine/tables_simd.zig");
     pub const param = @import("engine/param.zig");
     pub const param_smooth = @import("engine/param_smooth.zig");
     pub const undo = @import("engine/undo.zig");
@@ -20,12 +18,14 @@ pub const engine = struct {
     pub const optimal_transport = @import("engine/optimal_transport.zig");
     pub const voice_freeze = @import("engine/voice_freeze.zig");
     pub const wavetable_builder = @import("engine/wavetable_builder.zig");
+    pub const driven_offset = @import("engine/driven_offset.zig");
+    pub const filter_two = @import("engine/filter_two.zig");
+    pub const genome = @import("engine/genome.zig");
     pub const mod_recorder = @import("engine/mod_recorder.zig");
     pub const osc_scope = @import("engine/osc_scope.zig");
     pub const grain_scope = @import("engine/grain_scope.zig");
+    pub const live_recorder = @import("engine/live_recorder.zig");
     pub const preset_migration = @import("engine/preset_migration.zig");
-    pub const timbral = @import("engine/timbral.zig");
-    pub const timbral_embedding = @import("engine/timbral_embedding.zig");
     pub const scenes = @import("engine/scenes.zig");
     pub const morph_space = @import("engine/morph_space.zig");
     pub const randomize = @import("engine/randomize.zig");
@@ -66,7 +66,6 @@ pub const dsp = struct {
         pub const wavetable = @import("dsp/engines/wavetable.zig");
         pub const granular = @import("dsp/engines/granular.zig");
         pub const phase_distortion = @import("dsp/engines/phase_distortion.zig");
-        pub const genetic = @import("dsp/engines/genetic.zig");
         pub const engine_interface = @import("dsp/engines/engine_interface.zig");
     };
     pub const effects = struct {
@@ -81,7 +80,8 @@ pub const dsp = struct {
         pub const output_stage = @import("dsp/effects/output_stage.zig");
         pub const stereo = @import("dsp/effects/stereo.zig");
         pub const phaser = @import("dsp/effects/phaser.zig");
-        pub const vocoder = @import("dsp/effects/vocoder.zig");
+        pub const vocoder_classic = @import("dsp/effects/vocoder_classic.zig");
+        pub const vocoder_clear = @import("dsp/effects/vocoder_clear.zig");
         pub const fx_chain = @import("dsp/effects/fx_chain.zig");
     };
     pub const utilities = struct {
@@ -89,10 +89,13 @@ pub const dsp = struct {
         pub const dc_blocker = @import("dsp/utilities/dc_blocker.zig");
         pub const k_weighting = @import("dsp/utilities/k_weighting.zig");
         pub const glide = @import("dsp/utilities/glide.zig");
+        pub const dc_block = @import("dsp/utilities/dc_block.zig");
         pub const halfband = @import("dsp/utilities/halfband.zig");
+        pub const dispersion = @import("dsp/utilities/dispersion.zig");
         pub const spectrum = @import("dsp/utilities/spectrum.zig");
         pub const oversampling = @import("dsp/utilities/oversampling.zig");
         pub const fast_math = @import("dsp/utilities/fast_math.zig");
+        pub const band_edge = @import("dsp/utilities/band_edge.zig");
         pub const fractional_delay = @import("dsp/utilities/fractional_delay.zig");
     };
     pub const sub_harmonics = @import("dsp/sub_harmonics.zig");
@@ -134,6 +137,7 @@ pub const io = struct {
     pub const cuda = @import("io/cuda.zig");
     pub const tensorrt = @import("io/tensorrt.zig");
     pub const audio_backend = @import("io/audio_backend.zig");
+    pub const audio_period = @import("io/audio_period.zig");
     pub const osc = @import("io/osc.zig");
     pub const midi_learn = @import("io/midi_learn.zig");
     pub const meter_feed = @import("io/meter_feed.zig");
@@ -147,21 +151,28 @@ pub const io = struct {
     pub const ws_shapes = @import("io/ws_shapes.zig");
     pub const ctl_socket = @import("io/ctl_socket.zig");
     pub const ws_server = if (build_options.enable_websocket) @import("io/ws_server.zig") else struct {};
+    pub const ws_samples = if (build_options.enable_websocket) @import("io/ws_samples.zig") else struct {};
     pub const ws_auth = @import("io/ws_auth.zig");
     pub const instance = @import("io/instance.zig");
     pub const gtk_window = if (build_options.enable_webkit) @import("io/gtk_window.zig") else struct {};
     pub const page_uri = @import("io/page_uri.zig");
     pub const webkit_bridge = if (build_options.enable_webkit) @import("io/webkit_bridge.zig") else struct {};
+    pub const ui_control_client = if (build_options.enable_websocket) @import("io/ui_control_client.zig") else struct {
+        pub const DEFAULT_PORT: u16 = 9099;
+    };
     pub const ui_control_server = if (build_options.enable_websocket and build_options.enable_webkit) @import("io/ui_control_server.zig") else struct {};
     pub const midi_forward = @import("io/midi_forward.zig");
+    pub const midi_clock = @import("io/midi_clock.zig");
     pub const io_uring = @import("io/io_uring.zig");
     pub const flatbuf = @import("io/flatbuf.zig");
     pub const cas = @import("io/cas.zig");
+    pub const build_info = @import("io/build_info.zig");
     pub const clap_plugin = @import("io/clap_plugin.zig");
     pub const clap_ports = @import("io/clap_ports.zig");
     pub const clap_params = @import("io/clap_params.zig");
     pub const clap_process = @import("io/clap_process.zig");
     pub const clap_state = @import("io/clap_state.zig");
+    pub const host_load = @import("io/host_load.zig");
     pub const clap_latency = @import("io/clap_latency.zig");
     pub const clap_multi_out = @import("io/clap_multi_out.zig");
     pub const clap_note_mod = @import("io/clap_note_mod.zig");
@@ -259,6 +270,9 @@ var mon_cb_last_ns = std.atomic.Value(u64).init(0); // last callback process tim
 var mon_cb_count = std.atomic.Value(u64).init(0); // callback count
 var mon_cb_sum_ns = std.atomic.Value(u64).init(0); // cumulative ns (for avg)
 var mon_cb_max_ns = std.atomic.Value(u64).init(0); // worst-case ns
+/// The callback's own time alone (MIDI, rendering, monitor copy), beside the
+/// whole period in mon_cb_last_ns.
+var mon_render_ns = std.atomic.Value(u64).init(0);
 var mon_xrun_count = std.atomic.Value(u32).init(0); // callbacks exceeding budget
 
 // ── Atomics written by monitor thread (all analysis results) ──
@@ -383,18 +397,6 @@ test "main: the files of an instance carry its name, those of the engine without
     try std.testing.expectEqualStrings("/tmp/worldsynth-single-ears.wav", std.mem.span(single_wav_path.getZ().ptr));
 }
 
-// MIDI event ring buffer (lock-free, single producer RT → single consumer monitor)
-const MIDI_LOG_SIZE = 64;
-const MidiLogEntry = struct {
-    note: u8 = 0,
-    velocity: u8 = 0,
-    is_note_on: bool = false,
-    channel: u4 = 0,
-};
-var midi_log: [MIDI_LOG_SIZE]MidiLogEntry = [_]MidiLogEntry{.{}} ** MIDI_LOG_SIZE;
-var midi_log_write = std.atomic.Value(u32).init(0);
-var midi_log_read: u32 = 0; // only read from monitor thread
-
 // ── Sine test mode: bypass engine, pure 440Hz sine → ALSA output ──
 // Tests the ALSA conversion + output path in isolation.
 var test_sine_mode = std.atomic.Value(bool).init(false);
@@ -424,6 +426,12 @@ fn injectMidi(bytes: *const [3]u8) void {
 /// chord from the WebSocket, one stamp for all, begin on one sample (#513).
 fn injectMidiStamped(bytes: *const [3]u8, t_ns: i64) void {
     _ = soft_midi.push(.{ .bytes = bytes.*, .t_ns = t_ns });
+}
+
+/// A message of a plan (notes_plan): the first of the plan by its time,
+/// the others at their distance in samples from it. False: no room.
+fn injectMidiPlanned(bytes: *const [3]u8, t_ns: i64, plan: u32, plan_at: u32) bool {
+    return soft_midi.push(.{ .bytes = bytes.*, .t_ns = t_ns, .plan = plan, .plan_at = plan_at });
 }
 
 /// A message at a sample of the next block (JACK's time in its cycle).
@@ -461,6 +469,15 @@ inline fn softClip(x: f32) f32 {
 }
 
 fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
+    // The callback's own time: MIDI, capture, rendering and the
+    // monitor's copy, as `mon_render_ns`. The load of the period is booked by
+    // the device's loop, from its wake to its last write (record_period
+    // through rt_stats.period_sink): the format conversion and the write to
+    // the card are outside this function.
+    const t_entry = std.time.Instant.now() catch null;
+    const stats_detail = io.rt_stats.detail.load(.monotonic);
+    const cpu0: u64 = if (stats_detail) io.rt_stats.threadCpuNs() else 0;
+
     // ── Sine test mode: pure 440Hz sine, bypass engine entirely ──
     if (test_sine_mode.load(.monotonic)) {
         const sr: f32 = if (global_engine) |e| e.sample_rate else 48000.0;
@@ -511,28 +528,12 @@ fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
             }
         }
 
-        // 2. Process audio in chunks (timed — two vDSO calls, ~30ns)
-        const t0 = std.time.Instant.now() catch null;
-        const stats_detail = io.rt_stats.detail.load(.monotonic);
-        const cpu0: u64 = if (stats_detail) io.rt_stats.threadCpuNs() else 0;
+        // 1b. The MIDI clock that comes in: its ticks since the last block.
+        io.midi_clock.receive();
+
+        // 2. Process audio in chunks.
         var block = BlockRender{ .eng = eng, .out_l = out_l, .out_r = out_r };
         io.midi_timing.render(&block, placed[0..placed_count], n_frames, EngineModule.BLOCK_SIZE);
-        if (t0) |start| {
-            if (std.time.Instant.now()) |end| {
-                const elapsed = end.since(start);
-                mon_cb_last_ns.store(elapsed, .release);
-                io.rt_stats.recordDuration(elapsed);
-                if (stats_detail) io.rt_stats.recordOutlier(elapsed, io.rt_stats.threadCpuNs() -| cpu0);
-                _ = mon_cb_sum_ns.fetchAdd(elapsed, .monotonic);
-                const old_max = mon_cb_max_ns.load(.monotonic);
-                if (elapsed > old_max) mon_cb_max_ns.store(elapsed, .monotonic);
-                // The period at the rate the engine runs at; it was 48 kHz
-                // whatever the device ran at (#537).
-                const rate: u64 = @intFromFloat(@max(1.0, eng.sample_rate));
-                const budget = @as(u64, n_frames) * 1_000_000_000 / rate;
-                if (elapsed > budget) _ = mon_xrun_count.fetchAdd(1, .monotonic);
-            } else |_| {}
-        }
         _ = mon_cb_count.fetchAdd(1, .monotonic);
 
         // 3. Copy output to monitor ring buffer (~100ns for 256 samples)
@@ -547,10 +548,40 @@ fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
         // 4. Publish voice count + buffer size (2 atomic stores)
         mon_voices.store(eng.voice_manager.active_count(), .release);
         mon_n_frames.store(n_frames, .release);
+
+        // 5. The callback's own time, start to here.
+        if (t_entry) |start| {
+            if (std.time.Instant.now()) |end| {
+                const elapsed = end.since(start);
+                mon_render_ns.store(elapsed, .release);
+                if (stats_detail) io.rt_stats.recordOutlier(elapsed, io.rt_stats.threadCpuNs() -| cpu0);
+            } else |_| {}
+        }
     } else {
         @memset(out_l[0..n_frames], 0);
         @memset(out_r[0..n_frames], 0);
     }
+}
+
+/// What one period of the audio thread took, from its wake to its
+/// last write, as the device's loop measured it (rt_stats.period_sink): its
+/// time, the longest, the sum for the mean, and a late period when it took
+/// longer than its frames last at the rate (`rate` the device's; it was 48 kHz
+/// whatever the device ran at).
+///
+/// A wake that catches up writes several periods of `period` frames. Its
+/// readers hold the time against one of them, so the last and the longest time
+/// are those of one period: the whole time against one period showed a load
+/// twice too high. The sum stays whole, its mean is over the callbacks.
+fn record_period(elapsed: u64, n_frames: u64, period: u64, rate: u64) void {
+    const each = if (n_frames > period) elapsed * period / n_frames else elapsed;
+    mon_cb_last_ns.store(each, .release);
+    io.rt_stats.recordDuration(each);
+    _ = mon_cb_sum_ns.fetchAdd(elapsed, .monotonic);
+    const old_max = mon_cb_max_ns.load(.monotonic);
+    if (each > old_max) mon_cb_max_ns.store(each, .monotonic);
+    const budget = @as(u64, n_frames) * 1_000_000_000 / @max(rate, 1);
+    if (elapsed > budget) _ = mon_xrun_count.fetchAdd(1, .monotonic);
 }
 
 // ── MIDI callback: MidiEvent → software MIDI ring buffer ─────────────
@@ -573,7 +604,6 @@ fn midiCallback(event: jack_mod.MidiEvent) void {
 // from the SPSC ring buffer. Detects peaks, clips, stutters, noise floor,
 // dropouts, discontinuities, DC offset — all outside the RT path.
 fn monitorThread(sample_rate_val: u32) void {
-    const note_names = [_][]const u8{ "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
     const sr: f64 = @floatFromInt(sample_rate_val);
 
     // ── Local analysis state (never touched by audio thread) ──
@@ -633,20 +663,6 @@ fn monitorThread(sample_rate_val: u32) void {
     }
 
     while (running.load(.acquire)) {
-        // ── MIDI events ──
-        const mw = midi_log_write.load(.acquire);
-        while (midi_log_read < mw) {
-            const entry = midi_log[midi_log_read % MIDI_LOG_SIZE];
-            const name = note_names[entry.note % 12];
-            const octave: i8 = @as(i8, @intCast(entry.note / 12)) - 1;
-            if (entry.is_note_on) {
-                std.debug.print("  MIDI: ON  {s}{d} (note={d}, vel={d}, ch={d})\n", .{ name, octave, entry.note, entry.velocity, entry.channel });
-            } else {
-                std.debug.print("  MIDI: OFF {s}{d} (note={d}, ch={d})\n", .{ name, octave, entry.note, entry.channel });
-            }
-            midi_log_read += 1;
-        }
-
         // ── Read ring buffer: process ALL new samples ──
         const head = mon_ring_head.load(.acquire);
         const voices = mon_voices.load(.acquire);
@@ -1627,6 +1643,7 @@ fn openPresetLibrary(eng: *Engine) ?*io.preset_library.PresetLibrary {
     // The factory bank beside the program and in the data folders (#202).
     const factory = library.addDefaultFactoryDirs();
     std.debug.print("Presets: {s} ({d} factory folders)\n", .{ dir, factory });
+    library.catchUp();
     return library;
 }
 
@@ -1667,17 +1684,16 @@ fn binaryWritten() i64 {
     return @intCast(@divFloor(stat.mtime, std.time.ns_per_s));
 }
 
-/// The WebSocket's way to the sample engine (#530).
-fn loadSampleFile(ctx: *anyopaque, layer: usize, osc: usize, path: ?[]const u8) anyerror!io.ws_server.SampleInfo {
-    const eng: *engine.engine_core.Engine = @ptrCast(@alignCast(ctx));
-    const info = try eng.set_sample_file(layer, osc, path);
-    return .{ .frames = info.frames, .rate = info.rate };
-}
-
 /// The control server's port when none is given (one window at a time).
-const UI_CTL_DEFAULT_PORT: u16 = 9099;
+const UI_CTL_DEFAULT_PORT = io.ui_control_client.DEFAULT_PORT;
+
+/// The audio thread's reports (a block with NaN in it), read by the
+/// WebSocket's metering thread.
+var audio_errors: platform.error_queue.ErrorQueue = .{};
 
 pub fn main() void {
+    // The device's loops book each period's work here.
+    io.rt_stats.period_sink = &record_period;
 
     // Parse command-line arguments
     var test_midi_mode = false;
@@ -1827,12 +1843,11 @@ pub fn main() void {
         }
     }
     if (buffer_size_override) |frames| {
-        if (comptime build_options.enable_alsa) {
-            if (io.alsa.AlsaClient.setPreferredPeriod(frames)) {
-                std.debug.print("ALSA: buffer-size override → {d} frames\n", .{frames});
-            } else {
-                std.debug.print("ALSA: --buffer-size takes 32, 64, 128, 256, 512 or 1024; keeping {d} frames\n", .{io.alsa.AlsaClient.preferredPeriod()});
-            }
+        if (std.mem.indexOfScalar(u32, &io.audio_period.SIZES, frames) == null) {
+            std.debug.print("--buffer-size takes one of {any} frames; {d} is left out\n", .{ io.audio_period.SIZES, frames });
+            buffer_size_override = null;
+        } else if (comptime build_options.enable_alsa) {
+            _ = io.alsa.AlsaClient.setPreferredPeriod(frames);
         }
     }
 
@@ -1907,7 +1922,9 @@ pub fn main() void {
                 std.debug.print("No UI found. Specify --ui-path /path/to/dist\n", .{});
                 return;
             };
-            var gtk_running = std.atomic.Value(bool).init(true);
+            // The one flag the signal handler sets. The window had one of its own, which nobody set on SIGTERM: it
+            // went on as if nothing had come.
+            const gtk_running = &running;
             // The engine's token, kept on this machine too (start-ui.sh
             // fetches it from the engine's host): the engine lets in only
             // who brings it (#536).
@@ -1940,7 +1957,7 @@ pub fn main() void {
                     ws_host,
                     ws_fwd_port,
                     ui_token_slice,
-                    &gtk_running,
+                    gtk_running,
                 )) |fwd| {
                     midi_fwd = fwd;
                     if (std.Thread.spawn(.{}, struct {
@@ -1961,7 +1978,7 @@ pub fn main() void {
 
             // The page asks its own control server for pictures: it has to know the port.
             if (x11_parent == null) io.gtk_window.ui_ctl_port = ui_ctl_port;
-            var gtk_win = io.gtk_window.GtkStandaloneWindow.initShown(uri, &gtk_running, ws_url, ui_token_slice, x11_parent == null) catch |err| {
+            var gtk_win = io.gtk_window.GtkStandaloneWindow.initShown(uri, gtk_running, ws_url, ui_token_slice, x11_parent == null) catch |err| {
                 std.debug.print("GTK init failed: {}\n", .{err});
                 gtk_running.store(false, .release);
                 if (midi_thread) |t| t.join();
@@ -1982,18 +1999,13 @@ pub fn main() void {
             }
 
             // The window's control server (native screenshots), on its own port.
-            var ui_ctl_app = io.ui_control_server.UiControlApp{ .running = &gtk_running, .ws_url = ws_url orelse "" };
+            var ui_ctl_app = io.ui_control_server.UiControlApp{ .running = gtk_running, .ws_url = ws_url orelse "", .token = if (ui_token) |*t| t else null };
             var ui_ctl_server = io.ui_control_server.UiControlServer.init(
                 std.heap.page_allocator,
                 &ui_ctl_app,
                 ui_ctl_port,
             ) catch |err| {
-                // Taken by another window: its pictures would come back for
-                // this one. Said plainly, the window goes on without it.
-                std.debug.print(
-                    "UI control port {d} is not free ({}): another UI window holds it, and this window takes no native screenshots. Start it with --ui-ctl-port <port> or WORLDSYNTH_UI_CTL_PORT.\n",
-                    .{ ui_ctl_port, err },
-                );
+                std.debug.print("UI control server: {}. This window takes no native screenshots.\n", .{err});
                 gtk_win.run();
                 gtk_running.store(false, .release);
                 if (midi_thread) |t| t.join();
@@ -2001,7 +2013,12 @@ pub fn main() void {
                 return;
             };
             ui_ctl_server.startInThread() catch |err| {
-                std.debug.print("UI Control Server thread failed: {}\n", .{err});
+                // Taken by another window: its pictures would come back for
+                // this one. Said plainly, the window goes on without it.
+                std.debug.print(
+                    "UI control port {d} is not free ({}): another UI window holds it, and this window takes no native screenshots. Start it with --ui-ctl-port <port> or WORLDSYNTH_UI_CTL_PORT.\n",
+                    .{ ui_ctl_port, err },
+                );
             };
 
             gtk_win.run();
@@ -2042,6 +2059,9 @@ pub fn main() void {
             std.debug.print("Backend: JACK @ {d}Hz\n", .{sample_rate});
         },
         .alsa => std.debug.print("Backend: ALSA hw: mmap @ {d}Hz\n", .{sample_rate}),
+    }
+    if (buffer_size_override) |frames| {
+        std.debug.print("{s}: a buffer of {d} frames {s}\n", .{ @tagName(backend), frames, if (backend.begin_with(frames)) "is asked for" else "was refused" });
     }
     // The modulator input (#451) is read beside the ALSA playback only.
     if (comptime build_options.enable_alsa) {
@@ -2129,14 +2149,8 @@ pub fn main() void {
     // The period in frames, for engine_info (#538).
     var audio_period_frames_val = std.atomic.Value(u32).init(period_size);
 
-    // Share latency atomic with ALSA backend for dynamic updates (XRun adaptation)
-    switch (backend) {
-        .alsa => {
-            io.alsa.AlsaClient.setLatencyAtomic(&audio_period_us_val);
-            io.alsa.AlsaClient.setPeriodAtomic(&audio_period_frames_val);
-        },
-        else => {},
-    }
+    // The backend keeps both as they change.
+    backend.show_period(.{ .frames = &audio_period_frames_val, .latency_us = &audio_period_us_val });
 
     // The engine's WebSocket token (#536), made on the first start.
     const engine_ws_token: ?io.ws_auth.Token = if (ws_port != 0) wsTokenOf(ws_token_file, .create) else null;
@@ -2173,6 +2187,7 @@ pub fn main() void {
         ws_app.allowed_origins = ws_allow_origins[0..ws_allow_origin_count];
         ws_app.sample_rate = sample_rate;
         ws_app.audio_period_frames = &audio_period_frames_val;
+        ws_app.period_control = backend.period_control();
     }
     var ws_srv: ?if (build_options.enable_websocket) io.ws_server.WsServer else void = if (comptime build_options.enable_websocket) blk: {
         if (ws_port == 0) {
@@ -2211,6 +2226,7 @@ pub fn main() void {
     if (comptime build_options.enable_websocket) {
         ws_app.set_scene_managers(eng.layer_scene_managers());
         ws_app.set_inject_midi_at_ns(injectMidiStamped);
+        ws_app.set_inject_midi_plan(injectMidiPlanned);
         ws_app.set_mod_shapes(&eng.mod_shapes, &eng.mseg_shown);
         ws_app.set_tuning(&eng.tuning.store);
         ws_app.set_seq_patterns(&eng.seq_patterns, &eng.seq_shown);
@@ -2219,15 +2235,20 @@ pub fn main() void {
         ws_app.set_layer_recorder_phases(.{ eng.rec_phase_of(1), eng.rec_phase_of(2), eng.rec_phase_of(3) });
         ws_app.set_tempo_shown(&eng.tempo_shown);
         ws_app.set_osc_scope(eng.osc_scope);
-        ws_app.presets = openPresetLibrary(eng);
+        ws_app.set_presets(openPresetLibrary(eng));
         ws_app.midi_map_path = loadMidiMap(&eng.midi_learn);
         ws_app.block_frames = &mon_n_frames;
+        ws_app.render_ns = &mon_render_ns;
         ws_app.block_max_ns = &mon_cb_max_ns;
         ws_app.grain_scope = &eng.grain_scope;
         ws_app.input_pitch = &eng.input_pitch;
+        ws_app.clock = .{};
         ws_app.audio_in = &eng.audio_in;
         ws_app.binary_written = binaryWritten();
-        ws_app.sample_loader = .{ .ctx = eng, .load = loadSampleFile };
+        ws_app.sample_loader = io.ws_samples.Loader.of(eng);
+        // What the audio thread reports goes to the clients and the log.
+        eng.error_queue = &audio_errors;
+        ws_app.audio_errors = &audio_errors;
         if (comptime build_options.enable_alsa) ws_app.device_xruns = &io.alsa.AlsaClient.device_xruns;
         const notifier = io.ws_server.make_notifier(&ws_app);
         eng.start_scene_workers(notifier) catch |err| {
@@ -2338,11 +2359,14 @@ pub fn main() void {
     mon_thread.join();
     if (test_thread) |t| t.join();
 
-    // Stop WebSocket server
+    // Stop the WebSocket server before the backend: it asks it for buffer
+    // sizes (period_control).
     if (comptime build_options.enable_websocket) {
         if (ws_srv) |*srv| {
             srv.deinit();
         }
+        // Its measurements end, before what they tell of is gone.
+        if (ws_app.presets) |library| library.deinit();
     }
 
     // Stop control socket
@@ -2360,9 +2384,7 @@ pub fn main() void {
 
 test {
     _ = engine.tables;
-    _ = engine.tables_adaa;
     _ = engine.tables_approx;
-    _ = engine.tables_simd;
     _ = engine.param;
     _ = engine.param_smooth;
     _ = engine.undo;
@@ -2374,10 +2396,11 @@ test {
     _ = engine.optimal_transport;
     _ = engine.voice_freeze;
     _ = engine.wavetable_builder;
+    _ = engine.driven_offset;
+    _ = engine.filter_two;
+    _ = engine.genome;
     _ = engine.mod_recorder;
     _ = engine.preset_migration;
-    _ = engine.timbral;
-    _ = engine.timbral_embedding;
     _ = engine.scenes;
     _ = engine.grain_scope;
     _ = engine.morph_space;
@@ -2385,6 +2408,7 @@ test {
     _ = engine.voice_mod;
     _ = engine.mono;
     _ = engine.mpe;
+    _ = io.build_info;
     _ = io.jack;
     _ = io.pipewire;
     _ = io.alsa;
@@ -2393,6 +2417,7 @@ test {
     _ = io.cuda;
     _ = io.tensorrt;
     _ = io.audio_backend;
+    _ = io.audio_period;
     _ = dsp.voice;
     _ = dsp.drift;
     _ = dsp.comb_filter;
@@ -2425,7 +2450,6 @@ test {
     _ = dsp.engines.wavetable;
     _ = dsp.engines.granular;
     _ = dsp.engines.phase_distortion;
-    _ = dsp.engines.genetic;
     _ = dsp.engines.engine_interface;
     _ = dsp.effects.eq;
     _ = dsp.effects.reverb_fdn;
@@ -2437,9 +2461,11 @@ test {
     _ = dsp.effects.formant;
     _ = dsp.effects.stereo;
     _ = dsp.effects.phaser;
-    _ = dsp.effects.vocoder;
+    _ = dsp.effects.vocoder_classic;
+    _ = dsp.effects.vocoder_clear;
     _ = dsp.effects.fx_chain;
     _ = dsp.utilities.dc_blocker;
+    _ = dsp.utilities.dc_block;
     _ = dsp.utilities.k_weighting;
     _ = dsp.utilities.glide;
     _ = dsp.utilities.halfband;
@@ -2459,8 +2485,11 @@ test {
     _ = io.meter_feed;
     _ = io.window_io;
     _ = io.plugin_window;
+    _ = io.ui_control_server;
+    _ = io.ui_control_client;
     _ = io.x11_embed;
     _ = io.midi;
+    _ = io.midi_clock;
     _ = io.ableton_link;
     _ = io.triple_buffer;
     _ = io.ws_shapes;
@@ -2477,6 +2506,7 @@ test {
     _ = io.clap_params;
     _ = io.clap_process;
     _ = io.clap_state;
+    _ = io.host_load;
     _ = io.clap_latency;
     _ = io.clap_multi_out;
     _ = io.clap_note_mod;
@@ -2501,6 +2531,95 @@ test {
 }
 
 const displaySpectrum = io.meter_feed.displaySpectrum;
+
+test "main: a captured wave is written at the engine's rate, 44.1 and 96 kHz as well [serial]" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &dir_buf);
+    var path_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    const path = try std.fmt.bufPrintZ(&path_buf, "{s}/cap.wav", .{dir});
+    const eng = try std.testing.allocator.create(EngineModule.Engine);
+    defer std.testing.allocator.destroy(eng);
+    const kept = global_engine;
+    defer global_engine = kept;
+    for ([_]f32{ 44_100.0, 48_000.0, 96_000.0 }) |rate| {
+        eng.sample_rate = rate;
+        global_engine = eng;
+        const silence = [_]f32{0.0} ** 8;
+        writeWav(path.ptr, &silence, &silence, silence.len, waveCapRate());
+        var file_buf: [44 + 8 * 2 * 4 + 1]u8 = undefined;
+        const wav = try tmp.dir.readFile("cap.wav", &file_buf);
+        try std.testing.expectEqual(@as(usize, 44 + 8 * 2 * 4), wav.len);
+        // The rate, and the bytes a second: two channels of four bytes.
+        const want: u32 = @intFromFloat(rate);
+        try std.testing.expectEqual(want, std.mem.readInt(u32, wav[24..28], .little));
+        try std.testing.expectEqual(want * 8, std.mem.readInt(u32, wav[28..32], .little));
+    }
+}
+
+test "main: a period's time counts as late only past the period it has, and keeps the longest [serial]" {
+    const kept = .{ mon_xrun_count.load(.monotonic), mon_cb_last_ns.load(.monotonic), mon_cb_sum_ns.load(.monotonic), mon_cb_max_ns.load(.monotonic) };
+    defer {
+        mon_xrun_count.store(kept[0], .monotonic);
+        mon_cb_last_ns.store(kept[1], .monotonic);
+        mon_cb_sum_ns.store(kept[2], .monotonic);
+        mon_cb_max_ns.store(kept[3], .monotonic);
+    }
+    mon_cb_max_ns.store(0, .monotonic);
+    // The period of 128 frames at 48 kHz lasts 2 666 666 ns: a period of
+    // 2 666 666 ns is on time, one more is late; the longest stays.
+    const late_before = mon_xrun_count.load(.monotonic);
+    const sum_before = mon_cb_sum_ns.load(.monotonic);
+    record_period(2_666_666, 128, 128, 48_000);
+    try std.testing.expectEqual(late_before, mon_xrun_count.load(.monotonic));
+    try std.testing.expectEqual(@as(u64, 2_666_666), mon_cb_last_ns.load(.acquire));
+    record_period(2_666_667, 128, 128, 48_000);
+    try std.testing.expectEqual(late_before + 1, mon_xrun_count.load(.monotonic));
+    record_period(1_000, 128, 128, 48_000);
+    try std.testing.expectEqual(@as(u64, 2_666_667), mon_cb_max_ns.load(.monotonic));
+    try std.testing.expectEqual(sum_before + 2_666_666 + 2_666_667 + 1_000, mon_cb_sum_ns.load(.monotonic));
+}
+
+test "main: a wake that catches up two periods shows the load of one, and is late only past both [serial]" {
+    const kept = .{ mon_xrun_count.load(.monotonic), mon_cb_last_ns.load(.monotonic), mon_cb_sum_ns.load(.monotonic), mon_cb_max_ns.load(.monotonic) };
+    defer {
+        mon_xrun_count.store(kept[0], .monotonic);
+        mon_cb_last_ns.store(kept[1], .monotonic);
+        mon_cb_sum_ns.store(kept[2], .monotonic);
+        mon_cb_max_ns.store(kept[3], .monotonic);
+    }
+    mon_cb_max_ns.store(0, .monotonic);
+    // Two periods of 128 frames at 48 kHz have 5 333 333 ns. In 3 ms each
+    // took 1.5 ms: 56 % of its 2 666 666 ns, not 112 %.
+    record_period(3_000_000, 256, 128, 48_000);
+    try std.testing.expectEqual(@as(u64, 1_500_000), mon_cb_last_ns.load(.monotonic));
+    try std.testing.expectEqual(@as(u64, 1_500_000), mon_cb_max_ns.load(.monotonic));
+    try std.testing.expectEqual(kept[0], mon_xrun_count.load(.monotonic));
+    try std.testing.expectEqual(kept[2] + 3_000_000, mon_cb_sum_ns.load(.monotonic));
+    record_period(5_333_334, 256, 128, 48_000);
+    try std.testing.expectEqual(kept[0] + 1, mon_xrun_count.load(.monotonic));
+}
+
+test "main: a period is late by the rate the device runs at, not by 48 kHz [serial]" {
+    const kept = .{ mon_xrun_count.load(.monotonic), mon_cb_last_ns.load(.monotonic), mon_cb_sum_ns.load(.monotonic), mon_cb_max_ns.load(.monotonic) };
+    defer {
+        mon_xrun_count.store(kept[0], .monotonic);
+        mon_cb_last_ns.store(kept[1], .monotonic);
+        mon_cb_sum_ns.store(kept[2], .monotonic);
+        mon_cb_max_ns.store(kept[3], .monotonic);
+    }
+    // 128 frames last 2902 us at 44.1 kHz, 2666 at 48 and 1333 at 96. A
+    // microsecond under that is in time, one over it is late.
+    const Case = struct { rate: u64, lasts_ns: u64 };
+    for ([_]Case{ .{ .rate = 44_100, .lasts_ns = 2_902_494 }, .{ .rate = 48_000, .lasts_ns = 2_666_666 }, .{ .rate = 96_000, .lasts_ns = 1_333_333 } }) |case| {
+        const before = mon_xrun_count.load(.monotonic);
+        record_period(case.lasts_ns - 1000, 128, 128, case.rate);
+        try std.testing.expectEqual(before, mon_xrun_count.load(.monotonic));
+        record_period(case.lasts_ns + 1000, 128, 128, case.rate);
+        try std.testing.expectEqual(before + 1, mon_xrun_count.load(.monotonic));
+    }
+}
 
 test "the spectrum of the UI reads a sine at its amplitude (#539)" {
     // A sine on bin 64 (64 * fs / 1024), at full scale and at -6 dB.

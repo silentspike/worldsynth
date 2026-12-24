@@ -159,6 +159,14 @@ pub const VoiceCold = struct {
     xmod_dc_y2: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
     xmod_dc_x3: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
     xmod_dc_y3: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
+    /// The same for the right channel of a unison; the left one takes the
+    /// above, both with the level and the place in it.
+    xmod_dc_x2_r: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
+    xmod_dc_y2_r: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
+    xmod_dc_x3_r: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
+    xmod_dc_y3_r: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
+    /// Whether those of oscillator 2 and of 3 are two sides now.
+    xmod_dc_sides: [CHUNK_SIZE][2]bool = [_][2]bool{.{ false, false }} ** CHUNK_SIZE,
     // Final per-voice AC-coupling guard for asymmetric oscillator mixes.
     // Kept inside the voice path so O25 stress patches can be cleaned up
     // without changing the global master/filter behavior.
@@ -200,6 +208,23 @@ pub const VoiceCold = struct {
     // where the fields it reads every sample lie.
     sync_blep2: [CHUNK_SIZE]blep.SyncBlep = [_]blep.SyncBlep{.{}} ** CHUNK_SIZE,
     sync_blep3: [CHUNK_SIZE]blep.SyncBlep = [_]blep.SyncBlep{.{}} ** CHUNK_SIZE,
+    /// The channel a host's note came on (-1: not known).
+    host_channel: [CHUNK_SIZE]i16,
+
+    /// Whether a host that gives `key` (null: any), `note_id` and `channel`
+    /// (each below 0: any) names the voice in slot `s`. CLAP: every field
+    /// given has to fit. Where the voice knows no id or no channel of its
+    /// own, its key decides; without a key given, such a voice is not named.
+    pub fn is_named(self: *const VoiceCold, s: usize, key: ?u7, note_id: i32, channel: i16) bool {
+        if (key) |k| {
+            if (self.note[s] != k) return false;
+        }
+        return field_fits(note_id, self.note_id[s], key != null) and field_fits(channel, self.host_channel[s], key != null);
+    }
+
+    fn field_fits(given: i32, own: i32, by_key: bool) bool {
+        return given < 0 or given == own or (own < 0 and by_key);
+    }
 };
 
 // ── VoiceLoc ──────────────────────────────────────────────────────────

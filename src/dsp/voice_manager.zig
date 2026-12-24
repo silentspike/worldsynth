@@ -258,6 +258,11 @@ pub const VoiceManager = struct {
         self.pool.cold[c].xmod_dc_y2[s] = 0.0;
         self.pool.cold[c].xmod_dc_x3[s] = 0.0;
         self.pool.cold[c].xmod_dc_y3[s] = 0.0;
+        self.pool.cold[c].xmod_dc_x2_r[s] = 0.0;
+        self.pool.cold[c].xmod_dc_y2_r[s] = 0.0;
+        self.pool.cold[c].xmod_dc_x3_r[s] = 0.0;
+        self.pool.cold[c].xmod_dc_y3_r[s] = 0.0;
+        self.pool.cold[c].xmod_dc_sides[s] = .{ false, false };
         // The corrections of the slave's jumps under hard sync: a stolen
         // voice carried up to 32 samples of the old note's into the new
         // one, a step of up to 2 at its start (#530).
@@ -270,6 +275,7 @@ pub const VoiceManager = struct {
         self.pool.cold[c].note[s] = note;
         self.pool.cold[c].velocity[s] = velocity;
         self.pool.cold[c].note_id[s] = note_id;
+        self.pool.cold[c].host_channel[s] = -1;
         self.pool.cold[c].layer[s] = layer;
         // steal_oldest returns max age → first-allocated must have highest age
         self.age_counter +%= 1;
@@ -337,26 +343,23 @@ pub const VoiceManager = struct {
     /// End voices now, faded out within a few milliseconds, whatever their
     /// release is (all sound off; CLAP note choke: a closed hi-hat that
     /// stops the open one).
-    /// `key` null: every key. `note_id` below 0: every note of the key. A
-    /// voice without an id of its own (started by MIDI, the chord memory or
-    /// the arpeggiator) is found by its key alone.
-    pub fn choke(self: *VoiceManager, key: ?u7, note_id: i32) void {
-        self.choke_in(key, note_id, null);
+    /// `key` null: every key. `note_id` below 0: every note of the key,
+    /// `channel` below 0: on every channel. A voice without an id or a
+    /// channel of its own (MIDI gives no id, the arpeggiator neither) is
+    /// found by its key alone.
+    pub fn choke(self: *VoiceManager, key: ?u7, note_id: i32, channel: i16) void {
+        self.choke_in(key, note_id, channel, null);
     }
 
     /// `choke` in one layer (null: in every layer).
-    pub fn choke_in(self: *VoiceManager, key: ?u7, note_id: i32, layer: ?u2) void {
-        const by_id = note_id >= 0;
+    pub fn choke_in(self: *VoiceManager, key: ?u7, note_id: i32, channel: i16, layer: ?u2) void {
         for (&self.pool.hot, &self.pool.cold) |*hot, *cold| {
             for (0..voice.CHUNK_SIZE) |s| {
                 if (!hot.active[s]) continue;
                 if (layer) |l| {
                     if (cold.layer[s] != l) continue;
                 }
-                if (key) |k| {
-                    if (cold.note[s] != k) continue;
-                    if (by_id and cold.note_id[s] >= 0 and cold.note_id[s] != note_id) continue;
-                } else if (by_id and cold.note_id[s] != note_id) continue;
+                if (!cold.is_named(s, key, note_id, channel)) continue;
                 hot.env_stage[s] = .choke;
             }
         }
@@ -415,7 +418,7 @@ pub const VoiceManager = struct {
                 const channel = data[0] & 0x0F;
                 // All sound off ends what sounds now; all notes off lets
                 // it ring out. (Both were a release.)
-                if (cc == 120) self.choke(null, -1);
+                if (cc == 120) self.choke(null, -1, -1);
                 if (cc == 123) self.all_notes_off();
                 // Store for WS forwarding (read by metering broadcast thread)
                 self.last_cc_num.store(cc, .release);
@@ -433,20 +436,26 @@ pub const VoiceManager = struct {
         // An engine at rest asks this for every block, also for the blocks
         // of a few samples between automation points. The flags of a chunk
         // are read as one word instead of byte by byte.
-        const Word = std.meta.Int(.unsigned, voice.CHUNK_SIZE * 8);
-        var any: Word = 0;
-        for (&self.pool.hot) |*chunk| {
-            any |= @as(*align(1) const Word, @ptrCast(&chunk.active)).*;
-        }
+        var any: Flags = 0;
+        for (&self.pool.hot) |*chunk| any |= flags_of(chunk);
         return any != 0;
+    }
+
+    /// The `active` flags of a chunk as one word: a byte a voice, 0 or 1.
+    const Flags = std.meta.Int(.unsigned, voice.CHUNK_SIZE * 8);
+
+    inline fn flags_of(chunk: anytype) Flags {
+        return @as(*align(1) const Flags, @ptrCast(&chunk.active)).*;
     }
 
     /// One bit for each layer that has a sounding voice.
     pub fn layers_active(self: *const VoiceManager) u8 {
         var layers: u8 = 0;
         for (&self.pool.hot, &self.pool.cold) |*hot, *cold| {
-            for (0..voice.CHUNK_SIZE) |s| {
-                if (hot.active[s]) layers |= @as(u8, 1) << @as(u3, @intCast(cold.layer[s]));
+            // Every block asks this, at rest too: a chunk without a voice is one look.
+            var left = flags_of(hot);
+            while (left != 0) : (left &= left - 1) {
+                layers |= @as(u8, 1) << @as(u3, @intCast(cold.layer[@ctz(left) / 8]));
             }
         }
         return layers;
@@ -455,9 +464,7 @@ pub const VoiceManager = struct {
     pub fn active_count(self: *const VoiceManager) u32 {
         var count: u32 = 0;
         for (&self.pool.hot) |*chunk| {
-            for (chunk.active) |a| {
-                if (a) count += 1;
-            }
+            count += @popCount(flags_of(chunk));
         }
         return count;
     }
@@ -684,7 +691,7 @@ test "the same key again fades the old voice and takes a new one" {
     try std.testing.expectEqual(voice.EnvStage.attack, pool.hot[0].env_stage[3]);
 
     // A choke of the key ends all of them.
-    mgr.choke(60, -1);
+    mgr.choke(60, -1, -1);
     for (0..4) |s| try std.testing.expectEqual(voice.EnvStage.choke, pool.hot[0].env_stage[s]);
 }
 
@@ -698,18 +705,18 @@ test "a choke finds its voices by key, by the id of the note, or both" {
     const stage = &pool.hot[0].env_stage;
 
     // The key with the id of another note: not this one.
-    mgr.choke(60, 99);
+    mgr.choke(60, 99, -1);
     try std.testing.expectEqual(voice.EnvStage.attack, stage[0]);
     // An id alone: that note, and not the one that has no id.
-    mgr.choke(null, 6);
+    mgr.choke(null, 6, -1);
     try std.testing.expectEqual(voice.EnvStage.attack, stage[0]);
     try std.testing.expectEqual(voice.EnvStage.choke, stage[1]);
     try std.testing.expectEqual(voice.EnvStage.attack, stage[2]);
     // A key and an id, the voice of the key has none: found by its key.
-    mgr.choke(62, 42);
+    mgr.choke(62, 42, -1);
     try std.testing.expectEqual(voice.EnvStage.choke, stage[2]);
     // The key and its id.
-    mgr.choke(60, 5);
+    mgr.choke(60, 5, -1);
     try std.testing.expectEqual(voice.EnvStage.choke, stage[0]);
 
     // All sound off chokes, all notes off releases; a note-off does not take a fading voice back.
@@ -907,4 +914,29 @@ test "a new note starts with the filters of both channels at rest" {
         }
     }
     try std.testing.expect(started >= 1);
+}
+
+test "layers_active and active_count give what a look at every slot gives, for each slot alone and for many (#442)" {
+    const pool = try std.testing.allocator.create(voice.VoicePool);
+    defer std.testing.allocator.destroy(pool);
+    pool.init();
+    const mgr = VoiceManager.init(pool, 44100.0);
+    const total = pool.hot.len * voice.CHUNK_SIZE;
+    var prng = std.Random.DefaultPrng.init(442);
+    const random = prng.random();
+    for (0..total + 200) |round| {
+        var layers: u8 = 0;
+        var count: u32 = 0;
+        for (&pool.hot, &pool.cold, 0..) |*hot, *cold, c| for (0..voice.CHUNK_SIZE) |slot| {
+            const on = if (round < total) c * voice.CHUNK_SIZE + slot == round else random.boolean();
+            cold.layer[slot] = @intCast(random.uintLessThan(usize, 4));
+            hot.active[slot] = on;
+            if (!on) continue;
+            layers |= @as(u8, 1) << @intCast(cold.layer[slot]);
+            count += 1;
+        };
+        try std.testing.expectEqual(layers, mgr.layers_active());
+        try std.testing.expectEqual(count, mgr.active_count());
+        try std.testing.expect(mgr.any_active() == (count > 0));
+    }
 }

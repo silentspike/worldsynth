@@ -220,19 +220,30 @@ def bend_over_level(signal: np.ndarray) -> float:
     return float(np.abs(np.diff(signal, 2)).max() / top)
 
 
+def sine_bend(hz: float, sr: int) -> float:
+    """What `bend_over_level` reads of a sine of `hz` at most: the second difference of its samples at the top, over that top."""
+    return float((2.0 * np.sin(np.pi * hz / sr)) ** 2)
+
+
 def turned_without_step(signal: np.ndarray, sr: int, turned_at_s, pitch_factors=None,
-                        steady_s=(0.2, 0.85), window_s: float = 1.0, lead_s: float = 0.1) -> dict:
+                        steady_s=(0.2, 0.85), window_s: float = 1.0, lead_s: float = 0.1,
+                        steady: float | None = None) -> dict:
     """Controls turned under a held sine: how sharply the sound bends against the steady sound.
 
     `turned_at_s` are the moments (in the recording) at which a control was
     turned in one go; `pitch_factors` say by how much each may raise the
     pitch while it goes over (a gliding delay time: 1.5), 1 for the rest.
     Each window starts a little before its moment, as the moments are known
-    to a few hundredths of a second only. Returns the steady measure, the
-    measure of each window against what is allowed, and the worst of them.
+    to a few hundredths of a second only. `steady` is the bend of the sound
+    where it is known (`sine_bend`); without it, it is read from `steady_s`,
+    which has to be as loud as what comes after: a quiet stretch over the
+    floor of a loop bends more, and everything is held against that. Returns
+    the steady measure, the measure of each window against what is allowed,
+    and the worst of them.
     """
     signal = np.asarray(signal, dtype=np.float64)
-    steady = bend_over_level(signal[int(steady_s[0] * sr): int(steady_s[1] * sr)])
+    if steady is None:
+        steady = bend_over_level(signal[int(steady_s[0] * sr): int(steady_s[1] * sr)])
     factors = list(pitch_factors) if pitch_factors is not None else [1.0] * len(turned_at_s)
     against = []
     for at, factor in zip(turned_at_s, factors):
@@ -247,7 +258,7 @@ def step_score(worst: float) -> int:
     return 10 if worst <= 1.15 else 9 if worst <= 1.5 else 8 if worst <= 2.5 else 5 if worst <= 10.0 else 0
 
 
-def swept_without_step(signal: np.ndarray, sr: int, window_s: float = 0.004) -> dict:
+def swept_without_step(signal: np.ndarray, sr: int, window_s: float = 0.004, beside_s: float | None = None) -> dict:
     """A control swept under a held sine: how sharply the sound bends against its level at that moment.
 
     While a filter is swept the level of the sine changes by tens of dB, and
@@ -259,6 +270,13 @@ def swept_without_step(signal: np.ndarray, sr: int, window_s: float = 0.004) -> 
     does; the middle of what windows of 4 ms show is that square, and a step
     stands out of it. Returns that middle, the worst window against it, and
     where it lies.
+
+    `beside_s`: hold each window against the middle of those this close to it
+    on both sides, not against that of the whole recording. For a control that
+    changes the waveform itself (a drive): partials bend with the square of
+    their number, and the middle of the recording is right for none of it.
+    A fault that lasts longer than `beside_s` raises the measure it is held
+    against, and reads smaller than it is.
     """
     from scipy.signal import hilbert
 
@@ -275,9 +293,23 @@ def swept_without_step(signal: np.ndarray, sr: int, window_s: float = 0.004) -> 
     if not tops:
         return {"middle": 0.0, "worst": float("inf"), "at_s": 0.0}
     middle = float(np.median(tops))
-    worst_i = int(np.argmax(tops))
-    return {"middle": middle, "worst": float(tops[worst_i] / middle) if middle > 0.0 else float("inf"),
-            "at_s": (edge + worst_i * size) / sr}
+    if middle <= 0.0:
+        return {"middle": middle, "worst": float("inf"), "at_s": (edge + int(np.argmax(tops)) * size) / sr}
+    if beside_s is None:
+        against = np.full(len(tops), middle)
+    else:
+        reach = max(2, int(round(beside_s / window_s)))
+        against = np.array([np.median(tops[max(0, i - reach):i + reach + 1]) for i in range(len(tops))])
+    off = np.array(tops) / np.maximum(against, 1e-12)
+    worst_i = int(np.argmax(off))
+    return {"middle": middle, "worst": float(off[worst_i]), "at_s": (edge + worst_i * size) / sr}
+
+
+def level_swing_db(signal: np.ndarray, sr: int) -> float:
+    """How far the level of a held sine goes up and down: whether a sweep reached the sound at all."""
+    from scipy.signal import hilbert
+    level = np.abs(hilbert(np.asarray(signal, dtype=np.float64)))[int(0.1 * sr):-int(0.1 * sr)]
+    return float(20.0 * np.log10(level.max() / max(level.min(), 1e-9))) if len(level) else 0.0
 
 
 # A burst counts as a click when it stands this far over the level above
