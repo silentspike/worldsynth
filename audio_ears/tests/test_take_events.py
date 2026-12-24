@@ -139,6 +139,22 @@ def test_a_note_held_without_a_plan_of_the_adapter_lets_go_where_it_was_meant_to
     assert adapter.sent == [("on", 60), ("off", 60)]
 
 
+def test_two_keys_of_the_voice_range_suite_let_go_at_once_come_in_one_message(monkeypatch):
+    # Sent one by one, the second release came 20 ms after the first: the adapter waits after each.
+    from audio_ears.suites import voice_range
+    adapter, plans = FakeAdapter(), []
+    adapter.play_plan = lambda groups: plans.append(groups)
+    rig = checks.Rig(adapter)
+    monkeypatch.setattr(rig, "record", lambda name, seconds, during: during(time.time()))
+    rig._planned = []
+    voice_range.keys(rig, "chord", 0.3, [(0.05, 84, 30), (0.08, 90, 127), (0.1, 84, None), (0.1, 90, None)])
+    assert plans == [[("on", 0.0, 30, [84]), ("on", pytest.approx(0.03), 127, [90]),
+                      ("off", pytest.approx(0.05), 0, [84]), ("off", pytest.approx(0.05), 0, [90])]]
+    assert adapter.sent == []
+    assert [(p.kind, p.note, round(p.at_s, 3)) for p in rig._planned] == [
+        ("note_on", 84, 0.05), ("note_on", 90, 0.08), ("note_off", 84, 0.1), ("note_off", 90, 0.1)]
+
+
 def test_a_take_without_a_planned_note_does_not_read_as_one_on_time():
     said = check_take("t", "held", [], {"sample_rate": SR, "dropped": 0, "events": []})
     assert "no note planned" in said and "within" not in said
