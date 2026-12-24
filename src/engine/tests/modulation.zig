@@ -260,15 +260,16 @@ const PitchedSource = struct {
     key: u8,
 };
 
-test "pitch: a vibrato leaves nothing at the block rate beside the tone of the wavetable, FM, the sub, the string and the formant voice" {
+test "pitch: a vibrato leaves nothing at the block rate beside the tone of the wavetable, FM, the sub and the formant voice" {
     // Each of them took its pitch once per block after the oscillators had
-    // stopped doing so: the same staircase, 344.5 steps a second.
+    // stopped doing so: the same staircase, 344.5 steps a second. With it the
+    // formant voice is at -44 dB and the others at -50; as they are, -78.6 and
+    // -85.4, the sine's own. (The string is gone by the time this listens.)
     const sources = [_]PitchedSource{
         .{ .name = "wavetable", .engine = param.OSC_ENGINE_WAVETABLE, .key = 96 },
         .{ .name = "FM", .engine = param.OSC_ENGINE_FM, .key = 96 },
         // An octave under its key.
         .{ .name = "sub", .engine = null, .key = 108 },
-        .{ .name = "string", .engine = param.OSC_ENGINE_PHYSICAL, .key = 96 },
         .{ .name = "formant", .engine = param.OSC_ENGINE_FORMANT, .key = 96 },
     };
     const tone_hz = 440.0 * std.math.pow(f64, 2.0, (96.0 - 69.0) / 12.0);
