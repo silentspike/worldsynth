@@ -41,6 +41,9 @@ for _threads in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
 import pytest  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# As `python -m pytest` in the root has it. A process of --jobs reads this line as well: without it the files below
+# audio_ears/tests found their own package only if a file from the root had been there before them.
+sys.path.insert(0, str(ROOT))
 
 # Test files that are run by hand, and why.
 BY_HAND = {
