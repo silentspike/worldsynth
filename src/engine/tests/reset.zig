@@ -182,7 +182,7 @@ test "the host's reset: a take after it is the first one, sample for sample, wha
         .{ .name = "chorus and phaser", .set = &.{ .{ .fx_chorus_mix, 0.6 }, .{ .fx_chorus_rate, 0.7 }, .{ .fx_phaser_mix, 0.6 }, .{ .fx_phaser_rate, 0.3 } } },
         .{ .name = "delay and reverb", .set = &.{ .{ .fx_delay_mix, 0.4 }, .{ .fx_reverb_mix, 0.4 } } },
         .{ .name = "an arpeggio in random order, some of its steps left out", .set = &.{ .{ .arp_on, 1.0 }, .{ .arp_mode, 1.0 }, .{ .arp_rate, 1.0 }, .{ .arp_octaves, 1.0 }, .{ .arp_probability, 0.6 } } },
-        .{ .name = "a sequencer, every other step by chance", .set = &.{ .{ .seq_on, 1.0 }, .{ .seq_rate, 0.0 } } },
+        .{ .name = "a sequencer, all steps but the first by chance", .set = &.{ .{ .seq_on, 1.0 }, .{ .seq_rate, 0.0 } } },
         .{ .name = "granular", .set = &.{ .{ .osc1_engine, 8.0 }, .{ .osc2_engine, 8.0 }, .{ .osc2_level, 0.8 } } },
         .{ .name = "FM", .set = &.{.{ .osc1_engine, 6.0 }} },
         .{ .name = "wavetable", .set = &.{.{ .osc1_engine, 7.0 }} },
@@ -202,7 +202,7 @@ test "the host's reset: a take after it is the first one, sample for sample, wha
         eng.param_state.set_param(.osc1_engine, 1.0);
         for (patch.set) |x| eng.param_state.set_param(x[0], x[1]);
         var pattern = sequencer.Pattern{};
-        for (&pattern.steps, 0..) |*step, i| step.* = .{ .trig = 1, .note = @intCast(i % 12), .velocity = 100, .length = 0.5, .prob = sequencer.prob_stored(if (i % 2 == 0) 100 else 50) };
+        for (&pattern.steps, 0..) |*step, i| step.* = .{ .trig = 1, .note = @intCast(i % 12), .velocity = 100, .length = 0.5, .prob = sequencer.prob_stored(if (i == 0) 100 else 50) };
         _ = eng.set_seq_pattern(0, 0, pattern).?;
         for (takes, 0..) |*take, n| {
             if (n == 1) eng.reset_processing();
