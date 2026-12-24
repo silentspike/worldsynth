@@ -37,6 +37,7 @@ const ServerMemory = @import("ws_memory.zig").ServerMemory;
 const audio_period = @import("audio_period.zig");
 
 const log = std.log.scoped(.ws_server);
+const error_queue_mod = @import("../platform/error_queue.zig");
 
 // -- Constants ----------------------------------------------------------------
 
@@ -431,6 +432,10 @@ pub const WsApp = struct {
     render_ns: ?*const std.atomic.Value(u64) = null,
     block_max_ns: ?*const std.atomic.Value(u64) = null,
     device_xruns: ?*const std.atomic.Value(u32) = null,
+    /// What the audio thread reports going wrong (a block with NaN in it):
+    /// read here, logged and sent to every client.
+    audio_errors: ?*error_queue_mod.ErrorQueue = null,
+    audio_error_digest: error_queue_mod.Digest = .{},
     /// The grains of the newest note (#540); the metering thread is its one reader.
     grain_scope: ?*grain_scope_mod.GrainScope = null,
     /// The last picture taken, sent again until the next is ready.
@@ -2529,12 +2534,83 @@ pub const WsServer = struct {
 
 // -- Metering broadcast loop (dedicated thread, 20 Hz) ------------------------
 
+/// `{"type":"audio_error","code":"nan_detected","reports":R,"detail":N}` and a
+/// line in the log for what the audio thread reports: the first at once, a
+/// fault that stays once a second with its reports added up.
+fn drainAudioErrors(app: *WsApp) void {
+    const queue = app.audio_errors orelse return;
+    while (queue.pop()) |entry| app.audio_error_digest.add(entry);
+    while (app.audio_error_digest.due(std.time.milliTimestamp())) |sum| {
+        log.warn("audio thread: {s}, {d} reports ({d})", .{ @tagName(sum.code), sum.reports, sum.detail });
+        var buf: [128]u8 = undefined;
+        const text = formatAudioError(sum, &buf);
+        if (text.len > 0) app.broadcastTextToAll(text);
+    }
+}
+
+fn formatAudioError(sum: error_queue_mod.Digest.Sum, buf: []u8) []const u8 {
+    return std.fmt.bufPrint(buf, "{{\"type\":\"audio_error\",\"code\":\"{s}\",\"reports\":{d},\"detail\":{d}}}", .{ @tagName(sum.code), sum.reports, sum.detail }) catch "";
+}
+
+test "audio errors: a report of the audio thread becomes a message for the clients" {
+    var buf: [128]u8 = undefined;
+    const text = formatAudioError(.{ .code = .nan_detected, .reports = 2, .detail = 3 }, &buf);
+    try std.testing.expectEqualStrings("{\"type\":\"audio_error\",\"code\":\"nan_detected\",\"reports\":2,\"detail\":3}", text);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, text, .{});
+    defer parsed.deinit();
+    // The longest there can be fits.
+    const longest = formatAudioError(.{ .code = .rt_setup_degraded, .reports = std.math.maxInt(u32), .detail = std.math.maxInt(u64) }, &buf);
+    try std.testing.expect(longest.len > 0);
+}
+
+test "audio errors: what the audio thread pushed reaches a client once, and is out of the queue" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(2667);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    defer app.history.deinit();
+    const pair = try TestPair.open();
+    defer pair.close();
+    var conn = testConn(pair.ours);
+    try std.testing.expect(app.addClient(&conn));
+    app.clientAnswered(&conn);
+
+    // Without a queue there is nothing to read.
+    drainAudioErrors(&app);
+    var queue: error_queue_mod.ErrorQueue = .{};
+    app.audio_errors = &queue;
+    for (0..3) |_| queue.push(.{ .code = .nan_detected, .detail = 2 });
+    drainAudioErrors(&app);
+    // The second call has nothing to tell.
+    drainAudioErrors(&app);
+    try std.testing.expectEqual(@as(u32, 0), queue.len());
+    try WsApp.sendFrame(&conn, conn.stream.handle, .text, "end");
+
+    const said = "{\"type\":\"audio_error\",\"code\":\"nan_detected\",\"reports\":3,\"detail\":6}";
+    const wanted = [_]u8{ 0x81, said.len } ++ said ++ [_]u8{ 0x81, 3 } ++ "end";
+    // All of it was written above: one read has it, and one that finds less fails instead of waiting.
+    var got: [2 * wanted.len]u8 = undefined;
+    try std.testing.expectEqualStrings(wanted, got[0..try std.posix.read(pair.peer, &got)]);
+}
+
 fn meteringLoop(app: *WsApp, stop: *std.Thread.ResetEvent) void {
     log.info("metering broadcast thread started ({}ms interval)", .{METERING_INTERVAL_MS});
     while (true) {
         if (stop.timedWait(METERING_INTERVAL_MS * std.time.ns_per_ms)) break else |_| {}
         app.broadcastMetering();
         app.broadcastCc();
+        drainAudioErrors(app);
         // WP-193: Scene-Push-Queue leeren. Worker-Thread ist Producer,
         // dieser Thread ist einziger Consumer (SPSC-Regel gewahrt).
         drainSceneQueue(app);
