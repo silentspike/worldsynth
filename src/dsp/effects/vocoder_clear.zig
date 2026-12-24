@@ -414,7 +414,8 @@ fn Standing(comptime P: usize, comptime step_len: usize) type {
         const LANES = std.mem.alignForward(usize, P + 1, 8);
         const IMPULSE = P;
         const Column = @Vector(ROWS, f32);
-        const W = @Vector(LANES, f32);
+        /// Eight runs at a time: all in one vector do not fit the registers.
+        const W = @Vector(8, f32);
         const States = [ROWS - STEP]f32;
 
         from_state: [P]Column,
@@ -422,32 +423,47 @@ fn Standing(comptime P: usize, comptime step_len: usize) type {
 
         /// `lattice.next(x, &states)` is the lattice's one sample, lane by lane.
         fn of(lattice: anytype) This {
-            var st: [P]W = undefined;
-            for (&st, 0..) |*x, m| {
-                var one = [_]f32{0.0} ** LANES;
-                one[m] = 1.0;
-                x.* = one;
-            }
-            var states: [P][ROWS]f32 = [_][ROWS]f32{.{0.0} ** ROWS} ** P;
-            var inputs: [STEP][ROWS]f32 = [_][ROWS]f32{.{0.0} ** ROWS} ** STEP;
-            for (0..STEP) |n| {
-                var in = [_]f32{0.0} ** LANES;
-                if (n == 0) in[IMPULSE] = 1.0;
-                const y: [LANES]f32 = lattice.next(@as(W, in), &st);
-                for (&states, y[0..P]) |*row, v| row[n] = v;
-                // An input `i` samples into the step gives now what one at
-                // its start gave `i` samples ago, and leaves the states that
-                // one had left `i` samples before the end.
-                for (0..STEP - n) |i| inputs[i][n + i] = y[IMPULSE];
-                for (st, 0..) |x, m| inputs[STEP - 1 - n][STEP + m] = x[IMPULSE];
-            }
-            for (st, 0..) |x, m| {
-                const lanes: [LANES]f32 = x;
-                for (&states, lanes[0..P]) |*row, v| row[STEP + m] = v;
+            // Row by row as the lattice gives them, turned into columns once.
+            var rows: [ROWS][LANES]f32 align(32) = undefined;
+            for (rows[STEP + P ..]) |*row| row.* = @splat(0.0);
+            // What the impulse gives at each sample, and the states after it.
+            var hit: [STEP]f32 = undefined;
+            var after: [STEP][ROWS - STEP]f32 = @splat(@splat(0.0));
+            inline for (0..LANES / 8) |part| {
+                const impulse = part == IMPULSE / 8;
+                var st: [P]W = undefined;
+                for (&st, 0..) |*x, m| {
+                    var one = [_]f32{0.0} ** 8;
+                    if (m / 8 == part) one[m % 8] = 1.0;
+                    x.* = one;
+                }
+                for (0..STEP) |n| {
+                    var in = [_]f32{0.0} ** 8;
+                    if (impulse and n == 0) in[IMPULSE % 8] = 1.0;
+                    const y = lattice.next(@as(W, in), &st);
+                    rows[n][8 * part ..][0..8].* = y;
+                    if (impulse) {
+                        hit[n] = y[IMPULSE % 8];
+                        for (st, after[n][0..P]) |x, *a| a.* = x[IMPULSE % 8];
+                    }
+                }
+                for (st, rows[STEP..][0..P]) |x, *row| row[8 * part ..][0..8].* = x;
             }
             var out: This = undefined;
-            for (&out.from_state, states) |*c, r| c.* = r;
-            for (&out.from_input, inputs) |*c, r| c.* = r;
+            for (&out.from_state, 0..) |*c, lane| {
+                var column: [ROWS]f32 = undefined;
+                for (&column, &rows) |*v, *row| v.* = row[lane];
+                c.* = column;
+            }
+            // An input `i` samples into the step gives now what one at its
+            // start gave `i` samples ago, and leaves the states that one had
+            // left `i` samples before the end.
+            for (&out.from_input, 0..) |*c, i| {
+                var column = [_]f32{0.0} ** ROWS;
+                for (column[i..STEP], hit[0 .. STEP - i]) |*v, h| v.* = h;
+                column[STEP..].* = after[STEP - 1 - i];
+                c.* = column;
+            }
             return out;
         }
 
@@ -2761,6 +2777,7 @@ test "benchmark: clear's dearest hop of a note's onset after silence, the handov
     // C2, whose second period comes after the first whitened hop, and A2,
     // whose two periods are the most that is put through the synthesis
     // again there.
+    var over: usize = 0;
     for ([_][2]f32{ .{ 65.406, 48000.0 }, .{ 110.0, 48000.0 }, .{ 65.406, 96000.0 }, .{ 110.0, 96000.0 } }) |case| {
         const hz, const rate = case;
         v.* = .{};
@@ -2814,8 +2831,9 @@ test "benchmark: clear's dearest hop of a note's onset after silence, the handov
         // the dearest hop of an onset is a block like any other.
         const threshold: u64 = if (@import("builtin").mode == .Debug) 20_000_000 else 100_000;
         std.debug.print("\n[WP-451] clear's dearest hop of an onset after silence, median over {d} onsets at {d:.0} Hz, {d:.0} kHz: {d} ns (the dearest onset {d} ns)\n", .{ onsets, hz, rate / 1000.0, median, dearest[onsets - 1] });
-        try std.testing.expect(median < threshold);
+        if (median >= threshold) over += 1;
     }
+    try std.testing.expectEqual(@as(usize, 0), over);
 }
 
 test "vocoder clear: the warped autocorrelation as a wavefront gives the numbers of the lag-by-lag passes, bit for bit" {
