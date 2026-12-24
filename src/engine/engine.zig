@@ -5,6 +5,7 @@ const vm = @import("../dsp/voice_manager.zig");
 const param = @import("param.zig");
 const scenes = @import("scenes.zig");
 const fx_motion = @import("fx_motion.zig");
+const clear_ahead = @import("clear_ahead.zig");
 const driven_offset = @import("driven_offset.zig");
 const filter_two = @import("filter_two.zig");
 const dc_block = @import("../dsp/utilities/dc_block.zig");
@@ -800,6 +801,7 @@ const Gear = struct {
     const oversampler: u16 = 1 << 3;
     // One bit per oscillator from here on.
     const granular: u16 = 1 << 4;
+    const grains: u16 = granular * 0b111;
     const spectral: u16 = 1 << 7;
     /// These two are new objects for every note; the pieces below them are
     /// built once and reset.
@@ -1187,6 +1189,10 @@ pub const Part = struct {
     live_recorder: live_recorder.LiveRecorder = .{},
     /// The output has been all the way round `live_source` since the last reset.
     live_wrapped: bool = false,
+    /// Up to here `live_source` is still to be made its seed again, and
+    /// whether that or an effect of the layer is (clear_ahead.zig).
+    source_stale: u32 = 0,
+    clearing: bool = false,
     /// The level and the place of the layer (layer_level, master_pan).
     level_glide: MixGlide = .{ .target = 1.0, .line = .{ .now = 1.0, .goal = .{ .first = 1.0, .now = 1.0 } } },
     balance_l: f32 = 1.0,
@@ -1555,6 +1561,8 @@ pub const Engine = struct {
     /// Tests only: NaN and infinities into the stereo output of `process`,
     /// where a fault of the engine would leave them, before its guard.
     test_nan_into_stereo: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
+    /// Tests only: bytes the last piece cleared (clear_ahead.zig).
+    test_cleared: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
     /// Tests: the notes the layers were given, with the frame they came on.
     test_notes: if (builtin.is_test) TestNotes else void = if (builtin.is_test) .{} else {},
     /// Tests: every unison voice through the scalar path, to hold the
@@ -2075,6 +2083,10 @@ pub const Engine = struct {
         part.mod_sources_used = 0;
         part.recorder = .{};
         part.rec_values = null;
+        // Zero pages have no seed, and xorshift stays at 0: until the first
+        // reset the random order played the lowest key alone, and no step was
+        // ever left out.
+        part.arp.reset_chance();
         part.chord = .{};
         part.chord_on = false;
         part.chord_asked = [_]u8{0} ** 128;
@@ -2092,11 +2104,6 @@ pub const Engine = struct {
         init_filter_smoothers(part, sample_rate);
     }
 
-    /// Get ready for a real-time thread: build what is otherwise built at
-    /// its first use and make every page of the engine resident, so that
-    /// the audio thread neither computes start states nor takes page faults.
-    /// Changes nothing about what the engine plays. Takes milliseconds: call
-    /// it before the first block, from a thread that may block.
     /// The voice of the newest note that sounds (NO_SCOPE_VOICE: none); the
     /// scopes follow its note.
     noinline fn newest_voice(self: *Engine) usize {
@@ -2114,6 +2121,11 @@ pub const Engine = struct {
         return found;
     }
 
+    /// Get ready for a real-time thread: build what is otherwise built at
+    /// its first use and make every page of the engine resident, so that
+    /// the audio thread neither computes start states nor takes page faults.
+    /// Changes nothing about what the engine plays. Takes milliseconds: call
+    /// it before the first block, from a thread that may block.
     pub fn prepare_realtime(self: *Engine) void {
         if (!self.granular_seeded) self.seed_granular();
         for (&self.parts) |*part| {
@@ -2494,7 +2506,14 @@ pub const Engine = struct {
             else => {
                 const osc_idx = Gear.oscillator(bit);
                 switch (Gear.kind(bit)) {
-                    .granular => self.granular_pool[voice_idx][osc_idx] = granular_mod.GranularEngine.init(self.sample_rate, &self.parts[0].live_source),
+                    .granular => {
+                        const gran = &self.granular_pool[voice_idx][osc_idx];
+                        gran.* = granular_mod.GranularEngine.init(self.sample_rate, &self.parts[0].live_source);
+                        // A row of its own for each voice and oscillator (none is 0,
+                        // where it would stand still): from one start, the notes of
+                        // a chord after a reset scattered their grains alike.
+                        gran.rng_state ^= @as(u32, @intCast(voice_idx * voice.OSC_COUNT + osc_idx)) *% 0x9E3779B9;
+                    },
                     .spectral => self.spectral_pool[voice_idx][osc_idx] = SpectralRuntimeState.init(),
                     .physical => self.physical_pool[voice_idx][osc_idx] = physical_engine_mod.PhysicalEngine.init(.karplus, self.sample_rate),
                     .formant_engine => self.formant_engine_pool[voice_idx][osc_idx] = formant_engine_mod.FormantEngine.init(self.sample_rate),
@@ -2616,21 +2635,12 @@ pub const Engine = struct {
                 part.live_write_pos = 0;
                 part.live_recorder.count = 0;
                 part.live_wrapped = false;
+                part.source_stale = 0;
             }
             self.seed_granular();
             return;
         }
-        for (&self.parts) |*part| {
-            // Only what the layer wrote since the last seed differs from it:
-            // up to where it writes, or all of it once it went round. The
-            // whole source of four layers was 4 MiB copied on the audio
-            // thread at every reset between two tests (#537).
-            const written: usize = if (part.live_wrapped) granular_mod.SOURCE_SIZE else part.live_write_pos;
-            @memcpy(part.live_source[0..written], self.granular_seed[0..written]);
-            part.live_write_pos = 0;
-            part.live_recorder.count = 0;
-            part.live_wrapped = false;
-        }
+        for (&self.parts) |*part| clear_ahead.source(part);
     }
 
     /// Compute the seed and give it to the live source wherever the output
@@ -2658,7 +2668,14 @@ pub const Engine = struct {
     fn reset_chance(self: *Engine) void {
         self.voice_manager.reset_chance();
         self.voice_mod.reset_chance();
-        for (&self.parts) |*part| part.arp.reset_chance();
+        for (&self.parts) |*part| {
+            part.arp.reset_chance();
+            part.seq.seq.reset_chance();
+        }
+        // The grains of a voice draw from a row of its own, which ran on from
+        // note to note: the next note builds them anew (one that sounds has
+        // its gear and keeps it).
+        for (&self.gear_made) |*made| made.* &= ~Gear.grains;
     }
 
     /// A layer's motion and effects as at power-up (fx_motion.zig).
@@ -4086,7 +4103,8 @@ pub const Engine = struct {
                 right[i] = dry_r + mix_now * (wet[1] - dry_r);
             }
             if (!part.dly_glide.active()) {
-                part.delay_stereo.clear();
+                part.delay_stereo.clear_later();
+                part.clearing = true;
                 part.delay_resting = true;
             }
         }
@@ -4139,7 +4157,8 @@ pub const Engine = struct {
                 right[i] = dry_r + mix_now * (wet[1] - dry_r);
             }
             if (!part.rev_glide.active()) {
-                part.reverb.clear();
+                part.reverb.clear_later();
+                part.clearing = true;
                 part.reverb_resting = true;
             }
         }
@@ -4796,7 +4815,10 @@ pub const Engine = struct {
         const any_physical = osc1_is_physical or osc2_is_physical or osc3_is_physical;
         const any_formant_engine = osc1_is_formant_engine or osc2_is_formant_engine or osc3_is_formant_engine;
         // Both read the live source, which holds its seed from here on.
-        if ((any_granular or any_spectral) and !self.granular_seeded) self.seed_granular();
+        if (any_granular or any_spectral) {
+            if (!self.granular_seeded) self.seed_granular();
+            if (part.source_stale != 0) clear_ahead.finish_source(part, &self.granular_seed);
+        }
         const any_neural = osc1_is_neural or osc2_is_neural or osc3_is_neural;
         const any_genetic = osc1_is_genetic or osc2_is_genetic or osc3_is_genetic;
         const any_pd = osc1_is_pd or osc2_is_pd or osc3_is_pd;
@@ -7104,6 +7126,8 @@ pub const Engine = struct {
         self.host_beat_fresh = false;
         const beats = @as(f64, @floatFromInt(frames)) * @as(f64, self.bpm) / (60.0 * @as(f64, self.sample_rate));
         if (builtin.is_test) self.test_notes.frame += frames;
+        // What a reset left to clear: a piece of it.
+        clear_ahead.step(self, frames);
         for (&self.parts, 0..) |*part, p| {
             if (!runs(running, p)) continue;
             if (part.arp_on) part.arp_beat += beats;
@@ -7676,24 +7700,19 @@ pub const Engine = struct {
         for (&self.parts) |*part| {
             part.quiet_before = true;
             part.arp.reset();
-            part.driven_offset = .{};
-            part.delay_stereo.clear();
-            part.reverb.clear();
             part.chorus = chorus_mod.Chorus.init(.chorus);
             part.phaser = fx_phaser_mod.Phaser.init();
             part.formant = fx_formant_mod.Formant.init();
             part.vocoder.halt();
             part.fx_distortion = .{};
-            part.dly_glide = .{};
-            part.rev_glide = .{};
-            part.dly_onset = .{};
-            part.rev_onset = .{};
-            part.chorus_resting = true;
             part.phaser_resting = true;
             part.formant_resting = true;
-            part.delay_resting = true;
-            part.reverb_resting = true;
         }
+        // What moves by itself or is drawn by chance starts again as well, and
+        // delay and reverb are emptied: the LFOs, the drift, the phases of the
+        // voices, the draws of the notes, the material the output recorded. A
+        // song rendered twice is the same (plugin.h: reset is a full one).
+        self.handle_midi_event(&[_]u8{MIDI_SYSTEM_RESET});
         self.eq_far.eq.reset();
         self.eq_l.reset();
         self.eq_r.reset();
@@ -8102,6 +8121,7 @@ comptime {
         _ = @import("tests/sequencer.zig");
         _ = @import("tests/voices.zig");
         _ = @import("tests/note_start.zig");
+        _ = @import("tests/reset.zig");
         _ = @import("tests/tuning.zig");
         _ = @import("tests/input_pitch.zig");
         _ = @import("tests/every_param.zig");
