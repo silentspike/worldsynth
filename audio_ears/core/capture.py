@@ -527,6 +527,37 @@ def load_ur22_segment(
     return left, right, sr
 
 
+# How far back the pause before a recording is looked for, and the piece of it that counts: the quietest one, for the
+# note before may still be fading, and this one was struck up to half a second earlier than asked for.
+UR22_PAUSE_S = 2.0
+UR22_PAUSE_PIECE_S = 0.2
+
+
+def ur22_pause_rms_db(name: str, before_s: float) -> float | None:
+    """The noise of the loop right before a recording, dBFS of the mono sum, audible band.
+
+    `before_s` is how long before the recording its note was struck. Only for a recording whose copy has been
+    loaded (load_ur22_segment finds its place); None where the capture of the loop holds no such pause.
+    """
+    from ..analyzers.objective.spectrum import audible_rms_db
+
+    alignment = _UR22_ALIGNMENTS.get(name)
+    session = _resolve_ur22_session_file()
+    if alignment is None or session is None or (WAV_DIR / f"{name}.ur22take").exists():
+        return None
+    # A twentieth of a second clear of the strike.
+    end = alignment.frame - int((before_s + 0.05) * SAMPLE_RATE)
+    start = max(0, end - int(UR22_PAUSE_S * SAMPLE_RATE))
+    piece = int(UR22_PAUSE_PIECE_S * SAMPLE_RATE)
+    if end - start < piece:
+        return None
+    left, right, _first = ur22_align.read_session_frames(session, start, end - start)
+    if len(left) < end - start:
+        return None
+    mono = 0.5 * (left + right)
+    return min(float(audible_rms_db(mono[at:at + piece], SAMPLE_RATE)) for at in range(0, len(mono) - piece + 1, piece // 4))
+
+
 def _load_ur22_take(name: str, meta: list[str], calibration: dict | None):
     """The UR22 segment of a recording with a take of its own (#538).
 

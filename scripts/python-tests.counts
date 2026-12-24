@@ -1,7 +1,9 @@
 # Tests in each file (scripts/python-tests.py --write-counts).
+  48 audio_ears/tests/test_advanced_engines_over_the_loop.py
    9 audio_ears/tests/test_analyzers.py
    5 audio_ears/tests/test_apt_packages.py
    8 audio_ears/tests/test_bands.py
+  16 audio_ears/tests/test_baseline_registry.py
   16 audio_ears/tests/test_baselines_on_request.py
    8 audio_ears/tests/test_capture_markers.py
   11 audio_ears/tests/test_catalog_errors.py
@@ -17,7 +19,7 @@
    7 audio_ears/tests/test_echoes.py
    4 audio_ears/tests/test_file_for_the_engine.py
   50 audio_ears/tests/test_filter_limits.py
-  28 audio_ears/tests/test_filter_sweeps.py
+  46 audio_ears/tests/test_filter_sweeps.py
   25 audio_ears/tests/test_filtered_runs.py
    8 audio_ears/tests/test_filters_ur22_same_analysis.py
    4 audio_ears/tests/test_fundamental_hz.py
@@ -52,17 +54,17 @@
    7 audio_ears/tests/test_osc_noise_color.py
    8 audio_ears/tests/test_osc_sync_switch.py
    6 audio_ears/tests/test_osc_warp.py
-  11 audio_ears/tests/test_osc_wavechar.py
+  18 audio_ears/tests/test_osc_wavechar.py
   11 audio_ears/tests/test_output_stage_model.py
   13 audio_ears/tests/test_output_stage_suite.py
    7 audio_ears/tests/test_overall_line.py
    4 audio_ears/tests/test_overview.py
    2 audio_ears/tests/test_param_numbers.py
    6 audio_ears/tests/test_partials.py
-   4 audio_ears/tests/test_patch_engine.py
+   5 audio_ears/tests/test_patch_engine.py
    2 audio_ears/tests/test_power_centroid.py
    4 audio_ears/tests/test_preflight_ur22.py
-  66 audio_ears/tests/test_presets_suite.py
+  68 audio_ears/tests/test_presets_suite.py
   11 audio_ears/tests/test_public_content.py
   18 audio_ears/tests/test_python_tests_side_by_side.py
   12 audio_ears/tests/test_quiet_copies.py
@@ -86,6 +88,7 @@
    7 audio_ears/tests/test_suite_table.py
    3 audio_ears/tests/test_suites_on_appliance.py
   12 audio_ears/tests/test_take_events.py
+  12 audio_ears/tests/test_takes_ready.py
    7 audio_ears/tests/test_target_profiles.py
    8 audio_ears/tests/test_taste_baseline.py
    5 audio_ears/tests/test_tb303_profile.py
@@ -120,6 +123,7 @@
   11 test_engine_token.py
    6 test_eq_bands.py
   11 test_eq_suite.py
+  13 test_factory_samples.py
    6 test_formant_suite.py
   11 test_fx_distortion_suite.py
    2 test_fx_mix_suite.py
