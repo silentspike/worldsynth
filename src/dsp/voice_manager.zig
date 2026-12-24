@@ -90,17 +90,9 @@ pub const VoiceManager = struct {
     /// voices still sounding (a release ringing out) keep theirs: a jump
     /// would click.
     pub fn reset_free_phases(self: *VoiceManager) void {
-        const none = [_]f32{0.0} ** voice.MAX_UNISON;
-        for (&self.pool.hot, &self.pool.cold) |*hot, *cold| {
+        for (&self.pool.hot, 0..) |*hot, c| {
             for (0..voice.CHUNK_SIZE) |si| {
-                if (hot.active[si]) continue;
-                hot.phase[si] = 0.0;
-                hot.osc2_phase[si] = 0.0;
-                hot.osc3_phase[si] = 0.0;
-                cold.sub_phase[si] = 0.0;
-                cold.uni_phases1[si] = none;
-                cold.uni_phases2[si] = none;
-                cold.uni_phases3[si] = none;
+                if (!hot.active[si]) self.pool.spread_phases(c * voice.CHUNK_SIZE + si);
             }
         }
     }

@@ -195,7 +195,7 @@ fn frameOf(seconds: f64) usize {
 
 /// The oscillators of every voice, their unison and sub put where `seed`
 /// says, as playing leaves them: what a random phase draws next and where a
-/// free-running one goes on. A new engine has them all at zero.
+/// free-running one goes on. A new engine has them in the same places every time.
 fn playedBefore(eng: *Engine, seed: u32) void {
     const vm = &eng.voice_manager;
     // Multiplied apart (Knuth's 2654435761), so that neighbouring seeds do

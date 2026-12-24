@@ -2456,6 +2456,62 @@ test "system reset: the effects' motion starts again, two takes with chorus, pha
     try std.testing.expectEqual(@as(f32, 0.0), after);
 }
 
+test "phase mode FREE: the first chord after a start and after a reset is no louder than in RND mode, every oscillator and the sub" {
+    // The voices of a new pool all stood at phase 0: the first chord in
+    // FREE mode had every voice and side voice in phase. RND is the
+    // measure, at its highest over eight chords: both stand anywhere.
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const Osc = struct { engine: param.ParamID, level: param.ParamID, mode: param.ParamID, count: param.ParamID };
+    const oscs = [_]Osc{
+        .{ .engine = .osc1_engine, .level = .osc1_level, .mode = .osc1_phase_mode, .count = .osc1_uni_count },
+        .{ .engine = .osc2_engine, .level = .osc2_level, .mode = .osc2_phase_mode, .count = .osc2_uni_count },
+        .{ .engine = .osc3_engine, .level = .osc3_level, .mode = .osc3_phase_mode, .count = .osc3_uni_count },
+    };
+    const chord = struct {
+        fn peak(e: *Engine) f32 {
+            // A block first: the notes take the phase mode it read.
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            test_support.render_bus(e, &l, &r);
+            for ([_]u8{ 48, 52, 55, 60, 64, 67, 71, 72 }) |k| e.handle_midi_event(&[_]u8{ 0x90, k, 110 });
+            var highest: f32 = 0.0;
+            for (0..60) |_| {
+                test_support.render_bus(e, &l, &r);
+                for (l, r) |x, y| highest = @max(highest, @max(@abs(x), @abs(y)));
+            }
+            e.handle_midi_event(&[_]u8{ 0xB0, 120, 0 });
+            for (0..10) |_| test_support.render_bus(e, &l, &r);
+            return highest;
+        }
+    };
+    for (oscs, 0..) |o, at| {
+        eng.param_state.set_param(.filter_cutoff, 20000.0);
+        for (oscs, 0..) |other, k| eng.param_state.set_param(other.level, if (k == at) 1.0 else 0.0);
+        eng.param_state.set_param(o.engine, 1.0);
+        eng.param_state.set_param(o.count, 7.0);
+        eng.param_state.set_param(o.mode, 1.0);
+        var random: f32 = 0.0;
+        for (0..8) |_| random = @max(random, chord.peak(eng));
+        eng.param_state.set_param(o.mode, 2.0);
+        // After power-up, then after a reset of a take that ran.
+        const new = try create_test_engine();
+        defer destroy_test_engine(new);
+        new.param_state.set_param(.filter_cutoff, 20000.0);
+        for (oscs, 0..) |other, k| new.param_state.set_param(other.level, if (k == at) 1.0 else 0.0);
+        new.param_state.set_param(o.engine, 1.0);
+        new.param_state.set_param(o.count, 7.0);
+        new.param_state.set_param(o.mode, 2.0);
+        const fresh = chord.peak(new);
+        eng.handle_midi_event(&[_]u8{ engine_zig.MIDI_SYSTEM_RESET, 0, 0 });
+        const after = chord.peak(eng);
+        std.debug.print("\n  oscillator {d}: first chord in FREE {d:.4}, after a reset {d:.4}, RND at most {d:.4}\n", .{ at + 1, fresh, after, random });
+        try std.testing.expect(fresh > 0.1);
+        try std.testing.expectEqual(fresh, after);
+        try std.testing.expect(fresh <= random);
+    }
+}
+
 test "system reset: the effects' motion waits for the first note, however long that takes to come (#513)" {
     // The golden takes over the WebSocket (2026-12-02): silky_pad
     // with its chorus at 0.3 came out -42 dB apart from 16 ms on, and the
