@@ -157,8 +157,12 @@ pub const io = struct {
     pub const gtk_window = if (build_options.enable_webkit) @import("io/gtk_window.zig") else struct {};
     pub const page_uri = @import("io/page_uri.zig");
     pub const webkit_bridge = if (build_options.enable_webkit) @import("io/webkit_bridge.zig") else struct {};
+    pub const ui_control_client = if (build_options.enable_websocket) @import("io/ui_control_client.zig") else struct {
+        pub const DEFAULT_PORT: u16 = 9099;
+    };
     pub const ui_control_server = if (build_options.enable_websocket and build_options.enable_webkit) @import("io/ui_control_server.zig") else struct {};
     pub const midi_forward = @import("io/midi_forward.zig");
+    pub const raw_midi_in = @import("io/raw_midi_in.zig");
     pub const midi_clock = @import("io/midi_clock.zig");
     pub const io_uring = @import("io/io_uring.zig");
     pub const flatbuf = @import("io/flatbuf.zig");
@@ -394,18 +398,6 @@ test "main: the files of an instance carry its name, those of the engine without
     try std.testing.expectEqualStrings("/tmp/worldsynth-single-ears.wav", std.mem.span(single_wav_path.getZ().ptr));
 }
 
-// MIDI event ring buffer (lock-free, single producer RT → single consumer monitor)
-const MIDI_LOG_SIZE = 64;
-const MidiLogEntry = struct {
-    note: u8 = 0,
-    velocity: u8 = 0,
-    is_note_on: bool = false,
-    channel: u4 = 0,
-};
-var midi_log: [MIDI_LOG_SIZE]MidiLogEntry = [_]MidiLogEntry{.{}} ** MIDI_LOG_SIZE;
-var midi_log_write = std.atomic.Value(u32).init(0);
-var midi_log_read: u32 = 0; // only read from monitor thread
-
 // ── Sine test mode: bypass engine, pure 440Hz sine → ALSA output ──
 // Tests the ALSA conversion + output path in isolation.
 var test_sine_mode = std.atomic.Value(bool).init(false);
@@ -421,20 +413,26 @@ var soft_midi: platform.midi_inbox.BoundedQueue(io.midi_timing.Timed, SOFT_MIDI_
 /// Messages that came after the start of the block being rendered: they
 /// belong to the next (#537). The audio thread's own.
 var held_midi: io.midi_timing.Held = .{};
-/// JACK says where in its cycle a message lies; the ALSA reader and the
-/// servers do not, and their messages are stamped when they come.
-var midi_from_jack = std.atomic.Value(bool).init(false);
 
 /// Inject a MIDI event from any thread. RT-safe on the read side. Stamped
 /// now: it sounds one period after it came, at the same place (#537).
 fn injectMidi(bytes: *const [3]u8) void {
-    _ = soft_midi.push(.{ .bytes = bytes.*, .t_ns = io.midi_timing.nowNs() });
+    push_midi(.{ .bytes = bytes.*, .t_ns = io.midi_timing.nowNs() });
 }
+
+/// Into the queue, or counted as lost.
+fn push_midi(message: io.midi_timing.Timed) void {
+    if (!soft_midi.push(message)) _ = io.raw_midi_in.losses.fetchAdd(1, .release);
+}
+
+/// What the reader of a device hands on: it waits for room, stamped with
+/// the time the message came. The reader's own.
+var reader_patience: io.raw_midi_in.Patience = .{};
 
 /// A message stamped with the time it counts as come at: the notes of a
 /// chord from the WebSocket, one stamp for all, begin on one sample (#513).
 fn injectMidiStamped(bytes: *const [3]u8, t_ns: i64) void {
-    _ = soft_midi.push(.{ .bytes = bytes.*, .t_ns = t_ns });
+    push_midi(.{ .bytes = bytes.*, .t_ns = t_ns });
 }
 
 /// A message of a plan (notes_plan): the first of the plan by its time,
@@ -445,7 +443,7 @@ fn injectMidiPlanned(bytes: *const [3]u8, t_ns: i64, plan: u32, plan_at: u32) bo
 
 /// A message at a sample of the next block (JACK's time in its cycle).
 fn injectMidiAt(bytes: *const [3]u8, sample: u32) void {
-    _ = soft_midi.push(.{ .bytes = bytes.*, .at = sample });
+    push_midi(.{ .bytes = bytes.*, .at = sample });
 }
 
 /// What the audio callback hands the engine between the messages of a block.
@@ -487,6 +485,9 @@ fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
     const stats_detail = io.rt_stats.detail.load(.monotonic);
     const cpu0: u64 = if (stats_detail) io.rt_stats.threadCpuNs() else 0;
 
+    // A capture requested before now starts with this block.
+    if (comptime build_options.enable_alsa) io.alsa.AlsaClient.capture_writer.startBlock();
+
     // ── Sine test mode: pure 440Hz sine, bypass engine entirely ──
     if (test_sine_mode.load(.monotonic)) {
         const sr: f32 = if (global_engine) |e| e.sample_rate else 48000.0;
@@ -516,6 +517,7 @@ fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
         var placed: [SOFT_MIDI_SIZE]io.midi_timing.Placed = undefined;
         const anchor = io.midi_timing.takeAnchor();
         const placed_count = io.midi_timing.collect(@TypeOf(soft_midi), &soft_midi, &held_midi, anchor, n_frames, eng.sample_rate, &placed);
+        if (comptime build_options.enable_alsa) io.alsa.AlsaClient.capture_writer.notesPlaced(placed[0..placed_count]);
         var had_note_on = false;
         for (placed[0..placed_count]) |m| {
             if (m.bytes[0] & 0xF0 == 0x90 and m.bytes[2] > 0) had_note_on = true;
@@ -593,19 +595,29 @@ fn record_period(elapsed: u64, n_frames: u64, period: u64, rate: u64) void {
     if (elapsed > budget) _ = mon_xrun_count.fetchAdd(1, .monotonic);
 }
 
-// ── MIDI callback: MidiEvent → software MIDI ring buffer ─────────────
-// Thread-safe: works from JACK RT thread AND ALSA rawmidi thread.
+// ── MIDI callbacks: MidiEvent → software MIDI ring buffer ────────────
 // Events are dispatched to engine INSIDE audioCallback (single-threaded access).
-fn midiCallback(event: jack_mod.MidiEvent) void {
-    // Timestamp Note On arrival for latency measurement
+
+/// What a reader of a raw MIDI port calls, on a thread of its own: it may
+/// wait for room. Its messages are stamped when they come.
+fn readerMidiCallback(event: jack_mod.MidiEvent) bool {
+    return reader_patience.hand_over(&soft_midi, io.midi_timing.Timed{ .bytes = arrived(event), .t_ns = io.midi_timing.nowNs() });
+}
+
+/// What JACK calls, on its audio thread: it never waits. JACK says where in
+/// its cycle a message lies (#537).
+fn jackMidiCallback(event: jack_mod.MidiEvent) bool {
+    injectMidiAt(&arrived(event), event.time);
+    return true;
+}
+
+/// The bytes of a message that came just now; a note's time is taken for the
+/// latency measurement.
+fn arrived(event: jack_mod.MidiEvent) [3]u8 {
     if (event.status == .note_on and event.data2 > 0) {
         mon_midi_arrival_ns.store(@truncate(std.time.nanoTimestamp()), .release);
     }
-    var buf: [3]u8 = undefined;
-    buf[0] = (@as(u8, @intFromEnum(event.status)) << 4) | event.channel;
-    buf[1] = event.data1;
-    buf[2] = event.data2;
-    if (midi_from_jack.load(.monotonic)) injectMidiAt(&buf, event.time) else injectMidi(&buf);
+    return .{ (@as(u8, @intFromEnum(event.status)) << 4) | event.channel, event.data1, event.data2 };
 }
 
 // ── Monitor thread: reads ring buffer, performs ALL analysis ──────────
@@ -613,7 +625,6 @@ fn midiCallback(event: jack_mod.MidiEvent) void {
 // from the SPSC ring buffer. Detects peaks, clips, stutters, noise floor,
 // dropouts, discontinuities, DC offset — all outside the RT path.
 fn monitorThread(sample_rate_val: u32) void {
-    const note_names = [_][]const u8{ "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
     const sr: f64 = @floatFromInt(sample_rate_val);
 
     // ── Local analysis state (never touched by audio thread) ──
@@ -673,20 +684,6 @@ fn monitorThread(sample_rate_val: u32) void {
     }
 
     while (running.load(.acquire)) {
-        // ── MIDI events ──
-        const mw = midi_log_write.load(.acquire);
-        while (midi_log_read < mw) {
-            const entry = midi_log[midi_log_read % MIDI_LOG_SIZE];
-            const name = note_names[entry.note % 12];
-            const octave: i8 = @as(i8, @intCast(entry.note / 12)) - 1;
-            if (entry.is_note_on) {
-                std.debug.print("  MIDI: ON  {s}{d} (note={d}, vel={d}, ch={d})\n", .{ name, octave, entry.note, entry.velocity, entry.channel });
-            } else {
-                std.debug.print("  MIDI: OFF {s}{d} (note={d}, ch={d})\n", .{ name, octave, entry.note, entry.channel });
-            }
-            midi_log_read += 1;
-        }
-
         // ── Read ring buffer: process ALL new samples ──
         const head = mon_ring_head.load(.acquire);
         const voices = mon_voices.load(.acquire);
@@ -1709,7 +1706,11 @@ fn binaryWritten() i64 {
 }
 
 /// The control server's port when none is given (one window at a time).
-const UI_CTL_DEFAULT_PORT: u16 = 9099;
+const UI_CTL_DEFAULT_PORT = io.ui_control_client.DEFAULT_PORT;
+
+/// The audio thread's reports (a block with NaN in it), read by the
+/// WebSocket's metering thread.
+var audio_errors: platform.error_queue.ErrorQueue = .{};
 
 pub fn main() void {
     // The device's loops book each period's work here.
@@ -2062,7 +2063,7 @@ pub fn main() void {
     }
 
     // Audio backend detection (headless: ALSA first, normal: PipeWire first)
-    var backend = io.audio_backend.AudioBackend.detect_and_init(audioCallback, midiCallback, headless_mode) catch |err| {
+    var backend = io.audio_backend.AudioBackend.detect_and_init(audioCallback, readerMidiCallback, headless_mode) catch |err| {
         std.debug.print("Audio backend init failed: {}\n", .{err});
         // An engine without audio is a failed start, not a finished run:
         // it ended with 0, and a script took it for one (#538).
@@ -2073,9 +2074,9 @@ pub fn main() void {
 
     switch (backend) {
         .pipewire => std.debug.print("Backend: PipeWire @ {d}Hz\n", .{sample_rate}),
-        .jack => {
-            // JACK says where in its cycle a MIDI message lies (#537).
-            midi_from_jack.store(true, .release);
+        .jack => |*jack| {
+            // Before it starts: its messages come on the audio thread.
+            if (comptime build_options.enable_jack) jack.midi_fn = jackMidiCallback;
             std.debug.print("Backend: JACK @ {d}Hz\n", .{sample_rate});
         },
         .alsa => std.debug.print("Backend: ALSA hw: mmap @ {d}Hz\n", .{sample_rate}),
@@ -2266,6 +2267,9 @@ pub fn main() void {
         ws_app.audio_in = &eng.audio_in;
         ws_app.binary_written = binaryWritten();
         ws_app.sample_loader = io.ws_samples.Loader.of(eng);
+        // What the audio thread reports goes to the clients and the log.
+        eng.error_queue = &audio_errors;
+        ws_app.audio_errors = &audio_errors;
         if (comptime build_options.enable_alsa) ws_app.device_xruns = &io.alsa.AlsaClient.device_xruns;
         const notifier = io.ws_server.make_notifier(&ws_app);
         eng.start_scene_workers(notifier) catch |err| {
@@ -2503,6 +2507,7 @@ test {
     _ = io.window_io;
     _ = io.plugin_window;
     _ = io.ui_control_server;
+    _ = io.ui_control_client;
     _ = io.x11_embed;
     _ = io.midi;
     _ = io.midi_clock;

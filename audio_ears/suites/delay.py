@@ -13,7 +13,6 @@ Every check names the place in src/dsp/effects/delay.zig its value comes from.
 """
 from __future__ import annotations
 
-import time
 
 import numpy as np
 
@@ -38,7 +37,7 @@ CHARACTERS = {"clean": 0, "tape": 1, "bbd": 2, "lofi": 3}
 DIV_EIGHTH, DIV_DOTTED_EIGHTH = 3, 5
 
 BURST_AT_S = 0.4
-BURST_S = 0.03
+BURST_S = 0.05
 C4, C7 = 60, 96
 
 
@@ -63,9 +62,7 @@ def prepare(rig: Rig) -> None:
 
 def burst(rig: Rig, started: float, note: int = C4) -> None:
     rig.at(started, BURST_AT_S)
-    rig.note_on(note, 100)
-    time.sleep(BURST_S)
-    rig.note_off(note)
+    rig.press(note, 100, BURST_S)
 
 
 def settle_time(rig: Rig) -> None:
