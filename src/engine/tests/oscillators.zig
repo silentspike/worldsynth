@@ -2776,6 +2776,171 @@ fn sub_note_take(eng: *Engine, out: []f32, blocks: usize) void {
     for (0..2000) |_| eng.process(&l, &r, BLOCK_SIZE);
 }
 
+/// The parameters of oscillators 1 to 3 that the tests of the phase mode FIX set.
+const FixedOsc = struct { engine: param.ParamID, level: param.ParamID, octave: param.ParamID };
+const FIXED_OSCS = [3]FixedOsc{
+    .{ .engine = .osc1_engine, .level = .osc1_level, .octave = .osc1_octave },
+    .{ .engine = .osc2_engine, .level = .osc2_level, .octave = .osc2_octave },
+    .{ .engine = .osc3_engine, .level = .osc3_level, .octave = .osc3_octave },
+};
+
+/// `key` held, without a filter, for `out.len` samples after its attack, and let go until nothing sounds.
+fn fixed_phase_take(eng: *Engine, key: u8, out: []f32) void {
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    eng.handle_midi_event(&[_]u8{ 0x90, key, 127 });
+    for (0..16) |_| test_support.render_bus(eng, &l, &r);
+    var at: usize = 0;
+    while (at < out.len) : (at += BLOCK_SIZE) test_support.render_bus(eng, out[at..][0..BLOCK_SIZE], &r);
+    eng.handle_midi_event(&[_]u8{ 0x80, key, 0 });
+    for (0..16) |_| test_support.render_bus(eng, &l, &r);
+}
+
+fn fixed_phase_engine(waves: [3]f64, octaves: [3]f64, level: f64) !*Engine {
+    const eng = try create_test_engine();
+    errdefer destroy_test_engine(eng);
+    // A wavetable reads the factory table (the unit tests start without it).
+    if (std.mem.indexOfScalar(f64, &waves, 7.0) != null) for (&eng.parts) |*part| {
+        part.wt_engine = try shared_wavetables.factory();
+    };
+    for (FIXED_OSCS, waves, octaves) |osc, wave, octave| {
+        eng.param_state.set_param(osc.engine, @max(wave, 0.0));
+        eng.param_state.set_param(osc.octave, octave);
+        eng.param_state.set_param(osc.level, if (wave < 0.0) 0.0 else level);
+    }
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    eng.param_state.set_param(.env_attack, 0.001);
+    eng.param_state.set_param(.env_decay, 0.001);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    eng.param_state.set_param(.env_release, 0.001);
+    return eng;
+}
+
+test "phase mode FIX: two oscillators of one pitch are 6.02 dB over one of them, on every key" {
+    var one: [32 * BLOCK_SIZE]f32 = undefined;
+    var two: [32 * BLOCK_SIZE]f32 = undefined;
+    for ([_]f64{ 0.0, 1.0, 2.0, 3.0, 7.0, 11.0, @floatFromInt(param.OSC_ENGINE_GENETIC) }) |wave| for ([_]usize{ 1, 2 }) |other| {
+        const alone = try fixed_phase_engine(.{ wave, -1.0, -1.0 }, .{ 0.0, 0.0, 0.0 }, 0.5);
+        defer destroy_test_engine(alone);
+        var waves = [3]f64{ wave, -1.0, -1.0 };
+        waves[other] = wave;
+        const both = try fixed_phase_engine(waves, .{ 0.0, 0.0, 0.0 }, 0.5);
+        defer destroy_test_engine(both);
+        var lowest: f32 = 1000.0;
+        var highest: f32 = -1000.0;
+        for (36..97) |key| {
+            fixed_phase_take(alone, @intCast(key), &one);
+            fixed_phase_take(both, @intCast(key), &two);
+            try std.testing.expect(rms(&one) > 0.01);
+            const over = rms_db(&two) - rms_db(&one);
+            lowest = @min(lowest, over);
+            highest = @max(highest, over);
+        }
+        std.debug.print("\n[fixed phase] wave {d}, oscillators 1 and {d}: {d:.3} to {d:.3} dB over one alone\n", .{ wave, other + 1, lowest, highest });
+        try std.testing.expect(lowest > 5.92 and highest < 6.12);
+    };
+}
+
+test "phase mode FIX: an octave apart, and with the sub, the partials stand to each other the same way on every key" {
+    const PARTIALS = 8;
+    var take: [64 * BLOCK_SIZE]f32 = undefined;
+    for ([_][3]f64{ .{ 0.0, -1.0, 0.0 }, .{ 0.0, 1.0, 0.0 }, .{ -1.0, 0.0, 1.0 }, .{ 1.0, 1.0, 0.0 } }, [_]f64{ 0.0, 0.0, 0.0, 0.5 }) |octaves, sub| {
+        const eng = try fixed_phase_engine(.{ 1.0, 1.0, 1.0 }, octaves, 0.4);
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.sub_level, sub);
+        eng.param_state.set_param(.sub_shape, 1.0);
+        var first: [PARTIALS]f64 = undefined;
+        var apart: f64 = 0.0;
+        for (48..73) |key| {
+            fixed_phase_take(eng, @intCast(key), &take);
+            // The lowest oscillator of each case is an octave below the key.
+            const low = 440.0 * std.math.exp2((@as(f64, @floatFromInt(key)) - 69.0) / 12.0 - @as(f64, if (octaves[1] < 0.0 or octaves[0] < 0.0) 1.0 else 0.0));
+            const ground = sine_level(&take, low);
+            for (&first, 1..) |*was, n| {
+                const size = 20.0 * std.math.log10(sine_level(&take, low * @as(f64, @floatFromInt(n))) / ground);
+                if (key == 48) was.* = size;
+                apart = @max(apart, @abs(size - was.*));
+            }
+        }
+        std.debug.print("\n[fixed phase] octaves {any}, sub {d}: partials 1 to {d} at most {d:.3} dB from those of the first key\n", .{ octaves, sub, PARTIALS, apart });
+        try std.testing.expect(apart < 0.1);
+    }
+}
+
+test "phase mode FIX: noise on two oscillators is two noises" {
+    var one: [64 * BLOCK_SIZE]f32 = undefined;
+    var two: [64 * BLOCK_SIZE]f32 = undefined;
+    // Oscillators 1 and 2 of one pitch; 2 and 3 six octaves over the first.
+    for ([_][3]f64{ .{ 4.0, -1.0, -1.0 }, .{ -1.0, 4.0, -1.0 } }, [_][3]f64{ .{ 4.0, 4.0, -1.0 }, .{ -1.0, 4.0, 4.0 } }, [_][3]f64{ .{ 0.0, 0.0, 0.0 }, .{ -3.0, 3.0, 3.0 } }) |first, pair, octaves| {
+        const alone = try fixed_phase_engine(first, octaves, 0.5);
+        defer destroy_test_engine(alone);
+        const both = try fixed_phase_engine(pair, octaves, 0.5);
+        defer destroy_test_engine(both);
+        for (48..60) |key| {
+            fixed_phase_take(alone, @intCast(key), &one);
+            fixed_phase_take(both, @intCast(key), &two);
+            const over = rms_db(&two) - rms_db(&one);
+            std.debug.print("\n[fixed phase] noise, octaves {any}, key {d}: {d:.2} dB over one alone\n", .{ octaves, key, over });
+            // Two that have nothing in common: 3.01 dB. One twice: 6.02.
+            try std.testing.expect(@abs(over - 3.01) < 0.4);
+        }
+    }
+}
+
+test "phase mode FIX: noise on the same oscillator of two layers is two noises" {
+    var one: [64 * BLOCK_SIZE]f32 = undefined;
+    var two: [64 * BLOCK_SIZE]f32 = undefined;
+    for (FIXED_OSCS) |osc| {
+        const alone = try create_test_engine();
+        defer destroy_test_engine(alone);
+        const both = try create_test_engine();
+        defer destroy_test_engine(both);
+        for ([_]*Engine{ alone, both }) |eng| for ([_]u2{ 0, 1 }) |layer| {
+            for (FIXED_OSCS) |each| test_support.set_layer(eng, layer, each.level, 0.0);
+            test_support.set_layer(eng, layer, osc.engine, 4.0);
+            test_support.set_layer(eng, layer, osc.level, 0.5);
+            test_support.set_layer(eng, layer, .filter_bypass, 1.0);
+            test_support.set_layer(eng, layer, .env_attack, 0.001);
+            test_support.set_layer(eng, layer, .env_decay, 0.001);
+            test_support.set_layer(eng, layer, .env_sustain, 1.0);
+            test_support.set_layer(eng, layer, .env_release, 0.001);
+        };
+        test_support.set_layer(both, 1, .layer_on, 1.0);
+        for (48..52) |key| {
+            fixed_phase_take(alone, @intCast(key), &one);
+            fixed_phase_take(both, @intCast(key), &two);
+            const over = rms_db(&two) - rms_db(&one);
+            std.debug.print("\n[fixed phase] noise on {s} of two layers, key {d}: {d:.2} dB over one layer\n", .{ @tagName(osc.engine), key, over });
+            // Two that have nothing in common: 3.01 dB. One twice: 6.02.
+            try std.testing.expect(@abs(over - 3.01) < 0.4);
+        }
+    }
+}
+
+test "phase mode FIX: the peak of a voice of all oscillators, over every key" {
+    // A measurement beside the room of 12 dB each voice has, with three saws and the sub at full level.
+    var take: [64 * BLOCK_SIZE]f32 = undefined;
+    const alone = try fixed_phase_engine(.{ 1.0, -1.0, -1.0 }, .{ 0.0, 0.0, 0.0 }, 1.0);
+    defer destroy_test_engine(alone);
+    const full = try fixed_phase_engine(.{ 1.0, 1.0, 1.0 }, .{ 0.0, 0.0, 0.0 }, 1.0);
+    defer destroy_test_engine(full);
+    full.param_state.set_param(.sub_level, 1.0);
+    var peaks = [2]f32{ 0.0, 0.0 };
+    var sum: f32 = 0.0;
+    for (36..97) |key| {
+        fixed_phase_take(alone, @intCast(key), &take);
+        peaks[0] = @max(peaks[0], peak_abs_signal(&take));
+        fixed_phase_take(full, @intCast(key), &take);
+        const peak = peak_abs_signal(&take);
+        peaks[1] = @max(peaks[1], peak);
+        sum += peak / 61.0;
+    }
+    const over = 20.0 * std.math.log10(peaks[1] / peaks[0]);
+    std.debug.print("\n[fixed phase] peak of one saw {d:.4}, of three and the sub {d:.4} (mean over the keys {d:.4}), {d:.2} dB over it\n", .{ peaks[0], peaks[1], sum, over });
+    // Four at once at the power of one (mixer_gain): at most twice its size.
+    try std.testing.expect(over < 6.1);
+}
+
 test "sub: in phase mode FIX the same note sounds the same, twice; in RND it does not (#513)" {
     // A saw and its sub a square an octave down, the same note twice. The
     // sub's phase was never set at a note-on: the second note's sub went on
