@@ -2604,8 +2604,8 @@ test "system reset: the effects' motion waits for the first note, however long t
             e.param_state.set_param(.fx_phaser_rate, 0.3);
             e.param_state.set_param(.fx_delay_mix, 0.3);
             e.param_state.set_param(.fx_reverb_mix, 0.3);
-            // The first LFO in FREE mode on the cutoff (its route when the
-            // matrix is empty): it ran on from the reset as the chorus did.
+            // The first LFO in FREE mode on the cutoff (the route a
+            // sound begins with): it ran on from the reset as the chorus did.
             e.param_state.set_param(.lfo_rate, 0.7);
             e.param_state.set_param(.lfo_depth, 0.8);
             e.param_state.set_param(.filter_cutoff, 1200.0);
