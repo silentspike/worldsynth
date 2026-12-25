@@ -4,6 +4,7 @@
 Run: python3 -m unittest test_wheels_suite
 """
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -13,6 +14,13 @@ SR = 48000
 BLOCK = 128
 N = int(W.RECORD_S * SR)
 T = np.arange(N) / SR
+
+
+def setUpModule():
+    """The wheel moves at MOVE_AT_S in every tone here. Without it each test would be NOT MEASURED, and those that expect 0 points would pass on that."""
+    came = mock.patch.dict(W.CAME, {name: W.Came(W.MOVE_AT_S, W.MOVE_AT_S) for name in W.RECORDINGS})
+    came.start()
+    unittest.addModuleCleanup(came.stop)
 
 
 def sine_with_cents(hz, cents_at, per_block=False):
