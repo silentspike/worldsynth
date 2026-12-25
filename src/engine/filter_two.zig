@@ -150,6 +150,23 @@ pub fn Fades(comptime voices: usize) type {
             self.state[voice] = [_][4]f64{[_]f64{0.0} ** 4} ** 2;
         }
 
+        /// A mono voice gets two sides in this block, before `run`: what
+        /// filter 2 holds is taken to each as the sound itself is.
+        pub fn part(self: *Self, voice: usize, block: *const Block, state: [2]*[4]f64, place: [2]f32) void {
+            // Where the fade begins with this block, `state` is still that of
+            // the arrangement that was; its copy is made in `fade`.
+            to_sides(if (block.starts) block.before else block.now, state, place);
+            if (block.fading() and !block.starts) to_sides(block.before, .{ &self.state[voice][0], &self.state[voice][1] }, place);
+        }
+
+        fn to_sides(a: Arrangement, state: [2]*[4]f64, place: [2]f32) void {
+            // In split the right has been filter 2's all along.
+            if (!a.split()) state[1].* = state[0].*;
+            for (state, place) |side, p| {
+                for (side) |*x| x.* *= p;
+            }
+        }
+
         /// Filter 2 over a block of a voice. `mono` is set to what a mono
         /// voice has on both sides while `v.out` holds the part that is
         /// split; true if there is such a part beside it.

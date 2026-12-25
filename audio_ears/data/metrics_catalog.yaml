@@ -260,6 +260,42 @@ metrics:
     diagnostic_limits:
       min_reported: -140  # below = f64 artifact
 
+  silence_level_db:
+    analyzer: spectrum_v1
+    function: rms_db
+    preprocessing:
+      channel_mode: stereo
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  sounding_level_db:
+    analyzer: spectrum_v1
+    function: rms_db
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  noise_beside_tone_db:
+    analyzer: dynamics_v1
+    function: measure_dynamic_range
+    preprocessing:
+      channel_mode: stereo
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
   dynamic_range_db:
     analyzer: dynamics_v1
     function: measure_dynamic_range
@@ -306,7 +342,7 @@ metrics:
     analyzer: timing_v1
     function: measure_jitter
     preprocessing:
-      channel_mode: mono_sum
+      channel_mode: stereo
     value_domain:
       type: float
       unit: ms  # stored as microseconds but conceptually timing
@@ -431,6 +467,42 @@ metrics:
       type: float
       unit: ratio
       allow_negative: true  # -1 to +1
+      allow_null: false
+      only_finite: true
+
+  stereo_centre_correlation:
+    analyzer: stereo_v1
+    function: np.corrcoef
+    preprocessing:
+      channel_mode: stereo
+    value_domain:
+      type: float
+      unit: ratio
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  stereo_centre_apart_db:
+    analyzer: stereo_v1
+    function: filter_limits.centre
+    preprocessing:
+      channel_mode: stereo
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
+  stereo_pan_off_db:
+    analyzer: stereo_v1
+    function: filter_limits.sides
+    preprocessing:
+      channel_mode: stereo
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
       allow_null: false
       only_finite: true
 
@@ -698,6 +770,32 @@ metrics:
       allow_null: false
       only_finite: true
 
+  voice_opening_off_db:
+    analyzer: composite_v1
+    function: filter_limits.voices_open
+    description: "How far the filter of any voice of the chord is from opening as its envelope asks"
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  chord_notes_missing:
+    analyzer: composite_v1
+    function: filter_limits.notes_missing
+    description: "How many of the chord's seven notes are less than half as loud as its loudest"
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: int
+      unit: count
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
   topo_morph_db:
     analyzer: composite_v1
     function: topo_morph_analysis
@@ -901,6 +999,17 @@ metrics:
       type: float
       unit: dB
       allow_negative: false
+      allow_null: false
+      only_finite: true
+
+  comb_char_level_db:
+    analyzer: composite_v1
+    function: comb_char_analysis
+    description: "Level of the quieter one of the two Comb takes (dB)"
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
       allow_null: false
       only_finite: true
 

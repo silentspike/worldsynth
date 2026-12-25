@@ -34,6 +34,7 @@ from ..analyzers.objective.room import (
 from ..analyzers.objective.spectrum import audible_rms_db
 from ..analyzers.objective.transient import sine_bend, turned_without_step
 from ..core.checks import INTERNAL, UR22, Check, MissingTake, Rig, Takes, recording_map, run_checks
+from ..core.path_scoring import FLOORS, unmeasured_floors
 from ..core.reading import Reading, at_least, at_most, near
 from ..core.transport import TransportAdapter
 
@@ -580,15 +581,19 @@ def judge_idle(takes: Takes) -> list[Reading]:
         raise MissingTake("'rev_idle' ends before the reverb has died away")
     left_by_law = 60.0 * IDLE_AFTER_S / decay_s(IDLE_KNOB)
     if takes.path == UR22:
-        floor = (takes.calibration or {}).get("ur22_noise_floor_db")
-        if floor is None or float(floor) <= -199.0:
-            raise MissingTake("the calibration holds no floor of the UR22 loop (ur22_noise_floor_db)")
-        level = audible_rms_db((left[quiet] + right[quiet]) * 0.5, sr)
+        calibration = takes.calibration or {}
+        if missing := unmeasured_floors(calibration):
+            raise MissingTake(f"the calibration holds no floor of the UR22 loop ({', '.join(missing)})")
+        # Each side by its own floor, and the mean: what is left on one side is 6 dB less in the mean, and what is
+        # left on one against the other is nothing there.
+        over, floor, where = max((audible_rms_db(part, sr) - float(calibration[FLOORS[side]]), float(calibration[FLOORS[side]]), side) for side, part in (
+            ("mean", (left[quiet] + right[quiet]) * 0.5), ("left", left[quiet]), ("right", right[quiet])))
+        where = "mean of both sides" if where == "mean" else f"{where} side"
         # The loop's own floor is the limit of what it resolves: a 10 where
         # the reverb adds less than a tenth of it (0.5 dB), a 9 a quarter (1 dB).
-        return [at_most("the reverb after its tail has died away, over the floor of the loop", level - float(floor),
+        return [at_most("the reverb after its tail has died away, over the floor of the loop", over,
                         nine=1.0, ten=0.5, unit="dB", where=f"{WHERE} (process_sample)",
-                        hint=f"the loop alone reads {float(floor):.1f} dB (calibration, cal_silence); the tail is "
+                        hint=f"{where}; the loop alone reads {floor:.1f} dB there (calibration, cal_silence); the tail is "
                              f"{left_by_law:.0f} dB down by Decay")]
     level = max(band_level_db(left[quiet], sr), band_level_db(right[quiet], sr))
     # A resting reverb gives digital silence. Below -140 dBFS nothing reaches

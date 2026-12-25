@@ -9,7 +9,11 @@ Usage:
     --test "osc_pitch_saw_A4"   → 1 recording, ~5s
     --test "O1-Pitch"           → 6 recordings + aggregate score
 """
+import math
 from dataclasses import dataclass
+
+from ..core import midi_wire as mw
+from ..core import wav_import
 
 
 @dataclass
@@ -25,6 +29,15 @@ class RecordingSpec:
     description: str = ""
     scoring: str = ""
     role: str = "test"  # "test" = normal, "baseline" = reference (excluded from group score)
+    # Notes struck and let go one after another in the take, instead of `note` held: (seconds from the start of the
+    # recording, "on" or "off", key[, velocity 100]). What still sounds at the end is let go after it (rec_steps).
+    # (seconds, "course", parameter, from, to, seconds it takes): a control led while the take runs.
+    # (seconds, "midi", bytes, ...): MIDI as a device sends it, on any channel (core/midi_wire.py).
+    steps: list[tuple] | None = None
+    # A scale that ships with the engine, loaded for this take and put away after it.
+    tuning: str | None = None
+    # What an analyzer holds the take against, where its name does not say it.
+    wanted: dict | None = None
     # (why, issue): the engine does not do this yet, or the take does not do
     # what its name says. Not recorded, listed with the reason, judged by
     # nothing. These takes used to play a held note and report a 9.
@@ -93,29 +106,31 @@ AGGREGATES: dict[str, AggregateSpec] = {}
 
 
 def _reg(name, group, setup, note=60, dur=1.5, extra=None, est=4.0, desc="", scoring="", role="test",
-         not_built=None):
+         not_built=None, steps=None, tuning=None, wanted=None):
     # Merge FILTER_OPEN defaults into setup (OSC tests always run filter open)
     merged = {**FILTER_OPEN, **setup}
     RECORDINGS[name] = RecordingSpec(
         name=name, group=group, setup=merged,
         note=note, dur=dur, extra_setup=extra, expected_dur_s=est,
-        description=desc, scoring=scoring, role=role, not_built=not_built)
+        description=desc, scoring=scoring, role=role, not_built=not_built, steps=steps,
+        tuning=tuning, wanted=wanted)
 
 
-# What the engine does not do yet (audit of 2026-11-25, K3, K8, M5, M6).
-NOT_BUILT = {
-    "osc_mpe_pressure": ("MPE per voice is not in the engine; the take sent no pressure", 541),
-    "osc_mpe_slide": ("MPE per voice is not in the engine; the take sent no slide", 541),
-    "osc_mpe_bend": ("MPE per voice is not in the engine; the take sent no bend", 541),
-    "osc_mpe_combo": ("MPE per voice is not in the engine; the take sent nothing", 541),
-    "osc_voicesteal": ("no voice limit can be set: six notes of 512 voices steal nothing", 541),
-    "osc_chord_steal_fast": ("no voice limit can be set: eight notes of 512 voices steal nothing", 541),
-    "osc_chord_legato": ("there is no mono or legato mode; the take was one held note", 541),
-    "osc_wt_custom": ("the take loads no table of its own: it was frame0 once more (user tables: suite wt_morph)", None),
-    "osc_wt_import": ("the take imports no table: it was frame0 once more (user tables: suite wt_morph)", None),
-    "osc_wt_morph_slow": ("the take moves nothing: it was frame50 once more (the morph: suite wt_morph)", None),
-    "osc_wt_morph_fast": ("the take moves nothing: it was frame50 once more (the morph: suite wt_morph)", None),
-}
+# What the engine does not do yet, or this machine cannot take: name -> (why, issue). Filled below.
+NOT_BUILT: dict[str, tuple[str, int | None]] = {}
+if wav_import.why_not():
+    NOT_BUILT["osc_wt_import"] = (wav_import.why_not(), None)
+
+
+def _volume_for(voices: int) -> float:
+    """The master volume for a chord of that many voices, against the 0.8
+    every recording of this suite is made at: down with the root of their
+    number, as a player turns it down for a chord that large. The engine
+    used to turn every voice down by itself; it no longer does (#444), and
+    at 0.8 eight saws reach the output stage. These tests ask what the
+    voices do, and since the health check of this suite is read where it
+    is kept, a recording that reaches the stage is marked [CLIP]."""
+    return round(0.8 * min(1.0, 2.0 / voices ** 0.5), 3)
 
 
 def _agg(name, gate, recordings, weight=0.0, info=False, desc="", method=""):
@@ -427,10 +442,15 @@ _reg("osc_chord_4note", "O22-ChordPoly",
      desc="4-stimmiger Akkord (C-E-G-C) — Polyphonie-Health-Check",
      scoring="jede Note einzeln gelesen: höchstens 1 dB neben den anderen (10 Punkte: 0,5 dB), keine fremde Note; Band-Balance")
 
+# Sines: every note is one partial, and what a note leaves when it gives way is not hidden under the others' harmonics.
+# Half the volume: five of them in phase stay clear of the output stage, which would add partials of its own.
+_STEAL = {"voice_limit": 4, "env_attack": 0.005, "master_volume": _volume_for(16)}
+
 _reg("osc_voicesteal", "O22-ChordPoly",
-     dict(osc=WAVE_SAW), note=[60, 64, 67, 72, 76, 79], dur=2.0, est=5.0,
-     desc="Voice-Steal bei 6 Noten — saubere Übergänge",
-     scoring="0 Clicks bei Voice-Steal, kein DC-Sprung")
+     dict(osc=WAVE_SINE), note=60, dur=2.4, est=5.0, extra=_STEAL,
+     steps=[(0.15 + 0.15 * i, "on", k) for i, k in enumerate([60, 64, 67, 72, 76, 79])],
+     desc="Stimmengrenze 4, sechs Noten nacheinander: der Bass und die drei neuesten klingen",
+     scoring="genau diese vier Noten; beim Weichen nicht mehr als Blende und Attack selbst hinterlassen")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -507,8 +527,6 @@ _wt_configs = [
     ("frame0", 0.0, NOTE_C4, "WT Frame 0 — Anfang der Tabelle"),
     ("frame100", 1.0, NOTE_C4, "WT Frame 100% — Ende"),
     ("mip_high", 0.5, NOTE_C7, "WT bei hoher Note — Mip-Level Test"),
-    ("custom", 0.0, NOTE_C4, "WT Custom Table — User-Waveform"),
-    ("import", 0.0, NOTE_C4, "WT Import — externe Wavetable"),
 ]
 for suffix, frame, note, desc in _wt_configs:
     _reg(f"osc_wt_{suffix}", "O15-Wavetable",
@@ -516,8 +534,19 @@ for suffix, frame, note, desc in _wt_configs:
          extra={"wt_frame_pos": frame},
          desc=desc, scoring="Click-Freiheit, Morph-Smoothness, kein Mip-Zipper")
 
+# A table of the user's: one key frame, its series set by its parameters (217 the table read, 218 its key
+# frames, from 700 its partials), or read from a file by the import of the UI (core/wav_import.py).
+# No partial swings the other way round: a bar of the editor sets its size alone, and sizes are what is read.
+WT_CUSTOM_SERIES = [0.6, 0.0, 0.45, 0.3, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.12]
+WT_IMPORT_SERIES = [0.4, 0.3, 0.0, 0.2, 0.0, 0.1]
+for suffix, series, desc in (("custom", WT_CUSTOM_SERIES, "WT Custom Table — eigenes Schlüsselbild über seine Parameter"),
+                             ("import", WT_IMPORT_SERIES, "WT Import — WAV-Datei, gelesen vom Import des UI")):
+    _reg(f"osc_wt_{suffix}", "O15-Wavetable", dict(osc=ENGINE_WT), note=45, dur=2.0,
+         extra={217: 1, 218: 1, "wt_frame_pos": 0.0}, wanted={"series": series}, not_built=NOT_BUILT.get(f"osc_wt_{suffix}"),
+         desc=desc, scoring="die Teiltöne der gesetzten Reihe")
+
 _agg("O15-Wavetable", "quality",
-     [f"osc_wt_{s}" for s, _, _, _ in _wt_configs],
+     [f"osc_wt_{s}" for s, _, _, _ in _wt_configs] + ["osc_wt_custom", "osc_wt_import"],
      desc="Wavetable-Qualität: saubere Frame-Enden, Mip, Custom/Import",
      method="detect_clicks() + Spectral Continuity über Chunks")
 
@@ -528,8 +557,6 @@ _agg("O15-Wavetable", "quality",
 # O15b uses spectral stability + cycle consistency instead of click detection.
 _wt_harsh_configs = [
     ("frame50", 0.5, NOTE_C4, "WT Frame 50% — 50% Saw/Square blend, spectral stability"),
-    ("morph_slow", 0.5, NOTE_C4, "WT Morph langsam — harsh blend stability during hold"),
-    ("morph_fast", 0.5, NOTE_C4, "WT Morph schnell — harsh blend stability during hold"),
 ]
 for suffix, frame, note, desc in _wt_harsh_configs:
     _reg(f"osc_wt_{suffix}", "O15b-WTStability",
@@ -537,8 +564,18 @@ for suffix, frame, note, desc in _wt_harsh_configs:
          extra={"wt_frame_pos": frame},
          desc=desc, scoring="Spectral-Stability, Cycle-Consistency, Signal-Presence")
 
+# The position from one end of the factory table to the other, travelling (215), while a note is held.
+WT_COURSE_AT_S = 0.4  # after the note
+for suffix, seconds, desc in (("morph_slow", 2.0, "WT Morph langsam: in 2 s durch die Tabelle"),
+                              ("morph_fast", 0.1, "WT Morph schnell: in 0,1 s durch die Tabelle")):
+    _reg(f"osc_wt_{suffix}", "O15b-WTStability", dict(osc=ENGINE_WT), note=45, dur=0.15 + WT_COURSE_AT_S + seconds + 0.4, est=6.0,
+         extra={"wt_frame_pos": 0.0, 215: 1},
+         steps=[(0.15, "on", 45), (0.15 + WT_COURSE_AT_S, "course", "wt_frame_pos", 0.0, 1.0, seconds)],
+         wanted={"course": (WT_COURSE_AT_S, seconds)}, desc=desc,
+         scoring="Teiltöne und Pegel gegen das Modell des Transports" + ("; kein Sprung zwischen zwei Perioden" if seconds >= 1.0 else ""))
+
 _agg("O15b-WTStability", "quality",
-     [f"osc_wt_{s}" for s, _, _, _ in _wt_harsh_configs],
+     [f"osc_wt_{s}" for s, _, _, _ in _wt_harsh_configs] + ["osc_wt_morph_slow", "osc_wt_morph_fast"],
      desc="Wavetable Harsh Waveform Stability: Saw/Square midpoint blends",
      method="Spectral Centroid Stability + Cycle-to-Cycle RMS Consistency")
 
@@ -691,17 +728,6 @@ _agg("O20-Stereo", "quality",
      desc="Stereo-Verhalten: Pan Law, Mono-Compat, Breite, Dekorrelation",
      method="Stereo-Width + Mono-Summe messen")
 
-def _volume_for(voices: int) -> float:
-    """The master volume for a chord of that many voices, against the 0.8
-    every recording of this suite is made at: down with the root of their
-    number, as a player turns it down for a chord that large. The engine
-    used to turn every voice down by itself; it no longer does (#444), and
-    at 0.8 eight saws reach the output stage. These tests ask what the
-    voices do, and since the health check of this suite is read where it
-    is kept, a recording that reaches the stage is marked [CLIP]."""
-    return round(0.8 * min(1.0, 2.0 / voices ** 0.5), 3)
-
-
 # ── O21-Perf (4) ────────────────────────────────────────────
 _perf_configs = [
     ("cpu", NOTE_C4, None, "CPU-Last bei Standard-Patch"),
@@ -743,14 +769,20 @@ _reg("osc_chord_uni_chord", "O22-ChordPoly",
      scoring="Kein Matsch, stabile Breite")
 
 _reg("osc_chord_steal_fast", "O22-ChordPoly",
-     dict(osc=WAVE_SAW), note=[60, 64, 67, 72, 76, 79, 84, 88], dur=2.0,
-     desc="Schnelles Voice-Stealing — 8 Noten, max Voices überschritten",
-     scoring="0 Clicks, saubere Übergänge")
+     dict(osc=WAVE_SINE), note=60, dur=2.0, extra=_STEAL,
+     steps=[(0.15 + 0.03 * i, "on", k) for i, k in enumerate([60, 64, 67, 72, 76, 79, 84, 88])],
+     desc="Stimmengrenze 4, acht Noten im Abstand von 30 ms: vier geben nach, während die nächsten kommen",
+     scoring="der Bass und die drei neuesten; beim Weichen nicht mehr als Blende und Attack selbst hinterlassen")
 
+# Three keys, each struck while the one before is held and let go 100 ms after the next.
+LEGATO_KEYS = ((0.15, 60), (0.75, 67), (1.35, 72))
 _reg("osc_chord_legato", "O22-ChordPoly",
-     dict(osc=WAVE_SAW), note=NOTE_C4, dur=2.0,
-     desc="Legato-Übergang — Note wechselt ohne Release",
-     scoring="0 Clicks, Pitch-Transition sauber")
+     dict(osc=WAVE_SINE), note=NOTE_C4, dur=2.0,
+     extra={287: 2, "env_attack": 0.05, "env_decay": 0.2, "env_sustain": 0.5},  # voice_mode: legato
+     steps=sorted([(at, "on", key) for at, key in LEGATO_KEYS]
+                  + [(after + 0.1, "off", key) for (_, key), (after, _) in zip(LEGATO_KEYS, LEGATO_KEYS[1:])]),
+     desc="Legato: C4, G4, C5 überlappend, eine Stimme",
+     scoring="jede Taste auf ihrer Tonhöhe; der Pegel bleibt beim Wechsel stehen (die Hüllkurve beginnt nicht neu)")
 
 _agg("O22-ChordPoly", "quality",
      ["osc_chord_4note", "osc_voicesteal", "osc_chord_8note",
@@ -802,22 +834,76 @@ _agg("O23-EngineSwitch", "hard",
      desc="Engine-Switch Transient-Freiheit unter sustained MIDI",
      method="detect_clicks() + DC-Jump zwischen Hälften messen")
 
-# ── O24-MPECombo (4) ────────────────────────────────────────
+# ── O24-MPECombo (4, and the take they are held against) ─────
+# Two notes of three unison voices in 19 equal steps to the octave, the filter
+# moved by the LFO throughout. The note on channel 2 is played with
+# expression, twice; the one on channel 3 must not hear of it.
+MPE_KEYS = (60, 88)                  # 28 steps apart (2.78): no partial in common, at rest or bent
+MPE_HZ = tuple(440.0 * 2.0 ** ((key - 69) / 19.0) for key in MPE_KEYS)
+MPE_DETUNE_CT = (0.0, 12.0, -12.0)   # 3 voices, the spread linear
+MPE_AT = (0.15, 1.15, 2.15)          # the notes, the first and the second change
+MPE_PRESSURE_AMOUNT, MPE_SLIDE_AMOUNT, MPE_BEND_RANGE_ST = 1.0, 0.5, 48.0
+_mpe_setup = {
+    "osc1_uni_count": 3, "osc1_uni_detune": MPE_DETUNE_CT[1], "osc1_uni_curve": 0, "osc1_uni_spread": 0.0,
+    293: 1, 294: MPE_BEND_RANGE_ST,  # MPE on, its bend range
+    28: 0.0, "filter_cutoff": 6000.0,
+    51: 2.5, 52: 1.0, 55: 1,         # LFO 1: two periods in each stretch that is read, started by the key
+    220: 0, 221: 0, 222: 0.15,       # LFO 1 to the cutoff
+    223: 5, 224: 3, 225: MPE_PRESSURE_AMOUNT,  # pressure to the level
+    226: 16, 227: 3, 228: MPE_SLIDE_AMOUNT,    # slide to the level
+    "master_volume": 0.3,            # six saws at twice their level stay clear of the output stage
+}
+_MPE_REST = {"bend": 0.0, "pressure": 0, "slide": 64}
 _mpe_configs = [
-    ("pressure", "MPE Pressure — Aftertouch moduliert Cutoff"),
-    ("slide", "MPE Slide — Y-Achse moduliert Filter"),
-    ("bend", "MPE Pitch Bend — per-Voice Bend"),
-    ("combo", "MPE Kombination — Pressure+Slide+Bend gleichzeitig"),
+    # what channel 2 plays at the first and at the second change
+    ("plain", {}, {}, "MPE, kein Ausdruck: das Maß für die vier anderen"),
+    ("pressure", {"pressure": 127}, {"pressure": 64}, "MPE Pressure auf den Pegel: ganz gedrückt, dann halb"),
+    ("slide", {"slide": 127}, {"slide": 0}, "MPE Slide (CC 74) auf den Pegel: ganz oben, dann ganz unten"),
+    ("bend", {"bend": 3.0}, {"bend": 1.63}, "MPE Bend: +3 Halbtöne, dann +1,63"),
+    # The level of both together stays between 0 and 2, where the engine holds it.
+    ("combo", {"bend": 3.0, "pressure": 32, "slide": 127}, {"bend": 1.63, "pressure": 96, "slide": 0},
+     "Pressure, Slide und Bend zugleich"),
 ]
-for suffix, desc in _mpe_configs:
+
+
+def _mpe_messages(play: dict) -> list[bytes]:
+    out = []
+    if "bend" in play:
+        out.append(mw.pitch_bend(2, mw.bend_value(play["bend"], MPE_BEND_RANGE_ST)))
+    if "pressure" in play:
+        out.append(mw.channel_pressure(2, play["pressure"]))
+    if "slide" in play:
+        out.append(mw.control(2, 74, play["slide"]))
+    return out
+
+
+def _mpe_wanted(play: dict) -> tuple[float, float]:
+    """(cents, dB) of the note played, as the engine reads what was sent."""
+    at = {**_MPE_REST, **play}
+    cents = 100.0 * mw.bend_semitones(mw.bend_value(at["bend"], MPE_BEND_RANGE_ST), MPE_BEND_RANGE_ST)
+    # -1 to 1 about the rest of controller 74, 64: in 64 steps below it and in 63 above (slide_of, src/engine/mpe.zig).
+    slide = at["slide"] / 64.0 - 1.0 if at["slide"] <= 64 else (at["slide"] - 64) / 63.0
+    level = 1.0 + MPE_PRESSURE_AMOUNT * at["pressure"] / 127.0 + MPE_SLIDE_AMOUNT * slide
+    if not 0.0 < level <= 2.0:
+        raise ValueError(f"{play}: a level of {level:g} lies outside what the engine plays (0 to 2)")
+    return cents, 20.0 * math.log10(level)
+
+
+for suffix, first, second, desc in _mpe_configs:
     _reg(f"osc_mpe_{suffix}", "O24-MPECombo",
-         dict(osc=WAVE_SAW), note=NOTE_C4, dur=3.0, est=6.0,
-         desc=desc, scoring="Pitch stabil <2¢=9, 0 Clicks")
+         dict(osc=WAVE_SAW), note=list(MPE_KEYS), dur=MPE_AT[0] + 3.1, est=6.0, extra=_mpe_setup, tuning="19-EDO",
+         role="baseline" if suffix == "plain" else "test",
+         steps=[(MPE_AT[0] - 0.05, "midi", *mw.mpe_configuration(1, 15), *_mpe_messages(_MPE_REST)),
+                (MPE_AT[0], "midi", mw.note_on(2, MPE_KEYS[0], 100), mw.note_on(3, MPE_KEYS[1], 100)),
+                *[(at, "midi", *_mpe_messages(play)) for at, play in zip(MPE_AT[1:], (first, second)) if play],
+                (MPE_AT[0] + 3.0, "midi", mw.note_off(2, MPE_KEYS[0]), mw.note_off(3, MPE_KEYS[1]), *_mpe_messages(_MPE_REST))],
+         wanted={"hz": MPE_HZ, "detune_ct": MPE_DETUNE_CT, "played": [_mpe_wanted(play) for play in ({}, first, second)]},
+         desc=desc, scoring="die gespielte Note auf Tonhöhe und Pegel des Ausdrucks, die andere unbewegt")
 
 _agg("O24-MPECombo", "quality",
-     [f"osc_mpe_{s}" for s, _ in _mpe_configs],
-     desc="MPE-Expression Qualität: Pressure, Slide, Bend, Kombination",
-     method="pitch_track() Stabilität + detect_clicks()")
+     [f"osc_mpe_{s}" for s, *_ in _mpe_configs if s != "plain"],
+     desc="MPE mit Unison, 19-EDO und bewegtem Filter: Pressure, Slide, Bend, alle drei",
+     method="Tonhöhe und Pegel jeder Note in drei Abschnitten (analyzers/expression.py)")
 
 # ── O25-DCTrap (3) ──────────────────────────────────────────
 _dctrap_configs = [
@@ -891,24 +977,24 @@ _reg("osc_motion_pwm", "O29-MotionPWM",
      dict(osc=WAVE_SAW), note=NOTE_C4, dur=3.0,
      extra={"osc1_warp1_mode": 4, "osc1_warp1_amount": 0.0},
      desc="PWM Warp Amount 0→1 über 3s — Click-Freiheit",
-     scoring="0 Clicks bei kontinuierlichem PWM-Sweep")
+     scoring="0 Clicks; Schwerpunkt je 100 ms höchstens 1 % neben dem aus warp.zig gerechneten Verlauf")
 
 _agg("O29-MotionPWM", "quality",
      ["osc_motion_pwm"],
      desc="PWM Motion: Warp-Amount Sweep ohne Clicks",
-     method="detect_clicks() + spectral_continuity()")
+     method="detect_clicks() + warp_course.off()")
 
 # ── Motion-WarpSweep (WP-178 Phase 1 Pflicht) ────────────────
 _reg("osc_motion_warp", "O30-MotionWarp",
      dict(osc=WAVE_SAW), note=NOTE_C4, dur=3.0,
      extra={"osc1_warp1_mode": 7, "osc1_warp1_amount": 0.0},
-     desc="Fold Warp Amount 0→1 über 3s — Spectral-Kontinuität",
-     scoring="Keine Clicks, glatter Spektral-Übergang")
+     desc="Fold Warp Amount 0→1 über 3s — der Klang geht den gerechneten Weg",
+     scoring="0 Clicks; Schwerpunkt je 100 ms höchstens 18 % neben dem aus warp.zig gerechneten Verlauf")
 
 _agg("O30-MotionWarp", "quality",
      ["osc_motion_warp"],
      desc="Warp Motion: Fold Amount Sweep ohne Artefakte",
-     method="detect_clicks() + spectral_continuity()")
+     method="detect_clicks() + warp_course.off()")
 
 
 # ══════════════════════════════════════════════════════════════
