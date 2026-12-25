@@ -38,6 +38,7 @@ const ServerMemory = @import("ws_memory.zig").ServerMemory;
 const audio_period = @import("audio_period.zig");
 
 const log = std.log.scoped(.ws_server);
+const error_queue_mod = @import("../platform/error_queue.zig");
 
 // -- Constants ----------------------------------------------------------------
 
@@ -432,6 +433,10 @@ pub const WsApp = struct {
     render_ns: ?*const std.atomic.Value(u64) = null,
     block_max_ns: ?*const std.atomic.Value(u64) = null,
     device_xruns: ?*const std.atomic.Value(u32) = null,
+    /// What the audio thread reports going wrong (a block with NaN in it):
+    /// read here, logged and sent to every client.
+    audio_errors: ?*error_queue_mod.ErrorQueue = null,
+    audio_error_digest: error_queue_mod.Digest = .{},
     /// The grains of the newest note (#540); the metering thread is its one reader.
     grain_scope: ?*grain_scope_mod.GrainScope = null,
     /// The last picture taken, sent again until the next is ready.
@@ -528,23 +533,40 @@ pub const WsApp = struct {
     // ── The history (#535, engine/undo.zig) ──
 
     /// Everything a step of the history can hold, as it stands: the
-    /// parameters of every layer, the MSEG shapes, the patterns, the tuning
-    /// and the files of the sample engines (a preset brings its own: root,
-    /// start and loop came back over the preset's file).
+    /// parameters of every layer, the MSEG shapes, the patterns, the tuning,
+    /// the files of the sample engines (a preset brings its own: root, start
+    /// and loop came back over the preset's file) and the scenes (undone, the
+    /// morph went on with those of the preset).
     const Whole = struct {
         snaps: [param_mod.LAYER_COUNT]param_mod.ParamSnapshot,
         shapes: mod_shapes_mod.Shapes,
         patterns: seq_patterns_mod.Patterns,
         tuning: microtuning_mod.Definition,
         samples: sample_paths_mod.Paths,
+        scenes: [param_mod.LAYER_COUNT]scenes_mod.Kept,
     };
+
+    /// The morphs stand still: the parameters and what each morph knows of
+    /// them belong together.
+    fn holdScenes(self: *WsApp) void {
+        for (0..param_mod.LAYER_COUNT) |l| if (self.scenesOf(l)) |sm| sm.mutex.lock();
+    }
+
+    fn releaseScenes(self: *WsApp) void {
+        for (0..param_mod.LAYER_COUNT) |l| if (self.scenesOf(l)) |sm| sm.mutex.unlock();
+    }
 
     /// The state before a change of the whole (on the heap: some 200 KB).
     /// Null when there is no memory for it (then the change is no step).
     fn captureWhole(self: *WsApp) ?*Whole {
         const w = std.heap.page_allocator.create(Whole) catch return null;
-        for (0..param_mod.LAYER_COUNT) |l| {
-            if (self.stateOf(l)) |state| state.copy_latest(&w.snaps[l]) else w.snaps[l] = param_mod.ParamSnapshot.init_defaults_of(l);
+        {
+            self.holdScenes();
+            defer self.releaseScenes();
+            for (0..param_mod.LAYER_COUNT) |l| {
+                if (self.stateOf(l)) |state| state.copy_latest(&w.snaps[l]) else w.snaps[l] = param_mod.ParamSnapshot.init_defaults_of(l);
+                w.scenes[l] = if (self.scenesOf(l)) |sm| sm.kept() else .{};
+            }
         }
         for (0..mod_shapes_mod.LAYERS) |l| for (0..mod_shapes_mod.COUNT) |k| {
             w.shapes[l][k] = if (self.mod_shapes) |store| store.get(l, k).? else .{};
@@ -588,19 +610,29 @@ pub const WsApp = struct {
         for (&before.samples, &after.samples, 0..) |*was, *is, l| for (was, is, 0..) |*x, *y, o| {
             if (!std.mem.eql(u8, x.text(), y.text())) step.add_object(alloc, .sample, @intCast(l), @intCast(o), x.text(), y.text()) catch return step.deinit(alloc);
         };
+        // A tuning changes none of it.
+        if (kind != .tuning) for (&before.scenes, &after.scenes, 0..) |*x, *y, l| {
+            if (!scenes_mod.Kept.same(x, y)) step.add_object(alloc, .scenes, @intCast(l), 0, std.mem.asBytes(x), std.mem.asBytes(y)) catch return step.deinit(alloc);
+        };
         self.history.commit(&step);
     }
 
     /// Where undo and redo put the values back: the ways a client sets them,
     /// and every client hears of them (as values no client set).
     fn undoTarget(self: *WsApp) undo_mod.Target {
-        return .{ .ctx = self, .set_param = undoSetParam, .set_object = undoSetObject };
+        return .{ .ctx = self, .set_param = undoSetParam, .set_object = undoSetObject, .hold = undoHold };
     }
 
-    fn undoSetParam(ctx: *anyopaque, layer: u8, id: u16, value: f64) void {
+    fn undoHold(ctx: *anyopaque, held: bool) void {
+        const self: *WsApp = @ptrCast(@alignCast(ctx));
+        if (held) self.holdScenes() else self.releaseScenes();
+    }
+
+    fn undoSetParam(ctx: *anyopaque, layer: u8, id: u16, value: f64, morphs: ?bool) void {
         const self: *WsApp = @ptrCast(@alignCast(ctx));
         const state = self.stateOf(layer) orelse return;
         state.set_param(@enumFromInt(id), value);
+        if (morphs) |its| if (self.scenesOf(layer)) |sm| sm.put_back(@enumFromInt(id), value, its);
         self.echoes.note(layer, id, value, null);
     }
 
@@ -626,6 +658,15 @@ pub const WsApp = struct {
                 store.set(&def);
             },
             .sample => if (self.sample_loader) |l| l.restore(l.ctx, layer, idx, bytes),
+            .scenes => if (self.scenesOf(layer)) |sm| {
+                var kept: scenes_mod.Kept = undefined;
+                if (bytes.len != @sizeOf(scenes_mod.Kept)) return;
+                @memcpy(std.mem.asBytes(&kept), bytes);
+                const state = self.stateOf(layer) orelse return;
+                sm.keep(&kept, state);
+                self.echoSceneValues(layer, state);
+                self.emit_scene_state(sm);
+            },
         }
     }
 
@@ -1296,10 +1337,18 @@ pub const WsApp = struct {
     fn setParamOf(self: *WsApp, layer: usize, state: *ParamState, id: param_mod.ParamID, asked: f64, buf: []u8, from: ?*const anyopaque) usize {
         const number = @intFromEnum(id);
         const val = param_mod.within_range(number, asked) orelse return writeError(buf, if (std.math.isNan(asked)) "val is not a number" else "val is none of the parameter's choices");
-        const before = state.latest_value(number);
-        state.set_param(id, val);
+        const before, const morphs = taken: {
+            // No tick of the morph between what it was and what it is.
+            const sm = self.scenesOf(layer);
+            if (sm) |m| m.mutex.lock();
+            defer if (sm) |m| m.mutex.unlock();
+            const was = state.latest_value(number);
+            const its = if (sm) |m| m.moves(id, was) else null;
+            state.set_param(id, val);
+            break :taken .{ was, its };
+        };
         self.echoes.note(layer, number, val, if (val == asked) from else null);
-        self.history.param(from, @intCast(layer), number, before, val, nowMs());
+        self.history.param(from, @intCast(layer), number, before, val, morphs, nowMs());
         return writeOk(buf, "param_set");
     }
 
@@ -1476,6 +1525,12 @@ pub const WsApp = struct {
         for (0..param_mod.LAYER_COUNT) |layer| {
             if (self.stateOf(layer)) |state| state.reset_to_defaults();
         }
+        // A new sound: switched on again, the morph moves all of it.
+        self.holdScenes();
+        for (0..param_mod.LAYER_COUNT) |layer| if (self.scenesOf(layer)) |sm| {
+            sm.take_all = true;
+        };
+        self.releaseScenes();
         // The init patch has the default MSEG shapes and empty sequencer
         // patterns too (#540: INIT kept the old ones, and a new sound played
         // the last one's pattern). A zeroed shape is the default triangle,
@@ -1930,7 +1985,7 @@ pub const WsApp = struct {
             "\"rms\":{d:.4},\"dc_offset\":{d:.6}," ++
             "\"true_peak\":{d:.4}," ++
             "\"voices\":{d},\"cb_ns\":{d},\"render_ns\":{d}," ++
-            "\"xruns\":{d},\"device_xruns\":{d},\"clips\":{d}," ++
+            "\"xruns\":{d},\"device_xruns\":{d},\"midi_losses\":{d},\"clips\":{d}," ++
             "\"cpu\":{d:.1}}}", .{
             @as(f64, @floatFromInt(peak_l_raw)) / scale,
             @as(f64, @floatFromInt(peak_r_raw)) / scale,
@@ -1942,6 +1997,7 @@ pub const WsApp = struct {
             render_ns,
             xruns,
             device_xruns,
+            @import("raw_midi_in.zig").losses.load(.acquire),
             clips,
             cpu_pct,
         }) catch return 0;
@@ -2496,12 +2552,83 @@ pub const WsServer = struct {
 
 // -- Metering broadcast loop (dedicated thread, 20 Hz) ------------------------
 
+/// `{"type":"audio_error","code":"nan_detected","reports":R,"detail":N}` and a
+/// line in the log for what the audio thread reports: the first at once, a
+/// fault that stays once a second with its reports added up.
+fn drainAudioErrors(app: *WsApp) void {
+    const queue = app.audio_errors orelse return;
+    while (queue.pop()) |entry| app.audio_error_digest.add(entry);
+    while (app.audio_error_digest.due(std.time.milliTimestamp())) |sum| {
+        log.warn("audio thread: {s}, {d} reports ({d})", .{ @tagName(sum.code), sum.reports, sum.detail });
+        var buf: [128]u8 = undefined;
+        const text = formatAudioError(sum, &buf);
+        if (text.len > 0) app.broadcastTextToAll(text);
+    }
+}
+
+fn formatAudioError(sum: error_queue_mod.Digest.Sum, buf: []u8) []const u8 {
+    return std.fmt.bufPrint(buf, "{{\"type\":\"audio_error\",\"code\":\"{s}\",\"reports\":{d},\"detail\":{d}}}", .{ @tagName(sum.code), sum.reports, sum.detail }) catch "";
+}
+
+test "audio errors: a report of the audio thread becomes a message for the clients" {
+    var buf: [128]u8 = undefined;
+    const text = formatAudioError(.{ .code = .nan_detected, .reports = 2, .detail = 3 }, &buf);
+    try std.testing.expectEqualStrings("{\"type\":\"audio_error\",\"code\":\"nan_detected\",\"reports\":2,\"detail\":3}", text);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, text, .{});
+    defer parsed.deinit();
+    // The longest there can be fits.
+    const longest = formatAudioError(.{ .code = .rt_setup_degraded, .reports = std.math.maxInt(u32), .detail = std.math.maxInt(u64) }, &buf);
+    try std.testing.expect(longest.len > 0);
+}
+
+test "audio errors: what the audio thread pushed reaches a client once, and is out of the queue" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(2667);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    defer app.history.deinit();
+    const pair = try TestPair.open();
+    defer pair.close();
+    var conn = testConn(pair.ours);
+    try std.testing.expect(app.addClient(&conn));
+    app.clientAnswered(&conn);
+
+    // Without a queue there is nothing to read.
+    drainAudioErrors(&app);
+    var queue: error_queue_mod.ErrorQueue = .{};
+    app.audio_errors = &queue;
+    for (0..3) |_| queue.push(.{ .code = .nan_detected, .detail = 2 });
+    drainAudioErrors(&app);
+    // The second call has nothing to tell.
+    drainAudioErrors(&app);
+    try std.testing.expectEqual(@as(u32, 0), queue.len());
+    try WsApp.sendFrame(&conn, conn.stream.handle, .text, "end");
+
+    const said = "{\"type\":\"audio_error\",\"code\":\"nan_detected\",\"reports\":3,\"detail\":6}";
+    const wanted = [_]u8{ 0x81, said.len } ++ said ++ [_]u8{ 0x81, 3 } ++ "end";
+    // All of it was written above: one read has it, and one that finds less fails instead of waiting.
+    var got: [2 * wanted.len]u8 = undefined;
+    try std.testing.expectEqualStrings(wanted, got[0..try std.posix.read(pair.peer, &got)]);
+}
+
 fn meteringLoop(app: *WsApp, stop: *std.Thread.ResetEvent) void {
     log.info("metering broadcast thread started ({}ms interval)", .{METERING_INTERVAL_MS});
     while (true) {
         if (stop.timedWait(METERING_INTERVAL_MS * std.time.ns_per_ms)) break else |_| {}
         app.broadcastMetering();
         app.broadcastCc();
+        drainAudioErrors(app);
         // WP-193: Scene-Push-Queue leeren. Worker-Thread ist Producer,
         // dieser Thread ist einziger Consumer (SPSC-Regel gewahrt).
         drainSceneQueue(app);
@@ -2877,6 +3004,59 @@ test "PushQueue: drop-on-full" {
     try std.testing.expectEqual(PUSH_QUEUE_CAPACITY, ok_count);
     // Weiterer Push schlaegt fehl (queue full)
     try std.testing.expect(!q.push(ev));
+}
+
+test "PushQueue: five threads push parameter values at once, none of them is torn, lost or out of its writer's order" {
+    const q = try std.testing.allocator.create(PushQueue);
+    defer std.testing.allocator.destroy(q);
+    q.* = .{};
+    const per_writer: u32 = 2000;
+    // Set before the writers are joined: a queue that stayed full would keep them.
+    var over = std.atomic.Value(bool).init(false);
+    var threads: [5]std.Thread = undefined;
+    for (&threads, 0..) |*t, w| {
+        t.* = try std.Thread.spawn(.{}, struct {
+            fn run(queue: *PushQueue, writer: u16, done: *const std.atomic.Value(bool)) void {
+                var n: u32 = 0;
+                while (n < per_writer and !done.load(.monotonic)) {
+                    // Every one of its 600 bytes says who wrote it and which it is.
+                    var ev = PushEvent{ .param_values = .{ .count = 1, .ids = undefined, .values = undefined } };
+                    @memset(&ev.param_values.ids, writer);
+                    @memset(&ev.param_values.values, @floatFromInt(n));
+                    if (queue.push(ev)) n += 1 else std.atomic.spinLoopHint();
+                }
+            }
+        }.run, .{ q, @as(u16, @intCast(w)), &over });
+    }
+    var seen = [_]u32{0} ** 5;
+    var total: u32 = 0;
+    var torn: u32 = 0;
+    var empty: u64 = 0;
+    // A lost event would leave this waiting: a thousand million empty looks are many seconds.
+    while (total < 5 * per_writer and empty < 1_000_000_000) {
+        const ev = q.pop() orelse {
+            empty += 1;
+            std.atomic.spinLoopHint();
+            continue;
+        };
+        empty = 0;
+        total += 1;
+        const pv = ev.param_values;
+        const writer = pv.ids[0];
+        if (writer >= 5) {
+            torn += 1;
+            continue;
+        }
+        const whole = std.mem.allEqual(u16, &pv.ids, writer) and std.mem.allEqual(f64, &pv.values, @floatFromInt(seen[writer]));
+        if (!whole) torn += 1;
+        seen[writer] += 1;
+    }
+    over.store(true, .monotonic);
+    for (&threads) |*t| t.join();
+    std.debug.print("\n    [audio thread] five writers, {d} events: {d} taken, {d} torn or out of order\n", .{ 5 * per_writer, total, torn });
+    try std.testing.expectEqual(@as(u32, 0), torn);
+    try std.testing.expectEqual(5 * per_writer, total);
+    try std.testing.expect(!q.ready());
 }
 
 test "PushQueue: param_values roundtrip preserves count/ids/values" {
@@ -4234,6 +4414,155 @@ fn write_test_wav(dir: std.fs.Dir, name: []const u8, comptime frames: u32) ![]u8
     return dir.realpathAlloc(std.testing.allocator, name);
 }
 
+test "the morph after undo, INIT, a varied sound, a scene recalled and a preset" {
+    const allocator = std.testing.allocator;
+    const states = try allocator.create([param_mod.LAYER_COUNT]ParamState);
+    defer allocator.destroy(states);
+    const managers = try allocator.create([param_mod.LAYER_COUNT]scenes_mod.SceneManager);
+    defer allocator.destroy(managers);
+    var host = preset_library.Host{ .states = undefined, .managers = undefined };
+    for (states, managers, &host.states, &host.managers, 0..) |*s, *m, *sp, *mp, i| {
+        s.* = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+        s.init_of(i);
+        m.* = .{ .layer = @intCast(i) };
+        sp.* = s;
+        mp.* = m;
+    }
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(0);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&states[0], &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    app.history = undo_mod.History.init(allocator);
+    defer app.history.deinit();
+    app.set_layer_states(host.states);
+    app.set_scene_managers(host.managers);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const library = try preset_library.PresetLibrary.init(allocator, host, try tmp.dir.realpath(".", &root_buf));
+    defer library.deinit();
+    app.presets = library;
+
+    // The detune and the place of oscillator 1 on layer C, by the commands a window sends.
+    const At = struct {
+        app: *WsApp,
+        state: *ParamState,
+        sm: *scenes_mod.SceneManager,
+        const who: u8 = 1;
+        const Both = [2]f64;
+
+        fn send(self: @This(), comptime text: []const u8) !void {
+            var buf: [RESP_BUF_SIZE]u8 = undefined;
+            const len = self.app.processCommandFrom(&who, text, &buf);
+            if (std.mem.indexOf(u8, buf[0..len], "\"ok\":true") == null) {
+                std.debug.print("\n  {s}: {s}\n", .{ text, buf[0..len] });
+                return error.TestUnexpectedResult;
+            }
+        }
+        fn turn(self: @This(), comptime id: ParamID, comptime to: []const u8) !void {
+            try self.send(std.fmt.comptimePrint("{{\"cmd\":\"set_param\",\"id\":{d},\"val\":{s}}}", .{ 2000 + @intFromEnum(id), to }));
+            self.app.history.tick(nowMs() + 10 * undo_mod.IDLE_MS); // a step of its own
+        }
+        fn rest(self: @This()) Both {
+            for (0..50) |_| _ = self.sm.tick_once(self.state, 2.0);
+            return .{ self.state.latest_value(@intFromEnum(ParamID.osc1_detune)), self.state.latest_value(@intFromEnum(ParamID.osc1_pan)) };
+        }
+        fn ride(self: @This(), x: f64) Both {
+            self.state.set_param(.scene_morph_x, x);
+            return self.rest();
+        }
+        fn is(want: Both, got: Both) !void {
+            for (want, got) |w, g| try std.testing.expectApproxEqAbs(w, g, 1e-6);
+        }
+    };
+    const c = At{ .app = &app, .state = &states[2], .sm = &managers[2] };
+    inline for (.{ "0", "20", "40", "60" }, .{ "0", "0.4", "-0.4", "0.8" }, .{ "0", "1", "2", "3" }) |detune, place, idx| {
+        try c.turn(.osc1_detune, detune);
+        try c.turn(.osc1_pan, place);
+        try c.send("{\"cmd\":\"scene_save\",\"layer\":2,\"idx\":" ++ idx ++ "}");
+    }
+    states[2].set_param(.scene_morph_enable, 1.0);
+    try At.is(.{ 4.0, 0.08 }, c.ride(0.2));
+
+    // A knob turned stays; undone it is the morph's again, where the morph is by now; done again, not.
+    try c.turn(.osc1_detune, "44");
+    try At.is(.{ 44.0, 0.2 }, c.ride(0.5));
+    try c.send("{\"cmd\":\"undo\"}");
+    try At.is(.{ 10.0, 0.2 }, c.rest());
+    try At.is(.{ 14.0, 0.28 }, c.ride(0.7));
+    try c.send("{\"cmd\":\"redo\"}");
+    try At.is(.{ 44.0, 0.2 }, c.ride(0.5));
+    // A second turn undone: the first one holds.
+    try c.turn(.osc1_detune, "55");
+    _ = c.rest();
+    try c.send("{\"cmd\":\"undo\"}");
+    try At.is(.{ 44.0, 0.28 }, c.ride(0.7));
+    try c.send("{\"cmd\":\"undo\"}");
+    try At.is(.{ 10.0, 0.2 }, c.ride(0.5));
+
+    // A varied sound sets many at once, in one gesture: what it set stays, undone all of it is the morph's.
+    try c.send("{\"cmd\":\"undo_gesture\",\"val\":1}");
+    try c.turn(.osc1_detune, "-31");
+    try c.turn(.osc1_pan, "-0.9");
+    try c.send("{\"cmd\":\"undo_gesture\",\"val\":0}");
+    try At.is(.{ -31.0, -0.9 }, c.ride(0.2));
+    try c.send("{\"cmd\":\"undo\"}");
+    try At.is(.{ 14.0, 0.28 }, c.ride(0.7));
+
+    // A scene recalled is all the morph's; undone, the knob turned before is where it was and stays there.
+    try c.turn(.osc1_detune, "44");
+    _ = c.rest();
+    try c.send("{\"cmd\":\"scene_recall\",\"layer\":2,\"idx\":1}");
+    try At.is(.{ 10.0, 0.2 }, c.ride(0.5));
+    try c.send("{\"cmd\":\"undo\"}");
+    try At.is(.{ 44.0, 0.28 }, c.rest());
+    try At.is(.{ 44.0, 0.2 }, c.ride(0.5));
+
+    // The same with the morph gone on before the undo: what it moved meanwhile goes back as well.
+    try c.send("{\"cmd\":\"scene_recall\",\"layer\":2,\"idx\":0}");
+    _ = c.ride(0.9);
+    try c.send("{\"cmd\":\"undo\"}");
+    try At.is(.{ 44.0, 0.2 }, c.rest());
+
+    // INIT switches the morph off; undone, the sound is what it was and nothing moves it.
+    try c.send("{\"cmd\":\"reset\"}");
+    _ = c.rest();
+    try c.send("{\"cmd\":\"undo\"}");
+    const undone = states[2].latest_version();
+    try At.is(.{ 44.0, 0.2 }, c.rest());
+    try std.testing.expectEqual(undone, states[2].latest_version());
+    try At.is(.{ 44.0, 0.28 }, c.ride(0.7));
+    // INIT and the morph on again: it moves all of it.
+    try c.send("{\"cmd\":\"reset\"}");
+    states[2].set_param(.scene_morph_enable, 1.0);
+    try At.is(.{ 10.0, 0.2 }, c.ride(0.5));
+    try c.send("{\"cmd\":\"undo\"}");
+    try At.is(.{ 44.0, 0.28 }, c.rest());
+
+    // A preset with scenes of its own is all the morph's; undone, the sound has its own scenes back.
+    try c.send("{\"cmd\":\"preset_save\",\"id_str\":\"First\",\"category\":\"keys\"}");
+    library.measurer.waitIdle();
+    try c.turn(.osc1_detune, "-50");
+    try c.turn(.osc1_pan, "-1");
+    try c.send("{\"cmd\":\"scene_save\",\"layer\":2,\"idx\":0}");
+    try At.is(.{ -15.0, -0.3 }, c.ride(0.5));
+    try c.send("{\"cmd\":\"preset_load\",\"id_str\":\"First\"}");
+    try At.is(.{ 10.0, 0.2 }, c.ride(0.5));
+    try c.send("{\"cmd\":\"undo\"}");
+    try At.is(.{ -15.0, -0.3 }, c.rest());
+    try At.is(.{ 6.0, 0.12 }, c.ride(0.8));
+    try c.send("{\"cmd\":\"redo\"}");
+    try At.is(.{ 10.0, 0.2 }, c.ride(0.5));
+}
+
 test "the files of the sample engines go with a preset, INIT and undo, and every client is told which play now" {
     const allocator = std.testing.allocator;
     const layers = try allocator.create([param_mod.LAYER_COUNT]ParamState);
@@ -4813,6 +5142,19 @@ test "notes_plan stamps a take's notes ahead from one base; a plan with a bad ev
     var len = app.processCommand("{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[60]}]}", &buf);
     try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "\"ok\":false") != null);
     app.set_inject_midi_at_ns(record_chord_at);
+    // In a plugin the host plays the notes: refused, and nothing reaches the queue.
+    var host: u32 = 0;
+    const Host = struct {
+        fn midi(_: *anyopaque, _: *const [3]u8) void {}
+        fn gesture(_: *anyopaque, _: u8, _: u16, _: bool) void {}
+        fn changed(_: *anyopaque) void {}
+    };
+    app.plugin = .{ .ctx = &host, .midi = Host.midi, .gesture = Host.gesture, .changed = Host.changed, .state_changed = Host.changed };
+    chord_count = 0;
+    len = app.processCommand("{\"cmd\":\"notes_plan\",\"events\":[{\"ms\":0,\"notes\":[60]}]}", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..len], "not in the plugin") != null);
+    try std.testing.expectEqual(@as(usize, 0), chord_count);
+    app.plugin = null;
     chord_count = 0;
     len = app.processCommand("{\"cmd\":\"notes_plan\",\"events\":[" ++
         "{\"ms\":0,\"on\":true,\"notes\":[48,60],\"val\":90}," ++

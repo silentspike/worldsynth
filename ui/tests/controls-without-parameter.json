@@ -1,4 +1,5 @@
 {
+  "area-wavetable-harmonics": "surface: the bars in it name the harmonic each of them sets",
   "btn-breed-go": "breeder: changes many parameters of the layer at once, by chance",
   "btn-breed-play-{}": "breeder: changes many parameters of the layer at once, by chance",
   "btn-breed-seed": "breeder: changes many parameters of the layer at once, by chance",
@@ -144,6 +145,7 @@
   "radio-a11y-scale-{}": "view: how the window looks",
   "radio-breed-mode-deep": "breeder: changes many parameters of the layer at once, by chance",
   "radio-breed-mode-quick": "breeder: changes many parameters of the layer at once, by chance",
+  "radio-eq-band-{}": "view: which band of the EQ the number fields set",
   "radio-layer-{}": "view: opens or shows a part of the window",
   "radio-lfo-{}": "view: opens or shows a part of the window",
   "radio-seq-steps-{}": "object: the pattern of the sequencer (seq_set), no parameter of its own",

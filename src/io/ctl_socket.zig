@@ -1,7 +1,7 @@
 const std = @import("std");
 const rt = @import("rt.zig");
 const posix = std.posix;
-const build_options = @import("build_options");
+const AlsaClient = @import("alsa.zig").AlsaClient;
 const param_mod = @import("../engine/param.zig");
 const ParamID = param_mod.ParamID;
 const ParamState = param_mod.ParamState;
@@ -75,7 +75,6 @@ const Command = enum {
     param,
     metering,
     state,
-    screenshot,
     capture,
 };
 
@@ -83,7 +82,6 @@ const CtlRequest = struct {
     cmd: []const u8,
     id: ?[]const u8 = null,
     value: ?f64 = null,
-    path: ?[]const u8 = null,
     duration_ms: ?u32 = null,
 };
 
@@ -125,6 +123,9 @@ pub const CtlServer = struct {
         @memcpy(addr.path[0..socket_path.len], socket_path);
 
         try posix.bind(sock, @ptrCast(&addr), @sizeOf(posix.sockaddr.un));
+
+        // For its user alone, whatever the umask: nothing else asks who it is.
+        try posix.fchmodat(posix.AT.FDCWD, socket_path, 0o600, 0);
 
         // Listen with backlog of 1 (sequential single-client)
         try posix.listen(sock, 1);
@@ -236,8 +237,7 @@ pub const CtlServer = struct {
             .param => self.handleParam(req, resp_buf),
             .metering => self.handleMetering(resp_buf),
             .state => self.handleState(resp_buf),
-            .screenshot => handleScreenshot(resp_buf),
-            .capture => handleCapture(resp_buf),
+            .capture => handleCapture(req, resp_buf),
         };
     }
 
@@ -316,16 +316,20 @@ pub const CtlServer = struct {
         return stream.pos;
     }
 
-    fn handleScreenshot(buf: []u8) usize {
-        if (comptime build_options.enable_webkit) {
-            return writeError(buf, "screenshot not yet implemented (WebView integration pending)");
-        } else {
-            return writeError(buf, "screenshot requires enable_webkit=true (disabled: Zig 0.15.2 compiler limitation)");
+    /// Records what the engine plays, as the WebSocket's `record` does: into
+    /// the recordings' directory under `id`, or without one into the one file
+    /// for that. The answer names the file; `.ready` beside it says it is complete.
+    fn handleCapture(req: CtlRequest, buf: []u8) usize {
+        const ms = AlsaClient.recordMs(req.duration_ms orelse 1000);
+        switch (AlsaClient.requestRecording(ms, req.id)) {
+            .accepted => {},
+            .busy => return writeError(buf, "a recording is running, or no audio is"),
+            .bad_id => return writeError(buf, "an id takes letters, digits, _ and -, at most 64"),
+            .no_own_dir => return writeError(buf, "the recordings' directory is not there"),
         }
-    }
-
-    fn handleCapture(buf: []u8) usize {
-        return writeError(buf, "audio capture requires running audio engine (use from synth-ctl while WorldSynth is running)");
+        var path_buf: [AlsaClient.RECORD_PATH_MAX]u8 = undefined;
+        const result = std.fmt.bufPrint(buf, "{{\"ok\":true,\"data\":{{\"path\":\"{s}\",\"duration_ms\":{d}}}}}", .{ AlsaClient.recordingPath(&path_buf, req.id), ms }) catch return 0;
+        return result.len;
     }
 };
 
@@ -572,6 +576,42 @@ test "socket server: start and stop" {
     try server.start();
     std.Thread.sleep(10_000_000); // 10ms for thread to start
     server.stop();
+}
+
+test "socket server: only its user may connect, whatever the umask" {
+    var state: ParamState = undefined;
+    state.init();
+    var metering_atoms = makeDummyMetering();
+    var path_buf: [64]u8 = undefined;
+    const path = try test_path(&path_buf, "test-ctl-mode");
+    const before = std.os.linux.syscall1(.umask, 0);
+    defer _ = std.os.linux.syscall1(.umask, before);
+    var server = try CtlServer.init(&state, metering_atoms.source(), path);
+    defer server.deinit();
+    const stat = try posix.fstatat(posix.AT.FDCWD, path, 0);
+    try std.testing.expectEqual(@as(u32, 0o600), @as(u32, stat.mode) & 0o777);
+}
+
+test "processRequest: capture says why it records nothing, and names the file of an id" {
+    var state: ParamState = undefined;
+    state.init();
+    var metering_atoms = makeDummyMetering();
+    var server = makeTestServer(&state, &metering_atoms);
+    var buf: [RESP_BUF_SIZE]u8 = undefined;
+    // No audio runs in this test.
+    for ([_][]const u8{ "{\"cmd\":\"capture\",\"id\":null,\"duration_ms\":500}", "{\"cmd\":\"capture\"}" }) |request| {
+        const n = server.processRequest(request, &buf);
+        try std.testing.expect(std.mem.indexOf(u8, buf[0..n], "no audio is") != null);
+    }
+    for ([_][]const u8{ "../x", "a b", "" }) |id| {
+        var req: [64]u8 = undefined;
+        const n = server.processRequest(try std.fmt.bufPrint(&req, "{{\"cmd\":\"capture\",\"id\":\"{s}\"}}", .{id}), &buf);
+        try std.testing.expect(std.mem.indexOf(u8, buf[0..n], "an id takes") != null);
+    }
+    var path_buf: [AlsaClient.RECORD_PATH_MAX]u8 = undefined;
+    try std.testing.expectStringEndsWith(AlsaClient.recordingPath(&path_buf, "take-1"), "/take-1.raw");
+    try std.testing.expectEqual(@as(u32, 100), AlsaClient.recordMs(1));
+    try std.testing.expectEqual(@as(u32, 30_000), AlsaClient.recordMs(std.math.maxInt(u32)));
 }
 
 test "socket server: roundtrip param set (AC-1, AC-4)" {

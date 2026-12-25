@@ -23,6 +23,7 @@ import { vocoderInputStore } from './stores/vocoder-input.svelte';
 import { midiMappingStore } from './stores/midi-mapping.svelte';
 import { inputPitchStore } from './stores/input-pitch.svelte';
 import { clockStore } from './stores/clock.svelte';
+import { audioErrorStore } from './stores/audioErrors.svelte';
 import { modShapesStore } from './stores/mod-shapes.svelte';
 import { readMeteringFrame, type MeteringData } from './utils/metering-frame';
 
@@ -395,6 +396,8 @@ export class SynthBridge {
           inputPitchStore.receive(msg);
         } else if (msg.type === 'clock_state') {
           clockStore.receive(msg);
+        } else if (msg.type === 'audio_error') {
+          audioErrorStore.receive(msg);
         } else if (msg.type === 'midi_map') {
           midiMappingStore.receive(msg);
         } else if (msg.type === 'preset_list') {

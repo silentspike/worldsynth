@@ -2,6 +2,7 @@ import { bridge, type MeteringData, type RuntimeData, type StereoImage } from '.
 import { P, SHARED_PARAMS, LAYER_STRIDE } from '$lib/params/engine';
 import { layerStore, connectLayerSwitches } from './layer.svelte';
 import { toldChange } from './changes';
+import { forgetLastOn, historyLeft, reported } from './lastOn';
 
 const SHARED = new Set<number>(SHARED_PARAMS);
 
@@ -58,6 +59,7 @@ export const paramStore = {
   },
   /** The whole parameter state of the engine (message `param_values` with `full`). */
   receiveFull(ids: ArrayLike<number>, vals: ArrayLike<number>): void {
+    forgetLastOn();
     for (let i = 0; i < ids.length; i++) {
       values[ids[i]] = vals[i];
     }
@@ -77,6 +79,7 @@ export const paramStore = {
     const before = values[number];
     values[number] = val;
     bridge.sendParam(number, val);
+    historyLeft();
     toldChange(number, before, val);
   },
   /** A control of parameter `id` (of the layer shown) taken or let go (#524). */
@@ -88,18 +91,21 @@ export const paramStore = {
     const before = values[id];
     values[id] = val;
     bridge.sendParam(id, val);
+    historyLeft();
     toldChange(id, before, val);
   },
   /** WP-193: Engine → UI Readback. Setzt den lokalen Wert OHNE an die Engine
    *  zurückzuschicken (sonst Feedback-Loop). Svelte-Reactivity triggert
    *  automatisch weil `values` ein $state-Objekt ist. */
   receive(id: number, val: number): void {
+    reported(id, values[id], val);
     values[id] = val;
   },
   /** WP-193: Batch-Variante für param_values-Push vom Scene-Worker.
    *  ArrayLike erlaubt Array<number> UND TypedArray (Float64Array etc.). */
   receiveBatch(ids: ArrayLike<number>, vals: ArrayLike<number>): void {
     for (let i = 0; i < ids.length; i++) {
+      reported(ids[i], values[ids[i]], vals[i]);
       values[ids[i]] = vals[i];
     }
   },

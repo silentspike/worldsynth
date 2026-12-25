@@ -69,6 +69,7 @@ jobs:
               - 'build.zig.zon'
               - 'scripts/check-audio-thread.py'
               - 'scripts/check-isa.sh'
+              - 'scripts/factory_samples.py'
               - 'scripts/clap-load-check.py'
               - 'scripts/ubuntu-sources.py'
               - 'scripts/apt-packages.sh'
@@ -80,6 +81,7 @@ jobs:
               - 'src/engine/genome.zig'
               - 'src/engine/param.zig'
               - 'src/dsp/lfo.zig'
+              - 'src/platform/error_queue.zig'
             python:
               - '**/*.py'
               - 'audio_ears/**'
@@ -87,6 +89,12 @@ jobs:
               - 'scripts/**'
               - 'tools/**'
               - 'requirements-test.txt'
+              # what the import of a wavetable reads is held against it (audio_ears/data/wav_import_read.json)
+              - 'ui/src/lib/audio/wav.ts'
+              - 'ui/src/lib/components/WavetableEditor.svelte'
+              - 'ui/src/lib/params/engine.ts'
+              - 'ui/src/lib/components/OscSection.svelte'
+              - 'ui/src/lib/components/FmMatrix.svelte'
             ci:
               - '.github/**'
 
@@ -277,6 +285,12 @@ jobs:
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: 1
           GDK_BACKEND: x11
 
+      # They are not in the repository: a release holds them, and the list in
+      # presets/factory says which file is which, by its checksum.
+      - name: Recordings of the factory presets
+        timeout-minutes: 5
+        run: python3 scripts/factory_samples.py fetch
+
       # What ships, built as it ships (ReleaseFast, for x86-64-v3): every
       # instruction of the standalone and the plugin within x86-64-v3, so
       # that no CPU of that level dies of SIGILL on a build of ours (#546).
@@ -288,6 +302,8 @@ jobs:
           zig build shipped -Doptimize=ReleaseFast
           ls -lh zig-out/bin/worldsynth zig-out/lib/worldsynth.clap
           scripts/check-isa.sh zig-out/bin/worldsynth zig-out/lib/worldsynth.clap
+          # A preset whose recording stayed behind would have no sound.
+          python3 scripts/factory_samples.py check --at zig-out/share/worldsynth/presets/factory
 
       # The shipped plugin loaded as a host loads it: where the CPU has
       # x86-64-v3 it must load, where not (a hosted runner can lack AVX2)
@@ -417,9 +433,11 @@ jobs:
           "$venv/bin/python" --version
           echo "WS_TEST_PYTHON=$venv/bin/python" >> "$GITHUB_ENV"
 
+      # One process for each processor of the runner: one after the other
+      # they took 10 to 15 minutes, twice as long as any other job.
       - name: Test (every Python test that needs no engine)
         run: |
-          "$WS_TEST_PYTHON" scripts/python-tests.py
+          "$WS_TEST_PYTHON" scripts/python-tests.py --jobs "$(nproc)"
 
   # ── PR Gate: Security ────────────────────────────────────────────
   # On every change: a key can stand in a text or a script as well, and a
@@ -435,6 +453,24 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      # The registry turns a request away now and then. The scanner is loaded
+      # before it is asked anything, so that one that is missing is not taken
+      # for one that missed the planted key. Without it the job is red. From
+      # the third try on it is asked without the login a runner comes with:
+      # it was that login the registry turned away (429 Too Many Requests).
+      - name: Load the scanner
+        run: |
+          mkdir "$RUNNER_TEMP/no-login"
+          login=()
+          for try in 1 2 3 4 5; do
+            [ "$try" -lt 3 ] || login=(--config "$RUNNER_TEMP/no-login")
+            timeout 90 docker "${login[@]}" pull --quiet "$GITLEAKS" && exit 0
+            echo "try $try of 5: the registry did not hand it over"
+            [ "$try" = 5 ] || sleep $((try * 15))
+          done
+          echo "::error::scanner not loaded, nothing was scanned"
+          exit 1
 
       # "No leaks found" says nothing unless the scanner reads the commits:
       # a made-up key in a commit without a parent has to be found.

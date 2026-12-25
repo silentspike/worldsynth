@@ -105,3 +105,25 @@ export function firstCycle(wav: Wav, length: number): Float32Array {
   }
   return out;
 }
+
+/**
+ * The size of each of the first `count` partials of one cycle, with the sign
+ * of its sine part: what the wavetable oscillator plays, a sine series. None
+ * is larger than 1; below 1e-4 it is nothing.
+ */
+export function sineSeries(wave: Float32Array, count: number): number[] {
+  const length = wave.length;
+  const sizes: number[] = [];
+  for (let n = 1; n <= count; n++) {
+    let sine = 0;
+    let cosine = 0;
+    for (let i = 0; i < length; i++) {
+      const angle = (2 * Math.PI * n * i) / length;
+      sine += wave[i] * Math.sin(angle);
+      cosine += wave[i] * Math.cos(angle);
+    }
+    sizes.push((Math.hypot(sine, cosine) * 2) / length * (sine < 0 ? -1 : 1));
+  }
+  const largest = Math.max(1, ...sizes.map((v) => Math.abs(v)));
+  return sizes.map((v) => (Math.abs(v / largest) < 1e-4 ? 0 : v / largest));
+}

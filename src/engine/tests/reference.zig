@@ -568,7 +568,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the level of a filter's type, which went in steps under a moving
     // cutoff or resonance (filter_track.GainLine).
     // And for the Sallen-Key's output, which had a corner at 0.95.
-    0x7d5230abf12b8204,
+    // And for filter 2 and the bypass, which the run turns under its notes:
+    // they fade without a step or a corner.
+    0x9ae7fbcecbdcfc87,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at
@@ -578,27 +580,47 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // 0xe8b1001ac4253569.
     // And for a note that starts with the unison and the phases set right before
     // it, and for where a unison's voices start (unison.START_PLACES).
-    0x3f9acb0cd6be9da0,
+    // And for the noise's key tracking, which is turned under the notes here:
+    // it glides in 5 ms, and its level comes from another grid.
+    // The colour is turned there too: its own level comes with it at once.
+    // And for the phase mode FREE, which the run plays: its first notes start at
+    // places of their own, not all at 0.
+    0x69cf539357d78bd5,
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
-    0x73f096fdcd68aba8,
+    // And for the live source, which the run plays: it keeps the quiet samples
+    // of a sound too.
+    // And for the spectral oscillator: away from its source's key a partial
+    // goes by its frequency, not by the number of the bin it stands in, and is
+    // as loud between two bins as on one. (What its blur lets run free lies on
+    // the middle of a bin and is made no louder.)
+    // And for the grains: each voice and oscillator draws from a start of its own.
+    // And for the wavetable on oscillator 1, which starts at its phase, not at 0,
+    // and adds it up in 32 bits as on the other two.
+    0x48ca34f309ead90d,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
     // And for a note that starts with the LFO's retrigger set right before it.
-    0xa97bdfb1de17d95e,
+    // And for the wavetable on oscillator 1, as the engines.
+    0xda507c0f1e9b6670,
     // arp and chords
     // Anew for a note that starts with the chord memory and the arpeggiator set
     // right before it.
     // And for the run itself: it plays every mode, rate, number of repeats and
     // of octaves, where it played the first and the last mode at the fastest
     // rate. Only the run changed for that, not the engine.
-    0x33a859d8622d1547,
+    // And for the seed of the arpeggiator, which a new engine did not have:
+    // its random order played the lowest key alone.
+    0xaf466105c8fd762a,
     // effects
     // Anew for the distortion: its first way up closes at half the sample
     // rate, and its shapers are averaged with a triangle around each sample.
-    0x9b80844bc905ca97,
+    // And for the last steps of a glide in f32: the mix and the onset of the
+    // delay and the reverb go on where the first lowpass stood 1e-7 before its
+    // target. 7.5e-9 at most, 161.6 dB under the run.
+    0xd0c4b83c561d1a08,
     // voices
     voices_reference_hash(voice.MAX_VOICES) orelse 0,
     // rest

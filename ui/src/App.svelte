@@ -142,9 +142,7 @@
     hasWavetable = false;
     hasGranular = false;
     hasFm = false;
-    showBreeder = false;
-    modDrawerView = 'lfo';
-    modLfo = 0;
+    // What the player has open stays open (stores/view.svelte.ts): INIT is for the sound.
     initEpoch += 1;
   }
   function onSubOctaveChange(e: Event): void {
@@ -491,7 +489,7 @@
             }} />
           {/key}
         </div>
-        <div class="panel-right panel-right-col">
+        <div class="panel-right panel-right-col" class:wave-drawn={hasWavetable && !hasFm}>
           {#if showNeural}
             <NeuralNavigator />
           {:else}
@@ -956,6 +954,12 @@
      the larger share of the column. */
   .panel-right-col > :global(.fm-matrix) {
     flex: 1.7;
+  }
+
+  /* So are the bars of the wavetable: at half the column they were 12 px
+     high, twelve steps for a hand. Beside the FM matrix there is no room. */
+  .wave-drawn > :global(.wt-editor) {
+    flex: 2.4;
   }
 
   .monitor-strip {

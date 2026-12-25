@@ -482,6 +482,12 @@ pub const ParamID = enum(u16) {
     // input; it sounds from the gate on (dBFS of the input's level).
     input_play = 380,
     input_gate = 381,
+    // The most notes a layer sounds at a time; 0: as many as there are
+    // voices (VoiceManager.make_room says which note gives way).
+    voice_limit = 391,
+    // How far the decay and release of a voice's three envelopes follow its
+    // key (env_key_follow.zig): 0 not at all, 1 half the time an octave up.
+    env_key_follow = 397,
     // The master EQ as a parametric EQ (#483, effects/eq.zig): each band's
     // frequency and Q, and the first and last band as shelves. At their
     // defaults it is the graphic EQ it was (60 Hz to 12 kHz, Q 1/0.71).
@@ -621,7 +627,7 @@ pub fn is_choice(id: ParamID) bool {
     return switch (id) {
         // Whole, and yet more or less of something.
         .osc1_octave, .osc2_octave, .osc3_octave, .sub_octave => false,
-        .osc1_uni_count, .osc2_uni_count, .osc3_uni_count => false,
+        .osc1_uni_count, .osc2_uni_count, .osc3_uni_count, .voice_limit => false,
         .chord_interval_1, .chord_interval_2, .chord_interval_3, .chord_interval_4, .chord_interval_5 => false,
         .layer_key_low, .layer_key_high, .layer_vel_low, .layer_vel_high => false,
         .osc1_smp_root, .osc2_smp_root, .osc3_smp_root, .tuning_root, .tuning_ref_note => false,
@@ -942,6 +948,7 @@ pub fn spec(id: ParamID) Spec {
         .menv_attack_curve => .{ .min = -1.0, .max = 1.0, .default = 0.21972245773362196 },
         .vel_curve => .{ .min = -1.0, .max = 1.0, .default = 0.0 },
         .vel_amp => .{ .min = 0.0, .max = 1.0, .default = 1.0 },
+        .env_key_follow => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
         .voice_mode => .{ .min = 0.0, .max = 2.0, .default = 0.0, .whole = true },
         .mono_priority => .{ .min = 0.0, .max = 2.0, .default = 0.0, .whole = true },
         .glide_time => .{ .min = 0.0, .max = 10.0, .default = 0.0, .unit = "s" },
@@ -1006,6 +1013,7 @@ pub fn spec(id: ParamID) Spec {
         .osc3_smp_xfade => .{ .min = 0.0, .max = 0.5, .default = 0.0 },
         .input_play => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
         .input_gate => .{ .min = -80.0, .max = 0.0, .default = -45.0, .unit = "dB" },
+        .voice_limit => .{ .min = 0.0, .max = 128.0, .default = 0.0, .whole = true },
         _ => .{ .min = 0.0, .max = 0.0, .default = 0.0 },
     };
 }
@@ -1266,6 +1274,44 @@ pub const ParamState = struct {
         }
         self.snapshots[dst].version = self.snapshots[src].version + 1;
         self.latest.store(dst, .seq_cst);
+    }
+
+    /// `set_param_batch` for a writer that comes back to the same parameters
+    /// again and again and is not their only one (the morph). One that
+    /// no longer holds what this writer left there (`left`) was set by
+    /// somebody else: it is `theirs` from then on, whatever it holds later,
+    /// and stays as it is. `all`: the writer takes them all again. Looked at
+    /// and written under one lock, or a value set in between were lost.
+    /// Whether it wrote: where nothing changes there is no new version.
+    pub fn set_where_left(self: *ParamState, ids: []const ParamID, values: []const f64, left: []f64, theirs: []bool, all: bool) bool {
+        std.debug.assert(ids.len == values.len and ids.len == left.len and ids.len == theirs.len);
+        self.mutex.lock();
+        defer self.mutex.unlock();
+
+        const src = self.latest.load(.seq_cst);
+        const held = &self.snapshots[src].values;
+        var to: ?u8 = null;
+        for (ids, values, left, theirs) |id, value, *kept, *others| {
+            const k = @intFromEnum(id);
+            if (all) {
+                others.* = false;
+                kept.* = held[k];
+            } else if (held[k] != kept.*) others.* = true;
+            if (others.*) continue;
+            const next = within_range(k, value) orelse continue;
+            if (next == held[k]) continue;
+            const dst = to orelse free_slot(src, self.reading.load(.seq_cst));
+            if (to == null) self.catch_up(dst, src);
+            to = dst;
+            kept.* = next;
+            self.snapshots[dst].values[k] = next;
+            self.mark_written(dst, k);
+            self.wrote(k);
+        }
+        const dst = to orelse return false;
+        self.snapshots[dst].version = self.snapshots[src].version + 1;
+        self.latest.store(dst, .seq_cst);
+        return true;
     }
 
     /// `set_param_batch` for the audio thread: it never waits. Returns the
@@ -1541,7 +1587,9 @@ test "every parameter has a spec: its default within its range, whole values who
     // 315 + the 18 of the parametric master EQ (WP-483: frequency, Q and shape of its eight bands) + its design (680).
     // + the physical string's pluck color (WP-530).
     // + the 7 of the vocoder (WP-451).
-    try std.testing.expectEqual(@as(usize, 342), count);
+    // + the voice limit of a layer.
+    // + the envelopes' times following the key.
+    try std.testing.expectEqual(@as(usize, 344), count);
 }
 
 test "a new sound is every parameter at its spec's default, in every layer (#539 A20)" {
