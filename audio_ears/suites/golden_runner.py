@@ -8,7 +8,8 @@ import time
 import numpy as np
 from pathlib import Path
 
-from ..core.capture import CAPTURE_READY_DEADLINE_S, record_and_load, SAMPLE_RATE, WAV_DIR
+from ..core import take_events
+from ..core.capture import CAPTURE_READY_DEADLINE_S, get_run_id, record_and_load, SAMPLE_RATE, WAV_DIR
 from ..core.patch_engine import load_pack, apply_patch, apply_variant, hard_reset
 from ..analyzers.objective import rms_db
 
@@ -18,6 +19,9 @@ BEAT_S = 60.0 / BPM  # Seconds per beat
 
 # After its end a recording waits for its marker, and is then copied: three attempts of at most 30 s, 6 s between them.
 RECORDING_ENDS_S = CAPTURE_READY_DEADLINE_S + 120.0
+
+RENDER_TAIL_S = 1.0  # judged after the last note of a pattern
+RENDER_SPARE_S = 0.5  # recorded beyond that: a slow attack sounds later than its note
 
 _recording = None  # the thread of the recording started last
 
@@ -148,6 +152,31 @@ def _fingerprint(signal: np.ndarray, sr: int) -> dict:
     }
 
 
+def heard_s(pattern: dict) -> float:
+    """What is judged of a render, in seconds from its first sound: the pattern and what dies away after it."""
+    return max((end for _, end, _ in note_spans(pattern)), default=0.0) + RENDER_TAIL_S
+
+
+def with_tail(pattern: dict) -> dict:
+    """The pattern, recorded for as long as it is judged and RENDER_SPARE_S more."""
+    return {**pattern, "bars": max(pattern.get("bars", 4), (heard_s(pattern) + RENDER_SPARE_S) / (4 * BEAT_S))}
+
+
+def render_print(mono: np.ndarray, sr: int, pattern: dict, events: dict | None) -> dict:
+    """What a baseline holds of a render: the sound of the whole pattern and of each of its notes, when it begins
+    after its first note and how long it lasts.
+
+    From the first sound on: how long a recording waits for its first note is another time in every run, and with
+    the wait in it the frames of the spectrum lie elsewhere in the notes. The first fifth of the recording was
+    left out before, and the attack with it.
+    """
+    from . import filters
+    take = filters.from_the_first_sound(mono, sr, heard_s(pattern))
+    return {**_fingerprint(take, sr), "onset_ms": filters.onset_ms(mono, sr, events),
+            # Of the part that is judged: a release that outlasts it is as long in every run.
+            "length_ms": filters.length_ms(take, sr), "notes": filters.note_prints(take, sr, pattern)}
+
+
 def _profile_match(patch: dict, midi_pattern: dict, left: np.ndarray, right: np.ndarray, sr: int) -> dict | None:
     """The patch's target profile against its recording, measured note by
     note from the onset of the first; None for a patch without one (#535)."""
@@ -243,7 +272,7 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
                 time.sleep(0.1)
 
                 # Play pattern + record
-                cap = _play_midi_pattern(adapter, midi_pattern, render_name, warmup)
+                cap = _play_midi_pattern(adapter, with_tail(midi_pattern), render_name, warmup)
 
                 # Load and fingerprint
                 rec_path = WAV_DIR / f"{render_name}.f32raw"
@@ -251,9 +280,8 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
                     from ..core.capture import load_capture
                     left, right, sr = load_capture(rec_path)
                     mono = ((left + right) * 0.5).astype(np.float32)
-                    skip = int(len(mono) * 0.2)
-                    steady = mono[skip:]
-                    fp = _fingerprint(steady, sr)
+                    fp = render_print(mono, sr, midi_pattern,
+                                      take_events.fetch(get_run_id(render_name), WAV_DIR, render_name))
                     # The profile from the onset on: the attack is part of it (#513).
                     profile = _profile_match(patch, midi_pattern, left, right, sr)
                 else:

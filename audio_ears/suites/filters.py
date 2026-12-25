@@ -1204,10 +1204,10 @@ def note_prints(signal: np.ndarray, sr: int, pattern: dict) -> list[dict]:
     The print of the whole phrase does not know the order of its notes: two of them swapped passed every time, and
     one left out five times in eight.
     """
-    from .golden_runner import BEAT_S
+    from .golden_runner import note_spans
     if first_sound(signal) is None:
         return []  # silence: judge_against_baseline says so
-    begins = sorted({round((n["beat"] - 1.0) * BEAT_S * sr) for n in pattern["notes"]})
+    begins = sorted({round(start * sr) for start, _end, _note in note_spans(pattern)})
     return [spectral_print(signal[a:b], sr) for a, b in zip(begins, [*begins[1:], len(signal)])]
 
 
