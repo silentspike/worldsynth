@@ -18,7 +18,7 @@ leaves less to fold back than the map says.
               every cell within 6 dB, or both under -90 dB; each cell finds a
               line planted into its take 3 dB over it, or has no value; and a
               higher tier folds back no more than the one below (3 dB)
-  2-MapBetween  what the meter shows between the cells, for two notes and an
+  2-MapBetween  what the meter shows between the cells, for three notes and an
               amount that are not in the map: the engine folds back at most
               6 dB more than shown. (Too much is never shown either: each cell
               holds both ways in 1, and between them it shows no more than the
