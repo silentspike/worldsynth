@@ -1349,6 +1349,8 @@ pub const Part = struct {
     wt_along_smooth: f32 = 0.0,
     /// Whether a voice sounded in the last block.
     had_voice: bool = false,
+    /// Samples until every warp path has faded out since a warp was last on.
+    warp_ebb: usize = 0,
     /// The engines of the three oscillators as they are rendered, and where
     /// a change of them stands (see take_engines).
     engines_shown: ?[3]f32 = null,
@@ -2393,6 +2395,23 @@ pub const Engine = struct {
                 state[0..8].* = phaser_inst.z1;
                 state[8..16].* = phaser_inst.z2;
             },
+        }
+    }
+
+    /// Whether a warp path of the voice still sounds (warp_edges.zig, unison_edges.zig).
+    pub noinline fn warp_path_runs(self: *const Engine, voice_idx: usize) bool {
+        for (&self.edge_pool[voice_idx]) |*path| if (path.running) return true;
+        if (voice_idx < unison_edges.POOL_VOICES) {
+            for (&self.unison_edge_pool[voice_idx]) |*path| if (path.running) return true;
+        }
+        return false;
+    }
+
+    /// The first samples of the note went by without its warp paths.
+    noinline fn warp_paths_begun(self: *Engine, voice_idx: usize) void {
+        for (&self.edge_pool[voice_idx]) |*path| path.fresh = false;
+        if (voice_idx < unison_edges.POOL_VOICES) {
+            for (&self.unison_edge_pool[voice_idx]) |*path| path.fresh = false;
         }
     }
 
@@ -5031,6 +5050,10 @@ pub const Engine = struct {
             inline for (0..voice.WARP_SLOT_COUNT) |slot_idx| {
                 const smoother = &part.warp_smoothers[osc_idx][slot_idx];
                 smoother.set_target(std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(WARP_AMOUNT_PARAMS[osc_idx][slot_idx])])), 0.0, 1.0));
+                // Below 1e-6 a slot does nothing. On the way to 0 the glide
+                // reached its end only where the numbers do, 1.8 s later, and
+                // as long the voices were worked out sample by sample.
+                if (smoother.target <= 1e-6 and smoother.current <= 1e-6) smoother.current = smoother.target;
                 if (!smoother.is_settled()) warp_moving = true;
             }
         }
@@ -5059,6 +5082,7 @@ pub const Engine = struct {
             warp_edges.look_ahead(&pb.warp_ahead, part.warp_smoothers, modes, warp_bypass, decode_warp_slot);
         }
         pb.warp_moving = warp_moving;
+        part.warp_ebb -|= frames;
         inline for (0..voice.OSC_COUNT) |osc_idx| {
             inline for (0..voice.WARP_SLOT_COUNT) |slot_idx| {
                 // The slots of the block: where the amounts stand at its end.
@@ -5076,6 +5100,9 @@ pub const Engine = struct {
                 any_pwm_warp = any_pwm_warp or (slot.amount > 1e-6 and slot.phase_mode == @intFromEnum(warp.PhaseWarpMode.pwm));
             }
         }
+
+        // The fade of a path, and the block in which it starts.
+        if (any_warp or warp_moving) part.warp_ebb = @as(usize, @intFromFloat(warp_edges.WarpEdges.FADE)) + 2 * BLOCK_SIZE;
 
         // WP-187: Quality tier (once per block)
         const quality_tier = quality_mod.from_param(snap.values[@intFromEnum(param.ParamID.quality_tier)]);
@@ -5615,7 +5642,12 @@ pub const Engine = struct {
                     any_genetic or // the genome's table, read the wavetable's way (also any_wt)
                     any_pd or // Phase Distortion is rendered from warped phase in the voice loop
                     any_fm or // WP-184: FM needs per-sample for operator feedback
-                    any_warp;
+                    any_warp or pb.warp_moving or // the amount may be 0 at the block's end and not at its start
+                    // A warp just switched off: its path fades out in the loop. Asked last, of
+                    // the voices nothing else keeps there: the paths lie wide apart in memory.
+                    (part.warp_ebb > 0 and self.warp_path_runs(voice_idx));
+                // The note has begun without a warp: one that comes now fades in.
+                if (note_started and !use_per_sample) self.warp_paths_begun(voice_idx);
 
                 // #545: while the note can take the oversampled path, oscillator 1
                 // before its warp is kept for every block (os_raw_buf).
