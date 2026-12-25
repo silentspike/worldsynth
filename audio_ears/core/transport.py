@@ -20,13 +20,16 @@ import itertools
 import json
 import math
 import os
+import subprocess
 import threading
 import time
 from dataclasses import dataclass, field, replace
 
 from . import matrix
 from .arrivals import COURSE_GAP_S, Arrivals, behind, caught_up
+from .capture import LoopLost, lost_to_the_loop
 from .machine import Machine
+from .overall import NOT_MEASURED
 from .ui_ledger import UiLedger
 
 
@@ -462,10 +465,11 @@ class TransportAdapter:
             self.flush_ui()
 
     def spoilt(self) -> dict[str, str]:
-        """The recordings through the window since the last call that are no measurement, and why: this machine did
-        not run, or the window, here or on another machine, stood still or was behind on a course."""
+        """The recordings since the last call that are no measurement, and why: through the window, that this machine
+        did not run, or the window, here or on another machine, stood still or was behind on a course; and on any
+        path, that the UR22 recorder had stopped."""
         watched, self._watched = self._watched, []
-        why = self.ledger.take_invalid()
+        why = {**lost_to_the_loop(), **self.ledger.take_invalid()}
         if not watched:
             return why
         since = time.time() - time.monotonic()
@@ -1529,7 +1533,7 @@ def note_off_ui(client, note: int, delay: float = 0.02) -> None:
     time.sleep(delay)
 
 
-# A suite with a recording that is no measurement runs again, this often at most.
+# A suite with a recording that is no measurement runs again, this often at most; so does the calibration before it.
 REPEATS = 3
 # What a test needs (path_scoring.py, UI_PASS_SCORE).
 PASS_SCORE = 9.0
@@ -1565,13 +1569,47 @@ def _with_tests(results, tests: dict):
     return list(tests.values())
 
 
+def _record_the_loop(adapter) -> None:
+    """The UR22 recorder runs before a pass begins. Where it cannot be started again nothing that follows is judged
+    over the loop: the process ends as not measured, at once."""
+    from .ur22 import ur22_capture_resume
+    try:
+        ur22_capture_resume(direct=not getattr(adapter, "window_only", False))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+        print(f"NOT MEASURED: {error}", flush=True)
+        raise SystemExit(NOT_MEASURED) from error
+
+
+def calibrate_until_valid(adapter: TransportAdapter, calibrate) -> dict:
+    """`calibrate()`, and again while a recording of it is no measurement. The suites are judged against it: what
+    spoils it is no concern of theirs, and none of them makes it good by running again. When it never was good the
+    process ends as not measured, neither passed nor failed. A spoilt one leaves no file: a run of single tests takes
+    the calibration it finds."""
+    from .capture import WAV_DIR
+    for again in range(REPEATS + 1):
+        _record_the_loop(adapter)
+        calibration = calibrate()
+        adapter.finish_ui()
+        spoilt = adapter.spoilt()
+        if not spoilt:
+            return calibration
+        (WAV_DIR / "calibration.json").unlink(missing_ok=True)
+        for what in spoilt.values():
+            print(f"  [ui-path] INVALID {what}", flush=True)
+        if again < REPEATS:
+            adapter.ledger.repeated(len(spoilt), next(iter(spoilt.values())))
+            print(f"  [ui-path] {len(spoilt)} recordings of the calibration are no measurement: it runs once more", flush=True)
+    print(f"NOT MEASURED: the calibration was spoilt {REPEATS + 1} times, last {next(iter(spoilt.values()))}", flush=True)
+    raise SystemExit(NOT_MEASURED)
+
+
 def run_until_valid(adapter: TransportAdapter, run, takes=None):
     """`run()` a suite, and again while a recording in it is no measurement.
 
-    That is one during which the machine did not run (core/machine.py), or the window did not: up to REPEATS times
-    more. A test keeps its result from the first run in which all its recordings were good, so a long suite gets
-    through on a machine that is disturbed now and then; but one that fails on good recordings of a later run has failed. What is spoilt each time is entered as not measured:
-    neither passed nor failed. A window that is slow of itself would pass for a disturbed one here: every time it was
+    That is one during which the machine did not run (core/machine.py), or the window did not, or one the UR22 recorder
+    missed: up to REPEATS times more. A test keeps its result from the first run in which all its recordings were good,
+    so a long suite gets through on a machine that is disturbed now and then; but one that fails on good recordings of a
+    later run has failed. What is spoilt each time is entered as not measured: neither passed nor failed. A window that is slow of itself would pass for a disturbed one here: every time it was
     late is in the closing lines, and is judged by the stalls of its machine (scripts/ui-lateness.py).
 
     `takes`: () -> (test -> its recordings, recording -> the id of its last take, to set that id); without it the run
@@ -1582,6 +1620,7 @@ def run_until_valid(adapter: TransportAdapter, run, takes=None):
     last: dict = {}  # every test of any run -> its last result
     why: dict = {}  # test -> what spoilt it last
     for again in range(REPEATS + 1):
+        _record_the_loop(adapter)
         results = run()
         adapter.finish_ui()
         spoilt = adapter.spoilt()
@@ -1593,6 +1632,8 @@ def run_until_valid(adapter: TransportAdapter, run, takes=None):
         for test, result in tests.items():
             mine = set(used[test].values())
             spoils = [take for take in spoilt if take in mine] or ([] if mine and is_red(result) else list(stray))
+            if is_red(result) and all(isinstance(spoilt[take], LoopLost) for take in spoils):
+                spoils = []  # what the engine wrote was good, and failed
             if test in good and (spoils or is_red(good[test][0]) or not is_red(result)):
                 continue
             if spoils:

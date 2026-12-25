@@ -297,7 +297,7 @@ _agg("O9-WaveChar", "quality",
 # PHASE 1: VA-Core + Warp (O10, O12, O13, O22-Vorab) — 26 Tests
 # ══════════════════════════════════════════════════════════════
 
-# ── O10-HardSync (8) ────────────────────────────────────────
+# ── O10-HardSync (9) ────────────────────────────────────────
 # The slave's pitch against the master's. What the controls reach: whole
 # octaves (osc2_octave, -3 to 3) and up to 100 cents either way
 # (osc2_detune). The takes used to set osc2_detune to 1200 times a "ratio":
@@ -328,8 +328,17 @@ for suffix, sync, octave, cents, wave, note, desc in _sync_configs:
          scoring="Größte Linie zwischen den Harmonischen des Masters: 90 dB darunter = 9, 100 dB = 10",
          role="baseline" if suffix == "off" else "test")
 
+# Every voice of a slave's unison has a pitch of its own, and the master resets them all. The side voices used to run
+# on: seven slaves beside the master's harmonics instead of one sound on them.
+_reg("osc_sync_uni7", "O10-HardSync",
+     dict(osc=WAVE_SAW), note=NOTE_C4, dur=2.0,
+     extra={"osc2_waveform": WAVE_SAW, "osc2_level": 1.0, "osc2_sync": 1, "osc2_octave": 1, "osc2_detune": 100.0,
+            "osc2_uni_count": 7, "osc2_uni_detune": 50, "osc2_uni_spread": 0.5},
+     desc="Sync, Slave 2,119:1 mit Unison 7: der Master setzt jede Stimme zurück",
+     scoring="wie die übrigen: größte Linie zwischen den Harmonischen des Masters, 90 dB darunter = 9, 100 dB = 10")
+
 _agg("O10-HardSync", "quality",
-     [f"osc_sync_{s}" for s, *_ in _sync_configs],
+     [f"osc_sync_{s}" for s, *_ in _sync_configs] + ["osc_sync_uni7"],
      desc="Hard Sync: der Slave folgt der Periode des Masters, seine Resets falten nichts hörbar zurück",
      method="between_harmonics(): größte Linie, die auf keiner Harmonischen des Masters liegt, 20 Hz bis 20 kHz")
 
@@ -491,7 +500,7 @@ _agg("O11-CrossMod", "quality",
 # PHASE 3: Unison (O14) — 10 Tests
 # ══════════════════════════════════════════════════════════════
 
-# ── O14-Unison (10) ─────────────────────────────────────────
+# ── O14-Unison (11) ─────────────────────────────────────────
 _uni_configs = [
     ("1_default", 1, 0, 0.5, 0, NOTE_C4, "1 Voice — Mono Baseline"),
     ("2_default", 2, 50, 0.5, 0, NOTE_C4, "2 Voices — minimaler Detune"),
@@ -512,8 +521,18 @@ for suffix, count, detune, spread, curve, note, desc in _uni_configs:
          desc=desc,
          scoring="Jede Stimme einzeln gegen das Unison-Gesetz: höchstens 1 dB in Pegel und Seite, ein Zehntel des Abstands zur Nachbarstimme in der Tonhöhe (10 Punkte: 0,5 dB, ein Zwanzigstel)")
 
+# The same unison on oscillator 2 alone. Its voices used to be summed first and then panned and weighted once more for
+# each of them: no width, and 3 to 10.5 dB too loud.
+_reg("osc_uni_8_osc2", "O14-Unison",
+     dict(osc=WAVE_SAW), note=NOTE_C4, dur=2.0, est=5.0,
+     extra={"osc1_level": 0.0, "osc2_waveform": WAVE_SAW, "osc2_level": 1.0,
+            "osc2_uni_count": 8, "osc2_uni_detune": 50, "osc2_uni_spread": 0.8, "osc2_uni_curve": 0},
+     wanted={"unison_on": 2},
+     desc="8 Voices auf Oszillator 2 allein: jede wie auf Oszillator 1",
+     scoring="wie die übrigen: jede Stimme einzeln gegen das Unison-Gesetz in Pegel, Seite und Tonhöhe")
+
 _agg("O14-Unison", "quality",
-     [f"osc_uni_{s}" for s, *_ in _uni_configs],
+     [f"osc_uni_{s}" for s, *_ in _uni_configs] + ["osc_uni_8_osc2"],
      desc="Unison mit 1 bis 16 Stimmen: jede an ihrem Platz in Pegel, Tonhöhe und Panorama, drei Kurven, hohe Note",
      method="unison_voices: Linien der Stimmen an den höchsten trennbaren Teiltönen, links und rechts; Breite und Mono-Verlust nur als Anzeige")
 
@@ -620,7 +639,7 @@ _agg("O15d-WTAlias", "quality", ["osc_wt_alias_c7"],
      desc="Wavetable: Aliasing-Rejection bei C7 mit harter Schwelle",
      method="measure_aliasing() auf dem Steady-State")
 
-# ── O16-FM (8) ──────────────────────────────────────────────
+# ── O16-FM (9) ──────────────────────────────────────────────
 _fm_configs = [
     ("1to1", 1.0, 0.3, "FM 1:1 — Grundton + Seitenbänder"),
     ("2to1", 2.0, 0.3, "FM 2:1 — Oktave, klassischer FM"),
@@ -639,8 +658,20 @@ for suffix, ratio, level, desc in _fm_configs:
                 "fm_level_3": 1.0, "fm_matrix_02": level},
          desc=desc, scoring="Ratio-Accuracy, Sideband-Position, Pitch-Stabilität")
 
+# Two oscillators play the same operators, the second an octave higher. At a ratio of 2 the lines of the first are the odd
+# multiples of its note and those of the second the odd multiples of the octave: none falls on another. The three
+# oscillators used to share one set of operators, and the second did not hear of its octave.
+_reg("osc_fm_two_octaves", "O16-FM",
+     dict(osc=6), note=NOTE_C4, dur=2.0,
+     extra={"osc2_waveform": 6, "osc2_level": 1.0, "osc2_octave": 1,
+            "fm_ratio_1": 2.0, "fm_level_1": 0.3, "fm_ratio_2": 2.0, "fm_level_2": 0.3,
+            "fm_level_3": 1.0, "fm_matrix_02": 0.3},
+     wanted={"fm_pair": 2.0},
+     desc="FM auf Oszillator 1 und eine Oktave höher auf Oszillator 2: beide klingen, jeder auf seiner Tonhöhe",
+     scoring="Linien 1, 3 und 5 beider Oszillatoren: höchstens 1 dB verschieden = 9, 0,5 dB = 10")
+
 _agg("O16-FM", "quality",
-     [f"osc_fm_{s}" for s, _, _, _ in _fm_configs],
+     [f"osc_fm_{s}" for s, _, _, _ in _fm_configs] + ["osc_fm_two_octaves"],
      desc="FM-Synthese Qualität: Ratios, Feedback, Bell, Sweet Spots",
      method="find_spectral_peaks() für Sideband + Ratio-Verifikation")
 

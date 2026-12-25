@@ -31,6 +31,9 @@ class ViewStays(unittest.TestCase):
         finally:
             cls.client.close()
 
+    def setUp(self):
+        self.layer("a")  # a test that stopped early may have left B shown, and the next one began there
+
     def is_on(self, *names):
         return {n: (s or {}).get("on") for n, s in self.client.control_state(list(names)).items()}
 
