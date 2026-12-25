@@ -131,3 +131,9 @@ def test_a_single_advanced_take_is_recorded_with_the_one_it_is_compared_with():
     assert {"ae_spectral_freeze", "ae_granular_density", "ae_pd_warp_bypass"} <= set(ENGINES)
     for name, other in ENGINES.items():
         assert advanced.expand_test_filter({name}) == {name, other}, name
+
+
+def test_a_test_left_over_from_another_run_is_no_recording(monkeypatch, tmp_path):
+    engine_run(monkeypatch, tmp_path, "ae_spectral_freeze", TONE)
+    found = advanced._analyze_all([], {"ae_spectral_freeze"})
+    assert {(r["detail"], r["passed"]) for r in found} == {("no recording found", False)}

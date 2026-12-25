@@ -308,9 +308,10 @@ def _analyze_all(captures: list[dict], test_filter: set[str] | None = None, name
     capture_by_name = {c["name"]: c for c in captures}
     for idx, rec_name in enumerate(sorted(needed), start=1):
         spec = RECORDINGS[rec_name]
-        cap = capture_by_name.get(rec_name, {"file_name": rec_name, "sr": SAMPLE_RATE})
         _plog(f"  ANA {idx}/{len(needed)} {rec_name}")
-        signal, sr = _load_recording(cap["file_name"])
+        # Of this run; a file of that name left over from another one is no recording of it.
+        taken = capture_by_name.get(rec_name)
+        signal, sr = (np.zeros(0, dtype=np.float32), SAMPLE_RATE) if taken is None else _load_recording(taken["file_name"])
 
         if signal.size < 100:
             results.append({
