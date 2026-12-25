@@ -2,6 +2,7 @@
   import { paramStore } from '$lib/stores/params.svelte';
   import { takesValue } from '$lib/utils/takesValue';
   import { P, SPEC } from '$lib/params/engine';
+  import { fmArc, fmPoint, fmStage, HANDLE } from '$lib/utils/fmStage';
 
   // The nine routes from fm_matrix_00 on, row by row (WP-184).
   const FM_MOD_BASE = P.fm_matrix_00;
@@ -30,37 +31,9 @@
   // 400x300 drawing stood 17 px high there, #539): the operators in a row,
   // the ways forward as arcs above, the ways back below, an operator's own
   // feedback as a point in its box.
-  const STAGE_W = 420;
-  const STAGE_H = 84;
-  const OP_W = 64;
-  const OP_H = 24;
-  const OP_Y = STAGE_H / 2;
-  const OP_X = [70, 210, 350];
-  /** How far an arc between neighbours and one across the row bows out. */
-  const BOW_NEAR = 22;
-  const BOW_FAR = 46;
-
-  function getCablePoints(from: number, to: number): { x1: number; y1: number; x2: number; y2: number; cx: number; cy: number } {
-    const x1 = OP_X[from];
-    const x2 = OP_X[to];
-    const bow = Math.abs(to - from) === 2 ? BOW_FAR : BOW_NEAR;
-    // Forward above the row, back below it.
-    const side = to > from ? -1 : 1;
-    const edge = OP_Y + side * (OP_H / 2);
-    return { x1, y1: edge, x2, y2: edge, cx: (x1 + x2) / 2, cy: edge + side * bow };
-  }
-
-  function getCablePath(from: number, to: number): string {
-    const p = getCablePoints(from, to);
-    return `M ${p.x1} ${p.y1} Q ${p.cx} ${p.cy}, ${p.x2} ${p.y2}`;
-  }
-
-  /** Where a route is held: the middle of its arc, or in the operator's box for its own feedback. */
-  function getCableMidpoint(from: number, to: number): { x: number; y: number } {
-    if (from === to) return { x: OP_X[from] + OP_W / 2 - 12, y: OP_Y };
-    const p = getCablePoints(from, to);
-    return { x: (p.x1 + 2 * p.cx + p.x2) / 4, y: (p.y1 + 2 * p.cy + p.y2) / 4 };
-  }
+  let width = $state(420);
+  let height = $state(84);
+  let stage = $derived(fmStage(width, height));
 
   function onNodePointerDown(from: number, to: number, e: PointerEvent): void {
     dragStartVal = matrix[from][to];
@@ -114,15 +87,15 @@
     title="Only operator C sounds. A and B are heard through what they modulate: A into B needs B into C (or A into C)."
   >OUT = C</span>
 
-  <div class="fm-stage" style:aspect-ratio="{STAGE_W} / {STAGE_H}">
-    <svg viewBox="0 0 {STAGE_W} {STAGE_H}" class="fm-svg" data-testid="canvas-fm-matrix" aria-hidden="true">
+  <div class="fm-stage" bind:clientWidth={width} bind:clientHeight={height}>
+    <svg viewBox="0 0 {width} {height}" class="fm-svg" data-testid="canvas-fm-matrix" aria-hidden="true">
       <!-- Cables -->
       {#each ROUTES as from}
         {#each ROUTES as to}
           {@const val = matrix[from][to]}
           {#if from !== to}
             <path
-              d={getCablePath(from, to)}
+              d={fmArc(stage, from, to)}
               fill="none"
               stroke="var(--color-osc)"
               stroke-width={1 + share(val) * 3}
@@ -134,12 +107,12 @@
       {/each}
 
       <!-- Operator blocks -->
-      {#each OP_X as x, i}
+      {#each stage.x as x, i}
         <rect
-          x={x - OP_W / 2}
-          y={OP_Y - OP_H / 2}
-          width={OP_W}
-          height={OP_H}
+          x={x - stage.boxWidth / 2}
+          y={stage.y - stage.boxHeight / 2}
+          width={stage.boxWidth}
+          height={stage.boxHeight}
           rx="5"
           fill="var(--bg-recessed)"
           stroke="var(--color-osc)"
@@ -147,11 +120,11 @@
           stroke-opacity="0.5"
         />
         <text
-          x={x - OP_W / 2 + 9}
-          y={OP_Y + 4.5}
+          x={x - stage.boxWidth / 2 + stage.font * 0.7}
+          y={stage.y + stage.font * 0.35}
           fill="var(--color-osc)"
           font-family="'JetBrains Mono', monospace"
-          font-size="13"
+          font-size={stage.font}
           font-weight="700"
         >{operators[i]}</text>
       {/each}
@@ -159,12 +132,12 @@
       <!-- Points the routes are held at -->
       {#each ROUTES as from}
         {#each ROUTES as to}
-          {@const mid = getCableMidpoint(from, to)}
+          {@const mid = fmPoint(stage, from, to)}
           {@const val = matrix[from][to]}
           <circle
             cx={mid.x}
             cy={mid.y}
-            r={5 + share(val) * 3}
+            r={stage.radius * (1 + share(val) * 0.6)}
             fill={val > 0.01 ? 'var(--color-osc)' : 'var(--bg-surface)'}
             fill-opacity={0.25 + share(val) * 0.6}
             stroke="var(--color-osc)"
@@ -182,7 +155,7 @@
     <div class="crossing-overlay">
       {#each ROUTES as from}
         {#each ROUTES as to}
-          {@const mid = getCableMidpoint(from, to)}
+          {@const mid = fmPoint(stage, from, to)}
           <div
             class="crossing-handle"
             class:set={matrix[from][to] > 0.01}
@@ -199,8 +172,10 @@
             title="Op {operators[from]} → Op {operators[to]}: drag up or down, the arrow keys (Shift finer), double-click or Home for none"
             use:takesValue={(value) => set(from, to, value)}
             ondblclick={() => set(from, to, 0)}
-            style:left="{(mid.x / STAGE_W) * 100}%"
-            style:top="{(mid.y / STAGE_H) * 100}%"
+            style:left="{mid.x}px"
+            style:top="{mid.y}px"
+            style:width="{HANDLE}px"
+            style:height="{HANDLE}px"
             onpointerdown={(e) => onNodePointerDown(from, to, e)}
             onpointermove={onNodePointerMove}
             onpointerup={onNodePointerUp}
@@ -234,7 +209,6 @@
     box-shadow: var(--panel-shadow);
     position: relative;
     overflow: hidden;
-    container-type: size;
   }
 
   .section-title {
@@ -250,14 +224,13 @@
     text-shadow: 0 0 12px color-mix(in srgb, var(--color-osc) 40%, transparent);
   }
 
-  /* The drawing and its controls share one frame of the drawing's shape,
-     as large as the card allows. */
+  /* The drawing and its controls share one frame, the whole card. The words stand in its upper corners, where the
+     drawing has nothing: in a row above it they pushed its lowest points out of the card. */
   .fm-stage {
     position: relative;
-    /* As wide as the card, or as wide as its height allows at this shape. The words stand in the upper corners, where
-       the drawing has nothing: in a row above it they pushed its lowest points out of the card. */
-    width: min(100cqw, 100cqh * 5);
-    margin: auto auto 0;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
   }
 
   .fm-svg {
@@ -279,8 +252,6 @@
 
   .crossing-handle {
     position: absolute;
-    width: 20px;
-    height: 20px;
     transform: translate(-50%, -50%);
     pointer-events: all;
     cursor: ns-resize;
