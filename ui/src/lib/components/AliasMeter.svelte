@@ -1,32 +1,27 @@
 <script lang="ts">
   import { P, LAYER_STRIDE } from '$lib/params/engine';
   import { paramStore, meteringStore } from '$lib/stores/params.svelte';
-  import { aliasRisk, highestNote, DIST_SHAPERS, WAVE_WARPS, type AliasMap, type AliasRisk, type Stage } from '$lib/utils/aliasRisk';
+  import { aliasRisk, highestNote, oscillatorStages, DIST_SHAPERS, type AliasMap, type AliasRisk } from '$lib/utils/aliasRisk';
   import measured from '$lib/data/alias-map.json';
 
   // The alias risk of the quality meter: what folds back of what
   // plays, at the highest note that sounds, looked up in what the engine was
   // measured to do (audio_ears/suites/alias_map.py), never guessed. A tier
-  // changes two stages (src/dsp/quality.zig): the wave warps of oscillator 1
-  // and the distortion effect. FM and the filter's drive run at 1x in every
-  // tier and are not measured: they are named so, not given a number.
+  // changes two stages (src/dsp/quality.zig): the wave warps of the
+  // oscillators and the distortion effect. What was not measured (FM, the
+  // filter's drive, hard sync, ring and cross modulation, warps on other
+  // engines) is named so, not given a number.
 
   const MAP = measured as unknown as AliasMap;
   const TIER_NAMES = ['eco', 'high', 'ultra'];
   const LAYERS = ['A', 'B', 'C', 'D'];
-  // The wave warps of each oscillator run on the edge path, at the rate of
-  // the tier (engine.zig, warp_edges.factor_of), for the basic waveforms:
-  // sine, saw, triangle, square, pulse (0 to 3 and 5; not noise). That path
-  // is what the map measured (a saw). Wavetable and Phase Distortion take
-  // other paths: their warps are named as not measured.
-  const EDGE_WAVES = new Set([0, 1, 2, 3, 5]);
-  const OTHER_PATH: Record<number, string> = { 7: 'wavetable', 11: 'phase distortion' };
   const OSCS = [
-    { n: 1, engine: P.osc1_engine, level: P.osc1_level, warps: [[P.osc1_warp1_mode, P.osc1_warp1_amount], [P.osc1_warp2_mode, P.osc1_warp2_amount]] },
-    { n: 2, engine: P.osc2_engine, level: P.osc2_level, warps: [[P.osc2_warp1_mode, P.osc2_warp1_amount], [P.osc2_warp2_mode, P.osc2_warp2_amount]] },
-    { n: 3, engine: P.osc3_engine, level: P.osc3_level, warps: [[P.osc3_warp1_mode, P.osc3_warp1_amount], [P.osc3_warp2_mode, P.osc3_warp2_amount]] },
+    { n: 1, engine: P.osc1_engine, level: P.osc1_level, octave: P.osc1_octave, detune: P.osc1_detune, warps: [[P.osc1_warp1_mode, P.osc1_warp1_amount], [P.osc1_warp2_mode, P.osc1_warp2_amount]] },
+    { n: 2, engine: P.osc2_engine, level: P.osc2_level, octave: P.osc2_octave, detune: P.osc2_detune, warps: [[P.osc2_warp1_mode, P.osc2_warp1_amount], [P.osc2_warp2_mode, P.osc2_warp2_amount]],
+      sync: P.osc2_sync, ring: P.osc2_ring, xmodMode: P.osc2_xmod_mode, xmodAmount: P.osc2_xmod_amount },
+    { n: 3, engine: P.osc3_engine, level: P.osc3_level, octave: P.osc3_octave, detune: P.osc3_detune, warps: [[P.osc3_warp1_mode, P.osc3_warp1_amount], [P.osc3_warp2_mode, P.osc3_warp2_amount]],
+      sync: P.osc3_sync, ring: P.osc3_ring, xmodMode: P.osc3_xmod_mode, xmodAmount: P.osc3_xmod_amount },
   ] as const;
-  const FM_ENGINE = 6;
 
   function value(layer: number, id: number, fallback = 0): number {
     return paramStore.storedIn(layer, id, fallback);
@@ -42,33 +37,28 @@
       if (value(l, P.layer_on, l === 0 ? 1 : 0) < 0.5 || value(l, P.layer_level, 1) <= 0) continue;
       const name = LAYERS[l];
       const tier = TIER_NAMES[Math.round(value(l, P.quality_tier))] ?? 'eco';
-      const stages: Stage[] = [];
-      let basic = false;
-      const unmeasured = new Set<string>();
-      for (const osc of OSCS) {
-        if (value(l, osc.level, osc.n === 1 ? 1 : 0) <= 0) continue;
-        const engine = Math.round(value(l, osc.engine));
-        if (EDGE_WAVES.has(engine)) basic = true;
-        for (const [mode, amount] of osc.warps) {
-          const warp = WAVE_WARPS[Math.round(value(l, mode))];
-          const a = value(l, amount);
-          if (!warp || a <= 0) continue;
-          if (EDGE_WAVES.has(engine)) stages.push({ stage: `warp_${warp}`, amount: a, label: `${name} osc ${osc.n} warp ${warp}` });
-          else if (OTHER_PATH[engine]) unmeasured.add(`${name} osc ${osc.n} warp ${warp} on ${OTHER_PATH[engine]}`);
-        }
-      }
+      const { stages, unmeasured: open, shift } = oscillatorStages(name, OSCS.map((osc) => ({
+        n: osc.n,
+        engine: Math.round(value(l, osc.engine)),
+        level: value(l, osc.level, osc.n === 1 ? 1 : 0),
+        octave: Math.round(value(l, osc.octave)),
+        detune: value(l, osc.detune),
+        warps: osc.warps.map(([mode, amount]) => [value(l, mode), value(l, amount)] as [number, number]),
+        sync: 'sync' in osc && value(l, osc.sync) > 0.5,
+        ring: 'ring' in osc && value(l, osc.ring) > 0.5,
+        xmodMode: 'xmodMode' in osc ? Math.round(value(l, osc.xmodMode)) : 0,
+        xmodAmount: 'xmodAmount' in osc ? value(l, osc.xmodAmount) : 0,
+      })));
+      const unmeasured = new Set(open);
       if (value(l, P.fx_distortion_mix) > 0) {
         const shaper = DIST_SHAPERS[Math.round(value(l, P.fx_distortion_mode))];
         const drive = value(l, P.fx_distortion_drive, 0.5);
-        if (shaper) stages.push({ stage: `dist_${shaper}`, amount: drive, label: `${name} distortion ${shaper}` });
+        if (shaper) stages.push({ stage: `dist_${shaper}`, amount: drive, label: `${name} distortion ${shaper}`, shift });
         else unmeasured.add(`${name} distortion (this shaper)`);
-      }
-      for (const [engine, level] of [[P.osc1_engine, P.osc1_level], [P.osc2_engine, P.osc2_level], [P.osc3_engine, P.osc3_level]]) {
-        if (Math.round(value(l, engine)) === FM_ENGINE && value(l, level, engine === P.osc1_engine ? 1 : 0) > 0) unmeasured.add(`${name} FM`);
       }
       if (value(l, P.filter_drive) > 0) unmeasured.add(`${name} filter drive`);
       unmeasuredAll.push(...unmeasured);
-      const got = aliasRisk(MAP, stages, tier, top, [], basic);
+      const got = aliasRisk(MAP, stages, tier, top);
       if (worst === null || (got.db !== null && (worst.db === null || got.db > worst.db))) worst = { ...got, tier };
       if (got.unmeasured.length) unmeasuredAll.push(...got.unmeasured);
     }
@@ -79,7 +69,7 @@
   let text = $derived(risk.db === null ? '–' : `${Math.round(risk.db)}`);
   let title = $derived(top === null
     ? 'Alias risk: no note sounds'
-    : `Alias risk at note ${top}, tier ${risk.tier}: ${risk.db === null ? 'not measured' : `${risk.db.toFixed(1)} dB folds back under the harmonics (worst: ${risk.worst})`}`
+    : `Alias risk at key ${top}, tier ${risk.tier}: ${risk.db === null ? 'not measured' : `${risk.db.toFixed(1)} dB folds back under the harmonics (worst: ${risk.worst})`}`
       + (risk.unmeasured.length ? `; not measured: ${risk.unmeasured.join(', ')}` : '')
       + ' — 60 dB down is not heard, 40 dB down is (measured by the alias_map suite)');
 </script>

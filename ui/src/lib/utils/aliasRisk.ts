@@ -1,11 +1,11 @@
 // The alias risk of the quality meter: how much of what plays folds
 // back, looked up in what was measured (audio_ears/suites/alias_map.py,
 // ui/src/lib/data/alias-map.json), never guessed. A tier changes two stages
-// (src/dsp/quality.zig): the wave warps of oscillator 1 and the distortion
+// (src/dsp/quality.zig): the wave warps of the oscillators and the distortion
 // effect. For each active stage the map gives what a saw through it folds
-// back at the highest note that sounds; the worst stage is the figure.
-// FM and the filter's drive run at 1x in every tier and are not in the map:
-// they are named as not measured, not given a number.
+// back at the highest note that sounds, moved by the octave and the detune of
+// its oscillator; the worst stage is the figure. What the map was not measured
+// for is named and given no number: a figure too good is worse than none.
 
 export type Cells = Record<string, Record<string, Record<string, Record<string, number | null>>>>;
 
@@ -19,6 +19,22 @@ export interface Stage {
   stage: string;   // a key of the map: warp_fold, dist_tube, ...
   amount: number;  // the warp's amount or the distortion's drive, 0..1
   label: string;   // what the meter names
+  shift?: number;  // semitones its oscillator sounds above the key
+  tier?: string;   // the tier it runs at whatever is set
+}
+
+/** An oscillator as its layer has it set. */
+export interface OscState {
+  n: number;
+  engine: number;
+  level: number;
+  octave: number;      // -3..3
+  detune: number;      // cents
+  warps: [mode: number, amount: number][];
+  sync: boolean;
+  ring: boolean;
+  xmodMode: number;    // 0 off, 1 to 3 PM, RM, AM
+  xmodAmount: number;
 }
 
 export interface AliasRisk {
@@ -32,6 +48,12 @@ export interface AliasRisk {
 export const DIST_SHAPERS: Record<number, string> = { 0: 'tube', 1: 'tape', 2: 'fuzz', 3: 'fold', 5: 'rectify', 6: 'diode', 7: 'clip' };
 /** The wave warps (warp mode 7 to 9) in the map. */
 export const WAVE_WARPS: Record<number, string> = { 7: 'fold', 8: 'clip', 9: 'bitcrush' };
+/** The basic waveforms, which are what the map measured (a saw): sine, saw, triangle, square, pulse; not noise. */
+const BASIC = new Set([0, 1, 2, 3, 5]);
+const OTHER_PATH: Record<number, string> = { 7: 'wavetable', 11: 'phase distortion' };
+const FM_ENGINE = 6;
+const QUANTIZE = 5;
+const BITCRUSH = 9;
 /** 50 dB down is hard to find under a tone, 60 dB is not found (distortion.zig promise_db). */
 export const CLEAN_DB = -60;
 export const AUDIBLE_DB = -40;
@@ -51,9 +73,9 @@ export function stageDb(m: AliasMap, stage: string, amount: number, tier: string
   const at = (row: Record<string, number | null> | undefined): number | null => {
     if (!row) return null;
     const notes = m.notes;
-    // Outside of what was measured: as the nearest note.
+    // Under what was measured as the lowest note, which has the more to fold back; over it nothing is known.
     if (note <= notes[0]) return row[String(notes[0])] ?? null;
-    if (note >= notes[notes.length - 1]) return row[String(notes[notes.length - 1])] ?? null;
+    if (note > notes[notes.length - 1]) return null;
     for (let i = 1; i < notes.length; i++) {
       if (note <= notes[i]) {
         const lo = row[String(notes[i - 1])];
@@ -85,28 +107,56 @@ export function grade(db: number | null): AliasRisk['grade'] {
 }
 
 /**
- * The risk of the stages that are active, at the highest note that sounds (null: none sounds).
- * `plainSaw`: a basic waveform sounds (its figure without a stage is the saw's); without one there is no figure.
+ * What of the oscillators of a layer the map can answer for, each at its own pitch, and what it cannot. An oscillator
+ * under hard sync, ring or cross modulation is no longer the saw that was measured, and neither is one whose phase is
+ * warped. A bitcrush, and a quantize beside another warp, takes an oscillator off the path the tiers oversample
+ * (warp_edges.zig, wave_of): oscillator 1 then has another one, oscillators 2 and 3 run at 1x whatever the tier is.
  */
-export function aliasRisk(m: AliasMap | null, stages: Stage[], tier: string, highestNote: number | null, unmeasured: string[] = [], plainSaw = true): AliasRisk {
+export function oscillatorStages(name: string, oscs: OscState[]): { stages: Stage[]; unmeasured: string[]; shift: number } {
+  const stages: Stage[] = [];
+  const unmeasured: string[] = [];
+  let shift = -Infinity;
+  for (const osc of oscs) {
+    if (osc.level <= 0) continue;
+    const label = `${name} osc ${osc.n}`;
+    const at = Math.round(12 * osc.octave + osc.detune / 100);
+    shift = Math.max(shift, at);
+    const active = osc.warps.map(([mode, amount]) => [Math.round(mode), amount] as const).filter(([mode, amount]) => mode > 0 && amount > 0);
+    const waves = active.filter(([mode]) => WAVE_WARPS[mode]);
+    if (osc.engine === FM_ENGINE) unmeasured.push(`${name} FM`);
+    if (OTHER_PATH[osc.engine]) for (const [mode] of waves) unmeasured.push(`${label} warp ${WAVE_WARPS[mode]} on ${OTHER_PATH[osc.engine]}`);
+    const modulated = [osc.sync && 'hard sync', osc.ring && 'ring', osc.xmodMode > 0 && osc.xmodAmount > 0 && ['', 'PM', 'RM', 'AM'][osc.xmodMode]].filter(Boolean);
+    if (modulated.length) unmeasured.push(`${label} ${modulated.join(' and ')}`);
+    if (!BASIC.has(osc.engine) || modulated.length) continue;
+    if (active.length > waves.length) {
+      unmeasured.push(`${label} ${active.some(([mode]) => mode === QUANTIZE) ? 'quantize' : 'phase warp'}`);
+      continue;
+    }
+    const crushed = waves.some(([mode]) => mode === BITCRUSH);
+    for (const [mode, amount] of waves) {
+      if (crushed && mode !== BITCRUSH) unmeasured.push(`${label} warp ${WAVE_WARPS[mode]} beside a bitcrush`);
+      else stages.push({ stage: `warp_${WAVE_WARPS[mode]}`, amount, label: `${label} warp ${WAVE_WARPS[mode]}`, shift: at, ...(crushed && osc.n > 1 ? { tier: 'eco' } : {}) });
+    }
+    if (!waves.length) stages.push({ stage: 'saw', amount: 0, label, shift: at });
+  }
+  return { stages, unmeasured, shift: Number.isFinite(shift) ? shift : 0 };
+}
+
+/** The risk of the stages that are active, at the highest note that sounds (null: none sounds). */
+export function aliasRisk(m: AliasMap | null, stages: Stage[], tier: string, highestNote: number | null, unmeasured: string[] = []): AliasRisk {
   if (highestNote === null || m === null) return { db: null, grade: 'none', worst: null, unmeasured };
   let db: number | null = null;
   let worst: string | null = null;
   for (const s of stages) {
-    const got = stageDb(m, s.stage, s.amount, tier, highestNote);
+    const got = stageDb(m, s.stage, s.amount, s.tier ?? tier, highestNote + (s.shift ?? 0));
     if (got === null) {
-      unmeasured = [...unmeasured, s.label];
+      unmeasured = [...unmeasured, s.label + (highestNote + (s.shift ?? 0) > m.notes[m.notes.length - 1] ? ' above C8' : '')];
       continue;
     }
     if (db === null || got > db) {
       db = got;
       worst = s.label;
     }
-  }
-  // No shaping stage: what the oscillator folds back by itself.
-  if (db === null && stages.length === 0 && plainSaw) {
-    db = stageDb(m, 'saw', 0, tier, highestNote);
-    worst = db === null ? null : 'oscillator';
   }
   return { db, grade: grade(db), worst, unmeasured };
 }

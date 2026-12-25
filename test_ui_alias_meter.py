@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The alias meter of the quality meter shows what the measured map gives for what plays.
 
-End-to-end: needs the engine and one UI window with the test harness. Oscillator 1 a saw folded hard (warp 1 Fold at 1.0) at C7:
-the meter has to show the map's figure for that cell at Eco, and a lower one
+End-to-end: needs the engine and one UI window with the test harness. Oscillator 1 a saw with a fold (warp 1), at the
+amount and the note where the map has Eco furthest above Ultra: the meter has to show the map's figure for that cell at Eco, and a lower one
 at Ultra; with no note it shows nothing; with FM on oscillator 2 it names
 what is not measured.
 
@@ -20,13 +20,13 @@ from ui_test import UITestClient
 OSC1_ENGINE, OSC2_ENGINE, OSC2_LEVEL = 10, 15, 18
 WARP1_MODE, WARP1_AMOUNT, TIER = 140, 141, 195
 SAW, FM, FOLD = 1, 6, 7
+MAP = json.loads((pathlib.Path(__file__).parent / "ui" / "src" / "lib" / "data" / "alias-map.json").read_text())["map"]
 # The cell of the map where Eco folds back most above Ultra: a whole fold (1.0)
 # has no jump at the wrap and folds nothing back at any tier.
-_MAP_ALL = json.loads((pathlib.Path(__file__).parent / "ui" / "src" / "lib" / "data" / "alias-map.json").read_text())["map"]["warp_fold"]
-AMOUNT, NOTE = max(((float(a), int(n)) for a in _MAP_ALL for n in _MAP_ALL[a]["eco"]
-                    if _MAP_ALL[a]["eco"][n] is not None and _MAP_ALL[a]["ultra"][n] is not None),
-                   key=lambda c: _MAP_ALL[f"{c[0]:g}"]["eco"][str(c[1])] - _MAP_ALL[f"{c[0]:g}"]["ultra"][str(c[1])])
-MAP = json.loads((pathlib.Path(__file__).parent / "ui" / "src" / "lib" / "data" / "alias-map.json").read_text())["map"]
+FOLDS = MAP["warp_fold"]
+AMOUNT, NOTE = max(((float(a), int(n)) for a in FOLDS for n in FOLDS[a]["eco"]
+                    if FOLDS[a]["eco"][n] is not None and FOLDS[a]["ultra"][n] is not None),
+                   key=lambda c: FOLDS[f"{c[0]:g}"]["eco"][str(c[1])] - FOLDS[f"{c[0]:g}"]["ultra"][str(c[1])])
 
 
 def js_round(x: float) -> int:
