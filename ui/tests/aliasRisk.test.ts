@@ -125,7 +125,7 @@ test('every engine but the basic waves is named and has no figure, and no distor
   const sounds = ['sine', 'saw', 'square', 'triangle', 'noise', 'supersaw', 'FM', 'wavetable', 'granular', 'spectral', 'physical', 'phase distortion',
     'formant', 'sample', 'neural', 'genetic'];
   sounds.forEach((sound, engine) => {
-    const plain = [0, 1, 2, 3, 5].includes(engine);
+    const plain = engine < 4;
     const got = risk([osc(1, { engine })], 'eco', 96, FUZZ);
     assert.equal(got.db, plain ? -45 : null, sound);
     assert.deepEqual(got.unmeasured, plain ? [] : [`A osc 1 ${sound}`, 'A distortion fuzz behind more than a plain wave'], sound);
@@ -141,13 +141,10 @@ test('a warp before the distortion: the warp keeps its figure, the distortion ha
   assert.deepEqual(risk([osc(1)], 'eco', 108, { ...FUZZ, mode: 4 }).unmeasured, ['A distortion (this shaper)']);
 });
 
-test('a fold or a clip on a supersaw is on no oscillator the path that was measured', () => {
-  for (const n of [1, 2, 3]) {
-    const got = risk([osc(n, { engine: 5, warps: [[FOLD, 1], [CLIP, 1]] })], 'ultra', 96);
-    assert.equal(got.db, null);
-    assert.deepEqual(got.unmeasured, [`A osc ${n} warp fold on a supersaw`, `A osc ${n} warp clip on a supersaw`]);
-    const crushed = layerStages('A', [osc(n, { engine: 5, warps: [[BITCRUSH, 1], [0, 0]] })], OFF).stages;
-    assert.deepEqual(crushed.map((s) => [s.stage, s.tier]), [['warp_bitcrush', n > 1 ? 'eco' : undefined]]);
+test('a supersaw has no figure under any warp: its own partials lie where the measurement looks', () => {
+  for (const warp of [FOLD, CLIP, BITCRUSH]) {
+    const got = risk([osc(2, { engine: 5, warps: [[warp, 1], [0, 0]] })], 'ultra', 96);
+    assert.deepEqual([got.db, got.unmeasured], [null, ['A osc 2 supersaw']]);
   }
 });
 

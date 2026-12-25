@@ -48,12 +48,12 @@ export interface AliasRisk {
 export const DIST_SHAPERS: Record<number, string> = { 0: 'tube', 1: 'tape', 2: 'fuzz', 3: 'fold', 5: 'rectify', 6: 'diode', 7: 'clip' };
 /** The wave warps (warp mode 7 to 9) in the map. */
 export const WAVE_WARPS: Record<number, string> = { 7: 'fold', 8: 'clip', 9: 'bitcrush' };
-/** The waves the map stands for (engine parameter of an oscillator, WaveType in oscillator.zig): sine, saw, square, triangle, supersaw. */
-const WAVES = new Set([0, 1, 2, 3, 5]);
-const SUPERSAW = 5;
-/** What makes its sound in another way: nothing of it was measured. */
+/** The waves the map stands for (engine parameter of an oscillator, WaveType in oscillator.zig): sine, saw, square, triangle. */
+const WAVES = new Set([0, 1, 2, 3]);
+/** What makes its sound in another way: nothing of it was measured. Of a supersaw the partials of its detuned saws lie
+ *  between the harmonics themselves, where the measurement looks for what folds back. */
 const OTHER_SOUND: Record<number, string> = {
-  4: 'noise', 6: 'FM', 7: 'wavetable', 8: 'granular', 9: 'spectral', 10: 'physical', 11: 'phase distortion', 12: 'formant', 13: 'sample',
+  4: 'noise', 5: 'supersaw', 6: 'FM', 7: 'wavetable', 8: 'granular', 9: 'spectral', 10: 'physical', 11: 'phase distortion', 12: 'formant', 13: 'sample',
   14: 'neural', 15: 'genetic',
 };
 const PM = 1;
@@ -121,9 +121,9 @@ export interface DistState {
  * What of a layer the map can answer for, each oscillator at its own pitch, and what it cannot. An oscillator under hard
  * sync, ring or cross modulation is no longer the saw that was measured, and neither is one whose phase is warped. A
  * bitcrush, and a quantize beside another warp, takes an oscillator off the path the tiers oversample (warp_edges.zig,
- * wave_of): oscillator 1 then has another one, oscillators 2 and 3 run at 1x whatever the tier is. A supersaw is never on
- * that path, and phase modulation takes an oscillator off it even at an amount of 0. The distortion was measured behind a
- * plain saw: behind anything else it has no figure.
+ * wave_of): oscillator 1 then has another one, oscillators 2 and 3 run at 1x whatever the tier is. Phase
+ * modulation takes an oscillator off that path even at an amount of 0. The distortion was measured behind a plain saw:
+ * behind anything else it has no figure.
  */
 export function layerStages(name: string, oscs: OscState[], dist: DistState): { stages: Stage[]; unmeasured: string[] } {
   const stages: Stage[] = [];
@@ -158,7 +158,6 @@ export function layerStages(name: string, oscs: OscState[], dist: DistState): { 
     for (const [mode, amount] of waves) {
       const warp = `${label} warp ${WAVE_WARPS[mode]}`;
       if (crushed && mode !== BITCRUSH) unmeasured.push(`${warp} beside a bitcrush`);
-      else if (osc.engine === SUPERSAW && mode !== BITCRUSH) unmeasured.push(`${warp} on a supersaw`);
       else stages.push({ stage: `warp_${WAVE_WARPS[mode]}`, amount, label: warp, shift: at, ...(crushed && osc.n > 1 ? { tier: 'eco' } : {}) });
     }
     if (!waves.length) stages.push({ stage: 'saw', amount: 0, label, shift: at });
