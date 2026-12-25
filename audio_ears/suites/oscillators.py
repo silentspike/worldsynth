@@ -35,10 +35,47 @@ def notes_alone(spec) -> bool:
     return bool(spec.steps) and all(kind in ("on", "off") for _, kind, *_ in spec.steps)
 
 
+def led_from_a_note(spec) -> bool:
+    """Whether a take is notes and then one control on its way: the window plays both from one message."""
+    return bool(spec.steps) and spec.steps[-1][1] == "course" and all(kind in ("on", "off") for _, kind, *_ in spec.steps[:-1]) \
+        and len(spec.steps) > 1
+
+
 def keys_of(steps) -> list[tuple]:
     """The steps of a take that are all notes, (seconds, "on" or "off", key[, velocity 100]), as Rig.play_keys takes them:
     from the first on."""
     return [(at - steps[0][0], key, (*velocity, 100)[0] if kind == "on" else None) for at, kind, key, *velocity in steps]
+
+
+def play_steps(rig, spec, started: float, sounding: list[int]) -> None:
+    """Play `spec.steps` from `started` on. `sounding`: the keys that are held, noted before they go out, so that whoever
+    records can let them go whatever becomes of the take."""
+    notes = [step for step in spec.steps if step[1] in ("on", "off")]
+    held = [key for key, kind in {key: kind for _, kind, key, *_ in notes}.items() if kind == "on"]
+    if notes_alone(spec) or led_from_a_note(spec):
+        sounding.extend(held)
+        rig.at(started, notes[0][0])
+        if notes_alone(spec):
+            rig.play_keys(keys_of(notes))
+            return
+        at, _, name, *way = spec.steps[-1]
+        if rig.ride(keys_of(notes), name, at - notes[0][0], *way):
+            return
+        sounding.clear()  # no window that leads: nothing was played
+    for at, kind, key, *velocity in spec.steps:
+        rig.at(started, at)
+        if kind == "midi":
+            rig.midi(key, *velocity)
+        elif kind == "course":
+            rig.lead(started, at, key, *velocity)
+        elif kind == "on":
+            rig.note_on(key, *velocity)
+            sounding.append(key)
+        elif kind == "off":
+            rig.note_off(key)
+            sounding.remove(key)
+        else:
+            raise ValueError(f"{spec.name}: no step of the kind {kind!r}")
 
 
 def failure_result(rec_name: str, group: str, detail: str) -> dict:
@@ -891,37 +928,16 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         file_name = f"{name_prefix}{spec.name}"
         rig = Rig(adapter)
         rig.test = spec.name
-        # Notes alone go out in one message, and their analyzers count from the onset. A course or MIDI goes out
-        # step by step beside them: there a note that came late says that the rest did not come evenly either.
+        # Notes alone go out in one message, and their analyzers count from the onset. A course led from here or MIDI goes
+        # out step by step beside them: there a note that came late says that the rest did not come evenly either. (A
+        # course that the window leads by its own clock goes out with its notes: Rig.ride.)
         rig.moved_s = MOVED_S if notes_alone(spec) else 0.0
         sounding: list[int] = []
         if spec.tuning:
             adapter.ws_send(json.dumps({"cmd": "tuning_load", "factory": spec.tuning}))
 
-        def play(started):
-            if notes_alone(spec):
-                last = {key: kind for _, kind, key, *_ in spec.steps}
-                sounding.extend(key for key, kind in last.items() if kind == "on")
-                rig.at(started, spec.steps[0][0])
-                rig.play_keys(keys_of(spec.steps))
-                return
-            for at, kind, key, *velocity in spec.steps:
-                rig.at(started, at)
-                if kind == "midi":
-                    rig.midi(key, *velocity)
-                elif kind == "course":
-                    rig.lead(started, at, key, *velocity)
-                elif kind == "on":
-                    rig.note_on(key, *velocity)
-                    sounding.append(key)
-                elif kind == "off":
-                    rig.note_off(key)
-                    sounding.remove(key)
-                else:
-                    raise ValueError(f"{spec.name}: no step of the kind {kind!r}")
-
         try:
-            rig.record(file_name, spec.dur, play)
+            rig.record(file_name, spec.dur, lambda started: play_steps(rig, spec, started, sounding))
         finally:
             for key in sounding:
                 adapter.note_off(key)

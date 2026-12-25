@@ -61,7 +61,7 @@
   19 audio_ears/tests/test_osc_two_and_three.py
    6 audio_ears/tests/test_osc_warp.py
   19 audio_ears/tests/test_osc_wavechar.py
-  56 audio_ears/tests/test_osc_wavetable_takes.py
+  60 audio_ears/tests/test_osc_wavetable_takes.py
   11 audio_ears/tests/test_output_stage_model.py
   13 audio_ears/tests/test_output_stage_suite.py
    7 audio_ears/tests/test_overall_line.py
@@ -94,7 +94,7 @@
   10 audio_ears/tests/test_snapshots.py
    7 audio_ears/tests/test_suite_table.py
    6 audio_ears/tests/test_suites_on_appliance.py
-  29 audio_ears/tests/test_take_events.py
+  40 audio_ears/tests/test_take_events.py
   12 audio_ears/tests/test_takes_ready.py
    7 audio_ears/tests/test_target_profiles.py
   13 audio_ears/tests/test_taste_baseline.py
@@ -106,7 +106,7 @@
   11 audio_ears/tests/test_ubuntu_sources.py
   13 audio_ears/tests/test_ui_controls_table.py
    8 audio_ears/tests/test_ui_lateness.py
- 230 audio_ears/tests/test_ui_path_controls.py
+ 236 audio_ears/tests/test_ui_path_controls.py
    2 audio_ears/tests/test_ui_path_fields.py
   10 audio_ears/tests/test_ui_path_matrix.py
    8 audio_ears/tests/test_ui_path_summary.py

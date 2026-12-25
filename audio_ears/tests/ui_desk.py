@@ -40,6 +40,8 @@ class Desk:
         self.drags: list[tuple] = []
         self.keys: list[tuple] = []
         self.batches: list[list[dict]] = []
+        self.rides: list[tuple] = []
+        self.ride_late: dict[int, float] = {}
         self.clicks: list[str] = []
         self.seen: list[dict] = []
         self.layer = 0
@@ -133,6 +135,15 @@ class Desk:
 
     def init(self) -> dict:
         return self.click(testid="btn-header-init")
+
+    def ride(self, testid, points, events=()) -> list[float]:
+        """As the page does it: the notes to the engine, then each value by the control. `ride_late`: value → ms."""
+        self.rides.append((testid, points, list(events)))
+        if self._in_page(testid) is None:
+            raise RuntimeError(f'Knob not found: "{testid}"')
+        for _ms, value in points:
+            self._apply({"action": "set_knob", "testid": testid, "value": value, "instant": True})
+        return [ms + self.ride_late.get(i, 0.0) for i, (ms, _value) in enumerate(points)]
 
     # ── the matrix, as ModMatrix.svelte does it ──
     def _slot(self, slot: int, values: tuple | None = None) -> tuple[float, float, float]:
