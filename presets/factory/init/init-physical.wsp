@@ -9,7 +9,7 @@
     "created": 1796040399,
     "modified": 1796040399,
     "engines": ["physical"],
-    "character": {"brightness": 0.3667, "warmth": 0.3906, "movement": 0.0849, "richness": 0.4303, "attack": 1.0000}
+    "character": {"brightness": 0.3667, "warmth": 0.3906, "movement": 0.0849, "richness": 0.4303, "attack": 1.0000, "width": 0.0000, "mod_rate_hz": 0.0000, "centroid_hz": 580.1, "flatness": 0.00000, "rolloff_hz": 933.5}
   },
   "layers": [
     {

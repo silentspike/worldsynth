@@ -8,7 +8,8 @@
     "description": "The init sound with the Genetic engine on oscillator 1: every other value at its default, as the INIT button sets it.",
     "created": 1796040399,
     "modified": 1796040399,
-    "engines": ["genetic"]
+    "engines": ["genetic"],
+    "character": {"brightness": 0.1403, "warmth": 0.7080, "movement": 0.0025, "richness": 0.3044, "attack": 1.0000, "width": 0.0000, "mod_rate_hz": 0.0000, "centroid_hz": 251.7, "flatness": 0.00000, "rolloff_hz": 522.3}
   },
   "layers": [
     {
