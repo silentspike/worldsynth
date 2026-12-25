@@ -2359,7 +2359,10 @@ class _Computed(BaseAnalyzer):
             onset = expression.onset_of(signal)
             if onset is None:
                 return {"readings": [], "reading_score": 0.0, "detail": "silent"}
-            return _readings(wt_takes.read_course(signal, sr, ctx["hz"], onset / sr, *ctx["course"]))
+            try:
+                return _readings(wt_takes.read_course(signal, sr, ctx["hz"], onset / sr, *ctx["course"]))
+            except wt_takes.CutShort as why:
+                return {"readings": [], "reading_score": 0.0, "detail": str(why)}
         return self.others.analyze(signal, sr, **ctx)
 
     def score(self, metrics: dict) -> float:

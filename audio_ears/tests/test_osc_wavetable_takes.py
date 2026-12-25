@@ -9,7 +9,6 @@ import pytest
 from scipy.signal import lfilter
 
 from audio_ears.analyzers import wt_way
-from audio_ears.analyzers.wt_takes import read_course
 from audio_ears.core import wav_import
 from audio_ears.core.checks import LEAD_STEP_S
 from audio_ears.core.take_events import MOVED_S
@@ -112,11 +111,11 @@ def test_a_take_that_begins_as_late_as_it_may_reads_the_same(name):
 
 
 @pytest.mark.parametrize("name", COURSES)
-def test_a_take_that_ends_before_its_way_is_read_is_no_measurement(name):
+def test_a_take_that_ends_before_its_way_is_read_gets_no_points_and_says_why(name):
     x = course(name)
     seconds = RECORDINGS[name].wanted["course"][1]
-    with pytest.raises(ValueError, match="the take ends at"):
-        read_course(x[:int((STRUCK_S + WT_COURSE_AT_S + seconds + 0.1) * SR)], SR, HZ, STRUCK_S, WT_COURSE_AT_S, seconds)
+    result = judged(name, x[:int((STRUCK_S + WT_COURSE_AT_S + seconds + 0.1) * SR)])
+    assert result["score"] == 0.0 and "the take ends at" in result["detail"], result["detail"]
 
 
 @pytest.mark.parametrize("name", COURSES)
