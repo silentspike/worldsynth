@@ -184,12 +184,13 @@ const LoopTuning = struct {
         return 1.0 - xx * (1.0 / 6.0) * (1.0 - xx * (1.0 / 20.0));
     }
 
-    /// Loop of `sample_rate / hz` samples.
+    /// Loop of `sample_rate / hz` samples. What is no pitch leaves the loop
+    /// where the last glide ended.
     fn set_frequency(self: *LoopTuning, sample_rate: f32, hz: f32) void {
+        self.coeff_step = 0.0;
         const total = period(sample_rate, hz) orelse return;
         self.split(total, total);
         self.coeff = self.coeff_for(total);
-        self.coeff_step = 0.0;
         self.bypass = false;
         self.loop_delay = total;
     }
@@ -207,8 +208,11 @@ const LoopTuning = struct {
 
     /// From the loop of `from_hz` to the one of `to_hz` over the next `n`
     /// samples (at most `steps`): one whole part for both, and the allpass
-    /// coefficient goes in a straight line, one addition a sample.
+    /// coefficient goes in a straight line, one addition a sample. It stops
+    /// where an end is no pitch: gone on in its line, the coefficient would
+    /// leave the range in which the allpass is stable.
     fn glide(self: *LoopTuning, sample_rate: f32, from_hz: f32, to_hz: f32, n: usize) void {
+        self.coeff_step = 0.0;
         const from = self.period_from(sample_rate, from_hz) orelse return;
         const to = period(sample_rate, to_hz) orelse return;
         if (n == 0) return;
@@ -1020,6 +1024,32 @@ test "loop tuning: the coefficient of a loop that moves is the exact one to 0.00
     };
     std.debug.print("\n[physical] the coefficient of a loop that moves: at most {d:.6} cents from the exact one, at {d:.2} samples with {d:.2} of them in the allpass\n", .{ worst, worst_at[0], worst_at[1] });
     try std.testing.expect(worst < 0.002);
+}
+
+test "loop tuning: a glide stops where its next pitch is none, and the allpass stays stable" {
+    const nan = std.math.nan(f32);
+    const inf = std.math.inf(f32);
+    for ([_]f32{ nan, inf, 0.0, -1.0 }) |none| for ([_][2]f32{ .{ 440.0, 443.0 }, .{ 443.0, 440.0 } }) |way| for (0..3) |how| {
+        var tuning = LoopTuning{};
+        tuning.set_frequency(44_100.0, way[0]);
+        tuning.glide(44_100.0, way[0], way[1], 16);
+        try std.testing.expect(tuning.coeff_step != 0.0);
+        for (0..16) |_| _ = tuning.tick(0.0);
+        const ended = tuning.coeff;
+        var largest: f32 = 0.0;
+        for (0..300) |_| {
+            switch (how) {
+                0 => tuning.glide(44_100.0, none, none, 16),
+                1 => tuning.glide(44_100.0, way[1], none, 16),
+                else => tuning.set_frequency(44_100.0, none),
+            }
+            for (0..16) |i| largest = @max(largest, @abs(tuning.tick(if (i == 0) 1.0 else 0.0)));
+        }
+        try std.testing.expectEqual(ended, tuning.coeff);
+        try std.testing.expect(@abs(tuning.coeff) < 0.97);
+        // One pulse in 16 samples through a stable allpass of this delay.
+        try std.testing.expect(largest < 4.0);
+    };
 }
 
 test "wp-191: loop tuning splits the period into whole samples and an allpass delay" {
