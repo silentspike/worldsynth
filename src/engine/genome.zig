@@ -228,7 +228,7 @@ pub const Genome = struct {
         if (self.version != null and snap.version == self.version.?) return;
         self.version = snap.version;
         const genes = fromSnapshot(snap);
-        if (std.meta.eql(genes, self.genes)) return;
+        if (std.meta.eql(genes, self.genes) and (self.isDefault() or !self.wavetable.displaced())) return;
         const from_default = self.isDefault();
         self.genes = genes;
         if (self.isDefault()) return;
@@ -238,8 +238,10 @@ pub const Genome = struct {
 
     /// The table the layer's genome wants read: the default genome's, the
     /// last one built of its own, or the one read now while none is.
-    pub fn wanted(self: *const Genome) *const Table {
+    pub fn wanted(self: *Genome) *const Table {
         if (self.isDefault()) return self.default_table;
+        // Prepared before the first block, or built meanwhile.
+        if (self.wavetable.answered()) return self.wavetable.take() orelse self.now;
         return self.wavetable.publishedSince(self.since) orelse self.now;
     }
 
@@ -250,9 +252,15 @@ pub const Genome = struct {
         self.genes = fromSnapshot(snap);
         if (self.isDefault()) return false;
         const built = self.wavetable.build(&.{ .genes = self.genes });
+        self.wavetable.asked_key = self.wavetable.published_key.load(.acquire);
         self.since = self.wavetable.request_seq.load(.acquire);
         self.wavetable.built_for.store(self.since, .release);
         return built;
+    }
+
+    /// Whether a table of the layer's own genome is still to come.
+    pub fn waits(self: *const Genome) bool {
+        return !self.isDefault() and !self.wavetable.answered();
     }
 
     /// For the builder: what the audio thread reads, so that it writes elsewhere.
@@ -556,6 +564,42 @@ test "genome: the worker builds an asked genome as buildNow does, and says which
         for (&fa[f]) |x| loudest = @max(loudest, @abs(x));
     }
     try testing.expect(loudest > 0.5);
+}
+
+test "genome: a sound prepared and turned back before a block has played it: the layer asks for its own table again" {
+    const default_table = try shared.defaultTable();
+    var gen: Genome = .{};
+    gen.init(default_table);
+    try gen.wavetable.start_worker();
+    defer gen.wavetable.stop_worker();
+    const until = struct {
+        fn answered(g: *const Genome) bool {
+            for (0..2000) |_| {
+                if (!g.waits() and g.wavetable.built_for.load(.acquire) == g.wavetable.request_seq.load(.acquire)) return true;
+                std.Thread.sleep(5 * std.time.ns_per_ms);
+            }
+            return false;
+        }
+    };
+    var snap = param.ParamSnapshot.init_defaults();
+    snap.values[param.GENOME_BASE + 4] = 0.9;
+    snap.version += 1;
+    gen.ask(&snap);
+    try testing.expect(until.answered(&gen));
+    const own = gen.wavetable.published_key.load(.acquire);
+    // Another genome is prepared; the parameters are back before the next block.
+    var other = fromSnapshot(&snap);
+    other.partials[7] = 1.0;
+    const count = gen.wavetable.prepare(&.{ .genes = other });
+    for (0..2000) |_| {
+        if (gen.wavetable.prepared(count)) break;
+        std.Thread.sleep(5 * std.time.ns_per_ms);
+    }
+    try testing.expect(gen.waits());
+    snap.version += 1;
+    gen.ask(&snap);
+    try testing.expect(until.answered(&gen));
+    try testing.expectEqual(own, gen.wavetable.published_key.load(.acquire));
 }
 
 test "genome: a gene that is no number asks once and builds once" {

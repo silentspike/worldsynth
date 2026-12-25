@@ -55,6 +55,7 @@ ALLOWED = [
     (r"dsp\.mip_tables\.init", r"once\.", "Engine.init has filled the tables; here it is one atomic read"),
     (r"io\.clap_params\.params_flush", r"engine\.param\.ParamState\.set_param", "only while the plugin is not active: flush is then on the main thread"),
     (r"io\.clap_params\.PluginValues\.value", r"engine\.param\.ParamState\.latest_value", "the same: with an engine EngineValues is read"),
+    (r"engine\.engine\.Engine\.take_wavetable", r"engine\.tables_ready\.hold", "only while the host renders offline (clap.render): then a block waits for its tables, up to a limit"),
     (r"engine\.param\.ParamState\.try_set_\w+", r"Thread\.Mutex\.(tryLock|unlock)", "tryLock never waits, unlock at most wakes the one who does"),
 ]
 # The way to a crash message is not a way the audio thread takes.

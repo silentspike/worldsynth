@@ -487,7 +487,7 @@ const ProcessTestCtx = struct {
     output_events: clap_output_events_t = undefined,
     process: clap_process_t = undefined,
 
-    fn init(self: *ProcessTestCtx, mock: ?*MockEventList) void {
+    pub fn init(self: *ProcessTestCtx, mock: ?*MockEventList) void {
         self.channel_ptrs = .{ @ptrCast(&self.out_l), @ptrCast(&self.out_r) };
         self.audio_buf = .{
             .data32 = @ptrCast(&self.channel_ptrs),
@@ -1420,6 +1420,15 @@ fn end_plugin(plugin: *const clap_plugin.clap_plugin_t) void {
     plugin.deactivate.?(plugin);
     plugin.destroy.?(plugin);
 }
+
+/// The host of these tests, for those of the modules beside this one.
+pub const for_test = struct {
+    pub const Ctx = ProcessTestCtx;
+    pub const Events = MockEventList;
+    pub const host = &test_host;
+    pub const note = make_note_event;
+    pub const value = make_param_event;
+};
 
 test "flush on the audio thread returns while the window's thread is in the middle of a write" {
     const plugin = try activated_plugin();

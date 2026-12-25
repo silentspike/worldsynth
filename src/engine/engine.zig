@@ -66,6 +66,7 @@ const wavetable_mod = @import("../dsp/engines/wavetable.zig");
 const optimal_transport = @import("optimal_transport.zig");
 const wavetable_builder = @import("wavetable_builder.zig");
 const genome_mod = @import("genome.zig");
+const tables_ready = @import("tables_ready.zig");
 const fm_mod = @import("../dsp/engines/fm_engine.zig");
 pub const sample_paths_mod = @import("sample_paths.zig");
 const sample_slots = @import("sample_slots.zig");
@@ -1559,6 +1560,8 @@ pub const Engine = struct {
     force_voice_ramps: bool = false,
     /// Optional error queue for reporting audio-thread errors to IO thread (WP-091).
     error_queue: ?*error_queue_mod.ErrorQueue = null,
+    /// The host renders offline: a block waits for its tables (tables_ready.zig).
+    offline: tables_ready.Offline = .{},
     /// Tests only: a bus that gets a NaN after the block, as an engine fault
     /// would leave one there. A NaN set as a parameter never reached a bus
     /// (the engine catches it before), so the guard went untested (#526).
@@ -3733,16 +3736,20 @@ pub const Engine = struct {
         if (snap.version != part.wt_user_version or part.wt_user_asked.count == 0) {
             part.wt_user_version = snap.version;
             const source = wavetable_builder.Source.from(snap);
-            if (!std.meta.eql(source, part.wt_user_asked)) {
+            if (!std.meta.eql(source, part.wt_user_asked) or part.user_wavetable.displaced()) {
                 part.wt_user_asked = source;
                 part.user_wavetable.ask(&source);
             }
         }
-        const user = part.user_wavetable.published.load(.acquire);
-        const wants_user = snap.values[@intFromEnum(param.ParamID.wt_table)] >= 0.5;
+        part.genome.ask(snap);
+        const wants_user = tables_ready.wantsUser(snap);
+        if (self.offline.waits() and !tables_ready.hold(part, wants_user, self.offline.limit_ns)) {
+            self.offline.gave_up.store(true, .monotonic);
+            if (self.error_queue) |eq| eq.push(.{ .code = .worker_timeout });
+        }
+        const user = part.user_wavetable.take();
         const wanted: *const wavetable_mod.WavetableEngine = if (wants_user and user != null) user.? else (self.wt_factory orelse part.wt_engine);
         // The genome's table too: both share the one blend.
-        part.genome.ask(snap);
         genome_mod.choose(&part.wt_engine, &part.wt_before, &part.genome.now, &part.genome.before, wanted, part.genome.wanted(), part.had_voice, &part.wt_swap);
         // For the builder: what is read here, so that it writes elsewhere.
         part.user_wavetable.reads(part.wt_engine, if (part.wt_swap < 1.0) part.wt_before else null);
