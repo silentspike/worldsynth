@@ -1,11 +1,13 @@
 """What the engine's output stage has to make of a tone, from the numbers in its code.
 
 src/dsp/effects/output_stage.zig: a soft knee (straight up to KNEE, a tanh
-towards CEILING above it) at four times the sample rate, taken as the mean of
-the curve between two samples and lifted back by three taps (LIFT); the
-half-band filters of src/dsp/utilities/halfband.zig on the way up and down; a
+towards CEILING above it) at eight times the sample rate, taken as the mean of
+the curve over the line through three samples, weighted as a triangle, with
+three taps before it (LIFT_BEFORE) and three behind (LIFT_BEHIND) that put
+back what the line and the mean take; the half-band filters of src/dsp/utilities/halfband.zig on the way up and down, the last
+one down the low-pass of band_edge.zig; a
 limiter behind it that holds the highest sample for HOLD_S, lets it go with
-RELEASE_S and comes back up with RISE_S; and a line of 32 samples every sound
+RELEASE_S, comes back up with RISE_S and turns down over the GLIDE samples before a peak; and a line of 32 samples every sound
 takes, over which the stage comes in and goes out, in step with its own
 output. (Until 2026-11-26 it faded, two lowpasses of FADE_S stepped every
 CONTROL_PERIOD samples, in over the signal as it came: `fade_through` and
@@ -16,7 +18,10 @@ level, its partials, the peak the limiter sees), how late the stage is at any
 pitch, what a blend of the stage's late output with the signal as it is does
 to a tone, and how the limiter's gain comes back after a peak. Each number is
 the code's, with its line; the model is the promise a measurement is held
-against, not a second engine to agree with.
+against, not a second engine to agree with. What the partials have to be is
+the curve alone (`ideal_tone`): with the taps of the code in it the target
+once had an error of the code's as its own, 0.11 dB at the third partial of a
+C8, and a stage without that error would have failed.
 """
 from __future__ import annotations
 
@@ -33,10 +38,12 @@ LIMIT = 0.985
 HOLD_S = 0.020
 RELEASE_S = 0.100
 RISE_S = 0.010
+GLIDE = 8  # samples
 STAY_S = 0.5
 CONTROL_PERIOD = 16
 FADE_S = 0.002
-LIFT = 0.13367
+LIFT_BEFORE = 0.08451
+LIFT_BEHIND = 0.08451
 # The master volume glides down with two lowpasses of 1 ms, up with two of
 # 5 ms, stepped every 16 samples (engine.zig:777-782, MixGlide.next).
 VOLUME_DOWN_S = 0.001
@@ -46,6 +53,13 @@ FIRST = ((0.0333975097963099, 0.2605829610761231, 0.5773502854960716, 0.90840315
          (0.1262929460688556, 0.4158859017902571, 0.7397073909904142))
 SECOND = ((0.0424547041212117, 0.3933198650201083),
           (0.1707398317107691, 0.7457135702044262))
+THIRD = ((0.1124846683806254,), (0.5408055370852168,))
+# The last filter on the way down (src/dsp/utilities/band_edge.zig SECTIONS, REAL_POLE): half the sum of two
+# all-passes, a row a pair of sections, (c1 of each branch), (c2 of each branch); the pole is the first branch's.
+EDGE_SECTIONS = (((-0.5234776183764002, -0.6435134489120630), (0.4024553852898198, 0.2057591274492640)),
+                 ((-0.3069805940514721, -0.3993006126041627), (0.7709514070178671, 0.6093105544893168)),
+                 ((-0.2305240066717360, -0.2523597031835254), (0.9640300381407884, 0.8831778225075975)))
+EDGE_POLE = 0.3477700852752590
 
 LIMIT_DB = 20.0 * math.log10(LIMIT)
 KNEE_DB = 20.0 * math.log10(KNEE)
@@ -92,26 +106,54 @@ def halfband_response(coefficients, hz, rate: float):
     return 0.5 * (branch(even) + np.exp(-1j * w) * branch(odd))
 
 
-def _mean_and_taps(hz, rate4: float, box: bool):
-    """The mean between two samples at four times the rate, and the three taps -a, 1 + 2a, -a after it.
+def band_edge_response(hz, rate: float):
+    """The low-pass that closes at half the sample rate, run at `rate`, twice that."""
+    z = np.exp(-2j * np.pi * np.asarray(hz, dtype=np.float64) / rate)
+    branches = [(z - EDGE_POLE) / (1.0 - EDGE_POLE * z), np.ones_like(z)]
+    for c1, c2 in EDGE_SECTIONS:
+        for k in (0, 1):
+            branches[k] = branches[k] * (c2[k] + c1[k] * z + z * z) / (1.0 + c1[k] * z + c2[k] * z * z)
+    return 0.5 * (branches[0] + branches[1])
 
-    For the straight part of the curve the mean is that of the two samples
-    (cos); for what the curve makes it is the mean of the curve along the
-    way between them, a box over one sample (sinc).
+
+def _lift(a: float, w):
+    """Three taps -a, 1 + 2a, -a: their middle one is a sample late."""
+    return (1.0 + 2.0 * a - 2.0 * a * np.cos(w)) * np.exp(-1j * w)
+
+
+def crest_kept(hz: float, rate8: float) -> float:
+    """The part of a sine's amplitude the curve sees: the taps before it, and the line between the samples.
+
+    A line between two points of a sine lies under it. Over all the places the samples can have on the
+    wave the crest of the lines is, for a sine of w a sample, its amplitude times sinc(hz / rate8)^2 (the
+    line through the samples is the sine under a triangle), and the taps lift the sine by 1 + 2a (1 - cos w).
     """
+    w = 2.0 * np.pi * hz / rate8
+    return float(np.sinc(hz / rate8) ** 2 * (1.0 + 2.0 * LIFT_BEFORE * (1.0 - np.cos(w))))
+
+
+def _mean_and_taps(hz, rate8: float):
+    """The triangle over two steps at eight times the rate and the taps behind it, for what the curve makes."""
     hz = np.asarray(hz, dtype=np.float64)
-    w = 2.0 * np.pi * hz / rate4
-    mean = (np.sinc(hz / rate4) if box else np.cos(0.5 * w)) * np.exp(-0.5j * w)
-    taps = (1.0 + 2.0 * LIFT - 2.0 * LIFT * np.cos(w)) * np.exp(-1j * w)
-    return mean * taps
+    w = 2.0 * np.pi * hz / rate8
+    return np.sinc(hz / rate8) ** 2 * np.exp(-1j * w) * _lift(LIFT_BEHIND, w)
+
+
+def _straight(hz, rate8: float):
+    """The taps and the mean for a tone the curve leaves straight: the mean of a line weighted as a triangle is
+    (x2 + 4 x1 + x) / 6."""
+    hz = np.asarray(hz, dtype=np.float64)
+    w = 2.0 * np.pi * hz / rate8
+    return _lift(LIFT_BEFORE, w) * (4.0 + 2.0 * np.cos(w)) / 6.0 * np.exp(-1j * w) * _lift(LIFT_BEHIND, w)
 
 
 def stage_response(hz, rate: float = 48000.0):
     """What the stage does to a tone the curve leaves straight: up twice, the mean and the taps, down twice."""
     hz = np.asarray(hz, dtype=np.float64)
-    first = halfband_response(FIRST, hz, 2.0 * rate)
+    first = halfband_response(FIRST, hz, 2.0 * rate) * band_edge_response(hz, 2.0 * rate)
     second = halfband_response(SECOND, hz, 4.0 * rate)
-    return first ** 2 * second ** 2 * _mean_and_taps(hz, 4.0 * rate, box=False)
+    third = halfband_response(THIRD, hz, 8.0 * rate)
+    return first * second ** 2 * third ** 2 * _straight(hz, 8.0 * rate)
 
 
 def stage_phase(hz: float, rate: float = 48000.0) -> float:
@@ -121,7 +163,7 @@ def stage_phase(hz: float, rate: float = 48000.0) -> float:
 
 
 def stage_delay_samples(hz: float, rate: float = 48000.0) -> float:
-    """How many samples late the curve and its filters are at `hz` (output_stage.zig says 5.4; the limiter's
+    """How many samples late the curve and its filters are at `hz` (output_stage.zig says 5.8; the limiter's
     look at the wave adds PEAK_AHEAD whole samples, which the line it is blended over shares)."""
     return -stage_phase(hz, rate) / (2.0 * np.pi * hz / rate)
 
@@ -157,13 +199,13 @@ def stage_tone(amplitude: float, hz: float, rate: float = 48000.0) -> dict:
     """
     if amplitude <= 0.0 or hz <= 0.0 or hz >= 0.5 * rate:
         raise ValueError("a tone between 0 and half the rate, with a level")
-    b = curve_partials(amplitude)
+    b = curve_partials(amplitude * crest_kept(hz, 8.0 * rate))
     k = np.arange(1, len(b))
     k = k[k * hz < 0.5 * rate]
     f = k * hz
-    down = halfband_response(SECOND, f, 4.0 * rate) * halfband_response(FIRST, f, 2.0 * rate)
-    up = halfband_response(FIRST, hz, 2.0 * rate) * halfband_response(SECOND, hz, 4.0 * rate)
-    c = b[k] * _mean_and_taps(f, 4.0 * rate, box=True) * down * np.exp(1j * k * np.angle(up))
+    down = halfband_response(THIRD, f, 8.0 * rate) * halfband_response(SECOND, f, 4.0 * rate) * band_edge_response(f, 2.0 * rate)
+    up = halfband_response(FIRST, hz, 2.0 * rate) * halfband_response(SECOND, hz, 4.0 * rate) * halfband_response(THIRD, hz, 8.0 * rate)
+    c = b[k] * _mean_and_taps(f, 8.0 * rate) * down * np.exp(1j * k * (np.angle(up) - 2.0 * np.pi * hz / (8.0 * rate)))
     # One period of what comes out: sum of |c| sin(k theta + arg c).
     spectrum = np.zeros(CURVE_POINTS // 2 + 1, dtype=complex)
     spectrum[k] = -0.5j * c * CURVE_POINTS
@@ -178,6 +220,15 @@ def stage_tone(amplitude: float, hz: float, rate: float = 48000.0) -> dict:
         "limiter_db": float(20.0 * np.log10(gain)),
         "level_db": float(20.0 * np.log10(gain * partials[0] / amplitude)),
     }
+
+
+def ideal_tone(amplitude: float, hz: float, rate: float = 48000.0) -> dict:
+    """The partials the curve makes of a sine, those under half the rate, with nothing of the code's filters,
+    taps or means: what a stage without an error gives (`hz`, `harmonics`, `partials` as in `stage_tone`)."""
+    b = curve_partials(amplitude)
+    k = np.arange(1, len(b))
+    k = k[k * hz < 0.5 * rate]
+    return {"hz": float(hz), "amplitude": float(amplitude), "harmonics": k, "partials": np.abs(b[k])}
 
 
 def model_levels_db(tone: dict, top_hz: float) -> tuple[np.ndarray, np.ndarray]:
@@ -241,10 +292,13 @@ def limiter_gain(levels: np.ndarray, rate: float = 48000.0, peak: float = 0.0, g
 
     The recursion of OutputStage.process: a peak at or over the one held is
     taken and held anew; otherwise it is held for HOLD_S, then let go with
-    RELEASE_S; the gain falls at once to LIMIT over the peak and comes back
-    up with RISE_S. (`hold_s` is there for a limiter that is not the code's.)
+    RELEASE_S; the gain falls to LIMIT over the peak and comes back up with
+    RISE_S. A sample leaves GLIDE samples later, at the mean of the gains of
+    the GLIDE samples behind it, so the gain is down before a peak and a
+    peak is held that much longer. (`hold_s` is there for a limiter that is
+    not the code's.)
     """
-    hold = int(hold_s * rate)
+    hold = int(hold_s * rate) + GLIDE
     release = math.exp(-1.0 / (RELEASE_S * rate))
     rise = 1.0 - math.exp(-1.0 / (RISE_S * rate))
     out = np.empty(len(levels))
@@ -259,7 +313,10 @@ def limiter_gain(levels: np.ndarray, rate: float = 48000.0, peak: float = 0.0, g
         wanted = LIMIT / peak if peak > LIMIT else 1.0
         gain = wanted if wanted < gain else gain + rise * (wanted - gain)
         out[i] = gain
-    return out
+    if not len(out):
+        return out
+    behind = np.concatenate([out[1:], np.full(GLIDE, out[-1])])
+    return np.lib.stride_tricks.sliding_window_view(behind, GLIDE).mean(axis=1)[:len(out)]
 
 
 def drop_envelope(top_amplitude: float, low_amplitude: float, hz: float, rate: float = 48000.0,

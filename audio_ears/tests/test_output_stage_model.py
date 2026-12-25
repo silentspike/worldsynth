@@ -41,23 +41,45 @@ def test_the_half_band_filters_pass_to_20_khz_and_stop_from_28():
     assert np.abs(20 * np.log10(np.abs(second))).max() < 1e-4
 
 
-def test_the_stage_is_5_4_samples_late_and_flat_to_20_khz():
-    # output_stage.zig:37; up and down the first filter alone are 3.68 samples (halfband.zig:198).
-    assert stage.stage_delay_samples(100.0) == pytest.approx(5.405, abs=0.01)
+def test_the_last_filter_down_passes_to_20_khz_and_stops_from_half_the_rate():
+    # As band_edge.zig measures it, at 44.1 kHz.
+    passed = stage.band_edge_response(np.linspace(10.0, 20000.0, 400), 88200.0)
+    assert np.abs(20 * np.log10(np.abs(passed))).max() < 0.002
+    stopped = stage.band_edge_response(np.linspace(22050.0, 44100.0, 400), 88200.0)
+    assert 20 * np.log10(np.abs(stopped)).max() < -89.0
+
+
+def test_the_stage_is_5_8_samples_late_and_flat_to_20_khz():
+    # What a low tone waits, worked out from the poles: an all-pass section (c2 + c1 z + z^2) / (1 + c1 z + c2 z^2)
+    # 2 (1 - c2) / (1 + c1 + c2) samples of its own rate, one pole p (1 + p) / (1 - p), half the sum of two
+    # branches their mean.
+    def halfband(coefficients):
+        branches = [sum(2.0 * (1.0 - a) / (1.0 + a) for a in branch) for branch in coefficients]
+        return 0.5 * (branches[0] + branches[1] + 1.0)
+
+    edge = 0.5 * ((1.0 + stage.EDGE_POLE) / (1.0 - stage.EDGE_POLE)
+                  + sum(2.0 * (1.0 - c2[k]) / (1.0 + c1[k] + c2[k]) for c1, c2 in stage.EDGE_SECTIONS for k in (0, 1)))
+    # Up through three filters, down through two of them and the band edge, and the two lifts and the line, three
+    # samples at eight times the rate.
+    late = ((halfband(stage.FIRST) + edge) / 2.0 + 2.0 * halfband(stage.SECOND) / 4.0
+            + 2.0 * halfband(stage.THIRD) / 8.0 + 3.0 / 8.0)
+    assert late == pytest.approx(5.8, abs=0.05)  # what output_stage.zig's STAGE_SAMPLES counts as six
+    assert stage.stage_delay_samples(100.0) == pytest.approx(late, abs=0.001)
+    # Up and down the first filter alone are 3.68 samples (halfband.zig:198).
     first = stage.halfband_response(stage.FIRST, 100.0, 96000.0) ** 2
     assert -np.angle(first) / (2 * np.pi * 100.0 / SR) == pytest.approx(3.676, abs=0.01)
     level = 20 * np.log10(np.abs(stage.stage_response(np.linspace(20.0, 20000.0, 500))))
     assert np.abs(level).max() < 0.01
 
 
-def test_an_even_blend_with_the_late_stage_notches_near_4400_hz():
+def test_an_even_blend_with_the_late_stage_notches_where_it_is_half_a_period_late():
     notch = stage.blend_notch_hz()
-    assert 4350.0 < notch < 4450.0
+    assert notch == pytest.approx(0.5 * SR / stage.stage_delay_samples(notch), rel=1e-3)
     # At the notch the tone all but vanishes while the stage fades in; at C7 it dips
-    # by about 2.6 dB; under a low tone the blend is not heard.
+    # by about 3 dB; under a low tone the blend is not heard.
     assert stage.blend_dip_db(notch) > 15.0
-    assert 1.5 < stage.blend_dip_db(2093.0) < 3.0
-    assert 1.5 < stage.blend_dip_db(2093.0, entering=False) < 3.0
+    assert 2.0 < stage.blend_dip_db(2093.0) < 4.0
+    assert 2.0 < stage.blend_dip_db(2093.0, entering=False) < 4.0
     assert stage.blend_dip_db(220.0) < 0.05
 
 
@@ -75,12 +97,23 @@ def test_the_limiter_holds_a_peak_then_lets_it_go():
     gain = stage.limiter_gain(levels, SR)
     assert gain[0] == pytest.approx(stage.LIMIT / 1.2)
     # Held for 960 samples after the last peak, then let go.
-    assert gain[969] == gain[11]
+    assert gain[969] == pytest.approx(gain[11], abs=1e-15)
     assert gain[972] > gain[969]
     assert np.all(np.diff(gain[10:]) >= 0.0)
     assert gain[-1] > 0.9999
     # The counter test: what never gets over the limit is never turned down.
     assert np.all(stage.limiter_gain(np.full(1000, 0.98), SR) == 1.0)
+
+
+def test_the_limiter_turns_down_over_the_samples_before_a_peak():
+    levels = np.concatenate([np.full(100, 1.0), np.full(100, 1.5)])
+    gain = stage.limiter_gain(levels, SR)
+    low, high = stage.LIMIT / 1.5, stage.LIMIT / 1.0
+    # The first sample at 1.5 and all behind it leave at its own gain, the one nine before it does not know of it.
+    assert gain[100:] == pytest.approx(low, abs=1e-12) and gain[91] == pytest.approx(high, abs=1e-12)
+    # In between it comes down in equal steps; in one step it bends the wave between two samples.
+    assert np.diff(gain[91:100]) == pytest.approx((low - high) / stage.GLIDE, abs=1e-12)
+    assert np.all(gain * levels <= stage.LIMIT + 1e-12)
 
 
 def test_the_way_back_after_a_drop_is_marked_where_hold_release_and_rise_put_it():
@@ -143,3 +176,13 @@ def test_a_step_40_db_under_the_tone_where_the_stage_comes_in_is_found():
     found = swept_without_step(_in_and_out(step_db=-40.0), SR)
     assert found["worst"] > 5.0
     assert found["at_s"] == pytest.approx(0.312, abs=0.01)
+
+
+@pytest.mark.parametrize("rate", [44100.0, 48000.0, 96000.0])
+def test_the_codes_taps_leave_the_partials_where_the_curve_puts_them(rate):
+    for hz in (987.77, 2093.0, 4186.0, 6271.9):
+        for over_db in (1.0, 3.0, 6.0, 12.0):
+            amplitude = 10.0 ** (over_db / 20.0)
+            off = (stage.model_thd_db(stage.stage_tone(amplitude, hz, rate), 20000.0)
+                   - stage.model_thd_db(stage.ideal_tone(amplitude, hz, rate), 20000.0))
+            assert abs(off) < 0.01, (hz, over_db, off)
