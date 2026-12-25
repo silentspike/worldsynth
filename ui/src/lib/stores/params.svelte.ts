@@ -1,4 +1,4 @@
-import { bridge, type MeteringData, type RuntimeData } from '../bridge';
+import { bridge, type MeteringData, type RuntimeData, type StereoImage } from '../bridge';
 import { P, SHARED_PARAMS, LAYER_STRIDE } from '$lib/params/engine';
 import { layerStore, connectLayerSwitches } from './layer.svelte';
 import { toldChange } from './changes';
@@ -170,6 +170,10 @@ export const meteringStore = {
   /** What the audio callback measured (#540); undefined from an engine that does not send it. */
   get runtime(): RuntimeData | undefined {
     return metering.runtime;
+  },
+  /** The stereo image of the output; undefined from an engine that does not measure it. */
+  get stereo(): StereoImage | undefined {
+    return metering.stereo;
   },
   get oscWaves(): Float32Array[] | undefined {
     return metering.oscWaves;
