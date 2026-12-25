@@ -121,7 +121,12 @@ class Desk:
             on, off = control.get("on", 1.0), control.get("off", 0.0)
             self._from_ui(control, off if self._holds(control) == on else on)
         elif control is not None and control["kind"] == "choice":
-            self._from_ui(control, control["sets"])
+            # A row that only adds: a button of what is in use already sets nothing.
+            if not control.get("adds") or control["sets"] > self._holds(control):
+                self._from_ui(control, control["sets"])
+        elif control is not None and control["kind"] == "less":
+            if self._holds(control) > 1:
+                self._from_ui(control, self._holds(control) - 1)
         elif control is None and not testid.startswith(("radio-layer-", "btn-header-init", *TABS)):
             raise RuntimeError("Element not found")
         return {"ok": True}

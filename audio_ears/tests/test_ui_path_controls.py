@@ -1016,6 +1016,47 @@ WINDOW_KINDS = [("select_lfo_waveform", WAVE, 3), ("knob_lfo_rate", RATE, 5.0), 
                 ("btn_filter_power", POWER, 1.0), ("radio_sub_2", OCTAVE, 2)]
 
 
+KEYS = 218
+
+
+def key_frames_rig(monkeypatch, stands, less="btn-key-less"):
+    """The key frames of the wavetable: the buttons 3 and 4 bring a frame into use, the one beside them takes one away."""
+    monkeypatch.setitem(WINDOW, KEYS, {"testid": "btn-key-3", "kind": "choice", "choices": {"3": "btn-key-3", "4": "btn-key-4"},
+                                       **({"less": less} if less else {})})
+    page = {"btn-key-3": {"param": KEYS, "kind": "choice", "sets": 3.0, "adds": True},
+            "btn-key-4": {"param": KEYS, "kind": "choice", "sets": 4.0, "adds": True},
+            "btn-key-less": {"param": KEYS, "kind": "less"}}
+    desk = Desk(page, {KEYS: float(stands)})
+    adapter = TransportAdapter(desk.send, client=desk, fixture={"ui_window": WINDOW}, read_layer=desk.read, arrivals=desk,
+                               defaults=lambda: desk.defaults)
+    adapter._ui_layer = 0
+    return adapter, desk
+
+
+@pytest.mark.parametrize("stands", [1, 2, 3, 4])
+@pytest.mark.parametrize("value", [1, 2, 3, 4])
+def test_a_row_that_only_adds_goes_down_by_the_button_beside_it(monkeypatch, stands, value):
+    adapter, desk = key_frames_rig(monkeypatch, stands)
+    adapter.set_param(KEYS, value)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and desk.engine[KEYS] == value and raw_sets(desk) == []
+
+
+@pytest.mark.parametrize("value", [0, 1.5, 5])
+def test_a_row_that_only_adds_reaches_no_count_it_has_not(monkeypatch, value):
+    adapter, desk = key_frames_rig(monkeypatch, 2)
+    adapter.set_param(KEYS, value)
+    adapter.flush_ui()
+    assert desk.clicks == [] and "not to" in str(adapter.ledger.errors) + str(vars(adapter.ledger))
+
+
+def test_without_the_button_beside_it_the_row_does_not_reach_one(monkeypatch):
+    adapter, desk = key_frames_rig(monkeypatch, 2, less=None)
+    adapter.set_param(KEYS, 1)
+    adapter.flush_ui()
+    assert desk.clicks == [] and "not to 1" in str(adapter.ledger.errors) + str(vars(adapter.ledger))
+
+
 @pytest.mark.parametrize("testid, what, value", WINDOW_KINDS)
 def test_a_control_the_window_named_sets_its_parameter(testid, what, value):
     adapter, desk = window_rig()
