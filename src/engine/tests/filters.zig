@@ -1634,6 +1634,161 @@ test "filter drive: the same note twice through a driven, resonant filter is the
     }
 }
 
+/// A minute of playing in small: `blocks` blocks of a part whose voices go
+/// through the ladder, the sound into `out` (left and right after another).
+const LadderScene = struct {
+    name: []const u8,
+    /// Oscillator 1's unison (a voice with a left and a right) and spread.
+    unison: f64 = 1.0,
+    oscillators: usize = 1,
+    keytrack: f64 = 0.0,
+    /// The cutoff moves under the notes.
+    sweep: bool = false,
+    /// A resonance above which the bass compensation bends.
+    resonance: f64 = 0.6,
+    /// Every key glides to its pitch, 2.8 blocks long: with key tracking its
+    /// voice has a filter of its own that long, the others wait in the queue.
+    glide: f64 = 0.0,
+    /// Filter 2 comes under the notes in block 20 and goes in block 40, at
+    /// this routing: the voices leave the queue and come back to it.
+    second: ?f64 = null,
+};
+
+const LADDER_BLOCKS = 100;
+
+/// Chains of each block: in lanes of four, and one or two at a time.
+const LadderChains = [LADDER_BLOCKS][2]usize;
+
+/// The keys down in block `b` of the scene below.
+fn ladder_keys_down(b: usize) usize {
+    if (b < 44) return b / 4 + 1;
+    if (b < 60) return 11;
+    return 11 -| ((b - 60) / 3 + 1);
+}
+
+/// Whether a key that is down glides in block `b` (LadderScene.glide).
+fn ladder_key_glides(b: usize) bool {
+    return (b < 44 and b % 4 < 3) or (b >= 50 and b < 53);
+}
+
+fn render_ladder_scene(scene: LadderScene, alone: bool, out: []f32, chains: *LadderChains) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.test_ladders_alone = alone;
+    eng.param_state.set_param(.filter_type, 1.0);
+    eng.param_state.set_param(.filter_cutoff, 900.0);
+    eng.param_state.set_param(.filter_resonance, scene.resonance);
+    eng.param_state.set_param(.filter_keytrack, scene.keytrack);
+    eng.param_state.set_param(.glide_time, scene.glide);
+    eng.param_state.set_param(.osc1_engine, 1.0);
+    eng.param_state.set_param(.osc1_uni_count, scene.unison);
+    eng.param_state.set_param(.osc1_uni_detune, 0.2);
+    eng.param_state.set_param(.osc1_uni_spread, 0.8);
+    if (scene.oscillators > 1) {
+        eng.param_state.set_param(.osc2_engine, 2.0);
+        eng.param_state.set_param(.osc2_level, 0.5);
+        eng.param_state.set_param(.osc2_pan, 0.5);
+    }
+    if (scene.second) |routing| {
+        eng.param_state.set_param(.filter_routing, routing);
+        eng.param_state.set_param(.filter2_cutoff, 700.0);
+    }
+    eng.param_state.set_param(.env_release, 0.03);
+    const blocks = LADDER_BLOCKS;
+    for (0..blocks) |b| {
+        const before = [2]usize{ eng.ladders.ran_in_four, eng.ladders.ran_short };
+        // One note more every four blocks up to eleven (groups of one to
+        // four chains and what is left over), then one let go after another,
+        // some in the block they came in, and one key struck again.
+        if (b < 44 and b % 4 == 0) eng.handle_midi_event(&[_]u8{ 0x90, @intCast(36 + 3 * (b / 4)), 100 });
+        if (b == 30) {
+            eng.handle_midi_event(&[_]u8{ 0x90, 80, 90 });
+            eng.handle_midi_event(&[_]u8{ 0x80, 80, 0 });
+        }
+        // The sixth key of the eleven: voices wait in the queue before it, and
+        // it must not come onto the bus ahead of them.
+        if (b == 50) eng.handle_midi_event(&[_]u8{ 0x90, 51, 70 });
+        if (b >= 60 and b % 3 == 0) eng.handle_midi_event(&[_]u8{ 0x80, @intCast(36 + 3 * @as(usize, @min((b - 60) / 3, 10))), 0 });
+        if (scene.sweep) eng.param_state.set_param(.filter_cutoff, 300.0 + 60.0 * @as(f64, @floatFromInt(b)));
+        if (scene.second != null and (b == 20 or b == 40)) eng.param_state.set_param(.filter2_type, if (b == 20) 1.0 else 0.0);
+        eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], out[(blocks + b) * BLOCK_SIZE ..][0..BLOCK_SIZE], BLOCK_SIZE);
+        chains[b] = .{ eng.ladders.ran_in_four - before[0], eng.ladders.ran_short - before[1] };
+    }
+}
+
+test "ladder: the voices' ladders run four at a time are bit for bit the voices one by one, mono and stereo, key tracked, under a sweep, coming and going" {
+    const scenes = [_]LadderScene{
+        .{ .name = "mono" },
+        .{ .name = "mono, two oscillators at two places", .oscillators = 2 },
+        .{ .name = "stereo unison", .unison = 4.0 },
+        .{ .name = "mono, key tracked", .keytrack = 0.7 },
+        .{ .name = "mono under a sweep", .sweep = true },
+        .{ .name = "stereo, key tracked, under a sweep", .unison = 3.0, .keytrack = 0.5, .sweep = true },
+        .{ .name = "mono, resonance 0.95", .resonance = 0.95 },
+        .{ .name = "key tracked, the new key glides beside the others", .keytrack = 0.5, .glide = 0.008 },
+        .{ .name = "mono, filter 2 on the right comes and goes", .second = 2.0 },
+        .{ .name = "stereo, filter 2 behind it comes and goes", .unison = 3.0, .second = 0.0 },
+    };
+    const blocks = LADDER_BLOCKS;
+    const a = std.testing.allocator;
+    const one = try a.alloc(f32, 2 * blocks * BLOCK_SIZE);
+    defer a.free(one);
+    const four = try a.alloc(f32, 2 * blocks * BLOCK_SIZE);
+    defer a.free(four);
+    for (scenes) |scene| {
+        var none: LadderChains = undefined;
+        var chains: LadderChains = undefined;
+        try render_ladder_scene(scene, true, one, &none);
+        try render_ladder_scene(scene, false, four, &chains);
+        var in_four: usize = 0;
+        var short: usize = 0;
+        for (chains) |c| {
+            in_four += c[0];
+            short += c[1];
+        }
+        var peak: f32 = 0.0;
+        var apart: f32 = 0.0;
+        for (one, four) |x, y| {
+            peak = @max(peak, @abs(x));
+            apart = @max(apart, @abs(x - y));
+        }
+        std.debug.print("\n  [ladder] {s}: {d} chains in lanes of four, {d} in one or two, largest difference {d:.9}, peak {d:.4}\n", .{ scene.name, in_four, short, apart, peak });
+        for (none) |c| try std.testing.expectEqual([2]usize{ 0, 0 }, c);
+        const sides: usize = if (scene.unison > 1.0) 2 else 1;
+        for (chains, 0..) |c, b| {
+            // A key tracked sweep works its coefficients out a voice and
+            // sample: such voices go their own way. (In the first block the
+            // cutoff stands at the sweep's start.)
+            if (b > 0 and scene.sweep and scene.keytrack > 0.0) {
+                try std.testing.expectEqual([2]usize{ 0, 0 }, c);
+                continue;
+            }
+            // With filter 2 every voice goes its own way, until it has faded out.
+            if (scene.second != null and b >= 20 and b < 50) {
+                if (b < 40) try std.testing.expectEqual([2]usize{ 0, 0 }, c);
+                continue;
+            }
+            // Every key that is down goes through the queue, and at most two
+            // chains a block are left over from the fours; two more where
+            // the voice of the key struck again (block 50) goes out its own
+            // way and the queue is emptied before it.
+            errdefer std.debug.print("\n  block {d}: {d} chains in four, {d} short, {d} keys\n", .{ b, c[0], c[1], ladder_keys_down(b) });
+            if (scene.glide > 0.0) {
+                // The voice that glides goes out its own way, and only that
+                // one (up to block 30 no other voice sounds).
+                const waiting = ladder_keys_down(b) - @intFromBool(ladder_key_glides(b));
+                try std.testing.expect(c[0] + c[1] >= sides * waiting);
+                if (b >= 4 and b < 30) try std.testing.expectEqual(sides * waiting, c[0] + c[1]);
+                continue;
+            }
+            try std.testing.expect(c[0] + c[1] >= sides * ladder_keys_down(b));
+            try std.testing.expect(c[1] <= @as(usize, if (b >= 50 and b < 54) 4 else 2));
+        }
+        try std.testing.expect(peak > 0.05);
+        try std.testing.expectEqualSlices(u32, @ptrCast(one), @ptrCast(four));
+    }
+}
+
 test "filter: the LFO without a slot in the matrix moves the cutoff of a filter, but not the formants' place (WP-513)" {
     // A state from before the formant filter's cutoff did something, with the
     // LFO's depth up and no slot (or one onto the cutoff, whose amount the
