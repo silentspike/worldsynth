@@ -488,7 +488,7 @@
             }} />
           {/key}
         </div>
-        <div class="panel-right panel-right-col" class:wave-drawn={hasWavetable && !hasFm}>
+        <div class="panel-right panel-right-col" class:wave-drawn={hasWavetable && !hasFm} class:wave-and-fm={hasWavetable && hasFm}>
           {#if showNeural}
             <NeuralNavigator />
           {:else}
@@ -955,9 +955,19 @@
   }
 
   /* So are the bars of the wavetable: at half the column they were 12 px
-     high, twelve steps for a hand. Beside the FM matrix there is no room. */
+     high, twelve steps for a hand. */
   .wave-drawn > :global(.wt-editor) {
     flex: 2.4;
+  }
+
+  /* With the FM matrix there as well, the scope gives up some of its height:
+     the matrix keeps its own, and the bars get what a hand needs. */
+  .wave-and-fm > :global(.wt-editor) {
+    flex: 1.35;
+  }
+
+  .wave-and-fm > :global(:first-child) {
+    flex: 0.65;
   }
 
   .monitor-strip {
