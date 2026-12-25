@@ -2,6 +2,7 @@
 import numpy as np
 import pytest
 
+from audio_ears.core import wav_import
 from audio_ears.suites.osc_analyzers import OscEngineSwitchAnalyzer, OscSyncAnalyzer
 from audio_ears.suites.osc_test_registry import NOT_BUILT, RECORDINGS
 
@@ -104,10 +105,9 @@ def test_a_take_without_a_switch_shows_none():
 # ── what the engine does not do yet ──
 
 def test_takes_of_what_is_not_built_are_marked_with_their_reason():
-    # 11: osc_noise_keytrack is built since #602 and measured (O17).
-    assert len(NOT_BUILT) == 11
-    assert "osc_noise_keytrack" not in NOT_BUILT and RECORDINGS["osc_noise_keytrack"].not_built is None
+    # All is built. What can still be missing is the Node that runs the UI's import.
+    assert set(NOT_BUILT) == ({"osc_wt_import"} if wav_import.why_not() else set())
     for name, (why, issue) in NOT_BUILT.items():
         assert RECORDINGS[name].not_built == (why, issue)
         assert why and (issue is None or issue > 0)
-    assert all(RECORDINGS[f"osc_mpe_{s}"].not_built[1] == 541 for s in ("pressure", "slide", "bend", "combo"))
+    assert all(RECORDINGS[f"osc_mpe_{s}"].not_built is None for s in ("plain", "pressure", "slide", "bend", "combo"))
