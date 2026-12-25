@@ -44,6 +44,11 @@ def hard_reset(adapter: Any, manifest: dict | None = None) -> None:
 
     defaults = manifest.get("engine_defaults", {})
 
+    # The engine's own reset first: the defaults below are some 27
+    # parameters, and the unison, chorus and filter envelope of one patch
+    # stayed in the next.
+    adapter.reset()
+
     # Map default names to param IDs (from fixtures.yaml)
     PARAM_MAP = {
         "master_volume": 5,

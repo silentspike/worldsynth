@@ -3,6 +3,8 @@ import os
 import pathlib
 from unittest import mock
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 APPLIANCE = ROOT / "audio_ears_appliance"
 
@@ -65,7 +67,6 @@ def test_an_instance_of_the_engine_records_into_its_own_directory():
         assert site.ears_dir() == "/srv/ears"
     with mock.patch.dict(os.environ, {"WORLDSYNTH_INSTANCE": "ui"}):
         assert site.ears_dir() == "/srv/ears/ui"
-    import pytest
     for bad in ("../x", "a/b", "x" * 33):
         with mock.patch.dict(os.environ, {"WORLDSYNTH_INSTANCE": bad}), pytest.raises(ValueError):
             site.ears_dir()
@@ -88,9 +89,56 @@ def test_the_suite_restarts_no_engine_but_the_appliances():
     with mock.patch.dict(os.environ, {"WORLDSYNTH_INSTANCE": ""}), mock.patch.object(ws, "WS_HOST", "192.0.2.73"), \
             mock.patch.object(site, "APPLIANCE_ENGINE_HOST", "192.0.2.73"):
         assert oscillators._why_no_engine_restart() is None
-    import pytest
     with mock.patch.dict(os.environ, {"WORLDSYNTH_INSTANCE": "ui"}), pytest.raises(RuntimeError, match="instance"):
         oscillators._restart_remote_engine(None, 44100)
+
+
+def test_midi_reaches_the_engine_that_was_started_again(monkeypatch):
+    # The MIDI connection is opened once a run. After the suite had started the engine again for another rate it led
+    # to the engine that was gone, and the next take with MIDI in it ended the run with a broken pipe.
+    import socket
+    from types import SimpleNamespace
+
+    from audio_ears.core import engine_info, engine_status, midi_wire, site, ws
+    from audio_ears.suites import oscillators
+
+    engines = []
+
+    def connect():
+        ours, engine = socket.socketpair()
+        engine.settimeout(5)
+        engines.append(engine)
+        return ours
+
+    def run(command, **_):
+        if "pkill" in str(command):
+            while engines:
+                engines.pop().close()
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setenv("WORLDSYNTH_INSTANCE", "")
+    monkeypatch.setattr(ws, "WS_HOST", "192.0.2.73")
+    monkeypatch.setattr(site, "APPLIANCE_ENGINE_HOST", "192.0.2.73")
+    monkeypatch.setattr(site, "appliance_command", lambda command: command)
+    monkeypatch.setattr(ws, "ws_connect", connect)
+    monkeypatch.setattr(ws, "start_drain", lambda sock: None)
+    monkeypatch.setattr(engine_status, "note_restart", lambda: None)
+    monkeypatch.setattr(engine_info, "engine_info", lambda: {"sample_rate": 44100, "period_frames": 128})
+    monkeypatch.setattr(oscillators.subprocess, "run", run)
+    monkeypatch.setattr(oscillators.time, "sleep", lambda _: None)
+    midi_wire.use(None)
+    try:
+        midi_wire.shared().send(midi_wire.note_on(2, 60, 100))
+        assert len(engines[-1].recv(64)) == 9  # two bytes of header, four of mask, three of MIDI
+        assert oscillators._restart_remote_engine(SimpleNamespace(), 44100) == 44100
+        midi_wire.shared().send(midi_wire.note_on(2, 60, 100))
+        assert len(engines[-1].recv(64)) == 9
+        # Within a take a connection that breaks stays an error.
+        engines[-1].close()
+        with pytest.raises(OSError):
+            midi_wire.shared().send(midi_wire.note_on(2, 60, 100))
+    finally:
+        midi_wire.use(None)
 
 
 def test_a_run_of_the_internal_path_alone_has_gate_d_not_measured_not_failed():

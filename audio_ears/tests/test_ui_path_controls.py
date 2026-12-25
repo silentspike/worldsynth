@@ -1196,6 +1196,36 @@ def test_the_time_the_engine_stands_still_is_not_the_controls(arrives, monkeypat
         assert held[RESO] == 0.0 and 2.0 - 5 * transport.READ_AGAIN_S <= reads[-1] - reads[0] - 7.0 <= 2.0
 
 
+def test_what_follows_past_the_window_waits_until_the_engine_holds_the_value(monkeypatch):
+    adapter, _desk = rig()
+    monkeypatch.setattr(transport, "READ_BACK_S", 2.0)
+    answers = [{RESO: 0.0}, {RESO: 0.0}, {RESO: 0.251}]
+    asked = []
+
+    def read(layer):
+        asked.append(layer)
+        return answers[min(len(asked), len(answers)) - 1]
+
+    adapter._ask_layer = read
+    assert adapter.engine_holds(RESO, 0.25, near=0.01) and len(asked) == 3
+    asked.clear()
+    assert adapter.engine_holds(2 * transport.LAYER_STRIDE + RESO, 0.25, near=0.01) and set(asked) == {2}
+
+
+def test_a_value_that_never_comes_is_not_held(monkeypatch):
+    adapter, _desk = rig()
+    monkeypatch.setattr(transport, "READ_BACK_S", 0.05)
+    adapter._ask_layer = lambda layer: {RESO: 0.0}
+    assert not adapter.engine_holds(RESO, 0.25, near=0.01)
+
+
+def test_without_the_window_nothing_is_waited_for():
+    adapter, _desk = rig()
+    adapter.internal_mode = True
+    adapter._ask_layer = lambda layer: pytest.fail("the engine was asked")
+    assert adapter.engine_holds(RESO, 0.25, near=0.01)
+
+
 # ── what a wrong control could hide behind ───────────────────────────
 
 def charged(adapter, *takes) -> list[str]:

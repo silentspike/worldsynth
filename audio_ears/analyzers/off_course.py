@@ -93,7 +93,11 @@ def off_stairs(signal: np.ndarray, sr: int, f0: float, stairs: float) -> dict:
     Its edges are wanted and fall on whole samples, so they wander by a sample from one period to the next, and a comb
     over whole periods reads that as a step (60 % of the peak at 54.4 stairs on C4). But every sample lies at the height
     of its stair: the largest distance from it, as a share of the peak, is what went wrong. The stair beside it counts
-    only within a sample of their edge: in the middle of a stair its height is a fault like any other.
+    only at their edge, within a twelfth of the stair and at most a sample: elsewhere its height is a fault like any other. A
+    whole sample would cover the last stair, which is 1.35 samples wide at 54.4 of them, and no height would be wrong there.
+
+    Not seen: a wrong height every period has, for the heights are learnt from the take. And at an edge a fault is told from
+    the nearer of the two stairs: with 256 stairs, 0.78 % apart, 1 % off the one can be 0.22 % off the other.
     """
     x = np.asarray(signal, dtype=np.float64)
     peak = float(np.max(np.abs(x))) if len(x) else 0.0
@@ -103,31 +107,43 @@ def off_stairs(signal: np.ndarray, sr: int, f0: float, stairs: float) -> dict:
     turn = np.arange(len(x)) * own_pitch(x, sr, f0) / sr
 
     def stair_of(phase: np.ndarray) -> np.ndarray:
-        return np.minimum((phase * stairs).astype(int), count - 1)
+        return np.minimum((phase * stairs).astype(np.int16), count - 1)
 
-    def heights(x: np.ndarray, stair: np.ndarray) -> np.ndarray:
+    ranked = {upto: np.argsort(x[:upto], kind="stable") for upto in (sr // 4, len(x))}  # once, not for every beginning
+
+    def heights(stair: np.ndarray, by_value: np.ndarray) -> np.ndarray:
         """The median of the samples of each stair: one fault does not move it."""
-        ends = np.cumsum(np.bincount(stair, minlength=count))
-        parts = np.split(x[np.argsort(stair, kind="stable")], ends[:-1])
-        return np.array([np.median(part) if len(part) else np.inf for part in parts])
+        size = np.bincount(stair, minlength=count)
+        first = np.cumsum(size) - size
+        ordered = x[by_value[np.argsort(stair[by_value], kind="stable")]]
+        lower, upper = (ordered[np.minimum(first + middle, len(ordered) - 1)] for middle in ((size - 1) // 2, size // 2))
+        return np.where(size > 0, (lower + upper) / 2, np.inf)
 
     def apart(start: float, upto: int) -> float:
         stair = stair_of((turn[:upto] + start) % 1.0)
-        return float(np.mean(np.abs(x[:upto] - heights(x[:upto], stair)[stair])))
+        return float(np.mean(np.abs(x[:upto] - heights(stair, ranked[upto])[stair])))
 
-    # Where a period begins, there the samples of a stair are alike. A beginning some whole stairs off is wrong at the last,
-    # shorter one alone: a quarter of a second in sixteenths of a stair tells them apart (quarters of a stair do not).
-    start = min(np.arange(0.0, 1.0, 1.0 / (16 * stairs)), key=lambda s: apart(s, sr // 4))
-    step = 1.0 / (32 * stairs)
-    start = min(start + np.arange(-2, 3) * step, key=lambda s: apart(s, len(x)))
-    while step * sr / f0 > 0.25:  # a long stair: to a part of a sample, which is what an edge is allowed
-        step /= 2
-        start = min(start + np.arange(-1, 2) * step, key=lambda s: apart(s, len(x)))
+    def nearer(start: float) -> float:
+        """The beginning beside `start`, to a sixty-fourth of a sample."""
+        step = 1.0 / (32 * stairs)
+        start = min(start + np.arange(-2, 3) * step, key=lambda s: apart(s, len(x)))
+        while step * sr / f0 > 1 / 64:
+            step /= 2
+            start = min(start + np.arange(-1, 2) * step, key=lambda s: apart(s, len(x)))
+        return start
+
+    # Where a period begins, there the samples of a stair are alike: a quarter of a second in sixteenths of a stair tells
+    # where the edges are, not which of them is the first. A beginning some whole stairs off is wrong at the last, shorter
+    # stair alone, and edges a twentieth of a sample off cost as much. So they are put in place, then the whole stairs compared.
+    start = nearer(min(np.arange(0.0, 1.0, 1.0 / (16 * stairs)), key=lambda s: apart(s, sr // 4)))
+    # To both sides: a period is no whole number of stairs, so 54 on are not one back.
+    start = nearer(min(start + np.arange(-(count // 2), count // 2 + 1) / stairs, key=lambda s: apart(s, len(x))))
     phase = (turn + start) % 1.0
     stair = stair_of(phase)
-    height = heights(x, stair)
-    off, sample = np.abs(x - height[stair]), f0 / sr
-    before, after = phase - stair / stairs <= sample, np.minimum((stair + 1) / stairs, 1.0) - phase <= sample
+    height = heights(stair, ranked[len(x)])
+    off, end = np.abs(x - height[stair]), np.minimum((stair + 1) / stairs, 1.0)
+    edge = np.minimum(f0 / sr, (end - stair / stairs) / 12)
+    before, after = phase - stair / stairs <= edge, end - phase <= edge
     off = np.where(before, np.minimum(off, np.abs(x - height[stair - 1])), off)
     off = np.where(after, np.minimum(off, np.abs(x - height[(stair + 1) % count])), off)
     at = int(np.argmax(off))

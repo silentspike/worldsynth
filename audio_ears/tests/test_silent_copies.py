@@ -166,6 +166,30 @@ def test_a_tone_the_engine_does_play_may_arrive(judged, level_db):
     assert judged(LEFT + louder, RIGHT + louder, _tone(level_db))[0] == 0.0
 
 
+@pytest.mark.parametrize("level_db", [-79.0, -73.0, -67.6, -61.0])
+def test_what_the_loop_adds_to_a_quiet_sound_is_held_to_its_level(judged, level_db):
+    """Above -80 dB the engine is not silent any more, and up to -60 nothing compared the copy with the capture."""
+    arrived, foreign = _tone(level_db - 5.9), _tone(level_db - 5.9, 3000.0)
+    assert judged(LEFT + arrived, RIGHT + arrived, _tone(level_db))[0] == 10
+    # As loud as the engine's own tone it adds 3 dB; 10 dB under that it adds 0.4 dB, which is within the tolerance.
+    assert judged(LEFT + arrived + foreign, RIGHT + arrived + foreign, _tone(level_db))[0] < 9
+    assert judged(LEFT + arrived + foreign, RIGHT + arrived, _tone(level_db))[0] < 9
+    assert judged(LEFT + arrived + 0.316 * foreign, RIGHT + arrived + 0.316 * foreign, _tone(level_db))[0] == 10
+
+
+@pytest.mark.parametrize("floor_db", [-99.0, -99.6, -105.0])
+@pytest.mark.parametrize("offset_db", [-5.9, 0.0, 6.0])
+def test_the_limit_has_no_step_where_the_engine_counts_as_silent(offset_db, floor_db):
+    """The same copy does not pass at -80.01 dB and fail at -79.99: what may arrive grows with the engine, and by no more than it."""
+    floors = {**dict.fromkeys(path_scoring.FLOORS.values(), floor_db), "gain_offset_db": offset_db}
+    def may(level_db):
+        loud = _tone(0.0)
+        return float(re.search(r"limit (-?[\d.]+)dB", path_scoring.heard_in_silence((_tone(level_db),) * 2, (loud, loud), SR, floors))[1])
+    held = [may(level_db) for level_db in np.arange(-84.0, -76.0, 0.1)]
+    steps = np.diff(held)
+    assert steps.min() >= -0.101 and steps.max() <= 0.201, steps  # the text rounds to 0.1 dB
+
+
 @pytest.mark.parametrize("engine, copy", [((_tone(-20.0), STILL), (_tone(-25.9), RIGHT + _tone(-80.0))),
                                           ((_tone(-20.0), -_tone(-20.0)), (_tone(-25.8), -_tone(-26.0)))],
                          ids=["one side leaks into the other", "one side against the other"])
@@ -177,6 +201,23 @@ def test_a_sound_is_not_held_to_silence(judged, engine, copy):
 def test_a_calibration_without_the_floor_of_each_side_is_told(judged, gone):
     score, detail = judged(LEFT, RIGHT, calibration={k: v for k, v in FLOOR.items() if k != gone})
     assert score == 0.0 and f"the calibration holds no {gone}" in detail
+
+
+def test_a_run_that_recorded_no_silence_says_so(judged):
+    """Its calibration holds -200 for every floor, and silence was held to -75 dB without a word."""
+    score, detail = judged(LEFT, RIGHT, calibration={**FLOOR, **dict.fromkeys(path_scoring.FLOORS.values(), -200.0)})
+    assert score == 0.0 and "cannot be judged, calibrate again" in detail
+
+
+def test_a_quiet_tone_on_one_side_against_the_other_does_arrive(monkeypatch, tmp_path):
+    """In the mean of both sides it is nothing, and was called silent."""
+    engine, copy = _tone(-70.0), _tone(-75.9)
+    # With the level of each side, as every run calibrates it: of the mean of both there is none to compare.
+    sides = {**FLOOR, "ur22_ref_db": -26.0, "gain_offset_l_db": -5.9, "gain_offset_r_db": -5.9}
+    found = _recorded(monkeypatch, tmp_path, (engine, -engine), (LEFT + copy, RIGHT - copy))(sides)
+    assert found["score"] >= 9 and "silent" not in found["detail"], found["detail"]
+    gone = _recorded(monkeypatch, tmp_path, (engine, -engine), (LEFT + _tone(-75.0, 3.0), RIGHT + _tone(-75.0, 3.0)))(FLOOR)
+    assert gone["score"] == 0.0 and "silent -9" in gone["detail"], gone["detail"]
 
 
 def test_the_calibration_measures_the_floor_of_each_side():
