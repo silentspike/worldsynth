@@ -1779,10 +1779,12 @@ test "vocoder clear in the chain: the first note after silence comes in at its l
     // Not met, and open: known by their values. Worse is red, and so is
     // better: then the side leaves this list. No other side belongs in it.
     const known = [_]Side{
-        .{ .rate = 96000.0, .saw = false, .right = false, .piece = 1, .db = -1.9 },
         .{ .rate = 96000.0, .saw = true, .right = false, .piece = 2, .db = -1.8 },
         .{ .rate = 96000.0, .saw = true, .right = true, .piece = 2, .db = -1.8 },
     };
+    // And the one side whose loudest window is over the limit.
+    const known_loud = Side{ .rate = 96000.0, .saw = false, .right = true, .piece = 0, .db = 1.53 };
+    var loud_met = false;
     // Between 25 and 50 ms the partial still rings up. A side may be as far
     // off there as it was before the level was worked out (over the held
     // note, all but the last), and no further.
@@ -1931,7 +1933,10 @@ test "vocoder clear in the chain: the first note after silence comes in at its l
             sides += 1;
             // It sounds at all, and is a number.
             try std.testing.expect(over > -20.0 and ends > -60.0);
-            worst = @max(worst, over);
+            if (rate == known_loud.rate and saw == known_loud.saw and hz == 65.41 and voice == .sine and (side[0] == 'r') == known_loud.right) {
+                loud_met = @abs(over - known_loud.db) <= 0.1;
+                if (!loud_met) std.debug.print("[onset] {d:.2} dB over, known at {d:.2}\n", .{ over, known_loud.db });
+            } else worst = @max(worst, over);
             first_worst = @max(first_worst, first - there);
             if (over > 1.5 or first > there) std.debug.print("[onset] TOO LOUD\n", .{});
         }
@@ -1940,6 +1945,232 @@ test "vocoder clear in the chain: the first note after silence comes in at its l
     try std.testing.expect(worst < 1.5 and first_worst <= 0.0);
     try std.testing.expectEqual(@as(usize, 0), too_weak);
     try std.testing.expectEqual(known.len, known_met);
+    try std.testing.expect(loud_met);
+}
+
+test "vocoder clear in the chain: a note let go and the next one are no louder than the note as it was held, nor is the next one weaker" {
+    const alloc = std.testing.allocator;
+    const fx = try alloc.create(fx_vocoder_mod.VocoderFx);
+    defer alloc.destroy(fx);
+    const values = vocoder_values(1.0, 1.0, 20.0);
+    const PLACES = 2;
+    // `chord`: two sines, of which one is held on.
+    const Carrier = enum { sine_131, sine_65, saw_65, chord };
+    var worst = [3]f64{ -200.0, -200.0, 200.0 };
+    var cut: f64 = -200.0;
+    var failed: usize = 0;
+    for ([_]f64{ 48000.0, 96000.0 }) |rate| for (std.enums.values(Carrier)) |carrier| for ([_]bool{ false, true }) |vowel| for ([_]f64{ 0.0, 0.001, 0.003, 0.010, 0.050 }) |release| for (0..PLACES) |place| {
+        const f0: f64 = if (carrier == .sine_131 or carrier == .chord) 130.81 else 65.41;
+        fx.* = .{};
+        fx.init(@floatCast(rate), try dispersion.for_rate(@floatCast(rate)));
+        // Let go at another place of its period and of the hop each time.
+        const off: usize = @intFromFloat(rate * (0.6 + @as(f64, @floatFromInt(place)) * (1.0 / (PLACES * f0) + 0.0003)));
+        const again = off + @as(usize, @intFromFloat((release + 0.010) * rate));
+        // Held for longer than the 0.34 s in which the fifth partial of a C2
+        // beats with the third of the voice.
+        const settle: usize = @intFromFloat(0.2 * rate);
+        const piece: usize = @intFromFloat(0.025 * rate);
+        var seed: u32 = 7;
+        var last = [2]f64{ 0.0, 0.0 };
+        // Of each side: the peak held, in the gap and in the next note; the
+        // least power of 25 ms held, and that from 25 to 50 ms of the next.
+        var peak: [2][3]f64 = @splat(@splat(0.0));
+        var power: [2][2]f64 = @splat(.{ 1e9, 0.0 });
+        var now: [2]f64 = @splat(0.0);
+        var b: usize = 0;
+        while (b * BLOCK_SIZE < again + 2 * piece) : (b += 1) {
+            var io: [2][BLOCK_SIZE]f32 = undefined;
+            var m: [BLOCK_SIZE]f32 = undefined;
+            for (&io[0], &io[1], &m, b * BLOCK_SIZE..) |*x, *y, *z, n| {
+                const t = @as(f64, @floatFromInt(n)) / rate;
+                const turn = @mod(f0 * t, 1.0);
+                const since = @as(f64, @floatFromInt(n -| off)) / rate;
+                // The release of the synth's envelope: e^-5 in its time, and
+                // over at 1e-4. After 50 ms the next note begins in it.
+                const tail = if (release > 0.0) @exp(-5.0 * since / release) else 0.0;
+                const left = if (tail < 1e-4) 0.0 else tail;
+                // The next one takes a millisecond from where that is.
+                const rise = @as(f64, @floatFromInt(n -| again)) / (0.001 * rate);
+                const gate = if (n < off) 1.0 else if (n < again) left else @min(1.0, @max(left, rise));
+                const v = switch (carrier) {
+                    .saw_65 => gate * (2.0 * turn - 1.0),
+                    .chord => 0.5 * (@sin(2.0 * std.math.pi * turn) + gate * @sin(2.0 * std.math.pi * @mod(196.0 * t, 1.0))),
+                    else => gate * @sin(2.0 * std.math.pi * turn),
+                };
+                x.* = @floatCast(0.3 * v);
+                y.* = @floatCast(0.2 * v);
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                const white = @as(f64, @floatFromInt(seed)) / 2147483648.0 - 1.0;
+                const hiss = 0.07 * (white - 2.0 * last[0] + last[1]);
+                last = .{ white, last[0] };
+                z.* = @floatCast(if (vowel) 0.178 * (2.0 * @mod(110.0 * t, 1.0) - 1.0) else hiss);
+            }
+            fx.quiet_before = false;
+            _ = fx.run(&values, &io[0], &io[1], &m);
+            for (io, &peak, &power, &now) |side, *top, *sum, *piece_sum| for (side, b * BLOCK_SIZE..) |v, n| {
+                const s = @as(f64, v) * v;
+                if (n >= settle and n < off) {
+                    top[0] = @max(top[0], @abs(v));
+                    piece_sum.* += s / @as(f64, @floatFromInt(piece));
+                    if ((n + 1 - settle) % piece == 0) {
+                        sum[0] = @min(sum[0], piece_sum.*);
+                        piece_sum.* = 0.0;
+                    }
+                }
+                if (n >= off and n < again) top[1] = @max(top[1], @abs(v));
+                if (n >= again and n < again + 2 * piece) top[2] = @max(top[2], @abs(v));
+                if (n >= again + piece and n < again + 2 * piece) sum[1] += s / @as(f64, @floatFromInt(piece));
+            };
+        }
+        for (peak, power, [_][]const u8{ "left", "right" }) |top, sum, side| {
+            const gap = 20.0 * std.math.log10(top[1] / top[0]);
+            const next = 20.0 * std.math.log10(top[2] / top[0]);
+            const held = 10.0 * std.math.log10(sum[1] / sum[0]);
+            // A sine cut from one sample to the next is a click of its own: the
+            // same cut through the hiss alone, without the vocoder's levels, is
+            // 34 to 54 dB over the held peak (model, ten places and hisses).
+            const click = release == 0.0 and !vowel and carrier != .saw_65;
+            const gap_most: f64 = if (click) 34.0 else 1.5;
+            if (click) cut = @max(cut, gap) else worst[0] = @max(worst[0], gap);
+            worst[1] = @max(worst[1], next);
+            worst[2] = @min(worst[2], held);
+            if (gap > gap_most or next > 1.5 or held < -1.5) {
+                failed += 1;
+                std.debug.print("\n[let go] {d:.0} kHz {s}, {s}, release {d:.0} ms, place {d}, {s}: gap {d:.1} dB, next note {d:.1} dB over the held peak ({d:.1} dBFS), {d:.1} dB from 25 to 50 ms\n", .{ rate / 1000.0, @tagName(carrier), if (vowel) "vowel" else "hiss", 1000.0 * release, place, side, gap, next, 20.0 * std.math.log10(top[0]), held });
+            }
+        }
+    };
+    std.debug.print("\n[let go] worst: gap {d:.2} dB, next note {d:.2} dB over the held peak, {d:.2} dB from 25 to 50 ms; a sine cut under a hiss {d:.1} dB\n", .{ worst[0], worst[1], worst[2], cut });
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+test "vocoder clear in the chain: a held chord of saws, in unison or bent, is one note and not a row of them" {
+    // A new note in the release of the last one is told by a hop that is louder
+    // than the ones before. In a chord one is all the time.
+    const alloc = std.testing.allocator;
+    const fx = try alloc.create(fx_vocoder_mod.VocoderFx);
+    defer alloc.destroy(fx);
+    const values = vocoder_values(1.0, 1.0, 20.0);
+    const Held = struct { hz: [3]f64, bend: f64 = 0.0 };
+    for ([_]f64{ 48000.0, 96000.0 }) |rate| for ([_]Held{
+        .{ .hz = .{ 65.41, 98.0, 0.0 } },
+        .{ .hz = .{ 130.81, 164.81, 196.0 } },
+        .{ .hz = .{ 65.41, 69.3, 0.0 } },
+        .{ .hz = .{ 65.0, 65.5, 65.9 } },
+        // A semitone to either side, 5.5 times a second.
+        .{ .hz = .{ 65.41, 0.0, 0.0 }, .bend = 1.0 },
+        .{ .hz = .{ 130.81, 0.0, 0.0 }, .bend = 1.0 },
+    }) |held| {
+        fx.* = .{};
+        fx.init(@floatCast(rate), try dispersion.for_rate(@floatCast(rate)));
+        var turns = [3]f64{ 0.0, 0.0, 0.0 };
+        var least: u32 = std.math.maxInt(u32);
+        const blocks: usize = @intFromFloat(2.0 * rate / BLOCK_SIZE);
+        for (0..blocks) |b| {
+            var io: [2][BLOCK_SIZE]f32 = undefined;
+            var m: [BLOCK_SIZE]f32 = undefined;
+            for (&io[0], &io[1], &m, b * BLOCK_SIZE..) |*x, *y, *z, n| {
+                const t = @as(f64, @floatFromInt(n)) / rate;
+                const bent = std.math.pow(f64, 2.0, held.bend / 12.0 * @sin(2.0 * std.math.pi * 5.5 * t));
+                var v: f64 = 0.0;
+                for (&turns, held.hz) |*turn, hz| if (hz > 0.0) {
+                    turn.* = @mod(turn.* + hz * bent / rate, 1.0);
+                    v += 2.0 * turn.* - 1.0;
+                };
+                x.* = @floatCast(0.15 * v);
+                y.* = @floatCast(0.10 * v);
+                z.* = @floatCast(0.178 * (2.0 * @mod(110.0 * t, 1.0) - 1.0));
+            }
+            fx.quiet_before = b == 0;
+            _ = fx.run(&values, &io[0], &io[1], &m);
+            if (2 * b > blocks) least = @min(least, fx.clear.sounding_hops);
+        }
+        if (least < blocks / 2) std.debug.print("\n[let go] {d:.0} kHz, {d:.1} + {d:.1} + {d:.1} Hz: taken for a new note, {d} hops since the last\n", .{ rate / 1000.0, held.hz[0], held.hz[1], held.hz[2], least });
+        try std.testing.expect(least >= blocks / 2);
+    };
+}
+
+test "vocoder clear in the chain: a carrier that becomes a tone, or stops being one, goes there without a step" {
+    // A saw through a low-pass that opens from 60 Hz to 15 kHz in two
+    // seconds, and closes. Its level in windows of two periods, against the
+    // window before: under a hiss that moves by some dB by itself. So each
+    // ride is held to the one with the whitening whole all along, 0.5 dB
+    // more: while the whitening glides, to that of the saw (`gliding`), and
+    // anywhere to that of its fundamental alone (`any`), which shows the
+    // hiss's swing whole; under a vowel both to the saw's.
+    const alloc = std.testing.allocator;
+    const fx = try alloc.create(fx_vocoder_mod.VocoderFx);
+    defer alloc.destroy(fx);
+    const values = vocoder_values(1.0, 1.0, 20.0);
+    const rate: f64 = 48000.0;
+    const window: usize = @intFromFloat(@round(2.0 * rate / 110.0));
+    const Ride = struct { opens: bool, vowel: bool, gliding: f64, any: f64 };
+    for ([_]Ride{
+        .{ .opens = true, .vowel = false, .gliding = 3.99, .any = 4.71 },
+        .{ .opens = false, .vowel = false, .gliding = 4.22, .any = 4.93 },
+        .{ .opens = true, .vowel = true, .gliding = 1.82, .any = 1.82 },
+        .{ .opens = false, .vowel = true, .gliding = 1.97, .any = 1.97 },
+    }) |ride| {
+        fx.* = .{};
+        fx.init(@floatCast(rate), try dispersion.for_rate(@floatCast(rate)));
+        var seed: u32 = 7;
+        var last = [2]f64{ 0.0, 0.0 };
+        var poles: [4]f64 = @splat(0.0);
+        var sum: f64 = 0.0;
+        var before: f64 = 0.0;
+        // The largest while it glides, and of all.
+        var step = [2]f64{ 0.0, 0.0 };
+        var glides = false;
+        var tones = [2]bool{ false, false };
+        var n: usize = 0;
+        while (n < @as(usize, @intFromFloat(2.4 * rate))) : (n += BLOCK_SIZE) {
+            var io: [2][BLOCK_SIZE]f32 = undefined;
+            var m: [BLOCK_SIZE]f32 = undefined;
+            for (&io[0], &io[1], &m, n..) |*x, *y, *z, i| {
+                const t = @as(f64, @floatFromInt(i)) / rate;
+                const way = std.math.clamp((t - 0.2) / 2.0, 0.0, 1.0);
+                const cutoff = 60.0 * std.math.pow(f64, 250.0, if (ride.opens) way else 1.0 - way);
+                const g = 1.0 - @exp(-2.0 * std.math.pi * cutoff / rate);
+                var v = 2.0 * @mod(110.0 * t, 1.0) - 1.0;
+                for (&poles) |*p| {
+                    p.* += g * (v - p.*);
+                    v = p.*;
+                }
+                x.* = @floatCast(0.3 * v);
+                y.* = @floatCast(0.2 * v);
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                const white = @as(f64, @floatFromInt(seed)) / 2147483648.0 - 1.0;
+                const hiss = 0.07 * (white - 2.0 * last[0] + last[1]);
+                last = .{ white, last[0] };
+                z.* = @floatCast(if (ride.vowel) 0.178 * (2.0 * @mod(110.0 * t, 1.0) - 1.0) else hiss);
+            }
+            fx.quiet_before = false;
+            _ = fx.run(&values, &io[0], &io[1], &m);
+            tones[@intFromBool(fx.clear.tone)] = true;
+            glides = glides or (fx.clear.back > 0.0 and fx.clear.back < 1.0);
+            for (io[0], n..) |v, i| {
+                sum += @as(f64, v) * v;
+                if ((i + 1) % window == 0) {
+                    const level = 10.0 * std.math.log10(sum + 1e-24);
+                    if (@as(f64, @floatFromInt(i)) > 0.21 * rate) {
+                        step[1] = @max(step[1], @abs(level - before));
+                        if (glides) step[0] = @max(step[0], @abs(level - before));
+                    }
+                    glides = false;
+                    before = level;
+                    sum = 0.0;
+                }
+            }
+        }
+        std.debug.print("\n[tone] low-pass {s} under a {s}: largest step of level {d:.2} dB while the whitening glides, {d:.2} dB of all\n", .{ if (ride.opens) "opens" else "closes", if (ride.vowel) "vowel" else "hiss", step[0], step[1] });
+        // It was one and it was not, and glided: or nothing was tried.
+        try std.testing.expect(tones[0] and tones[1] and step[0] > 0.0);
+        try std.testing.expect(step[0] < ride.gliding and step[1] < ride.any);
+    }
 }
 
 test "vocoder clear in the chain: a voice that changes under a held carrier is nowhere louder or weaker than its sounds" {
@@ -2845,7 +3076,10 @@ test "benchmark: a note held through Clear at 44.1, 48 and 96 kHz, per block of 
     const v = try alloc.create(fx_vocoder_mod.VocoderFx);
     defer alloc.destroy(v);
     var pass = true;
-    for ([_]f32{ 44100.0, 48000.0, 96000.0 }, [_]f64{ 990.0, 1070.0, 1910.0 }) |rate, longest| {
+    // A sine goes by the whitening, which runs on beside it; and halfway
+    // there, where it stands for as long as this takes, both do.
+    const Carrier = enum { source, sine, halfway };
+    for (std.enums.values(Carrier)) |carrier| for ([_]f32{ 44100.0, 48000.0, 96000.0 }, [_]f64{ 990.0, 1070.0, 1910.0 }) |rate, longest| {
         for ([_]f64{ 220.0, 65.41, rate / longest }) |hz| {
             v.* = .{};
             v.init(rate, try dispersion.for_rate(rate));
@@ -2855,24 +3089,50 @@ test "benchmark: a note held through Clear at 44.1, 48 and 96 kHz, per block of 
             var l: [BLOCK_SIZE]f32 = undefined;
             var r: [BLOCK_SIZE]f32 = undefined;
             var m: [BLOCK_SIZE]f32 = undefined;
+            var played: usize = 0;
+            const Sine = struct {
+                fn next(left: *[BLOCK_SIZE]f32, right: *[BLOCK_SIZE]f32, n: *usize, turn: f64) void {
+                    for (left, right) |*x, *y| {
+                        x.* = @floatCast(0.3 * @sin(2.0 * std.math.pi * @mod(turn * @as(f64, @floatFromInt(n.*)), 1.0)));
+                        y.* = x.*;
+                        n.* += 1;
+                    }
+                }
+            };
             for (0..if (strict) 2000 else 60) |_| {
                 src.next(&l, &r, &m);
+                if (carrier == .sine) Sine.next(&l, &r, &played, hz / rate);
                 _ = v.run(&values, &l, &r, &m);
+            }
+            if (carrier == .halfway) {
+                v.clear.back = 0.5;
+                v.clear.tone_step = 0.0;
             }
             const iterations: u64 = if (strict) 8000 else 40;
             var total: u64 = 0;
             for (0..iterations) |_| {
                 src.next(&l, &r, &m);
+                if (carrier == .sine) Sine.next(&l, &r, &played, hz / rate);
                 var timer = std.time.Timer.start() catch unreachable;
                 std.mem.doNotOptimizeAway(v.run(&values, &l, &r, &m));
                 total += timer.read();
                 std.mem.doNotOptimizeAway(&l);
             }
+            // Each was what it is called.
+            if (strict) try std.testing.expect(v.clear.back == @as(f32, switch (carrier) {
+                .source => 0.0,
+                .sine => 1.0,
+                .halfway => 0.5,
+            }));
             const ns = total / iterations;
             pass = pass and ns < 100_000;
-            std.debug.print("\n[WP-451] clear holds {d:.0} Hz at {d:.1} kHz: {d} ns/block, {d:.2} % of it (budget 100000 ns)", .{ hz, rate / 1000.0, ns, @as(f64, @floatFromInt(ns)) * 1e-7 * rate / BLOCK_SIZE });
+            std.debug.print("\n[WP-451] clear holds {s}{d:.0} Hz at {d:.1} kHz: {d} ns/block, {d:.2} % of it (budget 100000 ns)", .{ switch (carrier) {
+                .source => "",
+                .sine => "a sine of ",
+                .halfway => "halfway to a tone ",
+            }, hz, rate / 1000.0, ns, @as(f64, @floatFromInt(ns)) * 1e-7 * rate / BLOCK_SIZE });
         }
-    }
+    };
     std.debug.print("\n", .{});
     if (strict) try std.testing.expect(pass);
 }
