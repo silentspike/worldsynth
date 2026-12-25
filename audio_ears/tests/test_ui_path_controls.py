@@ -734,6 +734,57 @@ def test_a_move_in_a_take_by_a_wrong_control_fails_that_take():
     assert adapter.ledger.charge(results, {}, {"run_take": "run_1"}.get) == 1
 
 
+RIDE = [(0.4 + 0.025 * i, 200.0 + 100.0 * i) for i in range(41)]
+
+
+def test_a_ride_goes_by_its_control_in_one_message_with_the_notes():
+    adapter, desk = rig()
+    record(adapter, 60.0, "run_1")
+    late = adapter.ride("filter_cutoff", RIDE, [("on", 0.0, 100, [45])])
+    assert late == [pytest.approx(0.0, abs=1e-9)] * 41
+    ((testid, points, events),) = desk.rides
+    assert testid == "knob-cutoff" and points == [(pytest.approx(1000.0 * at), value) for at, value in RIDE]
+    assert events == [{"ms": 0.0, "on": True, "notes": [45], "val": 100}]
+    assert [entry for entry in desk.log if entry[1] == "set_param"] == [("ui", "set_param", CUTOFF, value) for _at, value in RIDE]
+    adapter.finish_ui()
+    assert adapter.ledger.errors == [] and adapter.ledger.counts() == (1, 0) and raw_sets(desk) == []
+
+
+def test_a_ride_says_how_late_each_value_went():
+    adapter, desk = rig()
+    desk.ride_late = {7: 31.0}
+    record(adapter, 60.0, "run_1")
+    late = adapter.ride("filter_cutoff", RIDE)
+    assert late[7] == pytest.approx(0.031) and max(late[:7] + late[8:]) < 1e-9
+
+
+def test_a_ride_by_a_wrong_control_fails_that_take():
+    adapter, desk = rig(controls(knob_cutoff={"param": 99}))
+    record(adapter, 60.0, "run_1")
+    adapter.ride("filter_cutoff", RIDE)
+    adapter.finish_ui()
+    assert adapter.ledger.errors and desk.engine[CUTOFF] == 1000.0
+    results = [{"name": "run_take", "objective_score": 10}]
+    assert adapter.ledger.charge(results, {}, {"run_take": "run_1"}.get) == 1
+
+
+def test_a_ride_of_a_control_that_is_gone_fails_that_take():
+    adapter, desk = rig(controls(knob_cutoff={"shown": lambda _engine: False}))
+    record(adapter, 60.0, "run_1")
+    assert adapter.ride("filter_cutoff", RIDE) == []
+    assert "rejected it" in adapter.ledger.errors[0]
+
+
+@pytest.mark.parametrize("why", ["no window", "no take"])
+def test_without_a_window_or_a_take_nothing_rides(why):
+    adapter, desk = rig()
+    if why == "no window":
+        adapter.internal_mode = True
+        record(adapter, 60.0, "run_1")
+    assert adapter.ride("filter_cutoff", RIDE, [("on", 0.0, 100, [45])]) is None
+    assert desk.rides == [] and [entry for entry in desk.log if entry[1] == "set_param"] == []
+
+
 def test_a_value_set_again_after_the_take_does_not_clear_the_take():
     adapter, _desk = rig(controls(knob_cutoff={"param": 99}))
     record(adapter, 60.0, "run_1")
