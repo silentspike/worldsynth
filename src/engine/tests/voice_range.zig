@@ -796,6 +796,33 @@ test "voice range (review F4): a note struck before MPE was switched on ends whe
     try std.testing.expectEqual(@as(usize, 0), active_voices(eng));
 }
 
+test "voice range: what all notes off or a new MPE zone has let go ends no note struck on that key since" {
+    const let_go = [_][]const [3]u8{
+        &.{.{ 0xB0, 123, 0 }},
+        // The lower zone with 7 members: channel 3 stays one of them.
+        &.{ .{ 0xB0, 101, 0 }, .{ 0xB0, 100, 6 }, .{ 0xB0, 6, 7 } },
+    };
+    for (let_go) |messages| {
+        const eng = try sine_engine();
+        defer destroy_test_engine(eng);
+        set(eng, .mpe_on, 1.0);
+        settle(eng);
+        note(eng, 2, 60, 100);
+        long_render(eng, 1024);
+        for (messages) |m| eng.handle_midi_event(&m);
+        long_render(eng, 8192);
+        try std.testing.expectEqual(@as(usize, 0), active_voices(eng));
+        // Another keyboard, on the manager's channel, strikes the key; then the finger leaves the MPE controller.
+        note(eng, 0, 60, 100);
+        off(eng, 2, 60);
+        long_render(eng, 8192);
+        try std.testing.expectEqual(@as(usize, 1), active_voices(eng));
+        off(eng, 0, 60);
+        long_render(eng, 8192);
+        try std.testing.expectEqual(@as(usize, 0), active_voices(eng));
+    }
+}
+
 test "voice range (review F5): a host's tuning that comes with the note is there from its first sample" {
     const eng = try sine_engine();
     defer destroy_test_engine(eng);
