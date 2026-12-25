@@ -9,7 +9,7 @@
     "created": 1797433264,
     "modified": 1797433264,
     "engines": ["phase-distortion", "genetic"],
-    "character": {"brightness": 0.2014, "warmth": 0.3651, "movement": 0.9311, "richness": 0.2834, "attack": 0.4279, "width": 0.0918, "mod_rate_hz": 1.1254}
+    "character": {"brightness": 0.2014, "warmth": 0.3651, "movement": 0.9311, "richness": 0.2834, "attack": 0.4279, "width": 0.0918, "mod_rate_hz": 1.1254, "centroid_hz": 315.3, "flatness": 0.00000, "rolloff_hz": 544.2}
   },
   "layers": [
     {

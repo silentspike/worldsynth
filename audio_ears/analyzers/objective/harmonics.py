@@ -10,6 +10,8 @@ which partial folded.
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 
 # A Kaiser window with side lobes about 150 dB down: a harmonic does not
@@ -18,13 +20,20 @@ KAISER_BETA = 21.0
 MAIN_LOBE_BINS = 8
 
 
+@lru_cache(maxsize=4)
+def _window(size: int) -> np.ndarray:
+    window = np.kaiser(size, KAISER_BETA)
+    window.setflags(write=False)  # shared by all who ask for it
+    return window
+
+
 def _spectrum(signal: np.ndarray, sr: int, max_size: int = 1 << 17) -> tuple[np.ndarray, np.ndarray]:
     signal = np.asarray(signal, dtype=np.float64)
     size = min(1 << (len(signal).bit_length() - 1), max_size)
     if size < 4096:
         raise ValueError(f"too short for a spectrum of lines: {len(signal)} samples")
     start = (len(signal) - size) // 2
-    window = np.kaiser(size, KAISER_BETA)
+    window = _window(size)
     # Scaled so that a sine of amplitude A reads A at its line.
     magnitude = np.abs(np.fft.rfft(signal[start:start + size] * window)) * 2.0 / window.sum()
     return np.fft.rfftfreq(size, 1.0 / sr), magnitude
@@ -41,7 +50,7 @@ def _refined_peak_hz(freqs: np.ndarray, magnitude: np.ndarray, near_hz: float, r
 
 
 def between_harmonics(signal: np.ndarray, sr: int, f0_hz: float, band_hz: tuple[float, float] = (20.0, 20000.0),
-                      f0_reach: float = 0.03) -> dict:
+                      f0_reach: float = 0.03, max_size: int = 1 << 17) -> dict:
     """The largest line that lies on no harmonic of the note at `f0_hz`, and the sum of all of them.
 
     The note is looked for within `f0_reach` (as a share) of `f0_hz` and
@@ -49,9 +58,13 @@ def between_harmonics(signal: np.ndarray, sr: int, f0_hz: float, band_hz: tuple[
     `distance_db` (strongest harmonic over the largest line between, in
     `band_hz`), `at_hz` (where that line lies), `sum_db` (all that lies
     between, under the sum of the harmonics), `f0_hz` (as found) and
-    `strongest_db` (the strongest harmonic, dB re full scale).
+    `strongest_db` (the strongest harmonic, dB re full scale),
+    `harmonics_db` (all of them together) and `seen` (the share of the band
+    that lies between the harmonics: the lower the note, the longer the
+    piece it needs, up to `max_size` samples of it, and what folds onto the
+    rest is not found).
     """
-    freqs, magnitude = _spectrum(signal, sr)
+    freqs, magnitude = _spectrum(signal, sr, max_size)
     bin_hz = freqs[1] - freqs[0]
     # The strongest of the first harmonics places the note best.
     order = 1
@@ -83,14 +96,15 @@ def between_harmonics(signal: np.ndarray, sr: int, f0_hz: float, band_hz: tuple[
     if strongest <= 0.0:
         raise ValueError("no harmonic found: the recording is silent in the band")
 
-    between = (~on_harmonic) & (freqs >= band_hz[0]) & (freqs <= band_hz[1])
+    in_band = (freqs >= band_hz[0]) & (freqs <= band_hz[1])
+    between = (~on_harmonic) & in_band
     if not between.any():
         raise ValueError("nothing lies between the harmonics: the note is too low for this spectrum")
     worst = int(np.argmax(np.where(between, magnitude, 0.0)))
     largest = float(magnitude[worst])
     # A line spreads over the window's lobe: its power is the sum of the
     # bins over the window's equivalent noise bandwidth.
-    window = np.kaiser(1024, KAISER_BETA)
+    window = _window(1024)
     enbw_bins = float(len(window) * np.sum(window ** 2) / np.sum(window) ** 2)
     between_power = float(np.sum(magnitude[between] ** 2)) / enbw_bins
     return {
@@ -99,6 +113,8 @@ def between_harmonics(signal: np.ndarray, sr: int, f0_hz: float, band_hz: tuple[
         "sum_db": float(10.0 * np.log10(max(between_power, 1e-300) / harmonic_power)),
         "f0_hz": float(f0),
         "strongest_db": float(20.0 * np.log10(strongest)),
+        "harmonics_db": float(10.0 * np.log10(harmonic_power)),
+        "seen": float(np.count_nonzero(between) / np.count_nonzero(in_band)),
     }
 
 
