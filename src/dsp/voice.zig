@@ -186,10 +186,6 @@ pub const VoiceCold = struct {
     uni_phases1: [CHUNK_SIZE][MAX_UNISON]f32 = [_][MAX_UNISON]f32{[_]f32{0.0} ** MAX_UNISON} ** CHUNK_SIZE,
     uni_phases2: [CHUNK_SIZE][MAX_UNISON]f32 = [_][MAX_UNISON]f32{[_]f32{0.0} ** MAX_UNISON} ** CHUNK_SIZE,
     uni_phases3: [CHUNK_SIZE][MAX_UNISON]f32 = [_][MAX_UNISON]f32{[_]f32{0.0} ** MAX_UNISON} ** CHUNK_SIZE,
-    // Wavetable f64 phase accumulators — center voice only (WP-183)
-    wt_phase1: [CHUNK_SIZE]f64 = [_]f64{0.0} ** CHUNK_SIZE,
-    wt_phase2: [CHUNK_SIZE]f64 = [_]f64{0.0} ** CHUNK_SIZE,
-    wt_phase3: [CHUNK_SIZE]f64 = [_]f64{0.0} ** CHUNK_SIZE,
     // Sub-oscillator phase (WP-186)
     sub_phase: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
     // Colored noise filter state (WP-186)
@@ -234,6 +230,22 @@ pub const VoiceLoc = struct {
     slot: u3,
 };
 
+/// Numbers without a pattern out of a counter (splitmix32).
+const SplitMix32 = struct {
+    state: u32,
+
+    /// In [0, 1).
+    fn phase(self: *SplitMix32) f32 {
+        self.state +%= 0x9E3779B9;
+        var x = self.state;
+        x = (x ^ (x >> 16)) *% 0x21F0AAAD;
+        x = (x ^ (x >> 15)) *% 0x735A2D97;
+        x ^= x >> 15;
+        // 24 bits: a whole number of them fits, 1.0 cannot come out.
+        return @as(f32, @floatFromInt(x >> 8)) / @as(f32, 1 << 24);
+    }
+};
+
 // ── VoicePool ─────────────────────────────────────────────────────────
 
 pub const VoicePool = struct {
@@ -248,6 +260,27 @@ pub const VoicePool = struct {
         }
         for (&self.cold) |*chunk| {
             chunk.* = std.mem.zeroes(VoiceCold);
+        }
+    }
+
+    /// Voice `i`'s oscillators, their side voices and the sub, each at a
+    /// place of its own in the cycle and the same at every start. An
+    /// oscillator in FREE mode begins its first note there: oscillators
+    /// that run free stand anywhere. They all stood at 0, and the first
+    /// chord after a start had every voice and side voice in phase: eight
+    /// notes of a supersaw peaked 6 dB over the same chord in RND mode.
+    pub fn spread_phases(self: *VoicePool, i: usize) void {
+        const hot = &self.hot[i / CHUNK_SIZE];
+        const cold = &self.cold[i / CHUNK_SIZE];
+        const s = i % CHUNK_SIZE;
+        var draw = SplitMix32{ .state = @truncate(i *% 0x9E3779B1) };
+        hot.phase[s] = draw.phase();
+        hot.osc2_phase[s] = draw.phase();
+        hot.osc3_phase[s] = draw.phase();
+        cold.sub_phase[s] = draw.phase();
+        for ([_]*[MAX_UNISON]f32{ &cold.uni_phases1[s], &cold.uni_phases2[s], &cold.uni_phases3[s] }, [_]f32{ hot.phase[s], hot.osc2_phase[s], hot.osc3_phase[s] }) |sides, center| {
+            for (sides) |*x| x.* = draw.phase();
+            sides[0] = center;
         }
     }
 
