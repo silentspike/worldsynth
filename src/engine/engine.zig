@@ -2399,7 +2399,7 @@ pub const Engine = struct {
     }
 
     /// Whether a warp path of the voice still sounds (warp_edges.zig, unison_edges.zig).
-    noinline fn warp_path_runs(self: *const Engine, voice_idx: usize) bool {
+    pub noinline fn warp_path_runs(self: *const Engine, voice_idx: usize) bool {
         for (&self.edge_pool[voice_idx]) |*path| if (path.running) return true;
         if (voice_idx < unison_edges.POOL_VOICES) {
             for (&self.unison_edge_pool[voice_idx]) |*path| if (path.running) return true;
