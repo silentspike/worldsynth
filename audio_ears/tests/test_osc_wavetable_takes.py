@@ -9,8 +9,10 @@ import pytest
 from scipy.signal import lfilter
 
 from audio_ears.analyzers import wt_way
+from audio_ears.analyzers.wt_takes import read_course
 from audio_ears.core import wav_import
 from audio_ears.core.checks import LEAD_STEP_S
+from audio_ears.core.take_events import MOVED_S
 from audio_ears.suites.osc_analyzers import analyze_osc_recording
 from audio_ears.suites.osc_test_registry import RECORDINGS, WT_COURSE_AT_S, WT_CUSTOM_SERIES, WT_IMPORT_SERIES
 from audio_ears.suites.oscillators import _build_context
@@ -99,6 +101,22 @@ def test_the_position_on_its_way_passes_also_when_it_comes_a_little_late(name, l
     # On the slow way the whole wave is held against the take: it has to be the engine's, phases and all.
     result = judged(name, played(late_s) if name == "osc_wt_morph_slow" else course(name, late_s))
     assert result["score"] >= 9.0, result["detail"]
+
+
+@pytest.mark.parametrize("name", COURSES)
+def test_a_take_that_begins_as_late_as_it_may_reads_the_same(name):
+    x = played() if name == "osc_wt_morph_slow" else course(name)
+    late = np.concatenate([np.zeros(int(MOVED_S * SR)), x])[:len(x)]
+    on_time, moved = judged(name, x), judged(name, late)
+    assert on_time["score"] >= 9.0 and moved["score"] == pytest.approx(on_time["score"], abs=0.2), moved["detail"]
+
+
+@pytest.mark.parametrize("name", COURSES)
+def test_a_take_that_ends_before_its_way_is_read_is_no_measurement(name):
+    x = course(name)
+    seconds = RECORDINGS[name].wanted["course"][1]
+    with pytest.raises(ValueError, match="the take ends at"):
+        read_course(x[:int((STRUCK_S + WT_COURSE_AT_S + seconds + 0.1) * SR)], SR, HZ, STRUCK_S, WT_COURSE_AT_S, seconds)
 
 
 @pytest.mark.parametrize("name", COURSES)

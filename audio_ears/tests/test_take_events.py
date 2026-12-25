@@ -344,6 +344,19 @@ def test_a_page_that_stood_still_on_the_way_makes_the_take_invalid(monkeypatch):
     assert _rides(monkeypatch, Window({38: TOLERANCE_S}))
 
 
+@pytest.mark.parametrize("off_s, said", [(0.025, "value 6 of 81 of wt_frame_pos went out 25.0 ms late"),
+                                         (-0.025, "value 6 of 81 of wt_frame_pos went out 25.0 ms early")])
+def test_one_value_a_little_over_the_tolerance_makes_the_take_invalid(monkeypatch, off_s, said):
+    with pytest.raises(TakeTimingError, match=said):
+        _rides(monkeypatch, Window({5: off_s}))
+
+
+def test_the_log_says_how_late_the_take_and_its_worst_value_came(monkeypatch, capsys):
+    assert _rides(monkeypatch, Window({7: 0.004, 9: -0.002}), note_late_s=0.03)
+    said = capsys.readouterr().out
+    assert "value 8 of 81 of wt_frame_pos went out 4.0 ms late" in said and "the take +30.0 ms as a whole" in said
+
+
 def test_a_ride_that_ended_early_makes_the_take_invalid(monkeypatch):
     with pytest.raises(TakeTimingError, match="through 40 of 81 values"):
         _rides(monkeypatch, Window({"only": 40}))

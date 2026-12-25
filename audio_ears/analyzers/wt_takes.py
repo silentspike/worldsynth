@@ -15,6 +15,8 @@ WINDOW_S = 0.06          # 6.6 periods of 110 Hz; on the slow way the position m
 PARTIALS = 30
 # The position is sent step by step from outside: where it is at a moment is known to the 20 ms the takes
 # allow (core/take_events.py) and one step of the smoothing that follows it. One lag for the whole take.
+# What is read after the end of a way (wt_way.left_over).
+AFTER_S = 0.15
 LAG_S = (-0.02, 0.05)
 OSC_ZIG = "src/engine/optimal_transport.zig, src/dsp/wavetable.zig"
 
@@ -76,6 +78,8 @@ def read_course(x: np.ndarray, sr: int, hz: float, onset_s: float, begin_s: floa
     """The position from 0 to 1 in `seconds`, from `begin_s` after the onset: the ends, and the places between where there is time to read."""
     from ..suites.wt_morph import model_at
     start = onset_s + begin_s
+    if len(x) / sr < start + seconds + AFTER_S:  # a take that began late as a whole may end before its way does
+        raise ValueError(f"the take ends at {len(x) / sr:.3f} s, its way and what is read after it at {start + seconds + AFTER_S:.3f} s")
     first, last = partials(x, sr, start - 0.08, hz), partials(x, sr, start + seconds + 0.12, hz)
     ends = [(0.0, first), (1.0, last)]
     readings = [_spectrum(f"the partials at {'the start' if p == 0.0 else 'the end'} off the key frame", off_percent(got, model_at("travel", p)))

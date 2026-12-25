@@ -149,8 +149,8 @@ class Rig:
         one message to the window, which plays them by its own clock. Sent one by one the values came as unevenly as
         each found its way. False, and nothing is played, without a window: then `lead` does it.
 
-        All of it comes as late as the message was on its way (`moved_s`). A value that went more than 20 ms behind its
-        place makes the take invalid, as in `lead`: the page stood still."""
+        All of it comes as late as the message was on its way (`moved_s`). A value that went more than 20 ms off its
+        place in that moved plan makes the take invalid, as in `lead`: the page stood still."""
         from .take_events import MOVED_S, TOLERANCE_S
         ride = getattr(self.adapter, "ride", None)
         points = [(offset_s + seconds * share, begin + (end - begin) * share) for share in lead_shares(seconds)]
@@ -163,9 +163,13 @@ class Rig:
             self._plan("note_off" if velocity is None else "note_on", note, later_s=at)
         if len(late) < len(points):
             self._late.append(f"the window led {name_or_id} through {len(late)} of {len(points)} values")
-        elif max(late) > TOLERANCE_S:
-            where = late.index(max(late))
-            self._late.append(f"value {where + 1} of {len(points)} of {name_or_id} went out {1000.0 * late[where]:.1f} ms late in the window")
+            return True
+        where = max(range(len(late)), key=lambda i: abs(late[i]))
+        worst = f"value {where + 1} of {len(points)} of {name_or_id} went out {1000.0 * abs(late[where]):.1f} ms {'late' if late[where] >= 0 else 'early'} in the window"
+        if abs(late[where]) > TOLERANCE_S:
+            self._late.append(worst)
+        else:
+            print(f"    {self.test or '?'}: at the most, {worst}", flush=True)
         return True
 
     def settle(self, seconds: float = 0.05) -> None:
