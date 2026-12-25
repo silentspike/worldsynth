@@ -3326,7 +3326,10 @@ pub const Engine = struct {
             @intFromEnum(param.ParamID.osc2_phase_mode),
             @intFromEnum(param.ParamID.osc3_phase_mode),
             @intFromEnum(param.ParamID.sub_octave),
-            // Where oscillators 2 and 3 start beside oscillator 1.
+            // Where oscillators 2 and 3 start beside oscillator 1, and noise beside the other layers' noise.
+            @intFromEnum(param.ParamID.osc1_engine),
+            @intFromEnum(param.ParamID.osc2_engine),
+            @intFromEnum(param.ParamID.osc3_engine),
             @intFromEnum(param.ParamID.osc1_octave),
             @intFromEnum(param.ParamID.osc2_octave),
             @intFromEnum(param.ParamID.osc3_octave),
@@ -3606,6 +3609,10 @@ pub const Engine = struct {
             std.math.exp2(pitch_of(snap, .osc2_octave, .osc2_detune) - first),
             std.math.exp2(pitch_of(snap, .osc3_octave, .osc3_detune) - first),
         };
+        // Noise takes its seed from where it starts.
+        for (&self.voice_manager.noise[part.index], [_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine }) |*noise, id| {
+            noise.* = @trunc(snap.values[@intFromEnum(id)]) == @intFromEnum(oscillator.WaveType.noise);
+        }
         const limit: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.voice_limit)]);
         // A mono or legato layer has one voice: the limit is for POLY, and what rang there rings out.
         const poly = mono_mod.mode_of(snap.values[@intFromEnum(param.ParamID.voice_mode)]) == .poly;
