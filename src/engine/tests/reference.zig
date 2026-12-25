@@ -572,7 +572,7 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // they fade without a step or a corner.
     // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
     // brings them beside oscillator 1, not at places of their own.
-    0x9ae7fbcecbdcfc87,
+    0x62bf4d23ecb0643d,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at
@@ -585,9 +585,11 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the noise's key tracking, which is turned under the notes here:
     // it glides in 5 ms, and its level comes from another grid.
     // The colour is turned there too: its own level comes with it at once.
+    // And for the phase mode FREE, which the run plays: its first notes start at
+    // places of their own, not all at 0.
     // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
     // brings them beside oscillator 1, not at places of their own.
-    0xdc26df1e87b6b7e4,
+    0xba1158202fc10ca5,
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
@@ -600,14 +602,17 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // as loud between two bins as on one. (What its blur lets run free lies on
     // the middle of a bin and is made no louder.)
     // And for the grains: each voice and oscillator draws from a start of its own.
-    0x29a4b9e94def0a26,
+    // And for the wavetable on oscillator 1, which starts at its phase, not at 0,
+    // and adds it up in 32 bits as on the other two.
+    0x11e8ce957d6048c7,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
     // And for a note that starts with the LFO's retrigger set right before it.
+    // And for the wavetable on oscillator 1, as the engines.
     // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
     // brings them beside oscillator 1, not at places of their own.
-    0x6b70620c174a1025,
+    0x9e845aa67e8319cb,
     // arp and chords
     // Anew for a note that starts with the chord memory and the arpeggiator set
     // right before it.
