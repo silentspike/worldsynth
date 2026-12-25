@@ -156,7 +156,7 @@
   34 test_ur22_align.py
    2 test_ur22_copier.py
    1 test_ur22_local_links.py
-  22 test_ur22_loopback_dropouts.py
+  24 test_ur22_loopback_dropouts.py
   10 test_ur22_segment.py
    2 test_validators.py
    9 test_wheels_suite.py

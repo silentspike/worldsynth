@@ -802,12 +802,10 @@ def score_ur22_recording(name: str, calibration: dict, sr: int = SAMPLE_RATE) ->
     if ur22_clicks > 20:
         score = min(score, 5.0)
         issues.append(f"{ur22_clicks} clicks the engine did not make")
-    elif ur22_clicks > 5:
-        score = min(score, 7.0)
-        issues.append(f"{ur22_clicks} clicks the engine did not make")
     elif ur22_clicks:
-        # No points off yet, and never without a word: each of them is one the engine did not make.
-        issues.append(f"{ur22_clicks} click{'s' if ur22_clicks > 1 else ''} the engine did not make (within the limit of 5)")
+        # No limit above 0: what is counted is no edge of the sound any more, but came in on the way.
+        score = min(score, 7.0)
+        issues.append(f"{ur22_clicks} click{'s' if ur22_clicks > 1 else ''} the engine did not make")
 
     detail = f"{name}: {ur22_rms:.1f}dB"
     if issues:

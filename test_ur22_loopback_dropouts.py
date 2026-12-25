@@ -163,6 +163,15 @@ class LoopbackClicks(unittest.TestCase):
         self.assertLess(path_scoring._rms_db(sides), -90.0)
         self.assertEqual(clicks_of_the_loop(engine, loop, SR), 0)
 
+    def test_two_sides_with_edges_of_their_own_are_judged_each_by_itself(self):
+        # Another saw on each side, the right one 0.2 dB lower: what the mean leaves of them has their edges.
+        engine = np.stack([edges(55.0, partials=360), edges(82.4, partials=240)])
+        loop = np.stack([over_the_loop(engine[0], seed=2), 10.0 ** (-0.2 / 20.0) * over_the_loop(engine[1], seed=3)])
+        self.assertGreater(clicks_of_the_loop(engine.mean(axis=0), loop.mean(axis=0), SR), 100)
+        self.assertEqual(clicks_of_the_loop(engine, loop, SR), 0)
+        loop[:, [30000, 70000, 110000]] += 10.0 ** (-50.0 / 20.0)
+        self.assertEqual(clicks_of_the_loop(engine, loop, SR), 3)
+
     def test_short_bursts_are_counted_once_each(self):
         # Twelve bursts of half a millisecond, 70 dB under full scale. The search for the beginnings of notes, which the
         # detector has for recordings, finds more of them than there are.
@@ -172,6 +181,19 @@ class LoopbackClicks(unittest.TestCase):
             loop[at: at + 24] += 10.0 ** (-70.0 / 20.0) * np.random.default_rng(at).choice([-1.0, 1.0], 24)
         self.assertGreater(detect_clicks(what_the_loop_adds(engine, loop, SR)[256:-256], SR)["click_count"], 12)
         self.assertEqual(clicks_of_the_loop(engine, loop, SR), 12)
+
+    def test_without_the_switch_the_detector_is_what_it_was(self):
+        # Every other check of a recording calls it without the switch and has the beginnings of notes looked for. What
+        # the switch leaves out is that search alone.
+        engine = stepping()
+        loop = over_the_loop(engine)
+        for at in range(20000, 120000, 9000):
+            loop[at: at + 24] += 10.0 ** (-70.0 / 20.0) * np.random.default_rng(at).choice([-1.0, 1.0], 24)
+        rest = what_the_loop_adds(engine, loop, SR)[256:-256]
+        found, asked, without = detect_clicks(rest, SR), detect_clicks(rest, SR, notes=True), detect_clicks(rest, SR, notes=False)
+        self.assertEqual(found, asked)
+        self.assertIn("onset_unexpected", [click["type"] for click in found["clicks"]])
+        self.assertEqual(without["clicks"], [click for click in found["clicks"] if click["type"] != "onset_unexpected"])
 
     def test_a_sound_against_itself_on_the_two_sides_is_laid_over_as_well(self):
         engine = np.stack([stepping(), -stepping()])
@@ -258,7 +280,7 @@ class TheScoreSaysSo(unittest.TestCase):
             return path_scoring.score_ur22_recording("take", {
                 "ur22_level_offset": offset, "ur22_noise_floor_db": -99.0, "ur22_noise_floor_l_db": -99.0, "ur22_noise_floor_r_db": -99.0})
 
-    def test_edges_cost_nothing_thirty_clicks_do_and_a_single_one_is_said(self):
+    def test_edges_cost_nothing_and_one_click_does(self):
         engine = edges()
         clean = over_the_loop(engine)
         good = self.judge(engine, clean)
@@ -267,7 +289,7 @@ class TheScoreSaysSo(unittest.TestCase):
         one[70000] += 0.003
         thirty[6000 + 4000 * np.arange(30)] += 0.003
         found = self.judge(engine, one)
-        self.assertEqual(found["score"], 10.0, found["detail"])
+        self.assertEqual(found["score"], 7.0, found["detail"])
         self.assertIn(found["ur22_clicks"], (1, 2))  # the detector may count one twice
         self.assertIn("the engine did not make", found["detail"])
         found = self.judge(engine, thirty)
