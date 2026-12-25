@@ -407,7 +407,7 @@ fn reference_unison(r: *Reference) !void {
         .{ .osc1_engine, 1.0 },       .{ .osc2_engine, 2.0 },      .{ .osc3_engine, 3.0 },
         .{ .osc1_level, 0.5 },        .{ .osc2_level, 0.4 },       .{ .osc3_level, 0.4 },
         .{ .osc1_uni_count, 16.0 },   .{ .osc2_uni_count, 16.0 },  .{ .osc3_uni_count, 16.0 },
-        .{ .osc1_uni_detune, 0.3 },   .{ .osc2_uni_detune, 0.2 },  .{ .osc3_uni_detune, 0.4 },
+        .{ .osc1_uni_detune, 30.0 },  .{ .osc2_uni_detune, 20.0 }, .{ .osc3_uni_detune, 40.0 },
         .{ .osc1_uni_spread, 0.8 },   .{ .osc2_uni_spread, 0.5 },  .{ .osc3_uni_spread, 1.0 },
         .{ .osc2_detune, 7.0 },       .{ .osc3_detune, -11.0 },    .{ .osc1_warp1_mode, 1.0 },
         .{ .osc1_warp1_amount, 0.0 }, .{ .filter_cutoff, 6000.0 }, .{ .env_release, 0.03 },
@@ -416,7 +416,7 @@ fn reference_unison(r: *Reference) !void {
     r.run(6);
     r.midi(&[_]u8{ 0xE0, 0, 90 });
     r.run(4);
-    r.all(.{ .{ .osc2_level, 0.6 }, .{ .osc1_uni_detune, 0.5 } });
+    r.all(.{ .{ .osc2_level, 0.6 }, .{ .osc1_uni_detune, 50.0 } });
     r.run(4);
     // Blocks that are no whole one.
     for ([_]u32{ 64, 37, 1, 90 }) |count| r.frames(count);
