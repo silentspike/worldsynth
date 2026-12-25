@@ -118,7 +118,7 @@ test "filter pitch: which types sound by themselves at full resonance, two secon
         var right: [75 * BLOCK_SIZE]f32 = undefined;
         test_support.render_bus(eng, &left, &right);
         const level = test_support.rms_of(&left);
-        std.debug.print("\n[#444] {s}: {d:.1} dBFS two seconds after\n", .{ @tagName(kind), 20.0 * @log10(@max(level, 1.0e-9)) });
+        std.debug.print("\n[filter pitch] {s}: {d:.1} dBFS two seconds after\n", .{ @tagName(kind), 20.0 * @log10(@max(level, 1.0e-9)) });
         try std.testing.expectEqual(std.mem.indexOfScalar(FilterAlgorithm, &SINGING, kind) != null, level >= SOUNDS);
     }
 }
@@ -138,7 +138,7 @@ test "filter pitch: a filter that sounds by itself stands on its cutoff within 3
         for (due, 0..) |*d, i| d.* = hz * @as(f64, @floatFromInt(i)) / rate;
         test_support.render_bus(eng, sound[0..n], sound[n..]);
         const found = try pitch_of(sound[0..n], due, rate);
-        std.debug.print("\n[#444] {s}, cutoff {d} Hz at {d}: off {d:.3} ct, sway {d:.3} ct, worst {d:.3} ct, {d:.1} dBFS\n", .{ @tagName(kind), hz, rate, found.offset, found.sway, found.worst, 20.0 * @log10(found.quietest) });
+        std.debug.print("\n[filter pitch] {s}, cutoff {d} Hz at {d}: off {d:.3} ct, sway {d:.3} ct, worst {d:.3} ct, {d:.1} dBFS\n", .{ @tagName(kind), hz, rate, found.offset, found.sway, found.worst, 20.0 * @log10(found.quietest) });
         if (@abs(found.worst) > HEARD_CT or @abs(found.offset) > HEARD_CT or found.sway > HEARD_CT) off += 1;
     };
     try std.testing.expectEqual(@as(usize, 0), off);
@@ -182,7 +182,7 @@ test "filter pitch: it follows the cutoff that is turned, the knob's smoothing t
         }
         const found = try pitch_of(sound, due, rate);
         const rest = try pitch_of(sound[n - @as(usize, @intFromFloat(WINDOW_S * rate)) ..], due[n - @as(usize, @intFromFloat(WINDOW_S * rate)) ..], rate);
-        std.debug.print("\n[#444] {s}, cutoff turned at {d}: off {d:.3} ct, sway {d:.3} ct, worst {d:.3} ct; come to rest {d:.3} ct\n", .{ @tagName(kind), rate, found.offset, found.sway, found.worst, rest.worst });
+        std.debug.print("\n[filter pitch] {s}, cutoff turned at {d}: off {d:.3} ct, sway {d:.3} ct, worst {d:.3} ct; come to rest {d:.3} ct\n", .{ @tagName(kind), rate, found.offset, found.sway, found.worst, rest.worst });
         if (@abs(found.worst) > HEARD_CT) off += 1;
     };
     try std.testing.expectEqual(@as(usize, 0), off);
