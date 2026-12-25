@@ -836,6 +836,44 @@ test "arp plays: probability 0 plays nothing, probability 0.5 about half" {
     try std.testing.expect(n > 30 and n < 66);
 }
 
+test "arp plays: over 4096 steps a probability plays its share, and the random order each key as often, also twice in a row" {
+    const STEPS = 4096;
+    // Five standard deviations of a fair draw are 0.039 at a half.
+    const OFF = 0.04;
+    var held = true;
+    for ([_]f32{ 0.25, 0.5, 0.75, 1.0 }) |probability| {
+        var arp = Arpeggiator{};
+        chord(&arp);
+        arp.probability = probability;
+        arp.mode = if (probability == 1.0) .random else .up;
+        arp.step_beats = 0.125;
+        var played: usize = 0;
+        var again: usize = 0;
+        var keys: [128]usize = @splat(0);
+        var last: u8 = 0;
+        var out: [Arpeggiator.MAX_EVENTS]Arpeggiator.TimedEvent = undefined;
+        for (0..STEPS) |step| {
+            // A stretch that begins and ends between two steps.
+            const middle = (@as(f64, @floatFromInt(step)) - 0.5) * arp.step_beats;
+            for (out[0..arp.advance(@max(middle, 0.0), middle + arp.step_beats, &out)]) |event| if (event.on) {
+                played += 1;
+                again += @intFromBool(event.note == last);
+                keys[event.note] += 1;
+                last = event.note;
+            };
+        }
+        const share = @as(f64, @floatFromInt(played)) / STEPS;
+        const fair = @abs(share - probability) <= @as(f64, if (probability == 1.0) 0.0 else OFF);
+        if (!fair) std.debug.print("  a probability of {d:.2} played {d:.3} of the steps\n", .{ probability, share });
+        held = held and fair;
+        if (arp.mode != .random) continue;
+        for ([_]usize{ keys[60], keys[64], keys[67], again }) |n| {
+            try std.testing.expectApproxEqAbs(1.0 / 3.0, @as(f64, @floatFromInt(n)) / STEPS, OFF);
+        }
+    }
+    try std.testing.expect(held);
+}
+
 test "arp plays: a note above the keyboard comes down by octaves" {
     var arp = Arpeggiator{};
     arp.note_on(120, 100);
