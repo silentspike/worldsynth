@@ -2,7 +2,7 @@
   import { paramStore } from '$lib/stores/params.svelte';
   import { takesValue } from '$lib/utils/takesValue';
   import { P, SPEC } from '$lib/params/engine';
-  import { fmArc, fmPoint, fmStage, HANDLE } from '$lib/utils/fmStage';
+  import { fmArc, fmPoint, fmStage, HANDLE, GROWS } from '$lib/utils/fmStage';
 
   // The nine routes from fm_matrix_00 on, row by row (WP-184).
   const FM_MOD_BASE = P.fm_matrix_00;
@@ -137,7 +137,7 @@
           <circle
             cx={mid.x}
             cy={mid.y}
-            r={stage.radius * (1 + share(val) * 0.6)}
+            r={stage.radius * (1 + share(val) * GROWS)}
             fill={val > 0.01 ? 'var(--color-osc)' : 'var(--bg-surface)'}
             fill-opacity={0.25 + share(val) * 0.6}
             stroke="var(--color-osc)"

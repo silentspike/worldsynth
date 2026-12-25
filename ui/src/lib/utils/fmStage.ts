@@ -6,6 +6,7 @@
  * handle is wide.
  */
 export const HANDLE = 20; // px, what a hand takes a point by
+export const GROWS = 0.6; // a point is this much larger at its full index
 const WHOLE = { width: 420, height: 84 }; // where everything has its full size
 
 export interface FmStage {
@@ -14,7 +15,7 @@ export interface FmStage {
   boxWidth: number;
   boxHeight: number;
   font: number;
-  radius: number;
+  radius: number; // of a point at index 0
   feedback: number; // from an operator's middle to the point of its own feedback
   near: number; // from the row to the point of a route between neighbours
   far: number; // and of one across the row
@@ -23,7 +24,7 @@ export interface FmStage {
 export function fmStage(width: number, height: number): FmStage {
   const scale = Math.min(width / WHOLE.width, height / WHOLE.height);
   const boxWidth = Math.max(40, 64 * scale), boxHeight = Math.max(16, 24 * scale), radius = Math.max(3.5, 5 * scale);
-  const margin = Math.max(6, radius + 1); // from the outermost points to the edge
+  const margin = Math.max(6, radius * (1 + GROWS) + 1); // from the outermost points to the edge, at their full index too
   const step = Math.max(140 * scale, Math.min(60, (width - boxWidth) / 2));
   const far = Math.min(Math.max(35 * scale, 24), height / 2 - margin);
   const near = Math.max(23 * scale, boxHeight / 2 + radius);
