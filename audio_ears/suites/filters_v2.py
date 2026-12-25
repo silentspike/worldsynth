@@ -1899,7 +1899,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
             # Another noise than the reference's: the cutoff would be chance.
             # Left out, the values the catalog asks for are not measured.
             del r["keytrack_ratio"], r["keytrack_worst_error_pct"]
-            r.update(objective_score=0, passed=False, detail="NOT MEASURED: other noise than in the reference at MIDI "
+            r.update(objective_score=0, passed=False, no_verdict=True, detail="NOT MEASURED: other noise than in the reference at MIDI "
                      + ", ".join(f"{midi} (coherence {common[midi]:.3f})" for midi in other))
         print(f"    ratio C6/C2={ratio:.2f}x (exp 16), worst {worst:.1f}% "
               f"{'NOT MEASURED' if other else 'PASS' if ok else 'FAIL'}")
