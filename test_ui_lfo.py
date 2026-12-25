@@ -146,6 +146,20 @@ class Lfo(unittest.TestCase):
         self.engine((LFO_SYNC, 1.0))
         self.assertTrue(rate().startswith("2.0"), rate())
 
+    def test_the_six_knobs_stand_in_one_row_and_the_routes_under_them_are_in_sight(self):
+        # A sixth knob in a row for five went to a row of its own, cut in half, and the routes under it were gone.
+        for lfo, keytrack in ((1, "knob-lfo-keytrack"), (2, "knob-lfo-2-keytrack")):
+            with self.subTest(lfo=lfo):
+                self.client.click(testid=f"radio-lfo-{lfo}")
+                time.sleep(0.3)
+                shown = {c["testid"]: c for c in self.client.controls()}
+                key = shown[keytrack]
+                row = [name for name, c in shown.items() if name.startswith("knob-lfo") and abs(c["y"] - key["y"]) < 2]
+                self.assertEqual(6, len(row), row)
+                below = shown["btn-lfo-dest-cut"]
+                pad = shown["pad-xy"]  # in the card under it
+                self.assertLess(below["y"] + below["h"] / 2, pad["y"] - pad["h"] / 2, "the routes are under the edge of their card")
+
     def test_the_tabs_change_nothing_step_is_a_waveform_and_chaos_takes_a_free_slot(self):
         # A route of the player in slot 0: LFO 1 on the resonance, 0.5.
         self.engine((SLOT0, SRC_LFO1), (SLOT0 + 1, 1.0), (SLOT0 + 2, 0.5), (LFO_WAVE, 0.0))

@@ -542,7 +542,7 @@
               <path d={wavePath} fill="none" stroke="var(--color-mod)" stroke-width="1.5" stroke-linecap="round" />
             </svg>
           </div>
-          <div class="knob-row">
+          <div class="knob-row six">
             <!-- Each LFO has its own two knobs: one knob for two parameters would show the value of the LFO left behind for a moment. -->
             {#if activeLfo === 1}
               <Knob label="LFO 2 Rate" displayLabel="Rate" paramId={ids.rate} min={0.01} max={20} scale="log" bind:value={knobRate} unit="Hz" format={rateFormat} hint={rateHint} color="var(--color-mod)" defaultValue={1} />
@@ -902,6 +902,14 @@
     justify-content: center;
     flex-shrink: 0;
     flex-wrap: wrap;
+  }
+
+  /* Six stand in one row: with the gaps between them the sixth went to a row of its own, and what is under it out of sight. */
+  .knob-row.six {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    justify-items: center;
+    gap: 0;
   }
 
   /* A button in a row of knobs keeps its own height (the chaos route was
