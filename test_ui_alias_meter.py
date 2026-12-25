@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The alias meter of the quality meter shows what the measured map gives for what plays.
+"""The alias meter in the spectrum shows what the measured map gives for what plays.
 
 End-to-end: needs the engine and one UI window with the test harness. Oscillator 1 a saw with a fold (warp 1), at the
 amount and the note where the map has Eco furthest above Ultra: the meter has to show the map's figure for that cell at Eco, and a lower one
@@ -80,6 +80,12 @@ class AliasMeter(unittest.TestCase):
         self.assertFalse(unmeasured)
         self.engine((OSC2_ENGINE, FM), (OSC2_LEVEL, 1.0))
         self.assertTrue(shown(self.client)[1], "FM on oscillator 2 is named as not measured")
+        # At its widest, with the mark of what is not measured, it lies inside its panel and clear of the frame rate.
+        layout = self.client.get_layout()
+        panel, meter, fps = (layout[k] for k in ("panel-spectrum", "meter-alias", "fps-spectrum"))
+        self.assertGreaterEqual(meter["x"], panel["x"])
+        self.assertLessEqual(meter["x"] + meter["w"], fps["x"], f"the meter {meter} runs into the frame rate {fps}")
+        self.assertLessEqual(fps["x"] + fps["w"], panel["x"] + panel["w"])
 
 
 if __name__ == "__main__":

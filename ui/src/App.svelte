@@ -28,7 +28,6 @@
   import VoiceFreeze from '$lib/components/VoiceFreeze.svelte';
   import CpuMonitor from '$lib/components/CpuMonitor.svelte';
   import StereoMeter from '$lib/components/StereoMeter.svelte';
-  import AliasMeter from '$lib/components/AliasMeter.svelte';
   import HeaderScopes from '$lib/components/HeaderScopes.svelte';
   import BufferSelector from '$lib/components/BufferSelector.svelte';
   import LatencyMonitor from '$lib/components/LatencyMonitor.svelte';
@@ -565,12 +564,11 @@
               <QualityGovernor />
             {/key}
             <CpuMonitor />
-            <StereoMeter />
-            <AliasMeter />
           </div>
           <Spectrum />
-          <div class="buffer-strip">
+          <div class="buffer-strip" data-testid="strip-buffer">
             <BufferSelector />
+            <StereoMeter />
           </div>
         </div>
       </div>
@@ -976,9 +974,23 @@
     border-radius: var(--panel-radius);
   }
 
+  /* One panel around the buffer sizes and the stereo image, which has no room beside the CPU load. */
   .buffer-strip {
     flex: 0 0 auto !important;
     height: auto !important;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 2px 8px;
+    background: var(--bg-panel);
+    border: var(--panel-border);
+    border-radius: var(--panel-radius);
+  }
+
+  .buffer-strip > :global(.buffer-selector) {
+    padding: 0;
+    background: none;
+    border: none;
   }
 
   /* ── View Toggle (OSC/NEURAL in header) ── */

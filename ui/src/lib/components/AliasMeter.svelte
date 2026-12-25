@@ -4,7 +4,7 @@
   import { aliasRisk, highestNote, oscillatorStages, DIST_SHAPERS, type AliasMap, type AliasRisk } from '$lib/utils/aliasRisk';
   import measured from '$lib/data/alias-map.json';
 
-  // The alias risk of the quality meter: what folds back of what
+  // The alias risk of the output, shown in the spectrum: what folds back of what
   // plays, at the highest note that sounds, looked up in what the engine was
   // measured to do (audio_ears/suites/alias_map.py), never guessed. A tier
   // changes two stages (src/dsp/quality.zig): the wave warps of the
@@ -85,8 +85,8 @@
 
 <style>
 /* ══ ALIASMETER ════════════════════════════════════════════
- * WHAT: the alias risk of the quality display
- * STYLE: .alias-meter, as .cpu-monitor
+ * WHAT: the alias risk , in the panel of the spectrum
+ * STYLE: .alias-meter, placed by .alias-place of the spectrum
  * FIXED: height 13px
  * BODY: dB under the harmonics of the highest note, a traffic light
  * ══════════════════════════════════════════════════════════ */

@@ -48,13 +48,16 @@
 /* ══ STEREOMETER ═══════════════════════════════════════════
  * WHAT: the stereo image of the output: correlation and width
  * STYLE: .stereo-meter, as .cpu-monitor
- * FIXED: height 13px, bar 30px
+ * FIXED: height 13px; the bar takes the width that is left
  * BODY: correlation -1 to +1, width in dB (W)
  * ══════════════════════════════════════════════════════════ */
   .stereo-meter {
     display: flex;
     align-items: center;
     gap: 4px;
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: nowrap;
   }
 
   .st-label,
@@ -77,7 +80,8 @@
 
   .st-bar {
     position: relative;
-    width: 30px;
+    flex: 1 1 0;
+    min-width: 10px;
     height: 8px;
     background: var(--bg-recessed);
     border: 1px solid var(--border-subtle);
