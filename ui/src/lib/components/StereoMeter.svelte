@@ -46,10 +46,10 @@
 
 <style>
 /* ══ STEREOMETER ═══════════════════════════════════════════
- * WAS: Stereo-Bild des Ausgangs: Korrelation und Breite
- * STIL: .stereo-meter, wie .cpu-monitor
- * FIXIERT: Höhe 13px, Balken 30px
- * BODY: Korrelation -1..+1, Breite in dB (W)
+ * WHAT: the stereo image of the output: correlation and width
+ * STYLE: .stereo-meter, as .cpu-monitor
+ * FIXED: height 13px, bar 30px
+ * BODY: correlation -1 to +1, width in dB (W)
  * ══════════════════════════════════════════════════════════ */
   .stereo-meter {
     display: flex;
