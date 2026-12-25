@@ -9,7 +9,7 @@
     "created": 1796040399,
     "modified": 1796040399,
     "engines": ["granular"],
-    "character": {"brightness": 0.0000, "warmth": 1.0000, "movement": 0.9251, "richness": 0.2993, "attack": 0.9696}
+    "character": {"brightness": 0.0000, "warmth": 1.0000, "movement": 0.5883, "richness": 0.2636, "attack": 0.9216, "width": 0.0226, "mod_rate_hz": 20.0000, "centroid_hz": 72.0, "flatness": 0.00000, "rolloff_hz": 111.5}
   },
   "layers": [
     {
