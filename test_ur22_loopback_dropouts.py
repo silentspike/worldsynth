@@ -206,7 +206,7 @@ class LoopbackClicks(unittest.TestCase):
         self.assertEqual(clicks_of_the_loop(engine, loop, SR), 0)
         with patch.object(path_scoring, "UR22_LOWS_HZ", ()):
             self.assertGreater(clicks_of_the_loop(engine, loop, SR), 20)
-        loop[[4000, 50000, 110000]] += 10.0 ** (-60.0 / 20.0)
+        loop[[4000, 47000, 105000]] += 10.0 ** (-60.0 / 20.0)
         self.assertEqual(clicks_of_the_loop(engine, loop, SR), 3)
 
     def test_short_bursts_are_counted_once_each(self):
