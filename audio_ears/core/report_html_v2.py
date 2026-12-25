@@ -94,7 +94,7 @@ def _load_baseline_count() -> int:
             return 0
         with open(bl_path) as f:
             data = yaml.safe_load(f)
-        return len(data.get("baselines", []))
+        return len(data.get("baselines") or [])
     except Exception:
         return 0
 
@@ -137,7 +137,7 @@ TEST_INFO = {
     "5-BassComp": ("Bass preserved at high resonance", "SVF >-3dB, Ladder >-4dB loss"),
     "6-Drive": ("Drive adds harmonics", "driven THD > 1.5x clean THD"),
     "7-Morph": ("Morph LP->BP->HP shifts centroid up", "centroid monotonically increasing"),
-    "8-KeyTrack": ("Key tracking shifts cutoff with pitch", "C6/C2 centroid ratio > 2x"),
+    "8-KeyTrack": ("The cutoff follows the key", "cutoff at C2, C4 and C6 within 5% of 500, 2000 and 8000 Hz"),
     "13-VowelMorph": ("5 vowels have distinct F1 frequencies", ">=3 unique F1 values (50Hz bins)"),
     "14-CombChar": ("KS damping affects timbre (spectral flatness)", "flatness diff > 0.05 between reso=0.2 and 0.9"),
     "16-Transient": ("Filter attack crest per topology", "SVF/Ladder/K35 each in topology-specific target range"),
@@ -152,12 +152,12 @@ TEST_INFO = {
     "P4-ChordStab": ("A chord keeps the balance the filter's design gives it", "within 1 dB of the model"),
     "P5-SweetSpot": ("Broad usable param space", ">70% of 60 settings sound good"),
     "P6-TopoMorph": ("Filter types have similar loudness", "RMS spread <=3dB across topologies"),
-    "P7-VoiceChar": ("Multi-octave voicing is spectrally rich", "bandwidth>500Hz, centroid CV 0.005 to 0.5, flatness<0.5, RMS>-20dB"),
+    "P7-VoiceChar": ("Multi-octave voicing is spectrally rich", "filter of each voice within 2 dB of its envelope, seven notes, bandwidth>500Hz, flatness<0.5, RMS>-20dB"),
     "P8-VocalQual": ("Formant peaks are clearly prominent", "avg peaks >=3, prominence >5dB"),
     "S1-HighVoice": ("16 voices play without artifacts", "RMS>-40dB, clicks<10, healthy"),
     "S2-Automation": ("Rapid param changes cause no glitches", "max 2 clicks, healthy"),
-    "S3-FilterSwitch": ("Filter type switching is stable", "RMS>-40dB, finite, healthy"),
-    "S4-LongRun": ("60s sustained play is stable", "RMS spread <6dB, all >-40dB"),
+    "S3-FilterSwitch": ("Filter type switching is stable", "RMS>-40dB, finite, healthy, no click at 40 switches"),
+    "S4-LongRun": ("60s sustained play is stable", "RMS spread <1dB, all >-40dB, healthy, no step, level moved by 6dB or more in each segment"),
     "M1-BassIntegrity": ("Bass fundamental preserved in mix", "RMS>-20dB + fundamental present"),
     "M2-LeadClarity": ("Lead stays clear under cutoff sweep", "clicks<10, RMS>-20dB, healthy"),
     "M3-ChordStability": ("Chord stable through filter over time", "RMS spread <3dB"),
@@ -959,7 +959,9 @@ def save_html_report_v2(
     cal_display_order = [
         ("sample_rate", "Sample Rate"),
         ("engine_noise_floor_db", "Engine Noise Floor"),
-        ("ur22_noise_floor_db", "UR22 Noise Floor (global)"),
+        ("ur22_noise_floor_db", "UR22 Noise Floor above 20 Hz (mean of both sides)"),
+        ("ur22_noise_floor_l_db", "UR22 Noise Floor above 20 Hz L"),
+        ("ur22_noise_floor_r_db", "UR22 Noise Floor above 20 Hz R"),
         ("noise_floor_l_dbfs", "UR22 Noise Floor L"),
         ("noise_floor_r_dbfs", "UR22 Noise Floor R"),
         ("engine_ref_db", "Engine Reference Level"),

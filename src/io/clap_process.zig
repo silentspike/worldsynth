@@ -206,8 +206,6 @@ pub fn plugin_process(plugin: *const clap_plugin.clap_plugin_t, process_ptr: *co
             if (hdr.space_id == CLAP_CORE_EVENT_SPACE_ID and hdr.type == CLAP_EVENT_PARAM_VALUE) {
                 const pv: *const clap_event_param_value_t = @ptrCast(@alignCast(hdr));
                 synth.host_view.host_set(pv.param_id, pv.value);
-                // ... and the window shows it (#442 AC-3).
-                synth.window_io.host_set(pv.param_id, pv.value);
             }
             handle_event(engine, hdr);
             event_idx += 1;
@@ -227,6 +225,8 @@ pub fn plugin_process(plugin: *const clap_plugin.clap_plugin_t, process_ptr: *co
     // What the host automated in this callback, for the UI and for the
     // host's own readback.
     engine.publish_params();
+    // ... and the window shows what the host set (#442 AC-3).
+    if (events) |e| synth.window_io.host_set_in(e);
     // What changed beside the host: to the host (#524), inside the gestures
     // of the window's controls (begin before the values, end after, AC-2).
     synth.window_io.push_gesture_begins(process.out_events);
@@ -1405,6 +1405,142 @@ test "parameter events on the audio thread never wait for the UI thread" {
     const snap = engine.param_state.read_snapshot();
     try std.testing.expectEqual(@as(f64, 3000.0), snap.values[cutoff_id]);
     try std.testing.expectEqual(@as(f64, 0.6), snap.values[reso_id]);
+}
+
+/// A plugin as a host makes and starts it, through the factory and activate.
+fn activated_plugin() !*const clap_plugin.clap_plugin_t {
+    const plugin = clap_plugin.plugin_factory.create_plugin.?(&clap_plugin.plugin_factory, &test_host, "io.worldsynth.worldsynth") orelse return error.PluginCreateFailed;
+    errdefer plugin.destroy.?(plugin);
+    try std.testing.expect(plugin.init.?(plugin));
+    try std.testing.expect(plugin.activate.?(plugin, 44100.0, 1, BLOCK_SIZE));
+    return plugin;
+}
+
+fn end_plugin(plugin: *const clap_plugin.clap_plugin_t) void {
+    plugin.deactivate.?(plugin);
+    plugin.destroy.?(plugin);
+}
+
+/// One value of the host, whose list notes what the parameter held each
+/// time the plugin came for it.
+const WatchedValue = struct {
+    event: clap_event_param_value_t,
+    state: *param.ParamState,
+    held: [4]f64 = @splat(0.0),
+    times: usize = 0,
+
+    fn size(_: *const clap_input_events_t) callconv(.c) u32 {
+        return 1;
+    }
+
+    fn get(events: *const clap_input_events_t, _: u32) callconv(.c) ?*const clap_event_header_t {
+        const self: *WatchedValue = @ptrCast(@alignCast(events.ctx.?));
+        if (self.times < self.held.len) self.held[self.times] = self.state.latest_value(@intFromEnum(param.ParamID.filter_cutoff));
+        self.times += 1;
+        return &self.event.header;
+    }
+};
+
+test "a value the host set goes to the window only once the parameter holds it, in process and in flush" {
+    const plugin = try activated_plugin();
+    defer end_plugin(plugin);
+    const synth = clap_plugin.get_synth(plugin).?;
+    synth.window_io.open.store(true, .release);
+    defer synth.window_io.open.store(false, .release);
+    const flush = @import("clap_params.zig").ext_params.flush.?;
+    for ([_]f64{ 500.0, 900.0 }, [_]bool{ false, true }) |value, by_flush| {
+        var watched = WatchedValue{ .event = make_param_event(0, param.host_number_of(0, .filter_cutoff), value), .state = &synth.engine.?.param_state };
+        const list = clap_input_events_t{ .ctx = &watched, .size = WatchedValue.size, .get = WatchedValue.get };
+        var ctx = ProcessTestCtx{};
+        ctx.init(null);
+        if (by_flush) {
+            flush(plugin, @ptrCast(&list), @ptrCast(ctx.process.out_events.?));
+        } else {
+            ctx.process.in_events = &list;
+            _ = plugin.process.?(plugin, @ptrCast(&ctx.process));
+        }
+        // Read once for the engine, and once more for the window.
+        try std.testing.expectEqual(@as(usize, 2), watched.times);
+        try std.testing.expect(watched.held[0] != value);
+        try std.testing.expectEqual(value, watched.held[1]);
+        try std.testing.expectEqual(value, synth.window_io.host_values.take().?.value);
+        try std.testing.expect(synth.window_io.host_values.take() == null);
+    }
+}
+
+test "flush on the audio thread returns while the window's thread is in the middle of a write" {
+    const plugin = try activated_plugin();
+    defer end_plugin(plugin);
+    const engine = clap_plugin.get_synth(plugin).?.engine.?;
+    const cutoff_id = @intFromEnum(param.ParamID.filter_cutoff);
+
+    // The window's thread holds the lock until flush is back. The limit is
+    // against hanging only: a flush that waits for the lock gets it then.
+    const Window = struct {
+        mutex: *std.Thread.Mutex,
+        holds: std.Thread.ResetEvent = .{},
+        flush_is_back: std.Thread.ResetEvent = .{},
+        returned_meanwhile: bool = false,
+
+        fn write(self: *@This()) void {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            self.holds.set();
+            self.flush_is_back.timedWait(30 * std.time.ns_per_s) catch return;
+            self.returned_meanwhile = true;
+        }
+    };
+    var window = Window{ .mutex = &engine.param_state.mutex };
+    const thread = try std.Thread.spawn(.{}, Window.write, .{&window});
+    window.holds.wait();
+
+    const event = make_param_event(0, cutoff_id, 3000.0);
+    const headers = [_]*const clap_event_header_t{&event.header};
+    var list = MockEventList{ .headers = &headers };
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(&list);
+    clap_params.ext_params.flush.?(plugin, @ptrCast(&ctx.input_events), @ptrCast(&ctx.output_events));
+    window.flush_is_back.set();
+    thread.join();
+    try std.testing.expect(window.returned_meanwhile);
+    // The event is there for the next block, and goes out with it.
+    try std.testing.expectEqual(@as(f64, 3000.0), engine.part_at(0).params_local.values[cutoff_id]);
+    ctx.init(null);
+    _ = plugin.process.?(plugin, @ptrCast(&ctx.process));
+    try std.testing.expectEqual(@as(f64, 3000.0), engine.param_state.read_snapshot().values[cutoff_id]);
+}
+
+test "a call of the host with events inside it publishes the parameters once, not after each part of the block" {
+    const plugin = try activated_plugin();
+    defer end_plugin(plugin);
+    const engine = clap_plugin.get_synth(plugin).?.engine.?;
+    const cutoff_id = @intFromEnum(param.ParamID.filter_cutoff);
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    _ = plugin.process.?(plugin, @ptrCast(&ctx.process));
+
+    // Seven notes cut the block into eight parts, a new cutoff before each.
+    var notes: [7]clap_event_note_t = undefined;
+    var values: [8]clap_event_param_value_t = undefined;
+    var headers: [15]*const clap_event_header_t = undefined;
+    for (&values, 0..) |*value, i| {
+        const at: u32 = @intCast(i * BLOCK_SIZE / 8);
+        if (i > 0) {
+            notes[i - 1] = make_note_event(at, CLAP_EVENT_NOTE_ON, @intCast(60 + i), 0.8);
+            headers[2 * i - 1] = &notes[i - 1].header;
+        }
+        value.* = make_param_event(at, cutoff_id, 1000.0 + 100.0 * @as(f64, @floatFromInt(i)));
+        headers[2 * i] = &value.header;
+    }
+    var list = MockEventList{ .headers = &headers };
+    ctx.init(&list);
+    const before = engine.param_state.read_snapshot().version;
+    _ = plugin.process.?(plugin, @ptrCast(&ctx.process));
+    const after = engine.param_state.read_snapshot();
+    std.debug.print("\n    [audio thread] a block in eight parts: {d} publication(s)\n", .{after.version - before});
+    try std.testing.expectEqual(@as(u32, 7), engine.voice_manager.active_count());
+    try std.testing.expectEqual(@as(f64, 1700.0), after.values[cutoff_id]);
+    try std.testing.expectEqual(before + 1, after.version);
 }
 
 test "the UI and the host write the same parameter: the value written last counts (#442 AC-2)" {

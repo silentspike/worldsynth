@@ -76,6 +76,7 @@ worldsynth:
   osc3_xmod_source: 151
   # Unison (WP-182, ParamIDs 155-172)
   osc1_uni_count: 155
+  voice_limit: 391
   osc1_uni_detune: 156
   osc1_uni_spread: 157
   osc1_uni_curve: 158
@@ -148,6 +149,10 @@ worldsynth:
   env_decay: 41
   env_sustain: 42
   env_release: 43
+  # The filter envelope of each voice
+  fenv_amount: 273
+  fenv_attack: 274
+  fenv_sustain: 276
   # Master
   master_volume: 5
   master_pan: 6
@@ -199,13 +204,13 @@ worldsynth:
       values: ["SVF", "Ladder", "Comb", "Formant", "Phaser", "Diode", "K35", "SallenKey"]
     10:
       testid: "select-osc-1-engine"
-      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural", "Genetic"]
+      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
     15:
       testid: "select-osc-2-engine"
-      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural", "Genetic"]
+      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
     20:
       testid: "select-osc-3-engine"
-      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural", "Genetic"]
+      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
     195:
       testid: "select-quality-tier"
       values: ["Eco", "High", "Ultra"]
@@ -217,22 +222,22 @@ worldsynth:
       values: ["TUBE", "TAPE", "FUZZ", "FOLD", "CRUSH", "RECT", "DIODE", "CLIP"]
     140:
       testid: "select-osc-1-warp-1"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 1", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     142:
       testid: "select-osc-2-warp-1"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 1", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     144:
       testid: "select-osc-3-warp-1"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 1", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     196:
       testid: "select-osc-1-warp-2"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 2", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     198:
       testid: "select-osc-2-warp-2"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 2", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
     200:
       testid: "select-osc-3-warp-2"
-      values: ["None", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
+      values: ["Warp 2", "Bend+", "Bend−", "Mirror", "PWM", "Quantize", "PhaseDist", "Fold", "Clip", "BitCrush"]
 
   ui_waveform_selects:
     10:
@@ -284,6 +289,37 @@ worldsynth:
     314: "cell-step-14"
     315: "cell-step-15"
 
+  # The bars of the user's wavetable, one for each partial of the key frame that is shown: drawn on at the height of
+  # the value, and put at the engine's default by their Home key. A key frame beyond those in use comes into use.
+  ui_bars:
+    first: 700
+    keys: 4
+    of_a_key: 32
+    testid: "handle-wavetable-harmonic-{}"
+    key: "btn-wavetable-key-{}"
+    with: "select-osc-1-engine=Wavetable"
+    moves: [218]
+
+  # What an oscillator's engine leaves out of the window because it does not use it (OscSection.svelte, takesWarps and
+  # takesUnison), by the engine's parameter: the engines (4 is the noise of the subtractive one), and the parameters: the
+  # warps, the unison, the cross modulation. The engine keeps their values, so a player sets them first. The type of
+  # filter 1 (30) does the same to the mode of the SVF and to the morph (FilterSection.svelte, isSvf and usesMorph).
+  ui_hidden_by_engine:
+    30:
+      - {engines: [1, 2, 3, 4, 5, 6, 7], hides: [38]}
+      - {engines: [1, 4, 5, 6, 7], hides: [39]}
+    10:
+      - {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [140, 141, 196, 197]}
+      - {engines: [4, 6, 8, 9, 10, 12, 13, 14], hides: [155, 156, 157, 158, 159, 160]}
+    15:
+      - {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [142, 143, 198, 199]}
+      - {engines: [4, 6, 8, 9, 10, 12, 13, 14], hides: [161, 162, 163, 164, 165, 166]}
+      - {engines: [6], hides: [146, 147]}
+    20:
+      - {engines: [6, 8, 9, 10, 11, 12, 13, 14], hides: [144, 145, 200, 201]}
+      - {engines: [4, 6, 8, 9, 10, 12, 13, 14], hides: [167, 168, 169, 170, 171, 172]}
+      - {engines: [6], hides: [149, 150]}
+
   # What the window has no control for, and why. A suite that sets one of
   # these sends it to the engine, and the report names it as not tested
   # through the window. Anything else without an entry in ui_controls.json is
@@ -297,7 +333,6 @@ worldsynth:
     209: "the window has no control for the grain source yet"
     271: "the window has no control for the output stage yet"
     "464-661": "a recorded gesture: REC sets it from the moves of the XY pad"
-    "732-827": "keys 2 to 4 of the drawn wavetable: the editor shows one key at a time"
 
   # Controls that end before the engine does, by parameter, and why. Any other
   # control that cannot reach a value the engine takes (the range in

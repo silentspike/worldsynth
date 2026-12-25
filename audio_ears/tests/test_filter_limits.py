@@ -10,9 +10,17 @@ from audio_ears.core import capture
 from audio_ears.core import path_scoring
 from audio_ears.core.gates import evaluate_gate_c, evaluate_gate_d
 from audio_ears.suites import filter_limits, filters_v2
+from audio_ears.suites.test_registry import RECORDINGS
+from audio_ears.tests.test_cutoff_accuracy import _svf_lowpass
 
 SR = 48000
 RNG = np.random.default_rng(7)
+
+
+@pytest.fixture(autouse=True)
+def the_same_noise_in_every_order(monkeypatch):
+    """Each test draws its own: what it hears does not depend on the tests before it."""
+    monkeypatch.setitem(globals(), "RNG", np.random.default_rng(7))
 
 
 def db(x):
@@ -92,9 +100,37 @@ def test_the_jitter_fails_on(monkeypatch, take):
     assert not r["passed"] and r["objective_score"] < 9, r
 
 
+def test_the_jitter_of_one_channel_is_not_halved_and_a_dead_one_shows(monkeypatch):
+    still, trembles = wandering(0), wandering(3.0)
+    both = judged(monkeypatch, "23-Jitter", {}, {"jitter_SVF": (still, still), "jitter_Ladder": (still, still)})
+    assert both["passed"] and both["objective_score"] == 10, both
+    for fault in ((still, trembles), (trembles, still), (still, np.zeros(3 * SR))):
+        r = judged(monkeypatch, "23-Jitter", {}, {"jitter_SVF": (still, still), "jitter_Ladder": fault})
+        assert not r["passed"] and r["objective_score"] < 9, r
+
+
 def test_a_clean_tone_has_the_range(monkeypatch):
     r = judged(monkeypatch, "24-DynRange", {n: tone(440, 1.5) for n in RANGES})
     assert r["passed"] and r["objective_score"] == 10, r
+
+
+@pytest.mark.parametrize("right", [0.0, -1.0], ids=["in the left alone", "with the signs swapped"])
+@pytest.mark.parametrize("test_id, names, take, level", [("22-NoiseFloor", FLOORS, note_then(np.zeros(SR)), -126), ("24-DynRange", RANGES, tone(440, 3.0), -126)])
+def test_noise_counts_in_the_channel_that_has_more_of_it(monkeypatch, test_id, names, take, level, right):
+    """The mean of both channels has half of the first and nothing of the second."""
+    fault = noise(3.0, level)
+    both = {n: (take + fault, take + right * fault) for n in names}
+    r = judged(monkeypatch, test_id, {n: (left + r) / 2 for n, (left, r) in both.items()}, both)
+    assert not r["passed"] and r["objective_score"] < 9, r
+
+
+@pytest.mark.parametrize("test_id, names, take", [("22-NoiseFloor", FLOORS, note_then(np.zeros(SR))), ("24-DynRange", RANGES, tone(440, 3.0))])
+def test_both_channels_sound_or_the_test_fails(monkeypatch, test_id, names, take):
+    both = {n: (take, take) for n in names}
+    assert judged(monkeypatch, test_id, {n: take for n in names}, both)["objective_score"] == 10
+    both[names[1]] = (take, np.zeros(len(take)))
+    r = judged(monkeypatch, test_id, {n: (left + r) / 2 for n, (left, r) in both.items()}, both)
+    assert not r["passed"] and r["objective_score"] < 9, r
 
 
 def behind_a_lowpass(x, hz=5000, order=4):
@@ -103,8 +139,11 @@ def behind_a_lowpass(x, hz=5000, order=4):
 
 
 @pytest.mark.parametrize("take", [tone(440, 1.5) + noise(1.5, -115), tone(440, 1.5) + behind_a_lowpass(noise(1.5, -110)),
-                                  tone(440, 1.5) + tone(60, 1.5, -97), np.zeros(int(1.5 * SR)), noise(1.5, -20)],
-                         ids=["noise beside it", "noise behind a lowpass", "a hum under the note", "silent", "only noise"])
+                                  tone(440, 1.5) + tone(60, 1.5, -97), np.zeros(int(1.5 * SR)), noise(1.5, -20),
+                                  tone(440, 1.5, -20) + tone(20, 1.5, -10), tone(466, 1.5, -14) * np.r_[np.ones(int(1.5 * SR) - 1), np.nan],
+                                  tone(440, 1.5, -30) + noise(1.5, -130)],
+                         ids=["noise beside it", "noise behind a lowpass", "a hum under the note", "silent", "only noise",
+                              "a rumble louder than the note", "no number", "a note 100 dB above its noise"])
 def test_the_range_fails_on(monkeypatch, take):
     takes = {n: tone(440, 1.5) for n in RANGES}
     takes["dr_Diode"] = take
@@ -140,8 +179,14 @@ ONE = saw(261.6256, 1.5, -24) + saw(523.2511, 1.5, -24)
 TWO = saw(261.6256 * 2 ** (7 / 1200), 1.5, -24) + saw(523.2511 * 2 ** (7 / 1200), 1.5, -24)
 
 
+def at_pan(pan):
+    """The two at this pan to each side, at equal power."""
+    near, far = np.sin((1 + pan) * np.pi / 4), np.cos((1 + pan) * np.pi / 4)
+    return ONE * near + TWO * far, ONE * far + TWO * near
+
+
 def panned(middle=None, apart=None):
-    apart = apart or (ONE * 0.9 + TWO * 0.1, ONE * 0.1 + TWO * 0.9)
+    apart = apart or at_pan(0.8)
     middle = middle or (ONE, ONE)
     return {**{f"stereo_{n}": apart for n in ("SVF", "Ladder")}, **{f"stereo_centre_{n}": middle for n in ("SVF", "Ladder")}}
 
@@ -155,8 +200,8 @@ def test_panned_apart_is_wide_and_the_middle_is_the_same_on_both_sides(monkeypat
     assert r["passed"] and r["objective_score"] >= 9, r
 
 
-@pytest.mark.parametrize("apart", [(ONE + TWO, ONE + TWO), (ONE * 0.1 + TWO * 0.9, ONE * 0.9 + TWO * 0.1)],
-                         ids=["a pan that does nothing", "the sides swapped"])
+@pytest.mark.parametrize("apart", [at_pan(0), at_pan(-0.8), at_pan(0.08), at_pan(0.7), at_pan(1.0)],
+                         ids=["a pan that does nothing", "the sides swapped", "a tenth of the way", "a little less", "all the way"])
 def test_the_stereo_fails_on(monkeypatch, apart):
     r = stereo_result(monkeypatch, panned(apart=apart))
     assert not r["passed"] and r["objective_score"] < 9, r
@@ -183,10 +228,18 @@ def test_the_stereo_fails_on_a_middle_that_differs_or_is_missing(monkeypatch):
 CHORD = tuple(440.0 * 2 ** ((note - 69) / 12) for note in filter_limits.CHORD_NOTES)
 
 
-def chord(seconds=2.0, peak_db=-6.0, notes=CHORD):
-    t = np.arange(int(SR * seconds)) / SR
-    x = sum(saw(h, seconds, 0.0) for h in notes)
-    return x * (1 + 0.2 * np.sin(2 * np.pi * 3 * t)) / np.max(np.abs(x)) * db(peak_db)
+def chord(seconds=2.0, peak_db=-6.0, notes=CHORD, opens=lambda note, t: t, late=0.0):
+    """The chord of P7 as the engine plays it, from 0.8 s after the keys: `opens(note, seconds)` is the time at which
+    the envelope of that voice stands."""
+    held = np.arange(int(SR * seconds)) / SR + filter_limits.CHORD_HELD_S + late
+    x = np.zeros(len(held))
+    for n, hz in enumerate(notes):
+        charge = 1.5 * (1 - 3.0 ** -np.clip(opens(n, held) / 3.0, 0, 1))
+        cutoff = np.tan(np.pi * 1500 * 2 ** (3 * charge) / SR)
+        for k in range(1, int(16000 / hz)):
+            w = np.tan(np.pi * k * hz / SR) / cutoff
+            x += np.sin(2 * np.pi * k * hz * held + n) / k / np.sqrt((1 - w * w) ** 2 + (1.4 * w) ** 2)
+    return x / np.max(np.abs(x)) * db(peak_db)
 
 
 def test_the_voices_pass_rich_and_fail_when_they_wander_or_are_quiet(monkeypatch):
@@ -204,6 +257,18 @@ def test_the_voices_pass_rich_and_fail_when_they_wander_or_are_quiet(monkeypatch
     assert not quiet["passed"], quiet
 
 
+def test_a_chord_whose_filters_stand_still_fails_however_its_notes_beat(monkeypatch):
+    late = judged(monkeypatch, "P7-VoiceChar", {"voices": chord(late=0.05)})
+    assert late["passed"] and late["objective_score"] >= 9, late
+    still = judged(monkeypatch, "P7-VoiceChar", {"voices": chord(opens=lambda note, t: 1.0 + 0 * t)})
+    # The beats alone are over the limit that stood here (0.005).
+    assert still["centroid_cv"] > 0.02 and still["chord_notes_missing"] == 0, still
+    assert still["voice_opening_off_db"] > 10 and still["objective_score"] < 9 and not still["passed"], still
+    for stuck in range(7):
+        one = judged(monkeypatch, "P7-VoiceChar", {"voices": chord(opens=lambda note, t: t if note != stuck else 1.0 + 0 * t)})
+        assert one["voice_opening_off_db"] > 4 and one["chord_notes_missing"] == 0 and not one["passed"], (stuck, one)
+
+
 def test_the_three_decide_gate_c_and_are_not_measured_on_the_loop(monkeypatch):
     r = judged(monkeypatch, "22-NoiseFloor", {n: np.zeros(3 * SR) for n in FLOORS})
     gate = evaluate_gate_c([r])
@@ -219,3 +284,41 @@ def test_the_three_decide_gate_c_and_are_not_measured_on_the_loop(monkeypatch):
     loop = evaluate_gate_d({"ur22_noise_floor_db": -80.0}, [], [
         good, {"name": "2-Slope", "gate": "hard", "ur22_score": 10, "passed": True}])
     assert [t["judges"] for t in loop.tests if "judges" in t] == ["2-Slope"]
+
+
+def keytracked(tracking, seed=0, other_noise=()):
+    """The recordings of 8-KeyTrack as the suite's own table asks for them, through the engine's low-pass, the cutoff
+    following the note by `tracking` of what is asked. A note has its own noise, the same in every take of it, as in
+    the engine; the takes begin at different places in it. At the notes of `other_noise` the reference has another."""
+    takes = {}
+    for name, spec in RECORDINGS.items():
+        if spec.group == "8-KeyTrack":
+            s = spec.setup
+            reference = name.startswith("kt_ref_")
+            rng = np.random.default_rng([seed, spec.note, int(reference and spec.note in other_noise)])
+            late = 0 if reference else 92 + spec.note
+            source = rng.standard_normal(2 * SR + late)[late:] * db(-14) if s["osc"] == 4 else saw(
+                440.0 * 2 ** ((spec.note - 69) / 12), 2.0)
+            cutoff = s["cutoff"] * 2 ** (tracking * s["keytrack"] * (spec.note - 60) / 12)
+            takes[name] = _svf_lowpass(source, cutoff, k=2.0 * (1.0 - s["reso"]))
+    return takes
+
+
+def test_a_cutoff_that_follows_the_note_passes(monkeypatch):
+    r = judged(monkeypatch, "8-KeyTrack", keytracked(1.0))
+    assert r["passed"] and r["objective_score"] >= 9, r
+
+
+@pytest.mark.parametrize("other_noise", [(36,), (84,), (36, 60, 84)], ids=str)
+def test_another_noise_than_the_references_is_no_measurement(monkeypatch, other_noise):
+    """The fit of two noises is chance: one sound filter in three was over the limit at 500 Hz, and none said so."""
+    r = judged(monkeypatch, "8-KeyTrack", keytracked(1.0, other_noise=other_noise))
+    assert not r["passed"] and r["objective_score"] < 9 and "keytrack_worst_error_pct" not in r, r
+    assert r["detail"].startswith("NOT MEASURED") and all(f"{midi} (coherence 0." in r["detail"] for midi in other_noise), r
+
+
+@pytest.mark.parametrize("tracking", [0.0, 0.5, 0.95, -1.0], ids=["none", "half", "a little short", "the wrong way"])
+def test_the_key_tracking_fails_on(monkeypatch, tracking):
+    """On a saw the ratio of the centroids gave a filter that stayed where it was 10 points."""
+    r = judged(monkeypatch, "8-KeyTrack", keytracked(tracking))
+    assert not r["passed"] and r["objective_score"] < 9, r

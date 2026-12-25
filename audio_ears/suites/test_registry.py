@@ -11,6 +11,8 @@ Usage:
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .filter_limits import CHORD_FILTER, CHORD_NOTES, CHORD_OPENING
+
 FILTER_NAMES = ['SVF', 'Ladder', 'Comb', 'Formant', 'Phaser', 'Diode', 'K35', 'SallenKey']
 
 
@@ -291,23 +293,26 @@ _agg("7-Morph", "quality", ["morph_0.0", "morph_0.5", "morph_1.0"],
      desc="Filter-Morph: Aendert sich der Klang stufenlos beim Morphen (LP->BP->HP)?",
      method="Saw durch SVF bei morph 0/0.5/1.0. Spectral Centroid muss monoton steigen. Score 10: streng monoton.")
 
-# ── 8-KeyTrack (4 recordings) ──
-# Noise through the SVF, with an open reference: the cutoff is fitted over
-# the whole transfer function at each note. On a saw the smoothing found the
+# ── 8-KeyTrack (6 recordings) ──
+# Noise through the SVF, with an open reference of the same note: the cutoff
+# is fitted over the whole transfer function at each note. The engine plays
+# the same noise for the same note, and it cancels. Against the reference of
+# another note chance was measured with it: 4.5 % of spread at 500 Hz, where
+# 5 % is the limit. On a saw the smoothing found the
 # gaps between its partials, and with no tracking at all the ratio was 28.6
-# and the score 10 (#538, A7).
-_reg("kt_ref", "8-KeyTrack", dict(osc=4, ftype=0, cutoff=20000, reso=0.0, keytrack=0.0), note=60,
-     desc="KeyTrack-Referenz: White Noise durch SVF bei cutoff=20kHz (offen), ohne Keytracking.",
-     scoring="Referenz der Übertragungsfunktion für die drei Noten.")
+# and the score 10.
 for midi in [36, 60, 84]:
+    _reg(f"kt_ref_{midi}", "8-KeyTrack", dict(osc=4, ftype=0, cutoff=20000, reso=0.0, keytrack=0.0), note=midi,
+         desc=f"KeyTrack-Referenz bei MIDI {midi}: White Noise durch SVF bei cutoff=20kHz (offen), ohne Keytracking.",
+         scoring="Referenz der Übertragungsfunktion für dieselbe Note.")
     _reg(f"kt_{midi}", "8-KeyTrack",
          dict(osc=4, ftype=0, cutoff=2000, reso=0.0, keytrack=1.0), note=midi,
          desc=f"KeyTrack bei MIDI {midi}: White Noise durch SVF bei cutoff=2000 Hz und keytrack=1.0. "
               f"Soll: 2000·2^((Note−60)/12) = {2000 * 2 ** ((midi - 60) / 12):.0f} Hz.",
          scoring="Angepasste Grenzfrequenz gegen das Soll: <2 % Score 10, <3,5 % Score 9, <5 % Score 8.")
-_agg("8-KeyTrack", "quality", ["kt_ref", "kt_36", "kt_60", "kt_84"],
+_agg("8-KeyTrack", "quality", [f"kt_{part}{midi}" for midi in [36, 60, 84] for part in ("ref_", "")],
      desc="Key-Tracking: Folgt der Cutoff der gespielten Note?",
-     method="Rauschen bei MIDI 36/60/84 mit keytrack=1.0 gegen eine offene Referenz; Grenzfrequenz per Anpassung der Filterform. Soll 500/2000/8000 Hz (Verhältnis 16).")
+     method="Rauschen bei MIDI 36/60/84 mit keytrack=1.0 gegen die offene Referenz derselben Note; Grenzfrequenz per Anpassung der Filterform. Soll 500/2000/8000 Hz (Verhältnis 16).")
 
 # ── 13-VowelMorph (5 recordings) ──
 for step in range(5):
@@ -340,10 +345,15 @@ _agg("16-Transient", "quality", [f"transient_{n}" for n in ["SVF","Ladder","K35"
      desc="Transient-Antwort: Hat der Filter eine saubere Attack-Phase ohne Clicks?",
      method="Saw mit schneller Envelope (1ms Attack). Crest-Faktor im Attack-Fenster (0-120ms). Pro Topologie eigene Zielwerte (SVF 4-8, Ladder 5-10, K35 3-6).")
 
+# The master volume of the sines a control of the filter moves under. At the
+# suite's 0.8 they leave the engine so quiet that the floor of an interface loop
+# bends them as a step does: the score over the loop was chance.
+SWEPT_SINE = {"master_volume": 2.0}
+
 # ── 17-Zipper (1 recording, special capture) ──
-_reg("zipper", "17-Zipper", dict(osc=0, ftype=0, cutoff=200, reso=0.3), dur=3.0, est=8.0,
+_reg("zipper", "17-Zipper", dict(osc=0, ftype=0, cutoff=200, reso=0.3), dur=3.0, est=8.0, extra=SWEPT_SINE,
      desc="Zipper-Noise Test: Sinus waehrend Cutoff-Fahrt 200-8000Hz in 80 Stufen (hin und zurueck). Prueft, ob die Stufen im Klang sind.",
-     scoring="Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen. Bewegt sich der Pegel um weniger als 1 dB, fuhr der Cutoff nicht: 0.")
+     scoring="Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen. Jedes Fenster gegen seine Nachbarn (50 ms), weil der Boden der Schleife den leisen Teil der Fahrt staerker biegt. Bewegt sich der Pegel um weniger als 1 dB, fuhr der Cutoff nicht: 0.")
 _agg("17-Zipper", "quality", ["zipper"],
      desc="Zipper-Noise: Sind die Stufen einer schnellen Cutoff-Fahrt im Klang?",
      method="Sinus waehrend Cutoff-Fahrt 200-8000Hz. Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen.")
@@ -369,15 +379,15 @@ for fn, ft in [("SVF",0),("Ladder",1)]:
     _reg(f"stereo_centre_{fn}", "19-Stereo",
          dict(osc=1, ftype=ft, cutoff=2000, reso=0.3),
          desc=f"{fn} Mitte: Ein Oszillator in der Mitte durch {fn}. Links und rechts muss dasselbe ankommen.",
-         scoring="Korrelation links/rechts > 0,99.")
+         scoring="Korrelation links/rechts ueber 0,99, Pegel links/rechts weniger als 0,1 dB auseinander.")
 _agg("19-Stereo", "quality", ["stereo_SVF", "stereo_Ladder", "stereo_centre_SVF", "stereo_centre_Ladder"],
      desc="Stereo-Bild: Erzeugt der Synth ein echtes Stereobild mit Pan?",
-     method="Zwei Oszillatoren hart links/rechts gepannt. Stereo-Kohaerenz muss <0.7 sein (nicht mono). Score 9: Width >0.3.")
+     method="Zwei Oszillatoren hart links/rechts gepannt. Abstand jedes Oszillators vom Pan-Gesetz (16,0 dB zwischen den Kanaelen) und Mitte links gleich rechts. Grenzen im Katalog.")
 
 # ── 20-CutMod (1 recording) ──
 # The cutoff lies near the sine of 261 Hz: the LFO moves it by half an octave either way, which moves the level of the
 # sine by 4 dB there and by 0.4 dB around 1000 Hz.
-_reg("cutmod", "20-CutMod", dict(osc=0, ftype=0, cutoff=300, reso=0.5), dur=2.0,
+_reg("cutmod", "20-CutMod", dict(osc=0, ftype=0, cutoff=300, reso=0.5), dur=2.0, extra=SWEPT_SINE,
      desc="Cutoff-Modulation: Sinus mit LFO@5Hz auf Cutoff (80% Depth). Prueft, ob die Modulation ankommt und keine Stufen hat.",
      scoring="Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen. Bewegt sich der Pegel um weniger als 1 dB, kam der LFO nicht an: 0.")
 _agg("20-CutMod", "quality", ["cutmod"],
@@ -399,7 +409,7 @@ for fn, ft in [("SVF",0),("Ladder",1),("Diode",5),("K35",6)]:
     _reg(f"dr_{fn}", "24-DynRange",
          dict(osc=0, ftype=ft, cutoff=5000, reso=0.0), note=69,
          desc=f"{fn} Dynamic Range: Sine@A4 bei Vollpegel durch {fn}. Misst nutzbaren Pegelbereich (Peak minus Noise Floor).",
-         scoring="Rauschen neben dem Ton unter -127 dBFS = 9, unter -137 = 10; Abstand ueber 90 dB.")
+         scoring="Rauschen neben dem Ton unter -127 dBFS und Abstand ueber 110 dB = 9, unter -137 und ueber 120 = 10.")
 _agg("24-DynRange", "quality", [f"dr_{n}" for n in ["SVF","Ladder","Diode","K35"]],
      desc="Dynamikumfang: Wie gross ist der nutzbare Pegelbereich?",
      method="Sinus bei Vollpegel durch den Filter, Rauschpegel im ganzen Band. Der schlechteste der vier Filter entscheidet.")
@@ -418,7 +428,7 @@ _agg("25-Aliasing", "quality", [f"alias_{n}" for n in ["SVF","Ladder","Diode","K
 # ── P1-Smoothness (3 recordings, special capture: sweep) ──
 for param in ["cutoff", "reso", "drive"]:
     _reg(f"sweep_{param}", "P1-Smoothness",
-         dict(osc=0, ftype=0, cutoff=1000, reso=0.3), dur=3.0, est=5.0,
+         dict(osc=0, ftype=0, cutoff=1000, reso=0.3), dur=3.0, est=5.0, extra=SWEPT_SINE,
          desc=f"Smoothness Sweep {param}: Sinus waehrend {param}-Fahrt (hin und zurueck, 60 Stufen). Prueft, ob die Stufen im Klang sind.",
          scoring="Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen. Jedes Fenster gegen seine Nachbarn (50 ms), weil Drive und Resonanz die Wellenform aendern.")
 _agg("P1-Smoothness", "premium", ["sweep_cutoff", "sweep_reso", "sweep_drive"],
@@ -493,15 +503,15 @@ _agg("P6-TopoMorph", "premium", [f"topo_{n}" for n in ["SVF","Ladder","Diode"]],
      desc="Topologie-Lautstaerke: Sind verschiedene Filtertypen gleich laut?",
      method="Saw durch SVF/Ladder/Diode bei gleichen Settings. RMS-Spread ueber alle 3. Score 10: Spread <1.5dB.")
 
-# ── P7-VoiceChar (1 recording, special capture: multi-voice chord) ──
+# ── P7-VoiceChar (1 recording: a chord, the filter of each voice opened by its own envelope) ──
 _reg("voices", "P7-VoiceChar",
-     dict(osc=1, ftype=0, cutoff=3000, reso=0.3),
-     note=[48, 52, 55, 59, 62, 65, 69], dur=2.0, est=8.0,
-     desc="Voice Character: 7-stimmiger Akkord (C13, jede Note mit eigenem Grundton) durch SVF. Misst spektrale Richness, Bandwidth und Centroid-Variation.",
-     scoring="Spectral Bandwidth >500Hz, Centroid CV >0.005, Flatness <0.5. Score 10: bw>2000 + cv>0.01.")
+     dict(osc=1, ftype=0, **CHORD_FILTER),
+     note=list(CHORD_NOTES), dur=2.0, extra=CHORD_OPENING, est=8.0,
+     desc="Voice Character: a chord of seven notes (C13, each with a fundamental of its own) through the SVF, which opens in each voice by 3 octaves in 3 s.",
+     scoring="Every voice opens within 2 dB of its envelope, all seven notes there, bandwidth >500 Hz, flatness <0.5. Score 10: within 1 dB, bandwidth >2000 Hz.")
 _agg("P7-VoiceChar", "premium", ["voices"],
      desc="Voice-Character-Bewertung: Klingt der Synth bei Akkorden reich und differenziert?",
-     method="7-stimmiger Akkord durch SVF. Spectral Bandwidth + Centroid CV + Flatness. Score 10: bw>2000Hz + cv>0.01.")
+     method="A chord of seven notes through the SVF, opened in each voice by its envelope: one partial of each note against the formula, bandwidth, flatness.")
 
 # ── P8-VocalQual (5 recordings) ──
 for vowel, rv in [("A",0.0),("E",0.25),("I",0.5),("O",0.75),("U",1.0)]:
@@ -552,15 +562,3 @@ def expand_test_filter(names: set[str]) -> set[str]:
     'dispatch_SVF' stays as-is. '1-Dispatch' expands to 8 recordings."""
     from .test_names import recordings_of
     return recordings_of("filters", names)
-
-
-def list_tests():
-    """Print all available tests grouped by aggregate."""
-    print(f"\n  {len(RECORDINGS)} atomic tests in {len(AGGREGATES)} groups:\n")
-    for agg_name, agg in AGGREGATES.items():
-        print(f"  {agg_name} [{len(agg.recordings)} recordings, gate={agg.gate}]")
-        for rec_name in agg.recordings:
-            est = RECORDINGS[rec_name].expected_dur_s
-            print(f"    {rec_name} (~{est:.0f}s)")
-    total_est = sum(r.expected_dur_s for r in RECORDINGS.values())
-    print(f"\n  Total: {len(RECORDINGS)} tests, ~{total_est:.0f}s ({total_est/60:.0f}min)")

@@ -41,7 +41,10 @@ from . import site
 APPLIANCE_HOST = site.APPLIANCE_HOST
 # The recordings of the engine measured (its instance's directory, see site.ears_dir).
 APPLIANCE_EARS_DIR = site.ears_dir()
-SSH_BASE_CMD = ["ssh", "-F", "/dev/null", APPLIANCE_HOST]
+# With the ssh settings of whoever measures: the key for the appliance may
+# be named there alone. Nobody sits there to type a password.
+SSH_OPTIONS = ("-o", "BatchMode=yes")
+SSH_BASE_CMD = ["ssh", *SSH_OPTIONS, APPLIANCE_HOST]
 # One ready check is a fresh SSH connection plus a Python start on the
 # appliance. On a slow link the handshake alone takes several seconds.
 READY_CHECK_TIMEOUT_S = 12.0
@@ -69,7 +72,9 @@ def _capture_state(run_id: str) -> str:
     show a new directory entry late). From elsewhere one SSH connection runs
     a shell test; it asked a script at /srv/ears/remote_analyze.py before,
     which is not deployed there, so every check failed, every recording
-    waited out its deadline and was copied as it was (#538).
+    waited out its deadline and was copied as it was (#538). Raises
+    CaptureError when the appliance was not asked: that was "pending" too,
+    and the engine was blamed for a recording it had finished.
     """
     if _is_local_appliance():
         ears = Path(APPLIANCE_EARS_DIR)
@@ -90,35 +95,69 @@ def _capture_state(run_id: str) -> str:
         r = subprocess.run([*SSH_BASE_CMD, script], capture_output=True, text=True,
                            timeout=READY_CHECK_TIMEOUT_S)
     except subprocess.TimeoutExpired:
-        return "pending"
+        raise CaptureError(f"the appliance did not answer within {READY_CHECK_TIMEOUT_S:.0f} s") from None
     state = r.stdout.strip()
-    return state if r.returncode == 0 and state in ("ready", "failed", "pending") else "pending"
+    if r.returncode != 0 or state not in ("ready", "failed", "pending"):
+        raise CaptureError(f"the appliance was not reached: {(r.stderr or state).strip()[-200:] or f'exit {r.returncode}'}")
+    return state
 
 
-def _copy_from_appliance(run_id: str, local_raw_path: Path, attempts: int = 3) -> None:
-    """Copy `{run_id}.raw` from the appliance; raises CaptureError with what
-    scp said if it does not arrive whole. A failed copy was passed over
-    before, and a suite went on with an empty file (#538)."""
+def copy_from_appliance(remote: str, local: Path, attempts: int = 3) -> None:
+    """Copy one file of the appliance. Raises FileNotFoundError when it is not there, CaptureError with what scp said
+    when it did not arrive."""
     import subprocess
-    remote_raw = f"{APPLIANCE_HOST}:{APPLIANCE_EARS_DIR}/{run_id}.raw"
     last = ""
     for attempt in range(attempts):
         try:
-            r = subprocess.run(["scp", "-q", "-F", "/dev/null", remote_raw, str(local_raw_path)],
+            r = subprocess.run(["scp", "-q", *SSH_OPTIONS, f"{APPLIANCE_HOST}:{remote}", str(local)],
                                timeout=30, capture_output=True, text=True)
-            if r.returncode == 0 and local_raw_path.exists() and local_raw_path.stat().st_size > 0:
+            if r.returncode == 0 and local.exists() and local.stat().st_size > 0:
                 return
             last = (r.stderr or "").strip()[-200:] or f"exit {r.returncode}"
+            if f"{Path(remote).name}: No such file" in last:  # of this file, not of a key ssh looked for
+                raise FileNotFoundError(remote)
         except subprocess.TimeoutExpired:
             last = "timed out after 30 s"
         time.sleep(1.0 + attempt)
-    raise CaptureError(f"{run_id}: copying from the appliance failed {attempts} times: {last}")
+    raise CaptureError(f"{Path(remote).name}: copying from the appliance failed {attempts} times: {last}")
 
 
-def _resolve_ur22_session_file() -> Path | None:
-    """The UR22 session of this run: a copy, or on the appliance a link to it (core/ur22.py). No other place is asked:
-    a file left in an earlier one went before this, and an old recording was judged as the new."""
-    session = WAV_DIR / "_ur22_session.raw"
+def for_the_engine(local: Path) -> str:
+    """The path under which the engine measured reads `local`: the file itself where the engine runs on this machine, else
+    a copy put on the appliance. Raises CaptureError with what scp said when it did not arrive."""
+    if site.engine_is_here():
+        return str(local)
+    import subprocess
+    remote = f"/tmp/{local.parent.name}-{local.name}"
+    r = subprocess.run(["scp", "-q", *SSH_OPTIONS, str(local), f"{APPLIANCE_HOST}:{remote}"],
+                       timeout=30, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise CaptureError(f"{local.name}: copying to the appliance failed: {(r.stderr or '').strip()[-200:] or f'exit {r.returncode}'}")
+    return remote
+
+
+def remove_for_the_engine(path: str) -> None:
+    """Takes a copy of for_the_engine off the appliance; a file of this machine is its owner's."""
+    if not site.engine_is_here():
+        import subprocess
+        subprocess.run([*SSH_BASE_CMD, "rm", "-f", "--", path], timeout=30, capture_output=True)
+
+
+def _copy_from_appliance(run_id: str, local_raw_path: Path) -> None:
+    """Copy `{run_id}.raw` from the appliance; raises CaptureError if it does
+    not arrive whole. A failed copy was passed over before, and a suite went
+    on with an empty file (#538)."""
+    try:
+        copy_from_appliance(f"{APPLIANCE_EARS_DIR}/{run_id}.raw", local_raw_path)
+    except FileNotFoundError as missing:
+        raise CaptureError(f"{run_id}: marked whole, but {missing} is not on the appliance") from None
+
+
+def _resolve_ur22_session_file(part: int = 1) -> Path | None:
+    """The UR22 session of this run, or a later part of it: a copy, or on the appliance a link to it (core/ur22.py).
+    No other place is asked: a file left in an earlier one went before this, and an old recording was judged as the
+    new."""
+    session = WAV_DIR / ("_ur22_session.raw" if part == 1 else f"_ur22_session.{part}.raw")
     try:
         return session if session.is_file() else None
     except OSError:
@@ -196,13 +235,18 @@ def record_raw(ws_send: WsSender, name: str, duration_s: float) -> Path:
         # on the appliance a file whose size stood still was taken (#538).
         local_appliance = _is_local_appliance()
         deadline = time.time() + CAPTURE_READY_DEADLINE_S
-        state = _capture_state(run_id)
-        while state == "pending" and time.time() < deadline:
+        while True:
+            try:
+                state, unasked = _capture_state(run_id), ""
+            except CaptureError as error:  # one refused connection is no verdict: asked again until the deadline
+                state, unasked = "pending", str(error)
+            if state != "pending" or time.time() >= deadline:
+                break
             time.sleep(0.2 if local_appliance else 0.5)
-            state = _capture_state(run_id)
         if state != "ready":
-            what = ("the engine marked it failed (see 'capture: INCOMPLETE' in its log)"
-                    if state == "failed" else f"no .ready within {CAPTURE_READY_DEADLINE_S:.0f} s of its end")
+            what = ("the engine marked it failed (see 'capture: INCOMPLETE' in its log)" if state == "failed"
+                    else f"whether it is whole is not known: {unasked}" if unasked
+                    else f"no .ready within {CAPTURE_READY_DEADLINE_S:.0f} s of its end")
             raise CaptureError(f"recording {name} ({run_id}): {what}")
 
         # Store run_id→name mapping for later analysis
@@ -232,8 +276,13 @@ def record_raw(ws_send: WsSender, name: str, duration_s: float) -> Path:
 
 
 def set_run_id(name: str, run_id: str) -> None:
-    """A result kept from an earlier run of a suite goes by the recording it was measured on."""
+    """A result kept from an earlier run of a suite goes by the recording it was measured on, and by its place in the loop."""
     (WAV_DIR / f"{name}.run_id").write_text(run_id)
+    place = _UR22_PLACES.get(run_id)
+    if place:
+        (WAV_DIR / f"{name}.ur22").write_text(place)
+    elif place is not None:  # the loop missed it: the place that stands there is that of a later recording
+        (WAV_DIR / f"{name}.ur22").unlink(missing_ok=True)
 
 
 def get_run_id(name: str) -> str:
@@ -325,6 +374,22 @@ def record_and_load(ws_send: WsSender, name: str, duration_s: float) -> tuple[np
 ur22_take_active = False
 
 
+# Where in the session a recording lies, by its run id; "" for one the recorder missed.
+_UR22_PLACES: dict[str, str] = {}
+_UR22_LOST: dict[str, str] = {}
+
+
+class LoopLost(str):
+    """Why a recording is not in the loop although the run records it. What the engine wrote of it is good."""
+
+
+def lost_to_the_loop() -> dict[str, str]:
+    """The recordings since the last call that the UR22 did not record, by run id, and why."""
+    lost = dict(_UR22_LOST)
+    _UR22_LOST.clear()
+    return lost
+
+
 def _log_ur22_segment(
     name: str,
     dur: float,
@@ -337,6 +402,16 @@ def _log_ur22_segment(
     _ur22_start_time = _get_ur22_start_time()
     if _ur22_start_time is None:
         return
+    from . import ur22
+    ur22_meta, run_id = WAV_DIR / f"{name}.ur22", get_run_id(name)
+    if ur22._ended or ur22.ur22_recorder_died():
+        # No recorder, no place: one of an earlier pass would be read as this one's.
+        ur22_meta.unlink(missing_ok=True)
+        if not ur22._ended:
+            _UR22_PLACES[run_id] = ""
+            _UR22_LOST[run_id or name] = LoopLost(f"{name}: the UR22 recorder had stopped")
+            print(f"    {name}: NOT MEASURED over the UR22: its recorder has stopped", flush=True)
+        return
     if started_at is None:
         now = time.time()
         ur22_start = max(0, now - dur - settle_after_s - _ur22_start_time)
@@ -346,8 +421,9 @@ def _log_ur22_segment(
         ur22_end = max(ur22_start, ur22_start + dur + settle_after_s)
     s_byte = int(ur22_start * _UR22_BPS) // 6 * 6
     e_byte = int(ur22_end * _UR22_BPS) // 6 * 6
-    ur22_meta = WAV_DIR / f"{name}.ur22"
-    ur22_meta.write_text(f"{s_byte},{e_byte}")
+    ur22_meta.write_text(f"{s_byte},{e_byte}" + (f",{ur22._part}" if ur22._part > 1 else ""))
+    if run_id:
+        _UR22_PLACES[run_id] = ur22_meta.read_text()
 
 
 _UR22_ALIGNMENTS: dict = {}
@@ -426,6 +502,15 @@ def get_ur22_alignment(name: str):
     return _UR22_ALIGNMENTS.get(name)
 
 
+def _part_of(name: str) -> int:
+    """The part of the UR22 session a recording lies in."""
+    try:
+        place = (WAV_DIR / f"{name}.ur22").read_text().strip().split(",")
+    except OSError:
+        return 1
+    return int(place[2]) if len(place) == 3 and place[0] != "take" else 1
+
+
 def load_ur22_segment(
     name: str,
     sr: int = SAMPLE_RATE,
@@ -447,10 +532,10 @@ def load_ur22_segment(
     seg_info = ur22_meta.read_text().strip().split(',')
     if seg_info[0] == "take":
         return _load_ur22_take(name, seg_info, calibration)
-    if len(seg_info) != 2:
+    if len(seg_info) not in (2, 3):
         return None
     start_byte, end_byte = int(seg_info[0]), int(seg_info[1])
-    ur22_file = _resolve_ur22_session_file()
+    ur22_file = _resolve_ur22_session_file(_part_of(name))
     if ur22_file is None:
         return None
     try:
@@ -482,6 +567,37 @@ def load_ur22_segment(
     if len(left) < 1:
         return None
     return left, right, sr
+
+
+# How far back the pause before a recording is looked for, and the piece of it that counts: the quietest one, for the
+# note before may still be fading, and this one was struck up to half a second earlier than asked for.
+UR22_PAUSE_S = 2.0
+UR22_PAUSE_PIECE_S = 0.2
+
+
+def ur22_pause_rms_db(name: str, before_s: float) -> float | None:
+    """The noise of the loop right before a recording, dBFS of the mono sum, audible band.
+
+    `before_s` is how long before the recording its note was struck. Only for a recording whose copy has been
+    loaded (load_ur22_segment finds its place); None where the capture of the loop holds no such pause.
+    """
+    from ..analyzers.objective.spectrum import audible_rms_db
+
+    alignment = _UR22_ALIGNMENTS.get(name)
+    session = _resolve_ur22_session_file(_part_of(name))
+    if alignment is None or session is None or (WAV_DIR / f"{name}.ur22take").exists():
+        return None
+    # A twentieth of a second clear of the strike.
+    end = alignment.frame - int((before_s + 0.05) * SAMPLE_RATE)
+    start = max(0, end - int(UR22_PAUSE_S * SAMPLE_RATE))
+    piece = int(UR22_PAUSE_PIECE_S * SAMPLE_RATE)
+    if end - start < piece:
+        return None
+    left, right, _first = ur22_align.read_session_frames(session, start, end - start)
+    if len(left) < end - start:
+        return None
+    mono = 0.5 * (left + right)
+    return min(float(audible_rms_db(mono[at:at + piece], SAMPLE_RATE)) for at in range(0, len(mono) - piece + 1, piece // 4))
 
 
 def _load_ur22_take(name: str, meta: list[str], calibration: dict | None):

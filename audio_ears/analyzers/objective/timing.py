@@ -171,6 +171,38 @@ def svf_lowpass_minus3db_hz(cutoff: float, resonance: float, sr: int) -> float:
     return float(sr / np.pi * np.arctan(x * np.tan(np.pi * cutoff / sr)))
 
 
+# Two takes of noise carry the same noise where their coherence is at least this.
+# What is not common is chance in the fitted cutoff: two independent takes of
+# 1.4 s spread it by 4.5 % at 500 Hz, and the spread goes with the root of what
+# is not common, so at 0.99 it is 0.45 %, four times that within the 2 % of a 10.
+SAME_NOISE = 0.99
+
+
+def same_noise(signal: np.ndarray, ref_signal: np.ndarray, sr: int, up_to_hz: float) -> tuple[np.ndarray, np.ndarray, float]:
+    """Two takes of noise laid over each other, and how much of it is the same.
+
+    Returns the part both have, sample on sample (a take begins at another
+    place in every run), and the median coherence from 40 Hz to `up_to_hz`,
+    the band that passes: 1 for the same noise through two linear filters,
+    about one over the number of frames for two noises. 0 for silence.
+    """
+    from scipy.signal import correlate, csd, welch
+
+    a, b = np.asarray(signal, dtype=np.float64), np.asarray(ref_signal, dtype=np.float64)
+    if min(len(a), len(b)) < 8192 or not a.any() or not b.any():
+        return signal, ref_signal, 0.0
+    lag = int(np.argmax(np.abs(correlate(a, b, method="fft")))) - (len(b) - 1)
+    a, b = a[max(0, lag):], b[max(0, -lag):]
+    size = min(len(a), len(b))
+    a, b = a[:size], b[:size]
+    if size < 4 * 4096:
+        return a, b, 0.0
+    freqs, cross = csd(a, b, sr, nperseg=4096)
+    power = welch(a, sr, nperseg=4096)[1] * welch(b, sr, nperseg=4096)[1]
+    band = (freqs >= 40.0) & (freqs <= up_to_hz)
+    return a, b, float(np.median(np.abs(cross[band]) ** 2 / (power[band] + 1e-60)))
+
+
 def fit_svf_lowpass(signal: np.ndarray, sr: int, ref_signal: np.ndarray, resonance: float = 0.0,
                     ref_cutoff_hz: float | None = None) -> dict:
     """The cutoff of an SVF low-pass, fitted to its whole transfer function.

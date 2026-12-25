@@ -17,7 +17,7 @@ The authoritative descriptions live in the code; this page points to them.
 | Character of a sound (brightness, warmth, movement, richness, attack; width and modulation rate for the gate) | `src/presets/character.zig` |
 | Semantic search and "similar" in the browser | `ui/src/lib/stores/presetSemantic.ts` |
 | The tool | `src/presets_main.zig` (`worldsynth-presets help`) |
-| Release gate of a bank: target per category, duplicates, coverage | `tools/presets/bank_gate.py`; tests `test_bank_gate.py` |
+| Release gate of a bank: range per category, mono, duplicates, coverage | `tools/presets/bank_gate.py`; tests `test_bank_gate.py` |
 
 ## Layout
 
@@ -55,6 +55,10 @@ checked when a preset is loaded too, not only when it is written. A user's prese
 finds its files in the user's folder first and then in the factory bank, a factory
 preset only in its bank.
 
+Those of the factory bank are not in the repository. `presets/factory/samples.lock.json` names the archive of a release
+that holds them and the checksum of every file; `python3 scripts/factory_samples.py fetch` puts them in their place, and
+`check` says which is missing, another one or not of the list. A build installs them beside the presets.
+
 A save names the files that lie there. One from elsewhere stays in the `tail` with its
 path: the preset plays whole on this machine only, the browser says so after the
 save, and `check` fails it (`sample_path`). A file the bank does not have is
@@ -91,6 +95,7 @@ its versions by itself, and there the step is from 3 to 4.
 zig build presets-tool -Doptimize=ReleaseFast --search-prefix "$HOME/worldsynth-sysroot"
 T=zig-out/bin/worldsynth-presets
 $T check --factory presets/factory          # every parameter, meta, loudness, peaks, DC, silence
+$T check --factory --phrase full presets/factory   # eight keys at full velocity: the peak
 $T lint --factory presets/factory           # the file checks alone
 $T render PRESET --out take.wav             # 44.1 kHz, 32-bit float stereo, no sound card
 $T render PRESET --out take.wav --output-stage off --seed 3 --key 60 --tail 8
@@ -115,15 +120,19 @@ The init presets and the gate:
 
 ```sh
 python3 -I tools/presets/make_init.py --tool $T                 # the init presets anew from the build's defaults
-python3 -I tools/presets/bank_gate.py profile --tool $T --audio REFERENCES --categories categories.json --out presets/category_profiles.json
-python3 -I tools/presets/bank_gate.py gate --tool $T --bank presets/factory --profiles presets/category_profiles.json --report GATE.json
+python3 -I tools/presets/bank_gate.py gate --tool $T --bank presets/factory --ranges presets/category_ranges.json --report GATE.json
 ```
 
 Every take comes from a fresh engine of the build, so a check measures what
 the standalone and the plugin play, and the same preset gives the same samples
 on every run. The limits (`check.Limits`): true peak at most -1 dBTP,
-integrated loudness of the phrase between -26 and -10 LUFS, DC at most 0.01,
-the take rung out to -60 dBFS by its end (a warning).
+integrated loudness between -26 and -10 LUFS, DC at most 0.01, the take rung
+out to -60 dBFS by its end (a warning). The loudness is that of the phrase a
+category is played with, so that presets browsed one after another are about
+equally loud. Eight keys at full velocity (`--phrase full`) may be louder than
+that: up, the peak is their limit; down, it is the same. CI runs both over every
+factory preset but the init presets, and `genome` over those of the genetic
+engine.
 
 ## Genomes
 
@@ -153,41 +162,91 @@ a genetic preset plays its genome from the first sample.
 A factory preset is let through by measurement, not by ear. `bank_gate.py
 gate` passes a preset when `check --factory` passes it, every test of the ears
 suite `presets` gives it at least 9 (offline on the same file; with `--clap
-worldsynth.clap` the tests in the plugin too; a drum or an effect without a
-pitch is not asked for one, and one that fewer than five tests judged fails),
-its character lies within the target of its category, no
-other preset of the bank sounds the same, and no preset of another family
-measures exactly alike (the fingerprint of an engine that plays nothing of its
-own). The target of a category is measured, not chosen: the 10th to 90th
-percentile of each axis over the reference audio of that category
-(`bank_gate.py profile`, written to `presets/category_profiles.json`), widened
-by 0.1; a category with fewer than five references has no target. The report
-says so of each such preset ("NO TARGET ... profile not judged") and counts
-those that pass without one; the other gates hold for them as ever.
+worldsynth.clap` the tests in the plugin too, and without it the closing line
+says that the plugin was not judged; a drum or an effect without a pitch is not
+asked for one, and a preset fails when any other test gave no result),
+its character lies within the range of its category, nothing cancels when left
+and right are added, no other preset of the bank sounds the same, and no
+preset of another family measures exactly alike (the fingerprint of an engine
+that plays nothing of its own).
 
-Beside the five stored axes the gate holds a preset to two more
+What was not measured is never a pass. An axis without a number, a slow sound
+without its five seconds, a comparison of two presets that broke off, or a take
+in which the engine found samples that were no number: each fails the preset,
+and the line of the preset says which it was.
+
+The range of a category (`presets/category_ranges.json`) is measured, not
+chosen, and never on sounds of this synthesizer, which would only agree with
+themselves. It has two sources:
+
+- **CC0 recordings of instruments** that play this part. A bass is
+  played by a double bass, a tuba, an organ pedal. Each recording is cut to the
+  2.5 s a preset is held for (pads, strings, ambient and texture to 5 s as well,
+  for the movement). Brightness, warmth and richness go with the pitch, so only
+  notes within an octave of C3 count for them. Every instrument weighs the same,
+  however many recordings it has. The range is their 10th to 90th percentile,
+  widened by 0.1.
+- **Computed tones** for what no instrument plays: a sine sub, an open saw,
+  seven detuned saws, a noise sweep, the vowels of Peterson and Barney (1952).
+  Each is added up from its formula. Where one lies outside, the range ends at it.
+
+An axis with fewer than five recordings of three instruments has no range. The
+report says so of each such preset and counts those of a category without any
+range ("NO RANGE"); the other gates hold for them as ever.
+
+A range says something only if it turns away what does not belong. Each was
+tried on that before it was frozen: whole instruments are held back one after
+the other, the range is measured on the rest, and the instrument is judged with
+all axes at once, as a preset is. It is turned away when at least half of its
+recordings are. A category counts as **shown** (`role_shown`) when
+
+1. at most 20 % of its own instruments are turned away,
+2. at least 50 % of the instruments of other categories are, and
+3. more of those than in 99 of 100 trials with the instruments dealt out to the
+   categories at random.
+
+A category with no recorded instrument at all is never shown: `vocal` has only
+computed vowels, and one recipe held against itself proves nothing.
+
+Two pairs share one range, because the same instruments play both parts: `arp`
+takes that of `pluck`, and `texture` and `ambient` have one together. Shown means
+there that the pair is told from all other categories, not that an arp is told
+from a pluck or a texture from an ambient sound.
+
+The file holds these numbers for each category. Where one of the three fails,
+the range still turns outliers away, but a preset inside it is reported as
+"NOT SHOWN" to be what its category says, with the reason (`why_not_shown`),
+and is never counted as in range.
+
+Beside the five stored axes the gate holds a preset to more
 measurements of the same held note (`character.zig`, in `analyse --json`
 and beside the axes in `meta.character`; the radar and the search use the
-five):
+five). The width is compared only between presets: in a recording it is the
+room and the microphones, not the instrument.
 
 | Measurement | What it is | Known values (tests) |
 |---|---|---|
 | `width` | the smaller over the larger eigenvalue of the covariance of left and right: how much of the sound is not one source; `correlation` beside it | mono, hard panned, one side inverted: 0; independent channels: 0.99; correlation 0.5: 0.33, 0.9: 0.053 |
 | `mod_rate` | the rate of the periodic part of the movement (level or centroid): the sine that, fitted with a parabola by least squares, explains at least 40 % of the curve's movement, from two cycles in the note to 20 Hz; on a log scale 0.25 Hz (0) to 20 Hz (1), `mod_rate_hz` and `mod_source` (`level`, `centroid`, `none`) beside it | tremolo 0.8, 3, 7, 15 Hz and a filter wobble of 3 Hz within 3 %; a decay, a closing filter, a steady tone, a random level: none |
 | `movement_hold` | the movement in the same arithmetic, but only where the sound is held: from the start of the movement's window until the sound last lies within 12 dB of its loudest before the key is let go (a silence in between counts as 30 dB down); `hold_s` beside it, null under half a second | a decay after a steady second: the movement of the whole note counts it, this one does not; a tremolo: both alike; a gate of 2 Hz moves, however deep it shuts |
+| `decay` | how fast the level falls while the key is down, `decay_db_s` in dB a second: between the first and the last window of 2 ms that lie within 12 dB of the loudest before the key is let go, the line through the medians of the first and the last third; on a log scale 0 (0) to 240 dB/s (1). It counts within an octave of C3: a low string rings longer than a high one | decays of 2, 8, 30 and 120 dB/s within 3 %; a steady tone, a swell, a tremolo and a tone its player ends early: under 0.5 |
+| `fundamental` | for a bass, on C2: the power from 20 Hz to 2.5 times the fundamental (so with its octave) over all power from 20 Hz, `fundamental_db`; 0 dB is 1, -30 dB is 0 | four partials alike: -3.0 dB; no fundamental: under -40 dB; the octave below alone: 0 dB |
 
-The gate holds the movement to `movement_hold`, for references and presets
-alike: over the whole note, half the movement of recorded basses is their
-decay. Plucks, bells and percussion are over before they are held; they keep
-the whole note. Pads, strings, ambient and texture are also measured on one
-note of five seconds (`--phrase sustain`), and the larger movement counts. A
-preset that is not held for half a second fails where fewer than a tenth of
-the references (and there are twenty or more) are not either; elsewhere the movement does not apply to it. The
-width has a target per category like the five axes. The rate is held only where
-it means something: when the preset modulates periodically and at least five
-references of its category do; whether a sound moves at all is the movement
-axis. The profile turns outliers away; it does not prove a category, and a
-sound of another one often fits too. Profiles written before the width still gate the
-five. With `--quotas FILE` the bank as a whole fails when a family or the bank
-has fewer presets than the file asks; `--partial` reports that without failing,
-for a bank still being made.
+`correlation` says what a sound loses in mono: two channels that have nothing
+in common (0) lose 3 dB when they are added, and what loses more is cancelled.
+A preset below 0 fails, over the whole sound or below 150 Hz alone
+(`correlation_low`, null where the sound has less than a thousandth of its
+power there): a bass that is gone hides behind the rest.
+
+The gate holds the movement to `movement_hold`: over the whole note a decay
+counts as movement. Plucks, bells and percussion are over before they are
+held; they keep the whole note. Pads, strings, ambient and texture are also
+measured on one note of five seconds (`--phrase sustain`), and the larger
+movement counts. A preset that is not held for half a second fails where fewer
+than a tenth of the recordings (and there are twenty or more) are not either;
+elsewhere the movement does not apply to it. The rate is held only when the
+preset modulates periodically; whether a sound moves at all is the movement
+axis. A bass is played on C2 as well (`analyse --key 36`), where basses play and
+where it has to carry its fundamental. With `--quotas FILE` the bank as a whole
+fails when a family or the bank has fewer presets than the file asks;
+`--partial` reports that without failing, for a bank still being made.

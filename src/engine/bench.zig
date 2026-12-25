@@ -36,6 +36,7 @@ const param_smooth = @import("param_smooth.zig");
 const oscillator = @import("../dsp/oscillator.zig");
 const filter = @import("../dsp/filter.zig");
 const ladder = @import("../dsp/ladder.zig");
+const ladder_queue = @import("ladder_queue.zig");
 
 // ── Configuration ───────────────────────────────────────────────────
 
@@ -1080,98 +1081,12 @@ test "bench: WP-013 BL-WT saw multi-voice scaling (Tuning)" {
     // Informativer Vergleich — kein enforce
 }
 
-test "bench: WP-013 BL-WT saw THD+N [aliase < -80dB]" {
-    // Generate 8192 samples of saw @ 44.1kHz using BL-Wavetable.
-    // Frequency chosen to align with a DFT bin to minimize spectral leakage:
-    // bin_hz = 44100/8192 = 5.383Hz, freq = bin_k * bin_hz
-    // bin 186 = 1001.2Hz (close to 1kHz, exact bin alignment)
-    const N: usize = 8192;
-    const sr: f64 = 44100.0;
-    const fund_bin: usize = 186;
-    const freq: f64 = @as(f64, @floatFromInt(fund_bin)) * sr / @as(f64, N);
-    const phase_inc: f32 = @floatCast(freq / sr);
-    const nyquist = sr / 2.0;
-
-    // Fill buffer via process_block (128 samples at a time)
-    var signal: [N]f32 = undefined;
-    var phase: f32 = 0.0;
-    var offset: usize = 0;
-    while (offset + BLOCK <= N) : (offset += BLOCK) {
-        oscillator.process_block(&phase, phase_inc, .saw, @ptrCast(signal[offset..][0..BLOCK]));
-    }
-
-    // Apply Hanning window to reduce spectral leakage
-    var windowed: [N]f64 = undefined;
-    for (&windowed, 0..) |*w, i| {
-        const t = @as(f64, @floatFromInt(i)) / @as(f64, N);
-        const window = 0.5 * (1.0 - @cos(2.0 * std.math.pi * t));
-        w.* = @as(f64, signal[i]) * window;
-    }
-
-    // Radix-2 Cooley-Tukey FFT (in-place, f64 precision)
-    var fft_re: [N]f64 = undefined;
-    var fft_im: [N]f64 = undefined;
-    fft_forward(&windowed, &fft_re, &fft_im);
-
-    // Power spectrum in dB
-    var power_db: [N / 2]f64 = undefined;
-    for (&power_db, 0..) |*p, k| {
-        const mag_sq = fft_re[k] * fft_re[k] + fft_im[k] * fft_im[k];
-        p.* = if (mag_sq > 1e-30) 10.0 * @log10(mag_sq) else -300.0;
-    }
-
-    // Find fundamental power (peak search around fund_bin to handle any residual leakage)
-    var fund_db: f64 = -300.0;
-    const search_start = if (fund_bin > 2) fund_bin - 2 else 0;
-    const search_end = @min(fund_bin + 3, N / 2);
-    for (search_start..search_end) |k| {
-        if (power_db[k] > fund_db) fund_db = power_db[k];
-    }
-
-    // Classify each bin: harmonic vs alias/noise
-    var max_alias_db: f64 = -300.0;
-    const bin_hz = sr / @as(f64, N);
-    var k: usize = 2; // skip DC and bin 1
-    while (k < N / 2) : (k += 1) {
-        const k_freq = @as(f64, @floatFromInt(k)) * bin_hz;
-        const rel_db = power_db[k] - fund_db;
-
-        // Is this bin a legitimate saw harmonic?
-        // Harmonics at exactly k*fund_bin (integer multiples in bin space)
-        const harmonic_ratio = @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(fund_bin));
-        const is_harmonic = @abs(harmonic_ratio - @round(harmonic_ratio)) < 0.02 and
-            @round(harmonic_ratio) >= 1.0 and
-            k_freq < nyquist;
-
-        // Skip bins adjacent to harmonics (±2 bins for window main lobe)
-        const nearest_harmonic = @as(usize, @intFromFloat(@round(harmonic_ratio))) * fund_bin;
-        const dist_to_harmonic = if (k >= nearest_harmonic) k - nearest_harmonic else nearest_harmonic - k;
-        const near_harmonic = is_harmonic or (dist_to_harmonic <= 2 and k_freq < nyquist);
-
-        if (!near_harmonic) {
-            if (rel_db > max_alias_db) max_alias_db = rel_db;
-        }
-    }
-
-    std.debug.print(
-        \\
-        \\  [WP-013] BL-WT saw THD+N — {d:.1}Hz @ 44.1kHz, {} samples (Hanning, FFT)
-        \\    Fundamental: {d:.1}dB (bin {})
-        \\    Max alias/noise: {d:.1}dB (rel to fundamental)
-        \\    Schwelle: aliase < -80dB (Issue #15)
-        \\
-    , .{ freq, N, fund_db, fund_bin, max_alias_db });
-
-    // Accuracy: IMMER enforced (Correctness)
-    try std.testing.expect(max_alias_db < -80.0);
-}
-
 // ── WP-014: Square+Triangle Oscillator (Band-Limited Wavetable) ──────
 // Issue: #16 | Typ: cycles/block + accuracy
 // Schwellwerte (aus Issue):
 //   square BL-WT 128S < 2000ns/block
 //   triangle BL-WT 128S < 2000ns/block
-//   THD+N square < -80dB | THD+N triangle < -80dB
+//   what folds back: tests/wave_folds.zig
 
 test "bench: WP-014 BL-WT square 128S [< 2000ns/block]" {
     const phase_inc: f32 = 440.0 / 44100.0;
@@ -1249,54 +1164,6 @@ test "bench: WP-014 BL-WT triangle 128S [< 2000ns/block]" {
         \\
     , .{ BLOCK, RUNS, r.median, r.avg, r.min, r.max, budget_pct(r.median) });
     if (enforce) try std.testing.expect(r.median < 2000);
-}
-
-test "bench: the band-limited waves stay under -80 dB of folds at C7 and C8, and bent up through the engine's path (#538, B15)" {
-    // Measured only at 1 kHz through process_block: the high notes and the
-    // path the engine takes with vibrato and the wheel were never measured.
-    const cases = [_]struct { bin: usize, bend: f32, name: []const u8 }{
-        .{ .bin = 389, .bend = 1.0, .name = "C7 (2094 Hz)" },
-        .{ .bin = 778, .bend = 1.0, .name = "C8 (4188 Hz)" },
-        // Bent up an octave to C8 on the ramp path: the table must be the one of C8.
-        .{ .bin = 778, .bend = 2.0, .name = "C7 bent to C8" },
-    };
-    for ([_]oscillator.WaveType{ .saw, .square, .triangle }) |wave| {
-        for (cases) |c| {
-            const result = measure_thdn_at(wave, c.bin, c.bend);
-            std.debug.print("\n[#538 B15] {s} {s}: largest fold {d:.1} dB", .{ @tagName(wave), c.name, result.max_alias_db });
-            try std.testing.expect(result.max_alias_db < -80.0);
-        }
-    }
-}
-
-test "bench: WP-014 BL-WT square THD+N [aliase < -80dB]" {
-    const result = measure_thdn(.square);
-
-    std.debug.print(
-        \\
-        \\  [WP-014] BL-WT square THD+N — {d:.1}Hz @ 44.1kHz, {} samples (Hanning, FFT)
-        \\    Fundamental: {d:.1}dB (bin {})
-        \\    Max alias/noise: {d:.1}dB (rel to fundamental)
-        \\    Schwelle: aliase < -80dB (Issue #16)
-        \\
-    , .{ result.freq, result.n, result.fund_db, result.fund_bin, result.max_alias_db });
-
-    try std.testing.expect(result.max_alias_db < -80.0);
-}
-
-test "bench: WP-014 BL-WT triangle THD+N [aliase < -80dB]" {
-    const result = measure_thdn(.triangle);
-
-    std.debug.print(
-        \\
-        \\  [WP-014] BL-WT triangle THD+N — {d:.1}Hz @ 44.1kHz, {} samples (Hanning, FFT)
-        \\    Fundamental: {d:.1}dB (bin {})
-        \\    Max alias/noise: {d:.1}dB (rel to fundamental)
-        \\    Schwelle: aliase < -80dB (Issue #16)
-        \\
-    , .{ result.freq, result.n, result.fund_db, result.fund_bin, result.max_alias_db });
-
-    try std.testing.expect(result.max_alias_db < -80.0);
 }
 
 // ── WP-015: Sine + Noise + SuperSaw ──────────────────────────────────
@@ -1647,9 +1514,9 @@ test "bench: WP-016 SVF cascade 1/2/4/8 stages (Tuning)" {
 // ── WP-017: Moog Ladder ZDF f64 ─────────────────────────────────────
 // Issue: #19 | Typ: cycles/block
 // Schwellwerte (aus Issue):
-//   Ladder 128S < 2000ns | tanh overhead < 60% | ladder < 2x SVF
+//   Ladder 128S < 2000ns a voice, four side by side (one alone < 5000ns) | tanh overhead < 60% | ladder < 2x SVF
 
-test "bench: WP-017 Ladder 128S [< 2000ns/block]" {
+test "bench: WP-017 Ladder 128S, one voice alone [< 5000ns/block]" {
     const coeffs = ladder.make_coeffs(1000.0, 0.7, 44100.0);
 
     // Generate saw input
@@ -1698,9 +1565,50 @@ test "bench: WP-017 Ladder 128S [< 2000ns/block]" {
     // Issue #19's 2000 is not met: 4254 ns with the tanh on the appliance
     // (2026-11-23, #538 B14), 1312 ns linear. The step's three divisions in
     // one were no faster (4410 -> 4460 ns): the cost is the chain from
-    // sample to sample, which voices side by side in SIMD lanes would share
-    // (#530). It stays at 5000 until then; it is not widened again.
+    // sample to sample. Voices side by side in the lanes of a vector share
+    // it, and they are held to the 2000 below. Alone runs only a voice with
+    // a filter, a level or a place of its own; its 5000 is not widened.
     if (enforce) try std.testing.expect(r.median < 5000);
+}
+
+test "bench: WP-017 Ladder, four voices side by side [< 2000ns/block a voice]" {
+    // As the voice loop runs them (ladder_queue.run), each with a cutoff, a
+    // resonance and a pitch of its own.
+    const CHAINS = ladder_queue.CHAINS;
+    var input: [CHAINS][BLOCK]f32 = undefined;
+    var coeffs: [CHAINS]ladder.LadderCoeffs = undefined;
+    for (&input, &coeffs, 0..) |*one, *c, v| {
+        const n: f32 = @floatFromInt(v);
+        c.* = ladder.make_coeffs(500.0 * (n + 1.0), 0.6 + 0.1 * n, 44100.0);
+        var ph: f32 = 0.2 * n;
+        for (one) |*s| {
+            s.* = 2.0 * ph - 1.0;
+            ph += 110.0 * (n + 1.0) / 44100.0;
+            if (ph >= 1.0) ph -= 1.0;
+        }
+    }
+    var samples: [RUNS]u64 = undefined;
+    for (&samples) |*s| {
+        var states = [_][16]f64{.{0} ** 16} ** CHAINS;
+        var out: [CHAINS][BLOCK]f32 = undefined;
+        const turn = struct {
+            fn run(in: *const [CHAINS][BLOCK]f32, to: *[CHAINS][BLOCK]f32, z: *[CHAINS][16]f64, c: [CHAINS]ladder.LadderCoeffs) void {
+                to.* = in.*;
+                ladder_queue.run(CHAINS, .{ &to[0], &to[1], &to[2], &to[3] }, .{ &z[0], &z[1], &z[2], &z[3] }, c, null, BLOCK);
+                std.mem.doNotOptimizeAway(to);
+            }
+        }.run;
+        for (0..WARMUP) |_| turn(&input, &out, &states, coeffs);
+        var timer = std.time.Timer.start() catch {
+            s.* = 0;
+            continue;
+        };
+        for (0..ITERS) |_| turn(&input, &out, &states, coeffs);
+        s.* = timer.read() / ITERS / CHAINS;
+    }
+    const r = aggregate(samples);
+    std.debug.print("\n  [WP-017] Ladder, four voices side by side: {d} ns/block a voice (avg {d}, min {d}, max {d}), limit 2000\n", .{ r.median, r.avg, r.min, r.max });
+    if (enforce) try std.testing.expect(r.median < 2000);
 }
 
 test "bench: WP-017 Ladder tanh overhead (Tuning)" {
@@ -1854,165 +1762,6 @@ test "bench: WP-017 Ladder vs SVF (Tuning)" {
     , .{ RUNS, r_svf.median, r_lad.median, ratio });
 }
 
-// ── THD+N Measurement Infrastructure ─────────────────────────────────
-
-const ThdnResult = struct {
-    freq: f64,
-    n: usize,
-    fund_bin: usize,
-    fund_db: f64,
-    max_alias_db: f64,
-};
-
-/// Measure THD+N for any wave type using FFT analysis.
-/// Generates 8192 samples at ~1kHz (bin-aligned), applies Hanning window,
-/// and finds max alias/noise level relative to fundamental.
-fn measure_thdn(wave: oscillator.WaveType) ThdnResult {
-    return measure_thdn_at(wave, 186, 1.0);
-}
-
-/// measure_thdn at the fundamental of DFT bin `fund_bin` (5.383 Hz a bin),
-/// through process_block, or for a `bend` other than 1 through the engine's
-/// path process_block_ramp_n with every sample's increment scaled by it.
-fn measure_thdn_at(wave: oscillator.WaveType, fund_bin: usize, bend: f32) ThdnResult {
-    const N: usize = 8192;
-    const sr: f64 = 44100.0;
-    const freq: f64 = @as(f64, @floatFromInt(fund_bin)) * sr / @as(f64, N);
-    const nyquist = sr / 2.0;
-
-    var signal: [N]f32 = undefined;
-    var phase: f32 = 0.0;
-    var offset: usize = 0;
-    if (bend == 1.0) {
-        const phase_inc: f32 = @floatCast(freq / sr);
-        while (offset + BLOCK <= N) : (offset += BLOCK) {
-            oscillator.process_block(&phase, phase_inc, wave, @ptrCast(signal[offset..][0..BLOCK]));
-        }
-    } else {
-        const phase_inc: f32 = @floatCast(freq / sr / @as(f64, bend));
-        const ramp = [_]f32{bend} ** BLOCK;
-        while (offset + BLOCK <= N) : (offset += BLOCK) {
-            oscillator.process_block_ramp_n(&phase, phase_inc, &ramp, wave, signal[offset..][0..BLOCK]);
-        }
-    }
-
-    // Apply Hanning window
-    var windowed: [N]f64 = undefined;
-    for (&windowed, 0..) |*w, i| {
-        const t = @as(f64, @floatFromInt(i)) / @as(f64, N);
-        const window = 0.5 * (1.0 - @cos(2.0 * std.math.pi * t));
-        w.* = @as(f64, signal[i]) * window;
-    }
-
-    // FFT
-    var fft_re: [N]f64 = undefined;
-    var fft_im: [N]f64 = undefined;
-    fft_forward(&windowed, &fft_re, &fft_im);
-
-    // Power spectrum in dB
-    var power_db: [N / 2]f64 = undefined;
-    for (&power_db, 0..) |*p, k| {
-        const mag_sq = fft_re[k] * fft_re[k] + fft_im[k] * fft_im[k];
-        p.* = if (mag_sq > 1e-30) 10.0 * @log10(mag_sq) else -300.0;
-    }
-
-    // Find fundamental power
-    var fund_db: f64 = -300.0;
-    const search_start = if (fund_bin > 2) fund_bin - 2 else 0;
-    const search_end = @min(fund_bin + 3, N / 2);
-    for (search_start..search_end) |k| {
-        if (power_db[k] > fund_db) fund_db = power_db[k];
-    }
-
-    // Classify each bin: harmonic vs alias/noise
-    // For square/triangle: harmonics are at odd multiples of fundamental
-    // For saw: harmonics at all integer multiples
-    const is_odd_only = (wave == .square or wave == .triangle);
-    var max_alias_db: f64 = -300.0;
-    const bin_hz = sr / @as(f64, N);
-    var k: usize = 2;
-    while (k < N / 2) : (k += 1) {
-        const k_freq = @as(f64, @floatFromInt(k)) * bin_hz;
-        const rel_db = power_db[k] - fund_db;
-
-        const harmonic_ratio = @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(fund_bin));
-        const rounded = @round(harmonic_ratio);
-        const is_integer = @abs(harmonic_ratio - rounded) < 0.02 and rounded >= 1.0 and k_freq < nyquist;
-
-        // For odd-only waveforms, skip odd harmonics; for saw, skip all harmonics
-        const is_harmonic = if (is_odd_only)
-            is_integer and @as(usize, @intFromFloat(rounded)) % 2 == 1
-        else
-            is_integer;
-
-        // Skip bins adjacent to harmonics (±2 bins for window main lobe)
-        const nearest_harmonic = @as(usize, @intFromFloat(rounded)) * fund_bin;
-        const dist_to_harmonic = if (k >= nearest_harmonic) k - nearest_harmonic else nearest_harmonic - k;
-        const near_harmonic = is_harmonic or (dist_to_harmonic <= 2 and k_freq < nyquist);
-
-        if (!near_harmonic) {
-            if (rel_db > max_alias_db) max_alias_db = rel_db;
-        }
-    }
-
-    return .{
-        .freq = freq,
-        .n = N,
-        .fund_bin = fund_bin,
-        .fund_db = fund_db,
-        .max_alias_db = max_alias_db,
-    };
-}
-
-// ── FFT Infrastructure (reusable for all wave quality tests) ────────
-
-/// Radix-2 Cooley-Tukey FFT. N must be power of 2.
-/// Input: real-valued signal. Output: complex spectrum (re, im arrays).
-fn fft_forward(input: []const f64, out_re: []f64, out_im: []f64) void {
-    const n = input.len;
-    std.debug.assert(n > 0 and (n & (n - 1)) == 0); // power of 2
-
-    // Bit-reversal permutation
-    for (0..n) |i| {
-        out_re[i] = input[bit_reverse(i, @ctz(n))];
-        out_im[i] = 0;
-    }
-
-    // Butterfly stages
-    var size: usize = 2;
-    while (size <= n) : (size *= 2) {
-        const half = size / 2;
-        const angle_step = -2.0 * std.math.pi / @as(f64, @floatFromInt(size));
-        var i: usize = 0;
-        while (i < n) : (i += size) {
-            for (0..half) |j| {
-                const angle = angle_step * @as(f64, @floatFromInt(j));
-                const wr = @cos(angle);
-                const wi = @sin(angle);
-                const idx_even = i + j;
-                const idx_odd = i + j + half;
-                const tr = wr * out_re[idx_odd] - wi * out_im[idx_odd];
-                const ti = wr * out_im[idx_odd] + wi * out_re[idx_odd];
-                out_re[idx_odd] = out_re[idx_even] - tr;
-                out_im[idx_odd] = out_im[idx_even] - ti;
-                out_re[idx_even] = out_re[idx_even] + tr;
-                out_im[idx_even] = out_im[idx_even] + ti;
-            }
-        }
-    }
-}
-
-/// Bit-reverse an index for FFT permutation.
-fn bit_reverse(x: usize, bits: usize) usize {
-    var val = x;
-    var result: usize = 0;
-    for (0..bits) |_| {
-        result = (result << 1) | (val & 1);
-        val >>= 1;
-    }
-    return result;
-}
-
 // ============================================================================
 // WP BENCHMARK SCHWELLWERT-REFERENZ
 // ============================================================================
@@ -2042,10 +1791,10 @@ fn bit_reverse(x: usize, bits: usize) usize {
 //   MIDI parse < 100ns | events/block >= 128
 //
 // WP-013 | #15 | cycles/block + accuracy — IMPLEMENTIERT (oben)
-//   saw_process_block 128S < 2000ns | BL-WT overhead informativ | THD+N < -80dB
+//   saw_process_block 128S < 2000ns | BL-WT overhead informativ | folds: tests/wave_folds.zig
 //
 // WP-014 | #16 | cycles/block + accuracy — IMPLEMENTIERT (oben)
-//   square BL-WT 128S < 2000ns | triangle BL-WT < 2000ns | THD+N < -80dB
+//   square BL-WT 128S < 2000ns | triangle BL-WT < 2000ns | folds: tests/wave_folds.zig
 //
 // WP-015 | #17 | cycles/block — IMPLEMENTIERT (oben)
 //   sine 128S < 500ns | noise < 300ns | supersaw 7det < 5000ns
