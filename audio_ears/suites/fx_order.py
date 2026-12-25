@@ -233,8 +233,22 @@ def judge(load) -> list[dict]:
         floor = between_the_notes_db(0.5 * (np.asarray(left, dtype=np.float64) + np.asarray(right, dtype=np.float64)), sr,
                                      MOVE_AT_S + 0.15, MOVE_AT_S + 0.75)
         above_the_floor(results, floor)
+    else:
+        without_the_floor(results)
     apart(results)
     return results
+
+
+def held_against_the_room(result: dict) -> bool:
+    """Whether its verdict asks what the room leaves between the notes without a distortion."""
+    spec = TESTS.get(result.get("name"), {})
+    return spec.get("kind") == "notes" and spec.get("order") != REVERB_FIRST and "between_db" in result
+
+
+def without_the_floor(results: list[dict]) -> None:
+    """Without the notes that had no distortion there is nothing to hold it against. The fixed bounds stood instead."""
+    for result in filter(held_against_the_room, results):
+        result.update(objective_score=0, passed=False, detail=f"no verdict, no recording of: {REFERENCE}; {result['detail']}")
 
 
 def above_the_floor(results: list[dict], floor_db: float) -> None:
@@ -243,10 +257,7 @@ def above_the_floor(results: list[dict], floor_db: float) -> None:
     A fixed bound would be a bound on the room: with more of it in the mix,
     more lies between the notes, distortion or not.
     """
-    for result in results:
-        spec = TESTS.get(result.get("name"), {})
-        if spec.get("kind") != "notes" or spec.get("order") == REVERB_FIRST or "between_db" not in result:
-            continue
+    for result in filter(held_against_the_room, results):
         above = result["between_db"] - floor_db
         score = 10 if above <= 3.0 else 9 if above <= 6.0 else 8 if above <= 10.0 else 4 if above <= 15.0 else 0
         result["above_floor_db"] = above
