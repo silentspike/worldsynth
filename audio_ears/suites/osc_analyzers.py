@@ -1121,11 +1121,21 @@ class OscSyncAnalyzer(BaseAnalyzer):
         return metrics["reading_score"]
 
 
+# How far a sweep may lie off the course computed from warp.zig (analyzers/warp_course.py), at the piece of 100 ms that is
+# furthest off. Folding: the engine 5.5 to 6.1 % (at the sharp dips where the jump of the saw is gone), a way in 12 steps
+# for 60 30 %, one that stands still 41 %. Width of the pulse: the engine 0.01 to 0.03 %, a way up to 0.9 only 1.9 %.
+OFF_COURSE_AT_MOST = {"warp": 0.18, "pwm": 0.01}
+
+
 class OscMotionAnalyzer(BaseAnalyzer):
-    """Analyze continuous warp/PWM sweeps with periodic-click filtering."""
+    """A warp that goes from 0 to 1 while a note is held: free of clicks, and the sound takes the course the warp's formula says.
+
+    Until 2026-12-24 the folding was scored by how little its centroid strayed: a sound that stood still was perfect, and a
+    whole way, which moves the most, fell short of the nine."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import measure_spectral_centroid
+        from ..analyzers import warp_course
+        from ..analyzers.objective import held_centroid
 
         steady = _steady(signal, sr, skip_pct=0.15)
         rms = _rms_db(steady)
@@ -1137,48 +1147,35 @@ class OscMotionAnalyzer(BaseAnalyzer):
             expected_freq=float(ctx.get("expected_freq", 0.0)),
         )
 
-        chunk_size = max(2048, sr // 10)
-        n_chunks = len(steady) // chunk_size
-        if n_chunks >= 3:
-            centroids = []
-            for i in range(n_chunks):
-                chunk = steady[i * chunk_size:(i + 1) * chunk_size]
-                centroids.append(measure_spectral_centroid(chunk, sr))
-            centroid_std = float(np.std(centroids))
-            centroid_mean = float(np.mean(centroids))
-            smoothness = 1.0 - min(centroid_std / max(centroid_mean, 1.0), 1.0)
-        else:
-            centroid_std = 0.0
-            smoothness = 0.5
+        kind = ctx.get("motion_kind", "warp")
+        piece = int(round(warp_course.HOP_S * sr))
+        pieces = len(steady) // piece
+        course = {"off": float("inf")}
+        if pieces >= 3 and rms >= -60:
+            centroids = [held_centroid(steady[i * piece:(i + 1) * piece], sr) for i in range(pieces)]
+            starts = (len(signal) - len(steady)) / sr + warp_course.HOP_S * np.arange(pieces)
+            course = warp_course.off(centroids, starts, kind, float(ctx["expected_freq"]), ctx["sent_s"])
 
         return {
             "click_count": filtered["click_count"],
             "onset_only_count": filtered["onset_only_count"],
             "periodic_count": filtered["periodic_count"],
-            "morph_smoothness": float(smoothness),
-            "centroid_std_hz": float(centroid_std),
+            "off_course": course["off"],
             "rms_db": float(rms),
-            "motion_kind": ctx.get("motion_kind", "warp"),
+            "motion_kind": kind,
             "detail": (
                 f"clicks={filtered['click_count']} onset_only={filtered['onset_only_count']} "
-                f"periodic={filtered['periodic_count']} smooth={smoothness:.2f} "
-                f"centroid_std={centroid_std:.0f}Hz RMS={rms:.1f}dB"
+                f"periodic={filtered['periodic_count']} "
+                f"off its course by {100 * course['off']:.2f} % at the most (limit {100 * OFF_COURSE_AT_MOST[kind]:g} %"
+                f"{', at %.2f s' % course['at_s'] if 'at_s' in course else ''}) RMS={rms:.1f}dB"
             ),
         }
 
     def score(self, metrics: dict) -> int:
-        if metrics.get("rms_db", -200) < -60:
+        if metrics.get("rms_db", -200) < -60 or not metrics["off_course"] <= OFF_COURSE_AT_MOST[metrics["motion_kind"]]:
             return 3
         clicks = metrics.get("click_count", 99)
-        kind = metrics.get("motion_kind", "warp")
-        if kind == "pwm":
-            return 9 if clicks == 0 else 8 if clicks <= 1 else 5
-        smooth = metrics.get("morph_smoothness", 0.0)
-        if clicks == 0 and smooth > 0.7:
-            return 9
-        if clicks <= 1 and smooth > 0.3:
-            return 8
-        return 5 if clicks <= 3 else 3
+        return 9 if clicks == 0 else 8 if clicks <= 1 else 5
 
 
 class OscCrossModAnalyzer(BaseAnalyzer):
@@ -1316,6 +1313,8 @@ class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
     The balance alone gave 8 or 9 points to a chord with any one of its notes missing."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        if "legato" in ctx:
+            return _readings(self._legato(signal, sr, ctx["legato"], ctx.get("path") == "ur22"))
         if "voice_limit" in ctx:
             from ..analyzers.note_steal import read
             first = ctx["strikes"][0][0]
@@ -1330,6 +1329,8 @@ class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
         return metrics
 
     def score(self, metrics: dict) -> int:
+        if "readings" in metrics:
+            return metrics["reading_score"]
         if "steal" in metrics:
             # The wrong notes: the limit does not do what it is for. The right ones, one leaving with a click: 5.
             return 10 if metrics["ok"] else 5 if not metrics.get("wrong_notes", True) else 3
@@ -1338,6 +1339,43 @@ class OscChordPolyAnalyzer(OscMultiOscAnalyzer):
         from ..analyzers.chord_notes import LEVEL_TOP_DB
         score = super().score(metrics)
         return 10 if score == 9 and max(metrics.get("notes_off_db", 99.0), metrics.get("loop_bent_db", 0.0)) <= LEVEL_TOP_DB else score
+
+    @staticmethod
+    def _legato(signal: np.ndarray, sr: int, strikes: list[tuple[float, int]], loop: bool) -> list:
+        """Each key on its pitch; at a change the level stays, the envelope goes on at its sustain.
+
+        The limits are those of voice_range's 9-LegatoMono, for the same requirement.
+        """
+        from ..analyzers import expression
+        from ..core.reading import at_most, near
+        where = "src/engine/mono.zig (Layer.key: retrigger)"
+        onset = expression.onset_of(signal)
+        levels, readings = [], []
+        for i, (at, key) in enumerate(strikes):
+            begin = at - strikes[0][0]
+            end = strikes[i + 1][0] - strikes[0][0] if i + 1 < len(strikes) else begin + 0.6
+            hz = 440.0 * 2.0 ** ((key - 69) / 12.0)
+            # The sustain of the first key (attack 50 ms, decay 200 ms); from 30 ms after the strike of the others.
+            piece = signal[onset + int((begin + (0.35 if i == 0 else 0.03)) * sr):onset + int((end - 0.03) * sr)] \
+                if onset is not None else signal[:0]
+            cents, tops = expression.one_note(piece, sr, hz) if len(piece) > sr // 10 else (float("nan"), [])
+            readings.append(near(f"key {key}", cents, 0.0, nine=3.0 if loop else 2.0, ten=1.0 if loop else 0.5, unit="ct",
+                                 where=where, hint="a key struck over a held one is the one heard"))
+            levels.append(tops)
+        held = float(np.median(levels[0])) if len(levels[0]) else 0.0
+        for (_, key), tops in zip(strikes[1:], levels[1:]):
+            off = float(np.max(np.abs(20.0 * np.log10(np.maximum(tops, 1e-12) / held)))) if held > 0.0 and len(tops) else float("nan")
+            readings.append(at_most(f"the level after key {key}, off the one before the change", off, nine=0.4 if loop else 0.2,
+                                    ten=0.2 if loop else 0.08, unit="dB", where=where,
+                                    hint="legato starts nothing again while a key is held"))
+        return readings
+
+
+def _readings(readings: list) -> dict:
+    """The metrics of a take that is judged by readings (core/reading.py): as good as the worst of them."""
+    from ..core.reading import judge
+    result = judge("", "", readings)
+    return {"readings": result["readings"], "reading_score": result["objective_score"], "detail": result["detail"]}
 
 
 class OscDriftAnalyzer(BaseAnalyzer):
@@ -2021,44 +2059,47 @@ class OscDCTrapAnalyzer(BaseAnalyzer):
 
 
 class OscMPEAnalyzer(BaseAnalyzer):
-    """Analyze MPE stability: pitch under expression + click-freedom."""
+    """The note played with expression on the pitch and level it asks for, the other one left alone.
+
+    Until 2026-12-10 these takes sent no expression, and were asked for a
+    steady pitch and no clicks: an engine deaf to MPE passed. The limits are
+    those of voice_range 11 to 13 over the loop, for the same requirement;
+    they hold on both paths, as three voices that beat and a moving filter
+    leave the reading itself 0.6 ct and 0.05 dB (analyzers/expression.py).
+    """
+
+    OWN = {"ct": (3.0, 1.0), "dB": (0.15, 0.05)}
+    OTHER = {"ct": (2.0, 0.5), "dB": (0.1, 0.03)}
+    WHERE = "src/engine/mpe.zig, src/engine/voice_mod.zig (a member channel's bend, pressure and slide)"
+    WHEN = ("before", "after the first change", "after the second")
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import pitch_track
-        steady = _steady(signal, sr)
-        expected = ctx.get("expected_hz", 440)
-        pt = pitch_track(steady, sr, expected)
-        stability = pt.get("drift_cents", 999)
-        filtered = _filtered_click_summary(
-            signal,
-            sr,
-            ignore_onset_only=bool(ctx.get("ignore_onset_only")),
-            allow_periodic_spikes=bool(ctx.get("allow_periodic_spikes")),
-            expected_freq=float(ctx.get("expected_freq", 0.0)),
-        )
-        mean_f0 = pt.get("mean_f0", 0)
-        return {
-            "pitch_stability_cents": float(stability),
-            "click_count": int(filtered["click_count"]),
-            "onset_only_count": int(filtered["onset_only_count"]),
-            "periodic_count": int(filtered["periodic_count"]),
-            "mean_f0_hz": float(mean_f0),
-            "expected_hz": float(expected),
-            "detail": (
-                f"stab={stability:.1f}¢ clicks={filtered['click_count']} "
-                f"onset_only={filtered['onset_only_count']} periodic={filtered['periodic_count']} "
-                f"f0={mean_f0:.1f}Hz"
-            ),
-        }
+        from ..analyzers import expression
+        from ..analyzers.chord_notes import KEPT_WITHIN_DB, LEVEL_TOP_DB
+        from ..core.reading import near
+        plain = ctx.get("ref_signal")
+        if plain is None:
+            # The measure itself (any other take without it does not come here): both notes have to be there.
+            found = expression.read(signal, signal, sr, ctx["hz"], ctx["detune_ct"], ctx["played"])
+        else:
+            found = expression.read(signal, plain, sr, ctx["hz"], ctx["detune_ct"], ctx["played"])
+        if not found["ok"]:
+            return {"readings": [], "reading_score": 0.0, "detail": found["why"]}
+        apart = max((row["apart_db"] for row in found["stretches"]), key=abs)
+        # As for the notes of a chord of one velocity: without it, a note too soft in both takes would be as it should.
+        readings = [near("without expression: the upper note against the lower", apart, 0.0, nine=KEPT_WITHIN_DB, ten=LEVEL_TOP_DB,
+                         unit="dB", where="src/dsp/voice_manager.zig (two notes struck alike)")]
+        for when, row, (cents, db) in zip(self.WHEN, found["stretches"], ctx["played"]):
+            for note, limits, asked in ((0, self.OWN, (cents, db)), (1, self.OTHER, (0.0, 0.0))):
+                for unit, off, target in (("ct", row["cents"][note], asked[0]), ("dB", row["db"][note], asked[1])):
+                    nine, ten = limits[unit]
+                    readings.append(near(f"{when}: {'the note played' if note == 0 else 'the other note'}", target + off, target,
+                                         nine=nine, ten=ten, unit=unit, where=self.WHERE,
+                                         hint="a member channel's expression is its note's, and no other's"))
+        return _readings(readings)
 
-    def score(self, metrics: dict) -> int:
-        s = metrics.get("pitch_stability_cents", 999)
-        c = metrics.get("click_count", 99)
-        if s < 2 and c == 0:
-            return 9
-        if s < 10 and c <= 1:
-            return 8
-        return 5 if s < 50 else 3
+    def score(self, metrics: dict) -> float:
+        return metrics["reading_score"]
 
 
 # ══════════════════════════════════════════════════════════════
@@ -2275,6 +2316,27 @@ class OscPerfAnalyzer(BaseAnalyzer):
         return 9 if c == 0 else 8 if c <= 1 else 5
 
 
+class _Computed(BaseAnalyzer):
+    """Takes of a wavetable whose sound is known before (a series set, the position on its way) against it; the others as before."""
+
+    def __init__(self, others: BaseAnalyzer):
+        self.others = others
+
+    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        from ..analyzers import expression, wt_takes
+        if "series" in ctx:
+            return _readings(wt_takes.read_series(signal, sr, ctx["hz"], ctx["series"]))
+        if "course" in ctx:
+            onset = expression.onset_of(signal)
+            if onset is None:
+                return {"readings": [], "reading_score": 0.0, "detail": "silent"}
+            return _readings(wt_takes.read_course(signal, sr, ctx["hz"], onset / sr, *ctx["course"]))
+        return self.others.analyze(signal, sr, **ctx)
+
+    def score(self, metrics: dict) -> float:
+        return metrics["reading_score"] if "reading_score" in metrics else self.others.score(metrics)
+
+
 # ══════════════════════════════════════════════════════════════
 # OSC_ATOMIC_ANALYZERS — maps group IDs to analyzer instances
 # ══════════════════════════════════════════════════════════════
@@ -2298,8 +2360,8 @@ OSC_ATOMIC_ANALYZERS = {
     # Phase 3 Unison (O14)
     "O14-Unison": OscUnisonAnalyzer(),
     # Phase 4 WT+FM (O15-O16)
-    "O15-Wavetable": OscWTMorphAnalyzer(),
-    "O15b-WTStability": OscWTStabilityAnalyzer(),
+    "O15-Wavetable": _Computed(OscWTMorphAnalyzer()),
+    "O15b-WTStability": _Computed(OscWTStabilityAnalyzer()),
     "O15c-WTShape": OscWTShapeAnalyzer(),
     "O15d-WTAlias": OscWTAliasAnalyzer(),
     "O16-FM": OscFMAnalyzer(),
@@ -2327,12 +2389,23 @@ def get_osc_analyzer_for_group(group_name: str) -> BaseAnalyzer | None:
     return OSC_ATOMIC_ANALYZERS.get(group_name)
 
 
+# The level from which on the suites take a capture of the engine for silent (path_scoring.UR22_SILENT_ENGINE_DB).
+SILENT_REFERENCE_DB = -80.0
+
+
 def analyze_osc_recording(rec_name: str, signal: np.ndarray, sr: int,
                           group: str, **ctx) -> dict:
     """Analyze an OSC recording using the appropriate analyzer for its group.
 
-    Returns metrics dict with 'score' and 'detail' keys.
+    Returns metrics dict with 'score' and 'detail' keys. `reference`: the take this one is compared with; without
+    it nothing was measured, on no path. (Several analyzers took a take without one for the reference itself, 0 dB
+    from itself.)
     """
+    against = ctx.pop("reference", None)
+    if against is not None:
+        ref = ctx.get("ref_signal")
+        if ref is None or _rms_db(ref) <= SILENT_REFERENCE_DB:
+            return {"score": 0.0, "detail": f"not measured: {against}, the take to compare with, is {'missing' if ref is None else 'silent'}"}
     analyzer = get_osc_analyzer_for_group(group)
     if analyzer is None:
         rms = _rms_db(signal)
