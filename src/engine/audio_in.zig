@@ -16,6 +16,7 @@
 //! has been seen to play the new one (or has not run at all since).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const handoff = @import("handoff.zig");
 
 /// Where clips live: any thread may load one, and the engine frees them.
@@ -137,6 +138,13 @@ const MAX_SAMPLES: usize = 10 * 60 * 48_000;
 /// only a file at that rate (the modulator plays it as it is); null takes
 /// any (the sample engine plays it at its pitch).
 pub fn load_wav(allocator: std.mem.Allocator, path: []const u8, rate: ?u32) LoadError!*Clip {
+    // Looked at before it is opened: a preset or a state names the path, and
+    // opening a pipe waits until somebody writes to it.
+    const there = std.fs.cwd().statFile(path) catch |err| return switch (err) {
+        error.FileNotFound, error.AccessDenied => |e| e,
+        else => error.NotWave,
+    };
+    if (there.kind != .file) return error.NotWave;
     const file = try std.fs.cwd().openFile(path, .{});
     defer file.close();
     const size = (file.stat() catch return error.NotWave).size;
@@ -339,4 +347,44 @@ test "audio in: a replaced clip is freed once the audio thread plays another (no
         in.take(null, null, 8);
         try testing.expectEqual(@as(f32, @floatFromInt(n)), in.block[0]);
     }
+}
+
+test "audio in: what is no ordinary file is refused, and a pipe is not waited for" {
+    const linux = std.os.linux;
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try std.testing.expectEqual(@as(usize, 0), linux.mknodat(tmp.dir.fd, "pipe.wav", linux.S.IFIFO | 0o600, 0));
+    try tmp.dir.makeDir("folder.wav");
+    try tmp.dir.symLink("pipe.wav", "link.wav", .{});
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &dir_buf);
+    // A loader that waits at the pipe is let go after a second, so that the
+    // test fails and does not hang.
+    const Helper = struct {
+        done: std.Thread.ResetEvent = .{},
+        waited: bool = false,
+
+        fn run(self: *@This(), at: std.fs.Dir) void {
+            self.done.timedWait(std.time.ns_per_s) catch {
+                self.waited = true;
+                const pipe = at.openFile("pipe.wav", .{ .mode = .read_write }) catch return;
+                defer pipe.close();
+                self.done.wait();
+            };
+        }
+    };
+    for ([_][]const u8{ "pipe.wav", "link.wav", "folder.wav" }) |name| {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = try std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, name });
+        var helper = Helper{};
+        const thread = try std.Thread.spawn(.{}, Helper.run, .{ &helper, tmp.dir });
+        const got = load_wav(std.testing.allocator, path, null);
+        helper.done.set();
+        thread.join();
+        try std.testing.expectError(error.NotWave, got);
+        try std.testing.expect(!helper.waited);
+    }
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.testing.expectError(error.FileNotFound, load_wav(std.testing.allocator, try std.fmt.bufPrint(&buf, "{s}/gone.wav", .{dir}), null));
 }
