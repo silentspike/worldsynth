@@ -332,7 +332,11 @@ const ProductOptions = struct {
 
 /// Every preset below `folder` as an input of `run`.
 fn addPresetInputs(b: *std.Build, run: *std.Build.Step.Run, folder: []const u8) void {
-    var dir = b.build_root.handle.openDir(folder, .{ .iterate = true }) catch |err| std.debug.panic("{s}: {s}", .{ folder, @errorName(err) });
+    var dir = b.build_root.handle.openDir(folder, .{ .iterate = true }) catch |err| switch (err) {
+        // A tree without the presets still builds what does not need them; the step that does says what is missing.
+        error.FileNotFound => return,
+        else => std.debug.panic("{s}: {s}", .{ folder, @errorName(err) }),
+    };
     defer dir.close();
     var walker = dir.walk(b.allocator) catch @panic("OOM");
     defer walker.deinit();

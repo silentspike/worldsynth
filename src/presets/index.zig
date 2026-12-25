@@ -142,8 +142,8 @@ fn writeNumber(w: *std.Io.Writer, key: []const u8, value: ?f64, comptime digits:
 }
 
 /// Holds the index at `index_path` against the bank `root`: every path in
-/// it names a file (else broken), every preset stands in it (else an
-/// orphan), and it counts what it holds. What is wrong is told on `out`.
+/// it names a file and no id stands in it twice (else broken), every preset
+/// stands in it (else an orphan), and it counts what it holds. What is wrong is told on `out`.
 pub fn verifyFile(allocator: std.mem.Allocator, root: []const u8, index_path: []const u8, out: *std.Io.Writer) !void {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
@@ -162,6 +162,7 @@ pub fn verifyFile(allocator: std.mem.Allocator, root: []const u8, index_path: []
     }
     var broken: usize = 0;
     var named = std.StringHashMap(void).init(arena);
+    var ids = std.StringHashMap(void).init(arena);
     for (presets.array.items, 0..) |p, i| {
         const path = if (p == .object) p.object.get("path") orelse .null else .null;
         if (path != .string) {
@@ -171,6 +172,12 @@ pub fn verifyFile(allocator: std.mem.Allocator, root: []const u8, index_path: []
         }
         const full = try std.fs.path.join(arena, &.{ bank, path.string });
         try named.put(full, {});
+        // Counted along with the rest, a preset named twice would pass for two.
+        if ((try ids.getOrPut(std.fs.path.stem(path.string))).found_existing) {
+            try out.print("broken: {s}: the same id twice\n", .{path.string});
+            broken += 1;
+            continue;
+        }
         std.fs.cwd().access(full, .{}) catch {
             try out.print("broken: {s}\n", .{path.string});
             broken += 1;
@@ -250,7 +257,7 @@ test "index: a bank's index names every preset with what was measured of it, and
     }
 }
 
-test "index: a file gone, a file more and a wrong count are each found; two presets of one id make no index" {
+test "index: a file gone, a file more, a preset named twice and a wrong count are each found; two presets of one id make no index" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -270,6 +277,14 @@ test "index: a file gone, a file more and a wrong count are each found; two pres
     const miscounted = try std.mem.replaceOwned(u8, arena, whole, "\"preset_count\": 2", "\"preset_count\": 3");
     try bank.tmp.dir.writeFile(.{ .sub_path = "index.json", .data = miscounted });
     try testing.expectError(error.Failed, verifyFile(testing.allocator, bank.root, bank.index, &said.writer));
+
+    // One preset twice, and counted twice: every path has its file, and the number is right.
+    const start = std.mem.indexOf(u8, whole, "    {\"id\"").?;
+    const end = std.mem.indexOfPos(u8, whole, start, ",\n").? + 2;
+    const doubled = try std.mem.concat(arena, u8, &.{ whole[0..end], whole[start..] });
+    try bank.tmp.dir.writeFile(.{ .sub_path = "index.json", .data = try std.mem.replaceOwned(u8, arena, doubled, "\"preset_count\": 2", "\"preset_count\": 3") });
+    try testing.expectError(error.Failed, verifyFile(testing.allocator, bank.root, bank.index, &said.writer));
+    try testing.expect(std.mem.indexOf(u8, said.written(), "3 presets named (3 said), 1 broken, 0 orphans\n") != null);
 
     try bank.tmp.dir.deleteFile("index.json");
     try bank.tmp.dir.writeFile(.{ .sub_path = "bank/init/fm-pad-tall-001.wsp", .data = TestBank.PLAIN });
