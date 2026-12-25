@@ -71,6 +71,7 @@ BY_HAND = {
     "test_ui_genome.py": "needs the running UI and the engine",
     "test_ui_preset_search.py": "needs the running UI and the engine, with an empty preset folder",
     "test_ui_view_stays.py": "needs the running UI and the engine",
+    "test_ui_fx_reload.py": "needs the running UI and the engine",
     "test_ui_fx_switch.py": "needs the running UI and the engine",
 }
 
