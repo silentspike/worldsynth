@@ -67,7 +67,7 @@ def test_a_take_that_is_missing_is_a_cell_without_value_not_a_crash():
 
     cells = alias_map.measure(NoTakes())
     assert cells["saw"]["0"]["eco"]["60"] is None
-    assert not alias_map.CHECKS[0].over_ur22
+    assert all(check.not_over_the_loop for check in alias_map.CHECKS)
 
 
 def test_the_map_names_its_engine(monkeypatch, tmp_path):
