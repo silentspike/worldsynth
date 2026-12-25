@@ -36,3 +36,12 @@ export function lfoWaveAt(waveform: string, t: number): number {
       return 0;
   }
 }
+
+/** What the engine makes of the rate at audio rate (param.zig, AUDIO_RATE_FACTOR): 0.01 to 20 Hz are 2.5 Hz to 5 kHz. */
+export const AUDIO_RATE_FACTOR = 250;
+
+/** The rate of an LFO at audio rate as the knob shows it, in Hz. */
+export function audioRate(rate: number): string {
+  const hz = rate * AUDIO_RATE_FACTOR;
+  return hz < 10 ? hz.toFixed(1) : Math.round(hz).toString();
+}

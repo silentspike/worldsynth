@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { HELD_PERIODS, lfoWaveAt } from '../src/lib/params/lfoWave.ts';
+import { AUDIO_RATE_FACTOR, audioRate, HELD_PERIODS, lfoWaveAt } from '../src/lib/params/lfoWave.ts';
 
 // The engine's own formulas (dsp/lfo.zig, waveform_at), read there: a waveform changed in the engine is red here.
 const ENGINE: Record<string, { line: string; at: (ph: number) => number }> = {
@@ -32,4 +32,12 @@ test('random starts each period at the value sample and hold has there, and glid
     const step = Math.abs(lfoWaveAt('Random', (i + 1) / n) - lfoWaveAt('Random', i / n));
     assert.ok(step <= (1.5 * 2 * HELD_PERIODS) / n + 1e-12, `a step of ${step} at ${i / n}`);
   }
+});
+
+test('at audio rate the knob shows what the engine plays: 2.5 Hz to 5 kHz', () => {
+  const source = readFileSync(fileURLToPath(new URL('../../src/engine/param.zig', import.meta.url)), 'utf8');
+  assert.ok(source.includes(`AUDIO_RATE_FACTOR: f32 = ${AUDIO_RATE_FACTOR}.0`), 'the engine takes the rate times something else');
+  assert.equal(audioRate(0.01), '2.5');
+  assert.equal(audioRate(1), '250');
+  assert.equal(audioRate(20), '5000');
 });

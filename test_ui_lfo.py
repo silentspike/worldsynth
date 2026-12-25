@@ -26,6 +26,7 @@ LFO_WAVE, LFO_RATE, LFO_DEPTH, LFO_SYNC, LFO_RATIO = 50, 51, 52, 53, 54
 TEMPO = 126
 WAVES = {"Sine": 0, "Saw": 1, "Square": 2, "Triangle": 3, "S&H": 4, "Step": 5, "Draw": 6, "Random": 7}
 LFO2_WAVE = 130
+KEYTRACK, AUDIO = (375, 376), (377, 378)  # of LFO 1 and of LFO 2
 SLOT0 = 220  # source, target, amount; slot 1 at 223
 SRC_LFO1, DST_LEVEL = 0, 3
 RATIOS = {"1/1": (0.0, 1.0), "3/4": (1.0, 0.75), "5/4": (2.0, 1.25), "7/8": (3.0, 0.875), "11/8": (4.0, 1.375)}
@@ -117,6 +118,32 @@ class Lfo(unittest.TestCase):
                     shown = self.client.control_state(["select-lfo-waveform"])["select-lfo-waveform"] or {}
                     self.assertEqual(name, shown.get("value"))
         self.client.click(testid="radio-lfo-1")
+
+    def test_audio_rate_and_keytrack_of_each_lfo_reach_the_engine_and_only_its_own(self):
+        knobs = ("knob-lfo-keytrack", "knob-lfo-2-keytrack")
+        for lfo in (0, 1):
+            with self.subTest(lfo=lfo + 1):
+                self.client.click(testid=f"radio-lfo-{lfo + 1}")
+                before = engine_param_values([*KEYTRACK, *AUDIO])
+                self.client.click(testid="btn-lfo-audio")
+                self.client.set_knob(testid=knobs[lfo], value=0.75)
+                time.sleep(0.4)
+                held = engine_param_values([*KEYTRACK, *AUDIO])
+                self.assertEqual({**before, AUDIO[lfo]: 1.0, KEYTRACK[lfo]: 0.75}, held)
+                self.client.click(testid="btn-lfo-audio")
+                time.sleep(0.4)
+                self.assertEqual(0.0, engine_param_values([AUDIO[lfo]])[AUDIO[lfo]])
+
+    def test_the_rate_is_shown_as_it_is_played_and_the_beat_takes_it_back(self):
+        def rate():
+            return self.client.control_state(["knob-lfo-rate"], valuetext=True)["knob-lfo-rate"]["valuetext"]
+        self.engine((LFO_RATE, 2.0))
+        self.assertTrue(rate().startswith("2.0"), rate())
+        self.engine((AUDIO[0], 1.0))  # set from elsewhere: the button and the number follow
+        self.assertTrue(rate().startswith("500"), rate())
+        self.assertTrue(self.client.control_state(["btn-lfo-audio"])["btn-lfo-audio"]["on"])
+        self.engine((LFO_SYNC, 1.0))
+        self.assertTrue(rate().startswith("2.0"), rate())
 
     def test_the_tabs_change_nothing_step_is_a_waveform_and_chaos_takes_a_free_slot(self):
         # A route of the player in slot 0: LFO 1 on the resonance, 0.5.

@@ -7,7 +7,7 @@
   import { LFO_STEP_RAW_BASE } from '$lib/params/raw';
   import { firstFreeSlot, slotParam, slotsOfRoute, toggleRoute } from '$lib/params/modRoute';
   import { DRAW_PARAMS, DRAW_SHAPES, drawStroke, drawTable, pointAt, setDrawTable } from '$lib/params/lfoDraw';
-  import { lfoWaveAt } from '$lib/params/lfoWave';
+  import { audioRate, lfoWaveAt } from '$lib/params/lfoWave';
   import { layerStore, LAYER_COUNT, LAYER_STRIDE } from '$lib/stores/layer.svelte';
 
   const LFO_WAVES = ['Sine', 'Triangle', 'Saw', 'Square', 'S&H', 'Random', 'Step', 'Draw'] as const;
@@ -154,6 +154,8 @@
     fadeIn: number;
     phaseOffset: number;
     morph: number;
+    audio: boolean;
+    keytrack: number;
   }
 
   function defaultLfo(): LfoState {
@@ -168,6 +170,8 @@
       fadeIn: 0,
       phaseOffset: 0,
       morph: 0,
+      audio: false,
+      keytrack: 0,
     };
   }
 
@@ -187,6 +191,8 @@
       fadeIn: paramStore.storedIn(layer, P.lfo_fade_in, fallback.fadeIn),
       phaseOffset: paramStore.storedIn(layer, P.lfo_phase_offset, fallback.phaseOffset),
       morph: paramStore.storedIn(layer, P.lfo_morph, fallback.morph),
+      audio: int(P.lfo_audio) >= 1,
+      keytrack: paramStore.storedIn(layer, P.lfo_keytrack, fallback.keytrack),
     };
   }
 
@@ -207,6 +213,8 @@
       fadeIn: at(P.lfo2_fade_in, fallback.fadeIn),
       phaseOffset: at(P.lfo2_phase_offset, fallback.phaseOffset),
       morph: at(P.lfo2_morph, fallback.morph),
+      audio: int(P.lfo2_audio) >= 1,
+      keytrack: at(P.lfo2_keytrack, fallback.keytrack),
     };
   }
 
@@ -229,12 +237,14 @@
         sync: P.lfo_sync + layerOffset, ratio: P.lfo_ratio + layerOffset, retrigger: P.lfo_retrigger + layerOffset,
         fadeIn: P.lfo_fade_in + layerOffset, polarity: P.lfo_polarity + layerOffset,
         phaseOffset: P.lfo_phase_offset + layerOffset, morph: P.lfo_morph + layerOffset,
+        audio: P.lfo_audio + layerOffset, keytrack: P.lfo_keytrack + layerOffset,
       }
     : {
         waveform: P.lfo2_waveform, rate: P.lfo2_rate, depth: P.lfo2_depth,
         sync: P.lfo2_sync, ratio: P.lfo2_ratio, retrigger: P.lfo2_retrigger,
         fadeIn: P.lfo2_fade_in, polarity: P.lfo2_polarity,
         phaseOffset: P.lfo2_phase_offset, morph: P.lfo2_morph,
+        audio: P.lfo2_audio, keytrack: P.lfo2_keytrack,
       });
   const readLfoBus = () => (Math.round(paramStore.stored(P.lfo_bus, 0)) >= 1 ? 1 : 0);
   let lfoBus = $state(readLfoBus());
@@ -247,8 +257,16 @@
   let knobFadeIn = $state(0);
   let knobPhaseOffset = $state(0);
   let knobMorph = $state(0);
+  let knobKeytrack = $state(0);
   let sync = $derived(lfoStates[activeLfo].sync);
   let ratio = $derived(lfoStates[activeLfo].ratio);
+  // At audio rate the same knob runs from 2.5 Hz to 5 kHz (param.zig, AUDIO_RATE_FACTOR); a synced LFO keeps the beat.
+  let audio = $derived(lfoStates[activeLfo].audio);
+  let rateFormat = $derived(audio && !sync ? audioRate : undefined);
+  let rateHint = $derived(!sync && knobKeytrack > 0 ? 'This is the rate at C4: it follows the key.' : '');
+  let keytrackHint = $derived(sync
+    ? 'No effect while the LFO follows the beat (BPM).'
+    : 'How far the rate follows the key: at 1 it doubles with each octave above C4.');
   let retrigger = $derived(lfoStates[activeLfo].retrigger);
   let polarity = $derived(lfoStates[activeLfo].polarity);
 
@@ -295,6 +313,7 @@
       knobFadeIn = state.fadeIn;
       knobPhaseOffset = state.phaseOffset;
       knobMorph = state.morph;
+      knobKeytrack = state.keytrack;
     });
   });
 
@@ -304,8 +323,9 @@
     const fadeIn = knobFadeIn;
     const phaseOffset = knobPhaseOffset;
     const morph = knobMorph;
+    const keytrack = knobKeytrack;
     untrack(() => {
-      updateLfoState({ rate, depth, fadeIn, phaseOffset, morph });
+      updateLfoState({ rate, depth, fadeIn, phaseOffset, morph, keytrack });
     });
   });
 
@@ -344,6 +364,12 @@
     const newSync = !lfoStates[activeLfo].sync;
     updateLfoState({ sync: newSync });
     paramStore.send(ids.sync, newSync ? 1 : 0);
+  }
+
+  function toggleAudio(): void {
+    const on = !lfoStates[activeLfo].audio;
+    updateLfoState({ audio: on });
+    paramStore.send(ids.audio, on ? 1 : 0);
   }
 
   function setRatio(newRatio: string): void {
@@ -490,6 +516,19 @@
             {/each}
           </select>
         {/if}
+        <button
+          class="audio-toggle"
+          class:active={audio}
+          class:idle={sync}
+          aria-pressed={audio}
+          aria-label="LFO {activeLfo + 1} at audio rate"
+          title={sync
+            ? 'No effect while the LFO follows the beat (BPM). Set it to FREE first.'
+            : audio ? 'On: the rate runs from 2.5 Hz to 5 kHz' : 'Off: click for a rate from 2.5 Hz to 5 kHz'}
+          data-testid="btn-lfo-audio"
+          data-param-id={ids.audio} data-value={1} data-off={0}
+          onclick={toggleAudio}
+        >AUDIO</button>
       </div>
 
       {#if activeDrawer === 'lfo'}
@@ -504,11 +543,17 @@
           <div class="knob-row">
             <!-- Each LFO has its own two knobs: one knob for two parameters would show the value of the LFO left behind for a moment. -->
             {#if activeLfo === 1}
-              <Knob label="LFO 2 Rate" displayLabel="Rate" paramId={ids.rate} min={0.01} max={20} scale="log" bind:value={knobRate} unit="Hz" color="var(--color-mod)" defaultValue={1} />
+              <Knob label="LFO 2 Rate" displayLabel="Rate" paramId={ids.rate} min={0.01} max={20} scale="log" bind:value={knobRate} unit="Hz" format={rateFormat} hint={rateHint} color="var(--color-mod)" defaultValue={1} />
               <Knob label="LFO 2 Depth" displayLabel="Depth" paramId={ids.depth} min={0} max={1} bind:value={knobDepth} color="var(--color-mod)" defaultValue={0} />
+              <div class:idle={sync}>
+                <Knob label="LFO 2 Keytrack" displayLabel="Key" paramId={ids.keytrack} min={0} max={1} bind:value={knobKeytrack} hint={keytrackHint} color="var(--color-mod)" defaultValue={0} />
+              </div>
             {:else}
-              <Knob label="LFO Rate" displayLabel="Rate" paramId={ids.rate} min={0.01} max={20} scale="log" bind:value={knobRate} unit="Hz" color="var(--color-mod)" defaultValue={1} />
+              <Knob label="LFO Rate" displayLabel="Rate" paramId={ids.rate} min={0.01} max={20} scale="log" bind:value={knobRate} unit="Hz" format={rateFormat} hint={rateHint} color="var(--color-mod)" defaultValue={1} />
               <Knob label="LFO Depth" displayLabel="Depth" paramId={ids.depth} min={0} max={1} bind:value={knobDepth} color="var(--color-mod)" defaultValue={0} />
+              <div class:idle={sync}>
+                <Knob label="LFO Keytrack" displayLabel="Key" paramId={ids.keytrack} min={0} max={1} bind:value={knobKeytrack} hint={keytrackHint} color="var(--color-mod)" defaultValue={0} />
+              </div>
             {/if}
             <Knob label="LFO Fade In" displayLabel="Fade In" paramId={ids.fadeIn} min={0} max={5} bind:value={knobFadeIn} unit="s" color="var(--color-mod)" defaultValue={0} />
             <Knob label="LFO Phase" displayLabel="Phase" paramId={ids.phaseOffset} min={0} max={1} bind:value={knobPhaseOffset} color="var(--color-mod)" defaultValue={0} />
@@ -778,7 +823,8 @@
     color: var(--text-primary);
   }
 
-  .sync-toggle {
+  .sync-toggle,
+  .audio-toggle {
     background: var(--bg-recessed);
     color: var(--text-secondary);
     border: 1px solid var(--border-subtle);
@@ -790,20 +836,31 @@
     letter-spacing: 0.08em;
     cursor: pointer;
     transition: all 0.15s ease;
+  }
+
+  .sync-toggle {
     margin-left: auto;
   }
 
-  .sync-toggle:hover {
+  /* Both can be set while the LFO follows the beat, and do nothing until it is free again. */
+  .idle {
+    opacity: 0.45;
+  }
+
+  .sync-toggle:hover,
+  .audio-toggle:hover {
     color: var(--text-primary);
     border-color: var(--border-glow);
   }
 
-  .sync-toggle:focus-visible {
+  .sync-toggle:focus-visible,
+  .audio-toggle:focus-visible {
     outline: 1px solid var(--color-mod);
     box-shadow: 0 0 8px color-mix(in srgb, var(--color-mod) 25%, transparent);
   }
 
-  .sync-toggle.active {
+  .sync-toggle.active,
+  .audio-toggle.active {
     background: color-mix(in srgb, var(--color-mod) 15%, var(--bg-recessed));
     color: var(--color-mod);
     border-color: color-mix(in srgb, var(--color-mod) 30%, transparent);
