@@ -340,41 +340,119 @@ UR22_PATH_REACH = 256
 # open everywhere but at its own frequency. 90 dB under the sound: at 70 dB the beginnings and ends of short notes, whose
 # energy beside the tone is as little as that, were left over as clicks (6 in twelve notes).
 UR22_PATH_LOADING = 1e-9
+# The interface's own high pass, first order: 12.3 Hz by the phase between 25 and 100 Hz in twelve recordings of nine
+# suites. It rings on for more than 600 samples, longer than the filter below reaches.
+UR22_HIGH_PASS_HZ = 12.3
 
 
-def what_the_loop_adds(engine: np.ndarray, copy: np.ndarray, reach: int = UR22_PATH_REACH) -> np.ndarray:
+# How long the two ends are that are laid over the copy, and how far their place is looked for.
+UR22_END_S = 0.25
+UR22_JUMP_REACH = 4096
+
+
+def _through_the_high_pass(engine: np.ndarray, sr: int) -> np.ndarray:
+    from scipy.signal import butter, sosfilt
+    return sosfilt(butter(1, UR22_HIGH_PASS_HZ, "highpass", fs=sr, output="sos"), np.asarray(engine, dtype=np.float64))
+
+
+def _products_with_itself(e: np.ndarray, first: int, last: int, reach: int) -> np.ndarray:
+    """The recording times itself, moved by -reach to reach samples each, summed over the samples first to last.
+
+    The first row, and each further one from the one before: a sample enters
+    and one leaves. Only samples that are there: over the cut ends as well
+    (the quick way, by the autocorrelation) what is missing weighs more than
+    a click of the engine, and 6 % of such a click was left over.
+    """
+    taps = 2 * reach + 1
+    own = np.empty((taps, taps))
+    newest = e[first + reach: last + reach]
+    own[0] = [np.dot(newest, e[first + reach - j: last + reach - j]) for j in range(taps)]
+    own[:, 0] = own[0]
+    enters, leaves = e[first - reach: first + reach][::-1], e[last - reach: last + reach][::-1]
+    for i in range(1, taps):
+        own[i, 1:] = own[i - 1, :-1] + e[first + reach - i] * enters - e[last + reach - i] * leaves
+    own[np.diag_indices(taps)] += UR22_PATH_LOADING * own[0, 0]
+    return own
+
+
+def _products_with_the_copy(e: np.ndarray, u: np.ndarray, first: int, last: int, reach: int) -> np.ndarray:
+    part = u[first:last]
+    return np.array([np.dot(part, e[first + reach - i: last + reach - i]) for i in range(2 * reach + 1)])
+
+
+def laid_over(engine: np.ndarray, copy: np.ndarray, sr: int, reach: int = UR22_PATH_REACH) -> tuple[np.ndarray, np.ndarray]:
+    """Both recordings, moved to where the least is left of the copy without the engine's.
+
+    A steady note looks the same one period on: the place found by its content
+    was off by whole periods, which nobody hears in the note and which left
+    everything that changes in it (-67 dB at each step of a wavetable, -96 dB
+    between them). Asked every `reach` / 2 samples, the filter covers what lies
+    between. One move for the whole recording: a click, a step or a lost block
+    stays what it is, wherever the two are laid.
+    """
+    from scipy.linalg import cho_factor, cho_solve
+    from scipy.signal import correlate
+
+    n = min(len(engine), len(copy))
+    e, u = np.asarray(engine[:n], dtype=np.float64), np.asarray(copy[:n], dtype=np.float64)
+    step = reach // 2
+    far = min(UR22_JUMP_REACH, n // 8) // step * step
+    if far < step or not np.any(e):
+        return e, u
+    x = _through_the_high_pass(e, sr)
+    first, last = far + 2 * reach, n - far - 2 * reach
+    known = cho_factor(_products_with_itself(x, first, last, reach))
+    # The products with the copy at every move by one correlation, the sums over x from first to last; those the filter
+    # needs run from first + d to last + d (d from reach to -reach). What enters and leaves at both ends is put right.
+    every = correlate(u[first - far - reach: last + far + reach], x[first:last], mode="valid", method="fft")
+    d = reach - np.arange(2 * reach + 1)[:, None]
+    near = np.arange(-reach, reach)
+    moves = np.where((near < 0) & (near >= d), 1.0, 0.0) - np.where((near >= 0) & (near < d), 1.0, 0.0)
+    at_first, at_last = moves * x[first + near], -moves * x[last + near]
+
+    def left(moved: int) -> float:
+        lag = moved - d
+        with_copy = every[(lag + far + reach)[:, 0]] + np.sum(at_first * u[first + near + lag] + at_last * u[last + near + lag], axis=1)
+        return float(np.sum(u[first + moved: last + moved] ** 2) - np.dot(cho_solve(known, with_copy), with_copy))
+
+    moved = min(sorted(range(-far, far + 1, step), key=abs), key=left)
+    return (e[: n - moved], u[moved:]) if moved >= 0 else (e[-moved:], u[: n + moved])
+
+
+def what_the_loop_adds(engine: np.ndarray, copy: np.ndarray, sr: int, reach: int = UR22_PATH_REACH) -> np.ndarray:
     """The copy without the engine's recording: the noise of the loop, and whatever else came in on the way.
 
     The path is fitted as one linear filter to the whole recording (least
     squares), so a click does not become a part of it: the filter is the same
-    at every sample. Both have to lie over each other to `reach` samples.
-    Without a sound of the engine the copy comes back as it is.
+    at every sample. Both have to lie over each other to `reach` samples, see
+    `laid_over`. The high pass of the interface is put on the engine's
+    recording first: fitted without it, the end of a loud note left a step of
+    the lows that was taken for a click. Without a sound of the engine the
+    copy comes back as it is.
 
-    Only samples whose neighbours are known are fitted. Over the cut ends as
-    well (the quick way, by the autocorrelation) what is missing there weighs
-    more than a click of the engine, and 6 % of such a click was left over.
     The first and the last `reach` samples of what comes back say nothing.
     """
     from scipy.linalg import solve
     from scipy.signal import fftconvolve
 
     n = min(len(engine), len(copy))
-    e = np.asarray(engine[:n], dtype=np.float64)
     u = np.asarray(copy[:n], dtype=np.float64)
-    if n <= 6 * reach or not np.any(e):
+    if n <= 6 * reach or not np.any(engine[:n]):
         return u
-    taps = 2 * reach + 1
-    # The products of the engine's recording with itself, moved by i and j samples: the first row, and each further one
-    # from the one before, a sample enters and one leaves.
-    own = np.empty((taps, taps))
-    own[0] = [np.dot(e[2 * reach:], e[2 * reach - j: n - j]) for j in range(taps)]
-    own[:, 0] = own[0]
-    for i in range(1, taps):
-        own[i, 1:] = own[i - 1, :-1] + e[2 * reach - i] * e[2 * reach - taps + 1: 2 * reach][::-1] - e[n - i] * e[n - taps + 1: n][::-1]
-    cross = np.array([np.dot(u[reach: n - reach], e[2 * reach - i: n - i]) for i in range(taps)])
-    own[np.diag_indices(taps)] += UR22_PATH_LOADING * own[0, 0]
-    path = solve(own, cross, assume_a="sym")
-    return u - fftconvolve(e, path)[reach: reach + n]
+    e = _through_the_high_pass(engine[:n], sr)
+    # The interface was in the middle of the sound when the recording began, our high pass starts from nothing: what it
+    # would still have held dies away, and is one unknown more. Left out, it bent the whole filter.
+    held = np.exp(-2.0 * np.pi * UR22_HIGH_PASS_HZ / sr * np.arange(n))
+    first, last, taps = reach, n - reach, 2 * reach + 1
+    own, with_copy = np.empty((taps + 1, taps + 1)), np.empty(taps + 1)
+    own[:taps, :taps] = _products_with_itself(e, first, last, reach)
+    own[taps, :taps] = own[:taps, taps] = _products_with_the_copy(e, held, first, last, reach)
+    own[taps, taps] = np.dot(held[first:last], held[first:last])
+    with_copy[:taps] = _products_with_the_copy(e, u, first, last, reach)
+    with_copy[taps] = np.dot(held[first:last], u[first:last])
+    size = np.sqrt(np.diag(own))  # both kinds of unknowns brought to one measure
+    found = solve(own / np.outer(size, size), with_copy / size, assume_a="sym") / size
+    return u - fftconvolve(e, found[:taps])[reach: reach + n] - found[taps] * held
 
 
 def clicks_of_the_loop(engine: np.ndarray, copy: np.ndarray, sr: int) -> int:
@@ -392,17 +470,13 @@ def clicks_of_the_loop(engine: np.ndarray, copy: np.ndarray, sr: int) -> int:
     last 256 samples: what the engine played before and after the recording
     is not known, and rings into them.
     """
-    n = min(len(engine), len(copy))
+    engine, copy = laid_over(engine, copy, sr)
+    n = len(copy)
     if n <= 6 * UR22_PATH_REACH:
         return 0
     inside = slice(UR22_PATH_REACH, n - UR22_PATH_REACH)
-    added = what_the_loop_adds(engine, copy)[inside]
-    return int(detect_clicks(only_sounding(added, sounding_frames(copy[:n][inside], sr), sr), sr).get("click_count", 0))
-
-
-# How long the two ends are that are laid over the copy, and how far their place is looked for.
-UR22_END_S = 0.25
-UR22_JUMP_REACH = 4096
+    added = what_the_loop_adds(engine, copy, sr)[inside]
+    return int(detect_clicks(only_sounding(added, sounding_frames(copy[inside], sr), sr), sr).get("click_count", 0))
 
 
 def _place_in_the_copy(piece: np.ndarray, copy: np.ndarray, at: int, reach: int = UR22_JUMP_REACH) -> tuple[int, float]:

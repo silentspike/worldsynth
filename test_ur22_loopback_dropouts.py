@@ -15,7 +15,8 @@ from scipy.signal import butter, sosfilt
 from audio_ears.analyzers.objective import detect_clicks
 from audio_ears.core import path_scoring
 from audio_ears.core.path_scoring import (
-    clicks_of_the_loop, dropouts_the_loopback_adds, only_sounding, samples_lost_between, sounding_frames, what_the_loop_adds,
+    clicks_of_the_loop, dropouts_the_loopback_adds, laid_over, only_sounding, samples_lost_between, sounding_frames,
+    what_the_loop_adds,
 )
 
 SR = 48000
@@ -85,27 +86,72 @@ def edges(hz=110.0, seconds=3.0, partials=60):
     return 0.25 * wave / np.abs(wave).max()
 
 
+def stepping():
+    """A note at 110 Hz that steps between two waves: moved by a period (436 samples) the wave fits and the steps do not."""
+    n = np.arange(3 * SR)
+    return 0.2 * np.sin(2 * np.pi * 110.0 * n / SR) + 0.05 * (0.2 + 0.8 * ((n // (SR // 4)) % 2)) * np.sin(2 * np.pi * 330.0 * n / SR)
+
+
+def apart(engine, loop, off):
+    """Both as if the copy had been cut `off` samples late."""
+    n = len(engine) - abs(off)
+    return (engine[:n], loop[off:]) if off >= 0 else (engine[-off:], loop[:n])
+
+
 def over_the_loop(signal, seed=2, floor_db=-99.0):
-    """The converters: a level, a high pass that turns the lows, a cut at the top, and their noise."""
-    out = sosfilt(butter(1, 2.0, "highpass", fs=SR, output="sos"), 0.5 * np.asarray(signal))
+    """The converters: a level, a high pass that turns the lows, a cut at the top, and their noise.
+
+    12 Hz: what the interface does is measured at 12.3 Hz, and no two of them are the same to the last tenth.
+    """
+    out = sosfilt(butter(1, 12.0, "highpass", fs=SR, output="sos"), 0.5 * np.asarray(signal))
     out = sosfilt(butter(4, 21000.0, fs=SR, output="sos"), out)
     return out + 10.0 ** (floor_db / 20.0) * np.random.default_rng(seed).standard_normal(len(out))
 
 
+def counted(signal):
+    """The detector on one recording by itself."""
+    return detect_clicks(only_sounding(signal, sounding_frames(signal, SR), SR), SR)["click_count"]
+
+
 def old_count(engine, loop):
-    def of(signal):
-        return detect_clicks(only_sounding(signal, sounding_frames(signal, SR), SR), SR)["click_count"]
-    return max(0, of(loop) - of(engine))
+    return max(0, counted(loop) - counted(engine))
 
 
 class LoopbackClicks(unittest.TestCase):
     def test_the_edges_of_a_wave_are_no_clicks_of_the_loop(self):
-        # A long quiet end after the bright part: the median the detector measures against is another one in each recording.
-        bright = edges()
-        soft = 0.02 * np.sin(2 * np.pi * 110.0 * np.arange(3 * SR) / SR)
-        engine = np.concatenate([bright, soft])
-        self.assertGreater(detect_clicks(engine, SR)["click_count"], 100)  # the detector does take them for clicks
-        self.assertEqual(clicks_of_the_loop(engine, over_the_loop(engine), SR), 0)
+        # A note whose edges fall slowly through what the detector takes for a click, and a long soft bass that sets its
+        # measure: the interface takes 4 % off the bass, and a hundred edges more of the copy are "clicks".
+        soft, bright, level = 0.05 * np.sin(2 * np.pi * 41.2 * np.arange(6 * SR) / SR), edges(), 1.0
+        for _ in range(6):  # the edges to 50 medians of the whole, where the detector begins
+            engine = np.concatenate([bright * level * np.linspace(1.02, 0.98, len(bright)), soft])
+            level = 50.0 * np.median(np.abs(np.diff(engine))) / np.abs(np.diff(bright)).max()
+        loop = over_the_loop(engine)
+        self.assertGreater(old_count(engine, loop), 50)  # what took five points from a faithful copy
+        self.assertEqual(clicks_of_the_loop(engine, loop, SR), 0)
+
+    def test_a_copy_one_period_off_is_laid_over_before_it_is_judged(self):
+        engine = stepping()
+        loop = over_the_loop(engine)
+        for off in (-872, -436, 0, 436, 872):
+            with self.subTest(off=off):
+                e, u = apart(engine, loop, off)
+                self.assertEqual(clicks_of_the_loop(e, u, SR), 0)
+                self.assertLess(path_scoring._rms_db(what_the_loop_adds(*laid_over(e, u, SR), SR)[256:-256]), -90.0)
+
+    def test_a_step_in_the_copy_is_not_laid_over_away(self):
+        # What only the copy has stays, wherever the two are laid: a level that jumps by a hundredth, a value that jumps
+        # by 50 dB under full scale, and a period that is missing from the middle on, which the wave itself does not show.
+        engine = stepping()
+        loop = over_the_loop(engine)
+        middle = int(1.4 * SR)  # inside a stretch without a step of the engine
+        louder, higher = loop.copy(), loop.copy()
+        louder[middle + 100:] *= 1.01
+        higher[middle:] += 10.0 ** (-50.0 / 20.0)
+        shorter = np.concatenate([loop[:middle], loop[middle + 436:], loop[-436:]])
+        for name, broken in (("louder", louder), ("higher", higher), ("shorter", shorter)):
+            for off in (-436, 0, 436):
+                with self.subTest(name, off=off):
+                    self.assertGreaterEqual(clicks_of_the_loop(*apart(engine, broken, off), SR), 1)
 
     def test_the_rests_of_a_gated_sound_are_no_clicks(self):
         engine = gated()
@@ -149,7 +195,7 @@ class LoopbackClicks(unittest.TestCase):
 
     def test_a_silent_engine_leaves_the_copy_as_it_is(self):
         loop = over_the_loop(np.zeros(SR))
-        np.testing.assert_array_equal(what_the_loop_adds(np.zeros(SR), loop), loop)
+        np.testing.assert_array_equal(what_the_loop_adds(np.zeros(SR), loop, SR), loop)
 
     def test_a_sound_without_rests_is_left_as_it_is(self):
         tone = 0.2 * np.sin(2 * np.pi * 440.0 * np.arange(SR) / SR)
