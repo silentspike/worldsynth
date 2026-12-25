@@ -152,7 +152,7 @@ def partial_levels_db(signal: np.ndarray, sr: int, f0: float, count: int = 20) -
     return np.array(levels)
 
 
-def compare_partials(signal_a: np.ndarray, signal_b: np.ndarray, sr: int, f0: float, count: int = 20) -> dict:
+def compare_partials(signal_a: np.ndarray, signal_b: np.ndarray, sr: int, f0: float, count: int = 20, f0_b: float | None = None) -> dict:
     """How far two recordings of the same note differ in the levels of their partials.
 
     What a filter does to a tone is what it does to each partial. The two
@@ -167,9 +167,11 @@ def compare_partials(signal_a: np.ndarray, signal_b: np.ndarray, sr: int, f0: fl
     partials and the valleys between them, whatever the filter. It called
     a low-pass and a vowel filter "the same" (0.96) whose partials differ
     by 15 dB.
+
+    `f0_b`: the fundamental of the second recording where it is another one.
     """
     a = partial_levels_db(signal_a, sr, f0, count)
-    b = partial_levels_db(signal_b, sr, f0, count)
+    b = partial_levels_db(signal_b, sr, f0 if f0_b is None else f0_b, count)
     partials = min(len(a), len(b))
     if partials < 2:
         return {"difference_db": 0.0, "most_db": 0.0, "partials": partials, "different": False}
@@ -218,6 +220,15 @@ def held_centroid(signal: np.ndarray, sr: int) -> float:
     """Mean spectral centroid of a held sound, in Hz: what moves in it, and not where it was cut."""
     import librosa
     return float(np.mean(librosa.feature.spectral_centroid(S=_whole_frames(signal), sr=sr)[0]))
+
+
+def held_course(signal: np.ndarray, sr: int) -> dict:
+    """How a held sound lies and moves: its mean centroid, how far the centroid strays from it (as a share), its mean bandwidth."""
+    import librosa
+    frames = _whole_frames(signal)
+    centroid = librosa.feature.spectral_centroid(S=frames, sr=sr)
+    return {"centroid_hz": float(np.mean(centroid)), "centroid_cv": float(np.std(centroid) / max(1.0, np.mean(centroid))),
+            "bandwidth_hz": float(np.mean(librosa.feature.spectral_bandwidth(S=frames, sr=sr, centroid=centroid)))}
 
 
 def measure_spectral_centroid(signal: np.ndarray, sr: int) -> float:

@@ -1166,6 +1166,18 @@ class TransportAdapter:
             time.sleep(READ_AGAIN_S)
             left -= min(time.monotonic() - asked, 5 * READ_AGAIN_S)
 
+    def engine_holds(self, name_or_id, value: float, near: float) -> bool:
+        """Whether the engine holds a value just set (to `near`), waited for where a control sends it: what goes
+        straight to the engine next would overtake it. Without the UI both go one way, one after the other."""
+        if not self._ui_active():
+            return True
+        layer, number = divmod(self._number_of(name_or_id), LAYER_STRIDE)
+
+        def there(held: dict) -> bool:
+            return number in held and abs(held[number] - float(value)) <= near
+        with self._lock:
+            return there(self._read_until(layer, there))
+
     def build_param_map(self) -> None:
         """Build param_id → testid mapping from fixture config. No get_layout, no WS.
 

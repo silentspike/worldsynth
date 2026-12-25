@@ -580,7 +580,10 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // 0xe8b1001ac4253569.
     // And for a note that starts with the unison and the phases set right before
     // it, and for where a unison's voices start (unison.START_PLACES).
-    0x3f9acb0cd6be9da0,
+    // And for the noise's key tracking, which is turned under the notes here:
+    // it glides in 5 ms, and its level comes from another grid.
+    // The colour is turned there too: its own level comes with it at once.
+    0xdc26df1e87b6b7e4,
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
@@ -590,7 +593,8 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // goes by its frequency, not by the number of the bin it stands in, and is
     // as loud between two bins as on one. (What its blur lets run free lies on
     // the middle of a bin and is made no louder.)
-    0x7a86b8c61a2d9ecd,
+    // And for the grains: each voice and oscillator draws from a start of its own.
+    0x29a4b9e94def0a26,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
@@ -602,7 +606,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the run itself: it plays every mode, rate, number of repeats and
     // of octaves, where it played the first and the last mode at the fastest
     // rate. Only the run changed for that, not the engine.
-    0x33a859d8622d1547,
+    // And for the seed of the arpeggiator, which a new engine did not have:
+    // its random order played the lowest key alone.
+    0xaf466105c8fd762a,
     // effects
     // Anew for the distortion: its first way up closes at half the sample
     // rate, and its shapers are averaged with a triangle around each sample.

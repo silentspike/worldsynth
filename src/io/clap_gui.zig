@@ -507,15 +507,17 @@ test "a window whose port was taken while the instance was (de)activated serves 
     try std.testing.expect(w.child != null);
     try std.testing.expect(w.child.?.pid != first);
     try std.testing.expectEqual(@as(u64, 0x12345678), w.into);
+    // Waited for by its port: a first program that is slow to start writes its
+    // own arguments, with the old one, after they were deleted above.
+    var url_buf: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buf, "ws://127.0.0.1:{d}\n", .{w.port});
     var args_buf: [1024]u8 = undefined;
     var args: []const u8 = "";
     for (0..200) |_| {
         args = tmp.dir.readFile("win.sh.args", &args_buf) catch "";
-        if (std.mem.indexOf(u8, args, "--window-size") != null) break;
+        if (std.mem.indexOf(u8, args, url) != null and std.mem.indexOf(u8, args, "--window-size") != null) break;
         std.Thread.sleep(10 * std.time.ns_per_ms);
     }
-    var url_buf: [64]u8 = undefined;
-    const url = try std.fmt.bufPrint(&url_buf, "ws://127.0.0.1:{d}\n", .{w.port});
     try std.testing.expect(std.mem.indexOf(u8, args, url) != null);
     try std.testing.expect(std.mem.indexOf(u8, args, "305419896\n") != null);
     try std.testing.expect(w.visible);
