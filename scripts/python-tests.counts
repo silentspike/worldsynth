@@ -18,8 +18,9 @@
   11 audio_ears/tests/test_delay_sides.py
    7 audio_ears/tests/test_echoes.py
    4 audio_ears/tests/test_file_for_the_engine.py
+  53 audio_ears/tests/test_filter_limits.py
   46 audio_ears/tests/test_filter_sweeps.py
-  37 audio_ears/tests/test_filtered_runs.py
+  38 audio_ears/tests/test_filtered_runs.py
    8 audio_ears/tests/test_filters_ur22_same_analysis.py
    4 audio_ears/tests/test_fundamental_hz.py
    5 audio_ears/tests/test_gate_b_desktop.py
@@ -35,6 +36,7 @@
   37 audio_ears/tests/test_led_take.py
    4 audio_ears/tests/test_levels.py
    2 audio_ears/tests/test_lfo_env_times.py
+  11 audio_ears/tests/test_long_run.py
    3 audio_ears/tests/test_loop_silence.py
  113 audio_ears/tests/test_loop_verdicts.py
    4 audio_ears/tests/test_loudness.py
@@ -49,10 +51,10 @@
   71 audio_ears/tests/test_off_copy.py
   74 audio_ears/tests/test_off_course.py
   67 audio_ears/tests/test_off_glide.py
-   7 audio_ears/tests/test_one_core.py
+   8 audio_ears/tests/test_one_core.py
    8 audio_ears/tests/test_one_target.py
    4 audio_ears/tests/test_osc_click_grid.py
-  35 audio_ears/tests/test_osc_expression.py
+  36 audio_ears/tests/test_osc_expression.py
    7 audio_ears/tests/test_osc_noise_color.py
    8 audio_ears/tests/test_osc_sync_switch.py
    6 audio_ears/tests/test_osc_warp.py
@@ -90,12 +92,12 @@
   10 audio_ears/tests/test_snapshots.py
    7 audio_ears/tests/test_suite_table.py
    6 audio_ears/tests/test_suites_on_appliance.py
-  23 audio_ears/tests/test_take_events.py
+  29 audio_ears/tests/test_take_events.py
   12 audio_ears/tests/test_takes_ready.py
    7 audio_ears/tests/test_target_profiles.py
-   8 audio_ears/tests/test_taste_baseline.py
+  13 audio_ears/tests/test_taste_baseline.py
    5 audio_ears/tests/test_tb303_profile.py
-  21 audio_ears/tests/test_test_names.py
+  22 audio_ears/tests/test_test_names.py
    5 audio_ears/tests/test_tones.py
    4 audio_ears/tests/test_transport_chords.py
   11 audio_ears/tests/test_true_peak.py
@@ -114,7 +116,7 @@
   23 audio_ears/tests/test_voice_range_suite.py
   36 audio_ears/tests/test_window_takes.py
    2 audio_ears/tests/test_ws_notes_playing.py
-   9 test_arp_suite.py
+  15 test_arp_suite.py
    5 test_audible_level.py
    2 test_calibrate_flow.py
    3 test_check_part_copies.py
@@ -151,7 +153,7 @@
    9 test_turned_without_step.py
   14 test_ui_client_frames.py
    2 test_ui_ctl_port.py
-  11 test_ui_points.py
+  15 test_ui_points.py
    4 test_ui_wav_import.py
   34 test_ur22_align.py
    2 test_ur22_copier.py

@@ -87,6 +87,47 @@ fn bench_engine_process(eng: *Engine) BlockTimes {
     return block_times(&times, BENCH_DROPPED);
 }
 
+test "benchmark: engine.process, the block in which 64 low voices through a comb get a second side" {
+    // Each voice takes what its comb holds along, 16 KB a side.
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const p = &eng.param_state;
+    p.set_param(.osc1_engine, 1.0);
+    p.set_param(.filter_type, 2.0);
+    p.set_param(.filter_resonance, 0.7);
+    p.set_param(.env_sustain, 1.0);
+    p.set_param(.env_release, 0.001);
+    p.set_param(.osc3_level, 0.5);
+    p.set_param(.osc3_uni_spread, 1.0);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    var times: [3][60]u64 = undefined;
+    for (0..times[0].len) |round| {
+        // New voices: one that had two sides keeps them until its note ends.
+        p.set_param(.osc3_uni_count, 1.0);
+        for (24..88) |key| eng.handle_midi_event(&[_]u8{ 0x80, @intCast(key), 0 });
+        var waited: usize = 0;
+        while (eng.voice_manager.active_count() > 0 and waited < 1000) : (waited += 1) eng.process(&l, &r, BLOCK_SIZE);
+        for (24..88) |key| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(key), 100 });
+        for (0..8) |_| eng.process(&l, &r, BLOCK_SIZE);
+        try std.testing.expectEqual(@as(usize, 64), eng.voice_manager.active_count());
+        for (&times, 0..) |*t, block| {
+            if (block == 1) p.set_param(.osc3_uni_count, 2.0);
+            var timer = try std.time.Timer.start();
+            eng.process(&l, &r, BLOCK_SIZE);
+            t[round] = timer.read();
+            std.mem.doNotOptimizeAway(&l);
+        }
+    }
+    // Cold caches: none is dropped, the median and the longest of 60.
+    for (&times) |*t| std.mem.sort(u64, t, {}, std.sort.asc(u64));
+    std.debug.print("\n  engine.process, 64 low voices through a comb, median and longest of 60\n", .{});
+    for (times, [_][]const u8{ "one side", "the block in which the second comes", "the block after it" }) |t, what| std.debug.print("    {s}: {d} ns, {d} ns\n", .{ what, t[30], t[59] });
+    // The P99 of a block is at most 2.0 ms, whatever is played.
+    const bound_ns: u64 = if (builtin.mode == .Debug) 2_000_000 * 100 else 2_000_000;
+    try std.testing.expect(times[1][59] <= bound_ns);
+}
+
 fn setup_multi_out_bench_engine(layer_voice_counts: []const u8, layer_bus_targets: []const u8) !*Engine {
     const eng = try create_test_engine();
 
@@ -1108,6 +1149,47 @@ test "benchmark: engine.process, 16 voices through the phaser filter, its cutoff
         const block = bench_engine_process(eng);
         std.debug.print("\n  [#513] engine.process, 16 voices, phaser filter, cutoff {s}\n    {f}\n", .{ if (depth > 0.0) "moved by the LFO" else "at rest", block });
     }
+}
+
+test "benchmark: engine.process 64 voices through the ladder, their ladders four at a time against one by one" {
+    // One binary, both ways alternating over 21 rounds. What the ladders
+    // cost is the block with them less the block with the filter out of the
+    // signal. The limit is the budget: a P99 under 2.0 ms with 64 voices.
+    const eng = try setup_bench_engine(64);
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.filter_type, 1.0);
+    eng.param_state.set_param(.filter_cutoff, 1500.0);
+    eng.param_state.set_param(.filter_resonance, 0.5);
+    const rounds = 21;
+    var four: [rounds]u64 = undefined;
+    var one: [rounds]u64 = undefined;
+    var none: [rounds]u64 = undefined;
+    for (0..rounds) |r| {
+        for (0..3) |step| {
+            const way = (r + step) % 3;
+            eng.param_state.set_param(.filter_bypass, if (way == 2) 1.0 else 0.0);
+            eng.test_ladders_alone = way == 1;
+            const ns = bench_engine_process(eng).median_ns;
+            switch (way) {
+                0 => four[r] = ns,
+                1 => one[r] = ns,
+                else => none[r] = ns,
+            }
+        }
+    }
+    eng.test_ladders_alone = false;
+    for ([_]*[rounds]u64{ &four, &one, &none }) |t| std.mem.sortUnstable(u64, t, {}, std.sort.asc(u64));
+    const f: f64 = @floatFromInt(four[rounds / 2]);
+    const o: f64 = @floatFromInt(one[rounds / 2]);
+    const n: f64 = @floatFromInt(none[rounds / 2]);
+
+    // What decides: the P99 of 1000 blocks four at a time.
+    const optimized = builtin.mode != .Debug;
+    eng.param_state.set_param(.filter_bypass, 0.0);
+    const block = bench_engine_process(eng);
+    std.debug.print("\n  [engine.process] 64 voices through the ladder\n    {f}\n    one by one {d:.0} ns, filter out of the signal {d:.0} ns: a ladder {d:.0} ns four at a time, {d:.0} ns alone\n", .{ block, o, n, (f - n) / 64.0, (o - n) / 64.0 });
+    const threshold: u64 = if (optimized) 2_000_000 else 200_000_000;
+    try std.testing.expect(block.p99_ns < threshold);
 }
 
 /// 64 voices at the lowest notes there are, all three oscillators on the

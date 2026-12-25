@@ -583,7 +583,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the noise's key tracking, which is turned under the notes here:
     // it glides in 5 ms, and its level comes from another grid.
     // The colour is turned there too: its own level comes with it at once.
-    0xdc26df1e87b6b7e4,
+    // And for the phase mode FREE, which the run plays: its first notes start at
+    // places of their own, not all at 0.
+    0x69cf539357d78bd5,
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
@@ -594,12 +596,15 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // as loud between two bins as on one. (What its blur lets run free lies on
     // the middle of a bin and is made no louder.)
     // And for the grains: each voice and oscillator draws from a start of its own.
-    0x29a4b9e94def0a26,
+    // And for the wavetable on oscillator 1, which starts at its phase, not at 0,
+    // and adds it up in 32 bits as on the other two.
+    0x48ca34f309ead90d,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
     // And for a note that starts with the LFO's retrigger set right before it.
-    0xa97bdfb1de17d95e,
+    // And for the wavetable on oscillator 1, as the engines.
+    0xda507c0f1e9b6670,
     // arp and chords
     // Anew for a note that starts with the chord memory and the arpeggiator set
     // right before it.

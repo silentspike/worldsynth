@@ -5,14 +5,15 @@ import numpy as np
 def measure_jitter(signal: np.ndarray, sr: int, expected_freq: float) -> dict:
     """Period-jitter via bandpass + Hilbert instantaneous phase.
 
-    Bandpass around expected_freq (±10%) BEFORE Hilbert — otherwise
-    harmonics, saturation and noise corrupt the phase estimate.
+    Bandpass around expected_freq BEFORE Hilbert — otherwise harmonics and
+    saturation corrupt the phase estimate. ±40%: it was ±10%, and a tone that
+    trembles at 300 Hz had its sidebands taken off and read as steady.
     """
     from scipy.signal import hilbert, butter, sosfilt
 
     # Narrowband bandpass around target frequency
-    f_lo = max(20, expected_freq * 0.9)
-    f_hi = min(sr / 2 - 1, expected_freq * 1.1)
+    f_lo = max(20, expected_freq * 0.6)
+    f_hi = min(sr / 2 - 1, expected_freq * 1.4)
     if f_lo >= f_hi:
         return {"jitter_us": 0, "error": "frequency out of range"}
     sos = butter(4, [f_lo, f_hi], btype='band', fs=sr, output='sos')
@@ -23,9 +24,11 @@ def measure_jitter(signal: np.ndarray, sr: int, expected_freq: float) -> dict:
     inst_phase = np.unwrap(np.angle(analytic))
     inst_freq = np.diff(inst_phase) / (2 * np.pi) * sr
 
-    # Skip filter settle time (100ms)
+    # 100 ms off both ends: the bandpass settles at the start, and the
+    # transform takes the recording for periodic and bends the phase where it
+    # ends. With the end counted an ideal tone read 2 to 14 us.
     settle = int(sr * 0.1)
-    stable = inst_freq[settle:]
+    stable = inst_freq[settle:-settle]
     if len(stable) < 100:
         return {"jitter_us": 0, "mean_freq": 0, "error": "insufficient data"}
 
@@ -166,6 +169,38 @@ def svf_lowpass_minus3db_hz(cutoff: float, resonance: float, sr: int) -> float:
     k = 2.0 - 2.0 * max(0.0, min(1.0, resonance))
     x = np.sqrt((2.0 - k * k + np.sqrt((k * k - 2.0) ** 2 + 4.0)) / 2.0)
     return float(sr / np.pi * np.arctan(x * np.tan(np.pi * cutoff / sr)))
+
+
+# Two takes of noise carry the same noise where their coherence is at least this.
+# What is not common is chance in the fitted cutoff: two independent takes of
+# 1.4 s spread it by 4.5 % at 500 Hz, and the spread goes with the root of what
+# is not common, so at 0.99 it is 0.45 %, four times that within the 2 % of a 10.
+SAME_NOISE = 0.99
+
+
+def same_noise(signal: np.ndarray, ref_signal: np.ndarray, sr: int, up_to_hz: float) -> tuple[np.ndarray, np.ndarray, float]:
+    """Two takes of noise laid over each other, and how much of it is the same.
+
+    Returns the part both have, sample on sample (a take begins at another
+    place in every run), and the median coherence from 40 Hz to `up_to_hz`,
+    the band that passes: 1 for the same noise through two linear filters,
+    about one over the number of frames for two noises. 0 for silence.
+    """
+    from scipy.signal import correlate, csd, welch
+
+    a, b = np.asarray(signal, dtype=np.float64), np.asarray(ref_signal, dtype=np.float64)
+    if min(len(a), len(b)) < 8192 or not a.any() or not b.any():
+        return signal, ref_signal, 0.0
+    lag = int(np.argmax(np.abs(correlate(a, b, method="fft")))) - (len(b) - 1)
+    a, b = a[max(0, lag):], b[max(0, -lag):]
+    size = min(len(a), len(b))
+    a, b = a[:size], b[:size]
+    if size < 4 * 4096:
+        return a, b, 0.0
+    freqs, cross = csd(a, b, sr, nperseg=4096)
+    power = welch(a, sr, nperseg=4096)[1] * welch(b, sr, nperseg=4096)[1]
+    band = (freqs >= 40.0) & (freqs <= up_to_hz)
+    return a, b, float(np.median(np.abs(cross[band]) ** 2 / (power[band] + 1e-60)))
 
 
 def fit_svf_lowpass(signal: np.ndarray, sr: int, ref_signal: np.ndarray, resonance: float = 0.0,

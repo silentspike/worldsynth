@@ -291,23 +291,26 @@ _agg("7-Morph", "quality", ["morph_0.0", "morph_0.5", "morph_1.0"],
      desc="Filter-Morph: Aendert sich der Klang stufenlos beim Morphen (LP->BP->HP)?",
      method="Saw durch SVF bei morph 0/0.5/1.0. Spectral Centroid muss monoton steigen. Score 10: streng monoton.")
 
-# ── 8-KeyTrack (4 recordings) ──
-# Noise through the SVF, with an open reference: the cutoff is fitted over
-# the whole transfer function at each note. On a saw the smoothing found the
+# ── 8-KeyTrack (6 recordings) ──
+# Noise through the SVF, with an open reference of the same note: the cutoff
+# is fitted over the whole transfer function at each note. The engine plays
+# the same noise for the same note, and it cancels. Against the reference of
+# another note chance was measured with it: 4.5 % of spread at 500 Hz, where
+# 5 % is the limit. On a saw the smoothing found the
 # gaps between its partials, and with no tracking at all the ratio was 28.6
-# and the score 10 (#538, A7).
-_reg("kt_ref", "8-KeyTrack", dict(osc=4, ftype=0, cutoff=20000, reso=0.0, keytrack=0.0), note=60,
-     desc="KeyTrack-Referenz: White Noise durch SVF bei cutoff=20kHz (offen), ohne Keytracking.",
-     scoring="Referenz der Übertragungsfunktion für die drei Noten.")
+# and the score 10.
 for midi in [36, 60, 84]:
+    _reg(f"kt_ref_{midi}", "8-KeyTrack", dict(osc=4, ftype=0, cutoff=20000, reso=0.0, keytrack=0.0), note=midi,
+         desc=f"KeyTrack-Referenz bei MIDI {midi}: White Noise durch SVF bei cutoff=20kHz (offen), ohne Keytracking.",
+         scoring="Referenz der Übertragungsfunktion für dieselbe Note.")
     _reg(f"kt_{midi}", "8-KeyTrack",
          dict(osc=4, ftype=0, cutoff=2000, reso=0.0, keytrack=1.0), note=midi,
          desc=f"KeyTrack bei MIDI {midi}: White Noise durch SVF bei cutoff=2000 Hz und keytrack=1.0. "
               f"Soll: 2000·2^((Note−60)/12) = {2000 * 2 ** ((midi - 60) / 12):.0f} Hz.",
          scoring="Angepasste Grenzfrequenz gegen das Soll: <2 % Score 10, <3,5 % Score 9, <5 % Score 8.")
-_agg("8-KeyTrack", "quality", ["kt_ref", "kt_36", "kt_60", "kt_84"],
+_agg("8-KeyTrack", "quality", [f"kt_{part}{midi}" for midi in [36, 60, 84] for part in ("ref_", "")],
      desc="Key-Tracking: Folgt der Cutoff der gespielten Note?",
-     method="Rauschen bei MIDI 36/60/84 mit keytrack=1.0 gegen eine offene Referenz; Grenzfrequenz per Anpassung der Filterform. Soll 500/2000/8000 Hz (Verhältnis 16).")
+     method="Rauschen bei MIDI 36/60/84 mit keytrack=1.0 gegen die offene Referenz derselben Note; Grenzfrequenz per Anpassung der Filterform. Soll 500/2000/8000 Hz (Verhältnis 16).")
 
 # ── 13-VowelMorph (5 recordings) ──
 for step in range(5):
@@ -370,9 +373,14 @@ for fn, ft in [("SVF",0),("Ladder",1)]:
          dict(osc=1, ftype=ft, cutoff=2000, reso=0.3),
          desc=f"{fn} Stereo: Zwei Oszillatoren hart L/R gepannt (+7ct Detune) durch {fn}. Misst Stereo-Width per Inter-Channel Correlation (ICC).",
          scoring="ICC <0.9995 + Width >0.01 + Side >-40dB = PASS. Score 10: Wide stereo (Width >0.05, ICC <0.99). Konservative Schwellen wegen per-Voice Mono-Architektur.")
-_agg("19-Stereo", "quality", ["stereo_SVF", "stereo_Ladder"],
+for fn, ft in [("SVF",0),("Ladder",1)]:
+    _reg(f"stereo_centre_{fn}", "19-Stereo",
+         dict(osc=1, ftype=ft, cutoff=2000, reso=0.3),
+         desc=f"{fn} Mitte: Ein Oszillator in der Mitte durch {fn}. Links und rechts muss dasselbe ankommen.",
+         scoring="Korrelation links/rechts ueber 0,99, Pegel links/rechts weniger als 0,1 dB auseinander.")
+_agg("19-Stereo", "quality", ["stereo_SVF", "stereo_Ladder", "stereo_centre_SVF", "stereo_centre_Ladder"],
      desc="Stereo-Bild: Erzeugt der Synth ein echtes Stereobild mit Pan?",
-     method="Zwei Oszillatoren hart links/rechts gepannt. Stereo-Kohaerenz muss <0.7 sein (nicht mono). Score 9: Width >0.3.")
+     method="Zwei Oszillatoren hart links/rechts gepannt. Abstand jedes Oszillators vom Pan-Gesetz (16,0 dB zwischen den Kanaelen) und Mitte links gleich rechts. Grenzen im Katalog.")
 
 # ── 20-CutMod (1 recording) ──
 # The cutoff lies near the sine of 261 Hz: the LFO moves it by half an octave either way, which moves the level of the
@@ -387,23 +395,22 @@ _agg("20-CutMod", "quality", ["cutmod"],
 # ── 22-NoiseFloor (4 recordings — alle relevanten Filter) ──
 for fn, ft in [("SVF",0),("Ladder",1),("Diode",5),("K35",6)]:
     _reg(f"nf_{fn}", "22-NoiseFloor",
-         dict(osc=0, ftype=ft, cutoff=1000, reso=0.0), dur=1.0,
-         extra={"osc_level": 0.0},
-         desc=f"{fn} Noise Floor: Filter ohne Eingangssignal (osc_level=0). Misst das Eigenrauschen des {fn}-Filters.",
-         scoring="Noise Floor in dBFS. Gekappt auf -140dB (f64 Artefakte). Informational, kein Gate-Score.")
-_agg("22-NoiseFloor", "digital", [f"nf_{n}" for n in ["SVF","Ladder","Diode","K35"]], info=True,
+         dict(osc=0, ftype=ft, cutoff=1000, reso=0.0), dur=3.0,
+         desc=f"{fn} Noise Floor: Eine Note klingt, dann geht ihr Oszillator auf null. Misst, was die Stimme durch {fn} noch abgibt.",
+         scoring="Pegel der letzten Sekunde unter -127 dBFS = 9, unter -137 = 10; die Note davor ueber -40 dBFS.")
+_agg("22-NoiseFloor", "quality", [f"nf_{n}" for n in ["SVF","Ladder","Diode","K35"]],
      desc="Rauschboden: Wie leise ist der Filter ohne Eingangssignal?",
-     method="Filter ohne Osc-Signal, nur Eigenrauschen messen. Noise Floor in dBFS. Gekappt auf -140dB (f64 Artefakte).")
+     method="Note, dann Oszillator auf null. Der lauteste der vier Filter entscheidet.")
 
 # ── 24-DynRange (4 recordings) ──
 for fn, ft in [("SVF",0),("Ladder",1),("Diode",5),("K35",6)]:
     _reg(f"dr_{fn}", "24-DynRange",
          dict(osc=0, ftype=ft, cutoff=5000, reso=0.0), note=69,
          desc=f"{fn} Dynamic Range: Sine@A4 bei Vollpegel durch {fn}. Misst nutzbaren Pegelbereich (Peak minus Noise Floor).",
-         scoring="Dynamic Range = Peak - Noise Floor. Gekappt auf 144dB. Informational.")
-_agg("24-DynRange", "digital", [f"dr_{n}" for n in ["SVF","Ladder","Diode","K35"]], info=True,
+         scoring="Rauschen neben dem Ton unter -127 dBFS und Abstand ueber 110 dB = 9, unter -137 und ueber 120 = 10.")
+_agg("24-DynRange", "quality", [f"dr_{n}" for n in ["SVF","Ladder","Diode","K35"]],
      desc="Dynamikumfang: Wie gross ist der nutzbare Pegelbereich?",
-     method="Sine bei Vollpegel durch Filter. Dynamic Range = Peak - Noise Floor. Gekappt auf 144dB.")
+     method="Sinus bei Vollpegel durch den Filter, Rauschpegel im ganzen Band. Der schlechteste der vier Filter entscheidet.")
 
 # ── 25-Aliasing (4 recordings — inkl. Diode/K35 die staerkere NL haben) ──
 for fn, ft in [("SVF",0),("Ladder",1),("Diode",5),("K35",6)]:
@@ -497,8 +504,8 @@ _agg("P6-TopoMorph", "premium", [f"topo_{n}" for n in ["SVF","Ladder","Diode"]],
 # ── P7-VoiceChar (1 recording, special capture: multi-voice chord) ──
 _reg("voices", "P7-VoiceChar",
      dict(osc=1, ftype=0, cutoff=3000, reso=0.3),
-     note=[48, 52, 55, 60, 64, 67, 72], dur=2.0, est=8.0,
-     desc="Voice Character: 7-stimmiger Akkord (C3-C5) durch SVF. Misst spektrale Richness, Bandwidth und Centroid-Variation.",
+     note=[48, 52, 55, 59, 62, 65, 69], dur=2.0, est=8.0,
+     desc="Voice Character: 7-stimmiger Akkord (C13, jede Note mit eigenem Grundton) durch SVF. Misst spektrale Richness, Bandwidth und Centroid-Variation.",
      scoring="Spectral Bandwidth >500Hz, Centroid CV >0.005, Flatness <0.5. Score 10: bw>2000 + cv>0.01.")
 _agg("P7-VoiceChar", "premium", ["voices"],
      desc="Voice-Character-Bewertung: Klingt der Synth bei Akkorden reich und differenziert?",
@@ -538,10 +545,10 @@ for fn, ft in [("SVF",0),("Ladder",1)]:
          dict(osc=0, ftype=ft, cutoff=1000, reso=1.0), dur=3.0, est=7.0,
          extra={"osc_level": 0.05 if ft == 0 else 0.01},
          desc=f"{fn} Jitter: Self-Osc bei reso=1.0 ueber 3 Sekunden. Misst Pitch-Stabilitaet (Frequenz-Varianz ueber Zeit).",
-         scoring="Pitch-Varianz per pYIN ueber 3s. Score 10: Jitter <1 Cent. Informational.")
-_agg("23-Jitter", "digital", ["jitter_SVF", "jitter_Ladder"], info=True,
+         scoring="Streuung der Periode am 1-kHz-Ton unter 1,6 us = 9 (Hoerschwelle), unter 0,8 = 10.")
+_agg("23-Jitter", "quality", ["jitter_SVF", "jitter_Ladder"],
      desc="Timing-Jitter: Ist die Tonhoehe ueber Zeit stabil (kein Pitch-Drift)?",
-     method="Self-Osc bei reso=1.0, 3s Aufnahme. Pitch-Varianz per pYIN. Score 10: Jitter <1 Cent.")
+     method="Self-Osc bei reso=1.0, 3s Aufnahme. Streuung der Momentanfrequenz, der schlechtere Filter entscheidet.")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -553,15 +560,3 @@ def expand_test_filter(names: set[str]) -> set[str]:
     'dispatch_SVF' stays as-is. '1-Dispatch' expands to 8 recordings."""
     from .test_names import recordings_of
     return recordings_of("filters", names)
-
-
-def list_tests():
-    """Print all available tests grouped by aggregate."""
-    print(f"\n  {len(RECORDINGS)} atomic tests in {len(AGGREGATES)} groups:\n")
-    for agg_name, agg in AGGREGATES.items():
-        print(f"  {agg_name} [{len(agg.recordings)} recordings, gate={agg.gate}]")
-        for rec_name in agg.recordings:
-            est = RECORDINGS[rec_name].expected_dur_s
-            print(f"    {rec_name} (~{est:.0f}s)")
-    total_est = sum(r.expected_dur_s for r in RECORDINGS.values())
-    print(f"\n  Total: {len(RECORDINGS)} tests, ~{total_est:.0f}s ({total_est/60:.0f}min)")
