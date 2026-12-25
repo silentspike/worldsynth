@@ -168,7 +168,7 @@ const LoopTuning = struct {
 
     /// `coeff_for` of a loop that moves: a long string bent far asks for it at
     /// every sample. From 16 samples on the sines are the first three terms of
-    /// their series, at most 0.0012 cents off (the test below); shorter loops
+    /// their series, less than 0.001 cents off (the test below); shorter loops
     /// do not come here often.
     fn coeff_moving(self: *const LoopTuning, total: f32) f32 {
         if (total < SERIES_LEAST) return self.coeff_for(total);
