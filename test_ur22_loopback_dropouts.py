@@ -469,6 +469,22 @@ class TheScoreSaysSo(unittest.TestCase):
         copy -= 4.0 * 10.0 ** (-76.0 / 20.0) * copy.max() * (copy / copy.max()) ** 3
         self.look_again(engine, copy)
 
+    def test_the_second_look_counts_from_half_the_height_it_is_there_for(self):
+        # Steps of -58 dBFS are left where a tone at full scale changes for a moment: over the 50 times the median, and
+        # no click of -50 dBFS.
+        t = np.arange(2 * SR) / SR
+        engine = 0.93 * np.sin(2 * np.pi * 4434.9 * t)
+        copy = over_the_loop(engine)
+        copy -= 4.0 * 10.0 ** (-76.0 / 20.0) * copy.max() * (copy / copy.max()) ** 3
+        at = 9000 + 7000 * np.arange(10)
+        for height_db, counted in ((-58.0, 0), (-50.0, 10)):
+            with self.subTest(height_db=height_db):
+                struck = copy.copy()
+                struck[at] += 10.0 ** (height_db / 20.0)
+                found = self.judge(engine, struck)
+                self.assertEqual(found["ur22_clicks"], counted, found["detail"])
+                self.assertAlmostEqual(found["click_seen_from_db"], -56.0, delta=0.1)
+
     def test_a_loop_that_rings_beside_a_whistle_is_looked_at_again(self):
         # A filter that whistles at 20 kHz, a band of 120 Hz that comes in within 0.2 s, and a path with a line of 40 Hz
         # in it: that one rings for longer than the first look reaches.

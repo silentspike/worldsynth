@@ -594,7 +594,10 @@ def look_for_clicks_of_the_loop(engine: np.ndarray, copy: np.ndarray, sr: int) -
     Where a click of UR22_CLICK_DB would not be counted, a second look goes
     further: a filter of UR22_LONG_REACH, and without the harmonics the
     interface makes. The first look stays what it is for all the others, and
-    ten times as fast.
+    ten times as fast. It counts from half the height of such a click on
+    (UR22_STAYS): a filter this long is known only where the sound has
+    something, and where a tone changes for 2 ms (the output stage of the
+    engine comes in or goes out) it left steps of -62 dBFS that were no click.
     """
     engine, copy = (np.atleast_2d(np.asarray(both, dtype=np.float64)) for both in (engine, copy))
     n = min(engine.shape[-1], copy.shape[-1])
@@ -625,6 +628,10 @@ def _looked_at(engine: np.ndarray, copy: np.ndarray, place: int, sr: int, reach:
         clicks = [int(of_the_copy[click["sample"]]) for click in found.get("clicks", [])]
         # More than the detector lists cannot be asked for one by one.
         whole = len(clicks) == found.get("click_count", 0)
+        if reach > UR22_PATH_REACH:
+            least = UR22_STAYS * 10.0 ** (UR22_CLICK_DB / 20.0)
+            seen_from = max(seen_from, 20.0 * float(np.log10(least)))
+            clicks = [at for at in clicks if np.nanmax(np.abs(np.diff(left[_around(at, sr)]))) >= least]
         counts.append(len(_there_beside_as_well(clicks, left, sent, came, place, sr, reach)) if whole else int(found["click_count"]))
     return counts, seen_from
 
@@ -641,6 +648,11 @@ def _left_of_the_copy(sent: np.ndarray, came: np.ndarray, moved: int, sr: int, r
     return left
 
 
+def _around(at: int, sr: int) -> slice:
+    """Where a click is that the detector names at `at`: it tells of the first of what lies within 5 ms."""
+    return slice(max(0, at - 4), at + int(0.005 * sr) + 4)
+
+
 def _there_beside_as_well(clicks: list[int], left: np.ndarray, sent: np.ndarray, came: np.ndarray, place: int, sr: int, reach: int = UR22_PATH_REACH) -> list[int]:
     """Those of `clicks` that are there at the places beside `place` as well: see `look_for_clicks_of_the_loop`."""
     asked, sure = False, set()
@@ -655,8 +667,7 @@ def _there_beside_as_well(clicks: list[int], left: np.ndarray, sent: np.ndarray,
         asked = True
         stays = []
         for at in clicks:
-            # The detector names the first of what lies within 5 ms: the click itself may be the last of it.
-            around = slice(max(0, at - 4), at + int(0.005 * sr) + 4)
+            around = _around(at, sr)
             here, other = np.abs(np.diff(left[around])), np.abs(np.diff(there[around]))
             both = ~np.isnan(here) & ~np.isnan(other)
             if not np.any(both):
