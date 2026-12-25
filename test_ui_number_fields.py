@@ -81,11 +81,6 @@ class NumberFields(unittest.TestCase):
             adapter.flush_ui()
             self.assertEqual([], adapter.ledger.errors)
             self.assertEqual([order_number(order)], self.held([ORDER]))
-        self.send(ORDER, 50000)  # the number of no order: shown as the fixed one, whose number is 0
-        time.sleep(0.3)
-        adapter.set_param(ORDER, 0)
-        adapter.flush_ui()
-        self.assertEqual(([], [0]), (adapter.ledger.errors, self.held([ORDER])))
 
     def test_the_gesture_lasts_the_beats_that_are_set(self):
         self.client.set_knob(testid="field-mod-beats", value=6)

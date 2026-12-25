@@ -1,7 +1,7 @@
 <script lang="ts">
   import { paramStore } from '$lib/stores/params.svelte';
   import { pulled, takesBack, type Press } from '$lib/utils/pull';
-  import { toSend, type Sent } from '$lib/utils/sent';
+  import { toSend } from '$lib/utils/sent';
 
   // A whole number of a parameter, set by dragging, the wheel, the arrow
   // keys or typing (the way the tempo field works). The number belongs to
@@ -44,7 +44,6 @@
   /** Pixels of a drag for one step. */
   const DRAG_PX = 4;
 
-  const sent: Sent = {};
   let el: HTMLDivElement | undefined = $state();
   let editing = $state(false);
   let typed = $state('');
@@ -61,7 +60,7 @@
     if (!Number.isFinite(next)) return false;
     const held = Math.min(max, Math.max(min, Math.round(next)));
     // A drag reports every move of the mouse: only a new value is sent.
-    if (toSend(sent, held, paramStore.stored(paramId, initial))) paramStore.send(paramId, held);
+    if (toSend(paramStore.sent(paramId), held, paramStore.stored(paramId, initial))) paramStore.send(paramId, held);
     return true;
   }
 
@@ -96,7 +95,7 @@
     if (steps !== 0) {
       drag.set = true;
       set(drag.value + steps);
-    } else if (takesBack(drag) && toSend(sent, drag.held, paramStore.stored(paramId, initial))) paramStore.send(paramId, drag.held);
+    } else if (takesBack(drag) && toSend(paramStore.sent(paramId), drag.held, paramStore.stored(paramId, initial))) paramStore.send(paramId, drag.held);
   }
 
   function onPointerUp(): void {

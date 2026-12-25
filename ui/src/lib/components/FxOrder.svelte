@@ -48,9 +48,8 @@
   }
 
   function send(next: number[]): void {
-    // The number, not the order: one that names no order is shown, and played, as the fixed one, and is not its number.
-    const number = fxOrderNumber(next);
-    if (number !== paramStore.stored(P.fx_order, 0)) paramStore.send(P.fx_order, number);
+    if (next.every((kind, at) => kind === order[at])) return;
+    paramStore.send(P.fx_order, fxOrderNumber(next));
   }
 
   function chipAt(clientX: number, clientY: number): number | null {

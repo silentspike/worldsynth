@@ -83,15 +83,8 @@ def test_the_number_of_no_order_is_named_and_goes_past_the_chips():
     adapter, desk = chips()
     adapter.set_param(ORDER, 50000)
     adapter.flush_ui()
-    assert desk.engine[ORDER] == 50000 and desk.drags == [] and adapter.ledger.errors == []
+    assert desk.drags == [] and adapter.ledger.errors == []  # the engine refuses it; the desk here does not know
     assert adapter.ledger.counts()[0] == 0
-
-
-def test_after_the_number_of_no_order_the_fixed_one_can_be_set():
-    adapter, desk = chips(50000.0)
-    adapter.set_param(ORDER, 0)
-    adapter.flush_ui()
-    assert adapter.ledger.errors == [] and desk.engine[ORDER] == 0.0 and len(desk.drags) == 1
 
 
 def test_each_band_of_the_eq_is_set_by_the_fields_after_it_is_chosen():

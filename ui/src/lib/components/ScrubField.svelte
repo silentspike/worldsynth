@@ -1,10 +1,11 @@
 <script lang="ts">
-  // A value that is not a parameter of the engine (a point of an MSEG, a
-  // step of the sequencer): dragged up and down, the wheel, the arrow keys
+  // A value that has no knob: a point of an MSEG, a step of the sequencer, a
+  // parameter that needs a number (the place between the scenes): dragged up and down, the wheel, the arrow keys
   // (Shift finer), Home for its default, or typed after a double click.
   // NumberField is the same for a whole-number parameter.
   import { pulled, takesBack, type Press } from '$lib/utils/pull';
   import { toSend, type Sent } from '$lib/utils/sent';
+  import { paramStore } from '$lib/stores/params.svelte';
 
   interface Props {
     value: number;
@@ -59,7 +60,8 @@
   /** A drag over this many pixels goes through the whole range. */
   const RANGE_PX = 160;
 
-  const sent: Sent = {};
+  const own: Sent = {}; // of a value that is no parameter
+  const sent = (): Sent => (paramId === undefined ? own : paramStore.sent(paramId, exact));
   let el: HTMLDivElement | undefined = $state();
   let editing = $state(false);
   let typed = $state('');
@@ -80,7 +82,7 @@
   function set(next: number): boolean {
     if (disabled || !Number.isFinite(next)) return false;
     const v = held(next);
-    if (toSend(sent, v, value)) onchange(v);
+    if (toSend(sent(), v, value)) onchange(v);
     return true;
   }
 
@@ -118,7 +120,7 @@
     if (held(next) !== held(drag.held)) {
       drag.set = true;
       set(next);
-    } else if (takesBack(drag) && toSend(sent, drag.held, value)) onchange(drag.held); // back on its step: the value it had
+    } else if (takesBack(drag) && toSend(sent(), drag.held, value)) onchange(drag.held); // back on its step: the value it had
   }
 
   function onPointerUp(): void {
