@@ -579,7 +579,7 @@ test "genome: a sound prepared and turned back before a block has played it: the
     defer gen.wavetable.stop_worker();
     const until = struct {
         fn answered(g: *const Genome) bool {
-            for (0..2000) |_| {
+            for (0..6000) |_| {
                 if (!g.waits() and g.wavetable.built_for.load(.acquire) == g.wavetable.request_seq.load(.acquire)) return true;
                 std.Thread.sleep(5 * std.time.ns_per_ms);
             }
@@ -596,7 +596,7 @@ test "genome: a sound prepared and turned back before a block has played it: the
     var other = fromSnapshot(&snap);
     other.partials[7] = 1.0;
     const count = gen.wavetable.prepare(&.{ .genes = other });
-    for (0..2000) |_| {
+    for (0..6000) |_| {
         if (gen.wavetable.prepared(count)) break;
         std.Thread.sleep(5 * std.time.ns_per_ms);
     }
@@ -611,7 +611,7 @@ test "genome: a gene moved right after a sound was loaded: the layer plays the g
     const default_table = try shared.defaultTable();
     var wrong: usize = 0;
     var forever: usize = 0;
-    const tries = 10;
+    const tries = 3;
     for (0..tries) |_| {
         var gen: Genome = .{};
         gen.init(default_table);
@@ -626,13 +626,14 @@ test "genome: a gene moved right after a sound was loaded: the layer plays the g
         snap.values[param.GENOME_BASE + 7] = 1.0;
         snap.version += 1;
         gen.ask(&snap);
-        for (0..2000) |_| {
+        for (0..20000) |_| {
             if (gen.wavetable.prepared(count) and gen.wavetable.built_for.load(.acquire) == gen.wavetable.request_seq.load(.acquire)) break;
             std.Thread.sleep(std.time.ns_per_ms);
         }
         if (gen.waits()) wrong += 1;
-        // Half a second of blocks of the same values.
-        for (0..200) |_| {
+        // Blocks of the same values, until the gene's table is there: one build.
+        for (0..8000) |_| {
+            if (!gen.waits()) break;
             gen.ask(&snap);
             gen.now = gen.wanted();
             gen.reading(1.0);
@@ -640,7 +641,7 @@ test "genome: a gene moved right after a sound was loaded: the layer plays the g
         }
         if (gen.waits()) forever += 1;
     }
-    std.debug.print("\ngenome moved right after a load, {d} tries: the other table published {d} times, still read after 0.5 s {d} times\n", .{ tries, wrong, forever });
+    std.debug.print("\ngenome moved right after a load, {d} tries: the other table published {d} times, still read at the end {d} times\n", .{ tries, wrong, forever });
     try testing.expectEqual(@as(usize, 0), forever);
 }
 

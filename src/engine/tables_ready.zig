@@ -17,16 +17,20 @@
 //! has, and it is said: in the log, or to the queue of the audio thread.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const param = @import("param.zig");
 const genome = @import("genome.zig");
 const wavetable_builder = @import("wavetable_builder.zig");
 
+/// A Debug build works a second and more on a table, on a machine that has
+/// other work several: there the limits below are ten times as long.
+const SLOWER: u64 = if (builtin.mode == .Debug) 10 else 1;
 /// How long a load waits for its tables: eight of them side by side take
 /// some 60 ms, a machine under load several times that.
-pub const LOAD_LIMIT_NS: u64 = 3 * std.time.ns_per_s;
+pub const LOAD_LIMIT_NS: u64 = 3 * SLOWER * std.time.ns_per_s;
 /// How long a block of an offline render waits for one, once: after that
 /// no block waits any more until the host sets its mode anew.
-pub const RENDER_LIMIT_NS: u64 = 5 * std.time.ns_per_s;
+pub const RENDER_LIMIT_NS: u64 = 5 * SLOWER * std.time.ns_per_s;
 const LOOK_NS: u64 = std.time.ns_per_ms / 4;
 
 /// Off the audio thread, on the one that loads, once the layers hold the new
