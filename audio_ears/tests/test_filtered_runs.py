@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from audio_ears.core import capture
-from audio_ears.suites import filter_limits, filters_v2
+from audio_ears.suites import filters_v2
 from audio_ears.suites.filter_limits import RANGE_TONE_HZ
 from audio_ears.suites.test_registry import AGGREGATES, RECORDINGS
 
@@ -227,8 +227,3 @@ def test_a_tone_that_stands_still_reads_as_still_wherever_its_take_was_cut(takes
     sway = np.sin(2 * np.pi * 2.0 * t)
     little, enough = (voices((dark + (1 + depth * sway) * (still - dark))[:2 * SR]) for depth in (0.01, 0.3))
     assert little["centroid_cv"] < 0.005 and enough["centroid_cv"] > 0.01, (little["detail"], enough["detail"])
-    # With all else as a good chord has it, that reading decides.
-    good = {k: enough[k] for k in ("spectral_bandwidth_hz", "spectral_flatness", "rms_db")} | {"chord_notes_missing": 0}
-    for r, passes in ((little, False), (enough, True)):
-        score, ok = filter_limits.verdict("P7-VoiceChar", good | {"centroid_cv": r["centroid_cv"]})
-        assert ok is passes and (score >= 9) is passes, r["detail"]

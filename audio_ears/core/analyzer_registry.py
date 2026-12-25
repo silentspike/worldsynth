@@ -150,6 +150,7 @@ _REGISTRY: dict[str, dict] = {
             "sweet_spot_analysis": None,
             "rms_segmented": None,
             "filter_limits.notes_missing": None,  # suites/filter_limits.py
+            "filter_limits.voices_open": None,
             "centroid_coefficient_of_variation": None,
             "topo_morph_analysis": None,
             # Derived/Composite metrics (Weg 1: complex logic → single result)
