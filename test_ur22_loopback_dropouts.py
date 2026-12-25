@@ -267,21 +267,40 @@ class LoopbackClicks(unittest.TestCase):
         struck = loop.copy()
         struck[[40000, 70000, 100000]] += 10.0 ** (-50.0 / 20.0)
         place = path_scoring.moved_against(engine, loop, SR)
-        at_a_place = path_scoring._clicks_at
+        at_a_place = path_scoring._left_of_the_copy
+        kept = 0.11  # the most that was left of one in 880 takes
+        before = []
 
         def misfit(sent, came, moved, sr):
-            counts, found, looked_at, left = at_a_place(sent, came, moved, sr)
-            if moved == place:
-                found = [sorted(side + [55000, 85000]) for side in found]
-                counts = [len(side) for side in found]
-            return counts, found, looked_at, left
+            left = at_a_place(sent, came, moved, sr)
+            left[[55000, 85000, *before]] += 10.0 ** (-50.0 / 20.0) * (1.0 if moved == place else kept)
+            return left
 
-        with patch.object(path_scoring, "_clicks_at", misfit):
+        with patch.object(path_scoring, "_left_of_the_copy", misfit):
             self.assertEqual(clicks_of_the_loop(engine, loop, SR), 0)
             self.assertEqual(clicks_of_the_loop(engine, struck, SR), 3)
+            before = [39900, 69850, 99800]  # the detector tells of these, and not of the clicks up to 5 ms after them
+            self.assertEqual(clicks_of_the_loop(engine, struck, SR), 3)
+            before = []
             with patch.object(path_scoring, "UR22_NEIGHBOURS", 0):
                 self.assertEqual(clicks_of_the_loop(engine, loop, SR), 2)
                 self.assertEqual(clicks_of_the_loop(engine, struck, SR), 5)
+
+    def test_a_click_that_a_louder_rest_beside_hides_from_the_detector_stays(self):
+        # A place beside that fits may leave up to 3 dB more. The detector finds nothing there, and the click is there all
+        # the same: asked by the detector, ten of ten were lost in ten takes of a vocoder and of noise.
+        engine = stepping()
+        struck = over_the_loop(engine)
+        height = 90.0 * np.median(np.abs(np.diff(what_the_loop_adds(engine, struck, SR)[256:-256])))
+        struck[[40000, 70000, 100000]] += height
+        place = path_scoring.moved_against(engine, struck, SR)
+        at_a_place, noise = path_scoring._left_of_the_copy, 10.0 ** (-99.0 / 20.0) * np.random.default_rng(4).standard_normal(3 * SR)
+
+        def louder_beside(sent, came, moved, sr):
+            return at_a_place(sent, came, moved, sr) + (0.0 if moved == place else 0.95 * noise)
+
+        with patch.object(path_scoring, "_left_of_the_copy", louder_beside):
+            self.assertEqual(clicks_of_the_loop(engine, struck, SR), 3)
 
     def test_a_click_at_either_end_counts(self):
         # Laid further on, the first samples are in the part that says nothing; the places on the other side look at them.
@@ -301,25 +320,23 @@ class LoopbackClicks(unittest.TestCase):
         self.assertEqual(clicks_of_the_loop(engine, struck, SR), 7)
 
     def test_a_place_beside_has_a_say_only_where_it_fits_and_looks(self):
-        engine = stepping()
-        loop = over_the_loop(engine)
-        near_the_end = 143000
+        at, n = 30000, 40000
+        noise = np.random.default_rng(6).standard_normal(n)
 
-        def told(beside, left, looked_at):
-            """One click near the end at the place taken, and what the places beside say of it."""
-            def at_a_place(sent, came, moved, sr):
-                here = moved == place
-                return [1], [[near_the_end] if here else beside], np.arange(256, near_the_end + 1 if here else looked_at), 1.0 if here else left
-            with patch.object(path_scoring, "_clicks_at", at_a_place):
-                return clicks_by_side(engine, loop, SR)
+        def told(height, level, until):
+            """One click at the place taken, and what the places beside say of it: how high, over which noise, looking how far."""
+            here, beside = noise.copy(), level * noise
+            here[at] += 100.0
+            beside[at] += height
+            beside[until:] = np.nan
+            with patch.object(path_scoring, "_left_of_the_copy", lambda *_: beside):
+                return path_scoring._there_beside_as_well([at], here, np.zeros(n), np.zeros(n), 0, SR)
 
-        place = path_scoring.moved_against(engine, loop, SR)
-        for what, beside, left, looked_at, counts in (
-                ("there as well", [near_the_end + 100], 1.5, near_the_end + 1, 1), ("not there", [], 1.5, near_the_end + 1, 0),
-                ("another one", [near_the_end - 1000], 1.5, near_the_end + 1, 0), ("fits worse", [], 2.5, near_the_end + 1, 1),
-                ("nobody looks there", [], 1.5, near_the_end, 0)):
+        for what, height, level, until, stays in (
+                ("there as well", 100.0, 1.0, n, True), ("half of it", 60.0, 1.0, n, True), ("a tenth of it", 10.0, 1.0, n, False),
+                ("not there", 0.0, 1.0, n, False), ("fits worse", 0.0, 2.0, n, True), ("nobody looks there", 100.0, 1.0, at - 100, False)):
             with self.subTest(what):
-                self.assertEqual(told(beside, left, looked_at), [counts])
+                self.assertEqual(told(height, level, until), [at] if stays else [])
 
     def test_a_sound_against_itself_on_the_two_sides_is_laid_over_as_well(self):
         engine = np.stack([stepping(), -stepping()])
