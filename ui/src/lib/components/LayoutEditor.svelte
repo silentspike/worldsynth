@@ -483,13 +483,13 @@
         </div>
 
         <div class="toolbar-colors">
-          <input type="color" class="color-dot" data-testid="input-layout-color-accent" value={getColor('accent')} title="Akzentfarbe"
+          <input type="color" class="color-dot" data-testid="input-layout-color-accent" value={getColor('accent')} title="Accent color"
             onchange={(e) => setColor('accent', e)} />
-          <input type="color" class="color-dot" data-testid="input-layout-color-bg" value={getColor('bg')} title="Hintergrundfarbe"
+          <input type="color" class="color-dot" data-testid="input-layout-color-bg" value={getColor('bg')} title="Background color"
             onchange={(e) => setColor('bg', e)} />
-          <input type="color" class="color-dot" data-testid="input-layout-color-text" value={getColor('text')} title="Textfarbe"
+          <input type="color" class="color-dot" data-testid="input-layout-color-text" value={getColor('text')} title="Text color"
             onchange={(e) => setColor('text', e)} />
-          <input type="color" class="color-dot" data-testid="input-layout-color-border" value={getColor('border')} title="Rahmenfarbe"
+          <input type="color" class="color-dot" data-testid="input-layout-color-border" value={getColor('border')} title="Border color"
             onchange={(e) => setColor('border', e)} />
         </div>
 
