@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { pulled, type Press } from '$lib/utils/pull';
+  import { pulled, takesBack, type Press } from '$lib/utils/pull';
   import { paramStore, meteringStore } from '$lib/stores/params.svelte';
   import { P } from '$lib/params/engine';
 
@@ -65,8 +65,10 @@
     const up = pulled(drag, e.clientY);
     if (up === null) return;
     const steps = Math.round(up / DRAG_PX);
-    if (steps !== 0) set(drag.value + steps * (e.shiftKey ? 0.1 : 1));
-    else if (!fromHost && drag.held !== paramStore.stored(P.tempo, DEFAULT)) paramStore.send(P.tempo, drag.held);
+    if (steps !== 0) {
+      drag.set = true;
+      set(drag.value + steps * (e.shiftKey ? 0.1 : 1));
+    } else if (takesBack(drag) && !fromHost && drag.held !== paramStore.stored(P.tempo, DEFAULT)) paramStore.send(P.tempo, drag.held);
   }
 
   function onPointerUp(): void {

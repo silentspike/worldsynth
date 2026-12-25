@@ -46,3 +46,8 @@ export function gridMove(key: string, row: number, column: number, rows: number)
     default: return null;
   }
 }
+
+/** Where the row of a parameter is in the order shown; the first row when it is not there. */
+export function rowOf(ids: readonly number[], id: number | null): number {
+  return id === null ? 0 : Math.max(0, ids.indexOf(id));
+}

@@ -15,7 +15,7 @@ import json
 import time
 import unittest
 
-from audio_ears.core.ws import engine_param_values, ws_connect, ws_send_text
+from audio_ears.core.ws import engine_param_values, start_drain, ws_connect, ws_send_text
 from ui_test import UITestClient
 
 TEMPO, SEQ_GATE = 126, 351  # engine.ts: tempo, seq_gate
@@ -29,6 +29,7 @@ class TypedFields(unittest.TestCase):
     def setUpClass(cls):
         cls.client = UITestClient()
         cls.sock = ws_connect()
+        start_drain(cls.sock)
         cls.found = engine_param_values([TEMPO, SEQ_GATE, LOWEST_VELOCITY, CUTOFF, *CHORD])
 
     @classmethod

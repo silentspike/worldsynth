@@ -255,6 +255,18 @@ pub const FormantFilter = struct {
     /// What the coefficients stand for (`run`), null when set otherwise.
     controls: ?Controls = null,
 
+    /// What sounded in the middle goes on at two sides: this one is the left
+    /// from here on, `right` the other, each as loud as its side is.
+    pub fn part(self: *Self, right: *Self, to_left: f32, to_right: f32) void {
+        right.* = self.*;
+        inline for (.{ self, right }, .{ to_left, to_right }) |side, gain| {
+            for (&side.z1, &side.z2) |*a, *b| {
+                a.* *= gain;
+                b.* *= gain;
+            }
+        }
+    }
+
     /// Initialize with default vowel "A".
     pub fn init(sample_rate: f32) Self {
         var self: Self = .{

@@ -89,6 +89,10 @@ jobs:
               - 'scripts/**'
               - 'tools/**'
               - 'requirements-test.txt'
+              # what the import of a wavetable reads is held against it (audio_ears/data/wav_import_read.json)
+              - 'ui/src/lib/audio/wav.ts'
+              - 'ui/src/lib/components/WavetableEditor.svelte'
+              - 'ui/src/lib/params/engine.ts'
               - 'ui/src/lib/components/OscSection.svelte'
               - 'ui/src/lib/components/FmMatrix.svelte'
             ci:
@@ -241,6 +245,32 @@ jobs:
           # runner says only "All N tests passed."
           ./zig-out/bin/test --test-filter="eight runs through the engine" 2>&1 | tee reference.log
           grep -q "1 passed; 0 skipped; 0 failed" reference.log
+
+      # A factory preset that is silent, overloads, lies off in loudness or
+      # sets a parameter out of its range fails here: played as its category
+      # is, then all eight keys at full velocity for the peak. The genome
+      # partial by partial, against what its oscillator plays. The init
+      # presets are no sounds of the bank but where one begins (a sampler
+      # without a file is silent).
+      - name: Factory presets (range, loudness, peak, silence)
+        timeout-minutes: 15
+        run: |
+          zig build presets-tool -Doptimize=ReleaseFast -Dcpu=native
+          mapfile -t bank < <(find presets/factory -name '*.wsp' -not -path '*/init/*' | sort)
+          mapfile -t genomes < <(find presets/factory/genetic -name '*.wsp' | sort)
+          echo "${#bank[@]} factory presets, ${#genomes[@]} of them genetic"
+          # A folder that moved would leave nothing to check, and pass.
+          if [ "${#genomes[@]}" -lt 10 ]; then
+            echo "::error::fewer than ten genetic presets under presets/factory/genetic"
+            exit 1
+          fi
+          ./zig-out/bin/worldsynth-presets check --factory "${bank[@]}"
+          ./zig-out/bin/worldsynth-presets check --factory --phrase full "${bank[@]}"
+          # Into a file first: behind a pipe its exit code would be lost.
+          rc=0
+          ./zig-out/bin/worldsynth-presets genome "${genomes[@]}" > genomes.txt || rc=$?
+          cut -c1-160 genomes.txt
+          [ "$rc" -eq 0 ]
 
       # No way from the audio thread to a lock, a system call, a spin loop or
       # what is marked as off the audio thread. The program as well: the

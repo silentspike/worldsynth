@@ -76,6 +76,7 @@ worldsynth:
   osc3_xmod_source: 151
   # Unison (WP-182, ParamIDs 155-172)
   osc1_uni_count: 155
+  voice_limit: 391
   osc1_uni_detune: 156
   osc1_uni_spread: 157
   osc1_uni_curve: 158
@@ -148,6 +149,10 @@ worldsynth:
   env_decay: 41
   env_sustain: 42
   env_release: 43
+  # The filter envelope of each voice
+  fenv_amount: 273
+  fenv_attack: 274
+  fenv_sustain: 276
   # Master
   master_volume: 5
   master_pan: 6

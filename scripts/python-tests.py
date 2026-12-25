@@ -2,8 +2,8 @@
 """The Python tests that need no engine, and proof that they ran.
 
   scripts/python-tests.py                    run them all
-  scripts/python-tests.py --jobs 4           in four processes side by side,
-                                             each taking the next file
+  scripts/python-tests.py --jobs 4           four side by side, each file in a
+                                             process of its own
   scripts/python-tests.py --write-counts     and note how many each file has
   scripts/python-tests.py --without librosa  where a package cannot be had:
                                              the tests that need it are named
@@ -41,6 +41,9 @@ for _threads in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
 import pytest  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# As `python -m pytest` in the root has it. A process of --jobs reads this line as well: without it the files below
+# audio_ears/tests found their own package only if a file from the root had been there before them.
+sys.path.insert(0, str(ROOT))
 
 # Test files that are run by hand, and why.
 BY_HAND = {
@@ -69,8 +72,10 @@ BY_HAND = {
     "test_ui_genome.py": "needs the running UI and the engine",
     "test_ui_preset_search.py": "needs the running UI and the engine, with an empty preset folder",
     "test_ui_view_stays.py": "needs the running UI and the engine",
+    "test_ui_fx_reload.py": "needs the running UI and the engine",
     "test_ui_fx_switch.py": "needs the running UI and the engine",
     "test_ui_typed_fields.py": "needs the running UI and the engine",
+    "test_ui_engine_answers.py": "needs the running UI and the engine, in blocks of another length than 128",
 }
 
 # Tests that need a package an environment may lack (the CI has them all:
@@ -92,6 +97,10 @@ NEEDS = {
 COUNTS = ROOT / "scripts" / "python-tests.counts"
 
 STILL_RUNNING_S = 300
+
+# Loaded once for all processes of --jobs: scipy.signal alone takes 1.7 s, and most files need it. Packages of others
+# only, never one of ours: what a test changes in those must not be there for the next.
+PRELOADED = ["pytest", "numpy", "scipy.signal"]
 
 
 def read_counts() -> dict[str, int]:
@@ -164,9 +173,14 @@ def run_file(command: list[str], name: str) -> tuple[str, int, Tally, float, str
 def run_side_by_side(command: list[str], files: list[str], jobs: int, tally: Tally) -> tuple[int, list[str]]:
     """Every file in one of so many processes; pytest's code, and the files without a result."""
     code, left = 0, dict.fromkeys(files)
-    # Started anew and not forked: a process begins as one that runs alone does.
-    with concurrent.futures.ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("spawn"),
-                                                initializer=end_with_the_parent) as pool:
+    # A process ends with its file: what one file left set in a module made another one red or green, by which of them
+    # the process had taken before. Every one is forked from a server that has run no test and holds PRELOADED only.
+    # Never 2 or more to save time: Python 3.13 and 3.14 start no new process while they still count a free one, so the
+    # pool stands still once every process has had its share (4 processes, 40 tasks: with 2 it stopped after 8).
+    context = multiprocessing.get_context("forkserver")
+    context.set_forkserver_preload(PRELOADED)
+    with concurrent.futures.ProcessPoolExecutor(jobs, mp_context=context,
+                                                initializer=end_with_the_parent, max_tasks_per_child=1) as pool:
         for done in concurrent.futures.as_completed([pool.submit(run_file, command, name) for name in files]):
             try:
                 name, its_code, its, seconds, text = done.result()

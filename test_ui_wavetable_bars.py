@@ -40,6 +40,14 @@ class WavetableBars(unittest.TestCase):
         held = engine_param_values(numbers)
         return [held[number] for number in numbers]
 
+    def height(self, n: int) -> float:
+        """The room of a bar in pixels. Enough of them for a hand: a bar of 12 px had twelve steps, and what a test
+        allows, a pixel or so, was an eighth of the whole way."""
+        name = f"handle-wavetable-harmonic-{n}"
+        height = self.client.control_state([name], reach=True)[name]["height"]
+        self.assertGreater(height, 40.0)
+        return height
+
     def press(self, n: int, size: float) -> None:
         self.client.draw([[0.5, 1.0 - size], [0.5, 1.0 - size]], testid=f"handle-wavetable-harmonic-{n}")
 
@@ -56,12 +64,11 @@ class WavetableBars(unittest.TestCase):
                     self.press(n, 0.6)
                     time.sleep(0.3)
                     after = self.partials(key)
-                    self.assertAlmostEqual(after[n], 0.6, delta=1.5 / shown[names[n]]["height"])
+                    self.assertAlmostEqual(after[n], 0.6, delta=1.5 / self.height(n))
                     self.assertEqual(after[:n] + after[n + 1:], before[:n] + before[n + 1:])
 
     def test_the_bar_stands_where_the_pointer_is(self):
-        height = self.client.control_state(["handle-wavetable-harmonic-4"], reach=True)["handle-wavetable-harmonic-4"]["height"]
-        self.assertGreater(height, 40.0)  # the room of the bar, not the bar: a bar of 0 was 2 px high
+        height = self.height(4)
         for size in (0.9, 0.5, 0.1):
             with self.subTest(size=size):
                 self.press(4, size)
@@ -72,7 +79,7 @@ class WavetableBars(unittest.TestCase):
 
     def test_the_foot_turns_a_partial_off_and_home_brings_its_default(self):
         self.press(5, 0.7)
-        self.press(5, 0.0)
+        self.press(5, 0.5 / self.height(5))  # the last pixel; the edge under it is the number's
         time.sleep(0.3)
         self.assertEqual(self.partials()[5], 0.0)
         self.press(0, 0.3)
@@ -84,8 +91,7 @@ class WavetableBars(unittest.TestCase):
         self.press(0, 0.7)
         time.sleep(0.3)
         before = self.partials()
-        height = self.client.control_state(["handle-wavetable-harmonic-0"], reach=True)["handle-wavetable-harmonic-0"]["height"]
-        below = 1.0 + 5.0 / height  # five pixels under the foot: on the number, which is 12 px high
+        below = 1.0 + 5.0 / self.height(0)  # five pixels under the foot: on the number, which is 12 px high
         self.client.draw([[0.5, below], [0.5, below]], testid="handle-wavetable-harmonic-0")
         time.sleep(0.3)
         self.assertEqual(self.partials(), before)
@@ -93,6 +99,18 @@ class WavetableBars(unittest.TestCase):
         self.client.draw([[0.5, 0.5], [0.5, below]], testid="handle-wavetable-harmonic-0")
         time.sleep(0.3)
         self.assertEqual(self.partials()[0], 0.0)
+
+    def test_a_hand_that_runs_out_below_turns_a_partial_off(self):
+        # Partial 1 has a number under its bar, partial 6 none; ten pixels under the foot, and far below the editor.
+        for n in (0, 5):
+            for under in (10.0, 200.0):
+                with self.subTest(partial=n + 1, pixels_under_the_foot=under):
+                    self.press(n, 0.7)
+                    time.sleep(0.3)
+                    self.assertAlmostEqual(self.partials()[n], 0.7, delta=1.5 / self.height(n))
+                    self.client.draw([[0.5, 0.5], [0.5, 1.0 + under / self.height(n)]], testid=f"handle-wavetable-harmonic-{n}")
+                    time.sleep(0.3)
+                    self.assertEqual(self.partials()[n], 0.0)
 
     def test_one_stroke_draws_the_bars_it_passes(self):
         # From the first bar's middle three bars on (a bar is as wide as its own element), from low to high.

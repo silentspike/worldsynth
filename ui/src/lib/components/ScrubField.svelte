@@ -3,7 +3,7 @@
   // step of the sequencer): dragged up and down, the wheel, the arrow keys
   // (Shift finer), Home for its default, or typed after a double click.
   // NumberField is the same for a whole-number parameter.
-  import { pulled, type Press } from '$lib/utils/pull';
+  import { pulled, takesBack, type Press } from '$lib/utils/pull';
 
   interface Props {
     value: number;
@@ -110,8 +110,10 @@
     const up = pulled(drag, e.clientY);
     if (up === null) return;
     const next = fromScale(drag.value + (up / RANGE_PX) * span() * (e.shiftKey ? 0.1 : 1));
-    if (held(next) !== held(drag.held)) set(next);
-    else if (value !== drag.held) onchange(drag.held); // back on its step: the value it had
+    if (held(next) !== held(drag.held)) {
+      drag.set = true;
+      set(next);
+    } else if (takesBack(drag) && value !== drag.held) onchange(drag.held); // back on its step: the value it had
   }
 
   function onPointerUp(): void {

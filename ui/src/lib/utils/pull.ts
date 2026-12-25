@@ -5,6 +5,8 @@ export const SLIP_PX = 2;
 export interface Press {
   y: number;
   pulling: boolean;
+  /** Whether the drag has set a value of its own. */
+  set?: boolean;
 }
 
 /**
@@ -19,4 +21,14 @@ export function pulled(press: Press, y: number): number | null {
     press.y -= Math.sign(up) * SLIP_PX;
   }
   return press.y - y;
+}
+
+/**
+ * Whether a drag that is back at its beginning has a value of its own to take back. Only once: what a host, a preset or
+ * another window set before the drag did, or sets after it was taken back, is not the drag's to undo.
+ */
+export function takesBack(press: Press): boolean {
+  const own = press.set === true;
+  press.set = false;
+  return own;
 }
