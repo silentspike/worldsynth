@@ -8,7 +8,7 @@ what the band limit lifts over 0.985; and a line of 32 samples that every
 sound takes: under the knee that is all, a sample over it is seen 32 samples
 before it leaves, the stage settles on what it has kept and comes in over the
 signal from the line (which is where the stage's own output is in time), and
-half a second after the last sample over the knee it goes out the same way.
+half a second after the last sample over the knee it goes out again, over 50 ms.
 
 Each check holds what it measures against the code's own numbers
 (analyzers/objective/output_stage_model.py):
@@ -617,9 +617,9 @@ def judge_fade(takes: Takes) -> list[Reading]:
         squeezed = 10.0 ** (stage_tone(FADE_HIGH, hz, ENGINE_RATE)["curve_db"] / 20.0)
         for at_s, entering, what in ((came, True, "comes in"), (left_at, False, "goes out")):
             # The stage comes in within the 32 samples before the first
-            # sample over the knee leaves, and goes out within 20; the
+            # sample over the knee leaves, and goes out within 50 ms; the
             # window is wide for a stage that takes longer.
-            window = envelope[max(0, int((at_s - 0.005) * sr)):int((at_s + 0.035) * sr)]
+            window = envelope[max(0, int((at_s - 0.005) * sr)):int((at_s + (0.035 if entering else 0.070)) * sr)]
             depth, _at = deepest_dip_db(window)
             model = blend_dip_db(hz, ENGINE_RATE, entering, wet_against_dry=squeezed if entering else 1.0)
             # Half a dB within a few milliseconds is at the edge of what is

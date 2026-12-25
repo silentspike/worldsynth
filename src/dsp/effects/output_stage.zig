@@ -49,7 +49,7 @@ const spectrum_mod = @import("../utilities/spectrum.zig");
 // samples old, and after 12 samples it comes in over the next 20 over the
 // signal from the line, which is at the same place in time. Half a second
 // after the wave was last over the knee, at a sample or between two, it goes
-// out the same way and rests.
+// out again, over 50 ms, and rests.
 //
 // It used to fade in over the signal as it came, which is 5.4 samples
 // ahead of what the stage gives: half way through the fade the two cancel
@@ -180,6 +180,15 @@ const STAGE_SAMPLES: u32 = 6 + PEAK_AHEAD + GLIDE;
 /// over the knee finds the stage in.
 const WARM: u32 = 12;
 const RAMP: u32 = LATENCY - WARM;
+/// How long it takes to go out. The curve and its filters are 5.8 samples
+/// late and the line can only be a whole number, so a tone lies a fraction of
+/// a sample apart in the two: 0.17 up to a few kHz, more towards the top of
+/// the band. Crossed within the 20 samples it has to come in in, that bends
+/// the tone: under 4435 Hz it left 49 dB down what is no steady tone. No peak
+/// waits for the stage to leave, so it takes its time, and 90 dB down is left.
+/// A peak that comes while it leaves finds it in: from wherever it is, it is
+/// back within RAMP samples, and the peak goes out after LATENCY.
+const OUT_S: f64 = 0.050;
 /// How much of what came in the stage keeps: LATENCY to give out, and the
 /// rest for its filters to settle on when it wakes. Started empty, they
 /// ring for some hundred samples near half the sample rate (the slowest of
@@ -748,6 +757,7 @@ pub const OutputStage = struct {
         const stay: u32 = @intFromFloat(STAY_S * rate);
         const limiter = Limiter.at(rate);
         const step: f64 = 1.0 / @as(f64, RAMP);
+        const step_out: f64 = 1.0 / (OUT_S * rate);
         self.pull = 1.0 / (BIAS_S * 8.0 * rate);
         for (left, right) |*l, *r| {
             // The line: what came LATENCY samples ago goes on, what came
@@ -778,7 +788,7 @@ pub const OutputStage = struct {
                 self.awake +|= 1;
                 if (self.awake > WARM) self.through = @min(1.0, self.through + step);
             } else {
-                self.through = @max(0.0, self.through - step);
+                self.through = @max(0.0, self.through - step_out);
             }
             const y = direct + splat(self.through) * (limited - direct);
             inline for (.{ l, r }, 0..) |out, channel| {
@@ -1427,6 +1437,89 @@ test "the stage stays in while the wave is over the knee between the samples, an
     }
 }
 
+test "going out, the stage turns a tone so slowly that it stays the tone it was" {
+    // 4435 Hz at 0.93 for half a second, then at 0.80, under the knee: half a second later the stage leaves.
+    const hz = 4434.96;
+    for ([_]f64{ 44_100.0, 48_000.0, 96_000.0 }) |rate| {
+        const w = 2.0 * std.math.pi * hz / rate;
+        const lower: usize = @intFromFloat(0.5 * rate);
+        // What is watched: from a tenth of a second after the step down to the end.
+        const from: usize = @intFromFloat(0.6 * rate);
+        const total: usize = @intFromFloat(1.3 * rate);
+        var stage = OutputStage{};
+        var came: [2]f64 = .{ 0.0, 0.0 };
+        var most: f64 = 0.0;
+        var was_in = false;
+        var position: usize = 0;
+        while (position < total) : (position += BLOCK_SIZE) {
+            var left: [BLOCK_SIZE]f32 = undefined;
+            for (&left, position..) |*l, i| l.* = @floatCast((if (i < lower) @as(f64, 0.93) else 0.80) * @sin(w * @as(f64, @floatFromInt(i))));
+            var right = left;
+            stage.process(&left, &right, @floatCast(rate));
+            if (position >= from and !stage.resting) was_in = true;
+            for (left, position..) |y, i| {
+                // Nothing of a steady tone of this pitch passes, whatever its phase and level.
+                if (i >= from) most = @max(most, @abs(y - 2.0 * @cos(w) * came[0] + came[1]));
+                came[1] = came[0];
+                came[0] = y;
+            }
+        }
+        const left_db = 20.0 * @log10(most / 0.80);
+        std.debug.print("\n[output stage] going out under 4435 Hz, {d:.0} Hz: {d:.1} dB is no steady tone\n", .{ rate, left_db });
+        try std.testing.expect(was_in and stage.resting);
+        try std.testing.expect(left_db < -80.0);
+    }
+}
+
+test "a peak that comes while the stage goes out finds it in, before it leaves" {
+    // 700 Hz over the knee, then under it; into the going out, early, half way and late, the tone comes back 12 dB over full scale.
+    const w = 2.0 * std.math.pi * 700.0 / @as(f64, RATE);
+    var case: usize = 0;
+    for ([_]f64{ 0.9, 0.5, 0.05 }) |still_in| {
+        for (0..7) |shift| {
+            var stage = OutputStage{};
+            var i: usize = 0;
+            // One sample at a time, to stop where the stage is.
+            const tone = struct {
+                fn step(st: *OutputStage, omega: f64, n: usize, level: f64) f32 {
+                    var l = [1]f32{@floatCast(level * @sin(omega * @as(f64, @floatFromInt(n))))};
+                    var r_ = l;
+                    st.process(&l, &r_, RATE);
+                    return l[0];
+                }
+            };
+            while (i < 4800) : (i += 1) _ = tone.step(&stage, w, i, 0.95);
+            while (stage.through > still_in) : (i += 1) {
+                try std.testing.expect(i < 2 * 48_000);
+                _ = tone.step(&stage, w, i, 0.80);
+            }
+            for (0..shift * 10) |_| {
+                _ = tone.step(&stage, w, i, 0.80);
+                i += 1;
+            }
+            if (stage.resting) continue; // it left before the peak came
+            try std.testing.expect(stage.through < still_in + 1.0e-9 and stage.through > 0.0);
+            // Up to the first sample over the knee, then until that one is about to leave.
+            while (@abs(4.0 * @sin(w * @as(f64, @floatFromInt(i)))) <= KNEE) : (i += 1) _ = tone.step(&stage, w, i, 4.0);
+            for (0..LATENCY) |_| {
+                _ = tone.step(&stage, w, i, 4.0);
+                i += 1;
+            }
+            try std.testing.expectEqual(@as(f64, 1.0), stage.through);
+            var highest: f32 = 0.0;
+            for (0..4800) |_| {
+                highest = @max(highest, @abs(tone.step(&stage, w, i, 4.0)));
+                i += 1;
+            }
+            try std.testing.expectEqual(@as(u64, 0), stage.clamped);
+            try std.testing.expect(highest <= LIMIT + 1.0e-6);
+            case += 1;
+        }
+    }
+    std.debug.print("\n[output stage] a peak into its going out: {d} moments, in every time before the peak leaves\n", .{case});
+    try std.testing.expect(case >= 18);
+}
+
 test "a tone keeps its level while the stage comes in and goes out, where the old fade cancelled it" {
     // 4800 Hz, ten samples a period. The stage used to fade over the
     // signal 5.4 samples ahead of it: half way through, a tone of 4435 Hz
@@ -1481,8 +1574,8 @@ test "a tone keeps its level while the stage comes in and goes out, where the ol
         highest = @max(highest, level_db);
     }
     std.debug.print("\n[#538] output stage coming and going under 4800 Hz at 0.5: level between {d:.4} and {d:.4} dB\n", .{ lowest, highest });
-    // The stage is 0.4 samples behind the line (5.4 for its 5): half way
-    // through the 20 samples of the ramp that is 0.09 dB at this pitch.
+    // Half way in, the stage and the line lie a fraction of a sample apart: with
+    // 0.4 samples, as it used to be, that is 0.09 dB at this pitch.
     try std.testing.expect(lowest > -0.1 and highest < 0.05);
 }
 
