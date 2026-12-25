@@ -17,7 +17,7 @@ from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
 from ..core.reading import TARGET
 from . import filter_limits
-from .filter_pitch import judge_pitch, worse_side
+from .filter_pitch import by_recording as pitch_by_recording, judge_pitch, worse_side
 from .test_registry import AGGREGATES
 from ..analyzers.objective import held_centroid, held_course, held_flatness
 from .analyzers import CutModAtomicAnalyzer, PerformanceAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
@@ -1091,8 +1091,11 @@ def score_recording(name: str, m: dict) -> int | str | None:
         return GROUP
     # NoiseFloor
     # Their takes are the group's material.
-    if group in ("22-NoiseFloor", "23-SelfPitch"):
+    if group == "22-NoiseFloor":
         return GROUP
+    # SelfPitch: each filter at each cutoff by the bounds of the test
+    if group == "23-SelfPitch":
+        return int(filter_limits.verdict(group, {key: m[key] for key in ("off_ct", "tremble_ct")})[0])
     # DynRange
     if group == "24-DynRange":
         return GROUP  # digital informational
@@ -2407,7 +2410,9 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         for n in _ALL_AGGS["23-SelfPitch"].recordings:
             sig, s = _load(n)
             both[n] = _load_stereo(n) or (sig, sig, s)
-        judged = worse_side(*(judge_pitch({n: (t[side], t[2]) for n, t in both.items()}) for side in (0, 1)))
+        sides = [judge_pitch({n: (t[side], t[2]) for n, t in both.items()}) for side in (0, 1)]
+        judged = worse_side(*sides)
+        _atomic_metrics.update(pitch_by_recording(*sides))
         for key, row in judged["rows"].items():
             print(f"    {key}: off {row['offset_ct']:+.2f} ct, sway {row['sway_ct']:.2f} ct, tremble {row['tremble_ct']:.2f} ct")
         score, ok = filter_limits.verdict("23-SelfPitch", judged)

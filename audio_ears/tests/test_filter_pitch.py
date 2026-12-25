@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from audio_ears.suites import filters_v2
-from audio_ears.suites.filter_pitch import CUTOFFS_HZ, HEARD_CT, SINGING, TREMBLE_CT, cents_off, in_tune, judge_pitch, recording, tremble_ct, worse_side
+from audio_ears.suites.filter_pitch import CUTOFFS_HZ, HEARD_CT, SINGING, TREMBLE_CT, by_recording, cents_off, in_tune, judge_pitch, recording, tremble_ct, worse_side
 
 SR = 48000
 
@@ -87,6 +87,22 @@ def test_one_channel_is_enough_to_fail(fault: np.ndarray, side: int) -> None:
     assert in_tune(worse_side(good, good))
     found = worse_side(*((bad, good) if side == 0 else (good, bad)))
     assert not in_tune(found), found["detail"]
+
+
+@pytest.mark.parametrize("fault, score", [(tone(1760.0), 10), (tone(1760.0, 5.0), 3), (tone(1760.0, sway=100.0, rate=300.0), 3)],
+                         ids=["on its cutoff", "off", "trembles"])
+def test_each_recording_is_judged_by_the_bounds_of_the_test(fault: np.ndarray, score: int) -> None:
+    good, one = judge_pitch(takes()), judge_pitch(takes(pitch_Diode_1760=fault))
+    found = by_recording(good, one)  # one channel is enough
+    scores = {key: filters_v2.score_recording(key, measured) for key, measured in found.items()}
+    assert len(scores) == 16 and scores.pop("pitch_Diode_1760") == score and set(scores.values()) == {10}
+
+
+def test_a_recording_that_is_silent_on_one_channel_has_no_verdict() -> None:
+    found = by_recording(judge_pitch(takes()), judge_pitch(takes(pitch_SVF_440=np.zeros(SR))))
+    assert "off_ct" not in found["pitch_SVF_440"] and "off_ct" in found["pitch_SVF_110"]
+    with pytest.raises(KeyError):
+        filters_v2.score_recording("pitch_SVF_440", found["pitch_SVF_440"])
 
 
 def test_what_is_recorded_is_the_voice_that_was_struck(monkeypatch: pytest.MonkeyPatch) -> None:

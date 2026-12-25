@@ -104,6 +104,24 @@ def judge_pitch(takes: Mapping[str, Take]) -> dict:
                       f"trembles by {trembles:.2f} ct rms ({least_steady}), may be {TREMBLE_CT:g}"}
 
 
+def by_recording(left: Mapping, right: Mapping) -> dict[str, dict]:
+    """What each recording measured, of its two channels the greater of each value: the numbers its rule asks for.
+
+    One that does not sound all along on both has none, and so no verdict.
+    """
+    found = {}
+    for key in RECORDINGS:
+        rows = [side["rows"][key] for side in (left, right) if key in side["rows"]]
+        if len(rows) < 2:
+            found[key] = {"detail": "does not sound all along on both channels"}
+            continue
+        off = max((row["worst_ct"] for row in rows), key=abs)
+        tremble = max(row["tremble_ct"] for row in rows)
+        found[key] = {"off_ct": abs(off), "tremble_ct": tremble,
+                      "detail": f"at most {off:+.2f} ct off its cutoff, trembles by {tremble:.2f} ct rms"}
+    return found
+
+
 def in_tune(judged: Mapping) -> bool:
     return judged.get("off_ct", np.inf) <= HEARD_CT and judged.get("tremble_ct", np.inf) <= TREMBLE_CT
 

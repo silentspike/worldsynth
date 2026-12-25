@@ -546,7 +546,7 @@ for fn in SINGING:
         _reg(recording(fn, hz), "23-SelfPitch",
              dict(osc=4, ftype=FILTER_NAMES.index(fn), cutoff=int(hz), reso=1.0), dur=1.0, est=3.0,
              desc=f"{fn} schwingt bei voller Resonanz von selbst, Cutoff {hz:g} Hz.",
-             scoring="Tonhöhe je 200-ms-Fenster gegen den Cutoff; geurteilt wird in der Gruppe.")
+             scoring="Tonhöhe je 200-ms-Fenster gegen den Cutoff, mit den Grenzen der Gruppe.")
 _agg("23-SelfPitch", "quality", list(PITCH_RECORDINGS),
      desc="Steht ein selbst schwingendes Filter auf seinem Cutoff?",
      method="Volle Resonanz, kurz angespielt, Oszillator weg. Jedes 200-ms-Fenster höchstens 3 Cent neben dem Cutoff: "
