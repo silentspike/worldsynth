@@ -7,8 +7,9 @@ independently of src/engine/optimal_transport.zig), read in a straight line
 from frame to frame as the oscillator does. Two things are found from the take
 itself: where the position stands at each moment, a smooth curve, and what the
 path does to each partial, one number for the whole take (the band limit of the
-table that is read, the filter, a loop through a converter). What is left over
-is not part of the wave.
+table that is read, the filter, a loop through a converter). The pitch is taken
+from the take too, no further off than the rounding of a phase in 32 bits can
+move it (pitch_room). What is left over is not part of the wave.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ STIFF = 3e-3          # against a kink at a knot, as a share of what a knot is s
 ROUNDS = 6
 SOUGHT = 3             # in so many of them the way is sought anew: the first knows nothing yet of what the path does to the partials
 SUB = 8               # places between two frames the way is sought at
+ROUNDING = 2.0 ** -25  # of a period a sample: the most a phase kept in 32 bits is rounded by below 1
 BEND = 1.0            # so many frames on each side of a key frame a knot is held against both of its sides
 
 
@@ -165,14 +167,39 @@ def _over_the_bend(x: np.ndarray, table: np.ndarray, phase: np.ndarray, values: 
     return values
 
 
-def left_over(x: np.ndarray, sr: int, hz: float, start_s: float, seconds: float) -> tuple[np.ndarray, np.ndarray, float]:
-    """(what is left of the take, the position found, largest size of the wave) from 0.1 s before the way to 0.15 s after it."""
+def pitch_room(sr: int) -> float:
+    """How far in Hz an oscillator with a phase in 32 bits can be off its pitch: at 110 Hz and 48 kHz 0.0225 cent."""
+    return ROUNDING * sr
+
+
+def _off_pitch(x: np.ndarray, sr: int, hz: float) -> float:
+    """How far the take lies from `hz`, from its fundamental before the way and after it. Both ends are sine series."""
+    size = int(round(round(0.04 * hz) / hz * sr))
+    turned = [np.sum(x[lo:lo + size] * np.exp(-2j * np.pi * hz * np.arange(lo, lo + size) / sr)) for lo in (0, len(x) - size)]
+    return float(np.angle(turned[1] * np.conj(turned[0]))) / (2 * np.pi) / ((len(x) - size) / sr)
+
+
+def _finer_pitch(off: np.ndarray, table: np.ndarray, position: np.ndarray, phase: np.ndarray, t: np.ndarray) -> float:
+    """What is left of the take, `off`, as a phase that runs away from the middle of it: in Hz."""
+    by = 1e-5
+    pushed = (_read(table, position, phase + by)[0] - _read(table, position, phase - by)[0]) / (2 * by)
+    ways = np.stack([pushed, pushed * (t - t[len(t) // 2])])
+    return float(np.linalg.solve(ways @ ways.T, ways @ off)[1])
+
+
+def left_over(x: np.ndarray, sr: int, hz: float, start_s: float, seconds: float) -> tuple[np.ndarray, np.ndarray, float, float]:
+    """(what is left of the take, the position found, largest size of the wave) from 0.1 s before the way to 0.15 s after it, and
+    how far its pitch is off `hz`. Of that no more than pitch_room is taken out: a pitch further off stays in what is left."""
     from scipy.linalg import solveh_banded
     lo, hi = int((start_s - 0.1) * sr), int((start_s + seconds + 0.15) * sr)
     x = np.asarray(x[lo:hi], dtype=np.float64)
     t = np.arange(len(x)) / sr
     count = min(int(sr / 2 / hz), way_table().shape[1] - 1)
     partials = way_table()[:, :count + 1]
+    # At the 100th partial a thousandth of a period over the take is 36 degrees: taken for a jump, and no ear hears it.
+    asked, room, off_hz = hz, pitch_room(sr), _off_pitch(x, sr, hz)
+    fits = abs(off_hz) <= room
+    hz = asked + float(np.clip(off_hz, -room, room))
     turn = np.exp(-2j * np.pi * hz * t)
     before = slice(0, int(round(0.09 * hz) / hz * sr))
     phase0 = np.angle(np.sum(x[before] * turn[before])) / (2 * np.pi) + 0.25  # the first key frame is a sine
@@ -217,6 +244,9 @@ def left_over(x: np.ndarray, sr: int, hz: float, start_s: float, seconds: float)
             against[2:] += second
             values = np.clip(values + solveh_banded(matrix, pull - k * against), 0.0, 1.0)
             position = values[left] * (1 - share) + values[left + 1] * share
+        if fits and turn_of > 0:  # the partials are known by then
+            off_hz = float(np.clip(hz - asked + _finer_pitch(x - _read(table, position, phase)[0], table, position, phase, t), -room, room))
+            phase, hz = phase + (asked + off_hz - hz) * (t - t[len(t) // 2]), asked + off_hz
         # What the path does to each partial: one number for the take.
         frame = position * (len(partials) - 1)
         f = np.minimum(frame.astype(int), len(partials) - 2)
@@ -231,4 +261,4 @@ def left_over(x: np.ndarray, sr: int, hz: float, start_s: float, seconds: float)
             gains[h] = 2.0 * np.sum(x * np.conj(part)) / weight if weight > 0.0 else 0.0
         table = waves(partials * gains)
     wave, _ = _read(table, position, phase)
-    return x - wave, position, float(np.max(np.abs(wave)))
+    return x - wave, position, float(np.max(np.abs(wave))), off_hz
