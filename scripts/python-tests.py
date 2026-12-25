@@ -49,6 +49,7 @@ sys.path.insert(0, str(ROOT))
 BY_HAND = {
     "test_ui_engine_state.py": "needs the running UI and the engine",
     "test_ui_keyboard_expression.py": "needs the running UI and the engine",
+    "test_ui_stereo_meter.py": "needs the running UI and the engine",
     "test_ui_voice_controls.py": "needs the running UI and the engine",
     "test_ui_wavetable_bars.py": "needs the running UI and the engine",
     "test_ui_vocoder.py": "needs the running UI and the engine",

@@ -20,7 +20,7 @@
    4 audio_ears/tests/test_file_for_the_engine.py
   54 audio_ears/tests/test_filter_limits.py
   46 audio_ears/tests/test_filter_sweeps.py
-  38 audio_ears/tests/test_filtered_runs.py
+  46 audio_ears/tests/test_filtered_runs.py
    8 audio_ears/tests/test_filters_ur22_same_analysis.py
    4 audio_ears/tests/test_fundamental_hz.py
    5 audio_ears/tests/test_gate_b_desktop.py
@@ -75,7 +75,7 @@
   21 audio_ears/tests/test_python_tests_side_by_side.py
   23 audio_ears/tests/test_quiet_copies.py
   10 audio_ears/tests/test_rate_consistency.py
-   9 audio_ears/tests/test_read_cpu_timing.py
+  11 audio_ears/tests/test_read_cpu_timing.py
   10 audio_ears/tests/test_reading.py
   95 audio_ears/tests/test_reference_take.py
    7 audio_ears/tests/test_regressions.py
@@ -135,7 +135,7 @@
    6 test_formant_suite.py
   11 test_fx_distortion_suite.py
    2 test_fx_mix_suite.py
-  14 test_fx_order_suite.py
+  15 test_fx_order_suite.py
    5 test_gesture_corners.py
   21 test_layers_suite.py
   12 test_lfo_env_steps.py
