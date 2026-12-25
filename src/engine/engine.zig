@@ -24,6 +24,7 @@ const drift_mod = @import("../dsp/drift.zig");
 const blep_mod = @import("../dsp/blep.zig");
 const filter = @import("../dsp/filter.zig");
 const ladder_mod = @import("../dsp/ladder.zig");
+const ladder_queue = @import("ladder_queue.zig");
 const diode_mod = @import("../dsp/diode_filter.zig");
 const formant_mod = @import("../dsp/formant_filter.zig");
 const phaser_mod = @import("../dsp/phaser_filter.zig");
@@ -1717,6 +1718,10 @@ pub const Engine = struct {
     /// (4.3 MB, a region of its own: inside the engine it moved everything
     /// after it, and voices without a unison took 8 to 16 % longer.)
     unison_edge_pool: *[unison_edges.POOL_VOICES][voice.OSC_COUNT]unison_edges.UnisonEdges = undefined,
+    /// Ordinary voices whose ladders run together.
+    ladders: ladder_queue.Queue = .{},
+    /// Tests: every ladder by itself, to hold the queue to it.
+    test_ladders_alone: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
     /// The work space of the unison's passes over a block, one for all
     /// voices: they render one after another.
     unison_scratch: *unison_edges.Scratch = undefined,
@@ -2226,6 +2231,41 @@ pub const Engine = struct {
             back += back_step;
             y.* *= back;
         }
+    }
+
+    /// The place the oscillators give a mono voice: their places, weighted
+    /// by their levels.
+    inline fn oscillators_place(levels: [3]f32, left: [3]f32, right: [3]f32) [2]f32 {
+        const total = levels[0] + levels[1] + levels[2];
+        if (!(total > 0.001)) return .{ left[0], right[0] };
+        const inv_total = 1.0 / total;
+        return .{
+            (levels[0] * left[0] + levels[1] * left[1] + levels[2] * left[2]) * inv_total,
+            (levels[0] * right[0] + levels[1] * right[1] + levels[2] * right[2]) * inv_total,
+        };
+    }
+
+    /// Whether filter 1 runs at the drive's rest this block (what
+    /// run_filter_channel decides).
+    inline fn filter_at_rest(algo: voice.FilterAlgorithm, c: *const FilterChannelCtx) bool {
+        return !(c.drive_buf[0] > FilterDrive.REST or c.drive_buf[c.frames - 1] > FilterDrive.REST or FilterDrive.has_headroom(algo));
+    }
+
+    /// The ladder of filter 1 on the left and the right of a voice at once,
+    /// in the two lanes of a vector: the coefficients are the
+    /// same for both, the chains independent.
+    inline fn run_ladder_pair(self: *Engine, c: FilterChannelCtx, in_l: []const f32, in_r: []const f32, out_l: []f32, out_r: []f32, state_l: *[16]f64, state_r: *[16]f64) void {
+        var lanes = ladder_mod.Lanes(2).load(.{ state_l, state_r });
+        for (0..c.frames) |i| {
+            const coeffs = if (c.kt_once) c.kt_ladder else if (c.keytrack_amt > 0.0)
+                ladder_mod.make_coeffs(std.math.clamp(c.cutoff_buf[i] * c.keytrack_ratio, 20.0, 20000.0), c.reso_buf[i], self.sample_rate)
+            else
+                c.ladder_coeffs_buf[i];
+            const y = lanes.step(.{ in_l[i], in_r[i] }, ladder_mod.LaneCoeffs(2).splat(coeffs));
+            out_l[i] = y[0];
+            out_r[i] = y[1];
+        }
+        lanes.store(.{ state_l, state_r });
     }
 
     /// Filter 1 of a voice on one channel: `algo` from `in` into `out`, with
@@ -5344,6 +5384,14 @@ pub const Engine = struct {
             .sample_rate = self.sample_rate,
         };
 
+        // Whether an ordinary voice of this block leaves its ladder to the
+        // queue (ladder_queue.zig); what a voice has of its own is asked below.
+        const ladders_wait = filt_algo == .ladder and filter_stage == .in and filt_fade_len == 0 and !two.runs() and
+            !pan_placed and !level_moves and !self.force_voice_ramps and
+            drive_buf[0] <= FilterDrive.REST and drive_buf[frames - 1] <= FilterDrive.REST and
+            !(builtin.is_test and self.test_ladders_alone);
+        const ladders_moving: ?[*]const ladder_mod.LadderCoeffs = if (pb.filter_params_static) null else ladder_coeffs_buf;
+
         // AoSoA voice loop
         for (&self.voice_pool.hot, &self.voice_pool.cold, 0..) |*hot, *cold, ci| {
             // A chunk without a sounding voice is skipped as a whole: stepping
@@ -6743,6 +6791,35 @@ pub const Engine = struct {
                 const kt_svf: filter.SvfCoeffs = if (kt_once and (filt_algo == .svf or (filt_fade_len > 0 and filt_fade_from == .svf))) filter.make_voice_coeffs(voice_cutoff, reso_buf[0], self.sample_rate) else undefined;
                 const kt_ladder: ladder_mod.LadderCoeffs = if (kt_once and (filt_algo == .ladder or (filt_fade_len > 0 and filt_fade_from == .ladder))) ladder_mod.make_coeffs(voice_cutoff, reso_buf[0], self.sample_rate) else undefined;
 
+                if (ladders_wait and !fading and !own.filter and own.level == null and !own.pan and (kt_once or !voice_tracks)) {
+                    if (!self.ladders.has_room(if (use_stereo_buf) 2 else 1)) self.ladders.flush(ladders_moving, main_bus, frames);
+                    const w = self.ladders.add(use_stereo_buf);
+                    @memcpy(w.sound[0][0..frames], self.voice_buf[0..frames]);
+                    if (use_stereo_buf) @memcpy(w.sound[1][0..frames], self.voice_buf_r[0..frames]);
+                    w.coeffs = if (kt_once) kt_ladder else ladder_coeffs_buf[0];
+                    w.state = .{ &cold.flt_state[si], &cold.flt_state_r[si] };
+                    // Read where the voice loop reads it, at both ends of the
+                    // block: on a line between them while a value moves.
+                    w.filter_gain = filter_track.GainLine.over(.ladder, .{ std.math.clamp(cutoff_buf[0] * keytrack_ratio, 20.0, 20000.0), voice_cutoff }, .{ reso_buf[0], voice_reso });
+                    w.amp = hot.amplitude[si] * VOICE_GAIN;
+                    w.level = level_mod;
+                    const place = oscillators_place(.{ osc1_level, osc2_level, osc3_level }, .{ osc1_pan_l, osc2_pan_l, osc3_pan_l }, .{ osc1_pan_r, osc2_pan_r, osc3_pan_r });
+                    w.pan_l = place[0];
+                    w.pan_r = place[1];
+                    w.spread = if (has_multi_osc) 0.12 * (1.0 - std.math.clamp(@abs(place[1] - place[0]), 0.0, 1.0)) else 0.0;
+                    w.env = env;
+                    w.hot = hot;
+                    w.si = si;
+                    w.choke_pos = &self.choke_pos[voice_idx];
+                    w.let_go_later = self.sound_left[voice_idx] > 0;
+                    if (w.let_go_later) self.sound_left[voice_idx] -|= @intCast(@min(frames, BLOCK_SIZE));
+                    active_bus_mask = 1;
+                    continue;
+                }
+                // A voice that goes its own way comes onto the bus behind
+                // the ones that wait.
+                self.ladders.flush(ladders_moving, main_bus, frames);
+
                 filter_section: {
                     if (filter_stage == .out) {
                         @memcpy(self.filter_buf[0..frames], self.voice_buf[0..frames]);
@@ -6841,7 +6918,13 @@ pub const Engine = struct {
                     // given its input faded in (filter_track.fade_in).
                     var faded_in: [BLOCK_SIZE]f32 = undefined;
                     const f1_in = if (filt_fading) filter_track.fade_in(self.voice_buf[0..frames], faded_in[0..frames], filt_fade_pos, filt_fade_len) else self.voice_buf[0..frames];
-                    self.run_filter_channel(filt_algo, fctx, f1_in, self.filter_buf[0..frames], &cold.flt_state[si], &self.comb_pool[voice_idx], &self.formant_pool[voice_idx], voice_idx, true);
+                    // The ladder on both sides at rest: the two in one loop.
+                    const ladder_pair = filt_algo == .ladder and !filt_fading and use_stereo_buf and filter_at_rest(filt_algo, &fctx) and
+                        !(builtin.is_test and self.test_ladders_alone);
+                    if (ladder_pair)
+                        self.run_ladder_pair(fctx, f1_in, self.voice_buf_r[0..frames], self.filter_buf[0..frames], self.filter_buf_r[0..frames], &cold.flt_state[si], &cold.flt_state_r[si])
+                    else
+                        self.run_filter_channel(filt_algo, fctx, f1_in, self.filter_buf[0..frames], &cold.flt_state[si], &self.comb_pool[voice_idx], &self.formant_pool[voice_idx], voice_idx, true);
                     if (filt_fading) {
                         self.run_filter_channel(filt_fade_from, fctx, self.voice_buf[0..frames], self.fade_buf[0..frames], &self.flt_fade_state[voice_idx], &self.comb_pool[voice_idx], &self.formant_pool[voice_idx], voice_idx, true);
                         filter_gain.apply(self.filter_buf[0..frames]);
@@ -6857,7 +6940,7 @@ pub const Engine = struct {
                     // pools (#529), faded as the left.
                     if (use_stereo_buf) {
                         const f1_in_r = if (filt_fading) filter_track.fade_in(self.voice_buf_r[0..frames], faded_in[0..frames], filt_fade_pos, filt_fade_len) else self.voice_buf_r[0..frames];
-                        self.run_filter_channel(filt_algo, fctx, f1_in_r, self.filter_buf_r[0..frames], &cold.flt_state_r[si], &self.comb_pool_r[voice_idx], &self.formant_pool_r[voice_idx], voice_idx, false);
+                        if (!ladder_pair) self.run_filter_channel(filt_algo, fctx, f1_in_r, self.filter_buf_r[0..frames], &cold.flt_state_r[si], &self.comb_pool_r[voice_idx], &self.formant_pool_r[voice_idx], voice_idx, false);
                         if (filt_fading) {
                             self.run_filter_channel(filt_fade_from, fctx, self.voice_buf_r[0..frames], self.fade_buf_r[0..frames], &self.flt_fade_state_r[voice_idx], &self.comb_pool_r[voice_idx], &self.formant_pool_r[voice_idx], voice_idx, false);
                             filter_gain.apply(self.filter_buf_r[0..frames]);
@@ -7055,6 +7138,7 @@ pub const Engine = struct {
                 }
             }
         }
+        self.ladders.flush(ladders_moving, main_bus, frames);
         return active_bus_mask;
     }
 

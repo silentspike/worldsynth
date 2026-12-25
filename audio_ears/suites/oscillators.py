@@ -157,6 +157,12 @@ def _restart_remote_engine(adapter: TransportAdapter, sample_rate: int = SAMPLE_
             f"engine reconnect after sample-rate switch to {target_sr}Hz failed: {last_exc}"
         )
 
+    # The connection for MIDI, once a take has opened it, leads to the engine
+    # that was stopped: the next take opens a new one. Here and not in
+    # MidiWire.send: a connection that breaks within a take stays an error.
+    from ..core import midi_wire
+    midi_wire.use(None)
+
     # The UI test client still holds its connection to the engine that was
     # stopped; the first UI command after the restart ended in a broken pipe.
     ui_client = getattr(adapter, "client", None)
