@@ -9,10 +9,12 @@ from __future__ import annotations
 import numpy as np
 
 from ..core.reading import Reading, at_most, near
-from .wt_way import left_over
+from .wt_way import left_over, pitch_room
 
 WINDOW_S = 0.06          # 6.6 periods of 110 Hz; on the slow way the position moves 3 % of the table in it
 PARTIALS = 30
+# What is read after the end of a way (wt_way.left_over).
+AFTER_S = 0.15
 # The position is sent step by step from outside: where it is at a moment is known to the 20 ms the takes
 # allow (core/take_events.py) and one step of the smoothing that follows it. One lag for the whole take.
 LAG_S = (-0.02, 0.05)
@@ -49,17 +51,18 @@ def _level(what: str, off_db: float, target: float = 0.0) -> Reading:
     return near(what, off_db, target, nine=0.5, ten=0.3, unit="dB", where=OSC_ZIG)
 
 
-def jump_db(x: np.ndarray, sr: int, hz: float, start_s: float, seconds: float) -> float:
-    """The largest moment of the take that is not the wave on its way, in dB of the wave's peak (analyzers/wt_way.py).
+def jump_db(x: np.ndarray, sr: int, hz: float, start_s: float, seconds: float) -> tuple[float, float]:
+    """The largest moment of the take that is not the wave on its way, in dB of the wave's peak (analyzers/wt_way.py), and
+    how far its pitch is off, in Hz.
 
     The way is computed with its key frames: the wave bends there faster than
     a period, and that bend is part of what is expected. For a way of 2 s; of
     one that takes 0.5 s the model itself leaves -34 dB, of one of 0.1 s -24,
     more than a jump of 1 % there.
     """
-    left, _position, peak = left_over(x, sr, hz, start_s, seconds)
+    left, _position, peak, off_hz = left_over(x, sr, hz, start_s, seconds)
     edge = int(0.02 * sr)  # the fit has nothing on the other side of the ends
-    return 20.0 * float(np.log10(np.max(np.abs(left[edge:-edge])) / peak)) if peak > 1e-6 else float("nan")
+    return (20.0 * float(np.log10(np.max(np.abs(left[edge:-edge])) / peak)), off_hz) if peak > 1e-6 else (float("nan"), float("nan"))
 
 
 def read_series(x: np.ndarray, sr: int, hz: float, series: list[float]) -> list[Reading]:
@@ -71,10 +74,16 @@ def read_series(x: np.ndarray, sr: int, hz: float, series: list[float]) -> list[
             for at in (0.2 * length, 0.5 * length, 0.8 * length)]
 
 
+class CutShort(ValueError):
+    """A take that ends before all of it that is read."""
+
+
 def read_course(x: np.ndarray, sr: int, hz: float, onset_s: float, begin_s: float, seconds: float) -> list[Reading]:
     """The position from 0 to 1 in `seconds`, from `begin_s` after the onset: the ends, and the places between where there is time to read."""
     from ..suites.wt_morph import model_at
     start = onset_s + begin_s
+    if len(x) / sr < start + seconds + AFTER_S:  # a take that began late as a whole may end before its way does
+        raise CutShort(f"the take ends at {len(x) / sr:.3f} s, its way and what is read after it at {start + seconds + AFTER_S:.3f} s")
     first, last = partials(x, sr, start - 0.08, hz), partials(x, sr, start + seconds + 0.12, hz)
     ends = [(0.0, first), (1.0, last)]
     readings = [_spectrum(f"the partials at {'the start' if p == 0.0 else 'the end'} off the key frame", off_percent(got, model_at("travel", p)))
@@ -101,6 +110,10 @@ def read_course(x: np.ndarray, sr: int, hz: float, onset_s: float, begin_s: floa
     readings.append(_level("the level on the way off the straight line, at the worst place", float(off[np.argmax(np.abs(off))])))
     # Calculated as the engine plays it, a value every 25 ms that comes up to 20 ms late: the even way reads -44.5 to
     # -48 dB, a jump of 1 % of the peak -39.5 to -42.9 (the fit takes a part of it for a move of the position).
-    readings.append(at_most("what is not the wave on its way, at its largest", jump_db(x, sr, hz, start, seconds), nine=-43.0, ten=-46.0,
-                            unit="dB of the peak", where=OSC_ZIG))
+    jump, off_hz = jump_db(x, sr, hz, start, seconds)
+    readings.append(at_most("what is not the wave on its way, at its largest", jump, nine=-43.0, ten=-46.0, unit="dB of the peak", where=OSC_ZIG))
+    # What a phase in 32 bits can round it to is taken out of the wave above, and no more.
+    cents = 1200.0 / np.log(2.0) / hz
+    room = cents * pitch_room(sr)
+    readings.append(near("the pitch off the note", cents * off_hz, 0.0, nine=room, ten=room / 2.0, unit="cent", where=OSC_ZIG))
     return readings
