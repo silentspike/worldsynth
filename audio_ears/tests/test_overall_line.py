@@ -43,11 +43,11 @@ def test_a_red_ui_path_and_a_run_error_stand_in_front():
 
 
 def test_a_gate_that_decided_nothing_is_not_red_and_a_path_not_run_says_so():
-    results = _results({"a": 10}, {"a": 10}) + [{"name": "i", "informational": True}, {"name": "n", "not_checked": True, "objective_score": 10}]
+    results = _results({"a": 10}, {"a": 10}) + [{"name": "i", "informational": True}, {"name": "n", "not_checked": "no baseline", "objective_score": 10}]
     decision = ReleaseDecision({GateID.B: GateResult(GateID.B, False, undecided=True), GateID.D: evaluate_gate_d(CALIBRATION, [], results, analog_path=False)})
     line = overall_line(results, decision, None)
     assert "RED" not in line and "UR22 not judged" in line and "UI" not in line
-    assert line.endswith("1 informational; 1 NOT CHECKED (no baseline)") and line.startswith("OVERALL: 10.0/10 (100%)")
+    assert line.endswith("1 informational; 1 NOT CHECKED: n (no baseline)") and line.startswith("OVERALL: 10.0/10 (100%)")
 
 
 def test_a_run_that_is_not_measured_in_full_or_ends_red_for_another_reason_does_not_look_green():

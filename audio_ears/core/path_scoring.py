@@ -397,6 +397,13 @@ def merge_path_results(base_results: list[dict], ui_results: list[dict]) -> list
         if not ui_result:
             result.setdefault("ui_score", None)
             continue
+        if why := ui_result.get("not_checked"):
+            # Open there: no score to count. What failed inside stays a fail.
+            result["ui_score"] = None
+            result["ui_detail"] = ui_result.get("detail", "")
+            if result.get("passed"):
+                result["not_checked"] = f"through the window: {why}"
+            continue
         # A suite that plays all its paths in one call (filters,
         # oscillators) says what the UI scored in `ui_score`; its
         # `objective_score` is the internal path once more, and was taken
@@ -430,14 +437,16 @@ def ui_path_summary(results: list[dict], why_unmeasured=lambda result: None) -> 
     `why_unmeasured`: says of a result why it is none (UiLedger), because it
     had no good recording. It has a score all the same, of the spoilt
     recording: it counts neither as passed nor as failed. A test that had no
-    baseline to be compared with is none either (gate E holds on it).
+    baseline to be compared with is none either (gate E holds on it), nor one
+    that was not checked there (`merge_path_results`). One that was not
+    checked inside and has a verdict from here keeps it.
 
     A test the pass was asked for and gave no score (`ui_passed` False, its
     recording is missing) is among the failed ones: left out, as it was, a
     run ended green on the rest.
     """
     through = [r for r in results if isinstance(r, dict) and not r.get("informational")
-               and not r.get("not_checked") and (r.get("ui_score") is not None or r.get("ui_passed") is False)]
+               and (r.get("ui_passed") is not None or (r.get("ui_score") is not None and not r.get("not_checked")))]
     if not through:
         return None
     void = [str(r.get("name")) for r in through if why_unmeasured(r) is not None]

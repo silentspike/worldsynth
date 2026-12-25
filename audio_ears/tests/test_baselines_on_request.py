@@ -9,7 +9,7 @@ import pytest
 from audio_ears.core import baselines, capture
 from audio_ears.core.gates import evaluate_gate_e
 from audio_ears.core.overview import overview, render
-from audio_ears.core.path_scoring import ui_path_summary
+from audio_ears.core.path_scoring import merge_path_results, ui_path_summary
 from audio_ears.core.report_html_v2 import _result_matrix_row, _test_row
 from audio_ears.core.report_json import save_json_report
 from audio_ears.suites import filters, golden_runner, regression
@@ -200,5 +200,6 @@ def test_the_reports_count_them_neither_as_passed_nor_as_failed(tmp_path):
 
 
 def test_the_pass_through_the_ui_does_not_call_them_failed():
-    line = ui_path_summary([dict(OPEN), dict(GOOD)])
+    through = [{**OPEN, "ui_score": 0}, dict(GOOD)]
+    line = ui_path_summary(merge_path_results([dict(OPEN), dict(GOOD)], through))
     assert (line["count"], line["passed"], line["failed"]) == (1, 1, [])
