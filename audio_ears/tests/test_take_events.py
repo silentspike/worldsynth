@@ -277,6 +277,88 @@ def test_a_control_is_led_in_the_time_the_take_has_for_it(seconds):
         assert -0.001 < when - started - 0.05 - seconds * i / (count - 1) < TOLERANCE_S + 0.005 or rig._late
 
 
+class Window(FakeAdapter):
+    """Leads a control itself: `late` says how late each value goes, None that it leads none."""
+
+    def __init__(self, late):
+        super().__init__()
+        self.late, self.rides = late, []
+
+    def ride(self, name, points, groups=()):
+        self.rides.append((name, points, groups))
+        return None if self.late is None else [self.late.get(i, 0.0) for i in range(len(points))][:self.late.get("only")]
+
+
+def _rides(monkeypatch, window, note_late_s=0.03):
+    from audio_ears.suites import oscillators
+    from audio_ears.suites.osc_test_registry import RECORDINGS
+    monkeypatch.setattr(capture, "record_raw", lambda send, name, seconds: f"/nowhere/{name}")
+    monkeypatch.setattr(capture, "get_run_id", lambda name: "run_x")
+    monkeypatch.setattr(take_events, "fetch", lambda *_: {"sample_rate": 48000, "events": [
+        {"kind": "note_on", "note": 45, "frame": round((0.15 + note_late_s) * 48000)}]})
+    spec = RECORDINGS["osc_wt_morph_slow"]
+    assert oscillators.led_from_a_note(spec) and not oscillators.led_from_a_note(RECORDINGS["osc_chord_steal_fast"])
+    rig = checks.Rig(window)
+    monkeypatch.setattr(rig, "settle", lambda seconds=0.05: None)
+    *notes, (at, _, name, *way) = spec.steps
+    led = []
+
+    def play(started):
+        rig.at(started, notes[0][0])
+        led.append(rig.ride(oscillators.keys_of(notes), name, at - notes[0][0], *way))
+
+    rig.record("take", 0.2, play)
+    return led[0]
+
+
+def test_the_window_leads_the_position_from_the_note(monkeypatch):
+    window = Window({})
+    assert _rides(monkeypatch, window) is True and window.sent == []
+    ((name, points, groups),) = window.rides
+    assert name == "wt_frame_pos" and groups == [("on", 0.0, 100, [45])]
+    assert len(points) == 81 and points[0] == (pytest.approx(0.4), 0.0) and points[-1] == (pytest.approx(2.4), 1.0)
+    assert all(b[0] - a[0] == pytest.approx(checks.LEAD_STEP_S) for a, b in zip(points, points[1:]))
+
+
+@pytest.mark.parametrize("window, held, sent", [("leads", [45], []), ("does not answer", [45], []), ("leads none", [45], [("on", 45)])])
+def test_a_note_that_went_out_with_a_ride_is_known_whatever_becomes_of_it(window, held, sent):
+    from audio_ears.suites import oscillators
+    from audio_ears.suites.osc_test_registry import RECORDINGS
+    adapter = Window(None if window == "leads none" else {})
+    if window == "does not answer":
+        def ride(*_args):
+            raise TimeoutError("No response for 'ride'")
+        adapter.ride = ride
+    rig, sounding = checks.Rig(adapter), []
+    rig.at, rig.lead = lambda *_: None, lambda *_: None
+    try:
+        oscillators.play_steps(rig, RECORDINGS["osc_wt_morph_slow"], 0.0, sounding)
+    except TimeoutError:
+        assert window == "does not answer"
+    assert sounding == held and adapter.sent == sent
+
+
+def test_a_page_that_stood_still_on_the_way_makes_the_take_invalid(monkeypatch):
+    with pytest.raises(TakeTimingError, match=r"value 39 of 81 of wt_frame_pos went out 60.0 ms late in the window"):
+        _rides(monkeypatch, Window({38: 0.060, 39: 0.035, 40: 0.010}))
+    assert _rides(monkeypatch, Window({38: TOLERANCE_S}))
+
+
+def test_a_ride_that_ended_early_makes_the_take_invalid(monkeypatch):
+    with pytest.raises(TakeTimingError, match="through 40 of 81 values"):
+        _rides(monkeypatch, Window({"only": 40}))
+
+
+def test_a_ride_may_begin_late_as_a_whole_but_no_later_than_a_plan_of_notes(monkeypatch):
+    with pytest.raises(TakeTimingError, match=r"the take begins \+120.0 ms from its plan"):
+        _rides(monkeypatch, Window({}), note_late_s=0.12)
+
+
+def test_without_a_window_that_leads_nothing_was_played(monkeypatch):
+    window = Window(None)
+    assert _rides(monkeypatch, window) is False and window.sent == []
+
+
 def test_a_control_that_cannot_follow_makes_the_take_invalid():
     rig = checks.Rig(Engine(takes_s=0.015).adapter)
     rig.lead(time.time(), 0.0, "wt_frame_pos", 0.0, 1.0, 0.25)

@@ -1118,14 +1118,9 @@ class TransportAdapter:
         except Exception as error:  # the harness rejected it (not in the page)
             raise NotSet(str(error)) from error
 
-    def _move(self, want: Want) -> None:
-        """Set a value by its control while something sounds: without the way of the cursor, which takes half a
-        second, and without turning the control away first. In a recording nothing is waited for either, a move in
-        40 steps has 50 ms for each; under a held note the engine has the value when this returns. `flush_ui`
-        compares and proves the control when it is quiet."""
-        value, kind = float(want.value), want.control.kind
-        layer = want.param_id // LAYER_STRIDE
-        in_take = self._in_take()
+    def _take_up(self, want: Want) -> tuple[float | None, Course | None]:
+        """Show the control of `want` and note that it is moved: what it holds, and in a recording its course there."""
+        layer, in_take = want.param_id // LAYER_STRIDE, self._in_take()
         if layer != (self._ui_layer or 0):
             if in_take:
                 fire_and_forget(self.client, "click", testid=f"radio-layer-{'abcd'[layer]}", instant=True)
@@ -1143,6 +1138,52 @@ class TransportAdapter:
         self._movers[want.param_id] = want
         known = self._values.get(want.param_id)
         current = self._courses.setdefault((self._take_id or "", want.param_id), Course(known)) if in_take else None
+        return known, current
+
+    def ride(self, name_or_id, points: list[tuple[float, float]], groups=()) -> list[float] | None:
+        """In a take, a control led through `points` of (seconds from now, value) by the clock of the page, and the notes
+        of `groups` (as play_plan takes them) from the same moment. Returns how late each value went, in seconds.
+        None, and nothing is sent, where there is no window or the control is no knob: then it is led from here."""
+        param_id = self._number_of(name_or_id)
+        number = param_id % LAYER_STRIDE
+        with self._lock:
+            control = self._control_of(number, points[0][1]) if self._ui_active() and self._in_take() and number not in matrix.NUMBERS else None
+            if control is None or control.kind != "knob":
+                return None
+            earlier = self._wants.pop(param_id, None)
+            self._past_the_window.discard(param_id)
+            want = Want(param_id, number, points[-1][1], control, moved=True,
+                        takes=tuple(dict.fromkeys([*(earlier.takes if earlier else ()), self._take_id])))
+            _known, course = self._take_up(want)
+            self._wants[param_id] = want
+            events, asked = self._planned(groups), time.monotonic()
+            try:
+                went = self.client.ride(control.testid, [(1000.0 * at, value) for at, value in points], events)
+            except TimeoutError:
+                raise
+            except Exception as error:  # the harness rejected it
+                self._failed(want, f"rejected it: {error}")
+                return []
+            # From when it was asked for: the page began by as much later as the message was on its way, and what came of
+            # a value must not lie before it.
+            sent = [(asked + ms / 1000.0, float(value)) for ms, (_at, value) in zip(went, points)]
+            course.sent.extend(sent)
+            for (_take, other), earlier_course in self._courses.items():
+                if other == param_id and earlier_course is not course:
+                    earlier_course.after.extend(sent)
+            self._values[param_id] = float(points[-1][1])
+            behind_s = time.time() - time.monotonic()
+            self._event_log.extend((behind_s + at, "set_param", param_id, value) for at, value in sent)
+            return [ms / 1000.0 - at for ms, (at, _value) in zip(went, points)]
+
+    def _move(self, want: Want) -> None:
+        """Set a value by its control while something sounds: without the way of the cursor, which takes half a
+        second, and without turning the control away first. In a recording nothing is waited for either, a move in
+        40 steps has 50 ms for each; under a held note the engine has the value when this returns. `flush_ui`
+        compares and proves the control when it is quiet."""
+        value, kind = float(want.value), want.control.kind
+        layer, in_take = want.param_id // LAYER_STRIDE, self._in_take()
+        known, current = self._take_up(want)
         now = time.monotonic()
         if current is not None:
             current.sent.append((now, value))
@@ -1454,18 +1495,22 @@ class TransportAdapter:
         first landed in a block of its own each take. Through the UI its
         harness hands the plan to the engine (once, not as well raw)."""
         self.flush_ui()
-        events = [{"ms": round(t_s * 1000.0, 3), "on": kind == "on", "notes": [int(n) for n in notes], "val": velocity}
-                  for kind, t_s, velocity, notes in groups]
-        # Its notes sound from now to the last event: a control moved meanwhile is heard.
-        self._plan_until = time.monotonic() + max((t_s for _kind, t_s, *_ in groups), default=0.0)
+        events = self._planned(groups)
         if self.client and not self.internal_mode:
             fire_and_forget(self.client, "notes_plan", events=events)
         else:
             self.ws_send(json.dumps({"cmd": "notes_plan", "events": events}))
+        return True
+
+    def _planned(self, groups) -> list[dict]:
+        """The notes of a plan as the engine takes them, noted as played from now on."""
+        # They sound from now to the last event: a control moved meanwhile is heard.
+        self._plan_until = time.monotonic() + max((t_s for _kind, t_s, *_ in groups), default=0.0)
         for kind, t_s, velocity, notes in groups:
             for note in notes:
                 self._event_log.append((time.time() + t_s, f"plan_{kind}", int(note), velocity))
-        return True
+        return [{"ms": round(t_s * 1000.0, 3), "on": kind == "on", "notes": [int(n) for n in notes], "val": velocity}
+                for kind, t_s, velocity, notes in groups]
 
     def fx_bypass(self) -> None:
         """Bypass all FX (from fixture config)."""
