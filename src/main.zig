@@ -142,6 +142,7 @@ pub const io = struct {
     pub const osc = @import("io/osc.zig");
     pub const midi_learn = @import("io/midi_learn.zig");
     pub const meter_feed = @import("io/meter_feed.zig");
+    pub const stereo_meter = @import("io/stereo_meter.zig");
     pub const window_io = @import("io/window_io.zig");
     pub const plugin_window = @import("io/plugin_window.zig");
     pub const spawn_clean = @import("io/spawn_clean.zig");
@@ -283,6 +284,9 @@ var mon_peak_l = std.atomic.Value(u32).init(0); // interval peak * 10000
 var mon_peak_r = std.atomic.Value(u32).init(0);
 var mon_true_peak = std.atomic.Value(u32).init(0); // session max peak * 10000
 var mon_clip_count = std.atomic.Value(u32).init(0); // cumulative clipped samples
+// The stereo image of the last intervals (io/stereo_meter.zig), * 10000.
+var mon_stereo_corr = std.atomic.Value(i32).init(io.stereo_meter.SILENT);
+var mon_stereo_width = std.atomic.Value(i32).init(io.stereo_meter.SILENT);
 var mon_dropout_count = std.atomic.Value(u32).init(0); // audio→silence transitions
 var mon_silent_blocks = std.atomic.Value(u32).init(0); // silence while voices active
 var mon_discontinuities = std.atomic.Value(u32).init(0); // large sample jumps
@@ -631,6 +635,7 @@ fn monitorThread(sample_rate_val: u32) void {
 
     // ── Local analysis state (never touched by audio thread) ──
     var ring_read_pos: u32 = 0;
+    var image: io.stereo_meter.Image = .{};
     var prev_sl: f32 = 0.0;
     var prev_sr: f32 = 0.0;
     var prev_had_audio: bool = false;
@@ -701,11 +706,13 @@ fn monitorThread(sample_rate_val: u32) void {
         var interval_samples: u32 = 0;
         var interval_sq_l: f64 = 0.0;
         var interval_sq_r: f64 = 0.0;
+        var interval_image: io.stereo_meter.Accum = .{};
 
         while (ring_read_pos != head) {
             const pos = ring_read_pos & MON_RING_MASK;
             const sl = mon_ring_l[pos];
             const sr_s = mon_ring_r[pos];
+            interval_image.add(sl, sr_s);
 
             const al = @abs(sl);
             const ar = @abs(sr_s);
@@ -813,6 +820,7 @@ fn monitorThread(sample_rate_val: u32) void {
         mon_peak_r.store(@intFromFloat(interval_peak_r * 10000.0), .release);
         mon_true_peak.store(@intFromFloat(true_peak * 10000.0), .release);
         mon_clip_count.store(total_clips, .release);
+        image.publish(interval_image, &mon_stereo_corr, &mon_stereo_width);
         mon_dropout_count.store(total_dropouts, .release);
         mon_silent_blocks.store(total_silent_active, .release);
         mon_discontinuities.store(total_disc, .release);
@@ -2146,6 +2154,8 @@ pub fn main() void {
             .xrun_count = &mon_xrun_count,
             .true_peak = &mon_true_peak,
             .clip_count = &mon_clip_count,
+            .stereo_correlation = &mon_stereo_corr,
+            .stereo_width = &mon_stereo_width,
         },
         socket_path.get(),
     ) catch |err| blk: {
@@ -2192,6 +2202,8 @@ pub fn main() void {
             .xrun_count = &mon_xrun_count,
             .true_peak = &mon_true_peak,
             .clip_count = &mon_clip_count,
+            .stereo_correlation = &mon_stereo_corr,
+            .stereo_width = &mon_stereo_width,
         },
         &injectMidi,
         &ws_waveform_buf,
@@ -2507,6 +2519,7 @@ test {
     _ = io.osc;
     _ = io.midi_learn;
     _ = io.meter_feed;
+    _ = io.stereo_meter;
     _ = io.window_io;
     _ = io.plugin_window;
     _ = io.ui_control_server;
