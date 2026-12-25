@@ -23,6 +23,7 @@
   46 audio_ears/tests/test_filtered_runs.py
    8 audio_ears/tests/test_filters_ur22_same_analysis.py
    4 audio_ears/tests/test_fundamental_hz.py
+   7 audio_ears/tests/test_fx_order_suite.py
    5 audio_ears/tests/test_gate_b_desktop.py
    4 audio_ears/tests/test_gate_d_paths.py
    3 audio_ears/tests/test_gate_e_regression.py
