@@ -173,7 +173,10 @@ def pitch_room(sr: int) -> float:
 
 
 def _off_pitch(x: np.ndarray, sr: int, hz: float) -> float:
-    """How far the take lies from `hz`, from its fundamental before the way and after it. Both ends are sine series."""
+    """How far the take lies from `hz`, from its fundamental before the way and after it. Both ends are sine series.
+
+    The turn between the two ends is known but for whole periods: over a take of 2.2 s that is 0.22 Hz to each side. One
+    further off fails all the same, by what is left, but the figure named for it may be wrong."""
     size = int(round(round(0.04 * hz) / hz * sr))
     turned = [np.sum(x[lo:lo + size] * np.exp(-2j * np.pi * hz * np.arange(lo, lo + size) / sr)) for lo in (0, len(x) - size)]
     return float(np.angle(turned[1] * np.conj(turned[0]))) / (2 * np.pi) / ((len(x) - size) / sr)
