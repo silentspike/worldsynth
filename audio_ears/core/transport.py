@@ -27,7 +27,7 @@ from dataclasses import dataclass, field, replace
 
 from . import matrix
 from .arrivals import COURSE_GAP_S, Arrivals, behind, caught_up
-from .capture import LoopLost
+from .capture import LoopLost, lost_to_the_loop
 from .machine import Machine
 from .overall import NOT_MEASURED
 from .ui_ledger import UiLedger
@@ -468,7 +468,6 @@ class TransportAdapter:
         """The recordings since the last call that are no measurement, and why: through the window, that this machine
         did not run, or the window, here or on another machine, stood still or was behind on a course; and on any
         path, that the UR22 recorder had stopped."""
-        from .capture import lost_to_the_loop
         watched, self._watched = self._watched, []
         why = {**lost_to_the_loop(), **self.ledger.take_invalid()}
         if not watched:
@@ -1608,9 +1607,9 @@ def run_until_valid(adapter: TransportAdapter, run, takes=None):
     """`run()` a suite, and again while a recording in it is no measurement.
 
     That is one during which the machine did not run (core/machine.py), or the window did not, or one the UR22 recorder
-    missed: up to REPEATS times more. A test keeps its result from the first run in which all its recordings were good, so a long suite gets
-    through on a machine that is disturbed now and then; but one that fails on good recordings of a later run has failed. What is spoilt each time is entered as not measured:
-    neither passed nor failed. A window that is slow of itself would pass for a disturbed one here: every time it was
+    missed: up to REPEATS times more. A test keeps its result from the first run in which all its recordings were good,
+    so a long suite gets through on a machine that is disturbed now and then; but one that fails on good recordings of a
+    later run has failed. What is spoilt each time is entered as not measured: neither passed nor failed. A window that is slow of itself would pass for a disturbed one here: every time it was
     late is in the closing lines, and is judged by the stalls of its machine (scripts/ui-lateness.py).
 
     `takes`: () -> (test -> its recordings, recording -> the id of its last take, to set that id); without it the run
