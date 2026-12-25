@@ -5,6 +5,7 @@
    */
   import { P } from '$lib/params/engine';
   import { paramStore } from '$lib/stores/params.svelte';
+  import { intervalsOf, learned } from '$lib/utils/chord';
 
   const CHORD_TYPES = [
     { label: 'MAJ', intervals: [0, 4, 7] },
@@ -81,12 +82,8 @@
 
   function addLearnedNote(note: number): void {
     if (!learning) return;
-    const semitone = note % 12;
-    if (!learnedNotes.includes(semitone)) {
-      learnedNotes = [...learnedNotes, semitone].sort((a, b) => a - b);
-      const root = learnedNotes[0];
-      sendIntervals(learnedNotes.map((n) => n - root));
-    }
+    learnedNotes = learned(learnedNotes, note);
+    sendIntervals(intervalsOf(learnedNotes));
   }
 
   // Mini-keyboard: 2 octaves (24 semitones)
@@ -140,7 +137,7 @@
   <!-- Mini Keyboard -->
   <div class="mini-keyboard" role="img" aria-label="Chord visualization">
     {#each MINI_KEYS as key (key.note)}
-      {@const isInChord = activeIntervals.includes(key.note % 12)}
+      {@const isInChord = (learning ? learnedNotes : activeIntervals).includes(key.note)}
       <button
         class="mini-key"
         class:black={key.isBlack}

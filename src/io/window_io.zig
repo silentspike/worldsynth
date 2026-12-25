@@ -144,6 +144,19 @@ pub const WindowIo = struct {
         _ = self.host_values.put(.{ .number = number, .value = value });
     }
 
+    /// [audio thread] Every value the host set in this call, once the
+    /// parameters hold them: the window is told what a parameter holds then,
+    /// which is another value where the window set it since.
+    pub fn host_set_in(self: *WindowIo, events: *const clap_process.clap_input_events_t) void {
+        if (!self.open.load(.acquire)) return;
+        for (0..events.size(events)) |i| {
+            const hdr = events.get(events, @intCast(i)) orelse continue;
+            if (hdr.space_id != clap_process.CLAP_CORE_EVENT_SPACE_ID or hdr.type != clap_process.CLAP_EVENT_PARAM_VALUE) continue;
+            const pv: *const clap_process.clap_event_param_value_t = @ptrCast(@alignCast(hdr));
+            self.host_set(pv.param_id, pv.value);
+        }
+    }
+
     /// [audio thread] The block as the window's meters see it.
     pub fn push_output(self: *WindowIo, left: []const f32, right: []const f32, block_ns: u64, voices: u32) void {
         if (!self.open.load(.acquire)) return;

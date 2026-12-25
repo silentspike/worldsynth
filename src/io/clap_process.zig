@@ -206,8 +206,6 @@ pub fn plugin_process(plugin: *const clap_plugin.clap_plugin_t, process_ptr: *co
             if (hdr.space_id == CLAP_CORE_EVENT_SPACE_ID and hdr.type == CLAP_EVENT_PARAM_VALUE) {
                 const pv: *const clap_event_param_value_t = @ptrCast(@alignCast(hdr));
                 synth.host_view.host_set(pv.param_id, pv.value);
-                // ... and the window shows it (#442 AC-3).
-                synth.window_io.host_set(pv.param_id, pv.value);
             }
             handle_event(engine, hdr);
             event_idx += 1;
@@ -227,6 +225,8 @@ pub fn plugin_process(plugin: *const clap_plugin.clap_plugin_t, process_ptr: *co
     // What the host automated in this callback, for the UI and for the
     // host's own readback.
     engine.publish_params();
+    // ... and the window shows what the host set (#442 AC-3).
+    if (events) |e| synth.window_io.host_set_in(e);
     // What changed beside the host: to the host (#524), inside the gestures
     // of the window's controls (begin before the values, end after, AC-2).
     synth.window_io.push_gesture_begins(process.out_events);
@@ -1419,6 +1419,53 @@ fn activated_plugin() !*const clap_plugin.clap_plugin_t {
 fn end_plugin(plugin: *const clap_plugin.clap_plugin_t) void {
     plugin.deactivate.?(plugin);
     plugin.destroy.?(plugin);
+}
+
+/// One value of the host, whose list notes what the parameter held each
+/// time the plugin came for it.
+const WatchedValue = struct {
+    event: clap_event_param_value_t,
+    state: *param.ParamState,
+    held: [4]f64 = @splat(0.0),
+    times: usize = 0,
+
+    fn size(_: *const clap_input_events_t) callconv(.c) u32 {
+        return 1;
+    }
+
+    fn get(events: *const clap_input_events_t, _: u32) callconv(.c) ?*const clap_event_header_t {
+        const self: *WatchedValue = @ptrCast(@alignCast(events.ctx.?));
+        if (self.times < self.held.len) self.held[self.times] = self.state.latest_value(@intFromEnum(param.ParamID.filter_cutoff));
+        self.times += 1;
+        return &self.event.header;
+    }
+};
+
+test "a value the host set goes to the window only once the parameter holds it, in process and in flush" {
+    const plugin = try activated_plugin();
+    defer end_plugin(plugin);
+    const synth = clap_plugin.get_synth(plugin).?;
+    synth.window_io.open.store(true, .release);
+    defer synth.window_io.open.store(false, .release);
+    const flush = @import("clap_params.zig").ext_params.flush.?;
+    for ([_]f64{ 500.0, 900.0 }, [_]bool{ false, true }) |value, by_flush| {
+        var watched = WatchedValue{ .event = make_param_event(0, param.host_number_of(0, .filter_cutoff), value), .state = &synth.engine.?.param_state };
+        const list = clap_input_events_t{ .ctx = &watched, .size = WatchedValue.size, .get = WatchedValue.get };
+        var ctx = ProcessTestCtx{};
+        ctx.init(null);
+        if (by_flush) {
+            flush(plugin, @ptrCast(&list), @ptrCast(ctx.process.out_events.?));
+        } else {
+            ctx.process.in_events = &list;
+            _ = plugin.process.?(plugin, @ptrCast(&ctx.process));
+        }
+        // Read once for the engine, and once more for the window.
+        try std.testing.expectEqual(@as(usize, 2), watched.times);
+        try std.testing.expect(watched.held[0] != value);
+        try std.testing.expectEqual(value, watched.held[1]);
+        try std.testing.expectEqual(value, synth.window_io.host_values.take().?.value);
+        try std.testing.expect(synth.window_io.host_values.take() == null);
+    }
 }
 
 test "flush on the audio thread returns while the window's thread is in the middle of a write" {
