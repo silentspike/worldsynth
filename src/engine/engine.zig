@@ -83,6 +83,7 @@ const oversampling = @import("../dsp/utilities/oversampling.zig");
 const denormals = @import("../dsp/denormals.zig");
 const quality_mod = @import("../dsp/quality.zig");
 const voice_mod_mod = @import("voice_mod.zig");
+const env_key_follow = @import("env_key_follow.zig");
 const mono_mod = @import("mono.zig");
 const note_route = @import("note_route.zig");
 const mod_shapes_mod = @import("mod_shapes.zig");
@@ -3328,6 +3329,16 @@ pub const Engine = struct {
             @intFromEnum(param.ParamID.osc2_phase_mode),
             @intFromEnum(param.ParamID.osc3_phase_mode),
             @intFromEnum(param.ParamID.sub_octave),
+            // Where oscillators 2 and 3 start beside oscillator 1, and noise beside the other layers' noise.
+            @intFromEnum(param.ParamID.osc1_engine),
+            @intFromEnum(param.ParamID.osc2_engine),
+            @intFromEnum(param.ParamID.osc3_engine),
+            @intFromEnum(param.ParamID.osc1_octave),
+            @intFromEnum(param.ParamID.osc2_octave),
+            @intFromEnum(param.ParamID.osc3_octave),
+            @intFromEnum(param.ParamID.osc1_detune),
+            @intFromEnum(param.ParamID.osc2_detune),
+            @intFromEnum(param.ParamID.osc3_detune),
             @intFromEnum(param.ParamID.osc1_uni_phase),
             @intFromEnum(param.ParamID.osc2_uni_phase),
             @intFromEnum(param.ParamID.osc3_uni_phase),
@@ -3580,6 +3591,13 @@ pub const Engine = struct {
         }
     }
 
+    /// How far an oscillator's octave and detune move it from the key, in octaves.
+    fn pitch_of(snap: *const param.ParamSnapshot, octave: param.ParamID, detune: param.ParamID) f32 {
+        const octaves: f32 = @floatCast(snap.values[@intFromEnum(octave)]);
+        const cents: f32 = @floatCast(snap.values[@intFromEnum(detune)]);
+        return octaves + cents / 1200.0;
+    }
+
     /// What a voice reads from the engine as it starts.
     fn configure_note_start(self: *Engine, part: *const Part, snap: *const param.ParamSnapshot) void {
         self.voice_manager.phase_modes[part.index][0] = @intFromFloat(@max(0.0, @min(2.0, @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.osc1_phase_mode)])))));
@@ -3588,6 +3606,16 @@ pub const Engine = struct {
         // The sub's octave, for where its phase starts.
         const sub_octave: u8 = @intFromFloat(std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.sub_octave)])), 0.0, 2.0));
         self.voice_manager.sub_divs[part.index] = @as(f32, @floatFromInt(@as(u32, 2) << @intCast(sub_octave)));
+        // The pitches of oscillators 2 and 3 over that of 1, for the same.
+        const first = pitch_of(snap, .osc1_octave, .osc1_detune);
+        self.voice_manager.pitch_ratios[part.index] = .{
+            std.math.exp2(pitch_of(snap, .osc2_octave, .osc2_detune) - first),
+            std.math.exp2(pitch_of(snap, .osc3_octave, .osc3_detune) - first),
+        };
+        // Noise takes its seed from where it starts.
+        for (&self.voice_manager.noise[part.index], [_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine }) |*noise, id| {
+            noise.* = @trunc(snap.values[@intFromEnum(id)]) == @intFromEnum(oscillator.WaveType.noise);
+        }
         const limit: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.voice_limit)]);
         // A mono or legato layer has one voice: the limit is for POLY, and what rang there rings out.
         const poly = mono_mod.mode_of(snap.values[@intFromEnum(param.ParamID.voice_mode)]) == .poly;
@@ -5194,7 +5222,8 @@ pub const Engine = struct {
                 if (!hot.active[si] or cold.layer[si] != part.index) continue;
                 const voice_idx: usize = ci * voice.CHUNK_SIZE + si;
                 if (cold.age[si] != self.note_age[voice_idx]) continue;
-                self.envelopes[voice_idx].set_params_live(attack_s, decay_s, sustain, release_s, self.sample_rate);
+                const by = (&self.voice_mod.voices[voice_idx]).env_factor;
+                self.envelopes[voice_idx].set_params_live(attack_s, env_key_follow.time(decay_s, by), sustain, env_key_follow.time(release_s, by), self.sample_rate);
             }
         }
     }
@@ -5420,7 +5449,10 @@ pub const Engine = struct {
                 // A mono voice that goes to another key (#541), before what
                 // the voice manager asks besides: a move and the last key
                 // let go in one block start the voice again and let it go.
-                if (!note_started and self.voice_mod.live[voice_idx]) self.voice_mod.take_move(voice_idx, part.index, env, &hot.amplitude[si]);
+                if (!note_started and self.voice_mod.live[voice_idx] and self.voice_mod.take_move(voice_idx, part.index, env, &hot.amplitude[si])) {
+                    const by = (&self.voice_mod.voices[voice_idx]).env_factor;
+                    env.set_params(attack_s, env_key_follow.time(decay_s, by), sustain, env_key_follow.time(release_s, by), self.sample_rate);
+                }
 
                 if (note_started and hot.env_stage[si] == .choke) {
                     // Ended before its first block (its key was struck
@@ -5470,11 +5502,12 @@ pub const Engine = struct {
                     if (voice_idx < unison_edges.POOL_VOICES) {
                         for (&self.unison_edge_pool[voice_idx]) |*path| path.note_start();
                     }
-                    env.set_params(attack_s, decay_s, sustain, release_s, self.sample_rate);
-                    env.note_on();
                     // Its velocity, envelopes, glide and expressions (#541),
                     // and its level from its velocity and the velocity curve.
                     hot.amplitude[si] = self.voice_mod.note_start(voice_idx, part.index, @intCast(cold.note[si] & 0x7F), @intCast(cold.velocity[si] & 0x7F), hot.phase_inc[si]);
+                    const by = (&self.voice_mod.voices[voice_idx]).env_factor;
+                    env.set_params(attack_s, env_key_follow.time(decay_s, by), sustain, env_key_follow.time(release_s, by), self.sample_rate);
+                    env.note_on();
                     // Let go before its first block (struck and let go
                     // between two blocks: a ratchet of the arpeggiator with
                     // a short gate): it sounds for the length of a block
@@ -8210,6 +8243,7 @@ comptime {
         _ = @import("tests/wave_folds.zig");
         _ = @import("tests/voice_range.zig");
         _ = @import("tests/voice_limit.zig");
+        _ = @import("tests/env_key_follow.zig");
         _ = @import("tests/msegs.zig");
         _ = @import("mod_shapes.zig");
         _ = @import("mailbox.zig");
