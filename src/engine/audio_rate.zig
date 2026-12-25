@@ -59,6 +59,9 @@ pub const State = struct {
     amount: [SLOTS]f32 = [_]f32{0.0} ** SLOTS,
     /// The cents of all but the fast LFOs at the end of the last block.
     cents: f32 = 0.0,
+    /// The cents of the last sample without the fast LFOs, as what cannot
+    /// follow them had them (`slow_ramp`); null after a block without one.
+    slow_end: ?f32 = null,
     /// What the last sample had on the cutoff, all slots together, if it was
     /// made here.
     cutoff_end: ?f32 = null,
@@ -241,13 +244,31 @@ pub const Block = struct {
         while (i < ramp.len) : (i += 1) {
             ramp[i] = fast_math.exp2_v(1, @as(@Vector(1, f32), @splat(ramp[i] * CENTS / 1200.0 - top / 1200.0)))[0];
         }
-        const slow_from = std.math.exp2((from + middle - top) / 1200.0);
-        const slow_step = (std.math.exp2((now + middle - top) / 1200.0) - slow_from) / @as(f32, @floatFromInt(slow.len));
-        for (slow, 1..) |*factor, k| factor.* = slow_from + slow_step * @as(f32, @floatFromInt(k));
+        slow_ramp(state, now + middle, top, last, at_rest, slow);
+        state.slow_end = now + middle;
         const highest = std.math.exp2(top / 1200.0);
         return .{ .top = highest, .end = highest * ramp[ramp.len - 1] };
     }
 };
+
+/// The pitch without the fast LFOs, to `to` cents, against `top` cents: from
+/// where it stood, which is not where the pitch with them stood. `last` is the
+/// factor of the last sample, the same for both after a block without one.
+fn slow_ramp(state: *const State, to: f32, top: f32, last: f32, at_rest: bool, slow: []f32) void {
+    const from = if (at_rest) to else state.slow_end orelse 1200.0 * @log2(last);
+    const first = std.math.exp2((from - top) / 1200.0);
+    const step = (std.math.exp2((to - top) / 1200.0) - first) / @as(f32, @floatFromInt(slow.len));
+    for (slow, 1..) |*factor, k| factor.* = first + step * @as(f32, @floatFromInt(k));
+}
+
+/// The first block without a fast LFO on the pitch, `now` cents: what could
+/// not follow it goes there from where it stood. False where there was none.
+pub noinline fn slow_goes_back(state: *State, now: f32, at_rest: bool, slow: []f32) bool {
+    if (state.slow_end == null) return false;
+    slow_ramp(state, now, now, 1.0, at_rest, slow);
+    state.slow_end = null;
+    return true;
+}
 
 /// The pitch of a voice for what cannot follow an LFO at audio rate: the
 /// string, whose loop would change faster than it is played (a C4 under 100

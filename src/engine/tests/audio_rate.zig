@@ -271,6 +271,9 @@ test "LFO at audio rate: the switch and the route under a held note make no step
     var last: [2]f64 = .{ 0.0, 0.0 };
     var at_change: [2]f64 = .{ 0.0, 0.0 };
     var between: [2]f64 = .{ 0.0, 0.0 };
+    // The pitch of what cannot follow such an LFO (the string).
+    var slow_last: f64 = 0.0;
+    var slow_step: f64 = 0.0;
     for (0..200) |b| {
         const changes = b >= 40 and b % 20 == 0;
         switch (b) {
@@ -294,8 +297,19 @@ test "LFO at audio rate: the switch and the route under a held note make no step
             };
             last = now;
         }
+        const block = &part.part_block;
+        for (if (block.has_pitch_slow) &block.pitch_slow else ramp) |factor| {
+            const cents = 1200.0 * std.math.log2(@as(f64, factor) * block.pitch_mod_mult);
+            if (b >= 20) slow_step = @max(slow_step, @abs(cents - slow_last));
+            slow_last = cents;
+        }
     }
-    std.debug.print("\n  the largest step of a sample: cutoff {d:.4} octaves at a change, {d:.4} between; pitch {d:.3} cents at a change, {d:.3} between\n", .{ at_change[0], between[0], at_change[1], between[1] });
+    std.debug.print("\n  the largest step of a sample: cutoff {d:.4} octaves at a change, {d:.4} between; pitch {d:.3} cents at a change, {d:.3} between; without the LFO {d:.3} cents\n", .{ at_change[0], between[0], at_change[1], between[1], slow_step });
+    // The pitch without the LFO goes in a straight line through a block, at
+    // the most over the 200 cents the LFO has when it is slow. The line is one
+    // of the frequency: in cents its first step is the largest.
+    const line = 1200.0 * std.math.log2(1.0 + (std.math.exp2(200.0 / 1200.0) - 1.0) / @as(f64, BLOCK_SIZE));
+    try testing.expect(slow_step > 0.0 and slow_step < 1.01 * line);
     // No more than the LFO itself moves them.
     for (at_change, between) |change, own| try testing.expect(own > 0.0 and change <= own);
 }
@@ -336,4 +350,22 @@ test "LFO at audio rate: its saw, square and triangle fold nothing back, at 20 H
         }
     };
     std.debug.print("\n", .{});
+}
+
+test "LFO at audio rate: in mono the key it follows is the one the voice moved to, before its first block too" {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.voice_mode, 1.0);
+    eng.param_state.set_param(.lfo_rate, 2.0);
+    eng.param_state.set_param(.lfo_keytrack, 1.0);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    eng.process(&l, &r, BLOCK_SIZE);
+    // An octave up before a block has gone by, and then under the held note.
+    for ([_]u8{ 60, 72 }) |key| eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+    eng.process(&l, &r, BLOCK_SIZE);
+    try testing.expectApproxEqRel(@as(f32, 4.0), eng.part_at(0).lfo_pool.lfos[0].rate, 1e-5);
+    eng.handle_midi_event(&[_]u8{ 0x90, 84, 100 });
+    eng.process(&l, &r, BLOCK_SIZE);
+    try testing.expectApproxEqRel(@as(f32, 8.0), eng.part_at(0).lfo_pool.lfos[0].rate, 1e-5);
 }

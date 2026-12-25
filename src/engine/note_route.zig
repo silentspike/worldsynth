@@ -228,9 +228,10 @@ pub fn mono_move(eng: *Engine, part: *Part, to: mono_mod.Held, retrigger: bool, 
         move.pressure = ch.pressure;
         move.slide = ch.slide;
     }
+    part.last_key = to.key;
     // Struck and moved before its first block: it starts on the new key,
     // with its velocity and its channel.
     if (eng.note_age[idx] != layer.age) return eng.voice_mod.move_before_start(idx, move);
     eng.voice_mod.move_to(idx, part.index, move);
-    if (retrigger) Engine.note_begins(part, to.key, to.velocity) else part.last_key = to.key;
+    if (retrigger) Engine.note_begins(part, to.key, to.velocity);
 }

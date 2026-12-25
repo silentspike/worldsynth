@@ -999,9 +999,9 @@ const PartBlock = struct {
     filter_params_static: bool,
     pitch_mod_mult: f32,
     pitch_moving: bool,
-    /// An LFO at audio rate is on the pitch.
-    pitch_fast: bool,
-    /// The ramp of the pitch without that LFO; written only under one.
+    /// An LFO at audio rate is on the pitch, or was in the block before.
+    has_pitch_slow: bool,
+    /// The ramp of the pitch without that LFO; written only then.
     pitch_slow: [BLOCK_SIZE]f32,
     pitch_ramp: [BLOCK_SIZE]f32,
     level_mod: f32,
@@ -4768,6 +4768,8 @@ pub const Engine = struct {
         } else {
             @memset(pitch_ramp[0..frames], 1.0);
         }
+        // In the block after such an LFO the pitch without it has a way of its own.
+        const pitch_slow = fast_pitch or (any_fast and audio_rate_mod.slow_goes_back(&part.audio_rate, pitch_cents, !part.had_voice, pb.pitch_slow[0..frames]));
         part.pitch_mod_prev = if (fast_pitches) |p| p.end else pitch_mod_mult;
 
         // The matrix on the level and on the place of the voices. Both are
@@ -5220,7 +5222,7 @@ pub const Engine = struct {
         pb.filter_params_static = filter_params_static;
         pb.pitch_mod_mult = pitch_mod_mult;
         pb.pitch_moving = pitch_moving;
-        pb.pitch_fast = fast_pitch;
+        pb.has_pitch_slow = pitch_slow;
         pb.level_mod = level_mod;
         pb.pan_mod = pan_mod;
         pb.level_moves = level_moves or engines_dip;
@@ -5689,8 +5691,8 @@ pub const Engine = struct {
                 const pitch_moving = part_pitch_moving or own.pitch_ramp != null;
                 // The pitch without an LFO at audio rate, for what cannot follow one.
                 var slow_buf: [BLOCK_SIZE]f32 = undefined;
-                const slow_pitch: ?[]const f32 = if (pb.pitch_fast) audio_rate_mod.slow_pitch(&pb.pitch_slow, part_pitch_ramp, if (own.pitch_ramp) |ramp| ramp else null, slow_buf[0..frames]) else if (pitch_moving) pitch_ramp[0..frames] else null;
-                const slow_end: f32 = if (pb.pitch_fast) slow_pitch.?[frames - 1] else 1.0;
+                const slow_pitch: ?[]const f32 = if (pb.has_pitch_slow) audio_rate_mod.slow_pitch(&pb.pitch_slow, part_pitch_ramp, if (own.pitch_ramp) |ramp| ramp else null, slow_buf[0..frames]) else if (pitch_moving) pitch_ramp[0..frames] else null;
+                const slow_end: f32 = if (pb.has_pitch_slow) slow_pitch.?[frames - 1] else 1.0;
                 const voice_level: *const [BLOCK_SIZE]f32 = own.level orelse level_ramp;
 
                 const fading = hot.env_stage[si] == .choke or self.choke_pos[voice_idx] > 0.0;
@@ -5771,9 +5773,9 @@ pub const Engine = struct {
                     // through the engine had to be read again after them).
                     var scope_buf: [osc_scope_mod.OSC_COUNT][BLOCK_SIZE]f32 = undefined;
                     if (scope_tap) {
-                        self.osc_scope.set_pitch(0, if (wave == .noise and !osc1_is_dedicated_engine) 0.0 else effective_phase_inc);
-                        self.osc_scope.set_pitch(1, if (osc2_wave == .noise and !osc2_is_dedicated_engine) 0.0 else osc2_phase_inc);
-                        self.osc_scope.set_pitch(2, if (osc3_wave == .noise and !osc3_is_dedicated_engine) 0.0 else osc3_phase_inc);
+                        self.osc_scope.set_pitch(0, if (wave == .noise and !osc1_is_dedicated_engine) 0.0 else effective_phase_inc * slow_end);
+                        self.osc_scope.set_pitch(1, if (osc2_wave == .noise and !osc2_is_dedicated_engine) 0.0 else osc2_phase_inc * slow_end);
+                        self.osc_scope.set_pitch(2, if (osc3_wave == .noise and !osc3_is_dedicated_engine) 0.0 else osc3_phase_inc * slow_end);
                     }
                     const read_source = block_engines.LiveSource{
                         .samples = if (self.note_on_material[voice_idx]) &self.granular_seed else &part.live_source,
@@ -6827,7 +6829,7 @@ pub const Engine = struct {
                         } else uni_takes.go_on(0, effective_phase_inc, &hot.phase[si], &cold.uni_phases1[si], &cold.phase_rest[si][0], &along, frames);
                         if (scope_tap) {
                             self.osc_scope.put_block(0, mono.?[0..frames]);
-                            self.osc_scope.set_pitch(0, effective_phase_inc);
+                            self.osc_scope.set_pitch(0, effective_phase_inc * slow_end);
                         }
                     } else {
                         // WP-186: Colored noise dispatch — if noise + color>0, use colored variant
@@ -6845,7 +6847,7 @@ pub const Engine = struct {
                         if (record_dry) @memcpy(self.os_raw_buf[0..frames], self.voice_buf[0..frames]);
                         if (scope_tap) {
                             self.osc_scope.put_block(0, self.voice_buf[0..frames]);
-                            self.osc_scope.set_pitch(0, if (wave == .noise) 0.0 else effective_phase_inc);
+                            self.osc_scope.set_pitch(0, if (wave == .noise) 0.0 else effective_phase_inc * slow_end);
                         }
                         // WP-186: Stereo noise — decorrelated R channel with separate PRNG seed
                         if (wave == .noise and noise_stereo) {
@@ -6884,7 +6886,7 @@ pub const Engine = struct {
                         uni_takes.play(1, osc2_phase_inc, &hot.osc2_phase[si], &cold.uni_phases2[si], &cold.phase_rest[si][1], &along, frames, &self.voice_buf, &self.voice_buf_r, mono);
                         if (mono) |m| {
                             self.osc_scope.put_block(1, m[0..frames]);
-                            self.osc_scope.set_pitch(1, osc2_phase_inc);
+                            self.osc_scope.set_pitch(1, osc2_phase_inc * slow_end);
                         }
                     } else if (osc2_level > 0.001 and !(run_unison and uni_takes.now.count[1] > 1)) {
                         const osc2_phase_inc = hot.phase_inc[si] * osc2_pitch_mult * drift_pitch_mult;
@@ -6901,7 +6903,7 @@ pub const Engine = struct {
                         if (osc2_wave == .noise) if (block_noise_lp) |*b| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC2].process(b, self.osc_buf[0..frames]);
                         if (scope_tap) {
                             self.osc_scope.put_block(1, self.osc_buf[0..frames]);
-                            self.osc_scope.set_pitch(1, if (osc2_wave == .noise) 0.0 else osc2_phase_inc);
+                            self.osc_scope.set_pitch(1, if (osc2_wave == .noise) 0.0 else osc2_phase_inc * slow_end);
                         }
                         if (use_per_osc_stereo) {
                             for (0..frames) |i| {
@@ -6921,7 +6923,7 @@ pub const Engine = struct {
                         uni_takes.play(2, osc3_phase_inc, &hot.osc3_phase[si], &cold.uni_phases3[si], &cold.phase_rest[si][2], &along, frames, &self.voice_buf, &self.voice_buf_r, mono);
                         if (mono) |m| {
                             self.osc_scope.put_block(2, m[0..frames]);
-                            self.osc_scope.set_pitch(2, osc3_phase_inc);
+                            self.osc_scope.set_pitch(2, osc3_phase_inc * slow_end);
                         }
                     } else if (osc3_level > 0.001 and !(run_unison and uni_takes.now.count[2] > 1)) {
                         const osc3_phase_inc = hot.phase_inc[si] * osc3_pitch_mult * drift_pitch_mult;
@@ -6938,7 +6940,7 @@ pub const Engine = struct {
                         if (osc3_wave == .noise) if (block_noise_lp) |*b| cold.noise_track[si].filters[voice.NOISE_STREAM_OSC3].process(b, self.osc_buf[0..frames]);
                         if (scope_tap) {
                             self.osc_scope.put_block(2, self.osc_buf[0..frames]);
-                            self.osc_scope.set_pitch(2, if (osc3_wave == .noise) 0.0 else osc3_phase_inc);
+                            self.osc_scope.set_pitch(2, if (osc3_wave == .noise) 0.0 else osc3_phase_inc * slow_end);
                         }
                         if (use_per_osc_stereo) {
                             for (0..frames) |i| {
