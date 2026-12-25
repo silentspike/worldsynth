@@ -4494,13 +4494,13 @@ pub const Engine = struct {
         part.f2_drive_smoother.set_target(std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.filter2_drive)])), 0.0, 1.0));
         if (part.rest_snap_pending) {
             // Changed while nothing sounded: no sweep under the first note.
-            part.cutoff_smoother.current = part.cutoff_smoother.target;
-            part.reso_smoother.current = part.reso_smoother.target;
-            part.drive_smoother.current = part.drive_smoother.target;
-            part.morph_smoother.current = part.morph_smoother.target;
-            part.f2_cutoff_smoother.current = part.f2_cutoff_smoother.target;
-            part.f2_reso_smoother.current = part.f2_reso_smoother.target;
-            part.f2_drive_smoother.current = part.f2_drive_smoother.target;
+            part.cutoff_smoother.land();
+            part.reso_smoother.land();
+            part.drive_smoother.land();
+            part.morph_smoother.land();
+            part.f2_cutoff_smoother.land();
+            part.f2_reso_smoother.land();
+            part.f2_drive_smoother.land();
         }
         // Filter bypass: out of the signal means that no filter is computed
         // and the voice passes as it is. The switch fades over a few
@@ -4551,9 +4551,9 @@ pub const Engine = struct {
             frames,
         );
         if (two.wakes) {
-            part.f2_cutoff_smoother.current = part.f2_cutoff_smoother.target;
-            part.f2_reso_smoother.current = part.f2_reso_smoother.target;
-            part.f2_drive_smoother.current = part.f2_drive_smoother.target;
+            part.f2_cutoff_smoother.land();
+            part.f2_reso_smoother.land();
+            part.f2_drive_smoother.land();
         }
         // SVF sub-mode: LP/HP/BP/Notch/Peak/Shelf/Allpass (only when algo=SVF)
         const svf_sub_val: u3 = @intFromFloat(@max(0.0, @min(6.0, @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.filter_sub_mode)])))));
@@ -5066,7 +5066,7 @@ pub const Engine = struct {
         warp_moving = warp_moving and !part.rest_snap_pending;
         if (!warp_moving) {
             inline for (0..voice.OSC_COUNT) |osc_idx| {
-                inline for (0..voice.WARP_SLOT_COUNT) |slot_idx| part.warp_smoothers[osc_idx][slot_idx].current = part.warp_smoothers[osc_idx][slot_idx].target;
+                inline for (0..voice.WARP_SLOT_COUNT) |slot_idx| part.warp_smoothers[osc_idx][slot_idx].land();
             }
         } else {
             for (0..frames) |i| {
@@ -7477,15 +7477,15 @@ pub const Engine = struct {
             if (self.idle_armed) {
                 // The filter smoothers stop where they were heading: the
                 // next note starts on the values the parameters say.
-                part.cutoff_smoother.current = part.cutoff_smoother.target;
-                part.reso_smoother.current = part.reso_smoother.target;
-                part.drive_smoother.current = part.drive_smoother.target;
-                part.morph_smoother.current = part.morph_smoother.target;
-                part.f2_cutoff_smoother.current = part.f2_cutoff_smoother.target;
-                part.f2_reso_smoother.current = part.f2_reso_smoother.target;
-                part.f2_drive_smoother.current = part.f2_drive_smoother.target;
+                part.cutoff_smoother.land();
+                part.reso_smoother.land();
+                part.drive_smoother.land();
+                part.morph_smoother.land();
+                part.f2_cutoff_smoother.land();
+                part.f2_reso_smoother.land();
+                part.f2_drive_smoother.land();
                 inline for (0..voice.OSC_COUNT) |osc_idx| {
-                    inline for (0..voice.WARP_SLOT_COUNT) |slot_idx| part.warp_smoothers[osc_idx][slot_idx].current = part.warp_smoothers[osc_idx][slot_idx].target;
+                    inline for (0..voice.WARP_SLOT_COUNT) |slot_idx| part.warp_smoothers[osc_idx][slot_idx].land();
                 }
                 part.filter_mix = part.part_block.fmix_target;
                 part.stereo_width = part.width_target;
@@ -8291,6 +8291,7 @@ comptime {
         _ = @import("tests/layers.zig");
         _ = @import("tests/sequencing.zig");
         _ = @import("tests/filters.zig");
+        _ = @import("tests/filter_pitch.zig");
         _ = @import("tests/effects.zig");
         _ = @import("tests/modulation.zig");
         _ = @import("tests/oscillators.zig");

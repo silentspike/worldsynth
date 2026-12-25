@@ -572,7 +572,10 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // they fade without a step or a corner.
     // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
     // brings them beside oscillator 1, not at places of their own.
-    0x62bf4d23ecb0643d,
+    // And for the SVF's damping, solved for the sample it works on, and for the
+    // glides of cutoff, resonance and drive, which carry what a step loses to
+    // rounding and end at their target.
+    0x774c3eebf9b0dae5,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at

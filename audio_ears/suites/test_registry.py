@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from .filter_limits import CHORD_FILTER, CHORD_NOTES, CHORD_OPENING
+from .filter_pitch import CUTOFFS_HZ, RECORDINGS as PITCH_RECORDINGS, SINGING, recording
 
 FILTER_NAMES = ['SVF', 'Ladder', 'Comb', 'Formant', 'Phaser', 'Diode', 'K35', 'SallenKey']
 
@@ -537,20 +538,20 @@ _agg("21-Performance", "digital", ["perf_16v", "perf_32v", "perf_32v_auto"], inf
      desc="Performance: Laeuft der Synth bei 16/32 Stimmen ohne Dropouts?",
      method="16 → 32 Stimmen + Filter-Automation. Health-Check: kein Clipping, keine Dropouts, kein NaN.")
 
-# ── 23-Jitter (2 recordings) ──
-for fn, ft in [("SVF",0),("Ladder",1)]:
-    # The filter is set going as in 3-SelfOsc: a sine at a very low level.
-    # With the oscillator at nothing (as this recipe had it) a filter of the
-    # engine does not start to oscillate, the recording was silence (-374 and
-    # -200 dB), and the test reported a jitter of that silence (#444).
-    _reg(f"jitter_{fn}", "23-Jitter",
-         dict(osc=0, ftype=ft, cutoff=1000, reso=1.0), dur=3.0, est=7.0,
-         extra={"osc_level": 0.05 if ft == 0 else 0.01},
-         desc=f"{fn} Jitter: Self-Osc bei reso=1.0 ueber 3 Sekunden. Misst Pitch-Stabilitaet (Frequenz-Varianz ueber Zeit).",
-         scoring="Streuung der Periode am 1-kHz-Ton unter 1,6 us = 9 (Hoerschwelle), unter 0,8 = 10.")
-_agg("23-Jitter", "quality", ["jitter_SVF", "jitter_Ladder"],
-     desc="Timing-Jitter: Ist die Tonhoehe ueber Zeit stabil (kein Pitch-Drift)?",
-     method="Self-Osc bei reso=1.0, 3s Aufnahme. Streuung der Momentanfrequenz, der schlechtere Filter entscheidet.")
+# ── 23-SelfPitch: a filter that sounds by itself stands on its cutoff ──
+for fn in SINGING:
+    for hz in CUTOFFS_HZ:
+        # White noise strikes the filter, then the oscillator is taken down:
+        # what is recorded is the filter alone (filters_v2.py).
+        _reg(recording(fn, hz), "23-SelfPitch",
+             dict(osc=4, ftype=FILTER_NAMES.index(fn), cutoff=int(hz), reso=1.0), dur=1.0, est=3.0,
+             desc=f"{fn} schwingt bei voller Resonanz von selbst, Cutoff {hz:g} Hz.",
+             scoring="Tonhöhe je 200-ms-Fenster gegen den Cutoff, mit den Grenzen der Gruppe.")
+_agg("23-SelfPitch", "quality", list(PITCH_RECORDINGS),
+     desc="Steht ein selbst schwingendes Filter auf seinem Cutoff?",
+     method="Volle Resonanz, kurz angespielt, Oszillator weg. Jedes 200-ms-Fenster höchstens 3 Cent neben dem Cutoff: "
+            "die kleinste hörbare Tonhöhenänderung bei dieser Dauer (Moore 1974). Was schneller zittert, mittelt sich darin weg "
+            "und wird von Sample zu Sample gemessen: höchstens 2,8 Cent effektiv. Stille ist kein Ergebnis.")
 
 
 # ══════════════════════════════════════════════════════════════

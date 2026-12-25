@@ -1,4 +1,5 @@
 const std = @import("std");
+const denormals = @import("../dsp/denormals.zig");
 
 // ── ParamSmoother (WP-008) ──────────────────────────────────────────
 // Anti-Zipper Filter: Exponentielles Glaetten von Parameter-Aenderungen.
@@ -6,10 +7,19 @@ const std = @import("std");
 // bei sprunghaften Aenderungen (Cutoff, Volume, Automation).
 // current += coeff * (target - current) — pro Sample, inline.
 
+/// This close to its target a smoother is there: 0.02 cents of a cutoff (in
+/// octaves), 96 dB under the whole way of a 0 to 1 control. A pole in exact
+/// numbers never arrives, and on its way to 0 it ends just above the
+/// denormals the audio thread flushes: the filter then worked out its
+/// coefficients sample by sample for as long as a note sounded.
+const THERE: f32 = 1.0 / 65536.0;
+
 pub const ParamSmoother = struct {
     current: f32,
     target: f32,
     coeff: f32,
+    /// What the last step lost to rounding: the next one takes it along.
+    rest: f32 = 0.0,
 
     /// Initialize with value, smoothing time in ms, and sample rate.
     /// Coefficient: 1.0 - exp(-1 / (tau_samples)), where tau = ms * 0.001 * sr.
@@ -29,18 +39,35 @@ pub const ParamSmoother = struct {
     }
 
     /// Advance one sample. Returns the smoothed value.
-    /// Audio-thread hot-path — must be inline, no allocation, no branching.
+    /// Audio-thread hot-path — must be inline, no allocation.
     pub inline fn next(self: *ParamSmoother) f32 {
-        self.current += self.coeff * (self.target - self.current);
+        // Near the target, and all along a slow way, a step is a few last
+        // places of the value or less than one. Rounded each by itself they
+        // left the cutoff (in octaves) 5 cents behind at 192 kHz, and
+        // standing 3 cents before its target. With the rest carried on it
+        // is the pole in exact numbers to 0.05 cents.
+        // (Strict: reordered, the rest cancels out.)
+        @setFloatMode(.strict);
+        const step = self.coeff * (self.target - self.current) + self.rest;
+        const before = self.current;
+        const now = before + step;
+        // At the target nothing is left: every way there ends in one state.
+        const there = @abs(self.target - now) <= THERE;
+        self.current = if (there) self.target else now;
+        self.rest = if (there) 0.0 else step - (now - before);
         return self.current;
     }
 
-    /// True once `next()` no longer changes the value: the one-pole has
-    /// reached its fixed point in f32 (the target, or the last float before
-    /// it). A block that starts settled gets the same value for every sample.
+    /// At its target at once, as after a way there of any length.
+    pub inline fn land(self: *ParamSmoother) void {
+        self.current = self.target;
+        self.rest = 0.0;
+    }
+
+    /// True once `next()` no longer changes the value: it has reached its
+    /// target. A block that starts settled gets the same value for every sample.
     pub inline fn is_settled(self: *const ParamSmoother) bool {
-        var probe = self.*;
-        return probe.next() == self.current;
+        return self.current == self.target;
     }
 };
 
@@ -56,9 +83,35 @@ test "is_settled turns true at the fixed point and false again on a new target" 
     try std.testing.expect(n < 100_000); // a 5 ms smoother settles within two seconds
     const settled = s.current;
     for (0..256) |_| try std.testing.expectEqual(settled, s.next());
-    try std.testing.expectApproxEqAbs(@as(f32, 0.75), settled, 1e-4);
+    try std.testing.expectEqual(@as(f32, 0.75), settled);
     s.set_target(0.5);
     try std.testing.expect(!s.is_settled());
+}
+
+test "a smoother arrives at any target, 0 too, as the audio thread computes it, and is the exact pole on the way" {
+    const before = denormals.enable();
+    defer denormals.restore(before);
+    const ways = [_][2]f32{ .{ 0.7, 0.0 }, .{ 1.0, 0.0 }, .{ 0.0, 0.7 }, .{ 0.7, 0.3 }, .{ 9.0, 12.0 }, .{ 14.0, 4.5 } };
+    var longest_s: f64 = 0.0;
+    for ([_]f32{ 44100.0, 48000.0, 96000.0, 192000.0 }) |rate| for ([_]f32{ 20.0, 28.0, 48.0, 56.0 }) |ms| for (ways) |way| {
+        var s = ParamSmoother.init(way[0], ms, rate);
+        s.set_target(way[1]);
+        // The pole reaches THERE after ln(way / THERE) time constants.
+        const taus = @log(@as(f64, @abs(way[1] - way[0])) / THERE);
+        const allowed: usize = @intFromFloat(1.01 * taus * 0.001 * @as(f64, ms) * rate);
+        var exact: f64 = way[0];
+        var off: f64 = 0.0;
+        var n: usize = 0;
+        while (!s.is_settled() and n < allowed) : (n += 1) {
+            exact += (@as(f64, way[1]) - exact) * @as(f64, s.coeff);
+            off = @max(off, @abs(@as(f64, s.next()) - exact));
+        }
+        try std.testing.expect(s.is_settled());
+        try std.testing.expectEqual(way[1], s.next());
+        try std.testing.expect(off <= 1.1 * @as(f64, THERE));
+        longest_s = @max(longest_s, @as(f64, @floatFromInt(n)) / rate);
+    };
+    std.debug.print("  the longest way to rest: {d:.3} s\n", .{longest_s});
 }
 
 test "init sets current and target to initial value" {
