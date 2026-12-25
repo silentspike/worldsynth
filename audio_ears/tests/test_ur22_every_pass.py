@@ -32,6 +32,7 @@ class Bench:
     window_only = False
 
     def __init__(self, folder):
+        self.engine = folder.parent / "engine"
         self.folder, self.ledger, self.recorders, self.fails, self.passes = folder, UiLedger(), [], False, 0
         self.now, self.takes, self.window_spoilt = 1000.0, 0, {}
 
@@ -56,8 +57,10 @@ class Bench:
         """What record_raw leaves of a take of one second, and what the loop got of it."""
         self.takes += 1
         n = SR
-        tone = 0.5 * np.sin(2 * np.pi * hz * np.arange(n) / SR) * np.linspace(1.0, 0.2, n)
-        np.repeat(tone.astype(np.float32), 2).tofile(self.folder / f"{name}.f32raw")
+        # No two takes are the same wave: each begins at a phase of its own.
+        tone = 0.5 * np.sin(2 * np.pi * hz * np.arange(n) / SR + self.takes) * np.linspace(1.0, 0.2, n)
+        np.repeat(tone.astype(np.float32), 2).tofile(self.engine / f"{name}-{self.takes}.raw")
+        capture._fetch_take(name, f"{name}-{self.takes}")
         (self.folder / f"{name}.run_id").write_text(f"{name}-{self.takes}")
         if self.recorders and self.recorders[-1].alive:
             path = Path(ur22.UR22_REMOTE_PATH)
@@ -80,7 +83,10 @@ def bench(tmp_path, monkeypatch):
     wav = tmp_path / "wav"
     wav.mkdir()
     (tmp_path / "session").mkdir()
+    (tmp_path / "engine").mkdir()
     bench = Bench(wav)
+    monkeypatch.setattr(capture, "APPLIANCE_EARS_DIR", str(tmp_path / "engine"))
+    monkeypatch.setattr(capture, "_is_local_appliance", lambda: True)
     monkeypatch.setattr(ur22, "UR22_LOCAL_SESSION", wav / "_ur22_session.raw")
     monkeypatch.setattr(ur22, "UR22_LOCAL_START_STAMP", wav / "_ur22_session.raw.start")
     monkeypatch.setattr(capture, "WAV_DIR", wav)
@@ -148,6 +154,26 @@ def test_what_a_dead_recorder_missed_is_played_again(bench):
     # What is judged after the run finds the kept take where it was recorded.
     assert (capture._part_of("a"), capture._part_of("b")) == (1, 2)
     assert bench.level("a") is not None
+
+
+def test_the_loop_is_held_against_the_take_it_heard(bench):
+    # "a" keeps its result of the first pass; the second pass played it again and left its own file under the name.
+    suite(bench, die_in=1, ends_it=False)
+    assert capture.get_run_id("a") == "a-1" and bench.takes == 4
+    engine = np.fromfile(bench.folder / "a.f32raw", np.float32)[::2]
+    loop = capture.load_ur22_segment("a")[0]
+    n = min(len(engine), len(loop))
+    left_over = loop[:n] - engine[:n] * np.dot(loop[:n], engine[:n]) / np.dot(engine[:n], engine[:n])
+    assert np.sqrt(np.mean(left_over ** 2)) < 1e-3 * np.sqrt(np.mean(loop[:n] ** 2))
+
+
+def test_a_kept_take_that_is_gone_has_no_verdict_over_the_loop(bench, capsys):
+    bench.take("a")
+    bench.take("a")
+    (bench.engine / "a-1.raw").unlink()
+    capture.set_run_id("a", "a-1")
+    assert "a: NOT MEASURED over the UR22: the recording a-1 is not there any more" in capsys.readouterr().out
+    assert bench.level("a") is None and not (bench.folder / "a.f32raw").exists()
 
 
 def test_a_test_that_failed_beside_the_loop_stays_failed(bench):
