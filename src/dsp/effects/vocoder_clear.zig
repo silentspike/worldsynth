@@ -92,6 +92,33 @@ const TONE: f64 = 2.5e-4;
 /// Under this much of Flatten the whitening leaves of a sine what it leaves
 /// of a saw, and there is nothing to keep it from.
 const TONE_FLATTEN: f32 = 0.98;
+/// What is left of the last note where the first frame of the next begins,
+/// against what whitening leaves of that frame: more than this and the frame
+/// is not the note's own (`rest_of_last`). In a note that is nearly a tone
+/// less than that hides whether it is one, for the whitening raises what is
+/// bright beside it: the second, against what may be new in a tone. Whitening
+/// leaves less than the third of what is near a tone, and more than the fourth
+/// of what is not.
+const REST_SHARE: f64 = 0.1;
+const REST_HIDES: f64 = 0.02;
+const REST_NEAR_TONE: f64 = 1e-4;
+const REST_FAR_FROM_TONE: f64 = 1e-3;
+/// What does not fall by so much in a period sounds on as it was.
+const REST_FALLS: f64 = 0.99;
+/// It is waited out for two frames at most: under a long release both sound.
+const REST_FRAMES = 2;
+/// How long a rise may take to be a new note's, and how far back what is left
+/// of the last one is looked for, in seconds: a dark C2 with 100 ms of attack
+/// was 6 dB over a C5 of 50 ms release only 6 ms after it had begun.
+const RISE_S: f64 = 0.012;
+/// How rough a new note is: the power of its second difference against its
+/// own. Under the first it goes through as it came, as a first note does; over
+/// the second through the last one's whitening, and between them it goes over.
+/// A saw at C1 has 0.008 at 96 kHz, one at C2 0.03 at 48; through 250 Hz under
+/// 1e-6. What the last whitening leaves of them does not tell them apart: -4
+/// to -14 dB of the open ones, -6 to -26 of the dark one.
+const EARLY_SMOOTH: f64 = 1e-4;
+const EARLY_ROUGH: f64 = 1e-3;
 /// How long the whitening takes from whole to none, and back, by where the
 /// carrier is when it stops or starts being a tone. Still near TONE, it got
 /// there slowly (a filter that opens), and the two sound apart (a dull saw
@@ -734,6 +761,13 @@ const OnsetMatch = struct {
     }
 };
 
+/// The share of a sound's power that whitening with these coefficients leaves.
+fn left_by(k: *const [CAR_ORDER]f32) f64 {
+    var left: f64 = 1.0;
+    for (k) |v| left *= 1.0 - @as(f64, v) * v;
+    return left;
+}
+
 /// A sample's power on each side.
 inline fn squares(l: f32, right: f32) OnsetMatch.Sides {
     const x = OnsetMatch.Sides{ l, right };
@@ -852,6 +886,11 @@ pub const ClearVocoder = struct {
     /// The power a hop's carrier has to go over to be a new note, summed from
     /// the hop's start: worked out at the end of the last one.
     strike_over: f64 = std.math.inf(f64),
+    /// What it was where the carrier began to rise, for as many hops yet, and
+    /// what the whitening left of the note until then.
+    rise_over: f64 = std.math.inf(f64),
+    rise_hops: u32 = 0,
+    rise_left: f64 = 0.0,
     /// The period the note has had, over its release and the silence after.
     last_period: f64 = 0.0,
     /// What still rings of the note before the last strike, at its level, and
@@ -866,6 +905,13 @@ pub const ClearVocoder = struct {
     /// of the carrier. The very first one goes through as it is.
     early: bool = false,
     early_k: [CAR_ORDER]f32 = @splat(0.0),
+    /// The new note's power so far, and that of its second difference.
+    early_sides: [2]f64 = @splat(0.0),
+    early_rough: f64 = 0.0,
+    /// What sounds on of the last note where the next begins: the power
+    /// whitening would leave of it, and what is left of that a sample later.
+    rest_power: f64 = 0.0,
+    rest_keep: f64 = 0.0,
     early_fir: [2][CAR_ORDER]f32 = [_][CAR_ORDER]f32{.{0.0} ** CAR_ORDER} ** 2,
     early_hist: [2][FRAME_MAX]f32 = [_][FRAME_MAX]f32{.{0.0} ** FRAME_MAX} ** 2,
     /// The voice's mean power over the frame where it stands, or 0.
@@ -1083,6 +1129,8 @@ pub const ClearVocoder = struct {
         self.back_hops = std.math.maxInt(u32);
         self.swung = false;
         self.strike_over = std.math.inf(f64);
+        self.rise_over = std.math.inf(f64);
+        self.rise_hops = 0;
         self.last_period = 0.0;
         self.span_whole = false;
         self.hist_at = 0;
@@ -1264,6 +1312,7 @@ pub const ClearVocoder = struct {
         self.ring_left = (self.frame + BLOCK - 1) / BLOCK * BLOCK;
         self.voice_level = self.steady_level;
         const early = self.sib_on and self.back == 0.0 and self.back_from == 0.0;
+        const rest = self.rest_here();
         const k = self.kc_to;
         const fir = self.fir_state;
         // A copy, written as one: from `if (...) self.gain_hold else
@@ -1273,6 +1322,8 @@ pub const ClearVocoder = struct {
         var gain = self.gain_to;
         if (self.gain_hold[0] > 0.0 and self.gain_hold[1] > 0.0) gain = self.gain_hold;
         self.restart_carrier();
+        self.rest_power = rest.power;
+        self.rest_keep = rest.keep;
         if (early) {
             self.early = true;
             self.early_k = k;
@@ -1291,6 +1342,59 @@ pub const ClearVocoder = struct {
         self.acc_res = .{ 0.0, 0.0 };
         self.acc_out = 0.0;
         self.acc_exc = 0.0;
+    }
+
+    /// What sounds on of the note so far: a period of it (or as much as the
+    /// history holds twice) against the one before, as long ago as a rise may
+    /// have begun, and on from there as it fell. Where it is quietest the next
+    /// note is in it already, and takes from it: a C5 of 50 ms release seemed
+    /// to fall four times as fast. Without a period, half a frame.
+    fn rest_here(self: *const Self) struct { power: f64 = 0.0, keep: f64 = 0.0 } {
+        const known = if (self.note_period > 0.0 and self.rise_hops == 0) self.note_period else self.last_period;
+        const period: usize = if (known > 0.0) @intFromFloat(@round(known)) else self.frame / 2;
+        if (period == 0 or period >= FRAME_MAX) return .{};
+        const len = @min(period, FRAME_MAX - period);
+        const most: usize = @min(FRAME_MAX - period - len, @as(usize, @intFromFloat(RISE_S * self.rate)));
+        const left = if (self.rise_hops > 0) self.rise_left else left_by(if (self.back > 0.0) &self.whole_to else &self.kc_to);
+        // Let go only after that, it falls from a later place on.
+        var gone: usize = 0;
+        while (gone <= most) : (gone += BLOCK / 2) {
+            const back = most - gone;
+            // As the analysis has them: behind its filter.
+            const now = power_of_last(&self.car_hist, (self.hist_at + FRAME_MAX - back) % FRAME_MAX, len);
+            const before = power_of_last(&self.car_hist, (self.hist_at + 2 * FRAME_MAX - back - period) % FRAME_MAX, len);
+            if (now <= 0.0 or now > REST_FALLS * before) continue;
+            const keep = std.math.pow(f64, now / before, 1.0 / @as(f64, @floatFromInt(period)));
+            const since: f64 = @floatFromInt(len / 2 + back);
+            return .{ .power = now / @as(f64, @floatFromInt(len)) * std.math.pow(f64, keep, since) * left, .keep = keep };
+        }
+        return .{};
+    }
+
+    /// Whether the last note still has a say in the frame that ends here.
+    fn rest_of_last(self: *const Self, ac: *const Analysis, frame: usize) bool {
+        const heard = self.sounding_hops * BLOCK;
+        if (self.rest_power == 0.0 or heard > (1 + REST_FRAMES) * frame) return false;
+        const left = left_by(ac.k[0..CAR_ORDER]);
+        const first = self.rest_power * std.math.pow(f64, self.rest_keep, @as(f64, @floatFromInt(heard -| frame)));
+        // The coefficients have it as the window weighs it: it falls while
+        // that rises. By its level where the frame begins, a note under a hiss
+        // waited two frames for its whitening and was too weak meanwhile.
+        const step = 8;
+        const each = std.math.pow(f64, self.rest_keep, step);
+        var rest = first;
+        var seen: f64 = 0.0;
+        var i: usize = 0;
+        while (i < frame) : (i += step) {
+            seen += rest * self.window[i] * self.window[i];
+            rest *= each;
+        }
+        seen *= step / self.window_power;
+        // But every hop of the frame tells of a tone, the first one too. From
+        // the one to the other as the note comes near one, without a step.
+        const near = std.math.clamp(@log10(REST_FAR_FROM_TONE / left) / @log10(REST_FAR_FROM_TONE / REST_NEAR_TONE), 0.0, 1.0);
+        const over = std.math.pow(f64, seen / REST_SHARE, 1.0 - near) * std.math.pow(f64, first / (REST_HIDES * TONE), near);
+        return over > left * ac.power;
     }
 
     /// `strike_over` for the hop that comes. A new note is 6 dB over the 4 ms
@@ -1447,6 +1551,31 @@ pub const ClearVocoder = struct {
         }
         if (self.early and unwhitened) {
             const made = if (fading) &xu else &e2;
+            // A bright note's whitening takes the most from a dark one:
+            // that goes through as a first note does, each side at the level
+            // of both.
+            for (0..n) |i| {
+                // The history begins with the note: in its first two samples
+                // the step from nothing is in the second difference.
+                if ((self.heard -| n) + i < 2) continue;
+                const l: f64 = left[i];
+                const other: f64 = right[i];
+                self.early_sides[0] += l * l;
+                self.early_sides[1] += other * other;
+                for (&self.raw_hist) |*side| {
+                    const at = seg_start + i + FRAME_MAX;
+                    const bent = @as(f64, side[at % FRAME_MAX]) - 2.0 * @as(f64, side[(at - 1) % FRAME_MAX]) + side[(at - 2) % FRAME_MAX];
+                    self.early_rough += 0.5 * bent * bent;
+                }
+                const both = 0.5 * (self.early_sides[0] + self.early_sides[1]);
+                if (both <= 0.0) continue;
+                const over: f32 = @floatCast(std.math.clamp((EARLY_ROUGH - self.early_rough / both) / (EARLY_ROUGH - EARLY_SMOOTH), 0.0, 1.0));
+                if (over == 0.0) continue;
+                for (made, [2]f32{ left[i], right[i] }, self.early_sides) |*side, x, own| {
+                    const level: f32 = @floatCast(@sqrt(@min(2.0, both / @max(own, 1e-30))) / MOD_REF);
+                    side[i] += over * (level * x - side[i]);
+                }
+            }
             for (&self.early_hist, made) |*hist, *x| for (x[0..n], seg_start..) |v, i| {
                 hist[i % FRAME_MAX] = v;
             };
@@ -1541,12 +1670,24 @@ pub const ClearVocoder = struct {
         // as little full of it as after a silence. Matched over both, the
         // level went up by 2.5 dB in its first hop.
         const earlier = self.power_a_period_ago(0);
+        const had_period = self.note_period;
         const none = std.math.maxInt(u32);
         const swing: u32 = @intFromFloat(@ceil(SWING_S * self.rate / BLOCK));
         self.back_hops = if (self.sounding_hops > 0) self.back_hops +| 1 else none;
         const swings = if (self.back_hops == 1) self.swung else self.back_hops <= swing;
         self.swung = swings;
-        if (self.note_period > 0.0 and self.acc_car > 4.0 * earlier.most) self.back_hops = 0;
+        self.rise_hops -|= 1;
+        if (self.note_period > 0.0 and self.acc_car > 4.0 * earlier.most) {
+            self.back_hops = 0;
+            // A rise that takes more than a hop: what the carrier was before
+            // it still says whether a new note begins, though the frame has
+            // two in it by then, and no period.
+            if (self.rise_hops == 0 and self.strike_over < std.math.inf(f64)) {
+                self.rise_over = self.strike_over;
+                self.rise_hops = @intFromFloat(@ceil(RISE_S * self.rate / BLOCK));
+                self.rise_left = left_by(if (self.back > 0.0) &self.whole_to else &self.kc_to);
+            }
+        }
         self.silent_hops = if (self.sounding_hops == 0) self.silent_hops +| 1 else 0;
         if (self.sounding_hops == 0) {
             self.onset = self.no_onset();
@@ -1673,7 +1814,11 @@ pub const ClearVocoder = struct {
         // synthesis of the first took from the next: the note fell by 5 dB
         // between 25 and 50 ms and swung 1.9 dB over after it, and only
         // where it began at sample 101 of its hop, not at 0 or 37.
-        const its_own = self.sounding_hops > (frame + BLOCK - 1) / BLOCK;
+        // Nor what is left of the note before: of a bright one 50 ms ago, 52 dB
+        // down, that is more than whitening leaves of a dark one, which was
+        // no tone for it and up to 8 dB too loud for 0.2 s.
+        const its_own = self.sounding_hops > (frame + BLOCK - 1) / BLOCK and
+            !(self.whitened_hops == 0 and !ac.silent and self.rest_of_last(&ac, frame));
         const bare = self.whitened_hops == 0 and (ac.silent or !its_own);
         // A release as fast as that is mostly silence in its frame too: the
         // whitening stays that of the note. Going along, it left the next
@@ -1901,7 +2046,24 @@ pub const ClearVocoder = struct {
         // A whole frame of silence: the next note starts as the first after a reset.
         if (self.silent_hops == rings) self.restart_carrier();
         if (self.note_period > 0.0) self.last_period = self.note_period;
+        if (had_period > 0.0 and self.note_period == 0.0 and self.rise_hops == 0 and self.sounding_hops > 0 and self.strike_over < std.math.inf(f64)) {
+            // Or what is new took the period away before it was that loud:
+            // over the loudest hop of the last period, where that was going
+            // down (the quiet half of a tremolo stands).
+            var loudest = [2]f64{ 0.0, 0.0 };
+            const span_hops = @as(usize, @intFromFloat(@ceil(had_period / BLOCK))) + 1;
+            if (2 * span_hops < rings) for (0..2 * span_hops) |ago| {
+                const which = &loudest[ago / span_hops];
+                which.* = @max(which.*, self.car_ring[(slot + rings - 1 - ago) % rings]);
+            };
+            if (loudest[1] > 1.1 * loudest[0]) {
+                self.rise_over = 4.0 * loudest[0];
+                self.rise_hops = @intFromFloat(@ceil(RISE_S * self.rate / BLOCK));
+                self.rise_left = left_by(if (self.back > 0.0) &self.whole_from else &self.kc_from);
+            }
+        }
         self.strike_over = self.next_strike(swing, falls);
+        if (self.rise_hops > 0) self.strike_over = @min(self.strike_over, self.rise_over);
     }
 
     /// The output from the unwhitened branch `yu` to the whitened one `io`
@@ -1984,6 +2146,10 @@ pub const ClearVocoder = struct {
     /// exactly 0 in the silence: no release tail was involved.
     fn restart_carrier(self: *Self) void {
         self.early = false;
+        self.early_sides = @splat(0.0);
+        self.early_rough = 0.0;
+        self.rest_power = 0.0;
+        self.rest_keep = 0.0;
         @memset(&self.car_hist, 0.0);
         self.raw_hist = [_][FRAME_MAX]f32{.{0.0} ** FRAME_MAX} ** 2;
         @memset(&self.car_pitch_hist, 0.0);
@@ -1994,6 +2160,8 @@ pub const ClearVocoder = struct {
         self.back_hops = std.math.maxInt(u32);
         self.swung = false;
         self.strike_over = std.math.inf(f64);
+        self.rise_over = std.math.inf(f64);
+        self.rise_hops = 0;
         self.last_period = 0.0;
         self.span_whole = false;
         self.car_pre = 0.0;

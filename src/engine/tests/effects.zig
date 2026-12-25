@@ -1763,10 +1763,10 @@ test "vocoder clear in the chain: the first note after silence comes in at its l
     defer alloc.destroy(steady);
     // Criterion not met yet: a saw at 65 Hz and 48 kHz under a sine of its own
     // pitch is 1.95 dB under the held note between 25 and 50 ms, on both
-    // sides, while the partial still rings up. Without what this test is for
-    // it stood 9.3 dB over there on the left and 9.7 on the right: it may not
-    // be further off than that. Once a side meets the 1.5 dB it comes off the
-    // list.
+    // sides: the gain of its first whitening is measured over the onset too.
+    // Without what this test is for it stood 9.3 dB over there on the left and
+    // 9.7 on the right: it may not be further off than that. Once a side meets
+    // the 1.5 dB it comes off the list.
     const off_before = [2]f64{ 9.3, 9.7 };
     var weakest: f64 = 0.0;
     var worst: f64 = -300.0;
@@ -2031,6 +2031,9 @@ test "vocoder clear in the chain: a held sound that beats, bends or swings is on
         .{ .hz = .{ 65.41, 98.0, 0.0 } },
         .{ .hz = .{ 130.81, 164.81, 196.0 } },
         .{ .hz = .{ 65.41, 69.3, 0.0 } },
+        // A semitone, through nothing 8 and 16 times a second.
+        .{ .hz = .{ 130.81, 138.59, 0.0 } },
+        .{ .hz = .{ 261.63, 277.18, 0.0 } },
         .{ .hz = .{ 65.0, 65.5, 65.9 } },
         // A semitone to either side, 5.5 times a second.
         .{ .hz = .{ 65.41, 0.0, 0.0 }, .bend = 1.0 },
@@ -2119,14 +2122,22 @@ test "vocoder clear in the chain: another note after one let go comes in as if i
     defer alloc.destroy(fx);
     const values = vocoder_values(1.0, 1.0, 20.0);
     const PIECES = 6;
-    const Note = struct { hz: f64, cutoff: f64 = 0.0 };
+    const Note = struct { hz: f64, cutoff: f64 = 0.0, attack: f64 = 0.001, unison: bool = false };
     const C1: Note = .{ .hz = 32.70 };
     const C2: Note = .{ .hz = 65.41 };
     const dark: Note = .{ .hz = 65.41, .cutoff = 250.0 };
     const C4: Note = .{ .hz = 261.63 };
     const C5: Note = .{ .hz = 523.25 };
+    // Louder than itself a period ago for as long as it rises.
+    const slow: Note = .{ .hz = 65.41, .cutoff = 250.0, .attack = 0.1 };
+    const slower: Note = .{ .hz = 65.41, .cutoff = 250.0, .attack = 0.2 };
+    // Seven saws over 40 cents: bright, and without a period.
+    const wide: Note = .{ .hz = 261.63, .unison = true };
     var failed: usize = 0;
-    for ([_]f64{ 48000.0, 96000.0 }) |rate| for ([_][2]Note{ .{ C5, C2 }, .{ C2, C5 }, .{ C4, C1 }, .{ dark, C2 }, .{ C2, dark } }) |notes| for ([_]bool{ false, true }) |vowel| for ([_]f64{ 0.010, 0.050 }) |release| {
+    var cases: usize = 0;
+    var rests: usize = 0;
+    var worst = [3]f64{ 0.0, 0.0, 0.0 };
+    for ([_]f64{ 48000.0, 96000.0 }) |rate| for ([_][2]Note{ .{ C5, C2 }, .{ C2, C5 }, .{ C4, C1 }, .{ dark, C2 }, .{ C2, dark }, .{ C5, slow }, .{ C5, slower }, .{ wide, dark } }) |notes| for ([_]bool{ false, true }) |vowel| for ([_]f64{ 0.010, 0.050 }) |release| {
         const off: usize = @intFromFloat(0.4 * rate);
         const again = off + @as(usize, @intFromFloat((release + 0.010) * rate));
         const piece: usize = @intFromFloat(0.025 * rate);
@@ -2153,10 +2164,15 @@ test "vocoder clear in the chain: another note after one let go comes in as if i
                     const since = @as(f64, @floatFromInt(n -| again)) / rate;
                     const tail = @exp(-5.0 * @as(f64, @floatFromInt(n -| off)) / rate / release);
                     // The new voice beside what is left of the old one.
-                    const gates = [2]f64{ if (k == 0 or tail < 1e-4) 0.0 else tail, @min(1.0, since / 0.001) };
+                    const gates = [2]f64{ if (k == 0 or tail < 1e-4) 0.0 else tail, @min(1.0, since / notes[1].attack) };
                     var v: f64 = 0.0;
                     for (notes, gates, [2]f64{ t, since + 0.37 / notes[1].hz }, &poles) |note, gate, at, *own| {
                         var saw = 2.0 * @mod(note.hz * at, 1.0) - 1.0;
+                        if (note.unison) for (1..4) |q| for ([_]f64{ -1.0, 1.0 }) |way| {
+                            const detuned = note.hz * std.math.pow(f64, 2.0, way * @as(f64, @floatFromInt(q)) * 20.0 / 3.0 / 1200.0);
+                            saw += 2.0 * @mod(detuned * at + 0.29 * @as(f64, @floatFromInt(q)) * way, 1.0) - 1.0;
+                        };
+                        if (note.unison) saw /= @sqrt(7.0);
                         if (note.cutoff > 0.0) for (own) |*pole| {
                             pole.* += (1.0 - @exp(-2.0 * std.math.pi * note.cutoff / rate)) * (saw - pole.*);
                             saw = pole.*;
@@ -2198,26 +2214,19 @@ test "vocoder clear in the chain: another note after one let go comes in as if i
         const over = [2]f64{ 20.0 * std.math.log10(peak[0] / held_peak[0]), 20.0 * std.math.log10(peak[1] / held_peak[1]) };
         // What it is short of in its first 25 ms stays missing, as with the first.
         var bad = level[1][0] > @max(1.5, level[0][0] + 1.5) or over[1] > @max(1.5, over[0] + 1.5);
+        cases += 1;
+        worst[0] = @max(worst[0], level[1][0] - @max(0.0, level[0][0]));
+        worst[2] = @max(worst[2], over[1] - @max(0.0, over[0]));
         for (level[0][1..], level[1][1..]) |first, now| {
-            // Right is what the first one does, or the held level; and between
-            // two pulses of a C1 under a hiss there is a rest in both.
-            const right = @min(@abs(now - first), @abs(now)) <= 1.5 or @max(now, first) < -20.0;
-            bad = bad or !right;
+            // Right is what the first one does, or the held level, but not in
+            // a note that still rises; and between two pulses of a C1 under a
+            // hiss there is a rest in both.
+            const silent = @max(now, first) < -20.0;
+            if (silent) rests += 1;
+            const beside = if (silent) 0.0 else if (notes[1].attack > 0.01) @abs(now - first) else @min(@abs(now - first), @abs(now));
+            bad = bad or beside > 1.5;
+            worst[1] = @max(worst[1], beside);
         }
-        // Criterion not met yet: a saw at C2 through 250 Hz, nearly a tone and
-        // 44 dB under full scale under a hiss, after the bright one. That
-        // one's whitening takes most of it for 25 ms; and with what is left
-        // of that one in its first frame it is no tone at first, and too loud
-        // for 0.2 s. Nowhere is it further from the first one than it was
-        // before every note began as a first one (`before`, `peak_before`:
-        // that code, against the same first one), unless within the criterion.
-        // One that meets it comes off the list.
-        const not_met = [_]struct { rate: f64, release: f64, before: [PIECES]f64, peak_before: f64 }{
-            .{ .rate = 48000.0, .release = 0.010, .before = .{ -39.01, -51.48, -40.93, -36.70, -24.01, -13.01 }, .peak_before = -12.43 },
-            .{ .rate = 48000.0, .release = 0.050, .before = .{ -36.68, -55.25, -45.65, -40.78, -27.18, -15.33 }, .peak_before = -14.95 },
-            .{ .rate = 96000.0, .release = 0.010, .before = .{ -38.67, -55.70, -33.12, -21.09, -10.38, -3.32 }, .peak_before = -4.64 },
-            .{ .rate = 96000.0, .release = 0.050, .before = .{ -30.23, -36.86, -14.51, -12.18, -3.75, -1.01 }, .peak_before = -1.31 },
-        };
         const tell = struct {
             fn line(what: []const u8, pieces: [PIECES]f64, top: f64) void {
                 std.debug.print("  {s}:", .{what});
@@ -2225,27 +2234,14 @@ test "vocoder clear in the chain: another note after one let go comes in as if i
                 std.debug.print(" dB, peak {d:.1} dB over the held one\n", .{top});
             }
         }.line;
-        var listed = false;
-        for (not_met) |case| {
-            if (vowel or notes[1].cutoff == 0.0 or case.rate != rate or case.release != release) continue;
-            listed = true;
-            var further = @abs(over[1] - over[0]) > @max(1.5, @abs(case.peak_before - over[0]));
-            for (level[0], level[1], case.before) |first, now, was| {
-                further = further or @abs(now - first) > @max(1.5, @abs(was - first));
-            }
-            std.debug.print("\n[another] {d:.0} kHz, bright to dark, hiss, release {d:.0} ms: {s}\n", .{ rate / 1000.0, 1000.0 * release, if (!bad) "MEETS THE CRITERION, take it off the list" else if (further) "FURTHER OFF THAN BEFORE" else "criterion not met yet (1.5 dB from the first one)" });
-            tell("now", level[1], over[1]);
-            tell("the first one", level[0], over[0]);
-            tell("before", case.before, case.peak_before);
-            failed += @intFromBool(!bad or further);
-        }
-        if (bad and !listed) {
+        if (bad) {
             std.debug.print("\n[another] {d:.0} kHz {d:.0} Hz{s} to {d:.0} Hz{s}, {s}, release {d:.0} ms: TOO FAR\n", .{ rate / 1000.0, notes[0].hz, if (notes[0].cutoff > 0.0) " dark" else "", notes[1].hz, if (notes[1].cutoff > 0.0) " dark" else "", if (vowel) "vowel" else "hiss", 1000.0 * release });
             tell("now", level[1], over[1]);
             tell("the first one", level[0], over[0]);
             failed += 1;
         }
     };
+    std.debug.print("\n[another] {d} notes after another one: the first 25 ms at most {d:.2} dB over, the pieces after it at most {d:.2} dB off, the peak at most {d:.2} dB over; {d} of {d} pieces rest in both\n", .{ cases, worst[0], worst[1], worst[2], rests, cases * (PIECES - 1) });
     try std.testing.expectEqual(@as(usize, 0), failed);
 }
 
