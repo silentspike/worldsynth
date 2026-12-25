@@ -18,20 +18,20 @@
 </script>
 
 <div class="latency-monitor" aria-label="Latency Monitor">
-  <span class="lat-row" title="Audio-Puffer-Latenz (Buffer / Samplerate)">
+  <span class="lat-row" title="Latency of the audio buffer (size / sample rate)">
     <span class="lat-label">Audio</span>
     <span class="lat-value" style:color={audioColor}>{shown(audioMs)}</span>
   </span>
-  <span class="lat-row" title="Netzwerk Round-Trip (UI ↔ Engine)">
-    <span class="lat-label">Netz</span>
+  <span class="lat-row" title="Round trip between the window and the engine">
+    <span class="lat-label">Net</span>
     <span class="lat-value" style:color={wsColor}>{shown(wsMs)}</span>
   </span>
-  <span class="lat-row" title="MIDI-Taste bis Audio-Ausgabe (geschätzt)">
+  <span class="lat-row" title="From the MIDI key to the audio output (estimated)">
     <span class="lat-label">MIDI</span>
     <span class="lat-value" style:color={midiColor}>{shown(midiMs)}</span>
   </span>
-  <span class="lat-row" title="Gesamtlatenz (Audio + Netzwerk)">
-    <span class="lat-label">Summe</span>
+  <span class="lat-row" title="Both together (audio and net)">
+    <span class="lat-label">Total</span>
     <span class="lat-value lat-total">{shown(totalMs)}</span>
   </span>
   <span class="lat-label lat-unit">ms</span>
