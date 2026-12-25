@@ -684,7 +684,10 @@ test "ladder: from a whisper to far over full level the lanes of a vector are th
     // The formula has a part that only loud sound reaches (the feedback's
     // curve bends to x / 6) and one that only a high resonance does (the bass
     // compensation): each level by itself, at four resonances at once. Same
-    // limits as above: 1 ulp of f32 out, 1e-12 of the state.
+    // limits as above: 1 ulp of f32 out, 1e-12 of the state. The ladder at
+    // resonance 1 is held to 1e-12 of its loudest state so far: a lane that
+    // sings by itself does not forget a rounding, its phase stays off by it,
+    // and near a zero any difference is large against the state.
     const rate: f32 = 44_100.0;
     const resonances = [4]f32{ 0.0, 0.5, 0.85, 1.0 };
     const levels = [_]f32{ 1.0e-4, 0.01, 0.1, 0.3, 1.0, 2.0, 4.0, 8.0 };
@@ -698,6 +701,7 @@ test "ladder: from a whisper to far over full level the lanes of a vector are th
         var lanes: [4]@Vector(4, f64) = .{@as(@Vector(4, f64), @splat(0.0))} ** 4;
         var worst_ulp: u32 = 0;
         var worst_state: f64 = 0.0;
+        var loudest: f64 = level;
         peak.* = 0.0;
         feedback.* = 0.0;
         for (0..8_820) |i| {
@@ -715,7 +719,14 @@ test "ladder: from a whisper to far over full level the lanes of a vector are th
                     peak.* = @max(peak.*, @abs(want));
                     feedback.* = @max(feedback.*, @abs(each[l].k * alone[l][3]));
                 }
-                for (0..4) |k| worst_state = @max(worst_state, @abs(lanes[k][l] - alone[l][k]) / @max(1e-3 * level, @abs(alone[l][k])));
+                const sings = resonances[l] == 1.0;
+                if (sings) for (alone[l]) |s| {
+                    loudest = @max(loudest, @abs(s));
+                };
+                for (0..4) |k| {
+                    const against = if (sings) loudest else @max(1e-3 * level, @abs(alone[l][k]));
+                    worst_state = @max(worst_state, @abs(lanes[k][l] - alone[l][k]) / against);
+                }
             }
         }
         std.debug.print("\n  [ladder] lanes at level {d}: out worst {d} ulp, state worst rel x1e12 {d:.6}, peak {d:.4}, feedback up to {d:.2}\n", .{ level, worst_ulp, worst_state * 1e12, peak.*, feedback.* });
