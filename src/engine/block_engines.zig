@@ -37,8 +37,9 @@ pub fn render_physical_block(
     color: f32,
     out: []f32,
 ) void {
-    // The string's length before it is struck: the strike fills it.
-    engine.set_frequency(if (pitch) |p| frequency_hz * p[0] else frequency_hz);
+    // The string's length before it is struck: the strike fills it. (Under a
+    // pitch that moves the glide below sets it.)
+    if (note_started or pitch == null) engine.set_frequency(if (pitch) |p| frequency_hz * p[0] else frequency_hz);
     engine.set_damping(0.9975);
     if (note_started) excite_physical_engine(engine, physical_engine_mod.PLUCK_AMPLITUDE, color);
     // At the saw's loudness: the make-up of the burst it was plucked
@@ -52,20 +53,26 @@ pub fn render_physical_block(
         return;
     };
     // The pitch moves (bend, glide): the length of the string is set exactly
-    // every PITCH_STEP samples and glides between them sample by sample
-    // (the allpass coefficient in a straight line, an addition a sample).
-    // Set alone, without the glide, it was a staircase in the loop's delay.
-    const last = ramp.len - 1;
+    // every PITCH_STEP samples, more often where it moves far, and glides
+    // between them sample by sample (the allpass coefficient in a straight
+    // line, an addition a sample). Set alone, without the glide, it was a
+    // staircase in the loop's delay.
     var at: usize = 0;
-    while (at < out.len) : (at += PITCH_STEP) {
-        const steps = @min(PITCH_STEP, out.len - at);
-        const to_at = at + steps;
-        // Past the block's last sample the ramp goes on as it went.
-        const to = if (to_at <= last) ramp[to_at] else if (last == 0) ramp[0] else ramp[last] + (ramp[last] - ramp[last - 1]) * @as(f32, @floatFromInt(to_at - last));
-        engine.set_frequency(frequency_hz * ramp[@min(at, last)]);
-        engine.glide_to(frequency_hz * to, steps);
-        for (out[at..to_at]) |*v| v.* = engine.process_sample();
+    while (at < out.len) {
+        const most = @min(PITCH_STEP, out.len - at);
+        const from = frequency_hz * ramp_at(ramp, at);
+        const n = engine.glide_steps(from, frequency_hz * ramp_at(ramp, at + most), most);
+        engine.glide(from, frequency_hz * ramp_at(ramp, at + n), n);
+        for (out[at..][0..n]) |*v| v.* = engine.process_sample();
+        at += n;
     }
+}
+
+/// The ramp at sample `i`; past its last sample it goes on as it went.
+fn ramp_at(ramp: []const f32, i: usize) f32 {
+    const last = ramp.len - 1;
+    if (i <= last or last == 0) return ramp[@min(i, last)];
+    return ramp[last] + (ramp[last] - ramp[last - 1]) * @as(f32, @floatFromInt(i - last));
 }
 
 pub fn render_formant_engine_block(
