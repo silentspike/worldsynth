@@ -445,6 +445,22 @@ class TheScoreSaysSo(unittest.TestCase):
         self.assertEqual(found["score"], 5.0, found["detail"])
         self.assertGreaterEqual(found["ur22_clicks"], 30)
 
+    def test_a_copy_too_loud_to_hear_a_click_in_is_said_and_not_passed(self):
+        engine = edges()
+        clean = over_the_loop(engine)
+        clicks, noise = np.zeros(len(clean)), np.random.default_rng(5).standard_normal(len(clean))
+        clicks[6000 + 12000 * np.arange(10)] = 10.0 ** (-50.0 / 20.0)
+        # 50 times the median step of white noise is 33.6 dB over its level: -52.4 and -46.4 dBFS here.
+        for level, from_db in ((5e-5, -52.4), (1e-4, -46.4)):
+            with self.subTest(level=level):
+                heard = from_db < -50.0
+                found = self.judge(engine, clean + level * noise)
+                self.assertAlmostEqual(found["click_seen_from_db"], from_db, delta=0.6)
+                self.assertEqual((found["score"], found["ur22_clicks"]), (10.0 if heard else 5.0, 0), found["detail"])
+                self.assertEqual("clicks not checkable" in found["detail"], not heard, found["detail"])
+                struck = self.judge(engine, clean + level * noise + clicks)
+                self.assertEqual(struck["ur22_clicks"] >= 10, heard, struck["detail"])
+
     def test_a_lost_block_is_called_a_dropout(self):
         engine = edges(hz=97.0) + rough()
         short = np.concatenate([np.delete(engine, slice(SR, SR + 128)), np.zeros(128)])

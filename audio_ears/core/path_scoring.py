@@ -352,6 +352,10 @@ UR22_FITS = 2.0
 # height has to be.
 UR22_NEIGHBOURS = 4
 UR22_STAYS = 0.5
+# A click of this height (dBFS) has to be one that would be counted, or the copy was not looked at for clicks: what the
+# loop left is too loud then. In three of 880 takes it was, and ten of -50 dBFS put into them were found 0, 0
+# and 1 time. In all the others one counts from -51 dBFS on, in half of them from -63.
+UR22_CLICK_DB = -50.0
 # The interface's own high pass, first order: 12.3 Hz by the phase between 25 and 100 Hz in twelve recordings of nine
 # suites. It rings on for more than 600 samples, longer than the filter below reaches.
 UR22_HIGH_PASS_HZ = 12.3
@@ -536,7 +540,15 @@ def clicks_of_the_loop(engine: np.ndarray, copy: np.ndarray, sr: int) -> int:
 
 
 def clicks_by_side(engine: np.ndarray, copy: np.ndarray, sr: int) -> list[int]:
-    """`clicks_of_the_loop` for each side of the copy.
+    """`clicks_of_the_loop` for each side of the copy."""
+    return look_for_clicks_of_the_loop(engine, copy, sr)[0]
+
+
+def look_for_clicks_of_the_loop(engine: np.ndarray, copy: np.ndarray, sr: int) -> tuple[list[int], float]:
+    """`clicks_of_the_loop` for each side of the copy, and from which height (dBFS) on one would be counted on both.
+
+    The height is that of the first part of `detect_clicks`: 50 times the
+    median step of what is left, on the side with more of it.
 
     What came in on the way lies at its sample of the copy, as high as it is,
     wherever the two are laid over each other. What the filter could not take
@@ -559,15 +571,17 @@ def clicks_by_side(engine: np.ndarray, copy: np.ndarray, sr: int) -> list[int]:
     sounding = sounding_frames(copy[louder][inside], sr)
     # The rests are cut out before the detector: which sample of the copy each of those is that it gets.
     of_the_copy = only_sounding(np.arange(inside.start, inside.stop), sounding, sr)
-    counts = []
+    counts, seen_from = [], -300.0
     for sent, came in zip(engine, copy):
         left = _left_of_the_copy(sent, came, place, sr)
-        found = detect_clicks(only_sounding(left[inside], sounding, sr), sr, notes=False)
+        looked_at = only_sounding(left[inside], sounding, sr)
+        seen_from = max(seen_from, 20.0 * float(np.log10(50.0 * np.median(np.abs(np.diff(looked_at))) + 1e-15)))
+        found = detect_clicks(looked_at, sr, notes=False)
         clicks = [int(of_the_copy[click["sample"]]) for click in found.get("clicks", [])]
         # More than the detector lists cannot be asked for one by one.
         whole = len(clicks) == found.get("click_count", 0)
         counts.append(len(_there_beside_as_well(clicks, left, sent, came, place, sr)) if whole else int(found["click_count"]))
-    return counts
+    return counts, seen_from
 
 
 def _left_of_the_copy(sent: np.ndarray, came: np.ndarray, moved: int, sr: int) -> np.ndarray:
@@ -580,7 +594,7 @@ def _left_of_the_copy(sent: np.ndarray, came: np.ndarray, moved: int, sr: int) -
 
 
 def _there_beside_as_well(clicks: list[int], left: np.ndarray, sent: np.ndarray, came: np.ndarray, place: int, sr: int) -> list[int]:
-    """Those of `clicks` that are there at the places beside `place` as well: see `clicks_by_side`."""
+    """Those of `clicks` that are there at the places beside `place` as well: see `look_for_clicks_of_the_loop`."""
     asked, sure = False, set()
     for beside in (place + sign * i * UR22_PATH_REACH // 2 for i in range(1, UR22_NEIGHBOURS + 1) for sign in (-1, 1)):
         if not clicks:
@@ -879,11 +893,12 @@ def score_ur22_recording(name: str, calibration: dict, sr: int = SAMPLE_RATE) ->
     sent_sides = _steady_sides_from_capture(name, sr)
     came_sides = [side[skip:] if skip < len(side) else side for side in (left, right)]
     try:
-        ur22_clicks = clicks_of_the_loop(np.stack(sent_sides), np.stack(came_sides), sr)
+        by_side, seen_from = look_for_clicks_of_the_loop(np.stack(sent_sides), np.stack(came_sides), sr)
+        ur22_clicks = max(by_side)
+        not_looked = "" if seen_from <= UR22_CLICK_DB else (
+            f"clicks not checkable: what the loop left is so loud that one counts from {seen_from:.1f} dBFS on, and {UR22_CLICK_DB:.0f} is asked for")
     except ValueError as short:
-        ur22_clicks, too_short = 0, str(short)
-    else:
-        too_short = ""
+        ur22_clicks, seen_from, not_looked = 0, None, str(short)
 
     # Scoring: start at 10, deduct for issues
     score = 10.0
@@ -918,9 +933,9 @@ def score_ur22_recording(name: str, calibration: dict, sr: int = SAMPLE_RATE) ->
         score = min(score, 3.0)
         issues.extend(health_issues)
 
-    if too_short:  # not looked at is not good
+    if not_looked:  # not looked at is not good
         score = min(score, 5.0)
-        issues.append(too_short)
+        issues.append(not_looked)
     if ur22_clicks > 20:
         score = min(score, 5.0)
         issues.append(f"{ur22_clicks} clicks the engine did not make")
@@ -952,6 +967,7 @@ def score_ur22_recording(name: str, calibration: dict, sr: int = SAMPLE_RATE) ->
         "align_clock": alignment.clock if alignment else None,
         "ur22_stream_lost_ms": float(stream_lost_ms),
         "ur22_clicks": ur22_clicks,
+        "click_seen_from_db": None if seen_from is None else round(seen_from, 1),
         "ur22_peak": health.get("clipping", {}).get("peak", 0),
         "ur22_healthy": health["healthy"],
         "score": score,
@@ -1004,7 +1020,7 @@ def attach_ur22_scores(
         # only the score, and no threshold could be set from data (#538, A9).
         result["ur22_recordings"] = [
             {key: entry.get(key) for key in ("name", "align_corr", "linear_copy", "response_spread_db",
-                                             "level_diff_db", "level_diff_channel", "engine_rms", "score",
+                                             "level_diff_db", "level_diff_channel", "engine_rms", "score", "ur22_clicks", "click_seen_from_db",
                                              "channel_residual_db", "channel_polarity", "channel_ur22_level_db")}
             for entry in scored
         ]
