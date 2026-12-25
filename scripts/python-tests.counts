@@ -162,6 +162,6 @@
   10 test_ur22_segment.py
    2 test_validators.py
    9 test_wheels_suite.py
-  15 test_wt_morph_suite.py
+  17 test_wt_morph_suite.py
    5 test_wt_shape_measure.py
   29 tools/presets/test_bank_gate.py
