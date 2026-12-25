@@ -5629,8 +5629,6 @@ pub const Engine = struct {
                 const use_stereo_buf = use_per_osc_stereo or stereo_noise;
 
                 // WP-176: Path selection — per-sample when warp/sync active
-                // A warp just switched off: its path fades out in the loop.
-                const path_fades = part.warp_ebb > 0 and self.warp_path_runs(voice_idx);
                 const use_per_sample = osc2_sync or osc3_sync or osc2_ring or osc3_ring or
                     any_xmod or // WP-179: Cross-Mod needs per-sample path
                     any_unison or // WP-182: Unison needs per-sample for subvoice detuning
@@ -5645,7 +5643,9 @@ pub const Engine = struct {
                     any_pd or // Phase Distortion is rendered from warped phase in the voice loop
                     any_fm or // WP-184: FM needs per-sample for operator feedback
                     any_warp or pb.warp_moving or // the amount may be 0 at the block's end and not at its start
-                    path_fades;
+                    // A warp just switched off: its path fades out in the loop. Asked last, of
+                    // the voices nothing else keeps there: the paths lie wide apart in memory.
+                    (part.warp_ebb > 0 and self.warp_path_runs(voice_idx));
                 // The note has begun without a warp: one that comes now fades in.
                 if (note_started and !use_per_sample) self.warp_paths_begun(voice_idx);
 
