@@ -355,6 +355,7 @@ patches:
   - id: vocal_stab
     name: "Vocal Stab"
     category: stab
+    target_profile: vocal_vowel
     target_filters: [Formant]
     midi_pattern_id: stab_pattern
     test_focus: [11-Formant, P8-VocalQual, 13-VowelMorph]
@@ -426,6 +427,7 @@ patches:
   - id: sallenkey_airy_chord
     name: "SallenKey Airy Chord"
     category: chord
+    target_profile: chord_airy
     target_filters: [SallenKey]
     midi_pattern_id: chord_spread
     test_focus: [P4-ChordStab, 16-Transient]
@@ -486,6 +488,7 @@ patches:
   - id: topology_shootout
     name: "Topology Shootout"
     category: diagnostic
+    target_profile: saw_open_lowpass
     target_filters: [SVF, Ladder, Diode, K35, SallenKey, Comb, Formant, Phaser]
     midi_pattern_id: topology_single
     test_focus: [1-Dispatch, 18-GainMatch, P6-TopoMorph]
@@ -514,6 +517,7 @@ patches:
   - id: abuse_automation
     name: "Abuse Automation"
     category: stress
+    target_profile: stack_full
     target_filters: [SVF, Ladder, Diode]
     midi_pattern_id: abuse_poly
     test_focus: [S1-HighVoice, S2-Automation, 21-Performance]
