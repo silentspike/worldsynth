@@ -114,6 +114,9 @@ _REGISTRY: dict[str, dict] = {
             "np.corrcoef": None,  # placeholder — computed inline
             "side_rms_over_mid_rms": None,
             "decorrelation": None,
+            # suites/filter_limits.py, called by filters_v2.py
+            "filter_limits.centre": None,
+            "filter_limits.sides": None,
         },
     },
     "decay_v1": {
@@ -146,6 +149,7 @@ _REGISTRY: dict[str, dict] = {
             "bass_comp_analysis": None,
             "sweet_spot_analysis": None,
             "rms_segmented": None,
+            "filter_limits.notes_missing": None,  # suites/filter_limits.py
             "centroid_coefficient_of_variation": None,
             "topo_morph_analysis": None,
             # Derived/Composite metrics (Weg 1: complex logic → single result)

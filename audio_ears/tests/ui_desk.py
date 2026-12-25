@@ -21,7 +21,7 @@ class Ran:
         return self.at_fault
 
 
-TABS = ("tab-", "radio-eq-band-")  # what shows other controls in the place of those there
+TABS = ("tab-", "btn-wavetable-key-", "radio-eq-band-")  # what shows other controls in the place of those there
 
 
 class Desk:
@@ -228,7 +228,7 @@ class Desk:
         return True
 
     def key(self, key, *, testid=None) -> dict:
-        control = self.controls.get(testid)
+        control = self._in_page(testid)
         if control is None:
             raise RuntimeError(f'Control not found: "{testid}"')
         self.keys.append((testid, key))
@@ -237,12 +237,15 @@ class Desk:
         return {"ok": True}
 
     def draw(self, points, *, testid=None, pixels=False) -> dict:
-        control = self.controls.get(testid)
+        control = self._in_page(testid)
         if control is None:
             raise RuntimeError("Draw canvas not found")
         self.drags.append((testid, points))
         if control["kind"] == "step":
-            self._from_ui(control, 1.0 - points[-1][1])
+            # Its last pixel is off; a partial that swings the other way round keeps its way (WavetableEditor.svelte).
+            size = 1.0 - points[-1][1]
+            size = 0.0 if size < 1.0 / control.get("height", 24.0) else size
+            self._from_ui(control, -size if size and self._holds(control) < 0.0 else size)
         else:
             # A pointer stands on whole pixels.
             # It is drawn smaller here than when it was asked for its height: one chosen before shrinks meanwhile.

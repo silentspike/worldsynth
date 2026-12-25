@@ -5664,7 +5664,8 @@ pub const Engine = struct {
                     any_genetic or // the genome's table, read the wavetable's way (also any_wt)
                     any_pd or // Phase Distortion is rendered from warped phase in the voice loop
                     any_fm or // WP-184: FM needs per-sample for operator feedback
-                    any_warp or path_fades;
+                    any_warp or pb.warp_moving or // the amount may be 0 at the block's end and not at its start
+                    path_fades;
                 // The note has begun without a warp: one that comes now fades in.
                 if (note_started and !use_per_sample) self.warp_paths_begun(voice_idx);
 
