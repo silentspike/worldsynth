@@ -909,12 +909,11 @@ class TransportAdapter:
     def _operate(self, layer: int, targets: list[tuple[Want, float, float]], before: dict) -> dict:
         """Bring the controls to these values and read the engine until it holds them. Enters what it does not."""
         rejected = self._ui_follows(targets, before)
-        batch = [command | {"instant": True} for want, value, _near in targets
-                 if want.control.testid not in rejected and (command := self._command(want, value)) is not None]
+        told = [(want.control.testid, self._commands(want, value, before.get(want.number))) for want, value, _near in targets]
+        batch = [command | {"instant": True} for testid, commands in told if testid not in rejected for command in commands]
         if batch:
             # A button of a row is clicked under its own name, the row stands for the parameter.
-            row = {command["testid"]: want.control.testid for want, value, _near in targets
-                   if (command := self._command(want, value)) is not None}
+            row = {command["testid"]: testid for testid, commands in told for command in commands}
             rejected |= {row.get(testid, testid): why for testid, why in self._batch(batch).items()}
         for want, value, _near in targets:
             if want.control.kind in ("point", "step") and want.control.testid not in rejected:
@@ -1043,6 +1042,22 @@ class TransportAdapter:
         return end if step > 0.0 and abs(end - goal) > near else None
 
     @staticmethod
+    def _commands(want: Want, value: float, stands: float | None) -> list[dict]:
+        """What the window is told to bring this control to `value`, from where it stands."""
+        control = want.control
+        less = control.spec.get("less")
+        if control.kind == "choice" and less is not None and stands is not None:
+            # A row that only adds (the key frames of the wavetable): beside it a button takes one away. A count that no
+            # button of the row brings is reached from the next one up.
+            commands = []
+            if value > stands:
+                stands = min(count for count in map(float, control.spec["choices"]) if count >= value)
+                commands.append({"action": "click", "testid": _choice(control.spec["choices"], stands)})
+            return commands + [{"action": "click", "testid": less}] * round(stands - value)
+        command = TransportAdapter._command(want, value)
+        return [] if command is None else [command]
+
+    @staticmethod
     def _command(want: Want, value: float) -> dict | None:
         control = want.control
         choices = control.spec.get("choices", {})
@@ -1144,11 +1159,12 @@ class TransportAdapter:
         elif kind == "toggle" and known is not None and self._is_on(want, known) == self._is_on(want, value):
             pass  # a click would turn it over
         else:
-            command = {**self._command(want, value), "instant": True}
+            commands = [{**command, "instant": True} for command in self._commands(want, value, known)]
             if in_take:
-                fire_and_forget(self.client, command.pop("action"), **command)
-            else:
-                self._batch([command])
+                for command in commands:
+                    fire_and_forget(self.client, command.pop("action"), **command)
+            elif commands:
+                self._batch(commands)
         want.moved = True
         self._values[want.param_id] = value
         if not in_take:
@@ -1242,6 +1258,8 @@ class TransportAdapter:
         testid = entry["testid"]
         if entry["kind"] == "choice":
             testid = _choice(entry["choices"], float(value))
+            if testid is None and "less" in entry and value == round(value) and 1 <= value < min(map(float, entry["choices"])):
+                testid = entry["testid"]  # by the button beside the row
             if testid is None:
                 return None
         return Control(entry["kind"], testid, spec=entry, via=tuple(entry.get("via", ())))
