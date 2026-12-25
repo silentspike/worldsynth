@@ -264,6 +264,8 @@ jobs:
             echo "::error::fewer than ten genetic presets under presets/factory/genetic"
             exit 1
           fi
+          # The files of all of them, the init presets too: names, ids, tags.
+          ./zig-out/bin/worldsynth-presets lint --factory presets/factory
           ./zig-out/bin/worldsynth-presets check --factory "${bank[@]}"
           ./zig-out/bin/worldsynth-presets check --factory --phrase full "${bank[@]}"
           # Into a file first: behind a pipe its exit code would be lost.
