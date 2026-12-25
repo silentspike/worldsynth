@@ -75,6 +75,7 @@ class Lfo(unittest.TestCase):
         time.sleep(1.0)
         self.client.click(testid="radio-layer-a")
         self.client.click(testid="tab-lfo-lfo")
+        self.client.click(testid="radio-lfo-1")  # the one before may have left the other LFO in sight
 
     def test_each_ratio_sends_its_number_and_the_level_swings_at_it(self):
         # LFO 1 synced at 240 BPM, 4 Hz, on the level, full depth: a ratio acts
