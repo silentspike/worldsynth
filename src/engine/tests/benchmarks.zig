@@ -550,6 +550,25 @@ test "benchmark: the case of #544 taken apart: unison 16 without warps, and one 
     }
 }
 
+test "benchmark: engine.process 64 voices, three saws of unison 1, 8 and 16" {
+    const strict = @import("builtin").mode != .Debug;
+    for ([_]f64{ 1.0, 8.0, 16.0 }) |count| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        for ([_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine }) |id| eng.param_state.set_param(id, 1.0);
+        for ([_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level }) |id| eng.param_state.set_param(id, 0.5);
+        for ([_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count }) |id| eng.param_state.set_param(id, count);
+        for ([_]param.ParamID{ .osc1_uni_spread, .osc2_uni_spread, .osc3_uni_spread }) |id| eng.param_state.set_param(id, 0.8);
+        eng.param_state.set_param(.env_sustain, 1.0);
+        for (0..64) |key| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(key), 100 });
+        const block = bench_engine_process(eng);
+        try std.testing.expectEqual(@as(usize, 64), eng.voice_manager.active_count());
+        std.debug.print("\n  64 voices, 3 oscillators x unison {d:.0}, 128 samples\n    {f}\n", .{ count, block });
+        // The budget: a block of 2.9 ms in under 2.0 ms, 99 times of 100.
+        if (strict) try std.testing.expect(block.p99_ns < 2_000_000);
+    }
+}
+
 test "benchmark: oscillator 1 through the oversampled warps at High and Ultra, 16 voices (#545)" {
     // A saw on oscillator 1 with a fold and a clip of the wave, oscillator 2
     // beside it, 16 notes: at High and Ultra oscillator 1 runs at twice and

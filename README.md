@@ -23,7 +23,7 @@ Zig, the window in Svelte. Nothing has been released yet: sounds, presets and pa
 - **A real-time engine**: the audio thread takes no lock and allocates nothing. PipeWire, JACK and ALSA in the standalone.
   The plugin's window is a process of its own, so that a crash there does not stop the host or the sound.
 - **Sound that is measured**: about forty suites in `audio_ears/` play the engine, record it and compare what they
-  measure with a target. CI renders eight reference runs and compares them sample by sample.
+  measure with a target. CI renders nine reference runs and compares them sample by sample.
 
 ## Build
 
