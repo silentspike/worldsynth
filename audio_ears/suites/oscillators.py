@@ -378,10 +378,11 @@ def _unison_of(spec) -> dict:
     """The voices a take of O6 or O14 plays: what each has to be by the law of the unison."""
     from ..analyzers.unison_voices import voices
     extra = spec.extra_setup or {}
+    osc = f"osc{(spec.wanted or {}).get('unison_on', 1)}"
     # What is not set stands where _apply_setup puts it: one voice, the exponential curve, a full blend.
     return {"voice_hz": _note_to_freq(spec.note), "voice_gain": 100.0 / 127.0 * extra.get("master_volume", 0.8),
-            "voices": voices(int(extra.get("osc1_uni_count", 1)), float(extra.get("osc1_uni_detune", 0.0)),
-                             float(extra.get("osc1_uni_spread", 0.0)), int(extra.get("osc1_uni_curve", 1)))}
+            "voices": voices(int(extra.get(f"{osc}_uni_count", 1)), float(extra.get(f"{osc}_uni_detune", 0.0)),
+                             float(extra.get(f"{osc}_uni_spread", 0.0)), int(extra.get(f"{osc}_uni_curve", 1)))}
 
 
 def _mix_of(spec) -> tuple[list[dict], float]:
@@ -511,6 +512,7 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         extra = spec.extra_setup or {}
         ctx["carrier_freq"] = _note_to_freq(spec.note)
         ctx["mod_ratio"] = extra.get("fm_ratio_1", 1.0)
+        ctx["fm_pair"] = (spec.wanted or {}).get("fm_pair")
     elif group == "O17-Noise":
         extra = spec.extra_setup or {}
         color = extra.get("noise_color", 0)
