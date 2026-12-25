@@ -69,6 +69,7 @@ jobs:
               - 'build.zig.zon'
               - 'scripts/check-audio-thread.py'
               - 'scripts/check-isa.sh'
+              - 'scripts/factory_samples.py'
               - 'scripts/clap-load-check.py'
               - 'scripts/ubuntu-sources.py'
               - 'scripts/apt-packages.sh'
@@ -80,6 +81,7 @@ jobs:
               - 'src/engine/genome.zig'
               - 'src/engine/param.zig'
               - 'src/dsp/lfo.zig'
+              - 'src/platform/error_queue.zig'
             python:
               - '**/*.py'
               - 'audio_ears/**'
@@ -87,6 +89,10 @@ jobs:
               - 'scripts/**'
               - 'tools/**'
               - 'requirements-test.txt'
+              # what the import of a wavetable reads is held against it (audio_ears/data/wav_import_read.json)
+              - 'ui/src/lib/audio/wav.ts'
+              - 'ui/src/lib/components/WavetableEditor.svelte'
+              - 'ui/src/lib/params/engine.ts'
               - 'ui/src/lib/components/OscSection.svelte'
               - 'ui/src/lib/components/FmMatrix.svelte'
             ci:
@@ -240,6 +246,32 @@ jobs:
           ./zig-out/bin/test --test-filter="eight runs through the engine" 2>&1 | tee reference.log
           grep -q "1 passed; 0 skipped; 0 failed" reference.log
 
+      # A factory preset that is silent, overloads, lies off in loudness or
+      # sets a parameter out of its range fails here: played as its category
+      # is, then all eight keys at full velocity for the peak. The genome
+      # partial by partial, against what its oscillator plays. The init
+      # presets are no sounds of the bank but where one begins (a sampler
+      # without a file is silent).
+      - name: Factory presets (range, loudness, peak, silence)
+        timeout-minutes: 15
+        run: |
+          zig build presets-tool -Doptimize=ReleaseFast -Dcpu=native
+          mapfile -t bank < <(find presets/factory -name '*.wsp' -not -path '*/init/*' | sort)
+          mapfile -t genomes < <(find presets/factory/genetic -name '*.wsp' | sort)
+          echo "${#bank[@]} factory presets, ${#genomes[@]} of them genetic"
+          # A folder that moved would leave nothing to check, and pass.
+          if [ "${#genomes[@]}" -lt 10 ]; then
+            echo "::error::fewer than ten genetic presets under presets/factory/genetic"
+            exit 1
+          fi
+          ./zig-out/bin/worldsynth-presets check --factory "${bank[@]}"
+          ./zig-out/bin/worldsynth-presets check --factory --phrase full "${bank[@]}"
+          # Into a file first: behind a pipe its exit code would be lost.
+          rc=0
+          ./zig-out/bin/worldsynth-presets genome "${genomes[@]}" > genomes.txt || rc=$?
+          cut -c1-160 genomes.txt
+          [ "$rc" -eq 0 ]
+
       # No way from the audio thread to a lock, a system call, a spin loop or
       # what is marked as off the audio thread. The program as well: the
       # callbacks JACK, PipeWire and ALSA call are in no test. Into a folder
@@ -279,6 +311,12 @@ jobs:
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: 1
           GDK_BACKEND: x11
 
+      # They are not in the repository: a release holds them, and the list in
+      # presets/factory says which file is which, by its checksum.
+      - name: Recordings of the factory presets
+        timeout-minutes: 5
+        run: python3 scripts/factory_samples.py fetch
+
       # What ships, built as it ships (ReleaseFast, for x86-64-v3): every
       # instruction of the standalone and the plugin within x86-64-v3, so
       # that no CPU of that level dies of SIGILL on a build of ours (#546).
@@ -290,6 +328,8 @@ jobs:
           zig build shipped -Doptimize=ReleaseFast
           ls -lh zig-out/bin/worldsynth zig-out/lib/worldsynth.clap
           scripts/check-isa.sh zig-out/bin/worldsynth zig-out/lib/worldsynth.clap
+          # A preset whose recording stayed behind would have no sound.
+          python3 scripts/factory_samples.py check --at zig-out/share/worldsynth/presets/factory
 
       # The shipped plugin loaded as a host loads it: where the CPU has
       # x86-64-v3 it must load, where not (a hosted runner can lack AVX2)
@@ -439,6 +479,24 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      # The registry turns a request away now and then. The scanner is loaded
+      # before it is asked anything, so that one that is missing is not taken
+      # for one that missed the planted key. Without it the job is red. From
+      # the third try on it is asked without the login a runner comes with:
+      # it was that login the registry turned away (429 Too Many Requests).
+      - name: Load the scanner
+        run: |
+          mkdir "$RUNNER_TEMP/no-login"
+          login=()
+          for try in 1 2 3 4 5; do
+            [ "$try" -lt 3 ] || login=(--config "$RUNNER_TEMP/no-login")
+            timeout 90 docker "${login[@]}" pull --quiet "$GITLEAKS" && exit 0
+            echo "try $try of 5: the registry did not hand it over"
+            [ "$try" = 5 ] || sleep $((try * 15))
+          done
+          echo "::error::scanner not loaded, nothing was scanned"
+          exit 1
 
       # "No leaks found" says nothing unless the scanner reads the commits:
       # a made-up key in a commit without a parent has to be found.
