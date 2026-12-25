@@ -5645,8 +5645,9 @@ pub const Engine = struct {
                 const use_stereo_buf = use_per_osc_stereo or stereo_noise;
 
                 // WP-176: Path selection — per-sample when warp/sync active
-                // A warp just switched off: its path fades out in the loop.
-                const path_fades = part.warp_ebb > 0 and self.warp_path_runs(voice_idx);
+                // A warp just switched off: its path fades out in the loop. Asked only
+                // while no warp keeps the voice there: the paths lie wide apart in memory.
+                const path_fades = part.warp_ebb > 0 and !any_warp and !pb.warp_moving and self.warp_path_runs(voice_idx);
                 // A unison with nothing done to it goes voice by voice
                 // through the block.
                 const run_unison = pb.plain_unison and !path_fades and !(builtin.is_test and self.test_unison_way != .as_it_is);
