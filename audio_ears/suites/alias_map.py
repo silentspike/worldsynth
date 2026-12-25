@@ -2,7 +2,7 @@
 
 The quality meter says how much folds back of what plays. It does
 not guess: it looks up what was measured. What a tier changes is two stages
-(src/dsp/quality.zig): the wave warps of oscillator 1 (fold, clip,
+(src/dsp/quality.zig): the wave warps of the oscillators (fold, clip,
 bitcrush) and the distortion effect. So each of them is measured here, on a
 saw from C2 to C8, at several amounts or drives, in each tier, and the
 plain saw beside them: all that lies between the harmonics below 20 kHz,
@@ -22,6 +22,10 @@ leaves less to fold back than the map says.
               6 dB more than shown. (Too much is never shown either: each cell
               holds both ways in 1, and between them it shows no more than the
               loudest cell beside.)
+  3-OtherOscillators  the map was measured on oscillator 1 at the pitch of the
+              key: what the meter shows for oscillator 2 (a fold as the map
+              has it, a bitcrush at 1x in every tier) and for an oscillator an
+              octave up (the note it sounds at), held as in 2
 
 With ALIAS_MAP_WRITE=1 the run writes the map it measured over the one the
 UI ships; such a run is the making of the map, not a test of it, and 1
@@ -42,6 +46,8 @@ from ..core.transport import TransportAdapter
 from .quality_tiers import TIER, TIERS, WARP_AMOUNT, WARP_MODE, _note_hz, hold, piece, prepare
 
 MAP_PATH = Path(__file__).resolve().parents[2] / "ui" / "src" / "lib" / "data" / "alias-map.json"
+OSC1_LEVEL, OSC1_OCTAVE = 13, 12
+OSC2_ENGINE, OSC2_LEVEL, OSC2_WARP_MODE, OSC2_WARP_AMOUNT = 15, 18, 142, 143
 DIST_DRIVE, DIST_MIX, DIST_TONE, DIST_MODE = 71, 72, 73, 82
 # How much folds back goes by where the last harmonic under 24 kHz lies, not by the pitch alone: closer together above C6.
 NOTES = (36, 60, 84, 90, 96, 102, 108)  # C2, C4, C6, F#6, C7, F#7, C8
@@ -82,6 +88,17 @@ def _shaper(name: str, mode: int, drive: float):
     return f"dist_{name}", drive, [(DIST_MODE, mode), (DIST_DRIVE, drive), (DIST_MIX, 1.0), (DIST_TONE, 1.0)]
 
 
+# (what plays, the writes that set it, the cell of the map the meter goes by: stage, amount, the tier it reads or the one
+# that is set, semitones above the key)
+OTHERS = (
+    ("osc2_fold", [(OSC1_LEVEL, 0.0), (OSC2_ENGINE, 1), (OSC2_LEVEL, 1.0), (OSC2_WARP_MODE, 7), (OSC2_WARP_AMOUNT, 0.7)], ("warp_fold", 0.7, None, 0)),
+    ("osc2_bitcrush", [(OSC1_LEVEL, 0.0), (OSC2_ENGINE, 1), (OSC2_LEVEL, 1.0), (OSC2_WARP_MODE, 9), (OSC2_WARP_AMOUNT, 1.0)], ("warp_bitcrush", 1.0, "eco", 0)),
+    ("octave_up_fold", [(OSC1_OCTAVE, 1), (WARP_MODE, 7), (WARP_AMOUNT, 0.7)], ("warp_fold", 0.7, None, 12)),
+)
+OTHER_NOTES = (60, 96)
+OTHER_TAKES = tuple(f"am_{name}_{tier}_n{note}" for name, _w, _c in OTHERS for tier in TIERS for note in OTHER_NOTES)
+
+
 def take_name(stage: str, amount: float, tier: str, note: int) -> str:
     return f"am_{stage}_{int(round(amount * 100))}_{tier}_n{note}"
 
@@ -117,6 +134,48 @@ def _play(rig: Rig, what, notes) -> None:
             for note in notes:
                 hold(rig, take_name(stage, amount, tier, note), TONE_S, note)
     _neutral(rig)
+
+
+def play_others(rig: Rig) -> None:
+    for name, writes, _cell in OTHERS:
+        _neutral(rig)
+        for pid, value in writes:
+            rig.set(pid, value)
+        for tier, (value, _promise) in TIERS.items():
+            rig.set(TIER, value)
+            rig.settle(0.1)
+            for note in OTHER_NOTES:
+                hold(rig, f"am_{name}_{tier}_n{note}", TONE_S, note)
+        for pid, value in ((OSC1_LEVEL, 1.0), (OSC1_OCTAVE, 0), (OSC2_LEVEL, 0.0), (OSC2_WARP_MODE, 0), (OSC2_WARP_AMOUNT, 0.0)):
+            rig.set(pid, value)
+    _neutral(rig)
+
+
+def judge_others(takes: Takes) -> list[Reading]:
+    where = "ui/src/lib/utils/aliasRisk.ts (oscillatorStages), src/engine/engine.zig (edges2_may, needs_os), src/dsp/warp_edges.zig (wave_of)"
+    shipped = (_shipped() or {}).get("map")
+    if not shipped:
+        return [at_most("the UI ships a map", math.nan, nine=0.0, ten=-1.0, unit="", where=where, hint=f"{MAP_PATH} missing")]
+    readings = []
+    for name, _writes, (stage, amount, read_at, up) in OTHERS:
+        worst, at, under, under_at = -math.inf, "", -math.inf, ""
+        for tier in TIERS:
+            for note in OTHER_NOTES:
+                mono, sr = takes.mono(f"am_{name}_{tier}_n{note}")
+                db = float(between_harmonics(piece(mono, sr, TONE_S), sr, _note_hz(note + up))["sum_db"])
+                shown = shown_db(shipped, stage, amount, read_at or tier, note + up)
+                if shown is None or not math.isfinite(db):
+                    return [at_most(f"{name}: a cell without a value", math.nan, nine=0.0, ten=-1.0, unit="", where=where, hint=f"{tier} note {note}")]
+                over = max(db, FLOOR_DB) - max(shown, FLOOR_DB)
+                here = f"{tier} key {note}: measured {db:.1f}, shown {shown:.1f}"
+                if over > worst:
+                    worst, at = over, here
+                if (bad := max(shown, FLOOR_DB) - max(db, FLOOR_DB)) > under:
+                    under, under_at = bad, here
+        # Not judged: a figure too bad is no danger, but a large one says that the map does not fit what plays.
+        print(f"    {name}: the meter over the engine by at most {under:.1f} dB ({under_at})", flush=True)
+        readings.append(at_most(f"{name}: the engine over what the meter shows, the worst", worst, nine=6.0, ten=3.0, unit="dB", where=where, hint=at))
+    return readings
 
 
 def measure(takes: Takes, what=None, notes=NOTES) -> dict:
@@ -245,7 +304,7 @@ def _tier_order(cells: dict) -> list[Reading]:
                         continue
                     if up - lo > worst:
                         worst, at = up - lo, f"{stage} {amount} note {note}: {upper} {up:.1f} dB against {lower} {lo:.1f} dB"
-    return [at_most("a higher tier against the one below, the worst", worst if math.isfinite(worst) else 0.0,
+    return [at_most("a higher tier against the one below, the worst", worst if math.isfinite(worst) else math.nan,
                     nine=3.0, ten=0.0, unit="dB", where="src/dsp/quality.zig, src/engine/engine.zig (os_latency_of)",
                     hint=at or "no cell to compare")]
 
@@ -257,6 +316,8 @@ CHECKS = [
           about="the alias map of the quality meter against the engine, and the order of the tiers"),
     Check("2-MapBetween", "quality", play_between, judge_between, BETWEEN_TAKES, not_over_the_loop=NOT_OVER_THE_LOOP,
           about="what the quality meter shows between the notes and amounts of its map, against the engine"),
+    Check("3-OtherOscillators", "quality", play_others, judge_others, OTHER_TAKES, not_over_the_loop=NOT_OVER_THE_LOOP,
+          about="what the quality meter shows for oscillator 2 and for an oscillator an octave up, against the engine"),
 ]
 
 

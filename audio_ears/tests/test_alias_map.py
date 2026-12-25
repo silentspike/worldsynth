@@ -70,6 +70,45 @@ def test_a_take_that_is_missing_is_a_cell_without_value_not_a_crash():
     assert all(check.not_over_the_loop for check in alias_map.CHECKS)
 
 
+def others(monkeypatch, tmp_path, engine):
+    """The verdict on the other oscillators; `engine`: (what plays, tier, key) -> what it folds back, dB."""
+    cells = full_map(-70.0, 10.0)
+    cells["warp_bitcrush"]["1"]["eco"] = {str(note): -30.0 for note in alias_map.NOTES}
+    cells["warp_fold"]["0.7"]["eco"]["108"] = -50.0
+    monkeypatch.setattr(alias_map, "MAP_PATH", tmp_path / "alias-map.json")
+    alias_map.write_map(cells)
+    monkeypatch.setattr(alias_map, "piece", lambda mono, sr, seconds: mono)
+    asked = []
+    monkeypatch.setattr(alias_map, "between_harmonics", lambda name, sr, hz: asked.append((name, hz)) or {
+        "sum_db": engine(*name[3:].rsplit("_", 2))})
+    takes = type("Takes", (), {"mono": staticmethod(lambda name: (name, 48000))})
+    return judge("3-OtherOscillators", "quality", alias_map.judge_others(takes)), asked
+
+
+def as_shown(what, tier, key):
+    if what == "osc2_bitcrush":
+        return -30.0  # at 1x in every tier
+    return -50.0 if (what, tier, key) == ("octave_up_fold", "eco", "n96") else {"eco": -70.0, "high": -80.0, "ultra": -90.0}[tier]
+
+
+def test_the_other_oscillators_as_shown_score_ten(monkeypatch, tmp_path, capsys):
+    result, asked = others(monkeypatch, tmp_path, as_shown)
+    assert result["objective_score"] == 10, result["detail"]
+    # An octave up it is judged at the note that sounds: between the harmonics of that one.
+    assert dict(asked)["am_octave_up_fold_eco_n60"] == pytest.approx(2 * dict(asked)["am_osc2_fold_eco_n60"])
+    assert "osc2_fold: the meter over the engine by at most 0.0 dB" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("what", ["osc2_fold", "osc2_bitcrush", "octave_up_fold"])
+def test_an_oscillator_that_folds_back_more_than_shown_fails(monkeypatch, tmp_path, what):
+    result, _ = others(monkeypatch, tmp_path, lambda name, tier, key: as_shown(name, tier, key) + (7.0 if (name, tier) == (what, "high") else 0.0))
+    assert result["objective_score"] < 9
+
+
+def test_no_cell_to_compare_is_no_order_of_the_tiers():
+    assert judge("1-MapHolds", "quality", alias_map._tier_order({}))["objective_score"] < 9
+
+
 def test_the_map_names_its_engine(monkeypatch, tmp_path):
     """The written map says which engine measured it."""
     from audio_ears.core import engine_info as info
