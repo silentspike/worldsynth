@@ -2798,6 +2798,11 @@ fn fixed_phase_take(eng: *Engine, key: u8, out: []f32) void {
 
 fn fixed_phase_engine(waves: [3]f64, octaves: [3]f64, level: f64) !*Engine {
     const eng = try create_test_engine();
+    errdefer destroy_test_engine(eng);
+    // A wavetable reads the factory table (the unit tests start without it).
+    if (std.mem.indexOfScalar(f64, &waves, 7.0) != null) for (&eng.parts) |*part| {
+        part.wt_engine = try shared_wavetables.factory();
+    };
     for (FIXED_OSCS, waves, octaves) |osc, wave, octave| {
         eng.param_state.set_param(osc.engine, @max(wave, 0.0));
         eng.param_state.set_param(osc.octave, octave);
@@ -2814,7 +2819,7 @@ fn fixed_phase_engine(waves: [3]f64, octaves: [3]f64, level: f64) !*Engine {
 test "phase mode FIX: two oscillators of one pitch are 6.02 dB over one of them, on every key" {
     var one: [32 * BLOCK_SIZE]f32 = undefined;
     var two: [32 * BLOCK_SIZE]f32 = undefined;
-    for ([_]f64{ 0.0, 1.0, 2.0, 3.0, 11.0 }) |wave| for ([_]usize{ 1, 2 }) |other| {
+    for ([_]f64{ 0.0, 1.0, 2.0, 3.0, 7.0, 11.0, @floatFromInt(param.OSC_ENGINE_GENETIC) }) |wave| for ([_]usize{ 1, 2 }) |other| {
         const alone = try fixed_phase_engine(.{ wave, -1.0, -1.0 }, .{ 0.0, 0.0, 0.0 }, 0.5);
         defer destroy_test_engine(alone);
         var waves = [3]f64{ wave, -1.0, -1.0 };
