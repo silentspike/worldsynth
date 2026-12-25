@@ -714,6 +714,8 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                         adapter.set_param(k, v)
                     time.sleep(0.1)
                 rec(sp.name, note=sp.note, dur=sp.dur)
+                if "fenv_amount" in (sp.extra_setup or {}):
+                    adapter.set_param("fenv_amount", 0.0)  # setup leaves the filter's envelope as it is
 
     adapter.silence()
     print(f"\n  ═══ PHASE 1 COMPLETE: {len(captures)} recordings ═══")
@@ -2401,21 +2403,9 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     # ── P7-VoiceChar ── (Weltklasse: spectral richness + inter-voice differentiation)
     if _need("P7-VoiceChar"):
         print("  [P7] VoiceChar...")
-        sig, s = _load("voices")
-        steady = _steady(sig, s)
-        r_val = rms_db(steady)
-        # How the chord moves (the centroid), how wide it is, and that it is
-        # a chord and no noise.
-        course = held_course(steady, s)
-        cent_cv, avg_bw = course["centroid_cv"], course["bandwidth_hz"]
-        avg_flatness = held_flatness(steady, -80.0)
-        # Rich, varied, not noise, not thin, and not wandering from one sound
-        # to another: the limits are the catalog's.
-        missing = filter_limits.notes_missing(steady, s)
-        metrics = {"chord_notes_missing": missing, "spectral_bandwidth_hz": avg_bw, "centroid_cv": cent_cv,
-                   "spectral_flatness": avg_flatness, "rms_db": float(r_val)}
+        metrics = filter_limits.voice_character(*_load("voices"))
+        detail = metrics.pop("detail")
         score, ok = filter_limits.verdict("P7-VoiceChar", metrics)
-        detail = f"bw={avg_bw:.0f}Hz cv={cent_cv:.4f} flat={avg_flatness:.3f} rms={r_val:.1f}dB notes missing={missing}"
         print(f"    P7: {detail} {'PASS' if ok else 'FAIL'}")
         results.append(_simple_result({"name": "P7-VoiceChar", "objective_score": score, "passed": ok,
                          "gate": "premium", "detail": detail, **metrics}))

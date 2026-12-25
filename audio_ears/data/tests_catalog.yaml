@@ -1369,42 +1369,42 @@ tests:
     gate: E
     class: quality
     title: "Voice Character Richness"
-    description: "7-voice chord: spectral bandwidth >500Hz, centroid CV 0.005 to 0.5, flatness <0.5, level >-20dB, all seven notes there"
+    description: "7-voice chord: spectral bandwidth >500Hz, centroid CV <0.5, flatness <0.5, level >-20dB, all seven notes there, the filter of each voice within 2dB of its envelope"
     health_profile: normal
     weight: 1.0
-    metrics: [centroid_cv, spectral_flatness, spectral_bandwidth_hz, rms_db, chord_notes_missing]
+    metrics: [centroid_cv, spectral_flatness, spectral_bandwidth_hz, rms_db, chord_notes_missing, voice_opening_off_db]
     pass_if:
       all:
         - {metric: spectral_bandwidth_hz, op: gt, value: 500}
-        - {metric: centroid_cv, op: gt, value: 0.005}
         - {metric: spectral_flatness, op: lt, value: 0.5}
         - {metric: centroid_cv, op: lt, value: 0.5}
         - {metric: chord_notes_missing, op: eq, value: 0}
+        - {metric: voice_opening_off_db, op: lte, value: 2.0}
         - {metric: rms_db, op: gt, value: -20}
     score_if:
       perfect_pass:
         all:
           - {metric: spectral_bandwidth_hz, op: gt, value: 2000}
-          - {metric: centroid_cv, op: gt, value: 0.01}
           - {metric: spectral_flatness, op: lt, value: 0.5}
           - {metric: centroid_cv, op: lt, value: 0.5}
           - {metric: chord_notes_missing, op: eq, value: 0}
+          - {metric: voice_opening_off_db, op: lte, value: 1.0}
           - {metric: rms_db, op: gt, value: -20}
       strong_pass:
         all:
           - {metric: spectral_bandwidth_hz, op: gt, value: 1000}
-          - {metric: centroid_cv, op: gt, value: 0.005}
           - {metric: spectral_flatness, op: lt, value: 0.5}
           - {metric: centroid_cv, op: lt, value: 0.5}
           - {metric: chord_notes_missing, op: eq, value: 0}
+          - {metric: voice_opening_off_db, op: lte, value: 2.0}
           - {metric: rms_db, op: gt, value: -20}
       pass:
         all:
           - {metric: spectral_bandwidth_hz, op: gt, value: 500}
-          - {metric: centroid_cv, op: gt, value: 0.005}
           - {metric: spectral_flatness, op: lt, value: 0.5}
           - {metric: centroid_cv, op: lt, value: 0.5}
           - {metric: chord_notes_missing, op: eq, value: 0}
+          - {metric: voice_opening_off_db, op: lte, value: 2.0}
           - {metric: rms_db, op: gt, value: -20}
       soft_fail:
         all:

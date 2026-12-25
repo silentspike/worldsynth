@@ -152,6 +152,58 @@ def notes_missing(signal: np.ndarray, sr: int) -> int:
     return sum(level < max(levels) - 6.0 for level in levels)
 
 
+# While the take runs, the filter of each voice opens by the voice's own
+# envelope. Of each note one partial is followed, 4.8 to 7 kHz, no other note's
+# within 21 Hz of it. Seven notes that stand still wander by 0.03 in their
+# centroid, from the beats between them, so that says nothing about movement.
+CHORD_PARTIALS = (41, 29, 35, 21, 17, 20, 13)
+CHORD_FILTER = {"cutoff": 1500.0, "reso": 0.3}
+CHORD_OPENING = {"fenv_amount": 3.0, "fenv_attack": 3.0, "fenv_sustain": 1.0}
+# The take begins this long after the keys (filters_v2, rec).
+CHORD_HELD_S = 0.8
+OPENING_SPAN_S = 0.2
+
+
+def _voice_filter_db(hz: float, at_s: float, sr: int) -> float:
+    """What the filter of a voice of the chord does at `hz`, `at_s` after the key: the SVF low-pass
+    (src/dsp/filter.zig, k = 2 - 2 r) at the cutoff its envelope has reached, a charge towards 1.5
+    (src/dsp/mod_envelope.zig)."""
+    charge = 1.5 * (1.0 - 3.0 ** -min(at_s / CHORD_OPENING["fenv_attack"], 1.0))
+    cutoff = CHORD_FILTER["cutoff"] * 2.0 ** (CHORD_OPENING["fenv_amount"] * charge)
+    w = np.tan(np.pi * hz / sr) / np.tan(np.pi * cutoff / sr)
+    k = 2.0 - 2.0 * CHORD_FILTER["reso"]
+    return float(-10.0 * np.log10((1.0 - w * w) ** 2 + (k * w) ** 2))
+
+
+def voices_open(signal: np.ndarray, sr: int) -> dict:
+    """How far the filter of each voice is from opening as its envelope asks: the worst of the seven notes, in dB."""
+    span, seconds = int(OPENING_SPAN_S * sr), len(signal) / sr
+    if seconds < 4 * OPENING_SPAN_S:
+        return {}
+    first, last = CHORD_HELD_S + OPENING_SPAN_S / 2, CHORD_HELD_S + seconds - OPENING_SPAN_S / 2
+    off = []
+    for note, partial in zip(CHORD_NOTES, CHORD_PARTIALS):
+        hz = partial * 440.0 * 2 ** ((note - 69) / 12)
+        opened = _at(signal[-span:], sr, hz, 10.0) - _at(signal[:span], sr, hz, 10.0)
+        off.append(opened - (_voice_filter_db(hz, last, sr) - _voice_filter_db(hz, first, sr)))
+    return {"voice_opening_off_db": max(abs(db) for db in off),
+            "detail": "opening off by " + " ".join(f"{db:+.1f}" for db in off) + "dB"}
+
+
+def voice_character(signal: np.ndarray, sr: int) -> dict:
+    """P7-VoiceChar: a wide sound, no noise, not wandering from one sound to another, loud enough, all seven notes
+    there, and each with a filter that opens."""
+    from ..analyzers.objective import held_course, held_flatness
+    steady = signal[int(len(signal) * 0.3):]
+    course, opening = held_course(steady, sr), voices_open(signal, sr)
+    found = {"spectral_bandwidth_hz": course["bandwidth_hz"], "centroid_cv": course["centroid_cv"],
+             "spectral_flatness": held_flatness(steady, -80.0), "rms_db": float(rms_db(steady)),
+             "chord_notes_missing": notes_missing(steady, sr)} | opening
+    return found | {"detail": f"bw={found['spectral_bandwidth_hz']:.0f}Hz cv={found['centroid_cv']:.4f} "
+                              f"flat={found['spectral_flatness']:.3f} rms={found['rms_db']:.1f}dB "
+                              f"notes missing={found['chord_notes_missing']} {opening.get('detail', 'too short')}"}
+
+
 def worst(found: dict[str, dict], metric: str, pick) -> dict:
     """The worst recording of a group decides; one without the value leaves the group without it."""
     values = [f.get(metric) for f in found.values()]

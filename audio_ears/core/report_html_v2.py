@@ -152,7 +152,7 @@ TEST_INFO = {
     "P4-ChordStab": ("A chord keeps the balance the filter's design gives it", "within 1 dB of the model"),
     "P5-SweetSpot": ("Broad usable param space", ">70% of 60 settings sound good"),
     "P6-TopoMorph": ("Filter types have similar loudness", "RMS spread <=3dB across topologies"),
-    "P7-VoiceChar": ("Multi-octave voicing is spectrally rich", "bandwidth>500Hz, centroid CV 0.005 to 0.5, flatness<0.5, RMS>-20dB"),
+    "P7-VoiceChar": ("Multi-octave voicing is spectrally rich", "filter of each voice within 2 dB of its envelope, seven notes, bandwidth>500Hz, flatness<0.5, RMS>-20dB"),
     "P8-VocalQual": ("Formant peaks are clearly prominent", "avg peaks >=3, prominence >5dB"),
     "S1-HighVoice": ("16 voices play without artifacts", "RMS>-40dB, clicks<10, healthy"),
     "S2-Automation": ("Rapid param changes cause no glitches", "max 2 clicks, healthy"),

@@ -228,10 +228,18 @@ def test_the_stereo_fails_on_a_middle_that_differs_or_is_missing(monkeypatch):
 CHORD = tuple(440.0 * 2 ** ((note - 69) / 12) for note in filter_limits.CHORD_NOTES)
 
 
-def chord(seconds=2.0, peak_db=-6.0, notes=CHORD):
-    t = np.arange(int(SR * seconds)) / SR
-    x = sum(saw(h, seconds, 0.0) for h in notes)
-    return x * (1 + 0.2 * np.sin(2 * np.pi * 3 * t)) / np.max(np.abs(x)) * db(peak_db)
+def chord(seconds=2.0, peak_db=-6.0, notes=CHORD, opens=lambda note, t: t, late=0.0):
+    """The chord of P7 as the engine plays it, from 0.8 s after the keys: `opens(note, seconds)` is the time at which
+    the envelope of that voice stands."""
+    held = np.arange(int(SR * seconds)) / SR + filter_limits.CHORD_HELD_S + late
+    x = np.zeros(len(held))
+    for n, hz in enumerate(notes):
+        charge = 1.5 * (1 - 3.0 ** -np.clip(opens(n, held) / 3.0, 0, 1))
+        cutoff = np.tan(np.pi * 1500 * 2 ** (3 * charge) / SR)
+        for k in range(1, int(16000 / hz)):
+            w = np.tan(np.pi * k * hz / SR) / cutoff
+            x += np.sin(2 * np.pi * k * hz * held + n) / k / np.sqrt((1 - w * w) ** 2 + (1.4 * w) ** 2)
+    return x / np.max(np.abs(x)) * db(peak_db)
 
 
 def test_the_voices_pass_rich_and_fail_when_they_wander_or_are_quiet(monkeypatch):
@@ -247,6 +255,18 @@ def test_the_voices_pass_rich_and_fail_when_they_wander_or_are_quiet(monkeypatch
         assert not r["passed"] and r["chord_notes_missing"] > 0, r
     quiet = judged(monkeypatch, "P7-VoiceChar", {"voices": chord(peak_db=-30.0)})
     assert not quiet["passed"], quiet
+
+
+def test_a_chord_whose_filters_stand_still_fails_however_its_notes_beat(monkeypatch):
+    late = judged(monkeypatch, "P7-VoiceChar", {"voices": chord(late=0.05)})
+    assert late["passed"] and late["objective_score"] >= 9, late
+    still = judged(monkeypatch, "P7-VoiceChar", {"voices": chord(opens=lambda note, t: 1.0 + 0 * t)})
+    # The beats alone are over the limit that stood here (0.005).
+    assert still["centroid_cv"] > 0.02 and still["chord_notes_missing"] == 0, still
+    assert still["voice_opening_off_db"] > 10 and still["objective_score"] < 9 and not still["passed"], still
+    for stuck in range(7):
+        one = judged(monkeypatch, "P7-VoiceChar", {"voices": chord(opens=lambda note, t: t if note != stuck else 1.0 + 0 * t)})
+        assert one["voice_opening_off_db"] > 4 and one["chord_notes_missing"] == 0 and not one["passed"], (stuck, one)
 
 
 def test_the_three_decide_gate_c_and_are_not_measured_on_the_loop(monkeypatch):
