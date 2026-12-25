@@ -224,14 +224,27 @@ test "clap render: a table that never comes is waited for once, up to a limit, r
     try testing.expect(!ext_render.set(plugin, 7));
     try testing.expect(ext_render.set(plugin, CLAP_RENDER_OFFLINE));
     try testing.expect(engine.offline.waits());
-    engine.offline.test_limit_ns = 20 * std.time.ns_per_ms;
+    const limit = 500 * std.time.ns_per_ms;
+    engine.offline.test_limit_ns = limit;
+    var timer = try std.time.Timer.start();
     const out = try play(plugin, 30, .{ .block = 10, .id = @intCast(param.GENOME_BASE + 5), .value = 1.0 }, null);
+    const first = timer.lap();
     defer testing.allocator.free(out);
+    // The next blocks ask for yet another table, and do not wait for it.
+    const later = try play(plugin, 30, .{ .block = 2, .id = @intCast(param.GENOME_BASE + 6), .value = 1.0 }, null);
+    const after = timer.read();
+    defer testing.allocator.free(later);
+    std.debug.print("\n  a table that never comes, limit {d} ms: 30 blocks {d} ms, the next 30 {d} ms\n", .{ limit / std.time.ns_per_ms, first / std.time.ns_per_ms, after / std.time.ns_per_ms });
+    try testing.expect(first >= limit);
+    try testing.expect(first < 2 * limit);
+    try testing.expect(after < limit);
+    try testing.expect(engine.part_at(0).genome.waits());
     try testing.expect(!engine.offline.waits());
     const said = synth.audio_errors.pop() orelse return error.NothingReported;
     try testing.expectEqual(.worker_timeout, said.code);
     try testing.expect(synth.audio_errors.pop() == null);
     try testing.expect(largest(out[2 * 25 * BLOCK_SIZE ..]) > 0.01);
+    try testing.expect(largest(later) > 0.01);
     // The host sets its mode anew: blocks wait again.
     try testing.expect(ext_render.set(plugin, CLAP_RENDER_OFFLINE));
     try testing.expect(engine.offline.waits());
