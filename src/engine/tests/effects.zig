@@ -2346,7 +2346,8 @@ test "vocoder clear in the chain: a carrier that becomes a tone, or stops being 
     // not go past that. Once it meets the 0.5 dB it comes off the list.
     // Under a vowel, and over the whole ride (`any`, the first hiss), it is
     // held to the whitening that never glides, 0.5 dB more, there with the
-    // fundamental alone, which shows the hiss's swing whole.
+    // fundamental alone, which shows the hiss's swing whole: 4.21, 4.43, 5.02
+    // and 3.60 dB for the four under a hiss, in their order below.
     const alloc = std.testing.allocator;
     const fx = try alloc.create(fx_vocoder_mod.VocoderFx);
     defer alloc.destroy(fx);

@@ -3300,14 +3300,23 @@ test "vocoder clear: a note's first whitening and its period read the history fr
 }
 
 test "benchmark: clear's dearest hop of a note's onset after silence at 48 kHz, the handover's two syntheses and the ring of the whitened carrier included (WP-451)" {
-    try dearest_hop_of_an_onset(48000.0);
+    try dearest_hop_of_an_onset(48000.0, false);
 }
 
 test "benchmark: clear's dearest hop of a note's onset after silence at 96 kHz (WP-451)" {
-    try dearest_hop_of_an_onset(96000.0);
+    try dearest_hop_of_an_onset(96000.0, false);
 }
 
-fn dearest_hop_of_an_onset(rate: f32) !void {
+test "benchmark: clear's dearest hop of a note struck in the release of the last one at 48 kHz, that one's ring beside it included (WP-451)" {
+    try dearest_hop_of_an_onset(48000.0, true);
+}
+
+test "benchmark: clear's dearest hop of a note struck in the release of the last one at 96 kHz (WP-451)" {
+    try dearest_hop_of_an_onset(96000.0, true);
+}
+
+/// Of a note after a silence, or `struck` 60 ms into the release of the last.
+fn dearest_hop_of_an_onset(rate: f32, struck: bool) !void {
     const alloc = std.testing.allocator;
     const v = try alloc.create(ClearVocoder);
     defer alloc.destroy(v);
@@ -3325,10 +3334,13 @@ fn dearest_hop_of_an_onset(rate: f32) !void {
         var phase: f32 = 0.0;
         var seed: u32 = 451;
         const fill = struct {
-            fn f(a: []f32, b: []f32, c: []f32, ph: *f32, s: *u32, step: f32, on: bool) void {
-                for (a, b, c) |*x, *y, *z| {
+            /// `gate`: of the first sample, and by what it falls from one to
+            /// the next; from sample `from` on it is open.
+            fn f(a: []f32, b: []f32, c: []f32, ph: *f32, s: *u32, step: f32, gate: *f32, falls: f32, from: usize) void {
+                for (a, b, c, 0..) |*x, *y, *z, i| {
                     ph.* = @mod(ph.* + step, 1.0);
-                    x.* = if (on) 0.3 * (2.0 * ph.* - 1.0) else 0.0;
+                    gate.* = if (i >= from) 1.0 else gate.* * falls;
+                    x.* = 0.3 * gate.* * (2.0 * ph.* - 1.0);
                     y.* = x.*;
                     s.* ^= s.* << 13;
                     s.* ^= s.* >> 17;
@@ -3337,36 +3349,45 @@ fn dearest_hop_of_an_onset(rate: f32) !void {
                 }
             }
         }.f;
+        var gate: f32 = 0.0;
+        // A release of 50 ms: e^-5 in its time, and the note 10 ms after it.
+        const falls: f32 = if (struck) @exp(-5.0 / (0.050 * rate)) else 0.0;
+        const between = if (struck) @as(usize, @intFromFloat(0.060 * rate)) / BLOCK else v.frame / BLOCK + 2;
         // A note's onset: silence until the carrier's analysis is back at rest
-        // (a frame of silent hops), then the note through its unwhitened hops,
+        // (a frame of silent hops) or a release, then the note, from another
+        // sample of its hop each time, through its unwhitened hops,
         // the first whitening and the handover. The dearest hop of each onset.
-        const silent_hops = v.frame / BLOCK + 2;
         const onsets: usize = if (@import("builtin").mode == .ReleaseFast) 200 else 3;
         var dearest: [200]u64 = undefined;
         var during_handover = false;
+        var strikes: usize = 0;
         for (0..onsets) |k| {
-            for (0..silent_hops) |_| {
-                fill(&l, &r, &m, &phase, &seed, hz / rate, false);
+            for (0..between) |_| {
+                fill(&l, &r, &m, &phase, &seed, hz / rate, &gate, falls, BLOCK);
                 v.process(&l, &r, &m);
             }
+            const rang = v.ring_left;
             var most: u64 = 0;
-            for (0..80) |_| {
-                fill(&l, &r, &m, &phase, &seed, hz / rate, true);
+            for (0..80) |hop| {
+                fill(&l, &r, &m, &phase, &seed, hz / rate, &gate, falls, if (hop == 0) k * 37 % BLOCK else 0);
                 var timer = std.time.Timer.start() catch unreachable;
                 v.process(&l, &r, &m);
                 most = @max(most, timer.read());
                 if (v.fade_len > 0.0) during_handover = true;
+                if (hop == 1 and v.ring_left > rang) strikes += 1;
             }
             dearest[k] = most;
         }
         // The handover ran: the measurement holds what it is to measure.
         try std.testing.expect(during_handover);
+        // The first of all comes after nothing.
+        if (struck) try std.testing.expect(strikes + 1 >= onsets);
         std.mem.sort(u64, dearest[0..onsets], {}, std.sort.asc(u64));
         const median = dearest[onsets / 2];
         // Clear's budget per block of 128 (as its steady cost's):
         // the dearest hop of an onset is a block like any other.
         const threshold: u64 = if (@import("builtin").mode == .Debug) 10_000_000 else 100_000;
-        std.debug.print("\n[WP-451] clear's dearest hop of an onset after silence, median over {d} onsets at {d:.0} Hz, {d:.0} kHz: {d} ns (the dearest onset {d} ns)\n", .{ onsets, hz, rate / 1000.0, median, dearest[onsets - 1] });
+        std.debug.print("\n[WP-451] clear's dearest hop of an onset {s}, median over {d} onsets at {d:.0} Hz, {d:.0} kHz: {d} ns (the dearest onset {d} ns)\n", .{ if (struck) "in a release" else "after silence", onsets, hz, rate / 1000.0, median, dearest[onsets - 1] });
         if (median >= threshold) over += 1;
     }
     try std.testing.expectEqual(@as(usize, 0), over);
