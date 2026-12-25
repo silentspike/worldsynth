@@ -296,6 +296,18 @@ metrics:
       allow_null: false
       only_finite: true
 
+  beside_soft_tone_excess_db:
+    analyzer: quiet_v1
+    function: beside_tone_dbfs_a
+    preprocessing:
+      channel_mode: stereo
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: true
+      allow_null: false
+      only_finite: true
+
   dynamic_range_db:
     analyzer: dynamics_v1
     function: measure_dynamic_range

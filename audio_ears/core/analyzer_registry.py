@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Callable
 
+from .quiet import beside_tone_dbfs_a
 from ..analyzers.objective import (
     # spectrum
     rms_db, flattop_fft, welch_psd, measure_band_rms,
@@ -86,6 +87,11 @@ _REGISTRY: dict[str, dict] = {
             "measure_dynamic_range": measure_dynamic_range,
             "measure_crest_factor": measure_crest_factor,
         },
+    },
+    "quiet_v1": {
+        "version": "1.0",
+        "module": "audio_ears.core.quiet",
+        "functions": {"beside_tone_dbfs_a": beside_tone_dbfs_a},
     },
     "timing_v1": {
         "version": "1.0",

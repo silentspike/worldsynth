@@ -1115,8 +1115,9 @@ tests:
         all: [{metric: aliasing_rejection_db, op: lte, value: 40}]
 
   # ========= GATE C — NOISE, JITTER, RANGE =========
-  # Judged on the engine's own signal; over the analog loop they are those of
-  # the interface and only shown.
+  # The limits are the engine's own signal's. Over the analog loop noise and
+  # range are held against the loop at rest, recorded in the same run; the
+  # jitter there is the interface's and only shown.
 
   - id: "22-NoiseFloor"
     suite: filters
@@ -1125,7 +1126,7 @@ tests:
     title: "Noise Floor"
     # A very good converter has 117 dB of range, unweighted, as its maker
     # gives it. Noise 10 dB below that raises its floor by 0.4 dB.
-    description: "A voice with nothing left to filter is silent: below -127 dBFS, after a note above -40"
+    description: "A voice with nothing left to filter is silent, in all eight filters: below -127 dBFS, after a note above -40. Over the loop: at most 1 dB over the loop at rest (filter_quiet.py)"
     health_profile: normal
     weight: 1.0
     metrics: [silence_level_db, sounding_level_db]
@@ -1170,23 +1171,26 @@ tests:
     gate: C
     class: quality
     title: "Dynamic Range"
-    description: "The noise beside a tone stays 10 dB below that of a very good converter (as 22-NoiseFloor), the tone 110 dB above it"
+    description: "The noise beside a tone stays 10 dB below that of a very good converter (as 22-NoiseFloor), the tone 110 dB above it; beside a tone at -60 dBFS what is left is under the threshold of hearing, -120 dBFS(A). Over the loop: at most 1 dB over the loop at rest (filter_quiet.py)"
     health_profile: normal
     weight: 1.0
-    metrics: [noise_beside_tone_db, dynamic_range_db]
+    metrics: [noise_beside_tone_db, dynamic_range_db, beside_soft_tone_excess_db]
     pass_if:
       all:
         - {metric: dynamic_range_db, op: gt, value: 110}
         - {metric: noise_beside_tone_db, op: lt, value: -127}
+        - {metric: beside_soft_tone_excess_db, op: lte, value: 0}
     score_if:
       perfect_pass:
         all:
           - {metric: dynamic_range_db, op: gt, value: 120}
           - {metric: noise_beside_tone_db, op: lt, value: -137}
+          - {metric: beside_soft_tone_excess_db, op: lte, value: 0}
       strong_pass:
         all:
           - {metric: dynamic_range_db, op: gt, value: 110}
           - {metric: noise_beside_tone_db, op: lt, value: -127}
+          - {metric: beside_soft_tone_excess_db, op: lte, value: 0}
 
   # ========= GATE E — PREMIUM TESTS (8) =========
 
