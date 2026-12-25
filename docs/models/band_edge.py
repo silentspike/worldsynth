@@ -7,7 +7,8 @@ Run: python docs/models/band_edge.py (numpy, scipy)"""
 import numpy as np
 from scipy import signal
 
-ORDER, RIPPLE_DB, STOP_DB, PASS = 13, 0.008, 99.5, 20000.0 / 44100.0  # PASS: share of the sample rate, the filter runs at twice that
+DESIGNS = {"DEEP": (0.008, 99.5), "FLAT": (0.001, 90.0)}  # ripple and stop band in dB
+ORDER, (RIPPLE_DB, STOP_DB), PASS = 13, DESIGNS["DEEP"], 20000.0 / 44100.0  # PASS: share of the sample rate, the filter runs at twice that
 
 
 def sections(order=ORDER, ripple=RIPPLE_DB, stop=STOP_DB, edge=PASS):
@@ -47,12 +48,13 @@ if __name__ == "__main__":
         for ripple in (0.008, 0.001):
             for stop in (80.0, 90.0, 99.5):
                 print(report(order=order, ripple=ripple, stop=stop)[1])
-    (a, b, real), line = report()
-    print("\n" + line)
-    # The same filter from scipy: level at 200 places.
-    w = np.linspace(0.01, 3.13, 200)
-    _, sos = signal.sosfreqz(signal.ellip(ORDER, RIPPLE_DB, STOP_DB, PASS, output="sos"), worN=w)
-    print(f"off scipy's by {np.abs(np.abs(response(w, (a, b, real))) - np.abs(sos)).max():.1e}")
-    for (a1, a2), (b1, b2) in zip(a, b):
-        print(f"    .{{ .{{ {a1:.16f}, {b1:.16f} }}, .{{ {a2:.16f}, {b2:.16f} }} }},")
-    print(f"real pole {real:.16f}")
+    for name, (ripple, stop) in DESIGNS.items():
+        (a, b, real), line = report(ripple=ripple, stop=stop)
+        print(f"\n{name}: {line}")
+        # The same filter from scipy: level at 200 places.
+        w = np.linspace(0.01, 3.13, 200)
+        _, sos = signal.sosfreqz(signal.ellip(ORDER, ripple, stop, PASS, output="sos"), worN=w)
+        print(f"off scipy's by {np.abs(np.abs(response(w, (a, b, real))) - np.abs(sos)).max():.1e}")
+        for (a1, a2), (b1, b2) in zip(a, b):
+            print(f"    .{{ .{{ {a1:.16f}, {b1:.16f} }}, .{{ {a2:.16f}, {b2:.16f} }} }},")
+        print(f"real pole {real:.16f}")

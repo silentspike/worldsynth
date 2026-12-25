@@ -2,7 +2,7 @@
 
 Every sound of the engine goes through it last, on its way to the converter
 (src/dsp/effects/output_stage.zig, called at the end of Engine.process in
-src/engine/engine.zig). It is a soft knee at four times the sample rate,
+src/engine/engine.zig). It is a soft knee at eight times the sample rate,
 straight up to 0.90 and a tanh towards 0.97 above; a limiter behind it for
 what the band limit lifts over 0.985; and a line of 32 samples that every
 sound takes: under the knee that is all, a sample over it is seen 32 samples
@@ -30,7 +30,7 @@ Each check holds what it measures against the code's own numbers
   5-Release      after a peak the limiter holds 20 ms, lets go with 100 ms
                  and comes back with 10 ms
   6-FadeComb     the level of a tone while the stage comes in and goes out
-                 (the stage is 5.4 samples late; an even blend of it and a
+                 (the stage is 5.8 samples late; an even blend of it and a
                  signal that is not as late is a comb with its notch near
                  4.4 kHz: until 2026-11-26 the engine blended so, 38 dB deep
                  at 4435 Hz)
@@ -62,7 +62,7 @@ from ..analyzers.objective.harmonics import between_harmonics, folded_partial
 from ..analyzers.objective.output_stage_model import (
     HOLD_S, KNEE, KNEE_DB, LIMIT, LIMIT_DB, RELEASE_S, RISE_S, STAY_S,
     amplitude_for_peak, blend_dip_db, blend_notch_hz, drop_envelope, model_levels_db, model_thd_db,
-    recovery_marks, stage_delay_samples, stage_tone,
+    ideal_tone, recovery_marks, stage_delay_samples, stage_tone,
 )
 from ..analyzers.objective.tones import deepest_dip_db, partial_amplitudes, thd_db, tone_envelope, tone_window
 from ..analyzers.objective.peaks import true_peak, wave_peak
@@ -377,25 +377,27 @@ def judge_harmonics(takes: Takes) -> list[Reading]:
             name = _harmonic_name(key, db)
             part, sr, hz = _tone(takes, name, note)
             drive = per_volume * _volume(per_volume, 10.0 ** (db / 20.0))
-            model = stage_tone(drive, hz, ENGINE_RATE)
+            model = ideal_tone(drive, hz, ENGINE_RATE)
+            with_taps = stage_tone(drive, hz, ENGINE_RATE)
             measured = partial_amplitudes(part, sr, hz, top)
             label = f"{hz:.0f} Hz at {_db(drive):+.1f} dBFS"
-            # The curve's partials are exact; what the band limit and the
-            # mean between two samples do to the lowest ones, which carry
-            # the THD, is under 0.02 dB. The loop adds its own THD 90 dB down.
+            # The target is the curve alone, with nothing of the code in
+            # it. With the code's own taps in it, as it was, the target was
+            # 0.115 dB off the curve for a C8 and passed a stage 0.11 dB off.
+            # The loop adds its own THD 90 dB down.
             readings.append(near(f"{label}: THD (partials up to {top / 1000:g} kHz)", thd_db(measured),
                                  model_thd_db(model, top), nine=takes.limit(0.1, 0.3), ten=takes.limit(0.02, 0.1),
                                  unit="dB", where=f"{WHERE} (curve; shaped: the mean of the curve and the taps)",
-                                 hint="what the curve makes of a sine at this level"))
+                                 hint="what the curve makes of a sine at this level; with the taps and the mean of the "
+                                      f"code in it {model_thd_db(with_taps, top):+.3f} dB"))
             ks, levels = model_levels_db(model, top)
             rel = 20.0 * np.log10(np.maximum(measured, 1e-300) / measured[0])
             found = [(abs(rel[k - 1] - level), int(k), float(rel[k - 1] - level))
                      for k, level in zip(ks, levels) if k >= 2 and level >= -60.0 and k - 1 < len(rel)]
             if found:
                 _, k, off = max(found)
-                # A partial 60 dB down is read to 0.01 dB; the model of the
-                # taps near 20 kHz is good to 0.02. 0.2 dB of one partial is
-                # no colour anyone hears.
+                # A partial 60 dB down is read to 0.01 dB. 0.2 dB of one
+                # partial is no colour anyone hears.
                 readings.append(at_most(f"{label}: the partial furthest from the curve's (the {k}th, {k * hz:.0f} Hz, "
                                         f"{off:+.2f} dB)", abs(off), nine=takes.limit(0.2, 0.5),
                                         ten=takes.limit(0.05, 0.2), unit="dB",
