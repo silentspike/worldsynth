@@ -33,13 +33,38 @@ UR22_MAX_CAPTURE_S = 4 * 3600
 UR22_LOCAL_SESSION = Path("quality_results/wav/_ur22_session.raw")
 UR22_LOCAL_START_STAMP = Path("quality_results/wav/_ur22_session.raw.start")
 
+# A run records in as many parts as its recorder was started: a suite that ends it after its direct recordings and
+# then plays them once more needs it again, and so does a run whose recorder died. Every recording says which part it
+# lies in (capture._log_ur22_segment); the parts lie side by side in the folder of the session.
+_part = 1
+_ended = False  # on purpose: no recording that follows is meant to be in the loop
+
+
+def _of_part(path: str | Path, part: int) -> Path:
+    path = Path(path)
+    return path if part == 1 else path.with_name(f"{path.stem}.{part}{path.suffix}")
+
+
 def _remote_start_stamp() -> str:
     return f"{UR22_REMOTE_PATH}.start"
 
 
 def _local_names() -> tuple[Path, Path, Path]:
     """The session, its start stamp and its arrival log, where the readers look for them."""
-    return UR22_LOCAL_SESSION, UR22_LOCAL_START_STAMP, Path(ur22_session.clock_path(str(UR22_LOCAL_SESSION)))
+    session = _of_part(UR22_LOCAL_SESSION, _part)
+    stamp = UR22_LOCAL_START_STAMP if _part == 1 else Path(ur22_session.start_stamp_path(str(session)))
+    return session, stamp, Path(ur22_session.clock_path(str(session)))
+
+
+def session_copies() -> list[Path]:
+    """The parts of this run's session, where the readers look for them."""
+    return [path for path in (_of_part(UR22_LOCAL_SESSION, part) for part in range(1, _part + 1)) if path.is_file()]
+
+
+def _forget_local_parts() -> None:
+    """What an earlier run left of its parts goes: none of it may be taken for this one's."""
+    for path in UR22_LOCAL_SESSION.parent.glob(f"{UR22_LOCAL_SESSION.stem}.[0-9]*"):
+        path.unlink(missing_ok=True)
 
 
 def _link_local_session() -> None:
@@ -113,12 +138,45 @@ def _new_session_folder(label: str) -> str:
 
 def ur22_capture_start(label: str = "run"):
     """Start persistent UR22 arecord (local or remote via SSH). `label`: what is run, for the name of its folder."""
-    global _ur22_proc, _ur22_start_time, _is_remote, UR22_REMOTE_PATH
+    global _is_remote, _part, UR22_REMOTE_PATH
     _kill_arecord()
     time.sleep(0.3)
 
     _is_remote = not _is_local()
     UR22_REMOTE_PATH = f"{_new_session_folder(label)}/{UR22_SESSION_NAME}"
+    _part = 1
+    _forget_local_parts()
+    _start_recorder()
+
+
+def ur22_recorder_died() -> bool:
+    """Whether the recorder of this run stopped without being asked to."""
+    return _ur22_proc is not None and _ur22_proc.poll() is not None
+
+
+def ur22_capture_resume(direct: bool = True) -> bool:
+    """Before a pass of a suite: the recorder runs, or runs again. After a recorder that died always; after one a
+    suite has ended only where the pass plays directly (`direct`), for that suite records nothing of the window in
+    the loop. Nothing without a session of this run. Whether a new part began."""
+    global _part, UR22_REMOTE_PATH
+    died = ur22_recorder_died()
+    if _ur22_start_time is None or not (died or (_ended and direct)):
+        return False
+    _kill_arecord()  # the link to it may be what died
+    if died:
+        ur22_capture_stop()  # what it has is fetched, the recordings before are in it
+    time.sleep(0.3)
+    first = Path(UR22_REMOTE_PATH).with_name(UR22_SESSION_NAME)
+    _part += 1
+    UR22_REMOTE_PATH = str(_of_part(first, _part))
+    _start_recorder()
+    print(f"  UR22 recorder: started again, part {_part} of the session", flush=True)
+    return True
+
+
+def _start_recorder() -> None:
+    global _ur22_proc, _ur22_start_time, _ended
+    _ended = False
 
     # stdin is detached on purpose: with an inherited stdin (e.g. a script fed
     # through a pipe) ssh forwards its end-of-file and arecord stops after a
@@ -170,13 +228,13 @@ def _fetch_session_start_stamp() -> None:
     except (subprocess.TimeoutExpired, OSError):
         return
     if r.returncode == 0 and r.stdout.strip():
-        UR22_LOCAL_START_STAMP.parent.mkdir(parents=True, exist_ok=True)
-        UR22_LOCAL_START_STAMP.write_text(r.stdout.strip() + "\n")
+        _local_names()[1].parent.mkdir(parents=True, exist_ok=True)
+        _local_names()[1].write_text(r.stdout.strip() + "\n")
     # Arrival log of the session: where each moment sits in the file.
     try:
         subprocess.run(
             ["scp", "-q", f"{APPLIANCE_HOST}:{ur22_session.clock_path(UR22_REMOTE_PATH)}",
-             ur22_session.clock_path(str(UR22_LOCAL_SESSION))],
+             str(_local_names()[2])],
             timeout=30, capture_output=True)
     except (subprocess.TimeoutExpired, OSError):
         pass
@@ -195,7 +253,10 @@ def _record_session_log() -> None:
             text = Path(log_file).read_text()
     except (subprocess.TimeoutExpired, OSError):
         text = None
+    before = ur22_session.last_overruns
     overruns = ur22_session.record_log(text)
+    if _part > 1:  # the count is that of the run; one part without a log leaves it unknown
+        ur22_session.last_overruns = None if overruns is None or before is None else before + overruns
     if overruns is None:
         print("  UR22 session: arecord log not available — sample loss unknown")
         return
@@ -211,8 +272,11 @@ def get_ur22_overruns() -> int | None:
 
 
 def ur22_capture_stop():
-    """Stop UR22 arecord. If remote, copy session file to local WAV_DIR."""
-    global _ur22_proc
+    """Stop UR22 arecord. If remote, copy session file to local WAV_DIR. Nothing where it was stopped before."""
+    global _ur22_proc, _ended
+    if _ended:
+        return
+    _ended = True
     if _ur22_proc and _ur22_proc.poll() is None:
         if _is_remote:
             # Remote: kill arecord on appliance via SSH (the local ssh process may linger)
@@ -235,7 +299,7 @@ def ur22_capture_stop():
 
     # Remote: copy session file to local WAV_DIR so analysis can read it
     if _is_remote:
-        local_path = Path("quality_results/wav/_ur22_session.raw")
+        local_path = _local_names()[0]
         local_path.parent.mkdir(parents=True, exist_ok=True)
         time.sleep(0.3)  # Let arecord flush
         r = subprocess.run(
@@ -270,7 +334,7 @@ def cleanup_ur22_session():
         except subprocess.TimeoutExpired:
             _ur22_proc.kill()
         _ur22_proc = None
-    for name in _local_names():
+    for name in UR22_LOCAL_SESSION.parent.glob(f"{UR22_LOCAL_SESSION.stem}.*"):
         if name.is_symlink():
             name.unlink()
     if UR22_REMOTE_PATH is None:
