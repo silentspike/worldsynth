@@ -15,7 +15,7 @@ from scipy.signal import butter, sosfilt
 from audio_ears.analyzers.objective import detect_clicks
 from audio_ears.core import path_scoring
 from audio_ears.core.path_scoring import (
-    clicks_of_the_loop, dropouts_the_loopback_adds, laid_over, only_sounding, samples_lost_between, sounding_frames,
+    clicks_by_side, clicks_of_the_loop, dropouts_the_loopback_adds, laid_over, only_sounding, samples_lost_between, sounding_frames,
     what_the_loop_adds,
 )
 
@@ -98,6 +98,11 @@ def apart(engine, loop, off):
     return (engine[:n], loop[off:]) if off >= 0 else (engine[-off:], loop[:n])
 
 
+def rough():
+    """A sound that never repeats, in the range the interface hands on as it is."""
+    return sosfilt(butter(2, [200.0, 6000.0], "bandpass", fs=SR, output="sos"), 0.3 * np.random.default_rng(7).standard_normal(3 * SR))
+
+
 def over_the_loop(signal, seed=2, floor_db=-99.0):
     """The converters: a level, a high pass that turns the lows, a cut at the top, and their noise.
 
@@ -170,6 +175,38 @@ class LoopbackClicks(unittest.TestCase):
         self.assertGreater(clicks_of_the_loop(engine.mean(axis=0), loop.mean(axis=0), SR), 100)
         self.assertEqual(clicks_of_the_loop(engine, loop, SR), 0)
         loop[:, [30000, 70000, 110000]] += 10.0 ** (-50.0 / 20.0)
+        self.assertEqual(clicks_of_the_loop(engine, loop, SR), 3)
+
+    def test_a_click_on_one_side_or_upside_down_on_the_other_is_found(self):
+        engine = np.stack([edges(110.0), edges(164.8)])
+        loop = np.stack([over_the_loop(engine[0], seed=2), over_the_loop(engine[1], seed=3)])
+        self.assertEqual(clicks_by_side(engine, loop, SR), [0, 0])
+        click = np.zeros(engine.shape[1])
+        click[np.linspace(3000, engine.shape[1] - 3000, 30).astype(int)] = 10.0 ** (-60.0 / 20.0)
+        for name, sides, found in (("left", [1, 0], [30, 0]), ("right", [0, 1], [0, 30]), ("upside down", [1, -1], [30, 30])):
+            with self.subTest(name):
+                struck = loop + np.outer(sides, click)
+                self.assertEqual(clicks_by_side(engine, struck, SR), found)
+                self.assertEqual(clicks_of_the_loop(engine, struck, SR), 30)
+
+    def test_too_short_to_look_is_said_and_not_passed(self):
+        engine = edges()[:9000]
+        with self.assertRaisesRegex(ValueError, "samples laid over each other are too few"):
+            clicks_of_the_loop(engine, over_the_loop(engine), SR)
+
+    def test_a_high_pass_of_two_corners_leaves_no_step_where_a_note_ends(self):
+        # The interface's is not the one capacitor we take out. What of it lasts longer than the filter reaches was cut
+        # off there: a step 256 samples before and after the end of each note.
+        n = np.arange(3 * SR)
+        engine = np.zeros(len(n))
+        for on in range(0, len(n), int(0.3 * SR)):
+            here = slice(on, on + int(0.15 * SR))
+            engine[here] = 0.2 * np.sin(2 * np.pi * 110.0 * (n[here] - on) / SR) * np.minimum(1.0, (here.stop - n[here]) / 50.0)
+        loop = sosfilt(butter(1, 3.0, "highpass", fs=SR, output="sos"), over_the_loop(engine))
+        self.assertEqual(clicks_of_the_loop(engine, loop, SR), 0)
+        with patch.object(path_scoring, "UR22_LOWS_HZ", ()):
+            self.assertGreater(clicks_of_the_loop(engine, loop, SR), 20)
+        loop[[4000, 50000, 110000]] += 10.0 ** (-60.0 / 20.0)
         self.assertEqual(clicks_of_the_loop(engine, loop, SR), 3)
 
     def test_short_bursts_are_counted_once_each(self):
@@ -251,17 +288,23 @@ class LoopbackClicks(unittest.TestCase):
 
 class LostBlocks(unittest.TestCase):
     def test_a_block_that_went_missing_is_named_with_its_side(self):
-        engine = edges(hz=97.0) + 0.01 * np.random.default_rng(7).standard_normal(3 * SR)
+        engine = edges(hz=97.0) + rough()
         for sign, moved in ((1, -128), (-1, 128)):
             with self.subTest(moved=moved):
                 a, b = np.delete(engine, slice(SR, SR + 128)), engine
                 copy, own = (a, b) if sign > 0 else (b, a)
-                self.assertEqual(samples_lost_between(own, over_the_loop(copy), SR), moved)
+                self.assertEqual(samples_lost_between(own, over_the_loop(copy), SR), (moved, True))
+
+    def test_how_much_a_wave_that_repeats_has_lost_is_not_claimed(self):
+        engine = edges(hz=220.0)  # a turn is 218 samples: 128 too few lie as near as 90 too many
+        moved, sure = samples_lost_between(engine, over_the_loop(np.delete(engine, slice(SR, SR + 128))), SR)
+        self.assertNotEqual(moved, 0)
+        self.assertFalse(sure)
 
     def test_a_whole_copy_and_another_sound_have_lost_none(self):
         engine = edges(hz=97.0)
-        self.assertEqual(samples_lost_between(engine, over_the_loop(engine), SR), 0)
-        self.assertEqual(samples_lost_between(engine, np.random.default_rng(8).standard_normal(len(engine)), SR), 0)
+        self.assertEqual(samples_lost_between(engine, over_the_loop(engine), SR)[0], 0)
+        self.assertEqual(samples_lost_between(engine, np.random.default_rng(8).standard_normal(len(engine)), SR)[0], 0)
 
 
 class TheScoreSaysSo(unittest.TestCase):
@@ -297,11 +340,14 @@ class TheScoreSaysSo(unittest.TestCase):
         self.assertGreaterEqual(found["ur22_clicks"], 30)
 
     def test_a_lost_block_is_called_a_dropout(self):
-        engine = edges(hz=97.0) + 0.01 * np.random.default_rng(7).standard_normal(3 * SR)
+        engine = edges(hz=97.0) + rough()
         short = np.concatenate([np.delete(engine, slice(SR, SR + 128)), np.zeros(128)])
         found = self.judge(engine, over_the_loop(short))
         self.assertLessEqual(found["score"], 5.0)
         self.assertIn("a dropout: from somewhere on the copy goes on 128 samples early", found["detail"])
+        engine = edges(hz=220.0)
+        found = self.judge(engine, over_the_loop(np.concatenate([np.delete(engine, slice(SR, SR + 128)), np.zeros(128)])))
+        self.assertIn("a dropout: from somewhere on the copy lies elsewhere", found["detail"])
 
 
 if __name__ == "__main__":
