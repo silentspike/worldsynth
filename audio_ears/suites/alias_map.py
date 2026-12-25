@@ -15,7 +15,8 @@ not in the map. A filter that takes the highs away before the distortion
 leaves less to fold back than the map says.
 
   1-MapHolds  the map the UI ships against what the engine does now:
-              every cell within 6 dB, or both under -90 dB; and a
+              every cell within 6 dB, or both under -90 dB; each cell finds a
+              line planted into its take 3 dB over it, or has no value; and a
               higher tier folds back no more than the one below (3 dB)
   2-MapBetween  what the meter shows between the cells, for two notes and an
               amount that are not in the map: the engine folds back at most
@@ -28,7 +29,11 @@ leaves less to fold back than the map says.
               a fuzz, and for an oscillator an octave up (the note it sounds
               at), held as in 2
 
-With ALIAS_MAP_WRITE=1 the run writes the map it measured over the one the
+What folds back is a property of the calculation, so the suite can also be played
+through the built plugin, without a sound card and faster than it lasts:
+`python3 -m audio_ears.suites.alias_map worldsynth.clap`.
+
+With ALIAS_MAP_WRITE=1 (there: --write) the run writes the map it measured over the one the
 UI ships; such a run is the making of the map, not a test of it, and 1
 says so. FM and the filter's drive run at 1x in every tier and are not in
 the map: the meter names them as not measured.
@@ -39,6 +44,8 @@ import json
 import math
 import os
 from pathlib import Path
+
+import numpy as np
 
 from ..analyzers.objective.harmonics import between_harmonics
 from ..core.checks import Check, MissingTake, Rig, Takes, run_checks
@@ -54,6 +61,12 @@ DIST_DRIVE, DIST_MIX, DIST_TONE, DIST_MODE = 71, 72, 73, 82
 NOTES = (24, 36, 60, 84, 90, 96, 102, 108)  # C1, C2, C4, C6, F#6, C7, F#7, C8
 BETWEEN_NOTES = (30, 93, 105)  # F#1, A6, A7: in the middle of two notes of the map
 TONE_S = 1.0
+# Of a low note the harmonics lie so close that 1 s tells nothing between them: at C1 no line planted 42 dB down was found.
+LOW, LOW_TONE_S = 36, 8.0
+SEEN = 0.6  # a cell that sees less of the band than this has no value
+# And each cell proves itself: a line this far over what it reads is planted into its take, here in the band, halfway between
+# two harmonics and a fifth of their distance beside either. One that is not found there, and the cell has no value.
+PLANT_OVER_DB, PLANT_HZ, PLANT_BETWEEN = 3.0, (1000.0, 5000.0, 12000.0, 19000.0), (0.2, 0.5, 0.8)
 FLOOR_DB = -90.0  # under this a cell is "nothing" and two of them agree
 
 # stage name, its parameter writes for an amount, the amounts measured
@@ -103,6 +116,39 @@ OTHER_NOTES = (60, 96)
 OTHER_TAKES = tuple(f"am_{name}_{tier}_n{note}" for name, _w, _c in OTHERS for tier in TIERS for note in OTHER_NOTES)
 
 
+def tone_s(note: int) -> float:
+    return LOW_TONE_S if note <= LOW else TONE_S
+
+
+def folded_db(mono, sr: int, sounds: int) -> float:
+    """All that lies between the harmonics of the note that `sounds`, under them, in dB; ValueError where that cannot be seen."""
+    held = piece(mono, sr, tone_s(sounds))
+    lines = between_harmonics(held, sr, _note_hz(sounds), max_size=1 << 18)
+    if lines["seen"] < SEEN:
+        raise ValueError(f"only {100 * lines['seen']:.0f} % of the band lies between the harmonics of note {sounds}")
+    if (hidden := _hidden_at(held, sr, sounds, lines)) is not None:
+        raise ValueError(f"note {sounds}: a line {PLANT_OVER_DB:g} dB over the {lines['sum_db']:.1f} dB read is not found at {hidden:.0f} Hz")
+    return float(lines["sum_db"])
+
+
+def _hidden_at(held: np.ndarray, sr: int, sounds: int, lines: dict) -> float | None:
+    """Where a line just over what was read is not found, or None. Under FLOOR_DB nothing is shown, so no line under it has to be."""
+    line_db = max(lines["sum_db"], FLOOR_DB) + PLANT_OVER_DB
+    # A line adds its power; 1 dB less than that may be found of it.
+    enough = 10.0 * math.log10(10.0 ** (lines["sum_db"] / 10.0) + 10.0 ** (line_db / 10.0)) - 1.0
+    turn = 2.0 * np.pi * np.arange(len(held)) / sr
+    for near_hz in PLANT_HZ:
+        for beside in PLANT_BETWEEN:
+            hz = (near_hz // lines["f0_hz"] + beside) * lines["f0_hz"]
+            if hz > 19900.0:
+                continue
+            line = 10.0 ** ((lines["harmonics_db"] + line_db) / 20.0) * np.sin(hz * turn)
+            # Turned over as well: on a line that is there already it may cancel, but not both ways.
+            if not any(between_harmonics(held + way * line, sr, _note_hz(sounds), max_size=1 << 18)["sum_db"] >= enough for way in (1.0, -1.0)):
+                return hz
+    return None
+
+
 def take_name(stage: str, amount: float, tier: str, note: int) -> str:
     return f"am_{stage}_{int(round(amount * 100))}_{tier}_n{note}"
 
@@ -136,7 +182,7 @@ def _play(rig: Rig, what, notes) -> None:
             rig.set(TIER, value)  # before the key: a note keeps the tier it starts with
             rig.settle(0.1)
             for note in notes:
-                hold(rig, take_name(stage, amount, tier, note), TONE_S, note)
+                hold(rig, take_name(stage, amount, tier, note), tone_s(note), note)
     _neutral(rig)
 
 
@@ -166,7 +212,7 @@ def judge_others(takes: Takes) -> list[Reading]:
         for tier in TIERS:
             for note in OTHER_NOTES:
                 mono, sr = takes.mono(f"am_{name}_{tier}_n{note}")
-                db = float(between_harmonics(piece(mono, sr, TONE_S), sr, _note_hz(note + up))["sum_db"])
+                db = folded_db(mono, sr, note + up)
                 shown = shown_db(shipped, stage, amount, read_at or tier, note + up)
                 if shown is None or not math.isfinite(db):
                     return [at_most(f"{name}: a cell without a value", math.nan, nine=0.0, ten=-1.0, unit="", where=where, hint=f"{tier} note {note}")]
@@ -190,12 +236,16 @@ def measure(takes: Takes, what=None, notes=NOTES) -> dict:
             for note in notes:
                 try:
                     mono, sr = takes.mono(take_name(stage, amount, tier, note))
-                    db = float(between_harmonics(piece(mono, sr, TONE_S), sr, _note_hz(note))["sum_db"])
+                    db = folded_db(mono, sr, note)
                 except (ValueError, KeyError, FileNotFoundError, MissingTake):
                     db = None
                 cells.setdefault(stage, {}).setdefault(f"{amount:g}", {}).setdefault(tier, {})[str(note)] = (
                     None if db is None or not math.isfinite(db) else round(max(db, FLOOR_DB - 10.0), 1))
     return cells
+
+
+# What the plugin says of its build, where it is what plays the takes (main).
+_plugin: dict | None = None
 
 
 def _shipped() -> dict | None:
@@ -267,9 +317,9 @@ def _between(cells: dict, shipped: dict, where: str) -> list[Reading]:
 def _against_shipped(cells: dict) -> list[Reading]:
     where = "ui/src/lib/data/alias-map.json against the engine; src/dsp/quality.zig (what a tier oversamples)"
     if os.environ.get("ALIAS_MAP_WRITE") == "1":
-        # Which engine measured it: build, commit and when it was built (engine_info).
+        # Which engine measured it: build and commit, of the plugin (main) or of the engine that runs.
         from ..core.engine_info import engine_info
-        write_map(cells, engine_info())
+        write_map(cells, _plugin or engine_info())
         return [at_most("the map was written by this run, not held against one", math.nan, nine=0.0, ten=-1.0,
                         unit="", where=where, hint="run again without ALIAS_MAP_WRITE to test it")]
     shipped = (_shipped() or {}).get("map")
@@ -330,3 +380,28 @@ CHECKS = [
 def run_alias_map_suite(adapter: TransportAdapter, calibration: dict, test_filter: set[str] | None = None) -> list[dict]:
     """Measure the map and hold the UI's against it (all checks, or those named in `test_filter`)."""
     return run_checks(adapter, calibration, CHECKS, test_filter=test_filter, prepare=prepare)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """The suite without a sound card: `python3 -m audio_ears.suites.alias_map worldsynth.clap [--write] [test ...]`."""
+    import argparse
+    from ..core.clap_host import Library
+    from ..core.offline import run_offline
+    ap = argparse.ArgumentParser(prog="python3 -m audio_ears.suites.alias_map", description=main.__doc__)
+    ap.add_argument("clap", help="the built worldsynth.clap")
+    ap.add_argument("--write", action="store_true", help="write the map measured, as ALIAS_MAP_WRITE=1 does")
+    ap.add_argument("tests", nargs="*", help=", ".join(check.name for check in CHECKS))
+    args = ap.parse_args(argv)
+    if unknown := set(args.tests) - {check.name for check in CHECKS}:
+        ap.error(f"no such test: {', '.join(sorted(unknown))}")
+    if args.write:
+        global _plugin
+        with Library(args.clap) as library:
+            _plugin = library.build_info()
+        os.environ["ALIAS_MAP_WRITE"] = "1"
+    results = run_offline(args.clap, CHECKS, prepare, set(args.tests))
+    return 0 if results and all(result["passed"] for result in results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

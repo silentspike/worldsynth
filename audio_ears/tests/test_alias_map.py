@@ -2,6 +2,7 @@
 import json
 import math
 
+import numpy as np
 import pytest
 
 from audio_ears.core.reading import judge
@@ -70,6 +71,50 @@ def test_a_take_that_is_missing_is_a_cell_without_value_not_a_crash():
     assert all(check.not_over_the_loop for check in alias_map.CHECKS)
 
 
+LINE_DB = -42.0
+
+
+def low_note(note, seconds, sr=48000, line_hz=None):
+    """All partials under 23.9 kHz, each as strong (their sum in closed form), and a line LINE_DB under them."""
+    turn = 2 * np.pi * 440.0 * 2.0 ** ((note - 69) / 12.0) * (np.arange(int((seconds + 1.0) * sr)) / sr) + 0.1
+    count = int(23900 // (440.0 * 2.0 ** ((note - 69) / 12.0)))
+    half = np.sin(turn / 2)
+    half = np.where(np.abs(half) < 1e-9, 1e-9, half)
+    x = np.sin((count + 0.5) * turn) / (2 * half) - 0.5
+    line = np.sqrt(count) * 10 ** (LINE_DB / 20)
+    return x + (line * np.sin(2 * np.pi * line_hz * np.arange(len(x)) / sr) if line_hz else 0.0)
+
+
+@pytest.mark.parametrize("line_hz", [743.0, 5021.0, 17022.0])  # 22.7, 153.5 and 520.5 times the note
+def test_a_line_between_the_harmonics_of_the_lowest_note_is_seen(line_hz):
+    note = alias_map.NOTES[0]
+    x = low_note(note, alias_map.tone_s(note), line_hz=line_hz)
+    assert alias_map.folded_db(x, 48000, note) == pytest.approx(LINE_DB, abs=0.5)
+
+
+def test_a_take_too_short_to_see_between_the_harmonics_has_no_value(monkeypatch):
+    monkeypatch.setattr(alias_map, "tone_s", lambda _note: 1.0)
+    with pytest.raises(ValueError, match="of the band lies between the harmonics of note 24"):
+        alias_map.folded_db(low_note(24, 1.0, line_hz=743.0), 48000, 24)
+
+
+def test_a_cell_in_which_a_line_just_over_it_is_not_found_has_no_value(monkeypatch):
+    # The share of the band alone would let this one through: 1 s of C2 sees half of it.
+    monkeypatch.setattr(alias_map, "tone_s", lambda _note: 1.0)
+    monkeypatch.setattr(alias_map, "SEEN", 0.0)
+    with pytest.raises(ValueError, match="note 36: a line 3 dB over the .* dB read is not found at"):
+        alias_map.folded_db(low_note(36, 1.0, line_hz=5003.0), 48000, 36)
+
+
+@pytest.mark.parametrize("beside", [0.2, 0.5, 0.8])
+@pytest.mark.parametrize("near_hz", [1000.0, 19000.0])
+def test_a_line_already_there_does_not_hide_the_planted_one(near_hz, beside):
+    # It lies exactly where one is planted: in one of the two ways they add.
+    hz = 440.0 * 2.0 ** ((60 - 69) / 12.0)
+    x = low_note(60, 1.0, line_hz=(near_hz // hz + beside) * hz)
+    assert alias_map.folded_db(x, 48000, 60) == pytest.approx(LINE_DB, abs=0.5)
+
+
 def others(monkeypatch, tmp_path, engine):
     """The verdict on the other oscillators; `engine`: (what plays, tier, key) -> what it folds back, dB."""
     cells = full_map(-70.0, 10.0)
@@ -78,9 +123,10 @@ def others(monkeypatch, tmp_path, engine):
     monkeypatch.setattr(alias_map, "MAP_PATH", tmp_path / "alias-map.json")
     alias_map.write_map(cells)
     monkeypatch.setattr(alias_map, "piece", lambda mono, sr, seconds: mono)
+    monkeypatch.setattr(alias_map, "_hidden_at", lambda *_: None)
     asked = []
-    monkeypatch.setattr(alias_map, "between_harmonics", lambda name, sr, hz: asked.append((name, hz)) or {
-        "sum_db": engine(*name[3:].rsplit("_", 2))})
+    monkeypatch.setattr(alias_map, "between_harmonics", lambda name, sr, hz, **_size: asked.append((name, hz)) or {
+        "sum_db": engine(*name[3:].rsplit("_", 2)), "seen": 0.9})
     takes = type("Takes", (), {"mono": staticmethod(lambda name: (name, 48000))})
     return judge("3-OtherOscillators", "quality", alias_map.judge_others(takes)), asked
 
