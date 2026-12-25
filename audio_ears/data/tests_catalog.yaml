@@ -970,37 +970,53 @@ tests:
     gate: C
     class: quality
     title: "Stereo Field Quality"
-    description: "Stereo width present (decorr>=0.0005) OR mono-by-design (corr>0.9999, score=5)"
+    description: "Two oscillators panned apart are wide, each on its side; one in the middle is the same on both"
     health_profile: normal
     weight: 1.0
-    metrics: [stereo_correlation, stereo_width, stereo_side_db, stereo_decorrelation, stereo_mono_by_design]
+    metrics: [stereo_correlation, stereo_width, stereo_side_db, stereo_decorrelation, stereo_centre_correlation, stereo_centre_apart_db, stereo_pan_off_db]
     pass_if:
-      any:
+      all:
+        - {metric: stereo_width, op: gte, value: 0.01}
+        - {metric: stereo_side_db, op: gte, value: -40}
         - {metric: stereo_decorrelation, op: gte, value: 0.0005}
-        - {metric: stereo_mono_by_design, op: eq, value: true}
+        - {metric: stereo_correlation, op: lt, value: 0.9995}
+        - {metric: stereo_centre_correlation, op: gt, value: 0.99}
+        - {metric: stereo_centre_apart_db, op: lt, value: 0.1}
+        - {metric: stereo_pan_off_db, op: lte, value: 1.0}
     score_if:
       perfect_pass:
         all:
+          - {metric: stereo_centre_correlation, op: gt, value: 0.99}
+          - {metric: stereo_centre_apart_db, op: lt, value: 0.1}
+          - {metric: stereo_pan_off_db, op: lte, value: 1.0}
           - {metric: stereo_width, op: gte, value: 0.05}
           - {metric: stereo_correlation, op: lt, value: 0.99}
           - {metric: stereo_side_db, op: gte, value: -30}
           - {metric: stereo_decorrelation, op: gte, value: 0.01}
       strong_pass:
         all:
+          - {metric: stereo_centre_correlation, op: gt, value: 0.99}
+          - {metric: stereo_centre_apart_db, op: lt, value: 0.1}
+          - {metric: stereo_pan_off_db, op: lte, value: 1.0}
           - {metric: stereo_width, op: gte, value: 0.03}
           - {metric: stereo_side_db, op: gte, value: -30}
           - {metric: stereo_decorrelation, op: gte, value: 0.01}
           - {metric: stereo_correlation, op: lt, value: 0.995}
       pass:
         all:
+          - {metric: stereo_centre_correlation, op: gt, value: 0.99}
+          - {metric: stereo_centre_apart_db, op: lt, value: 0.1}
+          - {metric: stereo_pan_off_db, op: lte, value: 1.0}
           - {metric: stereo_width, op: gte, value: 0.01}
           - {metric: stereo_side_db, op: gte, value: -40}
           - {metric: stereo_decorrelation, op: gte, value: 0.0005}
           - {metric: stereo_correlation, op: lt, value: 0.9995}
       soft_fail:
-        all: [{metric: stereo_width, op: gte, value: 0.003}]
-      hard_fail:
-        all: [{metric: stereo_width, op: lt, value: 0.003}]
+        all:
+          - {metric: stereo_width, op: gte, value: 0.003}
+          - {metric: stereo_centre_correlation, op: gt, value: 0.99}
+          - {metric: stereo_centre_apart_db, op: lt, value: 0.1}
+          - {metric: stereo_pan_off_db, op: lte, value: 1.0}
 
   - id: "20-CutMod"
     suite: filters
@@ -1098,55 +1114,79 @@ tests:
       hard_fail:
         all: [{metric: aliasing_rejection_db, op: lte, value: 40}]
 
-  # ========= GATE C — INFORMATIONAL TESTS (3) =========
+  # ========= GATE C — NOISE, JITTER, RANGE =========
+  # Judged on the engine's own signal; over the analog loop they are those of
+  # the interface and only shown.
 
   - id: "22-NoiseFloor"
     suite: filters
     gate: C
-    class: informational
-    title: "Noise Floor Measurement"
-    description: "Noise floor level (informational, capped at -140dB). Digital=7, analog: 10<-100, 9<-90"
-    health_profile: silence_expected
-    weight: 0.0
-    metrics: [noise_floor_db, is_digital]
+    class: quality
+    title: "Noise Floor"
+    # A very good converter has 117 dB of range, unweighted, as its maker
+    # gives it. Noise 10 dB below that raises its floor by 0.4 dB.
+    description: "A voice with nothing left to filter is silent: below -127 dBFS, after a note above -40"
+    health_profile: normal
+    weight: 1.0
+    metrics: [silence_level_db, sounding_level_db]
     pass_if:
       all:
-        - {metric: noise_floor_db, op: lt, value: 0}
+        - {metric: sounding_level_db, op: gt, value: -40}
+        - {metric: silence_level_db, op: lt, value: -127}
     score_if:
-      informational:
-        all: [{metric: noise_floor_db, op: lt, value: 0}]
+      perfect_pass:
+        all:
+          - {metric: sounding_level_db, op: gt, value: -40}
+          - {metric: silence_level_db, op: lt, value: -137}
+      strong_pass:
+        all:
+          - {metric: sounding_level_db, op: gt, value: -40}
+          - {metric: silence_level_db, op: lt, value: -127}
 
   - id: "23-Jitter"
     suite: filters
     gate: C
-    class: informational
-    title: "Timing Jitter Measurement"
-    description: "Oscillator timing jitter (informational). Digital=7, analog: 10<5us, 9<10us, 8<50us"
+    class: quality
+    title: "Steadiness of the Filter's Own Tone"
+    # Listeners hear a 1 kHz tone move from a deviation of 2.3 Hz on (Moore,
+    # Mariathasan and Sek 2019, table 1, 2 Hz rate). A sine of that deviation
+    # has a standard deviation of 1.63 Hz, which is 1.6 us of the period.
+    # jitter_us is that standard deviation, not the peak (2.3 us).
+    description: "The period of the self-oscillation at 1 kHz wanders by less than is heard: 1.6 us"
     health_profile: normal
-    weight: 0.0
-    metrics: [jitter_us, is_digital]
+    weight: 1.0
+    metrics: [jitter_us]
     pass_if:
       all:
-        - {metric: jitter_us, op: gte, value: 0}
+        - {metric: jitter_us, op: lt, value: 1.6}
     score_if:
-      informational:
-        all: [{metric: jitter_us, op: gte, value: 0}]
+      perfect_pass:
+        all: [{metric: jitter_us, op: lt, value: 0.8}]
+      strong_pass:
+        all: [{metric: jitter_us, op: lt, value: 1.6}]
 
   - id: "24-DynRange"
     suite: filters
     gate: C
-    class: informational
-    title: "Dynamic Range Measurement"
-    description: "Dynamic range (informational, capped at 144dB). Digital=7, analog: 10>120dB, 9>110dB"
+    class: quality
+    title: "Dynamic Range"
+    description: "The noise beside a tone stays 10 dB below that of a very good converter (as 22-NoiseFloor), the tone 110 dB above it"
     health_profile: normal
-    weight: 0.0
-    metrics: [dynamic_range_db, is_digital]
+    weight: 1.0
+    metrics: [noise_beside_tone_db, dynamic_range_db]
     pass_if:
       all:
-        - {metric: dynamic_range_db, op: gt, value: 0}
+        - {metric: dynamic_range_db, op: gt, value: 110}
+        - {metric: noise_beside_tone_db, op: lt, value: -127}
     score_if:
-      informational:
-        all: [{metric: dynamic_range_db, op: gt, value: 0}]
+      perfect_pass:
+        all:
+          - {metric: dynamic_range_db, op: gt, value: 120}
+          - {metric: noise_beside_tone_db, op: lt, value: -137}
+      strong_pass:
+        all:
+          - {metric: dynamic_range_db, op: gt, value: 110}
+          - {metric: noise_beside_tone_db, op: lt, value: -127}
 
   # ========= GATE E — PREMIUM TESTS (8) =========
 
@@ -1329,31 +1369,43 @@ tests:
     gate: E
     class: quality
     title: "Voice Character Richness"
-    description: "7-voice chord: spectral bandwidth >500Hz, centroid CV >0.005, flatness <0.5"
+    description: "7-voice chord: spectral bandwidth >500Hz, centroid CV <0.5, flatness <0.5, level >-20dB, all seven notes there, the filter of each voice within 2dB of its envelope"
     health_profile: normal
     weight: 1.0
-    metrics: [centroid_cv, spectral_flatness, spectral_bandwidth_hz, rms_db]
+    metrics: [centroid_cv, spectral_flatness, spectral_bandwidth_hz, rms_db, chord_notes_missing, voice_opening_off_db]
     pass_if:
       all:
         - {metric: spectral_bandwidth_hz, op: gt, value: 500}
-        - {metric: centroid_cv, op: gt, value: 0.005}
         - {metric: spectral_flatness, op: lt, value: 0.5}
+        - {metric: centroid_cv, op: lt, value: 0.5}
+        - {metric: chord_notes_missing, op: eq, value: 0}
+        - {metric: voice_opening_off_db, op: lte, value: 2.0}
+        - {metric: rms_db, op: gt, value: -20}
     score_if:
       perfect_pass:
         all:
           - {metric: spectral_bandwidth_hz, op: gt, value: 2000}
-          - {metric: centroid_cv, op: gt, value: 0.01}
           - {metric: spectral_flatness, op: lt, value: 0.5}
+          - {metric: centroid_cv, op: lt, value: 0.5}
+          - {metric: chord_notes_missing, op: eq, value: 0}
+          - {metric: voice_opening_off_db, op: lte, value: 1.0}
+          - {metric: rms_db, op: gt, value: -20}
       strong_pass:
         all:
           - {metric: spectral_bandwidth_hz, op: gt, value: 1000}
-          - {metric: centroid_cv, op: gt, value: 0.005}
           - {metric: spectral_flatness, op: lt, value: 0.5}
+          - {metric: centroid_cv, op: lt, value: 0.5}
+          - {metric: chord_notes_missing, op: eq, value: 0}
+          - {metric: voice_opening_off_db, op: lte, value: 2.0}
+          - {metric: rms_db, op: gt, value: -20}
       pass:
         all:
           - {metric: spectral_bandwidth_hz, op: gt, value: 500}
-          - {metric: centroid_cv, op: gt, value: 0.005}
           - {metric: spectral_flatness, op: lt, value: 0.5}
+          - {metric: centroid_cv, op: lt, value: 0.5}
+          - {metric: chord_notes_missing, op: eq, value: 0}
+          - {metric: voice_opening_off_db, op: lte, value: 2.0}
+          - {metric: rms_db, op: gt, value: -20}
       soft_fail:
         all:
           - {metric: rms_db, op: gt, value: -20}
@@ -2834,8 +2886,8 @@ gate_aggregation:
 
   gate_c:
     hard_tests: ["1-Dispatch", "2-Slope", "3-SelfOsc", "9-CutoffAcc", "10-CombPitch", "11-Formant", "12-Stability", "15-DualRouting", "ae_physical_pitch_c4", "ae_physical_pitch_c5", "ae_physical_decay"]
-    quality_tests: ["4-ResoChar", "5-BassComp", "6-Drive", "7-Morph", "8-KeyTrack", "16-Transient", "17-Zipper", "18-GainMatch", "19-Stereo", "20-CutMod", "21-Performance", "25-Aliasing", "1-PinkSlope", "2-BrownSlope", "3-SubTriangle", "4-SubOct1", "5-SubOct2", "6-SubOct3", "1-QTAliasing", "2-QTSpectral", "3-QTLUFS", "ae_pd_signal", "ae_pd_character", "ae_pd_warp_bypass", "ae_formant_signal", "ae_formant_peaks", "ae_formant_stability", "ae_granular_density", "ae_granular_size", "ae_granular_scatter", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift", "ae_genetic_partials"]
-    informational_tests: ["22-NoiseFloor", "23-Jitter", "24-DynRange", "ae_neural_missing_model_silence", "ae_neural_no_va_fallback"]
+    quality_tests: ["4-ResoChar", "5-BassComp", "6-Drive", "7-Morph", "8-KeyTrack", "16-Transient", "17-Zipper", "18-GainMatch", "19-Stereo", "20-CutMod", "21-Performance", "22-NoiseFloor", "23-Jitter", "24-DynRange", "25-Aliasing", "1-PinkSlope", "2-BrownSlope", "3-SubTriangle", "4-SubOct1", "5-SubOct2", "6-SubOct3", "1-QTAliasing", "2-QTSpectral", "3-QTLUFS", "ae_pd_signal", "ae_pd_character", "ae_pd_warp_bypass", "ae_formant_signal", "ae_formant_peaks", "ae_formant_stability", "ae_granular_density", "ae_granular_size", "ae_granular_scatter", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift", "ae_genetic_partials"]
+    informational_tests: ["ae_neural_missing_model_silence", "ae_neural_no_va_fallback"]
     fail_if_any_hard_fail: true
     min_quality_average_score: 8.5
     # Every quality test by itself (the gate that runs, core/gates.py): an

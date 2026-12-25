@@ -570,7 +570,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the Sallen-Key's output, which had a corner at 0.95.
     // And for filter 2 and the bypass, which the run turns under its notes:
     // they fade without a step or a corner.
-    0x9ae7fbcecbdcfc87,
+    // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
+    // brings them beside oscillator 1, not at places of their own.
+    0x62bf4d23ecb0643d,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at
@@ -585,10 +587,14 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // The colour is turned there too: its own level comes with it at once.
     // And for the phase mode FREE, which the run plays: its first notes start at
     // places of their own, not all at 0.
-    0x69cf539357d78bd5,
+    // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
+    // brings them beside oscillator 1, not at places of their own.
+    0xba1158202fc10ca5,
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
+    // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
+    // brings them beside oscillator 1, not at places of their own.
     // And for the live source, which the run plays: it keeps the quiet samples
     // of a sound too.
     // And for the spectral oscillator: away from its source's key a partial
@@ -598,13 +604,15 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the grains: each voice and oscillator draws from a start of its own.
     // And for the wavetable on oscillator 1, which starts at its phase, not at 0,
     // and adds it up in 32 bits as on the other two.
-    0x48ca34f309ead90d,
+    0x11e8ce957d6048c7,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
     // And for a note that starts with the LFO's retrigger set right before it.
     // And for the wavetable on oscillator 1, as the engines.
-    0xda507c0f1e9b6670,
+    // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
+    // brings them beside oscillator 1, not at places of their own.
+    0x9e845aa67e8319cb,
     // arp and chords
     // Anew for a note that starts with the chord memory and the arpeggiator set
     // right before it.
@@ -629,8 +637,8 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
 
 fn voices_reference_hash(pool: usize) ?u64 {
     return switch (pool) {
-        128 => 0x470ae8e891c2eeb1,
-        512 => 0x4207d29d85cd2008,
+        128 => 0xbd3edd26f0faec5a,
+        512 => 0xc61f446ed06f5108,
         else => null,
     };
 }

@@ -29,6 +29,9 @@ the frame of that end beside the recording (core/take_events.py). Another such
 mark goes before each move: the place before it lasts until there. By the clock
 of the suite the places lay up to 0.3 s late on a computer that was too busy to
 play in time, and a sound without fault was held against its neighbour's model.
+The next move comes PLACE_S after the engine held the place, not by the clock:
+through the window that took 52 ms at 33 of 37 moves and 144 ms at one, and with
+the moves 400 ms apart hardly a place lasted as long as its window (2026-12-25).
 """
 import json
 import threading
@@ -53,6 +56,8 @@ PARAM_FRAME, PARAM_WAY = 173, 215
 PLACES = 16  # 0, 1/15 .. 1: the key frames are places 0, 5, 10, 15, the rest lie between frames of the table
 KEY_PLACES = (0, 5, 10, 15)
 LEAD_S, PLACE_S = 0.4, 0.4
+# The longest a control may take until the engine holds a place. Slower is no measurement: the window stood still.
+ARRIVES_S = 0.2
 WINDOW = (0.20, 0.35)  # of each place, after the control has arrived
 PARTIALS = 30  # compared with the model
 TABLE_PARTIALS = 1023
@@ -155,19 +160,25 @@ def partials_at(signal: np.ndarray, sr: int, start_s: float, end_s: float, hz: f
 
 
 def planned(places: int) -> list[float]:
-    """Where the places begin by the clock of the suite."""
+    """Where the places begin when each control arrives at once."""
     return [LEAD_S + place * PLACE_S for place in range(places)]
 
 
-def places_of(recording: str, events: dict | None, places: int, seconds: float) -> list[float]:
+def recorded_s(places: int) -> float:
+    """How long a recording runs: each place, and the longest wait for each."""
+    return LEAD_S + places * (PLACE_S + ARRIVES_S) + 0.2
+
+
+def places_of(recording: str, events: dict | None, places: int, seconds: float, clock: list[float] | None = None) -> list[float]:
     """Where the places begin in the recording: the frame at which the engine ended key `place`.
     A place lasts until the end of key `places` + the next one, sent before the control moves on: through the
     window the mark of a place comes after the engine was asked, by then the next move may be nearer than 400 ms.
-    By the clock for a take that is no recording of the engine's (take_events.fetch gives None). A place
-    without its marks, or too short for its window before the next move, is no measurement (TakeTimingError)."""
+    By the `clock` of the suite for a take that is no recording of the engine's (take_events.fetch gives None).
+    A place without its marks, one whose control took longer than ARRIVES_S, or one too short for its window
+    before the next move is no measurement (TakeTimingError)."""
     if events is None:
         print(f"    {recording}: places by the clock of the suite (no recording of the engine's)")
-        return planned(places)
+        return clock if clock is not None else planned(places)
     if events.get("dropped"):
         raise take_events.TakeTimingError(f"{recording}: the engine dropped {events['dropped']} note event(s)")
     sr = float(events["sample_rate"])
@@ -179,12 +190,17 @@ def places_of(recording: str, events: dict | None, places: int, seconds: float) 
     if missing:
         raise take_events.TakeTimingError(f"{recording}: the recording does not hold the marks of places {missing}")
     starts = [ended[place] for place in range(places)]
-    for place, (start, end) in enumerate(zip(starts, [*(ended[places + place] for place in range(1, places)), seconds])):
-        if end - start < WINDOW[1]:
-            raise take_events.TakeTimingError(f"{recording}: place {place} lasts {1000 * (end - start):.0f} ms, "
+    arrived = [ended[place] - ended[places + place] for place in range(places)]
+    lasts = [end - start for start, end in zip(starts, [*(ended[places + place] for place in range(1, places)), seconds])]
+    print(f"    {recording}: ms until the engine held each place: {' '.join(f'{1000 * s:.0f}' for s in arrived)}")
+    print(f"    {recording}: ms each place lasted from there:     {' '.join(f'{1000 * s:.0f}' for s in lasts)}", flush=True)
+    for place in range(places):
+        if arrived[place] > ARRIVES_S:
+            raise take_events.TakeTimingError(f"{recording}: the engine held place {place} only after {1000 * arrived[place]:.0f} ms, "
+                                              f"{1000 * ARRIVES_S:.0f} ms are allowed")
+        if lasts[place] < WINDOW[1]:
+            raise take_events.TakeTimingError(f"{recording}: place {place} lasts {1000 * lasts[place]:.0f} ms, "
                                               f"its window ends after {1000 * WINDOW[1]:.0f} ms")
-    off = max((start - at for start, at in zip(starts, planned(places))), key=abs)
-    print(f"    {recording}: the places begin at most {1000 * off:+.0f} ms off the clock of the suite")
     return starts
 
 
@@ -337,29 +353,34 @@ def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
 
 def record_places(adapter: TransportAdapter, recording: str, places: int) -> tuple:
     """One held note, the frame position through `places` places, each marked by the ends of two keys that never sound:
-    `places` + its number before the control moves there, its number once the engine holds the value."""
+    `places` + its number before the control moves there, its number once the engine holds the value. The control
+    moves on PLACE_S after that."""
     adapter.note_on(NOTE, 100)
     time.sleep(0.3)
     box: dict = {}
-    seconds = LEAD_S + places * PLACE_S + 0.2
+    seconds = recorded_s(places)
     recorder = threading.Thread(target=lambda: box.update(path=record_raw(adapter.ws_send, recording, seconds)))
     started = time.time()
     recorder.start()
+    moves_at = started + LEAD_S
+    clock = []
     for place in range(places):
-        time.sleep(max(0.0, started + LEAD_S + place * PLACE_S - time.time()))
+        time.sleep(max(0.0, moves_at - time.time()))
         adapter.ws_send(json.dumps({"cmd": "note_off", "id": places + place}))
         adapter.set_param(PARAM_FRAME, place / (places - 1))
         # A mark of the measurement, nothing a player does: past the window also on its path, so not
         # before the engine holds what the control sent. Without that there is no mark.
         if adapter.engine_holds(PARAM_FRAME, place / (places - 1), near=0.5 / (places - 1)):
             adapter.ws_send(json.dumps({"cmd": "note_off", "id": place}))
+        clock.append(time.time() - started)
+        moves_at = time.time() + PLACE_S
     recorder.join()
     adapter.note_off(NOTE)
     time.sleep(0.3)
     left, right, sr = load_capture(box["path"])
     events = take_events.fetch(capture.get_run_id(recording), capture.WAV_DIR, recording)
     try:
-        _STARTS[recording] = places_of(recording, events, places, len(left) / sr)
+        _STARTS[recording] = places_of(recording, events, places, len(left) / sr, clock)
     except take_events.TakeTimingError as error:
         _UNKNOWN[recording] = f"NOT MEASURED: {error}"
         print(f"    {_UNKNOWN[recording]}", flush=True)
