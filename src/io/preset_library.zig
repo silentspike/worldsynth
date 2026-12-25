@@ -802,7 +802,7 @@ pub const PresetLibrary = struct {
     }
 
     /// A job for each preset of the user's folder that has no character,
-    /// or one from before the width and the rate were measured, or that was
+    /// or one from before all of it was measured, or that was
     /// silent in another build than this
     /// (older ones stay until they are upgraded). Without the library's
     /// lock: a file is replaced whole, and each job checks its own again.

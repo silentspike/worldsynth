@@ -182,6 +182,8 @@ pub fn verifyFile(allocator: std.mem.Allocator, root: []const u8, index_path: []
         try out.print("orphan: {s}\n", .{file});
         orphans += 1;
     }
+    // An installation keeps a file the bank no longer has: nothing is deleted by a build.
+    if (orphans > 0) try out.writeAll("an orphan the bank no longer has stayed behind from an older build: delete it there\n");
     const count = presets.array.items.len;
     try out.print("{s}: {d} presets named ({d} said), {d} broken, {d} orphans\n", .{ index_path, count, said.integer, broken, orphans });
     if (broken > 0 or orphans > 0 or said.integer != @as(i64, @intCast(count))) return error.Failed;

@@ -316,18 +316,6 @@ fn baselineObject(b: *std.Build, target: std.Build.ResolvedTarget, name: []const
 }
 
 /// What the code reads from `build_options`, the same for every module.
-/// Every preset below `folder` as an input of `run`.
-fn addPresetInputs(b: *std.Build, run: *std.Build.Step.Run, folder: []const u8) void {
-    var dir = b.build_root.handle.openDir(folder, .{ .iterate = true }) catch |err| std.debug.panic("{s}: {s}", .{ folder, @errorName(err) });
-    defer dir.close();
-    var walker = dir.walk(b.allocator) catch @panic("OOM");
-    defer walker.deinit();
-    while (walker.next() catch |err| std.debug.panic("{s}: {s}", .{ folder, @errorName(err) })) |e| {
-        if (e.kind != .file or !std.mem.endsWith(u8, e.basename, ".wsp")) continue;
-        run.addFileInput(b.path(b.pathJoin(&.{ folder, e.path })));
-    }
-}
-
 const ProductOptions = struct {
     enable_cuda: bool,
     enable_cufft: bool,
@@ -341,6 +329,19 @@ const ProductOptions = struct {
     voices: usize,
     commit: []const u8,
 };
+
+/// Every preset below `folder` as an input of `run`.
+fn addPresetInputs(b: *std.Build, run: *std.Build.Step.Run, folder: []const u8) void {
+    var dir = b.build_root.handle.openDir(folder, .{ .iterate = true }) catch |err| std.debug.panic("{s}: {s}", .{ folder, @errorName(err) });
+    defer dir.close();
+    var walker = dir.walk(b.allocator) catch @panic("OOM");
+    defer walker.deinit();
+    while (walker.next() catch |err| std.debug.panic("{s}: {s}", .{ folder, @errorName(err) })) |e| {
+        const preset = std.mem.endsWith(u8, e.basename, ".wsp") or std.mem.endsWith(u8, e.basename, ".fb");
+        if (e.kind != .file or !preset) continue;
+        run.addFileInput(b.path(b.pathJoin(&.{ folder, e.path })));
+    }
+}
 
 /// `git describe --always --dirty --abbrev=12 --exclude=*` of the tree
 /// built (the commit, with -dirty for changes not committed), or
