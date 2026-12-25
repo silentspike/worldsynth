@@ -4,7 +4,7 @@ The quality meter says how much folds back of what plays. It does
 not guess: it looks up what was measured. What a tier changes is two stages
 (src/dsp/quality.zig): the wave warps of the oscillators (fold, clip,
 bitcrush) and the distortion effect. So each of them is measured here, on a
-saw from C2 to C8, at several amounts or drives, in each tier, and the
+saw from C1 to C8, at several amounts or drives, in each tier, and the
 plain saw beside them: all that lies between the harmonics below 20 kHz,
 under the harmonics (`between_harmonics`, as `quality_tiers` measures it).
 The UI ships these figures (ui/src/lib/data/alias-map.json) and takes, for
@@ -24,8 +24,9 @@ leaves less to fold back than the map says.
               loudest cell beside.)
   3-OtherOscillators  the map was measured on oscillator 1 at the pitch of the
               key: what the meter shows for oscillator 2 (a fold as the map
-              has it, a bitcrush at 1x in every tier) and for an oscillator an
-              octave up (the note it sounds at), held as in 2
+              has it, a bitcrush at 1x in every tier), for a square under a fold and
+              a fuzz, and for an oscillator an octave up (the note it sounds
+              at), held as in 2
 
 With ALIAS_MAP_WRITE=1 the run writes the map it measured over the one the
 UI ships; such a run is the making of the map, not a test of it, and 1
@@ -43,15 +44,15 @@ from ..analyzers.objective.harmonics import between_harmonics
 from ..core.checks import Check, MissingTake, Rig, Takes, run_checks
 from ..core.reading import Reading, at_most
 from ..core.transport import TransportAdapter
-from .quality_tiers import TIER, TIERS, WARP_AMOUNT, WARP_MODE, _note_hz, hold, piece, prepare
+from .quality_tiers import OSC1_ENGINE, TIER, TIERS, WARP_AMOUNT, WARP_MODE, WAVE_SAW, _note_hz, hold, piece, prepare
 
 MAP_PATH = Path(__file__).resolve().parents[2] / "ui" / "src" / "lib" / "data" / "alias-map.json"
 OSC1_LEVEL, OSC1_OCTAVE = 13, 12
 OSC2_ENGINE, OSC2_LEVEL, OSC2_WARP_MODE, OSC2_WARP_AMOUNT = 15, 18, 142, 143
 DIST_DRIVE, DIST_MIX, DIST_TONE, DIST_MODE = 71, 72, 73, 82
 # How much folds back goes by where the last harmonic under 24 kHz lies, not by the pitch alone: closer together above C6.
-NOTES = (36, 60, 84, 90, 96, 102, 108)  # C2, C4, C6, F#6, C7, F#7, C8
-BETWEEN_NOTES = (93, 105)  # A6, A7: in the middle of two notes of the map
+NOTES = (24, 36, 60, 84, 90, 96, 102, 108)  # C1, C2, C4, C6, F#6, C7, F#7, C8
+BETWEEN_NOTES = (30, 93, 105)  # F#1, A6, A7: in the middle of two notes of the map
 TONE_S = 1.0
 FLOOR_DB = -90.0  # under this a cell is "nothing" and two of them agree
 
@@ -93,6 +94,9 @@ def _shaper(name: str, mode: int, drive: float):
 OTHERS = (
     ("osc2_fold", [(OSC1_LEVEL, 0.0), (OSC2_ENGINE, 1), (OSC2_LEVEL, 1.0), (OSC2_WARP_MODE, 7), (OSC2_WARP_AMOUNT, 0.7)], ("warp_fold", 0.7, None, 0)),
     ("osc2_bitcrush", [(OSC1_LEVEL, 0.0), (OSC2_ENGINE, 1), (OSC2_LEVEL, 1.0), (OSC2_WARP_MODE, 9), (OSC2_WARP_AMOUNT, 1.0)], ("warp_bitcrush", 1.0, "eco", 0)),
+    # The saw stands for the other basic waves: the square is the one with the harder edges.
+    ("square_fold", [(OSC1_ENGINE, 2), (WARP_MODE, 7), (WARP_AMOUNT, 0.7)], ("warp_fold", 0.7, None, 0)),
+    ("square_fuzz", [(OSC1_ENGINE, 2), (DIST_MODE, 2), (DIST_DRIVE, 0.9), (DIST_MIX, 1.0), (DIST_TONE, 1.0)], ("dist_fuzz", 0.9, None, 0)),
     ("octave_up_fold", [(OSC1_OCTAVE, 1), (WARP_MODE, 7), (WARP_AMOUNT, 0.7)], ("warp_fold", 0.7, None, 12)),
 )
 OTHER_NOTES = (60, 96)
@@ -146,7 +150,7 @@ def play_others(rig: Rig) -> None:
             rig.settle(0.1)
             for note in OTHER_NOTES:
                 hold(rig, f"am_{name}_{tier}_n{note}", TONE_S, note)
-        for pid, value in ((OSC1_LEVEL, 1.0), (OSC1_OCTAVE, 0), (OSC2_LEVEL, 0.0), (OSC2_WARP_MODE, 0), (OSC2_WARP_AMOUNT, 0.0)):
+        for pid, value in ((OSC1_ENGINE, WAVE_SAW), (OSC1_LEVEL, 1.0), (OSC1_OCTAVE, 0), (OSC2_LEVEL, 0.0), (OSC2_WARP_MODE, 0), (OSC2_WARP_AMOUNT, 0.0)):
             rig.set(pid, value)
     _neutral(rig)
 
@@ -206,7 +210,7 @@ def write_map(cells: dict, engine: dict | None = None) -> None:
     doc = {"about": "Measured by audio_ears/suites/alias_map.py: all between the harmonics below 20 kHz, "
                     "under the harmonics, in dB, of a saw at each note through each stage.",
            "notes": list(NOTES), "tiers": list(TIERS), "engine": engine or {}, "map": cells}
-    MAP_PATH.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+    MAP_PATH.write_text(json.dumps(doc, indent=1) + "\n")
 
 
 def judge_map(takes: Takes) -> list[Reading]:
@@ -218,6 +222,8 @@ def shown_db(cells: dict, stage: str, amount: float, tier: str, note: int) -> fl
     """What the meter shows there (ui/src/lib/utils/aliasRisk.ts): the louder of the two notes beside it, and a line between two amounts."""
     def at(row: dict) -> float | None:
         notes = sorted(int(n) for n in row)
+        if not notes[0] <= note <= notes[-1]:
+            return None
         beside = {max((n for n in notes if n <= note), default=notes[0]), min((n for n in notes if n >= note), default=notes[-1])}
         values = [row[str(n)] for n in beside]
         return None if None in values else max(values)

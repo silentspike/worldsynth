@@ -48,10 +48,15 @@ export interface AliasRisk {
 export const DIST_SHAPERS: Record<number, string> = { 0: 'tube', 1: 'tape', 2: 'fuzz', 3: 'fold', 5: 'rectify', 6: 'diode', 7: 'clip' };
 /** The wave warps (warp mode 7 to 9) in the map. */
 export const WAVE_WARPS: Record<number, string> = { 7: 'fold', 8: 'clip', 9: 'bitcrush' };
-/** The basic waveforms, which are what the map measured (a saw): sine, saw, triangle, square, pulse; not noise. */
-const BASIC = new Set([0, 1, 2, 3, 5]);
-const OTHER_PATH: Record<number, string> = { 7: 'wavetable', 11: 'phase distortion' };
-const FM_ENGINE = 6;
+/** The waves the map stands for (engine parameter of an oscillator, WaveType in oscillator.zig): sine, saw, square, triangle, supersaw. */
+const WAVES = new Set([0, 1, 2, 3, 5]);
+const SUPERSAW = 5;
+/** What makes its sound in another way: nothing of it was measured. */
+const OTHER_SOUND: Record<number, string> = {
+  4: 'noise', 6: 'FM', 7: 'wavetable', 8: 'granular', 9: 'spectral', 10: 'physical', 11: 'phase distortion', 12: 'formant', 13: 'sample',
+  14: 'neural', 15: 'genetic',
+};
+const PM = 1;
 const QUANTIZE = 5;
 const BITCRUSH = 9;
 /** 50 dB down is hard to find under a tone, 60 dB is not found (distortion.zig promise_db). */
@@ -73,9 +78,8 @@ export function stageDb(m: AliasMap, stage: string, amount: number, tier: string
   const at = (row: Record<string, number | null> | undefined): number | null => {
     if (!row) return null;
     const notes = m.notes;
-    // Under what was measured as the lowest note, which has the more to fold back; over it nothing is known.
-    if (note <= notes[0]) return row[String(notes[0])] ?? null;
-    if (note > notes[notes.length - 1]) return null;
+    if (note < notes[0] || note > notes[notes.length - 1]) return null; // nothing is known there
+    if (note === notes[0]) return row[String(note)] ?? null;
     for (let i = 1; i < notes.length; i++) {
       if (note <= notes[i]) {
         const lo = row[String(notes[i - 1])];
@@ -106,40 +110,71 @@ export function grade(db: number | null): AliasRisk['grade'] {
   return db <= CLEAN_DB ? 'clean' : db <= AUDIBLE_DB ? 'audible' : 'harsh';
 }
 
+/** The distortion of a layer, as it is set. */
+export interface DistState {
+  mode: number;
+  drive: number;
+  mix: number;
+}
+
 /**
- * What of the oscillators of a layer the map can answer for, each at its own pitch, and what it cannot. An oscillator
- * under hard sync, ring or cross modulation is no longer the saw that was measured, and neither is one whose phase is
- * warped. A bitcrush, and a quantize beside another warp, takes an oscillator off the path the tiers oversample
- * (warp_edges.zig, wave_of): oscillator 1 then has another one, oscillators 2 and 3 run at 1x whatever the tier is.
+ * What of a layer the map can answer for, each oscillator at its own pitch, and what it cannot. An oscillator under hard
+ * sync, ring or cross modulation is no longer the saw that was measured, and neither is one whose phase is warped. A
+ * bitcrush, and a quantize beside another warp, takes an oscillator off the path the tiers oversample (warp_edges.zig,
+ * wave_of): oscillator 1 then has another one, oscillators 2 and 3 run at 1x whatever the tier is. A supersaw is never on
+ * that path, and phase modulation takes an oscillator off it even at an amount of 0. The distortion was measured behind a
+ * plain saw: behind anything else it has no figure.
  */
-export function oscillatorStages(name: string, oscs: OscState[]): { stages: Stage[]; unmeasured: string[]; shift: number } {
+export function layerStages(name: string, oscs: OscState[], dist: DistState): { stages: Stage[]; unmeasured: string[] } {
   const stages: Stage[] = [];
   const unmeasured: string[] = [];
   let shift = -Infinity;
+  let plain = true;
   for (const osc of oscs) {
     if (osc.level <= 0) continue;
     const label = `${name} osc ${osc.n}`;
     const at = Math.round(12 * osc.octave + osc.detune / 100);
     shift = Math.max(shift, at);
+    if (!WAVES.has(osc.engine)) {
+      unmeasured.push(`${label} ${OTHER_SOUND[osc.engine] ?? 'engine'}`);
+      plain = false;
+      continue;
+    }
     const active = osc.warps.map(([mode, amount]) => [Math.round(mode), amount] as const).filter(([mode, amount]) => mode > 0 && amount > 0);
     const waves = active.filter(([mode]) => WAVE_WARPS[mode]);
-    if (osc.engine === FM_ENGINE) unmeasured.push(`${name} FM`);
-    if (OTHER_PATH[osc.engine]) for (const [mode] of waves) unmeasured.push(`${label} warp ${WAVE_WARPS[mode]} on ${OTHER_PATH[osc.engine]}`);
-    const modulated = [osc.sync && 'hard sync', osc.ring && 'ring', osc.xmodMode > 0 && osc.xmodAmount > 0 && ['', 'PM', 'RM', 'AM'][osc.xmodMode]].filter(Boolean);
-    if (modulated.length) unmeasured.push(`${label} ${modulated.join(' and ')}`);
-    if (!BASIC.has(osc.engine) || modulated.length) continue;
+    if (active.length) plain = false;
+    const crossed = osc.xmodMode > 0 && (osc.xmodAmount > 0 || (osc.xmodMode === PM && waves.length > 0));
+    const modulated = [osc.sync && 'hard sync', osc.ring && 'ring', crossed && ['', 'PM', 'RM', 'AM'][osc.xmodMode]].filter(Boolean);
+    if (modulated.length) {
+      unmeasured.push(`${label} ${modulated.join(' and ')}`);
+      plain = false;
+      continue;
+    }
     if (active.length > waves.length) {
       unmeasured.push(`${label} ${active.some(([mode]) => mode === QUANTIZE) ? 'quantize' : 'phase warp'}`);
       continue;
     }
     const crushed = waves.some(([mode]) => mode === BITCRUSH);
     for (const [mode, amount] of waves) {
-      if (crushed && mode !== BITCRUSH) unmeasured.push(`${label} warp ${WAVE_WARPS[mode]} beside a bitcrush`);
-      else stages.push({ stage: `warp_${WAVE_WARPS[mode]}`, amount, label: `${label} warp ${WAVE_WARPS[mode]}`, shift: at, ...(crushed && osc.n > 1 ? { tier: 'eco' } : {}) });
+      const warp = `${label} warp ${WAVE_WARPS[mode]}`;
+      if (crushed && mode !== BITCRUSH) unmeasured.push(`${warp} beside a bitcrush`);
+      else if (osc.engine === SUPERSAW && mode !== BITCRUSH) unmeasured.push(`${warp} on a supersaw`);
+      else stages.push({ stage: `warp_${WAVE_WARPS[mode]}`, amount, label: warp, shift: at, ...(crushed && osc.n > 1 ? { tier: 'eco' } : {}) });
     }
     if (!waves.length) stages.push({ stage: 'saw', amount: 0, label, shift: at });
   }
-  return { stages, unmeasured, shift: Number.isFinite(shift) ? shift : 0 };
+  if (dist.mix > 0 && Number.isFinite(shift)) {
+    const shaper = DIST_SHAPERS[dist.mode];
+    if (!shaper) unmeasured.push(`${name} distortion (this shaper)`);
+    else if (!plain) unmeasured.push(`${name} distortion ${shaper} behind more than a plain wave`);
+    else stages.push({ stage: `dist_${shaper}`, amount: dist.drive, label: `${name} distortion ${shaper}`, shift });
+  }
+  return { stages, unmeasured };
+}
+
+/** C4 for 60. */
+function keyName(note: number): string {
+  return ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'][((note % 12) + 12) % 12] + (Math.floor(note / 12) - 1);
 }
 
 /** The risk of the stages that are active, at the highest note that sounds (null: none sounds). */
@@ -150,7 +185,8 @@ export function aliasRisk(m: AliasMap | null, stages: Stage[], tier: string, hig
   for (const s of stages) {
     const got = stageDb(m, s.stage, s.amount, s.tier ?? tier, highestNote + (s.shift ?? 0));
     if (got === null) {
-      unmeasured = [...unmeasured, s.label + (highestNote + (s.shift ?? 0) > m.notes[m.notes.length - 1] ? ' above C8' : '')];
+      const note = highestNote + (s.shift ?? 0), low = m.notes[0], high = m.notes[m.notes.length - 1];
+      unmeasured = [...unmeasured, s.label + (note > high ? ` above ${keyName(high)}` : note < low ? ` below ${keyName(low)}` : '')];
       continue;
     }
     if (db === null || got > db) {

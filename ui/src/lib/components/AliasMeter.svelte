@@ -1,16 +1,16 @@
 <script lang="ts">
   import { P, LAYER_STRIDE } from '$lib/params/engine';
   import { paramStore, meteringStore } from '$lib/stores/params.svelte';
-  import { aliasRisk, highestNote, oscillatorStages, DIST_SHAPERS, type AliasMap, type AliasRisk } from '$lib/utils/aliasRisk';
+  import { aliasRisk, highestNote, layerStages, type AliasMap, type AliasRisk } from '$lib/utils/aliasRisk';
   import measured from '$lib/data/alias-map.json';
 
   // The alias risk of the output, shown in the spectrum: what folds back of what
   // plays, at the highest note that sounds, looked up in what the engine was
   // measured to do (audio_ears/suites/alias_map.py), never guessed. A tier
   // changes two stages (src/dsp/quality.zig): the wave warps of the
-  // oscillators and the distortion effect. What was not measured (FM, the
-  // filter's drive, hard sync, ring and cross modulation, warps on other
-  // engines) is named so, not given a number.
+  // oscillators and the distortion effect. What was not measured (every
+  // engine but the basic waves, hard sync, ring and cross modulation, a warp
+  // before the distortion, the filter's drive) is named so, not given a number.
 
   const MAP = measured as unknown as AliasMap;
   const TIER_NAMES = ['eco', 'high', 'ultra'];
@@ -37,7 +37,7 @@
       if (value(l, P.layer_on, l === 0 ? 1 : 0) < 0.5 || value(l, P.layer_level, 1) <= 0) continue;
       const name = LAYERS[l];
       const tier = TIER_NAMES[Math.round(value(l, P.quality_tier))] ?? 'eco';
-      const { stages, unmeasured: open, shift } = oscillatorStages(name, OSCS.map((osc) => ({
+      const { stages, unmeasured: open } = layerStages(name, OSCS.map((osc) => ({
         n: osc.n,
         engine: Math.round(value(l, osc.engine)),
         level: value(l, osc.level, osc.n === 1 ? 1 : 0),
@@ -48,14 +48,8 @@
         ring: 'ring' in osc && value(l, osc.ring) > 0.5,
         xmodMode: 'xmodMode' in osc ? Math.round(value(l, osc.xmodMode)) : 0,
         xmodAmount: 'xmodAmount' in osc ? value(l, osc.xmodAmount) : 0,
-      })));
+      })), { mode: Math.round(value(l, P.fx_distortion_mode)), drive: value(l, P.fx_distortion_drive, 0.5), mix: value(l, P.fx_distortion_mix) });
       const unmeasured = new Set(open);
-      if (value(l, P.fx_distortion_mix) > 0) {
-        const shaper = DIST_SHAPERS[Math.round(value(l, P.fx_distortion_mode))];
-        const drive = value(l, P.fx_distortion_drive, 0.5);
-        if (shaper) stages.push({ stage: `dist_${shaper}`, amount: drive, label: `${name} distortion ${shaper}`, shift });
-        else unmeasured.add(`${name} distortion (this shaper)`);
-      }
       if (value(l, P.filter_drive) > 0) unmeasured.add(`${name} filter drive`);
       unmeasuredAll.push(...unmeasured);
       const got = aliasRisk(MAP, stages, tier, top);

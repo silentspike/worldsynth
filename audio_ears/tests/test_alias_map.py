@@ -18,10 +18,10 @@ def full_map(value=-70.0, tiers_step=0.0):
 
 def test_every_cell_has_a_take_of_its_own():
     assert len(alias_map.ALL_TAKES) == len(set(alias_map.ALL_TAKES))
-    # saw, 5 amounts of the fold, 2 of the other warps, 7 shapers x 2 drives; 3 tiers; 7 notes
-    assert len(alias_map.ALL_TAKES) == (1 + 5 + 2 * 2 + 7 * 2) * 3 * 7
-    # between: 3 warps and 7 shapers once; 3 tiers; 2 notes; none of them a cell of the map
-    assert len(alias_map.BETWEEN_TAKES) == (3 + 7) * 3 * 2 and not set(alias_map.BETWEEN_TAKES) & set(alias_map.ALL_TAKES)
+    # saw, 5 amounts of the fold, 2 of the other warps, 7 shapers x 2 drives; 3 tiers; 8 notes
+    assert len(alias_map.ALL_TAKES) == (1 + 5 + 2 * 2 + 7 * 2) * 3 * 8
+    # between: 3 warps and 7 shapers once; 3 tiers; 3 notes; none of them a cell of the map
+    assert len(alias_map.BETWEEN_TAKES) == (3 + 7) * 3 * 3 and not set(alias_map.BETWEEN_TAKES) & set(alias_map.ALL_TAKES)
 
 
 def test_a_map_that_agrees_scores_ten(monkeypatch, tmp_path):
@@ -99,7 +99,7 @@ def test_the_other_oscillators_as_shown_score_ten(monkeypatch, tmp_path, capsys)
     assert "osc2_fold: the meter over the engine by at most 0.0 dB" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("what", ["osc2_fold", "osc2_bitcrush", "octave_up_fold"])
+@pytest.mark.parametrize("what", ["osc2_fold", "osc2_bitcrush", "square_fold", "square_fuzz", "octave_up_fold"])
 def test_an_oscillator_that_folds_back_more_than_shown_fails(monkeypatch, tmp_path, what):
     result, _ = others(monkeypatch, tmp_path, lambda name, tier, key: as_shown(name, tier, key) + (7.0 if (name, tier) == (what, "high") else 0.0))
     assert result["objective_score"] < 9
@@ -132,7 +132,15 @@ def test_between_two_notes_the_meter_shows_the_louder_one_and_a_line_between_two
     assert alias_map.shown_db(cells, "warp_fold", 0.5, "eco", 93) == -50.0
     assert alias_map.shown_db(cells, "warp_fold", 0.5, "eco", 90) == -60.0
     assert abs(alias_map.shown_db(cells, "warp_fold", 0.6, "eco", 93) - -45.0) < 1e-9
-    assert alias_map.shown_db(cells, "dist_tube", 1.0, "eco", 120) == -70.0  # outside: the nearest note, the last drive
+    assert alias_map.shown_db(cells, "dist_tube", 1.0, "eco", 96) == -70.0  # over the last drive: that one
+    assert alias_map.shown_db(cells, "dist_tube", 0.9, "eco", 109) is alias_map.shown_db(cells, "dist_tube", 0.9, "eco", 23) is None
+
+
+def test_the_file_lists_the_notes_in_their_order(monkeypatch, tmp_path):
+    """Sorted as text 108 came before 60, and was read for it."""
+    monkeypatch.setattr(alias_map, "MAP_PATH", tmp_path / "alias-map.json")
+    alias_map.write_map(full_map())
+    assert [int(note) for note in json.loads((tmp_path / "alias-map.json").read_text())["map"]["saw"]["0"]["eco"]] == list(alias_map.NOTES)
 
 
 def test_the_engine_louder_than_shown_between_the_cells_fails_and_is_named():
