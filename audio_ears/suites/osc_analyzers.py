@@ -1867,10 +1867,24 @@ class OscWTStabilityAnalyzer(BaseAnalyzer):
         return 5 if s > 0.1 else 3
 
 
+FM_LINES = (1, 3, 5)  # at a ratio of 2 to 1 the lines are the odd multiples of the note
+
+
+def fm_lines(signal: np.ndarray, sr: int, hz: float) -> list[float]:
+    """The amplitudes of the lines FM_LINES of a held FM note at `hz`."""
+    from ..analyzers.objective.harmonics import KAISER_BETA
+    x = signal.astype(np.float64)
+    window = np.kaiser(len(x), KAISER_BETA)
+    turn = -2j * np.pi * hz * np.arange(len(x)) / sr
+    return [2.0 * float(abs(np.sum(x * window * np.exp(k * turn)))) / float(np.sum(window)) for k in FM_LINES]
+
+
 class OscFMAnalyzer(BaseAnalyzer):
-    """Analyze FM synthesis ratio accuracy via sideband analysis."""
+    """Analyze FM synthesis ratio accuracy via sideband analysis; two oscillators of it each against the other."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
+        if ctx.get("fm_pair"):
+            return self._pair(_steady(signal, sr), sr, float(ctx["carrier_freq"]), float(ctx["fm_pair"]))
         from ..analyzers.objective import find_spectral_peaks
         steady = _steady(signal, sr)
         carrier = ctx.get("carrier_freq", 440)
@@ -1924,7 +1938,22 @@ class OscFMAnalyzer(BaseAnalyzer):
                 "sideband_count": int(found), "expected_sidebands": int(min(len(expected_sb), 6)),
                 "detail": f"ratio_err={ratio_error:.1f}% carrier={'OK' if carrier_found else 'MISS'} sb={found}/{min(len(expected_sb), 6)}"}
 
-    def score(self, metrics: dict) -> int:
+    @staticmethod
+    def _pair(steady: np.ndarray, sr: int, carrier: float, apart: float) -> dict:
+        """The same operators on two oscillators, `apart` in pitch: each line of the one has its like at the other."""
+        from ..core.reading import at_most
+        ones, twos = (fm_lines(steady, sr, hz) for hz in (carrier, apart * carrier))
+        off = [20.0 * float(np.log10(max(two, 1e-12) / max(one, 1e-12))) for one, two in zip(ones, twos)]
+        worst = max(off, key=abs)
+        reading = at_most("a line of oscillator 2 against the same one of oscillator 1", abs(worst), nine=1.0, ten=0.5, unit="dB",
+                          where="src/engine/engine.zig (the operators of each oscillator), src/dsp/engines/fm_engine.zig",
+                          hint="lines " + ", ".join(f"{k}: {db:+.2f} dB" for k, db in zip(FM_LINES, off))
+                          + "; far down, oscillator 2 does not play at its own pitch")
+        return {"pair_off_db": worst, "loudest_line": max(ones), **_score_of([reading], "two oscillators of FM")}
+
+    def score(self, metrics: dict) -> float:
+        if "pair_off_db" in metrics:
+            return metrics["reading_score"] if metrics["loudest_line"] > 1e-3 else 0
         if not metrics.get("carrier_found"):
             return 3
         err = metrics.get("ratio_error_pct", 100)
