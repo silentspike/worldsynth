@@ -1034,7 +1034,8 @@ TIME_TOLERANCES_MS = {"onset_ms": ONSET_TOLERANCE_MS, "length_ms": LENGTH_TOLERA
 
 def baseline_drift(fingerprint: dict, baseline: dict) -> dict:
     """Level (dB), centroid (cents), shape (dB, None without band levels) and, where the
-    fingerprint has them, the times of TIME_TOLERANCES_MS (ms, None where one of the two is not known) apart."""
+    fingerprint has them, the times of TIME_TOLERANCES_MS (ms, None where one of the two is not known) apart,
+    and each of its `notes` from the same one of the baseline (None where that has not as many)."""
     import math
 
     level = abs(float(fingerprint["rms"]) - float(baseline["rms"]))
@@ -1050,7 +1051,30 @@ def baseline_drift(fingerprint: dict, baseline: dict) -> dict:
     for name in TIME_TOLERANCES_MS.keys() & fingerprint.keys():
         came, comes = baseline.get(name), fingerprint[name]
         drift[name] = abs(comes - came) if came is not None and comes is not None else None
+    if "notes" in fingerprint:
+        same = baseline.get("notes") or []
+        drift["notes"] = ([_note_drift(a, b) for a, b in zip(fingerprint["notes"], same)]
+                          if len(same) == len(fingerprint["notes"]) else None)
     return drift
+
+
+def _note_drift(note: dict, same: dict) -> dict:
+    """A note from the same one of the baseline. One that is silent has no spectrum to compare: `gone` or `extra`
+    where the other sounds, and no numbers."""
+    silent, was_silent = note["rms"] < NOT_A_SOUND_DB, same["rms"] < NOT_A_SOUND_DB
+    if silent != was_silent:
+        return {"gone": silent, "extra": was_silent}
+    if silent:
+        return {"level_db": 0.0, "centroid_cents": 0.0, "shape_db": 0.0}
+    return baseline_drift(note, same)
+
+
+def _within(d: dict, share: float) -> bool:
+    """Whether a drift, that of its notes too, is within `share` of every tolerance."""
+    return ("gone" not in d and d["level_db"] <= LEVEL_TOLERANCE_DB * share and d["centroid_cents"] <= CENTROID_TOLERANCE_CENTS * share
+            and d["shape_db"] <= SHAPE_TOLERANCE_DB * share
+            and all(d[name] <= limit * share for name, limit in TIME_TOLERANCES_MS.items() if name in d)
+            and all(_within(note, share) for note in d.get("notes", ())))
 
 
 def judge_against_baseline(fingerprint: dict, baseline_path, issues: list[str] = ()) -> dict:
@@ -1058,7 +1082,8 @@ def judge_against_baseline(fingerprint: dict, baseline_path, issues: list[str] =
 
     Passes within LEVEL_TOLERANCE_DB, CENTROID_TOLERANCE_CENTS and
     SHAPE_TOLERANCE_DB, and the TIME_TOLERANCES_MS where the fingerprint has
-    those times; 10 within half of each, 9 within them, 5 beyond.
+    those times; so does each of its `notes`, where it has them: 10 within half
+    of each, 9 within them, 5 beyond.
 
     Where there is nothing to compare with (no baseline, one of silence, one
     the registry did not approve, one without band levels) the verdict is `not_checked`, and nothing is
@@ -1100,15 +1125,19 @@ def judge_against_baseline(fingerprint: dict, baseline_path, issues: list[str] =
              + (f"{d['shape_db']:.2f} dB" if d["shape_db"] is not None else "not in the baseline"))
     if d["shape_db"] is None:
         return baselines.not_checked(f"the baseline {baseline_path} has no band levels ({moved})", drift=d)
-    times = {name: limit for name, limit in TIME_TOLERANCES_MS.items() if name in d}
-    for name in times:
-        if d[name] is None:
+    for name in TIME_TOLERANCES_MS:
+        if d.get(name, 0.0) is None:
             return baselines.not_checked(f"the baseline {baseline_path} has no {name.removesuffix('_ms')} ({moved})", drift=d)
-        moved += f", {name.removesuffix('_ms')} {d[name]:.2f} ms"
-    ok = (d["level_db"] <= LEVEL_TOLERANCE_DB and d["centroid_cents"] <= CENTROID_TOLERANCE_CENTS
-          and d["shape_db"] <= SHAPE_TOLERANCE_DB and all(d[name] <= limit for name, limit in times.items()))
-    close = (d["level_db"] <= LEVEL_TOLERANCE_DB / 2 and d["centroid_cents"] <= CENTROID_TOLERANCE_CENTS / 2
-             and d["shape_db"] <= SHAPE_TOLERANCE_DB / 2 and all(d[name] <= limit / 2 for name, limit in times.items()))
+    if d.get("notes", ()) is None:
+        return baselines.not_checked(f"the baseline {baseline_path} has not the notes of this phrase ({moved})", drift=d)
+    moved += "".join(f", {name.removesuffix('_ms')} {d[name]:.2f} ms" for name in TIME_TOLERANCES_MS if name in d)
+    for i, note in enumerate(d.get("notes", ()), 1):
+        if "gone" in note:
+            moved += f"; note {i} is missing" if note["gone"] else f"; note {i} sounds, in the baseline it is silent"
+    if heard := [note for note in d.get("notes", ()) if "gone" not in note]:
+        moved += (f"; of its notes the furthest off: level {max(n['level_db'] for n in heard):.2f} dB, centroid "
+                  f"{max(n['centroid_cents'] for n in heard):.0f} cents, shape {max(n['shape_db'] for n in heard):.2f} dB")
+    ok, close = _within(d, 1.0), _within(d, 0.5)
     score = 10 if close else 9 if ok else 5
     of = f" of {baseline['engine_commit']}, {baseline.get('recorded')}" if baseline.get("engine_commit") else ""
     return {"passed": ok, "score": score, "drift": d,
@@ -1158,6 +1187,28 @@ def length_ms(signal: np.ndarray, sr: int) -> float:
     level and the bands of a whole phrase: this moves."""
     loud = _sounding(signal)
     return round(1000.0 * (int(loud[-1]) - int(loud[0])) / sr, 2) if len(loud) else 0.0
+
+
+def spectral_print(signal: np.ndarray, sr: int) -> dict:
+    """What a baseline holds of a sound: its level, its centroid weighted by power (a mean of frame centroids counts
+    the quiet frames between the notes of a phrase like the notes, #538, A10) and its third-octave bands."""
+    size = min(8192, len(signal))
+    return {"rms": round(float(20 * np.log10(np.sqrt(np.mean(np.asarray(signal, dtype=np.float64) ** 2)) + 1e-30)), 2),
+            "centroid": round(power_centroid_hz(signal, sr, nperseg=size), 1),
+            "bands_db": [round(b, 2) for b in band_levels_db(signal, sr, nperseg=size)]}
+
+
+def note_prints(signal: np.ndarray, sr: int, pattern: dict) -> list[dict]:
+    """The print of each note of a phrase, from its place to the next one's (the last with what dies away after it).
+
+    The print of the whole phrase does not know the order of its notes: two of them swapped passed every time, and
+    one left out five times in eight.
+    """
+    from .golden_runner import BEAT_S
+    if first_sound(signal) is None:
+        return []  # silence: judge_against_baseline says so
+    begins = sorted({round((n["beat"] - 1.0) * BEAT_S * sr) for n in pattern["notes"]})
+    return [spectral_print(signal[a:b], sr) for a, b in zip(begins, [*begins[1:], len(signal)])]
 
 
 def onset_ms(signal: np.ndarray, sr: int, events: dict | None) -> float | None:
@@ -1226,7 +1277,7 @@ def run_taste_gate(adapter: TransportAdapter, calibration: dict) -> list[dict]:
             mono = ((left + right) * 0.5).astype(np.float32)
             times = {"onset_ms": onset_ms(mono, sr_r, take_events.fetch(get_run_id(rec_name), WAV_DIR, rec_name)),
                      "length_ms": length_ms(mono, sr_r)}
-            return from_the_first_sound(mono, sr_r, pattern["heard_s"]), sr_r, times
+            return from_the_first_sound(mono, sr_r, pattern["heard_s"]), sr_r, times, pattern
 
         # Tier 1: the patch is set (through the window, on the UI path), the notes go straight to the engine
         before = adapter.internal_mode
@@ -1235,23 +1286,14 @@ def run_taste_gate(adapter: TransportAdapter, calibration: dict) -> list[dict]:
 
         # Tier 2: the notes by the way of this pass
         adapter.internal_mode = before
-        sig_ui, s, times = take(f"taste_{patch_id}")
+        sig_ui, s, times, pattern = take(f"taste_{patch_id}")
 
         # Analyze
-        rms = float(20 * np.log10(np.sqrt(np.mean(sig_ui**2)) + 1e-30))
-        # Weighted by power: a mean of frame centroids counts the quiet
-        # frames between the notes of the phrase like the notes (#538, A10).
-        centroid = power_centroid_hz(sig_ui, s)
         flatness = float(np.mean(librosa.feature.spectral_flatness(
             y=sig_ui.astype(np.float32))[0]))
-
-        fingerprint = {
-            "rms": round(rms, 2),
-            "centroid": round(centroid, 1),
-            "flatness": round(flatness, 6),
-            "bands_db": [round(b, 2) for b in band_levels_db(sig_ui, s)],
-            **times,
-        }
+        fingerprint = {**spectral_print(sig_ui, s), "flatness": round(flatness, 6), **times,
+                       "notes": note_prints(sig_ui, s, pattern)}
+        rms, centroid = fingerprint["rms"], fingerprint["centroid"]
 
         # Compare against baseline
         verdict = judge_against_baseline(fingerprint, baseline_dir / f"{patch_id}.json")

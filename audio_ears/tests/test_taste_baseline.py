@@ -195,3 +195,50 @@ def test_notes_held_too_short_are_another_sound(tmp_path):
     path.write_text(json.dumps(PATCH))
     assert "has no length" in judge_against_baseline(print_of(1.0), path)["not_checked"]
     assert filters.length_ms(np.zeros(sr, np.float32), sr) == 0.0
+
+
+def test_each_note_of_a_phrase_is_judged(tmp_path):
+    """One print of the whole phrase does not know its notes: swapped, left out or let go too early, they passed."""
+    sr = 48000
+    pattern = filters.taste_pattern("bass")
+    keys = [note for note, _ms in filters.GOLDEN_PATCHES["bass"]["phrase"]]
+
+    def print_of(keys, held_s=0.2, attack_s=0.0):
+        phrase = np.zeros(round(sr * pattern["heard_s"]), np.float64)
+        for i, key in enumerate(keys):
+            if key is None:
+                continue
+            last = i == len(keys) - 1
+            t = np.arange(round(sr * (1.4 if last else 0.22))) / sr
+            level = np.where(t < (0.4 if last else held_s), 1.0, np.exp(-(t - (0.4 if last else held_s)) / 0.01))
+            if attack_s:
+                level *= np.minimum(t / attack_s, 1.0)
+            hz, begin = 440.0 * 2.0 ** ((key - 69) / 12.0), round(sr * 0.22 * i)
+            tone = sum(np.sin(2.0 * np.pi * hz * k * t + 0.5) / k for k in range(1, 40))
+            phrase[begin:begin + len(t)] += (level * tone)[:len(phrase) - begin]
+        return {**filters.spectral_print(phrase, sr), "notes": filters.note_prints(phrase, sr, pattern)}
+
+    path = tmp_path / "bass.json"
+    path.write_text(json.dumps(print_of(keys)))
+    same = judge_against_baseline(print_of(keys), path)
+    assert same["score"] == 10 and len(same["drift"]["notes"]) == 6 and "of its notes the furthest off" in same["note"]
+    swapped = [keys[1], keys[0], *keys[2:]]
+    for wrong in (print_of(swapped), *(print_of([*keys[:i], None, *keys[i + 1:]]) for i in range(6)),
+                  print_of(keys, held_s=0.14), print_of(keys, attack_s=0.06)):
+        verdict = judge_against_baseline(wrong, path)
+        assert not verdict["passed"] and verdict["score"] == 5 and verdict["note"].endswith("DRIFT")
+        json.dumps(verdict, allow_nan=False)  # a note that is silent has no centroid: no `inf` in the results
+    assert "; note 3 is missing; of its notes" in judge_against_baseline(print_of([*keys[:2], None, *keys[3:]]), path)["note"]
+    path.write_text(json.dumps(print_of([*keys[:2], None, *keys[3:]])))
+    assert "; note 3 sounds, in the baseline it is silent" in judge_against_baseline(print_of(keys), path)["note"]
+    assert judge_against_baseline(print_of([*keys[:2], None, *keys[3:]]), path)["score"] == 10
+    path.write_text(json.dumps(print_of(keys)))
+    # As the whole phrase alone, the swap is not even a drift.
+    whole = dict(print_of(swapped))
+    del whole["notes"]
+    assert judge_against_baseline(whole, path)["passed"]
+    # A baseline without them, or of another phrase, is none for this one.
+    for other in ({}, {"notes": print_of(keys)["notes"][:5]}):
+        path.write_text(json.dumps({**PATCH, **other}))
+        assert "has not the notes" in judge_against_baseline(print_of(keys), path)["not_checked"]
+    assert filters.note_prints(np.zeros(sr, np.float32), sr, pattern) == []
