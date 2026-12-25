@@ -224,7 +224,7 @@ def main():
 
         try:
             fixture = load_fixture("worldsynth")
-            from .core.transport import TransportAdapter, run_until_valid
+            from .core.transport import TransportAdapter, calibrate_until_valid, run_until_valid
             adapter = TransportAdapter(ws_send=ws_send_fn, client=client, fixture=fixture)
             adapter.build_param_map()
 
@@ -245,7 +245,7 @@ def main():
                     print(f"  [CAL] Using cached calibration ({cal.get('timestamp', '?')})")
             if not cal_valid:
                 print("  [CAL] Running fresh calibration...")
-                cal = calibrate_session(adapter, marker)
+                cal = calibrate_until_valid(adapter, lambda: calibrate_session(adapter, marker))
 
             # use_ui=True triggers Phase 1b (separate UI capture run)
             # Active when: --via-ui flag OR --path ui
@@ -523,7 +523,7 @@ def main():
     outcome_code = 3
     try:
         fixture = load_fixture("worldsynth")
-        from .core.transport import TransportAdapter, run_until_valid
+        from .core.transport import TransportAdapter, calibrate_until_valid, run_until_valid
         adapter = TransportAdapter(ws_send=ws_send_fn, client=client, fixture=fixture)
         adapter.build_param_map()
 
@@ -553,7 +553,7 @@ def main():
         from audio_ears.core.engine_status import clear_restarts, read_xrun_counters, xrun_delta
         clear_restarts()
         xruns_before = read_xrun_counters()
-        cal = calibrate_session(adapter, marker)
+        cal = calibrate_until_valid(adapter, lambda: calibrate_session(adapter, marker))
         suite_capture_started_at = time.time()
 
         # ── Run suites ──
