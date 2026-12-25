@@ -3,6 +3,7 @@
 The events file is the engine's (src/io/capture_writer.zig), used as it is and once with its note_on 50 ms late.
 """
 import json
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from audio_ears.core import capture, checks, midi_wire, take_events
-from audio_ears.core.take_events import TOLERANCE_S, Planned, TakeTimingError, check_take
+from audio_ears.core.take_events import MOVED_S, TOLERANCE_S, Planned, TakeTimingError, check_take
 from audio_ears.core.transport import TransportAdapter
 
 SR = 48000
@@ -47,6 +48,43 @@ def test_within_the_window_is_no_error():
 def test_a_planned_note_the_engine_did_not_play_is_an_error():
     with pytest.raises(TakeTimingError, match="note_on 67 planned at 0.500 s, not played"):
         check_take("t", "take", PLAN + [Planned("note_on", 67, 0.5)], EXAMPLE)
+
+
+def _steal(first_s: float, second_s: float = 0.03) -> dict:
+    """Three notes of one message, 30 ms apart, as the engine played them."""
+    return {"sample_rate": SR, "dropped": 0, "events": [
+        {"kind": "note_on", "note": note, "velocity": 100, "frame": int(round((first_s + at) * SR))}
+        for note, at in ((60, 0.0), (64, second_s), (67, 0.06))]}
+
+
+STEAL = [Planned("note_on", 60, 0.15), Planned("note_on", 64, 0.18), Planned("note_on", 67, 0.21)]
+
+
+def test_a_take_read_from_its_onset_may_begin_late_as_a_whole():
+    # What the window's way took on 2026-12-25: 23 to 57 ms, the same for every note of a take.
+    line = check_take("t", "take", STEAL, _steal(0.15 + 0.0571), moved_s=MOVED_S)
+    assert "3 note event(s) within 0.0 ms" in line and "the take +57.1 ms as a whole" in line
+    # Read from the planned places it is still no measurement.
+    with pytest.raises(TakeTimingError, match=r"\+57.1 ms"):
+        check_take("t", "take", STEAL, _steal(0.15 + 0.0571))
+
+
+def test_the_notes_of_a_take_that_begins_late_keep_their_distances():
+    # 5 ms off its place among the others: within the 20 ms of a note by itself, not within those of one message.
+    with pytest.raises(TakeTimingError, match=r"note_on 64 planned at 0.180 s, expected at 0.210 s as late as its take, came at 0.215 s \(\+5.0 ms\)"):
+        check_take("t", "take", STEAL, _steal(0.18, second_s=0.035), moved_s=MOVED_S)
+
+
+@pytest.mark.parametrize("moved", [0.143, 0.226, -0.030])
+def test_a_take_that_begins_later_than_that_or_too_early_is_no_measurement(moved):
+    with pytest.raises(TakeTimingError, match=re.escape(f"the take begins {1000 * moved:+.1f} ms from its plan, 100 ms are allowed")):
+        check_take("t", "take", STEAL, _steal(0.15 + moved), moved_s=MOVED_S)
+
+
+def test_the_report_of_a_take_says_how_late_it_began(tmp_path):
+    (tmp_path / "ui_steal.events.json").write_text(json.dumps(_steal(0.15 + 0.0571)))
+    assert take_events.began(tmp_path, "ui_steal", STEAL[0]) == "; its notes began +57.1 ms from their plan, all together"
+    assert take_events.began(tmp_path, "no_such_take", STEAL[0]) == ""
 
 
 def test_dropped_events_are_an_error():
@@ -106,7 +144,7 @@ def test_a_note_held_for_a_time_goes_as_one_message_with_both_its_ends(monkeypat
     rig = checks.Rig(adapter)
     monkeypatch.setattr(rig, "settle", lambda seconds=0.05: None)
     monkeypatch.setattr(take_events, "fetch", lambda *_: None)
-    monkeypatch.setattr(take_events, "check_take", lambda test, name, planned, events: seen.append(planned) or "")
+    monkeypatch.setattr(take_events, "check_take", lambda test, name, planned, events, **_: seen.append(planned) or "")
 
     def play(started):
         rig.at(started, 0.05)
@@ -169,19 +207,25 @@ def test_a_take_without_a_run_id_asks_nobody(tmp_path, monkeypatch):
 
 
 def test_midi_notes_are_planned_and_a_message_that_goes_out_late_makes_the_take_invalid(monkeypatch):
-    sent, slow = [], [0.0]
+    # By a clock of its own: by the machine's, a test held up by another for 20 ms failed.
+    sent, slow, now = [], [0.0], [100.0]
+
+    def passes(seconds):
+        now[0] += seconds
 
     class Wire:
         def send(self, *messages):
-            time.sleep(slow[0])
+            passes(slow[0])
             sent.extend(messages)
+
+    monkeypatch.setattr(checks, "time", SimpleNamespace(time=lambda: now[0], sleep=passes))
 
     monkeypatch.setattr(midi_wire, "shared", lambda: Wire())
     monkeypatch.setattr(capture, "record_raw", lambda send, name, seconds: f"/nowhere/{name}")
     monkeypatch.setattr(capture, "get_run_id", lambda name: "run_x")
     monkeypatch.setattr(take_events, "fetch", lambda run_id, local_dir, name: None)
     planned = []
-    monkeypatch.setattr(take_events, "check_take", lambda test, take, plan, events: planned.extend(plan) or "")
+    monkeypatch.setattr(take_events, "check_take", lambda test, take, plan, events, **_: planned.extend(plan) or "")
     rig = checks.Rig(FakeAdapter())
     rig.test = "O24"
     monkeypatch.setattr(rig, "settle", lambda seconds=0.05: None)
@@ -196,7 +240,7 @@ def test_midi_notes_are_planned_and_a_message_that_goes_out_late_makes_the_take_
     assert len(sent) == 5
 
     slow[0] = 0.05
-    with pytest.raises(TakeTimingError, match=r"O24, take take: MIDI planned at 0.050 s went out \d+.\d ms late"):
+    with pytest.raises(TakeTimingError, match=r"O24, take take: MIDI planned at 0.050 s went out 50.0 ms late"):
         rig.record("take", 0.1, play)
     # The next take starts clean.
     slow[0] = 0.0
@@ -261,7 +305,7 @@ def _plays_steps(monkeypatch, steps, play_plan):
     rig = checks.Rig(adapter)
     monkeypatch.setattr(rig, "settle", lambda seconds=0.05: None)
     monkeypatch.setattr(take_events, "fetch", lambda *_: None)
-    monkeypatch.setattr(take_events, "check_take", lambda test, name, plan, events: planned.extend(plan) or "")
+    monkeypatch.setattr(take_events, "check_take", lambda test, name, plan, events, **_: planned.extend(plan) or "")
 
     def play(started):
         rig.at(started, steps[0][0])
