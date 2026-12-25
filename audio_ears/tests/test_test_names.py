@@ -1,4 +1,5 @@
 """A run whose names are not all tests of its suite does not start (#497, 2026-12-02)."""
+import importlib
 import sys
 
 import pytest
@@ -105,3 +106,36 @@ def test_the_oscillators_no_longer_answer_an_unknown_name_with_everything():
 
     with pytest.raises(UnknownTest):
         expand_test_filter({"Sustain-Holds"})
+
+
+def test_the_list_is_that_of_the_suite_asked(monkeypatch, capsys, untouched):
+    """`--suite advanced_engines --list-tests` printed the tests of the filters."""
+    from audio_ears.__main__ import main
+    from audio_ears.suites.advanced_test_registry import AGGREGATES, RECORDINGS
+    from audio_ears.suites.table import SUITE_RUNNERS
+    from audio_ears.suites.test_names import listing, tests_of
+
+    def printed(*argv):
+        monkeypatch.setattr(sys, "argv", ["audio_ears", *argv, "--list-tests"])
+        with pytest.raises(SystemExit) as end:
+            main()
+        assert end.value.code == 0
+        return capsys.readouterr().out
+
+    lines = printed("--suite", "advanced_engines").splitlines()
+    tests = [name for name, spec in RECORDINGS.items() if spec.role != "baseline"]
+    assert f"{len(RECORDINGS)} recordings in {len(AGGREGATES)} groups, {len(tests)} tests and" in lines[0]
+    # Every recording once, a baseline named as one, and every group.
+    listed = [line.split() for line in lines if line.startswith("    ")]
+    assert sorted(words[0] for words in listed) == sorted(RECORDINGS)
+    assert {words[0] for words in listed if words[-1] == "baseline)"} == set(RECORDINGS) - set(tests)
+    assert all(any(line.startswith(f"  {group} [") for line in lines) for group in AGGREGATES)
+    assert all(f"    {name}" in printed("--suite", "delay").splitlines() for name in tests_of("delay"))
+    assert "runs as a whole" in printed("--suite", "performance")
+    assert printed() == printed("--suite", "filters") and "1-Dispatch [" in printed()
+    assert all(f"  {suite}: " in printed("--suite", "all") for suite in ("filters", "delay", "stress"))
+    assert all(listing(suite) for suite in SUITE_RUNNERS)
+    # A suite with a fault in its list of tests does not pass for one without tests of their own.
+    monkeypatch.setattr(importlib.import_module(f"audio_ears.{SUITE_RUNNERS['delay'][0]}"), "CHECKS", [object()])
+    with pytest.raises(AttributeError):
+        listing("delay")
