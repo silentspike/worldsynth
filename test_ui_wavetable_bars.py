@@ -77,6 +77,14 @@ class WavetableBars(unittest.TestCase):
         self.press(4, 0.6)
         time.sleep(0.3)
         self.assertAlmostEqual(self.partials()[4], 0.6, delta=1.5 / self.height(4))
+        # Every route of the matrix is held at a point, and all nine lie inside its card: the lowest was cut off with
+        # the card, over the buttons of the wavetable.
+        at = {control["testid"]: control for control in self.client.controls()}
+        below = min(at[name]["y"] - at[name]["h"] / 2 for name in ("btn-wavetable-user", "btn-wavetable-key-1") if name in at)
+        for one in "abc":
+            for other in "abc":
+                with self.subTest(route=one + other):
+                    self.assertLess(at[f"handle-fm-{one}-{other}"]["y"] + 8, below)
 
     def test_the_bar_stands_where_the_pointer_is(self):
         height = self.height(4)

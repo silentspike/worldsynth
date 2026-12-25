@@ -968,7 +968,7 @@
   .wave-and-fm {
     display: grid;
     grid-template-columns: 1fr 2.2fr;
-    grid-auto-columns: 1.6fr;
+    grid-auto-columns: 2fr;
     grid-template-rows: minmax(0, 68fr) minmax(0, 98fr);
     grid-auto-flow: column;
   }

@@ -104,17 +104,15 @@
 </script>
 
 <section class="fm-matrix" role="group" aria-label="FM Routing Matrix">
-  <div class="fm-head">
-    <h3 class="section-title" data-section="osc">FM MATRIX</h3>
-    <!-- Only operator C sounds (dsp/engines/fm_engine.zig, the carrier): A and B
-         are heard through what they modulate, A into B only with B into C. -->
-    <span
-      class="fm-out"
-      data-testid="note-fm-carrier"
-      data-test-text
-      title="Only operator C sounds. A and B are heard through what they modulate: A into B needs B into C (or A into C)."
-    >OUT = C</span>
-  </div>
+  <h3 class="section-title" data-section="osc">FM MATRIX</h3>
+  <!-- Only operator C sounds (dsp/engines/fm_engine.zig, the carrier): A and B
+       are heard through what they modulate, A into B only with B into C. -->
+  <span
+    class="fm-out"
+    data-testid="note-fm-carrier"
+    data-test-text
+    title="Only operator C sounds. A and B are heard through what they modulate: A into B needs B into C (or A into C)."
+  >OUT = C</span>
 
   <div class="fm-stage" style:aspect-ratio="{STAGE_W} / {STAGE_H}">
     <svg viewBox="0 0 {STAGE_W} {STAGE_H}" class="fm-svg" data-testid="canvas-fm-matrix" aria-hidden="true">
@@ -256,9 +254,10 @@
      as large as the card allows. */
   .fm-stage {
     position: relative;
-    /* As wide as the card, or as wide as its height allows at this shape. */
+    /* As wide as the card, or as wide as its height allows at this shape. The words stand in the upper corners, where
+       the drawing has nothing: in a row above it they pushed its lowest points out of the card. */
     width: min(100cqw, 100cqh * 5);
-    margin: auto;
+    margin: auto auto 0;
   }
 
   .fm-svg {
@@ -318,13 +317,10 @@
     opacity: 1;
   }
 
-  .fm-head {
-    display: flex;
-    align-items: baseline;
-    gap: 0.5rem;
-  }
-
   .fm-out {
+    position: absolute;
+    top: 0.375rem;
+    right: 0.5rem;
     font-family: 'JetBrains Mono', monospace;
     font-size: 0.625rem;
     font-weight: 700;
