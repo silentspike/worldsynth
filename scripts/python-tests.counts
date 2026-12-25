@@ -49,7 +49,7 @@
   71 audio_ears/tests/test_off_copy.py
   74 audio_ears/tests/test_off_course.py
   67 audio_ears/tests/test_off_glide.py
-   7 audio_ears/tests/test_one_core.py
+   8 audio_ears/tests/test_one_core.py
    8 audio_ears/tests/test_one_target.py
    4 audio_ears/tests/test_osc_click_grid.py
   35 audio_ears/tests/test_osc_expression.py
@@ -93,7 +93,7 @@
   23 audio_ears/tests/test_take_events.py
   12 audio_ears/tests/test_takes_ready.py
    7 audio_ears/tests/test_target_profiles.py
-   8 audio_ears/tests/test_taste_baseline.py
+  13 audio_ears/tests/test_taste_baseline.py
    5 audio_ears/tests/test_tb303_profile.py
   21 audio_ears/tests/test_test_names.py
    5 audio_ears/tests/test_tones.py
@@ -114,7 +114,7 @@
   23 audio_ears/tests/test_voice_range_suite.py
   36 audio_ears/tests/test_window_takes.py
    2 audio_ears/tests/test_ws_notes_playing.py
-   9 test_arp_suite.py
+  15 test_arp_suite.py
    5 test_audible_level.py
    2 test_calibrate_flow.py
    3 test_check_part_copies.py
