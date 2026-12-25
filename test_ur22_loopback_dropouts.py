@@ -209,6 +209,19 @@ class LoopbackClicks(unittest.TestCase):
         loop[[4000, 47000, 105000]] += 10.0 ** (-60.0 / 20.0)
         self.assertEqual(clicks_of_the_loop(engine, loop, SR), 3)
 
+    def test_a_chord_that_stands_still_is_laid_by_its_beginning(self):
+        # Four sines from 0.07 s on, others before: over the middle a place 4096 samples on fits as well as the right one.
+        t = np.arange(2 * SR) / SR
+        held, before = ((0.05 * np.sin(2 * np.pi * np.outer(hz, t))).sum(axis=0) for hz in ((261.6, 784.0, 1046.5, 1318.5), (261.6, 329.6, 392.0, 523.3)))
+        into = np.clip((t - 0.07) / 0.003, 0.0, 1.0)
+        engine = before * (1.0 - into) + held * into
+        loop = over_the_loop(engine)
+        for late in (0, 3000, -3000):
+            with self.subTest(late=late):
+                e, u = (engine[: len(engine) - late], loop[late:]) if late >= 0 else (engine[-late:], loop[:late])
+                self.assertLess(abs(path_scoring.moved_against(e, u, SR) + late), 200)
+                self.assertEqual(clicks_of_the_loop(e, u, SR), 0)
+
     def test_short_bursts_are_counted_once_each(self):
         # Twelve bursts of half a millisecond, 70 dB under full scale. The search for the beginnings of notes, which the
         # detector has for recordings, finds more of them than there are.

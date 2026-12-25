@@ -346,6 +346,8 @@ UR22_PATH_LOADING = 1e-9
 # the filter reaches: cut off there, the end of a loud note left a step 256 samples before and after it (3 "clicks" at
 # -63 dBFS in a take of nine notes). So the lows of the engine's recording are unknowns of their own, below these corners.
 UR22_LOWS_HZ = (30.0, 12.3, 3.0)
+# What is left at a place that fits as well as the best one: up to 3 dB more.
+UR22_FITS = 2.0
 # The interface's own high pass, first order: 12.3 Hz by the phase between 25 and 100 Hz in twelve recordings of nine
 # suites. It rings on for more than 600 samples, longer than the filter below reaches.
 UR22_HIGH_PASS_HZ = 12.3
@@ -395,6 +397,12 @@ def moved_against(engine: np.ndarray, copy: np.ndarray, sr: int, reach: int = UR
     between them). Asked every `reach` / 2 samples, the filter covers what lies
     between. One move for the whole recording: a click, a step or a lost block
     stays what it is, wherever the two are laid.
+
+    All moves are compared over the middle, which each of them leaves in both
+    recordings. A chord that stands still there fits as well 4096 samples on,
+    and only its beginning, 70 ms of notes that give way, tells the places
+    apart (13 "clicks"). So of those that fit there the nearest is taken that
+    fits the whole recording as well, or else the one that fits it best.
     """
     from scipy.linalg import cho_factor, cho_solve
     from scipy.signal import correlate
@@ -421,7 +429,20 @@ def moved_against(engine: np.ndarray, copy: np.ndarray, sr: int, reach: int = UR
         with_copy = every[(lag + far + reach)[:, 0]] + np.sum(at_first * u[first + near + lag] + at_last * u[last + near + lag], axis=1)
         return float(np.sum(u[first + moved: last + moved] ** 2) - np.dot(cho_solve(known, with_copy), with_copy))
 
-    return min(sorted(range(-far, far + 1, step), key=abs), key=left)
+    in_the_middle = {moved: left(moved) / (last - first) for moved in sorted(range(-far, far + 1, step), key=abs)}
+    fits = UR22_FITS * min(in_the_middle.values())
+    whole = {}
+    for moved in (moved for moved, power in in_the_middle.items() if power <= fits):
+        rest = what_the_loop_adds(*_moved_by(e, u, moved), sr)[reach:-reach]
+        whole[moved] = float(np.mean(rest ** 2))
+        if whole[moved] <= fits:
+            return moved
+    return min(whole, key=whole.get)
+
+
+def _moved_by(engine: np.ndarray, copy: np.ndarray, moved: int) -> tuple[np.ndarray, np.ndarray]:
+    n = engine.shape[-1]
+    return (engine[..., : n - moved], copy[..., moved:]) if moved >= 0 else (engine[..., -moved:], copy[..., : n + moved])
 
 
 def laid_over(engine: np.ndarray, copy: np.ndarray, sr: int) -> tuple[np.ndarray, np.ndarray]:
@@ -429,8 +450,7 @@ def laid_over(engine: np.ndarray, copy: np.ndarray, sr: int) -> tuple[np.ndarray
     n = min(np.shape(engine)[-1], np.shape(copy)[-1])
     e, u = np.asarray(engine, dtype=np.float64)[..., :n], np.asarray(copy, dtype=np.float64)[..., :n]
     louder = int(np.argmax(np.sum(np.atleast_2d(e) ** 2, axis=1)))  # not the mean: a wide sound can cancel itself there
-    moved = moved_against(np.atleast_2d(e)[louder], np.atleast_2d(u)[louder], sr)
-    return (e[..., : n - moved], u[..., moved:]) if moved >= 0 else (e[..., -moved:], u[..., : n + moved])
+    return _moved_by(e, u, moved_against(np.atleast_2d(e)[louder], np.atleast_2d(u)[louder], sr))
 
 
 def _low(signal: np.ndarray, hz: float, sr: int) -> np.ndarray:
