@@ -62,10 +62,6 @@
     0 -1px 0 0 rgba(0, 0, 0, 0.2) inset,
     0 2px 8px rgba(0, 0, 0, 0.4);
   --viz-bg: #08080b;
-
-  /* Fixed device dimensions */
-  --device-w: 1600;
-  --device-h: 1000;
 }
 
 /* === High-Contrast Mode === */
@@ -94,11 +90,6 @@
 :root[data-colorblind="true"] [data-section="filter"]::before { content: "\25A0 "; }
 :root[data-colorblind="true"] [data-section="mod"]::before { content: "\25CF "; }
 :root[data-colorblind="true"] [data-section="fx"]::before { content: "\25C6 "; }
-
-/* === UI Scale === */
-:root[data-scale="125"] { --device-w: 2000; --device-h: 1250; }
-:root[data-scale="150"] { --device-w: 2400; --device-h: 1500; }
-:root[data-scale="200"] { --device-w: 3200; --device-h: 2000; }
 
 *,
 *::before,
