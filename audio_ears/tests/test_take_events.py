@@ -3,13 +3,15 @@
 The events file is the engine's (src/io/capture_writer.zig), used as it is and once with its note_on 50 ms late.
 """
 import json
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from audio_ears.core import capture, checks, take_events
-from audio_ears.core.take_events import Planned, TakeTimingError, check_take
+from audio_ears.core import capture, checks, midi_wire, take_events
+from audio_ears.core.take_events import TOLERANCE_S, Planned, TakeTimingError, check_take
+from audio_ears.core.transport import TransportAdapter
 
 SR = 48000
 # The engine's example: note_on at frame 50, note_off at frame 1155.
@@ -166,6 +168,77 @@ def test_a_take_without_a_run_id_asks_nobody(tmp_path, monkeypatch):
     assert take_events.fetch("", tmp_path, "stand_in") is None
 
 
+def test_midi_notes_are_planned_and_a_message_that_goes_out_late_makes_the_take_invalid(monkeypatch):
+    sent, slow = [], [0.0]
+
+    class Wire:
+        def send(self, *messages):
+            time.sleep(slow[0])
+            sent.extend(messages)
+
+    monkeypatch.setattr(midi_wire, "shared", lambda: Wire())
+    monkeypatch.setattr(capture, "record_raw", lambda send, name, seconds: f"/nowhere/{name}")
+    monkeypatch.setattr(capture, "get_run_id", lambda name: "run_x")
+    monkeypatch.setattr(take_events, "fetch", lambda run_id, local_dir, name: None)
+    planned = []
+    monkeypatch.setattr(take_events, "check_take", lambda test, take, plan, events: planned.extend(plan) or "")
+    rig = checks.Rig(FakeAdapter())
+    rig.test = "O24"
+    monkeypatch.setattr(rig, "settle", lambda seconds=0.05: None)
+
+    def play(started):
+        rig.at(started, 0.05)
+        rig.midi([midi_wire.note_on(2, 60, 100), midi_wire.note_on(3, 88, 100)], midi_wire.pitch_bend(2, 9000))
+        rig.midi(midi_wire.note_off(2, 60), midi_wire.note_on(3, 88, 0))
+
+    rig.record("take", 0.1, play)
+    assert planned == [Planned("note_on", 60, 0.05), Planned("note_on", 88, 0.05), Planned("note_off", 60, 0.05), Planned("note_off", 88, 0.05)]
+    assert len(sent) == 5
+
+    slow[0] = 0.05
+    with pytest.raises(TakeTimingError, match=r"O24, take take: MIDI planned at 0.050 s went out \d+.\d ms late"):
+        rig.record("take", 0.1, play)
+    # The next take starts clean.
+    slow[0] = 0.0
+    rig.record("take", 0.1, play)
+
+
+class Engine:
+    """Takes what the real `set_param` sends straight to it, and when; every value takes `takes_s`."""
+
+    def __init__(self, takes_s=0.0):
+        self.sent, self.takes_s = [], takes_s
+        self.adapter = adapter = TransportAdapter.__new__(TransportAdapter)
+        adapter.client, adapter.ui_asked, adapter.fixture = None, False, {"wt_frame_pos": 214}
+        adapter._lock, adapter._values, adapter._event_log = threading.RLock(), {}, []
+        adapter._ui_active = lambda: False
+        adapter._direct = self._direct
+
+    def _direct(self, _number, value):
+        self.sent.append((time.time(), value))
+        time.sleep(self.takes_s)
+
+
+@pytest.mark.parametrize("seconds", [0.1, 1.0])
+def test_a_control_is_led_in_the_time_the_take_has_for_it(seconds):
+    engine = Engine()
+    rig = checks.Rig(engine.adapter)
+    started = time.time()
+    rig.lead(started, 0.05, "wt_frame_pos", 0.2, 0.8, seconds)
+    count = round(seconds / checks.LEAD_STEP_S) + 1
+    assert len(engine.sent) == count
+    for i, (when, value) in enumerate(engine.sent):
+        assert value == pytest.approx(0.2 + 0.6 * i / (count - 1))
+        # On a machine that is held up a value is late: then the take is told to be invalid.
+        assert -0.001 < when - started - 0.05 - seconds * i / (count - 1) < TOLERANCE_S + 0.005 or rig._late
+
+
+def test_a_control_that_cannot_follow_makes_the_take_invalid():
+    rig = checks.Rig(Engine(takes_s=0.015).adapter)
+    rig.lead(time.time(), 0.0, "wt_frame_pos", 0.0, 1.0, 0.25)
+    assert len(rig._late) == 1 and "of 11 of wt_frame_pos went out" in rig._late[0], rig._late
+
+
 @pytest.mark.parametrize("said, outcome", [("scp: /srv/run_x.events.json: No such file or directory", TakeTimingError),
                                            ("no such identity: /keys/rig: No such file or directory\nrig: Permission denied (publickey).",
                                             capture.CaptureError),
@@ -176,3 +249,92 @@ def test_a_recording_without_its_events_is_an_error_that_says_whose(said, outcom
     monkeypatch.setattr("subprocess.run", lambda *_a, **_k: SimpleNamespace(returncode=1, stdout="", stderr=said))
     with pytest.raises(outcome, match="Permission denied" if outcome is capture.CaptureError else "the engine wrote no run_x.events.json"):
         take_events.fetch("run_x", tmp_path, "take")
+
+
+def _plays_steps(monkeypatch, steps, play_plan):
+    from audio_ears.suites import oscillators
+    monkeypatch.setattr(capture, "record_raw", lambda send, name, seconds: f"/nowhere/{name}")
+    monkeypatch.setattr(capture, "get_run_id", lambda name: "run_x")
+    adapter, planned = FakeAdapter(), []
+    if play_plan is not None:
+        adapter.play_plan = play_plan
+    rig = checks.Rig(adapter)
+    monkeypatch.setattr(rig, "settle", lambda seconds=0.05: None)
+    monkeypatch.setattr(take_events, "fetch", lambda *_: None)
+    monkeypatch.setattr(take_events, "check_take", lambda test, name, plan, events: planned.extend(plan) or "")
+
+    def play(started):
+        rig.at(started, steps[0][0])
+        rig.play_keys(oscillators.keys_of(steps))
+
+    rig.record("steps", 0.2, play)
+    return adapter, planned
+
+
+def test_notes_of_a_take_go_as_one_message_with_the_distances_of_its_steps(monkeypatch):
+    steps = [(0.05, "on", 60), (0.08, "on", 64, 70), (0.11, "off", 60)]
+    expected = [Planned("note_on", 60, pytest.approx(0.05)), Planned("note_on", 64, pytest.approx(0.08)), Planned("note_off", 60, pytest.approx(0.11))]
+    plans = []
+    adapter, planned = _plays_steps(monkeypatch, steps, plans.append)
+    assert adapter.sent == [] and planned == expected
+    assert plans == [[("on", 0.0, 100, [60]), ("on", pytest.approx(0.03), 70, [64]), ("off", pytest.approx(0.06), 0, [60])]]
+    # An engine that takes no plan is played note by note, and held to the same places.
+    adapter, planned = _plays_steps(monkeypatch, steps, None)
+    assert adapter.sent == [("on", 60), ("on", 64), ("off", 60)] and planned == expected
+
+
+class _Run:
+    def __init__(self, monkeypatch, folder, late: int):
+        """A take whose notes come late the first `late` times; every one leaves files."""
+        from audio_ears.core.ui_ledger import UiLedger
+        from audio_ears.suites import oscillators
+        monkeypatch.setattr(oscillators, "WAV_DIR", folder)
+        monkeypatch.setattr(oscillators, "_plog", lambda line: None)
+        monkeypatch.setattr(oscillators.time, "sleep", lambda seconds: None)
+        self.ledger, self.takes, self.late, self.folder = UiLedger(), 0, late, folder
+        self.ledger.suite = "oscillators"
+        self.went_on = oscillators._take_on_time(self, "osc_chord_steal_fast", "ui_osc_chord_steal_fast", self.take)
+
+    def silence(self):
+        pass
+
+    def take(self):
+        self.takes += 1
+        for ending in ("f32raw", "run_id", "sr"):
+            (self.folder / f"ui_osc_chord_steal_fast.{ending}").write_text(str(self.takes))
+        if self.takes <= self.late:
+            raise TakeTimingError(f"came {20 + self.takes} ms late")
+
+
+def test_a_take_with_a_late_note_is_made_again_and_nothing_else(monkeypatch, tmp_path):
+    run = _Run(monkeypatch, tmp_path, late=0)
+    assert run.went_on and run.takes == 1 and run.ledger.repeats == []
+    run = _Run(monkeypatch, tmp_path, late=2)
+    assert run.went_on and run.takes == 3 and run.ledger.unmeasured == {}
+    assert (tmp_path / "ui_osc_chord_steal_fast.f32raw").read_text() == "3"
+    assert len(run.ledger.repeats) == 2 and "came 21 ms late" in run.ledger.repeats[0]
+    # Good in the end, the log still says how often and why.
+    told = [line for line in run.ledger.lines() if line.startswith("ran again 2 times")]
+    assert len(told) == 1 and "came 21 ms late" in told[0] and "came 22 ms late" in told[0]
+
+
+def test_a_take_that_is_late_every_time_gives_its_tests_no_verdict(monkeypatch, tmp_path):
+    from audio_ears.__main__ import NOT_MEASURED, _open_code
+    direct = tmp_path / "osc_chord_steal_fast.f32raw"
+    direct.write_text("the direct take")
+    run = _Run(monkeypatch, tmp_path, late=99)
+    assert not run.went_on and run.takes == 4
+    assert list(tmp_path.iterdir()) == [direct]  # nothing left to be judged, the other path's take is
+    late = [{"name": name, "suite": "oscillators", "objective_score": 10.0, "passed": True} for name in ("osc_chord_steal_fast", "O22-ChordPoly")]
+    beside = {"name": "O1-Pitch", "suite": "oscillators", "objective_score": 10.0, "passed": True}
+    assert all("late in each of 4 takes" in run.ledger.why_unmeasured(result) for result in late)
+    assert run.ledger.why_unmeasured(beside) is None
+    # Not green with a 10 on every other path, and not red for it either; what did fail beside it is.
+    assert _open_code([*late, beside], run.ledger) == NOT_MEASURED != 0
+    assert _open_code([*late, beside | {"passed": False}], run.ledger) == 1
+
+
+def test_any_other_error_of_a_take_still_ends_the_run(monkeypatch, tmp_path):
+    monkeypatch.setattr(_Run, "take", lambda self: (_ for _ in ()).throw(RuntimeError("the engine is gone")))
+    with pytest.raises(RuntimeError, match="the engine is gone"):
+        _Run(monkeypatch, tmp_path, late=0)
