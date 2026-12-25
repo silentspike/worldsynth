@@ -513,7 +513,7 @@ class UITestClient:
         `valuetext`: what they say of it, 1/8T or 2x). Unknown ids map to
         None. Unlike get_layout this reaches every control, however deep. With
         `reach` also how far each goes and how finely: `min`, `max`, `step` (0:
-        no steps, None: the control does not say), its `height` in pixels and, for
+        no steps, None: the control does not say), its `height`, `left` and `width` in pixels and, for
         a point that is dragged, its `unit`: the pixels down for one unit of its value."""
         result = self._send_and_wait("control_state", testids=list(testids), valuetext=valuetext, reach=reach, timeout=10.0)
         return result.get("states", {})

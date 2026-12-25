@@ -81,11 +81,12 @@ class AliasMeter(unittest.TestCase):
         self.engine((OSC2_ENGINE, FM), (OSC2_LEVEL, 1.0))
         self.assertTrue(shown(self.client)[1], "FM on oscillator 2 is named as not measured")
         # At its widest, with the mark of what is not measured, it lies inside its panel and clear of the frame rate.
-        layout = self.client.get_layout()
-        panel, meter, fps = (layout[k] for k in ("panel-spectrum", "meter-alias", "fps-spectrum"))
-        self.assertGreaterEqual(meter["x"], panel["x"])
-        self.assertLessEqual(meter["x"] + meter["w"], fps["x"], f"the meter {meter} runs into the frame rate {fps}")
-        self.assertLessEqual(fps["x"] + fps["w"], panel["x"] + panel["w"])
+        names = ("panel-spectrum", "meter-alias", "fps-spectrum")
+        states = self.client.control_state(list(names), reach=True)
+        panel, meter, fps = ((states[k]["left"], states[k]["left"] + states[k]["width"]) for k in names)
+        self.assertGreaterEqual(meter[0], panel[0])
+        self.assertLessEqual(meter[1], fps[0], f"the meter {meter} runs into the frame rate {fps}")
+        self.assertLessEqual(fps[1], panel[1])
 
 
 if __name__ == "__main__":
