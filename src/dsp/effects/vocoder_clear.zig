@@ -1266,7 +1266,12 @@ pub const ClearVocoder = struct {
         const early = self.sib_on and self.back == 0.0 and self.back_from == 0.0;
         const k = self.kc_to;
         const fir = self.fir_state;
-        const gain = if (self.gain_hold[0] > 0.0 and self.gain_hold[1] > 0.0) self.gain_hold else self.gain_to;
+        // A copy, written as one: from `if (...) self.gain_hold else
+        // self.gain_to` an optimised build kept the place and not what stood
+        // there, and after `restart_carrier` that is 0. The note's first
+        // 25 ms were 50 dB down in it, and right in a debug build.
+        var gain = self.gain_to;
+        if (self.gain_hold[0] > 0.0 and self.gain_hold[1] > 0.0) gain = self.gain_hold;
         self.restart_carrier();
         if (early) {
             self.early = true;
