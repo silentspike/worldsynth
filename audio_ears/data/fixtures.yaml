@@ -285,6 +285,17 @@ worldsynth:
     314: "cell-step-14"
     315: "cell-step-15"
 
+  # The bars of the user's wavetable, one for each partial of the key frame that is shown: drawn on at the height of
+  # the value, and put at the engine's default by their Home key. A key frame beyond those in use comes into use.
+  ui_bars:
+    first: 700
+    keys: 4
+    of_a_key: 32
+    testid: "handle-wavetable-harmonic-{}"
+    key: "btn-wavetable-key-{}"
+    with: "select-osc-1-engine=Wavetable"
+    moves: [218]
+
   # What an oscillator's engine leaves out of the window because it does not use it (OscSection.svelte, takesWarps and
   # takesUnison), by the engine's parameter: the engines (4 is the noise of the subtractive one), and the parameters: the
   # warps, the unison, the cross modulation. The engine keeps their values, so a player sets them first. The type of
@@ -318,7 +329,6 @@ worldsynth:
     209: "the window has no control for the grain source yet"
     271: "the window has no control for the output stage yet"
     "464-661": "a recorded gesture: REC sets it from the moves of the XY pad"
-    "732-827": "keys 2 to 4 of the drawn wavetable: the editor shows one key at a time"
 
   # Controls that end before the engine does, by parameter, and why. Any other
   # control that cannot reach a value the engine takes (the range in
