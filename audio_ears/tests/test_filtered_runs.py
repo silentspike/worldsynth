@@ -54,14 +54,37 @@ def test_one_recording_with_nan_is_red_however_it_is_asked_for(takes, test_filte
 def test_a_missing_recording_is_no_verdict_and_red(takes, test_filter):
     (takes / f"{STABILITY[3]}.f32raw").unlink()
     r = stability(test_filter)
-    assert r["objective_score"] < 9 and r["passed"] is False and f"no verdict, no recording of: {STABILITY[3]}" in r["detail"], r
+    assert (r["objective_score"], r["passed"]) == (0, False) and f"no verdict, no recording of: {STABILITY[3]}" in r["detail"], r
 
 
 def test_no_recording_at_all_is_no_verdict_and_red(takes):
     for name in STABILITY:
         (takes / f"{name}.f32raw").unlink()
     r = stability({"12-Stability"})
-    assert r["objective_score"] < 9 and r["passed"] is False and "no verdict" in r["detail"], r
+    assert (r["objective_score"], r["passed"]) == (0, False) and "no verdict" in r["detail"], r
+
+
+def routed(takes):
+    """The three routings of a low pass and a high pass, as they should sound."""
+    t = np.arange(3 * SR) / SR
+    low, mid, high = (0.1 * np.sin(2 * np.pi * hz * t) for hz in (100, 1000, 8000))
+    write(takes, "dual_serial", mid + 0.01 * (low + high))
+    write(takes, "dual_parallel", low + mid + high)
+    np.column_stack([low + mid, mid + high]).astype(np.float32).tofile(takes / "dual_split.f32raw")
+
+
+@pytest.mark.parametrize("gone", [(), ("dual_parallel",), ("dual_split",), ("dual_parallel", "dual_split")], ids=["none", "parallel", "split", "both"])
+@pytest.mark.parametrize("test_filter", [{"15-DualRouting"}, None])
+def test_the_chain_alone_is_no_verdict_on_the_other_routings(takes, test_filter, gone):
+    routed(takes)
+    for name in gone:
+        (takes / f"{name}.f32raw").unlink()
+    r = next(r for r in filters_v2._analyze_all([], {}, test_filter=test_filter) if r["name"] == "15-DualRouting")
+    if gone:
+        assert (r["objective_score"], r["passed"]) == (0, False), r["detail"]
+        assert f"no verdict, no recording of: {', '.join(gone)};" in r["detail"], r["detail"]
+    else:
+        assert (r["objective_score"], r["passed"]) == (10, True), r["detail"]
 
 
 def test_one_recording_asked_for_is_judged_alone(takes):

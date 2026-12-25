@@ -22,10 +22,17 @@ SERIES = {"osc_wt_custom": WT_CUSTOM_SERIES, "osc_wt_import": WT_IMPORT_SERIES}
 COURSES = ["osc_wt_morph_slow", "osc_wt_morph_fast"]
 
 
-def additive(sizes, seconds):
+ROUNDED = 0.007  # cent: a phase in 32 bits that takes the step of 110 Hz at 48 kHz 2 s long runs 0.00044 Hz fast
+
+
+def pitched(cents):
+    return HZ * 2.0 ** (cents / 1200.0)
+
+
+def additive(sizes, seconds, cents=0.0):
     """Partial k at sizes[k] (a number, or one for each sample), struck at 0.15 s."""
     t = np.arange(int(seconds * SR)) / SR - STRUCK_S
-    x = sum(size * np.sin(2 * np.pi * k * HZ * t) for k, size in enumerate(sizes) if k and k * HZ < SR / 2)
+    x = sum(size * np.sin(2 * np.pi * k * pitched(cents) * t) for k, size in enumerate(sizes) if k and k * HZ < SR / 2)
     return 0.2 * np.clip(t / 0.005, 0.0, 1.0) * x
 
 
@@ -36,7 +43,7 @@ def way():
     return grid, np.array([model_at("travel", float(p))[:PARTIALS + 1] for p in grid])
 
 
-def course(name, late_s=0.0, moves=True, wrong=None):
+def course(name, late_s=0.0, moves=True, wrong=None, cents=0.0):
     """The factory table led from 0 to 1 as the take asks for it, `late_s` behind; `wrong`: a partial 10 % of the level too strong half way."""
     seconds = RECORDINGS[name].wanted["course"][1]
     length = RECORDINGS[name].dur
@@ -47,11 +54,11 @@ def course(name, late_s=0.0, moves=True, wrong=None):
     if wrong is not None:
         there = (grid > 0.3) & (grid < 0.7)
         model[there, wrong] += 0.1 * np.sqrt(np.sum(model[there] ** 2, axis=1))
-    return additive([np.interp(at, grid, model[:, k]) for k in range(model.shape[1])], length)
+    return additive([np.interp(at, grid, model[:, k]) for k in range(model.shape[1])], length, cents)
 
 
 @functools.cache
-def played(late_s=0.013, glide=True):
+def played(late_s=0.013, glide=True, cents=0.0):
     """The slow way as the engine plays it: the position set every 25 ms from outside, gliding in 20 ms, read from frame to frame, `late_s` behind."""
     seconds, t = RECORDINGS["osc_wt_morph_slow"].wanted["course"][1], np.arange(int(RECORDINGS["osc_wt_morph_slow"].dur * SR)) / SR
     since = t - STRUCK_S - WT_COURSE_AT_S - late_s
@@ -59,7 +66,7 @@ def played(late_s=0.013, glide=True):
     if glide:
         a = np.exp(-1.0 / (0.02 * SR))
         at = lfilter([1 - a], [1, -a], at)
-    wave = wt_way._read(wt_way.waves(wt_way.way_table()[:, :129]), at, HZ * (t - STRUCK_S))[0]
+    wave = wt_way._read(wt_way.waves(wt_way.way_table()[:, :129]), at, pitched(cents) * (t - STRUCK_S))[0]
     return 0.2 * np.clip((t - STRUCK_S) / 0.005, 0.0, 1.0) * wave
 
 
@@ -99,8 +106,10 @@ def test_a_position_that_stands_fails(name):
     assert judged(name, course(name, moves=False))["score"] < 9.0
 
 
-def test_a_partial_too_strong_on_the_way_fails():
-    assert judged("osc_wt_morph_slow", course("osc_wt_morph_slow", wrong=5))["score"] < 9.0
+@pytest.mark.parametrize("cents", [0.0, ROUNDED])
+def test_a_partial_too_strong_on_the_way_fails(cents):
+    result = judged("osc_wt_morph_slow", course("osc_wt_morph_slow", wrong=5, cents=cents))
+    assert result["score"] < 9.0 and "partials on the way" in result["detail"], result["detail"]
 
 
 def test_a_position_a_tenth_of_a_second_behind_fails():
@@ -108,15 +117,29 @@ def test_a_position_a_tenth_of_a_second_behind_fails():
     assert judged("osc_wt_morph_slow", course("osc_wt_morph_slow", late_s=0.15))["score"] < 9.0
 
 
-def test_the_way_as_the_engine_plays_it_passes():
-    result = judged("osc_wt_morph_slow", played())
+def pitch_off(result):
+    return next(r["measured"] for r in result["readings"] if r["what"] == "the pitch off the note")
+
+
+@pytest.mark.parametrize("cents", [0.0, ROUNDED, -ROUNDED])
+def test_the_way_as_the_engine_plays_it_passes_also_with_a_phase_in_32_bits(cents):
+    result = judged("osc_wt_morph_slow", played(cents=cents))
     assert result["score"] == 10.0, result["detail"]
+    assert pitch_off(result) == pytest.approx(cents, abs=0.0002)
+
+
+@pytest.mark.parametrize("cents", [0.05, -0.05])
+def test_a_pitch_further_off_than_that_rounding_fails_and_is_named(cents):
+    result = judged("osc_wt_morph_slow", played(cents=cents))
+    assert result["score"] < 9.0, result["detail"]
+    assert pitch_off(result) == pytest.approx(cents, rel=0.1)
 
 
 # In the middle between two key frames, at a key frame, and near the ends.
 @pytest.mark.parametrize("place", [0.03, 1 / 6, 1 / 3, 0.45, 2 / 3, 0.97])
-def test_a_jump_of_a_hundredth_of_the_peak_fails_wherever_it_lies(place):
-    x = played().copy()
+@pytest.mark.parametrize("cents", [0.0, ROUNDED])
+def test_a_jump_of_a_hundredth_of_the_peak_fails_wherever_it_lies(place, cents):
+    x = played(cents=cents).copy()
     at = int((STRUCK_S + WT_COURSE_AT_S + place * 2.0) * SR)
     x[at:at + 200] += 0.01 * np.max(np.abs(x)) * np.exp(-np.arange(200) / 40.0)
     result = judged("osc_wt_morph_slow", x)
@@ -139,8 +162,9 @@ def test_a_place_on_the_wrong_side_of_a_key_frame_finds_back(key, side):
     assert np.max(np.abs(found - true)) * frames < 0.05, (found - true)[knots // 2 - 2:knots // 2 + 3] * frames
 
 
-def test_a_position_that_goes_in_steps_fails():
-    result = judged("osc_wt_morph_slow", played(glide=False))
+@pytest.mark.parametrize("cents", [0.0, ROUNDED])
+def test_a_position_that_goes_in_steps_fails(cents):
+    result = judged("osc_wt_morph_slow", played(glide=False, cents=cents))
     assert result["score"] < 9.0 and "not the wave on its way" in result["detail"], result["detail"]
 
 
