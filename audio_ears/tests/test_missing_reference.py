@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 
 from audio_ears.core import calibrate, capture
+from audio_ears.suites import advanced_engines as advanced
 from audio_ears.suites import oscillators
 from audio_ears.suites.osc_analyzers import analyze_osc_recording
 from audio_ears.suites.osc_test_registry import RECORDINGS
@@ -89,3 +90,50 @@ def test_every_take_that_is_needed_is_recorded_once(asked):
     recorded = [name for group in dict.fromkeys(spec.group for spec in RECORDINGS.values()) for name in oscillators.takes_of_group(group, needed)]
     assert sorted(recorded) == sorted(needed)
     assert recorded.index("osc_mpe_plain") < recorded.index("osc_mpe_bend")
+
+
+# ── The advanced engines: one rule for every kind of analysis, in one place. ──
+
+ENGINES = {name: other for name in advanced.RECORDINGS if (other := advanced.reference_of(name)) is not None}
+
+
+def engine_run(monkeypatch, tmp_path, name, others=None):
+    """The analysis of `name` in a run that recorded it, and what it is compared with as `others` has it (None: not at all)."""
+    monkeypatch.setattr(advanced, "WAV_DIR", tmp_path)
+    monkeypatch.setattr(advanced, "_plog", lambda _line: None)
+    takes = {name: TONE} | ({} if others is None else {ENGINES[name]: others})
+    for take, signal in takes.items():
+        np.stack([signal, signal], axis=1).astype(np.float32).tofile(tmp_path / f"{take}.f32raw")
+    captures = [{"name": take, "file_name": take, "sr": SR} for take in takes]
+    return next(r for r in advanced._analyze_all(captures, {name}) if r["name"] == name)
+
+
+@pytest.mark.parametrize("name", ENGINES)
+@pytest.mark.parametrize("why", OTHERS)
+def test_an_advanced_engine_without_its_comparison_is_not_measured(monkeypatch, tmp_path, name, why):
+    found = engine_run(monkeypatch, tmp_path, name, OTHERS[why])
+    assert found["detail"] == f"NOT MEASURED: {ENGINES[name]}, the take to compare with, is {why}"
+    assert found["objective_score"] == 0 and found["passed"] is False
+
+
+@pytest.mark.parametrize("name", ENGINES)
+def test_a_comparison_left_over_from_another_run_is_none(monkeypatch, tmp_path, name):
+    np.stack([TONE, TONE], axis=1).tofile(tmp_path / f"{ENGINES[name]}.f32raw")
+    assert "is missing" in engine_run(monkeypatch, tmp_path, name)["detail"]
+
+
+@pytest.mark.parametrize("name", ENGINES)
+def test_an_advanced_engine_with_its_comparison_is_judged(monkeypatch, tmp_path, name):
+    assert "NOT MEASURED" not in engine_run(monkeypatch, tmp_path, name, TONE)["detail"]
+
+
+def test_a_single_advanced_take_is_recorded_with_the_one_it_is_compared_with():
+    assert {"ae_spectral_freeze", "ae_granular_density", "ae_pd_warp_bypass"} <= set(ENGINES)
+    for name, other in ENGINES.items():
+        assert advanced.expand_test_filter({name}) == {name, other}, name
+
+
+def test_a_test_left_over_from_another_run_is_no_recording(monkeypatch, tmp_path):
+    engine_run(monkeypatch, tmp_path, "ae_spectral_freeze", TONE)
+    found = advanced._analyze_all([], {"ae_spectral_freeze"})
+    assert {(r["detail"], r["passed"]) for r in found} == {("no recording found", False)}

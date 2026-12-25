@@ -3,8 +3,11 @@
 
 Run: python3 -m unittest test_wt_morph_suite
 """
+import contextlib
+import io
 import json
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -133,6 +136,21 @@ class PlacesOfTheEngine(unittest.TestCase):
             event["frame"] += int(0.04 * SR)
         self.assertAlmostEqual(W.places_of("wtm_fade", in_time, W.PLACES, self.SECONDS)[3], W.planned(W.PLACES)[3] + 0.04, places=3)
 
+    def test_a_control_that_takes_too_long_is_no_measurement_and_the_log_says_what_each_place_lasted(self):
+        def slow(seconds):
+            events = marks(W.PLACES)
+            events["events"][3]["frame"] += int(seconds * SR)
+            for event in (*events["events"][4:W.PLACES], *events["events"][W.PLACES + 4:]):
+                event["frame"] += int(0.3 * SR)  # the places after it still last long enough
+            return events
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            W.places_of("wtm_fade", slow(0.19), W.PLACES, self.SECONDS + 0.3)
+        self.assertIn("ms until the engine held each place: 0 0 0 190 0 ", said.getvalue())
+        self.assertIn("ms each place lasted from there:     400 400 400 510 400 ", said.getvalue())
+        with self.assertRaisesRegex(TakeTimingError, "held place 3 only after 210 ms, 200 ms are allowed"):
+            W.places_of("wtm_fade", slow(0.21), W.PLACES, self.SECONDS + 0.3)
+
 
 class Recorded(unittest.TestCase):
     def record(self, events, holds=lambda number, value, near: True):
@@ -166,6 +184,39 @@ class Recorded(unittest.TestCase):
     def test_a_place_the_engine_does_not_hold_gets_no_mark(self):
         sent = self.record(marks(W.USER_PLACES), holds=lambda number, value, near: value != 0.5)
         self.assertEqual([what["id"] for kind, what, *_ in sent if kind == "end" and what["id"] < W.USER_PLACES], [0, 1, 3, 4])
+
+    def test_the_next_move_comes_a_whole_place_after_the_engine_held_the_last(self):
+        """Through the window the engine's word came 52 ms after each move, once 144 ms, and the next move by the
+        clock: the place was 348 ms long, or 256, and its window ends after 350."""
+        now, takes = [100.0], iter([0.021, 0.052, 0.144, 0.2, 0.052])
+        moves, held, asked = [], [], []
+
+        def passes(seconds):
+            now[0] += seconds
+
+        def holds(number, value, near):
+            passes(next(takes))
+            return True
+        adapter = mock.Mock()
+        adapter.engine_holds.side_effect = holds
+        adapter.ws_send.side_effect = lambda text: (held if json.loads(text)["id"] < W.USER_PLACES else moves).append(now[0])
+        silence = np.zeros(SR)
+        self.addCleanup(W._UNKNOWN.clear)
+        self.addCleanup(W._STARTS.clear)
+        with mock.patch.object(W, "record_raw", side_effect=lambda send, name, seconds: asked.append(seconds) or "a.raw"), \
+                mock.patch.object(W, "load_capture", return_value=(silence, silence, SR)), \
+                mock.patch.object(W.take_events, "fetch", return_value=None), \
+                mock.patch.object(W, "time", SimpleNamespace(time=lambda: now[0], sleep=passes)):
+            W.record_places(adapter, W.USER_RECORDING, W.USER_PLACES)
+        begun = moves[0] - W.LEAD_S
+        for place in range(1, W.USER_PLACES):
+            self.assertAlmostEqual(moves[place] - held[place - 1], W.PLACE_S, places=6)
+        # The slowest take that still counts has its last window in the recording.
+        self.assertGreaterEqual(asked[0], held[-1] - begun + W.WINDOW[1])
+        self.assertGreaterEqual(W.recorded_s(W.PLACES), W.LEAD_S + W.PLACES * W.ARRIVES_S + (W.PLACES - 1) * W.PLACE_S + W.WINDOW[1])
+        # Without the engine's file the places are where the suite saw them held, not evenly spaced.
+        for start, at in zip(W._STARTS[W.USER_RECORDING], held):
+            self.assertAlmostEqual(start, at - begun, places=6)
 
     def test_places_that_are_not_known_count_as_not_passed_and_say_so(self):
         lost = marks(W.USER_PLACES); del lost["events"][2]

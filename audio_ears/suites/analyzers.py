@@ -693,16 +693,8 @@ class VoiceCharAtomicAnalyzer(_LimitAnalyzer):
     test_id = "P7-VoiceChar"
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from ..analyzers.objective import held_course, held_flatness
-        steady = _steady(signal, sr)
-        rms = _rms_db(steady)
-        from .filter_limits import notes_missing
-        course = held_course(steady, sr)
-        cent_cv, avg_bw = course["centroid_cv"], course["bandwidth_hz"]
-        avg_flatness = held_flatness(steady, -80.0)
-        return {"spectral_bandwidth_hz": avg_bw, "centroid_cv": cent_cv,
-                "spectral_flatness": avg_flatness, "rms_db": rms, "chord_notes_missing": notes_missing(steady, sr),
-                "detail": f"bw={avg_bw:.0f}Hz cv={cent_cv:.4f} flat={avg_flatness:.3f}"}
+        from .filter_limits import voice_character
+        return voice_character(signal, sr)
 
 
 # ══════════════════════════════════════════════════════════════
