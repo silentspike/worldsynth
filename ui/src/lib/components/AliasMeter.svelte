@@ -95,10 +95,10 @@
 
 <style>
 /* ══ ALIASMETER ════════════════════════════════════════════
- * WAS: Alias-Risiko des Quality Meters
- * STIL: .alias-meter, wie .cpu-monitor
- * FIXIERT: Höhe 13px
- * BODY: dB unter den Harmonischen der höchsten Note, Ampel
+ * WHAT: the alias risk of the quality display
+ * STYLE: .alias-meter, as .cpu-monitor
+ * FIXED: height 13px
+ * BODY: dB under the harmonics of the highest note, a traffic light
  * ══════════════════════════════════════════════════════════ */
   .alias-meter {
     display: flex;
