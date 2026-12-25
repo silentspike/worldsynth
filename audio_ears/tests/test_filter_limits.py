@@ -153,6 +153,16 @@ def test_the_range_fails_on(monkeypatch, take):
     assert not r["passed"] and r["objective_score"] < 9, r
 
 
+@pytest.mark.parametrize("fault", [lambda soft: np.round(soft * 32768.0) / 32768.0, lambda soft: soft + noise(2.0, -110), np.zeros_like,
+                                   lambda soft: 100.0 * soft], ids=["rounded to 16 bits", "noise beside it", "missing", "not soft"])
+def test_the_range_beside_a_soft_tone_fails_on(monkeypatch, fault):
+    takes = {n: tone(440, 1.5) for n in RANGES}
+    r = judged(monkeypatch, "24-DynRange", takes)
+    assert r["passed"] and r["beside_soft_tone_excess_db"] < 0, r
+    r = judged(monkeypatch, "24-DynRange", {**takes, "dr_soft_Phaser": fault(SOFT["dr_soft_Phaser"])})
+    assert not r["passed"] and r["objective_score"] < 9 and r["noise_beside_tone_db"] < -127, r
+
+
 @pytest.mark.parametrize("fault, level", [(noise(3.0, -100), -100), (behind_a_lowpass(noise(3.0, -100)), -106.7),
                                           (tone(60, 3.0, -97), -100)], ids=["white", "behind a lowpass", "a hum"])
 def test_the_noise_level_is_the_level_that_was_put_in(fault, level):
