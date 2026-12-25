@@ -14,7 +14,7 @@ import pathlib
 import time
 import unittest
 
-from audio_ears.core.ws import ws_connect, ws_send_text
+from audio_ears.core.ws import start_drain, ws_connect, ws_send_text
 from ui_test import UITestClient
 
 OSC1_ENGINE, OSC2_ENGINE, OSC2_LEVEL = 10, 15, 18
@@ -44,6 +44,7 @@ class AliasMeter(unittest.TestCase):
     def setUpClass(cls):
         cls.client = UITestClient()
         cls.sock = ws_connect()
+        start_drain(cls.sock)
 
     @classmethod
     def tearDownClass(cls):
