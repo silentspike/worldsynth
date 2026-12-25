@@ -9,7 +9,7 @@
     "created": 1797431154,
     "modified": 1797431154,
     "engines": ["genetic"],
-    "character": {"brightness": 0.2855, "warmth": 0.4815, "movement": 0.0966, "richness": 0.3558, "attack": 0.8843, "width": 0.0084, "mod_rate_hz": 0.0000}
+    "character": {"brightness": 0.2855, "warmth": 0.4815, "movement": 0.0966, "richness": 0.3558, "attack": 0.8843, "width": 0.0084, "mod_rate_hz": 0.0000, "centroid_hz": 430.0, "flatness": 0.00000, "rolloff_hz": 548.1}
   },
   "layers": [
     {
