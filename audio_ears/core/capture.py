@@ -278,8 +278,11 @@ def record_raw(ws_send: WsSender, name: str, duration_s: float) -> Path:
 def set_run_id(name: str, run_id: str) -> None:
     """A result kept from an earlier run of a suite goes by the recording it was measured on, and by its place in the loop."""
     (WAV_DIR / f"{name}.run_id").write_text(run_id)
-    if run_id in _UR22_PLACES:
-        (WAV_DIR / f"{name}.ur22").write_text(_UR22_PLACES[run_id])
+    place = _UR22_PLACES.get(run_id)
+    if place:
+        (WAV_DIR / f"{name}.ur22").write_text(place)
+    elif place is not None:  # the loop missed it: the place that stands there is that of a later recording
+        (WAV_DIR / f"{name}.ur22").unlink(missing_ok=True)
 
 
 def get_run_id(name: str) -> str:
@@ -371,7 +374,7 @@ def record_and_load(ws_send: WsSender, name: str, duration_s: float) -> tuple[np
 ur22_take_active = False
 
 
-# Where in the session a recording lies, by its run id.
+# Where in the session a recording lies, by its run id; "" for one the recorder missed.
 _UR22_PLACES: dict[str, str] = {}
 _UR22_LOST: dict[str, str] = {}
 
@@ -405,6 +408,7 @@ def _log_ur22_segment(
         # No recorder, no place: one of an earlier pass would be read as this one's.
         ur22_meta.unlink(missing_ok=True)
         if not ur22._ended:
+            _UR22_PLACES[run_id] = ""
             _UR22_LOST[run_id or name] = LoopLost(f"{name}: the UR22 recorder had stopped")
             print(f"    {name}: NOT MEASURED over the UR22: its recorder has stopped", flush=True)
         return

@@ -153,6 +153,8 @@ def test_what_a_dead_recorder_missed_is_played_again(bench):
 def test_a_test_that_failed_beside_the_loop_stays_failed(bench):
     tests = suite(bench, die_in=1, ends_it=False, red=("b",))
     assert not tests["b"]["passed"] and bench.ledger.unmeasured == {}
+    # It goes by its recording of the first pass, which the loop does not hold: not by the place of the second.
+    assert capture.get_run_id("b") == "b-2" and bench.level("b") is None
 
 
 def test_a_window_pass_of_a_suite_that_ended_it_starts_no_recorder(bench, capsys):
