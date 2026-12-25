@@ -4,6 +4,10 @@
   Bend-Octave-Down   with a range of twelve semitones, the wheel at its bottom is an octave down
   Bend-Glide         a wheel that jumps arrives as a glide: no period differs from the last by a step
   Vibrato-Clean      a vibrato from the matrix leaves nothing at the block rate beside the tone
+  Vibrato-Wavetable  the same on the wavetable, FM, the sub and the formant voice: each takes
+  Vibrato-FM         the pitch of the note on a way of its own, and each took it once per
+  Vibrato-Sub        block when the oscillators had stopped doing so
+  Vibrato-Formant
   ModWheel-Level     the modulation wheel is a source of the matrix: routed to the level, it takes it down
   Frame-By-Matrix    the matrix moves the frame position of the wavetable: a macro carries it to the saw
   Sustain-Holds      with the pedal down a key let go sounds on; the pedal up lets it ring out
@@ -27,7 +31,7 @@ from . import wt_morph
 
 _RECORDING_MAP: dict[str, list[str]] = {}
 
-SINE, WAVETABLE = 0, 7
+SINE, FM, WAVETABLE, FORMANT = 0, 6, 7, 12
 NOTE, HIGH_NOTE = 72, 96
 PARAM_BEND_RANGE, PARAM_FRAME, PARAM_MACRO_1 = 216, 173, 250
 MATRIX_SLOT_0 = 220  # source, target, amount
@@ -38,6 +42,10 @@ RECORDINGS = {
     "Bend-Octave-Down": "wheel_bend_octave_down",
     "Bend-Glide": "wheel_bend_glide",
     "Vibrato-Clean": "wheel_vibrato",
+    "Vibrato-Wavetable": "wheel_vibrato_wavetable",
+    "Vibrato-FM": "wheel_vibrato_fm",
+    "Vibrato-Sub": "wheel_vibrato_sub",
+    "Vibrato-Formant": "wheel_vibrato_formant",
     "ModWheel-Level": "wheel_mod_level",
     "Frame-By-Matrix": "wheel_frame_by_matrix",
     "Sustain-Holds": "wheel_sustain_holds",
@@ -111,6 +119,32 @@ def block_rate_sidebands_db(signal: np.ndarray, sr: int, tone_hz: float, block_h
     return float(10.0 * np.log10(max(band(tone_hz - block_hz, 100.0) + band(tone_hz + block_hz, 100.0), 1e-30) / tone))
 
 
+# In samples: what cannot take its pitch at each sample takes it every 16 (src/engine/block_engines.zig). Coarser steps
+# lie nearest to the tone at a rate of their own, which neither the block's nor that of 16 reads.
+PITCH_STEPS = (16, 32, 64)
+VIBRATO_REACH = 0.04  # a partial moves by 3 % either way at 50 cents, and its own lines go on a little
+
+
+def step_rate_sidebands_db(signal: np.ndarray, sr: int, tone_hz: float, step_hz: float) -> float:
+    """Energy 100 Hz either side of the tone + and - every multiple of the step rate, against the tone and its own motion.
+
+    A place where a partial of the tone moves itself is left out: it cannot be told from a step there.
+    """
+    piece = np.asarray(signal, dtype=np.float64)[:sr]
+    spectrum = np.abs(np.fft.rfft(piece * np.hanning(len(piece)))) ** 2
+    hz = np.fft.rfftfreq(len(piece), 1.0 / sr)
+    tone = float(spectrum[np.abs(hz - tone_hz) <= 150.0].sum())
+    if tone <= 0.0:
+        return 0.0
+    places = [abs(tone_hz + way * times * step_hz) for times in range(1, int(sr / 2 / step_hz) + 1) for way in (-1, 1)]
+    beside = 0.0
+    for place in places:
+        partial = max(1, round(place / tone_hz)) * tone_hz
+        if place < sr / 2 - 100.0 and abs(place - partial) > VIBRATO_REACH * partial + 200.0:
+            beside += float(spectrum[np.abs(hz - place) <= 100.0].sum())
+    return float(10.0 * np.log10(max(beside, 1e-30) / tone))
+
+
 def score_cents(off: float) -> int:
     return 10 if off <= 1.0 else 9 if off <= 2.0 else 8 if off <= 4.0 else 5 if off <= 15.0 else 0
 
@@ -144,18 +178,22 @@ def judge_one(name: str, signal: np.ndarray, sr: int, block_hz: float) -> dict:
         score = 0 if arrived < 190.0 else 10 if largest <= 70.0 else 9 if largest <= 80.0 else 8 if largest <= 90.0 else 4
         return {**result, "objective_score": score, "passed": score >= TARGET, "largest_step_cents": largest,
                 "detail": f"a jump of the wheel by 200 cents arrives at {arrived:.1f} cents; no period differs from the one before by more than {largest:.1f} cents"}
-    if name == "Vibrato-Clean":
+    if name.startswith("Vibrato-"):
+        # The sub sounds an octave under its key and is played an octave higher.
         tone = note_hz(HIGH_NOTE)
         piece = signal[int(0.3 * sr):]
         beside = block_rate_sidebands_db(piece, sr, tone, block_hz)
+        steps, step = max((step_rate_sidebands_db(piece, sr, tone, sr / size), size) for size in PITCH_STEPS)
+        worst = max(beside, steps)
         windowed = np.asarray(piece[: sr], dtype=np.float64) * np.hanning(min(len(piece), sr))
         spectrum = np.abs(np.fft.rfft(windowed)) ** 2
         hz = np.fft.rfftfreq(len(windowed), 1.0 / sr)
         still = float(spectrum[np.abs(hz - tone) <= 10.0].sum() / max(spectrum[np.abs(hz - tone) <= 150.0].sum(), 1e-30))
         # That the pitch moves: less than half of the tone stays within 10 Hz of the note.
-        score = 0 if still >= 0.5 else 10 if beside <= -80.0 else 9 if beside <= -75.0 else 8 if beside <= -70.0 else 5 if beside <= -60.0 else 0
-        return {**result, "objective_score": score, "passed": score >= TARGET, "sidebands_db": beside,
-                "detail": f"vibrato of 6 Hz on {tone:.0f} Hz ({still:.2f} of the tone stays within 10 Hz): {beside:.1f} dB at the block rate ({block_hz:.1f} Hz) beside it"}
+        score = 0 if still >= 0.5 else 10 if worst <= -80.0 else 9 if worst <= -75.0 else 8 if worst <= -70.0 else 5 if worst <= -60.0 else 0
+        return {**result, "objective_score": score, "passed": score >= TARGET, "sidebands_db": beside, "step_sidebands_db": steps,
+                "detail": f"vibrato of 6 Hz on {tone:.0f} Hz ({still:.2f} of the tone stays within 10 Hz): {beside:.1f} dB at the block rate ({block_hz:.1f} Hz) beside it, "
+                          f"{steps:.1f} dB at the rate of steps of {step} samples ({sr / step:.0f} Hz) and its multiples, the worst of {', '.join(map(str, PITCH_STEPS))}"}
     if name == "ModWheel-Level":
         before, after = rms(signal, sr, *at_rest), rms(signal, sr, *settled)
         ratio = after / before if before > 0.0 else 0.0
@@ -322,10 +360,21 @@ def run_wheels_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     slot(SOURCE_LFO_1, TARGET_PITCH, 0.25)
     time.sleep(0.1)
     record("Vibrato-Clean", HIGH_NOTE, lambda: None)
+    for number, (name, engine) in enumerate((("Vibrato-Wavetable", WAVETABLE), ("Vibrato-FM", FM), ("Vibrato-Formant", FORMANT),
+                                             ("Vibrato-Sub", SINE)), start=5):
+        print(f"\n  [{number}/{total}] {name}...")
+        sp(fixture.get("osc_engine", 10), engine)
+        sub = name == "Vibrato-Sub"
+        if sub:
+            sp(fixture.get("osc_level", 13), 0.0)
+            sp("sub_level", 1.0)
+        time.sleep(0.1)
+        record(name, HIGH_NOTE + 12 if sub else HIGH_NOTE, lambda: None)
+    sp("sub_level", 0.0)
     slot(0, 0, 0.0)
     sp(52, 0.0)
 
-    print(f"\n  [5/{total}] ModWheel-Level...")
+    print(f"\n  [9/{total}] ModWheel-Level...")
     plain_sine()
     slot(SOURCE_MOD_WHEEL, TARGET_LEVEL, -0.8)
     time.sleep(0.1)
@@ -333,7 +382,7 @@ def run_wheels_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     wheel("mod_wheel", 0.0)
     slot(0, 0, 0.0)
 
-    print(f"\n  [6/{total}] Frame-By-Matrix...")
+    print(f"\n  [10/{total}] Frame-By-Matrix...")
     adapter.reset()
     sp(fixture.get("osc_engine", 10), WAVETABLE)
     sp(fixture.get("osc_level", 13), 1.0)
@@ -349,7 +398,7 @@ def run_wheels_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     sp(PARAM_MACRO_1, 0.0)
     slot(0, 0, 0.0)
 
-    print(f"\n  [7/{total}] Sustain-Holds...")
+    print(f"\n  [11/{total}] Sustain-Holds...")
     plain_sine()
     sp(fixture.get("env_release", 43), SHORT_RELEASE_S)
     control(CC_SUSTAIN, 127)
@@ -357,7 +406,7 @@ def run_wheels_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     record("Sustain-Holds", NOTE, let_go_then(lambda: control(CC_SUSTAIN, 0)))
     control(CC_SUSTAIN, 0)
 
-    print(f"\n  [8/{total}] Controllers-Reset...")
+    print(f"\n  [12/{total}] Controllers-Reset...")
     plain_sine()
     sp(fixture.get("env_release", 43), SHORT_RELEASE_S)
     control(CC_SUSTAIN, 127)
