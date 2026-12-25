@@ -488,7 +488,8 @@
             }} />
           {/key}
         </div>
-        <div class="panel-right panel-right-col" class:wave-drawn={hasWavetable && !hasFm} class:wave-and-fm={hasWavetable && hasFm}>
+        <div class="panel-right panel-right-col" class:wave-drawn={hasWavetable && !hasFm} class:wave-and-fm={hasWavetable && hasFm && !showNeural}
+          style:--cards={2 + Number(hasGenetic) + Number(hasGranular)}>
           {#if showNeural}
             <NeuralNavigator />
           {:else}
@@ -960,14 +961,27 @@
     flex: 2.4;
   }
 
-  /* With the FM matrix there as well, the scope gives up some of its height:
-     the matrix keeps its own, and the bars get what a hand needs. */
-  .wave-and-fm > :global(.wt-editor) {
-    flex: 1.35;
+  /* With the FM matrix there as well, the four of them would share 168 px of
+     height, and the bars had none. The matrix is drawn five times as wide as
+     high and left half of its width empty: it stands beside the scope, and
+     the bars get the room under both. */
+  .wave-and-fm {
+    display: grid;
+    grid-template-columns: 1fr 2.2fr;
+    grid-auto-columns: 1.6fr;
+    grid-template-rows: minmax(0, 70fr) minmax(0, 96fr);
+    grid-auto-flow: column;
   }
 
-  .wave-and-fm > :global(:first-child) {
-    flex: 0.65;
+  .wave-and-fm > :global(*) {
+    grid-row: 1;
+    min-width: 0;
+  }
+
+  .wave-and-fm > :global(.wt-editor) {
+    grid-row: 2;
+    grid-column: 1 / span var(--cards);
+    padding: 4px;
   }
 
   .monitor-strip {
