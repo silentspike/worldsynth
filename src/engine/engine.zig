@@ -83,6 +83,7 @@ const oversampling = @import("../dsp/utilities/oversampling.zig");
 const denormals = @import("../dsp/denormals.zig");
 const quality_mod = @import("../dsp/quality.zig");
 const voice_mod_mod = @import("voice_mod.zig");
+const env_key_follow = @import("env_key_follow.zig");
 const mono_mod = @import("mono.zig");
 const note_route = @import("note_route.zig");
 const mod_shapes_mod = @import("mod_shapes.zig");
@@ -5219,7 +5220,8 @@ pub const Engine = struct {
                 if (!hot.active[si] or cold.layer[si] != part.index) continue;
                 const voice_idx: usize = ci * voice.CHUNK_SIZE + si;
                 if (cold.age[si] != self.note_age[voice_idx]) continue;
-                self.envelopes[voice_idx].set_params_live(attack_s, decay_s, sustain, release_s, self.sample_rate);
+                const by = (&self.voice_mod.voices[voice_idx]).env_factor;
+                self.envelopes[voice_idx].set_params_live(attack_s, env_key_follow.time(decay_s, by), sustain, env_key_follow.time(release_s, by), self.sample_rate);
             }
         }
     }
@@ -5445,7 +5447,10 @@ pub const Engine = struct {
                 // A mono voice that goes to another key (#541), before what
                 // the voice manager asks besides: a move and the last key
                 // let go in one block start the voice again and let it go.
-                if (!note_started and self.voice_mod.live[voice_idx]) self.voice_mod.take_move(voice_idx, part.index, env, &hot.amplitude[si]);
+                if (!note_started and self.voice_mod.live[voice_idx] and self.voice_mod.take_move(voice_idx, part.index, env, &hot.amplitude[si])) {
+                    const by = (&self.voice_mod.voices[voice_idx]).env_factor;
+                    env.set_params(attack_s, env_key_follow.time(decay_s, by), sustain, env_key_follow.time(release_s, by), self.sample_rate);
+                }
 
                 if (note_started and hot.env_stage[si] == .choke) {
                     // Ended before its first block (its key was struck
@@ -5495,11 +5500,12 @@ pub const Engine = struct {
                     if (voice_idx < unison_edges.POOL_VOICES) {
                         for (&self.unison_edge_pool[voice_idx]) |*path| path.note_start();
                     }
-                    env.set_params(attack_s, decay_s, sustain, release_s, self.sample_rate);
-                    env.note_on();
                     // Its velocity, envelopes, glide and expressions (#541),
                     // and its level from its velocity and the velocity curve.
                     hot.amplitude[si] = self.voice_mod.note_start(voice_idx, part.index, @intCast(cold.note[si] & 0x7F), @intCast(cold.velocity[si] & 0x7F), hot.phase_inc[si]);
+                    const by = (&self.voice_mod.voices[voice_idx]).env_factor;
+                    env.set_params(attack_s, env_key_follow.time(decay_s, by), sustain, env_key_follow.time(release_s, by), self.sample_rate);
+                    env.note_on();
                     // Let go before its first block (struck and let go
                     // between two blocks: a ratchet of the arpeggiator with
                     // a short gate): it sounds for the length of a block
@@ -8235,6 +8241,7 @@ comptime {
         _ = @import("tests/wave_folds.zig");
         _ = @import("tests/voice_range.zig");
         _ = @import("tests/voice_limit.zig");
+        _ = @import("tests/env_key_follow.zig");
         _ = @import("tests/msegs.zig");
         _ = @import("mod_shapes.zig");
         _ = @import("mailbox.zig");
