@@ -49,7 +49,7 @@
   71 audio_ears/tests/test_off_copy.py
   74 audio_ears/tests/test_off_course.py
   67 audio_ears/tests/test_off_glide.py
-   7 audio_ears/tests/test_one_core.py
+   8 audio_ears/tests/test_one_core.py
    8 audio_ears/tests/test_one_target.py
    4 audio_ears/tests/test_osc_click_grid.py
   35 audio_ears/tests/test_osc_expression.py
