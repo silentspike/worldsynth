@@ -604,7 +604,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the grains: each voice and oscillator draws from a start of its own.
     // And for the wavetable on oscillator 1, which starts at its phase, not at 0,
     // and adds it up in 32 bits as on the other two.
-    0x11e8ce957d6048c7,
+    // And for phase distortion: it reads the sine's polynomial, not libm's
+    // sin. The run moves by -126.9 dB under its own level.
+    0x67fef2cecb159470,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
