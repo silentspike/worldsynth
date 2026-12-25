@@ -831,6 +831,12 @@ pub const WsApp = struct {
         return states[layer];
     }
 
+    /// What parameter `id` of `layer` holds now, to every client (as a value
+    /// no client set).
+    pub fn tellHeld(self: *WsApp, layer: usize, id: usize) void {
+        if (self.stateOf(layer)) |state| self.echoes.note_held(state, layer, id);
+    }
+
     /// WP-193: Nach WsApp-Init + Engine-Init den Scene-Manager-Pointer setzen.
     /// Muss VOR dem ersten Scene-Command gesetzt sein.
     pub fn set_scene_manager(self: *WsApp, sm: *scenes_mod.SceneManager) void {
