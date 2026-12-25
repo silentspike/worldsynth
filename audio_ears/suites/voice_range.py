@@ -141,14 +141,14 @@ def keys(rig: Rig, name: str, seconds: float, events) -> None:
     def play(started: float) -> None:
         rig.at(started, first)
         rig.play_keys([(at - first, note, velocity) for at, note, velocity in events])
-    rig.record(name, seconds, during=play)
+    rig.record(name, seconds, during=play, from_onset=True)
 
 
 def midi_score(rig: Rig, name: str, seconds: float, events) -> None:
     """MIDI bytes at their times, over the MIDI connection (one order for all of them)."""
     wire = mw.shared()
     rig.record(name, seconds, during=lambda started: score(
-        rig, started, [(at, (lambda m=messages: wire.send(*m))) for at, *messages in events]))
+        rig, started, [(at, (lambda m=messages: wire.send(*m))) for at, *messages in events]), from_onset=True)
 
 
 # ── how a check reads ──────────────────────────────────────────────────

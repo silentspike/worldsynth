@@ -284,7 +284,7 @@ DECAYS = (0.1, 0.3)
 def play_decay(rig: Rig) -> None:
     for knob in DECAYS:
         room(rig, knob=knob, damping=0.0)
-        rig.record(f"rev_decay_{round(knob * 100)}", decay_take_s(decay_s(knob)), during=lambda started: burst(rig, started))
+        rig.record(f"rev_decay_{round(knob * 100)}", decay_take_s(decay_s(knob)), during=lambda started: burst(rig, started), from_onset=True)
 
 
 def judge_decay(takes: Takes) -> list[Reading]:
@@ -326,7 +326,7 @@ def _damped_name(knob: float, damping: float) -> str:
 def play_damping(rig: Rig) -> None:
     for knob, damping in DAMPED:
         room(rig, knob=knob, damping=damping)
-        rig.record(_damped_name(knob, damping), decay_take_s(decay_s(knob)), during=lambda started: burst(rig, started))
+        rig.record(_damped_name(knob, damping), decay_take_s(decay_s(knob)), during=lambda started: burst(rig, started), from_onset=True)
     # Turned while the room rings, and no note after it: in the takes above the
     # control stands before the reverb wakes, which takes it at once.
     room(rig, knob=RINGING_KNOB, damping=0.0)
@@ -336,7 +336,7 @@ def play_damping(rig: Rig) -> None:
         rig.at(started, BURST_AT_S + RINGING_TURN_S)
         rig.set(DAMPING, RINGING_DAMPING)
 
-    rig.record(RINGING, BURST_AT_S + RINGING_AFTER_S[1] + 0.1, during=turned)
+    rig.record(RINGING, BURST_AT_S + RINGING_AFTER_S[1] + 0.1, during=turned, from_onset=True)
 
 
 def ringing_fall_db(centre: float, sr: int, damping: float = RINGING_DAMPING, late_s: float = 0.0) -> float:
@@ -450,7 +450,7 @@ def play_colour(rig: Rig) -> None:
     rig.set(ENV_SUSTAIN, 0.0)
     try:
         room(rig, knob=0.3, damping=0.0, mix=CLICK_MIX)
-        rig.record("rev_colour", _colour_take_s(), during=lambda started: burst(rig, started, hold=CLICK_HOLD_S))
+        rig.record("rev_colour", _colour_take_s(), during=lambda started: burst(rig, started, hold=CLICK_HOLD_S), from_onset=True)
     finally:
         rig.set(NOISE_COLOR, PINK)
         rig.set(OSC_PAN, 0.0)
@@ -530,7 +530,7 @@ def judge_colour(takes: Takes) -> list[Reading]:
 
 def play_stereo(rig: Rig) -> None:
     room(rig, knob=0.3, damping=0.3)
-    rig.record("rev_stereo", _held_take_s(), during=lambda started: burst(rig, started, hold=HOLD_S))
+    rig.record("rev_stereo", _held_take_s(), during=lambda started: burst(rig, started, hold=HOLD_S), from_onset=True)
 
 
 def judge_stereo(takes: Takes) -> list[Reading]:
@@ -570,7 +570,7 @@ IDLE_S = 1.0
 
 def play_idle(rig: Rig) -> None:
     room(rig, knob=IDLE_KNOB, damping=0.0)
-    rig.record("rev_idle", BURST_AT_S + BURST_S + IDLE_AFTER_S + IDLE_S + 0.1, during=lambda started: burst(rig, started))
+    rig.record("rev_idle", BURST_AT_S + BURST_S + IDLE_AFTER_S + IDLE_S + 0.1, during=lambda started: burst(rig, started), from_onset=True)
 
 
 def judge_idle(takes: Takes) -> list[Reading]:
@@ -635,7 +635,7 @@ def play_turned(rig: Rig) -> None:
                 rig.at(started, at)
                 rig.set(param, value)
 
-        rig.record("rev_turned", 5.2, during=turn)
+        rig.record("rev_turned", 5.2, during=turn, from_onset=False)
     finally:
         rig.note_off(SINE_NOTE)
 
@@ -683,12 +683,12 @@ def play_type(kind: int):
         rig.set(NOISE_COLOR, WHITE)
         rig.set(OSC_PAN, -1.0)
         room(rig, kind=kind, size=ONSET_SIZE, knob=TYPE_KNOB, damping=TYPE_DAMPING, mix=0.5)
-        rig.record(f"rev_type_{name}_onset", ONSET_TAKE_S, during=lambda started: burst(rig, started))
+        rig.record(f"rev_type_{name}_onset", ONSET_TAKE_S, during=lambda started: burst(rig, started), from_onset=True)
         # The decay: pink noise in the middle, all wet, at the size of the default.
         rig.set(NOISE_COLOR, PINK)
         rig.set(OSC_PAN, 0.0)
         room(rig, kind=kind, size=0.5, knob=TYPE_KNOB, damping=TYPE_DAMPING)
-        rig.record(f"rev_type_{name}_decay", decay_take_s(decay_s(TYPE_KNOB)), during=lambda started: burst(rig, started))
+        rig.record(f"rev_type_{name}_decay", decay_take_s(decay_s(TYPE_KNOB)), during=lambda started: burst(rig, started), from_onset=True)
 
     return play
 

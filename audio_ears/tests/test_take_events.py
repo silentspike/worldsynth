@@ -185,7 +185,7 @@ def test_two_keys_of_the_voice_range_suite_let_go_at_once_come_in_one_message(mo
     adapter, plans = FakeAdapter(), []
     adapter.play_plan = lambda groups: plans.append(groups)
     rig = checks.Rig(adapter)
-    monkeypatch.setattr(rig, "record", lambda name, seconds, during: during(time.time()))
+    monkeypatch.setattr(rig, "record", lambda name, seconds, during, from_onset: during(time.time()))
     rig._planned = []
     voice_range.keys(rig, "chord", 0.3, [(0.05, 84, 30), (0.08, 90, 127), (0.1, 84, None), (0.1, 90, None)])
     assert plans == [[("on", 0.0, 30, [84]), ("on", pytest.approx(0.03), 127, [90]),
