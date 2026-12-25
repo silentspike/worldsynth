@@ -29,10 +29,19 @@ presets/
     subtractive/ fm/ wavetable/ granular/ spectral/ physical/
     phase-distortion/ formant/ sample/ neural/ genetic/
                       <code>-<category>-<name>-<nnn>.wsp, e.g. wt-pad-glass-choir-001.wsp
+  held_back/          init-neural.wsp, not shipped: without a model its oscillator is silent
   legacy/             the WP-142 .fb init presets, kept as fixtures of the upgrade
                       formant-filter-v3.fb holds bytes written as schema version 3, formant-filter-v2.wsp
                       the same sound as format version 2: never write them anew
 ```
+
+Every build writes the master index of the bank from the presets themselves
+(`src/presets/index.zig`) and installs it beside them as
+`share/worldsynth/presets/preset_index.json`: id, name, engine, category, path
+from the bank's folder, tags and what the preset sounds like. It is not in the
+repository, so it cannot fall behind the presets. `zig build check-preset-index`
+holds the installed one against the installed presets: no path without a file,
+no preset without an entry, no two of one id.
 
 The program and the plugin find the factory bank in `factory/` beside
 themselves (an unpacked release; a folder of that name counts only with the

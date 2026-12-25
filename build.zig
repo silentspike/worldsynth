@@ -111,6 +111,40 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_factory.step);
     shipped_step.dependOn(&install_factory.step);
 
+    // Their master index (#202), made from the presets with every build, so
+    // that it cannot fall behind them. Its program runs on the machine that
+    // builds and has no engine in it.
+    const index_tool = b.addExecutable(.{
+        .name = "worldsynth-preset-index",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/preset_index_main.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    const write_index = b.addRunArtifact(index_tool);
+    write_index.addArg("write");
+    write_index.addDirectoryArg(b.path("presets/factory"));
+    const index_file = write_index.addOutputFileArg("preset_index.json");
+    // The build keeps what a folder is called, not what is in it: a preset
+    // changed, added or gone makes the index anew only when each is named.
+    addPresetInputs(b, write_index, "presets/factory");
+    const install_index = b.addInstallFile(index_file, "share/worldsynth/presets/preset_index.json");
+    b.getInstallStep().dependOn(&install_index.step);
+    shipped_step.dependOn(&install_index.step);
+
+    // The installed index against the installed presets.
+    const verify_index = b.addRunArtifact(index_tool);
+    verify_index.addArgs(&.{
+        "verify",
+        b.getInstallPath(.prefix, "share/worldsynth/presets/factory"),
+        b.getInstallPath(.prefix, "share/worldsynth/presets/preset_index.json"),
+    });
+    verify_index.has_side_effects = true;
+    verify_index.step.dependOn(&install_factory.step);
+    verify_index.step.dependOn(&install_index.step);
+    b.step("check-preset-index", "Hold the installed preset index against the installed presets").dependOn(&verify_index.step);
+
     // The preset tool (#189, #201, #202): checks, renders without a sound
     // card, compares, upgrades and indexes presets. Not in the default
     // step: it is a second engine to build.
@@ -282,6 +316,18 @@ fn baselineObject(b: *std.Build, target: std.Build.ResolvedTarget, name: []const
 }
 
 /// What the code reads from `build_options`, the same for every module.
+/// Every preset below `folder` as an input of `run`.
+fn addPresetInputs(b: *std.Build, run: *std.Build.Step.Run, folder: []const u8) void {
+    var dir = b.build_root.handle.openDir(folder, .{ .iterate = true }) catch |err| std.debug.panic("{s}: {s}", .{ folder, @errorName(err) });
+    defer dir.close();
+    var walker = dir.walk(b.allocator) catch @panic("OOM");
+    defer walker.deinit();
+    while (walker.next() catch |err| std.debug.panic("{s}: {s}", .{ folder, @errorName(err) })) |e| {
+        if (e.kind != .file or !std.mem.endsWith(u8, e.basename, ".wsp")) continue;
+        run.addFileInput(b.path(b.pathJoin(&.{ folder, e.path })));
+    }
+}
+
 const ProductOptions = struct {
     enable_cuda: bool,
     enable_cufft: bool,

@@ -1231,6 +1231,7 @@ test {
     _ = @import("../presets/wav.zig");
     _ = @import("../presets/render.zig");
     _ = @import("../presets/character.zig");
+    _ = @import("../presets/index.zig");
     _ = @import("../presets/sound_meta.zig");
     _ = @import("../presets/sample_names.zig");
     _ = preset_measure;

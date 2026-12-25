@@ -22,6 +22,7 @@ const preset_library = @import("io/preset_library.zig");
 const character = @import("presets/character.zig");
 const genome = @import("engine/genome.zig");
 const genome_check = @import("presets/genome_check.zig");
+const preset_index = @import("presets/index.zig");
 
 const USAGE =
     \\worldsynth-presets <command> [options]
@@ -252,10 +253,6 @@ fn loadDocument(allocator: std.mem.Allocator, path: []const u8, report: *format.
     return format.parse(allocator, text, report);
 }
 
-fn isPresetFile(name: []const u8) bool {
-    return std.mem.endsWith(u8, name, ".wsp") or std.mem.endsWith(u8, name, ".fb");
-}
-
 /// The preset files of the paths: files as given, folders searched, in order.
 fn collect(allocator: std.mem.Allocator, paths: []const []const u8) !std.ArrayList([]const u8) {
     var files: std.ArrayList([]const u8) = .empty;
@@ -268,25 +265,9 @@ fn collect(allocator: std.mem.Allocator, paths: []const []const u8) !std.ArrayLi
             try files.append(allocator, p);
             continue;
         }
-        var dir = try std.fs.cwd().openDir(p, .{ .iterate = true });
-        defer dir.close();
-        var walker = try dir.walk(allocator);
-        defer walker.deinit();
-        var found: std.ArrayList([]const u8) = .empty;
-        defer found.deinit(allocator);
-        while (try walker.next()) |e| {
-            if (e.kind != .file or !isPresetFile(e.basename)) continue;
-            if (std.mem.indexOf(u8, e.path, "/.") != null or e.path[0] == '.') continue;
-            try found.append(allocator, try std.fs.path.join(allocator, &.{ p, e.path }));
-        }
-        std.mem.sort([]const u8, found.items, {}, lessThan);
-        try files.appendSlice(allocator, found.items);
+        try files.appendSlice(allocator, try preset_index.presetFiles(allocator, p));
     }
     return files;
-}
-
-fn lessThan(_: void, a: []const u8, b: []const u8) bool {
-    return std.mem.lessThan(u8, a, b);
 }
 
 // ── spec ─────────────────────────────────────────────────────────────
@@ -595,7 +576,7 @@ fn cmdUpgrade(allocator: std.mem.Allocator, args: []const []const u8) !void {
     }
     // Presets only: a .v1 or .vN is a kept original, not to be rewritten in itself.
     for (o.paths.items) |path| {
-        if (!isPresetFile(path)) return usage("{s}: upgrade takes .wsp and .fb files", .{path});
+        if (!preset_index.isPresetFile(path)) return usage("{s}: upgrade takes .wsp and .fb files", .{path});
     }
     if (o.out_path) |d| try std.fs.cwd().makePath(d);
     var converted: usize = 0;
@@ -1027,134 +1008,11 @@ fn writeCharacterItem(w: *std.Io.Writer, count: *usize, path: []const u8, c: ?*c
 fn cmdIndex(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const o = try parseOptions(allocator, args);
     if (o.paths.items.len != 1) return usage("index one bank folder", .{});
-    // "presets/factory/" as "presets/factory": the paths below it are cut off after it.
-    const root = std.mem.trimRight(u8, o.paths.items[0], "/");
-    if (root.len == 0) return usage("index a bank folder, not /", .{});
-    const files = try collect(allocator, &.{root});
-    if (o.verify) |index_path| return verifyIndex(allocator, root, index_path, files.items);
+    if (std.mem.trimRight(u8, o.paths.items[0], "/").len == 0) return usage("index a bank folder, not /", .{});
+    const root = o.paths.items[0];
+    if (o.verify) |index_path| return preset_index.verifyFile(allocator, root, index_path, out);
     const target = o.out_path orelse return usage("index wants --out FILE or --verify FILE", .{});
-
-    var buf: std.Io.Writer.Allocating = .init(allocator);
-    defer buf.deinit();
-    const w = &buf.writer;
-    var categories = [_]bool{false} ** taxonomy.CATEGORIES.len;
-    var families = [_]bool{false} ** taxonomy.FAMILIES.len;
-    var count: usize = 0;
-    var failed: usize = 0;
-    var entries: std.Io.Writer.Allocating = .init(allocator);
-    defer entries.deinit();
-    for (files.items) |path| {
-        var report = format.Report{};
-        var legacy = false;
-        const doc = loadDocument(allocator, path, &report, &legacy) catch |err| {
-            std.debug.print("{s}: {s}\n", .{ path, @errorName(err) });
-            failed += 1;
-            continue;
-        };
-        defer doc.deinit();
-        if (legacy) {
-            std.debug.print("{s}: an older file, upgrade it first\n", .{path});
-            failed += 1;
-            continue;
-        }
-        const family = taxonomy.primaryFamily(&doc.layers[0].values);
-        families[family] = true;
-        for (taxonomy.CATEGORIES, 0..) |c, i| {
-            if (std.mem.eql(u8, c.id, doc.meta.category)) categories[i] = true;
-        }
-        const rel = try std.fs.path.relative(allocator, root, path);
-        const ew = &entries.writer;
-        if (count > 0) try ew.writeAll(",\n");
-        try ew.print("    {{\"id\":{f},\"name\":{f},\"engine\":\"{s}\",\"category\":{f},\"bank\":\"{s}\",\"path\":{f},\"tags\":[", .{
-            std.json.fmt(std.fs.path.stem(path), .{}),                             std.json.fmt(doc.meta.name, .{}), taxonomy.FAMILIES[family].id, std.json.fmt(doc.meta.category, .{}),
-            if (std.mem.eql(u8, doc.meta.category, "init")) "Init" else "Factory", std.json.fmt(rel, .{}),
-        });
-        for (doc.meta.tags, 0..) |t, k| {
-            if (k > 0) try ew.writeByte(',');
-            try ew.print("{f}", .{std.json.fmt(t, .{})});
-        }
-        try ew.print("],\"author\":{f},\"modified\":{d},\"character\":", .{ std.json.fmt(doc.meta.author, .{}), doc.meta.modified });
-        // What it sounds like (#201), by the names of its axes; null: not analysed.
-        if (doc.meta.character) |c| {
-            try ew.writeByte('{');
-            for (format.CHARACTER_AXES, c, 0..) |axis, v, k| {
-                if (k > 0) try ew.writeByte(',');
-                try ew.print("\"{s}\":{d:.4}", .{ axis, v });
-            }
-            try ew.writeByte('}');
-        } else try ew.writeAll("null");
-        if (doc.meta.width) |v| try ew.print(",\"width\":{d:.4}", .{v}) else try ew.writeAll(",\"width\":null");
-        if (doc.meta.mod_rate_hz) |v| try ew.print(",\"mod_rate_hz\":{d:.4}", .{v}) else try ew.writeAll(",\"mod_rate_hz\":null");
-        if (doc.meta.centroid_hz) |v| try ew.print(",\"centroid_hz\":{d:.1}", .{v}) else try ew.writeAll(",\"centroid_hz\":null");
-        if (doc.meta.flatness) |v| try ew.print(",\"flatness\":{d:.5}", .{v}) else try ew.writeAll(",\"flatness\":null");
-        if (doc.meta.rolloff_hz) |v| try ew.print(",\"rolloff_hz\":{d:.1}", .{v}) else try ew.writeAll(",\"rolloff_hz\":null");
-        try ew.writeByte('}');
-        count += 1;
-    }
-    try w.print("{{\n  \"version\": 1,\n  \"format_version\": {d},\n  \"preset_count\": {d},\n  \"banks\": [\"Factory\", \"Init\"],\n  \"categories\": [", .{ format.VERSION, count });
-    var first = true;
-    for (taxonomy.CATEGORIES, categories) |c, used| {
-        if (!used) continue;
-        try w.print("{s}\"{s}\"", .{ if (first) "" else ", ", c.id });
-        first = false;
-    }
-    try w.writeAll("],\n  \"engines\": [");
-    first = true;
-    for (taxonomy.FAMILIES, families) |f, used| {
-        if (!used) continue;
-        try w.print("{s}\"{s}\"", .{ if (first) "" else ", ", f.id });
-        first = false;
-    }
-    try w.print("],\n  \"presets\": [\n{s}\n  ]\n}}\n", .{entries.written()});
-    try std.fs.cwd().writeFile(.{ .sub_path = target, .data = buf.written() });
-    try out.print("{s}: {d} presets, {d} not indexed\n", .{ target, count, failed });
-    if (failed > 0) return error.Failed;
-}
-
-fn verifyIndex(allocator: std.mem.Allocator, root: []const u8, index_path: []const u8, files: []const []const u8) !void {
-    const text = try std.fs.cwd().readFileAlloc(allocator, index_path, 16 << 20);
-    const parsed = std.json.parseFromSlice(std.json.Value, allocator, text, .{}) catch {
-        std.debug.print("{s}: no JSON\n", .{index_path});
-        return error.Failed;
-    };
-    const top = if (parsed.value == .object) parsed.value.object else {
-        std.debug.print("{s}: no index (not an object)\n", .{index_path});
-        return error.Failed;
-    };
-    const presets_value = top.get("presets") orelse .null;
-    const count_value = top.get("preset_count") orelse .null;
-    if (presets_value != .array or count_value != .integer) {
-        std.debug.print("{s}: no index (no presets list or preset_count)\n", .{index_path});
-        return error.Failed;
-    }
-    const presets = presets_value.array.items;
-    var broken: usize = 0;
-    var named = std.StringHashMap(void).init(allocator);
-    for (presets, 0..) |p, i| {
-        const rel_value = if (p == .object) p.object.get("path") orelse .null else .null;
-        if (rel_value != .string) {
-            try out.print("broken: entry {d} has no path\n", .{i});
-            broken += 1;
-            continue;
-        }
-        const rel = rel_value.string;
-        const full = try std.fs.path.join(allocator, &.{ root, rel });
-        try named.put(full, {});
-        std.fs.cwd().access(full, .{}) catch {
-            try out.print("broken: {s}\n", .{rel});
-            broken += 1;
-        };
-    }
-    const count_said = count_value.integer;
-    var orphans: usize = 0;
-    for (files) |f| {
-        if (!named.contains(f)) {
-            try out.print("orphan: {s}\n", .{f});
-            orphans += 1;
-        }
-    }
-    try out.print("{s}: {d} presets named ({d} said), {d} broken, {d} orphans\n", .{ index_path, presets.len, count_said, broken, orphans });
-    if (broken > 0 or orphans > 0 or count_said != @as(i64, @intCast(presets.len))) return error.Failed;
+    return preset_index.writeFile(allocator, root, target, out);
 }
 
 // ── audition ─────────────────────────────────────────────────────────
