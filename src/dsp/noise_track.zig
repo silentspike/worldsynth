@@ -238,8 +238,11 @@ pub fn Voice(comptime streams: usize) type {
         /// Once a block, at no amount too: a filter that is on its way out
         /// is still in.
         pub fn block(self: *Self, note_hz: f64, amount: f64, color: Color, sample_rate: f64, frames: usize) ?Block {
-            if (self.fresh or note_hz != self.note_hz or amount != self.amount or color != self.color or sample_rate != self.rate) {
+            if (note_hz != self.note_hz or amount != self.amount or color != self.color or sample_rate != self.rate) {
                 self.go(note_hz, amount, color, sample_rate);
+            } else if (self.fresh) {
+                // The same key again: the filter is worked out already.
+                self.stand();
             }
             if (self.left == 0) return if (self.coeffs) |c| .{ .at = c } else null;
 
@@ -270,11 +273,7 @@ pub fn Voice(comptime streams: usize) type {
             self.color = color;
             self.rate = sample_rate;
             self.coeffs = if (corner_of(note_hz, amount, sample_rate)) |fc| Coeffs.of(fc, color, sample_rate) else null;
-            if (self.fresh) {
-                self.fresh = false;
-                self.left = 0;
-                return self.arrive();
-            }
+            if (self.fresh) return self.stand();
             const out = self.now.wet == 0.0;
             if (out and self.coeffs == null) return;
             if (out) {
@@ -296,6 +295,13 @@ pub fn Voice(comptime streams: usize) type {
             self.wet_step = (to.wet - self.now.wet) * each;
         }
 
+        /// A note begins where its filter is to be.
+        fn stand(self: *Self) void {
+            self.fresh = false;
+            self.left = 0;
+            self.arrive();
+        }
+
         fn arrive(self: *Self) void {
             self.now = if (self.coeffs) |c| .{ .g = c.g, .gain = c.gain, .wet = 1.0 } else .{ .g = 0.0, .gain = 1.0, .wet = 0.0 };
         }
@@ -314,6 +320,31 @@ test "noise keytrack: the corner is 16 times the note at 1, none at 0, between f
     try testing.expectApproxEqRel(@sqrt(20_000.0 * 16.0 * 65.406), corner_of(65.406, 0.5, 48_000.0).?, 1e-12);
     // C7 and above: open.
     try testing.expectEqual(@as(?f64, null), corner_of(2093.0, 1.0, 48_000.0));
+}
+
+test "noise keytrack: the same key again in the middle of a way begins where the way goes, as another voice does" {
+    const rate: f64 = 48_000.0;
+    var again: Voice(1) = .{};
+    again.note_start();
+    _ = again.block(65.406, 0.2, .pink, rate, 32);
+    // On its way to another amount, and the note is struck anew.
+    try testing.expect(again.block(65.406, 0.9, .pink, rate, 32).?.moving == 32);
+    again.note_start();
+    var other: Voice(1) = .{};
+    other.note_start();
+    const a = again.block(65.406, 0.9, .pink, rate, 32).?;
+    const b = other.block(65.406, 0.9, .pink, rate, 32).?;
+    try testing.expectEqual(@as(usize, 0), a.moving);
+    try testing.expectEqual(b.at, a.at);
+    try testing.expectEqual(other.now, again.now);
+    // And it is the one it had, not one worked out again: marked, it comes
+    // back with its mark.
+    again.coeffs.?.gain = 123.0;
+    again.note_start();
+    try testing.expectEqual(@as(f64, 123.0), again.block(65.406, 0.9, .pink, rate, 32).?.at.gain);
+    // Another key is worked out.
+    again.note_start();
+    try testing.expect(again.block(130.81, 0.9, .pink, rate, 32).?.at.gain != 123.0);
 }
 
 test "noise keytrack: white noise through the filter keeps its level, and its centre of power rises an octave an octave" {

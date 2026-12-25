@@ -41,20 +41,23 @@ def suites(tmp_path, monkeypatch):
     still = SimpleNamespace(sleep=lambda s: None, time=lambda: 0.0)
     for module in (filters, golden_runner, regression):
         monkeypatch.setattr(module, "time", still)
-    level = SimpleNamespace(value=0.2)
+    level = SimpleNamespace(value=0.2, struck=0)
     level.spoil = lambda x: x
 
     def sound():
         return level.spoil(_tone(4.0, level.value))
-    monkeypatch.setattr(capture, "record_raw", lambda send, name, dur: name)
-    monkeypatch.setattr(capture, "load_capture", lambda path: (sound(), sound(), SR))
+    for module in (capture, filters):
+        monkeypatch.setattr(module, "load_capture", lambda path: (sound(), sound(), SR))
     monkeypatch.setattr(regression, "record_and_load", lambda send, name, dur: (sound(), SR))
     (tmp_path / "wav").mkdir()
     monkeypatch.setattr(golden_runner, "WAV_DIR", tmp_path / "wav")
 
-    def played(adapter, pattern, name, warmup):
+    def played(adapter, pattern, name, warmup=300):
         (tmp_path / "wav" / f"{name}.f32raw").write_bytes(b"x")
     monkeypatch.setattr(golden_runner, "_play_midi_pattern", played)
+    # What the engine writes beside a recording: the first note, struck with the take.
+    monkeypatch.setattr(filters.take_events, "fetch", lambda run_id, folder, name: {
+        "sample_rate": SR, "dropped": 0, "events": [{"kind": "note_on", "note": 60, "frame": level.struck}]})
     for name in ("hard_reset", "apply_patch", "apply_variant"):
         monkeypatch.setattr(golden_runner, name, lambda *args: None)
     monkeypatch.setattr(golden_runner, "load_pack", lambda: {

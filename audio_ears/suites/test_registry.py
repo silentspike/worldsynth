@@ -553,15 +553,3 @@ def expand_test_filter(names: set[str]) -> set[str]:
     'dispatch_SVF' stays as-is. '1-Dispatch' expands to 8 recordings."""
     from .test_names import recordings_of
     return recordings_of("filters", names)
-
-
-def list_tests():
-    """Print all available tests grouped by aggregate."""
-    print(f"\n  {len(RECORDINGS)} atomic tests in {len(AGGREGATES)} groups:\n")
-    for agg_name, agg in AGGREGATES.items():
-        print(f"  {agg_name} [{len(agg.recordings)} recordings, gate={agg.gate}]")
-        for rec_name in agg.recordings:
-            est = RECORDINGS[rec_name].expected_dur_s
-            print(f"    {rec_name} (~{est:.0f}s)")
-    total_est = sum(r.expected_dur_s for r in RECORDINGS.values())
-    print(f"\n  Total: {len(RECORDINGS)} tests, ~{total_est:.0f}s ({total_est/60:.0f}min)")

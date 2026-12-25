@@ -52,6 +52,12 @@ pub const VoiceManager = struct {
     /// oscillator's unison at a note start, per layer (#470, start_phases).
     uni_phase: [voice.MAX_LAYERS][3]f32 = [_][3]f32{.{ 0.5, 0.5, 0.5 }} ** voice.MAX_LAYERS,
     uni_count: [voice.MAX_LAYERS][3]usize = [_][3]usize{.{ 1, 1, 1 }} ** voice.MAX_LAYERS,
+    /// The most notes of each layer that sound at a time (voice_limit), as
+    /// the layer has it when a note starts; 0: as many as there are voices.
+    note_limit: [voice.MAX_LAYERS]u8 = [_]u8{0} ** voice.MAX_LAYERS,
+    /// The age of the note each voice played its last block of, as the
+    /// engine keeps it: a voice of another age has not sounded yet.
+    heard: ?*const [voice.MAX_VOICES]u32 = null,
     // xorshift32 PRNG for random phase (audio-safe: no heap, no branches, deterministic)
     prng_state: u32 = PRNG_START,
     /// The frequency of each key as the engine's tuning has it (#535,
@@ -173,6 +179,9 @@ pub const VoiceManager = struct {
             }
         }
 
+        // A layer at its limit: notes of it give way, faded out like these.
+        if (self.note_limit[layer] > 0) fading += self.make_room(note, layer);
+
         // With the pool nearly full the oldest voice gives way now, faded
         // out, so that the notes that follow find a voice that is free. A
         // voice that is fading already is as good as free in a few
@@ -283,6 +292,82 @@ pub const VoiceManager = struct {
         if (self.age_counter == 0) self.age_counter = 1;
         self.pool.cold[c].age[s] = std.math.maxInt(u32) - self.age_counter;
         return idx;
+    }
+
+    /// Tell the notes of `layer` to fade that are too many for `note` to
+    /// come within the layer's limit: one, or more after the limit was
+    /// lowered. Notes that fade already do not count. Returns how many.
+    fn make_room(self: *VoiceManager, note: u7, layer: u2) u32 {
+        // Those of the layer that sound, once: with a limit that was lowered
+        // under many notes each that goes is looked for among these alone.
+        var list: [voice.MAX_VOICES]voice.VoiceIndex = undefined;
+        var sounding: usize = 0;
+        for (&self.pool.hot, &self.pool.cold, 0..) |*hot, *cold, ci| {
+            for (0..voice.CHUNK_SIZE) |si| {
+                if (!hot.active[si] or cold.layer[si] != layer or hot.env_stage[si] == .choke) continue;
+                list[sounding] = @intCast(ci * voice.CHUNK_SIZE + si);
+                sounding += 1;
+            }
+        }
+        var told: u32 = 0;
+        while (sounding >= self.note_limit[layer] and sounding > 0) : (told += 1) {
+            const which = self.next_to_go(note, list[0..sounding]);
+            const loc = voice.VoicePool.voice_loc(list[which]);
+            self.pool.hot[loc.chunk].env_stage[loc.slot] = .choke;
+            sounding -= 1;
+            // In order, as they were: of two that are equal the first goes.
+            std.mem.copyForwards(voice.VoiceIndex, list[which..sounding], list[which + 1 .. sounding + 1]);
+        }
+        return told;
+    }
+
+    /// Which of the notes in `list` gives way to `note`, its place there:
+    /// a note let go before one that is held, the quietest of them (envelope
+    /// times velocity: the least is missed); else the oldest that is held,
+    /// but not the lowest of all, the new one among them, while there is
+    /// another: the bass carries the chord. A note struck and let go between
+    /// two blocks counts as held until it has sounded: it has no level yet,
+    /// and would be the quietest before anyone heard it. A held note that has
+    /// decayed to a sustain of 0 (a pluck) is silent and counts as let go:
+    /// as the bass it would keep its place for good, and one that is heard
+    /// would give way.
+    fn next_to_go(self: *const VoiceManager, note: u7, list: []const voice.VoiceIndex) usize {
+        var quietest: ?usize = null;
+        var level: f32 = 0.0;
+        var oldest: ?usize = null;
+        var oldest_age: u32 = 0;
+        var lowest: ?usize = null;
+        var lowest_note: u8 = note;
+        for (list, 0..) |v, i| {
+            const loc = voice.VoicePool.voice_loc(v);
+            const hot = &self.pool.hot[loc.chunk];
+            const cold = &self.pool.cold[loc.chunk];
+            const unheard = if (self.heard) |h| h[v] != cold.age[loc.slot] else false;
+            const decayed = hot.env_stage[loc.slot] == .sustain and hot.env_value[loc.slot] == 0.0;
+            if (decayed or (hot.env_stage[loc.slot] == .release and !unheard)) {
+                const own = hot.env_value[loc.slot] * hot.amplitude[loc.slot];
+                if (quietest == null or own < level) {
+                    quietest = i;
+                    level = own;
+                }
+                continue;
+            }
+            var at = i;
+            if (cold.note[loc.slot] < lowest_note) {
+                // It is the bass; the one that was competes with the rest.
+                lowest_note = cold.note[loc.slot];
+                const before = lowest;
+                lowest = i;
+                at = before orelse continue;
+            }
+            const other = voice.VoicePool.voice_loc(list[at]);
+            const age = self.pool.cold[other.chunk].age[other.slot];
+            if (oldest == null or age > oldest_age) {
+                oldest = at;
+                oldest_age = age;
+            }
+        }
+        return quietest orelse oldest orelse lowest orelse 0;
     }
 
     /// A mono voice goes on with another note (engine/mono.zig): the same
@@ -559,6 +644,77 @@ test "AC-3: voice stealing when pool full" {
     try std.testing.expectEqual(@as(u8, 1), pool.cold[0].layer[0]);
     try std.testing.expectEqual(voice.EnvStage.attack, pool.hot[0].env_stage[0]);
     try std.testing.expectEqual(@as(u32, voice.MAX_VOICES), mgr.active_count());
+}
+
+/// The notes of `layer` that sound and are not fading, lowest first, into `out`.
+fn sounding_notes(pool: *const voice.VoicePool, layer: u2, out: *[128]u7) []const u7 {
+    var n: usize = 0;
+    for (&pool.hot, &pool.cold) |*hot, *cold| for (0..voice.CHUNK_SIZE) |s| {
+        if (!hot.active[s] or hot.env_stage[s] == .choke or cold.layer[s] != layer) continue;
+        out[n] = @intCast(cold.note[s]);
+        n += 1;
+    };
+    std.mem.sortUnstable(u7, out[0..n], {}, std.sort.asc(u7));
+    return out[0..n];
+}
+
+/// The voice that plays `note` in `layer`, its stage and level set.
+fn stand(pool: *voice.VoicePool, note: u7, stage: voice.EnvStage, level: f32) void {
+    for (&pool.hot, &pool.cold) |*hot, *cold| for (0..voice.CHUNK_SIZE) |s| {
+        if (!hot.active[s] or cold.note[s] != note) continue;
+        hot.env_stage[s] = stage;
+        hot.env_value[s] = level;
+    };
+}
+
+test "voice limit: a layer sounds as many notes as it is let, the others what they like; 0 is no limit" {
+    var out: [128]u7 = undefined;
+    for ([_]u8{ 1, 2, 8 }) |limit| {
+        var pool: voice.VoicePool = undefined;
+        pool.init();
+        var mgr = VoiceManager.init(&pool, 44100.0);
+        mgr.note_limit[1] = limit;
+        for (0..limit + 3) |i| {
+            mgr.note_on(@intCast(60 + i), 100, 1, -1);
+            mgr.note_on(@intCast(60 + i), 100, 2, -1);
+            try std.testing.expectEqual(@min(i + 1, limit), sounding_notes(&pool, 1, &out).len);
+        }
+        try std.testing.expectEqual(@as(usize, limit + 3), sounding_notes(&pool, 2, &out).len);
+    }
+}
+
+test "voice limit: notes let go give way first, the quietest of them; then the oldest held, never the bass" {
+    var out: [128]u7 = undefined;
+    var pool: voice.VoicePool = undefined;
+    pool.init();
+    var mgr = VoiceManager.init(&pool, 44100.0);
+    // The oldest is the bass, the next oldest 67; 72 and 76 are let go, 76 the younger and quieter one.
+    for ([_]u7{ 48, 67, 64, 72, 76 }) |n| mgr.note_on(n, 100, 0, -1);
+    for ([_]u7{ 48, 67, 64 }) |n| stand(&pool, n, .sustain, 0.1);
+    stand(&pool, 72, .release, 0.6);
+    stand(&pool, 76, .release, 0.3);
+    mgr.note_limit[0] = 5;
+    mgr.note_on(79, 100, 0, -1);
+    try std.testing.expectEqualSlices(u7, &.{ 48, 64, 67, 72, 79 }, sounding_notes(&pool, 0, &out));
+    mgr.note_on(81, 100, 0, -1);
+    try std.testing.expectEqualSlices(u7, &.{ 48, 64, 67, 79, 81 }, sounding_notes(&pool, 0, &out));
+    // All held: 48 is the oldest and the bass, 67 the next.
+    mgr.note_on(83, 100, 0, -1);
+    try std.testing.expectEqualSlices(u7, &.{ 48, 64, 79, 81, 83 }, sounding_notes(&pool, 0, &out));
+    // A new bass: the one before it is a note like the others, and the oldest.
+    mgr.note_on(36, 100, 0, -1);
+    try std.testing.expectEqualSlices(u7, &.{ 36, 64, 79, 81, 83 }, sounding_notes(&pool, 0, &out));
+    // The key of a note that sounds: that note gives way, and no other.
+    mgr.note_on(64, 100, 0, -1);
+    try std.testing.expectEqualSlices(u7, &.{ 36, 64, 79, 81, 83 }, sounding_notes(&pool, 0, &out));
+    // The limit lowered under the sound: with the next note all that are too many go.
+    mgr.note_limit[0] = 2;
+    mgr.note_on(85, 100, 0, -1);
+    try std.testing.expectEqualSlices(u7, &.{ 36, 85 }, sounding_notes(&pool, 0, &out));
+    // One note: the bass goes too.
+    mgr.note_limit[0] = 1;
+    mgr.note_on(88, 100, 0, -1);
+    try std.testing.expectEqualSlices(u7, &.{88}, sounding_notes(&pool, 0, &out));
 }
 
 test "a voice that is taken is the quietest of those on their way out" {

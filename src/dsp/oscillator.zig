@@ -399,7 +399,9 @@ inline fn naive_sync_edges(w: SyncWave, from: f32, to: f32, inc: f32, extra: f32
         .saw, .square => {
             // Every half cycle crossed: a saw jumps at whole ones (1 -> -1),
             // a square at whole ones (-1 -> 1) and halves (1 -> -1).
-            var edge = @floor(from * 2.0 + 1.0) * 0.5;
+            // The 1 is added to the whole number: added inside, the last
+            // phase under a half was rounded up to it and its edge left out.
+            var edge = (@floor(from * 2.0) + 1.0) * 0.5;
             while (edge <= to) : (edge += 0.5) {
                 const whole = edge == @floor(edge);
                 const jump: f32 = if (w == .square) (if (whole) 2.0 else -2.0) else if (whole) -2.0 else 0.0;
@@ -412,7 +414,7 @@ inline fn naive_sync_edges(w: SyncWave, from: f32, to: f32, inc: f32, extra: f32
         },
         .triangle => {
             // Its corners at a quarter (slope +4 to -4) and three quarters.
-            var corner = @floor((from - 0.25) * 2.0 + 1.0) * 0.5 + 0.25;
+            var corner = (@floor((from - 0.25) * 2.0) + 1.0) * 0.5 + 0.25;
             while (corner <= to) : (corner += 0.5) {
                 const top = corner - @floor(corner) < 0.5;
                 b.add_ramp(extra + (to - corner) / inc, @as(f32, if (top) -8.0 else 8.0) * inc);
@@ -487,6 +489,21 @@ test "a phase comes back into its cycle by whole turns, to the bit" {
         for (&phases, 0..) |*p, k| p.* = @as(f32, @floatFromInt(n)) * 0.000_83 * @as(f32, @floatFromInt(k + 1));
         const got: [8]f32 = in_cycle_v(8, phases);
         for (phases, got) |p, g| try std.testing.expectEqual(p - @floor(p), g);
+    }
+}
+
+test "sync: an edge right behind the phase is rounded like any other" {
+    // From the last number under an edge, and from one a millionth before it.
+    for ([_]struct { SyncWave, f32 }{ .{ .square, 0.5 }, .{ .square, 1.0 }, .{ .saw, 1.0 }, .{ .triangle, 0.25 }, .{ .triangle, 0.75 } }) |case| {
+        const wave, const edge = case;
+        var sums: [2]f64 = @splat(0.0);
+        for (&sums, [_]f32{ std.math.nextAfter(f32, edge, 0.0), edge - 1.0e-6 }) |*sum, from| {
+            var b: blep_mod.SyncBlep = .{};
+            _ = naive_sync_advance(wave, from, 0.05, null, &b);
+            for (b.residual) |x| sum.* += @abs(x);
+        }
+        try std.testing.expect(sums[1] > 0.1);
+        try std.testing.expectApproxEqRel(sums[1], sums[0], 1.0e-3);
     }
 }
 
