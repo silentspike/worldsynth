@@ -17,6 +17,12 @@ SR = 48000
 RNG = np.random.default_rng(7)
 
 
+@pytest.fixture(autouse=True)
+def the_same_noise_in_every_order(monkeypatch):
+    """Each test draws its own: what it hears does not depend on the tests before it."""
+    monkeypatch.setitem(globals(), "RNG", np.random.default_rng(7))
+
+
 def db(x):
     return 10 ** (x / 20)
 
@@ -260,14 +266,19 @@ def test_the_three_decide_gate_c_and_are_not_measured_on_the_loop(monkeypatch):
     assert [t["judges"] for t in loop.tests if "judges" in t] == ["2-Slope"]
 
 
-def keytracked(tracking):
+def keytracked(tracking, seed=0, other_noise=()):
     """The recordings of 8-KeyTrack as the suite's own table asks for them, through the engine's low-pass, the cutoff
-    following the note by `tracking` of what is asked."""
+    following the note by `tracking` of what is asked. A note has its own noise, the same in every take of it, as in
+    the engine; the takes begin at different places in it. At the notes of `other_noise` the reference has another."""
     takes = {}
     for name, spec in RECORDINGS.items():
         if spec.group == "8-KeyTrack":
             s = spec.setup
-            source = noise(2.0, -14) if s["osc"] == 4 else saw(440.0 * 2 ** ((spec.note - 69) / 12), 2.0)
+            reference = name.startswith("kt_ref_")
+            rng = np.random.default_rng([seed, spec.note, int(reference and spec.note in other_noise)])
+            late = 0 if reference else 92 + spec.note
+            source = rng.standard_normal(2 * SR + late)[late:] * db(-14) if s["osc"] == 4 else saw(
+                440.0 * 2 ** ((spec.note - 69) / 12), 2.0)
             cutoff = s["cutoff"] * 2 ** (tracking * s["keytrack"] * (spec.note - 60) / 12)
             takes[name] = _svf_lowpass(source, cutoff, k=2.0 * (1.0 - s["reso"]))
     return takes
@@ -276,6 +287,14 @@ def keytracked(tracking):
 def test_a_cutoff_that_follows_the_note_passes(monkeypatch):
     r = judged(monkeypatch, "8-KeyTrack", keytracked(1.0))
     assert r["passed"] and r["objective_score"] >= 9, r
+
+
+@pytest.mark.parametrize("other_noise", [(36,), (84,), (36, 60, 84)], ids=str)
+def test_another_noise_than_the_references_is_no_measurement(monkeypatch, other_noise):
+    """The fit of two noises is chance: one sound filter in three was over the limit at 500 Hz, and none said so."""
+    r = judged(monkeypatch, "8-KeyTrack", keytracked(1.0, other_noise=other_noise))
+    assert not r["passed"] and r["objective_score"] < 9 and "keytrack_worst_error_pct" not in r, r
+    assert r["detail"].startswith("NOT MEASURED") and all(f"{midi} (coherence 0." in r["detail"] for midi in other_noise), r
 
 
 @pytest.mark.parametrize("tracking", [0.0, 0.5, 0.95, -1.0], ids=["none", "half", "a little short", "the wrong way"])
