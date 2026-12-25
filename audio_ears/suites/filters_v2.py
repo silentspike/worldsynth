@@ -1849,8 +1849,8 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     if _need("8-KeyTrack"):
         print("  [8] KeyTrack...")
         # Noise against the open reference of the same note, which is the
-        # same noise in the engine, the cutoff fitted at each note
-        # (#538, A7): 2000 Hz at C4 and an octave a twelve keys at full
+        # same noise in the engine, the cutoff fitted at each note:
+        # 2000 Hz at C4 and an octave a twelve keys at full
         # tracking, so 500, 2000 and 8000 Hz.
         fitted = {}
         common = {}

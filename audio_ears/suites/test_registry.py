@@ -298,7 +298,7 @@ _agg("7-Morph", "quality", ["morph_0.0", "morph_0.5", "morph_1.0"],
 # another note chance was measured with it: 4.5 % of spread at 500 Hz, where
 # 5 % is the limit. On a saw the smoothing found the
 # gaps between its partials, and with no tracking at all the ratio was 28.6
-# and the score 10 (#538, A7).
+# and the score 10.
 for midi in [36, 60, 84]:
     _reg(f"kt_ref_{midi}", "8-KeyTrack", dict(osc=4, ftype=0, cutoff=20000, reso=0.0, keytrack=0.0), note=midi,
          desc=f"KeyTrack-Referenz bei MIDI {midi}: White Noise durch SVF bei cutoff=20kHz (offen), ohne Keytracking.",
