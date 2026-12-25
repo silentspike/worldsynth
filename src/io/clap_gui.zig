@@ -488,13 +488,17 @@ test "a window whose port was taken while the instance was (de)activated serves 
     const first = w.child.?.pid;
     const old_port = w.port;
 
-    // (De)activation: the server stops; meanwhile another socket takes its port.
-    w.pause();
+    // (De)activation: the server stops, and another socket is on its port.
+    // It is there before the server leaves (which lets others of the same user
+    // listen beside it, SO_REUSEPORT): a port that is free the kernel may give
+    // to any program that asks for one, and the bind here failed (AddressInUse).
     const held = try std.posix.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, 0);
     defer std.posix.close(held);
+    try std.posix.setsockopt(held, std.posix.SOL.SOCKET, std.posix.SO.REUSEPORT, &std.mem.toBytes(@as(c_int, 1)));
     const addr = std.net.Address.initIp4(.{ 127, 0, 0, 1 }, old_port);
     try std.posix.bind(held, &addr.any, addr.getOsSockLen());
     try std.posix.listen(held, 1);
+    w.pause();
     tmp.dir.deleteFile("win.sh.args") catch {};
     w.unpause();
 
