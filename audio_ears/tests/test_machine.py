@@ -9,12 +9,13 @@ from pathlib import Path
 
 import pytest
 
+import audio_ears.__main__
 from audio_ears.__main__ import _open_code
 from audio_ears.core import machine
 from audio_ears.core.gates import GateID, GateResult
 from audio_ears.core.machine import Machine, stalls
 from audio_ears.core.path_scoring import ui_path_summary
-from audio_ears.core.transport import REPEATS, TransportAdapter, run_until_valid
+from audio_ears.core.transport import REPEATS, TransportAdapter, calibrate_until_valid, run_until_valid
 from audio_ears.core.ui_ledger import UiLedger
 from audio_ears.tests.ui_desk import Desk, Ran
 
@@ -191,6 +192,42 @@ def test_what_is_spoilt_every_time_is_not_measured_and_not_failed():
     ledger.charge(results, RECORDINGS, suite.ids.get)
     assert "ui_not_measured" not in results[0] and "the machine stood still" in results[1]["ui_not_measured"]
     assert any(line.startswith("NOT MEASURED Sweep: b4") for line in ledger.lines())
+
+
+# ── the calibration before the suites ─
+
+def calibrated(suite: Suite) -> dict:
+    """Two recordings, as a session makes them before its first suite; `made` says which calibration this is."""
+    made = suite.calibrations = getattr(suite, "calibrations", 0) + 1
+    for name in ("cal_silence", "cal_burst"):
+        suite.adapter.ws_send(json.dumps({"cmd": "record", "val": 0.0, "id_str": f"{name}{made}"}))
+    return {"made": made}
+
+
+def test_a_spoilt_calibration_is_made_again_and_the_suite_runs_once():
+    suite = Suite(lambda nth: nth == 2)  # the second recording of the first calibration
+    assert calibrate_until_valid(suite.adapter, lambda: calibrated(suite)) == {"made": 2}
+    assert suite.until_valid() == [{"name": "Level", "run": 1}, {"name": "Sweep", "run": 1}] and suite.runs == 1
+    (line,) = suite.adapter.ledger.lines()[1:]
+    assert line.startswith("ran again 1 times for recordings that are no measurement: 1 recordings, the first cal_burst1:")
+
+
+def test_a_good_calibration_is_made_once():
+    suite = Suite(lambda nth: False)
+    assert calibrate_until_valid(suite.adapter, lambda: calibrated(suite)) == {"made": 1}
+    assert suite.adapter.ledger.lines() == []
+
+
+def test_no_suite_is_judged_against_a_calibration_that_never_was_good():
+    suite = Suite(lambda nth: nth % 2 == 1)
+    with pytest.raises(RuntimeError, match="NOT MEASURED: the calibration was spoilt 4 times, last cal_silence4"):
+        calibrate_until_valid(suite.adapter, lambda: calibrated(suite))
+    assert suite.calibrations == 1 + REPEATS and len(suite.adapter.ledger.repeats) == REPEATS
+
+
+def test_both_ways_to_run_calibrate_so():
+    source = Path(audio_ears.__main__.__file__).read_text()
+    assert source.count("calibrate_session(adapter, marker)") == source.count("calibrate_until_valid(adapter, lambda: calibrate_session(adapter, marker))") == 2
 
 
 # ── what failed on good recordings stays, whatever a later run brings ─
