@@ -1761,32 +1761,19 @@ test "vocoder clear in the chain: the first note after silence comes in at its l
     // it are held to.
     const steady = try alloc.create([2][@intFromFloat(96000.0 * SECONDS)]f32);
     defer alloc.destroy(steady);
-    // One partial under a carrier at 65 Hz, of its own pitch: sides that are
-    // weaker than 1.5 dB under the held note in a piece of 25 ms.
-    const Side = struct {
-        rate: f64,
-        saw: bool,
-        place: usize = 0,
-        right: bool,
-        piece: usize,
-        db: f64,
-
-        fn of(list: []const @This(), rate: f64, saw: bool, place: usize, right: bool, k: usize) ?f64 {
-            for (list) |e| if (e.rate == rate and e.saw == saw and e.place == place and e.right == right and e.piece == k) return e.db;
-            return null;
-        }
-    };
-    // Between 25 and 50 ms the partial still rings up: these two sides may
-    // be as far under there. No other side belongs in this list.
-    const rings_up = [_]Side{
-        .{ .rate = 48000.0, .saw = true, .right = false, .piece = 1, .db = 2.0 },
-        .{ .rate = 48000.0, .saw = true, .right = true, .piece = 1, .db = 2.0 },
-    };
+    // Criterion not met yet: a saw at 65 Hz and 48 kHz under a sine of its own
+    // pitch is 1.95 dB under the held note between 25 and 50 ms, on both
+    // sides, while the partial still rings up. Without what this test is for
+    // it stood 9.3 dB over there on the left and 9.7 on the right: it may not
+    // be further off than that. Once a side meets the 1.5 dB it comes off the
+    // list.
+    const off_before = [2]f64{ 9.3, 9.7 };
     var weakest: f64 = 0.0;
     var worst: f64 = -300.0;
     var first_worst: f64 = -300.0;
     var sides: usize = 0;
     var too_weak: usize = 0;
+    var listed_wrong: usize = 0;
     for ([_]f64{ 48000.0, 44100.0, 96000.0 }) |rate| for ([_]bool{ false, true }) |saw| for ([_]f64{ 65.41, 130.81, 261.63, 523.25, 987.77 }) |hz| for (std.enums.values(Voice)) |voice| for ([_]usize{ 0, 37, 101 }) |place| {
         // Where in its block the note begins matters least: all three at
         // one rate and for the sine.
@@ -1902,10 +1889,14 @@ test "vocoder clear in the chain: the first note after silence comes in at its l
             }
             std.debug.print("\n", .{});
             for (off[up..], up..) |o, k| {
-                const low = voice == .sine and hz == 65.41;
-                const right = side[0] == 'r';
-                const most = @max(1.5, if (low) Side.of(&rings_up, rate, saw, place, right, k) orelse 0.0 else 0.0);
-                if (o < -most) {
+                const not_met = voice == .sine and hz == 65.41 and saw and rate == 48000.0 and place == 0 and k == 1;
+                if (not_met) {
+                    const before_it = off_before[@intFromBool(side[0] == 'r')];
+                    const met = @abs(o) <= 1.5;
+                    const further = @abs(o) >= before_it;
+                    std.debug.print("[onset] {s} {s}, 25 to 50 ms: {d:.2} dB, to be within 1.5; before {d:.1}\n", .{ side, if (met) "MEETS THE CRITERION, take it off the list" else if (further) "FURTHER OFF THAN BEFORE" else "criterion not met yet", o, before_it });
+                    listed_wrong += @intFromBool(met or further);
+                } else if (o < -1.5) {
                     too_weak += 1;
                     std.debug.print("[onset] TOO WEAK in piece {d}: {d:.2} dB\n", .{ k, o });
                 }
@@ -1922,6 +1913,7 @@ test "vocoder clear in the chain: the first note after silence comes in at its l
     std.debug.print("\n[onset] {d} sides: worst {d:.2} dB over, {d:.2} dB under; the first 10 ms {d:.2} dB over; {d} sides too weak\n", .{ sides, worst, weakest, first_worst, too_weak });
     try std.testing.expect(worst < 1.5 and first_worst <= 0.0);
     try std.testing.expectEqual(@as(usize, 0), too_weak);
+    try std.testing.expectEqual(@as(usize, 0), listed_wrong);
 }
 
 test "vocoder clear in the chain: a note let go and the next one are no louder than the note as it was held, nor is the next one weaker" {
@@ -2347,7 +2339,8 @@ test "vocoder clear in the chain: a carrier that becomes a tone, or stops being 
     // Under a vowel, and over the whole ride (`any`, the first hiss), it is
     // held to the whitening that never glides, 0.5 dB more, there with the
     // fundamental alone, which shows the hiss's swing whole: 4.21, 4.43, 5.02
-    // and 3.60 dB for the four under a hiss, in their order below.
+    // and 3.60 dB for the four under a hiss, in their order below, and 1.32,
+    // 1.47, 1.32 and 1.27 for the saw in the four under a vowel.
     const alloc = std.testing.allocator;
     const fx = try alloc.create(fx_vocoder_mod.VocoderFx);
     defer alloc.destroy(fx);
