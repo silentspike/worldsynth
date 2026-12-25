@@ -153,6 +153,31 @@ class LoopbackClicks(unittest.TestCase):
                 with self.subTest(name, off=off):
                     self.assertGreaterEqual(clicks_of_the_loop(*apart(engine, broken, off), SR), 1)
 
+    def test_a_wide_sound_through_two_sides_of_different_level_leaves_nothing(self):
+        # Something of its own on each side, and an interface whose right side is 0.2 dB lower.
+        engine = 0.1 * np.random.default_rng(5).standard_normal((2, 3 * SR))
+        loop = np.stack([over_the_loop(engine[0], seed=2), 10.0 ** (-0.2 / 20.0) * over_the_loop(engine[1], seed=3)])
+        mean = what_the_loop_adds(engine.mean(axis=0), loop.mean(axis=0), SR)[256:-256]
+        sides = np.mean([what_the_loop_adds(e, u, SR)[256:-256] for e, u in zip(engine, loop)], axis=0)
+        self.assertGreater(path_scoring._rms_db(mean), -75.0)
+        self.assertLess(path_scoring._rms_db(sides), -90.0)
+        self.assertEqual(clicks_of_the_loop(engine, loop, SR), 0)
+
+    def test_short_bursts_are_counted_once_each(self):
+        # Twelve bursts of half a millisecond, 70 dB under full scale. The search for the beginnings of notes, which the
+        # detector has for recordings, finds more of them than there are.
+        engine = stepping()
+        loop = over_the_loop(engine)
+        for at in range(20000, 120000, 9000):
+            loop[at: at + 24] += 10.0 ** (-70.0 / 20.0) * np.random.default_rng(at).choice([-1.0, 1.0], 24)
+        self.assertGreater(detect_clicks(what_the_loop_adds(engine, loop, SR)[256:-256], SR)["click_count"], 12)
+        self.assertEqual(clicks_of_the_loop(engine, loop, SR), 12)
+
+    def test_a_sound_against_itself_on_the_two_sides_is_laid_over_as_well(self):
+        engine = np.stack([stepping(), -stepping()])
+        loop = np.stack([over_the_loop(side) for side in engine])
+        self.assertEqual(clicks_of_the_loop(engine[:, 436:], loop[:, :-436], SR), 0)
+
     def test_the_rests_of_a_gated_sound_are_no_clicks(self):
         engine = gated()
         self.assertEqual(clicks_of_the_loop(engine, over_the_loop(engine), SR), 0)

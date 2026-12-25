@@ -380,8 +380,8 @@ def _products_with_the_copy(e: np.ndarray, u: np.ndarray, first: int, last: int,
     return np.array([np.dot(part, e[first + reach - i: last + reach - i]) for i in range(2 * reach + 1)])
 
 
-def laid_over(engine: np.ndarray, copy: np.ndarray, sr: int, reach: int = UR22_PATH_REACH) -> tuple[np.ndarray, np.ndarray]:
-    """Both recordings, moved to where the least is left of the copy without the engine's.
+def moved_against(engine: np.ndarray, copy: np.ndarray, sr: int, reach: int = UR22_PATH_REACH) -> int:
+    """How much later the copy has to be cut, in samples, so that the least is left of it without the engine's recording.
 
     A steady note looks the same one period on: the place found by its content
     was off by whole periods, which nobody hears in the note and which left
@@ -398,7 +398,7 @@ def laid_over(engine: np.ndarray, copy: np.ndarray, sr: int, reach: int = UR22_P
     step = reach // 2
     far = min(UR22_JUMP_REACH, n // 8) // step * step
     if far < step or not np.any(e):
-        return e, u
+        return 0
     x = _through_the_high_pass(e, sr)
     first, last = far + 2 * reach, n - far - 2 * reach
     known = cho_factor(_products_with_itself(x, first, last, reach))
@@ -415,8 +415,16 @@ def laid_over(engine: np.ndarray, copy: np.ndarray, sr: int, reach: int = UR22_P
         with_copy = every[(lag + far + reach)[:, 0]] + np.sum(at_first * u[first + near + lag] + at_last * u[last + near + lag], axis=1)
         return float(np.sum(u[first + moved: last + moved] ** 2) - np.dot(cho_solve(known, with_copy), with_copy))
 
-    moved = min(sorted(range(-far, far + 1, step), key=abs), key=left)
-    return (e[: n - moved], u[moved:]) if moved >= 0 else (e[-moved:], u[: n + moved])
+    return min(sorted(range(-far, far + 1, step), key=abs), key=left)
+
+
+def laid_over(engine: np.ndarray, copy: np.ndarray, sr: int) -> tuple[np.ndarray, np.ndarray]:
+    """Both recordings, one side or left and right, cut so that they lie over each other: see `moved_against`."""
+    n = min(np.shape(engine)[-1], np.shape(copy)[-1])
+    e, u = np.asarray(engine, dtype=np.float64)[..., :n], np.asarray(copy, dtype=np.float64)[..., :n]
+    louder = int(np.argmax(np.sum(np.atleast_2d(e) ** 2, axis=1)))  # not the mean: a wide sound can cancel itself there
+    moved = moved_against(np.atleast_2d(e)[louder], np.atleast_2d(u)[louder], sr)
+    return (e[..., : n - moved], u[..., moved:]) if moved >= 0 else (e[..., -moved:], u[..., : n + moved])
 
 
 def what_the_loop_adds(engine: np.ndarray, copy: np.ndarray, sr: int, reach: int = UR22_PATH_REACH) -> np.ndarray:
@@ -458,6 +466,8 @@ def what_the_loop_adds(engine: np.ndarray, copy: np.ndarray, sr: int, reach: int
 def clicks_of_the_loop(engine: np.ndarray, copy: np.ndarray, sr: int) -> int:
     """How many clicks came in on the way: looked for in what is left of the copy without the engine's recording.
 
+    One side, or left and right one above the other.
+
     The detector used to run on both recordings, and the numbers were
     subtracted. It takes the steep edges of a wave for clicks, by the
     hundred, and how many depends on the median of the whole recording: a
@@ -465,18 +475,28 @@ def clicks_of_the_loop(engine: np.ndarray, copy: np.ndarray, sr: int) -> int:
     518), and one sample 40 dB under full scale put into it changed
     neither number. In the difference no edge is left.
 
+    Left and right each by itself, then their mean: the two sides of the
+    interface are 0.2 dB apart, and of a wide sound that much of the mean
+    was left over (-46 dB under a detuned saw).
+
+    Without the search for the beginnings of notes: it measures against the
+    loudest place of what it is given. In a recording that is a note, in what
+    is left it is noise, and every noise has a loudest place: 6 "clicks" at
+    -95 dBFS, and 20 where 12 had been put in.
+
     Where the engine sounds, as before: against the noise of a rest what the
     converters add to a loud note would be a click. Without the first and the
     last 256 samples: what the engine played before and after the recording
     is not known, and rings into them.
     """
-    engine, copy = laid_over(engine, copy, sr)
-    n = len(copy)
+    engine, copy = (np.atleast_2d(both) for both in laid_over(engine, copy, sr))
+    n = copy.shape[-1]
     if n <= 6 * UR22_PATH_REACH:
         return 0
     inside = slice(UR22_PATH_REACH, n - UR22_PATH_REACH)
-    added = what_the_loop_adds(engine, copy, sr)[inside]
-    return int(detect_clicks(only_sounding(added, sounding_frames(copy[inside], sr), sr), sr).get("click_count", 0))
+    added = np.mean([what_the_loop_adds(sent, came, sr)[inside] for sent, came in zip(engine, copy)], axis=0)
+    sounding = sounding_frames(copy.mean(axis=0)[inside], sr)
+    return int(detect_clicks(only_sounding(added, sounding, sr), sr, notes=False).get("click_count", 0))
 
 
 def _place_in_the_copy(piece: np.ndarray, copy: np.ndarray, at: int, reach: int = UR22_JUMP_REACH) -> tuple[int, float]:
@@ -742,7 +762,9 @@ def score_ur22_recording(name: str, calibration: dict, sr: int = SAMPLE_RATE) ->
         health = {**health, "healthy": bool(sound), "issues": health_issues}
 
     # Only clicks the loopback adds count: what the engine plays is taken out first.
-    ur22_clicks = clicks_of_the_loop(engine_signal, ur22_steady, sr)
+    sent_sides = _steady_sides_from_capture(name, sr)
+    came_sides = [side[skip:] if skip < len(side) else side for side in (left, right)]
+    ur22_clicks = clicks_of_the_loop(np.stack(sent_sides), np.stack(came_sides), sr)
 
     # Scoring: start at 10, deduct for issues
     score = 10.0
