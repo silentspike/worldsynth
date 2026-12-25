@@ -143,6 +143,19 @@ class LoopbackClicks(unittest.TestCase):
                 self.assertEqual(clicks_of_the_loop(e, u, SR), 0)
                 self.assertLess(path_scoring._rms_db(what_the_loop_adds(*laid_over(e, u, SR), SR)[256:-256]), -90.0)
 
+    def test_slow_lows_beside_small_steps_do_not_hide_the_place(self):
+        # The interface turns the lows. Compared without that, they outweigh the steps that alone tell the periods of the
+        # wave apart: the copy was laid one period off, and had 22 clicks (11 with lows of up to 40 Hz).
+        slow = np.random.default_rng(11).standard_normal(3 * SR)
+        for hz in (15.0, 40.0):
+            low = sosfilt(butter(2, hz, fs=SR, output="sos"), slow)
+            engine = stepping() + 0.1 * low / np.abs(low).max()
+            late = apart(engine, over_the_loop(engine), 436)
+            with self.subTest(hz=hz):
+                self.assertEqual(clicks_of_the_loop(*late, SR), 0)
+                with patch.object(path_scoring, "_through_the_high_pass", lambda signal, sr: np.asarray(signal, dtype=float)):
+                    self.assertGreater(clicks_of_the_loop(*late, SR), 5)
+
     def test_a_step_in_the_copy_is_not_laid_over_away(self):
         # What only the copy has stays, wherever the two are laid: a level that jumps by a hundredth, a value that jumps
         # by 50 dB under full scale, and a period that is missing from the middle on, which the wave itself does not show.
