@@ -1,4 +1,4 @@
-//! The master index of a bank (#202): one JSON file that names every preset
+//! The master index of a bank: one JSON file that names every preset
 //! of a folder with what a list needs of it (engine, category, tags, what it
 //! sounds like), so that nobody has to open the presets to find one. It is
 //! made with the build from the presets themselves and lies beside them where
@@ -121,7 +121,7 @@ fn writeEntry(w: *std.Io.Writer, id: []const u8, path: []const u8, family: usize
         try w.print("{f}", .{std.json.fmt(t, .{})});
     }
     try w.print("],\"author\":{f},\"modified\":{d},\"character\":", .{ std.json.fmt(meta.author, .{}), meta.modified });
-    // What it sounds like (#201), by the names of its axes; null: not analysed.
+    // What it sounds like, by the names of its axes; null: not analysed.
     if (meta.character) |c| {
         for (format.CHARACTER_AXES, c, 0..) |axis, v, k| {
             try w.print("{s}\"{s}\":{d:.4}", .{ if (k == 0) "{" else ",", axis, v });
@@ -218,7 +218,7 @@ const TestBank = struct {
     }
 };
 
-test "index: a bank's index names every preset with what was measured of it, and holds against its folder (#202)" {
+test "index: a bank's index names every preset with what was measured of it, and holds against its folder" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

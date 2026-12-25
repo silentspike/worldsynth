@@ -967,7 +967,7 @@ test "character: a sine is dark, warm, poor and static; a saw brighter and riche
     // The rolloff, 85 % of the power: a sine is at its frequency (within a bin
     // of 21.5 Hz), a saw's partials of 1 / k^2 reach 83.4 % with the third and
     // 87.3 % with the fourth, and white noise lies evenly from 20 Hz to 16 kHz.
-    std.debug.print("[#201] rolloff  sine {d:.1} Hz, saw {d:.1} Hz, noise {d:.1} Hz\n", .{ cs.rolloff_hz, cw.rolloff_hz, cz.rolloff_hz });
+    std.debug.print("[character] rolloff  sine {d:.1} Hz, saw {d:.1} Hz, noise {d:.1} Hz\n", .{ cs.rolloff_hz, cw.rolloff_hz, cz.rolloff_hz });
     try testing.expectApproxEqAbs(@as(f64, 220), cs.rolloff_hz, 22);
     try testing.expectApproxEqAbs(@as(f64, 880), cw.rolloff_hz, 22);
     try testing.expectApproxEqAbs(@as(f64, 20.0 + 0.85 * (16000.0 - 20.0)), cz.rolloff_hz, 200);

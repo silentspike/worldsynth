@@ -111,7 +111,7 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_factory.step);
     shipped_step.dependOn(&install_factory.step);
 
-    // Their master index (#202), made from the presets with every build, so
+    // Their master index, made from the presets with every build, so
     // that it cannot fall behind them. Its program runs on the machine that
     // builds and has no engine in it.
     const index_tool = b.addExecutable(.{
