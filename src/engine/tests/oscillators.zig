@@ -1157,6 +1157,58 @@ test "the engine of an oscillator changes under a held tone without a click (#53
     std.debug.print("\n", .{});
 }
 
+test "warp: on and off under a held note it sounds as in the voice loop, and is out of it 95 blocks after it is turned off" {
+    // Hard sync of an oscillator at no level keeps the second engine in the
+    // loop for the whole take, and changes nothing that is heard.
+    var held = true;
+    // Off by its amount, which glides, and by its mode, which does not.
+    for ([_]bool{ false, true }) |by_mode| for ([_]f64{ 1.0, 2.0, 3.0 }) |wave| for ([_]f64{ 1.0, 2.0, 3.0, 4.0, 5.0, 8.0 }) |mode| {
+        var engines: [2]*Engine = undefined;
+        var made: usize = 0;
+        defer for (engines[0..made]) |e| destroy_test_engine(e);
+        for (&engines, 0..) |*e, k| {
+            e.* = try create_test_engine();
+            made += 1;
+            const ps = &e.*.param_state;
+            ps.set_param(.drift_amount, 0.0);
+            ps.set_param(.osc1_engine, wave);
+            ps.set_param(.osc1_warp1_mode, mode);
+            ps.set_param(.osc1_warp1_amount, 0.0);
+            if (k == 1) ps.set_param(.osc2_sync, 1.0);
+            e.*.handle_midi_event(&[_]u8{ 0x90, 45, 100 });
+        }
+        const ON = 40;
+        // By then the amount has arrived: off by the mode, nothing glides.
+        const OFF = 120;
+        var power: f64 = 0.0;
+        // The largest difference before the warp, from there on, and after it is out.
+        var apart = [_]f32{0.0} ** 3;
+        var gone: ?usize = null;
+        for (0..240) |b| {
+            for (engines) |e| {
+                if (b == ON) e.param_state.set_param(.osc1_warp1_amount, 0.5);
+                if (b == OFF) e.param_state.set_param(if (by_mode) .osc1_warp1_mode else .osc1_warp1_amount, 0.0);
+            }
+            var out: [2][2][BLOCK_SIZE]f32 = undefined;
+            for (engines, &out) |e, *o| test_support.render_bus(e, &o[0], &o[1]);
+            const part = &engines[0].parts[0];
+            if (b > OFF and gone == null and part.warp_smoothers[0][0].is_settled()) gone = b - OFF;
+            const where: usize = if (b < ON) 0 else if (gone == null) 1 else 2;
+            for (out[0], out[1]) |x, y| for (x, y) |v, w| {
+                power += @as(f64, w) * w;
+                apart[where] = @max(apart[where], @abs(v - w));
+            };
+        }
+        const sound = @sqrt(power / (2 * 240 * BLOCK_SIZE));
+        var db: [3]f64 = undefined;
+        for (&db, apart) |*d, x| d.* = 20.0 * std.math.log10(@max(@as(f64, x), 1e-9) / sound);
+        const fine = sound > 0.001 and db[0] < -80.0 and db[1] < -80.0 and db[2] < -80.0 and gone != null and gone.? <= 95;
+        std.debug.print("\n  [warp] off by its {s}, wave {d:.0}, mode {d:.0}: beside the loop {d:.1} dB before it, {d:.1} while it is on, {d:.1} after; off after {?d} blocks{s}\n", .{ if (by_mode) "mode" else "amount", wave, mode, db[0], db[1], db[2], gone, if (fine) "" else " <-- no" });
+        held = held and fine;
+    };
+    try std.testing.expect(held);
+}
+
 test "oversampled warps: switching a warp on mid-note leaves no gap in oscillator 1 (#545)" {
     // A sine on oscillator 1 alone at quality High and Ultra (oversampling
     // for wave warps). At a block boundary a fold of 0.001 comes on: nearly
