@@ -50,6 +50,7 @@ BY_HAND = {
     "test_ui_engine_state.py": "needs the running UI and the engine",
     "test_ui_keyboard_expression.py": "needs the running UI and the engine",
     "test_ui_voice_controls.py": "needs the running UI and the engine",
+    "test_ui_wavetable_bars.py": "needs the running UI and the engine",
     "test_ui_vocoder.py": "needs the running UI and the engine",
     "test_ui_mod_shapes.py": "needs the running UI and the engine",
     "test_ui_physical_color.py": "needs the running UI and the engine",
@@ -70,7 +71,10 @@ BY_HAND = {
     "test_ui_genome.py": "needs the running UI and the engine",
     "test_ui_preset_search.py": "needs the running UI and the engine, with an empty preset folder",
     "test_ui_view_stays.py": "needs the running UI and the engine",
+    "test_ui_fx_reload.py": "needs the running UI and the engine",
     "test_ui_fx_switch.py": "needs the running UI and the engine",
+    "test_ui_typed_fields.py": "needs the running UI and the engine",
+    "test_ui_engine_answers.py": "needs the running UI and the engine, in blocks of another length than 128",
 }
 
 # Tests that need a package an environment may lack (the CI has them all:

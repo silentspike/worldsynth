@@ -668,6 +668,9 @@ inline fn apply_wave_warp_slots_v(slots: [voice.WARP_SLOT_COUNT]voice.WarpSlotSt
     return out;
 }
 
+/// How a note has sounded so far (voice_width).
+const VoiceWidth = enum(u8) { new, middle, sides };
+
 /// What a voice at High or Ultra keeps between its blocks so that oscillator
 /// 1, warped at twice or four times the rate, is heard with the rest (#545).
 const OsAlign = struct {
@@ -1785,6 +1788,9 @@ pub const Engine = struct {
     /// The age (VoiceCold.age) of the note each voice last started: another
     /// age in the pool is a new note.
     note_age: [voice.MAX_VOICES]u32 = [_]u32{vm.NO_NOTE_AGE} ** voice.MAX_VOICES,
+    /// Whether the note of a voice has sounded, and in the middle or with two
+    /// sides. Two sides stay until the note ends (see part_voice).
+    voice_width: [voice.MAX_VOICES]VoiceWidth = [_]VoiceWidth{.new} ** voice.MAX_VOICES,
     /// What is left (in samples) of the block's length that a note let go
     /// before it sounded gets; 0 for every other voice.
     sound_left: [voice.MAX_VOICES]u16 = [_]u16{0} ** voice.MAX_VOICES,
@@ -2530,6 +2536,41 @@ pub const Engine = struct {
             al.push_tail_slots(in.len, al.warp_now);
         }
         if (four) os.downsample_4x(up, out) else os.downsample_2x_only(up, out);
+    }
+
+    /// A voice that sounded in the middle has two sides from here on: a
+    /// second oscillator came in, or a unison. In the middle its place comes
+    /// behind the filters, at the sides before them. So what the filters hold
+    /// is taken to each side as the sound itself was. (The left went on with
+    /// what it held, 3 dB too much, and the right from nothing: a click.)
+    noinline fn part_voice(self: *Engine, voice_idx: usize, cold: *voice.VoiceCold, si: usize, to_left: f32, to_right: f32, two: *const filter_two.Block, fading: bool) void {
+        const l: f64 = to_left;
+        const r: f64 = to_right;
+        self.two_fades.part(voice_idx, two, .{ &cold.flt2_state[si], &cold.flt2_state_r[si] }, .{ to_left, to_right });
+        for (&cold.flt_state[si], &cold.flt_state_r[si]) |*a, *b| {
+            b.* = a.* * r;
+            a.* *= l;
+        }
+        if (fading) for (&self.flt_fade_state[voice_idx], &self.flt_fade_state_r[voice_idx]) |*a, *b| {
+            b.* = a.* * r;
+            a.* *= l;
+        };
+        cold.mix_dc_x_r[si] = cold.mix_dc_x_l[si] * to_right;
+        cold.mix_dc_y_r[si] = cold.mix_dc_y_l[si] * to_right;
+        cold.mix_dc_x_l[si] *= to_left;
+        cold.mix_dc_y_l[si] *= to_left;
+        if (self.os_latency[voice_idx] > 0) {
+            const al = &self.os_align[voice_idx];
+            for (&al.mix_l, &al.mix_r) |*a, *b| {
+                b.* = a.* * to_right;
+                a.* *= to_left;
+            }
+            al.gain_r = al.gain_l * to_right;
+            al.gain_l *= to_left;
+        }
+        const gear_used = self.gear_fresh[voice_idx];
+        if (gear_used & Gear.comb != 0) self.comb_pool[voice_idx].part(&self.comb_pool_r[voice_idx], to_left, to_right);
+        if (gear_used & Gear.formant_filter != 0) self.formant_pool[voice_idx].part(&self.formant_pool_r[voice_idx], to_left, to_right);
     }
 
     noinline fn build_gear(self: *Engine, voice_idx: usize, bit: u16) void {
@@ -3327,6 +3368,16 @@ pub const Engine = struct {
             @intFromEnum(param.ParamID.osc2_phase_mode),
             @intFromEnum(param.ParamID.osc3_phase_mode),
             @intFromEnum(param.ParamID.sub_octave),
+            // Where oscillators 2 and 3 start beside oscillator 1, and noise beside the other layers' noise.
+            @intFromEnum(param.ParamID.osc1_engine),
+            @intFromEnum(param.ParamID.osc2_engine),
+            @intFromEnum(param.ParamID.osc3_engine),
+            @intFromEnum(param.ParamID.osc1_octave),
+            @intFromEnum(param.ParamID.osc2_octave),
+            @intFromEnum(param.ParamID.osc3_octave),
+            @intFromEnum(param.ParamID.osc1_detune),
+            @intFromEnum(param.ParamID.osc2_detune),
+            @intFromEnum(param.ParamID.osc3_detune),
             @intFromEnum(param.ParamID.osc1_uni_phase),
             @intFromEnum(param.ParamID.osc2_uni_phase),
             @intFromEnum(param.ParamID.osc3_uni_phase),
@@ -3579,6 +3630,13 @@ pub const Engine = struct {
         }
     }
 
+    /// How far an oscillator's octave and detune move it from the key, in octaves.
+    fn pitch_of(snap: *const param.ParamSnapshot, octave: param.ParamID, detune: param.ParamID) f32 {
+        const octaves: f32 = @floatCast(snap.values[@intFromEnum(octave)]);
+        const cents: f32 = @floatCast(snap.values[@intFromEnum(detune)]);
+        return octaves + cents / 1200.0;
+    }
+
     /// What a voice reads from the engine as it starts.
     fn configure_note_start(self: *Engine, part: *const Part, snap: *const param.ParamSnapshot) void {
         self.voice_manager.phase_modes[part.index][0] = @intFromFloat(@max(0.0, @min(2.0, @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.osc1_phase_mode)])))));
@@ -3587,6 +3645,16 @@ pub const Engine = struct {
         // The sub's octave, for where its phase starts.
         const sub_octave: u8 = @intFromFloat(std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.sub_octave)])), 0.0, 2.0));
         self.voice_manager.sub_divs[part.index] = @as(f32, @floatFromInt(@as(u32, 2) << @intCast(sub_octave)));
+        // The pitches of oscillators 2 and 3 over that of 1, for the same.
+        const first = pitch_of(snap, .osc1_octave, .osc1_detune);
+        self.voice_manager.pitch_ratios[part.index] = .{
+            std.math.exp2(pitch_of(snap, .osc2_octave, .osc2_detune) - first),
+            std.math.exp2(pitch_of(snap, .osc3_octave, .osc3_detune) - first),
+        };
+        // Noise takes its seed from where it starts.
+        for (&self.voice_manager.noise[part.index], [_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine }) |*noise, id| {
+            noise.* = @trunc(snap.values[@intFromEnum(id)]) == @intFromEnum(oscillator.WaveType.noise);
+        }
         const limit: f32 = @floatCast(snap.values[@intFromEnum(param.ParamID.voice_limit)]);
         // A mono or legato layer has one voice: the limit is for POLY, and what rang there rings out.
         const poly = mono_mod.mode_of(snap.values[@intFromEnum(param.ParamID.voice_mode)]) == .poly;
@@ -4854,7 +4922,12 @@ pub const Engine = struct {
         const any_unison = uni1.voice_count() > 1 or uni2.voice_count() > 1 or uni3.voice_count() > 1;
         // The granular engine pans its grains, so a voice with it is stereo.
         const granular_stereo = osc1_is_granular or (osc2_is_granular and osc2_level > 0.001) or (osc3_is_granular and osc3_level > 0.001);
-        const use_per_osc_stereo = any_unison or has_multi_osc or granular_stereo;
+        // The sub stands in the middle. With oscillator 1 beside it the two
+        // have places of their own; the sub went along with the pan of
+        // oscillator 1 while no other oscillator played, and to the middle
+        // when one came in.
+        const sub_beside = osc1_pan_val != 0.0 and @as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.sub_level)])) > 0.001;
+        const use_per_osc_stereo = any_unison or has_multi_osc or granular_stereo or sub_beside;
 
         // Wavetable params (WP-183)
         const any_wt = osc1_is_wt or osc2_is_wt or osc3_is_wt;
@@ -5332,7 +5405,6 @@ pub const Engine = struct {
         const uni2 = pb.uni2;
         const uni3 = pb.uni3;
         const any_unison = pb.any_unison;
-        const use_per_osc_stereo = pb.use_per_osc_stereo;
         const any_wt = pb.any_wt;
         const any_granular = pb.any_granular;
         const any_spectral = pb.any_spectral;
@@ -5442,6 +5514,7 @@ pub const Engine = struct {
 
                 if (note_started) {
                     self.note_age[voice_idx] = cold.age[si];
+                    self.voice_width[voice_idx] = .new;
                     // Reset per-voice state that lives outside VoiceCold/VoiceHot.
                     // Without this, reused voices can leak formant/comb history into
                     // the next note and create hard attack clicks.
@@ -5506,6 +5579,15 @@ pub const Engine = struct {
                 // phase is its note's: the last block of its own put it back).
                 // The analog drift moves its cutoff on either way.
                 const drift_cutoff = self.drift.cutoff_offset(@intCast(voice_idx), drift_intensity);
+                const stereo_noise = noise_stereo and wave == .noise;
+                const width = self.voice_width[voice_idx];
+                const use_per_osc_stereo = pb.use_per_osc_stereo or (width == .sides and !stereo_noise);
+                if (width != .sides and (use_per_osc_stereo or stereo_noise)) {
+                    @branchHint(.unlikely);
+                    if (width == .middle) self.part_voice(voice_idx, cold, si, osc1_pan_l, osc1_pan_r, two, filt_fade_len > 0);
+                    self.voice_width[voice_idx] = .sides;
+                } else if (width == .new) self.voice_width[voice_idx] = .middle;
+
                 const own: voice_mod_mod.Out = if (vm_active or self.voice_mod.live[voice_idx]) blk: {
                     const out = self.voice_mod.block(voice_idx, part.index, &vm_ctx, drift_cutoff / 12.0);
                     hot.phase_inc[si] = out.inc;
@@ -5544,7 +5626,7 @@ pub const Engine = struct {
                 // WP-186/368: Stereo noise, unison, or multi-OSC → use separate L/R filter + output.
                 // On either path: the loop left the right side to whatever the
                 // buffer held when a stereo noise was the only oscillator.
-                const use_stereo_buf = use_per_osc_stereo or (noise_stereo and wave == .noise);
+                const use_stereo_buf = use_per_osc_stereo or stereo_noise;
 
                 // WP-176: Path selection — per-sample when warp/sync active
                 const use_per_sample = osc2_sync or osc3_sync or osc2_ring or osc3_ring or
@@ -5883,7 +5965,6 @@ pub const Engine = struct {
                             var m1: f32 = 0.0; // oscillator 1 as ring and cross modulation hear it (#545)
                             var dry1: f32 = 0.0; // oscillator 1 before its warp (#545)
                             // WP-183/184: OSC1 phase for WT or VA (FM manages phases internally)
-                            const osc1_phase: f32 = if (osc1_is_wt) @floatCast(cold.wt_phase1[si]) else p1;
                             if (osc1_is_fm) {
                                 // WP-184: FM Engine — no warps, no unison
                                 self.fm_pool[voice_idx][0].set_note(fm_hz[0] * pitch_ramp[i]);
@@ -5932,7 +6013,7 @@ pub const Engine = struct {
                                 // #530: the warp on the naive wave, where it takes it.
                                 const w1: f32 = if (edges1_on) edge_weight[0][i] else 0.0;
                                 if (w1 < 1.0) {
-                                    const wp1 = apply_phase_warp_slots(osc1_warp_slots, osc1_phase);
+                                    const wp1 = apply_phase_warp_slots(osc1_warp_slots, p1);
                                     const raw1 = read_voice_sample(
                                         osc1_is_wt,
                                         osc1_is_pd,
@@ -5976,7 +6057,7 @@ pub const Engine = struct {
                                 var center_dry: f32 = s1_center;
                                 var center_mod: f32 = s1_center;
                                 if (wc < 1.0) {
-                                    const wp0 = apply_phase_warp_slots(osc1_warp_slots, osc1_phase);
+                                    const wp0 = apply_phase_warp_slots(osc1_warp_slots, p1);
                                     const center_raw = read_voice_sample(
                                         osc1_is_wt,
                                         osc1_is_pd,
@@ -6066,20 +6147,11 @@ pub const Engine = struct {
                             // by sample, for the wavetable as for the waves (#530:
                             // the wavetable took it once a block and stepped).
                             const master_inc = effective_phase_inc * pitch_ramp[i];
-                            if (osc1_is_wt) {
-                                cold.wt_phase1[si] += @as(f64, master_inc);
-                                wrapped = cold.wt_phase1[si] >= 1.0;
-                                if (wrapped) {
-                                    cold.wt_phase1[si] = oscillator.in_cycle(cold.wt_phase1[si]);
-                                    master_since = @as(f32, @floatCast(cold.wt_phase1[si])) / @max(master_inc, 1e-10);
-                                }
-                            } else {
-                                p1 += master_inc;
-                                wrapped = p1 >= 1.0;
-                                if (wrapped) {
-                                    p1 = oscillator.in_cycle(p1);
-                                    master_since = p1 / @max(master_inc, 1e-10);
-                                }
+                            p1 += master_inc;
+                            wrapped = p1 >= 1.0;
+                            if (wrapped) {
+                                p1 = oscillator.in_cycle(p1);
+                                master_since = p1 / @max(master_inc, 1e-10);
                             }
 
                             // Step 4: OSC2 (with MinBLEP sync, cross-mod, unison)
@@ -6117,7 +6189,7 @@ pub const Engine = struct {
                                 // Center voice (u=0) handles sync + cross-mod
                                 const naive2 = naive_sync(osc2_sync, osc2_is_wt, osc2_is_pd, osc2_wave, osc2_warp_slots, xmod2_mode);
                                 if (osc2_sync and wrapped and !naive2) {
-                                    const overshoot = if (osc1_is_wt) @as(f32, @floatCast(cold.wt_phase1[si])) else p1;
+                                    const overshoot = p1;
                                     const frac = 1.0 - master_since;
                                     const pre_val = read_voice_sample(
                                         osc2_is_wt,
@@ -6243,7 +6315,7 @@ pub const Engine = struct {
                                             if (osc2_sync and wrapped) {
                                                 const frame_u = std.math.clamp(wt_frame_pos + uv.table_offset, 0.0, 1.0);
                                                 const pre = apply_wave_warp_slots(osc2_warp_slots, read_voice_sample(osc2_is_wt, osc2_is_pd, osc2_wave, ub2.mip[u], apply_phase_warp_slots(osc2_warp_slots, sub_p), sub_inc, wt_now[1], frame_u, wt_along, wt_was[1], wt_swap));
-                                                const reset = unison_sync.table_reset(if (osc1_is_wt) @as(f32, @floatCast(cold.wt_phase1[si])) else p1, master_since, effective_phase_inc, sub_inc);
+                                                const reset = unison_sync.table_reset(p1, master_since, effective_phase_inc, sub_inc);
                                                 sub_p = reset.phase;
                                                 const post = apply_wave_warp_slots(osc2_warp_slots, read_voice_sample(osc2_is_wt, osc2_is_pd, osc2_wave, ub2.mip[u], apply_phase_warp_slots(osc2_warp_slots, sub_p), sub_inc, wt_now[1], frame_u, wt_along, wt_was[1], wt_swap));
                                                 unison_sync.table_step(&self.side_blep[voice_idx][0], reset.frac, pre, post, .{ uv.gain, ub2.left[u], ub2.right[u] });
@@ -6323,7 +6395,7 @@ pub const Engine = struct {
                             } else if (osc3_level > 0.001) {
                                 const naive3 = naive_sync(osc3_sync, osc3_is_wt, osc3_is_pd, osc3_wave, osc3_warp_slots, xmod3_mode);
                                 if (osc3_sync and wrapped and !naive3) {
-                                    const overshoot3 = if (osc1_is_wt) @as(f32, @floatCast(cold.wt_phase1[si])) else p1;
+                                    const overshoot3 = p1;
                                     const frac3 = 1.0 - master_since;
                                     const pre3 = read_voice_sample(
                                         osc3_is_wt,
@@ -6446,7 +6518,7 @@ pub const Engine = struct {
                                             if (osc3_sync and wrapped) {
                                                 const frame_u = std.math.clamp(wt_frame_pos + uv.table_offset, 0.0, 1.0);
                                                 const pre = apply_wave_warp_slots(osc3_warp_slots, read_voice_sample(osc3_is_wt, osc3_is_pd, osc3_wave, ub3.mip[u], apply_phase_warp_slots(osc3_warp_slots, sub_p), sub_inc, wt_now[2], frame_u, wt_along, wt_was[2], wt_swap));
-                                                const reset = unison_sync.table_reset(if (osc1_is_wt) @as(f32, @floatCast(cold.wt_phase1[si])) else p1, master_since, effective_phase_inc, sub_inc);
+                                                const reset = unison_sync.table_reset(p1, master_since, effective_phase_inc, sub_inc);
                                                 sub_p = reset.phase;
                                                 const post = apply_wave_warp_slots(osc3_warp_slots, read_voice_sample(osc3_is_wt, osc3_is_pd, osc3_wave, ub3.mip[u], apply_phase_warp_slots(osc3_warp_slots, sub_p), sub_inc, wt_now[2], frame_u, wt_along, wt_was[2], wt_swap));
                                                 unison_sync.table_step(&self.side_blep[voice_idx][1], reset.frac, pre, post, .{ uv.gain, ub3.left[u], ub3.right[u] });

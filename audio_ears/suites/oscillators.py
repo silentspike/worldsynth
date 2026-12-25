@@ -13,7 +13,7 @@ import numpy as np
 from pathlib import Path
 from datetime import datetime
 from ..core.capture import record_and_load, load_capture, SAMPLE_RATE, WAV_DIR
-from ..core import engine_status, wav_import, window_takes
+from ..core import engine_status, take_events, wav_import, window_takes
 from ..core.transport import TransportAdapter
 from . import led_take, wt_morph
 from .osc_test_registry import ENGINE_FM, ENGINE_WT, WT_SHAPE_REFERENCES
@@ -28,6 +28,11 @@ _progress_state = {"cap_idx": 0, "ana_idx": 0, "total": 0}
 
 # A control goes its whole way while they record (led_take.py).
 LED_TAKES = ("osc_click_sweep_saw", "osc_click_sweep_sq", "osc_quantize_sweep", "osc_motion_pwm", "osc_motion_warp")
+
+
+def notes_alone(spec) -> bool:
+    """Whether the steps of a take are all notes: they go out in one message, and its analyzer counts from the onset."""
+    return bool(spec.steps) and all(kind in ("on", "off") for _, kind, *_ in spec.steps)
 
 
 def keys_of(steps) -> list[tuple]:
@@ -373,10 +378,11 @@ def _unison_of(spec) -> dict:
     """The voices a take of O6 or O14 plays: what each has to be by the law of the unison."""
     from ..analyzers.unison_voices import voices
     extra = spec.extra_setup or {}
+    osc = f"osc{(spec.wanted or {}).get('unison_on', 1)}"
     # What is not set stands where _apply_setup puts it: one voice, the exponential curve, a full blend.
     return {"voice_hz": _note_to_freq(spec.note), "voice_gain": 100.0 / 127.0 * extra.get("master_volume", 0.8),
-            "voices": voices(int(extra.get("osc1_uni_count", 1)), float(extra.get("osc1_uni_detune", 0.0)),
-                             float(extra.get("osc1_uni_spread", 0.0)), int(extra.get("osc1_uni_curve", 1)))}
+            "voices": voices(int(extra.get(f"{osc}_uni_count", 1)), float(extra.get(f"{osc}_uni_detune", 0.0)),
+                             float(extra.get(f"{osc}_uni_spread", 0.0)), int(extra.get(f"{osc}_uni_curve", 1)))}
 
 
 def _mix_of(spec) -> tuple[list[dict], float]:
@@ -506,6 +512,7 @@ def _build_context(rec_name: str, ref_signal: np.ndarray | None = None) -> dict:
         extra = spec.extra_setup or {}
         ctx["carrier_freq"] = _note_to_freq(spec.note)
         ctx["mod_ratio"] = extra.get("fm_ratio_1", 1.0)
+        ctx["fm_pair"] = (spec.wanted or {}).get("fm_pair")
     elif group == "O17-Noise":
         extra = spec.extra_setup or {}
         color = extra.get("noise_color", 0)
@@ -874,20 +881,25 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
     def rec_steps(spec):
         """Record, and play `spec.steps` against the start of the recording.
 
-        A note the engine played more than 20 ms from its step, or a value sent
+        A note the engine played more than 20 ms from its step (a take of notes
+        in one message: 2 ms from its distance to the others), or a value sent
         that late, raises TakeTimingError with what was planned and what came:
         the take is made again (_take_on_time), it gets no score.
         """
         from ..core.checks import Rig
+        from ..core.take_events import MOVED_S
         file_name = f"{name_prefix}{spec.name}"
         rig = Rig(adapter)
         rig.test = spec.name
+        # Notes alone go out in one message, and their analyzers count from the onset. A course or MIDI goes out
+        # step by step beside them: there a note that came late says that the rest did not come evenly either.
+        rig.moved_s = MOVED_S if notes_alone(spec) else 0.0
         sounding: list[int] = []
         if spec.tuning:
             adapter.ws_send(json.dumps({"cmd": "tuning_load", "factory": spec.tuning}))
 
         def play(started):
-            if all(kind in ("on", "off") for _, kind, *_ in spec.steps):
+            if notes_alone(spec):
                 last = {key: kind for _, kind, key, *_ in spec.steps}
                 sounding.extend(key for key, kind in last.items() if kind == "on")
                 rig.at(started, spec.steps[0][0])
@@ -1242,6 +1254,9 @@ def _analyze_all(captures: list[dict], calibration: dict,
 
         score = m.get("score", 0)
         detail = m.get("detail", "")
+        if notes_alone(spec):
+            at, _, key, *_ = spec.steps[0]
+            detail += take_events.began(WAV_DIR, window_takes.file_name(rec_name), take_events.Planned("note_on", key, at))
 
         # Health penalty
         if any(is_clipped(health) for health in checks):

@@ -130,7 +130,9 @@ integrated loudness between -26 and -10 LUFS, DC at most 0.01, the take rung
 out to -60 dBFS by its end (a warning). The loudness is that of the phrase a
 category is played with, so that presets browsed one after another are about
 equally loud. Eight keys at full velocity (`--phrase full`) may be louder than
-that: up, the peak is their limit; down, it is the same.
+that: up, the peak is their limit; down, it is the same. CI runs both over every
+factory preset but the init presets, and `genome` over those of the genetic
+engine.
 
 ## Genomes
 
