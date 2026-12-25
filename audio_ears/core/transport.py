@@ -124,6 +124,10 @@ class NotSet(Exception):
     """A control did not do what it was told; says why."""
 
 
+class NotHeld(RuntimeError):
+    """The engine was sent a value twice and holds another: what it plays is not the sound that was asked for."""
+
+
 def _engine_layer(layer: int) -> dict[int, float]:
     from .ws import engine_layer_values
     return engine_layer_values(layer)
@@ -171,6 +175,7 @@ class TransportAdapter:
         self._take_id: str | None = None
         self._wants: dict[int, Want] = {}  # values that wait for their control
         self._values: dict[int, float] = {}  # what the engine holds of what was set, as read back
+        self._past_the_window: set[int] = set()  # those of them that went to the engine past the window
         self._arrivals = arrivals or Arrivals()
         self._machine = machine or Machine()
         self._watched: list[tuple[str, float, float]] = []  # (recording, its begin, its end)
@@ -291,6 +296,7 @@ class TransportAdapter:
         self._routes.clear()
         self._opens.clear()
         self._values.clear()
+        self._past_the_window.clear()
         self._courses.clear()
         self._movers.clear()
         self._stood = {}
@@ -414,6 +420,38 @@ class TransportAdapter:
             layer, number = divmod(param_id, LAYER_STRIDE)
             return self._read_layer(layer)[number]
         return self._values[param_id]
+
+    def ready(self) -> list[str]:
+        """What was set is in the engine: for a suite to call before it starts a recording with a clock of its own.
+
+        On the UI path every waiting value goes through its control now, not
+        in the recording's first seconds, and is read back there. On the other
+        path, and for what has no control, each value went out once, without
+        an answer, and one that was lost made a take other from its first
+        sample: what the engine does not hold is sent again. Returns a line
+        for each of those. Raises NotHeld when the engine does not take one
+        the second time either.
+        """
+        self.flush_ui()
+        with self._lock:
+            lost = self._not_held()
+            for param_id in lost:
+                self._direct(param_id, self._values[param_id])
+            if not lost:
+                return []
+            time.sleep(0.1)
+            if still := self._not_held():
+                raise NotHeld("the engine does not hold what was set, sent twice: "
+                              + ", ".join(f"{self.name_of(param_id)} is at {held:g}, not {self._values[param_id]:g}" for param_id, held in still.items()))
+            return [f"{self.name_of(param_id)} was at {held:g}, not {self._values[param_id]:g}; sent again" for param_id, held in lost.items()]
+
+    def _not_held(self) -> dict[int, float]:
+        """{param_id: what the engine holds} where that is not what was sent to it since the last reset."""
+        sent = {param_id: value for param_id, value in self._values.items() if not self._ui_active() or param_id in self._past_the_window}
+        held = {layer * LAYER_STRIDE + number: value for layer in sorted({param_id // LAYER_STRIDE for param_id in sent})
+                for number, value in self._read_layer(layer).items()}
+        return {param_id: held.get(param_id, math.nan) for param_id, value in sent.items()
+                if not abs(held.get(param_id, math.nan) - value) <= READ_BACK_REL * max(1.0, abs(value))}
 
     def finish_ui(self) -> None:
         """The last values of a suite go through their controls as well. A key
@@ -986,10 +1024,17 @@ class TransportAdapter:
         elif want.control.kind == "step":
             low, high = 0.0, 1.0
         else:
-            low, high = float(state.get("min") or 0.0), float(state.get("max") or 1.0)
+            low, high = (default if state.get(end) is None else float(state[end]) for end, default in (("min", 0.0), ("max", 1.0)))
         # A tenth of the way, or more where the control is coarser than that.
-        way = max(0.1 * (high - low), TransportAdapter._step(want, state), 4.0 * near)
-        return goal + way if goal + way <= high else goal - way if goal - way >= low else None
+        step = TransportAdapter._step(want, state)
+        way = max(0.1 * (high - low), step, 4.0 * near)
+        if goal + way <= high:
+            return goal + way
+        if goal - way >= low:
+            return goal - way
+        # A knob of two or three stops has no room for that. Its end further off is another stop, and that is enough.
+        end = high if high - goal >= goal - low else low
+        return end if step > 0.0 and abs(end - goal) > near else None
 
     @staticmethod
     def _command(want: Want, value: float) -> dict | None:
@@ -1113,6 +1158,18 @@ class TransportAdapter:
             time.sleep(READ_AGAIN_S)
             left -= min(time.monotonic() - asked, 5 * READ_AGAIN_S)
 
+    def engine_holds(self, name_or_id, value: float, near: float) -> bool:
+        """Whether the engine holds a value just set (to `near`), waited for where a control sends it: what goes
+        straight to the engine next would overtake it. Without the UI both go one way, one after the other."""
+        if not self._ui_active():
+            return True
+        layer, number = divmod(self._number_of(name_or_id), LAYER_STRIDE)
+
+        def there(held: dict) -> bool:
+            return number in held and abs(held[number] - float(value)) <= near
+        with self._lock:
+            return there(self._read_until(layer, there))
+
     def build_param_map(self) -> None:
         """Build param_id → testid mapping from fixture config. No get_layout, no WS.
 
@@ -1224,8 +1281,10 @@ class TransportAdapter:
                                          f"window, but not to {value:g} in a way the suites know")
                     self._direct(param_id, value)
                     self._values[param_id] = float(value)
+                    self._past_the_window.add(param_id)
                     time.sleep(AFTER_A_VALUE_S)
                 else:
+                    self._past_the_window.discard(param_id)
                     want = Want(param_id, param_id % LAYER_STRIDE, value, control,
                                 takes=tuple(dict.fromkeys([*(earlier.takes if earlier else ()), *([self._take_id] if self._in_take() else [])])))
                     if self._live():

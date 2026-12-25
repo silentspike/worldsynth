@@ -24,17 +24,16 @@ pub const Limits = struct {
     /// on purpose: a bass and a bell are not equally loud by design.
     loudness_min: f64 = -26.0,
     loudness_max: f64 = -10.0,
-    /// The window is that of the phrase a category is played with. Eight keys
-    /// at full velocity (`Phrase.full`) are asked for their peak alone: how
-    /// much louder than a phrase they are says how many keys are down.
-    loudness_judged: bool = true,
     /// Mean of a channel (#189).
     dc_max: f64 = 0.01,
     /// dBFS RMS of the last quarter second: the take should have rung out.
     tail_max: f64 = -60.0,
 
     pub fn of(phrase: Phrase) Limits {
-        return .{ .loudness_judged = phrase != .full };
+        // The window is that of the phrase a category is played with. Eight
+        // keys at full velocity are louder than it by as many keys as are
+        // down: how loud they may be, the peak says.
+        return if (phrase == .full) .{ .loudness_max = std.math.inf(f64) } else .{};
     }
 };
 
@@ -221,8 +220,8 @@ pub fn judgeTake(a: *const Analysis, limits: Limits, verdict: *Verdict) void {
         return;
     }
     if (m.true_peak > limits.true_peak_max) verdict.add(.fail, "true_peak", "true peak {d:.2} dBTP above {d:.1}", .{ m.true_peak, limits.true_peak_max });
-    if (limits.loudness_judged and m.integrated > limits.loudness_max) verdict.add(.fail, "loud", "{d:.1} LUFS above {d:.1}", .{ m.integrated, limits.loudness_max });
-    if (limits.loudness_judged and m.integrated < limits.loudness_min) verdict.add(.fail, "quiet", "{d:.1} LUFS below {d:.1}", .{ m.integrated, limits.loudness_min });
+    if (m.integrated > limits.loudness_max) verdict.add(.fail, "loud", "{d:.1} LUFS above {d:.1}", .{ m.integrated, limits.loudness_max });
+    if (m.integrated < limits.loudness_min) verdict.add(.fail, "quiet", "{d:.1} LUFS below {d:.1}", .{ m.integrated, limits.loudness_min });
     for (a.dc, 0..) |dc, c| {
         if (@abs(dc) > limits.dc_max) verdict.add(.fail, "dc", "channel {c}: DC offset {d:.4} above {d}", .{ "LR"[c], dc, limits.dc_max });
     }
@@ -436,6 +435,14 @@ test "check: a clean take passes; a clipping, a silent, an offset and a ringing 
         judgeTake(&a, Limits.of(phrase), &v);
         try testing.expectEqualStrings("true_peak", v.list()[0].code);
     }
+    // Too quiet is too quiet with eight keys down as well.
+    tone(x, 220, 0.02, rate);
+    a = try analyse(testing.allocator, x, x, rate, 0);
+    try testing.expect(a.loudness.integrated < -26.0 and a.loudness.integrated > -60.0);
+    v = .{};
+    judgeTake(&a, Limits.of(.full), &v);
+    try testing.expect(v.failed());
+    try testing.expectEqualStrings("quiet", v.list()[0].code);
 
     // Too hot: the true peak.
     tone(x, 220, 1.2, rate);

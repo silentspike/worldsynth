@@ -1,5 +1,7 @@
 """Arpeggiator test suite — do the held keys come out as the pattern, on its steps?
 
+  Random       C E G held: a key by chance at every sixteenth
+  Chance-50    upwards in sixteenths, each step played with a probability of a half
   Up           C E G held: one note at a time, upwards, an eighth each
   Down         the same downwards
   Up-Down      up and down without repeating the ends
@@ -21,6 +23,18 @@ window of 20 ms every 2 ms). From that follow the order of the notes and
 when each begins. A note is started at the beginning of a block of the
 engine, so a step may be off by one block (2.7 ms at 128 frames and 48 kHz);
 the measurement adds its own 2 ms.
+
+Random and Chance-50 are the first notes a new engine plays, before any reset:
+its chance stood at zero until the first one, the lowest key sounded alone and
+no step was left out. The suite starts the engine again for them where it may
+(the measuring machine); elsewhere they run after a reset and say so.
+
+What chance may do, for 60 steps: every key at least 3 times and the key before
+at least 3 times again (the engine's own sequence, in every window of 60: 6 and
+8 at the least); 30 to 70 % of the steps played (0.1 % of fair draws lie
+outside). A probability of 25 or 75 % is told from 50 in about four of five
+recordings only: the share over thousands of steps is held in the engine's
+tests.
 
 Scores: the order is right or the test fails (0). The length of the steps
 against what tempo and rate say: within 1 ms on average and no step off by
@@ -47,14 +61,20 @@ PARAM = {"mode": 112, "octaves": 113, "rate": 114, "swing": 115, "ratchet": 116,
 # The step lengths the rate control chooses from, in beats (STEP_BEATS in the engine).
 STEP_BEATS = (4.0, 2.0, 1.0, 0.5, 1.0 / 3.0, 0.25, 0.125)
 EIGHTH, SIXTEENTH = 3, 5
-UP, DOWN, UP_DOWN = 0, 1, 2
+UP, DOWN, UP_DOWN, RANDOM = 0, 1, 2, 3
 
 WINDOW_S = 0.020
 HOP_S = 0.002
 RECORD_S = 4.0
+CHANCE_RECORD_S = 8.0  # 60 sixteenths: in half as many a fair coin leaves the limits about 15 times as often
+EACH_KEY_AT_LEAST = 3
+REPEATS_AT_LEAST = 3
+PLAYED_SHARE = (0.30, 0.70)
 
 # name: what is set, and what has to come out
 TESTS = {
+    "Random": dict(set={"mode": RANDOM / 3, "rate": SIXTEENTH / 6}, order=(60, 64, 67), step=SIXTEENTH, random=True, seconds=CHANCE_RECORD_S),
+    "Chance-50": dict(set={"chance": 0.5, "rate": SIXTEENTH / 6}, order=(60, 64, 67), step=SIXTEENTH, left_out=True, seconds=CHANCE_RECORD_S),
     "Up": dict(set={}, order=(60, 64, 67)),
     "Down": dict(set={"mode": DOWN / 3}, order=(67, 64, 60)),
     "Up-Down": dict(set={"mode": UP_DOWN / 3}, order=(60, 64, 67, 64)),
@@ -66,6 +86,8 @@ TESTS = {
     "Chance-0": dict(set={"chance": 0.0}, order=(), silent=True),
     "Off-Chord": dict(set={"on": 0.0}, order=(), chord=True),
 }
+# Played by a new engine, before anything reset it.
+FIRST = ("Random", "Chance-50")
 RECORDINGS = {name: [f"arp_{name.lower().replace('-', '_')}"] for name in TESTS}
 DEFAULTS = {"mode": 0.0, "octaves": 1 / 3, "rate": EIGHTH / 6, "swing": 0.0, "ratchet": 0.0, "chance": 1.0, "gate": 0.75, "on": 1.0}
 
@@ -128,6 +150,35 @@ def follows(order, heard) -> bool:
     return False
 
 
+def random_fault(keys, heard) -> str | None:
+    """Why `heard` is not `keys` drawn by chance; None if it may be. A pattern that goes round repeats no key."""
+    counts = {key: heard.count(key) for key in keys}
+    again = sum(a == b for a, b in zip(heard, heard[1:]))
+    said = ", ".join(f"{key} {count} times" for key, count in counts.items()) + f", the key before again {again} times"
+    if min(counts.values()) < EACH_KEY_AT_LEAST or again < REPEATS_AT_LEAST:
+        return f"{said} in {len(heard)} steps (each key at least {EACH_KEY_AT_LEAST} times, again at least {REPEATS_AT_LEAST})"
+    return None
+
+
+def left_out_fault(order, inner, step_s: float) -> tuple[str | None, float]:
+    """Why these notes are not `order` with half of its steps left out (None if they may be), and the share that played.
+
+    A step that is left out counts: the pattern goes on without it. The first and the last note played by themselves
+    being the ends, the share is that of the steps between them."""
+    if len(inner) < 3:
+        return f"{len(inner)} notes are too few for a share", 0.0
+    places = np.round((np.array([at for _, at in inner]) - inner[0][1]) / step_s).astype(int)
+    between = int(places[-1]) - 1
+    share = (len(inner) - 2) / between if between > 0 else 1.0
+    start = order.index(inner[0][0])
+    wrong = [note for (note, _), place in zip(inner, places) if note != order[(start + place) % len(order)]]
+    if wrong:
+        return f"{len(wrong)} of {len(inner)} notes are not the ones of their step round {list(order)}", share
+    if not PLAYED_SHARE[0] <= share <= PLAYED_SHARE[1]:
+        return f"{share:.0%} of {between} steps played (wanted {PLAYED_SHARE[0]:.0%} to {PLAYED_SHARE[1]:.0%})", share
+    return None, share
+
+
 def step_score(mean_ms: float, worst_ms: float) -> int:
     if mean_ms <= 1.0 and worst_ms <= 5.0:
         return 10
@@ -179,7 +230,17 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
                 break
         else:
             return {**result, "objective_score": 0, "passed": False, "detail": f"not {ratchet} of each note: {heard[:12]}"}
-    if not follows(spec["order"], per_step):
+    said = ""
+    if spec.get("random"):
+        if fault := random_fault(spec["order"], per_step):
+            return {**result, "objective_score": 0, "passed": False, "detail": fault}
+        said = "drawn by chance, " + ", ".join(f"{key} {per_step.count(key)} times" for key in spec["order"]) + "; "
+    elif spec.get("left_out"):
+        fault, share = left_out_fault(spec["order"], inner, step_s)
+        if fault:
+            return {**result, "objective_score": 0, "passed": False, "detail": fault}
+        said = f"{share:.0%} of the steps played; "
+    elif not follows(spec["order"], per_step):
         return {**result, "objective_score": 0, "passed": False, "detail": f"order {per_step[:12]}, wanted round {list(spec['order'])}"}
 
     begins = np.array([begins for _, begins in inner])
@@ -191,12 +252,14 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
         a = np.array([long_s if i % 2 == 0 else short_s for i in range(len(gaps))])
         b = np.array([short_s if i % 2 == 0 else long_s for i in range(len(gaps))])
         wanted = a if np.abs(gaps - a).sum() <= np.abs(gaps - b).sum() else b
+    elif spec.get("left_out"):
+        wanted = np.round(gaps / sub_s) * sub_s
     else:
         wanted = np.full(len(gaps), sub_s)
     off_ms = (gaps - wanted) * 1000.0
     mean_ms, worst_ms = float(abs(off_ms.mean())), float(np.abs(off_ms).max())
     score = step_score(mean_ms, worst_ms)
-    detail = (f"{len(per_step)} steps round {list(spec['order'])}; a step is {gaps.mean() * 1000:.2f} ms "
+    detail = said + (f"{len(per_step)} steps round {list(spec['order'])}; a step is {gaps.mean() * 1000:.2f} ms "
               f"(should be {wanted.mean() * 1000:.2f}), off by {worst_ms:.1f} ms at most")
 
     if spec.get("gate"):
@@ -244,6 +307,20 @@ def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
         result["ur22_semantic"] = True
 
 
+def _new_engine(adapter: TransportAdapter) -> str:
+    """Start the engine again where the suite may, else reset it. Says which of the two the first tests are asked of."""
+    from .oscillators import _restart_remote_engine, _why_no_engine_restart
+
+    refused = _why_no_engine_restart()
+    if refused is not None:
+        adapter.reset()
+        return f"after a reset; a new engine was not asked ({refused})"
+    adapter._forget()  # what the engine before it held
+    _restart_remote_engine(adapter)
+    time.sleep(1.0)
+    return "a new engine, before any reset"
+
+
 def run_arp_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]:
     """Run the tests of the arpeggiator."""
     fixture = adapter.fixture
@@ -261,18 +338,24 @@ def run_arp_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]:
             flush_ui()
         time.sleep(0.05)
 
-    adapter.reset()
-    sp(fixture.get("osc_engine", 10), SINE)
-    sp(fixture.get("osc_level", 13), 1.0)
-    sp(28, 1.0)  # filter_bypass: the plain oscillator
-    # A note begins and ends at once: what is measured is the arpeggiator, not the envelope.
-    sp(fixture.get("env_attack", 40), 0.001)
-    sp(fixture.get("env_decay", 41), 0.05)
-    sp(fixture.get("env_sustain", 42), 1.0)
-    sp(fixture.get("env_release", 43), 0.005)
-    sp(fixture.get("master_volume", 5), 0.3)
+    def sound():
+        sp(fixture.get("osc_engine", 10), SINE)
+        sp(fixture.get("osc_level", 13), 1.0)
+        sp(28, 1.0)  # filter_bypass: the plain oscillator
+        # A note begins and ends at once: what is measured is the arpeggiator, not the envelope.
+        sp(fixture.get("env_attack", 40), 0.001)
+        sp(fixture.get("env_decay", 41), 0.05)
+        sp(fixture.get("env_sustain", 42), 1.0)
+        sp(fixture.get("env_release", 43), 0.005)
+        sp(fixture.get("master_volume", 5), 0.3)
 
-    for number, (name, spec) in enumerate(TESTS.items(), start=1):
+    asked = _new_engine(adapter)
+    sound()
+    ordered = sorted(TESTS.items(), key=lambda test: test[0] not in FIRST)
+    for number, (name, spec) in enumerate(ordered, start=1):
+        if number == len(FIRST) + 1:
+            adapter.reset()
+            sound()
         print(f"\n  [{number}/{len(TESTS)}] {name}...")
         for key, value in {**DEFAULTS, **spec["set"]}.items():
             sp(PARAM[key], value)
@@ -281,7 +364,7 @@ def run_arp_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]:
             adapter.note_on(note, 100)
             time.sleep(0.005)
         time.sleep(0.6)
-        path = record_raw(ws_send, RECORDINGS[name][0], RECORD_S)
+        path = record_raw(ws_send, RECORDINGS[name][0], spec.get("seconds", RECORD_S))
         for note in CHORD:
             adapter.note_off(note)
         time.sleep(0.4)
@@ -291,6 +374,9 @@ def run_arp_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]:
     adapter.reset()
 
     results = judge(lambda recording: captures.get(recording))
+    for result in results:
+        if result["name"] in FIRST:
+            result["detail"] += f"; {asked}"
     for result in results:
         print(f"    {result['name']:<12} {result['objective_score']:>4}  {result['detail']}")
     passed = sum(1 for result in results if result["passed"])

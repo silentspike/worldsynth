@@ -165,6 +165,53 @@ def test_a_value_the_engine_holds_already_is_brought_by_the_control_all_the_same
     assert adapter.ledger.errors == []
 
 
+FREEZE = 206
+
+
+def stops(last, stands, **changed):
+    """A knob that has only whole stops from 0 to `last`, as the one of the spectral freeze with its two."""
+    page = {**controls(), "knob-spectral-freeze": {"param": FREEZE, "kind": "knob", "min": 0.0, "max": float(last), "step": 1.0, **changed}}
+    adapter, desk = rig(page, {FREEZE: float(stands)})
+    adapter.fixture = {**FIXTURE, "ui_window": {FREEZE: {"testid": "knob-spectral-freeze", "kind": "knob"}}}
+    return adapter, desk
+
+
+@pytest.mark.parametrize("last, stands, by", [(1, 0, 1), (1, 1, 0), (2, 1, 2), (2, 0, 2), (2, 2, 0)])
+def test_a_knob_of_few_stops_is_proved_by_its_end_further_off(last, stands, by):
+    adapter, desk = stops(last, stands)
+    adapter.set_param(FREEZE, stands)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and adapter.ledger.counts() == (1, 0)
+    assert desk.log == [("ui", "set_param", FREEZE, float(by)), ("ui", "set_param", FREEZE, float(stands))]
+
+
+@pytest.mark.parametrize("wrong", [{"dead": True}, {"param": 99}])
+@pytest.mark.parametrize("stands", [0, 1])
+def test_a_knob_of_two_stops_that_does_nothing_or_moves_another_parameter_fails(wrong, stands):
+    adapter, desk = stops(1, stands, **wrong)
+    adapter.set_param(FREEZE, stands)
+    adapter.flush_ui()
+    (error,) = adapter.ledger.errors
+    assert "knob-spectral-freeze" in error and "no other value" not in error
+    assert adapter.ledger.counts() == (0, 0) and raw_sets(desk) == []
+
+
+def test_a_knob_of_one_stop_has_nothing_to_prove_it_by():
+    adapter, desk = stops(0, 0)
+    adapter.set_param(FREEZE, 0)
+    adapter.flush_ui()
+    assert "no other value to prove it by" in adapter.ledger.errors[0]
+
+
+def test_a_knob_that_ends_at_zero_is_not_asked_for_more():
+    """A level from -60 to 0 dB that stands at -5.5: a tenth of its way up would be past its end."""
+    adapter, desk = stops(0, -5.5, min=-60.0, step=0.1)
+    adapter.set_param(FREEZE, -5.5)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and adapter.ledger.counts() == (1, 0)
+    assert [value for *_, value in desk.log] == pytest.approx([-11.5, -5.5])
+
+
 def test_a_switch_that_stands_right_is_turned_over_twice():
     adapter, desk = rig()
     adapter.set_param(BYPASS, 0.0)
@@ -1147,6 +1194,36 @@ def test_the_time_the_engine_stands_still_is_not_the_controls(arrives, monkeypat
         assert held[RESO] == 0.333 and len(reads) == 2
     else:  # and a control that never brings its value has its two seconds, not more; the long read counts as a slow one
         assert held[RESO] == 0.0 and 2.0 - 5 * transport.READ_AGAIN_S <= reads[-1] - reads[0] - 7.0 <= 2.0
+
+
+def test_what_follows_past_the_window_waits_until_the_engine_holds_the_value(monkeypatch):
+    adapter, _desk = rig()
+    monkeypatch.setattr(transport, "READ_BACK_S", 2.0)
+    answers = [{RESO: 0.0}, {RESO: 0.0}, {RESO: 0.251}]
+    asked = []
+
+    def read(layer):
+        asked.append(layer)
+        return answers[min(len(asked), len(answers)) - 1]
+
+    adapter._ask_layer = read
+    assert adapter.engine_holds(RESO, 0.25, near=0.01) and len(asked) == 3
+    asked.clear()
+    assert adapter.engine_holds(2 * transport.LAYER_STRIDE + RESO, 0.25, near=0.01) and set(asked) == {2}
+
+
+def test_a_value_that_never_comes_is_not_held(monkeypatch):
+    adapter, _desk = rig()
+    monkeypatch.setattr(transport, "READ_BACK_S", 0.05)
+    adapter._ask_layer = lambda layer: {RESO: 0.0}
+    assert not adapter.engine_holds(RESO, 0.25, near=0.01)
+
+
+def test_without_the_window_nothing_is_waited_for():
+    adapter, _desk = rig()
+    adapter.internal_mode = True
+    adapter._ask_layer = lambda layer: pytest.fail("the engine was asked")
+    assert adapter.engine_holds(RESO, 0.25, near=0.01)
 
 
 # ── what a wrong control could hide behind ───────────────────────────

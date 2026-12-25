@@ -55,6 +55,10 @@ checked when a preset is loaded too, not only when it is written. A user's prese
 finds its files in the user's folder first and then in the factory bank, a factory
 preset only in its bank.
 
+Those of the factory bank are not in the repository. `presets/factory/samples.lock.json` names the archive of a release
+that holds them and the checksum of every file; `python3 scripts/factory_samples.py fetch` puts them in their place, and
+`check` says which is missing, another one or not of the list. A build installs them beside the presets.
+
 A save names the files that lie there. One from elsewhere stays in the `tail` with its
 path: the preset plays whole on this machine only, the browser says so after the
 save, and `check` fails it (`sample_path`). A file the bank does not have is
@@ -91,7 +95,7 @@ its versions by itself, and there the step is from 3 to 4.
 zig build presets-tool -Doptimize=ReleaseFast --search-prefix "$HOME/worldsynth-sysroot"
 T=zig-out/bin/worldsynth-presets
 $T check --factory presets/factory          # every parameter, meta, loudness, peaks, DC, silence
-$T check --factory --phrase full presets/factory   # eight keys at full velocity: the peak, not the loudness
+$T check --factory --phrase full presets/factory   # eight keys at full velocity: the peak
 $T lint --factory presets/factory           # the file checks alone
 $T render PRESET --out take.wav             # 44.1 kHz, 32-bit float stereo, no sound card
 $T render PRESET --out take.wav --output-stage off --seed 3 --key 60 --tail 8
@@ -125,9 +129,10 @@ on every run. The limits (`check.Limits`): true peak at most -1 dBTP,
 integrated loudness between -26 and -10 LUFS, DC at most 0.01, the take rung
 out to -60 dBFS by its end (a warning). The loudness is that of the phrase a
 category is played with, so that presets browsed one after another are about
-equally loud. Eight keys at full velocity (`--phrase full`) are asked for the
-peak; their loudness is printed and not judged. CI runs both over every factory
-preset but the init presets, and `genome` over those of the genetic engine.
+equally loud. Eight keys at full velocity (`--phrase full`) may be louder than
+that: up, the peak is their limit; down, it is the same. CI runs both over every
+factory preset but the init presets, and `genome` over those of the genetic
+engine.
 
 ## Genomes
 
