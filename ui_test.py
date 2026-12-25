@@ -426,6 +426,13 @@ class UITestClient:
         """Set a knob to a specific value by data-testid (preferred) or aria-label."""
         return self._send_and_wait("set_knob", label=label, value=value, testid=testid, instant=instant)
 
+    def ride(self, testid: str, points: list[tuple[float, float]], events: list[dict] = ()) -> list[float]:
+        """Lead a control through `points` of (ms, value) by the clock of the page, and play `events` (as in the engine's
+        notes_plan) from the same moment. Returns when each value went, in ms from then. Blocks until the last one
+        did; never sent twice, a take has one course."""
+        return self._send_and_wait("ride", testid=testid, points=[[round(ms, 3), value] for ms, value in points],
+                                   timeout=points[-1][0] / 1000.0 + TIMEOUT, **({"events": list(events)} if events else {}))["went"]
+
     def select(self, label: str | None = None, value: str = "", *, testid: str | None = None,
                instant: bool = False) -> dict:
         """Set a dropdown/select value by data-testid (preferred) or aria-label."""
@@ -513,7 +520,7 @@ class UITestClient:
         `valuetext`: what they say of it, 1/8T or 2x). Unknown ids map to
         None. Unlike get_layout this reaches every control, however deep. With
         `reach` also how far each goes and how finely: `min`, `max`, `step` (0:
-        no steps, None: the control does not say), its `height` in pixels and, for
+        no steps, None: the control does not say), its `height`, `left` and `width` in pixels and, for
         a point that is dragged, its `unit`: the pixels down for one unit of its value."""
         result = self._send_and_wait("control_state", testids=list(testids), valuetext=valuetext, reach=reach, timeout=10.0)
         return result.get("states", {})

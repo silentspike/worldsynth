@@ -117,7 +117,7 @@ class UiShowsEngineState(unittest.TestCase):
         time.sleep(0.6)
         cls.arp = cls.client.control_state(["radio-arp-mode-down", "radio-arp-mode-up", "radio-arp-octave-2"])
         cls.client.click(testid="btn-header-keys")
-        # Last, because opening the chaos view routes chaos to the cutoff.
+        # Another view of the LFO section; opening it routes nothing (since the tabs change no parameter).
         cls.client.click(testid="tab-lfo-chaos")
         time.sleep(0.6)
         cls.chaos = cls.client.control_state(["select-chaos-type"])

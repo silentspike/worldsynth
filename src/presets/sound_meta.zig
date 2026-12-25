@@ -61,7 +61,7 @@ pub fn measureText(allocator: std.mem.Allocator, text: []const u8, banks: []cons
         error.Silent => error.Silent,
         error.OutOfMemory => error.OutOfMemory,
     };
-    return .{ .axes = c.axes(), .width = c.width, .mod_rate_hz = c.mod_rate_hz };
+    return c.analysis();
 }
 
 /// Whether two preset texts play the same: every value and scene of every

@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { bridge, withEngineToken } from '$lib/bridge';
   import { paramStore, inLayer, meteringStore } from '$lib/stores/params.svelte';
+  import { ride } from '$lib/utils/ride';
 
   // ── Types ──────────────────────────────────────────────────────
   interface TestCommand {
@@ -313,6 +314,18 @@
     sendOk('put_file', { testid: cmd.testid, name: cmd.name }, cmd.seq);
   }
 
+  /** The control sets it, as a turn of it would: its own range, its own steps, its own parameter. The value used to
+   *  be sent from here as well, to the parameter the control names, and what the control itself sent was never seen. */
+  function turnTo(el: HTMLElement, value: number): boolean {
+    if (!el.dispatchEvent(new CustomEvent('testsetvalue', { detail: value, bubbles: false, cancelable: true }))) return true;
+    if (!(el instanceof HTMLInputElement && el.type === 'range' && !el.disabled)) return false;
+    // A plain slider (the amount of a mod route): the browser holds it to its range and steps, as under the hand.
+    el.value = String(value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+
   async function handleSetKnob(cmd: TestCommand): Promise<void> {
     if ((!cmd.label && !cmd.testid) || cmd.value === undefined) {
       return sendError('set_knob', 'set_knob requires (label or testid) and value', cmd.seq);
@@ -324,17 +337,7 @@
     if (!el) return sendError('set_knob', `Knob not found: "${cmd.testid || cmd.label}"`, cmd.seq);
     if (!cmd.instant) await moveCursorTo(el);
 
-    // The control sets it, as a turn of it would: its own range, its own steps, its own parameter. The value used to
-    // be sent from here as well, to the parameter the control names, and what the control itself sent was never seen.
-    let taken = !el.dispatchEvent(new CustomEvent('testsetvalue', { detail: cmd.value, bubbles: false, cancelable: true }));
-    if (!taken && el instanceof HTMLInputElement && el.type === 'range' && !el.disabled) {
-      // A plain slider (the amount of a mod route): the browser holds it to its range and steps, as under the hand.
-      el.value = String(cmd.value);
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      taken = true;
-    }
-    if (!taken) return sendError('set_knob', `Takes no value: "${cmd.testid || cmd.label}"`, cmd.seq);
+    if (!turnTo(el, cmd.value)) return sendError('set_knob', `Takes no value: "${cmd.testid || cmd.label}"`, cmd.seq);
 
     if (!cmd.instant) await waitForDom();
     recordEvent({ action: 'set_knob', label: cmd.label, value: cmd.value });
@@ -604,6 +607,26 @@
     bridge.sendCommand({ cmd: 'notes_plan', events });
     recordEvent({ action: 'notes_plan', count: events.length });
     sendOk('notes_plan', { count: events.length }, cmd.seq);
+  }
+
+  /** A control led through a take, `points` of [ms, value], and the take's notes (`events`, as in notes_plan), both from
+   *  one moment by the clock of the page: sent one by one from outside, each value came as late as its own way was long.
+   *  The answer says when each value really went. */
+  async function handleRide(cmd: TestCommand): Promise<void> {
+    const find = () => document.querySelector<HTMLElement>(`[data-testid="${cmd.testid}"]`);
+    const { points } = cmd;
+    if (!cmd.testid || !points?.length) return sendError('ride', 'ride requires testid and points', cmd.seq);
+    let el = find();
+    if (!el) return sendError('ride', `Knob not found: "${cmd.testid}"`, cmd.seq);
+    const events = (cmd as unknown as { events?: unknown[] }).events;
+    if (events?.length) bridge.sendCommand({ cmd: 'notes_plan', events });
+    const went = await ride(points, (value) => {
+      if (!el?.isConnected) el = find(); // its section was made anew
+      return el !== null && turnTo(el, value);
+    });
+    if (went.length < points.length) return sendError('ride', `"${cmd.testid}" took ${went.length} of ${points.length} values`, cmd.seq);
+    recordEvent({ action: 'ride', testid: cmd.testid, count: went.length });
+    sendOk('ride', { testid: cmd.testid, went: went.map((ms) => Math.round(ms * 100) / 100) }, cmd.seq);
   }
 
   function handleChordOff(cmd: TestCommand): void {
@@ -993,7 +1016,10 @@
         entry.min = number('aria-valuemin') ?? entry.min ?? null;
         entry.max = number('aria-valuemax') ?? entry.max ?? null;
         entry.step = number('data-step') ?? number('step');
-        entry.height = el.getBoundingClientRect().height;
+        const box = el.getBoundingClientRect();
+        entry.height = box.height;
+        entry.left = box.left;
+        entry.width = box.width;
         // A point of a drawing says how far down it goes for one unit of its value, in the drawing's own units; here in pixels.
         const unit = number('data-drag-unit');
         if (unit !== null) entry.unit = unit * ((el instanceof SVGGraphicsElement && el.getScreenCTM()?.d) || 1);
@@ -1538,6 +1564,7 @@
       case 'chord': return handleChord(cmd);
       case 'chord_off': return handleChordOff(cmd);
       case 'notes_plan': return handleNotesPlan(cmd);
+      case 'ride': return handleRide(cmd);
       case 'note_hold': return handleNoteHold(cmd);
       case 'sequence': return handleSequence(cmd);
       case 'parallel': return handleParallel(cmd);

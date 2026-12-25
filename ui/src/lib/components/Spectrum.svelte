@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AliasMeter from './AliasMeter.svelte';
   import { FFT_BINS, MIN_FREQ, MAX_FREQ, DISPLAY_BINS, displayFreqs, computeBinRanges } from '$lib/utils/spectrum';
   import { FrameMemo } from '../frame-memo';
   import { meteringStore } from '$lib/stores/params.svelte';
@@ -631,7 +632,7 @@
   });
 </script>
 
-<div class="spectrum" bind:this={containerEl}>
+<div class="spectrum" data-testid="panel-spectrum" bind:this={containerEl}>
   <canvas
     bind:this={canvas}
     aria-label="FFT Spectrum Analyzer"
@@ -640,6 +641,7 @@
   <div class="vignette"></div>
   <div class="floor-gradient"></div>
   <span class="title-badge">SPECTRUM</span>
+  <div class="alias-place"><AliasMeter /></div>
   <span class="fps-badge" data-testid="fps-spectrum" data-test-text>{currentFps} fps</span>
 </div>
 
@@ -702,6 +704,16 @@
     color: var(--color-osc);
     opacity: 0.5;
     pointer-events: none;
+  }
+
+  /* What of the spectrum is folded back, left of the frame rate. */
+  .alias-place {
+    position: absolute;
+    top: 0.25rem;
+    right: 4rem;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: rgba(19, 19, 22, 0.75);
   }
 
   .fps-badge {

@@ -1,5 +1,6 @@
 # Tests in each file (scripts/python-tests.py --write-counts).
   48 audio_ears/tests/test_advanced_engines_over_the_loop.py
+  31 audio_ears/tests/test_alias_map.py
    9 audio_ears/tests/test_analyzers.py
    5 audio_ears/tests/test_apt_packages.py
    8 audio_ears/tests/test_bands.py
@@ -23,6 +24,7 @@
   46 audio_ears/tests/test_filtered_runs.py
    8 audio_ears/tests/test_filters_ur22_same_analysis.py
    4 audio_ears/tests/test_fundamental_hz.py
+   7 audio_ears/tests/test_fx_order_no_order.py
    5 audio_ears/tests/test_gate_b_desktop.py
    4 audio_ears/tests/test_gate_d_paths.py
    3 audio_ears/tests/test_gate_e_regression.py
@@ -51,6 +53,7 @@
   71 audio_ears/tests/test_off_copy.py
   74 audio_ears/tests/test_off_course.py
   67 audio_ears/tests/test_off_glide.py
+   4 audio_ears/tests/test_offline.py
    8 audio_ears/tests/test_one_core.py
    8 audio_ears/tests/test_one_target.py
    4 audio_ears/tests/test_osc_click_grid.py
@@ -60,7 +63,7 @@
   19 audio_ears/tests/test_osc_two_and_three.py
    6 audio_ears/tests/test_osc_warp.py
   19 audio_ears/tests/test_osc_wavechar.py
-  44 audio_ears/tests/test_osc_wavetable_takes.py
+  60 audio_ears/tests/test_osc_wavetable_takes.py
   11 audio_ears/tests/test_output_stage_model.py
   13 audio_ears/tests/test_output_stage_suite.py
    7 audio_ears/tests/test_overall_line.py
@@ -93,7 +96,7 @@
   10 audio_ears/tests/test_snapshots.py
    7 audio_ears/tests/test_suite_table.py
    6 audio_ears/tests/test_suites_on_appliance.py
-  29 audio_ears/tests/test_take_events.py
+  40 audio_ears/tests/test_take_events.py
   12 audio_ears/tests/test_takes_ready.py
    7 audio_ears/tests/test_target_profiles.py
   13 audio_ears/tests/test_taste_baseline.py
@@ -103,9 +106,9 @@
    4 audio_ears/tests/test_transport_chords.py
   11 audio_ears/tests/test_true_peak.py
   11 audio_ears/tests/test_ubuntu_sources.py
-  12 audio_ears/tests/test_ui_controls_table.py
+  13 audio_ears/tests/test_ui_controls_table.py
    8 audio_ears/tests/test_ui_lateness.py
- 210 audio_ears/tests/test_ui_path_controls.py
+ 236 audio_ears/tests/test_ui_path_controls.py
    2 audio_ears/tests/test_ui_path_fields.py
   10 audio_ears/tests/test_ui_path_matrix.py
    8 audio_ears/tests/test_ui_path_summary.py

@@ -100,6 +100,12 @@ class Takes:
 LEAD_STEP_S = 0.025
 
 
+def lead_shares(seconds: float) -> list[float]:
+    """The way of a control led for `seconds`, 0 to 1, a value every LEAD_STEP_S."""
+    points = max(2, round(seconds / LEAD_STEP_S) + 1)
+    return [i / (points - 1) for i in range(points)]
+
+
 class Rig:
     """What a check plays the engine with."""
 
@@ -126,10 +132,10 @@ class Rig:
         more than 20 ms behind its place makes the take invalid, as a late note does.
         """
         from .take_events import TOLERANCE_S
-        points = max(2, round(seconds / LEAD_STEP_S) + 1)
+        shares = lead_shares(seconds)
+        points = len(shares)
         worst, where = 0.0, 0
-        for i in range(points):
-            share = i / (points - 1)
+        for i, share in enumerate(shares):
             self.at(started, offset_s + seconds * share)
             late = time.time() - started - self._waited_for
             if late > worst:
@@ -137,6 +143,34 @@ class Rig:
             self.set(name_or_id, begin + (end - begin) * share)
         if worst > TOLERANCE_S:
             self._late.append(f"value {where + 1} of {points} of {name_or_id} went out {1000.0 * worst:.1f} ms late")
+
+    def ride(self, keys, name_or_id, offset_s: float, begin: float, end: float, seconds: float) -> bool:
+        """Keys (as for `play_keys`) and a control led from `begin` to `end` in `seconds`, from `offset_s` after now, all in
+        one message to the window, which plays them by its own clock. Sent one by one the values came as unevenly as
+        each found its way. False, and nothing is played, without a window: then `lead` does it.
+
+        All of it comes as late as the message was on its way (`moved_s`). A value that went more than 20 ms off its
+        place in that moved plan makes the take invalid, as in `lead`: the page stood still."""
+        from .take_events import MOVED_S, TOLERANCE_S
+        ride = getattr(self.adapter, "ride", None)
+        points = [(offset_s + seconds * share, begin + (end - begin) * share) for share in lead_shares(seconds)]
+        late = ride(name_or_id, points, [("off", at, 0, [note]) if velocity is None else ("on", at, velocity, [note])
+                                         for at, note, velocity in keys]) if ride is not None else None
+        if late is None:
+            return False
+        self.moved_s = MOVED_S
+        for at, note, velocity in keys:
+            self._plan("note_off" if velocity is None else "note_on", note, later_s=at)
+        if len(late) < len(points):
+            self._late.append(f"the window led {name_or_id} through {len(late)} of {len(points)} values")
+            return True
+        where = max(range(len(late)), key=lambda i: abs(late[i]))
+        worst = f"value {where + 1} of {len(points)} of {name_or_id} went out {1000.0 * abs(late[where]):.1f} ms {'late' if late[where] >= 0 else 'early'} in the window"
+        if abs(late[where]) > TOLERANCE_S:
+            self._late.append(worst)
+        else:
+            print(f"    {self.test or '?'}: at the most, {worst}", flush=True)
+        return True
 
     def settle(self, seconds: float = 0.05) -> None:
         flush = getattr(self.adapter, "flush_ui", None)
