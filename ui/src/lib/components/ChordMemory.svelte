@@ -6,7 +6,7 @@
   import { P } from '$lib/params/engine';
   import { paramStore } from '$lib/stores/params.svelte';
   import NumberField from './NumberField.svelte';
-  import { intervalsOf, learned } from '$lib/utils/chord';
+  import { FIRST_CHORD, chordShown, intervalsOf, learned } from '$lib/utils/chord';
 
   const CHORD_TYPES = [
     { label: 'MAJ', intervals: [0, 4, 7] },
@@ -26,13 +26,8 @@
   // it (WP-499: read once, it stayed the first layer's while the buttons
   // wrote the layer shown).
   let chordOn = $derived(paramStore.stored(P.chord_on, 0) >= 0.5);
-  /** The chord the engine holds: the key and the intervals above it. */
-  let storedIntervals = $derived([
-    0,
-    ...INTERVAL_PARAMS.map((id) => Math.round(paramStore.stored(id, 0))).filter((i) => i !== 0),
-  ]);
-  /** What ON plays when no chord was chosen yet. */
-  const FIRST_CHORD = [0, 4, 7] as const;
+  /** The five notes the engine holds beside the key, 0 for one that is not there. */
+  let addedNotes = $derived(INTERVAL_PARAMS.map((id) => Math.round(paramStore.stored(id, 0))));
 
   /** What the five interval parameters hold for a chord: its notes above the key, the rest 0. */
   function addedOf(intervals: readonly number[]): number[] {
@@ -46,14 +41,15 @@
 
   function toggleChord(): void {
     const on = !chordOn;
-    if (on) sendIntervals(activeIntervals);
+    // A chord that is there stays in its fields; a gap in them is no reason to move the rest up.
+    if (on && addedNotes.every((i) => i === 0)) sendIntervals(FIRST_CHORD);
     paramStore.send(P.chord_on, on ? 1 : 0);
   }
 
   let learning = $state(false);
   let learnedNotes = $state<number[]>([]);
 
-  let activeIntervals = $derived<readonly number[]>(storedIntervals.length > 1 ? storedIntervals : FIRST_CHORD);
+  let activeIntervals = $derived(chordShown(addedNotes, chordOn));
   /** The type the chord is, if it is one of them (a learned C E G is MAJ). */
   let activeChordType = $derived(
     learning && learnedNotes.length < 2

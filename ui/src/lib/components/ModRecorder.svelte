@@ -116,7 +116,7 @@
     <NumberField
       paramId={P.rec_beats} label="Beats of the gesture" testid="field-mod-beats" min={0} max={600} value={0}
       format={(n) => (n === 0 ? 'free' : `${n} bt`)} parse={(text) => (/^free$/i.test(text) ? 0 : parseInt(text, 10))}
-      title="How many beats the gesture lasts; free: as long as it was played. SYNC takes the nearest whole number. Drag, wheel, arrow keys, or double-click to type"
+      title="How many beats the gesture lasts; free: as long as it was played. SYNC takes the nearest whole number. A new recording sets it anew. Drag, wheel, arrow keys, or double-click to type"
     />
     <button
       class="tog-btn"
