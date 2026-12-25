@@ -673,7 +673,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // rest
     0x09c70db7a0d59a7a,
     // unison
-    0x47e4f4f2fee17397,
+    // Three oscillators of sixteen voices through the block, with a warp that comes and goes.
+    // Anew for the phase mode FIX: oscillators 2 and 3 start on the shape oscillator 1 has.
+    0xdd0a4a81b9a9f776,
 };
 
 fn voices_reference_hash(pool: usize) ?u64 {
