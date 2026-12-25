@@ -514,6 +514,7 @@ def _bilinear_checks(adapter: TransportAdapter, patches: list[dict]) -> dict:
     ok = True
     for x, y in BILINEAR_POINTS:
         set_morph(adapter.ws_send, x, y)
+        adapter.flush_ui()  # on the UI path a value waits for the next note, and none comes here
         # The cursor glides to its target: read until two reads agree.
         last = None
         values = {}

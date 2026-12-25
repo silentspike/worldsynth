@@ -61,7 +61,7 @@ class PhysicalPluckColor(unittest.TestCase):
 
     def test_only_with_a_physical_oscillator_and_once_a_layer(self):
         for osc in (1, 2, 3):
-            self.engine_of(osc, "Subtraktiv")
+            self.engine_of(osc, "Subtractive")
         self.assertIsNone(self.shown()[KNOB], "no Physical oscillator, no pluck colour")
         self.engine_of(2, "Physical")
         self.engine_of(3, "Physical")

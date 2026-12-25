@@ -26,8 +26,8 @@ PWM = 4
 
 # engine (waveform): (warps and PWM shown, unison shown)
 SHOWN = {
-    ("Subtraktiv", "Saw"): (True, True),
-    ("Subtraktiv", "Noise"): (True, False),
+    ("Subtractive", "Saw"): (True, True),
+    ("Subtractive", "Noise"): (True, False),
     ("Wavetable", None): (True, True),
     ("Phase Distortion", None): (False, True),
     ("Granular", None): (False, False),
@@ -132,7 +132,7 @@ class OscControls(unittest.TestCase):
                     self.assertIn("knob-osc-1-level", ids)
                     self.assertIn("knob-osc-1-detune", ids)
         finally:
-            self.client.select(testid="select-osc-1-engine", value="Subtraktiv")
+            self.client.select(testid="select-osc-1-engine", value="Subtractive")
             time.sleep(0.2)
             self.client.select(testid="select-osc-1-waveform", value="Saw")
 

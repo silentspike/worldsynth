@@ -31,6 +31,7 @@ import time
 import numpy as np
 
 from ..core.capture import record_raw, load_capture
+from ..core.fx_order import ORDERS as FX_ORDERS, order_number
 from ..core.transport import TransportAdapter
 from ..core.reading import TARGET
 from ..core.ws import engine_param_values, ws_connect, ws_send_text
@@ -42,7 +43,7 @@ FIRST_NOTE, SECOND_NOTE = 69, 73  # 440 Hz and 554.4 Hz
 PARAM_ORDER = 264
 PARAM_DIST_DRIVE, PARAM_DIST_MIX = 71, 72
 PARAM_REVERB_MIX, PARAM_REVERB_DECAY = 61, 63
-PARAM_DELAY_MIX, PARAM_DELAY_TIME_L, PARAM_DELAY_TIME_R = 65, 66, 84
+PARAM_DELAY_MIX, PARAM_DELAY_TIME_L, PARAM_DELAY_TIME_R, PARAM_DELAY_LINK = 65, 66, 84, 85
 PARAM_FORMANT_MIX = 81
 # engine.FxKind
 VOCODER, DISTORTION, FORMANT, PHASER, CHORUS, DELAY, REVERB, WIDTH = range(8)
@@ -60,7 +61,6 @@ DELAY_FIRST = (VOCODER, DELAY, FORMANT, PHASER, CHORUS, DISTORTION, REVERB, WIDT
 # moment, and the wave is rightly steeper than either sound by itself.)
 FORMANT_FIRST = (VOCODER, FORMANT, DISTORTION, PHASER, CHORUS, DELAY, REVERB, WIDTH)
 
-FX_ORDERS = 40320  # engine.FX_ORDERS: 8!
 NO_ORDER = 50000  # above the last order: a choice there is not, which the engine refuses (param.within_range)
 
 # The first note ends at MOVE_AT_S and the second starts PAUSE_S later (the
@@ -94,18 +94,6 @@ def get_result_recording_map() -> dict[str, list[str]]:
 
 def note_hz(note: int) -> float:
     return 440.0 * 2.0 ** ((note - 69) / 12.0)
-
-
-def order_number(kinds) -> int:
-    """The number of an order of the eight effects, as the engine counts them (engine.fx_order_index)."""
-    kinds = [int(kind) for kind in kinds]
-    if sorted(kinds) != list(range(len(FIXED))):
-        raise ValueError(f"not an order of the eight effects: {kinds}")
-    number, orders_of_the_rest = 0, FX_ORDERS
-    for place, kind in enumerate(kinds):
-        orders_of_the_rest //= len(kinds) - place
-        number += sum(1 for later in kinds[place + 1:] if later < kind) * orders_of_the_rest
-    return number
 
 
 # ── measurements ─────────────────────────────────────────────────────
@@ -442,6 +430,7 @@ def run_fx_order_suite(adapter: TransportAdapter, calibration: dict) -> list[dic
     sp(PARAM_DIST_MIX, 1.0)
     sp(PARAM_DIST_DRIVE, 0.6)
     sp(PARAM_FORMANT_MIX, 1.0)
+    sp(PARAM_DELAY_LINK, 0.0)  # linked, the window has one knob for both times
     sp(PARAM_DELAY_TIME_L, SWITCH_DELAY_S * 1000.0)
     sp(PARAM_DELAY_TIME_R, SWITCH_DELAY_S * 1000.0)
     sp(PARAM_DELAY_MIX, 0.4)

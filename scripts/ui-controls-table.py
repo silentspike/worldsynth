@@ -38,8 +38,8 @@ KINDS = ("value", "select", "toggle", "choice", "surface")
 
 
 def unsaid(control: dict, before: dict[int, float], after: dict[int, float]) -> list[int]:
-    """What moved in the engine with a control that names neither its parameter nor it among what it `moves`."""
-    named = {*control["params"], *control.get("moves", ())}
+    """What moved in the engine with a control that names neither its parameter nor it among what it `moves` or `leads`."""
+    named = {*control["params"], *control.get("moves", ()), *control.get("leads", ())}
     return sorted(number for number, value in after.items() if number not in named and value != before.get(number, value))
 
 
@@ -184,6 +184,8 @@ def table(controls: list[dict]) -> dict[str, dict]:
             entry["with"] = control["via"][-1]
         if control.get("moves"):
             entry["moves"] = control["moves"]
+        if control.get("leads"):
+            entry["leads"] = control["leads"]
         if way == "select":
             choices: dict[str, str] = {}
             for option in control["options"]:
