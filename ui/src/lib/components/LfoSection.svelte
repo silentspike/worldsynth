@@ -266,7 +266,9 @@
   let rateHint = $derived(!sync && knobKeytrack > 0 ? 'This is the rate at C4: it follows the key.' : '');
   let keytrackHint = $derived(sync
     ? 'No effect while the LFO follows the beat (BPM).'
-    : 'How far the rate follows the key: at 1 it doubles with each octave above C4.');
+    : 'How far the rate follows the key: 0 not at all, 1 an octave an octave, C4 the pivot.');
+  const AUDIO_HINT = 'Audio rate: the LFO runs 250 times as fast, 2.5 Hz to 5 kHz. Cutoff and pitch follow it at every sample; '
+    + 'every other target gets its average. The string, Granular and Spectral keep their pitch.';
   let retrigger = $derived(lfoStates[activeLfo].retrigger);
   let polarity = $derived(lfoStates[activeLfo].polarity);
 
@@ -524,7 +526,7 @@
           aria-label="LFO {activeLfo + 1} at audio rate"
           title={sync
             ? 'No effect while the LFO follows the beat (BPM). Set it to FREE first.'
-            : audio ? 'On: the rate runs from 2.5 Hz to 5 kHz' : 'Off: click for a rate from 2.5 Hz to 5 kHz'}
+            : AUDIO_HINT}
           data-testid="btn-lfo-audio"
           data-param-id={ids.audio} data-value={1} data-off={0}
           onclick={toggleAudio}
