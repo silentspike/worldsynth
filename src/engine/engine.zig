@@ -146,7 +146,9 @@ inline fn matches_engine_value(raw_value: f32, target: f32) bool {
 
 inline fn read_pd_sample(phase: f32) f32 {
     const warped = warp.apply_phase_warp(.phase_dist, phase, PD_ENGINE_DISTORTION);
-    return PD_ENGINE_LEVEL * @sin(2.0 * std.math.pi * (warped + 0.25));
+    // The sine's polynomial, as the basic sine reads it, not libm's sin a
+    // sample.
+    return PD_ENGINE_LEVEL * oscillator.sine_of_phase(warped + 0.25);
 }
 
 /// White or colored noise for one block, advancing the PRNG state in `state`.

@@ -8,6 +8,8 @@ const param = @import("../param.zig");
 const std = @import("std");
 
 const engine_zig = @import("../engine.zig");
+const block_engines = @import("../block_engines.zig");
+const physical_mod = @import("../../dsp/engines/physical.zig");
 const BLOCK_SIZE = engine_zig.BLOCK_SIZE;
 const Engine = engine_zig.Engine;
 const OutputBuses = engine_zig.OutputBuses;
@@ -249,6 +251,158 @@ test "pitch: a vibrato from the matrix leaves nothing at the block rate beside t
         try std.testing.expect(at_rest < 0.5);
         try std.testing.expect(beside_db < -75.0);
     }
+}
+
+test "pitch: under a vibrato the string stays within 1 dB of the level of one with its length set at every sample" {
+    // render_physical_block sets the length every 16 samples and glides the
+    // allpass in between. Splitting the loop anew under the allpass's state
+    // could add energy at each step. Against it the same struck string (a
+    // fixed seed) with its length set at every sample. 1 dB: about the
+    // smallest change of loudness that is heard.
+    const rate: f32 = 44100.0;
+    const hz: f32 = 268.9;
+    const settle: usize = 24;
+    const blocks: usize = settle + 160;
+    var glide = physical_mod.PhysicalEngine.init(.karplus, rate);
+    var exact = physical_mod.PhysicalEngine.init(.karplus, rate);
+    var ramp: [BLOCK_SIZE]f32 = undefined;
+    var out: [BLOCK_SIZE]f32 = undefined;
+    var power: [2]f64 = .{ 0.0, 0.0 };
+    for (0..blocks) |b| {
+        for (&ramp, 0..) |*r, i| {
+            const at: f64 = @floatFromInt(b * BLOCK_SIZE + i);
+            r.* = @floatCast(std.math.pow(f64, 2.0, 10.0 / 1200.0 * @sin(2.0 * std.math.pi * 5.5 * at / 44100.0)));
+        }
+        block_engines.render_physical_block(&glide, hz, &ramp, b == 0, 0.0, &out);
+        if (b == 0) {
+            exact.set_frequency(hz * ramp[0]);
+            exact.set_damping(0.9975);
+            // Struck and levelled as render_physical_block does it.
+            exact.karplus.excite(physical_mod.PLUCK_AMPLITUDE);
+        }
+        for (out, ramp) |x, r| {
+            exact.set_frequency(hz * r);
+            const y = exact.process_sample() * physical_mod.PLUCK_LEVEL;
+            if (b < settle) continue;
+            power[0] += @as(f64, x) * x;
+            power[1] += @as(f64, y) * y;
+        }
+    }
+    const n: f64 = @floatFromInt((blocks - settle) * BLOCK_SIZE);
+    const db = 10.0 * std.math.log10(power[0] / power[1]);
+    std.debug.print("\n    string under a vibrato: {d:.2} dB against its length set at every sample, rms {d:.4}\n", .{ db, @sqrt(power[0] / n) });
+    // Both are heard.
+    for (power) |sq| try std.testing.expect(@sqrt(sq / n) > 1e-3);
+    try std.testing.expect(@abs(db) <= 1.0);
+}
+
+test "pitch: at a pitch that stands, the string through a pitch ramp is bit for bit what it is without one" {
+    // The glide acts only where the pitch moves: with a ramp that stands at
+    // 1 every point of it is the length set.
+    const ones = [_]f32{1.0} ** BLOCK_SIZE;
+    for ([_]f32{ 65.41, 268.9, 1046.5 }) |hz| {
+        var ramped = physical_mod.PhysicalEngine.init(.karplus, 44100.0);
+        var plain = physical_mod.PhysicalEngine.init(.karplus, 44100.0);
+        var a: [BLOCK_SIZE]f32 = undefined;
+        var b: [BLOCK_SIZE]f32 = undefined;
+        var peak: f32 = 0.0;
+        for (0..40) |block| {
+            // Whole blocks and ones cut short, off the glide's steps too.
+            const frames: usize = if (block % 3 == 2) 100 else BLOCK_SIZE;
+            block_engines.render_physical_block(&ramped, hz, ones[0..frames], block == 0, 0.0, a[0..frames]);
+            block_engines.render_physical_block(&plain, hz, null, block == 0, 0.0, b[0..frames]);
+            try std.testing.expectEqualSlices(f32, b[0..frames], a[0..frames]);
+            for (a[0..frames]) |x| peak = @max(peak, @abs(x));
+        }
+        // Heard: two silent strings are equal too.
+        try std.testing.expect(peak > 1e-3);
+    }
+}
+
+/// A vibrato on a string: its note, how far to either side and how fast.
+const StringBend = struct { hz: f32, cents: f64, rate_hz: f64 };
+
+test "pitch: under a vibrato the string's loop delay glides sample by sample, it makes no step every 16 samples" {
+    // The loop's whole delay (whole part, the allpass's phase delay at the
+    // fundamental, the half sample of the lowpass) sample by sample, and
+    // against it the length set every 16 samples with nothing between. In the
+    // string's sound such steps lie under its own floor (near -56 dB), so the
+    // delay itself is read. A step is measured against the largest change the
+    // vibrato asks of the delay in one sample.
+    // A long string moves furthest: its loop goes by up to two samples in 16
+    // where the string of 269 Hz goes by 0.06. With the whole part chosen
+    // for the start of a step alone, the allpass ran out of room on the way
+    // and the next step jumped: 10.7 times at 65 Hz, 14.7 with 200 cents.
+    const bends = [_]StringBend{
+        .{ .hz = 44100.0 / 16.0 / 10.25, .cents = 50.0, .rate_hz = 5.5 },
+        .{ .hz = 44100.0 / 16.0 / 10.25, .cents = 200.0, .rate_hz = 5.5 },
+        .{ .hz = 65.41, .cents = 50.0, .rate_hz = 5.5 },
+        .{ .hz = 65.41, .cents = 200.0, .rate_hz = 5.5 },
+        .{ .hz = 32.7, .cents = 200.0, .rate_hz = 5.5 },
+        .{ .hz = 32.7, .cents = 1200.0, .rate_hz = 1.0 },
+        .{ .hz = 1046.5, .cents = 50.0, .rate_hz = 5.5 },
+    };
+    const blocks: usize = 400;
+    const n: usize = blocks * BLOCK_SIZE;
+    const a = std.testing.allocator;
+    const lens = [2][]usize{ try a.alloc(usize, n), try a.alloc(usize, n) };
+    defer for (lens) |l| a.free(l);
+    const coeffs = [2][]f32{ try a.alloc(f32, n), try a.alloc(f32, n) };
+    defer for (coeffs) |c| a.free(c);
+    const ideal = try a.alloc(f64, n);
+    defer a.free(ideal);
+    var good = true;
+    for (bends) |bend| {
+        var glide = physical_mod.PhysicalEngine.init(.karplus, 44100.0);
+        var steps = physical_mod.PhysicalEngine.init(.karplus, 44100.0);
+        glide.karplus.tuning.trace = .{ .len = lens[0], .coeff = coeffs[0] };
+        steps.karplus.tuning.trace = .{ .len = lens[1], .coeff = coeffs[1] };
+        var ramp: [BLOCK_SIZE]f32 = undefined;
+        var out: [BLOCK_SIZE]f32 = undefined;
+        for (0..blocks) |b| {
+            for (&ramp, 0..) |*r, i| {
+                const at: f64 = @floatFromInt(b * BLOCK_SIZE + i);
+                r.* = @floatCast(std.math.exp2(bend.cents / 1200.0 * @sin(2.0 * std.math.pi * bend.rate_hz * at / 44100.0)));
+                ideal[b * BLOCK_SIZE + i] = 44100.0 / (@as(f64, bend.hz) * r.*);
+            }
+            block_engines.render_physical_block(&glide, bend.hz, &ramp, b == 0, 0.0, &out);
+            for (out) |x| try std.testing.expect(@abs(x) < 4.0);
+            if (b == 0) {
+                steps.set_frequency(bend.hz * ramp[0]);
+                steps.set_damping(0.9975);
+                steps.karplus.excite(physical_mod.PLUCK_AMPLITUDE);
+            }
+            for (0..BLOCK_SIZE) |i| {
+                if (i % block_engines.PITCH_STEP == 0) steps.set_frequency(bend.hz * ramp[i]);
+                _ = steps.process_sample();
+            }
+        }
+        var asked: f64 = 0.0;
+        for (BLOCK_SIZE + 1..n) |i| asked = @max(asked, @abs(ideal[i] - ideal[i - 1]));
+        var ratio: [2]f64 = undefined;
+        var off_cents: [2]f64 = undefined;
+        for ([_]*const physical_mod.LoopTrace{ &glide.karplus.tuning.trace.?, &steps.karplus.tuning.trace.? }, &ratio, &off_cents) |trace, *times, *off| {
+            try std.testing.expectEqual(n, trace.at);
+            var largest: f64 = 0.0;
+            off.* = 0.0;
+            var before = trace.delay(BLOCK_SIZE, 2.0 * std.math.pi / ideal[BLOCK_SIZE]);
+            // From the second block on: the first holds the strike.
+            for (BLOCK_SIZE + 1..n) |i| {
+                const d = trace.delay(i, 2.0 * std.math.pi / ideal[i]);
+                largest = @max(largest, @abs(d - before));
+                off.* = @max(off.*, @abs(1200.0 * std.math.log2(d / ideal[i])));
+                before = d;
+            }
+            times.* = largest / asked;
+        }
+        // The glide: no change in one sample more than twice what the vibrato
+        // asks there, within 1 cent of each sample's pitch. The counter-check:
+        // the old step every 16 samples.
+        const ok = ratio[0] <= 2.0 and off_cents[0] <= 1.0 and ratio[1] >= 8.0;
+        good = good and ok;
+        std.debug.print("\n[string glide] {d:.2} Hz, +-{d:.0} cents at {d:.1} Hz: the loop delay changes in one sample by at most {d:.2} times what the vibrato asks ({d:.4} samples), {d:.2} cents off at most; set every 16 samples {d:.2} times, {d:.2} cents: {s}\n", .{ bend.hz, bend.cents, bend.rate_hz, ratio[0], asked, off_cents[0], ratio[1], off_cents[1], if (ok) "ok" else "WRONG" });
+    }
+    try std.testing.expect(good);
 }
 
 /// What plays in the vibrato test below besides the sine: each of these takes the pitch of the voice on a way of its own.
