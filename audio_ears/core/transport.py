@@ -112,7 +112,7 @@ class Course:
 
 # Rows of tabs: one of a row is open, and a click on it opens it whatever is open now.
 TABS = ("tab-", "radio-", "btn-mseg-tab-", "btn-header-keys", "btn-header-seq", "btn-header-arp", "btn-header-chord", "btn-header-voice",
-        "btn-header-osc-view", "btn-header-neural-view")
+        "btn-header-osc-view", "btn-header-neural-view", "btn-wavetable-key-")
 
 
 def _choice(choices: dict, value: float) -> str | None:
@@ -955,6 +955,8 @@ class TransportAdapter:
         kind, spec = want.control.kind, want.control.spec
         if kind in ("select", "toggle", "choice"):
             return value, rounding
+        if self._is_home(want, value):
+            return float(spec["home"]), rounding  # by the key, exactly
         if kind == "step":
             # Pressed at a height of the cell: a pixel is its step.
             return min(1.0, max(0.0, value)), 1.0 / max(1.0, float(state.get("height") or 1.0)) + rounding
@@ -967,7 +969,7 @@ class TransportAdapter:
             if abs(goal - rest) < float(spec.get("snap", 0.0)):
                 goal = rest
             if self._is_home(want, goal):
-                return float(spec["home"]), rounding  # by the key, exactly
+                return float(spec["home"]), rounding
             unit = abs(float(state.get("unit") or 0.0))  # pixels; one that does not say has no tolerance, and is not dragged
             return goal, (1.0 / unit if unit else 0.0) + rounding
         low, high = state.get("min"), state.get("max")
@@ -1059,11 +1061,11 @@ class TransportAdapter:
     def _is_home(want: Want, goal: float) -> bool:
         """Whether the Home key puts this point where it is to go."""
         home = want.control.spec.get("home")
-        return want.control.kind == "point" and home is not None and abs(goal - float(home)) <= READ_BACK_REL
+        return want.control.kind in ("point", "step") and home is not None and abs(goal - float(home)) <= READ_BACK_REL
 
     def _drag(self, want: Want, goal: float, stands: float | None) -> None:
         """A point is dragged from where it stands, as far as its drawing says a unit is, and put at the value of its
-        Home key with that key; a cell of the step LFO is pressed at the height of its value (#527)."""
+        Home key with that key; a cell of the step LFO and a bar of the wavetable are pressed at the height of their value."""
         if self._is_home(want, goal):
             testid = want.control.testid
             try:
@@ -1076,6 +1078,9 @@ class TransportAdapter:
         if want.control.kind == "step":
             y = min(0.999, max(0.001, 1.0 - goal))
             points, pixels = [[0.5, y], [0.5, y]], False
+            if stands is not None and stands < 0.0:
+                # A bar keeps the way its partial swings; off and let go, it forgets it.
+                self._pressed(want, [[0.5, 0.999], [0.5, 0.999]])
         else:
             start = float(want.control.spec.get("rest", 0.0) if stands is None else stands)
             # In pixels: a point that was touched is drawn larger, and one that is left shrinks while it is asked for its height.
@@ -1084,6 +1089,9 @@ class TransportAdapter:
                 raise NotSet("does not say how far it is dragged for a unit")
             travel = (goal - start) * float(state["unit"])
             points, pixels = [[0.0, 0.0], [0.0, 0.5 * travel], [0.0, travel]], True
+        self._pressed(want, points, pixels)
+
+    def _pressed(self, want: Want, points: list[list[float]], pixels: bool = False) -> None:
         try:
             self._ui_call(f"drag of {want.control.testid}", lambda: self.client.draw(points, testid=want.control.testid, pixels=pixels))
         except TimeoutError:
@@ -1204,6 +1212,9 @@ class TransportAdapter:
         cell = self.fixture.get("ui_step_cells", {}).get(number)
         if cell is not None:
             return Control("step", cell)
+        bar = self._bar(number)
+        if bar is not None:
+            return bar if float(value) >= 0.0 else None  # it sets how loud a partial is, not which way round it swings
         point = self.fixture.get("ui_points", {}).get(number)
         if point is not None:
             field = self.fixture.get("ui_window", {}).get(number)
@@ -1230,6 +1241,15 @@ class TransportAdapter:
             if testid is None:
                 return None
         return Control(entry["kind"], testid, spec=entry, via=tuple(entry.get("via", ())))
+
+    def _bar(self, number: int) -> Control | None:
+        """The bar of a partial of the user's wavetable: the editor shows one key frame at a time, by its button."""
+        bars = self.fixture.get("ui_bars")
+        if not bars or not 0 <= number - bars["first"] < bars["keys"] * bars["of_a_key"]:
+            return None
+        key, partial = divmod(number - bars["first"], bars["of_a_key"])
+        return Control("step", bars["testid"].format(partial), via=(bars["key"].format(key + 1),),
+                       spec={"home": self._defaults()[number], "with": bars["with"], "moves": bars["moves"]})
 
     def set_param(self, name_or_id, value) -> None:
         """Set a synth parameter: on the UI path by its control, else straight to the engine.
@@ -1267,6 +1287,9 @@ class TransportAdapter:
                     without = self.fixture.get("ui_without_control", {}).get(param_id % LAYER_STRIDE)
                     if entry is None and without is not None:
                         self.ledger.only_direct(self.name_of(param_id), without)
+                    elif self._bar(param_id % LAYER_STRIDE) is not None:
+                        self.ledger.only_direct(self.name_of(param_id), "below 0 the partial swings the other way round, "
+                                                "which comes from a wave that is drawn or dropped and not from its bar")
                     elif entry is None:
                         # A control that names another parameter leaves its own without one.
                         self.ledger.fail(self.name_of(param_id), f"{self.name_of(param_id)}: no control of the window says it sets "

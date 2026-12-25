@@ -3,7 +3,8 @@ import numpy as np
 import pytest
 
 from audio_ears.core import capture
-from audio_ears.suites import filters_v2
+from audio_ears.suites import filter_limits, filters_v2
+from audio_ears.suites.filter_limits import RANGE_TONE_HZ
 from audio_ears.suites.test_registry import AGGREGATES, RECORDINGS
 
 SR = 48000
@@ -107,7 +108,17 @@ def test_a_recording_of_a_sweep_is_judged_by_the_rule_of_its_test(takes, group, 
         assert scores[name] == scores[group], scores
 
 
+def test_the_range_beside_another_note_is_no_measurement(takes):
+    # Every take here holds the saw at 220 Hz. Taken for the note at 440 Hz, its own lines would be the noise, or left out with it.
+    r = next(r for r in filters_v2._analyze_all([], {}, test_filter={"24-DynRange"}) if r["name"] == "24-DynRange")
+    assert r["objective_score"] < 9 and r["passed"] is False and "NOT MEASURED" in r["detail"], r
+    assert not {"noise_beside_tone_db", "dynamic_range_db"} & set(r) and r["detail"].count("the loudest line is at 220 Hz") == 8, r  # four filters, each channel for itself
+
+
 def test_every_rule_asks_for_what_its_analysis_measured(takes, monkeypatch):
+    # The range is measured beside the note its test plays, and no other tone is taken for it.
+    for name in AGGREGATES["24-DynRange"].recordings:
+        write(takes, name, 0.2 * np.sin(2 * np.pi * RANGE_TONE_HZ * np.arange(3 * SR) / SR))
     asked, rule = {}, filters_v2.score_recording
 
     def score(name, metrics):
@@ -117,6 +128,8 @@ def test_every_rule_asks_for_what_its_analysis_measured(takes, monkeypatch):
     monkeypatch.setattr(filters_v2, "score_recording", lambda name, metrics: score(name, dict(metrics)))
     results = filters_v2._analyze_all([], {}, test_filter=None)
     assert not [r["name"] for r in results if "NO VERDICT" in r["detail"]]
+    # And every test gives the catalog what its conditions read: without it they are not met, whatever was measured.
+    assert not {r["name"]: r["missing_metrics"] for r in results if r.get("missing_metrics")}
     # One recording has no measure of its own: the spectrum of the voices is judged as the test.
     assert set(RECORDINGS) - set(asked) == {"voices"}
     scored = [name for name, given in asked.items() if isinstance(given, int)]
@@ -197,8 +210,9 @@ def test_the_noise_of_an_analog_loop_is_no_comb(takes, silent):
     assert not r["passed"] and r["objective_score"] == 3, r["detail"]
 
 
-def test_a_chord_that_stands_still_has_no_voice_character_wherever_its_take_was_cut(takes):
-    """It asks for a centroid that strays by more than 0.5 %. The frames that hung over the ends strayed by themselves."""
+def test_a_tone_that_stands_still_reads_as_still_wherever_its_take_was_cut(takes):
+    """P7 reads how far the centroid strays. The frames that hung over the ends strayed by themselves. One tone, for
+    the reading alone: the test asks for a chord, and seven notes that stand still beat with each other (0.03)."""
     def voices(sound):
         write(takes, "voices", sound.astype(np.float32))
         return next(r for r in filters_v2._analyze_all([], {}, test_filter={"P7-VoiceChar"}) if r["name"] == "P7-VoiceChar")
@@ -207,10 +221,14 @@ def test_a_chord_that_stands_still_has_no_voice_character_wherever_its_take_was_
     still = 0.3 * sum(np.sin(2 * np.pi * k * 261.6256 * t) / k for k in range(1, 40))
     for cut in (0, 61, 137, 300):
         r = voices(still[cut:][:2 * SR])
-        assert r["centroid_cv"] < 1e-3 and r["objective_score"] < 9 and not r["passed"], r["detail"]
+        assert r["centroid_cv"] < 1e-3 and r["chord_notes_missing"] == 6 and not r["passed"], r["detail"]
     # Its upper partials come and go twice a second: by a little, and by enough.
     dark = 0.3 * np.sin(2 * np.pi * 261.6256 * t)
     sway = np.sin(2 * np.pi * 2.0 * t)
     little, enough = (voices((dark + (1 + depth * sway) * (still - dark))[:2 * SR]) for depth in (0.01, 0.3))
-    assert little["centroid_cv"] < 0.005 and little["objective_score"] < 9, little["detail"]
-    assert enough["centroid_cv"] > 0.01 and enough["objective_score"] >= 9 and enough["passed"], enough["detail"]
+    assert little["centroid_cv"] < 0.005 and enough["centroid_cv"] > 0.01, (little["detail"], enough["detail"])
+    # With all else as a good chord has it, that reading decides.
+    good = {k: enough[k] for k in ("spectral_bandwidth_hz", "spectral_flatness", "rms_db")} | {"chord_notes_missing": 0}
+    for r, passes in ((little, False), (enough, True)):
+        score, ok = filter_limits.verdict("P7-VoiceChar", good | {"centroid_cv": r["centroid_cv"]})
+        assert ok is passes and (score >= 9) is passes, r["detail"]
