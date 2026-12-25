@@ -897,7 +897,7 @@ def main():
         verdict = decision.verdict
         print(f"  RELEASE: {verdict}")
         # Timing unchecked is not a failure of what was judged: the run ends 0.
-        outcome_code = 0 if verdict in ("GO", "TIMING UNCHECKED") else 1
+        outcome_code = {"GO": 0, "TIMING UNCHECKED": 0, "INCOMPLETE": NOT_MEASURED}.get(verdict, 1)
         if run_problems:
             # Not a result: what was measured is not known (#547).
             print(f"  RUN ERROR: {len(run_problems)} problem(s) with what was measured, see above")

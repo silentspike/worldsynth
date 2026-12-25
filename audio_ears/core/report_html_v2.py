@@ -313,7 +313,7 @@ def _result_matrix_row(test: dict) -> str:
     informational = test.get("informational", False)
     detail = escape(test.get("detail", ""))
     suite = escape(test.get("suite", ""))
-    not_checked = test.get("not_checked")
+    not_checked = test.get("not_checked") and test.get("ui_passed") is not False
     status = ("NOT RUN" if not_run else "NOT CHECKED" if not_checked else "INFO" if informational
               else "PASS" if passed else "FAIL")
     status_color = "#666" if not_run else "#ffcc00" if not_checked else "#66ccff" if informational else "#00ff88" if passed else "#ff3355"
@@ -690,8 +690,8 @@ def save_html_report_v2(
 
     if tier == "release":
         verdict = decision.verdict
-        release_color = "#00ff88" if verdict == "GO" else "#ffaa00" if verdict == "TIMING UNCHECKED" else "#ff3355"
-        release_bg = "#0a2a0a" if verdict == "GO" else "#2a2a0a" if verdict == "TIMING UNCHECKED" else "#2a0a0a"
+        release_color = "#00ff88" if verdict == "GO" else "#ffaa00" if verdict in ("TIMING UNCHECKED", "INCOMPLETE") else "#ff3355"
+        release_bg = "#0a2a0a" if verdict == "GO" else "#2a2a0a" if verdict in ("TIMING UNCHECKED", "INCOMPLETE") else "#2a0a0a"
         release_text = f"RELEASE: {verdict}"
     elif tier == "premium":
         release_color = "#a8f"

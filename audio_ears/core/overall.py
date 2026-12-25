@@ -1,8 +1,9 @@
 """The closing line of a run: every path with its own count, and what is red in front."""
 from .gates import GateID, ReleaseDecision
 
-# A run ends with this when the machine did not run during recordings, however often they were repeated, or a late
-# window is still to be judged, and nothing that was measured failed: neither passed nor failed.
+# A run ends with this when the machine did not run during recordings, however often they were repeated, a late window
+# is still to be judged or a test was not checked (no baseline), and nothing that was measured failed:
+# neither passed nor failed.
 NOT_MEASURED = 76
 
 
@@ -26,6 +27,7 @@ def overall_line(results: list[dict], decision: ReleaseDecision, ui_path: dict |
     info = len(results) - len(decisive)
     # What was compared with nothing has no score to count.
     checked = [r for r in decisive if not r.get("not_checked")]
+    open_ones = [f"{r.get('name')} ({r['not_checked']})" for r in decisive if r.get("not_checked")]
     inside = [(str(r.get("name")), float(r.get("objective_score") or 0), bool(r.get("passed"))) for r in checked]
     points, most = sum(score for _, score, _ in inside), 10 * len(inside)
 
@@ -34,7 +36,9 @@ def overall_line(results: list[dict], decision: ReleaseDecision, ui_path: dict |
         red.append("UI path")
     if run_problems:
         red.append("run error")
-    if code == NOT_MEASURED:
+    if code == NOT_MEASURED and open_ones:
+        state = f"INCOMPLETE: {len(open_ones)} not checked — "
+    elif code == NOT_MEASURED:
         state = "OPEN: not all of it measured or judged — "
     elif red:
         state = f"RED: {', '.join(red)} — "
@@ -50,6 +54,7 @@ def overall_line(results: list[dict], decision: ReleaseDecision, ui_path: dict |
     if ui_path is not None:
         parts.append(_part("UI", ui_path["judged"]) + (f", {len(ui_path['unmeasured'])} not measured" if ui_path["unmeasured"] else ""))
     parts.append(f"{info} informational")
-    if len(decisive) > len(checked):
-        parts.append(f"{len(decisive) - len(checked)} NOT CHECKED (no baseline)")
+    if open_ones:
+        more = f" and {len(open_ones) - 6} more" if len(open_ones) > 6 else ""
+        parts.append(f"{len(open_ones)} NOT CHECKED: {', '.join(open_ones[:6])}{more}")
     return f"OVERALL: {points:.1f}/{most} ({points / max(1, most) * 100:.0f}%) — " + state + "; ".join(parts)
