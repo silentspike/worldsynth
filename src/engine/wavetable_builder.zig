@@ -210,9 +210,22 @@ pub const UserWavetable = struct {
 
     /// The audio thread: its last request was answered, and another table
     /// has been prepared since: for a sound that was changed at once, back
-    /// to what it had asked for. It has to ask again.
-    pub fn displaced(self: *const Self) bool {
-        return self.asked_key != 0 and self.built_for.load(.acquire) == self.request_seq.load(.monotonic) and !self.answered();
+    /// to what it had asked for. Or for a sound loaded just before it asked:
+    /// the builder came to both at once. While a table is built (0) nothing
+    /// is displaced yet.
+    fn displaced(self: *const Self) bool {
+        const stands = self.published_key.load(.acquire);
+        return self.asked_key != 0 and stands != 0 and stands != self.asked_key and
+            self.built_for.load(.acquire) == self.request_seq.load(.monotonic);
+    }
+
+    /// The audio thread, each block and while it waits: a request that was
+    /// displaced is made again as it stands. The parameters need not move
+    /// any more, so nothing else would.
+    pub fn keepAsking(self: *Self) void {
+        if (!self.displaced()) return;
+        _ = self.request_seq.fetchAdd(1, .acq_rel);
+        _ = self.request_seq.fetchAdd(1, .release);
     }
 
     /// Off the audio thread, on the one that loads a sound: have the table of

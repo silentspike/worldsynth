@@ -224,7 +224,7 @@ test "clap render: a table that never comes is waited for once, up to a limit, r
     try testing.expect(!ext_render.set(plugin, 7));
     try testing.expect(ext_render.set(plugin, CLAP_RENDER_OFFLINE));
     try testing.expect(engine.offline.waits());
-    engine.offline.limit_ns = 20 * std.time.ns_per_ms;
+    engine.offline.test_limit_ns = 20 * std.time.ns_per_ms;
     const out = try play(plugin, 30, .{ .block = 10, .id = @intCast(param.GENOME_BASE + 5), .value = 1.0 }, null);
     defer testing.allocator.free(out);
     try testing.expect(!engine.offline.waits());
@@ -287,4 +287,30 @@ test "clap render: sounds loaded one after the other while the host plays never 
     std.debug.print("\n  {d} sounds loaded in {d} blocks, a table written while it was read: {d}\n", .{ loader.loaded, blocks, written });
     try testing.expectEqual(loader.texts.len, loader.loaded);
     try testing.expectEqual(@as(usize, 0), written);
+}
+
+test "clap render: offline, a sound prepared while a block asks for another table: the block still gets its own" {
+    const plugin = try newPlugin();
+    defer end(plugin);
+    try testing.expect(ext_render.set(plugin, CLAP_RENDER_OFFLINE));
+    const engine = try start(plugin);
+    const text = try presetOf(.genome, 0.8);
+    defer testing.allocator.free(text);
+    var report = format.Report{};
+    try testing.expect(clap_state.load_into_plugin(clap_plugin.get_synth(plugin).?, text, &.{}, &report));
+    const part = engine.part_at(0);
+    testing.allocator.free(try play(plugin, 2, null, null));
+    for (0..6) |i| {
+        // A gene moves; the block after the next publish asks for it.
+        testing.allocator.free(try play(plugin, 1, .{ .block = 0, .id = @intCast(param.GENOME_BASE + 5), .value = 0.1 + 0.1 * @as(f64, @floatFromInt(i)) }, null));
+        // The builder finds both requests when it wakes, the block's and this one.
+        var other = part.genome.genes;
+        other.partials[9] = 0.05 * @as(f32, @floatFromInt(i + 1));
+        _ = part.genome.wavetable.prepare(&.{ .genes = other });
+        // Out of the blend first: while one runs no table is waited for.
+        testing.allocator.free(try play(plugin, 12, null, null));
+        try testing.expect(engine.offline.waits());
+        try testing.expect(!part.genome.waits());
+    }
+    try testing.expect(clap_plugin.get_synth(plugin).?.audio_errors.pop() == null);
 }

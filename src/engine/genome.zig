@@ -225,10 +225,15 @@ pub const Genome = struct {
     /// Audio thread, start of a block: hand the genes to the builder when
     /// the parameters changed and the genes with them. No lock, no heap.
     pub fn ask(self: *Genome, snap: *const param.ParamSnapshot) void {
-        if (self.version != null and snap.version == self.version.?) return;
+        const genes = if (self.version != null and snap.version == self.version.?) self.genes else fromSnapshot(snap);
         self.version = snap.version;
-        const genes = fromSnapshot(snap);
-        if (std.meta.eql(genes, self.genes) and (self.isDefault() or !self.wavetable.displaced())) return;
+        if (std.meta.eql(genes, self.genes)) {
+            // Only where nothing new is asked: the old request made again
+            // just before the new one could take the place of a table that
+            // was prepared for it.
+            if (!self.isDefault()) self.wavetable.keepAsking();
+            return;
+        }
         const from_default = self.isDefault();
         self.genes = genes;
         if (self.isDefault()) return;
@@ -600,6 +605,43 @@ test "genome: a sound prepared and turned back before a block has played it: the
     gen.ask(&snap);
     try testing.expect(until.answered(&gen));
     try testing.expectEqual(own, gen.wavetable.published_key.load(.acquire));
+}
+
+test "genome: a gene moved right after a sound was loaded: the layer plays the gene, not the sound as loaded" {
+    const default_table = try shared.defaultTable();
+    var wrong: usize = 0;
+    var forever: usize = 0;
+    const tries = 10;
+    for (0..tries) |_| {
+        var gen: Genome = .{};
+        gen.init(default_table);
+        try gen.wavetable.start_worker();
+        defer gen.wavetable.stop_worker();
+        // The sound: its values stand, its table is prepared (the loading thread waits for it).
+        var snap = param.ParamSnapshot.init_defaults();
+        snap.values[param.GENOME_BASE + 4] = 0.9;
+        snap.version += 1;
+        const count = gen.wavetable.prepare(&.{ .genes = fromSnapshot(&snap) });
+        // The next block, before the worker woke: it has an event for a gene as well.
+        snap.values[param.GENOME_BASE + 7] = 1.0;
+        snap.version += 1;
+        gen.ask(&snap);
+        for (0..2000) |_| {
+            if (gen.wavetable.prepared(count) and gen.wavetable.built_for.load(.acquire) == gen.wavetable.request_seq.load(.acquire)) break;
+            std.Thread.sleep(std.time.ns_per_ms);
+        }
+        if (gen.waits()) wrong += 1;
+        // Half a second of blocks of the same values.
+        for (0..200) |_| {
+            gen.ask(&snap);
+            gen.now = gen.wanted();
+            gen.reading(1.0);
+            std.Thread.sleep(2500 * std.time.ns_per_us);
+        }
+        if (gen.waits()) forever += 1;
+    }
+    std.debug.print("\ngenome moved right after a load, {d} tries: the other table published {d} times, still read after 0.5 s {d} times\n", .{ tries, wrong, forever });
+    try testing.expectEqual(@as(usize, 0), forever);
 }
 
 test "genome: a gene that is no number asks once and builds once" {

@@ -32,8 +32,11 @@ const LOOK_NS: u64 = std.time.ns_per_ms / 4;
 /// Off the audio thread, on the one that loads, once the layers hold the new
 /// values: every table they ask for, built and published. A table the audio
 /// thread reads is not touched (UserWavetable.spare_is_free). False when one
-/// was not there in time: it comes later, as without this.
+/// was not there in time: it comes later, as without this. One load after
+/// the other: the host's thread and the window's may both load.
 pub fn prepare(eng: anytype) bool {
+    eng.tables_loading.lock();
+    defer eng.tables_loading.unlock();
     const Asked = struct { user: ?u32 = null, genome: ?u32 = null };
     var asked = [_]Asked{.{}} ** param.LAYER_COUNT;
     var snap: param.ParamSnapshot = undefined;
@@ -70,12 +73,17 @@ pub const Offline = struct {
     on: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     /// The audio thread: a table did not come, no block waits for one now.
     gave_up: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    limit_ns: u64 = RENDER_LIMIT_NS,
+    /// For tests: another limit than RENDER_LIMIT_NS (null: that one; the
+    /// engine lies on zeroed pages, where no default of a field holds).
+    test_limit_ns: ?u64 = null,
 
     pub fn set(self: *Offline, on: bool) void {
-        self.limit_ns = RENDER_LIMIT_NS;
         self.gave_up.store(false, .release);
         self.on.store(on, .release);
+    }
+
+    pub inline fn limit(self: *const Offline) u64 {
+        return self.test_limit_ns orelse RENDER_LIMIT_NS;
     }
 
     pub inline fn waits(self: *const Offline) bool {
@@ -98,6 +106,8 @@ pub fn hold(part: anytype, wants_user: bool, limit_ns: u64) bool {
     while ((wants_user and !user.answered()) or part.genome.waits()) {
         if (timer.read() > limit_ns) return false;
         std.Thread.sleep(LOOK_NS);
+        user.keepAsking();
+        if (part.genome.waits()) part.genome.wavetable.keepAsking();
     }
     return true;
 }

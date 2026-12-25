@@ -1562,6 +1562,8 @@ pub const Engine = struct {
     error_queue: ?*error_queue_mod.ErrorQueue = null,
     /// The host renders offline: a block waits for its tables (tables_ready.zig).
     offline: tables_ready.Offline = .{},
+    /// Held by a thread that loads while it has tables prepared, never by the audio thread.
+    tables_loading: std.Thread.Mutex = .{},
     /// Tests only: a bus that gets a NaN after the block, as an engine fault
     /// would leave one there. A NaN set as a parameter never reached a bus
     /// (the engine catches it before), so the guard went untested (#526).
@@ -3733,17 +3735,20 @@ pub const Engine = struct {
     /// user's, as `wt_table` says and as soon as there is one. A change
     /// under a sounding voice is a blend.
     fn take_wavetable(self: *Engine, part: *Part, snap: *const param.ParamSnapshot) void {
+        var asks = false;
         if (snap.version != part.wt_user_version or part.wt_user_asked.count == 0) {
             part.wt_user_version = snap.version;
             const source = wavetable_builder.Source.from(snap);
-            if (!std.meta.eql(source, part.wt_user_asked) or part.user_wavetable.displaced()) {
+            if (!std.meta.eql(source, part.wt_user_asked)) {
                 part.wt_user_asked = source;
                 part.user_wavetable.ask(&source);
+                asks = true;
             }
         }
+        if (!asks) part.user_wavetable.keepAsking();
         part.genome.ask(snap);
         const wants_user = tables_ready.wantsUser(snap);
-        if (self.offline.waits() and !tables_ready.hold(part, wants_user, self.offline.limit_ns)) {
+        if (self.offline.waits() and !tables_ready.hold(part, wants_user, self.offline.limit())) {
             self.offline.gave_up.store(true, .monotonic);
             if (self.error_queue) |eq| eq.push(.{ .code = .worker_timeout });
         }
