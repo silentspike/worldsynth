@@ -250,12 +250,12 @@ def _tier_order(cells: dict) -> list[Reading]:
                     hint=at or "no cell to compare")]
 
 
+NOT_OVER_THE_LOOP = "the loop's own floor lies far above what is measured here, and a run that writes the map would write it from the loop"
+
 CHECKS = [
-    # Not over the UR22: the loop's own floor lies far above what is measured
-    # here, and a run that writes the map would write it from the loop.
-    Check("1-MapHolds", "quality", play_map, judge_map, ALL_TAKES, over_ur22=False,
+    Check("1-MapHolds", "quality", play_map, judge_map, ALL_TAKES, not_over_the_loop=NOT_OVER_THE_LOOP,
           about="the alias map of the quality meter against the engine, and the order of the tiers"),
-    Check("2-MapBetween", "quality", play_between, judge_between, BETWEEN_TAKES, over_ur22=False,
+    Check("2-MapBetween", "quality", play_between, judge_between, BETWEEN_TAKES, not_over_the_loop=NOT_OVER_THE_LOOP,
           about="what the quality meter shows between the notes and amounts of its map, against the engine"),
 ]
 
