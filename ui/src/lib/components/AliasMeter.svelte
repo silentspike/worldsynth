@@ -1,7 +1,7 @@
 <script lang="ts">
   import { P, LAYER_STRIDE } from '$lib/params/engine';
   import { paramStore, meteringStore } from '$lib/stores/params.svelte';
-  import { aliasRisk, highestNote, layerStages, type AliasMap, type AliasRisk } from '$lib/utils/aliasRisk';
+  import { aliasRisk, highestNote, layerStages, shownGrade, type AliasMap, type AliasRisk } from '$lib/utils/aliasRisk';
   import measured from '$lib/data/alias-map.json';
 
   // The alias risk of the output, shown in the spectrum: what folds back of what
@@ -59,12 +59,13 @@
     const base = worst ?? { db: null, grade: 'none' as const, worst: null, unmeasured: [], tier: 'eco' };
     return { ...base, unmeasured: unmeasuredAll };
   });
-  let color = $derived(risk.grade === 'harsh' ? '#ff4444' : risk.grade === 'audible' ? '#ffaa00' : risk.grade === 'clean' ? '#44cc44' : 'var(--text-dim)');
+  let light = $derived(shownGrade(risk));
+  let color = $derived(light === 'harsh' ? '#ff4444' : light === 'audible' ? '#ffaa00' : light === 'clean' ? '#44cc44' : 'var(--text-dim)');
   let text = $derived(risk.db === null ? '–' : `${Math.round(risk.db)}`);
   let title = $derived(top === null
     ? 'Alias risk: no note sounds'
     : `Alias risk at key ${top}, tier ${risk.tier}: ${risk.db === null ? 'not measured' : `${risk.db.toFixed(1)} dB folds back under the harmonics (worst: ${risk.worst})`}`
-      + (risk.unmeasured.length ? `; not measured: ${risk.unmeasured.join(', ')}` : '')
+      + (risk.unmeasured.length ? `; not measured, so it may be more: ${risk.unmeasured.join(', ')}` : '')
       + ' — 60 dB down is not heard, 40 dB down is (measured by the alias_map suite)');
 </script>
 
@@ -83,6 +84,7 @@
  * STYLE: .alias-meter, placed by .alias-place of the spectrum
  * FIXED: height 13px
  * BODY: dB under the harmonics of the highest note, a traffic light
+ *       (dark beside what was not measured, unless it is red already)
  * ══════════════════════════════════════════════════════════ */
   .alias-meter {
     display: flex;

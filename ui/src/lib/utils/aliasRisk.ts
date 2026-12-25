@@ -196,6 +196,14 @@ export function aliasRisk(m: AliasMap | null, stages: Stage[], tier: string, hig
   return { db, grade: grade(db), worst, unmeasured };
 }
 
+/**
+ * The colour the light may show. What was not measured can only add: beside it a figure that is harsh stays harsh, and
+ * one that is clean or audible says nothing of the whole, so no light.
+ */
+export function shownGrade(risk: Pick<AliasRisk, 'grade' | 'unmeasured'>): AliasRisk['grade'] {
+  return risk.unmeasured.length && risk.grade !== 'harsh' ? 'none' : risk.grade;
+}
+
 /** The highest note in a 128-bit mask of sounding notes (16 bytes, note n at bit n % 8 of byte n / 8). */
 export function highestNote(mask: Uint8Array | undefined): number | null {
   if (!mask) return null;

@@ -2,7 +2,7 @@
 // Run: node --test ui/tests/aliasRisk.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aliasRisk, grade, highestNote, layerStages, stageDb, type AliasMap, type DistState, type OscState } from '../src/lib/utils/aliasRisk.ts';
+import { aliasRisk, grade, highestNote, layerStages, shownGrade, stageDb, type AliasMap, type DistState, type OscState } from '../src/lib/utils/aliasRisk.ts';
 
 const row = (c4: number, c6: number, c7: number, c8: number) => ({ '60': c4, '84': c6, '96': c7, '108': c8 });
 const map: AliasMap = {
@@ -156,4 +156,21 @@ test('the highest note of the engine\'s mask (note n at bit n % 8 of byte n / 8)
   assert.equal(highestNote(mask), 72);
   mask[127 >> 3] |= 1 << (127 & 7);
   assert.equal(highestNote(mask), 127);
+});
+
+test('beside what was not measured the light is red or dark, never green or yellow', () => {
+  const FM_BESIDE = osc(2, { engine: FM });
+  const lights = (warps: OscState['warps'], note: number, beside: OscState[] = []) => {
+    const got = risk([osc(1, { warps }), ...beside], 'eco', note);
+    return [got.grade, shownGrade(got)];
+  };
+  // A saw alone is clean, a fold at C7 audible, at C8 harsh.
+  assert.deepEqual(lights([[0, 0], [0, 0]], 60), ['clean', 'clean']);
+  assert.deepEqual(lights([[FOLD, 1], [0, 0]], 96), ['audible', 'audible']);
+  assert.deepEqual(lights([[FOLD, 1], [0, 0]], 108), ['harsh', 'harsh']);
+  // The same beside an oscillator on FM: the figure stays, the light says no more than is known.
+  assert.deepEqual(lights([[0, 0], [0, 0]], 60, [FM_BESIDE]), ['clean', 'none']);
+  assert.deepEqual(lights([[FOLD, 1], [0, 0]], 96, [FM_BESIDE]), ['audible', 'none']);
+  assert.deepEqual(lights([[FOLD, 1], [0, 0]], 108, [FM_BESIDE]), ['harsh', 'harsh']);
+  assert.equal(shownGrade(risk([FM_BESIDE], 'eco', 60)), 'none');
 });
