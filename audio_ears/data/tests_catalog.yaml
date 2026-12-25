@@ -1143,27 +1143,24 @@ tests:
           - {metric: sounding_level_db, op: gt, value: -40}
           - {metric: silence_level_db, op: lt, value: -127}
 
-  - id: "23-Jitter"
+  - id: "23-SelfPitch"
     suite: filters
     gate: C
     class: quality
-    title: "Steadiness of the Filter's Own Tone"
-    # Listeners hear a 1 kHz tone move from a deviation of 2.3 Hz on (Moore,
-    # Mariathasan and Sek 2019, table 1, 2 Hz rate). A sine of that deviation
-    # has a standard deviation of 1.63 Hz, which is 1.6 us of the period.
-    # jitter_us is that standard deviation, not the peak (2.3 us).
-    description: "The period of the self-oscillation at 1 kHz wanders by less than is heard: 1.6 us"
+    title: "A filter that sounds by itself stands on its cutoff"
+    description: "SVF, ladder, diode and K35 at full resonance, 110 Hz to 7 kHz: each 200 ms at most 3 cents off the cutoff, and what trembles faster at most 2.8 cents rms (filter_pitch.py)"
     health_profile: normal
     weight: 1.0
-    metrics: [jitter_us]
+    metrics: [off_ct, tremble_ct]
     pass_if:
       all:
-        - {metric: jitter_us, op: lt, value: 1.6}
+        - {metric: off_ct, op: lte, value: 3.0}
+        - {metric: tremble_ct, op: lte, value: 2.8}
     score_if:
       perfect_pass:
-        all: [{metric: jitter_us, op: lt, value: 0.8}]
-      strong_pass:
-        all: [{metric: jitter_us, op: lt, value: 1.6}]
+        all: [{metric: off_ct, op: lte, value: 3.0}, {metric: tremble_ct, op: lte, value: 2.8}]
+      hard_fail:
+        any: [{metric: off_ct, op: gt, value: 3.0}, {metric: tremble_ct, op: gt, value: 2.8}]
 
   - id: "24-DynRange"
     suite: filters
@@ -2886,7 +2883,7 @@ gate_aggregation:
 
   gate_c:
     hard_tests: ["1-Dispatch", "2-Slope", "3-SelfOsc", "9-CutoffAcc", "10-CombPitch", "11-Formant", "12-Stability", "15-DualRouting", "ae_physical_pitch_c4", "ae_physical_pitch_c5", "ae_physical_decay"]
-    quality_tests: ["4-ResoChar", "5-BassComp", "6-Drive", "7-Morph", "8-KeyTrack", "16-Transient", "17-Zipper", "18-GainMatch", "19-Stereo", "20-CutMod", "21-Performance", "22-NoiseFloor", "23-Jitter", "24-DynRange", "25-Aliasing", "1-PinkSlope", "2-BrownSlope", "3-SubTriangle", "4-SubOct1", "5-SubOct2", "6-SubOct3", "1-QTAliasing", "2-QTSpectral", "3-QTLUFS", "ae_pd_signal", "ae_pd_character", "ae_pd_warp_bypass", "ae_formant_signal", "ae_formant_peaks", "ae_formant_stability", "ae_granular_density", "ae_granular_size", "ae_granular_scatter", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift", "ae_genetic_partials"]
+    quality_tests: ["4-ResoChar", "5-BassComp", "6-Drive", "7-Morph", "8-KeyTrack", "16-Transient", "17-Zipper", "18-GainMatch", "19-Stereo", "20-CutMod", "21-Performance", "22-NoiseFloor", "23-SelfPitch", "24-DynRange", "25-Aliasing", "1-PinkSlope", "2-BrownSlope", "3-SubTriangle", "4-SubOct1", "5-SubOct2", "6-SubOct3", "1-QTAliasing", "2-QTSpectral", "3-QTLUFS", "ae_pd_signal", "ae_pd_character", "ae_pd_warp_bypass", "ae_formant_signal", "ae_formant_peaks", "ae_formant_stability", "ae_granular_density", "ae_granular_size", "ae_granular_scatter", "ae_spectral_freeze", "ae_spectral_blur", "ae_spectral_shift", "ae_genetic_partials"]
     informational_tests: ["ae_neural_missing_model_silence", "ae_neural_no_va_fallback"]
     fail_if_any_hard_fail: true
     min_quality_average_score: 8.5

@@ -76,39 +76,6 @@ def test_the_noise_floor_fails_on(monkeypatch, fault):
     assert not r["passed"] and r["objective_score"] < 9, r
 
 
-def wandering(deviation_hz, rate_hz=2.0, hz=1000.0):
-    t = np.arange(3 * SR) / SR
-    return np.sin(2 * np.pi * hz * t - deviation_hz / rate_hz * np.cos(2 * np.pi * rate_hz * t)) * db(-20)
-
-
-def test_a_steady_tone_has_no_jitter_wherever_its_period_ends(monkeypatch):
-    # An ideal tone read 2 to 14 us, by where the recording cut it off.
-    for hz in (1000.0, 997.3, 950.0):
-        r = judged(monkeypatch, "23-Jitter", {"jitter_SVF": wandering(0, hz=hz), "jitter_Ladder": wandering(0)})
-        assert r["passed"] and r["jitter_us"] < 0.2, r
-
-
-def test_the_jitter_is_the_deviation_that_was_put_in(monkeypatch):
-    r = judged(monkeypatch, "23-Jitter", {"jitter_SVF": wandering(2.0), "jitter_Ladder": wandering(0)})
-    assert r["jitter_us"] == pytest.approx(2.0 / 2 ** 0.5, rel=0.1) and r["objective_score"] == 9, r
-
-
-@pytest.mark.parametrize("take", [wandering(3.0), wandering(60.0, rate_hz=300.0), np.zeros(3 * SR), np.zeros(100), tone(1000, 0.3)],
-                         ids=["heard", "a fast tremble", "silent", "no recording", "too short"])
-def test_the_jitter_fails_on(monkeypatch, take):
-    r = judged(monkeypatch, "23-Jitter", {"jitter_SVF": wandering(0), "jitter_Ladder": take})
-    assert not r["passed"] and r["objective_score"] < 9, r
-
-
-def test_the_jitter_of_one_channel_is_not_halved_and_a_dead_one_shows(monkeypatch):
-    still, trembles = wandering(0), wandering(3.0)
-    both = judged(monkeypatch, "23-Jitter", {}, {"jitter_SVF": (still, still), "jitter_Ladder": (still, still)})
-    assert both["passed"] and both["objective_score"] == 10, both
-    for fault in ((still, trembles), (trembles, still), (still, np.zeros(3 * SR))):
-        r = judged(monkeypatch, "23-Jitter", {}, {"jitter_SVF": (still, still), "jitter_Ladder": fault})
-        assert not r["passed"] and r["objective_score"] < 9, r
-
-
 def test_a_clean_tone_has_the_range(monkeypatch):
     r = judged(monkeypatch, "24-DynRange", {n: tone(440, 1.5) for n in RANGES})
     assert r["passed"] and r["objective_score"] == 10, r
