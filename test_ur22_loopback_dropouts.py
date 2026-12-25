@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
-from scipy.signal import butter, sosfilt
+from scipy.signal import butter, iirnotch, sosfilt
 
 from audio_ears.analyzers.objective import detect_clicks
 from audio_ears.core import path_scoring
@@ -153,8 +153,8 @@ class LoopbackClicks(unittest.TestCase):
             late = apart(engine, over_the_loop(engine), 436)
             with self.subTest(hz=hz):
                 self.assertEqual(clicks_of_the_loop(*late, SR), 0)
-                # By itself: the question to the places beside would catch it as well.
-                with patch.object(path_scoring, "UR22_NEIGHBOURS", 0), \
+                # By itself: the question to the places beside would catch it as well, and so would the second look.
+                with patch.object(path_scoring, "UR22_NEIGHBOURS", 0), patch.object(path_scoring, "UR22_CLICK_DB", 0.0), \
                         patch.object(path_scoring, "_through_the_high_pass", lambda signal, sr: np.asarray(signal, dtype=float)):
                     self.assertGreater(clicks_of_the_loop(*late, SR), 5)
 
@@ -271,8 +271,8 @@ class LoopbackClicks(unittest.TestCase):
         kept = 0.11  # the most that was left of one in 880 takes
         before = []
 
-        def misfit(sent, came, moved, sr):
-            left = at_a_place(sent, came, moved, sr)
+        def misfit(sent, came, moved, sr, reach):
+            left = at_a_place(sent, came, moved, sr, reach)
             left[[55000, 85000, *before]] += 10.0 ** (-50.0 / 20.0) * (1.0 if moved == place else kept)
             return left
 
@@ -296,8 +296,8 @@ class LoopbackClicks(unittest.TestCase):
         place = path_scoring.moved_against(engine, struck, SR)
         at_a_place, noise = path_scoring._left_of_the_copy, 10.0 ** (-99.0 / 20.0) * np.random.default_rng(4).standard_normal(3 * SR)
 
-        def louder_beside(sent, came, moved, sr):
-            return at_a_place(sent, came, moved, sr) + (0.0 if moved == place else 0.95 * noise)
+        def louder_beside(sent, came, moved, sr, reach):
+            return at_a_place(sent, came, moved, sr, reach) + (0.0 if moved == place else 0.95 * noise)
 
         with patch.object(path_scoring, "_left_of_the_copy", louder_beside):
             self.assertEqual(clicks_of_the_loop(engine, struck, SR), 3)
@@ -460,6 +460,39 @@ class TheScoreSaysSo(unittest.TestCase):
                 self.assertEqual("clicks not checkable" in found["detail"], not heard, found["detail"])
                 struck = self.judge(engine, clean + level * noise + clicks)
                 self.assertEqual(struck["ur22_clicks"] >= 10, heard, struck["detail"])
+
+    def test_a_loop_that_bends_a_tone_at_full_scale_is_looked_at_again(self):
+        # The third harmonic 76 dB down, as the interface makes it at full scale: alone it hides a click of -50 dBFS.
+        t = np.arange(2 * SR) / SR
+        engine = 0.93 * np.sin(2 * np.pi * 4434.9 * t)
+        copy = over_the_loop(engine)
+        copy -= 4.0 * 10.0 ** (-76.0 / 20.0) * copy.max() * (copy / copy.max()) ** 3
+        self.look_again(engine, copy)
+
+    def test_a_loop_that_rings_beside_a_whistle_is_looked_at_again(self):
+        # A filter that whistles at 20 kHz, a band of 120 Hz that comes in within 0.2 s, and a path with a line of 40 Hz
+        # in it: that one rings for longer than the first look reaches.
+        t = np.arange(3 * SR) / SR
+        slow = [sosfilt(butter(2, 120.0, fs=SR, output="sos"), np.random.default_rng(seed).standard_normal(3 * SR)) for seed in (1, 2)]
+        whistle = slow[0] * np.cos(2 * np.pi * 20015.0 * t) - slow[1] * np.sin(2 * np.pi * 20015.0 * t)
+        engine = 0.3 * np.minimum(1.0, t / 0.2) * whistle / np.abs(whistle).max()
+        copy = over_the_loop(engine)
+        self.look_again(engine, 0.95 * copy + 0.05 * sosfilt(np.atleast_2d(np.concatenate(iirnotch(20015.0, 500.0, fs=SR))), copy))
+
+    def look_again(self, engine, copy):
+        first = path_scoring._looked_at(np.atleast_2d(engine), np.atleast_2d(copy), 0, SR, path_scoring.UR22_PATH_REACH)
+        self.assertGreater(first[1], path_scoring.UR22_CLICK_DB)
+        good = self.judge(engine, copy)
+        self.assertEqual((good["score"], good["ur22_clicks"]), (10.0, 0), good["detail"])
+        self.assertLess(good["click_seen_from_db"], -52.0)
+        # On the crests of the wave, where the loop bends it most, and on its way through zero.
+        near = 9000 + 7000 * np.arange(10)
+        for name, height in (("crest", np.abs(copy)), ("zero", -np.abs(copy))):
+            with self.subTest(name):
+                struck = copy.copy()
+                at = np.array([i + int(np.argmax(height[i: i + 24])) for i in near])
+                struck[at] += 10.0 ** (-50.0 / 20.0) * np.where(copy[at] < 0.0, -1.0, 1.0)
+                self.assertGreaterEqual(self.judge(engine, struck)["ur22_clicks"], 10)
 
     def test_a_lost_block_is_called_a_dropout(self):
         engine = edges(hz=97.0) + rough()
