@@ -1152,8 +1152,9 @@ test "benchmark: engine.process 64 voices through the ladder, their ladders four
 }
 
 /// 64 voices at the lowest notes there are, all three oscillators on the
-/// engine `kind`: the time of the block the notes begin in, and of a block
-/// while a vibrato of 50 cents moves every pitch.
+/// engine `kind`: the time of the block the notes begin in, of a block while
+/// a vibrato of 50 cents moves every pitch, and of one while the wheel is
+/// thrown from end to end over the widest range it has.
 const LowestNotes = struct {
     begin_median_ns: u64,
     begin_p99_ns: u64,
@@ -1163,6 +1164,7 @@ const LowestNotes = struct {
     vibrato_median_ns: u64,
     vibrato_p99_ns: u64,
     vibrato_largest_ns: u64,
+    thrown: BlockTimes,
     loudest: f32,
 
     const strict = builtin.mode == .ReleaseFast;
@@ -1218,6 +1220,22 @@ const LowestNotes = struct {
         got.vibrato_median_ns = times[blocks / 2];
         got.vibrato_p99_ns = times[blocks * 99 / 100];
         got.vibrato_largest_ns = times[blocks - 1];
+        // Three octaves up, where no string is longer than its delay line and
+        // every one of them moves: 24 semitones either way, to the other end
+        // every eight blocks.
+        eng.param_state.set_param(@enumFromInt(route + 2), 0.0);
+        for ([_]param.ParamID{ .osc1_octave, .osc2_octave, .osc3_octave }) |id| eng.param_state.set_param(id, 0.0);
+        eng.param_state.set_param(.pitch_bend_range, 24.0);
+        for (0..50) |_| eng.process(&left, &right, BLOCK_SIZE);
+        for (times, 0..) |*t, b| {
+            const end: u8 = if (b / 8 % 2 == 0) 0x7F else 0x00;
+            if (b % 8 == 0) eng.handle_midi_event(&[_]u8{ 0xE0, end, end });
+            var timer = try std.time.Timer.start();
+            eng.process(&left, &right, BLOCK_SIZE);
+            t.* = timer.read();
+        }
+        try std.testing.expectEqual(@as(usize, 64), eng.voice_manager.active_count());
+        got.thrown = block_times(times, 0);
         return got;
     }
 
@@ -1230,17 +1248,20 @@ const LowestNotes = struct {
         try std.testing.expect(got.vibrato_p99_ns < 2_000_000);
         try std.testing.expect(got.begin_largest_ns < 2_900_000);
         try std.testing.expect(got.vibrato_largest_ns < 2_900_000);
+        try std.testing.expect(got.thrown.p99_ns < 2_000_000);
+        try std.testing.expect(got.thrown.max_ns < 2_900_000);
     }
 
     fn print(got: LowestNotes, name: []const u8) void {
-        std.debug.print("\n[lowest notes] {s}: the block 64 notes begin in, {d} times: {d} us median, {d} us p99, {d} us the largest (strike {d}); with a vibrato, {d} blocks: {d} us median, {d} us p99, {d} us the largest; peak {d:.4}\n", .{
-            name,   begins,                       got.begin_median_ns / 1000, got.begin_p99_ns / 1000,       got.begin_largest_ns / 1000, got.begin_largest_at,
-            blocks, got.vibrato_median_ns / 1000, got.vibrato_p99_ns / 1000,  got.vibrato_largest_ns / 1000, got.loudest,
+        std.debug.print("\n[lowest notes] {s}: the block 64 notes begin in, {d} times: {d} us median, {d} us p99, {d} us the largest (strike {d}); with a vibrato, {d} blocks: {d} us median, {d} us p99, {d} us the largest; the wheel thrown from end to end, {d} us median, {d} us p99, {d} us the largest; peak {d:.4}\n", .{
+            name,                     begins,                       got.begin_median_ns / 1000, got.begin_p99_ns / 1000,       got.begin_largest_ns / 1000, got.begin_largest_at,
+            blocks,                   got.vibrato_median_ns / 1000, got.vibrato_p99_ns / 1000,  got.vibrato_largest_ns / 1000, got.thrown.median_ns / 1000, got.thrown.p99_ns / 1000,
+            got.thrown.max_ns / 1000, got.loudest,
         });
     }
 };
 
-test "benchmark: 64 of the lowest notes on three formant oscillators, as they begin and under a vibrato" {
+test "benchmark: 64 of the lowest notes on three formant oscillators, as they begin, under a vibrato and with the wheel thrown" {
     // The level of the formant oscillator is a sum over every overtone below
     // half the rate: hundreds of them at these notes. 2.0 ms a block, and
     // none longer than the 2.9 ms it lasts.
@@ -1249,7 +1270,7 @@ test "benchmark: 64 of the lowest notes on three formant oscillators, as they be
     try got.in_time();
 }
 
-test "benchmark: 64 of the lowest notes on three plucked strings, as they begin and under a vibrato" {
+test "benchmark: 64 of the lowest notes on three plucked strings, as they begin, under a vibrato and with the wheel thrown" {
     // A string is filled with a burst as long as a period in the block its
     // note begins in: 4096 samples at these notes.
     const got = try LowestNotes.measure(engine_zig.PHYSICAL_ENGINE_PARAM_VALUE);
