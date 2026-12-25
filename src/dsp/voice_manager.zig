@@ -37,6 +37,14 @@ fn distinct_mpe_notes(a: i32, b: i32) bool {
     return is_mpe_note_id(a) and is_mpe_note_id(b) and a != b;
 }
 
+/// How far apart oscillators of one pitch start with the phase mode FIX, in
+/// cycles (-104 dB beside the wave): a noise oscillator takes its phase's bits
+/// for a seed, and from one seed two of them are one noise twice as loud. The
+/// noises of the layers count on: 0 to 2 in the first, 3 to 5 in the next. Any
+/// other wave starts at the same place in every layer: a layer sounds the same
+/// bit for bit wherever it stands.
+const APART: f64 = 1.0 / @as(f64, 1 << 20);
+
 pub const VoiceManager = struct {
     pool: *voice.VoicePool,
     sample_rate: f32,
@@ -48,6 +56,11 @@ pub const VoiceManager = struct {
     /// How many periods of oscillator 1 a period of the sub is (2, 4 or 8),
     /// as each layer has its sub octave when a note starts.
     sub_divs: [voice.MAX_LAYERS]f32 = [_]f32{2.0} ** voice.MAX_LAYERS,
+    /// The pitch of oscillators 2 and 3 over that of oscillator 1, by their
+    /// octave and detune, as each layer has them when a note starts.
+    pitch_ratios: [voice.MAX_LAYERS][2]f32 = [_][2]f32{.{ 1.0, 1.0 }} ** voice.MAX_LAYERS,
+    /// Which oscillators play noise, as each layer has them when a note starts.
+    noise: [voice.MAX_LAYERS][3]bool = [_][3]bool{.{ false, false, false }} ** voice.MAX_LAYERS,
     /// The phase knob (osc*_uni_phase) and the number of voices of each
     /// oscillator's unison at a note start, per layer (#470, start_phases).
     uni_phase: [voice.MAX_LAYERS][3]f32 = [_][3]f32{.{ 0.5, 0.5, 0.5 }} ** voice.MAX_LAYERS,
@@ -118,11 +131,11 @@ pub const VoiceManager = struct {
         return @as(f32, @floatFromInt(x >> 1)) / @as(f32, @floatFromInt(@as(u32, 0x7FFFFFFF)));
     }
 
-    /// Deterministic phase derived from the MIDI note.
-    /// Keeps repeated note-ons of the same note sample-identical while avoiding
-    /// worst-case phase stacking when several different notes start together.
-    fn fixed_phase_for(note: u7, salt: u32) f32 {
-        var x: u32 = @as(u32, note) *% 0x9E3779B9 +% salt;
+    /// Where oscillator 1 starts with the phase mode FIX: at the same place
+    /// each time a key is struck, at another for the next key, so that the
+    /// peaks of a chord's notes do not fall together.
+    fn fixed_phase_for(note: u7) f32 {
+        var x: u32 = @as(u32, note) *% 0x9E3779B9 +% 0x12345678;
         x ^= x >> 16;
         x *%= 0x85EBCA6B;
         x ^= x >> 13;
@@ -210,26 +223,35 @@ pub const VoiceManager = struct {
             self.placed.set(idx);
             self.pool.spread_phases(idx);
         }
-        // Phase init per-OSC (0=fixed→0.0, 1=random, 2=free-running→keep),
-        // as the layer of the note has it.
+        // Phase init per-OSC (0=fixed, 1=random, 2=free-running→keep), as
+        // the layer of the note has it. The fixed ones stand where their
+        // pitches bring them in the time oscillator 1 takes to its place: on
+        // every key the same wave, begun at another place of it. Each had a
+        // place of its own per key, and two oscillators of one pitch all but
+        // cancelled on some keys.
         const modes = self.phase_modes[layer];
+        // In double precision: 64 cycles on, six octaves up, a single has no
+        // room for APART.
+        const ratios = [2]f64{ self.pitch_ratios[layer][0], self.pitch_ratios[layer][1] };
+        const fixed: f64 = fixed_phase_for(note);
+        var apart: [3]f64 = undefined;
+        for (&apart, self.noise[layer], 0..) |*a, noise, k| {
+            a.* = APART * @as(f64, @floatFromInt(k + if (noise) 3 * @as(usize, layer) else 0));
+        }
         self.pool.hot[c].phase[s] = switch (modes[0]) {
-            0 => fixed_phase_for(note, 0x12345678),
             1 => self.random_phase(),
             2 => self.pool.hot[c].phase[s], // free-running: don't reset
-            else => fixed_phase_for(note, 0x12345678),
+            else => unison.wrap_phase(fixed + apart[0]),
         };
         self.pool.hot[c].osc2_phase[s] = switch (modes[1]) {
-            0 => fixed_phase_for(note, 0x87654321),
             1 => self.random_phase(),
             2 => self.pool.hot[c].osc2_phase[s],
-            else => fixed_phase_for(note, 0x87654321),
+            else => unison.wrap_phase(fixed * ratios[0] + apart[1]),
         };
         self.pool.hot[c].osc3_phase[s] = switch (modes[2]) {
-            0 => fixed_phase_for(note, 0xA5A5A5A5),
             1 => self.random_phase(),
             2 => self.pool.hot[c].osc3_phase[s],
-            else => fixed_phase_for(note, 0xA5A5A5A5),
+            else => unison.wrap_phase(fixed * ratios[1] + apart[2]),
         };
         self.pool.hot[c].prev_output[s] = 0.0;
         // The sub, by oscillator 1's mode (it plays oscillator 1's note an
