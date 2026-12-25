@@ -348,6 +348,10 @@ UR22_PATH_LOADING = 1e-9
 UR22_LOWS_HZ = (30.0, 12.3, 3.0)
 # What is left at a place that fits as well as the best one: up to 3 dB more.
 UR22_FITS = 2.0
+# So many places on either side of it, half a reach apart, are asked whether a click is there as well. Within 5 ms it is
+# the same one: closer together the detector counts one.
+UR22_NEIGHBOURS = 4
+UR22_SAME_CLICK_S = 0.005
 # The interface's own high pass, first order: 12.3 Hz by the phase between 25 and 100 Hz in twelve recordings of nine
 # suites. It rings on for more than 600 samples, longer than the filter below reaches.
 UR22_HIGH_PASS_HZ = 12.3
@@ -532,16 +536,59 @@ def clicks_of_the_loop(engine: np.ndarray, copy: np.ndarray, sr: int) -> int:
 
 
 def clicks_by_side(engine: np.ndarray, copy: np.ndarray, sr: int) -> list[int]:
-    """`clicks_of_the_loop` for each side of the copy."""
-    engine, copy = (np.atleast_2d(both) for both in laid_over(engine, copy, sr))
-    n = copy.shape[-1]
+    """`clicks_of_the_loop` for each side of the copy.
+
+    What came in on the way lies at its sample of the copy wherever the two
+    are laid over each other. What the filter could not take along does not:
+    in 3 of 880 takes something was counted at the place that was taken (once
+    45 times, with the main tap of the path at the edge of the filter, once at
+    the first sample looked at), and half a reach on it was gone. So what is
+    found has to be there at every place beside it that fits as well and looks
+    at that sample, and at one of them at least. Where none beside fits there
+    is nobody to ask, and what is found counts.
+    """
+    engine, copy = (np.atleast_2d(np.asarray(both, dtype=np.float64)) for both in (engine, copy))
+    n = min(engine.shape[-1], copy.shape[-1])
+    engine, copy = engine[:, :n], copy[:, :n]
+    louder = int(np.argmax(np.sum(engine ** 2, axis=1)))
+    place = moved_against(engine[louder], copy[louder], sr)
+    counts, found, _, left = _clicks_at(engine, copy, place, sr)
+    if any(count > len(side) for count, side in zip(counts, found)):
+        return counts  # more than the detector lists: nothing to compare them by
+    step, far, near = UR22_PATH_REACH // 2, n // 8, int(UR22_SAME_CLICK_S * sr)
+    asked, confirmed = False, [set() for _ in found]
+    for beside in (place + sign * i * step for i in range(1, UR22_NEIGHBOURS + 1) for sign in (-1, 1)):
+        if not any(found):
+            break
+        if abs(beside) > far:
+            continue
+        _, there, looked_at, left_there = _clicks_at(engine, copy, beside, sr)
+        if left_there > UR22_FITS * left:
+            continue
+        asked = True
+        for side, (mine, others) in enumerate(zip(found, there)):
+            same = {at for at in mine if any(abs(at - other) <= near for other in others)}
+            confirmed[side] |= same
+            found[side] = [at for at, seen in zip(mine, np.isin(mine, looked_at)) if at in same or not seen]
+    return [len(set(side) & sure if asked else side) for side, sure in zip(found, confirmed)]
+
+
+def _clicks_at(engine: np.ndarray, copy: np.ndarray, moved: int, sr: int) -> tuple[list[int], list[list[int]], np.ndarray, float]:
+    """Laid over each other like this: how many clicks each side has, where they lie in the copy, which of its samples were
+    looked at, and how much is left (mean square)."""
+    sent_sides, came_sides = _moved_by(engine, copy, moved)
+    n = came_sides.shape[-1]
     if n < UR22_CLICK_MIN_SAMPLES:
         raise ValueError(f"the {n} samples laid over each other are too few to look for clicks in: the path would be fitted to them")
     inside = slice(UR22_PATH_REACH, n - UR22_PATH_REACH)
-    louder = int(np.argmax(np.sum(copy ** 2, axis=1)))  # not the mean: a sound against itself has no rests there
-    sounding = sounding_frames(copy[louder][inside], sr)
-    return [int(detect_clicks(only_sounding(what_the_loop_adds(sent, came, sr)[inside], sounding, sr), sr, notes=False).get("click_count", 0))
-            for sent, came in zip(engine, copy)]
+    louder = int(np.argmax(np.sum(came_sides ** 2, axis=1)))  # not the mean: a sound against itself has no rests there
+    sounding = sounding_frames(came_sides[louder][inside], sr)
+    # The rests are cut out before the detector: which sample of the copy each of those is that it gets.
+    looked_at = only_sounding(np.arange(inside.start, inside.stop) + max(0, moved), sounding, sr)
+    left = [what_the_loop_adds(sent, came, sr)[inside] for sent, came in zip(sent_sides, came_sides)]
+    clicks = [detect_clicks(only_sounding(rest, sounding, sr), sr, notes=False) for rest in left]
+    return ([int(found.get("click_count", 0)) for found in clicks], [[int(looked_at[one["sample"]]) for one in found.get("clicks", [])] for found in clicks],
+            looked_at, float(np.mean(np.square(left))))
 
 
 def _place_in_the_copy(piece: np.ndarray, copy: np.ndarray, at: int, reach: int = UR22_JUMP_REACH) -> tuple[int, float, bool]:

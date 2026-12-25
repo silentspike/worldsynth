@@ -153,7 +153,9 @@ class LoopbackClicks(unittest.TestCase):
             late = apart(engine, over_the_loop(engine), 436)
             with self.subTest(hz=hz):
                 self.assertEqual(clicks_of_the_loop(*late, SR), 0)
-                with patch.object(path_scoring, "_through_the_high_pass", lambda signal, sr: np.asarray(signal, dtype=float)):
+                # By itself: the question to the places beside would catch it as well.
+                with patch.object(path_scoring, "UR22_NEIGHBOURS", 0), \
+                        patch.object(path_scoring, "_through_the_high_pass", lambda signal, sr: np.asarray(signal, dtype=float)):
                     self.assertGreater(clicks_of_the_loop(*late, SR), 5)
 
     def test_a_step_in_the_copy_is_not_laid_over_away(self):
@@ -217,7 +219,7 @@ class LoopbackClicks(unittest.TestCase):
             engine[here] = 0.2 * np.sin(2 * np.pi * 110.0 * (n[here] - on) / SR) * np.minimum(1.0, (here.stop - n[here]) / 50.0)
         loop = sosfilt(butter(1, 3.0, "highpass", fs=SR, output="sos"), over_the_loop(engine))
         self.assertEqual(clicks_of_the_loop(engine, loop, SR), 0)
-        with patch.object(path_scoring, "UR22_LOWS_HZ", ()):
+        with patch.object(path_scoring, "UR22_LOWS_HZ", ()), patch.object(path_scoring, "UR22_NEIGHBOURS", 0):
             self.assertGreater(clicks_of_the_loop(engine, loop, SR), 20)
         loop[[4000, 47000, 105000]] += 10.0 ** (-60.0 / 20.0)
         self.assertEqual(clicks_of_the_loop(engine, loop, SR), 3)
@@ -257,6 +259,67 @@ class LoopbackClicks(unittest.TestCase):
         self.assertEqual(found, asked)
         self.assertIn("onset_unexpected", [click["type"] for click in found["clicks"]])
         self.assertEqual(without["clicks"], [click for click in found["clicks"] if click["type"] != "onset_unexpected"])
+
+    def test_what_is_there_at_one_place_only_is_no_click(self):
+        # As measured on the interface: what the filter could not take along at the place taken is gone half a reach on.
+        engine = stepping()
+        loop = over_the_loop(engine)
+        struck = loop.copy()
+        struck[[40000, 70000, 100000]] += 10.0 ** (-50.0 / 20.0)
+        place = path_scoring.moved_against(engine, loop, SR)
+        at_a_place = path_scoring._clicks_at
+
+        def misfit(sent, came, moved, sr):
+            counts, found, looked_at, left = at_a_place(sent, came, moved, sr)
+            if moved == place:
+                found = [sorted(side + [55000, 85000]) for side in found]
+                counts = [len(side) for side in found]
+            return counts, found, looked_at, left
+
+        with patch.object(path_scoring, "_clicks_at", misfit):
+            self.assertEqual(clicks_of_the_loop(engine, loop, SR), 0)
+            self.assertEqual(clicks_of_the_loop(engine, struck, SR), 3)
+            with patch.object(path_scoring, "UR22_NEIGHBOURS", 0):
+                self.assertEqual(clicks_of_the_loop(engine, loop, SR), 2)
+                self.assertEqual(clicks_of_the_loop(engine, struck, SR), 5)
+
+    def test_a_click_at_either_end_counts(self):
+        # Laid further on, the first samples are in the part that says nothing; the places on the other side look at them.
+        engine = np.pad(stepping(), (0, 600))
+        loop = over_the_loop(engine)
+        for at in (300, 140000):
+            with self.subTest(at=at):
+                struck = loop.copy()
+                struck[at] += 10.0 ** (-50.0 / 20.0)
+                self.assertEqual(clicks_of_the_loop(engine, struck, SR), 1)
+
+    def test_clicks_in_a_sound_with_rests_are_the_same_ones_beside(self):
+        # The rests are cut out before the detector, and laid elsewhere other samples are cut out.
+        engine = gated()
+        struck = over_the_loop(engine)
+        struck[[int((i * 0.25 + 0.03) * SR) for i in range(2, 9)]] += 10.0 ** (-50.0 / 20.0)
+        self.assertEqual(clicks_of_the_loop(engine, struck, SR), 7)
+
+    def test_a_place_beside_has_a_say_only_where_it_fits_and_looks(self):
+        engine = stepping()
+        loop = over_the_loop(engine)
+        near_the_end = 143000
+
+        def told(beside, left, looked_at):
+            """One click near the end at the place taken, and what the places beside say of it."""
+            def at_a_place(sent, came, moved, sr):
+                here = moved == place
+                return [1], [[near_the_end] if here else beside], np.arange(256, near_the_end + 1 if here else looked_at), 1.0 if here else left
+            with patch.object(path_scoring, "_clicks_at", at_a_place):
+                return clicks_by_side(engine, loop, SR)
+
+        place = path_scoring.moved_against(engine, loop, SR)
+        for what, beside, left, looked_at, counts in (
+                ("there as well", [near_the_end + 100], 1.5, near_the_end + 1, 1), ("not there", [], 1.5, near_the_end + 1, 0),
+                ("another one", [near_the_end - 1000], 1.5, near_the_end + 1, 0), ("fits worse", [], 2.5, near_the_end + 1, 1),
+                ("nobody looks there", [], 1.5, near_the_end, 0)):
+            with self.subTest(what):
+                self.assertEqual(told(beside, left, looked_at), [counts])
 
     def test_a_sound_against_itself_on_the_two_sides_is_laid_over_as_well(self):
         engine = np.stack([stepping(), -stepping()])
