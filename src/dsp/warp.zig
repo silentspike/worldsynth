@@ -515,6 +515,26 @@ test "warp: quantize produces staircase output" {
     try std.testing.expect(unique_values >= 3);
 }
 
+test "warp: every stair of quantize lies at its height and begins at its place" {
+    // Counted alone, stairs may all lie wrong. At 0.8 there are 54.4 of them:
+    // the last is 0.4 of one wide, and it is as high above the one before as
+    // any other.
+    for ([_]f32{ 0.1, 0.33, 0.5, 0.8, 0.95, 1.0 }) |amt| {
+        const n = 256.0 - 252.0 * @as(f64, amt);
+        const count: usize = @intFromFloat(@ceil(n - 1.0e-4));
+        for (0..count) |k| {
+            const height = @as(f64, @floatFromInt(k)) / n;
+            const end = @min(1.0, @as(f64, @floatFromInt(k + 1)) / n);
+            // Close to both edges and between them: a hundredth of a stair is
+            // far more than the phase is rounded by.
+            for ([_]f64{ 0.01, 0.5, 0.99 }) |along| {
+                const p: f32 = @floatCast(height + along * (end - height));
+                try std.testing.expectApproxEqAbs(height, @as(f64, apply_phase_warp(.quantize, p, amt)), 1.0e-6);
+            }
+        }
+    }
+}
+
 test "warp: phase_dist creates two-segment mapping" {
     const amt: f32 = 0.8;
     // Before breakpoint: steep slope (phase advances faster)

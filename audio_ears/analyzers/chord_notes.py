@@ -20,11 +20,17 @@ the keys and between them. An expected partial may be off its series by
 PARTIAL_DB (the engine's tables, src/dsp/mip_tables.zig): that share of the
 partials that lie at a place is its floor.
 
-Over a loop, its response is read from the partials of the lowest note that
-no other note touches, against the engine's own take, and taken out. The
-loop's gain and its hum are not the synth's: there the notes are held against
-each other alone, and the search is on the keys. The engine's own take answers
-the rest.
+Over a loop, its response, in level and in phase, is read from the partials
+of the chord against the engine's own take, and taken out before anything is
+read. The phase matters more than the level: converters turn it by a few
+degrees between 100 Hz and 4 kHz, and a series taken away 2 degrees off leaves
+a thirtieth of each partial behind, which the search then hears as a key. A
+converter's response is smooth, so a smooth curve is laid through the partials
+and those that stand off it are left out: what only the loop has stays in the
+take. A curve that is not nearly flat is no converter's, and fails: taken out
+like the rest, a loop that lost 3 dB an octave got the full score. The loop's gain and its hum are not the synth's: there the notes are
+held against each other alone, and the search is on the keys. The engine's own
+take answers the rest.
 """
 
 from __future__ import annotations
@@ -37,8 +43,14 @@ KEPT_WITHIN_DB = 1.0    # a note of the chord: against its level, and the loudes
 GONE_DB = -60.0         # a note that is not of the chord: out of hearing under those that are
 LEVEL_TOP_DB = 0.5      # the full score
 PARTIAL_DB = 0.05       # a partial against its series
+LOOP_TURN_DEG = 10.0    # of a loop's phase off a plain delay: what the converters' coupling does, 5 measured. Its level is held
+                        # to KEPT_WITHIN_DB off its middle and LEVEL_TOP_DB for the full score, as the notes are; 0.1 dB measured
 KEYS = range(24, 109)
 TOP_SHARE = 0.45        # of the rate: up to where a series is taken away
+LOOP_TOP = 1.3          # over the highest key: up to where a loop's response is read
+LOOP_BENDS = 1.3        # an octave: how far the curve through it may bend. 6 terms over 4.4 octaves and 7 over 5.4 leave less than
+                        # 0.006 dB of the loop on three chords, one less leaves 0.03; more of them follow a note that is wrong
+LOOP_STRAY = 1e-3       # a partial further off the curve than this (0.01 dB, 0.06 degrees) counts less
 
 
 def hz(key: int) -> float:
@@ -67,23 +79,47 @@ class _Window:
 def _series(win: _Window, amplitude: complex, freq: float, sr: int) -> np.ndarray:
     """The engine's saw whose fundamental is `amplitude` (of a cosine): falling partials 1/m."""
     size, phase = abs(amplitude), float(np.angle(amplitude)) - np.pi / 2
-    turn = 2.0 * np.pi * freq * win.t + phase
-    # The engine's saw rises: -sum sin(m x) / m, x its phase.
-    out = np.zeros(win.t.size)
-    for m in range(1, int(TOP_SHARE * sr / freq) + 1):
-        out -= np.sin(m * turn) / m
-    return size * out
+    # The engine's saw rises: -sum sin(m x) / m, x its phase. Summed from the highest partial down.
+    turn, out = np.exp(1j * (2.0 * np.pi * freq * win.t + phase)), np.zeros(win.t.size, dtype=complex)
+    for m in range(int(TOP_SHARE * sr / freq), 0, -1):
+        out = (out + 1.0 / m) * turn
+    return -size * out.imag
 
 
-def _loop_gain(win: _Window, take: np.ndarray, engine: np.ndarray, keys: list[int]):
-    """The loop's gain over frequency, from partials of the lowest key alone on their place."""
-    low = hz(min(keys))
-    free = [m for m in range(1, 40)
-            if all(abs(m * low - n * hz(k)) > 2.0 * win.lobe_hz for k in keys if k != min(keys)
-                   for n in range(1, int(m * low / hz(k)) + 2))]
-    at = np.array([m * low for m in free])
-    gain = np.array([abs(win.at(take, f)) / max(abs(win.at(engine, f)), 1e-12) for f in at])
-    return lambda freq: float(np.interp(np.log(freq), np.log(at), gain))
+def _without_loop(win: _Window, take: np.ndarray, engine: np.ndarray, sr: int, keys: list[int]) -> tuple[np.ndarray, float, float]:
+    """`take` as it went into the loop: the response is a smooth curve through the partials' ratios to the engine's take.
+    And how far that curve is from a cable's: dB off its middle, degrees off a delay (of either polarity)."""
+    top = LOOP_TOP * hz(KEYS[-1])
+    at = np.array(sorted({m * hz(k) for k in keys for m in range(1, int(top / hz(k)) + 1)}))
+    both = np.stack([engine, take]) * win.w
+    sent, heard = np.array([both @ np.exp(-2j * np.pi * f * win.t) for f in at]).T
+    there = np.abs(sent) > 1e-3 * np.abs(sent).max()
+    at, sent, heard = at[there], sent[there], heard[there]
+    ratio = np.where(np.abs(heard) > 1e-6 * np.abs(sent), heard / sent, 1e-6)
+    order = int(np.ceil(LOOP_BENDS * np.log2(at[-1] / at[0])))
+    # From the lowest up: the phase goes on from one partial to the next.
+    value = np.log(np.abs(ratio)) + 1j * np.unwrap(np.angle(ratio))
+
+    def basis(freq):
+        x = np.clip(np.log(freq / at[0]) / np.log(at[-1] / at[0]), 0.0, 1.0) * 2.0 - 1.0
+        # A delay is a line over the frequency, what the filters do a curve over its logarithm.
+        return np.column_stack([np.polynomial.chebyshev.chebvander(x, order), np.clip(freq, at[0], at[-1]) / at[-1]])
+
+    # Least distances first, then without those that stand far off the rest.
+    rows, weight = basis(at), np.ones(at.size)
+    for turn in range(60):
+        fit = np.linalg.lstsq(rows * weight[:, None], value * weight, rcond=None)[0]
+        off = np.abs(value - rows @ fit)
+        if turn < 40:
+            weight = 1.0 / np.sqrt(np.maximum(off, 1e-6))
+        else:
+            weight = np.clip(1.0 - (off / max(6.0 * float(np.median(off)), LOOP_STRAY)) ** 2, 0.0, 1.0)
+    level, phase = (rows @ fit).real, (rows @ fit).imag
+    phase = phase - np.pi * np.round(np.polyfit(at, phase, 1)[1] / np.pi)
+    turned = float(np.degrees(np.abs(phase - at * (at @ phase) / (at @ at)).max()))
+    f = np.fft.rfftfreq(take.size, 1.0 / sr)
+    clean = np.fft.irfft(np.fft.rfft(take) * np.exp(-(basis(np.maximum(f, 1e-3)) @ fit)), take.size)
+    return clean, float(np.abs(level - np.median(level)).max()) * 20.0 / np.log(10.0), turned
 
 
 def _line_between(win: _Window, rest: np.ndarray, sr: int, keys: list[int], cents: tuple[float, ...],
@@ -124,20 +160,20 @@ def read(signal: np.ndarray, sr: int, keys: list[int], held_s: float, cents: tup
     if x is None or len(x) < sr:
         return {"notes_ok": False, "notes_detail": "silent" if x is None else f"only {len(x) / sr:.2f} s held"}
     win = _Window(len(x), sr)
-    gain = lambda freq: 1.0  # noqa: E731
+    bent, turned = 0.0, 0.0
     if engine is not None:
         own = held(engine)
         size = min(len(x), len(own)) if own is not None else 0
         if size < sr:
             return {"notes_ok": False, "notes_detail": "no take of the engine to compare the loop with"}
-        x, win = x[:size], _Window(size, sr)
-        gain = _loop_gain(win, x, own[:size], keys)
+        win = _Window(size, sr)
+        x, bent, turned = _without_loop(win, x[:size], own[:size], sr, keys)
 
     rest, levels = x.copy(), {}
     for key in keys:
         freqs = [hz(key) * 2.0 ** (c / 1200.0) for c in cents]
         voices = win.solve(rest, freqs)
-        levels[key] = float(np.sqrt(np.sum(np.abs(voices) ** 2))) / gain(hz(key))
+        levels[key] = float(np.sqrt(np.sum(np.abs(voices) ** 2)))
         for amplitude, freq in zip(voices, freqs):
             rest -= _series(win, amplitude, freq, sr)
     # Against the middle of them: one note off does not put the others off.
@@ -157,19 +193,23 @@ def read(signal: np.ndarray, sr: int, keys: list[int], held_s: float, cents: tup
         place = hz(key)
         on_it = sum(1.0 / m for k in keys for c in cents for m in [max(1, round(place / (hz(k) * 2.0 ** (c / 1200.0))))]
                     if abs(m * hz(k) * 2.0 ** (c / 1200.0) - place) < win.lobe_hz)
-        found = _db(abs(win.at(rest, place)) / gain(place) / ref) if ref > 0 else 0.0
+        found = _db(abs(win.at(rest, place)) / ref) if ref > 0 else 0.0
         if found > max(GONE_DB, _db(slack * on_it)):
             others.append(key)
         loudest = max(loudest, (found, key), key=lambda a: a[0])
     between = _line_between(win, rest, sr, keys, cents, ref, slack) if engine is None and ref > 0 else None
-    ok = furthest <= KEPT_WITHIN_DB and not others and between is None
+    flat = bent <= KEPT_WITHIN_DB and turned <= LOOP_TURN_DEG
+    ok = furthest <= KEPT_WITHIN_DB and not others and between is None and flat
     return {
         "notes_ok": ok, "notes_off_db": furthest, "notes_apart_db": apart, "note_levels_db": off, "chord_level_db": whole, "other_notes": others,
-        "line_between_hz": between[0] if between else None,
+        "line_between_hz": between[0] if between else None, "loop_bent_db": bent, "loop_turned_deg": turned,
         "notes_detail": (f"{len(keys)} notes {apart:.2f} dB apart, key {worst} off their middle by {off[worst]:+.2f} dB"
                          + (f", the chord {whole:+.2f} dB from its level" if whole is not None else "")
                          + f" (within {KEPT_WITHIN_DB:.0f}, 10 within {LEVEL_TOP_DB}), "
                          + (f"keys {others} sound too" if others else
                             f"a line at {between[0]:.1f} Hz that belongs to no note ({between[1]:.0f} dB)" if between else
-                            f"no other note (key {loudest[1]} {loudest[0]:.0f} dB)")),
+                            f"no other note (key {loudest[1]} {loudest[0]:.0f} dB)")
+                         + ("" if engine is None else
+                            f"; the loop is {bent:.2f} dB and {turned:.1f} degrees off a straight cable (within {KEPT_WITHIN_DB:.0f} and {LOOP_TURN_DEG:.0f}, 10 within {LEVEL_TOP_DB} dB)"
+                            + ("" if flat else ": THE LOOP IS BROKEN"))),
     }

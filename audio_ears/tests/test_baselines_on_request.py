@@ -41,20 +41,23 @@ def suites(tmp_path, monkeypatch):
     still = SimpleNamespace(sleep=lambda s: None, time=lambda: 0.0)
     for module in (filters, golden_runner, regression):
         monkeypatch.setattr(module, "time", still)
-    level = SimpleNamespace(value=0.2)
+    level = SimpleNamespace(value=0.2, struck=0)
     level.spoil = lambda x: x
 
     def sound():
         return level.spoil(_tone(4.0, level.value))
-    monkeypatch.setattr(capture, "record_raw", lambda send, name, dur: name)
-    monkeypatch.setattr(capture, "load_capture", lambda path: (sound(), sound(), SR))
+    for module in (capture, filters):
+        monkeypatch.setattr(module, "load_capture", lambda path: (sound(), sound(), SR))
     monkeypatch.setattr(regression, "record_and_load", lambda send, name, dur: (sound(), SR))
     (tmp_path / "wav").mkdir()
     monkeypatch.setattr(golden_runner, "WAV_DIR", tmp_path / "wav")
 
-    def played(adapter, pattern, name, warmup):
+    def played(adapter, pattern, name, warmup=300):
         (tmp_path / "wav" / f"{name}.f32raw").write_bytes(b"x")
     monkeypatch.setattr(golden_runner, "_play_midi_pattern", played)
+    # What the engine writes beside a recording: the first note, struck with the take.
+    monkeypatch.setattr(filters.take_events, "fetch", lambda run_id, folder, name: {
+        "sample_rate": SR, "dropped": 0, "events": [{"kind": "note_on", "note": 60, "frame": level.struck}]})
     for name in ("hard_reset", "apply_patch", "apply_variant"):
         monkeypatch.setattr(golden_runner, name, lambda *args: None)
     monkeypatch.setattr(golden_runner, "load_pack", lambda: {
@@ -88,7 +91,9 @@ def test_two_runs_without_a_baseline_are_both_not_checked(suites, tmp_path, suit
 
 
 @pytest.mark.parametrize("suite", TESTS)
-def test_a_run_asked_to_keeps_them_with_the_engine_and_the_day(suites, tmp_path, suite):
+def test_a_run_asked_to_keeps_them_with_the_engine_and_the_day(suites, tmp_path, suite, monkeypatch):
+    monkeypatch.setattr(baselines, "REGISTRY", tmp_path / "registry.yaml")
+    baselines.REGISTRY.write_text('version: "1.0"\nbaselines: []\n')
     baselines.record_with(ENGINE)
     results = suites.run[suite]()
     assert not any(r["passed"] for r in results) and all("new baseline" in r["not_checked"] for r in results)
@@ -97,8 +102,11 @@ def test_a_run_asked_to_keeps_them_with_the_engine_and_the_day(suites, tmp_path,
     for file in files:
         kept = json.loads(file.read_text())
         assert kept["engine_commit"] == ENGINE["commit"] and len(kept["recorded"]) == 10 and "bands_db" in kept
-    # The runs after it compare, write nothing, and hear a level that moved by 3 dB.
+    # Until they are approved nothing is compared with them.
     baselines.record_with(None)
+    assert all("not in the registry" in r["not_checked"] for r in suites.run[suite]())
+    baselines.approve(files, "a test")
+    # The runs after it compare, write nothing, and hear a level that moved by 3 dB.
     before = {f: f.read_bytes() for f in files}
     same = suites.run[suite]()
     assert all(r["passed"] and r["not_checked"] is None for r in same)
