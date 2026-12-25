@@ -140,6 +140,14 @@ def test_events_that_do_not_say_where_the_commands_came_give_no_places(events):
     assert wheels.came_of(events, wheels.NOTE) is None
 
 
+@pytest.mark.parametrize("name, key", (*((name, None) for name in PEDAL), ("Bend-Up", 0.7), ("ModWheel-Level", 0.7)))
+def test_a_note_off_that_is_lost_or_too_many_is_not_measured(monkeypatch, name, key):
+    # A lost one is no place to read from: the suite ended there with an error.
+    monkeypatch.setitem(wheels.CAME, name, wheels.came_of(written(key=key, marks=(1.6, 1.601)), wheels.NOTE))
+    found = judged(take(), name)
+    assert found["passed"] is False and found["detail"].startswith("NOT MEASURED") and "note off" in found["detail"]
+
+
 def test_what_the_engine_is_behind_the_clock_stands_with_the_result(monkeypatch):
     # 1.41 s of sound in 1.6 s: the note is right, and the line says that the engine lost 190 ms.
     monkeypatch.setitem(wheels.CAME, "Sustain-Holds", wheels.came_of(written(key=0.86, marks=(1.41, 1.411)), wheels.NOTE, clock_s=1.6))

@@ -57,6 +57,7 @@ CC_SUSTAIN, CC_RESET_ALL = 64, 121
 # The sustain tests: the key is let go at MOVE_AT_S, the pedal lifted (or
 # the controllers reset) LIFT_AFTER_S later; the release is short.
 LIFT_AFTER_S = 0.6
+KEY_LET_GO = ("Sustain-Holds", "Controllers-Reset")
 ATTACK_S = 0.005
 SHORT_RELEASE_S = 0.05
 # Each recording: silence, the note, and the wheel (or control) moved about
@@ -200,6 +201,9 @@ def judge_one(name: str, signal: np.ndarray, sr: int, block_hz: float) -> dict:
     if not name.startswith("Vibrato-"):
         if (came := CAME.get(name)) is None:
             return {**result, "objective_score": 0, "passed": False, "detail": "NOT MEASURED: where the commands landed in the recording is not known"}
+        if (came.key_s is None) == (name in KEY_LET_GO):
+            return {**result, "objective_score": 0, "passed": False,
+                    "detail": f"NOT MEASURED: the engine had {'no' if came.key_s is None else 'a'} note off of the key in the recording"}
         settled = (came.most_s + 0.3, RECORD_S - 0.1)
         at_rest = (0.2, (came.least_s if came.key_s is None else came.key_s) - 0.1)
         held = settled if came.key_s is None else (came.key_s + 0.2, came.least_s - 0.1)

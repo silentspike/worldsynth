@@ -115,7 +115,7 @@
   13 audio_ears/tests/test_vocoder_suite.py
   18 audio_ears/tests/test_voice_range_courses.py
   23 audio_ears/tests/test_voice_range_suite.py
-  59 audio_ears/tests/test_wheels_onset.py
+  63 audio_ears/tests/test_wheels_onset.py
   36 audio_ears/tests/test_window_takes.py
    2 audio_ears/tests/test_ws_notes_playing.py
   15 test_arp_suite.py
