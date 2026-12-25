@@ -85,7 +85,7 @@
 
 <style>
 /* ══ ALIASMETER ════════════════════════════════════════════
- * WHAT: the alias risk , in the panel of the spectrum
+ * WHAT: the alias risk, in the panel of the spectrum
  * STYLE: .alias-meter, placed by .alias-place of the spectrum
  * FIXED: height 13px
  * BODY: dB under the harmonics of the highest note, a traffic light
