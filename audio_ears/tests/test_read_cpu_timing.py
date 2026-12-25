@@ -14,11 +14,11 @@ from unittest import mock
 
 from audio_ears.core import ws as W
 
-FRAME_BYTES = 6756  # the engine's metering frame (ws_server.zig METERING_FRAME_SIZE on main)
+FRAME_BYTES = 6764  # the engine's metering frame (ws_server.zig METERING_FRAME_SIZE, 8 bytes of stereo figures at its end)
 
 
-def metering_frame(cpu_load: float, latency_us: int) -> bytes:
-    payload = bytearray(FRAME_BYTES)
+def metering_frame(cpu_load: float, latency_us: int, size: int = FRAME_BYTES) -> bytes:
+    payload = bytearray(size)
     struct.pack_into("<f", payload, 4112, cpu_load)
     struct.pack_into("<I", payload, 4132, latency_us)
     return bytes([0x82, 126]) + struct.pack(">H", len(payload)) + bytes(payload)
@@ -100,6 +100,24 @@ class ReadCpuTiming(unittest.TestCase):
         self.assertEqual(0.0, waited)
         self.assertAlmostEqual(0.25, result["cpu_load_avg"], places=6)
         self.assertAlmostEqual(2666, result["latency_us_avg"])
+
+    def test_the_frame_of_an_older_and_of_a_newer_engine_is_read(self):
+        # A field is only ever added at the end: the CPU and the latency stay where they are, what is
+        # behind the last field known is passed over, and the next frame begins where this one ends.
+        for size in (W.METERING_FRAME_MIN, 6756, FRAME_BYTES, FRAME_BYTES + 8, FRAME_BYTES + 1024):
+            with self.subTest(size=size):
+                data = metering_frame(0.25, 2666, size) + metering_frame(0.75, 2666, size)
+                result, waited = read_from(Pieces(data, 1000), lambda s: W.read_cpu_timing(s, n_frames=2, timeout=2.0))
+                self.assertIsInstance(result, dict, repr(result))
+                self.assertEqual(0.0, waited, "every byte had come")
+                self.assertEqual((0.5, 0.75, 2666.0), (result["cpu_load_avg"], result["cpu_load_max"], result["latency_us_avg"]))
+
+    def test_a_frame_too_short_for_the_latency_is_none(self):
+        data = metering_frame(0.25, 2666, W.METERING_FRAME_MIN)[4:-1]  # the body, a byte short
+        data = bytes([0x82, 126]) + struct.pack(">H", len(data)) + data
+        result, _ = read_from(Pieces(data, len(data)), lambda s: W.read_cpu_timing(s, n_frames=1, timeout=1.0))
+        self.assertIsInstance(result, W.CpuTimingError, repr(result))
+        self.assertIn("1 other frame(s)", str(result))
 
     def test_frames_one_byte_at_a_time_and_text_between_them(self):
         data = b"".join(metering_frame(0.1 * (k + 1), 2666) + text_frame('{"cmd":"ack"}') for k in range(5))

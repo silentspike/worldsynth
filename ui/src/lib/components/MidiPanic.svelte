@@ -14,7 +14,7 @@
   class="midi-panic"
   class:flash={flashing}
   onclick={panic}
-  title="MIDI Panic — alle Noten stoppen"
+  title="MIDI panic: stops every note"
   aria-label="MIDI Panic"
   data-testid="btn-midi-panic"
 >

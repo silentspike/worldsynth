@@ -3,6 +3,7 @@
   // step of the sequencer): dragged up and down, the wheel, the arrow keys
   // (Shift finer), Home for its default, or typed after a double click.
   // NumberField is the same for a whole-number parameter.
+  import { pulled, takesBack, type Press } from '$lib/utils/pull';
 
   interface Props {
     value: number;
@@ -58,7 +59,7 @@
   let editing = $state(false);
   let typed = $state('');
   let touched = false; // whether anything was typed: a field left as it opened sets nothing
-  let drag: { y: number; value: number } | null = null;
+  let drag: (Press & { value: number; held: number }) | null = null; // held: as it was given, with every digit
 
   // The scale a drag and a step move on: the value, or its logarithm.
   const toScale = (v: number) => (log ? Math.log(Math.max(v, min)) : v);
@@ -95,7 +96,7 @@
 
   function onPointerDown(e: PointerEvent): void {
     if (e.button !== 0 || editing || disabled) return;
-    drag = { y: e.clientY, value: toScale(value) };
+    drag = { y: e.clientY, pulling: false, value: toScale(value), held: value };
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     } catch {
@@ -105,15 +106,20 @@
   }
 
   function onPointerMove(e: PointerEvent): void {
-    if (!drag) return;
-    const fine = e.shiftKey ? 0.1 : 1;
-    set(fromScale(drag.value + ((drag.y - e.clientY) / RANGE_PX) * span() * fine));
+    if (!drag || disabled) return;
+    const up = pulled(drag, e.clientY);
+    if (up === null) return;
+    const next = fromScale(drag.value + (up / RANGE_PX) * span() * (e.shiftKey ? 0.1 : 1));
+    if (held(next) !== held(drag.held)) {
+      drag.set = true;
+      set(next);
+    } else if (takesBack(drag) && value !== drag.held) onchange(drag.held); // back on its step: the value it had
   }
 
   function onPointerUp(): void {
-    if (!drag) return;
+    const pulling = drag?.pulling;
     drag = null;
-    oncommit?.();
+    if (pulling) oncommit?.(); // a click changed nothing
   }
 
   function onWheel(e: WheelEvent): void {
@@ -157,7 +163,7 @@
   }
 
   function startEdit(): void {
-    if (disabled) return;
+    if (disabled || editing) return; // a double-click in the open field marks its number
     typed = format(value);
     touched = false;
     editing = true;
@@ -227,6 +233,7 @@
     <input
       class="typed"
       data-testid="{testid}-typed"
+      data-typing
       aria-label="{label} (typed)"
       bind:value={typed}
       oninput={() => (touched = true)}

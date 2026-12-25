@@ -16,10 +16,15 @@ TAKES = [name for name, spec in RECORDINGS.items() if spec.group in ("O14-Unison
 STACKS = [name for name in TAKES if len(_build_context(name)["voices"]) > 1]
 
 
+def knob(name, what, default=None):
+    """A knob of the unison the take plays, on the oscillator that plays it."""
+    osc = (RECORDINGS[name].wanted or {}).get("unison_on", 1)
+    return RECORDINGS[name].extra_setup.get(f"osc{osc}_uni_{what}", default)
+
+
 def law(name, **changed):
-    extra = RECORDINGS[name].extra_setup
-    args = dict(count=extra["osc1_uni_count"], detune=extra["osc1_uni_detune"], spread=extra["osc1_uni_spread"],
-                curve=extra.get("osc1_uni_curve", 1))
+    args = dict(count=knob(name, "count"), detune=knob(name, "detune"), spread=knob(name, "spread"),
+                curve=knob(name, "curve", 1))
     return unison_voices.voices(**{**args, **changed})
 
 
@@ -92,14 +97,14 @@ def test_a_missing_voice_fails_whichever_it_is(name):
 @pytest.mark.parametrize("name", STACKS)
 def test_another_detune_fails(name):
     for factor in (0.0, 0.5, 2.0):
-        detune = RECORDINGS[name].extra_setup["osc1_uni_detune"] * factor
+        detune = knob(name, "detune") * factor
         assert judged(name, play(name, law(name, detune=detune)))["score"] == 3, factor
 
 
 @pytest.mark.parametrize("name", [n for n in STACKS if len(law(n)) > 2])
 def test_another_curve_fails(name):
     # (Two voices stand at 0 and 1: every curve leaves them there.)
-    mine = RECORDINGS[name].extra_setup.get("osc1_uni_curve", 1)
+    mine = knob(name, "curve", 1)
     for curve in {0, 1, 2} - {mine}:
         assert judged(name, play(name, law(name, curve=curve)))["score"] == 3, curve
 
@@ -107,7 +112,7 @@ def test_another_curve_fails(name):
 @pytest.mark.parametrize("name", STACKS)
 def test_the_sides_exchanged_or_another_spread_fail(name):
     voices = law(name)
-    spread = RECORDINGS[name].extra_setup["osc1_uni_spread"]
+    spread = knob(name, "spread")
     if spread:
         swapped = [{**v, "left": v["right"], "right": v["left"]} for v in voices]
         assert judged(name, play(name, swapped))["score"] == 3

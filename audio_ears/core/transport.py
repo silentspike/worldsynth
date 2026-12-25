@@ -20,13 +20,16 @@ import itertools
 import json
 import math
 import os
+import subprocess
 import threading
 import time
 from dataclasses import dataclass, field, replace
 
 from . import matrix
 from .arrivals import COURSE_GAP_S, Arrivals, behind, caught_up
+from .capture import LoopLost, lost_to_the_loop
 from .machine import Machine
+from .overall import NOT_MEASURED
 from .ui_ledger import UiLedger
 
 
@@ -462,10 +465,11 @@ class TransportAdapter:
             self.flush_ui()
 
     def spoilt(self) -> dict[str, str]:
-        """The recordings through the window since the last call that are no measurement, and why: this machine did
-        not run, or the window, here or on another machine, stood still or was behind on a course."""
+        """The recordings since the last call that are no measurement, and why: through the window, that this machine
+        did not run, or the window, here or on another machine, stood still or was behind on a course; and on any
+        path, that the UR22 recorder had stopped."""
         watched, self._watched = self._watched, []
-        why = self.ledger.take_invalid()
+        why = {**lost_to_the_loop(), **self.ledger.take_invalid()}
         if not watched:
             return why
         since = time.time() - time.monotonic()
@@ -905,12 +909,11 @@ class TransportAdapter:
     def _operate(self, layer: int, targets: list[tuple[Want, float, float]], before: dict) -> dict:
         """Bring the controls to these values and read the engine until it holds them. Enters what it does not."""
         rejected = self._ui_follows(targets, before)
-        batch = [command | {"instant": True} for want, value, _near in targets
-                 if want.control.testid not in rejected and (command := self._command(want, value)) is not None]
+        told = [(want.control.testid, self._commands(want, value, before.get(want.number))) for want, value, _near in targets]
+        batch = [command | {"instant": True} for testid, commands in told if testid not in rejected for command in commands]
         if batch:
             # A button of a row is clicked under its own name, the row stands for the parameter.
-            row = {command["testid"]: want.control.testid for want, value, _near in targets
-                   if (command := self._command(want, value)) is not None}
+            row = {command["testid"]: testid for testid, commands in told for command in commands}
             rejected |= {row.get(testid, testid): why for testid, why in self._batch(batch).items()}
         for want, value, _near in targets:
             if want.control.kind in ("point", "step") and want.control.testid not in rejected:
@@ -1039,6 +1042,22 @@ class TransportAdapter:
         return end if step > 0.0 and abs(end - goal) > near else None
 
     @staticmethod
+    def _commands(want: Want, value: float, stands: float | None) -> list[dict]:
+        """What the window is told to bring this control to `value`, from where it stands."""
+        control = want.control
+        less = control.spec.get("less")
+        if control.kind == "choice" and less is not None and stands is not None:
+            # A row that only adds (the key frames of the wavetable): beside it a button takes one away. A count that no
+            # button of the row brings is reached from the next one up.
+            commands = []
+            if value > stands:
+                stands = min(count for count in map(float, control.spec["choices"]) if count >= value)
+                commands.append({"action": "click", "testid": _choice(control.spec["choices"], stands)})
+            return commands + [{"action": "click", "testid": less}] * round(stands - value)
+        command = TransportAdapter._command(want, value)
+        return [] if command is None else [command]
+
+    @staticmethod
     def _command(want: Want, value: float) -> dict | None:
         control = want.control
         choices = control.spec.get("choices", {})
@@ -1099,14 +1118,9 @@ class TransportAdapter:
         except Exception as error:  # the harness rejected it (not in the page)
             raise NotSet(str(error)) from error
 
-    def _move(self, want: Want) -> None:
-        """Set a value by its control while something sounds: without the way of the cursor, which takes half a
-        second, and without turning the control away first. In a recording nothing is waited for either, a move in
-        40 steps has 50 ms for each; under a held note the engine has the value when this returns. `flush_ui`
-        compares and proves the control when it is quiet."""
-        value, kind = float(want.value), want.control.kind
-        layer = want.param_id // LAYER_STRIDE
-        in_take = self._in_take()
+    def _take_up(self, want: Want) -> tuple[float | None, Course | None]:
+        """Show the control of `want` and note that it is moved: what it holds, and in a recording its course there."""
+        layer, in_take = want.param_id // LAYER_STRIDE, self._in_take()
         if layer != (self._ui_layer or 0):
             if in_take:
                 fire_and_forget(self.client, "click", testid=f"radio-layer-{'abcd'[layer]}", instant=True)
@@ -1124,6 +1138,52 @@ class TransportAdapter:
         self._movers[want.param_id] = want
         known = self._values.get(want.param_id)
         current = self._courses.setdefault((self._take_id or "", want.param_id), Course(known)) if in_take else None
+        return known, current
+
+    def ride(self, name_or_id, points: list[tuple[float, float]], groups=()) -> list[float] | None:
+        """In a take, a control led through `points` of (seconds from now, value) by the clock of the page, and the notes
+        of `groups` (as play_plan takes them) from the same moment. Returns how late each value went, in seconds.
+        None, and nothing is sent, where there is no window or the control is no knob: then it is led from here."""
+        param_id = self._number_of(name_or_id)
+        number = param_id % LAYER_STRIDE
+        with self._lock:
+            control = self._control_of(number, points[0][1]) if self._ui_active() and self._in_take() and number not in matrix.NUMBERS else None
+            if control is None or control.kind != "knob":
+                return None
+            earlier = self._wants.pop(param_id, None)
+            self._past_the_window.discard(param_id)
+            want = Want(param_id, number, points[-1][1], control, moved=True,
+                        takes=tuple(dict.fromkeys([*(earlier.takes if earlier else ()), self._take_id])))
+            _known, course = self._take_up(want)
+            self._wants[param_id] = want
+            events, asked = self._planned(groups), time.monotonic()
+            try:
+                went = self.client.ride(control.testid, [(1000.0 * at, value) for at, value in points], events)
+            except TimeoutError:
+                raise
+            except Exception as error:  # the harness rejected it
+                self._failed(want, f"rejected it: {error}")
+                return []
+            # From when it was asked for: the page began by as much later as the message was on its way, and what came of
+            # a value must not lie before it.
+            sent = [(asked + ms / 1000.0, float(value)) for ms, (_at, value) in zip(went, points)]
+            course.sent.extend(sent)
+            for (_take, other), earlier_course in self._courses.items():
+                if other == param_id and earlier_course is not course:
+                    earlier_course.after.extend(sent)
+            self._values[param_id] = float(points[-1][1])
+            behind_s = time.time() - time.monotonic()
+            self._event_log.extend((behind_s + at, "set_param", param_id, value) for at, value in sent)
+            return [ms / 1000.0 - at for ms, (at, _value) in zip(went, points)]
+
+    def _move(self, want: Want) -> None:
+        """Set a value by its control while something sounds: without the way of the cursor, which takes half a
+        second, and without turning the control away first. In a recording nothing is waited for either, a move in
+        40 steps has 50 ms for each; under a held note the engine has the value when this returns. `flush_ui`
+        compares and proves the control when it is quiet."""
+        value, kind = float(want.value), want.control.kind
+        layer, in_take = want.param_id // LAYER_STRIDE, self._in_take()
+        known, current = self._take_up(want)
         now = time.monotonic()
         if current is not None:
             current.sent.append((now, value))
@@ -1140,11 +1200,12 @@ class TransportAdapter:
         elif kind == "toggle" and known is not None and self._is_on(want, known) == self._is_on(want, value):
             pass  # a click would turn it over
         else:
-            command = {**self._command(want, value), "instant": True}
+            commands = [{**command, "instant": True} for command in self._commands(want, value, known)]
             if in_take:
-                fire_and_forget(self.client, command.pop("action"), **command)
-            else:
-                self._batch([command])
+                for command in commands:
+                    fire_and_forget(self.client, command.pop("action"), **command)
+            elif commands:
+                self._batch(commands)
         want.moved = True
         self._values[want.param_id] = value
         if not in_take:
@@ -1238,6 +1299,8 @@ class TransportAdapter:
         testid = entry["testid"]
         if entry["kind"] == "choice":
             testid = _choice(entry["choices"], float(value))
+            if testid is None and "less" in entry and value == round(value) and 1 <= value < min(map(float, entry["choices"])):
+                testid = entry["testid"]  # by the button beside the row
             if testid is None:
                 return None
         return Control(entry["kind"], testid, spec=entry, via=tuple(entry.get("via", ())))
@@ -1432,18 +1495,22 @@ class TransportAdapter:
         first landed in a block of its own each take. Through the UI its
         harness hands the plan to the engine (once, not as well raw)."""
         self.flush_ui()
-        events = [{"ms": round(t_s * 1000.0, 3), "on": kind == "on", "notes": [int(n) for n in notes], "val": velocity}
-                  for kind, t_s, velocity, notes in groups]
-        # Its notes sound from now to the last event: a control moved meanwhile is heard.
-        self._plan_until = time.monotonic() + max((t_s for _kind, t_s, *_ in groups), default=0.0)
+        events = self._planned(groups)
         if self.client and not self.internal_mode:
             fire_and_forget(self.client, "notes_plan", events=events)
         else:
             self.ws_send(json.dumps({"cmd": "notes_plan", "events": events}))
+        return True
+
+    def _planned(self, groups) -> list[dict]:
+        """The notes of a plan as the engine takes them, noted as played from now on."""
+        # They sound from now to the last event: a control moved meanwhile is heard.
+        self._plan_until = time.monotonic() + max((t_s for _kind, t_s, *_ in groups), default=0.0)
         for kind, t_s, velocity, notes in groups:
             for note in notes:
                 self._event_log.append((time.time() + t_s, f"plan_{kind}", int(note), velocity))
-        return True
+        return [{"ms": round(t_s * 1000.0, 3), "on": kind == "on", "notes": [int(n) for n in notes], "val": velocity}
+                for kind, t_s, velocity, notes in groups]
 
     def fx_bypass(self) -> None:
         """Bypass all FX (from fixture config)."""
@@ -1529,7 +1596,7 @@ def note_off_ui(client, note: int, delay: float = 0.02) -> None:
     time.sleep(delay)
 
 
-# A suite with a recording that is no measurement runs again, this often at most.
+# A suite with a recording that is no measurement runs again, this often at most; so does the calibration before it.
 REPEATS = 3
 # What a test needs (path_scoring.py, UI_PASS_SCORE).
 PASS_SCORE = 9.0
@@ -1565,13 +1632,47 @@ def _with_tests(results, tests: dict):
     return list(tests.values())
 
 
+def _record_the_loop(adapter) -> None:
+    """The UR22 recorder runs before a pass begins. Where it cannot be started again nothing that follows is judged
+    over the loop: the process ends as not measured, at once."""
+    from .ur22 import ur22_capture_resume
+    try:
+        ur22_capture_resume(direct=not getattr(adapter, "window_only", False))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+        print(f"NOT MEASURED: {error}", flush=True)
+        raise SystemExit(NOT_MEASURED) from error
+
+
+def calibrate_until_valid(adapter: TransportAdapter, calibrate) -> dict:
+    """`calibrate()`, and again while a recording of it is no measurement. The suites are judged against it: what
+    spoils it is no concern of theirs, and none of them makes it good by running again. When it never was good the
+    process ends as not measured, neither passed nor failed. A spoilt one leaves no file: a run of single tests takes
+    the calibration it finds."""
+    from .capture import WAV_DIR
+    for again in range(REPEATS + 1):
+        _record_the_loop(adapter)
+        calibration = calibrate()
+        adapter.finish_ui()
+        spoilt = adapter.spoilt()
+        if not spoilt:
+            return calibration
+        (WAV_DIR / "calibration.json").unlink(missing_ok=True)
+        for what in spoilt.values():
+            print(f"  [ui-path] INVALID {what}", flush=True)
+        if again < REPEATS:
+            adapter.ledger.repeated(len(spoilt), next(iter(spoilt.values())))
+            print(f"  [ui-path] {len(spoilt)} recordings of the calibration are no measurement: it runs once more", flush=True)
+    print(f"NOT MEASURED: the calibration was spoilt {REPEATS + 1} times, last {next(iter(spoilt.values()))}", flush=True)
+    raise SystemExit(NOT_MEASURED)
+
+
 def run_until_valid(adapter: TransportAdapter, run, takes=None):
     """`run()` a suite, and again while a recording in it is no measurement.
 
-    That is one during which the machine did not run (core/machine.py), or the window did not: up to REPEATS times
-    more. A test keeps its result from the first run in which all its recordings were good, so a long suite gets
-    through on a machine that is disturbed now and then; but one that fails on good recordings of a later run has failed. What is spoilt each time is entered as not measured:
-    neither passed nor failed. A window that is slow of itself would pass for a disturbed one here: every time it was
+    That is one during which the machine did not run (core/machine.py), or the window did not, or one the UR22 recorder
+    missed: up to REPEATS times more. A test keeps its result from the first run in which all its recordings were good,
+    so a long suite gets through on a machine that is disturbed now and then; but one that fails on good recordings of a
+    later run has failed. What is spoilt each time is entered as not measured: neither passed nor failed. A window that is slow of itself would pass for a disturbed one here: every time it was
     late is in the closing lines, and is judged by the stalls of its machine (scripts/ui-lateness.py).
 
     `takes`: () -> (test -> its recordings, recording -> the id of its last take, to set that id); without it the run
@@ -1582,6 +1683,7 @@ def run_until_valid(adapter: TransportAdapter, run, takes=None):
     last: dict = {}  # every test of any run -> its last result
     why: dict = {}  # test -> what spoilt it last
     for again in range(REPEATS + 1):
+        _record_the_loop(adapter)
         results = run()
         adapter.finish_ui()
         spoilt = adapter.spoilt()
@@ -1593,6 +1695,8 @@ def run_until_valid(adapter: TransportAdapter, run, takes=None):
         for test, result in tests.items():
             mine = set(used[test].values())
             spoils = [take for take in spoilt if take in mine] or ([] if mine and is_red(result) else list(stray))
+            if is_red(result) and all(isinstance(spoilt[take], LoopLost) for take in spoils):
+                spoils = []  # what the engine wrote was good, and failed
             if test in good and (spoils or is_red(good[test][0]) or not is_red(result)):
                 continue
             if spoils:

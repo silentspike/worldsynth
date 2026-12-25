@@ -54,6 +54,17 @@ def test_each_parameter_gets_the_control_to_work_it_by(made):
     }
 
 
+def test_the_button_that_takes_one_away_stands_beside_its_row(made, monkeypatch):
+    monkeypatch.setattr(made, "engine_defaults", lambda: {218: 2.0, 194: 0.0})
+    table = made.table([
+        control("btn-key-3", [218], "choice", sets=[3]), control("btn-key-4", [218], "choice", sets=[4]),
+        control("btn-key-less", [218], "set", sets=[1]), control("btn-other", [218], "set", sets=[4]),
+        control("radio-sub-0", [194], "choice", sets=[0]),
+    ])
+    assert table["218"] == {"testid": "btn-key-3", "kind": "choice", "choices": {"3": "btn-key-3", "4": "btn-key-4"}, "less": "btn-key-less"}
+    assert "less" not in table["194"]
+
+
 def test_the_cells_of_the_matrix_stand_for_every_slot(made):
     table = made.table([
         control("btn-lfo-dest-cut", [220, 221, 222], "surface"),
