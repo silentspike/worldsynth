@@ -21,10 +21,12 @@ and reached oscillator 1 only, and the frame position was no target.
 import json
 import threading
 import time
+from dataclasses import dataclass
 
 import numpy as np
 
-from ..core.capture import record_raw, load_capture
+from ..core import take_events
+from ..core.capture import WAV_DIR, get_run_id, load_capture, record_raw
 from ..core.transport import TransportAdapter
 from ..core.reading import TARGET
 from . import wt_morph
@@ -55,10 +57,54 @@ CC_SUSTAIN, CC_RESET_ALL = 64, 121
 # The sustain tests: the key is let go at MOVE_AT_S, the pedal lifted (or
 # the controllers reset) LIFT_AFTER_S later; the release is short.
 LIFT_AFTER_S = 0.6
+KEY_LET_GO = ("Sustain-Holds", "Controllers-Reset")
+ATTACK_S = 0.005
 SHORT_RELEASE_S = 0.05
-# Each recording: the note at rest, then the wheel (or control) moved at this time.
+# Each recording: silence, the note, and the wheel (or control) moved about
+# MOVE_AT_S after its onset. Every time is read from the onset, and counted in
+# the frames of the engine: under load it computes less than the clock of the
+# sender goes on (a note of 1.6 s came as 1.41 s of sound, without a gap), and
+# a recording begins late. By that clock the wheel moved up to 0.29 s too
+# early, and a bend of 1200 cents read as 987.
+LEAD_S = 0.5
 MOVE_AT_S = 1.0
-RECORD_S = 2.2
+RECORD_S = 2.4  # from the onset on: the last command is sent at 1.6 s and may come 0.3 s later
+STEP_S = 0.01    # the onset and the end of a note are read to this
+LEAST_READ_S = 0.1  # a level or a pitch is read over this at least
+# Nobody holds this key down. The engine notes where each note off lands in a
+# recording, of any key, but not where a controller does: one of this key goes
+# out before what is moved and one behind it, on the same connection.
+MARK_KEY = 0
+
+
+@dataclass(frozen=True)
+class Came:
+    """Where the engine had what was sent, in seconds of its sound from the note on: what was moved (the wheel, the
+    pedal) lies between `least_s` and `most_s`; `key_s` is the key let go, if it was while the note was recorded.
+    `clock_s` is `least_s` by the clock of the suite: what the engine is short of it, it did not compute in that time."""
+    least_s: float
+    most_s: float
+    key_s: float | None = None
+    clock_s: float | None = None
+
+    @property
+    def behind_ms(self) -> float:
+        return 0.0 if self.clock_s is None else 1000.0 * (self.clock_s - self.least_s)
+
+
+CAME: dict[str, Came] = {}
+
+
+def came_of(events: dict | None, note: int, clock_s: float | None = None) -> Came | None:
+    """From the events the engine wrote beside a recording (core/take_events.py); None where they do not say it."""
+    if not events or events.get("dropped"):
+        return None
+    sr = float(events["sample_rate"])
+    at = lambda kind, key: [e["frame"] / sr for e in events["events"] if (e["kind"], e["note"]) == (kind, key)]
+    on, off, marks = at("note_on", note), at("note_off", note), at("note_off", MARK_KEY)
+    if len(on) != 1 or len(marks) != 2 or len(off) > 1:
+        return None
+    return Came(marks[0] - on[0], marks[1] - on[0], off[0] - on[0] if off else None, clock_s)
 
 
 def get_result_recording_map() -> dict[str, list[str]]:
@@ -150,9 +196,20 @@ def score_cents(off: float) -> int:
 
 
 def judge_one(name: str, signal: np.ndarray, sr: int, block_hz: float) -> dict:
+    """One test on its note, `signal` beginning with the onset."""
     result = {"name": name, "gate": "quality"}
-    settled = (MOVE_AT_S + 0.3, RECORD_S - 0.1)
-    at_rest = (0.2, MOVE_AT_S - 0.1)
+    if not name.startswith("Vibrato-"):
+        if (came := CAME.get(name)) is None:
+            return {**result, "objective_score": 0, "passed": False, "detail": "NOT MEASURED: where the commands landed in the recording is not known"}
+        if (came.key_s is None) == (name in KEY_LET_GO):
+            return {**result, "objective_score": 0, "passed": False,
+                    "detail": f"NOT MEASURED: the engine had {'no' if came.key_s is None else 'a'} note off of the key in the recording"}
+        settled = (came.most_s + 0.3, RECORD_S - 0.1)
+        at_rest = (0.2, (came.least_s if came.key_s is None else came.key_s) - 0.1)
+        held = settled if came.key_s is None else (came.key_s + 0.2, came.least_s - 0.1)
+        if min(end - start for start, end in (at_rest, held, settled)) < LEAST_READ_S:
+            return {**result, "objective_score": 0, "passed": False,
+                    "detail": f"NOT MEASURED: the commands came {at_rest[1] + 0.1:.2f} to {came.most_s:.2f} s after the onset, too near to it, to each other or to the end"}
     if name in ("Bend-Up", "Bend-Octave-Down"):
         expected = 200.0 if name == "Bend-Up" else -1200.0
         tone = note_hz(NOTE)
@@ -165,8 +222,8 @@ def judge_one(name: str, signal: np.ndarray, sr: int, block_hz: float) -> dict:
         return {**result, "objective_score": score, "passed": score >= TARGET, "bend_cents": moved,
                 "detail": f"the wheel bends by {moved:.2f} cents ({expected:.0f} asked), from {rest:.2f} Hz"}
     if name == "Bend-Glide":
-        # The wheel jumps to its top at MOVE_AT_S: 200 cents. Every period against the one before it.
-        marks = crossings(signal[int((MOVE_AT_S - 0.2) * sr): int((MOVE_AT_S + 0.5) * sr)])
+        # The wheel jumps to its top: 200 cents. Every period against the one before it.
+        marks = crossings(signal[int((came.least_s - 0.2) * sr): int((came.most_s + 0.5) * sr)])
         if len(marks) < 20:
             return {**result, "objective_score": 0, "passed": False, "detail": "no tone"}
         track = 1200.0 * np.log2((sr / np.diff(marks)) / note_hz(NOTE))
@@ -217,27 +274,53 @@ def judge_one(name: str, signal: np.ndarray, sr: int, block_hz: float) -> dict:
         return {**result, "objective_score": score, "passed": score >= TARGET, "spectrum_off": off_saw,
                 "detail": f"a macro at a third, routed to the frame position: the partials are {100 * off_saw:.1f} % of the level off the saw (and {100 * off_sine:.0f} % off the sine it started from)"}
     if name == "Sustain-Holds":
-        return judge_sustain(result, signal, sr, "the pedal is lifted")
+        return judge_sustain(result, signal, sr, block_hz, came, "the pedal is lifted")
     if name == "Controllers-Reset":
-        return judge_sustain(result, signal, sr, "reset all controllers")
+        return judge_sustain(result, signal, sr, block_hz, came, "reset all controllers")
     return {**result, "objective_score": 0, "passed": False, "detail": "unknown test"}
 
 
-def judge_sustain(result: dict, signal: np.ndarray, sr: int, lifted_by: str) -> dict:
+def steps_of(signal: np.ndarray, sr: int) -> np.ndarray:
+    """The level of every STEP_S."""
+    size = int(STEP_S * sr)
+    return np.sqrt(np.mean(np.square(signal[: len(signal) // size * size].reshape(-1, size)), axis=1))
+
+
+def from_onset(signal: np.ndarray, sr: int) -> tuple[np.ndarray | None, str]:
+    """RECORD_S of the recording from the onset of its note on, or why there is none."""
+    level = steps_of(signal, sr)
+    if (top := float(np.max(level, initial=0.0))) <= 1e-6:
+        return None, "no tone"
+    onset = int(np.argmax(level > 0.5 * top)) * int(STEP_S * sr)
+    if onset == 0:
+        return None, "NOT MEASURED: the note was there before the recording, its onset is missing"
+    if onset + int(RECORD_S * sr) > len(signal):
+        return None, f"NOT MEASURED: the note began {onset / sr:.2f} s into the recording, its end is missing"
+    return signal[onset: onset + int(RECORD_S * sr)], ""
+
+
+def judge_sustain(result: dict, signal: np.ndarray, sr: int, block_hz: float, came: Came, lifted_by: str) -> dict:
     """The note while the key is down, after it is let go with the pedal down, after the pedal is lifted."""
-    down = rms(signal, sr, 0.2, MOVE_AT_S - 0.1)
+    down = rms(signal, sr, 0.2, came.key_s - 0.1)
     if down <= 1e-6:
         return {**result, "objective_score": 0, "passed": False, "detail": "no tone"}
-    held = rms(signal, sr, MOVE_AT_S + 0.2, MOVE_AT_S + LIFT_AFTER_S - 0.1) / down
-    gone = rms(signal, sr, MOVE_AT_S + LIFT_AFTER_S + 0.3, RECORD_S - 0.1) / down
+    held = rms(signal, sr, came.key_s + 0.2, came.least_s - 0.1) / down
+    gone = rms(signal, sr, came.most_s + 0.3, RECORD_S) / down
+    # A command takes effect within the block it lands in; the half level comes within the attack and goes within the release.
+    sounded = float(np.flatnonzero(steps_of(signal, sr) > 0.5 * down)[-1] + 1) * STEP_S
+    slack = 1.0 / block_hz + STEP_S
+    as_long = came.least_s - ATTACK_S - slack <= sounded <= came.most_s + SHORT_RELEASE_S + slack
     off = abs(held - 1.0)
     if held < 0.5:
         score, why = 0, "the note ended with the key: the pedal did not hold it"
     elif gone > 0.1:
         score, why = 0, f"the note sounds on after {lifted_by}"
+    elif not as_long:
+        score, why = 0, f"the note sounded {sounded:.2f} s, the commands asked for {came.least_s:.2f} to {came.most_s:.2f} s"
     else:
         score = 10 if off <= 0.02 and gone <= 0.003 else 9 if off <= 0.05 and gone <= 0.01 else 8 if off <= 0.1 and gone <= 0.03 else 5
-        why = f"held at {held:.3f} of its level with the key up; {20 * np.log10(max(gone, 1e-9)):.1f} dB after {lifted_by}"
+        why = (f"held at {held:.3f} of its level with the key up; {20 * np.log10(max(gone, 1e-9)):.1f} dB after {lifted_by}; "
+               f"sounded {sounded:.2f} s, asked for {came.least_s:.3f} to {came.most_s:.3f} s")
     return {**result, "objective_score": score, "passed": score >= TARGET, "held_ratio": held, "after_ratio": gone, "detail": why}
 
 
@@ -249,7 +332,12 @@ def judge(load, block_hz: float) -> list[dict]:
             results.append({"name": name, "gate": "quality", "objective_score": 0, "passed": False, "detail": "no recording"})
             continue
         left, right, sr = loaded
-        results.append(judge_one(name, 0.5 * (np.asarray(left, dtype=np.float64) + np.asarray(right, dtype=np.float64)), sr, block_hz))
+        note, why = from_onset(0.5 * (np.asarray(left, dtype=np.float64) + np.asarray(right, dtype=np.float64)), sr)
+        if note is None:
+            results.append({"name": name, "gate": "quality", "objective_score": 0, "passed": False, "detail": why})
+            continue
+        behind = {"engine_behind_clock_ms": round(CAME[name].behind_ms, 1)} if name in CAME else {}
+        results.append({**judge_one(name, note, sr, block_hz), **behind})
     return results
 
 
@@ -294,40 +382,57 @@ def run_wheels_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     def control(number: int, value: int):
         ws_send(json.dumps({"cmd": "control_change", "cc": number, "val": value}))
 
-    def let_go_then(after):
-        """The key up at MOVE_AT_S (the pedal still down), then `after` LIFT_AFTER_S later."""
-        def move():
-            adapter.note_off(NOTE)
-            time.sleep(LIFT_AFTER_S)
-            after()
-        return move
-
     def slot(source: int, target: int, amount: float):
         sp(MATRIX_SLOT_0, source)
         sp(MATRIX_SLOT_0 + 1, target)
         sp(MATRIX_SLOT_0 + 2, amount)
 
-    def record(name: str, note: int, move) -> None:
-        """Hold a note, record, and call `move` MOVE_AT_S into the recording."""
-        adapter.note_on(note, 100)
-        time.sleep(0.3)
+    def marked(what) -> None:
+        """Do it between two marks, which the engine notes in the recording."""
+        mark = json.dumps({"cmd": "note_off", "id": MARK_KEY})
+        ws_send(mark)
+        what()
+        ws_send(mark)
+
+    def record(name: str, note: int, move=None, lift=None) -> None:
+        """Play a note into the recording and call `move` MOVE_AT_S after it, or let the key go there and call `lift` LIFT_AFTER_S later."""
         box: dict = {}
-        recorder = threading.Thread(target=lambda: box.update(path=record_raw(ws_send, RECORDINGS[name], RECORD_S)))
-        started = time.time()
+        CAME.pop(name, None)
+        adapter.flush_ui()
+        recorder = threading.Thread(target=lambda: box.update(path=record_raw(ws_send, RECORDINGS[name], LEAD_S + RECORD_S + 0.3)))
         recorder.start()
-        time.sleep(max(0.0, started + MOVE_AT_S - time.time()))
-        move()
+        time.sleep(LEAD_S)
+        begun = time.monotonic()
+        adapter.note_on(note, 100)
+        time.sleep(MOVE_AT_S)
+        if lift is not None:
+            adapter.note_off(note)
+            time.sleep(LIFT_AFTER_S)
+        clock_s = time.monotonic() - begun
+        marked(move or lift or (lambda: None))
         recorder.join()
-        adapter.note_off(note)
+        if lift is None:
+            adapter.note_off(note)
         time.sleep(0.3)
         captures[RECORDINGS[name]] = load_capture(box["path"])
+        try:
+            events = take_events.fetch(get_run_id(RECORDINGS[name]), WAV_DIR, RECORDINGS[name])
+        except take_events.TakeTimingError as missing:
+            events = None
+            print(f"    {missing}")
+        if came := came_of(events, note, clock_s):
+            CAME[name] = came
+            print(f"    {RECORDINGS[name]}: {came.least_s:.3f} s of sound from the note to the command, {clock_s:.3f} s by the clock: "
+                  f"the engine {came.behind_ms:+.0f} ms behind it")
+        else:
+            print(f"    {RECORDINGS[name]}: where its commands landed is not known")
 
     def plain_sine():
         adapter.reset()
         sp(fixture.get("osc_engine", 10), SINE)
         sp(fixture.get("osc_level", 13), 1.0)
         sp(28, 1.0)  # filter_bypass
-        sp(fixture.get("env_attack", 40), 0.005)
+        sp(fixture.get("env_attack", 40), ATTACK_S)
         sp(fixture.get("env_sustain", 42), 1.0)
         sp(fixture.get("master_volume", 5), 0.5)
         wheel("pitch_bend", 0.0)
@@ -359,7 +464,7 @@ def run_wheels_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     sp(52, 1.0)  # lfo_depth
     slot(SOURCE_LFO_1, TARGET_PITCH, 0.25)
     time.sleep(0.1)
-    record("Vibrato-Clean", HIGH_NOTE, lambda: None)
+    record("Vibrato-Clean", HIGH_NOTE)
     for number, (name, engine) in enumerate((("Vibrato-Wavetable", WAVETABLE), ("Vibrato-FM", FM), ("Vibrato-Formant", FORMANT),
                                              ("Vibrato-Sub", SINE)), start=5):
         print(f"\n  [{number}/{total}] {name}...")
@@ -369,7 +474,7 @@ def run_wheels_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
             sp(fixture.get("osc_level", 13), 0.0)
             sp("sub_level", 1.0)
         time.sleep(0.1)
-        record(name, HIGH_NOTE + 12 if sub else HIGH_NOTE, lambda: None)
+        record(name, HIGH_NOTE + 12 if sub else HIGH_NOTE)
     sp("sub_level", 0.0)
     slot(0, 0, 0.0)
     sp(52, 0.0)
@@ -387,7 +492,7 @@ def run_wheels_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     sp(fixture.get("osc_engine", 10), WAVETABLE)
     sp(fixture.get("osc_level", 13), 1.0)
     sp(28, 1.0)
-    sp(fixture.get("env_attack", 40), 0.005)
+    sp(fixture.get("env_attack", 40), ATTACK_S)
     sp(fixture.get("env_sustain", 42), 1.0)
     sp(fixture.get("master_volume", 5), 0.5)
     sp(PARAM_FRAME, 0.0)
@@ -403,7 +508,7 @@ def run_wheels_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     sp(fixture.get("env_release", 43), SHORT_RELEASE_S)
     control(CC_SUSTAIN, 127)
     time.sleep(0.05)
-    record("Sustain-Holds", NOTE, let_go_then(lambda: control(CC_SUSTAIN, 0)))
+    record("Sustain-Holds", NOTE, lift=lambda: control(CC_SUSTAIN, 0))
     control(CC_SUSTAIN, 0)
 
     print(f"\n  [12/{total}] Controllers-Reset...")
@@ -411,7 +516,7 @@ def run_wheels_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]
     sp(fixture.get("env_release", 43), SHORT_RELEASE_S)
     control(CC_SUSTAIN, 127)
     time.sleep(0.05)
-    record("Controllers-Reset", NOTE, let_go_then(lambda: control(CC_RESET_ALL, 0)))
+    record("Controllers-Reset", NOTE, lift=lambda: control(CC_RESET_ALL, 0))
     control(CC_SUSTAIN, 0)
     adapter.reset()
 
