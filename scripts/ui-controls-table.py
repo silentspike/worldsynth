@@ -144,11 +144,14 @@ def table(controls: list[dict]) -> dict[str, dict]:
     held = engine_defaults()
     best: dict[int, tuple] = {}
     rows: dict[tuple, dict[float, str]] = {}
+    less = {}  # the button beside a row that takes one away
     for order, control in enumerate(controls):
         params = control["params"]
         if not params or params[0] >= 1000:
             continue
         single, kind = len(params) == 1, control["kind"]
+        if kind == "set" and single and control["sets"][0] == held.get(params[0], 0) - 1:
+            less[params[0]] = control["testid"]
         if kind == "choice" and single:
             rows.setdefault((params[0], *control["via"]), {})[float(control["sets"][0])] = control["testid"]
         for number in params:
@@ -191,6 +194,8 @@ def table(controls: list[dict]) -> dict[str, dict]:
             entry["choices"] = choices
         elif way == "choice":
             entry["choices"] = {f"{value:g}": testid for value, testid in sorted(rows[(number, *control["via"])].items())}
+            if number in less:
+                entry["less"] = less[number]
         elif way == "toggle":
             entry |= {"on": control["sets"][0], "off": control["off"][0]}
         out[str(number)] = entry

@@ -21,9 +21,11 @@
 //!   attack      time from the onset to 3 dB below the loudest moment, on a
 //!               log scale from 5 ms (1, sharp) to 2 s (0, slow)
 //!
-//! Also kept: the centroid in Hz, the attack in ms and the spectral flatness
+//! Also kept: the centroid in Hz, the attack in ms, the spectral flatness
 //! (geometric over arithmetic mean of the power: tonal near 0, noise near 1),
-//! from which the tag `noisy` is proposed.
+//! from which the tag `noisy` is proposed, and the rolloff: the frequency
+//! below which ROLLOFF_SHARE of the power lies. Centroid, flatness and rolloff
+//! are those of the same spectrum, 20 Hz to 16 kHz.
 //!
 //! Two more measurements for the bank gate (#202), not axes of the stored
 //! character (the radar and the search keep their five):
@@ -97,6 +99,7 @@ pub const Character = struct {
     centroid_hz: f64,
     attack_ms: f64,
     flatness: f64,
+    rolloff_hz: f64 = 0,
     width: f64 = 0,
     correlation: f64 = 1,
     /// The same below LOW_HZ alone; null where hardly anything sounds there.
@@ -116,12 +119,27 @@ pub const Character = struct {
         return clamp01(1 + (self.fundamental_db orelse return null) / LOW_FLOOR_DB);
     }
 
+    /// What a file keeps of it (format.Meta).
+    pub fn analysis(self: *const Character) format.Analysis {
+        return .{
+            .axes = self.axes(),
+            .width = self.width,
+            .mod_rate_hz = self.mod_rate_hz,
+            .centroid_hz = self.centroid_hz,
+            .flatness = self.flatness,
+            .rolloff_hz = self.rolloff_hz,
+        };
+    }
+
     pub fn axes(self: *const Character) [AXES.len]f64 {
         return .{ self.brightness, self.warmth, self.movement, self.richness, self.attack };
     }
 };
 
 pub const Error = error{ Silent, OutOfMemory };
+
+/// What of the power lies below the rolloff.
+const ROLLOFF_SHARE = 0.85;
 
 const FRAME = 2048;
 const HOP = 1024;
@@ -274,7 +292,7 @@ const Spectrum = struct {
             .bin_hz = bin_hz,
             // From the first bin above 20 Hz: the fundamental of C1 (32.7 Hz) is in.
             .lo_bin = @max(1, @as(usize, @intFromFloat(@ceil(20.0 / bin_hz)))),
-            .hi_bin = @min(FRAME / 2, @as(usize, @intFromFloat(16000.0 / bin_hz))),
+            .hi_bin = @min(FRAME / 2, @as(usize, @intFromFloat(format.SPECTRUM_MAX_HZ / bin_hz))),
         };
     }
 
@@ -556,6 +574,7 @@ pub fn measure(allocator: std.mem.Allocator, left: []const f32, right: []const f
     }
     const arith = total / @as(f64, @floatFromInt(bins));
     const flatness = @exp(log_sum / @as(f64, @floatFromInt(bins))) / arith;
+    const rolloff = rolloffOf(mean, lo_bin, hi_bin, total) * bin_hz;
 
     const movement = movementOf(centroids.items, levels.items);
     const movement_hold = if (hold_s >= HOLD_MIN_S) try movementHeld(allocator, &spectrum, left, right, hold_from, hold_to) else null;
@@ -651,7 +670,21 @@ pub fn measure(allocator: std.mem.Allocator, left: []const f32, right: []const f
         .centroid_hz = centroid,
         .attack_ms = attack_ms,
         .flatness = clamp01(flatness),
+        .rolloff_hz = rolloff,
     };
+}
+
+/// The bin below which ROLLOFF_SHARE of the power `total` lies. A bin's power
+/// is spread evenly over it, from half a bin below its frequency to half a
+/// bin above: noise that grows brighter moves the rolloff without steps.
+fn rolloffOf(power: []const f64, lo_bin: usize, hi_bin: usize, total: f64) f64 {
+    const wanted = ROLLOFF_SHARE * total;
+    var sum: f64 = 0;
+    for (power[lo_bin..hi_bin], lo_bin..) |p, b| {
+        if (sum + p >= wanted and p > 0) return @as(f64, @floatFromInt(b)) - 0.5 + (wanted - sum) / p;
+        sum += p;
+    }
+    return @floatFromInt(hi_bin - 1);
 }
 
 fn hann(i: usize) f64 {
@@ -931,11 +964,29 @@ test "character: a sine is dark, warm, poor and static; a saw brighter and riche
     // A tone that begins at once: a sharp attack.
     try testing.expect(cs.attack > 0.9);
 
+    // The rolloff, 85 % of the power: a sine is at its frequency (within a bin
+    // of 21.5 Hz), a saw's partials of 1 / k^2 reach 83.4 % with the third and
+    // 87.3 % with the fourth, and white noise lies evenly from 20 Hz to 16 kHz.
+    std.debug.print("[character] rolloff  sine {d:.1} Hz, saw {d:.1} Hz, noise {d:.1} Hz\n", .{ cs.rolloff_hz, cw.rolloff_hz, cz.rolloff_hz });
+    try testing.expectApproxEqAbs(@as(f64, 220), cs.rolloff_hz, 22);
+    try testing.expectApproxEqAbs(@as(f64, 880), cw.rolloff_hz, 22);
+    try testing.expectApproxEqAbs(@as(f64, 20.0 + 0.85 * (16000.0 - 20.0)), cz.rolloff_hz, 200);
+
     var tags_buf: [12][]const u8 = undefined;
     const sine_tags = suggestTags(&cs, &tags_buf);
     try testing.expect(contains(sine_tags, "dark") and contains(sine_tags, "warm") and contains(sine_tags, "static"));
     const noise_tags = suggestTags(&cz, &tags_buf);
     try testing.expect(contains(noise_tags, "bright") and contains(noise_tags, "noisy"));
+}
+
+test "character: the rolloff lies inside a bin, and at the last one at most" {
+    const even = [_]f64{0} ++ [_]f64{2} ** 10;
+    // Ten bins of the same power from 0.5 to 10.5: 85 % of the way.
+    try testing.expectApproxEqAbs(@as(f64, 0.5 + 8.5), rolloffOf(&even, 1, 11, 20), 1e-12);
+    const last = [_]f64{ 0, 0, 0, 7 };
+    try testing.expectApproxEqAbs(@as(f64, 2.5 + 0.85), rolloffOf(&last, 1, 4, 7), 1e-12);
+    // A total the bins do not reach, by its rounding: the last bin.
+    try testing.expectEqual(@as(f64, 3), rolloffOf(&last, 1, 4, 9));
 }
 
 fn contains(list: []const []const u8, tag: []const u8) bool {

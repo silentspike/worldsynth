@@ -3,7 +3,9 @@
   Dist-Reverb      the distortion in front of the reverb: every note is distorted by itself
   Reverb-Dist      the reverb in front of the distortion: what the room holds of one note is
                    distorted together with the next, and tones appear that neither note has
-  No-Order         a number that is no order is the order the effects had while it was fixed
+  No-Order         a number that is no order is refused: the order that was asked for before it
+                   stays, the reverb in front of the distortion. The engine is asked which order it
+                   holds, before and after the number; without the first there is no verdict
   Switch-Heard     distortion and formant change places in front of a delay, under a held note:
                    the sound is gone for a moment and back, and no click then or in the echoes
                    of that moment
@@ -22,6 +24,7 @@ neither note. In front of the reverb the distortion never has both notes;
 behind it, it has the second note and what the room still holds of the
 first.
 """
+import json
 import threading
 import time
 
@@ -31,6 +34,7 @@ from ..core.capture import record_raw, load_capture
 from ..core.fx_order import ORDERS as FX_ORDERS, order_number
 from ..core.transport import TransportAdapter
 from ..core.reading import TARGET
+from ..core.ws import engine_param_values, ws_connect, ws_send_text
 
 _RECORDING_MAP: dict[str, list[str]] = {}
 
@@ -57,7 +61,7 @@ DELAY_FIRST = (VOCODER, DELAY, FORMANT, PHASER, CHORUS, DISTORTION, REVERB, WIDT
 # moment, and the wave is rightly steeper than either sound by itself.)
 FORMANT_FIRST = (VOCODER, FORMANT, DISTORTION, PHASER, CHORUS, DELAY, REVERB, WIDTH)
 
-NO_ORDER = 50000  # above the last order: no order
+NO_ORDER = 50000  # above the last order: a choice there is not, which the engine refuses (param.within_range)
 
 # The first note ends at MOVE_AT_S and the second starts PAUSE_S later (the
 # release of the first is 5 ms: a distortion in front of the room never has
@@ -72,7 +76,7 @@ ORDERS_APART_DB = 20.0
 TESTS = {
     "Dist-Reverb": dict(recording="fxo_dist_reverb", kind="notes", order=FIXED),
     "Reverb-Dist": dict(recording="fxo_reverb_dist", kind="notes", order=REVERB_FIRST),
-    "No-Order": dict(recording="fxo_no_order", kind="notes", order=FIXED, spoil=True),
+    "No-Order": dict(recording="fxo_no_order", kind="notes", order=REVERB_FIRST, spoil=True),
     "Switch-Heard": dict(recording="fxo_switch_heard", kind="switch", heard=True),
     "Switch-Unheard": dict(recording="fxo_switch_unheard", kind="switch", heard=False),
 }
@@ -156,12 +160,12 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
         if spec["order"] == REVERB_FIRST:
             # The distortion has both notes: the tones between them are there.
             score = 10 if between >= -30.0 else 9 if between >= -35.0 else 8 if between >= -40.0 else 4 if between >= -50.0 else 0
-            said = "the reverb in front of the distortion"
+            said = ("a number that is no order, sent with the reverb in front of the distortion: it stays in front"
+                    if spec.get("spoil") else "the reverb in front of the distortion")
         else:
             # The distortion has one note at a time: nothing between them.
             score = 10 if between <= -60.0 else 9 if between <= -55.0 else 8 if between <= -50.0 else 4 if between <= -40.0 else 0
-            said = ("a number that is no order, asked for with the reverb in front: the order that was fixed, the distortion in front"
-                    if spec.get("spoil") else "the distortion in front of the reverb")
+            said = "the distortion in front of the reverb"
         return {**result, "objective_score": score, "passed": score >= TARGET, "between_db": between,
                 "detail": f"{said}: tones between the two notes at {between:.1f} dB against the second note"}
 
@@ -206,7 +210,8 @@ def judge_one(name: str, signal: np.ndarray, sr: int) -> dict:
             "detail": f"the order changes with no effect in the signal: the level stays between {lowest:.3f} and {highest:.3f} of what it was"}
 
 
-def judge(load) -> list[dict]:
+def judge(load, held: tuple | None = None) -> list[dict]:
+    """Every test by its recording; `held`: the numbers of the order the engine told before and after the one that is none."""
     results = []
     for name, recording in RECORDINGS.items():
         loaded = load(recording)
@@ -221,8 +226,23 @@ def judge(load) -> list[dict]:
         floor = between_the_notes_db(0.5 * (np.asarray(left, dtype=np.float64) + np.asarray(right, dtype=np.float64)), sr,
                                      MOVE_AT_S + 0.15, MOVE_AT_S + 0.75)
         above_the_floor(results, floor)
+    else:
+        without_the_floor(results)
     apart(results)
+    refused(results, held)
     return results
+
+
+def held_against_the_room(result: dict) -> bool:
+    """Whether its verdict asks what the room leaves between the notes without a distortion."""
+    spec = TESTS.get(result.get("name"), {})
+    return spec.get("kind") == "notes" and spec.get("order") != REVERB_FIRST and "between_db" in result
+
+
+def without_the_floor(results: list[dict]) -> None:
+    """Without the notes that had no distortion there is nothing to hold it against. The fixed bounds stood instead."""
+    for result in filter(held_against_the_room, results):
+        result.update(objective_score=0, passed=False, detail=f"no verdict, no recording of: {REFERENCE}; {result['detail']}")
 
 
 def above_the_floor(results: list[dict], floor_db: float) -> None:
@@ -231,10 +251,7 @@ def above_the_floor(results: list[dict], floor_db: float) -> None:
     A fixed bound would be a bound on the room: with more of it in the mix,
     more lies between the notes, distortion or not.
     """
-    for result in results:
-        spec = TESTS.get(result.get("name"), {})
-        if spec.get("kind") != "notes" or spec.get("order") == REVERB_FIRST or "between_db" not in result:
-            continue
+    for result in filter(held_against_the_room, results):
         above = result["between_db"] - floor_db
         score = 10 if above <= 3.0 else 9 if above <= 6.0 else 8 if above <= 10.0 else 4 if above <= 15.0 else 0
         result["above_floor_db"] = above
@@ -252,16 +269,41 @@ def apart(results: list[dict]) -> None:
     the tones between the notes ORDERS_APART_DB stronger than behind it.
     """
     by_name = {result["name"]: result for result in results}
-    front, behind = by_name.get("Dist-Reverb"), by_name.get("Reverb-Dist")
-    if not front or not behind or "between_db" not in front or "between_db" not in behind:
+    front = by_name.get("Dist-Reverb")
+    for behind in (by_name.get("Reverb-Dist"), by_name.get("No-Order")):
+        if not front or not behind or "between_db" not in front or "between_db" not in behind:
+            continue
+        gap = behind["between_db"] - front["between_db"]
+        behind["apart_db"] = gap
+        behind["detail"] += f"; {gap:.1f} dB above the other order"
+        if gap < ORDERS_APART_DB:
+            behind["objective_score"] = 0
+            behind["passed"] = False
+            behind["detail"] += f" ({ORDERS_APART_DB:.0f} dB are asked for: the order is not heard)"
+
+
+def _said(number: float | None) -> str:
+    return "(no answer)" if number is None else f"{number:g}"
+
+
+def refused(results: list[dict], held: tuple | None) -> None:
+    """What the engine held of the order around the number that is none.
+
+    The sound alone does not say it. Did the reverb never come to the front,
+    nothing was there to be kept, and the test says nothing of the number.
+    """
+    result = next((result for result in results if result["name"] == "No-Order"), None)
+    if result is None:
         return
-    gap = behind["between_db"] - front["between_db"]
-    behind["apart_db"] = gap
-    behind["detail"] += f"; {gap:.1f} dB above the other order"
-    if gap < ORDERS_APART_DB:
-        behind["objective_score"] = 0
-        behind["passed"] = False
-        behind["detail"] += f" ({ORDERS_APART_DB:.0f} dB are asked for: the order is not heard)"
+    asked, (before, after) = order_number(REVERB_FIRST), held or (None, None)
+    result["held"] = (before, after)
+    if before != asked:
+        result.update(objective_score=0, passed=False, detail=f"no verdict, the engine held order {_said(before)} and not {asked} "
+                      f"when {NO_ORDER} was sent; {result['detail']}")
+    elif after != asked:
+        result.update(objective_score=0, passed=False, detail=f"{NO_ORDER} is no order, and the engine left order {asked} for {_said(after)}; {result['detail']}")
+    else:
+        result["detail"] += f"; the engine holds order {asked} before {NO_ORDER} and after it"
 
 
 def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
@@ -272,7 +314,7 @@ def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
         return load_ur22_segment(name, calibration=calibration)
 
     by_name = {result.get("name"): result for result in results}
-    for judged in judge(load):
+    for judged in judge(load, by_name.get("No-Order", {}).get("held")):
         result = by_name.get(judged["name"])
         if result is None:
             continue
@@ -292,6 +334,7 @@ def run_fx_order_suite(adapter: TransportAdapter, calibration: dict) -> list[dic
     _RECORDING_MAP.clear()
     _RECORDING_MAP.update({name: [recording] for name, recording in RECORDINGS.items()})
     captures: dict[str, tuple] = {}
+    held = None
 
     def sp(param_id, value):
         adapter.set_param(param_id, value)
@@ -310,6 +353,20 @@ def run_fx_order_suite(adapter: TransportAdapter, calibration: dict) -> list[dic
         sp(fixture.get("master_volume", 5), 1.0)
         order(FIXED)
         time.sleep(0.1)
+
+    def send_no_order() -> tuple[float | None, float | None]:
+        """What a client may send and no control of the window does: past the window, once what was set is in the engine."""
+        def told():
+            return engine_param_values([PARAM_ORDER]).get(PARAM_ORDER)
+        adapter.flush_ui()
+        before = told()
+        client = ws_connect()
+        try:
+            ws_send_text(client, json.dumps({"cmd": "set_param", "id": PARAM_ORDER, "val": NO_ORDER}))
+            time.sleep(0.1)
+        finally:
+            client.close()
+        return before, told()
 
     def record(name: str, move) -> None:
         """Hold the first note, record, and call `move` MOVE_AT_S into the recording."""
@@ -344,10 +401,8 @@ def run_fx_order_suite(adapter: TransportAdapter, calibration: dict) -> list[dic
         sp(PARAM_REVERB_DECAY, 0.4)
         order(spec["order"])
         if spec.get("spoil"):
-            # From the reverb in front: an engine that kept the order it had would be heard.
-            order(REVERB_FIRST)
             time.sleep(0.1)
-            sp(PARAM_ORDER, NO_ORDER)
+            held = send_no_order()
         time.sleep(0.2)
         record(name, next_note)
 
@@ -390,7 +445,7 @@ def run_fx_order_suite(adapter: TransportAdapter, calibration: dict) -> list[dic
     order(FIXED)
     adapter.reset()
 
-    results = judge(lambda recording: captures.get(recording))
+    results = judge(lambda recording: captures.get(recording), held)
     for result in results:
         print(f"    {result['name']:<15} {result['objective_score']:>4}  {result['detail']}")
     passed = sum(1 for result in results if result["passed"])

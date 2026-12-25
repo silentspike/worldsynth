@@ -1657,7 +1657,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         if stab_missing:
             # No verdict, and red: without the counts the catalog's "no fault" is not met. (Without a score the test
             # would leave the hard gate, which then passes.)
-            r.update(objective_score=0, passed=False, detail=f"no verdict, no recording of: {', '.join(stab_missing)}")
+            r.update(objective_score=0, passed=False, no_verdict=True, detail=f"no verdict, no recording of: {', '.join(stab_missing)}")
         else:
             r.update(stability_pass_count=stab_pass, stability_total_count=stab_total, stability_fail_count=fail_count)
         results.append(_simple_result(r))
@@ -1722,11 +1722,20 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
             if not (par_ok and split_ok):
                 ok = False
                 score = min(score, 3)
+        # The chain alone says nothing of the other two routings: it had the full score without them.
+        dual_missing = [] if split is not None else [n for n in ("dual_parallel", "dual_split") if n in needed]
+        dual_missing = [n for n in dual_missing if not _is_there(n)] or dual_missing
+        if dual_missing:
+            ok, score = False, 0
+            detail = f"no verdict, no recording of: {', '.join(dual_missing)}; {detail}"
         r = {"name": "15-DualRouting", "objective_score": score, "passed": ok,
              "gate": "hard", "detail": detail,
-             "dualrouting_bandshape_correct": ok,
              "dualrouting_mid_margin_db": mid_margin,
              "band_rms_db": {"bass": bass, "mid": mid, "treble": treble}}
+        if dual_missing:  # and no shape either: "not as it should be" would be a verdict too
+            r["no_verdict"] = True
+        else:
+            r["dualrouting_bandshape_correct"] = ok
         results.append(_cap_score(r, recordings))
 
     # ── 4-ResoChar ──
@@ -1890,7 +1899,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
             # Another noise than the reference's: the cutoff would be chance.
             # Left out, the values the catalog asks for are not measured.
             del r["keytrack_ratio"], r["keytrack_worst_error_pct"]
-            r.update(objective_score=0, passed=False, detail="NOT MEASURED: other noise than in the reference at MIDI "
+            r.update(objective_score=0, passed=False, no_verdict=True, detail="NOT MEASURED: other noise than in the reference at MIDI "
                      + ", ".join(f"{midi} (coherence {common[midi]:.3f})" for midi in other))
         print(f"    ratio C6/C2={ratio:.2f}x (exp 16), worst {worst:.1f}% "
               f"{'NOT MEASURED' if other else 'PASS' if ok else 'FAIL'}")
@@ -2516,7 +2525,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
                             "suite", "class", "informational", "caveat", "weight",
                             "internal_score", "ui_score", "ur22_score", "ur22_detail",
                             "health_issues", "blocker", "catalog_score", "catalog_status",
-                            "missing_metrics", "health_fail", "legacy_score"}
+                            "missing_metrics", "health_fail", "legacy_score", "no_verdict"}
         for r in results:
             if not isinstance(r, dict):
                 continue
@@ -2558,7 +2567,8 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
                 # SSOT: Catalog score becomes PRIMARY when available
                 if result.score is not None:
                     r["legacy_score"] = r.get("objective_score")
-                    r["objective_score"] = result.score
+                    # The catalog's lowest is 3, for a fault it was shown. Without the recording it was shown nothing.
+                    r["objective_score"] = 0 if r.get("no_verdict") else result.score
                     r["passed"] = result.status.value in ("PASS", "INFO")
                 catalog_hits += 1
 
