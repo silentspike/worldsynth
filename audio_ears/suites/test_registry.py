@@ -11,6 +11,8 @@ Usage:
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .filter_limits import CHORD_FILTER, CHORD_NOTES, CHORD_OPENING
+
 FILTER_NAMES = ['SVF', 'Ladder', 'Comb', 'Formant', 'Phaser', 'Diode', 'K35', 'SallenKey']
 
 
@@ -501,15 +503,15 @@ _agg("P6-TopoMorph", "premium", [f"topo_{n}" for n in ["SVF","Ladder","Diode"]],
      desc="Topologie-Lautstaerke: Sind verschiedene Filtertypen gleich laut?",
      method="Saw durch SVF/Ladder/Diode bei gleichen Settings. RMS-Spread ueber alle 3. Score 10: Spread <1.5dB.")
 
-# ── P7-VoiceChar (1 recording, special capture: multi-voice chord) ──
+# ── P7-VoiceChar (1 recording: a chord, the filter of each voice opened by its own envelope) ──
 _reg("voices", "P7-VoiceChar",
-     dict(osc=1, ftype=0, cutoff=3000, reso=0.3),
-     note=[48, 52, 55, 59, 62, 65, 69], dur=2.0, est=8.0,
-     desc="Voice Character: 7-stimmiger Akkord (C13, jede Note mit eigenem Grundton) durch SVF. Misst spektrale Richness, Bandwidth und Centroid-Variation.",
-     scoring="Spectral Bandwidth >500Hz, Centroid CV >0.005, Flatness <0.5. Score 10: bw>2000 + cv>0.01.")
+     dict(osc=1, ftype=0, **CHORD_FILTER),
+     note=list(CHORD_NOTES), dur=2.0, extra=CHORD_OPENING, est=8.0,
+     desc="Voice Character: a chord of seven notes (C13, each with a fundamental of its own) through the SVF, which opens in each voice by 3 octaves in 3 s.",
+     scoring="Every voice opens within 2 dB of its envelope, all seven notes there, bandwidth >500 Hz, flatness <0.5. Score 10: within 1 dB, bandwidth >2000 Hz.")
 _agg("P7-VoiceChar", "premium", ["voices"],
      desc="Voice-Character-Bewertung: Klingt der Synth bei Akkorden reich und differenziert?",
-     method="7-stimmiger Akkord durch SVF. Spectral Bandwidth + Centroid CV + Flatness. Score 10: bw>2000Hz + cv>0.01.")
+     method="A chord of seven notes through the SVF, opened in each voice by its envelope: one partial of each note against the formula, bandwidth, flatness.")
 
 # ── P8-VocalQual (5 recordings) ──
 for vowel, rv in [("A",0.0),("E",0.25),("I",0.5),("O",0.75),("U",1.0)]:

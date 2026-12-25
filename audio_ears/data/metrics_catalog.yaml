@@ -770,6 +770,19 @@ metrics:
       allow_null: false
       only_finite: true
 
+  voice_opening_off_db:
+    analyzer: composite_v1
+    function: filter_limits.voices_open
+    description: "How far the filter of any voice of the chord is from opening as its envelope asks"
+    preprocessing:
+      channel_mode: mono_sum
+    value_domain:
+      type: float
+      unit: dB
+      allow_negative: false
+      allow_null: false
+      only_finite: true
+
   chord_notes_missing:
     analyzer: composite_v1
     function: filter_limits.notes_missing

@@ -18,7 +18,7 @@
   11 audio_ears/tests/test_delay_sides.py
    7 audio_ears/tests/test_echoes.py
    4 audio_ears/tests/test_file_for_the_engine.py
-  53 audio_ears/tests/test_filter_limits.py
+  54 audio_ears/tests/test_filter_limits.py
   46 audio_ears/tests/test_filter_sweeps.py
   38 audio_ears/tests/test_filtered_runs.py
    8 audio_ears/tests/test_filters_ur22_same_analysis.py
@@ -43,7 +43,7 @@
   40 audio_ears/tests/test_machine.py
    2 audio_ears/tests/test_measure_aliasing.py
    3 audio_ears/tests/test_measure_thd.py
-  74 audio_ears/tests/test_missing_reference.py
+ 104 audio_ears/tests/test_missing_reference.py
   40 audio_ears/tests/test_mix_parts.py
    6 audio_ears/tests/test_mod_shapes_suite.py
    8 audio_ears/tests/test_noise_and_tier_checks.py
@@ -162,6 +162,6 @@
   10 test_ur22_segment.py
    2 test_validators.py
    9 test_wheels_suite.py
-  15 test_wt_morph_suite.py
+  17 test_wt_morph_suite.py
    5 test_wt_shape_measure.py
   29 tools/presets/test_bank_gate.py

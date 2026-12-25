@@ -273,7 +273,7 @@ pub const VoicePool = struct {
     /// oscillator in FREE mode begins its first note there: oscillators
     /// that run free stand anywhere. They all stood at 0, and the first
     /// chord after a start had every voice and side voice in phase: eight
-    /// notes of a supersaw peaked 6 dB over the same chord in RND mode.
+    /// notes of a supersaw peaked 5.4 dB over the same chord in RND mode.
     pub fn spread_phases(self: *VoicePool, i: usize) void {
         const hot = &self.hot[i / CHUNK_SIZE];
         const cold = &self.cold[i / CHUNK_SIZE];
