@@ -4,7 +4,8 @@
   import Knob from './Knob.svelte';
   import { paramStore } from '$lib/stores/params.svelte';
   import { follow } from '$lib/stores/follow.svelte';
-  import { LFO_STEP_RAW_BASE, MOD_MATRIX_RAW_BASE, MOD_MATRIX_SLOT_STRIDE } from '$lib/params/raw';
+  import { LFO_STEP_RAW_BASE } from '$lib/params/raw';
+  import { firstFreeSlot, slotParam, slotsOfRoute, toggleRoute } from '$lib/params/modRoute';
   import { DRAW_PARAMS, DRAW_SHAPES, drawStroke, drawTable, pointAt, setDrawTable } from '$lib/params/lfoDraw';
   import { lfoWaveAt } from '$lib/params/lfoWave';
   import { layerStore, LAYER_COUNT, LAYER_STRIDE } from '$lib/stores/layer.svelte';
@@ -55,25 +56,19 @@
 
   let { ondrawerchange, drawer = 'lfo', lfo = 0, onlfochange }: Props = $props();
 
-  // A destination is on when its slot of the modulation matrix has the LFO
-  // as source, this destination as target and an amount: read from the
-  // parameter store, so the dots show what the engine does.
-  // With no slot in use the engine sends the LFO to the cutoff by itself:
-  // the first dot shows that as a state of its own, until a route is written.
-  const MATRIX_SLOTS = 8;
-  let matrixEmpty = $derived(
-    Array.from({ length: MATRIX_SLOTS }, (_, slot) =>
-      Math.abs(paramStore.stored(MOD_MATRIX_RAW_BASE + slot * MOD_MATRIX_SLOT_STRIDE + 2, 0)) <= 0.001,
-    ).every(Boolean),
-  );
-  let destActive = $derived(DESTINATIONS.map((_, i) => {
-    const base = MOD_MATRIX_RAW_BASE + i * MOD_MATRIX_SLOT_STRIDE;
-    return Math.round(paramStore.stored(base, -1)) === 0
-      && Math.round(paramStore.stored(base + 1, -1)) === i
-      && Math.abs(paramStore.stored(base + 2, 0)) > 0.001;
-  }));
-  const destState = (i: number): 'on' | 'default' | 'off' =>
-    activeLfo !== 0 ? 'off' : destActive[i] ? 'on' : i === 0 && matrixEmpty ? 'default' : 'off';
+  // A destination is on when a slot of the modulation matrix, whichever it
+  // is, has the LFO as source, this destination as target and an amount: read
+  // from the parameter store, so the dots show what the engine does. A new
+  // sound begins with the route to the cutoff in the first slot. (Each dot
+  // had a slot of its own: a route made in the matrix was written over by it.)
+  const LFO_SOURCE = 0;
+  const matrixNow = (id: number, fallback: number): number => paramStore.stored(id, fallback);
+  let destActive = $derived(DESTINATIONS.map((_, i) => slotsOfRoute(matrixNow, MOD_MATRIX_SLOT_COUNT, LFO_SOURCE, i).length > 0));
+  // What a dot brings in: to the cutoff the amount a new sound begins with.
+  const DEST_AMOUNTS = [0.65, 1, 1, 1, 1];
+  /** What a click on each dot writes; nothing while the matrix is full. */
+  let destWrites = $derived(DESTINATIONS.map((_, i) => toggleRoute(matrixNow, MOD_MATRIX_SLOT_COUNT, LFO_SOURCE, i, DEST_AMOUNTS[i])));
+  const destOn = (i: number): boolean => activeLfo === 0 && destActive[i];
   // The steps and their count are the engine's, of the layer shown (#527):
   // read from the parameter store, so a layer, a preset or a scene shows
   // what the LFO runs through, and sent on every change. They were copied
@@ -116,21 +111,10 @@
   // 0, and its amount knob wrote slot 0 whatever was there).
   const CHAOS_SOURCE = 2;
   const CUTOFF_TARGET = 0;
-  function slotParam(slot: number, field: number): number {
-    return MOD_MATRIX_RAW_BASE + slot * MOD_MATRIX_SLOT_STRIDE + field;
-  }
-  let chaosSlot = $derived.by(() => {
-    for (let slot = 0; slot < MOD_MATRIX_SLOT_COUNT; slot++) {
-      if (Math.round(paramStore.get(slotParam(slot, 0))) === CHAOS_SOURCE
-        && Math.round(paramStore.get(slotParam(slot, 1))) === CUTOFF_TARGET
-        && Math.abs(paramStore.get(slotParam(slot, 2))) > 0.001) return slot;
-    }
-    return -1;
-  });
+  let chaosSlot = $derived(slotsOfRoute(matrixNow, MOD_MATRIX_SLOT_COUNT, CHAOS_SOURCE, CUTOFF_TARGET)[0] ?? -1);
   const CHAOS_ROUTE = [CHAOS_SOURCE, CUTOFF_TARGET, 2.0];
   /** The first slot of the matrix without an amount is free; -1 when none is. */
-  let freeSlot = $derived(
-    Array.from({ length: MOD_MATRIX_SLOT_COUNT }, (_, slot) => Math.abs(paramStore.stored(slotParam(slot, 2), 0))).findIndex((amount) => amount <= 0.001));
+  let freeSlot = $derived(firstFreeSlot(matrixNow, MOD_MATRIX_SLOT_COUNT));
   let freeSlotParams = $derived(freeSlot < 0 ? [] : [0, 1, 2].map((field) => slotParam(freeSlot, field)));
   function routeChaosToCutoff(): void {
     freeSlotParams.forEach((id, field) => paramStore.send(id, CHAOS_ROUTE[field]));
@@ -533,21 +517,13 @@
           <div class="lfo-bottom-row">
             <div class="dest-matrix" role="group" aria-label="LFO Destinations">
               {#each DESTINATIONS as dest, i}
-                <button class="dest-dot" class:active={destState(i) === 'on'} class:default={destState(i) === 'default'}
-                  aria-pressed={destState(i) === 'default' ? 'mixed' : destState(i) === 'on'}
-                  disabled={activeLfo !== 0}
-                  title={destState(i) === 'default'
-                    ? `LFO 1 to ${dest} by itself, as long as the matrix is empty. Click to write the route, and it stays beside others.`
-                    : activeLfo === 0 ? `LFO 1 to ${dest}` : 'These are the routes of LFO 1. LFO 2 is routed in the matrix (row LFO 2).'}
+                <button class="dest-dot" class:active={destOn(i)} aria-pressed={destOn(i)}
+                  disabled={activeLfo !== 0 || destWrites[i].length === 0}
+                  title={activeLfo !== 0 ? 'These are the routes of LFO 1. LFO 2 is routed in the matrix (row LFO 2).' : destWrites[i].length === 0 ? 'The matrix is full' : `LFO 1 to ${dest}`}
                   data-testid="btn-lfo-dest-{dest.toLowerCase()}"
-                  data-param-id="{slotParam(i, 0)} {slotParam(i, 1)} {slotParam(i, 2)}" data-value="0 {i} on" data-off="-1 {i} 0"
-                  onclick={() => {
-                    const base = MOD_MATRIX_RAW_BASE + i * MOD_MATRIX_SLOT_STRIDE;
-                    const on = !destActive[i];
-                    paramStore.send(base, on ? 0 : -1);
-                    paramStore.send(base + 1, i);
-                    paramStore.send(base + 2, on ? 1.0 : 0.0);
-                  }}>{dest}</button>
+                  data-param-id={destWrites[i].map(([id]) => id).join(' ') || undefined}
+                  data-value="{LFO_SOURCE} {i} on" data-off="-1 {i} 0"
+                  onclick={() => destWrites[i].forEach(([id, value]) => paramStore.send(id, value))}>{dest}</button>
               {/each}
             </div>
             <div class="lfo-bus" role="group" aria-label="LFO Bus">
@@ -952,12 +928,6 @@
     background: var(--color-mod);
     color: var(--bg-base);
     border-color: var(--color-mod);
-  }
-
-  /* On by itself, not by a route. */
-  .dest-dot.default {
-    color: var(--color-mod);
-    border: 1px dashed var(--color-mod);
   }
 
   .lfo-bus {

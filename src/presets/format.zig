@@ -641,6 +641,9 @@ fn readLayer(doc: *Document, layer: usize, value: std.json.Value, report: *Repor
                 const number = numberOf(item) orelse std.math.nan(f64);
                 if (!std.math.isFinite(number)) {
                     report.add(.not_a_number, layer, key, @floatFromInt(k));
+                    // A route whose amount is not known moves nothing: the
+                    // default amount belongs to the default route.
+                    if (param.is_route_amount(block.base + k)) values[block.base + k] = 0.0;
                     continue;
                 }
                 // The amount of a route has a range as a named parameter has,
@@ -1160,6 +1163,41 @@ test "format: a layer that is off holds only what is not its default; one at its
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "\"params\": {}"));
     // No shared parameter under B to D.
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "\"master_volume\""));
+}
+
+test "format: a route taken out stays out when the sound is saved and loaded, on a layer that is off, too" {
+    const amount = param.MOD_MATRIX_BASE + 2;
+    var values: [LAYERS][param.PARAM_COUNT]f64 = undefined;
+    for (&values, 0..) |*v, i| v.* = param.ParamSnapshot.init_defaults_of(i).values;
+    for ([_]usize{ 0, 2 }) |i| {
+        // Every layer begins with it: the first LFO to the cutoff.
+        try testing.expect(values[i][amount] != 0);
+        values[i][amount] = 0;
+    }
+    const text = try writeAlloc(testing.allocator, &.{
+        .layers = .{ &values[0], &values[1], &values[2], &values[3] },
+        .scenes = .{.{null} ** SCENES} ** LAYERS,
+        .tail = &.{},
+        .meta = .{},
+    });
+    defer testing.allocator.free(text);
+    var report = Report{};
+    const doc = try parse(testing.allocator, text, &report);
+    defer doc.deinit();
+    for (values, doc.layers) |was, layer| try testing.expectEqual(was[amount], layer.values[amount]);
+}
+
+test "format: a route whose amount is no number moves nothing, also in the slot a new sound has a route in" {
+    const text =
+        \\{"worldsynth_preset": 2, "meta": {"name": "x"}, "layers": [{"params": {}, "mod_matrix":
+        \\ [1, 2, "much", 4, 3, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}]}
+    ;
+    var report = Report{};
+    const doc = try parse(testing.allocator, text, &report);
+    defer doc.deinit();
+    const matrix = doc.layers[0].values[param.MOD_MATRIX_BASE..][0..6];
+    try testing.expectEqualSlices(f64, &.{ 1, 2, 0, 4, 3, 0 }, matrix);
+    try testing.expectEqual(@as(usize, 2), report.countOf(.not_a_number));
 }
 
 test "format: the amount of a route beyond its range is held at its end and reported, the others stay" {

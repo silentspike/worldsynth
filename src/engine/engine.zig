@@ -4463,16 +4463,8 @@ pub const Engine = struct {
             part.mod_matrix.process_block(&mod_sources, &part.mod_targets);
         }
 
-        // Default route: LFO→Cutoff when no matrix slots configured. Not for
-        // the formant filter: its cutoff is the place of its formants, and a
-        // sound from before that (when it moved nothing) with the LFO up and
-        // no slot would waver now. A slot moves it when it is asked for (WP-513).
-        const lfo_v = part.lfo_values[0];
-        const formant_filter = @round(snap.values[@intFromEnum(param.ParamID.filter_type)]) == formant_mod.FILTER_TYPE_FORMANT;
-        const use_default_lfo_cutoff = part.mod_matrix.active_count == 0 and @abs(lfo_v) > 0.001 and !formant_filter;
-
         // Read mod target values for parameter application
-        const mod_cutoff_amt = if (use_default_lfo_cutoff) @as(f32, 0.0) else part.mod_targets[0];
+        const mod_cutoff_amt = part.mod_targets[0];
         const mod_reso_amt = part.mod_targets[1];
         const mod_morph_amt = part.mod_targets[MOD_TARGET_MORPH];
         const mod_pitch_amt = part.mod_targets[2];
@@ -4595,7 +4587,7 @@ pub const Engine = struct {
         const per_frame: f32 = 1.0 / @as(f32, @floatFromInt(@max(frames, 1)));
         const smoothers_settled = part.cutoff_smoother.is_settled() and part.reso_smoother.is_settled() and
             part.drive_smoother.is_settled() and part.morph_smoother.is_settled();
-        const filter_params_static = !self.force_per_sample_filter_params and !use_default_lfo_cutoff and !mod_moving and
+        const filter_params_static = !self.force_per_sample_filter_params and !mod_moving and
             smoothers_settled;
         // Only the matrix moves them: the cutoff goes up or down by one factor
         // a sample (its ramp is straight in octaves), and so, near enough,
@@ -4605,7 +4597,7 @@ pub const Engine = struct {
         const ramp_step_oct = (mod_cutoff_amt - mod_cutoff_from) * per_frame;
         const ramp_first_oct = part.cutoff_smoother.current + mod_cutoff_from + ramp_step_oct;
         const ramp_last_oct = part.cutoff_smoother.current + mod_cutoff_amt;
-        const ramp_only = !self.force_per_sample_filter_params and !use_default_lfo_cutoff and mod_moving and
+        const ramp_only = !self.force_per_sample_filter_params and mod_moving and
             smoothers_settled and frames > 1 and
             @min(ramp_first_oct, ramp_last_oct) >= CUTOFF_LOW_OCT and @max(ramp_first_oct, ramp_last_oct) <= CUTOFF_HIGH_OCT;
         if (ramp_only) {
@@ -4635,10 +4627,7 @@ pub const Engine = struct {
         const coeff_frames: usize = if (ramp_only) 0 else if (filter_params_static) 1 else frames;
         for (0..coeff_frames) |i| {
             const along = @as(f32, @floatFromInt(i + 1)) * per_frame;
-            const cutoff_octave_mod = if (use_default_lfo_cutoff)
-                part.lfo_bufs[0][i] * 0.65
-            else
-                mod_cutoff_from + (mod_cutoff_amt - mod_cutoff_from) * along;
+            const cutoff_octave_mod = mod_cutoff_from + (mod_cutoff_amt - mod_cutoff_from) * along;
             const mod_reso_now = mod_reso_from + (mod_reso_amt - mod_reso_from) * along;
             const cutoff_mod = if (@abs(cutoff_octave_mod) > 0.001) std.math.exp2(cutoff_octave_mod) else 1.0;
             const base_cutoff = std.math.exp2(part.cutoff_smoother.next());
