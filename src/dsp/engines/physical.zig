@@ -76,6 +76,8 @@ const FRACTION_MAX: f32 = 1.6;
 /// FRACTION_MIN and FRACTION_MAX whatever the pitch, and a ramp that bends on
 /// the way needs a little of that.
 const TRAVEL_MAX: f32 = 0.45;
+/// The shortest loop, in samples, whose coefficient a glide takes from a series.
+const SERIES_LEAST: f32 = 16.0;
 
 /// Tuning of a waveguide loop: whole-sample delay plus a first-order allpass
 /// for the part of the period that lies between two samples.
@@ -96,11 +98,13 @@ const LoopTuning = struct {
     /// What the allpass coefficient moves by each sample while the pitch
     /// glides (glide); 0 at rest.
     coeff_step: f32 = 0.0,
-    /// Where the last glide ends: the delay, its whole part and its
-    /// coefficient. The next one begins there and need not work it out again.
+    /// Where the last glide ends: the pitch, its delay, the whole part of it and
+    /// its coefficient. The next one begins there and need not work it out again.
+    end_hz: f32 = 0.0,
     end_total: f32 = 0.0,
     end_len: usize = 0,
     end_coeff: f32 = 0.0,
+    end_exact: bool = false,
     x1: f32 = 0.0,
     y1: f32 = 0.0,
     /// Tests only (void in a build): the whole part and the allpass
@@ -123,6 +127,11 @@ const LoopTuning = struct {
         const least: f32 = 2.0 + LOOP_FILTER_DELAY + FRACTION_MIN;
         const most: f32 = @as(f32, @floatFromInt(MAX_DELAY - 1)) + LOOP_FILTER_DELAY + FRACTION_MIN;
         return std.math.clamp(sample_rate / hz, least, most);
+    }
+
+    /// `period` where a glide begins: mostly where the last one ended.
+    fn period_from(self: *const LoopTuning, sample_rate: f32, hz: f32) ?f32 {
+        return if (hz == self.end_hz and hz > 0.0) self.end_total else period(sample_rate, hz);
     }
 
     /// Split what the lowpass leaves into a whole part and one for the
@@ -148,9 +157,31 @@ const LoopTuning = struct {
     /// loop within one sample can leave more than the allpass takes: kept
     /// where it is stable (its coefficient under 0.97).
     fn coeff_for(self: *const LoopTuning, total: f32) f32 {
-        const fraction = std.math.clamp(total - LOOP_FILTER_DELAY - @as(f32, @floatFromInt(self.len)), 0.02, 1.95);
+        const fraction = self.fraction_of(total);
         const omega = 2.0 * std.math.pi / total;
         return @sin((1.0 - fraction) * omega * 0.5) / @sin((1.0 + fraction) * omega * 0.5);
+    }
+
+    fn fraction_of(self: *const LoopTuning, total: f32) f32 {
+        return std.math.clamp(total - LOOP_FILTER_DELAY - @as(f32, @floatFromInt(self.len)), 0.02, 1.95);
+    }
+
+    /// `coeff_for` of a loop that moves: a long string bent far asks for it at
+    /// every sample. From 16 samples on the sines are the first three terms of
+    /// their series, at most 0.0012 cents off (the test below); shorter loops
+    /// do not come here often.
+    fn coeff_moving(self: *const LoopTuning, total: f32) f32 {
+        if (total < SERIES_LEAST) return self.coeff_for(total);
+        const fraction = self.fraction_of(total);
+        const half = std.math.pi / total;
+        const over = (1.0 - fraction) * half;
+        const under = (1.0 + fraction) * half;
+        return over * sine_over(over * over) / (under * sine_over(under * under));
+    }
+
+    /// sin(x) / x from x squared, for small x.
+    inline fn sine_over(xx: f32) f32 {
+        return 1.0 - xx * (1.0 / 6.0) * (1.0 - xx * (1.0 / 20.0));
     }
 
     /// Loop of `sample_rate / hz` samples.
@@ -166,8 +197,8 @@ const LoopTuning = struct {
     /// How many of the next `most` samples, in which the pitch goes from
     /// `from_hz` to `to_hz`, one glide may take: a long string that is bent
     /// fast moves by more than the allpass has room for, and takes shorter ones.
-    fn steps(sample_rate: f32, from_hz: f32, to_hz: f32, most: usize) usize {
-        const from = period(sample_rate, from_hz) orelse return most;
+    fn steps(self: *const LoopTuning, sample_rate: f32, from_hz: f32, to_hz: f32, most: usize) usize {
+        const from = self.period_from(sample_rate, from_hz) orelse return most;
         const to = period(sample_rate, to_hz) orelse return most;
         const travel = @abs(to - from);
         if (travel <= TRAVEL_MAX) return most;
@@ -178,14 +209,19 @@ const LoopTuning = struct {
     /// samples (at most `steps`): one whole part for both, and the allpass
     /// coefficient goes in a straight line, one addition a sample.
     fn glide(self: *LoopTuning, sample_rate: f32, from_hz: f32, to_hz: f32, n: usize) void {
-        const from = period(sample_rate, from_hz) orelse return;
+        const from = self.period_from(sample_rate, from_hz) orelse return;
         const to = period(sample_rate, to_hz) orelse return;
         if (n == 0) return;
         self.split(from, to);
-        self.coeff = if (from == self.end_total and self.len == self.end_len) self.end_coeff else self.coeff_for(from);
+        // A pitch that stands has the coefficient of set_frequency, to the bit.
+        const stands = from == to;
+        const known = from == self.end_total and self.len == self.end_len and (self.end_exact or !stands);
+        self.coeff = if (known) self.end_coeff else if (stands) self.coeff_for(from) else self.coeff_moving(from);
+        self.end_hz = to_hz;
         self.end_total = to;
         self.end_len = self.len;
-        self.end_coeff = self.coeff_for(to);
+        self.end_coeff = if (stands) self.coeff else self.coeff_moving(to);
+        self.end_exact = stands;
         self.coeff_step = (self.end_coeff - self.coeff) / @as(f32, @floatFromInt(n));
         self.bypass = false;
         self.loop_delay = from;
@@ -713,7 +749,7 @@ pub const PhysicalEngine = union(enum) {
     /// How many of the next `most` samples one glide may take (LoopTuning.steps).
     pub fn glide_steps(self: *const PhysicalEngine, from_hz: f32, to_hz: f32, most: usize) usize {
         return switch (self.*) {
-            inline else => |*model| LoopTuning.steps(model.sample_rate, from_hz, to_hz, most),
+            inline else => |*model| model.tuning.steps(model.sample_rate, from_hz, to_hz, most),
         };
     }
 
@@ -960,6 +996,30 @@ test "loop tuning: a pitch that moves has the loop's delay of its frequency at e
         try std.testing.expectEqual(@as(usize, 2), least);
         try std.testing.expect(worst < 0.1);
     };
+}
+
+test "loop tuning: the coefficient of a loop that moves is the exact one to 0.002 cents" {
+    var worst: f64 = 0.0;
+    var worst_at: [2]f32 = .{ 0.0, 0.0 };
+    for (@as(usize, SERIES_LEAST)..2_000) |whole| for (0..194) |step| {
+        // Every fraction the allpass is kept to, from the shortest loop on.
+        const fraction = 0.02 + 0.01 * @as(f32, @floatFromInt(step));
+        const tuning = LoopTuning{ .len = whole, .bypass = false };
+        const total = @as(f32, @floatFromInt(whole)) + LOOP_FILTER_DELAY + fraction;
+        const omega = 2.0 * std.math.pi / @as(f64, total);
+        var delays: [2]f64 = undefined;
+        for (&delays, [_]f32{ tuning.coeff_moving(total), tuning.coeff_for(total) }) |*delay, coeff| {
+            const c: f64 = coeff;
+            delay.* = -(std.math.atan2(-@sin(omega), c + @cos(omega)) - std.math.atan2(-c * @sin(omega), 1.0 + c * @cos(omega))) / omega;
+        }
+        const off = @abs(1200.0 * std.math.log2(1.0 + (delays[0] - delays[1]) / total));
+        if (off > worst) {
+            worst = off;
+            worst_at = .{ total, fraction };
+        }
+    };
+    std.debug.print("\n[physical] the coefficient of a loop that moves: at most {d:.6} cents from the exact one, at {d:.2} samples with {d:.2} of them in the allpass\n", .{ worst, worst_at[0], worst_at[1] });
+    try std.testing.expect(worst < 0.002);
 }
 
 test "wp-191: loop tuning splits the period into whole samples and an allpass delay" {
