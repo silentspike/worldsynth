@@ -3848,10 +3848,11 @@ pub const Engine = struct {
         return @intFromFloat(@max(at, 1.0));
     }
 
-    /// The order of the effects the parameter names. A number that is no
-    /// order (not a number, below 0, above the last) is the order they had
-    /// while it was fixed; so is the 0 a preset or the state of a host holds
-    /// that was written before the order could be set.
+    /// The order of the effects the parameter names. `param.within_range`
+    /// refuses a number that is no order; one that got past it (or is not a
+    /// number) is the order the effects had while it was fixed. So is the 0
+    /// a preset or the state of a host holds that was written before the
+    /// order could be set.
     pub fn fx_order_asked(number: f64) [FX_COUNT]FxKind {
         if (!(number > -0.5 and number < @as(f64, FX_ORDERS) - 0.5)) return FX_ORDER_DEFAULT;
         return fx_order_of(@intFromFloat(@round(number)));
