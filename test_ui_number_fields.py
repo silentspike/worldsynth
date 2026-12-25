@@ -15,7 +15,7 @@ from audio_ears.core.fx_order import order_number
 from audio_ears.core.transport import TransportAdapter
 from audio_ears.core.ws import engine_param_values, start_drain, ws_connect, ws_send_text
 
-FM, OSC1_ENGINE, BEATS = 6, 10, 127
+FM, OSC1_ENGINE, BEATS, CHORD_ON = 6, 10, 127, 258
 FM_ROUTES, CHORD, ORDER, MORPH_X, MORPH_Y, MORPH_ON = range(181, 190), range(259, 264), 264, 210, 211, 212
 
 
@@ -52,6 +52,15 @@ class NumberFields(unittest.TestCase):
         self.client.fill("field-chord-note-6-typed", "-24")
         self.client.key("Enter", testid="field-chord-note-6-typed")
         self.assertEqual([3, 7, 10, 14, -24], self.held(CHORD))
+        # A gap stays where it is when the chord is turned off and on, and without a note the memory shows none.
+        self.client.set_knob(testid="field-chord-note-2", value=0)
+        for on in (1.0, 0.0, 1.0):
+            self.client.click(testid="btn-chord-on")
+            self.assertEqual([on, 0, 7, 10, 14, -24], self.held([CHORD_ON, *CHORD]))
+        for n in range(5):
+            self.client.set_knob(testid=f"field-chord-note-{n + 2}", value=0)
+        self.assertEqual([1.0, 0, 0, 0, 0, 0], self.held([CHORD_ON, *CHORD]))
+        self.assertFalse(self.client.control_state(["radio-chord-type-maj"])["radio-chord-type-maj"]["on"])
 
     def test_each_route_of_the_fm_matrix_is_set_and_taken_out(self):
         self.send(OSC1_ENGINE, FM)
