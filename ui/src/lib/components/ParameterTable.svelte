@@ -1,7 +1,7 @@
 <script lang="ts">
   import { PARAM_REGISTRY, PARAM_GROUPS, type ParamMeta, type ParamGroup } from '$lib/params/registry';
   import { paramStore, inLayer } from '$lib/stores/params.svelte';
-  import { compareRows, gridMove, TABLE_COLUMNS, type SortKey, type SortRow } from '$lib/utils/paramTable';
+  import { compareRows, gridMove, rowOf, TABLE_COLUMNS, type SortKey, type SortRow } from '$lib/utils/paramTable';
   import { layerStore, LAYER_STRIDE, LAYER_NAMES } from '$lib/stores/layer.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -10,7 +10,8 @@
   let filterGroup = $state<ParamGroup | 'All'>('All');
   let sortKey = $state<SortKey>('group');
   let sortAsc = $state(true);
-  let focusRow = $state(0);
+  // The row the keys stand on, by its parameter: sorted by the value, a row moves when it is set. Null: the first one.
+  let focusId = $state<number | null>(null);
   let focusCol = $state(0);
   // The parameter being edited, by its number: the rows move under a value
   // sort while the engine pushes values, and the row index of the edit
@@ -73,6 +74,12 @@
     return rows;
   });
 
+  let focusRow = $derived(rowOf(filteredRows.map((row) => row.resolvedId), focusId));
+
+  function standOn(rowIdx: number): void {
+    focusId = filteredRows[rowIdx]?.resolvedId ?? null;
+  }
+
   function formatValue(row: DisplayRow): string {
     const val = paramStore.storedExact(row.resolvedId, 0);
     const range = row.param.max - row.param.min;
@@ -93,6 +100,7 @@
   function startEdit(rowIdx: number): void {
     const row = filteredRows[rowIdx];
     if (!row || editing?.id === row.resolvedId) return; // a double-click in the open field marks its number
+    focusId = row.resolvedId;
     editing = { id: row.resolvedId, min: row.param.min, max: row.param.max };
     editValue = formatValue(row);
     touched = false;
@@ -129,7 +137,7 @@
   function onSearchKeyDown(e: KeyboardEvent): void {
     if (e.key !== 'ArrowDown') return;
     e.preventDefault();
-    focusRow = 0;
+    focusId = null;
     grid?.focus({ preventScroll: true });
   }
 
@@ -148,8 +156,9 @@
     const to = gridMove(e.key, focusRow, focusCol, filteredRows.length);
     if (to === null) return;
     e.preventDefault();
-    [focusRow, focusCol] = to;
-    grid?.querySelector(`tbody tr:nth-child(${focusRow + 1})`)?.scrollIntoView({ block: 'nearest' });
+    standOn(to[0]);
+    focusCol = to[1];
+    grid?.querySelector(`tbody tr:nth-child(${to[0] + 1})`)?.scrollIntoView({ block: 'nearest' });
   }
 </script>
 
@@ -162,7 +171,7 @@
       data-testid="input-param-table-search"
       placeholder="Search..."
       bind:value={searchQuery}
-      oninput={() => (focusRow = 0)}
+      oninput={() => (focusId = null)}
       onkeydown={onSearchKeyDown}
       aria-label="Search parameters"
     />
@@ -170,7 +179,7 @@
       class="param-group-filter"
       data-testid="select-param-table-group"
       bind:value={filterGroup}
-      onchange={() => (focusRow = 0)}
+      onchange={() => (focusId = null)}
       aria-label="Filter by group"
     >
       <option value="All">All</option>
@@ -218,7 +227,7 @@
             class="param-row"
             data-testid="row-param-{row.resolvedId}"
             class:focused={focusRow === ri}
-            onclick={() => focusRow = ri}
+            onclick={() => standOn(ri)}
           >
             <td
               role="gridcell"

@@ -1,7 +1,8 @@
 // Every head of the parameter table sorts by what its column shows. Min, Max and Unit all sorted by the parameter's number.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { compareRows, gridMove, TABLE_COLUMNS, type SortKey, type SortRow } from '../src/lib/utils/paramTable.ts';
+import { compareRows, gridMove, rowOf, TABLE_COLUMNS, type SortKey, type SortRow } from '../src/lib/utils/paramTable.ts';
 
 // No two columns put these in the same order, and none in that of the numbers.
 const ROWS: SortRow[] = [
@@ -48,4 +49,17 @@ test('the keys lead from cell to cell and stop at the edges', () => {
 test('where a search left fewer rows the keys go on from the last, and in none nothing breaks', () => {
   assert.deepEqual([gridMove('ArrowUp', 40, 1, 3), gridMove('ArrowDown', 40, 1, 3)], [[1, 1], [2, 1]]);
   assert.deepEqual([gridMove('ArrowDown', 0, 1, 0), gridMove('End', 0, 1, 0)], [[0, 1], [0, 1]]);
+});
+
+test('the keys stay on their parameter when setting it moves its row', () => {
+  const order = (rows: SortRow[]) => [...rows].sort((a, b) => compareRows(a, b, 'value', true)).map((r) => r.id);
+  assert.equal(rowOf(order(ROWS), 2), 1);
+  assert.equal(rowOf(order(ROWS.map((r) => (r.id === 2 ? { ...r, value: 5000 } : r))), 2), 3);
+  assert.deepEqual([rowOf([1, 3], 2), rowOf([], 2), rowOf([1, 3], null)], [0, 0, 0]);
+});
+
+test('a field that opens holds its row, also the first one, on which the keys stand without having been led there', () => {
+  const text = readFileSync(new URL('../src/lib/components/ParameterTable.svelte', import.meta.url), 'utf8');
+  const start = text.slice(text.indexOf('function startEdit'), text.indexOf('function takesKeys'));
+  assert.match(start, /focusId = row\.resolvedId;/);
 });

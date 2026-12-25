@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { intervalsOf, learned } from '../src/lib/utils/chord.ts';
-import { pulled, SLIP_PX } from '../src/lib/utils/pull.ts';
+import { pulled, SLIP_PX, takesBack, type Press } from '../src/lib/utils/pull.ts';
 
 test('every field that can be typed into sets a value only when something was typed', () => {
   const dir = new URL('../src/lib/components/', import.meta.url);
@@ -51,6 +51,14 @@ test('every field that is dragged up and down asks whether it is a drag, and bac
     const text = readFileSync(new URL(`../src/lib/components/${name}.svelte`, import.meta.url), 'utf8');
     const move = text.slice(text.indexOf('function onPointerMove'), text.indexOf('function onPointerUp'));
     assert.match(move, /const up = pulled\(drag, e\.clientY\);\n\s+if \(up === null\) return;/, name);
-    assert.match(move, /(send\(.*drag\.held\)|onchange\(drag\.held\))/, name);
+    assert.match(move, /drag\.set = true;\n\s+set\([\s\S]*else if \(takesBack\(drag\) && .*(send\(.*drag\.held\)|onchange\(drag\.held\))/, name);
   }
+});
+
+test('a drag takes back what it set, and nothing that was set by another', () => {
+  const press: Press = { y: 100, pulling: true };
+  assert.equal(takesBack(press), false); // a host set the tempo during the first pixels
+  press.set = true;
+  assert.equal(takesBack(press), true);
+  assert.equal(takesBack(press), false); // and again after the drag was back
 });

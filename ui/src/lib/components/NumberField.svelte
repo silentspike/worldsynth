@@ -1,6 +1,6 @@
 <script lang="ts">
   import { paramStore } from '$lib/stores/params.svelte';
-  import { pulled, type Press } from '$lib/utils/pull';
+  import { pulled, takesBack, type Press } from '$lib/utils/pull';
 
   // A whole number of a parameter, set by dragging, the wheel, the arrow
   // keys or typing (the way the tempo field works). The number belongs to
@@ -91,8 +91,10 @@
     const up = pulled(drag, e.clientY);
     if (up === null) return;
     const steps = Math.round(up / DRAG_PX);
-    if (steps !== 0) set(drag.value + steps);
-    else if (drag.held !== paramStore.stored(paramId, initial)) paramStore.send(paramId, drag.held);
+    if (steps !== 0) {
+      drag.set = true;
+      set(drag.value + steps);
+    } else if (takesBack(drag) && drag.held !== paramStore.stored(paramId, initial)) paramStore.send(paramId, drag.held);
   }
 
   function onPointerUp(): void {
