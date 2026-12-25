@@ -264,6 +264,8 @@ jobs:
             echo "::error::fewer than ten genetic presets under presets/factory/genetic"
             exit 1
           fi
+          # The files of all of them, the init presets too: names, ids, tags.
+          ./zig-out/bin/worldsynth-presets lint --factory presets/factory
           ./zig-out/bin/worldsynth-presets check --factory "${bank[@]}"
           ./zig-out/bin/worldsynth-presets check --factory --phrase full "${bank[@]}"
           # Into a file first: behind a pipe its exit code would be lost.
@@ -330,6 +332,8 @@ jobs:
           scripts/check-isa.sh zig-out/bin/worldsynth zig-out/lib/worldsynth.clap
           # A preset whose recording stayed behind would have no sound.
           python3 scripts/factory_samples.py check --at zig-out/share/worldsynth/presets/factory
+          # The index the build made names every preset, and nothing else.
+          zig build check-preset-index -Doptimize=ReleaseFast
 
       # The shipped plugin loaded as a host loads it: where the CPU has
       # x86-64-v3 it must load, where not (a hosted runner can lack AVX2)
