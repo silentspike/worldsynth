@@ -509,8 +509,16 @@ class UITestClient:
         old_timeout = self._sock.gettimeout()
         self._sock.settimeout(15.0)
         try:
-            result = self._send_and_wait("get_layout", timeout=15.0)
-            return result.get("layout", {})
+            layout, sent = {}, 0
+            while True:
+                result = self._send_and_wait("get_layout", offset=sent, timeout=15.0)
+                page, count = result.get("layout", {}), result.get("count", 0)
+                if not page and sent < count:
+                    raise RuntimeError(f"the window gave {sent} of {count} entries of its layout")
+                layout.update(page)
+                sent += len(page)
+                if sent >= count:
+                    return layout
         finally:
             self._sock.settimeout(old_timeout)
 

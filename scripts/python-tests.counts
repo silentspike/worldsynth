@@ -97,6 +97,7 @@
    7 audio_ears/tests/test_suite_table.py
    6 audio_ears/tests/test_suites_on_appliance.py
   40 audio_ears/tests/test_take_events.py
+  46 audio_ears/tests/test_takes_from_the_onset.py
   12 audio_ears/tests/test_takes_ready.py
    7 audio_ears/tests/test_target_profiles.py
   13 audio_ears/tests/test_taste_baseline.py
@@ -157,7 +158,7 @@
    2 test_transient.py
   14 test_transport.py
    9 test_turned_without_step.py
-  14 test_ui_client_frames.py
+  16 test_ui_client_frames.py
    2 test_ui_ctl_port.py
   15 test_ui_points.py
    4 test_ui_wav_import.py
