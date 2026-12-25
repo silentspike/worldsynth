@@ -2254,7 +2254,7 @@ const UnisonImage = struct {
     right: [IMAGE_BLOCKS * BLOCK_SIZE]f32,
 };
 const IMAGE_BLOCKS = 60;
-const UnisonMode = enum { plain, ring, amplitude, synced, synced_table, noise };
+const UnisonMode = enum { plain, ring, amplitude, synced, synced_table, noise, wavetable };
 
 /// A held A3 on oscillator `osc` alone, a saw in a unison of `voices`, on the
 /// voice bus without the output stage. Under ring and amplitude modulation and
@@ -2268,11 +2268,16 @@ fn unison_image(osc: usize, voices: usize, mode: UnisonMode, spread: f64, pan: f
         }
     }.one;
     for (0..3) |k| set(eng, .{ .osc1_level, .osc2_level, .osc3_level }, k, if (k == osc) 0.25 else 0.0);
-    set(eng, .{ .osc1_engine, .osc2_engine, .osc3_engine }, osc, @floatFromInt(@intFromEnum(@as(oscillator.WaveType, switch (mode) {
+    set(eng, .{ .osc1_engine, .osc2_engine, .osc3_engine }, osc, if (mode == .wavetable) WT_ENGINE_PARAM_VALUE else @floatFromInt(@intFromEnum(@as(oscillator.WaveType, switch (mode) {
         .synced_table => .triangle,
         .noise => .noise,
         else => .saw,
     }))));
+    if (mode == .wavetable) {
+        // The test engine has no tables of its own: the factory's.
+        eng.wt_factory = try shared_wavetables.factory();
+        for (&eng.parts) |*part| part.wt_engine = eng.wt_factory.?;
+    }
     set(eng, .{ .osc1_pan, .osc2_pan, .osc3_pan }, osc, pan);
     set(eng, .{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count }, osc, @floatFromInt(voices));
     set(eng, .{ .osc1_uni_detune, .osc2_uni_detune, .osc3_uni_detune }, osc, 50.0);
@@ -2283,7 +2288,7 @@ fn unison_image(osc: usize, voices: usize, mode: UnisonMode, spread: f64, pan: f
     eng.param_state.set_param(.sub_level, 0.0);
     eng.param_state.set_param(.filter_bypass, 1.0);
     switch (mode) {
-        .plain, .noise => {},
+        .plain, .noise, .wavetable => {},
         .ring, .amplitude => eng.param_state.set_param(if (osc == 1) .osc2_xmod_mode else .osc3_xmod_mode, if (mode == .ring) 2.0 else 3.0),
         .synced, .synced_table => eng.param_state.set_param(if (osc == 1) .osc2_sync else .osc3_sync, 1.0),
     }
@@ -2294,6 +2299,8 @@ fn unison_image(osc: usize, voices: usize, mode: UnisonMode, spread: f64, pan: f
     // FIX starts every oscillator at a phase of its own; here the three
     // start alike (FREE takes the phases where they stand).
     const pool = eng.voice_manager.pool;
+    // Placed by hand: the first note leaves them there.
+    eng.voice_manager.placed = .initFull();
     for (&pool.hot, &pool.cold) |*hot, *cold| for (0..voice.CHUNK_SIZE) |k| {
         hot.phase[k] = 0.25;
         hot.osc2_phase[k] = 0.25;
@@ -2415,6 +2422,34 @@ test "unison: the count turned under a ring modulated note makes no step, at a l
             all_held = all_held and turned[part] <= held[part - 1] + held[part];
         }
     };
+    try std.testing.expect(all_held);
+}
+
+test "wavetable: on oscillator 1 it starts where its phase stands, as on oscillators 2 and 3, alone and in a unison" {
+    // It had a phase of its own, back at 0 with every note: FREE, RND and
+    // the phase knob did nothing for it.
+    const a = std.testing.allocator;
+    const first = try a.create(UnisonImage);
+    defer a.destroy(first);
+    const other = try a.create(UnisonImage);
+    defer a.destroy(other);
+    var all_held = true;
+    for ([_]usize{ 1, 7 }) |voices| {
+        try unison_image(0, voices, .wavetable, 1.0, 0.0, first);
+        for (1..3) |osc| {
+            try unison_image(osc, voices, .wavetable, 1.0, 0.0, other);
+            var peak: f32 = 0.0;
+            var worst: f32 = 0.0;
+            for (first.left, first.right, other.left, other.right) |l1, r1, l2, r2| {
+                peak = @max(peak, @max(@abs(l1), @abs(r1)));
+                worst = @max(worst, @max(@abs(l1 - l2), @abs(r1 - r2)));
+            }
+            std.debug.print("\n    wavetable, {d} voices: oscillator {d} against oscillator 1, largest difference {d:.7} of a peak {d:.4}\n", .{ voices, osc + 1, worst, peak });
+            try std.testing.expect(peak > 0.01);
+            // 90 dB under it, as for the waves above.
+            all_held = all_held and worst < 3.16e-5 * peak;
+        }
+    }
     try std.testing.expect(all_held);
 }
 
@@ -2643,6 +2678,86 @@ test "noise keytrack: its low-pass follows the key, an octave an octave, the lev
     }
 }
 
+/// White noise of oscillator 1 at C4 through the low-pass at 1 kHz, the
+/// drift at `drift`: its power in bands of a twelfth of an octave over 65536
+/// samples, and the cutoff offset of its voice in semitones as the drift's
+/// walk gave it, the mean of every block of the take. The walk of every voice
+/// is set to half its way first (it is slow and may stand near zero for
+/// seconds) and walks on from there through the take. The noise is the same
+/// in every take: only the cutoff moves it.
+fn drift_cutoff_take(drift: f64, filtered: bool) !struct { bands: [NOISE_BANDS]f64, offset: f64 } {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_level, 0.25);
+    eng.param_state.set_param(.osc2_level, 0.0);
+    eng.param_state.set_param(.osc3_level, 0.0);
+    eng.param_state.set_param(.sub_level, 0.0);
+    eng.param_state.set_param(.osc1_engine, 4.0); // noise
+    eng.param_state.set_param(.noise_color, 0.0);
+    eng.param_state.set_param(.filter_bypass, if (filtered) 0.0 else 1.0);
+    eng.param_state.set_param(.filter_type, 0.0);
+    eng.param_state.set_param(.filter_cutoff, 1000.0);
+    eng.param_state.set_param(.filter_resonance, 0.0);
+    eng.param_state.set_param(.filter_keytrack, 0.0);
+    eng.param_state.set_param(.drift_amount, drift);
+    eng.param_state.set_param(.env_attack, 0.001);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    eng.process(&l, &r, BLOCK_SIZE);
+    eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+    for (0..80) |_| eng.process(&l, &r, BLOCK_SIZE);
+    for (&eng.drift.states) |*st| st.value = 0.5;
+    var at: ?usize = null;
+    for (&eng.voice_pool.hot, &eng.voice_pool.cold, 0..) |*hot, *cold, ci| {
+        for (0..voice.CHUNK_SIZE) |si| {
+            if (hot.active[si] and cold.note[si] == 60) at = ci * voice.CHUNK_SIZE + si;
+        }
+    }
+    const v = at orelse return error.NoVoice;
+    const n: usize = 1 << 16;
+    const re = try std.testing.allocator.alloc(f64, n);
+    defer std.testing.allocator.free(re);
+    const im = try std.testing.allocator.alloc(f64, n);
+    defer std.testing.allocator.free(im);
+    var offset: f64 = 0.0;
+    for (0..n / BLOCK_SIZE) |b| {
+        offset += eng.drift.cutoff_offset(@intCast(v), @floatCast(drift));
+        eng.process(&l, &r, BLOCK_SIZE);
+        for (l, 0..) |x, i| {
+            re[b * BLOCK_SIZE + i] = x;
+            im[b * BLOCK_SIZE + i] = 0.0;
+        }
+    }
+    spectrum_mod.transform(re, im);
+    var bands: [NOISE_BANDS]f64 = .{0.0} ** NOISE_BANDS;
+    const hz_per_line = @as(f64, eng.sample_rate) / @as(f64, @floatFromInt(n));
+    for (1..n / 2) |k| {
+        const f = @as(f64, @floatFromInt(k)) * hz_per_line;
+        if (f < 40.0) continue;
+        const band: usize = @intFromFloat(@floor(12.0 * std.math.log2(f / 40.0)));
+        if (band < NOISE_BANDS) bands[band] += re[k] * re[k] + im[k] * im[k];
+    }
+    return .{ .bands = bands, .offset = offset / @as(f64, @floatFromInt(n / BLOCK_SIZE)) };
+}
+
+test "drift: it moves the cutoff of its voice as far as its walk says, and none without it" {
+    const open = try drift_cutoff_take(0.0, false);
+    const still = try drift_cutoff_take(0.0, true);
+    const still_corner = noise_corner_hz(still.bands, open.bands);
+    std.debug.print("\n    drift 0: -3 dB at {d:.1} Hz, offset {d:.3} semitones\n", .{ still_corner, still.offset });
+    try std.testing.expectEqual(@as(f64, 0.0), still.offset);
+    for ([_]f64{ 0.5, 1.0 }) |amount| {
+        const drifted = try drift_cutoff_take(amount, true);
+        const corner = noise_corner_hz(drifted.bands, open.bands);
+        const moved = 12.0 * std.math.log2(corner / still_corner);
+        std.debug.print("    drift {d:.1}: -3 dB at {d:.1} Hz, moved {d:.3} semitones, the walk {d:.3}\n", .{ amount, corner, moved, drifted.offset });
+        // The walk is far enough from zero to tell, and the corner went where it says.
+        try std.testing.expect(@abs(drifted.offset) > 0.3);
+        try std.testing.expect(@abs(moved - drifted.offset) < 0.1 + 0.1 * @abs(drifted.offset));
+    }
+}
+
 test "warp mean: a bent saw, a PWM square and a PD sine leave no offset, on each oscillator, at every tier, alone and in a unison of 8 (#530)" {
     const Case = struct { name: []const u8, wave: f64, mode: warp.PhaseWarpMode, amount: f64 };
     const cases = [_]Case{
@@ -2739,6 +2854,171 @@ fn sub_note_take(eng: *Engine, out: []f32, blocks: usize) void {
     eng.handle_midi_event(&[_]u8{ 0x80, 45, 0 });
     // Out and gone: its release, and the stage and the effects at rest.
     for (0..2000) |_| eng.process(&l, &r, BLOCK_SIZE);
+}
+
+/// The parameters of oscillators 1 to 3 that the tests of the phase mode FIX set.
+const FixedOsc = struct { engine: param.ParamID, level: param.ParamID, octave: param.ParamID };
+const FIXED_OSCS = [3]FixedOsc{
+    .{ .engine = .osc1_engine, .level = .osc1_level, .octave = .osc1_octave },
+    .{ .engine = .osc2_engine, .level = .osc2_level, .octave = .osc2_octave },
+    .{ .engine = .osc3_engine, .level = .osc3_level, .octave = .osc3_octave },
+};
+
+/// `key` held, without a filter, for `out.len` samples after its attack, and let go until nothing sounds.
+fn fixed_phase_take(eng: *Engine, key: u8, out: []f32) void {
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    eng.handle_midi_event(&[_]u8{ 0x90, key, 127 });
+    for (0..16) |_| test_support.render_bus(eng, &l, &r);
+    var at: usize = 0;
+    while (at < out.len) : (at += BLOCK_SIZE) test_support.render_bus(eng, out[at..][0..BLOCK_SIZE], &r);
+    eng.handle_midi_event(&[_]u8{ 0x80, key, 0 });
+    for (0..16) |_| test_support.render_bus(eng, &l, &r);
+}
+
+fn fixed_phase_engine(waves: [3]f64, octaves: [3]f64, level: f64) !*Engine {
+    const eng = try create_test_engine();
+    errdefer destroy_test_engine(eng);
+    // A wavetable reads the factory table (the unit tests start without it).
+    if (std.mem.indexOfScalar(f64, &waves, 7.0) != null) for (&eng.parts) |*part| {
+        part.wt_engine = try shared_wavetables.factory();
+    };
+    for (FIXED_OSCS, waves, octaves) |osc, wave, octave| {
+        eng.param_state.set_param(osc.engine, @max(wave, 0.0));
+        eng.param_state.set_param(osc.octave, octave);
+        eng.param_state.set_param(osc.level, if (wave < 0.0) 0.0 else level);
+    }
+    eng.param_state.set_param(.filter_bypass, 1.0);
+    eng.param_state.set_param(.env_attack, 0.001);
+    eng.param_state.set_param(.env_decay, 0.001);
+    eng.param_state.set_param(.env_sustain, 1.0);
+    eng.param_state.set_param(.env_release, 0.001);
+    return eng;
+}
+
+test "phase mode FIX: two oscillators of one pitch are 6.02 dB over one of them, on every key" {
+    var one: [32 * BLOCK_SIZE]f32 = undefined;
+    var two: [32 * BLOCK_SIZE]f32 = undefined;
+    for ([_]f64{ 0.0, 1.0, 2.0, 3.0, 7.0, 11.0, @floatFromInt(param.OSC_ENGINE_GENETIC) }) |wave| for ([_]usize{ 1, 2 }) |other| {
+        const alone = try fixed_phase_engine(.{ wave, -1.0, -1.0 }, .{ 0.0, 0.0, 0.0 }, 0.5);
+        defer destroy_test_engine(alone);
+        var waves = [3]f64{ wave, -1.0, -1.0 };
+        waves[other] = wave;
+        const both = try fixed_phase_engine(waves, .{ 0.0, 0.0, 0.0 }, 0.5);
+        defer destroy_test_engine(both);
+        var lowest: f32 = 1000.0;
+        var highest: f32 = -1000.0;
+        for (36..97) |key| {
+            fixed_phase_take(alone, @intCast(key), &one);
+            fixed_phase_take(both, @intCast(key), &two);
+            try std.testing.expect(rms(&one) > 0.01);
+            const over = rms_db(&two) - rms_db(&one);
+            lowest = @min(lowest, over);
+            highest = @max(highest, over);
+        }
+        std.debug.print("\n[fixed phase] wave {d}, oscillators 1 and {d}: {d:.3} to {d:.3} dB over one alone\n", .{ wave, other + 1, lowest, highest });
+        try std.testing.expect(lowest > 5.92 and highest < 6.12);
+    };
+}
+
+test "phase mode FIX: an octave apart, and with the sub, the partials stand to each other the same way on every key" {
+    const PARTIALS = 8;
+    var take: [64 * BLOCK_SIZE]f32 = undefined;
+    for ([_][3]f64{ .{ 0.0, -1.0, 0.0 }, .{ 0.0, 1.0, 0.0 }, .{ -1.0, 0.0, 1.0 }, .{ 1.0, 1.0, 0.0 } }, [_]f64{ 0.0, 0.0, 0.0, 0.5 }) |octaves, sub| {
+        const eng = try fixed_phase_engine(.{ 1.0, 1.0, 1.0 }, octaves, 0.4);
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.sub_level, sub);
+        eng.param_state.set_param(.sub_shape, 1.0);
+        var first: [PARTIALS]f64 = undefined;
+        var apart: f64 = 0.0;
+        for (48..73) |key| {
+            fixed_phase_take(eng, @intCast(key), &take);
+            // The lowest oscillator of each case is an octave below the key.
+            const low = 440.0 * std.math.exp2((@as(f64, @floatFromInt(key)) - 69.0) / 12.0 - @as(f64, if (octaves[1] < 0.0 or octaves[0] < 0.0) 1.0 else 0.0));
+            const ground = sine_level(&take, low);
+            for (&first, 1..) |*was, n| {
+                const size = 20.0 * std.math.log10(sine_level(&take, low * @as(f64, @floatFromInt(n))) / ground);
+                if (key == 48) was.* = size;
+                apart = @max(apart, @abs(size - was.*));
+            }
+        }
+        std.debug.print("\n[fixed phase] octaves {any}, sub {d}: partials 1 to {d} at most {d:.3} dB from those of the first key\n", .{ octaves, sub, PARTIALS, apart });
+        try std.testing.expect(apart < 0.1);
+    }
+}
+
+test "phase mode FIX: noise on two oscillators is two noises" {
+    var one: [64 * BLOCK_SIZE]f32 = undefined;
+    var two: [64 * BLOCK_SIZE]f32 = undefined;
+    // Oscillators 1 and 2 of one pitch; 2 and 3 six octaves over the first.
+    for ([_][3]f64{ .{ 4.0, -1.0, -1.0 }, .{ -1.0, 4.0, -1.0 } }, [_][3]f64{ .{ 4.0, 4.0, -1.0 }, .{ -1.0, 4.0, 4.0 } }, [_][3]f64{ .{ 0.0, 0.0, 0.0 }, .{ -3.0, 3.0, 3.0 } }) |first, pair, octaves| {
+        const alone = try fixed_phase_engine(first, octaves, 0.5);
+        defer destroy_test_engine(alone);
+        const both = try fixed_phase_engine(pair, octaves, 0.5);
+        defer destroy_test_engine(both);
+        for (48..60) |key| {
+            fixed_phase_take(alone, @intCast(key), &one);
+            fixed_phase_take(both, @intCast(key), &two);
+            const over = rms_db(&two) - rms_db(&one);
+            std.debug.print("\n[fixed phase] noise, octaves {any}, key {d}: {d:.2} dB over one alone\n", .{ octaves, key, over });
+            // Two that have nothing in common: 3.01 dB. One twice: 6.02.
+            try std.testing.expect(@abs(over - 3.01) < 0.4);
+        }
+    }
+}
+
+test "phase mode FIX: noise on the same oscillator of two layers is two noises" {
+    var one: [64 * BLOCK_SIZE]f32 = undefined;
+    var two: [64 * BLOCK_SIZE]f32 = undefined;
+    for (FIXED_OSCS) |osc| {
+        const alone = try create_test_engine();
+        defer destroy_test_engine(alone);
+        const both = try create_test_engine();
+        defer destroy_test_engine(both);
+        for ([_]*Engine{ alone, both }) |eng| for ([_]u2{ 0, 1 }) |layer| {
+            for (FIXED_OSCS) |each| test_support.set_layer(eng, layer, each.level, 0.0);
+            test_support.set_layer(eng, layer, osc.engine, 4.0);
+            test_support.set_layer(eng, layer, osc.level, 0.5);
+            test_support.set_layer(eng, layer, .filter_bypass, 1.0);
+            test_support.set_layer(eng, layer, .env_attack, 0.001);
+            test_support.set_layer(eng, layer, .env_decay, 0.001);
+            test_support.set_layer(eng, layer, .env_sustain, 1.0);
+            test_support.set_layer(eng, layer, .env_release, 0.001);
+        };
+        test_support.set_layer(both, 1, .layer_on, 1.0);
+        for (48..52) |key| {
+            fixed_phase_take(alone, @intCast(key), &one);
+            fixed_phase_take(both, @intCast(key), &two);
+            const over = rms_db(&two) - rms_db(&one);
+            std.debug.print("\n[fixed phase] noise on {s} of two layers, key {d}: {d:.2} dB over one layer\n", .{ @tagName(osc.engine), key, over });
+            // Two that have nothing in common: 3.01 dB. One twice: 6.02.
+            try std.testing.expect(@abs(over - 3.01) < 0.4);
+        }
+    }
+}
+
+test "phase mode FIX: the peak of a voice of all oscillators, over every key" {
+    // A measurement beside the room of 12 dB each voice has, with three saws and the sub at full level.
+    var take: [64 * BLOCK_SIZE]f32 = undefined;
+    const alone = try fixed_phase_engine(.{ 1.0, -1.0, -1.0 }, .{ 0.0, 0.0, 0.0 }, 1.0);
+    defer destroy_test_engine(alone);
+    const full = try fixed_phase_engine(.{ 1.0, 1.0, 1.0 }, .{ 0.0, 0.0, 0.0 }, 1.0);
+    defer destroy_test_engine(full);
+    full.param_state.set_param(.sub_level, 1.0);
+    var peaks = [2]f32{ 0.0, 0.0 };
+    var sum: f32 = 0.0;
+    for (36..97) |key| {
+        fixed_phase_take(alone, @intCast(key), &take);
+        peaks[0] = @max(peaks[0], peak_abs_signal(&take));
+        fixed_phase_take(full, @intCast(key), &take);
+        const peak = peak_abs_signal(&take);
+        peaks[1] = @max(peaks[1], peak);
+        sum += peak / 61.0;
+    }
+    const over = 20.0 * std.math.log10(peaks[1] / peaks[0]);
+    std.debug.print("\n[fixed phase] peak of one saw {d:.4}, of three and the sub {d:.4} (mean over the keys {d:.4}), {d:.2} dB over it\n", .{ peaks[0], peaks[1], sum, over });
+    // Four at once at the power of one (mixer_gain): at most twice its size.
+    try std.testing.expect(over < 6.1);
 }
 
 test "sub: in phase mode FIX the same note sounds the same, twice; in RND it does not (#513)" {
