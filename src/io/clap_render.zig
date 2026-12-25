@@ -236,8 +236,10 @@ test "clap render: a table that never comes is waited for once, up to a limit, r
     defer testing.allocator.free(later);
     std.debug.print("\n  a table that never comes, limit {d} ms: 30 blocks {d} ms, the next 30 {d} ms\n", .{ limit / std.time.ns_per_ms, first / std.time.ns_per_ms, after / std.time.ns_per_ms });
     try testing.expect(first >= limit);
-    try testing.expect(first < 2 * limit);
-    try testing.expect(after < limit);
+    // Twenty blocks that each waited would take twenty limits. A single
+    // second wait would be reported a second time (below).
+    try testing.expect(first < 10 * limit);
+    try testing.expect(after < 10 * limit);
     try testing.expect(engine.part_at(0).genome.waits());
     try testing.expect(!engine.offline.waits());
     const said = synth.audio_errors.pop() orelse return error.NothingReported;

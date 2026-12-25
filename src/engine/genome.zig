@@ -642,6 +642,8 @@ test "genome: a gene moved right after a sound was loaded: the layer plays the g
         if (gen.waits()) forever += 1;
     }
     std.debug.print("\ngenome moved right after a load, {d} tries: the other table published {d} times, still read at the end {d} times\n", .{ tries, wrong, forever });
+    // The case was met: the loaded sound did take the place of the gene's.
+    try testing.expect(wrong > 0);
     try testing.expectEqual(@as(usize, 0), forever);
 }
 
