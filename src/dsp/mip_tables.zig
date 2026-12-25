@@ -140,6 +140,20 @@ pub inline fn read(wave: Wave, level: usize, phase: f32) f32 {
     return hermite(q, t);
 }
 
+/// `read` at a place in f64. In f32 the place in a table of 8192 is a
+/// multiple of 2^-11 of a sample, which on the edge of a square of 1023
+/// harmonics is 2.5e-4 off its series. For one reader a part (the LFO), not
+/// for the voices.
+pub inline fn read_fine(wave: Wave, level: usize, phase: f64) f32 {
+    const lv = LEVEL_OF[level];
+    const x = phase * @as(f64, @floatFromInt(lv.len));
+    const i: u32 = @min(@as(u32, @intFromFloat(x)), lv.len - 1);
+    const t: f32 = @floatCast(x - @as(f64, @floatFromInt(i)));
+    const at = lv.offset + 2 * i;
+    const q: @Vector(4, f32) = storage[@intFromEnum(wave)][at..][0..4].*;
+    return hermite(q, t);
+}
+
 /// read for a vector of phases, each lane at its own level: lane by lane
 /// what read gives.
 pub inline fn read_v(comptime N: comptime_int, wave: Wave, levels: *const [N]usize, phase: @Vector(N, f32)) @Vector(N, f32) {

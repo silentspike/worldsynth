@@ -79,6 +79,8 @@ pub fn render_formant_engine_block(
     engine: *formant_engine_mod.FormantEngine,
     frequency_hz: f32,
     pitch: ?[]const f32,
+    /// The same without an LFO at audio rate: its loudness follows this.
+    slow: ?[]const f32,
     note_started: bool,
     out: []f32,
 ) void {
@@ -86,7 +88,7 @@ pub fn render_formant_engine_block(
     engine.set_note(frequency_hz);
     engine.set_morph(.a, .e, 0.35);
     // Its exciter follows the part's pitch sample by sample (#530).
-    engine.process(out, pitch);
+    engine.process(out, pitch, slow);
 }
 
 /// The spectral oscillator of a voice: the phase vocoder over the layer's

@@ -128,7 +128,7 @@ pub fn part_note(eng: *Engine, part: *Part, on: bool, note: u7, velocity: u7, no
         const idx = eng.voice_manager.note_on_at(note, velocity, @intCast(part.index), note_id);
         take_host_channel(eng, idx, held);
         eng.voice_mod.assign(idx, part.index, note, velocity, note_info(eng, part, held, legato));
-        Engine.note_begins(part, velocity);
+        Engine.note_begins(part, note, velocity);
     } else {
         eng.voice_manager.note_off_note(note, @intCast(part.index), note_id);
     }
@@ -179,7 +179,7 @@ pub fn mono_note(eng: *Engine, part: *Part, down: bool, held: mono_mod.Held, mod
             layer.voice = idx;
             layer.age = eng.voice_pool.cold[loc.chunk].age[loc.slot];
             eng.voice_mod.assign(idx, part.index, start.held.key, start.held.velocity, note_info(eng, part, start.held, start.legato));
-            Engine.note_begins(part, start.held.velocity);
+            Engine.note_begins(part, start.held.key, start.held.velocity);
         },
         .move => |move| mono_move(eng, part, move.to, move.retrigger, move.legato),
         .release => eng.voice_manager.release_voice(@intCast(layer.voice.?)),
@@ -232,5 +232,5 @@ pub fn mono_move(eng: *Engine, part: *Part, to: mono_mod.Held, retrigger: bool, 
     // with its velocity and its channel.
     if (eng.note_age[idx] != layer.age) return eng.voice_mod.move_before_start(idx, move);
     eng.voice_mod.move_to(idx, part.index, move);
-    if (retrigger) Engine.note_begins(part, to.velocity);
+    if (retrigger) Engine.note_begins(part, to.key, to.velocity) else part.last_key = to.key;
 }

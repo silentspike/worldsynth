@@ -516,6 +516,35 @@ test "benchmark: warps bend and clip on three oscillators, unison 16, 16 voices 
     try std.testing.expect(@as(f64, @floatFromInt(median_ns)) < threshold);
 }
 
+test "benchmark: a fast LFO on the cutoff and the pitch, three oscillators, 64 voices and 16 of unison 16" {
+    // The LFO through two slots of the matrix, at 8 Hz as every build had it
+    // (a ramp a block) and at 2 kHz (its own value at each sample).
+    for ([_]struct { notes: usize, voices: f64 }{ .{ .notes = 64, .voices = 1.0 }, .{ .notes = 16, .voices = 16.0 } }) |case| {
+        for ([_]f64{ 0.0, 1.0 }) |audio| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            for ([_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine }) |id| eng.param_state.set_param(id, 1.0); // saw
+            for ([_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level }) |id| eng.param_state.set_param(id, 0.3);
+            for ([_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count }) |id| eng.param_state.set_param(id, case.voices);
+            eng.param_state.set_param(.filter_cutoff, 1000.0);
+            eng.param_state.set_param(.lfo_rate, 8.0);
+            eng.param_state.set_param(.lfo_depth, 1.0);
+            eng.param_state.set_param(.lfo_audio, audio);
+            for ([_]f64{ 0.0, 2.0 }, 0..) |target, slot| {
+                const base = param.MOD_MATRIX_BASE + slot * param.MOD_MATRIX_SLOT_STRIDE;
+                eng.param_state.set_param(@enumFromInt(base), 0.0); // LFO 1
+                eng.param_state.set_param(@enumFromInt(base + 1), target);
+                eng.param_state.set_param(@enumFromInt(base + 2), 0.5);
+            }
+            for (0..case.notes) |i| eng.handle_midi_event(&[_]u8{ 0x90, @intCast(36 + i), 100 });
+            const block = bench_engine_process(eng);
+            std.debug.print("\n  [LFO] {d} voices x 3 oscillators x unison {d:.0}, LFO {s}: {f}\n", .{ case.notes, case.voices, if (audio > 0.0) "2 kHz" else "8 Hz", block });
+            // The budget of a block: P99 under 2.0 ms.
+            if (@import("builtin").mode != .Debug) try std.testing.expect(block.p99_ns < 2_000_000);
+        }
+    }
+}
+
 test "benchmark: the case of #544 taken apart: unison 16 without warps, and one oscillator alone (#544)" {
     // Where the time of the case of #544 goes (rule: measure the parts
     // before changing the whole). The same three oscillators of 16 voices,

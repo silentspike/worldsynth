@@ -1,5 +1,6 @@
 const std = @import("std");
 const fast_math = @import("utilities/fast_math.zig");
+const mip_tables = @import("mip_tables.zig");
 const builtin = @import("builtin");
 
 // ── LFO Audio-Rate (WP-037) ─────────────────────────────────────────
@@ -29,6 +30,10 @@ pub fn waveform_of(value: f64) Waveform {
     const last: f64 = @typeInfo(Waveform).@"enum".fields.len - 1;
     return @enumFromInt(@as(u3, @intFromFloat(@max(0.0, @min(last, value)))));
 }
+
+/// Above this rate an LFO at audio rate (`in_band`) reads the saw, the square
+/// and the triangle from the oscillators' band-limited tables.
+pub const BAND_LIMIT_FROM_HZ: f32 = 20.0;
 
 /// Under this the morph is off and the next waveform is not computed.
 const MORPH_FROM: f32 = 0.001;
@@ -104,6 +109,9 @@ pub const LFO = struct {
     seed: u32 = FIRST_SEED,
     prev_phase: f64 = 0.0,
     active: bool = false,
+    /// It plays at audio rate: band-limited above BAND_LIMIT_FROM_HZ. One
+    /// that only runs fast (a short beat of the tempo) keeps its corners.
+    in_band: bool = false,
 
     // Step sequencer data
     steps: [MAX_STEPS]f32 = [_]f32{0.0} ** MAX_STEPS,
@@ -157,7 +165,7 @@ pub const LFO = struct {
     }
 
     /// Compute raw waveform value at given phase.
-    inline fn waveform_at(wf: Waveform, ph: f64) f32 {
+    pub inline fn waveform_at(wf: Waveform, ph: f64) f32 {
         return switch (wf) {
             // Polynomial sine (error 2e-7): the library call in double
             // precision was a quarter of the cost of an idle engine block.
@@ -202,8 +210,29 @@ pub const LFO = struct {
     }
 
     pub inline fn process_sample(self: *Self, sample_rate: f32) f32 {
+        return if (self.in_band and self.rate > BAND_LIMIT_FROM_HZ) self.step(sample_rate, true) else self.step(sample_rate, false);
+    }
+
+    /// The waveform of an LFO that reaches into the audio band: every
+    /// harmonic under half the sample rate, none above. Naive, a saw at
+    /// 4.9 kHz folded back 8 dB under its own harmonics. Those that are drawn
+    /// or random are as they are at every rate.
+    inline fn waveform_in_band(wf: Waveform, ph: f64, inc: f64) f32 {
+        const level = mip_tables.level_of(@floatCast(inc));
+        return switch (wf) {
+            .saw => mip_tables.read_fine(.saw, level, ph),
+            .square => mip_tables.read_fine(.square, level, ph),
+            // The tables' triangle is 0 at 0 and 1 at a quarter, this one 1 at 0.
+            .triangle => mip_tables.read_fine(.triangle, level, if (ph >= 0.75) ph - 0.75 else ph + 0.25),
+            else => waveform_at(wf, ph),
+        };
+    }
+
+    /// One sample; `band_limited` is asked once a block (process_n).
+    inline fn step(self: *Self, sample_rate: f32, comptime band_limited: bool) f32 {
         self.prev_phase = self.phase;
-        self.phase += @as(f64, @floatCast(self.rate)) / @as(f64, @floatCast(sample_rate));
+        const inc = @as(f64, @floatCast(self.rate)) / @as(f64, @floatCast(sample_rate));
+        self.phase += inc;
         if (self.phase >= 1.0) self.phase -= 1.0;
 
         // Effective phase with offset
@@ -241,7 +270,7 @@ pub const LFO = struct {
             const next_idx = (idx + 1) % CUSTOM_TABLE_SIZE;
             raw = self.custom_table[idx] * (1.0 - frac) + self.custom_table[next_idx] * frac;
         } else {
-            raw = waveform_at(self.waveform, eff_phase);
+            raw = if (band_limited) waveform_in_band(self.waveform, eff_phase, inc) else waveform_at(self.waveform, eff_phase);
         }
 
         // Morph: blend with the next waveform. Sine, triangle, saw, square
@@ -264,6 +293,8 @@ pub const LFO = struct {
             // sample-and-hold met a constant 0 and only became quieter.
             const next_val = if (next_wf == .sample_and_hold)
                 self.sh_value
+            else if (band_limited)
+                waveform_in_band(next_wf, eff_phase, inc)
             else
                 waveform_at(next_wf, eff_phase);
             raw = raw * (1.0 - self.morph) + next_val * self.morph;
@@ -327,8 +358,10 @@ pub const LFO = struct {
     /// Render as many samples as the caller plays. The engine is called with
     /// the period of the audio device, which can be shorter than a block.
     pub fn process_n(self: *Self, out: []f32, sample_rate: f32) void {
-        for (out) |*sample| {
-            sample.* = self.process_sample(sample_rate);
+        if (self.in_band and self.rate > BAND_LIMIT_FROM_HZ) {
+            for (out) |*sample| sample.* = self.step(sample_rate, true);
+        } else {
+            for (out) |*sample| sample.* = self.step(sample_rate, false);
         }
     }
 };
