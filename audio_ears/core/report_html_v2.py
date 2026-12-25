@@ -137,7 +137,7 @@ TEST_INFO = {
     "5-BassComp": ("Bass preserved at high resonance", "SVF >-3dB, Ladder >-4dB loss"),
     "6-Drive": ("Drive adds harmonics", "driven THD > 1.5x clean THD"),
     "7-Morph": ("Morph LP->BP->HP shifts centroid up", "centroid monotonically increasing"),
-    "8-KeyTrack": ("Key tracking shifts cutoff with pitch", "C6/C2 centroid ratio > 2x"),
+    "8-KeyTrack": ("The cutoff follows the key", "cutoff at C2, C4 and C6 within 5% of 500, 2000 and 8000 Hz"),
     "13-VowelMorph": ("5 vowels have distinct F1 frequencies", ">=3 unique F1 values (50Hz bins)"),
     "14-CombChar": ("KS damping affects timbre (spectral flatness)", "flatness diff > 0.05 between reso=0.2 and 0.9"),
     "16-Transient": ("Filter attack crest per topology", "SVF/Ladder/K35 each in topology-specific target range"),

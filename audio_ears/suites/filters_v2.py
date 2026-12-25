@@ -19,7 +19,7 @@ from ..core.reading import TARGET
 from . import filter_limits
 from ..analyzers.objective import held_centroid, held_course, held_flatness
 from .analyzers import CutModAtomicAnalyzer, PerformanceAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
-from ..analyzers.objective.timing import fit_svf_lowpass, svf_lowpass_minus3db_hz
+from ..analyzers.objective.timing import SAME_NOISE, fit_svf_lowpass, same_noise, svf_lowpass_minus3db_hz
 
 # Below this a recording that should hold a tone holds none (a voice is at -17 dBFS).
 NO_TONE_DB = -80.0
@@ -38,7 +38,7 @@ _CAP_DURATIONS = {
     "1-Dispatch": 30, "2-Slope": 12, "3-SelfOsc": 12, "9-CutoffAcc": 10,
     "10-CombPitch": 4, "11-Formant": 7, "12-Stability": 55, "15-DualRouting": 4,
     "4-ResoChar": 12, "5-BassComp": 12, "6-Drive": 7, "7-Morph": 10,
-    "8-KeyTrack": 13, "13-VowelMorph": 16, "14-CombChar": 7, "16-Transient": 10,
+    "8-KeyTrack": 20, "13-VowelMorph": 16, "14-CombChar": 7, "16-Transient": 10,
     "17-Zipper": 8, "18-GainMatch": 16, "19-Stereo": 10, "20-CutMod": 4,
     "22-NoiseFloor": 4, "24-DynRange": 4, "25-Aliasing": 7, "P1-Smoothness": 15,
     "P2-BassRetain": 16, "P3-ResoBeauty": 12, "P4-ChordStab": 13, "P5-SweetSpot": 30,
@@ -48,9 +48,15 @@ _CAP_DURATIONS = {
 _progress_state = {"cap_idx": 0, "ana_idx": 0, "total": 0}
 
 
+def _progress(mode: str):
+    """The log of the run, opened. Its folder is not in a fresh clone."""
+    Path(_PROGRESS_LOG).parent.mkdir(parents=True, exist_ok=True)
+    return open(_PROGRESS_LOG, mode)
+
+
 def _plog(line: str):
     print(line, flush=True)
-    with open(_PROGRESS_LOG, "a") as f:
+    with _progress("a") as f:
         f.write(line + "\n")
         f.flush()
 
@@ -123,7 +129,7 @@ def get_result_recording_map() -> dict[str, list[str]]:
         "5-BassComp": [f"bass_{name}_{label}" for name in ["SVF", "Ladder"] for label in ["r0", "r08"]],
         "6-Drive": ["drive_clean", "drive_07"],
         "7-Morph": [f"morph_{value}" for value in [0.0, 0.5, 1.0]],
-        "8-KeyTrack": ["kt_ref"] + [f"kt_{midi}" for midi in [36, 60, 84]],
+        "8-KeyTrack": [f"kt_{part}{midi}" for midi in [36, 60, 84] for part in ("ref_", "")],
         "9-CutoffAcc": ["cutoff_ref", "cutoff_500", "cutoff_2000"],
         "10-CombPitch": ["comb_pitch"],
         "11-Formant": [f"formant_{vowel}" for vowel in ["A", "U"]],
@@ -451,7 +457,7 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
     _progress_state["cap_idx"] = 0
     _progress_state["ana_idx"] = 0
     total_dur = sum(RECORDINGS[n].expected_dur_s for n in needed if n in RECORDINGS)
-    with open(_PROGRESS_LOG, "w") as f:
+    with _progress("w") as f:
         f.write(f"═══ {datetime.now().strftime('%H:%M:%S')} {total_count} recordings ~{total_dur:.0f}s ═══\n")
 
     path_label = "UI" if use_ui else "Internal"
@@ -1844,26 +1850,30 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     # ── 8-KeyTrack ──
     if _need("8-KeyTrack"):
         print("  [8] KeyTrack...")
-        # Noise against an open reference, the cutoff fitted at each note
-        # (#538, A7): 2000 Hz at C4 and an octave a twelve keys at full
+        # Noise against the open reference of the same note, which is the
+        # same noise in the engine, the cutoff fitted at each note:
+        # 2000 Hz at C4 and an octave a twelve keys at full
         # tracking, so 500, 2000 and 8000 Hz.
-        ref_sig, _ = _load("kt_ref")
-        ref_clip = _steady(ref_sig, sr)
-        _atomic_metrics["kt_ref"] = {"rms_db": rms_db(ref_clip), "is_reference": True,
-                                     "detail": f"Reference RMS={rms_db(ref_clip):.1f}dB"}
         fitted = {}
+        common = {}
         errs = []
         for midi in [36, 60, 84]:
+            ref_sig, _ = _load(f"kt_ref_{midi}")
             sig, s = _load(f"kt_{midi}")
+            expected = 2000.0 * 2 ** ((midi - 60) / 12)
+            sig, ref_sig, common[midi] = same_noise(sig, ref_sig, s, up_to_hz=expected)
+            ref_clip = _steady(ref_sig, s)
+            _atomic_metrics[f"kt_ref_{midi}"] = {"rms_db": rms_db(ref_clip), "is_reference": True,
+                                                 "detail": f"Reference RMS={rms_db(ref_clip):.1f}dB"}
             # The reference is the same SVF open at 20 kHz, not flat.
             fit = fit_svf_lowpass(_steady(sig, s), s, ref_clip, ref_cutoff_hz=20000.0)
-            expected = 2000.0 * 2 ** ((midi - 60) / 12)
             err = abs(fit["cutoff_hz"] - expected) / expected * 100
             fitted[midi] = fit["cutoff_hz"]
             errs.append(err)
             _atomic_metrics[f"kt_{midi}"] = {"cutoff_hz": fit["cutoff_hz"], "expected_hz": expected, "error_pct": err,
-                "detail": f"cutoff={fit['cutoff_hz']:.0f}Hz (exp {expected:.0f}Hz) err={err:.1f}% (MIDI {midi})"}
-            print(f"    MIDI {midi}: cutoff {fit['cutoff_hz']:.0f} Hz (exp {expected:.0f}) err={err:.1f}%")
+                "noise_coherence": common[midi],
+                "detail": f"cutoff={fit['cutoff_hz']:.0f}Hz (exp {expected:.0f}Hz) err={err:.1f}% (MIDI {midi}), coherence {common[midi]:.3f}"}
+            print(f"    MIDI {midi}: cutoff {fit['cutoff_hz']:.0f} Hz (exp {expected:.0f}) err={err:.1f}% coherence {common[midi]:.3f}")
         ratio = fitted[84] / fitted[36] if fitted[36] > 0 else 0.0
         worst = max(errs)
         ok = worst < 5.0
@@ -1873,11 +1883,18 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
             # Tracking off its slope: how far the ratio of C6 to C2 is from 16.
             score = 5 if 8.0 < ratio < 32.0 else 3 if ratio > 2.0 else 0
         method = "fit"
-        print(f"    ratio C6/C2={ratio:.2f}x (exp 16), worst {worst:.1f}% {'PASS' if ok else 'FAIL'}")
         r = {"name": "8-KeyTrack", "objective_score": score, "passed": ok,
              "gate": "quality", "weight": 0.05, "detail": f"ratio={ratio:.2f}x (exp 16), worst err {worst:.1f}%",
-             "keytrack_ratio": ratio, "keytrack_worst_error_pct": worst}
-        results.append(_cap_score(r, ["kt_ref", "kt_36", "kt_60", "kt_84"]))
+             "keytrack_ratio": ratio, "keytrack_worst_error_pct": worst, "keytrack_noise_coherence": min(common.values())}
+        if other := [midi for midi in fitted if not common[midi] >= SAME_NOISE]:
+            # Another noise than the reference's: the cutoff would be chance.
+            # Left out, the values the catalog asks for are not measured.
+            del r["keytrack_ratio"], r["keytrack_worst_error_pct"]
+            r.update(objective_score=0, passed=False, detail="NOT MEASURED: other noise than in the reference at MIDI "
+                     + ", ".join(f"{midi} (coherence {common[midi]:.3f})" for midi in other))
+        print(f"    ratio C6/C2={ratio:.2f}x (exp 16), worst {worst:.1f}% "
+              f"{'NOT MEASURED' if other else 'PASS' if ok else 'FAIL'}")
+        results.append(_cap_score(r, [f"kt_{part}{midi}" for midi in fitted for part in ("ref_", "")]))
 
     # ── 13-VowelMorph ──
     if _need("13-VowelMorph"):

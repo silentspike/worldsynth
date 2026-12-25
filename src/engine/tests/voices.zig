@@ -2018,6 +2018,8 @@ const BrutalCase = struct {
     setup: *const fn (eng: *Engine) void,
     notes: []const u8,
     each_block: ?*const fn (eng: *Engine, block: usize) void = null,
+    /// Louder than full scale as it goes into the output stage, by intent.
+    over_full_scale: bool = false,
 };
 
 fn bc1_setup(eng: *Engine) void {
@@ -2095,39 +2097,79 @@ const BRUTAL_CASES = [_]BrutalCase{
     .{ .name = "BC3 sync + moving detune + pitch bend", .setup = bc3_setup, .notes = &.{60}, .each_block = bc3_block },
     .{ .name = "BC4 narrowest PWM pulse at Ultra, high", .setup = bc4_setup, .notes = &.{ 84, 96 }, .each_block = bc4_block },
     .{ .name = "BC5 3 oscillators + RM + sub + noise", .setup = bc5_setup, .notes = &.{ 48, 55, 60, 64 } },
-    .{ .name = "BC6 32 voices x unison 8 + fold", .setup = bc6_setup, .notes = &BC6_NOTES },
+    .{ .name = "BC6 32 voices x unison 8 + fold", .setup = bc6_setup, .notes = &BC6_NOTES, .over_full_scale = true },
 };
 
-test "brutal cases: every one stays finite and under full scale for two seconds (#359 AC-ROB-6)" {
+test "brutal cases: every one stays finite for two seconds and is never cut, through its filter and past it (#359 AC-ROB-6)" {
+    // Past the filter as well: through it, 1 kHz as the engine has it, little
+    // of the high cases is left. What goes into the output stage counts, not
+    // only what comes out, as the stage lets nothing over its limit out: BC1
+    // to BC5 stay under its knee, where it changes nothing. BC6, 32 notes at
+    // full velocity, is over full scale there. The stage rounds its peaks and
+    // turns it down: no sample over its limit, none cut off, and the wave
+    // between the samples, which a converter clips at full scale, under that.
     // BC4: the pulse width is the PWM warp of an oscillator (the PWM switch
     // of the UI sets it since #540).
+    const loudness = @import("../../presets/loudness.zig");
+    const allocator = std.testing.allocator;
     const blocks: usize = 2 * 44100 / BLOCK_SIZE;
-    for (BRUTAL_CASES) |case| {
+    const out = [2][]f32{ try allocator.alloc(f32, blocks * BLOCK_SIZE), try allocator.alloc(f32, blocks * BLOCK_SIZE) };
+    defer for (out) |side| allocator.free(side);
+    var held = true;
+    std.debug.print("\n", .{});
+    for (BRUTAL_CASES) |case| for ([_]f64{ 0.0, 1.0 }) |past_the_filter| {
         const eng = try create_test_engine();
         defer destroy_test_engine(eng);
         case.setup(eng);
+        eng.param_state.set_param(.filter_bypass, past_the_filter);
         for (case.notes) |n| eng.handle_midi_event(&[_]u8{ 0x90, n, 127 });
-        var l: [BLOCK_SIZE]f32 = undefined;
-        var r: [BLOCK_SIZE]f32 = undefined;
-        var peak: f32 = 0.0;
+        var before: f32 = 0.0;
+        var over_the_knee: usize = 0;
         var power: f64 = 0.0;
         var finite = true;
         for (0..blocks) |b| {
             if (case.each_block) |f| f(eng, b);
-            eng.process(&l, &r, BLOCK_SIZE);
-            for (l, r) |x, y| {
-                if (!std.math.isFinite(x) or !std.math.isFinite(y)) finite = false;
-                peak = @max(peak, @max(@abs(x), @abs(y)));
-                power += @as(f64, x) * x + @as(f64, y) * y;
-            }
+            const l = out[0][b * BLOCK_SIZE ..][0..BLOCK_SIZE];
+            const r = out[1][b * BLOCK_SIZE ..][0..BLOCK_SIZE];
+            eng.process(l, r, BLOCK_SIZE);
+            for ([_][]const f32{ l, r }) |side| for (side) |x| {
+                if (!std.math.isFinite(x)) finite = false;
+                power += @as(f64, x) * x;
+            };
+            for (&eng.output_buses.buses[0]) |*side| for (side[0..BLOCK_SIZE]) |x| {
+                if (!std.math.isFinite(x)) finite = false;
+                before = @max(before, @abs(x));
+                if (@abs(x) > output_stage_mod.KNEE) over_the_knee += 1;
+            };
         }
         const level_db = 10.0 * @log10(power / @as(f64, @floatFromInt(2 * blocks * BLOCK_SIZE)) + 1e-30);
-        std.debug.print("\n[#359] {s}: peak {d:.3}, RMS {d:.1} dB, finite {}", .{ case.name, peak, level_db, finite });
-        try std.testing.expect(finite);
-        try std.testing.expect(peak <= 1.0);
-        try std.testing.expect(level_db > -60.0); // it plays
-    }
-    std.debug.print("\n", .{});
+        var sample: f64 = 0.0;
+        var wave: f64 = 0.0;
+        for (out) |side| {
+            for (side) |x| sample = @max(sample, @abs(x));
+            // Faded out only for the wave between them: a sound broken off
+            // swings over after its last sample, which is the end of the
+            // recording and not the stage.
+            for (side[side.len - 480 ..], 0..) |*x, i| x.* *= 1.0 - @as(f32, @floatFromInt(i + 1)) / 480.0;
+            wave = @max(wave, loudness.oversampledPeak(side));
+        }
+        const cut = eng.output_stage.clamped;
+        const good = finite and cut == 0 and sample <= output_stage_mod.LIMIT + 1.0e-6 and wave <= 1.0 and level_db > -60.0 and (before <= output_stage_mod.KNEE or case.over_full_scale);
+        std.debug.print("[#359] {s}, {s}: {d:.3} before the output stage, {d:.2} % of the samples over its knee of 0.90, {d:.4} behind it and {d:.4} between the samples, {d} cut at full scale, RMS {d:.1} dB, finite {}{s}\n", .{
+            case.name,
+            if (past_the_filter > 0.0) "past the filter" else "through the filter",
+            before,
+            100.0 * @as(f64, @floatFromInt(over_the_knee)) / @as(f64, @floatFromInt(2 * blocks * BLOCK_SIZE)),
+            sample,
+            wave,
+            cut,
+            level_db,
+            finite,
+            if (good) "" else " FAILED",
+        });
+        held = held and good;
+    };
+    try std.testing.expect(held);
 }
 
 /// What a view of the oscillator scopes is like: its largest value and the
@@ -2454,6 +2496,62 @@ test "system reset: the effects' motion starts again, two takes with chorus, pha
     // (The sweeps alone left 0.13 between the takes, the chorus emptied but
     // running 0.0066.)
     try std.testing.expectEqual(@as(f32, 0.0), after);
+}
+
+test "phase mode FREE: the first chord after a start and after a reset is no louder than in RND mode, every oscillator and the sub" {
+    // The voices of a new pool all stood at phase 0: the first chord in
+    // FREE mode had every voice and side voice in phase. RND is the
+    // measure, at its highest over eight chords: both stand anywhere.
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const Osc = struct { engine: param.ParamID, level: param.ParamID, mode: param.ParamID, count: param.ParamID };
+    const oscs = [_]Osc{
+        .{ .engine = .osc1_engine, .level = .osc1_level, .mode = .osc1_phase_mode, .count = .osc1_uni_count },
+        .{ .engine = .osc2_engine, .level = .osc2_level, .mode = .osc2_phase_mode, .count = .osc2_uni_count },
+        .{ .engine = .osc3_engine, .level = .osc3_level, .mode = .osc3_phase_mode, .count = .osc3_uni_count },
+    };
+    const chord = struct {
+        fn peak(e: *Engine) f32 {
+            // A block first: the notes take the phase mode it read.
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            test_support.render_bus(e, &l, &r);
+            for ([_]u8{ 48, 52, 55, 60, 64, 67, 71, 72 }) |k| e.handle_midi_event(&[_]u8{ 0x90, k, 110 });
+            var highest: f32 = 0.0;
+            for (0..60) |_| {
+                test_support.render_bus(e, &l, &r);
+                for (l, r) |x, y| highest = @max(highest, @max(@abs(x), @abs(y)));
+            }
+            e.handle_midi_event(&[_]u8{ 0xB0, 120, 0 });
+            for (0..10) |_| test_support.render_bus(e, &l, &r);
+            return highest;
+        }
+    };
+    for (oscs, 0..) |o, at| {
+        eng.param_state.set_param(.filter_cutoff, 20000.0);
+        for (oscs, 0..) |other, k| eng.param_state.set_param(other.level, if (k == at) 1.0 else 0.0);
+        eng.param_state.set_param(o.engine, 1.0);
+        eng.param_state.set_param(o.count, 7.0);
+        eng.param_state.set_param(o.mode, 1.0);
+        var random: f32 = 0.0;
+        for (0..8) |_| random = @max(random, chord.peak(eng));
+        eng.param_state.set_param(o.mode, 2.0);
+        // After power-up, then after a reset of a take that ran.
+        const new = try create_test_engine();
+        defer destroy_test_engine(new);
+        new.param_state.set_param(.filter_cutoff, 20000.0);
+        for (oscs, 0..) |other, k| new.param_state.set_param(other.level, if (k == at) 1.0 else 0.0);
+        new.param_state.set_param(o.engine, 1.0);
+        new.param_state.set_param(o.count, 7.0);
+        new.param_state.set_param(o.mode, 2.0);
+        const fresh = chord.peak(new);
+        eng.handle_midi_event(&[_]u8{ engine_zig.MIDI_SYSTEM_RESET, 0, 0 });
+        const after = chord.peak(eng);
+        std.debug.print("\n  oscillator {d}: first chord in FREE {d:.4}, after a reset {d:.4}, RND at most {d:.4}\n", .{ at + 1, fresh, after, random });
+        try std.testing.expect(fresh > 0.1);
+        try std.testing.expectEqual(fresh, after);
+        try std.testing.expect(fresh <= random);
+    }
 }
 
 test "system reset: the effects' motion waits for the first note, however long that takes to come (#513)" {

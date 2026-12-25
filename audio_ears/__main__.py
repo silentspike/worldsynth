@@ -91,7 +91,7 @@ def main():
     parser.add_argument("--test", metavar="NAME", help="Run test(s) (e.g. comb_pitch, 1-Dispatch, dispatch_SVF,slope_SVF)")
     parser.add_argument("--path", choices=["all", "internal", "ur22", "ui"], default="all",
                         help="Audio path(s) to test: all (default), internal, ur22, ui")
-    parser.add_argument("--list-tests", action="store_true", help="List all 134 atomic tests")
+    parser.add_argument("--list-tests", action="store_true", help="List the tests of --suite (the filters when none is named)")
     parser.add_argument("--groups", metavar="GROUPS", help="Comma-separated group IDs to filter (e.g. O17-Noise,O18-SubOsc)")
     parser.add_argument("--new-baselines", action="store_true",
                         help="Keep the recordings of taste, golden and regression as their new baselines, with the "
@@ -166,8 +166,8 @@ def main():
 
     # ── Single test mode ──
     if args.list_tests:
-        from .suites.test_registry import list_tests
-        list_tests()
+        from .suites.test_names import listing
+        print("\n\n".join(map(listing, _suites_of(args) or ["filters"])))
         sys.exit(0)
 
     if single:
@@ -901,7 +901,7 @@ def main():
             print(f"  RUN ERROR: {len(run_problems)} problem(s) with what was measured, see above")
             outcome_code = 2
         elif (code := _open_code(all_results, adapter.ledger, decision.gates.values())) is not None:
-            print(f"  NOT MEASURED: {len(adapter.ledger.unmeasured)} test(s), the machine did not run during their recordings; "
+            print(f"  NOT MEASURED: {len(adapter.ledger.unmeasured)} test(s), the machine did not run during their recordings or their notes came late; "
                   f"{adapter.ledger.unjudged} times a late window is to be judged (scripts/ui-lateness.py)")
             outcome_code = code
         if verdict == "NO-GO":
