@@ -11,9 +11,10 @@ import pytest
 
 import audio_ears.__main__
 from audio_ears.__main__ import _open_code
-from audio_ears.core import machine
+from audio_ears.core import capture, machine
 from audio_ears.core.gates import GateID, GateResult
 from audio_ears.core.machine import Machine, stalls
+from audio_ears.core.overall import NOT_MEASURED
 from audio_ears.core.path_scoring import ui_path_summary
 from audio_ears.core.transport import REPEATS, TransportAdapter, calibrate_until_valid, run_until_valid
 from audio_ears.core.ui_ledger import UiLedger
@@ -196,33 +197,45 @@ def test_what_is_spoilt_every_time_is_not_measured_and_not_failed():
 
 # ── the calibration before the suites ─
 
-def calibrated(suite: Suite) -> dict:
+@pytest.fixture
+def written(monkeypatch, tmp_path):
+    """The file a calibration leaves, which a run of single tests takes instead of one of its own."""
+    monkeypatch.setattr(capture, "WAV_DIR", tmp_path)
+    return tmp_path / "calibration.json"
+
+
+def calibrated(suite: Suite, written: Path) -> dict:
     """Two recordings, as a session makes them before its first suite; `made` says which calibration this is."""
     made = suite.calibrations = getattr(suite, "calibrations", 0) + 1
     for name in ("cal_silence", "cal_burst"):
         suite.adapter.ws_send(json.dumps({"cmd": "record", "val": 0.0, "id_str": f"{name}{made}"}))
+    assert not written.exists()  # a spoilt one before it is gone, also for a run that is cut off here
+    written.write_text(json.dumps({"made": made}))
     return {"made": made}
 
 
-def test_a_spoilt_calibration_is_made_again_and_the_suite_runs_once():
+def test_a_spoilt_calibration_is_made_again_and_the_suite_runs_once(written):
     suite = Suite(lambda nth: nth == 2)  # the second recording of the first calibration
-    assert calibrate_until_valid(suite.adapter, lambda: calibrated(suite)) == {"made": 2}
+    assert calibrate_until_valid(suite.adapter, lambda: calibrated(suite, written)) == {"made": 2}
+    assert json.loads(written.read_text()) == {"made": 2}
     assert suite.until_valid() == [{"name": "Level", "run": 1}, {"name": "Sweep", "run": 1}] and suite.runs == 1
     (line,) = suite.adapter.ledger.lines()[1:]
     assert line.startswith("ran again 1 times for recordings that are no measurement: 1 recordings, the first cal_burst1:")
 
 
-def test_a_good_calibration_is_made_once():
+def test_a_good_calibration_is_made_once_and_kept(written):
     suite = Suite(lambda nth: False)
-    assert calibrate_until_valid(suite.adapter, lambda: calibrated(suite)) == {"made": 1}
-    assert suite.adapter.ledger.lines() == []
+    assert calibrate_until_valid(suite.adapter, lambda: calibrated(suite, written)) == {"made": 1}
+    assert written.exists() and suite.adapter.ledger.lines() == []
 
 
-def test_no_suite_is_judged_against_a_calibration_that_never_was_good():
+def test_a_calibration_that_never_was_good_ends_the_run_as_not_measured(written, capsys):
     suite = Suite(lambda nth: nth % 2 == 1)
-    with pytest.raises(RuntimeError, match="NOT MEASURED: the calibration was spoilt 4 times, last cal_silence4"):
-        calibrate_until_valid(suite.adapter, lambda: calibrated(suite))
+    with pytest.raises(SystemExit) as end:
+        calibrate_until_valid(suite.adapter, lambda: calibrated(suite, written))
+    assert end.value.code == NOT_MEASURED and "NOT MEASURED: the calibration was spoilt 4 times, last cal_silence4" in capsys.readouterr().out
     assert suite.calibrations == 1 + REPEATS and len(suite.adapter.ledger.repeats) == REPEATS
+    assert not written.exists()  # or the next run of single tests would be judged against it
 
 
 def test_both_ways_to_run_calibrate_so():

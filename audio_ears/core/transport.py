@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, replace
 from . import matrix
 from .arrivals import COURSE_GAP_S, Arrivals, behind, caught_up
 from .machine import Machine
+from .overall import NOT_MEASURED
 from .ui_ledger import UiLedger
 
 
@@ -1567,19 +1568,24 @@ def _with_tests(results, tests: dict):
 
 def calibrate_until_valid(adapter: TransportAdapter, calibrate) -> dict:
     """`calibrate()`, and again while a recording of it is no measurement. The suites are judged against it: what
-    spoils it is no concern of theirs, and none of them makes it good by running again. Raises when it never was."""
+    spoils it is no concern of theirs, and none of them makes it good by running again. When it never was good the
+    process ends as not measured, neither passed nor failed. A spoilt one leaves no file: a run of single tests takes
+    the calibration it finds."""
+    from .capture import WAV_DIR
     for again in range(REPEATS + 1):
         calibration = calibrate()
         adapter.finish_ui()
         spoilt = adapter.spoilt()
         if not spoilt:
             return calibration
+        (WAV_DIR / "calibration.json").unlink(missing_ok=True)
         for what in spoilt.values():
             print(f"  [ui-path] INVALID {what}", flush=True)
         if again < REPEATS:
             adapter.ledger.repeated(len(spoilt), next(iter(spoilt.values())))
             print(f"  [ui-path] {len(spoilt)} recordings of the calibration are no measurement: it runs once more", flush=True)
-    raise RuntimeError(f"NOT MEASURED: the calibration was spoilt {REPEATS + 1} times, last {next(iter(spoilt.values()))}")
+    print(f"NOT MEASURED: the calibration was spoilt {REPEATS + 1} times, last {next(iter(spoilt.values()))}", flush=True)
+    raise SystemExit(NOT_MEASURED)
 
 
 def run_until_valid(adapter: TransportAdapter, run, takes=None):
