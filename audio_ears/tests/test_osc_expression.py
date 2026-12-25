@@ -1,10 +1,12 @@
 """O24 (MPE with unison, a scale and a filter that moves) and the legato take of O22, on takes computed as the engine plays them."""
+import json
 import math
 
 import numpy as np
 import pytest
 
 from audio_ears.analyzers import expression
+from audio_ears.suites import oscillators
 from audio_ears.suites.osc_analyzers import analyze_osc_recording
 from audio_ears.suites.osc_test_registry import LEGATO_KEYS, MPE_AT, MPE_DETUNE_CT, MPE_HZ, RECORDINGS, _mpe_wanted
 from audio_ears.suites.oscillators import _build_context
@@ -179,3 +181,17 @@ def test_an_envelope_that_starts_again_is_not_legato():
 
 def test_a_key_that_is_not_taken_up_fails():
     assert judged_legato(legato(stuck=True))["score"] < 5.0
+
+
+def test_a_take_that_begins_late_as_a_whole_is_judged_the_same_and_its_line_says_so(monkeypatch, tmp_path):
+    late_s = 0.057
+    x = np.concatenate([np.zeros(int(late_s * SR)), legato()])
+    first = int((LEGATO_KEYS[0][0] + late_s) * SR)
+    (tmp_path / "osc_chord_legato.events.json").write_text(json.dumps(
+        {"sample_rate": SR, "dropped": 0, "events": [{"kind": "note_on", "note": LEGATO_KEYS[0][1], "frame": first}]}))
+    monkeypatch.setattr(oscillators, "WAV_DIR", tmp_path)
+    monkeypatch.setattr(oscillators, "_plog", lambda line: None)
+    monkeypatch.setattr(oscillators, "_load", lambda name, stereo=False: (x.astype(np.float32), SR))
+    got = {r["name"]: r for r in oscillators._analyze_all([], {}, test_filter={"osc_chord_legato"})}["osc_chord_legato"]
+    assert got["objective_score"] == 10.0 and got["passed"], got["detail"]
+    assert got["detail"].endswith("; its notes began +57.0 ms from their plan, all together"), got["detail"]

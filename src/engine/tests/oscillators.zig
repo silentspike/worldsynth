@@ -2254,7 +2254,7 @@ const UnisonImage = struct {
     right: [IMAGE_BLOCKS * BLOCK_SIZE]f32,
 };
 const IMAGE_BLOCKS = 60;
-const UnisonMode = enum { plain, ring, amplitude, synced, synced_table, noise };
+const UnisonMode = enum { plain, ring, amplitude, synced, synced_table, noise, wavetable };
 
 /// A held A3 on oscillator `osc` alone, a saw in a unison of `voices`, on the
 /// voice bus without the output stage. Under ring and amplitude modulation and
@@ -2268,11 +2268,16 @@ fn unison_image(osc: usize, voices: usize, mode: UnisonMode, spread: f64, pan: f
         }
     }.one;
     for (0..3) |k| set(eng, .{ .osc1_level, .osc2_level, .osc3_level }, k, if (k == osc) 0.25 else 0.0);
-    set(eng, .{ .osc1_engine, .osc2_engine, .osc3_engine }, osc, @floatFromInt(@intFromEnum(@as(oscillator.WaveType, switch (mode) {
+    set(eng, .{ .osc1_engine, .osc2_engine, .osc3_engine }, osc, if (mode == .wavetable) WT_ENGINE_PARAM_VALUE else @floatFromInt(@intFromEnum(@as(oscillator.WaveType, switch (mode) {
         .synced_table => .triangle,
         .noise => .noise,
         else => .saw,
     }))));
+    if (mode == .wavetable) {
+        // The test engine has no tables of its own: the factory's.
+        eng.wt_factory = try shared_wavetables.factory();
+        for (&eng.parts) |*part| part.wt_engine = eng.wt_factory.?;
+    }
     set(eng, .{ .osc1_pan, .osc2_pan, .osc3_pan }, osc, pan);
     set(eng, .{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count }, osc, @floatFromInt(voices));
     set(eng, .{ .osc1_uni_detune, .osc2_uni_detune, .osc3_uni_detune }, osc, 50.0);
@@ -2283,7 +2288,7 @@ fn unison_image(osc: usize, voices: usize, mode: UnisonMode, spread: f64, pan: f
     eng.param_state.set_param(.sub_level, 0.0);
     eng.param_state.set_param(.filter_bypass, 1.0);
     switch (mode) {
-        .plain, .noise => {},
+        .plain, .noise, .wavetable => {},
         .ring, .amplitude => eng.param_state.set_param(if (osc == 1) .osc2_xmod_mode else .osc3_xmod_mode, if (mode == .ring) 2.0 else 3.0),
         .synced, .synced_table => eng.param_state.set_param(if (osc == 1) .osc2_sync else .osc3_sync, 1.0),
     }
@@ -2294,6 +2299,8 @@ fn unison_image(osc: usize, voices: usize, mode: UnisonMode, spread: f64, pan: f
     // FIX starts every oscillator at a phase of its own; here the three
     // start alike (FREE takes the phases where they stand).
     const pool = eng.voice_manager.pool;
+    // Placed by hand: the first note leaves them there.
+    eng.voice_manager.placed = .initFull();
     for (&pool.hot, &pool.cold) |*hot, *cold| for (0..voice.CHUNK_SIZE) |k| {
         hot.phase[k] = 0.25;
         hot.osc2_phase[k] = 0.25;
@@ -2415,6 +2422,34 @@ test "unison: the count turned under a ring modulated note makes no step, at a l
             all_held = all_held and turned[part] <= held[part - 1] + held[part];
         }
     };
+    try std.testing.expect(all_held);
+}
+
+test "wavetable: on oscillator 1 it starts where its phase stands, as on oscillators 2 and 3, alone and in a unison" {
+    // It had a phase of its own, back at 0 with every note: FREE, RND and
+    // the phase knob did nothing for it.
+    const a = std.testing.allocator;
+    const first = try a.create(UnisonImage);
+    defer a.destroy(first);
+    const other = try a.create(UnisonImage);
+    defer a.destroy(other);
+    var all_held = true;
+    for ([_]usize{ 1, 7 }) |voices| {
+        try unison_image(0, voices, .wavetable, 1.0, 0.0, first);
+        for (1..3) |osc| {
+            try unison_image(osc, voices, .wavetable, 1.0, 0.0, other);
+            var peak: f32 = 0.0;
+            var worst: f32 = 0.0;
+            for (first.left, first.right, other.left, other.right) |l1, r1, l2, r2| {
+                peak = @max(peak, @max(@abs(l1), @abs(r1)));
+                worst = @max(worst, @max(@abs(l1 - l2), @abs(r1 - r2)));
+            }
+            std.debug.print("\n    wavetable, {d} voices: oscillator {d} against oscillator 1, largest difference {d:.7} of a peak {d:.4}\n", .{ voices, osc + 1, worst, peak });
+            try std.testing.expect(peak > 0.01);
+            // 90 dB under it, as for the waves above.
+            all_held = all_held and worst < 3.16e-5 * peak;
+        }
+    }
     try std.testing.expect(all_held);
 }
 
@@ -3404,6 +3439,82 @@ test "granular alone in a layer: a chord has the energy of its notes, within 1 d
         const apart = 10.0 * std.math.log10(together / sum);
         std.debug.print("\n  granular chord at {d} Hz: {d:.2} dB from the sum of its notes\n", .{ rate, apart });
         try std.testing.expect(sum > 0.01 and @abs(apart) < 1.0);
+    }
+}
+
+/// A held C4 of the granular engine, its two random knobs as given: the sum
+/// of both channels, and of the grains seen sounding at the end of a block how
+/// far the farthest began from the note's place in the source (in samples) and
+/// how far its speed lay from the key's.
+const GranularTake = struct {
+    sum: [GRANULAR_TAKE_BLOCKS * BLOCK_SIZE]f32,
+    place: f32,
+    speed: f32,
+
+    fn render(self: *GranularTake, scatter: f64, pitch_rand: f64) !void {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        configure_osc1_engine_only(eng, GRANULAR_ENGINE_PARAM_VALUE);
+        eng.param_state.set_param(.env_sustain, 1.0);
+        eng.param_state.set_param(.gran_density, 35.0);
+        eng.param_state.set_param(.gran_size, 0.05);
+        eng.param_state.set_param(.gran_scatter, scatter);
+        eng.param_state.set_param(.gran_pitch_rand, pitch_rand);
+        self.place = 0.0;
+        self.speed = 0.0;
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        for (0..20) |_| test_support.render_bus(eng, &l, &r);
+        eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+        const turn: f32 = granular_mod.SOURCE_SIZE;
+        for (0..GRANULAR_TAKE_BLOCKS) |b| {
+            test_support.render_bus(eng, &l, &r);
+            for (self.sum[b * BLOCK_SIZE ..][0..BLOCK_SIZE], l, r) |*s, x, y| s.* = x + y;
+            const gran = &eng.granular_pool[0][0];
+            for (0..granular_mod.MAX_GRAINS) |slot| {
+                if (gran.active_mask >> @intCast(slot) & 1 == 0) continue;
+                // The source is played round and round: the shorter way.
+                const ahead = @mod(gran.start_pos[slot] - gran.position, turn);
+                self.place = @max(self.place, @min(ahead, turn - ahead));
+                self.speed = @max(self.speed, @abs(gran.pitch[slot] - gran.grain_pitch));
+            }
+        }
+    }
+};
+const GRANULAR_TAKE_BLOCKS = 700; // 2 s, 70 grains
+
+test "granular: scatter and pitch random each change the sound by themselves, and each only what it is there for" {
+    // The audio suite turns both at once, so either could be dead unseen.
+    // Each grain's place between the channels is drawn from the same random
+    // numbers and shifts as soon as a knob draws one. The two channels' gains
+    // add up to one, so their sum does not hear that: what is left in it is
+    // where the grains begin and how fast they play.
+    const a = std.testing.allocator;
+    const still = try a.create(GranularTake);
+    defer a.destroy(still);
+    const take = try a.create(GranularTake);
+    defer a.destroy(take);
+    try still.render(0.0, 0.0);
+    const level = rms(&still.sum);
+    std.debug.print("\n  granular, both at 0: level {d:.4}, place {d:.1}, speed {d:.4}\n", .{ level, still.place, still.speed });
+    try std.testing.expect(level > 0.01);
+    try std.testing.expectEqual(@as(f32, 0.0), still.place);
+    try std.testing.expectEqual(@as(f32, 0.0), still.speed);
+
+    const quarter: f32 = granular_mod.SOURCE_SIZE / 4; // what scatter 1 reaches to either side
+    for ([_][2]f64{ .{ 0.45, 0.0 }, .{ 0.9, 0.0 }, .{ 0.0, 0.175 }, .{ 0.0, 0.35 } }) |knobs| {
+        try take.render(knobs[0], knobs[1]);
+        const apart = 20.0 * std.math.log10(signal_diff_rms(&take.sum, &still.sum) / level);
+        std.debug.print("  scatter {d:.3}, pitch random {d:.3}: {d:.1} dB apart, place {d:.0}, speed {d:.4}\n", .{ knobs[0], knobs[1], apart, take.place, take.speed });
+        // Heard: what changed is no more than 12 dB under the sound itself.
+        try std.testing.expect(apart > -12.0);
+        // The farthest of 70 grains lies in the outer fifth of what the knob
+        // allows, and none beyond it; the other knob's part stays at zero.
+        const reach = [2]f32{ @as(f32, @floatCast(knobs[0])) * quarter, @floatCast(knobs[1]) };
+        for ([2]f32{ take.place, take.speed }, reach, [2]f32{ 0.1, 1e-5 }) |got, want, rounding| {
+            try std.testing.expect(got <= want + rounding);
+            try std.testing.expect(got >= 0.8 * want);
+        }
     }
 }
 

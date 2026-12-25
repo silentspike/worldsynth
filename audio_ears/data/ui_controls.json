@@ -356,6 +356,7 @@
   "380": {"testid": "input-play-a", "kind": "toggle", "via": ["btn-header-input"], "on": 1, "off": 0},
   "381": {"testid": "input-gate-a", "kind": "knob", "via": ["btn-header-input"]},
   "391": {"testid": "knob-voice-limit", "kind": "knob", "via": ["btn-header-voice"]},
+  "397": {"testid": "knob-env-key-follow", "kind": "knob", "via": ["tab-env-amp"]},
   "400": {"testid": "btn-draw-clear", "kind": "surface", "via": ["tab-lfo-draw"], "moves": [50]},
   "401": {"testid": "btn-draw-clear", "kind": "surface", "via": ["tab-lfo-draw"], "moves": [50]},
   "402": {"testid": "btn-draw-clear", "kind": "surface", "via": ["tab-lfo-draw"], "moves": [50]},

@@ -113,6 +113,8 @@ class Rig:
         self._waited_for: float | None = None
         self._started = 0.0
         self._late: list[str] = []
+        # How late the notes of a take may come all together (take_events.py): for a check that reads it from its onset.
+        self.moved_s = 0.0
 
     def set(self, name_or_id, value) -> None:
         self.adapter.set_param(name_or_id, value)
@@ -231,7 +233,7 @@ class Rig:
         if self._late:
             raise take_events.TakeTimingError(f"{self.test or '?'}, take {name}: " + "; ".join(self._late))
         events = take_events.fetch(capture.get_run_id(name), capture.WAV_DIR, name)
-        print(f"    {take_events.check_take(self.test or '?', name, planned, events)}", flush=True)
+        print(f"    {take_events.check_take(self.test or '?', name, planned, events, moved_s=self.moved_s)}", flush=True)
 
     def at(self, started: float, offset_s: float) -> None:
         """Wait until `offset_s` after `started`; notes played next are planned there."""
