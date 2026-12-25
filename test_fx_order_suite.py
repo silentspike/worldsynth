@@ -109,6 +109,15 @@ class Notes(unittest.TestCase):
         results = {r["name"]: r for r in F.judge(lambda name: None if name not in sounds else (sounds[name], sounds[name], SR))}
         self.assertFalse(results["Dist-Reverb"]["passed"], results["Dist-Reverb"]["detail"])
 
+    def test_without_the_notes_that_had_no_distortion_there_is_no_verdict_on_what_it_adds(self):
+        sounds = {"fxo_dist_reverb": two_notes(False), "fxo_reverb_dist": two_notes(True), "fxo_no_order": two_notes(False)}
+        results = {r["name"]: r for r in F.judge(lambda name: None if name not in sounds else (sounds[name], sounds[name], SR))}
+        for name in ("Dist-Reverb", "No-Order"):
+            self.assertEqual((results[name]["objective_score"], results[name]["passed"]), (0, False), results[name]["detail"])
+            self.assertTrue(results[name]["detail"].startswith(f"no verdict, no recording of: {F.REFERENCE}"), results[name]["detail"])
+        # The other order is held against this one, which was recorded.
+        self.assertTrue(results["Reverb-Dist"]["passed"], results["Reverb-Dist"]["detail"])
+
     def test_an_engine_that_knows_one_order_only_fails(self):
         # The same sound whatever is asked for.
         results = self.judged(front=True, behind=True)
