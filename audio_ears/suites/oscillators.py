@@ -924,20 +924,19 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False,
         the take is made again (_take_on_time), it gets no score.
         """
         from ..core.checks import Rig
-        from ..core.take_events import MOVED_S
         file_name = f"{name_prefix}{spec.name}"
         rig = Rig(adapter)
         rig.test = spec.name
         # Notes alone go out in one message, and their analyzers count from the onset. A course led from here or MIDI goes
         # out step by step beside them: there a note that came late says that the rest did not come evenly either. (A
         # course that the window leads by its own clock goes out with its notes: Rig.ride.)
-        rig.moved_s = MOVED_S if notes_alone(spec) else 0.0
         sounding: list[int] = []
         if spec.tuning:
             adapter.ws_send(json.dumps({"cmd": "tuning_load", "factory": spec.tuning}))
 
         try:
-            rig.record(file_name, spec.dur, lambda started: play_steps(rig, spec, started, sounding))
+            rig.record(file_name, spec.dur, lambda started: play_steps(rig, spec, started, sounding),
+                       from_onset=notes_alone(spec))
         finally:
             for key in sounding:
                 adapter.note_off(key)

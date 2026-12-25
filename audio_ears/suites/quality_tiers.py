@@ -94,7 +94,7 @@ def hold(rig: Rig, name: str, seconds: float, note: int, during=None) -> None:
             during(started)
 
     try:
-        rig.record(name, LEAD_S + SETTLE_S + seconds + TAIL_S, during=strike)
+        rig.record(name, LEAD_S + SETTLE_S + seconds + TAIL_S, during=strike, from_onset=True)
     finally:
         rig.note_off(note)
     rig.settle(0.15)
@@ -474,7 +474,7 @@ def play_switch(rig: Rig) -> None:
                 rig.set(WARP_AMOUNT, amount)
 
         try:
-            rig.record(_switch_take(tier), SWITCH_S, during=turn)
+            rig.record(_switch_take(tier), SWITCH_S, during=turn, from_onset=False)
         finally:
             rig.note_off(SWITCH_NOTE)
         rig.settle(0.2)
