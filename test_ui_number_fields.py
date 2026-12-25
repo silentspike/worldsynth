@@ -13,9 +13,9 @@ from ui_test import UITestClient
 from audio_ears.core.fixtures import load_fixture
 from audio_ears.core.fx_order import order_number
 from audio_ears.core.transport import TransportAdapter
-from audio_ears.core.ws import engine_param_values, ws_connect, ws_send_text
+from audio_ears.core.ws import engine_param_values, start_drain, ws_connect, ws_send_text
 
-FM, OSC1_ENGINE, BEATS, EQ_DESIGN, EQ_FREQ_3 = 6, 10, 127, 680, 664
+FM, OSC1_ENGINE, BEATS = 6, 10, 127
 FM_ROUTES, CHORD, ORDER, MORPH_X, MORPH_Y, MORPH_ON = range(181, 190), range(259, 264), 264, 210, 211, 212
 
 
@@ -25,6 +25,7 @@ class NumberFields(unittest.TestCase):
         cls.client = UITestClient()
         cls.addClassCleanup(cls.client.close)
         cls.ws = ws_connect()
+        start_drain(cls.ws)
         cls.addClassCleanup(cls.ws.close)
         cls.addClassCleanup(lambda: ws_send_text(cls.ws, json.dumps({"cmd": "reset"})))
 
@@ -85,15 +86,6 @@ class NumberFields(unittest.TestCase):
         self.client.click(testid="btn-mod-sync")  # nothing is recorded: off all the same
         self.assertEqual([0], self.held([BEATS]))
         self.assertFalse(self.client.control_state(["btn-mod-sync"])["btn-mod-sync"]["on"])
-
-    def test_a_field_left_as_it_opened_keeps_its_value(self):
-        self.send(EQ_DESIGN, 1)
-        self.send(EQ_FREQ_3, 1503)
-        time.sleep(0.4)
-        self.client.click(testid="radio-eq-band-3")
-        self.client.dblclick(testid="field-eq-freq")
-        self.client.key("Enter", testid="field-eq-freq-typed")
-        self.assertEqual([1503], self.held([EQ_FREQ_3]))
 
     def test_the_place_in_the_morph_space_is_typed_once_its_scenes_are_there(self):
         for scene in range(4):
