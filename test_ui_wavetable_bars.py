@@ -14,7 +14,7 @@ from audio_ears.core.ws import engine_param_values, start_drain, ws_connect, ws_
 from ui_test import UITestClient
 
 ENGINE, WAVETABLE = 10, 7
-ENGINE_2, FM = 15, 1
+ENGINE_2, FM = 15, 6
 FIRST, OF_A_KEY = 700, 32
 
 

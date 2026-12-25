@@ -969,7 +969,7 @@
     display: grid;
     grid-template-columns: 1fr 2.2fr;
     grid-auto-columns: 1.6fr;
-    grid-template-rows: minmax(0, 70fr) minmax(0, 96fr);
+    grid-template-rows: minmax(0, 68fr) minmax(0, 98fr);
     grid-auto-flow: column;
   }
 
@@ -982,6 +982,7 @@
     grid-row: 2;
     grid-column: 1 / span var(--cards);
     padding: 4px;
+    gap: 2px;
   }
 
   .monitor-strip {
