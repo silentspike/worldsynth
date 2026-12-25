@@ -8,6 +8,8 @@ const param = @import("../param.zig");
 const std = @import("std");
 
 const engine_zig = @import("../engine.zig");
+const block_engines = @import("../block_engines.zig");
+const physical_mod = @import("../../dsp/engines/physical.zig");
 const BLOCK_SIZE = engine_zig.BLOCK_SIZE;
 const Engine = engine_zig.Engine;
 const OutputBuses = engine_zig.OutputBuses;
@@ -249,6 +251,158 @@ test "pitch: a vibrato from the matrix leaves nothing at the block rate beside t
         try std.testing.expect(at_rest < 0.5);
         try std.testing.expect(beside_db < -75.0);
     }
+}
+
+test "pitch: under a vibrato the string stays within 1 dB of the level of one with its length set at every sample" {
+    // render_physical_block sets the length every 16 samples and glides the
+    // allpass in between. Splitting the loop anew under the allpass's state
+    // could add energy at each step. Against it the same struck string (a
+    // fixed seed) with its length set at every sample. 1 dB: about the
+    // smallest change of loudness that is heard.
+    const rate: f32 = 44100.0;
+    const hz: f32 = 268.9;
+    const settle: usize = 24;
+    const blocks: usize = settle + 160;
+    var glide = physical_mod.PhysicalEngine.init(.karplus, rate);
+    var exact = physical_mod.PhysicalEngine.init(.karplus, rate);
+    var ramp: [BLOCK_SIZE]f32 = undefined;
+    var out: [BLOCK_SIZE]f32 = undefined;
+    var power: [2]f64 = .{ 0.0, 0.0 };
+    for (0..blocks) |b| {
+        for (&ramp, 0..) |*r, i| {
+            const at: f64 = @floatFromInt(b * BLOCK_SIZE + i);
+            r.* = @floatCast(std.math.pow(f64, 2.0, 10.0 / 1200.0 * @sin(2.0 * std.math.pi * 5.5 * at / 44100.0)));
+        }
+        block_engines.render_physical_block(&glide, hz, &ramp, b == 0, 0.0, &out);
+        if (b == 0) {
+            exact.set_frequency(hz * ramp[0]);
+            exact.set_damping(0.9975);
+            // Struck and levelled as render_physical_block does it.
+            exact.karplus.excite(physical_mod.PLUCK_AMPLITUDE);
+        }
+        for (out, ramp) |x, r| {
+            exact.set_frequency(hz * r);
+            const y = exact.process_sample() * physical_mod.PLUCK_LEVEL;
+            if (b < settle) continue;
+            power[0] += @as(f64, x) * x;
+            power[1] += @as(f64, y) * y;
+        }
+    }
+    const n: f64 = @floatFromInt((blocks - settle) * BLOCK_SIZE);
+    const db = 10.0 * std.math.log10(power[0] / power[1]);
+    std.debug.print("\n    string under a vibrato: {d:.2} dB against its length set at every sample, rms {d:.4}\n", .{ db, @sqrt(power[0] / n) });
+    // Both are heard.
+    for (power) |sq| try std.testing.expect(@sqrt(sq / n) > 1e-3);
+    try std.testing.expect(@abs(db) <= 1.0);
+}
+
+test "pitch: at a pitch that stands, the string through a pitch ramp is bit for bit what it is without one" {
+    // The glide acts only where the pitch moves: with a ramp that stands at
+    // 1 every point of it is the length set.
+    const ones = [_]f32{1.0} ** BLOCK_SIZE;
+    for ([_]f32{ 65.41, 268.9, 1046.5 }) |hz| {
+        var ramped = physical_mod.PhysicalEngine.init(.karplus, 44100.0);
+        var plain = physical_mod.PhysicalEngine.init(.karplus, 44100.0);
+        var a: [BLOCK_SIZE]f32 = undefined;
+        var b: [BLOCK_SIZE]f32 = undefined;
+        var peak: f32 = 0.0;
+        for (0..40) |block| {
+            // Whole blocks and ones cut short, off the glide's steps too.
+            const frames: usize = if (block % 3 == 2) 100 else BLOCK_SIZE;
+            block_engines.render_physical_block(&ramped, hz, ones[0..frames], block == 0, 0.0, a[0..frames]);
+            block_engines.render_physical_block(&plain, hz, null, block == 0, 0.0, b[0..frames]);
+            try std.testing.expectEqualSlices(f32, b[0..frames], a[0..frames]);
+            for (a[0..frames]) |x| peak = @max(peak, @abs(x));
+        }
+        // Heard: two silent strings are equal too.
+        try std.testing.expect(peak > 1e-3);
+    }
+}
+
+/// A vibrato on a string: its note, how far to either side and how fast.
+const StringBend = struct { hz: f32, cents: f64, rate_hz: f64 };
+
+test "pitch: under a vibrato the string's loop delay glides sample by sample, it makes no step every 16 samples" {
+    // The loop's whole delay (whole part, the allpass's phase delay at the
+    // fundamental, the half sample of the lowpass) sample by sample, and
+    // against it the length set every 16 samples with nothing between. In the
+    // string's sound such steps lie under its own floor (near -56 dB), so the
+    // delay itself is read. A step is measured against the largest change the
+    // vibrato asks of the delay in one sample.
+    // A long string moves furthest: its loop goes by up to two samples in 16
+    // where the string of 269 Hz goes by 0.06. With the whole part chosen
+    // for the start of a step alone, the allpass ran out of room on the way
+    // and the next step jumped: 10.7 times at 65 Hz, 14.7 with 200 cents.
+    const bends = [_]StringBend{
+        .{ .hz = 44100.0 / 16.0 / 10.25, .cents = 50.0, .rate_hz = 5.5 },
+        .{ .hz = 44100.0 / 16.0 / 10.25, .cents = 200.0, .rate_hz = 5.5 },
+        .{ .hz = 65.41, .cents = 50.0, .rate_hz = 5.5 },
+        .{ .hz = 65.41, .cents = 200.0, .rate_hz = 5.5 },
+        .{ .hz = 32.7, .cents = 200.0, .rate_hz = 5.5 },
+        .{ .hz = 32.7, .cents = 1200.0, .rate_hz = 1.0 },
+        .{ .hz = 1046.5, .cents = 50.0, .rate_hz = 5.5 },
+    };
+    const blocks: usize = 400;
+    const n: usize = blocks * BLOCK_SIZE;
+    const a = std.testing.allocator;
+    const lens = [2][]usize{ try a.alloc(usize, n), try a.alloc(usize, n) };
+    defer for (lens) |l| a.free(l);
+    const coeffs = [2][]f32{ try a.alloc(f32, n), try a.alloc(f32, n) };
+    defer for (coeffs) |c| a.free(c);
+    const ideal = try a.alloc(f64, n);
+    defer a.free(ideal);
+    var good = true;
+    for (bends) |bend| {
+        var glide = physical_mod.PhysicalEngine.init(.karplus, 44100.0);
+        var steps = physical_mod.PhysicalEngine.init(.karplus, 44100.0);
+        glide.karplus.tuning.trace = .{ .len = lens[0], .coeff = coeffs[0] };
+        steps.karplus.tuning.trace = .{ .len = lens[1], .coeff = coeffs[1] };
+        var ramp: [BLOCK_SIZE]f32 = undefined;
+        var out: [BLOCK_SIZE]f32 = undefined;
+        for (0..blocks) |b| {
+            for (&ramp, 0..) |*r, i| {
+                const at: f64 = @floatFromInt(b * BLOCK_SIZE + i);
+                r.* = @floatCast(std.math.exp2(bend.cents / 1200.0 * @sin(2.0 * std.math.pi * bend.rate_hz * at / 44100.0)));
+                ideal[b * BLOCK_SIZE + i] = 44100.0 / (@as(f64, bend.hz) * r.*);
+            }
+            block_engines.render_physical_block(&glide, bend.hz, &ramp, b == 0, 0.0, &out);
+            for (out) |x| try std.testing.expect(@abs(x) < 4.0);
+            if (b == 0) {
+                steps.set_frequency(bend.hz * ramp[0]);
+                steps.set_damping(0.9975);
+                steps.karplus.excite(physical_mod.PLUCK_AMPLITUDE);
+            }
+            for (0..BLOCK_SIZE) |i| {
+                if (i % block_engines.PITCH_STEP == 0) steps.set_frequency(bend.hz * ramp[i]);
+                _ = steps.process_sample();
+            }
+        }
+        var asked: f64 = 0.0;
+        for (BLOCK_SIZE + 1..n) |i| asked = @max(asked, @abs(ideal[i] - ideal[i - 1]));
+        var ratio: [2]f64 = undefined;
+        var off_cents: [2]f64 = undefined;
+        for ([_]*const physical_mod.LoopTrace{ &glide.karplus.tuning.trace.?, &steps.karplus.tuning.trace.? }, &ratio, &off_cents) |trace, *times, *off| {
+            try std.testing.expectEqual(n, trace.at);
+            var largest: f64 = 0.0;
+            off.* = 0.0;
+            var before = trace.delay(BLOCK_SIZE, 2.0 * std.math.pi / ideal[BLOCK_SIZE]);
+            // From the second block on: the first holds the strike.
+            for (BLOCK_SIZE + 1..n) |i| {
+                const d = trace.delay(i, 2.0 * std.math.pi / ideal[i]);
+                largest = @max(largest, @abs(d - before));
+                off.* = @max(off.*, @abs(1200.0 * std.math.log2(d / ideal[i])));
+                before = d;
+            }
+            times.* = largest / asked;
+        }
+        // The glide: no change in one sample more than twice what the vibrato
+        // asks there, within 1 cent of each sample's pitch. The counter-check:
+        // the old step every 16 samples.
+        const ok = ratio[0] <= 2.0 and off_cents[0] <= 1.0 and ratio[1] >= 8.0;
+        good = good and ok;
+        std.debug.print("\n[string glide] {d:.2} Hz, +-{d:.0} cents at {d:.1} Hz: the loop delay changes in one sample by at most {d:.2} times what the vibrato asks ({d:.4} samples), {d:.2} cents off at most; set every 16 samples {d:.2} times, {d:.2} cents: {s}\n", .{ bend.hz, bend.cents, bend.rate_hz, ratio[0], asked, off_cents[0], ratio[1], off_cents[1], if (ok) "ok" else "WRONG" });
+    }
+    try std.testing.expect(good);
 }
 
 /// What plays in the vibrato test below besides the sine: each of these takes the pitch of the voice on a way of its own.
@@ -1061,6 +1215,94 @@ test "LFO random: a rate beyond its range plays as the end of the range, soundin
         }
         eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
     }
+}
+
+test "matrix: the amount of the one route goes through zero and nothing else begins to move" {
+    // With no slot above 0.001 the engine took the first LFO to the cutoff
+    // by itself, 0.65 octaves either way. A route from that LFO to the pitch
+    // whose amount was turned through zero moved the cutoff just there, and
+    // one to the cutoff itself jumped to 0.65. The sound with the amount at
+    // zero is the sound without the LFO.
+    const blocks = 64;
+    var still: [blocks * BLOCK_SIZE]f32 = undefined;
+    var pitch_at_zero: [blocks * BLOCK_SIZE]f32 = undefined;
+    var cutoff_at_zero: [blocks * BLOCK_SIZE]f32 = undefined;
+    var as_begun: [blocks * BLOCK_SIZE]f32 = undefined;
+    for ([_]*[blocks * BLOCK_SIZE]f32{ &still, &pitch_at_zero, &cutoff_at_zero, &as_begun }, [_]f64{ 0.0, 1.0, 1.0, 1.0 }, [_]?f64{ 2.0, 2.0, 0.0, null }) |out, depth, target| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const ps = &eng.param_state;
+        ps.set_param(.osc1_engine, 1.0); // saw
+        ps.set_param(.filter_cutoff, 1000.0);
+        ps.set_param(.lfo_rate, 8.0);
+        ps.set_param(.lfo_depth, depth);
+        if (target) |to| {
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE), 0.0);
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 1), to); // pitch or cutoff
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), 0.0);
+        }
+        eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+        var right: [BLOCK_SIZE]f32 = undefined;
+        for (0..blocks) |b| eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &right, BLOCK_SIZE);
+    }
+    var peak: f32 = 0.0;
+    var moved: [3]f32 = .{ 0.0, 0.0, 0.0 };
+    for (still, pitch_at_zero, cutoff_at_zero, as_begun) |x, pitch, cutoff, begun| {
+        peak = @max(peak, @abs(x));
+        for (&moved, [_]f32{ pitch, cutoff, begun }) |*most, y| most.* = @max(most.*, @abs(y - x));
+    }
+    std.debug.print("\nroute at zero: the sound moves by {d:.6} (pitch) and {d:.6} (cutoff) of a peak of {d:.3}; as the sound begins, with its route, by {d:.6}\n", .{ moved[0], moved[1], peak, moved[2] });
+    try std.testing.expect(peak > 0.01);
+    try std.testing.expectEqual(@as(f32, 0.0), moved[0]);
+    try std.testing.expectEqual(@as(f32, 0.0), moved[1]);
+    // The depth of the LFO moves the cutoff of a sound that has not been touched.
+    try std.testing.expect(moved[2] > 0.01 * peak);
+}
+
+test "matrix: a sound as it begins goes 0.65 octaves either way with the first LFO, and stands still without its route" {
+    // As far as it went while the engine took the LFO there by itself. A
+    // square LFO of 1 Hz stands at either end long enough to be read: as
+    // loud there as the same saw under a cutoff that is set to that place.
+    const seen = struct {
+        /// The level between 0.25 and 0.45 s and between 0.75 and 0.95 s.
+        fn levels(cutoff: f64, depth: f64, route: bool) ![2]f64 {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            const ps = &eng.param_state;
+            ps.set_param(.osc1_engine, 1.0); // saw
+            ps.set_param(.filter_cutoff, cutoff);
+            ps.set_param(.lfo_waveform, 2.0); // square
+            ps.set_param(.lfo_rate, 1.0);
+            ps.set_param(.lfo_depth, depth);
+            if (!route) ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), 0.0);
+            // The partials of this note stand around the cutoff: its level tells where the cutoff is.
+            eng.handle_midi_event(&[_]u8{ 0x90, 84, 100 });
+            var left: [BLOCK_SIZE]f32 = undefined;
+            var right: [BLOCK_SIZE]f32 = undefined;
+            var power: [2]f64 = .{ 0.0, 0.0 };
+            var count: [2]f64 = .{ 0.0, 0.0 };
+            for (0..330) |b| {
+                eng.process(&left, &right, BLOCK_SIZE);
+                const at = @as(f64, @floatFromInt(b * BLOCK_SIZE)) / 44100.0;
+                const half: usize = if (at < 0.5) 0 else 1;
+                const within = at - 0.5 * @as(f64, @floatFromInt(half));
+                if (within < 0.25 or within > 0.45) continue;
+                for (left) |x| power[half] += @as(f64, x) * x;
+                count[half] += BLOCK_SIZE;
+            }
+            return .{ 10.0 * @log10(power[0] / count[0]), 10.0 * @log10(power[1] / count[1]) };
+        }
+    }.levels;
+    const moved = try seen(1000.0, 1.0, true);
+    const up = try seen(1000.0 * @exp2(0.65), 0.0, true);
+    const down = try seen(1000.0 * @exp2(-0.65), 0.0, true);
+    const taken_out = try seen(1000.0, 1.0, false);
+    const still = try seen(1000.0, 0.0, true);
+    std.debug.print("\ninit under its LFO: {d:.3} and {d:.3} dB; cutoff set 0.65 octaves up {d:.3}, down {d:.3}; without its route {d:.3} and {d:.3}, at rest {d:.3} and {d:.3}\n", .{ moved[0], moved[1], up[0], down[1], taken_out[0], taken_out[1], still[0], still[1] });
+    try std.testing.expect(up[0] - down[1] > 1.0);
+    try std.testing.expectApproxEqAbs(up[0], moved[0], 0.05);
+    try std.testing.expectApproxEqAbs(down[1], moved[1], 0.05);
+    try std.testing.expectEqual(still, taken_out);
 }
 
 /// The largest second difference of a recording: of a steady sine its size times the square of its angle a sample, of a step the step itself.

@@ -471,6 +471,15 @@ pub const ParamID = enum(u16) {
     tuning_root = 372,
     tuning_ref_note = 373,
     tuning_ref_hz = 374,
+    // How far the rate of an LFO that runs free follows the key (0 not at
+    // all, 1 an octave an octave, C4 the pivot), and its rate times 250
+    // (AUDIO_RATE_FACTOR).
+    // The rate's own range stays: a host automates it and a preset stores it
+    // in Hz, a wider one would move them.
+    lfo_keytrack = 375,
+    lfo2_keytrack = 376,
+    lfo_audio = 377,
+    lfo2_audio = 378,
     // The color of the physical string's pluck (WP-530, physical.zig
     // `excite_color`): 0 a white burst (a plectrum, every build before),
     // 1 a burst of 1/k (a finger), steplessly between. A state or preset
@@ -521,6 +530,11 @@ pub const ParamID = enum(u16) {
 // ── ParamSnapshot ────────────────────────────────────────────────────
 
 pub const PARAM_COUNT: usize = 1024;
+
+/// An LFO's rate with its audio switch on (lfo_audio, lfo2_audio): the
+/// knob's 0.01 to 20 Hz become 2.5 Hz to 5 kHz.
+pub const AUDIO_RATE_FACTOR: f32 = 250.0;
+
 /// Words of a bit for each parameter.
 pub const PARAM_WORDS: usize = PARAM_COUNT / 64;
 
@@ -792,6 +806,10 @@ pub fn spec(id: ParamID) Spec {
         .tuning_root => .{ .min = 0.0, .max = 127.0, .default = 60.0, .whole = true },
         .tuning_ref_note => .{ .min = 0.0, .max = 127.0, .default = 69.0, .whole = true },
         .tuning_ref_hz => .{ .min = 1.0, .max = 20000.0, .default = 440.0, .unit = "Hz" },
+        .lfo_keytrack => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
+        .lfo2_keytrack => .{ .min = 0.0, .max = 1.0, .default = 0.0 },
+        .lfo_audio => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
+        .lfo2_audio => .{ .min = 0.0, .max = 1.0, .default = 0.0, .whole = true },
         .eq_band_0_freq => .{ .min = 20.0, .max = 20000.0, .default = 60.0, .unit = "Hz" },
         .eq_band_1_freq => .{ .min = 20.0, .max = 20000.0, .default = 170.0, .unit = "Hz" },
         .eq_band_2_freq => .{ .min = 20.0, .max = 20000.0, .default = 310.0, .unit = "Hz" },
@@ -1058,6 +1076,12 @@ pub fn number_of(layer: usize, id: ParamID) u32 {
 pub const MOD_MATRIX_BASE: usize = 220;
 pub const MOD_MATRIX_SLOT_STRIDE: usize = 3;
 pub const MOD_MATRIX_SLOT_COUNT: usize = 8;
+
+/// Whether a number is the amount of a route of the modulation matrix.
+pub fn is_route_amount(id: usize) bool {
+    return id >= MOD_MATRIX_BASE and id < MOD_MATRIX_BASE + MOD_MATRIX_SLOT_COUNT * MOD_MATRIX_SLOT_STRIDE and
+        (id - MOD_MATRIX_BASE) % MOD_MATRIX_SLOT_STRIDE == 2;
+}
 pub const LFO_STEP_BASE: usize = 300;
 pub const LFO_DRAW_BASE: usize = 400;
 pub const LFO_STEP_COUNT: usize = 16;
@@ -1146,6 +1170,10 @@ pub const ParamSnapshot = struct {
         inline for (@typeInfo(ParamID).@"enum".fields) |field| {
             snap.values[field.value] = spec(@enumFromInt(field.value)).default;
         }
+        // The first route: the first LFO (source 0) to the cutoff (target 0),
+        // 0.65 octaves either way. It is heard once the LFO has a depth, and
+        // it stands in the matrix as any other.
+        snap.values[MOD_MATRIX_BASE + 2] = 0.65;
         // The user wavetable: key 0 a sine, key 1 a saw of eight harmonics.
         snap.values[WT_USER_BASE] = 1.0;
         for (0..8) |n| snap.values[WT_USER_BASE + WT_USER_HARMONICS + n] = 1.0 / @as(f64, @floatFromInt(n + 1));
@@ -1589,7 +1617,8 @@ test "every parameter has a spec: its default within its range, whole values who
     // + the 7 of the vocoder (WP-451).
     // + the voice limit of a layer.
     // + the envelopes' times following the key.
-    try std.testing.expectEqual(@as(usize, 344), count);
+    // + the LFOs at audio rate and by the key.
+    try std.testing.expectEqual(@as(usize, 348), count);
 }
 
 test "a new sound is every parameter at its spec's default, in every layer (#539 A20)" {

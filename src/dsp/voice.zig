@@ -186,6 +186,11 @@ pub const VoiceCold = struct {
     uni_phases1: [CHUNK_SIZE][MAX_UNISON]f32 = [_][MAX_UNISON]f32{[_]f32{0.0} ** MAX_UNISON} ** CHUNK_SIZE,
     uni_phases2: [CHUNK_SIZE][MAX_UNISON]f32 = [_][MAX_UNISON]f32{[_]f32{0.0} ** MAX_UNISON} ** CHUNK_SIZE,
     uni_phases3: [CHUNK_SIZE][MAX_UNISON]f32 = [_][MAX_UNISON]f32{[_]f32{0.0} ** MAX_UNISON} ** CHUNK_SIZE,
+    /// What each phase has no room for, the lower bits of a whole number
+    /// (dsp/turns.zig): by oscillator, the voice in the middle first. A
+    /// unison read block by block keeps it; whoever else writes a phase leaves
+    /// 0 here, and so does the start of a note.
+    phase_rest: [CHUNK_SIZE][OSC_COUNT][MAX_UNISON]u8 = std.mem.zeroes([CHUNK_SIZE][OSC_COUNT][MAX_UNISON]u8),
     // Sub-oscillator phase (WP-186)
     sub_phase: [CHUNK_SIZE]f32 = [_]f32{0.0} ** CHUNK_SIZE,
     // Colored noise filter state (WP-186)

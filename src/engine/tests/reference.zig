@@ -396,7 +396,46 @@ fn reference_rest(r: *Reference) void {
     r.run(20);
 }
 
-const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modulation", "arp and chords", "effects", "voices", "rest" };
+/// Three oscillators of sixteen unison voices each and nothing that needs the
+/// voice loop, so that they go through the block: at rest, under the wheel,
+/// with a level and a detune that move. Then a warp comes in and goes again,
+/// and the notes go over to the loop and back. The run says itself that it
+/// took both ways: the one called "oscillators" plays its unisons with ring,
+/// sync and cross modulation, all of them in the loop.
+fn reference_unison(r: *Reference) !void {
+    r.all(.{
+        .{ .osc1_engine, 1.0 },       .{ .osc2_engine, 2.0 },      .{ .osc3_engine, 3.0 },
+        .{ .osc1_level, 0.5 },        .{ .osc2_level, 0.4 },       .{ .osc3_level, 0.4 },
+        .{ .osc1_uni_count, 16.0 },   .{ .osc2_uni_count, 16.0 },  .{ .osc3_uni_count, 16.0 },
+        .{ .osc1_uni_detune, 0.3 },   .{ .osc2_uni_detune, 0.2 },  .{ .osc3_uni_detune, 0.4 },
+        .{ .osc1_uni_spread, 0.8 },   .{ .osc2_uni_spread, 0.5 },  .{ .osc3_uni_spread, 1.0 },
+        .{ .osc2_detune, 7.0 },       .{ .osc3_detune, -11.0 },    .{ .osc1_warp1_mode, 1.0 },
+        .{ .osc1_warp1_amount, 0.0 }, .{ .filter_cutoff, 6000.0 }, .{ .env_release, 0.03 },
+    });
+    for ([_]usize{ 33, 57, 81 }) |note| r.on(note, 100);
+    r.run(6);
+    r.midi(&[_]u8{ 0xE0, 0, 90 });
+    r.run(4);
+    r.all(.{ .{ .osc2_level, 0.6 }, .{ .osc1_uni_detune, 0.5 } });
+    r.run(4);
+    // Blocks that are no whole one.
+    for ([_]u32{ 64, 37, 1, 90 }) |count| r.frames(count);
+    const through_block = r.eng.test_unison_runs;
+    try std.testing.expect(through_block > 0);
+
+    r.set(.osc1_warp1_amount, 0.5);
+    r.run(8);
+    try std.testing.expectEqual(through_block, r.eng.test_unison_runs);
+
+    // The warp glides off in 91 blocks and its path fades in three more.
+    r.set(.osc1_warp1_amount, 0.0);
+    r.run(100);
+    try std.testing.expect(r.eng.test_unison_runs > through_block);
+    for ([_]usize{ 33, 57, 81 }) |note| r.off(note);
+    r.run(8);
+}
+
+const REFERENCE_RUNS = [_][]const u8{ "filters", "oscillators", "engines", "modulation", "arp and chords", "effects", "voices", "rest", "unison" };
 /// Recorded on 2026-11-22 from the engine before it was taken apart
 /// (main at 1f25636), debug build. "effects" again with the layers
 /// (WP-499): the pan is the layer's now and stands in front of the master
@@ -604,7 +643,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the grains: each voice and oscillator draws from a start of its own.
     // And for the wavetable on oscillator 1, which starts at its phase, not at 0,
     // and adds it up in 32 bits as on the other two.
-    0x11e8ce957d6048c7,
+    // And for phase distortion: it reads the sine's polynomial, not libm's
+    // sin. The run moves by -126.9 dB under its own level.
+    0x67fef2cecb159470,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
@@ -633,6 +674,10 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     voices_reference_hash(voice.MAX_VOICES) orelse 0,
     // rest
     0x09c70db7a0d59a7a,
+    // unison
+    // Three oscillators of sixteen voices through the block, with a warp that comes and goes.
+    // Anew for the phase mode FIX: oscillators 2 and 3 start on the shape oscillator 1 has.
+    0xdd0a4a81b9a9f776,
 };
 
 fn voices_reference_hash(pool: usize) ?u64 {
@@ -654,7 +699,8 @@ fn reference_run(which: usize) !u64 {
         4 => reference_arp_and_chords(&r),
         5 => reference_effects(&r),
         6 => reference_voices(&r),
-        else => reference_rest(&r),
+        7 => reference_rest(&r),
+        else => try reference_unison(&r),
     }
     // A run that gave silence, or something that is no number, shows nothing.
     try std.testing.expect(r.finite and !r.refused);
@@ -662,7 +708,7 @@ fn reference_run(which: usize) !u64 {
     return r.hasher.final();
 }
 
-test "reference: eight runs through the engine are sample for sample what they were" {
+test "reference: nine runs through the engine are sample for sample what they were" {
     const debug = @import("builtin").mode == .Debug;
     var as_recorded = true;
     for (REFERENCE_RUNS, REFERENCE_HASHES, 0..) |name, recorded, which| {
