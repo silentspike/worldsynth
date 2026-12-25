@@ -1,5 +1,6 @@
 <script lang="ts">
   import { pulled, takesBack, type Press } from '$lib/utils/pull';
+  import { toSend, type Sent } from '$lib/utils/sent';
   import { paramStore, meteringStore } from '$lib/stores/params.svelte';
   import { P } from '$lib/params/engine';
 
@@ -13,6 +14,7 @@
   /** Pixels of a drag for one beat a minute. */
   const DRAG_PX = 2;
 
+  const sent: Sent = {};
   let el: HTMLDivElement | undefined = $state();
   let editing = $state(false);
   let typed = $state('');
@@ -33,7 +35,7 @@
     if (!Number.isFinite(next) || fromHost) return false;
     const held = Math.min(MAX, Math.max(MIN, Math.round(next * 10) / 10));
     // A drag reports every move of the mouse: only a new value is sent.
-    if (held !== paramStore.stored(P.tempo, DEFAULT)) paramStore.send(P.tempo, held);
+    if (toSend(sent, held, paramStore.stored(P.tempo, DEFAULT))) paramStore.send(P.tempo, held);
     return true;
   }
 
@@ -68,7 +70,7 @@
     if (steps !== 0) {
       drag.set = true;
       set(drag.value + steps * (e.shiftKey ? 0.1 : 1));
-    } else if (takesBack(drag) && !fromHost && drag.held !== paramStore.stored(P.tempo, DEFAULT)) paramStore.send(P.tempo, drag.held);
+    } else if (takesBack(drag) && !fromHost && toSend(sent, drag.held, paramStore.stored(P.tempo, DEFAULT))) paramStore.send(P.tempo, drag.held);
   }
 
   function onPointerUp(): void {

@@ -52,6 +52,9 @@ class Labels(unittest.TestCase):
         self.client.screenshot("neural-not-connected")
 
     def test_the_screen_keyboard_says_what_each_control_does(self):
+        # The bottom row shows one thing at a time, and another test may have left the chord there.
+        self.client.click(testid="btn-header-keys")
+        time.sleep(0.3)
         for selector in (
             '[data-testid="slider-kbd-pitch"][title^="Pitch wheel"]',
             '[data-testid="slider-kbd-mod"][title^="Mod wheel"]',

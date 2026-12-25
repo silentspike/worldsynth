@@ -108,6 +108,16 @@ class NumberFields(unittest.TestCase):
             self.client.set_knob(testid="field-scene-morph-y", value=0.765)
             self.assertEqual([0.234, 0.765], self.held([MORPH_X, MORPH_Y]))
             self.client.screenshot("morph-number-fields")
+            # Led one after the other while the morph still glides, each is where it was led: the engine tells its values
+            # while it glides, and one from before does not stand in for what is asked for.
+            for n in range(20):
+                self.client.set_knob(testid="field-scene-morph-x", value=(n + 1) % 2)
+                self.client.set_knob(testid="field-scene-morph-y", value=0.1)
+                deadline = time.monotonic() + 1.0
+                while engine_param_values([MORPH_Y])[MORPH_Y] != 0.1 and time.monotonic() < deadline:
+                    pass
+                self.client.set_knob(testid="field-scene-morph-y", value=0)
+                self.assertEqual([(n + 1) % 2, 0], self.held([MORPH_X, MORPH_Y]), f"round {n}")
         finally:
             self.client.click(testid="btn-morph-close")
             self.send(MORPH_ON, 0)

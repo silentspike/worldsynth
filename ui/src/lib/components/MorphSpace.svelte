@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { P } from '$lib/params/engine';
+  import { P, SCENE_PARAMS } from '$lib/params/engine';
   // WP-193: 4-Corner Morph Overlay.
   // 4 feste Corner A=(0,0) B=(1,0) C=(0,1) D=(1,1).
   // Cursor-Position bidirektional an die Morph-Parameter des aktiven Layers gebunden.
@@ -189,13 +189,13 @@
 
     <div class="place" role="group" aria-label="Place in the morph space">
       <ScrubField
-        label="Scene morph X" caption="X" testid="field-scene-morph-x" paramId={PARAM_MORPH_X}
+        label="Scene morph X" caption="X" testid="field-scene-morph-x" paramId={PARAM_MORPH_X} leads={SCENE_PARAMS}
         min={0} max={1} step={0.001} value={cursorX} disabled={!padEnabled} format={(v) => v.toFixed(3)}
         title="From A and C (0) to B and D (1): drag, wheel, arrow keys, or double-click to type"
         onchange={(x) => paramStore.send(PARAM_MORPH_X, x)}
       />
       <ScrubField
-        label="Scene morph Y" caption="Y" testid="field-scene-morph-y" paramId={PARAM_MORPH_Y}
+        label="Scene morph Y" caption="Y" testid="field-scene-morph-y" paramId={PARAM_MORPH_Y} leads={SCENE_PARAMS}
         min={0} max={1} step={0.001} value={cursorY} disabled={!padEnabled} format={(v) => v.toFixed(3)}
         title="From A and B (0) to C and D (1): drag, wheel, arrow keys, or double-click to type"
         onchange={(y) => paramStore.send(PARAM_MORPH_Y, y)}
@@ -212,7 +212,7 @@
       aria-label="Morph Enable Toggle"
       title={enableTitle}
       data-testid="btn-morph-enable"
-      data-param-id={PARAM_MORPH_ENABLE} data-value={1} data-off={0}
+      data-param-id={PARAM_MORPH_ENABLE} data-value={1} data-off={0} data-leads={SCENE_PARAMS.join(' ')}
     >
       {enable ? 'MORPH ON' : 'MORPH OFF'}
     </button>

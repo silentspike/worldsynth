@@ -72,6 +72,25 @@ def test_the_walk_finds_what_a_choice_moves_without_a_word(made):
     assert made.unsaid(link, before, {84: 1.0, 85: 250.0, 86: 375.0}) == []
     assert made.unsaid(link, before, {84: 1.0, 85: 375.0, 86: 375.0}) == [85]
     assert made.unsaid(control("btn-link", [84], "toggle"), before, {84: 1.0, 85: 250.0, 86: 375.0}) == [86]
+    assert made.unsaid(control("btn-morph", [84], "toggle", leads=[86]), before, {84: 1.0, 85: 250.0, 86: 375.0}) == []
+
+
+def test_the_table_keeps_what_a_control_moves_and_what_it_leads(made):
+    table = made.table([control("btn-link", [84], "toggle", sets=[1], off=[0], moves=[86]), control("field-x", [210], "value", leads=[11, 10])])
+    assert table["84"]["moves"] == [86] and "leads" not in table["84"]
+    assert table["210"]["leads"] == [11, 10] and "moves" not in table["210"]
+
+
+def test_the_morph_leads_what_a_scene_holds():
+    """By the engine's own lists (scenes.zig): one more in a scene, and the window's controls have to say so."""
+    scenes = (ROOT / "src" / "engine" / "scenes.zig").read_text()
+    names = [name for ids in ("CONTINUOUS_IDS", "DISCRETE_IDS")
+             for name in re.findall(r"\.(\w+)", re.search(rf"^pub const {ids} = \[_\]param\.ParamID\{{(.*?)^\}};", scenes, re.M | re.S).group(1))]
+    numbers = {name: int(number) for name, number in re.findall(r"^    (\w+) = (\d+),", (ROOT / "src" / "engine" / "param.zig").read_text(), re.M)}
+    window = load_fixture("worldsynth")["ui_window"]
+    assert len(names) > 50
+    for number in (210, 211, 212):
+        assert window[number]["leads"] == [numbers[name] for name in names], window[number]["testid"]
 
 
 class Window:

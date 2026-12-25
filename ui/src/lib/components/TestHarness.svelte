@@ -927,6 +927,9 @@
       // What it sets beside its own parameter, where the player expects it to (LINK brings the right time to the left).
       const moves = numbers(el.getAttribute('data-moves')) as number[] | null;
       if (moves !== null) entry.moves = moves.map((id) => inLayer(id));
+      // What the engine sets by it from then on: it does not come back to what it was (the scenes, by the morph).
+      const leads = numbers(el.getAttribute('data-leads')) as number[] | null;
+      if (leads !== null) entry.leads = leads.map((id) => inLayer(id));
       if (el instanceof HTMLSelectElement) {
         const held = (o: HTMLOptionElement): (number | string)[] | null => numbers(o.getAttribute('data-value'));
         entry.options = [...el.options].map((o) => ({ value: o.value, text: o.textContent?.trim() ?? '', sets: held(o), disabled: o.disabled }));

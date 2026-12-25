@@ -118,6 +118,12 @@ TABS = ("tab-", "radio-", "btn-mseg-tab-", "btn-header-keys", "btn-header-seq", 
         "btn-header-osc-view", "btn-header-neural-view", "btn-wavetable-key-")
 
 
+def _beside(control: Control) -> tuple:
+    """What a control sets beside its own parameter as a player expects it to. What it `moves` comes back to what the
+    suite had set; what it `leads` stays where it brings it: the values of the scenes, by the place between them."""
+    return (*control.spec.get("moves", ()), *control.spec.get("leads", ()))
+
+
 def _choice(choices: dict, value: float) -> str | None:
     """What stands for this value in a row or a list: 1/3 is written as 0.333333 in the table."""
     return next((what for key, what in choices.items() if abs(float(key) - value) <= 1e-5), None)
@@ -709,7 +715,7 @@ class TransportAdapter:
                     self.ledger.unproved(self.name_of(want.param_id), f"{want.control.testid} was moved while something sounded, and before "
                                          "the engine was read a command came that may set parameters itself", want.takes)
             return set()
-        mine = {self._own_id(want.param_id // LAYER_STRIDE, number) for want in movers for number in (want.number, *want.control.spec.get("moves", ()))}
+        mine = {self._own_id(want.param_id // LAYER_STRIDE, number) for want in movers for number in (want.number, *_beside(want.control))}
         strays = {param_id: value for param_id, value in self._read_layers({param_id // LAYER_STRIDE for param_id in self._stood}).items()
                   if param_id not in mine and param_id in self._stood and value != self._stood[param_id]}
         if not strays:
@@ -874,7 +880,7 @@ class TransportAdapter:
         after = self._operate(layer, shown, turned_back)
         mine = {want.number for want in wants}
         # What a control moves beside its own parameter as a player expects it to, it says itself.
-        mine |= {number for want, _goal, _near in shown for number in want.control.spec.get("moves", ())}
+        mine |= {number for want, _goal, _near in shown for number in _beside(want.control)}
         # Also what moved only on the way to the other value: a second parameter that is turned to the same value and
         # stood there already is back where it was.
         others = {number: value for held in (turned_back, after) for number, value in held.items() if number not in mine and value != before.get(number)}
@@ -1211,7 +1217,7 @@ class TransportAdapter:
         entry = self.fixture.get("ui_window", {}).get(number)
         if control is not None and entry is not None and entry["testid"] == control.testid:
             control.via = control.via or tuple(entry.get("via", ()))
-            control.spec = {key: entry[key] for key in ("with", "moves") if key in entry} | control.spec
+            control.spec = {key: entry[key] for key in ("with", "moves", "leads") if key in entry} | control.spec
         return control
 
     def _named_control(self, number: int, value) -> Control | None:
