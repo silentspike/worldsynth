@@ -944,7 +944,7 @@ fn cmdAnalyse(allocator: std.mem.Allocator, args: []const []const u8) !void {
             continue;
         }
         var meta = doc.meta;
-        meta.setAnalysis(.{ .axes = c.axes(), .width = c.width, .mod_rate_hz = c.mod_rate_hz });
+        meta.setAnalysis(c.analysis());
         // --add-tags: the tags the character speaks for, beside the preset's own.
         var all_tags: std.ArrayList([]const u8) = .empty;
         defer all_tags.deinit(allocator);
@@ -976,7 +976,7 @@ fn isWavFile(path: []const u8) bool {
 fn printCharacter(path: []const u8, c: *const character.Character) !void {
     var tags_buf: [12][]const u8 = undefined;
     const tags = character.suggestTags(c, &tags_buf);
-    try out.print("{s}  brightness {d:.2}  warmth {d:.2}  movement {d:.2}  richness {d:.2}  attack {d:.2}  ({d:.0} Hz, {d:.0} ms, flatness {d:.3})  width {d:.2} (r {d:.2})  mod rate {d:.2}", .{ path, c.brightness, c.warmth, c.movement, c.richness, c.attack, c.centroid_hz, c.attack_ms, c.flatness, c.width, c.correlation, c.mod_rate });
+    try out.print("{s}  brightness {d:.2}  warmth {d:.2}  movement {d:.2}  richness {d:.2}  attack {d:.2}  ({d:.0} Hz, {d:.0} ms, flatness {d:.3}, rolloff {d:.0} Hz)  width {d:.2} (r {d:.2})  mod rate {d:.2}", .{ path, c.brightness, c.warmth, c.movement, c.richness, c.attack, c.centroid_hz, c.attack_ms, c.flatness, c.rolloff_hz, c.width, c.correlation, c.mod_rate });
     if (c.mod_source != .none) try out.print(" ({d:.2} Hz, {s})", .{ c.mod_rate_hz, @tagName(c.mod_source) });
     try out.writeAll("  tags:");
     for (tags) |t| try out.print(" {s}", .{t});
@@ -995,6 +995,7 @@ fn writeCharacterItem(w: *std.Io.Writer, count: *usize, path: []const u8, c: ?*c
             .{ "richness", ch.richness },       .{ "attack", ch.attack },     .{ "centroid_hz", ch.centroid_hz },
             .{ "attack_ms", ch.attack_ms },     .{ "flatness", ch.flatness }, .{ "width", ch.width },
             .{ "correlation", ch.correlation }, .{ "mod_rate", ch.mod_rate }, .{ "mod_rate_hz", ch.mod_rate_hz },
+            .{ "rolloff_hz", ch.rolloff_hz },
         };
         // Five digits: the bank gate tells identical takes apart at four.
         for (fields) |fv| {
@@ -1084,6 +1085,9 @@ fn cmdIndex(allocator: std.mem.Allocator, args: []const []const u8) !void {
         } else try ew.writeAll("null");
         if (doc.meta.width) |v| try ew.print(",\"width\":{d:.4}", .{v}) else try ew.writeAll(",\"width\":null");
         if (doc.meta.mod_rate_hz) |v| try ew.print(",\"mod_rate_hz\":{d:.4}", .{v}) else try ew.writeAll(",\"mod_rate_hz\":null");
+        if (doc.meta.centroid_hz) |v| try ew.print(",\"centroid_hz\":{d:.1}", .{v}) else try ew.writeAll(",\"centroid_hz\":null");
+        if (doc.meta.flatness) |v| try ew.print(",\"flatness\":{d:.5}", .{v}) else try ew.writeAll(",\"flatness\":null");
+        if (doc.meta.rolloff_hz) |v| try ew.print(",\"rolloff_hz\":{d:.1}", .{v}) else try ew.writeAll(",\"rolloff_hz\":null");
         try ew.writeByte('}');
         count += 1;
     }

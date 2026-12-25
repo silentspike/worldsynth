@@ -106,7 +106,7 @@ $T new --name "Glass Choir" --category pad --tags airy,evolving --set osc1_engin
 $T index presets/factory --out presets/preset_index.json
 $T audition presets/factory --out "$TMPDIR/audition"   # index.html to listen through a bank
 $T spec                                     # every parameter with its range, for generators
-$T analyse --write presets/factory          # meta.character (five axes, width, mod_rate_hz) on one held note C3, tags proposed
+$T analyse --write presets/factory          # meta.character (five axes, width, mod_rate_hz, centroid_hz, flatness, rolloff_hz) on one held note C3, tags proposed
 $T analyse --json A.json REFERENCES/*.wav   # the character of recordings, measured as recorded
 $T measure take.wav                         # loudness and true peak of a WAV (BS.1770-4)
 $T genome PRESET                            # a genetic preset's partials against its genome
@@ -225,6 +225,7 @@ room and the microphones, not the instrument.
 | Measurement | What it is | Known values (tests) |
 |---|---|---|
 | `width` | the smaller over the larger eigenvalue of the covariance of left and right: how much of the sound is not one source; `correlation` beside it | mono, hard panned, one side inverted: 0; independent channels: 0.99; correlation 0.5: 0.33, 0.9: 0.053 |
+| `centroid_hz`, `flatness`, `rolloff_hz` | the spectrum of the held sound from 20 Hz to 16 kHz in plain numbers: its centre of gravity, the geometric over the arithmetic mean of its power, and the frequency below which 85 % of the power lies | a sine of 220 Hz: rolloff at 220 Hz; a saw of 220 Hz: at its fourth partial, 880 Hz; white noise: 13.6 kHz, flatness over 0.5 |
 | `mod_rate` | the rate of the periodic part of the movement (level or centroid): the sine that, fitted with a parabola by least squares, explains at least 40 % of the curve's movement, from two cycles in the note to 20 Hz; on a log scale 0.25 Hz (0) to 20 Hz (1), `mod_rate_hz` and `mod_source` (`level`, `centroid`, `none`) beside it | tremolo 0.8, 3, 7, 15 Hz and a filter wobble of 3 Hz within 3 %; a decay, a closing filter, a steady tone, a random level: none |
 | `movement_hold` | the movement in the same arithmetic, but only where the sound is held: from the start of the movement's window until the sound last lies within 12 dB of its loudest before the key is let go (a silence in between counts as 30 dB down); `hold_s` beside it, null under half a second | a decay after a steady second: the movement of the whole note counts it, this one does not; a tremolo: both alike; a gate of 2 Hz moves, however deep it shuts |
 | `decay` | how fast the level falls while the key is down, `decay_db_s` in dB a second: between the first and the last window of 2 ms that lie within 12 dB of the loudest before the key is let go, the line through the medians of the first and the last third; on a log scale 0 (0) to 240 dB/s (1). It counts within an octave of C3: a low string rings longer than a high one | decays of 2, 8, 30 and 120 dB/s within 3 %; a steady tone, a swell, a tremolo and a tone its player ends early: under 0.5 |
