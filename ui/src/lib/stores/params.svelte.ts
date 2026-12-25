@@ -67,12 +67,18 @@ export const paramStore = {
     // are made anew once for all of them, not four times (#539).
     if (fullSyncPending) return;
     fullSyncPending = true;
+    const soon = (step: () => void) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(step) : setTimeout(step, 16));
     const bump = () => {
+      // A number that is being typed would go with its section. The values are
+      // in already; the sections wait until the field is closed.
+      if (typeof document !== 'undefined' && document.activeElement?.hasAttribute('data-typing')) {
+        soon(bump);
+        return;
+      }
       fullSyncPending = false;
       fullSyncEpoch += 1;
     };
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(bump);
-    else setTimeout(bump, 16);
+    soon(bump);
   },
   send(id: number, val: number): void {
     const number = inLayer(id);
