@@ -1976,6 +1976,31 @@ test "a state from before the formant filter's vowel moved to the morph keeps it
     std.debug.print("\n", .{});
 }
 
+test "a route taken out of the matrix is out in a state of the host, on layer A and on the ones that save only what is not their default" {
+    const amount = param.MOD_MATRIX_BASE + 2;
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    const engine = synth.engine.?;
+    // Every layer begins with it: the first LFO to the cutoff. Out on A and C.
+    for ([_]usize{ 0, 2 }) |layer| {
+        try std.testing.expect(engine.layer_state(layer).read_snapshot().values[amount] != 0.0);
+        engine.layer_state(layer).set_param(@enumFromInt(amount), 0.0);
+    }
+    var out_ctx = MockOutputStream{};
+    const ostream = clap_ostream_t{ .ctx = @ptrCast(&out_ctx), .write = MockOutputStream.write_fn };
+    try std.testing.expect(state_save(&synth.plugin, &ostream));
+
+    const other = try create_test_synth();
+    defer destroy_test_synth(other);
+    var in_ctx = MockInputStream{ .data = out_ctx.buffer[0..out_ctx.pos] };
+    const istream = clap_istream_t{ .ctx = @ptrCast(&in_ctx), .read = MockInputStream.read_fn };
+    try std.testing.expect(state_load(&other.plugin, &istream));
+    for (0..param.LAYER_COUNT) |layer| {
+        const want: f64 = if (layer == 0 or layer == 2) 0.0 else param.ParamSnapshot.init_defaults().values[amount];
+        try std.testing.expectEqual(want, other.engine.?.layer_state(layer).read_snapshot().values[amount]);
+    }
+}
+
 test "a state from before the physical string's pluck color loads it at 0, the white burst it played; one of now keeps its color (WP-530)" {
     const synth = try create_test_synth();
     defer destroy_test_synth(synth);
