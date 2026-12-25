@@ -60,6 +60,11 @@ pub const VoiceManager = struct {
     heard: ?*const [voice.MAX_VOICES]u32 = null,
     // xorshift32 PRNG for random phase (audio-safe: no heap, no branches, deterministic)
     prng_state: u32 = PRNG_START,
+    /// The voices that stand somewhere in their cycles, from a note they
+    /// played: one that has not played yet gets its place with its first
+    /// note. Set for all of them at power-up, every page of the 512 voices
+    /// was touched before a note was heard.
+    placed: std.StaticBitSet(voice.MAX_VOICES) = .initEmpty(),
     /// The frequency of each key as the engine's tuning has it (#535,
     /// engine/microtuning.zig); null: standard tuning (midi_to_freq).
     key_hz: ?*const [128]f32 = null,
@@ -96,17 +101,9 @@ pub const VoiceManager = struct {
     /// voices still sounding (a release ringing out) keep theirs: a jump
     /// would click.
     pub fn reset_free_phases(self: *VoiceManager) void {
-        const none = [_]f32{0.0} ** voice.MAX_UNISON;
-        for (&self.pool.hot, &self.pool.cold) |*hot, *cold| {
+        for (&self.pool.hot, 0..) |*hot, c| {
             for (0..voice.CHUNK_SIZE) |si| {
-                if (hot.active[si]) continue;
-                hot.phase[si] = 0.0;
-                hot.osc2_phase[si] = 0.0;
-                hot.osc3_phase[si] = 0.0;
-                cold.sub_phase[si] = 0.0;
-                cold.uni_phases1[si] = none;
-                cold.uni_phases2[si] = none;
-                cold.uni_phases3[si] = none;
+                if (!hot.active[si]) self.placed.unset(c * voice.CHUNK_SIZE + si);
             }
         }
     }
@@ -209,6 +206,10 @@ pub const VoiceManager = struct {
         const freq = self.freq_of(note);
         self.pool.hot[c].phase_inc[s] = freq / self.sample_rate;
 
+        if (!self.placed.isSet(idx)) {
+            self.placed.set(idx);
+            self.pool.spread_phases(idx);
+        }
         // Phase init per-OSC (0=fixed→0.0, 1=random, 2=free-running→keep),
         // as the layer of the note has it.
         const modes = self.phase_modes[layer];
@@ -250,11 +251,6 @@ pub const VoiceManager = struct {
         unison.start_phases(modes[0], spreads[0], counts[0], self.pool.hot[c].phase[s], &self.pool.cold[c].uni_phases1[s], self);
         unison.start_phases(modes[1], spreads[1], counts[1], self.pool.hot[c].osc2_phase[s], &self.pool.cold[c].uni_phases2[s], self);
         unison.start_phases(modes[2], spreads[2], counts[2], self.pool.hot[c].osc3_phase[s], &self.pool.cold[c].uni_phases3[s], self);
-
-        // Initialize wavetable f64 phase accumulators (WP-183)
-        self.pool.cold[c].wt_phase1[s] = 0.0;
-        self.pool.cold[c].wt_phase2[s] = 0.0;
-        self.pool.cold[c].wt_phase3[s] = 0.0;
 
         // Reset filter state (prevents transient artifacts from previous note)
         self.pool.cold[c].flt_state[s] = .{0.0} ** 16;
