@@ -85,7 +85,18 @@ class StereoMeter(unittest.TestCase):
     def settle(self):
         time.sleep(0.9)  # the half second the figures are taken over, the UI's next frames
         corr, width = frame_stereo()
+        self.assert_inside_its_strip()
         return corr, width, shown(self.client)
+
+    def assert_inside_its_strip(self):
+        """The text of a figure is there when the window cuts it off: every part has to lie inside the panel."""
+        layout = self.client.get_layout()
+        strip = layout["strip-buffer"]
+        for part in ("meter-stereo", "label-stereo-correlation", "label-stereo-width"):
+            box = layout.get(part)
+            self.assertIsNotNone(box, f"{part} is not in the window")
+            self.assertGreaterEqual(box["x"], strip["x"], f"{part} begins left of its panel")
+            self.assertLessEqual(box["x"] + box["w"], strip["x"] + strip["w"], f"{part} ends right of its panel: {box} in {strip}")
 
     def test_silence_centre_and_hard_left(self):
         ws_send_text(self.sock, json.dumps({"cmd": "reset"}))
