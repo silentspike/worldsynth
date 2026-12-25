@@ -263,10 +263,10 @@
   // At audio rate the same knob runs from 2.5 Hz to 5 kHz (param.zig, AUDIO_RATE_FACTOR); a synced LFO keeps the beat.
   let audio = $derived(lfoStates[activeLfo].audio);
   let rateFormat = $derived(audio && !sync ? audioRate : undefined);
-  let rateHint = $derived(!sync && knobKeytrack > 0 ? 'This is the rate at C4: it follows the key.' : '');
+  let rateHint = $derived(!sync && knobKeytrack > 0 ? 'This is the rate at C4: it follows the key played last.' : '');
   let keytrackHint = $derived(sync
     ? 'No effect while the LFO follows the beat (BPM).'
-    : 'How far the rate follows the key: 0 not at all, 1 an octave an octave, C4 the pivot.');
+    : 'How far the rate follows the key played last: 0 not at all, 1 an octave an octave, C4 the pivot. In a chord every note gets that rate.');
   const AUDIO_HINT = 'Audio rate: the LFO runs 250 times as fast, 2.5 Hz to 5 kHz. Cutoff and pitch follow it at every sample; '
     + 'every other target gets its average. The string, Granular and Spectral keep their pitch.';
   let retrigger = $derived(lfoStates[activeLfo].retrigger);
