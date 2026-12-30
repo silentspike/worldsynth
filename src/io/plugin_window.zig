@@ -39,6 +39,30 @@ pub const clap_host_params_t = extern struct {
 
 pub const CLAP_EXT_PARAMS: [*:0]const u8 = "clap.params";
 
+/// Parameters of each layer, a bit each.
+const HostSet = [param.LAYER_COUNT][param.PARAM_WORDS]u64;
+const NONE_SET: HostSet = @splat(@splat(0));
+
+/// The parameters the host set, to every client of `app` (null: none, they
+/// are let go): what each holds now, not what the host set. A window may
+/// have set it since, and that value stays. And once more a period later:
+/// where another thread held the parameters, the audio thread hands its
+/// values over with its next block.
+fn tellHostValues(app: ?*ws_server.WsApp, values: anytype, set: *HostSet) void {
+    const before = set.*;
+    set.* = NONE_SET;
+    if (app) |a| for (before, 0..) |words, layer| for (words, 0..) |word, w| {
+        var bits = word;
+        while (bits != 0) : (bits &= bits - 1) a.tellHeld(layer, w * 64 + @ctz(bits));
+    };
+    while (values.take()) |hv| {
+        const named = param.numbered(hv.number) orelse continue;
+        const id: usize = @intFromEnum(named.id);
+        if (app) |a| a.tellHeld(named.layer, id) else continue;
+        set[named.layer][id / 64] |= @as(u64, 1) << @intCast(id % 64);
+    }
+}
+
 pub const PluginWindow = struct {
     synth: *clap_plugin.SynthPlugin,
     token: ws_auth.Token,
@@ -66,6 +90,8 @@ pub const PluginWindow = struct {
     /// Held while the server is begun or ended and while the meter thread
     /// hands it the host's values.
     app_lock: std.Thread.Mutex = .{},
+    /// What the host set in the last period (`tellHostValues`).
+    host_set: HostSet = NONE_SET,
     /// The presets of the window (#202): the user's and the factory bank;
     /// made when the window first serves, kept while it lives.
     presets: ?*preset_library.PresetLibrary = null,
@@ -187,11 +213,7 @@ pub const PluginWindow = struct {
     fn showHostValues(self: *PluginWindow) void {
         self.app_lock.lock();
         defer self.app_lock.unlock();
-        while (self.synth.window_io.host_values.take()) |hv| {
-            if (self.server == null) continue;
-            const named = param.numbered(hv.number) orelse continue;
-            self.app.echoes.note(named.layer, @intFromEnum(named.id), hv.value, null);
-        }
+        tellHostValues(if (self.server == null) null else &self.app, &self.synth.window_io.host_values, &self.host_set);
     }
 
     /// The sound the host loaded, to every client of the window. The
@@ -383,6 +405,8 @@ pub fn wire_engine(app: *ws_server.WsApp, e: *Engine) void {
     // The files of the sample engines (#530): loaded into the plugin's
     // engine, saved with its state (state_tail.zig).
     app.sample_loader = @import("ws_samples.zig").Loader.of(e);
+    // What its audio thread reports, as the standalone's server has it.
+    app.audio_errors = e.error_queue;
 }
 
 /// The setters of the standalone's server the plugin's window does without:
@@ -576,6 +600,57 @@ test "a change from the window asks the host for a flush only while it does not 
     synth.host_params = null;
     requestFlush(&synth);
     try std.testing.expectEqual(@as(u32, 1), Host.flushes);
+}
+
+test "what the host automates is told as the parameter holds it: a value the window set since stays" {
+    var state: param.ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(0);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = ws_server.WsApp.init(&state, &learn, atoms.source(), &ignoreMidi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    var values: window_io.Spsc(window_io.HostValue, 512) = .{};
+    var set = NONE_SET;
+    var taken: ws_server.ParamEchoes.Taken = .{};
+    const cutoff = param.host_number_of(0, .filter_cutoff);
+
+    // The host sets 500, then the window 900, all before the values are told.
+    state.set_param(.filter_cutoff, 500.0);
+    try std.testing.expect(values.put(.{ .number = cutoff, .value = 500.0 }));
+    state.set_param(.filter_cutoff, 900.0);
+    tellHostValues(&app, &values, &set);
+    app.echoes.take(&taken);
+    try std.testing.expectEqual(@as(usize, 1), taken.count);
+    try std.testing.expectEqual(@as(f64, 900.0), taken.value[0]);
+
+    // The host's 700 reaches the parameters only after it was told: it is told a period later, and then no more.
+    tellHostValues(&app, &values, &set);
+    try std.testing.expect(values.put(.{ .number = cutoff, .value = 700.0 }));
+    tellHostValues(&app, &values, &set);
+    app.echoes.take(&taken);
+    state.set_param(.filter_cutoff, 700.0);
+    tellHostValues(&app, &values, &set);
+    app.echoes.take(&taken);
+    try std.testing.expectEqual(@as(usize, 1), taken.count);
+    try std.testing.expectEqual(@as(f64, 700.0), taken.value[0]);
+    tellHostValues(&app, &values, &set);
+    app.echoes.take(&taken);
+    try std.testing.expectEqual(@as(usize, 0), taken.count);
+
+    // No server: nothing is told, and nothing is kept for the next one.
+    try std.testing.expect(values.put(.{ .number = cutoff, .value = 100.0 }));
+    tellHostValues(null, &values, &set);
+    tellHostValues(&app, &values, &set);
+    app.echoes.take(&taken);
+    try std.testing.expectEqual(@as(usize, 0), taken.count);
 }
 
 test "the plugin window's server answers mseg_get, seq_get and tuning_get from the engine, not with 'no MSEG shapes here' (#535, #540)" {

@@ -1,11 +1,15 @@
-"""The fields of the chosen EQ band on the UI path."""
+"""The controls the suites had no hand for: the chips of the effects' order, and the fields of the chosen EQ band."""
+import itertools
+import random
+
 import pytest
 
-from audio_ears.core import transport
+from audio_ears.core import fx_order, transport
 from audio_ears.core.fixtures import load_fixture
 from audio_ears.core.transport import TransportAdapter
 from audio_ears.tests.ui_desk import Desk
 
+ORDER = 264
 BANDS = 8
 
 
@@ -21,6 +25,66 @@ def rig(page, values):
                                defaults=lambda: desk.defaults, machine=desk.machine)
     adapter._ui_layer = 0
     return adapter, desk
+
+
+def chips(value=0.0):
+    names = load_fixture()["ui_order"][ORDER]["chips"]
+    page = {name: {"param": ORDER, "kind": "chip", "effect": effect} for effect, name in enumerate(names)}
+    return rig({"strip-fx-order": {"param": ORDER, "kind": "surface"}, **page}, {ORDER: value})
+
+
+def test_a_number_and_its_order():
+    assert fx_order.order_of(0) == list(range(8)) and fx_order.order_of(fx_order.ORDERS - 1) == list(range(8))[::-1]
+    for number in random.Random(1).sample(range(fx_order.ORDERS), 200):
+        assert fx_order.order_number(fx_order.order_of(number)) == number
+
+
+def test_the_drags_bring_any_order_to_any_other_and_one_moved_effect_is_one_drag():
+    pick = random.Random(2)
+    for _ in range(300):
+        now, goal = (pick.sample(range(8), 8) for _ in range(2))
+        order = list(now)
+        for kind, to in fx_order.drags(now, goal):
+            order.remove(kind)
+            order.insert(to, kind)
+        assert order == goal
+    start = list(range(8))
+    for kind, to in itertools.product(range(8), range(8)):
+        goal = [other for other in start if other != kind]
+        goal.insert(to, kind)
+        assert len(fx_order.drags(start, goal)) == (0 if to == kind else 1)
+
+
+def test_the_order_is_set_by_dragging_its_chips():
+    adapter, desk = chips()
+    goal = fx_order.order_number((0, 6, 2, 3, 4, 5, 1, 7))  # the reverb in front of the distortion
+    adapter.set_param(ORDER, goal)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and desk.engine[ORDER] == goal
+    assert sorted(testid for testid, _points in desk.drags) == ["chip-fx-order-distortion", "chip-fx-order-reverb"]
+
+
+def test_an_order_that_stands_is_proved_by_another():
+    adapter, desk = chips()
+    adapter.set_param(ORDER, 0)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and desk.engine[ORDER] == 0.0 and len(desk.drags) == 2
+
+
+def test_a_chip_that_does_not_move_is_an_error():
+    adapter, desk = chips()
+    desk.draw = lambda points, *, testid=None: {"ok": True}
+    adapter.set_param(ORDER, 1)
+    adapter.flush_ui()
+    assert len(adapter.ledger.errors) == 1 and "does not stand there" in adapter.ledger.errors[0]
+
+
+def test_the_number_of_no_order_is_named_and_goes_past_the_chips():
+    adapter, desk = chips()
+    adapter.set_param(ORDER, 50000)
+    adapter.flush_ui()
+    assert desk.drags == [] and adapter.ledger.errors == []  # the engine refuses it; the desk here does not know
+    assert adapter.ledger.counts()[0] == 0
 
 
 def test_each_band_of_the_eq_is_set_by_the_fields_after_it_is_chosen():

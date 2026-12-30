@@ -20,6 +20,14 @@ _CONSTRAINT = re.compile(r"^\s*(>=|<=|>|<|==)\s*(-?\d+(?:\.\d+)?)\s*$")
 _MODEL_WITHIN = re.compile(r"^\s*model\s*±\s*(\d+(?:\.\d+)?)\s*$")
 _MODEL_BOUND = re.compile(r"^\s*(>=|<=)\s*model\s*([-+])\s*(\d+(?:\.\d+)?)\s*$")
 
+# The vowels in the order the formant filter goes through them with its morph
+# (src/dsp/formant_filter.zig: A at 0, E 0.25, I 0.5, O 0.75, U 1).
+VOWEL_ORDER = "aeiou"
+# Where the formants are looked for among the harmonics of a note: F1 of the
+# five vowels lies from 270 to 730 Hz, F2 from 840 to 2290 (Peterson & Barney).
+F1_BAND_HZ = (200.0, 950.0)
+F2_TOP_HZ = 2500.0
+
 
 def midi_hz(note: int) -> float:
     return 440.0 * 2.0 ** ((note - 69) / 12.0)
@@ -60,6 +68,71 @@ def _partials_rel(segment: np.ndarray, sr: int, f0: float) -> tuple[float, float
     strongest = float(20 * np.log10(np.max(mag[freqs >= 20.0]) + 1e-30))
     fund = _level_db(freqs, mag, f0)
     return fund - strongest, _level_db(freqs, mag, 2 * f0) - fund, _level_db(freqs, mag, 3 * f0) - fund
+
+
+def vowel_formants(morph: float, cutoff_hz: float) -> tuple[float, float]:
+    """F1 and F2 of the vowel at `morph`, as the formant filter is told to
+    place them: between two neighbouring vowels geometrically, and moved by
+    the cube root of cutoff / 1000 Hz."""
+    from ..stimuli.speech import VOWEL_FORMANTS
+    at = float(np.clip(morph, 0.0, 1.0)) * (len(VOWEL_ORDER) - 1)
+    k = min(int(at), len(VOWEL_ORDER) - 2)
+    below, above = VOWEL_FORMANTS[VOWEL_ORDER[k]], VOWEL_FORMANTS[VOWEL_ORDER[k + 1]]
+    place = (cutoff_hz / 1000.0) ** (1.0 / 3.0)
+    return tuple(below[i] ** (1.0 - (at - k)) * above[i] ** (at - k) * place for i in (0, 1))
+
+
+def saw_through_svf(f0: float, cutoff_hz: float, resonance: float, sr: int) -> tuple[float, float]:
+    """Harmonics 2 and 3 of a saw against its fundamental (dB) behind the
+    engine's SVF low-pass: 1/n of a saw, times the filter's own response
+    (src/dsp/filter.zig: two poles, damping 2 - 2 r, the cutoff prewarped)."""
+    damping = 2.0 - 2.0 * resonance
+
+    def level(n: int) -> float:
+        x = np.tan(np.pi * n * f0 / sr) / np.tan(np.pi * cutoff_hz / sr)
+        return float(-20 * np.log10(n) - 10 * np.log10((1 - x * x) ** 2 + (damping * x) ** 2))
+    return level(2) - level(1), level(3) - level(1)
+
+
+def _formants(segment: np.ndarray, sr: int, f0: float) -> tuple[float, float]:
+    """F1 and F2 of a voiced note, read off its harmonics: F1 by the rule of
+    every suite (core/formants.py), F2 the strongest harmonic above it. A
+    formant between two harmonics is found at one of them."""
+    from .formants import lowest_prominent_peak
+    freqs, mag = _spectrum(segment, sr)
+    at = [n * f0 for n in range(1, int(F2_TOP_HZ / f0) + 1)]
+    if not any(F1_BAND_HZ[0] <= hz <= F1_BAND_HZ[1] for hz in at):
+        return float("nan"), float("nan")
+    levels = [_level_db(freqs, mag, hz) for hz in at]
+    # Under its fundamental a note has nothing: with a point there the
+    # fundamental can be the peak (a U on a low note).
+    first = lowest_prominent_peak([0.0, *at], [min(levels) - 60.0, *levels], *F1_BAND_HZ)
+    above = [(level, hz) for level, hz in zip(levels, at) if hz > first + 0.5 * f0]
+    return first, max(above)[1] if above else float("nan")
+
+
+def notes_of_their_own(notes: list[int]) -> list[int]:
+    """Of the notes of a chord those whose fundamental is no harmonic of a
+    lower one. A C over a C lies on its second harmonic: left out, the lower
+    one fills its place, and no level at that frequency says it is missing."""
+    def is_harmonic(note: int, low: int) -> bool:
+        ratio = midi_hz(note) / midi_hz(low)
+        return round(ratio) >= 2 and abs(np.log2(ratio / round(ratio))) < 1 / 24
+    return [n for n in sorted(set(notes)) if not any(is_harmonic(n, low) for low in notes if low < n)]
+
+
+def _weakest_note_db(mono: np.ndarray, sr: int, notes: list[tuple[float, float, int]]) -> float:
+    """Of the notes that begin together, the weakest fundamental against the
+    strongest while all of them sound (`notes_of_their_own`)."""
+    start = min(s for s, _, _ in notes)
+    end = min(e for s, e, _ in notes if s == start)
+    own = notes_of_their_own([n for s, _, n in notes if s == start])
+    part = mono[int((start + NOTE_SKIP_S) * sr):int((end - NOTE_TAIL_S) * sr)]
+    if len(own) < 2 or len(part) < NOTE_MIN_S * sr:
+        return float("nan")
+    freqs, mag = _spectrum(part, sr)
+    levels = [_level_db(freqs, mag, midi_hz(n)) for n in own]
+    return min(levels) - max(levels)
 
 
 def profile_metrics(left: np.ndarray, right: np.ndarray, sr: int, f0_hz: float | None = None,
@@ -103,9 +176,16 @@ def profile_metrics(left: np.ndarray, right: np.ndarray, sr: int, f0_hz: float |
     metrics["attack_sustain_ratio"] = float(rms_db(attack) - rms_db(sustain)) if len(sustain) else float("nan")
     metrics["crest_factor_db"] = float(20 * np.log10(peak / rms)) if rms > 1e-20 else float("nan")
     metrics["overall_coherence"] = measure_stereo_coherence(left[onset:], right[onset:], sr).get("overall_coherence")
+    # 8 to 16 kHz against the whole, and the peak of the louder channel.
+    from ..analyzers.perceptual.air import measure_air
+    metrics["air_ratio_db"] = measure_air(mono, sr).get("air_ratio_db")
+    metrics["peak_dbfs"] = float(20 * np.log10(max(np.max(np.abs(left)), np.max(np.abs(right))) + 1e-30))
+    if notes:
+        metrics["weakest_note_db"] = _weakest_note_db(mono, sr, notes)
 
     alone = []
     per_note = []
+    formants = []
     for k, (start, end, note) in enumerate(notes or []):
         if any(j != k and s < end and start < e for j, (s, e, _) in enumerate(notes)):
             continue
@@ -113,6 +193,7 @@ def profile_metrics(left: np.ndarray, right: np.ndarray, sr: int, f0_hz: float |
         if (b - a) / sr >= NOTE_MIN_S and b <= len(mono):
             alone.append(_partials_rel(mono[a:b], sr, midi_hz(note)))
             per_note.append((note, *alone[-1]))
+            formants.append(_formants(mono[a:b], sr, midi_hz(note)))
     # Each note alone: (MIDI note, fundamental, harmonic 2, harmonic 3), for
     # a profile against a model note by note (tb303_acid).
     metrics["per_note_partials"] = per_note
@@ -120,6 +201,8 @@ def profile_metrics(left: np.ndarray, right: np.ndarray, sr: int, f0_hz: float |
         rel = np.median(np.array(alone), axis=0)
         metrics["fundamental_db_rel"], metrics["harmonic_2_db_rel"], metrics["harmonic_3_db_rel"] = (float(v) for v in rel)
         metrics["notes_measured"] = len(alone)
+        # A note without a formant counts: the median of the rest would hide it.
+        metrics["formant_1_hz"], metrics["formant_2_hz"] = (float(v) for v in np.median(np.array(formants), axis=0))
     elif f0_hz:
         rel = _partials_rel(mono, sr, f0_hz)
         metrics["fundamental_db_rel"], metrics["harmonic_2_db_rel"], metrics["harmonic_3_db_rel"] = rel

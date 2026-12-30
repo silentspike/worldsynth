@@ -60,6 +60,16 @@ pub const CombFilter = struct {
     into_signal: bool = false,
     since_start: u32 = 0,
 
+    /// What sounded in the middle goes on at two sides: this one is the left
+    /// from here on, `right` the other, each as loud as its side is.
+    pub fn part(self: *Self, right: *Self, to_left: f32, to_right: f32) void {
+        right.* = self.*;
+        inline for (.{ self, right }, .{ to_left, to_right }) |side, gain| {
+            for (&side.delay_line) |*x| x.* *= gain;
+            side.lp_state *= gain;
+        }
+    }
+
     /// max_delay is clamped into [1, MAX_DELAY-1].
     pub fn init(max_delay: u32) Self {
         const clamped_max = std.math.clamp(max_delay, @as(u32, 1), MAX_DELAY - 1);

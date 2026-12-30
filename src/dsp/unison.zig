@@ -201,7 +201,8 @@ pub fn start_phases(mode: u2, spread: f32, n: usize, center: f32, phases: *[MAX_
     phases[0] = center;
 }
 
-inline fn wrap_phase(x: f64) f32 {
+/// The place in its cycle of a phase in cycles; 0 for one that is no number.
+pub inline fn wrap_phase(x: f64) f32 {
     const w: f32 = @floatCast(x - @floor(x));
     return if (w >= 1.0 or !(w >= 0.0)) 0.0 else w;
 }

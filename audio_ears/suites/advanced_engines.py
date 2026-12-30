@@ -22,7 +22,7 @@ from ..core.loop_verdicts import judge_copies
 from ..core.path_scoring import loop_least_db
 from ..core.transport import TransportAdapter
 from ..core.reading import TARGET
-from .advanced_test_registry import AGGREGATES, RECORDINGS, expand_test_filter
+from .advanced_test_registry import AGGREGATES, RECORDINGS, expand_test_filter, reference_of
 from .osc_analyzers import is_clipped, is_finite
 
 
@@ -59,8 +59,8 @@ def get_result_recording_map() -> dict[str, list[str]]:
 
 
 def _recordings_of(name: str) -> list[str]:
-    reference = (RECORDINGS[name].analysis or {}).get("reference")
-    return [name, reference] if reference else [name]
+    reference = reference_of(name)
+    return [name] if reference is None else [name, reference]
 
 
 # The loop is at -99.5 dBFS when nothing plays. With ten times the power a line of the spectrum could still be seen
@@ -285,16 +285,11 @@ def _build_context(rec_name: str) -> dict:
     }
 
 
-def _reference_context(context: dict, capture_by_name: dict[str, dict], name_prefix: str) -> dict:
-    analysis = context.get("analysis", {})
-    ref_name = analysis.get("reference")
-    if not ref_name:
-        return context
-
-    ref_cap = capture_by_name.get(ref_name, {"file_name": f"{name_prefix}{ref_name}", "sr": SAMPLE_RATE})
-    ref_signal, ref_sr = _load_recording(ref_cap["file_name"])
-    context["reference_signal"] = ref_signal
-    context["reference_sr"] = ref_sr
+def _reference_context(context: dict, capture_by_name: dict[str, dict]) -> dict:
+    """With the take of this run it is compared with; one left over from another run is none of it."""
+    taken = capture_by_name.get(context.get("analysis", {}).get("reference"))
+    if taken is not None:
+        context["reference_signal"], context["reference_sr"] = _load_recording(taken["file_name"])
     return context
 
 
@@ -313,9 +308,10 @@ def _analyze_all(captures: list[dict], test_filter: set[str] | None = None, name
     capture_by_name = {c["name"]: c for c in captures}
     for idx, rec_name in enumerate(sorted(needed), start=1):
         spec = RECORDINGS[rec_name]
-        cap = capture_by_name.get(rec_name, {"file_name": rec_name, "sr": SAMPLE_RATE})
         _plog(f"  ANA {idx}/{len(needed)} {rec_name}")
-        signal, sr = _load_recording(cap["file_name"])
+        # Of this run; a file of that name left over from another one is no recording of it.
+        taken = capture_by_name.get(rec_name)
+        signal, sr = (np.zeros(0, dtype=np.float32), SAMPLE_RATE) if taken is None else _load_recording(taken["file_name"])
 
         if signal.size < 100:
             results.append({
@@ -344,7 +340,7 @@ def _analyze_all(captures: list[dict], test_filter: set[str] | None = None, name
             })
             continue
 
-        context = _reference_context(_build_context(rec_name), capture_by_name, name_prefix)
+        context = _reference_context(_build_context(rec_name), capture_by_name)
         metrics = analyze_advanced_recording(rec_name, signal, sr, spec.group, **context)
         score = int(metrics.get("score", 3))
         detail = str(metrics.get("detail", ""))

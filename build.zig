@@ -105,10 +105,45 @@ pub fn build(b: *std.Build) void {
         .source_dir = b.path("presets/factory"),
         .install_dir = .prefix,
         .install_subdir = "share/worldsynth/presets/factory",
-        .include_extensions = &.{".wsp"},
+        // samples/: the recordings (scripts/factory_samples.py fetch) and the text that says where they come from.
+        .include_extensions = &.{ ".wsp", ".wav", ".txt" },
     });
     b.getInstallStep().dependOn(&install_factory.step);
     shipped_step.dependOn(&install_factory.step);
+
+    // Their master index, made from the presets with every build, so
+    // that it cannot fall behind them. Its program runs on the machine that
+    // builds and has no engine in it.
+    const index_tool = b.addExecutable(.{
+        .name = "worldsynth-preset-index",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/preset_index_main.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    const write_index = b.addRunArtifact(index_tool);
+    write_index.addArg("write");
+    write_index.addDirectoryArg(b.path("presets/factory"));
+    const index_file = write_index.addOutputFileArg("preset_index.json");
+    // The build keeps what a folder is called, not what is in it: a preset
+    // changed, added or gone makes the index anew only when each is named.
+    addPresetInputs(b, write_index, "presets/factory");
+    const install_index = b.addInstallFile(index_file, "share/worldsynth/presets/preset_index.json");
+    b.getInstallStep().dependOn(&install_index.step);
+    shipped_step.dependOn(&install_index.step);
+
+    // The installed index against the installed presets.
+    const verify_index = b.addRunArtifact(index_tool);
+    verify_index.addArgs(&.{
+        "verify",
+        b.getInstallPath(.prefix, "share/worldsynth/presets/factory"),
+        b.getInstallPath(.prefix, "share/worldsynth/presets/preset_index.json"),
+    });
+    verify_index.has_side_effects = true;
+    verify_index.step.dependOn(&install_factory.step);
+    verify_index.step.dependOn(&install_index.step);
+    b.step("check-preset-index", "Hold the installed preset index against the installed presets").dependOn(&verify_index.step);
 
     // The preset tool (#189, #201, #202): checks, renders without a sound
     // card, compares, upgrades and indexes presets. Not in the default
@@ -126,19 +161,20 @@ pub fn build(b: *std.Build) void {
     _ = bench_step;
 
     // ── Target 4: synth-ctl CLI (WP-135) ────────────────────────────
-    // Standalone binary — connects to Unix socket, no engine dependencies.
+    // Connects to the engine's Unix socket, and for a picture to the window.
     const ctl_mod = b.createModule(.{
         .root_source_file = b.path("src/ctl_main.zig"),
         .target = target,
         .optimize = optimize,
     });
+    ctl_mod.addImport("websocket", b.dependency("websocket", .{ .target = target, .optimize = optimize }).module("websocket"));
     const ctl_exe = b.addExecutable(.{
         .name = "synth-ctl",
         .root_module = ctl_mod,
     });
     b.installArtifact(ctl_exe);
     const ctl_step = b.step("ctl", "Build synth-ctl CLI tool");
-    ctl_step.dependOn(&ctl_exe.step);
+    ctl_step.dependOn(&b.addInstallArtifact(ctl_exe, .{}).step);
 
     // ── Tests ──────────────────────────────────────────────────────
     // Full test module (all modules, needs system libs — slow build ~4min)
@@ -293,6 +329,23 @@ const ProductOptions = struct {
     voices: usize,
     commit: []const u8,
 };
+
+/// Every preset below `folder` as an input of `run`.
+fn addPresetInputs(b: *std.Build, run: *std.Build.Step.Run, folder: []const u8) void {
+    var dir = b.build_root.handle.openDir(folder, .{ .iterate = true }) catch |err| switch (err) {
+        // A tree without the presets still builds what does not need them; the step that does says what is missing.
+        error.FileNotFound => return,
+        else => std.debug.panic("{s}: {s}", .{ folder, @errorName(err) }),
+    };
+    defer dir.close();
+    var walker = dir.walk(b.allocator) catch @panic("OOM");
+    defer walker.deinit();
+    while (walker.next() catch |err| std.debug.panic("{s}: {s}", .{ folder, @errorName(err) })) |e| {
+        const preset = std.mem.endsWith(u8, e.basename, ".wsp") or std.mem.endsWith(u8, e.basename, ".fb");
+        if (e.kind != .file or !preset) continue;
+        run.addFileInput(b.path(b.pathJoin(&.{ folder, e.path })));
+    }
+}
 
 /// `git describe --always --dirty --abbrev=12 --exclude=*` of the tree
 /// built (the commit, with -dirty for changes not committed), or

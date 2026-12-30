@@ -30,6 +30,14 @@ pub fn midi_mpe(eng: *Engine, data: []const u8) bool {
         .bend => |b| eng.voice_mod.channel_bend(&eng.voice_pool, b.channel, b.semitones),
         .pressure => |p| eng.voice_mod.channel_pressure_of(&eng.voice_pool, p.channel, p.value),
         .slide => |sl| eng.voice_mod.channel_slide(&eng.voice_pool, sl.channel, sl.value),
+        .controllers_reset => |channels| {
+            for (0..16) |k| {
+                if (channels & @as(u16, 1) << @intCast(k) == 0) continue;
+                eng.voice_mod.channel_bend(&eng.voice_pool, @intCast(k), 0.0);
+                eng.voice_mod.channel_pressure_of(&eng.voice_pool, @intCast(k), 0.0);
+            }
+            return false; // and the wheels and the pedal
+        },
         .zones_changed => {
             // The specification: a new zone lets every note go, and
             // the members bend 48 semitones again.
@@ -42,18 +50,28 @@ pub fn midi_mpe(eng: *Engine, data: []const u8) bool {
     return true;
 }
 
+/// The slide of a member channel goes to its middle. Another channel's
+/// controller 74 is any knob: it is not turned, nor learned from.
+pub fn slide_rests(eng: *Engine, channel: u4) void {
+    _ = midi_mpe(eng, &.{ 0xB0 | @as(u8, channel), 74, 64 });
+}
+
 /// A note on an MPE member channel, or one with the low bits of its
 /// velocity (#541). Two channels may hold one key: the key stays held for
 /// the layers until the last of them lets go, each note ends by its id.
 pub fn mpe_note(eng: *Engine, on: bool, channel: u4, key: u7, velocity: u7, fine: f32, member: bool) void {
     eng.velocity_fine = fine;
     defer eng.velocity_fine = -1.0;
+    const bit = @as(u16, 1) << channel;
+    const of_mpe = (eng.mpe_keys[key] | eng.mpe_sustained[key]) & bit != 0;
+    // Let go already, by "all notes off" or a new zone: the key may be
+    // another keyboard's by now, and its note is not this channel's to end.
+    if (member and !on and !of_mpe and eng.key_channel[key] != channel) return;
     eng.midi_holds(on, key, channel);
     eng.pending_host_channel = if (on) channel else -1;
     defer eng.pending_host_channel = -1;
     if (!member) return eng.key_event(on, key, velocity, -1);
     const id = vm.mpe_note_id(channel, key);
-    const bit = @as(u16, 1) << channel;
     eng.pending_channel = channel;
     defer eng.pending_channel = voice_mod_mod.NO_CHANNEL;
     if (on) {
@@ -61,8 +79,8 @@ pub fn mpe_note(eng: *Engine, on: bool, channel: u4, key: u7, velocity: u7, fine
         eng.mpe_keys[key] |= bit;
         return eng.key_event(true, key, velocity, id);
     }
-    // Struck while MPE was off (or never struck): an ordinary note-off.
-    if (eng.mpe_keys[key] & bit == 0 and eng.mpe_sustained[key] & bit == 0) {
+    // Struck while MPE was off: an ordinary note-off.
+    if (!of_mpe) {
         eng.pending_channel = voice_mod_mod.NO_CHANNEL;
         return eng.key_event(false, key, 0, -1);
     }

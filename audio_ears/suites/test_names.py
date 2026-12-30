@@ -130,3 +130,29 @@ def check_groups(suites: list[str], text: str) -> set[str]:
     if unknown:
         raise _refuse(suite, unknown, there_are)
     return set(names)
+
+
+def listing(suite: str) -> str:
+    """Every test of a suite, as `--list-tests` prints it: in groups with their recordings where it has a registry."""
+    if suite not in REGISTRIES:
+        module = importlib.import_module(f"audio_ears.{SUITE_RUNNERS[suite][0]}")
+        if not (hasattr(module, "CHECKS") or hasattr(module, "RECORDINGS")):
+            return f"  {suite}: runs as a whole, without tests of their own name"
+        names = tests_of(suite)
+        return "\n".join([f"  {suite}: {len(names)} tests", *(f"    {name}" for name in names)])
+    registry = importlib.import_module(f"audio_ears.suites.{REGISTRIES[suite]}")
+    recordings, groups = registry.RECORDINGS, registry.AGGREGATES
+    baselines = {name for name, spec in recordings.items() if getattr(spec, "role", "test") == "baseline"}
+    lines = [f"  {suite}: {len(recordings)} recordings in {len(groups)} groups, {len(recordings) - len(baselines)} tests"
+             + (f" and {len(baselines)} baselines they are compared with" if baselines else "")]
+
+    def said(name: str) -> str:
+        return f"    {name} (~{recordings[name].expected_dur_s:.0f}s{', baseline' if name in baselines else ''})"
+
+    for name, group in groups.items():
+        lines += [f"  {name} [{len(group.recordings)} recordings, gate={group.gate}]", *map(said, group.recordings)]
+    alone = [name for name in recordings if not any(name in group.recordings for group in groups.values())]
+    if alone:
+        lines += ["  in no group", *map(said, alone)]
+    seconds = sum(spec.expected_dur_s for spec in recordings.values())
+    return "\n".join([*lines, f"  Total: ~{seconds:.0f}s ({seconds / 60:.0f}min)"])

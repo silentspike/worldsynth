@@ -20,6 +20,8 @@ from ..core.levels import LOOP_SILENT_DB, at_voice_level
 # Both stood at -60 and -70 dBFS and moved with the level of a voice (#444).
 SOUNDS_DB = at_voice_level(-60.0)
 SOUNDS_FAINTLY_DB = at_voice_level(-70.0)
+# To here a take to compare with is silent, as for the oscillators (osc_analyzers.SILENT_REFERENCE_DB).
+SILENT_REFERENCE_DB = -80.0
 
 
 class AdvancedAnalyzer(ABC):
@@ -439,14 +441,6 @@ class AdvancedGateAnalyzer(AdvancedAnalyzer):
 
         if kind == "compare":
             ref = ctx.get("reference_signal")
-            if ref is None or np.asarray(ref).size < 100:
-                metrics.update({
-                    "passed": False,
-                    "spectral_corr": 0.0,
-                    "diff_db": 0.0,
-                    "detail": f"missing reference {analysis.get('reference', '?')}",
-                })
-                return metrics
             ref_arr = _mono(ref)
             corr = spectral_corr(arr, ref_arr, sr, noise_rms)
             diff = difference_score_db(arr, ref_arr, sr, noise_rms)
@@ -513,6 +507,15 @@ for _group in (
 
 
 def analyze_advanced_recording(rec_name: str, signal: np.ndarray, sr: int, group: str, **ctx) -> dict:
+    # A take that is compared with another one was not measured without it, by no kind of analysis: against nothing the
+    # freeze read "by 0.00% without" and failed a sound that was right.
+    against = (ctx.get("analysis") or {}).get("reference")
+    if against is not None:
+        ref = ctx.get("reference_signal")
+        missing = ref is None or np.asarray(ref).size < 100
+        if missing or rms_db(ref) <= SILENT_REFERENCE_DB:
+            return {"score": 0, "passed": False,
+                    "detail": f"NOT MEASURED: {against}, the take to compare with, is {'missing' if missing else 'silent'}"}
     analyzer = ADVANCED_ANALYZERS.get(group)
     if analyzer is None:
         return {
