@@ -1976,6 +1976,8 @@ test "vocoder clear in the chain: a note let go and the next one are no louder t
                 z.* = @floatCast(if (vowel) 0.178 * (2.0 * @mod(110.0 * t, 1.0) - 1.0) else hiss);
             }
             fx.quiet_before = false;
+            fx.note_starts = b == again / BLOCK_SIZE;
+            fx.note_held = b * BLOCK_SIZE < off or b * BLOCK_SIZE > again;
             _ = fx.run(&values, &io[0], &io[1], &m);
             for (io, &peak, &power, &now) |side, *top, *sum, *piece_sum| for (side, b * BLOCK_SIZE..) |v, n| {
                 const s = @as(f64, v) * v;
@@ -2014,12 +2016,156 @@ test "vocoder clear in the chain: a note let go and the next one are no louder t
     try std.testing.expectEqual(@as(usize, 0), failed);
 }
 
-test "vocoder clear in the chain: a held sound that beats, bends or swings is one note and not a row of them" {
-    // A new note in the release of the last one is told by a hop that is louder
-    // than the ones before. In a chord one is all the time, and in a tremolo,
-    // in noise that comes in the rhythm of a low note, and in a sine an octave
-    // over a saw that has nothing under 1.5 kHz, whose period is read as the
-    // sine's. Taken for notes, these were matched anew 20 to 40 times a second.
+test "vocoder clear in the chain: a held sound that beats, swings or gets a note more swings no more than it did" {
+    // A new note was once told by its level, and two saws that beat were one
+    // every time: their level swung by 28 dB where it swings by 3. And a match
+    // worked out anew for every hop of a held note takes the beat for the
+    // voice. What the vocoder adds: the level of what comes out over the level
+    // of what goes in, every 25 ms, from the least of them to the most. It may
+    // be what it was before either and 0.5 dB more, a change that is not
+    // heard. What comes out alone says less: seven saws swing by 29 dB of
+    // their own, and are the wider the better they are followed.
+    const Held = struct {
+        name: []const u8,
+        hz: []const f64,
+        /// So many times a second, 12 dB deep.
+        tremolo: f64 = 0.0,
+        /// The low-pass goes an octave to either side, 5 times a second.
+        sweep: bool = false,
+        /// The last note comes in after a second.
+        joined: bool = false,
+        /// It goes a fifth up after a second.
+        legato: bool = false,
+        /// What it did, measured at 0eb88425, which told no notes and worked
+        /// no match out: these stay, whatever a later vocoder does. 48 kHz
+        /// under a hiss and a vowel, then 96 kHz; through a low-pass at
+        /// 400 Hz, and at 12 kHz.
+        dark: [4]f64,
+        open: [4]f64,
+    };
+    const sounds = [_]Held{
+        .{ .name = "two saws, 5 Hz apart", .hz = &.{ 130.81, 135.81 }, .dark = .{ 7.5, 4.5, 5.5, 4.0 }, .open = .{ 5.0, 5.4, 4.7, 4.6 } },
+        .{ .name = "two saws, 15 Hz apart", .hz = &.{ 130.81, 145.81 }, .dark = .{ 9.5, 6.0, 8.7, 4.6 }, .open = .{ 8.9, 5.3, 7.8, 4.4 } },
+        .{ .name = "two saws, 31 Hz apart", .hz = &.{ 130.81, 161.81 }, .dark = .{ 3.3, 3.8, 3.8, 2.6 }, .open = .{ 4.6, 4.2, 3.7, 3.2 } },
+        .{ .name = "a minor third", .hz = &.{ 130.81, 155.56 }, .dark = .{ 4.6, 5.3, 6.5, 4.2 }, .open = .{ 5.7, 5.6, 5.8, 4.0 } },
+        .{ .name = "a semitone higher up", .hz = &.{ 523.25, 554.37 }, .dark = .{ 3.1, 3.7, 3.4, 3.6 }, .open = .{ 2.7, 2.6, 2.8, 3.2 } },
+        .{ .name = "seven saws over 40 cents", .hz = &.{ 129.31, 129.81, 130.31, 130.81, 131.32, 131.82, 132.33 }, .dark = .{ 13.6, 4.7, 15.1, 4.7 }, .open = .{ 9.8, 15.1, 6.0, 14.5 } },
+        .{ .name = "a tremolo", .hz = &.{130.81}, .tremolo = 5.0, .dark = .{ 3.2, 4.2, 2.7, 1.9 }, .open = .{ 3.7, 4.5, 3.3, 3.0 } },
+        .{ .name = "a filter that swings", .hz = &.{130.81}, .sweep = true, .dark = .{ 12.8, 5.0, 10.3, 2.9 }, .open = .{ 6.2, 5.2, 7.9, 4.1 } },
+        .{ .name = "a chord", .hz = &.{ 130.81, 164.81, 196.0 }, .dark = .{ 4.7, 4.3, 5.0, 3.5 }, .open = .{ 3.2, 5.6, 3.6, 4.4 } },
+        .{ .name = "a third note into two held", .hz = &.{ 130.81, 164.81, 196.0 }, .joined = true, .dark = .{ 4.8, 4.3, 4.7, 3.5 }, .open = .{ 3.3, 5.6, 3.5, 4.3 } },
+        .{ .name = "a fifth up, without a new attack", .hz = &.{130.81}, .legato = true, .dark = .{ 3.0, 4.4, 2.5, 2.1 }, .open = .{ 2.5, 4.8, 2.2, 2.2 } },
+    };
+    const Case = struct {
+        held: *const Held,
+        rate: f64,
+        vowel: bool,
+        dark: bool,
+        swing: f64 = 0.0,
+        failed: bool = false,
+
+        fn run(case: *@This()) void {
+            case.swing = case.measure() catch blk: {
+                case.failed = true;
+                break :blk 0.0;
+            };
+        }
+
+        fn measure(case: *const @This()) !f64 {
+            const alloc = std.heap.page_allocator;
+            const fx = try alloc.create(fx_vocoder_mod.VocoderFx);
+            defer alloc.destroy(fx);
+            const values = vocoder_values(1.0, 1.0, 20.0);
+            const rate = case.rate;
+            const held = case.held;
+            fx.* = .{};
+            fx.init(@floatCast(rate), try dispersion.for_rate(@floatCast(rate)));
+            const piece: usize = @intFromFloat(0.025 * rate);
+            const half = 20;
+            var pieces: [60]f64 = @splat(0.0);
+            var alone: [60]f64 = @splat(0.0);
+            var seed: u32 = 7;
+            var last = [2]f64{ 0.0, 0.0 };
+            var poles: [2]f64 = @splat(0.0);
+            var turns: [7]f64 = undefined;
+            for (&turns, 0..) |*turn, i| turn.* = @mod(0.37 * @as(f64, @floatFromInt(i)), 1.0);
+            const many: f64 = @floatFromInt(held.hz.len);
+            var b: usize = 0;
+            while (b * BLOCK_SIZE < (half + pieces.len) * piece) : (b += 1) {
+                var io: [2][BLOCK_SIZE]f32 = undefined;
+                var m: [BLOCK_SIZE]f32 = undefined;
+                for (&io[0], &io[1], &m, b * BLOCK_SIZE..) |*x, *y, *z, n| {
+                    const t = @as(f64, @floatFromInt(n)) / rate;
+                    var v: f64 = 0.0;
+                    for (held.hz, turns[0..held.hz.len], 0..) |hz, *turn, i| {
+                        if (held.joined and i + 1 == held.hz.len and t < 1.0) continue;
+                        turn.* = @mod(turn.* + (if (held.legato and t >= 1.0) 1.498307 * hz else hz) / rate, 1.0);
+                        v += (2.0 * turn.* - 1.0) / @sqrt(many);
+                    }
+                    const base: f64 = if (case.dark) 400.0 else 12000.0;
+                    const cutoff = if (held.sweep) base * std.math.pow(f64, 2.0, @sin(2.0 * std.math.pi * 5.0 * t)) else base;
+                    const g = 1.0 - @exp(-2.0 * std.math.pi * cutoff / rate);
+                    for (&poles) |*pole| {
+                        pole.* += g * (v - pole.*);
+                        v = pole.*;
+                    }
+                    if (held.tremolo > 0.0) v *= 0.625 + 0.375 * @sin(2.0 * std.math.pi * held.tremolo * t);
+                    x.* = @floatCast(0.3 * v);
+                    if (n / piece >= half and n / piece < half + alone.len) alone[n / piece - half] += v * v;
+                    y.* = @floatCast(0.2 * v);
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    const white = @as(f64, @floatFromInt(seed)) / 2147483648.0 - 1.0;
+                    const hiss = 0.07 * (white - 2.0 * last[0] + last[1]);
+                    last = .{ white, last[0] };
+                    z.* = @floatCast(if (case.vowel) 0.178 * (2.0 * @mod(110.0 * t, 1.0) - 1.0) else hiss);
+                }
+                fx.quiet_before = b == 0;
+                fx.note_starts = b == 0;
+                _ = fx.run(&values, &io[0], &io[1], &m);
+                for (io[0], io[1], b * BLOCK_SIZE..) |left, right, n| if (n / piece >= half and n / piece < half + pieces.len) {
+                    pieces[n / piece - half] += @as(f64, left) * left + @as(f64, right) * right;
+                };
+            }
+            // Rest is no level.
+            if (!(std.mem.min(f64, &pieces) > 1e-6 * @as(f64, @floatFromInt(piece)))) return std.math.inf(f64);
+            std.debug.print("\n[raw] {s}/{s}/{d}: {d:.2}\n", .{ held.name, if (case.dark) "dark" else "open", @as(u8, if (rate > 50000.0) 2 else 0) + @intFromBool(case.vowel), 10.0 * std.math.log10(std.mem.max(f64, &pieces) / std.mem.min(f64, &pieces)) });
+            for (&pieces, alone) |*x, own| x.* /= own;
+            return 10.0 * std.math.log10(std.mem.max(f64, &pieces) / std.mem.min(f64, &pieces));
+        }
+    };
+    var cases: [sounds.len * 8]Case = undefined;
+    for (&cases, 0..) |*case, i| case.* = .{ .held = &sounds[i / 8], .rate = if (i & 2 == 0) 48000.0 else 96000.0, .vowel = i & 1 != 0, .dark = i & 4 == 0 };
+    // Eight at a time: each is a second and a half of sound.
+    var wider: usize = 0;
+    var most: f64 = -std.math.inf(f64);
+    var next: usize = 0;
+    while (next < cases.len) : (next += 8) {
+        var threads: [8]?std.Thread = @splat(null);
+        for (cases[next..][0..8], &threads) |*case, *thread| thread.* = std.Thread.spawn(.{}, Case.run, .{case}) catch blk: {
+            case.run();
+            break :blk null;
+        };
+        for (threads) |thread| if (thread) |t| t.join();
+        for (cases[next..][0..8], next..) |case, i| {
+            const before = (if (case.dark) case.held.dark else case.held.open)[i & 3];
+            most = @max(most, case.swing - before);
+            const wide = case.failed or !(case.swing <= before + 0.5);
+            if (wide) wider += 1;
+            std.debug.print("\n[held] {s}/{s}/{d}: {d:.2} dB, before {d:.1}{s}\n", .{ case.held.name, if (case.dark) "dark" else "open", i & 3, case.swing, before, if (wide) ", wider" else "" });
+        }
+    }
+    std.debug.print("\n[held] {d} of {d} held sounds swing wider than before, the worst by {d:.2} dB\n", .{ wider, cases.len, most });
+    try std.testing.expectEqual(@as(usize, 0), wider);
+}
+
+test "vocoder clear in the chain: a held sound that beats, bends or swings is matched by what comes out of it" {
+    // Its level is corrected by a whole frame of what came out, and nothing
+    // may keep it from that: not a chord, in which one hop is louder than the
+    // ones before all the time, nor a tremolo, noise in the rhythm of a low
+    // note, or a sine an octave over a saw that has nothing under 1.5 kHz,
+    // whose period is read as the sine's.
     const alloc = std.testing.allocator;
     const fx = try alloc.create(fx_vocoder_mod.VocoderFx);
     defer alloc.destroy(fx);
@@ -2040,13 +2186,12 @@ test "vocoder clear in the chain: a held sound that beats, bends or swings is on
         .{ .hz = .{ 130.81, 0.0, 0.0 }, .bend = 1.0 },
         .{ .hz = .{ 65.41, 0.0, 0.0 }, .over = .tremolo },
         .{ .hz = .{ 220.0, 0.0, 0.0 }, .over = .tremolo },
-        // Slow enough to be notes, and each is matched.
         .{ .hz = .{ 65.41, 0.0, 0.0 }, .over = .slow_tremolo },
         .{ .hz = .{ 220.0, 0.0, 0.0 }, .over = .slow_tremolo },
         .{ .hz = .{ 41.2, 0.0, 0.0 }, .over = .bright_saw },
         // Every other pulse falls out of a gain measured over the sine's
         // period here: the computed match moves with it, and what came out
-        // corrects nothing (so it was before new notes were told).
+        // corrects nothing.
         .{ .hz = .{ 65.41, 0.0, 0.0 }, .over = .bright_saw, .matched = false },
         .{ .hz = .{ 41.2, 0.0, 0.0 }, .over = .noise },
         .{ .hz = .{ 65.41, 0.0, 0.0 }, .over = .noise, .matched = false },
@@ -2054,7 +2199,6 @@ test "vocoder clear in the chain: a held sound that beats, bends or swings is on
         fx.* = .{};
         fx.init(@floatCast(rate), try dispersion.for_rate(@floatCast(rate)));
         var turns = [3]f64{ 0.0, 0.0, 0.0 };
-        var least: u32 = std.math.maxInt(u32);
         var matched: u32 = 0;
         var seed: u32 = 7;
         var poles: [2]f64 = @splat(0.0);
@@ -2096,17 +2240,12 @@ test "vocoder clear in the chain: a held sound that beats, bends or swings is on
             }
             fx.quiet_before = b == 0;
             _ = fx.run(&values, &io[0], &io[1], &m);
-            if (2 * b > blocks) {
-                least = @min(least, fx.clear.sounding_hops);
-                matched = @max(matched, fx.clear.valid_hops);
-            }
+            if (2 * b > blocks) matched = @max(matched, fx.clear.valid_hops);
         }
-        // What swings is a new note once, before it is known to. Its level is
-        // only ever matched by a frame of hops in a row.
         const frame: u32 = @intCast(fx.clear.frame / BLOCK_SIZE);
-        if ((least < blocks / 4 and held.over != .slow_tremolo) or (held.matched and matched < frame)) {
+        if (held.matched and matched < frame) {
             failed += 1;
-            std.debug.print("\n[let go] {d:.0} kHz, {d:.1} + {d:.1} + {d:.1} Hz, {s}: {d} hops since the last new note, at most {d} of {d} in a row for its match\n", .{ rate / 1000.0, held.hz[0], held.hz[1], held.hz[2], @tagName(held.over), least, matched, frame });
+            std.debug.print("\n[held] {d:.0} kHz, {d:.1} + {d:.1} + {d:.1} Hz, {s}: at most {d} of {d} hops in a row for its match\n", .{ rate / 1000.0, held.hz[0], held.hz[1], held.hz[2], @tagName(held.over), matched, frame });
         }
     };
     try std.testing.expectEqual(@as(usize, 0), failed);
@@ -2192,6 +2331,9 @@ test "vocoder clear in the chain: another note after one let go comes in as if i
                 // As the first one it needs no more before it than the voice.
                 if (k == 0 and b * BLOCK_SIZE + 4 * piece < again) continue;
                 fx.quiet_before = false;
+                fx.note_starts = b == again / BLOCK_SIZE;
+                fx.note_held = b * BLOCK_SIZE < off or b * BLOCK_SIZE > again;
+                fx.note_rises = b * BLOCK_SIZE >= again and b * BLOCK_SIZE < again + @as(usize, @intFromFloat(notes[1].attack * rate));
                 _ = fx.run(&values, &io[0], &io[1], &m);
                 for (io[0], b * BLOCK_SIZE..) |v, n| {
                     if (n < again or n >= end) continue;
@@ -2884,6 +3026,57 @@ test "vocoder in the chain: the engine says whether something sounded when the m
         try std.testing.expect(voc.awake);
         // Under a note it runs unheard first; a note after silence is wet from its start.
         try std.testing.expectEqual(held, voc.waking);
+    }
+}
+
+test "vocoder in the chain: the engine tells a note after the others are let go from one into a held note" {
+    const Keys = struct { starts: bool, rises: bool, held: bool };
+    const Step = struct { midi: []const [3]u8, now: Keys, then: Keys };
+    const nothing: Keys = .{ .starts = false, .rises = false, .held = false };
+    const start: Keys = .{ .starts = true, .rises = false, .held = false };
+    const rise: Keys = .{ .starts = false, .rises = true, .held = false };
+    const hold: Keys = .{ .starts = false, .rises = false, .held = true };
+    const poly = [_]Step{
+        .{ .midi = &.{.{ 0x90, 45, 100 }}, .now = start, .then = rise },
+        // Into a held note: that one goes on.
+        .{ .midi = &.{.{ 0x90, 52, 100 }}, .now = hold, .then = .{ .starts = false, .rises = true, .held = true } },
+        .{ .midi = &.{.{ 0x80, 45, 0 }}, .now = hold, .then = hold },
+        .{ .midi = &.{.{ 0x80, 52, 0 }}, .now = nothing, .then = nothing },
+        // In the release of both.
+        .{ .midi = &.{.{ 0x90, 57, 100 }}, .now = start, .then = rise },
+    };
+    // One voice goes from key to key: into a held one it goes on, in the
+    // release of the last it begins, let go again in the same block or not.
+    const mono = [_]Step{
+        .{ .midi = &.{.{ 0x90, 45, 100 }}, .now = start, .then = rise },
+        .{ .midi = &.{.{ 0x90, 52, 100 }}, .now = rise, .then = rise },
+        .{ .midi = &.{ .{ 0x80, 45, 0 }, .{ 0x80, 52, 0 } }, .now = nothing, .then = nothing },
+        .{ .midi = &.{.{ 0x90, 57, 100 }}, .now = start, .then = rise },
+        .{ .midi = &.{.{ 0x80, 57, 0 }}, .now = nothing, .then = nothing },
+        .{ .midi = &.{ .{ 0x90, 50, 100 }, .{ 0x80, 50, 0 } }, .now = start, .then = nothing },
+    };
+    for ([_]f64{ 0.0, 1.0 }, [_][]const Step{ &poly, &mono }) |mode, steps| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const voc = &eng.parts[0].vocoder;
+        eng.param_state.set_param(.fx_vocoder_mix, 1.0);
+        eng.param_state.set_param(.voice_mode, mode);
+        eng.param_state.set_param(.env_attack, 0.05);
+        eng.param_state.set_param(.env_release, 1.0);
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        eng.process(&l, &r, BLOCK_SIZE);
+        for (steps, 0..) |step, i| {
+            for (step.midi) |*midi| eng.handle_midi_event(midi);
+            for ([_]Keys{ step.now, step.then }, 0..) |want, k| {
+                eng.process(&l, &r, BLOCK_SIZE);
+                const got: Keys = .{ .starts = voc.note_starts, .rises = voc.note_rises, .held = voc.note_held };
+                if (!std.meta.eql(want, got)) std.debug.print("\n[keys] mode {d}, step {d}, block {d}: {any} for {any}\n", .{ mode, i, k, got, want });
+                try std.testing.expectEqual(want, got);
+            }
+            // Past its attack.
+            for (0..60) |_| eng.process(&l, &r, BLOCK_SIZE);
+        }
     }
 }
 

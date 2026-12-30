@@ -1349,6 +1349,11 @@ pub const Part = struct {
     wt_along_smooth: f32 = 0.0,
     /// Whether a voice sounded in the last block.
     had_voice: bool = false,
+    /// Of the voices of the layer in this stretch: one starts, one is in its
+    /// attack, one that started before is held (the vocoder, WP-451).
+    voice_starts: bool = false,
+    voice_rises: bool = false,
+    voice_held: bool = false,
     /// The engines of the three oscillators as they are rendered, and where
     /// a change of them stands (see take_engines).
     engines_shown: ?[3]f32 = null,
@@ -5009,6 +5014,9 @@ pub const Engine = struct {
         }
         part.wt_mod_prev = wt_mod_now;
         part.had_voice = false;
+        part.voice_starts = false;
+        part.voice_rises = false;
+        part.voice_held = false;
 
         // Colored Noise + Sub-Osc params (WP-186)
         const noise_color: u8 = @intFromFloat(std.math.clamp(@as(f32, @floatCast(snap.values[@intFromEnum(param.ParamID.noise_color)])), 0.0, 2.0));
@@ -5492,10 +5500,12 @@ pub const Engine = struct {
                 // A mono voice that goes to another key (#541), before what
                 // the voice manager asks besides: a move and the last key
                 // let go in one block start the voice again and let it go.
+                const let_go = env.stage == .release or env.stage == .idle;
                 if (!note_started and self.voice_mod.live[voice_idx] and self.voice_mod.take_move(voice_idx, part.index, env, &hot.amplitude[si])) {
                     const by = (&self.voice_mod.voices[voice_idx]).env_factor;
                     env.set_params(attack_s, env_key_follow.time(decay_s, by), sustain, env_key_follow.time(release_s, by), self.sample_rate);
                 }
+                const starts_here = note_started or (let_go and env.stage == .attack);
 
                 if (note_started and hot.env_stage[si] == .choke) {
                     // Ended before its first block (its key was struck
@@ -5570,6 +5580,13 @@ pub const Engine = struct {
                 // level for this block; the envelope and the loops that mix
                 // the voice stay as they are for every other voice.
                 if (note_started) self.choke_pos[voice_idx] = 0.0;
+                if (starts_here) {
+                    part.voice_starts = true;
+                } else if (hot.env_stage[si] != .choke) switch (env.stage) {
+                    .attack => part.voice_rises = true,
+                    .decay, .sustain => part.voice_held = true,
+                    else => {},
+                };
 
                 // What the voice has of its own in this block (#541): the
                 // step of its phase at the end of the block and its own pitch
@@ -7322,7 +7339,12 @@ pub const Engine = struct {
             if (!self.params_changed or self.rest_through_change(&snaps, running)) {
                 // At rest nothing sounds: the next note begins where the
                 // wavetable controls stand, not on the way there.
-                for (&self.parts) |*part| part.had_voice = false;
+                for (&self.parts) |*part| {
+                    part.had_voice = false;
+                    part.voice_starts = false;
+                    part.voice_rises = false;
+                    part.voice_held = false;
+                }
                 // No voice: the grain cloud gets an empty picture (#540).
                 if (self.grain_scope.wanted()) self.grain_scope.capture(null);
                 self.process_idle(output_buses, frames, running);
@@ -7617,6 +7639,9 @@ pub const Engine = struct {
                 // The modulator's part of the block this stretch is (WP-451).
                 .vocoder => {
                     part.vocoder.quiet_before = part.quiet_before;
+                    part.vocoder.note_starts = part.voice_starts and !part.voice_rises and !part.voice_held;
+                    part.vocoder.note_rises = part.voice_rises;
+                    part.vocoder.note_held = part.voice_held;
                     voc_mix = part.vocoder.run(&snap.values, fx_left, fx_right, if (self.modulator()) |m| m[self.stretch_pos..][0..fx_left.len] else null);
                 },
                 .formant => fmt_mix = self.fx_run_formant(part, snap, fx_left, fx_right),

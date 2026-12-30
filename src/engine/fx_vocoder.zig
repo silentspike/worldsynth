@@ -166,6 +166,12 @@ pub const VocoderFx = struct {
     /// layer's, set by the engine): then it is in the signal from the first
     /// sample on when its mix is turned up.
     quiet_before: bool = true,
+    /// The keys of the layer (set by the engine): a note starts with this
+    /// stretch while every other is let go; of those that started before one
+    /// is in its attack, one is held.
+    note_starts: bool = false,
+    note_rises: bool = false,
+    note_held: bool = true,
     /// The mix was turned up under a sound: both kinds started from rest, the
     /// dry sound stays until the one that plays has its level.
     waking: bool = false,
@@ -254,7 +260,10 @@ pub const VocoderFx = struct {
     fn run_source(self: *Self, src: Source, left: []f32, right: []f32, modulator: []const f32) void {
         switch (src) {
             .classic => self.classic.process(left, right, modulator),
-            .clear => self.clear.process(left, right, modulator),
+            .clear => {
+                self.clear.keys(self.note_starts, self.note_rises, self.note_held);
+                self.clear.process(left, right, modulator);
+            },
             .classic_old => self.classic_old.process(left, right, modulator),
         }
     }
