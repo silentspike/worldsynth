@@ -253,6 +253,9 @@ pub const OscScope = struct {
             if (claimed == head and self.claimed_now() == head) @memset(out, 0.0);
             return;
         }
+        // Its beginning lies behind the head: `end_block` says so of a silent
+        // oscillator before it moves the head there. The view stays as it is.
+        if (valid_from -% head <= RING) return;
         const reach = reach_of(period);
         if (head -% valid_from < reach.total) return;
         const place = Place{ .from = head -% reach.total, .valid_from = valid_from, .reach = reach };
@@ -690,6 +693,25 @@ test "osc scope: a new note keeps the picture until it has one of its own, silen
     try testing.expectEqual(head, scope.head.load(.acquire));
 }
 
+test "osc scope: a silent oscillator stays silent while its block ends" {
+    var scope = OscScope{};
+    var n: u32 = 0;
+    scope.set_live(true);
+    play(&scope, 500, .{ 100.0, 100.0, 0.0 }, &n, 80, 128);
+    // The newer note plays the first oscillator alone.
+    play(&scope, 300, .{ 100.0, 0.0, 0.0 }, &n, 2, 128);
+    var out: [OSC_COUNT][POINTS]f32 = undefined;
+    scope.views(&out);
+    for (out[1]) |v| try testing.expectEqual(@as(f32, 0.0), v);
+    // Its next block, as far as the first store of `end_block` for the second:
+    // the ring still holds what the older note played there.
+    try testing.expect(scope.begin_block(128));
+    scope.follow(300);
+    scope.valid_from[1].store(scope.block_at +% 128, .release);
+    scope.views(&out);
+    for (out[1]) |v| try testing.expectEqual(@as(f32, 0.0), v);
+}
+
 test "osc scope: a reader beside a writer that never waits sees whole views of one note only" {
     // One note after another, forty blocks each. The odd ones play a ramp up
     // from their first sample on, the even ones a ramp down: samples of two
@@ -715,6 +737,8 @@ test "osc scope: a reader beside a writer that never waits sees whole views of o
     defer testing.allocator.destroy(scope);
     scope.* = OscScope{};
     scope.set_live(true);
+    // The second oscillator never plays; its ring holds what a note before left.
+    @memset(&scope.ring[1], 1.0);
     var stop = std.atomic.Value(bool).init(false);
     const writer = try std.Thread.spawn(.{}, Writer.run, .{ scope, &stop });
     defer writer.join();
@@ -731,6 +755,7 @@ test "osc scope: a reader beside a writer that never waits sees whole views of o
         for (out[0][1..], out[0][0 .. POINTS - 1]) |b, a| {
             try testing.expectApproxEqAbs(step, b - a, 0.01);
         }
+        for (out[1]) |v| try testing.expectEqual(@as(f32, 0.0), v);
     }
     try testing.expect(seen > 100);
 }

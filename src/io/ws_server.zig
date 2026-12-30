@@ -2933,6 +2933,45 @@ test "the small scopes go out between the frames while a window asks, and the en
     try std.testing.expectEqual(head, scope.head.load(.acquire));
 }
 
+test "the small scopes are written for nobody once the server has ended under a window that asks" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var feed = @import("meter_feed.zig").MeterFeed{};
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(2667);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, feed.source(), ignore_midi, &feed.waveform, &feed.fft, &feed.seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    defer app.history.deinit();
+    app.live = live_picture.LivePicture.init(live_picture.Ring.of(&feed.ring_l, &feed.ring_r, &feed.head), 48000);
+    var scope = osc_scope_mod.OscScope{};
+    app.set_osc_scope(&scope);
+    var grains = grain_scope_mod.GrainScope{};
+    app.grain_scope = &grains;
+    const pair = try TestPair.open();
+    defer pair.close();
+    var conn = testConn(pair.ours);
+    try std.testing.expect(app.addClient(&conn));
+    app.clientAnswered(&conn);
+    app.askLive(&conn, true);
+    var stop: std.Thread.ResetEvent = .{};
+    const loop = try std.Thread.spawn(.{}, meteringLoop, .{ &app, &stop });
+    var during = false;
+    for (0..200) |_| {
+        during = scope.live.load(.acquire);
+        if (during) break;
+        std.Thread.sleep(10 * std.time.ns_per_ms);
+    }
+    stop.set();
+    loop.join();
+    try std.testing.expect(during);
+    try std.testing.expect(!scope.live.load(.acquire));
+}
+
 test "a metering period lasts 50 ms with and without the pictures in it" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
@@ -2985,6 +3024,8 @@ fn waitPeriod(app: *WsApp, stop: *std.Thread.ResetEvent, pace: *live_picture.Pac
 
 fn meteringLoop(app: *WsApp, stop: *std.Thread.ResetEvent) void {
     log.info("metering broadcast thread started ({}ms interval)", .{METERING_INTERVAL_MS});
+    // The engine outlives the server where a plugin's window closes: without a reader it writes nothing.
+    defer if (app.osc_scope) |scope| scope.set_live(false);
     var pace = live_picture.Pace{ .due_ns = midi_timing.nowNs() };
     while (!waitPeriod(app, stop, &pace)) {
         app.broadcastMetering();
