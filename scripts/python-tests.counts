@@ -102,7 +102,7 @@
   10 audio_ears/tests/test_snapshots.py
    7 audio_ears/tests/test_suite_table.py
    6 audio_ears/tests/test_suites_on_appliance.py
-  40 audio_ears/tests/test_take_events.py
+  44 audio_ears/tests/test_take_events.py
   46 audio_ears/tests/test_takes_from_the_onset.py
   12 audio_ears/tests/test_takes_ready.py
    7 audio_ears/tests/test_target_profiles.py

@@ -109,7 +109,7 @@ class FakeAdapter:
         pass
 
 
-def test_rig_record_checks_the_notes_it_played_against_the_engine(monkeypatch):
+def test_rig_record_checks_the_notes_it_played_against_the_engine(monkeypatch, capsys):
     # The check waits 0.2 s for its note; the engine says it landed at 0.2 s, then 50 ms late.
     monkeypatch.setattr(capture, "record_raw", lambda send, name, seconds: f"/nowhere/{name}")
     monkeypatch.setattr(capture, "get_run_id", lambda name: "run_x")
@@ -125,6 +125,13 @@ def test_rig_record_checks_the_notes_it_played_against_the_engine(monkeypatch):
                "events": [{"kind": "note_on", "note": 60, "velocity": 100, "frame": int(0.2 * SR)}]}
     monkeypatch.setattr(take_events, "fetch", lambda run_id, local_dir, name: on_time)
     rig.record("onset_take", 0.5, play)
+    assert "stood still" not in capsys.readouterr().out
+
+    # The output stood still behind the note: the take counts, and the log says so.
+    stood = {"count": 1, "total_ms": 8.1, "longest_ms": 8.1, "longest_frame": 14400}
+    monkeypatch.setattr(take_events, "fetch", lambda run_id, local_dir, name: {**on_time, "stood": stood})
+    rig.record("onset_take", 0.5, play)
+    assert "onset_take: the output stood still once, 8.1 ms in all, the longest 8.1 ms at 0.30 s" in capsys.readouterr().out
 
     monkeypatch.setattr(take_events, "fetch", lambda run_id, local_dir, name: late(on_time, 0.050))
     with pytest.raises(TakeTimingError) as error:
@@ -477,3 +484,16 @@ def test_any_other_error_of_a_take_still_ends_the_run(monkeypatch, tmp_path):
     monkeypatch.setattr(_Run, "take", lambda self: (_ for _ in ()).throw(RuntimeError("the engine is gone")))
     with pytest.raises(RuntimeError, match="the engine is gone"):
         _Run(monkeypatch, tmp_path, late=0)
+
+
+def test_where_the_output_stood_still_is_named_with_length_and_place():
+    stood = {"count": 20, "total_ms": 186.5, "longest_ms": 38.2, "longest_frame": 272640}
+    line = take_events.stood_still({**EXAMPLE, "stood": stood})
+    assert "20 times, 186.5 ms in all, the longest 38.2 ms at 5.68 s" in line
+    assert "stood still once" in take_events.stood_still({**EXAMPLE, "stood": {**stood, "count": 1}})
+
+
+@pytest.mark.parametrize("events", [
+    None, EXAMPLE, {**EXAMPLE, "stood": {"count": 0, "total_ms": 0.0, "longest_ms": 0.0, "longest_frame": 0}}])
+def test_a_take_without_a_standstill_says_nothing_of_one(events):
+    assert take_events.stood_still(events) == ""

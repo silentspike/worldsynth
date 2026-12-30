@@ -286,6 +286,8 @@ class Rig:
             raise take_events.TakeTimingError(f"{self.test or '?'}, take {name}: " + "; ".join(self._late))
         events = take_events.fetch(capture.get_run_id(name), capture.WAV_DIR, name)
         print(f"    {take_events.check_take(self.test or '?', name, planned, events, moved_s=self.moved_s)}", flush=True)
+        if stood := take_events.stood_still(events):
+            print(f"    {name}: {stood}", flush=True)
 
     def at(self, started: float, offset_s: float) -> None:
         """Wait until `offset_s` after `started`; notes played next are planned there."""

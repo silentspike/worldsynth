@@ -17,9 +17,14 @@
 //! a panic ends (CC 120, 123) have no note-off there: none was sent. The
 //! notes are those that came in: what the arpeggiator and the step sequencer
 //! play from them begins in the engine and is not in the file.
+//!
+//! The same file says where the output stood still while it was recorded
+//! (`stood`, capture_pace.zig): the recording has no gap there, but what
+//! follows lies earlier in it than a clock outside the engine says.
 
 const std = @import("std");
 const midi_timing = @import("midi_timing.zig");
+const Pace = @import("capture_pace.zig").Pace;
 const rt = @import("rt.zig");
 
 /// A note as it took effect in a recording.
@@ -85,6 +90,9 @@ pub const CaptureWriter = struct {
     /// block being rendered is the first one of a capture.
     marks_blocks: bool = false,
     first_block: bool = false,
+    /// Where the output stood still during the running capture; written and
+    /// read as `events` is.
+    pace: Pace = .{},
 
     path_buf: [PATH_MAX]u8 = undefined,
     path_len: usize = 0,
@@ -138,6 +146,7 @@ pub const CaptureWriter = struct {
         self.total_frames.store(0, .release);
         self.event_count.store(0, .release);
         self.dropped_events.store(0, .release);
+        self.pace = .{};
         self.requested_ms.store(duration_ms, .release);
         self.state.store(@intFromEnum(State.armed), .release);
         self.wakeWriter();
@@ -171,6 +180,14 @@ pub const CaptureWriter = struct {
             events[n] = .{ .frame = from + m.at, .channel = m.bytes[0] & 0x0F, .note = m.bytes[1], .velocity = m.bytes[2], .on = kind == 0x90 and m.bytes[2] != 0 };
             self.event_count.store(n + 1, .release);
         }
+    }
+
+    /// The time of the block `startBlock` began (audio thread): the one its
+    /// messages are placed by (midi_timing.takeAnchor).
+    pub fn blockAt(self: *CaptureWriter, at_ns: i64, sample_rate: f32) void {
+        if (!self.first_block and self.currentState() != .recording) return;
+        const frame: u32 = if (self.first_block) 0 else self.total_frames.load(.monotonic) - self.remaining;
+        self.pace.block(at_ns, frame, sample_rate);
     }
 
     /// Hand one period to the capture (audio thread). Never blocks: no
@@ -347,7 +364,12 @@ pub const CaptureWriter = struct {
             try w.print("{s}{{\"kind\":\"{s}\",\"channel\":{d},\"note\":{d},\"velocity\":{d},\"frame\":{d}}}", .{ comma, if (e.on) "note_on" else "note_off", e.channel, e.note, e.velocity, e.frame });
             comma = ",";
         }
-        try w.writeAll("]}\n");
+        try w.print("],\"stood\":{{\"count\":{d},\"total_ms\":{d:.3},\"longest_ms\":{d:.3},\"longest_frame\":{d}}}}}\n", .{
+            self.pace.count,
+            @as(f64, @floatFromInt(self.pace.total_ns)) / std.time.ns_per_ms,
+            @as(f64, @floatFromInt(self.pace.longest_ns)) / std.time.ns_per_ms,
+            self.pace.longest_frame,
+        });
         try w.flush();
         return true;
     }
@@ -683,6 +705,7 @@ const Notes = struct {
     sample_rate: u32,
     dropped: u32,
     events: []const struct { kind: []const u8, channel: u8, note: u8, velocity: u8, frame: u32 },
+    stood: struct { count: u32, total_ms: f64, longest_ms: f64, longest_frame: u32 },
 };
 
 fn notesOf(tmp: *std.testing.TmpDir, name: []const u8) !std.json.Parsed(Notes) {
@@ -755,6 +778,34 @@ test "capture notes: a recording asked for while a block renders starts with the
     defer notes.deinit();
     try testing.expectEqual(@as(usize, 1), notes.value.events.len);
     try testing.expectEqual(@as(u32, 9), notes.value.events[0].frame);
+}
+
+test "capture notes: where the output stood still lies beside the recording, and the next one begins anew" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const writer = try testing.allocator.create(CaptureWriter);
+    defer testing.allocator.destroy(writer);
+    writer.* = .{};
+    try writer.start();
+    defer writer.stop();
+    for ([_]i64{ 25, 0 }, [_][]const u8{ "run_s.raw", "run_t.raw" }, [_][]const u8{ "run_s.events.json", "run_t.events.json" }) |stood_ms, name, beside| {
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        writer.blockAt(1, 48_000.0); // no capture: nothing to note
+        try testing.expect(writer.request(try tmpCapturePath(&tmp, &path_buf, name), 160)); // 60 blocks
+        const silence = [_]f32{0.0} ** 128;
+        for (0..60) |k| {
+            writer.startBlock();
+            writer.blockAt(@intCast(k * 2_666_667 + @as(u64, if (k < 30) 0 else @intCast(stood_ms * std.time.ns_per_ms))), 48_000.0);
+            writer.push(&silence, &silence, 48_000);
+        }
+        try waitForIdle(writer);
+        const notes = try notesOf(&tmp, beside);
+        defer notes.deinit();
+        try testing.expectEqual(@as(u32, if (stood_ms == 0) 0 else 1), notes.value.stood.count);
+        try testing.expectApproxEqAbs(@as(f64, @floatFromInt(stood_ms)), notes.value.stood.longest_ms, 0.01);
+        try testing.expectApproxEqAbs(@as(f64, @floatFromInt(stood_ms)), notes.value.stood.total_ms, 0.01);
+        try testing.expectEqual(@as(u32, if (stood_ms == 0) 0 else 30 * 128), notes.value.stood.longest_frame);
+    }
 }
 
 test "capture notes: one more than there is room for makes the recording a failed one" {
