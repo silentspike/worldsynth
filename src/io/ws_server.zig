@@ -3716,9 +3716,17 @@ const TestPair = struct {
 
     fn open() !TestPair {
         var fds: [2]i32 = undefined;
-        const rc = std.os.linux.socketpair(std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM, 0, &fds);
+        const rc = std.os.linux.socketpair(std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM | std.os.linux.SOCK.CLOEXEC, 0, &fds);
         if (std.os.linux.E.init(rc) != .SUCCESS) return error.SkipZigTest;
         return .{ .ours = fds[0], .peer = fds[1] };
+    }
+
+    /// The peer goes away for every holder of its socket. A test beside this
+    /// one starts a program: from its fork on it holds a copy, and closing
+    /// this one alone leaves the peer there.
+    fn leave(self: TestPair) void {
+        std.posix.shutdown(self.peer, .both) catch {};
+        std.posix.close(self.peer);
     }
 
     fn close(self: TestPair) void {
@@ -4880,7 +4888,7 @@ test "a client dropped for a send that failed leaves no gesture open in the hist
     _ = app.processCommandFrom(&conn, "{\"cmd\":\"undo_gesture\",\"val\":1}", &buf);
     _ = app.processCommandFrom(&conn, "{\"cmd\":\"set_param\",\"id\":31,\"val\":500}", &buf);
     // The window is gone: the next frame finds nobody and takes it off the list.
-    std.posix.close(pair.peer);
+    pair.leave();
     for (0..2) |_| WsApp.sendOrDrop(&app.client_count, &app.clients[0], .text, "x");
     try std.testing.expect(app.clients[0].conn == null);
     // Then the library's reader ends and says so.
