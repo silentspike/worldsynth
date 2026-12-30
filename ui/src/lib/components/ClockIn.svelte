@@ -22,7 +22,7 @@
       ? 'CLK OUT off. Click to send a MIDI clock (Start, then 24 ticks a beat) at the tempo in effect.'
       : s.port
         ? 'CLK OUT: a MIDI clock is sent at the tempo in effect. Click to end it with Stop.'
-        : 'CLK OUT on, but there is no MIDI output that could be opened. Connect one, then switch off and on again.',
+        : 'CLK OUT on, but there is no MIDI output that could be opened. It is looked for every second and sent to as soon as it is there.',
   );
 </script>
 
@@ -37,7 +37,7 @@
       {title}
       onclick={() => clockStore.setFollow(!s.follow)}
     >
-      <span class="led" class:lit={s.leading} class:run={s.leading && s.running}></span>SYNC
+      <span class="led" class:lit={s.leading} class:waits={s.leading && !s.running}></span>SYNC
     </button>
     <span class="value" class:none={!s.heard} data-testid="clock-bpm" data-test-text {title}>{s.heard ? s.bpm.toFixed(1) : '---'}</span>
     <button
@@ -53,7 +53,7 @@
       <span class="led" class:lit={s.send && s.port}></span>CLK OUT
     </button>
     {#if clockStore.refused}
-      <!-- Shown where it was asked for, until read or the next click on SYNC. -->
+      <!-- Shown where it was asked for, until read or the next click on SYNC or CLK OUT. -->
       <div role="alert">
         <button
           class="clock-error"
@@ -99,8 +99,11 @@
     border-color: color-mix(in srgb, var(--color-master) 50%, var(--border-subtle));
   }
 
+  /* The engine opens the output a moment after the switch: a colour at once
+     blinked on every start. */
   .clock-btn.fault {
     color: var(--color-warning, #e0a040);
+    transition: color 0s 0.3s;
   }
 
   .clock-error {
@@ -153,13 +156,10 @@
     box-shadow: 0 0 5px var(--color-master);
   }
 
-  /* Started: the beat runs. */
-  .led.run {
-    animation: beat 0.5s ease-in-out infinite alternate;
-  }
-
-  @keyframes beat {
-    from { opacity: 1; }
-    to { opacity: 0.45; }
+  /* It leads and is not started: a ring. (Started it pulsed, always at the
+     same rate, and beside the tempo that read as a wrong beat.) */
+  .led.waits {
+    background: none;
+    box-shadow: inset 0 0 0 1.5px var(--color-master);
   }
 </style>

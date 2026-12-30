@@ -61,9 +61,21 @@ test('a clock that is sent nowhere is marked and says why', async () => {
   let tag = tagOf(await w.draw('ClockIn'), 'btn-clock-out')!;
   assert.match(tag, /\bfault\b/);
   assert.match(tag, /no MIDI output/);
+  // The engine looks for one by itself: nobody has to switch.
+  assert.match(tag, /looked for every second/);
   w.say({ ...STATE, send: true, port: true });
   tag = tagOf(await w.draw('ClockIn'), 'btn-clock-out')!;
   assert.doesNotMatch(tag, /\bfault\b/);
+});
+
+test('the lamp of SYNC tells a clock that leads and runs from one that was not started', async () => {
+  const lamp = async (state: object) => {
+    w.say({ ...STATE, follow: true, bpm: 120, ...state });
+    return /class="(led[^"]*)"/.exec(await w.draw('ClockIn'))![1].split(/\s+/).filter((name) => name === 'lit' || name === 'waits');
+  };
+  assert.deepEqual(await lamp({ heard: false }), []);
+  assert.deepEqual(await lamp({ heard: true, leading: true, running: false }), ['lit', 'waits']);
+  assert.deepEqual(await lamp({ heard: true, leading: true, running: true }), ['lit']);
 });
 
 test('a switch asks for itself alone', () => {
