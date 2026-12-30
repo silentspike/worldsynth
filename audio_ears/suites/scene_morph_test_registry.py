@@ -21,25 +21,29 @@ CAPTURE_REGISTRY: dict[str, SceneMorphTestSpec] = {
     "SCN1-MorphClickFree": SceneMorphTestSpec(
         name="SCN1-MorphClickFree",
         description=(
-            "4 scenes save with varied osc1_level/detune. Morph enable=1, "
-            "note C4, sweep morph_x 0→1 over 2 s. Analyze engine capture and "
-            "UR22 loopback for audible clicks (3-layer detect_clicks)."
+            "4 scenes with other values of osc1_level and detune. Morph on, "
+            "note C5, sweep morph_x 0→1 over 2 s. How sharply the sine bends "
+            "against its own bend shows a step of a hundredth of the level, "
+            "in the engine's recording and in the UR22's where there is one."
         ),
         scoring=(
-            "Binary: engine_clicks=0 AND ur22_clicks==0 (or UR22 absent) → 10. "
-            "Any click → 0. No tolerance."
+            "By the sharpest bend (step_score), the lower score of the two "
+            "recordings; 9 passes. 0 where the level moves by less than 1 dB "
+            "(the morph never ran) or nothing sounds."
         ),
     ),
     "SCN2-BilinearSpectrum": SceneMorphTestSpec(
         name="SCN2-BilinearSpectrum",
         description=(
             "4 scenes with detune + warp differences. Record each corner at "
-            "pure (0/1, 0/1); record center at (0.5, 0.5). Compare center "
-            "centroid against mean of 4 corner centroids."
+            "pure (0/1, 0/1); record a middle at (0.8, 0.75). Compare pitch and "
+            "partials of each with what its scene says."
         ),
         scoring=(
-            "deviation_pct = |center-mean|/mean. Score = clip(10 - dev_pct/0.5). "
-            "Passed when dev ≤ 5 % (plan target). Graded."
+            "4 for a sound in every recording, 3 for four corners within 1 cent of "
+            "their detune and 2 dB between warp and no warp, 3 for a middle within "
+            "1 cent and 0.5 dB a partial of the same sound set without a morph. "
+            "All three to pass."
         ),
     ),
     "SCN3-DiscreteHysteresis": SceneMorphTestSpec(

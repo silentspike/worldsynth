@@ -7,6 +7,7 @@ Tests:
   - CPU load stability (must not increase over time)
   - No XRuns, no clicks, no silence gaps
 """
+import threading
 import time
 
 import numpy as np
@@ -40,6 +41,84 @@ def moved_db(signal: np.ndarray, sr: int, window_s: float = 0.05) -> float:
     frames = np.asarray(signal[: n * win], dtype=np.float64).reshape(n, win)
     levels = 10 * np.log10(np.mean(frames ** 2, axis=1) + 1e-20)
     return float(np.percentile(levels, 95) - np.percentile(levels, 5))
+
+
+def moved_throughout_db(signal: np.ndarray, sr: int) -> float:
+    """How far the level moves in the cycle of the sweep in which it moves least; what is left at the end counts with the last."""
+    cycle = int(LONG_RUN_CYCLE_S * sr)
+    starts = [*range(0, len(signal) - cycle + 1, cycle), len(signal) - cycle] if len(signal) >= cycle else [0]
+    return min(moved_db(signal[start:start + cycle], sr) for start in starts)
+
+
+def judge_long_run(takes: list[tuple[np.ndarray, int]]) -> dict:
+    """S4 from its recordings: healthy, as loud as each other, without a step, and modulated while each was recorded."""
+    rms_values, seg_issues, seg_bends, seg_moved = [], [], [], []
+    seconds = [len(sig) / sr for sig, sr in takes]
+    for seg, (sig, sr) in enumerate(takes):
+        steady = sig[int(sr * 0.3):]
+        rms_values.append(rms_db(steady))
+        seg_moved.append(moved_throughout_db(steady, sr))
+        hs = audio_health_check(steady, sr, f"S4-LongRun-{seg}")
+        if not hs["healthy"]:
+            seg_issues.append(f"segment {seg}: {', '.join(hs['issues'])}")
+        seg_bends.append(swept_without_step(steady, sr, beside_s=0.05)["worst"])
+
+    rms_spread = max(rms_values) - min(rms_values)
+    healthy = not seg_issues
+    whole = len(takes) == LONG_RUN_SEGMENTS and min(seconds) >= 0.9 * LONG_RUN_SEGMENT_S
+    modulated = all(m >= LONG_RUN_MOVED_DB for m in seg_moved)
+    long_ok = (rms_spread < LONG_RUN_SPREAD_DB and all(r > -40 for r in rms_values) and healthy
+               and modulated and whole)
+    score = 3 if not healthy else step_score(max(seg_bends)) if long_ok else 5
+    long_ok = long_ok and score >= TARGET
+    detail = (f"{sum(seconds):.0f}s, spread={rms_spread:.2f}dB over "
+              f"{len(rms_values)} segments, bend at most {', '.join(f'{b:.2f}' for b in seg_bends)} times what the sine itself does, "
+              f"level moved at least {', '.join(f'{m:.1f}' for m in seg_moved)} dB in each cycle")
+    if not whole: detail += f" | {len(takes)} recordings, the shortest of {min(seconds):.1f}s: {LONG_RUN_SEGMENTS} of {LONG_RUN_SEGMENT_S:.0f}s were asked for"
+    if seg_issues: detail += f" | HEALTH: {'; '.join(seg_issues)}"
+    return {"name": "S4-LongRun", "objective_score": score, "passed": long_ok,
+            "gate": "rt_safety", "detail": detail,
+            "segment_rms_db": [round(r, 2) for r in rms_values],
+            "segment_moved_db": [round(m, 1) for m in seg_moved]}
+
+
+def long_run(adapter) -> dict:
+    """S4: one minute of one note, its cutoff and resonance moving while it is recorded.
+
+    The sweep used to run between the recordings, the segments had other settings each, the health was read on the last
+    one and the minute was 33 s."""
+    sp = adapter.set_param
+    adapter.reset()
+    sp(10, 0); sp(13, 1.0); sp(30, 1); sp(31, 2000); sp(32, 0.5)  # sine, ladder
+    time.sleep(0.2)
+    adapter.note_on(60, 100)
+    time.sleep(1.0)
+
+    stop = threading.Event()
+
+    def _modulate():
+        t0 = time.time()
+        while not stop.is_set():
+            phase = ((time.time() - t0) % LONG_RUN_CYCLE_S) / LONG_RUN_CYCLE_S
+            tri = 1.0 - abs(2.0 * phase - 1.0)
+            # In octaves, as a cutoff is turned: linear in Hz the sweep
+            # spent 4 % of its time under 300 Hz, where the note fades.
+            sp(31, 150.0 * (4000.0 / 150.0) ** tri)
+            sp(32, 0.1 + tri * 0.7)
+            time.sleep(0.05)
+
+    modulator = threading.Thread(target=_modulate, daemon=True)
+    modulator.start()
+    takes = []
+    try:
+        for seg in range(LONG_RUN_SEGMENTS):
+            takes.append(record_and_load(adapter.ws_send, f"stress_long_{seg}", LONG_RUN_SEGMENT_S))
+    finally:
+        stop.set()
+        modulator.join(timeout=2.0)
+        adapter.note_off(60)  # a take that breaks off leaves no note to the next test
+    time.sleep(0.3)
+    return judge_long_run(takes)
 
 
 def get_result_recording_map() -> dict[str, list[str]]:
@@ -186,66 +265,10 @@ def run_stress_suite(
                      "gate": "rt_safety", "detail": detail, "clicks": len(bursts),
                      "click_times_s": [round(b["time_s"], 3) for b in bursts]})
 
-    # ── 4. Long-Run Stability: one minute, modulated while it is recorded ──
-    # The sweep used to run between the recordings, the segments had other
-    # settings each, the health was read on the last one and the minute was
-    # 33 s (#538, A11).
+    # ── 4. Long-Run Stability ──
     print(f"  [S4] Long-Run Stability ({LONG_RUN_SEGMENTS * LONG_RUN_SEGMENT_S:.0f}s, modulated while recorded)...")
-    adapter.reset()
-    sp(10, 0); sp(13, 1.0); sp(30, 1); sp(31, 2000); sp(32, 0.5)  # sine, ladder
-    time.sleep(0.2)
-    adapter.note_on(60, 100)
-    time.sleep(1.0)
-
-    import threading
-    stop = threading.Event()
-
-    def _modulate():
-        t0 = time.time()
-        while not stop.is_set():
-            phase = ((time.time() - t0) % LONG_RUN_CYCLE_S) / LONG_RUN_CYCLE_S
-            tri = 1.0 - abs(2.0 * phase - 1.0)
-            # In octaves, as a cutoff is turned: linear in Hz the sweep
-            # spent 4 % of its time under 300 Hz, where the note fades.
-            sp(31, 150.0 * (4000.0 / 150.0) ** tri)
-            sp(32, 0.1 + tri * 0.7)
-            time.sleep(0.05)
-
-    modulator = threading.Thread(target=_modulate, daemon=True)
-    modulator.start()
-    rms_values, seg_issues, seg_bends, seg_moved = [], [], [], []
-    try:
-        for seg in range(LONG_RUN_SEGMENTS):
-            sig, sr = record_and_load(adapter.ws_send, f"stress_long_{seg}", LONG_RUN_SEGMENT_S)
-            steady = sig[int(sr * 0.3):]
-            rms_values.append(rms_db(steady))
-            seg_moved.append(moved_db(steady, sr))
-            hs = audio_health_check(steady, sr, f"S4-LongRun-{seg}")
-            if not hs["healthy"]:
-                seg_issues.append(f"segment {seg}: {', '.join(hs['issues'])}")
-            seg_bends.append(swept_without_step(steady, sr, beside_s=0.05)["worst"])
-    finally:
-        stop.set()
-        modulator.join(timeout=2.0)
-    adapter.note_off(60)
-    time.sleep(0.3)
-
-    rms_spread = max(rms_values) - min(rms_values)
-    healthy = not seg_issues
-    modulated = all(m >= LONG_RUN_MOVED_DB for m in seg_moved)
-    long_ok = (rms_spread < LONG_RUN_SPREAD_DB and all(r > -40 for r in rms_values) and healthy
-               and modulated)
-    score = 3 if not healthy else step_score(max(seg_bends)) if long_ok else 5
-    long_ok = long_ok and score >= TARGET
-    detail = (f"{LONG_RUN_SEGMENTS * LONG_RUN_SEGMENT_S:.0f}s, spread={rms_spread:.2f}dB over "
-              f"{len(rms_values)} segments, bend at most {', '.join(f'{b:.2f}' for b in seg_bends)} times what the sine itself does, "
-              f"level moved {', '.join(f'{m:.1f}' for m in seg_moved)} dB")
-    if seg_issues: detail += f" | HEALTH: {'; '.join(seg_issues)}"
-    print(f"    {detail} {'PASS' if long_ok else 'FAIL'}")
-    results.append({"name": "S4-LongRun", "objective_score": score, "passed": long_ok,
-                     "gate": "rt_safety", "detail": detail,
-                     "segment_rms_db": [round(r, 2) for r in rms_values],
-                     "segment_moved_db": [round(m, 1) for m in seg_moved]})
+    results.append(long_run(adapter))
+    print(f"    {results[-1]['detail']} {'PASS' if results[-1]['passed'] else 'FAIL'}")
 
     # ── 5. A client that stops reading ──
     # A connection that never reads fills up and is dropped by the engine.

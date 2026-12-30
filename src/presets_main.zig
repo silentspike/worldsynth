@@ -22,6 +22,7 @@ const preset_library = @import("io/preset_library.zig");
 const character = @import("presets/character.zig");
 const genome = @import("engine/genome.zig");
 const genome_check = @import("presets/genome_check.zig");
+const preset_index = @import("presets/index.zig");
 
 const USAGE =
     \\worldsynth-presets <command> [options]
@@ -48,7 +49,8 @@ const USAGE =
     \\  new --name N --out FILE [--from PRESET] [--category C] [--tags a,b] [--author A]
     \\      [--description D] [--set NAME=VALUE]... [--set LAYER:NAME=VALUE]...
     \\                                a preset from the defaults (or another preset) and values by name
-    \\  analyse [--write [--add-tags]] [--phrase P] [--json F] PATH...   (on one held note C3 unless --phrase; a .wav as recorded)
+    \\  analyse [--write [--add-tags]] [--phrase P] [--key N] [--json F] PATH...   (on one held note C3 unless --phrase; a .wav as recorded)
+    \\                                --key: played on this MIDI key (a .wav is of this key); adds how much of it is its fundamental
     \\                                what each preset sounds like (#201): brightness, warmth, movement,
     \\                                richness, attack (0 to 1) and the tags they speak for;
     \\                                --write stores them in the file (meta.character), --add-tags
@@ -251,10 +253,6 @@ fn loadDocument(allocator: std.mem.Allocator, path: []const u8, report: *format.
     return format.parse(allocator, text, report);
 }
 
-fn isPresetFile(name: []const u8) bool {
-    return std.mem.endsWith(u8, name, ".wsp") or std.mem.endsWith(u8, name, ".fb");
-}
-
 /// The preset files of the paths: files as given, folders searched, in order.
 fn collect(allocator: std.mem.Allocator, paths: []const []const u8) !std.ArrayList([]const u8) {
     var files: std.ArrayList([]const u8) = .empty;
@@ -267,25 +265,9 @@ fn collect(allocator: std.mem.Allocator, paths: []const []const u8) !std.ArrayLi
             try files.append(allocator, p);
             continue;
         }
-        var dir = try std.fs.cwd().openDir(p, .{ .iterate = true });
-        defer dir.close();
-        var walker = try dir.walk(allocator);
-        defer walker.deinit();
-        var found: std.ArrayList([]const u8) = .empty;
-        defer found.deinit(allocator);
-        while (try walker.next()) |e| {
-            if (e.kind != .file or !isPresetFile(e.basename)) continue;
-            if (std.mem.indexOf(u8, e.path, "/.") != null or e.path[0] == '.') continue;
-            try found.append(allocator, try std.fs.path.join(allocator, &.{ p, e.path }));
-        }
-        std.mem.sort([]const u8, found.items, {}, lessThan);
-        try files.appendSlice(allocator, found.items);
+        try files.appendSlice(allocator, try preset_index.presetFiles(allocator, p));
     }
     return files;
-}
-
-fn lessThan(_: void, a: []const u8, b: []const u8) bool {
-    return std.mem.lessThan(u8, a, b);
 }
 
 // ── spec ─────────────────────────────────────────────────────────────
@@ -391,7 +373,7 @@ fn checkOne(job: *Job, index: usize) void {
         o.verdict.add(.fail, "analyse", "{s}", .{@errorName(err)});
         return;
     };
-    check.judgeTake(&o.analysis.?, .{}, &o.verdict);
+    check.judgeTake(&o.analysis.?, check.Limits.of(o.phrase), &o.verdict);
     // The take to its file now, not kept: a bank of pads is gigabytes.
     if (job.wav_dir) |dir| {
         const name = std.fmt.allocPrint(a, "{d:0>4}.wav", .{index + 1}) catch return;
@@ -594,7 +576,7 @@ fn cmdUpgrade(allocator: std.mem.Allocator, args: []const []const u8) !void {
     }
     // Presets only: a .v1 or .vN is a kept original, not to be rewritten in itself.
     for (o.paths.items) |path| {
-        if (!isPresetFile(path)) return usage("{s}: upgrade takes .wsp and .fb files", .{path});
+        if (!preset_index.isPresetFile(path)) return usage("{s}: upgrade takes .wsp and .fb files", .{path});
     }
     if (o.out_path) |d| try std.fs.cwd().makePath(d);
     var converted: usize = 0;
@@ -867,7 +849,9 @@ fn cmdAnalyse(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (o.paths.items.len == 0) return usage("analyse which presets?", .{});
     // What is stored compares with every other preset only measured alike.
     if (o.write and o.phrase != null) return usage("--write stores the character of the held note; --phrase is for looking only", .{});
+    if (o.write and o.key != null) return usage("--write stores the character of the held C3; --key is for looking only", .{});
     const files = try collect(allocator, o.paths.items);
+    const hz: ?f64 = if (o.key) |k| 440.0 * std.math.exp2((@as(f64, @floatFromInt(k)) - 69.0) / 12.0) else null;
     var failed: usize = 0;
     // --json F: every result as one item, for the bank gate (bank_gate.py).
     var json_buf: std.Io.Writer.Allocating = .init(allocator);
@@ -891,12 +875,13 @@ fn cmdAnalyse(allocator: std.mem.Allocator, args: []const []const u8) !void {
                 continue;
             };
             defer audio.deinit(allocator);
-            const cw = character.measure(allocator, audio.left, audio.right, audio.rate, audio.left.len) catch |err| {
+            var cw = character.measure(allocator, audio.left, audio.right, audio.rate, audio.left.len) catch |err| {
                 try out.print("{s}: {s} (no character)\n", .{ path, @errorName(err) });
                 try writeCharacterItem(jw, &json_items, path, null, @errorName(err));
                 failed += 1;
                 continue;
             };
+            if (hz) |h| cw.fundamental_db = try character.fundamentalDb(allocator, audio.left, audio.right, audio.rate, audio.left.len, h);
             try printCharacter(path, &cw);
             try writeCharacterItem(jw, &json_items, path, &cw, null);
             continue;
@@ -911,14 +896,17 @@ fn cmdAnalyse(allocator: std.mem.Allocator, args: []const []const u8) !void {
         defer doc.deinit();
         // One held note for every preset: characters compare across categories.
         const phrase = o.phrase orelse render_mod.Phrase.held;
-        var take = try render_mod.render(allocator, doc, render_mod.scoreOf(phrase));
+        var score = render_mod.scoreOf(phrase);
+        if (o.key) |k| score = try score.from(k);
+        var take = try render_mod.render(allocator, doc, score);
         defer take.deinit(allocator);
-        const c = character.measure(allocator, take.left, take.right, take.rate, take.release_frame) catch |err| {
+        var c = take.character(allocator) catch |err| {
             try out.print("{s}: {s} (no character)\n", .{ path, @errorName(err) });
             try writeCharacterItem(jw, &json_items, path, null, @errorName(err));
             failed += 1;
             continue;
         };
+        if (hz) |h| c.fundamental_db = try character.fundamentalDb(allocator, take.left, take.right, take.rate, take.release_frame, h);
         var tags_buf: [12][]const u8 = undefined;
         const tags = character.suggestTags(&c, &tags_buf);
         try printCharacter(path, &c);
@@ -937,7 +925,7 @@ fn cmdAnalyse(allocator: std.mem.Allocator, args: []const []const u8) !void {
             continue;
         }
         var meta = doc.meta;
-        meta.setAnalysis(.{ .axes = c.axes(), .width = c.width, .mod_rate_hz = c.mod_rate_hz });
+        meta.setAnalysis(c.analysis());
         // --add-tags: the tags the character speaks for, beside the preset's own.
         var all_tags: std.ArrayList([]const u8) = .empty;
         defer all_tags.deinit(allocator);
@@ -969,7 +957,7 @@ fn isWavFile(path: []const u8) bool {
 fn printCharacter(path: []const u8, c: *const character.Character) !void {
     var tags_buf: [12][]const u8 = undefined;
     const tags = character.suggestTags(c, &tags_buf);
-    try out.print("{s}  brightness {d:.2}  warmth {d:.2}  movement {d:.2}  richness {d:.2}  attack {d:.2}  ({d:.0} Hz, {d:.0} ms, flatness {d:.3})  width {d:.2} (r {d:.2})  mod rate {d:.2}", .{ path, c.brightness, c.warmth, c.movement, c.richness, c.attack, c.centroid_hz, c.attack_ms, c.flatness, c.width, c.correlation, c.mod_rate });
+    try out.print("{s}  brightness {d:.2}  warmth {d:.2}  movement {d:.2}  richness {d:.2}  attack {d:.2}  ({d:.0} Hz, {d:.0} ms, flatness {d:.3}, rolloff {d:.0} Hz)  width {d:.2} (r {d:.2})  mod rate {d:.2}", .{ path, c.brightness, c.warmth, c.movement, c.richness, c.attack, c.centroid_hz, c.attack_ms, c.flatness, c.rolloff_hz, c.width, c.correlation, c.mod_rate });
     if (c.mod_source != .none) try out.print(" ({d:.2} Hz, {s})", .{ c.mod_rate_hz, @tagName(c.mod_source) });
     try out.writeAll("  tags:");
     for (tags) |t| try out.print(" {s}", .{t});
@@ -988,6 +976,7 @@ fn writeCharacterItem(w: *std.Io.Writer, count: *usize, path: []const u8, c: ?*c
             .{ "richness", ch.richness },       .{ "attack", ch.attack },     .{ "centroid_hz", ch.centroid_hz },
             .{ "attack_ms", ch.attack_ms },     .{ "flatness", ch.flatness }, .{ "width", ch.width },
             .{ "correlation", ch.correlation }, .{ "mod_rate", ch.mod_rate }, .{ "mod_rate_hz", ch.mod_rate_hz },
+            .{ "rolloff_hz", ch.rolloff_hz },
         };
         // Five digits: the bank gate tells identical takes apart at four.
         for (fields) |fv| {
@@ -995,7 +984,12 @@ fn writeCharacterItem(w: *std.Io.Writer, count: *usize, path: []const u8, c: ?*c
         }
         // Null where the sound is held for under half a second: not a zero.
         if (ch.movement_hold) |m| try w.print(",\"movement_hold\":{d:.5}", .{m}) else try w.writeAll(",\"movement_hold\":null");
+        // Null where the sound has no bass.
+        if (ch.correlation_low) |c_low| try w.print(",\"correlation_low\":{d:.5}", .{c_low}) else try w.writeAll(",\"correlation_low\":null");
         try w.print(",\"hold_s\":{d:.3}", .{ch.hold_s});
+        try w.print(",\"decay\":{d:.5},\"decay_db_s\":{d:.3}", .{ ch.decay, ch.decay_db_s });
+        // Null unless the key was named.
+        if (ch.fundamental()) |f| try w.print(",\"fundamental\":{d:.5},\"fundamental_db\":{d:.3}", .{ f, ch.fundamental_db.? }) else try w.writeAll(",\"fundamental\":null,\"fundamental_db\":null");
         try w.print(",\"mod_source\":\"{s}\"", .{@tagName(ch.mod_source)});
         var tags_buf: [12][]const u8 = undefined;
         try w.writeAll(",\"tags\":[");
@@ -1014,131 +1008,11 @@ fn writeCharacterItem(w: *std.Io.Writer, count: *usize, path: []const u8, c: ?*c
 fn cmdIndex(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const o = try parseOptions(allocator, args);
     if (o.paths.items.len != 1) return usage("index one bank folder", .{});
-    // "presets/factory/" as "presets/factory": the paths below it are cut off after it.
-    const root = std.mem.trimRight(u8, o.paths.items[0], "/");
-    if (root.len == 0) return usage("index a bank folder, not /", .{});
-    const files = try collect(allocator, &.{root});
-    if (o.verify) |index_path| return verifyIndex(allocator, root, index_path, files.items);
+    if (std.mem.trimRight(u8, o.paths.items[0], "/").len == 0) return usage("index a bank folder, not /", .{});
+    const root = o.paths.items[0];
+    if (o.verify) |index_path| return preset_index.verifyFile(allocator, root, index_path, out);
     const target = o.out_path orelse return usage("index wants --out FILE or --verify FILE", .{});
-
-    var buf: std.Io.Writer.Allocating = .init(allocator);
-    defer buf.deinit();
-    const w = &buf.writer;
-    var categories = [_]bool{false} ** taxonomy.CATEGORIES.len;
-    var families = [_]bool{false} ** taxonomy.FAMILIES.len;
-    var count: usize = 0;
-    var failed: usize = 0;
-    var entries: std.Io.Writer.Allocating = .init(allocator);
-    defer entries.deinit();
-    for (files.items) |path| {
-        var report = format.Report{};
-        var legacy = false;
-        const doc = loadDocument(allocator, path, &report, &legacy) catch |err| {
-            std.debug.print("{s}: {s}\n", .{ path, @errorName(err) });
-            failed += 1;
-            continue;
-        };
-        defer doc.deinit();
-        if (legacy) {
-            std.debug.print("{s}: an older file, upgrade it first\n", .{path});
-            failed += 1;
-            continue;
-        }
-        const family = taxonomy.primaryFamily(&doc.layers[0].values);
-        families[family] = true;
-        for (taxonomy.CATEGORIES, 0..) |c, i| {
-            if (std.mem.eql(u8, c.id, doc.meta.category)) categories[i] = true;
-        }
-        const rel = try std.fs.path.relative(allocator, root, path);
-        const ew = &entries.writer;
-        if (count > 0) try ew.writeAll(",\n");
-        try ew.print("    {{\"id\":{f},\"name\":{f},\"engine\":\"{s}\",\"category\":{f},\"bank\":\"{s}\",\"path\":{f},\"tags\":[", .{
-            std.json.fmt(std.fs.path.stem(path), .{}),                             std.json.fmt(doc.meta.name, .{}), taxonomy.FAMILIES[family].id, std.json.fmt(doc.meta.category, .{}),
-            if (std.mem.eql(u8, doc.meta.category, "init")) "Init" else "Factory", std.json.fmt(rel, .{}),
-        });
-        for (doc.meta.tags, 0..) |t, k| {
-            if (k > 0) try ew.writeByte(',');
-            try ew.print("{f}", .{std.json.fmt(t, .{})});
-        }
-        try ew.print("],\"author\":{f},\"modified\":{d},\"character\":", .{ std.json.fmt(doc.meta.author, .{}), doc.meta.modified });
-        // What it sounds like (#201), by the names of its axes; null: not analysed.
-        if (doc.meta.character) |c| {
-            try ew.writeByte('{');
-            for (format.CHARACTER_AXES, c, 0..) |axis, v, k| {
-                if (k > 0) try ew.writeByte(',');
-                try ew.print("\"{s}\":{d:.4}", .{ axis, v });
-            }
-            try ew.writeByte('}');
-        } else try ew.writeAll("null");
-        if (doc.meta.width) |v| try ew.print(",\"width\":{d:.4}", .{v}) else try ew.writeAll(",\"width\":null");
-        if (doc.meta.mod_rate_hz) |v| try ew.print(",\"mod_rate_hz\":{d:.4}", .{v}) else try ew.writeAll(",\"mod_rate_hz\":null");
-        try ew.writeByte('}');
-        count += 1;
-    }
-    try w.print("{{\n  \"version\": 1,\n  \"format_version\": {d},\n  \"preset_count\": {d},\n  \"banks\": [\"Factory\", \"Init\"],\n  \"categories\": [", .{ format.VERSION, count });
-    var first = true;
-    for (taxonomy.CATEGORIES, categories) |c, used| {
-        if (!used) continue;
-        try w.print("{s}\"{s}\"", .{ if (first) "" else ", ", c.id });
-        first = false;
-    }
-    try w.writeAll("],\n  \"engines\": [");
-    first = true;
-    for (taxonomy.FAMILIES, families) |f, used| {
-        if (!used) continue;
-        try w.print("{s}\"{s}\"", .{ if (first) "" else ", ", f.id });
-        first = false;
-    }
-    try w.print("],\n  \"presets\": [\n{s}\n  ]\n}}\n", .{entries.written()});
-    try std.fs.cwd().writeFile(.{ .sub_path = target, .data = buf.written() });
-    try out.print("{s}: {d} presets, {d} not indexed\n", .{ target, count, failed });
-    if (failed > 0) return error.Failed;
-}
-
-fn verifyIndex(allocator: std.mem.Allocator, root: []const u8, index_path: []const u8, files: []const []const u8) !void {
-    const text = try std.fs.cwd().readFileAlloc(allocator, index_path, 16 << 20);
-    const parsed = std.json.parseFromSlice(std.json.Value, allocator, text, .{}) catch {
-        std.debug.print("{s}: no JSON\n", .{index_path});
-        return error.Failed;
-    };
-    const top = if (parsed.value == .object) parsed.value.object else {
-        std.debug.print("{s}: no index (not an object)\n", .{index_path});
-        return error.Failed;
-    };
-    const presets_value = top.get("presets") orelse .null;
-    const count_value = top.get("preset_count") orelse .null;
-    if (presets_value != .array or count_value != .integer) {
-        std.debug.print("{s}: no index (no presets list or preset_count)\n", .{index_path});
-        return error.Failed;
-    }
-    const presets = presets_value.array.items;
-    var broken: usize = 0;
-    var named = std.StringHashMap(void).init(allocator);
-    for (presets, 0..) |p, i| {
-        const rel_value = if (p == .object) p.object.get("path") orelse .null else .null;
-        if (rel_value != .string) {
-            try out.print("broken: entry {d} has no path\n", .{i});
-            broken += 1;
-            continue;
-        }
-        const rel = rel_value.string;
-        const full = try std.fs.path.join(allocator, &.{ root, rel });
-        try named.put(full, {});
-        std.fs.cwd().access(full, .{}) catch {
-            try out.print("broken: {s}\n", .{rel});
-            broken += 1;
-        };
-    }
-    const count_said = count_value.integer;
-    var orphans: usize = 0;
-    for (files) |f| {
-        if (!named.contains(f)) {
-            try out.print("orphan: {s}\n", .{f});
-            orphans += 1;
-        }
-    }
-    try out.print("{s}: {d} presets named ({d} said), {d} broken, {d} orphans\n", .{ index_path, presets.len, count_said, broken, orphans });
-    if (broken > 0 or orphans > 0 or count_said != @as(i64, @intCast(presets.len))) return error.Failed;
+    return preset_index.writeFile(allocator, root, target, out);
 }
 
 // ── audition ─────────────────────────────────────────────────────────

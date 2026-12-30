@@ -18,7 +18,7 @@ import unittest
 import numpy as np
 
 from audio_ears.core.capture import record_and_load
-from audio_ears.core.ws import ws_connect, ws_send_text
+from audio_ears.core.ws import start_drain, ws_connect, ws_send_text
 from ui_test import UITestClient
 
 WARP1_MODE, WARP1_AMOUNT, WARP2_MODE, WARP2_AMOUNT = 140, 141, 196, 197
@@ -26,8 +26,8 @@ PWM = 4
 
 # engine (waveform): (warps and PWM shown, unison shown)
 SHOWN = {
-    ("Subtraktiv", "Saw"): (True, True),
-    ("Subtraktiv", "Noise"): (True, False),
+    ("Subtractive", "Saw"): (True, True),
+    ("Subtractive", "Noise"): (True, False),
     ("Wavetable", None): (True, True),
     ("Phase Distortion", None): (False, True),
     ("Granular", None): (False, False),
@@ -52,6 +52,7 @@ class OscControls(unittest.TestCase):
     def setUpClass(cls):
         cls.client = UITestClient()
         cls.sock = ws_connect()
+        start_drain(cls.sock)
 
     @classmethod
     def tearDownClass(cls):
@@ -131,7 +132,7 @@ class OscControls(unittest.TestCase):
                     self.assertIn("knob-osc-1-level", ids)
                     self.assertIn("knob-osc-1-detune", ids)
         finally:
-            self.client.select(testid="select-osc-1-engine", value="Subtraktiv")
+            self.client.select(testid="select-osc-1-engine", value="Subtractive")
             time.sleep(0.2)
             self.client.select(testid="select-osc-1-waveform", value="Saw")
 

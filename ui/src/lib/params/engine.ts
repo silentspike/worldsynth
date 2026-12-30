@@ -326,6 +326,8 @@ export const P = {
   phys_excite_color: 379,
   input_play: 380,
   input_gate: 381,
+  voice_limit: 391,
+  env_key_follow: 397,
   eq_band_0_freq: 662,
   eq_band_1_freq: 663,
   eq_band_2_freq: 664,
@@ -372,6 +374,9 @@ export const SHARED_PARAMS: readonly number[] = [P.master_volume, P.tempo, P.out
 
 /** What the player sets for the instrument and not for a sound: a preset and INIT leave it as it is. */
 export const OF_THE_PLAYER: readonly number[] = [P.output_stage];
+
+/** What a scene holds, and so what the morph leads while it is on (scenes.zig). */
+export const SCENE_PARAMS: readonly number[] = [P.osc1_detune, P.osc2_detune, P.osc3_detune, P.osc1_level, P.osc2_level, P.osc3_level, P.osc1_pan, P.osc2_pan, P.osc3_pan, P.osc2_xmod_amount, P.osc3_xmod_amount, P.osc1_warp1_amount, P.osc2_warp1_amount, P.osc3_warp1_amount, P.osc1_warp2_amount, P.osc2_warp2_amount, P.osc3_warp2_amount, P.osc1_uni_detune, P.osc2_uni_detune, P.osc3_uni_detune, P.osc1_uni_spread, P.osc2_uni_spread, P.osc3_uni_spread, P.osc1_uni_phase, P.osc2_uni_phase, P.osc3_uni_phase, P.osc1_uni_blend, P.osc2_uni_blend, P.osc3_uni_blend, P.osc1_engine, P.osc2_engine, P.osc3_engine, P.osc1_phase_mode, P.osc2_phase_mode, P.osc3_phase_mode, P.osc1_octave, P.osc2_octave, P.osc3_octave, P.osc2_sync, P.osc3_sync, P.osc2_ring, P.osc3_ring, P.osc2_xmod_mode, P.osc3_xmod_mode, P.osc1_uni_count, P.osc2_uni_count, P.osc3_uni_count, P.osc1_uni_curve, P.osc2_uni_curve, P.osc3_uni_curve, P.osc1_warp1_mode, P.osc2_warp1_mode, P.osc3_warp1_mode, P.osc1_warp2_mode, P.osc2_warp2_mode, P.osc3_warp2_mode];
 
 /** What a parameter takes, as the engine's spec says (param.spec, #539 A20):
  *  `step` 1 for whole values, a fraction the engine reads in steps, 0 continuous;
@@ -709,6 +714,8 @@ export const SPEC: Readonly<Record<number, ParamSpec>> = {
   [P.phys_excite_color]: { min: 0, max: 1, default: 1, step: 0, unit: '', unread: false },
   [P.input_play]: { min: 0, max: 1, default: 0, step: 1, unit: '', unread: false },
   [P.input_gate]: { min: -80, max: 0, default: -45, step: 0, unit: 'dB', unread: false },
+  [P.voice_limit]: { min: 0, max: 128, default: 0, step: 1, unit: '', unread: false },
+  [P.env_key_follow]: { min: 0, max: 1, default: 0, step: 0, unit: '', unread: false },
   [P.eq_band_0_freq]: { min: 20, max: 20000, default: 60, step: 0, unit: 'Hz', unread: false },
   [P.eq_band_1_freq]: { min: 20, max: 20000, default: 170, step: 0, unit: 'Hz', unread: false },
   [P.eq_band_2_freq]: { min: 20, max: 20000, default: 310, step: 0, unit: 'Hz', unread: false },

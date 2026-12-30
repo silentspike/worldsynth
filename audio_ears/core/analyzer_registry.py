@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Callable
 
+from .quiet import beside_tone_dbfs_a
 from ..analyzers.objective import (
     # spectrum
     rms_db, flattop_fft, welch_psd, measure_band_rms,
@@ -87,6 +88,11 @@ _REGISTRY: dict[str, dict] = {
             "measure_crest_factor": measure_crest_factor,
         },
     },
+    "quiet_v1": {
+        "version": "1.0",
+        "module": "audio_ears.core.quiet",
+        "functions": {"beside_tone_dbfs_a": beside_tone_dbfs_a},
+    },
     "timing_v1": {
         "version": "1.0",
         "module": "audio_ears.analyzers.objective.timing",
@@ -114,6 +120,9 @@ _REGISTRY: dict[str, dict] = {
             "np.corrcoef": None,  # placeholder — computed inline
             "side_rms_over_mid_rms": None,
             "decorrelation": None,
+            # suites/filter_limits.py, called by filters_v2.py
+            "filter_limits.centre": None,
+            "filter_limits.sides": None,
         },
     },
     "decay_v1": {
@@ -146,6 +155,8 @@ _REGISTRY: dict[str, dict] = {
             "bass_comp_analysis": None,
             "sweet_spot_analysis": None,
             "rms_segmented": None,
+            "filter_limits.notes_missing": None,  # suites/filter_limits.py
+            "filter_limits.voices_open": None,
             "centroid_coefficient_of_variation": None,
             "topo_morph_analysis": None,
             # Derived/Composite metrics (Weg 1: complex logic → single result)

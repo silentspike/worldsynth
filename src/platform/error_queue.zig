@@ -76,7 +76,80 @@ pub const ErrorQueue = struct {
     }
 };
 
+/// What a reader tells of the reports: a fault that stays is one report a
+/// block, hundreds a second, and each went to the log and to every client.
+/// The first of a kind is told at once, those after it added up and told
+/// once a second. One thread, the reader's.
+pub const Digest = struct {
+    pub const INTERVAL_MS: i64 = 1000;
+    const KINDS = std.enums.values(AudioError).len;
+    /// `reports` of one kind since the last time it was told; `detail`, their sum.
+    pub const Sum = struct { code: AudioError, reports: u32 = 0, detail: u64 = 0 };
+
+    reports: [KINDS]u32 = [_]u32{0} ** KINDS,
+    detail: [KINDS]u64 = [_]u64{0} ** KINDS,
+    told_ms: [KINDS]?i64 = [_]?i64{null} ** KINDS,
+
+    pub fn add(self: *Digest, entry: ErrorEntry) void {
+        const k = @intFromEnum(entry.code);
+        self.reports[k] +|= 1;
+        self.detail[k] +|= entry.detail;
+    }
+
+    /// The next sum to tell at `now_ms`, or null. Call until null.
+    pub fn due(self: *Digest, now_ms: i64) ?Sum {
+        for (&self.reports, &self.detail, &self.told_ms, 0..) |*reports, *detail, *told, k| {
+            if (reports.* == 0) continue;
+            if (told.*) |t| {
+                if (now_ms -| t < INTERVAL_MS) continue;
+            }
+            const sum = Sum{ .code = @enumFromInt(k), .reports = reports.*, .detail = detail.* };
+            reports.* = 0;
+            detail.* = 0;
+            told.* = now_ms;
+            return sum;
+        }
+        return null;
+    }
+};
+
 // ── Tests ────────────────────────────────────────────────────────────
+
+test "audio errors: a fault that stays is told at once and then once a second, nothing lost from the sum" {
+    var digest = Digest{};
+    var told: u32 = 0;
+    var reports: u64 = 0;
+    var detail: u64 = 0;
+    // Three seconds and a tick of a NaN in each block: 16 reports every 50 ms.
+    var now: i64 = 5_000;
+    while (now <= 8_000) : (now += 50) {
+        for (0..16) |_| digest.add(.{ .code = .nan_detected, .detail = 3 });
+        while (digest.due(now)) |sum| {
+            if (told == 0) try std.testing.expectEqual(@as(i64, 5_000), now);
+            try std.testing.expectEqual(AudioError.nan_detected, sum.code);
+            told += 1;
+            reports += sum.reports;
+            detail += sum.detail;
+        }
+    }
+    try std.testing.expectEqual(@as(u32, 4), told);
+    try std.testing.expectEqual(@as(u64, 61 * 16), reports);
+    try std.testing.expectEqual(@as(u64, 61 * 16 * 3), detail);
+    // Another kind does not wait for the first one's second.
+    digest.add(.{ .code = .buffer_underrun });
+    try std.testing.expectEqual(AudioError.buffer_underrun, digest.due(8_000).?.code);
+    try std.testing.expect(digest.due(8_000) == null);
+    // The fault ends within a second: what came since it was last told
+    // waits for the second's end and is told then, with nothing new coming.
+    for (0..5) |_| digest.add(.{ .code = .nan_detected, .detail = 3 });
+    now = 8_050;
+    while (now < 9_000) : (now += 50) try std.testing.expect(digest.due(now) == null);
+    const rest = digest.due(now).?;
+    try std.testing.expectEqual(AudioError.nan_detected, rest.code);
+    try std.testing.expectEqual(@as(u32, 5), rest.reports);
+    try std.testing.expectEqual(@as(u64, 15), rest.detail);
+    try std.testing.expect(digest.due(now + 5_000) == null);
+}
 
 test "AC-3: push/pop FIFO order" {
     var q: ErrorQueue = .{};

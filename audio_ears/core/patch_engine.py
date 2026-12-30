@@ -44,6 +44,11 @@ def hard_reset(adapter: Any, manifest: dict | None = None) -> None:
 
     defaults = manifest.get("engine_defaults", {})
 
+    # The engine's own reset first: the defaults below are some 27
+    # parameters, and the unison, chorus and filter envelope of one patch
+    # stayed in the next.
+    adapter.reset()
+
     # Map default names to param IDs (from fixtures.yaml)
     PARAM_MAP = {
         "master_volume": 5,
@@ -64,6 +69,12 @@ def hard_reset(adapter: Any, manifest: dict | None = None) -> None:
             adapter.set_param(param_id, value)
 
     time.sleep(0.05)  # let params settle
+
+
+# param.zig: osc1_uni_count = 155, six parameters an oscillator; fx_chorus_mix = 68, rate, depth.
+UNISON_BASE, UNISON_STRIDE = 155, 6
+FX_CHORUS_MIX = 68
+FENV_AMOUNT = 273
 
 
 def apply_patch(adapter: Any, patch: dict, fixture: dict | None = None) -> None:
@@ -98,6 +109,17 @@ def apply_patch(adapter: Any, patch: dict, fixture: dict | None = None) -> None:
             adapter.set_param(detune_id, osc["detune"])
         if "octave" in osc:
             adapter.set_param(octave_id, osc["octave"])
+
+    # Unison of each oscillator (param.zig osc1_uni_count..osc3_uni_blend, six
+    # in a row from 155): voices, detune in cents, stereo spread, blend.
+    for osc in synth.get("oscillators", []):
+        uni = osc.get("unison")
+        if not uni:
+            continue
+        base = UNISON_BASE + (osc.get("id", 1) - 1) * UNISON_STRIDE
+        for offset, key in ((0, "count"), (1, "detune"), (2, "spread"), (5, "blend")):
+            if key in uni:
+                adapter.set_param(base + offset, uni[key])
 
     # Sub oscillator and noise. Every patch of the pack names both, and
     # neither reached the engine: the ladder bass, drawn with a sub at 0.3,
@@ -135,6 +157,19 @@ def apply_patch(adapter: Any, patch: dict, fixture: dict | None = None) -> None:
     if "morph" in filt:
         adapter.set_param(39, filt["morph"])
 
+    # Effects: the chorus is on while its mix is away from zero.
+    chorus = synth.get("fx", {}).get("chorus", {})
+    for key, pid in (("mix", FX_CHORUS_MIX), ("rate", FX_CHORUS_MIX + 1), ("depth", FX_CHORUS_MIX + 2)):
+        if key in chorus:
+            adapter.set_param(pid, chorus[key])
+
+    # Filter envelope (param.zig fenv_amount = 273, in octaves; attack, decay, sustain, release).
+    fenv = synth.get("filter_env", {})
+    for key, pid in (("amount", FENV_AMOUNT), ("attack", FENV_AMOUNT + 1), ("decay", FENV_AMOUNT + 2),
+                     ("sustain", FENV_AMOUNT + 3), ("release", FENV_AMOUNT + 4)):
+        if key in fenv:
+            adapter.set_param(pid, fenv[key])
+
     # Amp envelope
     env = synth.get("amp_env", {})
     if "attack" in env:
@@ -157,6 +192,18 @@ def apply_patch(adapter: Any, patch: dict, fixture: dict | None = None) -> None:
     time.sleep(0.05)
 
 
+# What the patch itself sets of the parameters a macro moves (param.zig:
+# filter_resonance 32, filter_drive 33, filter_morph 39).
+_PATCH_FILTER_FIELDS = {32: "resonance", 33: "drive", 39: "morph"}
+
+
+def _patch_value(patch: dict, param_id: int):
+    field = _PATCH_FILTER_FIELDS.get(param_id)
+    if field is None:
+        return None
+    return patch.get("synth", {}).get("filter", {}).get(field)
+
+
 def apply_variant(adapter: Any, variant: dict, pack: dict, patch: dict) -> None:
     """Apply a render variant's macro states.
 
@@ -168,31 +215,40 @@ def apply_variant(adapter: Any, variant: dict, pack: dict, patch: dict) -> None:
     """
     macros = pack.get("macros", {})
     macro_states = variant.get("macro_states", {})
+    filter_type = patch.get("synth", {}).get("filter", {}).get("type")
 
+    # What every macro adds to each parameter, gathered first: two macros
+    # may move one (pressure and character both the drive of a ladder), and
+    # the last to write won.
+    added: dict[int, float] = {}
+    fixed: dict[int, float] = {}
     for macro_name, intensity in macro_states.items():
         if intensity == 0:
             continue
         macro = macros.get(macro_name, {})
-
-        # Check for per-filter targets
-        filter_type = patch.get("synth", {}).get("filter", {}).get("type")
         per_filter = macro.get("per_filter_targets", {})
-        if filter_type and filter_type in per_filter:
-            targets = per_filter[filter_type]
-        else:
-            targets = macro.get("targets", [])
-
+        targets = per_filter[filter_type] if filter_type and filter_type in per_filter else macro.get("targets", [])
         for target in targets:
-            if isinstance(target, dict):
-                param_id = target.get("param_id")
-                amount = target.get("amount", 1.0)
-                if param_id is None:
-                    continue
-                # A fixed setting the macro needs (a mode), not scaled by its intensity.
-                if "value" in target:
-                    adapter.set_param(param_id, target["value"])
-                else:
-                    adapter.set_param(param_id, intensity * amount)
+            if not isinstance(target, dict) or target.get("param_id") is None:
+                continue
+            param_id = target["param_id"]
+            # A fixed setting the macro needs (a mode), not scaled by its intensity.
+            if "value" in target:
+                fixed[param_id] = target["value"]
+            else:
+                added[param_id] = added.get(param_id, 0.0) + intensity * target.get("amount", 1.0)
+
+    for param_id, value in fixed.items():
+        adapter.set_param(param_id, value)
+    for param_id, amount in added.items():
+        # On what the patch sets, the macros add: a variant is the patch with
+        # more drive and resonance, not another patch. (They set the value
+        # outright: "slow_mod" gave the ladder bass less drive than the
+        # patch, 0.15 for 0.2, and the comb pluck a resonance of 0.09 for
+        # 0.75, the ring that makes it a pluck.) Where the patch sets
+        # nothing (the LFO's rate and depth), the macros' sum is the value.
+        base = _patch_value(patch, param_id)
+        adapter.set_param(param_id, amount if base is None else min(1.0, max(0.0, base + amount)))
 
     time.sleep(0.02)
 

@@ -13,6 +13,7 @@ const sample_names = @import("sample_names.zig");
 const format = @import("format.zig");
 const taxonomy = @import("taxonomy.zig");
 const loudness = @import("loudness.zig");
+const Phrase = @import("render.zig").Phrase;
 
 pub const Limits = struct {
     /// dBTP. Leaves a decibel for the lossy codecs and the converters of
@@ -27,6 +28,13 @@ pub const Limits = struct {
     dc_max: f64 = 0.01,
     /// dBFS RMS of the last quarter second: the take should have rung out.
     tail_max: f64 = -60.0,
+
+    pub fn of(phrase: Phrase) Limits {
+        // The window is that of the phrase a category is played with. Eight
+        // keys at full velocity are louder than it by as many keys as are
+        // down: how loud they may be, the peak says.
+        return if (phrase == .full) .{ .loudness_max = std.math.inf(f64) } else .{};
+    }
 };
 
 pub const Severity = enum { fail, warn };
@@ -410,6 +418,31 @@ test "check: a clean take passes; a clipping, a silent, an offset and a ringing 
         for (v.list()) |f| std.debug.print("{s}: {s}\n", .{ f.code, f.text() });
         return error.TestUnexpectedResult;
     }
+
+    // Loud and within the peak: a fault in the phrase of its category, none
+    // in eight keys at full velocity. The peak holds for both.
+    for (x, 0..) |*s, i| s.* = if (@mod(@as(f32, @floatFromInt(i)) * 220.0 / 44100.0, 1.0) < 0.5) 0.8 else -0.8;
+    a = try analyse(testing.allocator, x, x, rate, 0);
+    try testing.expect(a.loudness.integrated > -10.0);
+    for ([_]Phrase{ Phrase.forCategory("organ"), .full }) |phrase| {
+        var limits = Limits.of(phrase);
+        limits.true_peak_max = a.loudness.true_peak + 0.1;
+        v = .{};
+        judgeTake(&a, limits, &v);
+        try testing.expectEqual(phrase != .full, v.failed());
+        if (v.failed()) try testing.expectEqualStrings("loud", v.list()[0].code);
+        v = .{};
+        judgeTake(&a, Limits.of(phrase), &v);
+        try testing.expectEqualStrings("true_peak", v.list()[0].code);
+    }
+    // Too quiet is too quiet with eight keys down as well.
+    tone(x, 220, 0.02, rate);
+    a = try analyse(testing.allocator, x, x, rate, 0);
+    try testing.expect(a.loudness.integrated < -26.0 and a.loudness.integrated > -60.0);
+    v = .{};
+    judgeTake(&a, Limits.of(.full), &v);
+    try testing.expect(v.failed());
+    try testing.expectEqualStrings("quiet", v.list()[0].code);
 
     // Too hot: the true peak.
     tone(x, 220, 1.2, rate);

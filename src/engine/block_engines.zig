@@ -80,8 +80,8 @@ pub fn render_formant_engine_block(
 pub const SpectralRuntimeState = struct {
     vocoder: spectral_mod.PhaseVocoder,
 
-    pub fn init(sample_rate: f32) SpectralRuntimeState {
-        return .{ .vocoder = spectral_mod.PhaseVocoder.init(sample_rate) };
+    pub fn init() SpectralRuntimeState {
+        return .{ .vocoder = spectral_mod.PhaseVocoder.init() };
     }
 
     pub fn reset(self: *SpectralRuntimeState) void {

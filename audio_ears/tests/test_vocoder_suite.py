@@ -84,6 +84,10 @@ class _Takes:
     def mono(self, name):
         return self.takes[name], self.sr
 
+    def stereo(self, name):
+        take = self.takes[name]
+        return (*(take if isinstance(take, tuple) else (take, take)), self.sr)
+
 
 def _saw_notes(sr: int, burst: float = 1.0) -> np.ndarray:
     """A saw at C2: a note, silence, the note again (as 6-Onset plays them); `burst` on the second note's first period."""
@@ -169,3 +173,44 @@ def test_the_onsets_noise_holds_one_level_from_period_to_period():
         white = rng.standard_normal(n * period) * 10 ** (v.MOD_REF_DBFS / 20)
         white_levels = 10 * np.log10(np.mean(white.reshape(n, period) ** 2, axis=1)) - v.MOD_REF_DBFS
         assert np.max(np.abs(white_levels)) > 0.5
+
+
+def _switched_tone(sr: int, glide_s: float, off_db: float = 6.0, turns=v.ONOFF_TURNS) -> np.ndarray:
+    """A held sine whose level goes up by `off_db` while the effect is off, through two lowpasses of `glide_s` each."""
+    t = np.arange(int(v.ONOFF_SECONDS * sr)) / sr
+    off = np.zeros(len(t))
+    for start, end in zip(turns[::2], turns[1::2]):
+        off[(t >= start) & (t < end)] = 1.0
+    if glide_s > 0.0:
+        a = 1.0 - math.exp(-1.0 / (glide_s * sr))
+        for _ in range(2):
+            off = sg.lfilter([a], [1.0, a - 1.0], off)
+    return 0.1 * (1.0 + (10 ** (off_db / 20) - 1.0) * off) * np.sin(2.0 * np.pi * v.ONOFF_HZ * t)
+
+
+def _onoff(sr: int, **takes) -> dict[str, float]:
+    held = _switched_tone(sr, 0.0, turns=())
+    good = _switched_tone(sr, 0.004)
+    four = {f"voc_onoff_{tag}_{how}": take for tag in ("classic", "clear") for how, take in (("held", held), ("switched", good))}
+    return {" ".join(r.what.split()[:4]).rstrip(":"): r.score for r in v.judge_onoff(_Takes(sr, **{**four, **takes}))}
+
+
+def test_the_on_and_off_judge_finds_a_hard_cut_on_either_side_and_nothing_on_a_glide():
+    sr = 48000
+    good = _switched_tone(sr, 0.004)
+    hard = _switched_tone(sr, 0.0)
+    assert all(score == 10 for score in _onoff(sr).values())
+    for tag in ("classic", "clear"):
+        for side, take in (("left", (hard, good)), ("right", (good, hard))):
+            found = _onoff(sr, **{f"voc_onoff_{tag}_switched": take})
+            bad = [name for name, score in found.items() if score < 9]
+            assert bad == [f"{tag}, {side}: switched off"], found
+
+
+def test_the_on_and_off_judge_takes_no_take_that_was_not_switched_and_no_silence():
+    sr = 48000
+    held = _switched_tone(sr, 0.0, turns=())
+    for take in (held, np.zeros(len(held))):
+        found = _onoff(sr, voc_onoff_clear_switched=take)
+        assert min(score for name, score in found.items() if name.startswith("clear, left")) < 9
+        assert min(score for name, score in found.items() if name.startswith("classic")) == 10

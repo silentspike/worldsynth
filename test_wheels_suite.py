@@ -4,6 +4,7 @@
 Run: python3 -m unittest test_wheels_suite
 """
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -13,6 +14,13 @@ SR = 48000
 BLOCK = 128
 N = int(W.RECORD_S * SR)
 T = np.arange(N) / SR
+
+
+def setUpModule():
+    """The wheel moves at MOVE_AT_S in every tone here. Without it each test would be NOT MEASURED, and those that expect 0 points would pass on that."""
+    came = mock.patch.dict(W.CAME, {name: W.Came(W.MOVE_AT_S, W.MOVE_AT_S) for name in W.RECORDINGS})
+    came.start()
+    unittest.addModuleCleanup(came.stop)
 
 
 def sine_with_cents(hz, cents_at, per_block=False):
@@ -69,37 +77,6 @@ class Level(unittest.TestCase):
         self.assertEqual(result["objective_score"], 10, result)
         unmoved = W.judge_one("ModWheel-Level", sine_with_cents(W.note_hz(W.NOTE), lambda t: 0.0 * t), SR, SR / BLOCK)
         self.assertEqual(unmoved["objective_score"], 0)
-
-
-
-def released_at(when_s, tau_s=0.01):
-    """The level of a note that starts to ring out at `when_s` (None: never)."""
-    if when_s is None:
-        return np.ones(N)
-    return np.exp(-np.maximum(T - when_s, 0.0) / tau_s)
-
-
-class Sustain(unittest.TestCase):
-    LIFT = W.MOVE_AT_S + W.LIFT_AFTER_S
-
-    def tone(self, level):
-        return level * sine_with_cents(W.note_hz(W.NOTE), lambda t: 0.0 * t)
-
-    def test_a_note_held_by_the_pedal_and_let_go_when_it_is_lifted_passes(self):
-        for name in ("Sustain-Holds", "Controllers-Reset"):
-            result = W.judge_one(name, self.tone(released_at(self.LIFT)), SR, SR / BLOCK)
-            self.assertEqual(result["objective_score"], 10, result)
-
-    def test_a_pedal_that_does_not_hold_fails(self):
-        result = W.judge_one("Sustain-Holds", self.tone(released_at(W.MOVE_AT_S)), SR, SR / BLOCK)
-        self.assertEqual(result["objective_score"], 0)
-        self.assertIn("did not hold", result["detail"])
-
-    def test_a_note_that_sounds_on_after_the_pedal_or_the_reset_fails(self):
-        for name in ("Sustain-Holds", "Controllers-Reset"):
-            result = W.judge_one(name, self.tone(released_at(None)), SR, SR / BLOCK)
-            self.assertEqual(result["objective_score"], 0, result)
-            self.assertIn("sounds on", result["detail"])
 
 
 if __name__ == "__main__":

@@ -93,6 +93,8 @@ class UiShowsEngineState(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.client = UITestClient()
+        for tab in ("tab-env-amp", "tab-filter-1", "tab-lfo-lfo"):  # a reset leaves open what is open
+            cls.client.click(testid=tab)
         engine_send([{"cmd": "reset"}])
         time.sleep(2.0)
         params = [{"cmd": "set_param", "id": pid, "val": val} for _, pairs, _, _ in CASES for pid, val in pairs]
@@ -115,7 +117,7 @@ class UiShowsEngineState(unittest.TestCase):
         time.sleep(0.6)
         cls.arp = cls.client.control_state(["radio-arp-mode-down", "radio-arp-mode-up", "radio-arp-octave-2"])
         cls.client.click(testid="btn-header-keys")
-        # Last, because opening the chaos view routes chaos to the cutoff.
+        # Another view of the LFO section; opening it routes nothing (since the tabs change no parameter).
         cls.client.click(testid="tab-lfo-chaos")
         time.sleep(0.6)
         cls.chaos = cls.client.control_state(["select-chaos-type"])
@@ -141,14 +143,14 @@ class UiShowsEngineState(unittest.TestCase):
         self.assertEqual([], wrong, "\n" + "\n".join(wrong))
 
     def test_filter_routing_shows_the_engine_state(self):
-        self.assertEqual({"on": True}, self.routing.get("radio-filter-routing-par"))
-        self.assertEqual({"on": False}, self.routing.get("radio-filter-routing-ser"))
+        self.assertIs(True, (self.routing.get("radio-filter-routing-par") or {}).get("on"))
+        self.assertIs(False, (self.routing.get("radio-filter-routing-ser") or {}).get("on"))
         self.assertEqual(2, (self.filter2.get("select-filter-2-type") or {}).get("index"))
 
     def test_arpeggiator_shows_the_engine_state(self):
-        self.assertEqual({"on": True}, self.arp.get("radio-arp-mode-down"))
-        self.assertEqual({"on": False}, self.arp.get("radio-arp-mode-up"))
-        self.assertEqual({"on": True}, self.arp.get("radio-arp-octave-2"))
+        self.assertIs(True, (self.arp.get("radio-arp-mode-down") or {}).get("on"))
+        self.assertIs(False, (self.arp.get("radio-arp-mode-up") or {}).get("on"))
+        self.assertIs(True, (self.arp.get("radio-arp-octave-2") or {}).get("on"))
 
     def test_chaos_type_shows_the_engine_state(self):
         self.assertEqual(2, (self.chaos.get("select-chaos-type") or {}).get("index"))
