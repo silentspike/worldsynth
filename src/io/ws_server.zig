@@ -2886,7 +2886,8 @@ test "the small scopes go out between the frames while a window asks, and the en
     // The audio thread's side: a note of 100 samples a period, and one grain.
     const Note = struct {
         fn play(s: *osc_scope_mod.OscScope, g: *grain_scope_mod.GrainScope, level: f32) void {
-            for (0..8) |_| {
+            // Longer than a view and what it lies behind the newest sample.
+            for (0..16) |_| {
                 if (s.begin_block(128)) {
                     s.follow(100);
                     s.set_pitch(0, 0.01);
@@ -2920,7 +2921,9 @@ test "the small scopes go out between the frames while a window asks, and the en
         try std.testing.expectEqual(@as(u32, 1), @as(u32, @bitCast(values[osc_scope_mod.OSC_COUNT * osc_scope_mod.POINTS])));
         try std.testing.expectEqual(level, values[osc_scope_mod.OSC_COUNT * osc_scope_mod.POINTS + 1]);
     }
-    // The same sound shows the same picture: nothing goes out.
+    // No sound comes any more: the view goes on to its end, ten periods at most. Then the picture is the same, and nothing goes out.
+    for (0..11) |_| app.broadcastLive();
+    _ = came(pair.peer, &got);
     app.broadcastLive();
     try std.testing.expectEqual(@as(usize, 0), came(pair.peer, &got).len);
 
