@@ -2027,6 +2027,7 @@ pub const Engine = struct {
         self.publish_each_block = true;
         self.bpm = 120.0;
         self.host_run = 1.0;
+        self.voice_mod.song_run = 1.0;
         // The engine's memory comes zeroed: what does not begin at zero is set here.
         self.rec_phase_shown.store(@bitCast(@as(f32, -1.0)), .release);
         for (&self.layer_rec_phases) |*phase| phase.* = std.atomic.Value(u32).init(@bitCast(@as(f32, -1.0)));
