@@ -403,7 +403,9 @@ test "a control server whose port another program or another window has says so,
     try std.testing.expectEqual(@as(?usize, 1), ws_listener.listenersOn("127.0.0.1", other.port));
 }
 
-test "a picture still asked for when the window closes does not hold it up" {
+// [serial]: with the test of synth-ctl below it shares the one picture gtk_window takes at a time. In parallel the
+// picture asked for here was taken for the one asked for there, which then waited its 5 seconds in vain.
+test "a picture still asked for when the window closes does not hold it up [serial]" {
     var running = std.atomic.Value(bool).init(false);
     var app = UiControlApp{ .running = &running };
     gtk_window.screenshot_pending.store(true, .release);
@@ -534,7 +536,7 @@ fn takePicture(dir: std.fs.Dir) void {
     pictures.writeFile(.{ .sub_path = entry.name, .data = "picture" }) catch {};
 }
 
-test "synth-ctl gets a picture from the window, its refusal of a name, and nothing without the token" {
+test "synth-ctl gets a picture from the window, its refusal of a name, and nothing without the token [serial]" {
     const client = @import("ui_control_client.zig");
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

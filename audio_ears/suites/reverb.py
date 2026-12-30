@@ -34,6 +34,7 @@ from ..analyzers.objective.room import (
 from ..analyzers.objective.spectrum import audible_rms_db
 from ..analyzers.objective.transient import sine_bend, turned_without_step
 from ..core.checks import INTERNAL, UR22, Check, MissingTake, Rig, Takes, recording_map, run_checks
+from ..core.path_scoring import FLOORS, unmeasured_floors
 from ..core.reading import Reading, at_least, at_most, near
 from ..core.transport import TransportAdapter
 
@@ -283,7 +284,7 @@ DECAYS = (0.1, 0.3)
 def play_decay(rig: Rig) -> None:
     for knob in DECAYS:
         room(rig, knob=knob, damping=0.0)
-        rig.record(f"rev_decay_{round(knob * 100)}", decay_take_s(decay_s(knob)), during=lambda started: burst(rig, started))
+        rig.record(f"rev_decay_{round(knob * 100)}", decay_take_s(decay_s(knob)), during=lambda started: burst(rig, started), from_onset=True)
 
 
 def judge_decay(takes: Takes) -> list[Reading]:
@@ -325,7 +326,7 @@ def _damped_name(knob: float, damping: float) -> str:
 def play_damping(rig: Rig) -> None:
     for knob, damping in DAMPED:
         room(rig, knob=knob, damping=damping)
-        rig.record(_damped_name(knob, damping), decay_take_s(decay_s(knob)), during=lambda started: burst(rig, started))
+        rig.record(_damped_name(knob, damping), decay_take_s(decay_s(knob)), during=lambda started: burst(rig, started), from_onset=True)
     # Turned while the room rings, and no note after it: in the takes above the
     # control stands before the reverb wakes, which takes it at once.
     room(rig, knob=RINGING_KNOB, damping=0.0)
@@ -335,7 +336,7 @@ def play_damping(rig: Rig) -> None:
         rig.at(started, BURST_AT_S + RINGING_TURN_S)
         rig.set(DAMPING, RINGING_DAMPING)
 
-    rig.record(RINGING, BURST_AT_S + RINGING_AFTER_S[1] + 0.1, during=turned)
+    rig.record(RINGING, BURST_AT_S + RINGING_AFTER_S[1] + 0.1, during=turned, from_onset=True)
 
 
 def ringing_fall_db(centre: float, sr: int, damping: float = RINGING_DAMPING, late_s: float = 0.0) -> float:
@@ -449,7 +450,7 @@ def play_colour(rig: Rig) -> None:
     rig.set(ENV_SUSTAIN, 0.0)
     try:
         room(rig, knob=0.3, damping=0.0, mix=CLICK_MIX)
-        rig.record("rev_colour", _colour_take_s(), during=lambda started: burst(rig, started, hold=CLICK_HOLD_S))
+        rig.record("rev_colour", _colour_take_s(), during=lambda started: burst(rig, started, hold=CLICK_HOLD_S), from_onset=True)
     finally:
         rig.set(NOISE_COLOR, PINK)
         rig.set(OSC_PAN, 0.0)
@@ -529,7 +530,7 @@ def judge_colour(takes: Takes) -> list[Reading]:
 
 def play_stereo(rig: Rig) -> None:
     room(rig, knob=0.3, damping=0.3)
-    rig.record("rev_stereo", _held_take_s(), during=lambda started: burst(rig, started, hold=HOLD_S))
+    rig.record("rev_stereo", _held_take_s(), during=lambda started: burst(rig, started, hold=HOLD_S), from_onset=True)
 
 
 def judge_stereo(takes: Takes) -> list[Reading]:
@@ -569,7 +570,7 @@ IDLE_S = 1.0
 
 def play_idle(rig: Rig) -> None:
     room(rig, knob=IDLE_KNOB, damping=0.0)
-    rig.record("rev_idle", BURST_AT_S + BURST_S + IDLE_AFTER_S + IDLE_S + 0.1, during=lambda started: burst(rig, started))
+    rig.record("rev_idle", BURST_AT_S + BURST_S + IDLE_AFTER_S + IDLE_S + 0.1, during=lambda started: burst(rig, started), from_onset=True)
 
 
 def judge_idle(takes: Takes) -> list[Reading]:
@@ -580,15 +581,19 @@ def judge_idle(takes: Takes) -> list[Reading]:
         raise MissingTake("'rev_idle' ends before the reverb has died away")
     left_by_law = 60.0 * IDLE_AFTER_S / decay_s(IDLE_KNOB)
     if takes.path == UR22:
-        floor = (takes.calibration or {}).get("ur22_noise_floor_db")
-        if floor is None or float(floor) <= -199.0:
-            raise MissingTake("the calibration holds no floor of the UR22 loop (ur22_noise_floor_db)")
-        level = audible_rms_db((left[quiet] + right[quiet]) * 0.5, sr)
+        calibration = takes.calibration or {}
+        if missing := unmeasured_floors(calibration):
+            raise MissingTake(f"the calibration holds no floor of the UR22 loop ({', '.join(missing)})")
+        # Each side by its own floor, and the mean: what is left on one side is 6 dB less in the mean, and what is
+        # left on one against the other is nothing there.
+        over, floor, where = max((audible_rms_db(part, sr) - float(calibration[FLOORS[side]]), float(calibration[FLOORS[side]]), side) for side, part in (
+            ("mean", (left[quiet] + right[quiet]) * 0.5), ("left", left[quiet]), ("right", right[quiet])))
+        where = "mean of both sides" if where == "mean" else f"{where} side"
         # The loop's own floor is the limit of what it resolves: a 10 where
         # the reverb adds less than a tenth of it (0.5 dB), a 9 a quarter (1 dB).
-        return [at_most("the reverb after its tail has died away, over the floor of the loop", level - float(floor),
+        return [at_most("the reverb after its tail has died away, over the floor of the loop", over,
                         nine=1.0, ten=0.5, unit="dB", where=f"{WHERE} (process_sample)",
-                        hint=f"the loop alone reads {float(floor):.1f} dB (calibration, cal_silence); the tail is "
+                        hint=f"{where}; the loop alone reads {floor:.1f} dB there (calibration, cal_silence); the tail is "
                              f"{left_by_law:.0f} dB down by Decay")]
     level = max(band_level_db(left[quiet], sr), band_level_db(right[quiet], sr))
     # A resting reverb gives digital silence. Below -140 dBFS nothing reaches
@@ -630,7 +635,7 @@ def play_turned(rig: Rig) -> None:
                 rig.at(started, at)
                 rig.set(param, value)
 
-        rig.record("rev_turned", 5.2, during=turn)
+        rig.record("rev_turned", 5.2, during=turn, from_onset=False)
     finally:
         rig.note_off(SINE_NOTE)
 
@@ -678,12 +683,12 @@ def play_type(kind: int):
         rig.set(NOISE_COLOR, WHITE)
         rig.set(OSC_PAN, -1.0)
         room(rig, kind=kind, size=ONSET_SIZE, knob=TYPE_KNOB, damping=TYPE_DAMPING, mix=0.5)
-        rig.record(f"rev_type_{name}_onset", ONSET_TAKE_S, during=lambda started: burst(rig, started))
+        rig.record(f"rev_type_{name}_onset", ONSET_TAKE_S, during=lambda started: burst(rig, started), from_onset=True)
         # The decay: pink noise in the middle, all wet, at the size of the default.
         rig.set(NOISE_COLOR, PINK)
         rig.set(OSC_PAN, 0.0)
         room(rig, kind=kind, size=0.5, knob=TYPE_KNOB, damping=TYPE_DAMPING)
-        rig.record(f"rev_type_{name}_decay", decay_take_s(decay_s(TYPE_KNOB)), during=lambda started: burst(rig, started))
+        rig.record(f"rev_type_{name}_decay", decay_take_s(decay_s(TYPE_KNOB)), during=lambda started: burst(rig, started), from_onset=True)
 
     return play
 

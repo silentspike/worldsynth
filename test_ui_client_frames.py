@@ -46,6 +46,34 @@ def client(data: bytes, piece: int) -> UITestClient:
     return c
 
 
+class LayoutInPages(unittest.TestCase):
+    """The layout of a full window is longer than the engine hands on in one message."""
+
+    @staticmethod
+    def window(entries: dict, bytes_a_message: int = 65536, page: int = 100) -> UITestClient:
+        c = client(b"", 1)
+        c._sock.gettimeout, c._sock.settimeout = lambda: 1.0, lambda _: None
+
+        def answer(action, timeout=None, offset=0):
+            sent = {"layout": dict(list(entries.items())[offset:offset + page]), "count": len(entries)}
+            if len(json.dumps(sent)) > bytes_a_message:
+                raise TimeoutError("the window lost its connection")
+            return sent
+
+        c._send_and_wait = answer
+        return c
+
+    def test_all_pages_make_the_layout(self):
+        entries = {f"knob-{i}": {"x": i, "y": i, "w": 40, "h": 40, "r": "slider", "tid": f"knob-{i}"} for i in range(1050)}
+        self.assertGreater(len(json.dumps(entries)), 65536)
+        self.assertEqual(self.window(entries).get_layout(), entries)
+        self.assertEqual(self.window({}).get_layout(), {})
+
+    def test_a_window_that_stops_short_is_said(self):
+        with self.assertRaisesRegex(RuntimeError, "0 of 3 entries"):
+            self.window({"a": {}, "b": {}, "c": {}}, page=0).get_layout()
+
+
 class LateAnswers(unittest.TestCase):
     """An answer says when its command came and when it went: what held it up is read from that."""
 

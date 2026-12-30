@@ -169,7 +169,7 @@ def test_the_noise_is_read_in_the_pause_before_the_note(tmp_path, monkeypatch):
     path = tmp_path / "session.raw"
     path.write_bytes(raw.tobytes())
     monkeypatch.setattr(capture, "WAV_DIR", tmp_path)
-    monkeypatch.setattr(capture, "_resolve_ur22_session_file", lambda: path)
+    monkeypatch.setattr(capture, "_resolve_ur22_session_file", lambda part=1: path)
     frame = int(2.3 * SR)
     monkeypatch.setattr(capture, "_UR22_ALIGNMENTS", {"a": type("At", (), {"frame": frame})(), "early": type("At", (), {"frame": SR})()})
     # The mean of two channels of independent noise is 3 dB under each.

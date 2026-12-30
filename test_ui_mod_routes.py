@@ -99,6 +99,28 @@ class ModRoutes(unittest.TestCase):
         amount = self.client.control_state(["input-mod-amount"])["input-mod-amount"] or {}
         self.assertEqual(12.0, float(amount.get("max", 0)), f"the amount of a pitch route: {amount}")
 
+    def test_an_amount_passes_zero_and_the_route_and_its_slider_stay(self):
+        """The engine takes an amount of 0 for an empty slot. The window did too: the route went, and the slider under the hand with it."""
+        self.engine([(SLOT0 + 3 * s + 2, 0.0) for s in range(SLOTS)])  # an empty matrix
+        for _ in range(2):  # makes the route, then opens it
+            self.client.click(testid="cell-mod-lfo-1-pitch")
+            time.sleep(0.3)
+        shown = lambda: self.client.control_state(["input-mod-amount"])["input-mod-amount"]
+        route = lambda: [round(v, 3) for _, v in sorted(engine_param_values([SLOT0, SLOT0 + 1, SLOT0 + 2]).items())]
+        for amount in (0.1, 0.0, -0.1, 0.0, 3.0, 0.0):
+            self.client.set_knob(testid="input-mod-amount", value=amount, instant=True)
+            time.sleep(0.4)
+            self.assertIsNotNone(shown(), f"the slider is gone at {amount}")
+            self.assertAlmostEqual(amount, float(shown()["value"]), places=3)
+            self.assertEqual([SRC_LFO1, DST_PITCH, amount], route())
+        self.client.click(testid="btn-mod-delete")
+        time.sleep(0.3)
+        self.assertIsNone(shown(), "deleted at 0")
+        self.client.click(testid="cell-mod-lfo-1-pitch")  # makes a new one: it was not there any more
+        time.sleep(0.3)
+        self.assertIsNone(shown(), "a click on an empty cell makes the route, it does not open it")
+        self.assertEqual([SRC_LFO1, DST_PITCH, 0.5], route())
+
 
 if __name__ == "__main__":
     unittest.main()

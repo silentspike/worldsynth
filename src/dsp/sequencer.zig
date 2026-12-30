@@ -247,7 +247,7 @@ pub const Sequencer = struct {
     /// timeline is taken after it.
     snap: bool = false,
     pre: bool = true,
-    rng: u32 = 0x6D2B79F5,
+    rng: u32 = SEED,
     pending: [MAX_PENDING]Pending = undefined,
     pending_count: u8 = 0,
     sounding: [MAX_SOUNDING]Sounding = undefined,
@@ -284,6 +284,13 @@ pub const Sequencer = struct {
         self.pending_count = 0;
         self.last_note = null;
         self.pass_ended = false;
+    }
+
+    const SEED: u32 = 0x6D2B79F5;
+
+    /// The chances of its steps from their start (Engine.reset_chance).
+    pub fn reset_chance(self: *Sequencer) void {
+        self.rng = SEED;
     }
 
     /// Stop: what sounds ends at `beat`, nothing more begins.
@@ -487,7 +494,7 @@ pub const Sequencer = struct {
         const chance = s.chance();
         if (result and chance < 100) {
             // Memory that came zeroed has no seed.
-            var x = if (self.rng == 0) 0x6D2B79F5 else self.rng;
+            var x = if (self.rng == 0) SEED else self.rng;
             x ^= x << 13;
             x ^= x >> 17;
             x ^= x << 5;

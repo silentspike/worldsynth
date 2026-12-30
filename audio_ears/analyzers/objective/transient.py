@@ -72,12 +72,14 @@ def _local_transient_support(
 ESSENTIA_SETTLE_S = 0.1
 
 
-def detect_clicks(signal: np.ndarray, sr: int) -> dict:
+def detect_clicks(signal: np.ndarray, sr: int, notes: bool = True) -> dict:
     """3-layer click detector: delta-spikes + essentia ClickDetector + librosa onset_detect.
 
     Layer 1 (primary): Sample-domain — delta spikes, crest factor, HP energy
     Layer 2 (robust): essentia ClickDetector (LPC-based)
     Layer 3 (supplemental): librosa onset_detect (onset-strength envelope peaks)
+
+    `notes=False`: without layer 3, for what holds no note (the difference of two recordings).
     """
     clicks = []
 
@@ -144,7 +146,7 @@ def detect_clicks(signal: np.ndarray, sr: int) -> dict:
     try:
         import librosa
         onsets = librosa.onset.onset_detect(
-            y=signal.astype(np.float32), sr=sr, backtrack=False, units='time')
+            y=signal.astype(np.float32), sr=sr, backtrack=False, units='time') if notes else []
         hard_click_times = [
             float(c["time_s"])
             for c in clicks
