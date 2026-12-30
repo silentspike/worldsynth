@@ -97,6 +97,7 @@
    7 audio_ears/tests/test_suite_table.py
    6 audio_ears/tests/test_suites_on_appliance.py
   40 audio_ears/tests/test_take_events.py
+  46 audio_ears/tests/test_takes_from_the_onset.py
   12 audio_ears/tests/test_takes_ready.py
    7 audio_ears/tests/test_target_profiles.py
   13 audio_ears/tests/test_taste_baseline.py
@@ -164,7 +165,7 @@
   34 test_ur22_align.py
    2 test_ur22_copier.py
    1 test_ur22_local_links.py
-   7 test_ur22_loopback_dropouts.py
+  39 test_ur22_loopback_dropouts.py
   10 test_ur22_segment.py
    2 test_validators.py
    6 test_wheels_suite.py

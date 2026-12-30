@@ -48,7 +48,9 @@ class OfflineRig:
             if played[0] == note and played[2] is None:
                 played[2] = self._now
 
-    def record(self, name: str, seconds: float, during: Callable[[float], None] | None = None) -> None:
+    def record(self, name: str, seconds: float, during: Callable[[float], None] | None = None, *,
+               from_onset: bool = False) -> None:
+        """`from_onset` is said to `checks.Rig`: no note is late here."""
         from .capture import WAV_DIR
         self._now, self._played = 0.0, []
         try:
