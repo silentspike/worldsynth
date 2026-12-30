@@ -9,6 +9,7 @@ const env_follow_mod = @import("../../dsp/env_follower.zig");
 const eq_mod = @import("../../dsp/effects/eq.zig");
 const error_queue_mod = @import("../../platform/error_queue.zig");
 const filter = @import("../../dsp/filter.zig");
+const grain_scope_mod = @import("../grain_scope.zig");
 const osc_scope_mod = @import("../osc_scope.zig");
 const output_stage_mod = @import("../../dsp/effects/output_stage.zig");
 const param = @import("../param.zig");
@@ -2293,6 +2294,74 @@ test "osc scopes #540: the note played last is the one shown" {
     const again: f32 = @bitCast(eng.osc_scope.period_bits[0].load(.acquire));
     try std.testing.expectApproxEqRel(low, again, 0.01);
     try std.testing.expect(scope_shape(&views[0]).peak > 0.8);
+}
+
+test "grain scope: the picture is the grains of the note played last, and empty without a granular oscillator" {
+    // The UI's grain cloud drew grains it made up from the time. Here: the
+    // engine plays, the reader asks and takes, as the metering does.
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.osc1_engine, 1.0); // saw
+    eng.param_state.set_param(.osc1_level, 1.0);
+    var grains: [grain_scope_mod.MAX_GRAINS]grain_scope_mod.Grain = undefined;
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+    _ = eng.grain_scope.take(&grains);
+    for (0..60) |_| eng.process(&l, &r, BLOCK_SIZE);
+    try std.testing.expectEqual(@as(?u32, 0), eng.grain_scope.take(&grains));
+    eng.handle_midi_event(&[_]u8{ 0x80, 57, 0 });
+
+    // The same note from a granular oscillator: as many grains as its engine
+    // has in the air, and they move on from picture to picture.
+    eng.param_state.set_param(.osc1_engine, @floatFromInt(param.OSC_ENGINE_GRANULAR));
+    for (0..600) |_| eng.process(&l, &r, BLOCK_SIZE);
+    _ = eng.grain_scope.take(&grains); // the silence between the notes
+    eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+    for (0..60) |_| eng.process(&l, &r, BLOCK_SIZE);
+    _ = eng.grain_scope.take(&grains);
+    eng.process(&l, &r, BLOCK_SIZE);
+    const n = eng.grain_scope.take(&grains) orelse return error.NoPicture;
+    var playing: usize = 0;
+    for (&eng.granular_pool) |*of_voice| for (of_voice) |*gran| {
+        playing += gran.active_grain_count();
+    };
+    try std.testing.expect(n > 0);
+    try std.testing.expectEqual(playing, n);
+    const first = grains;
+    for (0..8) |_| eng.process(&l, &r, BLOCK_SIZE);
+    _ = eng.grain_scope.take(&grains);
+    eng.process(&l, &r, BLOCK_SIZE);
+    const later = eng.grain_scope.take(&grains) orelse return error.NoPicture;
+    try std.testing.expect(later > 0);
+    var moved = n != later;
+    for (first[0..@min(n, later)], grains[0..@min(n, later)]) |was, is| moved = moved or was.position != is.position;
+    try std.testing.expect(moved);
+
+    // A second note over it: its grains alone, while the first plays on.
+    const Voices = struct {
+        fn with_grains(e: anytype) [2]?usize {
+            var found = [2]?usize{ null, null };
+            var k: usize = 0;
+            for (&e.granular_pool, 0..) |*of_voice, v| if (of_voice[0].active_mask != 0 and k < 2) {
+                found[k] = v;
+                k += 1;
+            };
+            return found;
+        }
+    };
+    const older = Voices.with_grains(eng)[0].?;
+    eng.handle_midi_event(&[_]u8{ 0x90, 69, 100 });
+    for (0..60) |_| eng.process(&l, &r, BLOCK_SIZE);
+    _ = eng.grain_scope.take(&grains);
+    eng.process(&l, &r, BLOCK_SIZE);
+    const of_two = eng.grain_scope.take(&grains) orelse return error.NoPicture;
+    const both = Voices.with_grains(eng);
+    const second = both[1] orelse return error.OneVoiceOnly;
+    const newer = if (both[0].? == older) second else both[0].?;
+    var alone = grain_scope_mod.GrainScope{};
+    alone.capture(&eng.granular_pool[newer][0]);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(alone.grains[0..alone.count]), std.mem.sliceAsBytes(grains[0..of_two]));
 }
 
 test "osc scopes #540: without a reader the engine writes nothing for them" {
