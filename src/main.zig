@@ -178,6 +178,7 @@ pub const io = struct {
     pub const clap_latency = @import("io/clap_latency.zig");
     pub const clap_multi_out = @import("io/clap_multi_out.zig");
     pub const clap_note_mod = @import("io/clap_note_mod.zig");
+    pub const clap_note_end = @import("io/clap_note_end.zig");
     pub const clap_gui = @import("io/clap_gui.zig");
     pub const preset_io = @import("io/preset_io.zig");
     pub const preset_library = @import("io/preset_library.zig");
@@ -2544,6 +2545,7 @@ test {
     _ = io.clap_latency;
     _ = io.clap_multi_out;
     _ = io.clap_note_mod;
+    _ = io.clap_note_end;
     _ = io.clap_gui;
     _ = io.preset_io;
     _ = io.preset_library;

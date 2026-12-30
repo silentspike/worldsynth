@@ -3,6 +3,7 @@
   import { bridge, withEngineToken } from '$lib/bridge';
   import { paramStore, inLayer, meteringStore } from '$lib/stores/params.svelte';
   import { ride } from '$lib/utils/ride';
+  import { pageOf } from '$lib/utils/pages';
 
   // ── Types ──────────────────────────────────────────────────────
   interface TestCommand {
@@ -666,6 +667,14 @@
   /** Build a hierarchical UI map from the DOM. Every element with aria-label,
    *  role, or meaningful class gets an entry with its bounding rect and properties. */
   function handleGetLayout(cmd: TestCommand): void {
+    const from = cmd.offset ?? 0;
+    if (from === 0) laidOut = takeLayout(); // all pages come from the picture taken with the first
+    sendOk('get_layout', { layout: Object.fromEntries(pageOf(laidOut, from)), count: laidOut.length }, cmd.seq);
+  }
+
+  let laidOut: [string, unknown][] = [];
+
+  function takeLayout(): typeof laidOut {
     interface LayoutNode {
       tag: string;
       label?: string;
@@ -753,7 +762,6 @@
     const tree = scanNode(root, 0);
 
     // Flatten to a simple map: label → {x, y, w, h, value, active, role}
-    // This keeps the response small enough for WS broadcast
     const flat: Record<string, unknown> = {};
     function flatten(node: LayoutNode, parentLabel?: string): void {
       const key = node.label ?? node.role ?? node.cls?.split(' ')[0] ?? '';
@@ -779,7 +787,7 @@
     }
     if (tree) flatten(tree);
 
-    sendOk('get_layout', { layout: flat, count: Object.keys(flat).length }, cmd.seq);
+    return Object.entries(flat);
   }
 
   function handleGetState(_cmd: TestCommand): void {
@@ -893,19 +901,10 @@
    *  both. `params` are the engine's numbers (the layer shown is in them). */
   function handleControls(cmd: TestCommand): void {
     const from = cmd.offset ?? 0;
-    if (from === 0) taken = takeControls();
-    // In pages: the engine hands on at most 64 KB a message. All pages come from the picture taken with the first.
-    const page: Record<string, unknown>[] = [];
-    let size = 0;
-    for (const entry of taken.controls.slice(from)) {
-      size += new TextEncoder().encode(JSON.stringify(entry)).length + 1;
-      if (page.length > 0 && size > CONTROLS_PAGE_BYTES) break;
-      page.push(entry);
-    }
-    sendOk('controls', { controls: page, total: taken.controls.length, twice: taken.twice }, cmd.seq);
+    if (from === 0) taken = takeControls(); // all pages come from the picture taken with the first
+    sendOk('controls', { controls: pageOf(taken.controls, from), total: taken.controls.length, twice: taken.twice }, cmd.seq);
   }
 
-  const CONTROLS_PAGE_BYTES = 48 * 1024;
   let taken: { controls: Record<string, unknown>[]; twice: string[] } = { controls: [], twice: [] };
 
   function takeControls(): typeof taken {
@@ -950,6 +949,9 @@
       // What it sets beside its own parameter, where the player expects it to (LINK brings the right time to the left).
       const moves = numbers(el.getAttribute('data-moves')) as number[] | null;
       if (moves !== null) entry.moves = moves.map((id) => inLayer(id));
+      // What the engine sets by it from then on: it does not come back to what it was (the scenes, by the morph).
+      const leads = numbers(el.getAttribute('data-leads')) as number[] | null;
+      if (leads !== null) entry.leads = leads.map((id) => inLayer(id));
       if (el instanceof HTMLSelectElement) {
         const held = (o: HTMLOptionElement): (number | string)[] | null => numbers(o.getAttribute('data-value'));
         entry.options = [...el.options].map((o) => ({ value: o.value, text: o.textContent?.trim() ?? '', sets: held(o), disabled: o.disabled }));
@@ -1016,7 +1018,10 @@
         entry.min = number('aria-valuemin') ?? entry.min ?? null;
         entry.max = number('aria-valuemax') ?? entry.max ?? null;
         entry.step = number('data-step') ?? number('step');
-        entry.height = el.getBoundingClientRect().height;
+        const box = el.getBoundingClientRect();
+        entry.height = box.height;
+        entry.left = box.left;
+        entry.width = box.width;
         // A point of a drawing says how far down it goes for one unit of its value, in the drawing's own units; here in pixels.
         const unit = number('data-drag-unit');
         if (unit !== null) entry.unit = unit * ((el instanceof SVGGraphicsElement && el.getScreenCTM()?.d) || 1);

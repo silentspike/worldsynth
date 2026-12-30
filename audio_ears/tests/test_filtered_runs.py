@@ -5,6 +5,7 @@ import pytest
 from audio_ears.core import capture
 from audio_ears.suites import filters_v2
 from audio_ears.suites.filter_limits import RANGE_TONE_HZ
+from audio_ears.suites.filter_quiet import RESTS, TONE_HZ, is_rest
 from audio_ears.suites.test_registry import AGGREGATES, RECORDINGS
 
 SR = 48000
@@ -139,9 +140,12 @@ def test_the_range_beside_another_note_is_no_measurement(takes):
 
 
 def test_every_rule_asks_for_what_its_analysis_measured(takes, monkeypatch):
-    # The range is measured beside the note its test plays, and no other tone is taken for it.
+    # The range is measured beside the note its test plays, and no other tone is taken for it: the full one, the one at
+    # -60 dBFS, and none where the loop is at rest.
+    second = 2 * np.pi * np.arange(3 * SR) / SR
     for name in AGGREGATES["24-DynRange"].recordings:
-        write(takes, name, 0.2 * np.sin(2 * np.pi * RANGE_TONE_HZ * np.arange(3 * SR) / SR))
+        tone = 0.001 * np.sin(TONE_HZ * second) if name.startswith("dr_soft_") else 0.2 * np.sin(RANGE_TONE_HZ * second)
+        write(takes, name, np.zeros(3 * SR) if is_rest(name) else tone)
     asked, rule = {}, filters_v2.score_recording
 
     def score(name, metrics):
@@ -153,8 +157,12 @@ def test_every_rule_asks_for_what_its_analysis_measured(takes, monkeypatch):
     assert not [r["name"] for r in results if "NO VERDICT" in r["detail"]]
     # And every test gives the catalog what its conditions read: without it they are not met, whatever was measured.
     assert not {r["name"]: r["missing_metrics"] for r in results if r.get("missing_metrics")}
-    # One recording has no measure of its own: the spectrum of the voices is judged as the test.
-    assert set(RECORDINGS) - set(asked) == {"voices"}
+    # These have no measure of their own: the spectrum of the voices is judged as the test, and the takes of the loop at rest
+    # and of the tones at -60 dBFS are read together by theirs. None of them is given a grade.
+    together = {"voices", *(name for name in RECORDINGS if is_rest(name) or name.startswith("dr_soft_"))}
+    assert len(together) == 1 + 2 * RESTS + 8 and set(RECORDINGS) - set(asked) == together
+    alone = {r["name"]: r for r in results if r["name"] in together}
+    assert set(alone) == together and not [name for name, r in alone.items() if r.get("objective_score") is not None]
     scored = [name for name, given in asked.items() if isinstance(given, int)]
     assert len({RECORDINGS[name].group for name in scored}) >= 20, scored
     for name in scored:

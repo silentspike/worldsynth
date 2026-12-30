@@ -13,6 +13,7 @@ from typing import Callable
 
 from .filter_limits import CHORD_FILTER, CHORD_NOTES, CHORD_OPENING
 from .filter_pitch import CUTOFFS_HZ, RECORDINGS as PITCH_RECORDINGS, SINGING, recording
+from .filter_quiet import RESTS, TONE_LEVEL, TONE_MIDI, among
 
 FILTER_NAMES = ['SVF', 'Ladder', 'Comb', 'Formant', 'Phaser', 'Diode', 'K35', 'SallenKey']
 
@@ -395,25 +396,43 @@ _agg("20-CutMod", "quality", ["cutmod"],
      desc="Cutoff-Modulation: Kommt der LFO am Cutoff an, ohne Stufen?",
      method="Sinus mit LFO@5Hz auf Cutoff (80% Depth). Biegung je Abtastwert gegen die des Sinus selbst: bis 1,15 = 10, bis 1,5 = 9, bis 2,5 = 8, darueber durchgefallen.")
 
-# ── 22-NoiseFloor (4 recordings — alle relevanten Filter) ──
-for fn, ft in [("SVF",0),("Ladder",1),("Diode",5),("K35",6)]:
+# ── 22-NoiseFloor: every filter, a note and then its oscillator at nothing ──
+for ft, fn in enumerate(FILTER_NAMES):
     _reg(f"nf_{fn}", "22-NoiseFloor",
          dict(osc=0, ftype=ft, cutoff=1000, reso=0.0), dur=3.0,
          desc=f"{fn} Noise Floor: Eine Note klingt, dann geht ihr Oszillator auf null. Misst, was die Stimme durch {fn} noch abgibt.",
          scoring="Pegel der letzten Sekunde unter -127 dBFS = 9, unter -137 = 10; die Note davor ueber -40 dBFS.")
-_agg("22-NoiseFloor", "quality", [f"nf_{n}" for n in ["SVF","Ladder","Diode","K35"]],
+for k in range(RESTS):
+    _reg(f"nf_rest_{k + 1}", "22-NoiseFloor", dict(osc=0, ftype=0, cutoff=1000, reso=0.0), note=[], dur=2.0,
+         desc="Keine Note: der Ruhewert der Schleife, gegen den die UR22-Kopien stehen.",
+         scoring="Die fünf Aufnahmen dürfen um höchstens 0,5 dB streuen.")
+_agg("22-NoiseFloor", "quality", among([f"nf_{n}" for n in FILTER_NAMES], "nf"),
      desc="Rauschboden: Wie leise ist der Filter ohne Eingangssignal?",
-     method="Note, dann Oszillator auf null. Der lauteste der vier Filter entscheidet.")
+     method="Note, dann Oszillator auf null. Der lauteste der acht Filter entscheidet: Engine unter -127 dBFS, UR22 höchstens "
+            "1 dB über der ruhenden Schleife desselben Laufs.")
 
-# ── 24-DynRange (4 recordings) ──
-for fn, ft in [("SVF",0),("Ladder",1),("Diode",5),("K35",6)]:
+# ── 24-DynRange: what stands beside a tone at full level ──
+RANGED = ["SVF", "Ladder", "Diode", "K35"]
+for fn in RANGED:
+    ft = FILTER_NAMES.index(fn)
     _reg(f"dr_{fn}", "24-DynRange",
          dict(osc=0, ftype=ft, cutoff=5000, reso=0.0), note=69,
          desc=f"{fn} Dynamic Range: Sine@A4 bei Vollpegel durch {fn}. Misst nutzbaren Pegelbereich (Peak minus Noise Floor).",
          scoring="Rauschen neben dem Ton unter -127 dBFS und Abstand ueber 110 dB = 9, unter -137 und ueber 120 = 10.")
-_agg("24-DynRange", "quality", [f"dr_{n}" for n in ["SVF","Ladder","Diode","K35"]],
-     desc="Dynamikumfang: Wie gross ist der nutzbare Pegelbereich?",
-     method="Sinus bei Vollpegel durch den Filter, Rauschpegel im ganzen Band. Der schlechteste der vier Filter entscheidet.")
+# ... and beside one at -60 dBFS, through every filter
+for ft, fn in enumerate(FILTER_NAMES):
+    _reg(f"dr_soft_{fn}", "24-DynRange",
+         dict(osc=0, ftype=ft, cutoff=20000, reso=0.0), note=TONE_MIDI, dur=2.0,
+         extra={"osc_level": TONE_LEVEL},
+         desc=f"{fn}: Sinus 988 Hz bei etwa -60 dBFS. Was daneben steht, ist Rauschen oder Rundung.",
+         scoring="Pegel neben dem Ton, A-bewertet; geurteilt wird in der Gruppe.")
+for k in range(RESTS):
+    _reg(f"dr_rest_{k + 1}", "24-DynRange", dict(osc=0, ftype=0, cutoff=20000, reso=0.0), note=[], dur=2.0,
+         desc="Keine Note: der Ruhewert der Schleife.", scoring="Die fünf Aufnahmen dürfen um höchstens 0,5 dB streuen.")
+_agg("24-DynRange", "quality", among([f"dr_{n}" for n in RANGED] + [f"dr_soft_{n}" for n in FILTER_NAMES], "dr"),
+     desc="Dynamikumfang: Was steht neben einem Ton, bei vollem Pegel und bei -60 dBFS?",
+     method="Sinus bei Vollpegel: Rauschpegel daneben unter -127 dBFS, Abstand über 110 dB. Sinus bei -60 dBFS durch jeden Filter: "
+            "Engine unter -120 dBFS(A), UR22 höchstens 1 dB über der ruhenden Schleife desselben Laufs.")
 
 # ── 25-Aliasing (4 recordings — inkl. Diode/K35 die staerkere NL haben) ──
 for fn, ft in [("SVF",0),("Ladder",1),("Diode",5),("K35",6)]:

@@ -1222,6 +1222,20 @@ def test_what_a_control_moves_besides_is_right_only_where_it_says_so(told, monke
         assert any("by btn-filter-power" in error for error in adapter.ledger.errors)
 
 
+@pytest.mark.parametrize("told", [True, False])
+@pytest.mark.parametrize("testid, number, value", [("knob-lfo-rate", RATE, 5.0), ("btn-filter-power", POWER, 1.0)])
+def test_what_a_control_leads_stays_where_it_brings_it(testid, number, value, told, monkeypatch):
+    # The place between the scenes and the switch of the morph: what the scenes hold follows, and is not set back.
+    monkeypatch.setitem(WINDOW, number, {**WINDOW[number], **({"leads": [RATE2]} if told else {})})
+    adapter, desk = window_rig(**{testid.replace("-", "_"): {"brings": {RATE2: 9.0}}})
+    adapter.set_param(RATE2, 5.0)
+    adapter.flush_ui()
+    adapter.set_param(number, value)
+    adapter.flush_ui()
+    assert desk.engine[number] == value and desk.engine[RATE2] == 9.0 and raw_sets(desk) == []
+    assert [f"by {testid}" in error for error in adapter.ledger.errors] == ([] if told else [True])
+
+
 def test_a_third_is_found_in_a_row_written_with_six_digits(monkeypatch):
     monkeypatch.setitem(WINDOW, OCTAVE, {"testid": "radio-sub-0", "kind": "choice", "choices": {"0": "radio-sub-0", "0.333333": "radio-sub-1", "1": "radio-sub-2"}})
     adapter, desk = window_rig(radio_sub_1={"sets": 1 / 3})
@@ -1468,12 +1482,12 @@ def test_a_knob_of_layer_b_that_moves_layer_a_in_a_take_fails():
     assert "sub_level (34): moved from 0.0 to 0.9 by knob-reso" in error
 
 
-@pytest.mark.parametrize("beside", ["direct", "moves", "scene"])
+@pytest.mark.parametrize("beside", ["direct", "moves", "leads", "scene"])
 def test_what_is_set_beside_a_knob_in_a_take_for_a_reason_is_no_second_parameter(beside):
     adapter, desk = rig()
-    if beside == "moves":
+    if beside in ("moves", "leads"):
         moves_beside(desk, SUB)
-        adapter.fixture = {**FIXTURE, "ui_window": {RESO: {"testid": "knob-reso", "kind": "knob", "moves": [SUB]}}}
+        adapter.fixture = {**FIXTURE, "ui_window": {RESO: {"testid": "knob-reso", "kind": "knob", beside: [SUB]}}}
         adapter.fixture["ui_knobs"] = {CUTOFF: "knob-cutoff"}
     record(adapter, 60.0, "run_1")
     adapter.set_param(RESO, 0.5)
