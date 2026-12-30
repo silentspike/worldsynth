@@ -84,10 +84,13 @@ pub fn mpe_note(eng: *Engine, on: bool, channel: u4, key: u7, velocity: u7, fine
 }
 
 /// A key by MIDI outside MPE: one note, whatever its channel. MIDI has no
-/// ids; where a channel holds the key by a note of its own (a host's), the
-/// note-off is for that one.
+/// ids; where channels hold the key by notes of their own (a host's), the
+/// note-off is for that of its channel, and for none where it has none.
 pub fn midi_key(eng: *Engine, on: bool, channel: u4, key: u7, velocity: u7) void {
-    if (!on and eng.mpe_keys[key] & (@as(u16, 1) << channel) != 0) return channel_off(eng, channel, key);
+    if (!on and eng.mpe_keys[key] != 0) {
+        if (eng.mpe_keys[key] & (@as(u16, 1) << channel) != 0) channel_off(eng, channel, key);
+        return;
+    }
     host_keys.plain_key(eng, on, key, velocity, .{ .channel = channel });
 }
 

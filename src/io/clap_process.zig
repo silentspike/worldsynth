@@ -1684,22 +1684,23 @@ test "a note struck again on its key, and one that plays nothing, are over for t
     try std.testing.expectEqual(@as(i32, 4), ends.notes[2].note_id);
 }
 
+const Midi = struct {
+    fn send(eng: *Engine, status: u8, key: u8) void {
+        const ev = clap_event_midi_t{
+            .header = .{ .size = @sizeOf(clap_event_midi_t), .time = 0, .space_id = CLAP_CORE_EVENT_SPACE_ID, .type = CLAP_EVENT_MIDI, .flags = 0 },
+            .port_index = 0,
+            .data = .{ status, key, 100 },
+        };
+        handle_event(eng, &ev.header);
+    }
+};
+
 test "a host that mixes MIDI and note events: a key is the note that holds it now" {
     const synth = try create_test_synth();
     defer destroy_test_synth(synth);
     const engine = synth.engine.?;
     var ctx: ProcessTestCtx = .{};
     ctx.init(null);
-    const Midi = struct {
-        fn send(eng: *Engine, status: u8, key: u8) void {
-            const ev = clap_event_midi_t{
-                .header = .{ .size = @sizeOf(clap_event_midi_t), .time = 0, .space_id = CLAP_CORE_EVENT_SPACE_ID, .type = CLAP_EVENT_MIDI, .flags = 0 },
-                .port_index = 0,
-                .data = .{ status, key, 100 },
-            };
-            handle_event(eng, &ev.header);
-        }
-    };
     // Struck by MIDI on channel 1, let go by its channel alone.
     Midi.send(engine, 0x90, 60);
     Midi.send(engine, 0x91, 67);
@@ -1722,6 +1723,51 @@ test "a host that mixes MIDI and note events: a key is the note that holds it no
     send_note(engine, CLAP_EVENT_NOTE_OFF, .{ .key = 62, .channel = 0 });
     for (0..3) |_| _ = ctx.run(synth);
     try std.testing.expectEqual(@as(u32, 0), (try state_of(engine, 62)).held);
+}
+
+test "a note-off by MIDI on a channel that holds no note of the key leaves the host's note on another" {
+    const host = Address{ .key = 60, .channel = 0, .note_id = 1 };
+    // In poly and in mono; the key struck by MIDI on channel 3 never, before
+    // the host's note, and after it.
+    for ([_]f64{ 0.0, 1.0 }) |mode| for ([_]enum { never, before, after }{ .never, .before, .after }) |struck| {
+        const synth = try create_test_synth();
+        defer destroy_test_synth(synth);
+        const engine = synth.engine.?;
+        engine.param_state.set_param(.env_release, 0.01);
+        engine.param_state.set_param(.voice_mode, mode);
+        var ends: Ends = .{};
+        var ctx: ProcessTestCtx = .{};
+        ctx.init(null);
+        ctx.output_events = .{ .ctx = @ptrCast(&ends), .try_push = Ends.push };
+        for (0..3) |_| run_notes(synth, &ctx, &.{});
+        if (struck == .before) Midi.send(engine, 0x93, 60);
+        for (0..10) |_| run_notes(synth, &ctx, &.{});
+        run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_ON, host)});
+        for (0..10) |_| run_notes(synth, &ctx, &.{});
+        if (struck == .after) {
+            // A key is the note struck last: the host's is over, and is told so.
+            Midi.send(engine, 0x93, 60);
+            for (0..40) |_| run_notes(synth, &ctx, &.{});
+            try std.testing.expectEqual(@as(usize, 1), ends.len);
+            try std.testing.expectEqual(@as(u32, 1), (try state_of(engine, 60)).held);
+            run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, host)});
+            for (0..40) |_| run_notes(synth, &ctx, &.{});
+            try std.testing.expectEqual(@as(u32, 1), (try state_of(engine, 60)).held);
+        }
+        Midi.send(engine, 0x83, 60);
+        for (0..40) |_| run_notes(synth, &ctx, &.{});
+        if (struck != .after) {
+            try std.testing.expectEqual(@as(u32, 1), (try state_of(engine, 60)).held);
+            try std.testing.expectEqual(@as(usize, 0), ends.len);
+            run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, host)});
+            for (0..40) |_| run_notes(synth, &ctx, &.{});
+        }
+        try std.testing.expectEqual(@as(usize, 1), ends.len);
+        try std.testing.expectEqual(@as(i32, 1), ends.notes[0].note_id);
+        try std.testing.expectEqual(@as(u32, 0), engine.voice_manager.active_count());
+        try std.testing.expectEqual(@as(u8, 0), engine.key_layers[60]);
+        try std.testing.expectEqual(@as(u16, 0), engine.mpe_keys[60]);
+    };
 }
 
 test "one key held on two channels is two notes: each has its own expression, choke, note-off and end" {
