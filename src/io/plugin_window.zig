@@ -23,6 +23,7 @@ const ctl_socket = @import("ctl_socket.zig");
 const midi_learn_mod = @import("midi_learn.zig");
 const x11_embed = @import("x11_embed.zig");
 const meter_feed = @import("meter_feed.zig");
+const live_picture = @import("live_picture.zig");
 const window_io = @import("window_io.zig");
 const param = @import("../engine/param.zig");
 const Engine = @import("../engine/engine.zig").Engine;
@@ -164,6 +165,7 @@ pub const PluginWindow = struct {
         self.app = ws_server.WsApp.init(state, learn, feed.source(), &ignoreMidi, &feed.waveform, &feed.fft, &feed.seq, &self.active_notes, &self.period_us, &self.cc_num, &self.cc_val, &self.cc_channel, &self.cc_seq);
         self.app.token = &self.token;
         self.app.sample_rate = @intFromFloat(@max(0.0, synth.sample_rate));
+        self.app.live = live_picture.LivePicture.init(live_picture.Ring.of(&feed.ring_l, &feed.ring_r, &feed.head), self.app.sample_rate);
         self.app.plugin = .{ .ctx = self, .midi = hookMidi, .gesture = hookGesture, .changed = hookChanged, .state_changed = hookStateChanged };
         self.app.host_load = &synth.host_load;
         if (self.presets == null) self.presets = clap_presets.openLibrary(synth);

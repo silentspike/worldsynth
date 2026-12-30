@@ -1,7 +1,7 @@
 // The reader of the engine's metering frame, with the frames of older and newer engines: node --test ui/tests/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readMeteringFrame } from '../src/lib/utils/metering-frame.ts';
+import { LIVE_PICTURE_BYTES, readLivePicture, readMeteringFrame } from '../src/lib/utils/metering-frame.ts';
 
 /** The lengths the engine's frame has had, each with the fields before it (ws_server.zig METERING_*_AT). */
 const CPU_ONLY = 4116;
@@ -89,4 +89,14 @@ test('silence has no stereo image: the engine sends NaN', () => {
   new DataView(data).setFloat32(6756, NaN, true);
   new DataView(data).setFloat32(6760, NaN, true);
   assert.deepEqual(readMeteringFrame(data)?.stereo, { correlation: null, widthDb: null });
+});
+
+test('the picture between two frames: levels, spectrum and waveform from the places they have in a frame', () => {
+  assert.equal(LIVE_PICTURE_BYTES, 4112);
+  const shown = readLivePicture(frame(TODAY).slice(0, LIVE_PICTURE_BYTES));
+  const { level, peak, fft, waveform } = read(TODAY);
+  assert.deepEqual(shown, { level, peak, fft: fft.slice(), waveform: waveform.slice() });
+  // Neither is taken for the other, whatever the engine's age.
+  assert.equal(readMeteringFrame(frame(LIVE_PICTURE_BYTES)), null);
+  for (const bytes of [CPU_ONLY, WITH_LATENCY, WITH_GRAINS, TODAY, TODAY + 64]) assert.equal(readLivePicture(frame(bytes)), null);
 });

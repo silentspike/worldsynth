@@ -59,6 +59,20 @@ const MAX_GRAINS = 64;
 /** Where the stereo image begins (ws_server.zig METERING_STEREO_AT): correlation and width in dB, f32 each, NaN when silent. */
 const STEREO_AT = GRAINS_AT + 4 + MAX_GRAINS * GRAIN_FLOATS * 4;
 
+/** What the scopes draw: the part of a metering frame that also comes between two of them. */
+export type LivePicture = Pick<MeteringData, 'level' | 'peak' | 'fft' | 'waveform'>;
+/** The bytes of a picture between two frames: levels, peaks, spectrum and waveform (live_picture.zig SIZE). */
+export const LIVE_PICTURE_BYTES = (4 + 512 + 512) * 4;
+
+function pictureOf(f: Float32Array): LivePicture {
+  return { level: [f[0], f[1]], peak: [f[2], f[3]], fft: f.subarray(4, 516), waveform: f.subarray(516, 1028) };
+}
+
+/** The picture between two metering frames, or null when `data` is none. */
+export function readLivePicture(data: ArrayBuffer): LivePicture | null {
+  return data.byteLength === LIVE_PICTURE_BYTES ? pictureOf(new Float32Array(data)) : null;
+}
+
 /** Levels, peaks, spectrum, waveform and the CPU load: less is no metering frame. */
 export const METERING_MIN_BYTES = 1029 * 4;
 
@@ -118,10 +132,7 @@ export function readMeteringFrame(data: ArrayBuffer): Omit<MeteringData, 'wsRttM
     stereo = { correlation: finite(v.getFloat32(0, true)), widthDb: finite(v.getFloat32(4, true)) };
   }
   return {
-    level: [f[0], f[1]],
-    peak: [f[2], f[3]],
-    fft: f.subarray(4, 516),
-    waveform: f.subarray(516, 1028),
+    ...pictureOf(f),
     cpu: f[1028],
     activeNotes,
     audioLatencyMs,
