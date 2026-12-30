@@ -41,6 +41,7 @@
 
 const std = @import("std");
 const param = @import("../engine/param.zig");
+const genome = @import("../engine/genome.zig");
 const scenes_mod = @import("../engine/scenes.zig");
 const preset_migration = @import("../engine/preset_migration.zig");
 const sample_names = @import("sample_names.zig");
@@ -220,6 +221,12 @@ pub const Meta = struct {
     /// build that does not know them passes them by, so no new version.
     width: ?f64 = null,
     mod_rate_hz: ?f64 = null,
+    /// The numbers behind the axes, of the same take and in the same object:
+    /// the centroid of the spectrum in Hz, its flatness (0 tonal, 1 noise)
+    /// and the frequency below which 85 % of its power lies.
+    centroid_hz: ?f64 = null,
+    flatness: ?f64 = null,
+    rolloff_hz: ?f64 = null,
     /// The build whose held note of it was silent, so that this build does
     /// not measure it at every start; empty: none was. Written in the object
     /// of `character`, alone or beside the one its sound had before.
@@ -227,23 +234,42 @@ pub const Meta = struct {
 
     /// What was measured of it, together; null: not analysed.
     pub fn analysis(self: *const Meta) ?Analysis {
-        return .{ .axes = self.character orelse return null, .width = self.width, .mod_rate_hz = self.mod_rate_hz };
+        return .{
+            .axes = self.character orelse return null,
+            .width = self.width,
+            .mod_rate_hz = self.mod_rate_hz,
+            .centroid_hz = self.centroid_hz,
+            .flatness = self.flatness,
+            .rolloff_hz = self.rolloff_hz,
+        };
     }
 
     pub fn setAnalysis(self: *Meta, found: ?Analysis) void {
         self.character = if (found) |a| a.axes else null;
         self.width = if (found) |a| a.width else null;
         self.mod_rate_hz = if (found) |a| a.mod_rate_hz else null;
+        self.centroid_hz = if (found) |a| a.centroid_hz else null;
+        self.flatness = if (found) |a| a.flatness else null;
+        self.rolloff_hz = if (found) |a| a.rolloff_hz else null;
         self.silent_in = "";
     }
 };
 
-/// The `character` object of a file: the axes, and width and rate where
+/// The `character` object of a file: the axes, and the other numbers where
 /// the analysis knew them.
 pub const Analysis = struct {
     axes: [CHARACTER_AXES.len]f64,
     width: ?f64 = null,
     mod_rate_hz: ?f64 = null,
+    centroid_hz: ?f64 = null,
+    flatness: ?f64 = null,
+    rolloff_hz: ?f64 = null,
+
+    /// An older analysis did not know all of them.
+    pub fn isComplete(self: Analysis) bool {
+        return self.width != null and self.mod_rate_hz != null and
+            self.centroid_hz != null and self.flatness != null and self.rolloff_hz != null;
+    }
 };
 
 /// The axes of `Meta.character`, as the file names them.
@@ -476,6 +502,9 @@ fn readMetaValue(a: std.mem.Allocator, value: std.json.Value, report: *Report) E
             if (meta.character != null) {
                 meta.width = rangedOr(v.object.get("width"), 0, 1, report, "width");
                 meta.mod_rate_hz = rangedOr(v.object.get("mod_rate_hz"), 0, MOD_RATE_MAX_HZ, report, "mod_rate_hz");
+                meta.centroid_hz = rangedOr(v.object.get("centroid_hz"), 0, SPECTRUM_MAX_HZ, report, "centroid_hz");
+                meta.flatness = rangedOr(v.object.get("flatness"), 0, 1, report, "flatness");
+                meta.rolloff_hz = rangedOr(v.object.get("rolloff_hz"), 0, SPECTRUM_MAX_HZ, report, "rolloff_hz");
             }
         } else {
             report.add(.unknown_field, 0, key, 0);
@@ -508,6 +537,9 @@ fn characterOr(v: std.json.Value, report: *Report) ?[CHARACTER_AXES.len]f64 {
 
 /// The highest modulation rate the measurement reports (character.MOD_HI_HZ).
 pub const MOD_RATE_MAX_HZ: f64 = 20;
+
+/// The spectrum of the measurement ends here (character.Spectrum).
+pub const SPECTRUM_MAX_HZ: f64 = 16000;
 
 /// A number from `lo` to `hi`; null when absent (an older analysis) or not one.
 fn rangedOr(v: ?std.json.Value, lo: f64, hi: f64, report: *Report, key: []const u8) ?f64 {
@@ -567,6 +599,11 @@ fn numberOf(v: std.json.Value) ?f64 {
         .number_string => |s| std.fmt.parseFloat(f64, s) catch null,
         else => null,
     };
+}
+
+/// The range of a gene in the block `genome`: the partials, then the controls.
+fn geneRange(k: usize) genome.GeneRange {
+    return if (k < genome.PARTIALS) genome.PARTIAL_RANGE else genome.CONTROL_RANGES[k - genome.PARTIALS];
 }
 
 /// A named parameter's value as the engine may take it: clamped into its
@@ -637,8 +674,9 @@ fn readLayer(doc: *Document, layer: usize, value: std.json.Value, report: *Repor
                     report.add(.not_a_number, layer, key, @floatFromInt(k));
                     continue;
                 }
-                // The amount of a route has a range as a named parameter has.
-                const held = param.within_range(block.base + k, number) orelse continue;
+                // The amount of a route has a range as a named parameter has,
+                // and so has a gene.
+                const held = if (block.base == param.GENOME_BASE) std.math.clamp(number, geneRange(k).min, geneRange(k).max) else param.within_range(block.base + k, number) orelse continue;
                 if (held != number) report.add(.out_of_range, layer, key, number);
                 values[block.base + k] = held;
             }
@@ -965,6 +1003,9 @@ fn writeCharacter(w: *std.Io.Writer, found: ?Analysis, silent_in: []const u8) !v
         }
         if (a.width) |v| try w.print(", \"width\": {d:.4}", .{v});
         if (a.mod_rate_hz) |v| try w.print(", \"mod_rate_hz\": {d:.4}", .{v});
+        if (a.centroid_hz) |v| try w.print(", \"centroid_hz\": {d:.1}", .{v});
+        if (a.flatness) |v| try w.print(", \"flatness\": {d:.5}", .{v});
+        if (a.rolloff_hz) |v| try w.print(", \"rolloff_hz\": {d:.1}", .{v});
         if (silent_in.len > 0) try w.writeAll(", ");
     }
     if (silent_in.len > 0) try w.print("\"silent_in\": {f}", .{std.json.fmt(silent_in, .{})});
@@ -1084,7 +1125,11 @@ test "format: every value written comes back to the same bits, on every layer, w
             }
         }
         for (RAW_BLOCKS) |b| {
-            for (0..b.count) |k| layers[layer][b.base + k] = random.float(f64) * 2 - 1;
+            for (0..b.count) |k| {
+                // Two of the genes go from 0 to 1.
+                const low: f64 = if (b.base == param.GENOME_BASE) geneRange(k).min else -1;
+                layers[layer][b.base + k] = low + random.float(f64) * (1 - low);
+            }
         }
     }
     layers[1][@intFromEnum(param.ParamID.filter_cutoff)] = 321.25;
@@ -1096,7 +1141,7 @@ test "format: every value written comes back to the same bits, on every layer, w
     }
     const tail = [_]u8{ 'W', 'S', 'M', 'S', 1, 0, 0xff, 0x00, 7 };
 
-    var src = testSource(&layers, .{ .name = "Glass \"Choir\"", .category = "pad", .tags = &.{ "airy", "wide" }, .author = "Factory", .description = "Zwei Zeilen\nmit Umlaut: äöü", .created = 1764500000, .modified = 1764500100, .engines = &.{"wavetable"}, .character = .{ 0.25, 0.5, 0.125, 1, 0 }, .width = 0.375, .mod_rate_hz = 3.5 });
+    var src = testSource(&layers, .{ .name = "Glass \"Choir\"", .category = "pad", .tags = &.{ "airy", "wide" }, .author = "Factory", .description = "Zwei Zeilen\nmit Umlaut: äöü", .created = 1764500000, .modified = 1764500100, .engines = &.{"wavetable"}, .character = .{ 0.25, 0.5, 0.125, 1, 0 }, .width = 0.375, .mod_rate_hz = 3.5, .centroid_hz = 1234.5, .flatness = 0.0625, .rolloff_hz = 4321.5 });
     src.scenes[2][1] = &scene;
     src.tail = &tail;
     const text = try writeAlloc(testing.allocator, &src);
@@ -1129,6 +1174,9 @@ test "format: every value written comes back to the same bits, on every layer, w
     try testing.expectEqualSlices(f64, &.{ 0.25, 0.5, 0.125, 1, 0 }, &doc.meta.character.?);
     try testing.expectEqual(@as(?f64, 0.375), doc.meta.width);
     try testing.expectEqual(@as(?f64, 3.5), doc.meta.mod_rate_hz);
+    try testing.expectEqual(@as(?f64, 1234.5), doc.meta.centroid_hz);
+    try testing.expectEqual(@as(?f64, 0.0625), doc.meta.flatness);
+    try testing.expectEqual(@as(?f64, 4321.5), doc.meta.rolloff_hz);
 
     // The meta alone, from the start of the text.
     var meta = try readMeta(testing.allocator, text);
@@ -1163,6 +1211,24 @@ test "format: the amount of a route beyond its range is held at its end and repo
     try testing.expectEqualSlices(f64, &.{ 0, 2, 12, 1, 2, -12, 2, 0, 12, 4, 3, -0.5 }, matrix);
     try testing.expectEqual(@as(usize, 2), report.countOf(.out_of_range));
     try testing.expectEqual(@as(usize, 2), report.count);
+}
+
+test "format: a gene beyond its range is held at its end and reported, the others stay" {
+    // The fourth partial, the second (a sine series has signs) and, of the
+    // controls, formant (0 to 1) and motion (-1 to 1).
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "{\"worldsynth_preset\": 2, \"meta\": {\"name\": \"x\"}, \"layers\": [{\"params\": {}, \"genome\": [1, -3, -1, 1.5");
+    for (4..genome.PARTIALS) |_| try text.appendSlice(testing.allocator, ", 0");
+    try text.appendSlice(testing.allocator, ", -1, 1, -0.25, 1, -1.01]}]}");
+    var report = Report{};
+    const doc = try parse(testing.allocator, text.items, &report);
+    defer doc.deinit();
+    const genes = doc.layers[0].values[param.GENOME_BASE..][0..param.GENOME_COUNT];
+    try testing.expectEqualSlices(f64, &.{ 1, -1, -1, 1, 0 }, genes[0..5]);
+    try testing.expectEqualSlices(f64, &.{ -1, 1, 0, 1, -1 }, genes[genome.PARTIALS..]);
+    try testing.expectEqual(@as(usize, 4), report.countOf(.out_of_range));
+    try testing.expectEqual(@as(usize, 4), report.count);
 }
 
 test "format: values outside their range are clamped, whole ones rounded, unknown names left out, each reported" {
@@ -1214,7 +1280,7 @@ test "format: a scene before the layer's values in the file takes them for what 
     }
 }
 
-test "format: width and modulation rate in the character are read when there, null in an older analysis" {
+test "format: the numbers beside the axes in the character are read when there, null in an older analysis" {
     const older =
         \\{"worldsynth_preset": 2, "meta": {"name": "Old", "character": {"brightness": 0.5, "warmth": 0.5, "movement": 0.5, "richness": 0.5, "attack": 0.5}}}
     ;
@@ -1224,17 +1290,21 @@ test "format: width and modulation rate in the character are read when there, nu
     try testing.expectEqual(@as(usize, 0), report.count);
     try testing.expect(a.meta.character != null);
     try testing.expect(a.meta.width == null and a.meta.mod_rate_hz == null);
+    try testing.expect(a.meta.centroid_hz == null and a.meta.flatness == null and a.meta.rolloff_hz == null);
+    try testing.expect(!a.meta.analysis().?.isComplete());
     // Outside its range: told, and not taken; the five axes stand.
     const wrong =
-        \\{"worldsynth_preset": 2, "meta": {"name": "W", "character": {"brightness": 0.5, "warmth": 0.5, "movement": 0.5, "richness": 0.5, "attack": 0.5, "width": 1.5, "mod_rate_hz": 0}}}
+        \\{"worldsynth_preset": 2, "meta": {"name": "W", "character": {"brightness": 0.5, "warmth": 0.5, "movement": 0.5, "richness": 0.5, "attack": 0.5, "width": 1.5, "mod_rate_hz": 0, "centroid_hz": 440, "flatness": 0.25, "rolloff_hz": 16000.1}}}
     ;
     var told = Report{};
     const b = try parse(testing.allocator, wrong, &told);
     defer b.deinit();
-    try testing.expectEqual(@as(usize, 1), told.countOf(.bad_meta));
+    try testing.expectEqual(@as(usize, 2), told.countOf(.bad_meta));
     try testing.expect(b.meta.character != null);
-    try testing.expect(b.meta.width == null);
+    try testing.expect(b.meta.width == null and b.meta.rolloff_hz == null);
     try testing.expectEqual(@as(?f64, 0), b.meta.mod_rate_hz);
+    try testing.expectEqual(@as(?f64, 440), b.meta.centroid_hz);
+    try testing.expectEqual(@as(?f64, 0.25), b.meta.flatness);
 }
 
 test "format: what is no preset is refused; a newer version loads what this build knows" {
@@ -1445,7 +1515,7 @@ test "format: a character set into a file leaves every other byte as it was, nam
     defer testing.allocator.free(plain);
     const later = try std.mem.replaceOwned(u8, testing.allocator, plain, "\"params\": {", "\"params\": {\n        \"of_a_later_build\": 1e30,");
     defer testing.allocator.free(later);
-    const found = Analysis{ .axes = .{ 0.25, 0.5, 0.125, 1, 0 }, .width = 0.375, .mod_rate_hz = 3.5 };
+    const found = Analysis{ .axes = .{ 0.25, 0.5, 0.125, 1, 0 }, .width = 0.375, .mod_rate_hz = 3.5, .centroid_hz = 1234.5, .flatness = 0.0625, .rolloff_hz = 4321.5 };
     const with = try withCharacter(testing.allocator, later, found, "");
     defer testing.allocator.free(with);
     var meta = try readMeta(testing.allocator, with);
@@ -1474,7 +1544,7 @@ test "format: the build a preset was silent in stands alone or beside the charac
     const src = testSource(&layers, .{ .name = "Still", .category = "pad" });
     const plain = try writeAlloc(testing.allocator, &src);
     defer testing.allocator.free(plain);
-    const found = Analysis{ .axes = .{ 0.25, 0.5, 0.125, 1, 0 }, .width = 0.375, .mod_rate_hz = 3.5 };
+    const found = Analysis{ .axes = .{ 0.25, 0.5, 0.125, 1, 0 }, .width = 0.375, .mod_rate_hz = 3.5, .centroid_hz = 1234.5, .flatness = 0.0625, .rolloff_hz = 4321.5 };
     const heard = try withCharacter(testing.allocator, plain, found, "");
     defer testing.allocator.free(heard);
     for ([_]?Analysis{ null, found }) |had| {

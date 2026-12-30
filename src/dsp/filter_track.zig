@@ -217,7 +217,11 @@ pub const GainLine = struct {
 /// The weight of the new type in a change of type `pos + i` samples into a
 /// fade of `len`: smoothstep, 0 before and 1 at its end.
 inline fn fade_weight(pos: u32, i: usize, len: u32) f32 {
-    const t = @min(1.0, @as(f32, @floatFromInt(pos + @as(u32, @intCast(i)) + 1)) / @as(f32, @floatFromInt(len)));
+    return smoothstep(@min(1.0, @as(f32, @floatFromInt(pos + @as(u32, @intCast(i)) + 1)) / @as(f32, @floatFromInt(len))));
+}
+
+/// 0 to 1 for 0 to 1, level at both ends.
+pub inline fn smoothstep(t: f32) f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
@@ -230,6 +234,11 @@ inline fn fade_weight(pos: u32, i: usize, len: u32) f32 {
 pub fn fade_in(in: []const f32, out: []f32, pos: u32, len: u32) []f32 {
     for (in, out, 0..) |x, *y, i| y.* = x * fade_weight(pos, i, len);
     return out;
+}
+
+/// What is left of `x` while it fades out, the other half of `fade_in`.
+pub fn fade_out(x: []f32, pos: u32, len: u32) void {
+    for (x, 0..) |*y, i| y.* *= 1.0 - fade_weight(pos, i, len);
 }
 
 /// The fade of a change of type into `new`: the new type, given its input

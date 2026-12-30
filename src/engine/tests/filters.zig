@@ -671,6 +671,194 @@ test "filter: a change of type fades, the switch stands out no more than the typ
     try std.testing.expect(switched_worst <= 1.5 * held_worst);
 }
 
+/// The sound of render_arrangements.
+const Held = struct { name: []const u8, oscillators: usize, unison: bool = false, place: f64 = 0.0, drive: f64 = 0.0, every: usize = 24 };
+
+/// A held chord of sines through both filters while filter 2 goes from one
+/// `[type, routing, bypass]` to the next, all pairs of them one after the
+/// other, so many blocks each (or held at `held`): left and right.
+fn render_arrangements(sound: Held, ways: []const [3]f64, held: ?usize, left: []f32, right: []f32) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const ps = &eng.param_state;
+    ps.set_param(.osc1_engine, 0.0);
+    if (sound.oscillators > 1) {
+        ps.set_param(.osc2_engine, 0.0);
+        ps.set_param(.osc2_level, 0.5);
+        ps.set_param(.osc2_octave, 1.0);
+    }
+    if (sound.unison) {
+        ps.set_param(.osc1_uni_count, 3.0);
+        ps.set_param(.osc1_uni_spread, 1.0);
+    }
+    if (sound.place != 0.0) {
+        // The velocity onto the place.
+        for ([_]f64{ 4.0, 4.0, sound.place }, param.MOD_MATRIX_BASE..) |value, id| ps.set_param(@enumFromInt(id), value);
+    }
+    ps.set_param(.filter_cutoff, 1500.0);
+    ps.set_param(.filter_resonance, 0.4);
+    ps.set_param(.filter2_cutoff, 500.0);
+    ps.set_param(.filter2_resonance, 0.4);
+    ps.set_param(.filter_drive, sound.drive);
+    ps.set_param(.filter2_drive, sound.drive);
+    const set = struct {
+        fn set(state: anytype, way: [3]f64) void {
+            state.set_param(.filter2_type, way[0]);
+            state.set_param(.filter_routing, way[1]);
+            state.set_param(.filter_bypass, way[2]);
+        }
+    }.set;
+    set(ps, ways[held orelse 0]);
+    for ([_]u8{ 48, 55, 60, 64, 67 }) |n| eng.handle_midi_event(&[_]u8{ 0x90, n, 90 });
+    for (0..40) |_| eng.process(left[0..BLOCK_SIZE], right[0..BLOCK_SIZE], BLOCK_SIZE); // past the attack
+    // 0 1 0 2 0 3 .. 1 2 1 3 ..: every pair, there and back.
+    var at: usize = 0;
+    for (0..ways.len) |from| for (from + 1..ways.len) |to| for ([_]usize{ from, to }) |way| {
+        if (held == null) set(ps, ways[way]);
+        for (0..sound.every) |_| {
+            eng.process(left[at..][0..BLOCK_SIZE], right[at..][0..BLOCK_SIZE], BLOCK_SIZE);
+            at += BLOCK_SIZE;
+        }
+    };
+    try std.testing.expectEqual(left.len, at);
+}
+
+test "filter 2: switched on, off, to another type or place under a held chord, it stands out no more than the places do" {
+    // It changed at the edge of a block, and what came in took a state from
+    // whenever it last ran. Now the two fade, as the types of filter 1 do,
+    // and the same two measures hold them: the fourth difference of the
+    // sound at most half more than that of the roughest place held, and no
+    // burst above 6 kHz.
+    const alloc = std.testing.allocator;
+    const ways = [_][3]f64{ .{ 0.0, 0.0, 0.0 }, .{ 1.0, 0.0, 0.0 }, .{ 2.0, 0.0, 0.0 }, .{ 2.0, 1.0, 0.0 }, .{ 2.0, 2.0, 0.0 }, .{ 3.0, 2.0, 0.0 }, .{ 2.0, 2.0, 1.0 } };
+    const most = ways.len * (ways.len - 1) * 24 * BLOCK_SIZE;
+    const room = try alloc.alloc(f32, 2 * most);
+    defer alloc.free(room);
+    for ([_]Held{
+        .{ .name = "one oscillator", .oscillators = 1 },
+        .{ .name = "two oscillators", .oscillators = 2 },
+        .{ .name = "two oscillators off the center", .oscillators = 2, .place = 0.6 },
+        .{ .name = "a unison of three", .oscillators = 1, .unison = true },
+        // Both driven: the clipper in front of filter 2, and the blocker of
+        // the offset behind them.
+        .{ .name = "two oscillators, both filters driven", .oscillators = 2, .drive = 0.5 },
+        // Faster than the 8 ms of a fade: what comes during one waits for its
+        // end. A bypass called back on its way turned round there: 0.0045,
+        // where the places held have 0.0001.
+        .{ .name = "two oscillators, changed every 2 blocks", .oscillators = 2, .every = 2 },
+        // Not judged: the same with both filters driven. Filter 1 alone into
+        // filter 2 has highs of its own then, up to 0.00251 in a millisecond
+        // above 6 kHz where the other places have 0.00009, and is heard for
+        // 10 ms at a time: the count takes it for a burst, and a step of 1 %
+        // of the peak (0.0005 there) lies under it.
+        .{ .name = "a unison of three, changed every 2 blocks", .oscillators = 1, .unison = true, .every = 2 },
+    }) |sound| {
+        const frames = ways.len * (ways.len - 1) * sound.every * BLOCK_SIZE;
+        const left = room[0..frames];
+        const right = room[most..][0..frames];
+        var roughest: f32 = 0.0;
+        for (0..ways.len) |way| {
+            try render_arrangements(sound, &ways, way, left, right);
+            const rough = @max(largest_fourth_difference(left), largest_fourth_difference(right));
+            try std.testing.expect(rough > 0.0);
+            roughest = @max(roughest, rough);
+        }
+        try render_arrangements(sound, &ways, null, left, right);
+        const switched = [2]f32{ largest_fourth_difference(left), largest_fourth_difference(right) };
+        var bursts = [2]usize{ 0, 0 };
+        var at: [64]usize = undefined;
+        var under: [64]f64 = undefined;
+        for ([_][]const f32{ left, right }, &bursts) |side, *count| count.* = try hf_bursts_of(side, 48_000.0, 60.0, &at, &under);
+        std.debug.print("\n  filter 2, {s}, {d} changes: fourth difference {d:.6} left, {d:.6} right, the places held {d:.6}; bursts above 6 kHz {d} left, {d} right\n", .{ sound.name, ways.len * (ways.len - 1), switched[0], switched[1], roughest, bursts[0], bursts[1] });
+        try std.testing.expect(@max(switched[0], switched[1]) <= 1.5 * roughest);
+        try std.testing.expectEqual([2]usize{ 0, 0 }, bursts);
+    }
+}
+
+test "filter 2: it changes in the very block in which a drive leaves 0, without a step or a corner" {
+    // With the first drive the layer's blocker of the offset wakes
+    // (driven_offset.zig), over the same samples in which the arrangement
+    // begins to fade. Every way from one arrangement to another, each in an
+    // engine of its own: it wakes once under a held note.
+    const ways = [_][3]f64{ .{ 0.0, 0.0, 0.0 }, .{ 1.0, 0.0, 0.0 }, .{ 2.0, 1.0, 0.0 }, .{ 2.0, 2.0, 0.0 }, .{ 2.0, 2.0, 1.0 } };
+    var worst: f32 = 0.0;
+    for ([_]param.ParamID{ .filter_drive, .filter2_drive }) |control| for (ways) |from| for (ways) |to| {
+        if (std.meta.eql(from, to)) continue;
+        // The drive alone, the change alone, and both at once.
+        var rough: [3]f32 = undefined;
+        for (&rough, [_][2]bool{ .{ true, false }, .{ false, true }, .{ true, true } }) |*got, does| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            const ps = &eng.param_state;
+            ps.set_param(.osc1_engine, 0.0);
+            ps.set_param(.filter_cutoff, 1500.0);
+            ps.set_param(.filter2_cutoff, 900.0);
+            const set = struct {
+                fn set(state: anytype, way: [3]f64) void {
+                    state.set_param(.filter2_type, way[0]);
+                    state.set_param(.filter_routing, way[1]);
+                    state.set_param(.filter_bypass, way[2]);
+                }
+            }.set;
+            set(ps, from);
+            eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+            var sound: [2][40 * BLOCK_SIZE]f32 = undefined;
+            for (0..60) |_| eng.process(sound[0][0..BLOCK_SIZE], sound[1][0..BLOCK_SIZE], BLOCK_SIZE);
+            for (0..40) |b| {
+                if (b == 4 and does[0]) ps.set_param(control, 0.01);
+                if (b == 4 and does[1]) set(ps, to);
+                eng.process(sound[0][b * BLOCK_SIZE ..][0..BLOCK_SIZE], sound[1][b * BLOCK_SIZE ..][0..BLOCK_SIZE], BLOCK_SIZE);
+            }
+            got.* = @max(largest_fourth_difference(&sound[0]), largest_fourth_difference(&sound[1]));
+        }
+        if (rough[2] > worst) std.debug.print("\n  {s}, from {d:.0} {d:.0} {d:.0} to {d:.0} {d:.0} {d:.0}: fourth difference {d:.8} with the drive alone, {d:.8} with the change alone, {d:.8} with both", .{ @tagName(control), from[0], from[1], from[2], to[0], to[1], to[2], rough[0], rough[1], rough[2] });
+        worst = @max(worst, rough[2]);
+    };
+    // Where the two fall together they add: 5.4e-6 at most. With the corner
+    // of the blocker there from one sample to the next it was 1.6e-4. The
+    // sine's peak is about 0.2, so 1e-5 is a step 96 dB under it (3.3e-6),
+    // or a corner 63 dB under its steepest slope.
+    std.debug.print("\n  both at once at most {d:.8}\n", .{worst});
+    try std.testing.expect(worst > 0.0 and worst <= 1e-5);
+}
+
+test "filter 2: switched on while nothing sounds, the note after it begins where its controls stand" {
+    // Its cutoff was turned while it was off, and nothing followed it there:
+    // the first note swept from the old value to the new. (With a reverb in
+    // the chain, which never rests: an engine at rest puts every value in its
+    // place.)
+    var sound: [2][16 * BLOCK_SIZE]f32 = undefined;
+    for (&sound, [_]bool{ false, true }) |*out, turned| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const ps = &eng.param_state;
+        ps.set_param(.osc1_engine, 1.0);
+        ps.set_param(.filter_cutoff, 20_000.0);
+        ps.set_param(.fx_reverb_mix, 0.2);
+        ps.set_param(.filter2_resonance, 0.5);
+        ps.set_param(.filter2_cutoff, if (turned) 200.0 else 4000.0);
+        ps.set_param(.filter2_type, if (turned) 0.0 else 1.0);
+        var left: [BLOCK_SIZE]f32 = undefined;
+        var right: [BLOCK_SIZE]f32 = undefined;
+        for (0..40) |b| {
+            if (b == 20) ps.set_param(.filter2_cutoff, 4000.0);
+            if (b == 30) ps.set_param(.filter2_type, 1.0);
+            eng.process(&left, &right, BLOCK_SIZE);
+        }
+        eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+        for (0..16) |b| eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &right, BLOCK_SIZE);
+    }
+    var apart: f32 = 0.0;
+    var peak: f32 = 0.0;
+    for (sound[0], sound[1]) |a, b| {
+        apart = @max(apart, @abs(a - b));
+        peak = @max(peak, @abs(a));
+    }
+    std.debug.print("\n  filter 2 switched on in silence: {d:.6} from the note of one that was on all along, peak {d:.4}\n", .{ apart, peak });
+    try std.testing.expect(peak > 0.05);
+    try std.testing.expectEqual(@as(f32, 0.0), apart);
+}
+
 /// A sixth-order Butterworth high-pass at `hz` (three biquads), forward
 /// over `x` into `out`: the high-pass of the stress suite's `hf_bursts`.
 fn butterworth_highpass6(x: []const f32, out: []f64, hz: f64, sr: f64) void {
@@ -783,6 +971,59 @@ test "filter: forty changes of type at the pace of S3-FilterSwitch leave no burs
     }
     std.debug.print("\n[#539] {d} bursts in {d} switches\n", .{ count, buf.len / (every * BLOCK_SIZE) });
     try std.testing.expectEqual(@as(usize, 0), count);
+}
+
+test "filter: a voice that comes to a fade on its way hears nothing of an older one" {
+    // The filters change under a held note, and within the 8 ms of the fade a
+    // second note begins, or the filters come back out of a bypass. What the
+    // fades of the notes before left in the voices is put there by hand: 0.5
+    // in every place. It must not be heard, in filter 1 nor in filter 2.
+    const Way = enum { note, bypass };
+    var clean = true;
+    for ([_]Way{ .note, .bypass }) |way| {
+        var takes: [2][16 * BLOCK_SIZE]f32 = undefined;
+        for (&takes, [_]f64{ 0.0, 0.5 }) |*take, left_over| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            const ps = &eng.param_state;
+            ps.set_param(.filter_cutoff, 800.0);
+            ps.set_param(.filter_resonance, 0.6);
+            ps.set_param(.filter2_type, 1.0);
+            ps.set_param(.filter2_cutoff, 900.0);
+            ps.set_param(.filter2_resonance, 0.6);
+            if (way == .bypass) ps.set_param(.filter_bypass, 1.0);
+            eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            for (0..40) |_| eng.process(&l, &r, BLOCK_SIZE);
+            for (&eng.flt_fade_state, &eng.flt_fade_state_r, &eng.two_fades.state) |*one, *one_r, *two| {
+                one.* = .{left_over} ** 16;
+                one_r.* = .{left_over} ** 16;
+                two.* = .{.{left_over} ** 4} ** 2;
+            }
+            ps.set_param(.filter_type, 1.0);
+            ps.set_param(.filter2_type, 2.0);
+            var block: usize = 0;
+            while (block < take.len / BLOCK_SIZE) : (block += 1) {
+                if (block == 1) switch (way) {
+                    .note => eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 }),
+                    .bypass => ps.set_param(.filter_bypass, 0.0),
+                };
+                eng.process(&l, &r, BLOCK_SIZE);
+                @memcpy(take[block * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
+            }
+        }
+        var worst: f32 = 0.0;
+        var peak: f32 = 0.0;
+        for (takes[0], takes[1]) |x, y| {
+            worst = @max(worst, @abs(x - y));
+            peak = @max(peak, @abs(x));
+        }
+        std.debug.print("\n  {s} during a fade: what an older one left differs by {e:.2} of a peak {d:.3}\n", .{ @tagName(way), worst, peak });
+        try std.testing.expect(peak > 0.01);
+        clean = clean and worst == 0.0;
+    }
+    try std.testing.expect(clean);
 }
 
 test "param change affects filter" {
@@ -1393,6 +1634,161 @@ test "filter drive: the same note twice through a driven, resonant filter is the
     }
 }
 
+/// A minute of playing in small: `blocks` blocks of a part whose voices go
+/// through the ladder, the sound into `out` (left and right after another).
+const LadderScene = struct {
+    name: []const u8,
+    /// Oscillator 1's unison (a voice with a left and a right) and spread.
+    unison: f64 = 1.0,
+    oscillators: usize = 1,
+    keytrack: f64 = 0.0,
+    /// The cutoff moves under the notes.
+    sweep: bool = false,
+    /// A resonance above which the bass compensation bends.
+    resonance: f64 = 0.6,
+    /// Every key glides to its pitch, 2.8 blocks long: with key tracking its
+    /// voice has a filter of its own that long, the others wait in the queue.
+    glide: f64 = 0.0,
+    /// Filter 2 comes under the notes in block 20 and goes in block 40, at
+    /// this routing: the voices leave the queue and come back to it.
+    second: ?f64 = null,
+};
+
+const LADDER_BLOCKS = 100;
+
+/// Chains of each block: in lanes of four, and one or two at a time.
+const LadderChains = [LADDER_BLOCKS][2]usize;
+
+/// The keys down in block `b` of the scene below.
+fn ladder_keys_down(b: usize) usize {
+    if (b < 44) return b / 4 + 1;
+    if (b < 60) return 11;
+    return 11 -| ((b - 60) / 3 + 1);
+}
+
+/// Whether a key that is down glides in block `b` (LadderScene.glide).
+fn ladder_key_glides(b: usize) bool {
+    return (b < 44 and b % 4 < 3) or (b >= 50 and b < 53);
+}
+
+fn render_ladder_scene(scene: LadderScene, alone: bool, out: []f32, chains: *LadderChains) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    eng.test_ladders_alone = alone;
+    eng.param_state.set_param(.filter_type, 1.0);
+    eng.param_state.set_param(.filter_cutoff, 900.0);
+    eng.param_state.set_param(.filter_resonance, scene.resonance);
+    eng.param_state.set_param(.filter_keytrack, scene.keytrack);
+    eng.param_state.set_param(.glide_time, scene.glide);
+    eng.param_state.set_param(.osc1_engine, 1.0);
+    eng.param_state.set_param(.osc1_uni_count, scene.unison);
+    eng.param_state.set_param(.osc1_uni_detune, 0.2);
+    eng.param_state.set_param(.osc1_uni_spread, 0.8);
+    if (scene.oscillators > 1) {
+        eng.param_state.set_param(.osc2_engine, 2.0);
+        eng.param_state.set_param(.osc2_level, 0.5);
+        eng.param_state.set_param(.osc2_pan, 0.5);
+    }
+    if (scene.second) |routing| {
+        eng.param_state.set_param(.filter_routing, routing);
+        eng.param_state.set_param(.filter2_cutoff, 700.0);
+    }
+    eng.param_state.set_param(.env_release, 0.03);
+    const blocks = LADDER_BLOCKS;
+    for (0..blocks) |b| {
+        const before = [2]usize{ eng.ladders.ran_in_four, eng.ladders.ran_short };
+        // One note more every four blocks up to eleven (groups of one to
+        // four chains and what is left over), then one let go after another,
+        // some in the block they came in, and one key struck again.
+        if (b < 44 and b % 4 == 0) eng.handle_midi_event(&[_]u8{ 0x90, @intCast(36 + 3 * (b / 4)), 100 });
+        if (b == 30) {
+            eng.handle_midi_event(&[_]u8{ 0x90, 80, 90 });
+            eng.handle_midi_event(&[_]u8{ 0x80, 80, 0 });
+        }
+        // The sixth key of the eleven: voices wait in the queue before it, and
+        // it must not come onto the bus ahead of them.
+        if (b == 50) eng.handle_midi_event(&[_]u8{ 0x90, 51, 70 });
+        if (b >= 60 and b % 3 == 0) eng.handle_midi_event(&[_]u8{ 0x80, @intCast(36 + 3 * @as(usize, @min((b - 60) / 3, 10))), 0 });
+        if (scene.sweep) eng.param_state.set_param(.filter_cutoff, 300.0 + 60.0 * @as(f64, @floatFromInt(b)));
+        if (scene.second != null and (b == 20 or b == 40)) eng.param_state.set_param(.filter2_type, if (b == 20) 1.0 else 0.0);
+        eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], out[(blocks + b) * BLOCK_SIZE ..][0..BLOCK_SIZE], BLOCK_SIZE);
+        chains[b] = .{ eng.ladders.ran_in_four - before[0], eng.ladders.ran_short - before[1] };
+    }
+}
+
+test "ladder: the voices' ladders run four at a time are bit for bit the voices one by one, mono and stereo, key tracked, under a sweep, coming and going" {
+    const scenes = [_]LadderScene{
+        .{ .name = "mono" },
+        .{ .name = "mono, two oscillators at two places", .oscillators = 2 },
+        .{ .name = "stereo unison", .unison = 4.0 },
+        .{ .name = "mono, key tracked", .keytrack = 0.7 },
+        .{ .name = "mono under a sweep", .sweep = true },
+        .{ .name = "stereo, key tracked, under a sweep", .unison = 3.0, .keytrack = 0.5, .sweep = true },
+        .{ .name = "mono, resonance 0.95", .resonance = 0.95 },
+        .{ .name = "key tracked, the new key glides beside the others", .keytrack = 0.5, .glide = 0.008 },
+        .{ .name = "mono, filter 2 on the right comes and goes", .second = 2.0 },
+        .{ .name = "stereo, filter 2 behind it comes and goes", .unison = 3.0, .second = 0.0 },
+    };
+    const blocks = LADDER_BLOCKS;
+    const a = std.testing.allocator;
+    const one = try a.alloc(f32, 2 * blocks * BLOCK_SIZE);
+    defer a.free(one);
+    const four = try a.alloc(f32, 2 * blocks * BLOCK_SIZE);
+    defer a.free(four);
+    for (scenes) |scene| {
+        var none: LadderChains = undefined;
+        var chains: LadderChains = undefined;
+        try render_ladder_scene(scene, true, one, &none);
+        try render_ladder_scene(scene, false, four, &chains);
+        var in_four: usize = 0;
+        var short: usize = 0;
+        for (chains) |c| {
+            in_four += c[0];
+            short += c[1];
+        }
+        var peak: f32 = 0.0;
+        var apart: f32 = 0.0;
+        for (one, four) |x, y| {
+            peak = @max(peak, @abs(x));
+            apart = @max(apart, @abs(x - y));
+        }
+        std.debug.print("\n  [ladder] {s}: {d} chains in lanes of four, {d} in one or two, largest difference {d:.9}, peak {d:.4}\n", .{ scene.name, in_four, short, apart, peak });
+        for (none) |c| try std.testing.expectEqual([2]usize{ 0, 0 }, c);
+        const sides: usize = if (scene.unison > 1.0) 2 else 1;
+        for (chains, 0..) |c, b| {
+            // A key tracked sweep works its coefficients out a voice and
+            // sample: such voices go their own way. (In the first block the
+            // cutoff stands at the sweep's start.)
+            if (b > 0 and scene.sweep and scene.keytrack > 0.0) {
+                try std.testing.expectEqual([2]usize{ 0, 0 }, c);
+                continue;
+            }
+            // With filter 2 every voice goes its own way, until it has faded out.
+            if (scene.second != null and b >= 20 and b < 50) {
+                if (b < 40) try std.testing.expectEqual([2]usize{ 0, 0 }, c);
+                continue;
+            }
+            // Every key that is down goes through the queue, and at most two
+            // chains a block are left over from the fours; two more where
+            // the voice of the key struck again (block 50) goes out its own
+            // way and the queue is emptied before it.
+            errdefer std.debug.print("\n  block {d}: {d} chains in four, {d} short, {d} keys\n", .{ b, c[0], c[1], ladder_keys_down(b) });
+            if (scene.glide > 0.0) {
+                // The voice that glides goes out its own way, and only that
+                // one (up to block 30 no other voice sounds).
+                const waiting = ladder_keys_down(b) - @intFromBool(ladder_key_glides(b));
+                try std.testing.expect(c[0] + c[1] >= sides * waiting);
+                if (b >= 4 and b < 30) try std.testing.expectEqual(sides * waiting, c[0] + c[1]);
+                continue;
+            }
+            try std.testing.expect(c[0] + c[1] >= sides * ladder_keys_down(b));
+            try std.testing.expect(c[1] <= @as(usize, if (b >= 50 and b < 54) 4 else 2));
+        }
+        try std.testing.expect(peak > 0.05);
+        try std.testing.expectEqualSlices(u32, @ptrCast(one), @ptrCast(four));
+    }
+}
+
 test "filter: the LFO without a slot in the matrix moves the cutoff of a filter, but not the formants' place (WP-513)" {
     // A state from before the formant filter's cutoff did something, with the
     // LFO's depth up and no slot (or one onto the cutoff, whose amount the
@@ -1894,6 +2290,80 @@ test "filter level: a thrown resonance or cutoff moves the level without a step 
             std.debug.print("\n  {s}, {s} from {d} to {d}: at the blocks' edges {d:.5} of the level, inside {d:.5}; the level moves by {d:.1} dB\n", .{ @tagName(algo), @tagName(throw[0]), throw[1], throw[2], edges, inside, way });
             if (edges > inside + 0.0023) held = false;
         }
+    }
+    try std.testing.expect(held);
+}
+
+test "a voice that gets two sides while it sounds goes on as it was, through every filter and way" {
+    // A unison of oscillator 3 at no level: nothing of it is heard, and it
+    // takes every voice from the middle to two sides and back. The one beside
+    // it plays the same without.
+    const ID = param.ParamID;
+    // Both turn a control before block `at`: two filters run while the one
+    // fades. The voice gets its sides at blocks 0 and 16.
+    const Turn = struct { at: usize, id: ID, to: f64 };
+    const Case = struct { name: []const u8, set: []const struct { ID, f64 }, turn: ?Turn = null };
+    const cases = [_]Case{
+        .{ .name = "svf", .set = &.{.{ .filter_type, 0 }} },
+        .{ .name = "ladder", .set = &.{.{ .filter_type, 1 }} },
+        .{ .name = "comb", .set = &.{.{ .filter_type, 2 }} },
+        .{ .name = "formant", .set = &.{.{ .filter_type, 3 }} },
+        .{ .name = "phaser", .set = &.{.{ .filter_type, 4 }} },
+        .{ .name = "diode", .set = &.{.{ .filter_type, 5 }} },
+        .{ .name = "k35", .set = &.{.{ .filter_type, 6 }} },
+        .{ .name = "sallen-key", .set = &.{.{ .filter_type, 7 }} },
+        .{ .name = "filter 2 behind it", .set = &.{ .{ .filter2_type, 1 }, .{ .filter2_cutoff, 900 }, .{ .filter2_resonance, 0.6 }, .{ .filter_routing, 0 } } },
+        .{ .name = "filter 2 beside it", .set = &.{ .{ .filter2_type, 1 }, .{ .filter2_cutoff, 900 }, .{ .filter2_resonance, 0.6 }, .{ .filter_routing, 1 } } },
+        .{ .name = "filter 2 on the right", .set = &.{ .{ .filter2_type, 1 }, .{ .filter2_cutoff, 900 }, .{ .filter2_resonance, 0.6 }, .{ .filter_routing, 2 } } },
+        .{ .name = "with a sub", .set = &.{.{ .sub_level, 0.5 }} },
+        .{ .name = "High", .set = &.{.{ .quality_tier, 1 }} },
+        .{ .name = "High, bent", .set = &.{ .{ .quality_tier, 1 }, .{ .osc1_warp1_mode, 1 }, .{ .osc1_warp1_amount, 0.4 } } },
+        .{ .name = "Ultra, bent", .set = &.{ .{ .quality_tier, 2 }, .{ .osc1_warp1_mode, 1 }, .{ .osc1_warp1_amount, 0.4 } } },
+        .{ .name = "from one filter to the next", .set = &.{.{ .filter_type, 0 }}, .turn = .{ .at = 0, .id = .filter_type, .to = 1 } },
+        .{ .name = "filter 2 from behind to the right in this block", .set = &.{ .{ .filter2_type, 1 }, .{ .filter2_cutoff, 900 }, .{ .filter2_resonance, 0.6 }, .{ .filter_routing, 0 } }, .turn = .{ .at = 0, .id = .filter_routing, .to = 2 } },
+        .{ .name = "the same, a block before", .set = &.{ .{ .filter2_type, 1 }, .{ .filter2_cutoff, 900 }, .{ .filter2_resonance, 0.6 }, .{ .filter_routing, 0 } }, .turn = .{ .at = 15, .id = .filter_routing, .to = 2 } },
+        .{ .name = "filter 2 from the right to behind in this block", .set = &.{ .{ .filter2_type, 1 }, .{ .filter2_cutoff, 900 }, .{ .filter2_resonance, 0.6 }, .{ .filter_routing, 2 } }, .turn = .{ .at = 0, .id = .filter_routing, .to = 0 } },
+        .{ .name = "the same, a block before", .set = &.{ .{ .filter2_type, 1 }, .{ .filter2_cutoff, 900 }, .{ .filter2_resonance, 0.6 }, .{ .filter_routing, 2 } }, .turn = .{ .at = 15, .id = .filter_routing, .to = 0 } },
+    };
+    const FIRST = 40;
+    const BLOCKS = 24;
+    var held = true;
+    for (cases) |case| {
+        var engines: [2]*Engine = undefined;
+        var made: usize = 0;
+        defer for (engines[0..made]) |e| destroy_test_engine(e);
+        for (&engines) |*e| {
+            e.* = try create_test_engine();
+            made += 1;
+            const state = &e.*.param_state;
+            // Quiet: the curves of the filters are straight there, and a
+            // filter in the middle and two at the sides are the same.
+            for ([_]ID{ .osc1_level, .osc1_pan, .env_sustain, .drift_amount, .filter_cutoff, .filter_resonance }, [_]f64{ 0.01, -0.6, 1.0, 0.0, 700.0, 0.7 }) |id, value| state.set_param(id, value);
+            for (case.set) |pair| state.set_param(pair[0], pair[1]);
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            for (0..200) |_| e.*.process(&l, &r, BLOCK_SIZE);
+            e.*.handle_midi_event(&[_]u8{ 0x90, 45, 100 });
+            for (0..FIRST) |_| e.*.process(&l, &r, BLOCK_SIZE);
+        }
+        var out: [2][2][BLOCKS * BLOCK_SIZE]f32 = undefined;
+        for (0..BLOCKS) |b| {
+            // To the sides, back, and to the sides again.
+            engines[1].param_state.set_param(.osc3_uni_count, if (b < 8 or b >= 16) 2.0 else 1.0);
+            if (case.turn) |turn| if (turn.at == b) for (engines) |e| e.param_state.set_param(turn.id, turn.to);
+            for (engines, &out) |e, *o| render_bus(e, o[0][b * BLOCK_SIZE ..][0..BLOCK_SIZE], o[1][b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+        }
+        var apart: [2]f64 = undefined;
+        for (&apart, out[0], out[1]) |*db, a, b| {
+            var most: f64 = 0.0;
+            for (a, b) |x, y| most = @max(most, @abs(@as(f64, x) - y));
+            db.* = 20.0 * @log10(@max(most, 1.0e-12) / rms_of(&a));
+        }
+        // The largest difference anywhere, under what the noise of a click
+        // is heard at beside a tone.
+        const fine = apart[0] < -60.0 and apart[1] < -60.0;
+        std.debug.print("\n  two sides under a held note, {s}: left {d:.1} dB, right {d:.1} dB{s}\n", .{ case.name, apart[0], apart[1], if (fine) "" else " <-- apart" });
+        held = held and fine;
     }
     try std.testing.expect(held);
 }

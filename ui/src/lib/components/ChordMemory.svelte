@@ -5,6 +5,8 @@
    */
   import { P } from '$lib/params/engine';
   import { paramStore } from '$lib/stores/params.svelte';
+  import NumberField from './NumberField.svelte';
+  import { FIRST_CHORD, chordShown, intervalsOf, learned } from '$lib/utils/chord';
 
   const CHORD_TYPES = [
     { label: 'MAJ', intervals: [0, 4, 7] },
@@ -24,13 +26,8 @@
   // it (WP-499: read once, it stayed the first layer's while the buttons
   // wrote the layer shown).
   let chordOn = $derived(paramStore.stored(P.chord_on, 0) >= 0.5);
-  /** The chord the engine holds: the key and the intervals above it. */
-  let storedIntervals = $derived([
-    0,
-    ...INTERVAL_PARAMS.map((id) => Math.round(paramStore.stored(id, 0))).filter((i) => i !== 0),
-  ]);
-  /** What ON plays when no chord was chosen yet. */
-  const FIRST_CHORD = [0, 4, 7] as const;
+  /** The five notes the engine holds beside the key, 0 for one that is not there. */
+  let addedNotes = $derived(INTERVAL_PARAMS.map((id) => Math.round(paramStore.stored(id, 0))));
 
   /** What the five interval parameters hold for a chord: its notes above the key, the rest 0. */
   function addedOf(intervals: readonly number[]): number[] {
@@ -44,14 +41,15 @@
 
   function toggleChord(): void {
     const on = !chordOn;
-    if (on) sendIntervals(activeIntervals);
+    // A chord that is there stays in its fields; a gap in them is no reason to move the rest up.
+    if (on && addedNotes.every((i) => i === 0)) sendIntervals(FIRST_CHORD);
     paramStore.send(P.chord_on, on ? 1 : 0);
   }
 
   let learning = $state(false);
   let learnedNotes = $state<number[]>([]);
 
-  let activeIntervals = $derived<readonly number[]>(storedIntervals.length > 1 ? storedIntervals : FIRST_CHORD);
+  let activeIntervals = $derived(chordShown(addedNotes, chordOn));
   /** The type the chord is, if it is one of them (a learned C E G is MAJ). */
   let activeChordType = $derived(
     learning && learnedNotes.length < 2
@@ -64,9 +62,15 @@
   // Note names for display
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
+  /** The key of an octave a note falls on; a note below the key too. */
+  const inOctave = (semitones: number) => ((semitones % 12) + 12) % 12;
+
   let chordDisplay = $derived(
-    activeIntervals.map((i) => NOTE_NAMES[i % 12]).join('+'),
+    activeIntervals.map((i) => NOTE_NAMES[inOctave(i)]).join('+'),
   );
+
+  const formatInterval = (i: number) => (i === 0 ? '–' : i > 0 ? `+${i}` : `${i}`);
+  const parseInterval = (text: string) => (/^[–-]?$/.test(text) ? 0 : parseInt(text, 10));
 
   function selectChordType(idx: number): void {
     learning = false;
@@ -81,12 +85,8 @@
 
   function addLearnedNote(note: number): void {
     if (!learning) return;
-    const semitone = note % 12;
-    if (!learnedNotes.includes(semitone)) {
-      learnedNotes = [...learnedNotes, semitone].sort((a, b) => a - b);
-      const root = learnedNotes[0];
-      sendIntervals(learnedNotes.map((n) => n - root));
-    }
+    learnedNotes = learned(learnedNotes, note);
+    sendIntervals(intervalsOf(learnedNotes));
   }
 
   // Mini-keyboard: 2 octaves (24 semitones)
@@ -132,6 +132,17 @@
       {/each}
     </div>
 
+    <!-- Each added note as the engine holds it, from two octaves below the key to two above. -->
+    <div class="chord-notes" role="group" aria-label="Added notes, in semitones from the key">
+      {#each INTERVAL_PARAMS as id, n (id)}
+        <NumberField
+          paramId={id} label="Chord note {n + 2}" testid="field-chord-note-{n + 2}"
+          min={-24} max={24} value={0} format={formatInterval} parse={parseInterval}
+          title="Note {n + 2} of the chord, in semitones from the key played (– plays none): drag, wheel, arrow keys, or double-click to type"
+        />
+      {/each}
+    </div>
+
     <span class="chord-display" aria-live="polite">
       {chordDisplay}
     </span>
@@ -140,7 +151,7 @@
   <!-- Mini Keyboard -->
   <div class="mini-keyboard" role="img" aria-label="Chord visualization">
     {#each MINI_KEYS as key (key.note)}
-      {@const isInChord = activeIntervals.includes(key.note % 12)}
+      {@const isInChord = (learning ? learnedNotes : activeIntervals).includes(key.note)}
       <button
         class="mini-key"
         class:black={key.isBlack}
@@ -233,6 +244,11 @@
   }
 
   .chord-btn:focus-visible { outline: 1px solid var(--color-mod); }
+
+  .chord-notes {
+    display: flex;
+    gap: 2px;
+  }
 
   .chord-display {
     margin-left: auto;

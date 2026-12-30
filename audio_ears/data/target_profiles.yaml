@@ -44,3 +44,58 @@ pluck_clean:
   attack_sustain_ratio: ">= 6"
   crest_factor_db: ">= 10"
   harsh_ratio_db: "<= 1"
+
+# The four below are written from what each patch is for and from the values
+# it sets, by the formulas named at each rule. None of them comes from a
+# recording: a patch that misses its profile is a finding.
+
+vocal_vowel:
+  _description: "Vocal stab: a voice that speaks the vowel its formant filter is set to, with an accent at its beginning"
+  # F1 and F2 of the vowel the filter's morph and cutoff ask for (Peterson &
+  # Barney 1952, stimuli/speech.py; core/profiles.py vowel_formants). They are
+  # read off the harmonics of C4 and D4, 262 and 294 Hz apart: up to half of
+  # that, 147 Hz, beside their place, and a band of the filter is 90 Hz wide
+  # at F1 and 110 at F2. For the variant that stands still (dry).
+  _model: vowel
+  formant_1_hz: "model ± 240"
+  formant_2_hz: "model ± 260"
+  # The first 50 ms against the held part. Up in 10 ms, then down to half in
+  # 400 ms: 1.2 dB if the fall is a straight line, more if it is curved.
+  attack_sustain_ratio: ">= 1"
+
+chord_airy:
+  _description: "Airy chord: its notes sound together, its highs are open, it begins softly and is not harsh"
+  # The patch's saw and triangle begin with their fundamentals against each
+  # other (a saw here is 2p - 1) and part by 0.2 cent, the high notes sooner:
+  # worked out so, C3 lies 7 dB under E4. A note that is missing leaves what
+  # its neighbours put there, over 20 dB less.
+  weakest_note_db: ">= -12"
+  # 8 to 16 kHz against the whole: -30 dB by the patch's saws and triangles
+  # behind a 12 dB low-pass at 6 kHz, -48 dB if that stood at 2 kHz.
+  air_ratio_db: ">= -40"
+  # Up in a straight line in 200 ms, the first 50 ms lie 17 dB under the top
+  # and 12 under the held part (0.6); up in 10 ms they would lie 4 over it.
+  attack_sustain_ratio: "<= -3"
+  # A weak rule, the pad's: worked out the patch lies at -12.5.
+  harsh_ratio_db: "<= 0"
+
+saw_open_lowpass:
+  _description: "Reference of the filter comparison: a saw behind an open low-pass keeps the series of a saw"
+  # 1/n for harmonic n, times the response of the SVF at the patch's cutoff
+  # and resonance (core/profiles.py saw_through_svf): -5.8 and -9.0 dB at C4.
+  # Within 1.5 dB, as tb303_acid. For the variant that stands still (dry).
+  _model: saw_through_svf
+  fundamental_db_rel: ">= -1.5"
+  harmonic_2_db_rel: "model ± 1.5"
+  harmonic_3_db_rel: "model ± 1.5"
+
+stack_full:
+  _description: "Stress: sixteen held voices through an open low-pass, none of its three lowest missing, and nothing clips"
+  # C2, E2 and G2: the other thirteen lie on harmonics of these, so their
+  # level does not say whether they sound (core/profiles.py
+  # notes_of_their_own). Their velocities put them within 1 dB. Where one is
+  # missing the sub of the same key an octave up plays its pitch, a sine at
+  # 0.1 beside saws at 0.8: 12 to 13 dB less. Halfway between the two.
+  weakest_note_db: ">= -6"
+  # The limit of every recording (tests_catalog.yaml, clip_peak_max), 0.95 of full scale.
+  peak_dbfs: "<= -0.45"

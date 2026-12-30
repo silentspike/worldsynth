@@ -59,7 +59,7 @@ engine_defaults:
   env_decay: 0.3            # param_id: 41
   env_sustain: 1.0          # param_id: 42
   env_release: 0.1          # param_id: 43
-  lfo_rate: 0.0             # param_id: 51
+  lfo_rate: 0.01            # param_id: 51, the slowest the engine plays (its depth is 0)
   lfo_depth: 0.0            # param_id: 52
   # FX all bypassed
   fx_reverb_mix: 0.0        # param_id: 61

@@ -88,7 +88,7 @@ export const recorder = {
   },
   /** Runs with the tempo: the gesture has a length in beats, or the next one will get one. */
   get sync(): boolean {
-    return this.recorded ? beats() >= 0.5 : syncWanted;
+    return beats() >= 0.5 || (!this.recorded && syncWanted);
   },
   get keyStart(): boolean {
     return on(P.rec_trigger);
@@ -156,9 +156,9 @@ export const recorder = {
   toggleSync(): void {
     const wanted = !this.sync;
     syncWanted = wanted;
-    if (this.recorded) {
-      paramStore.send(P.rec_beats, wanted ? wholeBeats(paramStore.stored(P.rec_length, 0), tempo()) : 0);
-    }
+    // Off takes the beats away, also those set by hand before anything is recorded.
+    if (!wanted) paramStore.send(P.rec_beats, 0);
+    else if (this.recorded) paramStore.send(P.rec_beats, wholeBeats(paramStore.stored(P.rec_length, 0), tempo()));
   },
   toggleKeyStart(): void {
     paramStore.send(P.rec_trigger, this.keyStart ? 0 : 1);

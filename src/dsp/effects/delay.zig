@@ -64,10 +64,26 @@ inline fn read_back(line: *const [MAX_DELAY]f32, wp: u32, back: f32) f32 {
     const idx = wp -% @as(u32, @intFromFloat(whole));
     // `line[i]`, not `line.*[i]`: the latter loads the whole line (1 MB)
     // to take one sample from it in a debug build.
-    const y0 = line[(idx -% 1) & MASK];
-    const y1 = line[idx & MASK];
-    const y2 = line[(idx +% 1) & MASK];
-    const y3 = line[(idx +% 2) & MASK];
+    return hermite(line[(idx -% 1) & MASK], line[idx & MASK], line[(idx +% 1) & MASK], line[(idx +% 2) & MASK], frac);
+}
+
+/// As read_back, for a line that holds old sound from the write position up
+/// to `stale` (StereoDelay.clear_later): that is read as the nothing it
+/// counts as. (Cleared before the read instead, the first sample of an echo
+/// of 1.9 s wrote 730 KB, in one block.)
+noinline fn read_past_stale(line: *const [MAX_DELAY]f32, wp: u32, back: f32, stale: u32) f32 {
+    const b = @max(back, 0.0);
+    const whole = @ceil(b);
+    const idx = wp -% @as(u32, @intFromFloat(whole));
+    var y: [4]f32 = undefined;
+    for (&y, 0..) |*v, k| {
+        const at = (idx -% 1 +% @as(u32, @intCast(k))) & MASK;
+        v.* = if (at >= wp and at < stale) 0.0 else line[at];
+    }
+    return hermite(y[0], y[1], y[2], y[3], whole - b);
+}
+
+inline fn hermite(y0: f32, y1: f32, y2: f32, y3: f32, frac: f32) f32 {
     const c1 = 0.5 * (y2 - y0);
     const c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
     const c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
@@ -167,6 +183,11 @@ pub const StereoDelay = struct {
     delay_l: [MAX_DELAY]f32,
     delay_r: [MAX_DELAY]f32,
     write_pos: u32,
+    /// The lines were written to their end since the last clear.
+    went_round: bool = false,
+    /// Cleared, but not yet overwritten: from the write position up to here
+    /// the lines still hold what was before (clear_later).
+    stale: u32 = 0,
 
     // Core parameters
     time_l: f32, // delay time L in samples
@@ -886,8 +907,12 @@ pub const StereoDelay = struct {
         self.glide_time(&self.time_now_r, &self.rate_r, if (self.freeze) @round(eff_time_r) else eff_time_r);
 
         // The modulation moves the right the opposite way (stereo width).
-        const delayed_l = sanitize_audio_sample(read_back(&self.delay_l, self.write_pos, @floatCast(self.time_now_l + mod_offset)));
-        const delayed_r = sanitize_audio_sample(read_back(&self.delay_r, self.write_pos, @floatCast(self.time_now_r - mod_offset)));
+        const far_l: f32 = @floatCast(self.time_now_l + mod_offset);
+        const far_r: f32 = @floatCast(self.time_now_r - mod_offset);
+        if (self.stale <= self.write_pos) self.stale = 0;
+        const old = self.stale != 0;
+        const delayed_l = sanitize_audio_sample(if (old) read_past_stale(&self.delay_l, self.write_pos, far_l, self.stale) else read_back(&self.delay_l, self.write_pos, far_l));
+        const delayed_r = sanitize_audio_sample(if (old) read_past_stale(&self.delay_r, self.write_pos, far_r, self.stale) else read_back(&self.delay_r, self.write_pos, far_r));
 
         // Feedback path: delayed → filter → character → pitch shift → write back
         const wp = self.write_pos & MASK;
@@ -935,6 +960,7 @@ pub const StereoDelay = struct {
         // while frozen: the read distance then pointed at one and the same
         // sample, and "freeze" gave that one sample for ever, a constant.)
         self.write_pos +%= 1;
+        if (self.write_pos & MASK == 0) self.went_round = true;
 
         // Output: mono mode outputs same signal to both channels
         var out_l = delayed_l * way.out[0] + delayed_r * way.out[1];
@@ -977,8 +1003,31 @@ pub const StereoDelay = struct {
 
     /// Clear all delay state.
     pub fn clear(self: *Self) void {
-        @memset(&self.delay_l, 0.0);
-        @memset(&self.delay_r, 0.0);
+        self.clear_later();
+        _ = self.clear_step(std.math.maxInt(usize));
+    }
+
+    /// Up to `bytes` of what a clear left in the lines, from the end down to
+    /// where they have been written again. Returns how many it cleared.
+    pub fn clear_step(self: *Self, bytes: usize) usize {
+        const to = @max(self.stale -| @min(bytes / (2 * @sizeOf(f32)), MAX_DELAY), self.write_pos);
+        if (self.stale <= to) {
+            if (self.stale <= self.write_pos) self.stale = 0;
+            return 0;
+        }
+        const count = self.stale - to;
+        @memset(self.delay_l[to..self.stale], 0.0);
+        @memset(self.delay_r[to..self.stale], 0.0);
+        self.stale = if (to == self.write_pos) 0 else @intCast(to);
+        return 2 * @sizeOf(f32) * count;
+    }
+
+    /// As `clear`, but for the lines, two megabytes: what they hold is
+    /// marked as old, for `clear_step` to clear piece by piece. A sound
+    /// that comes before that is done never meets it (read_past_stale).
+    pub fn clear_later(self: *Self) void {
+        self.stale = if (self.went_round) MAX_DELAY else @max(self.stale, @min(self.write_pos, MAX_DELAY));
+        self.went_round = false;
         self.write_pos = 0;
         self.settled = false;
         self.lp_state_l = 0;
@@ -1018,6 +1067,60 @@ fn heap_stereo_delay(sample_rate: f32) !*StereoDelay {
     const dly = try std.testing.allocator.create(StereoDelay);
     dly.* = StereoDelay.init(sample_rate);
     return dly;
+}
+
+test "stereo delay: cleared piece by piece or not at all before the next sound, it plays as a new one" {
+    // The lines full of old sound, written a little way or past their end.
+    for ([_]u32{ 6_000, MAX_DELAY + 5 }) |before| {
+        // The time in samples, and how much is cleared between two samples.
+        for ([_]f32{ 1.0, 3.4, 480.0, 18_000.0, 0.7 * @as(f32, MAX_DELAY), MAX_DELAY - 4 }) |time| for ([_]usize{ 0, 1024, std.math.maxInt(usize) }) |bytes| {
+            var both: [2]*StereoDelay = undefined;
+            both[0] = try heap_stereo_delay(48_000.0);
+            defer std.testing.allocator.destroy(both[0]);
+            both[1] = try heap_stereo_delay(48_000.0);
+            defer std.testing.allocator.destroy(both[1]);
+            for (both) |d| {
+                d.set_mix(1.0);
+                d.set_feedback(0.8);
+                d.set_link(true);
+                d.time_l = time;
+                // It reads up to 20 samples nearer and further.
+                d.set_mod_depth(1.0);
+                d.set_mod_rate(7.0);
+            }
+            var prng = std.Random.DefaultPrng.init(before);
+            const random = prng.random();
+            for (both[0].delay_l[0..@min(before, MAX_DELAY)], both[0].delay_r[0..@min(before, MAX_DELAY)]) |*l, *r| {
+                l.* = random.float(f32) - 0.5;
+                r.* = -l.*;
+            }
+            both[0].write_pos = before - 10;
+            for (0..10) |_| _ = both[0].process_stereo(0.5, 0.5);
+            // Twice: the second finds the first not done.
+            both[0].clear_later();
+            for (0..10) |_| _ = both[0].process_stereo(0.5, -0.5);
+            both[0].clear_later();
+            for (both) |d| {
+                d.reset_motion();
+                d.duck_env = 0.0;
+            }
+            // Reading has cleared nothing, however long the echo.
+            try std.testing.expectEqual(@min(before, MAX_DELAY), both[0].stale);
+            // Once longer than the lines, where nothing but the sound clears them.
+            const long = bytes == 0 and time == 480.0;
+            for (0..if (long) MAX_DELAY + 9_000 else 9_000) |i| {
+                const l = if (i % 5_000 < 300) random.float(f32) - 0.5 else 0.0;
+                const a = both[0].process_stereo(l, -l);
+                const b = both[1].process_stereo(l, -l);
+                if (a[0] != b[0] or a[1] != b[1]) {
+                    std.debug.print("\n  after {d}, time {d}, {d} bytes a sample: sample {d} is {d} and {d}, of a new one {d} and {d}\n", .{ before, time, bytes, i, a[0], a[1], b[0], b[1] });
+                    return error.TestUnexpectedResult;
+                }
+                if (bytes > 0) _ = both[0].clear_step(bytes);
+            }
+            if (long or bytes > 0) try std.testing.expectEqual(@as(u32, 0), both[0].stale);
+        };
+    }
 }
 
 test "stereo delay: echo at correct time" {
