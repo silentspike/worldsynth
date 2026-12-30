@@ -131,24 +131,24 @@ def score(rig: Rig, started: float, events) -> None:
 
 def held(rig: Rig, name: str, note: int, velocity: int, hold_s: float, seconds: float) -> None:
     """One note from NOTE_AT_S for `hold_s`."""
-    rig.record(name, seconds, during=lambda started: score(rig, started, (
-        (NOTE_AT_S, lambda: rig.note_on(note, velocity)),
-        (NOTE_AT_S + hold_s, lambda: rig.note_off(note)))))
+    keys(rig, name, seconds, [(NOTE_AT_S, note, velocity), (NOTE_AT_S + hold_s, note, None)])
 
 
 def keys(rig: Rig, name: str, seconds: float, events) -> None:
-    """Keys struck and let go at their times: (seconds, note, velocity or None to let go)."""
+    """Keys struck and let go at their times, in one message: (seconds, note, velocity or None to let go)."""
+    first = events[0][0]
+
     def play(started: float) -> None:
-        score(rig, started, [(at, (lambda n=note, v=vel: rig.note_on(n, v)) if vel is not None else
-                                   (lambda n=note: rig.note_off(n))) for at, note, vel in events])
-    rig.record(name, seconds, during=play)
+        rig.at(started, first)
+        rig.play_keys([(at - first, note, velocity) for at, note, velocity in events])
+    rig.record(name, seconds, during=play, from_onset=True)
 
 
 def midi_score(rig: Rig, name: str, seconds: float, events) -> None:
     """MIDI bytes at their times, over the MIDI connection (one order for all of them)."""
     wire = mw.shared()
     rig.record(name, seconds, during=lambda started: score(
-        rig, started, [(at, (lambda m=messages: wire.send(*m))) for at, *messages in events]))
+        rig, started, [(at, (lambda m=messages: wire.send(*m))) for at, *messages in events]), from_onset=True)
 
 
 # ── how a check reads ──────────────────────────────────────────────────

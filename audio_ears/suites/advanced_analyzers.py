@@ -20,6 +20,8 @@ from ..core.levels import LOOP_SILENT_DB, at_voice_level
 # Both stood at -60 and -70 dBFS and moved with the level of a voice (#444).
 SOUNDS_DB = at_voice_level(-60.0)
 SOUNDS_FAINTLY_DB = at_voice_level(-70.0)
+# To here a take to compare with is silent, as for the oscillators (osc_analyzers.SILENT_REFERENCE_DB).
+SILENT_REFERENCE_DB = -80.0
 
 
 class AdvancedAnalyzer(ABC):
@@ -81,7 +83,16 @@ def _steady(signal: np.ndarray, sr: int, start_s: float = 0.05, max_s: float = 1
     return arr[start:stop]
 
 
-def _rfft_features(signal: np.ndarray, sr: int, max_samples: int = 32768) -> tuple[np.ndarray, np.ndarray]:
+# The loudest of 16384 bins of white noise lies 10 dB over their mean (ln 16384 = 9.7 in power).
+OVER_NOISE_DB = 12.0
+
+
+def _rfft_features(signal: np.ndarray, sr: int, max_samples: int = 32768, noise_rms: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """Frequencies and magnitudes of a windowed second. What lies in the noise of a loop (`noise_rms`) stands at one level:
+
+    most bins of a tone hold nothing but that noise, and it is another one in every take. Only what is heard counts
+    there, 20 Hz to 20 kHz: under and over that the noise of an interface is not white.
+    """
     seg = _steady(signal, sr, max_s=max_samples / max(1, sr))
     if seg.size > max_samples:
         seg = seg[:max_samples]
@@ -89,22 +100,37 @@ def _rfft_features(signal: np.ndarray, sr: int, max_samples: int = 32768) -> tup
         return np.zeros(1), np.zeros(1)
     seg = seg - np.mean(seg)
     win = np.hanning(seg.size)
-    mag = np.abs(np.fft.rfft(seg * win)) + 1e-12
+    mag = np.maximum(np.abs(np.fft.rfft(seg * win)) + 1e-12, noise_line(noise_rms, win))
     freqs = np.fft.rfftfreq(seg.size, 1.0 / sr)
+    if noise_rms > 0.0:
+        heard = (freqs >= 20.0) & (freqs <= 20_000.0)
+        return freqs[heard], mag[heard]
     return freqs, mag
 
 
-def spectral_centroid_hz(signal: np.ndarray, sr: int) -> float:
-    freqs, mag = _rfft_features(signal, sr)
+def noise_line(noise_rms: float, win: np.ndarray) -> float:
+    return noise_rms * float(np.sqrt(np.sum(win ** 2))) * 10.0 ** (OVER_NOISE_DB / 20.0)
+
+
+def range_over_noise_db(signal: np.ndarray, sr: int, noise_rms: float) -> float:
+    """How far the loudest line of the spectrum stands over the level at which the noise of the loop hides one."""
+    _, mag = _rfft_features(signal, sr, noise_rms=noise_rms)
+    return 20.0 * float(np.log10(np.max(mag) / np.min(mag))) if mag.size > 1 else 0.0
+
+
+def spectral_centroid_hz(signal: np.ndarray, sr: int, noise_rms: float = 0.0) -> float:
+    freqs, mag = _rfft_features(signal, sr, noise_rms=noise_rms)
+    if noise_rms > 0.0:
+        # 16000 bins of noise weigh as much as a quiet tone and pull the middle up.
+        mag = mag - np.min(mag)
     if mag.size <= 1 or float(np.sum(mag[1:])) <= 1e-12:
         return 0.0
     return float(np.sum(freqs[1:] * mag[1:]) / np.sum(mag[1:]))
 
 
-def spectral_corr(a: np.ndarray, b: np.ndarray, sr: int) -> float:
-    fa, ma = _rfft_features(a, sr)
-    _ = fa
-    _, mb = _rfft_features(b, sr)
+def spectral_corr(a: np.ndarray, b: np.ndarray, sr: int, noise_rms: float = 0.0) -> float:
+    _, ma = _rfft_features(a, sr, noise_rms=noise_rms)
+    _, mb = _rfft_features(b, sr, noise_rms=noise_rms)
     n = min(ma.size, mb.size)
     if n < 8:
         return 0.0
@@ -118,7 +144,12 @@ def spectral_corr(a: np.ndarray, b: np.ndarray, sr: int) -> float:
     return float(np.clip(np.dot(va, vb) / denom, -1.0, 1.0))
 
 
-def difference_score_db(signal: np.ndarray, reference: np.ndarray, sr: int) -> float:
+def difference_score_db(signal: np.ndarray, reference: np.ndarray, sr: int, noise_rms: float = 0.0) -> float:
+    """How far two takes are apart: in level, and 20 for spectra that have nothing in common.
+
+    Two copies of a loop (`noise_rms`) are compared by their spectra alone. Each stands at the level of its capture, so
+    their difference in level is that of the captures, and says nothing of the copies.
+    """
     sig = _mono(signal)
     ref = _mono(reference)
     n = min(sig.size, ref.size)
@@ -126,8 +157,10 @@ def difference_score_db(signal: np.ndarray, reference: np.ndarray, sr: int) -> f
         return 0.0
     sig = sig[:n]
     ref = ref[:n]
+    if noise_rms > 0.0:
+        return max(0.0, 1.0 - spectral_corr(sig, ref, sr, noise_rms)) * 20.0
     rms_delta = abs(rms_db(sig) - rms_db(ref))
-    corr = spectral_corr(sig, ref, sr)
+    corr = spectral_corr(sig, ref, sr, noise_rms)
     spectral_delta = max(0.0, 1.0 - corr) * 20.0
     return float(rms_delta + spectral_delta)
 
@@ -216,8 +249,8 @@ def decay_drop_db(signal: np.ndarray, sr: int) -> float:
     return float(early - late)
 
 
-def formant_peak_count(signal: np.ndarray, sr: int) -> int:
-    freqs, mag = _rfft_features(signal, sr)
+def formant_peak_count(signal: np.ndarray, sr: int, noise_rms: float = 0.0) -> int:
+    freqs, mag = _rfft_features(signal, sr, noise_rms=noise_rms)
     if mag.size < 32:
         return 0
     band = (freqs >= 250.0) & (freqs <= 5000.0)
@@ -255,12 +288,69 @@ def stability_metrics(signal: np.ndarray, sr: int, min_rms_db: float = SOUNDS_DB
     return {"rms_db": rdb, "peak": peak, "dropout_windows": dropouts, "stable": stable}
 
 
+# The material the spectral oscillator plays by itself breathes: its level goes 0.85 + 0.15 sin once in 4096 samples
+# (seed_granular_source), by 17.6 % of itself, and the engine plays it so.
+BREATH_SAMPLES = 4096
+BREATH_OF_MATERIAL = 0.15 / 0.85
+# Without a freeze half of that has to arrive: 1.5 dB between the loudest and the softest, a movement one hears.
+FREE_LEAST = 0.5 * BREATH_OF_MATERIAL
+# A held frame has none. 1 % is 0.17 dB between the two, less than one hears.
+HELD_MOST = 0.01
+
+
+def breath(signal: np.ndarray, sr: int, partial_hz: float) -> float:
+    """How far the level of a partial goes up and down with the material, as a share of the level."""
+    from scipy.signal import butter, sosfiltfilt
+
+    arr = _mono(signal).astype(np.float64)
+    t = np.arange(arr.size) / sr
+    down = arr * np.exp(-2j * np.pi * partial_hz * t)
+    low = butter(4, 40.0, fs=sr, output="sos")
+    edge, period = int(0.15 * sr), BREATH_SAMPLES
+    if arr.size < 2 * edge + 4 * period:
+        return 0.0
+    level = np.abs(sosfiltfilt(low, down.real) + 1j * sosfiltfilt(low, down.imag))[edge:-edge]
+    level = level[:level.size // period * period]
+    window, mean = np.hanning(level.size), float(np.mean(level))
+    if mean <= 1e-9:
+        return 0.0
+    turn = np.exp(-2j * np.pi * np.arange(level.size) / period)
+    return 2.0 * float(np.abs(np.sum((level - mean) * window * turn))) / float(np.sum(window)) / mean
+
+
+def unsteady(signal: np.ndarray, sr: int, partials_hz: list[float]) -> float:
+    """How far the level of a held sound goes up and down at any speed, as a share of the level.
+
+    Slowly: the level of the first partial from its highest to its lowest. From 6 Hz on such a movement puts a line
+    of half its share beside every partial, and nothing else belongs there.
+    """
+    from scipy.signal import butter, sosfiltfilt
+
+    arr = _mono(signal).astype(np.float64)
+    edge = int(0.15 * sr)
+    if arr.size < 4 * edge:
+        return 1.0
+    arr = arr - np.mean(arr)
+    down = arr * np.exp(-2j * np.pi * partials_hz[0] * np.arange(arr.size) / sr)
+    low = butter(4, 40.0, fs=sr, output="sos")
+    level = np.abs(sosfiltfilt(low, down.real) + 1j * sosfiltfilt(low, down.imag))[edge:-edge]
+    mag = np.abs(np.fft.rfft(arr * np.hanning(arr.size)))
+    freqs = np.fft.rfftfreq(arr.size, 1.0 / sr)
+    beside = freqs > 20.0
+    for partial in partials_hz:
+        beside &= np.abs(freqs - partial) > 6.0
+    if np.max(mag) <= 1e-9 or np.mean(level) <= 1e-9:
+        return 1.0
+    return max(0.5 * float((np.max(level) - np.min(level)) / np.mean(level)), 2.0 * float(np.max(mag[beside]) / np.max(mag)))
+
+
 class AdvancedGateAnalyzer(AdvancedAnalyzer):
     """Generic gate analyzer driven by AdvancedRecordingSpec.analysis."""
 
     def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
         analysis = dict(ctx.get("analysis") or {})
         kind = analysis.get("kind", "health")
+        noise_rms = float(ctx.get("noise_rms") or 0.0)
         arr = _mono(signal)
         metrics = {
             "rms_db": rms_db(arr),
@@ -302,7 +392,7 @@ class AdvancedGateAnalyzer(AdvancedAnalyzer):
             return metrics
 
         if kind == "harmonic_character":
-            centroid = spectral_centroid_hz(arr, sr)
+            centroid = spectral_centroid_hz(arr, sr, noise_rms)
             min_centroid = float(analysis.get("min_centroid_hz", 500.0))
             passed = metrics["is_finite"] and metrics["rms_db"] > SOUNDS_DB and centroid > min_centroid
             metrics.update({
@@ -313,7 +403,7 @@ class AdvancedGateAnalyzer(AdvancedAnalyzer):
             return metrics
 
         if kind == "formant_peaks":
-            peaks = formant_peak_count(arr, sr)
+            peaks = formant_peak_count(arr, sr, noise_rms)
             min_peaks = int(analysis.get("min_peaks", 2))
             passed = metrics["is_finite"] and metrics["rms_db"] > SOUNDS_DB and peaks >= min_peaks
             metrics.update({
@@ -333,19 +423,27 @@ class AdvancedGateAnalyzer(AdvancedAnalyzer):
             )
             return metrics
 
+        if kind == "freeze":
+            # The same note without it has to move, or nothing was there to be held.
+            metrics.update(stability_metrics(arr, sr, float(analysis.get("min_rms_db", SOUNDS_DB))))
+            ref = ctx.get("reference_signal")
+            partials_hz = [float(hz) for hz in analysis["partials_hz"]]
+            held = unsteady(arr, sr, partials_hz)
+            free = breath(ref, sr, partials_hz[0]) if ref is not None else 0.0
+            metrics.update({
+                "breath_held": held,
+                "breath_free": free,
+                "passed": bool(metrics["stable"] and held <= HELD_MOST and free >= FREE_LEAST),
+                "detail": (f"level moves by {100 * held:.2f}% with freeze (at most {100 * HELD_MOST:.0f}%), by {100 * free:.2f}% without "
+                           f"(at least {100 * FREE_LEAST:.1f}%); stable={metrics['stable']} rms={metrics['rms_db']:.1f}dB"),
+            })
+            return metrics
+
         if kind == "compare":
             ref = ctx.get("reference_signal")
-            if ref is None or np.asarray(ref).size < 100:
-                metrics.update({
-                    "passed": False,
-                    "spectral_corr": 0.0,
-                    "diff_db": 0.0,
-                    "detail": f"missing reference {analysis.get('reference', '?')}",
-                })
-                return metrics
             ref_arr = _mono(ref)
-            corr = spectral_corr(arr, ref_arr, sr)
-            diff = difference_score_db(arr, ref_arr, sr)
+            corr = spectral_corr(arr, ref_arr, sr, noise_rms)
+            diff = difference_score_db(arr, ref_arr, sr, noise_rms)
             min_corr = analysis.get("min_corr")
             min_diff = analysis.get("min_diff_db")
             if min_corr is not None:
@@ -409,6 +507,15 @@ for _group in (
 
 
 def analyze_advanced_recording(rec_name: str, signal: np.ndarray, sr: int, group: str, **ctx) -> dict:
+    # A take that is compared with another one was not measured without it, by no kind of analysis: against nothing the
+    # freeze read "by 0.00% without" and failed a sound that was right.
+    against = (ctx.get("analysis") or {}).get("reference")
+    if against is not None:
+        ref = ctx.get("reference_signal")
+        missing = ref is None or np.asarray(ref).size < 100
+        if missing or rms_db(ref) <= SILENT_REFERENCE_DB:
+            return {"score": 0, "passed": False,
+                    "detail": f"NOT MEASURED: {against}, the take to compare with, is {'missing' if missing else 'silent'}"}
     analyzer = ADVANCED_ANALYZERS.get(group)
     if analyzer is None:
         return {

@@ -14,6 +14,8 @@
 //! `part` is the engine's Part: these read and set its fields; engine.zig
 //! only calls them.
 
+const clear_ahead = @import("clear_ahead.zig");
+
 /// A layer as at power-up: its motion at its start and waiting; chorus,
 /// delay and reverb empty and at rest. The lines of delay and reverb held
 /// the tail of the take before and made the next one differ from its first
@@ -26,12 +28,11 @@ pub fn reset(part: anytype, sample_rate: f32) void {
     part.chorus_resting = true;
     part.phaser.reset_motion(sample_rate);
     part.delay_stereo.reset_motion();
-    part.delay_stereo.clear();
     part.delay_resting = true;
     part.dly_glide = .{};
     part.dly_onset = .{};
     part.reverb.reset_motion();
-    part.reverb.clear();
+    clear_ahead.effects(part);
     part.reverb_resting = true;
     part.rev_glide = .{};
     part.rev_onset = .{};

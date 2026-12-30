@@ -165,6 +165,53 @@ def test_a_value_the_engine_holds_already_is_brought_by_the_control_all_the_same
     assert adapter.ledger.errors == []
 
 
+FREEZE = 206
+
+
+def stops(last, stands, **changed):
+    """A knob that has only whole stops from 0 to `last`, as the one of the spectral freeze with its two."""
+    page = {**controls(), "knob-spectral-freeze": {"param": FREEZE, "kind": "knob", "min": 0.0, "max": float(last), "step": 1.0, **changed}}
+    adapter, desk = rig(page, {FREEZE: float(stands)})
+    adapter.fixture = {**FIXTURE, "ui_window": {FREEZE: {"testid": "knob-spectral-freeze", "kind": "knob"}}}
+    return adapter, desk
+
+
+@pytest.mark.parametrize("last, stands, by", [(1, 0, 1), (1, 1, 0), (2, 1, 2), (2, 0, 2), (2, 2, 0)])
+def test_a_knob_of_few_stops_is_proved_by_its_end_further_off(last, stands, by):
+    adapter, desk = stops(last, stands)
+    adapter.set_param(FREEZE, stands)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and adapter.ledger.counts() == (1, 0)
+    assert desk.log == [("ui", "set_param", FREEZE, float(by)), ("ui", "set_param", FREEZE, float(stands))]
+
+
+@pytest.mark.parametrize("wrong", [{"dead": True}, {"param": 99}])
+@pytest.mark.parametrize("stands", [0, 1])
+def test_a_knob_of_two_stops_that_does_nothing_or_moves_another_parameter_fails(wrong, stands):
+    adapter, desk = stops(1, stands, **wrong)
+    adapter.set_param(FREEZE, stands)
+    adapter.flush_ui()
+    (error,) = adapter.ledger.errors
+    assert "knob-spectral-freeze" in error and "no other value" not in error
+    assert adapter.ledger.counts() == (0, 0) and raw_sets(desk) == []
+
+
+def test_a_knob_of_one_stop_has_nothing_to_prove_it_by():
+    adapter, desk = stops(0, 0)
+    adapter.set_param(FREEZE, 0)
+    adapter.flush_ui()
+    assert "no other value to prove it by" in adapter.ledger.errors[0]
+
+
+def test_a_knob_that_ends_at_zero_is_not_asked_for_more():
+    """A level from -60 to 0 dB that stands at -5.5: a tenth of its way up would be past its end."""
+    adapter, desk = stops(0, -5.5, min=-60.0, step=0.1)
+    adapter.set_param(FREEZE, -5.5)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and adapter.ledger.counts() == (1, 0)
+    assert [value for *_, value in desk.log] == pytest.approx([-11.5, -5.5])
+
+
 def test_a_switch_that_stands_right_is_turned_over_twice():
     adapter, desk = rig()
     adapter.set_param(BYPASS, 0.0)
@@ -263,7 +310,7 @@ def warps(values):
     page["select-warp"] = {"param": WARP, "kind": "select", "values": ["Off", "Bend", "PWM"], "shown": lambda engine: round(engine[OSC]) != 7}
     adapter, desk = rig(page, values={WARP: 0.0, **values})
     adapter.fixture = {**FIXTURE, "ui_selects": {**FIXTURE["ui_selects"], WARP: {"testid": "select-warp", "values": ["Off", "Bend", "PWM"]}},
-                       "ui_hidden_by_engine": {OSC: {"engines": [7], "hides": [WARP]}}}
+                       "ui_hidden_by_engine": {OSC: [{"engines": [7], "hides": [WARP]}]}}
     return adapter, desk
 
 
@@ -338,6 +385,59 @@ def test_what_the_choice_on_the_way_moves_beside_the_engine_is_a_failure_and_com
     assert desk.engine[RESO] == 0.2 and desk.engine[WARP] == 2.0 and desk.engine[OSC] == 7.0
 
 
+UNISON = 155
+
+
+def unison(values, last_wave=1):
+    """The window leaves the warp out for the engine 7, the unison for it and for the noise (4) of the subtractive one,
+    which comes back with the waveform it had last."""
+    adapter, desk = warps({UNISON: 1.0, **values})
+    desk.controls["knob-unison"] = {"param": UNISON, "kind": "knob", "min": 1.0, "max": 16.0, "step": 1.0, "shown": lambda engine: round(engine[OSC]) not in (4, 7)}
+    adapter.fixture = {**adapter.fixture, "ui_window": {UNISON: {"testid": "knob-unison", "kind": "knob"}},
+                       "ui_hidden_by_engine": {OSC: [{"engines": [7], "hides": [WARP]}, {"engines": [4, 7], "hides": [UNISON]}]}}
+    work = desk._from_ui
+    desk._from_ui = lambda control, value: work(control, last_wave if control is desk.controls["select-engine"] and value == 0 else value)
+    return adapter, desk
+
+
+@pytest.mark.parametrize("held, asked, last_wave, engines", [
+    (4.0, None, 4, [("select-wave", "Sine"), ("select-wave", "Noise")]),
+    (4.0, 4, 4, [("select-wave", "Sine"), ("select-wave", "Noise")]),
+    (1.0, 4, 1, [("select-wave", "Noise")]),
+    (7.0, None, 1, [("select-engine", "Subtractive"), ("select-engine", "Wavetable")]),
+    (7.0, None, 4, [("select-engine", "Subtractive"), ("select-wave", "Sine"), ("select-engine", "Wavetable")]),
+    (4.0, 7, 4, [("select-wave", "Sine"), ("select-engine", "Wavetable")]),
+])
+def test_what_noise_hides_is_set_by_another_waveform_and_the_noise_chosen_again(held, asked, last_wave, engines):
+    adapter, desk = unison({OSC: held}, last_wave)
+    if asked is not None:
+        adapter.set_param("osc1_engine", asked)
+    adapter.set_param(UNISON, 5)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == []
+    assert desk.engine[UNISON] == 5.0 and desk.engine[OSC] == (held if asked is None else asked)
+    turned = [one for one in chosen(desk) if one[0] != "knob-unison"]
+    assert turned[:1] == engines[:1] and turned[-1] == engines[-1] and [one for one in turned if one in engines] == engines
+
+
+def test_the_warp_and_the_unison_are_set_on_one_way_round():
+    adapter, desk = unison({OSC: 7.0}, last_wave=4)
+    adapter.set_param(WARP, 2)
+    adapter.set_param(UNISON, 5)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and (desk.engine[WARP], desk.engine[UNISON], desk.engine[OSC]) == (2.0, 5.0, 7.0)
+    assert chosen(desk).count(("select-engine", "Subtractive")) == 1 and chosen(desk)[-1] == ("select-engine", "Wavetable")
+
+
+def test_a_unison_that_no_engine_shows_is_still_an_error_and_the_noise_comes_back():
+    adapter, desk = unison({OSC: 4.0}, last_wave=4)
+    del desk.controls["knob-unison"]
+    adapter.set_param(UNISON, 5)
+    adapter.flush_ui()
+    assert len(adapter.ledger.errors) == 1 and "knob-unison is not in the page" in adapter.ledger.errors[0]
+    assert desk.engine[UNISON] == 1.0 and desk.engine[OSC] == 4.0
+
+
 LEVEL = 178
 
 
@@ -346,12 +446,13 @@ def operators(values, shown_for=6):
     page = controls()
     page["knob-level"] = {"param": LEVEL, "kind": "knob", "min": 0.0, "max": 1.0, "step": 0.01, "shown": lambda engine: round(engine[OSC]) == shown_for}
     adapter, desk = rig(page, values={LEVEL: 1.0, **values})
-    adapter.fixture = {**FIXTURE, "ui_hidden_by_engine": {OSC: {"engines": [], "hides": []}},
+    adapter.fixture = {**FIXTURE, "ui_hidden_by_engine": {OSC: [{"engines": [], "hides": []}]},
                        "ui_window": {LEVEL: {"testid": "knob-level", "kind": "knob", "with": "select-engine=FM"}}}
     return adapter, desk
 
 
 @pytest.mark.parametrize("held, asked, last", [(1.0, None, ("select-wave", "Saw")), (1.0, 0, ("select-wave", "Sine")), (1.0, 7, ("select-engine", "Wavetable")),
+                                               (6.0, 1, ("select-wave", "Saw")), (6.0, 7, ("select-engine", "Wavetable")),
                                                (7.0, None, ("select-engine", "Wavetable"))])
 def test_what_one_engine_shows_is_set_with_it_and_the_engine_asked_for_chosen_again(held, asked, last):
     adapter, desk = operators({OSC: held})
@@ -361,7 +462,7 @@ def test_what_one_engine_shows_is_set_with_it_and_the_engine_asked_for_chosen_ag
     adapter.flush_ui()
     assert adapter.ledger.errors == []
     assert desk.engine[LEVEL] == 0.25 and desk.engine[OSC] == (held if asked is None else asked)
-    assert chosen(desk)[-1] == last and ("select-engine", "FM") in chosen(desk)
+    assert chosen(desk)[-1] == last and (held == 6.0 or ("select-engine", "FM") in chosen(desk))
 
 
 def test_what_one_engine_shows_turns_no_engine_where_it_stands_already_or_plays():
@@ -375,6 +476,69 @@ def test_what_one_engine_shows_turns_no_engine_where_it_stands_already_or_plays(
     adapter.flush_ui()
     assert adapter.ledger.errors == [] and desk.engine[LEVEL] == 0.25 and desk.engine[OSC] == 6.0
     assert [testid for testid, _value in chosen(desk)].count("select-engine") == 1
+
+
+TYPE, MODE, MORPH = 30, 38, 39
+
+
+@pytest.mark.parametrize("held, asked", [(0.0, 1), (1.0, None), (1.0, 4), (1.0, 0), (1.0, 2)])
+def test_what_a_filter_type_hides_is_set_where_it_is_shown_behind_its_tab(held, asked):
+    page = {**controls(), "select-type": {"param": TYPE, "kind": "select", "values": ["SVF", "Ladder", "Comb", "Formant", "Phaser"]},
+            "select-mode": {"param": MODE, "kind": "select", "values": ["LP", "HP", "BP"], "shown": lambda engine: engine[TYPE] == 0},
+            "knob-morph": {"param": MORPH, "kind": "knob", "min": 0.0, "max": 1.0, "step": 0.01, "shown": lambda engine: engine[TYPE] in (0, 2, 3)}}
+    adapter, desk = rig(page, values={TYPE: held, MODE: 0.0, MORPH: 0.0})
+    tab = {"via": ["tab-filter-1"]}
+    adapter.fixture = {**FIXTURE, "ui_selects": {**FIXTURE["ui_selects"], TYPE: {"testid": "select-type", "values": page["select-type"]["values"]}},
+                       "ui_hidden_by_engine": {TYPE: [{"engines": [1, 2, 3, 4], "hides": [MODE]}, {"engines": [1, 4], "hides": [MORPH]}]},
+                       "ui_window": {TYPE: {"testid": "select-type", "kind": "select", "choices": {str(n): name for n, name in enumerate(page["select-type"]["values"])}, **tab},
+                                     MODE: {"testid": "select-mode", "kind": "select", "choices": {"0": "LP", "1": "HP", "2": "BP"}, **tab},
+                                     MORPH: {"testid": "knob-morph", "kind": "knob", **tab}}}
+    for mode, morph in ((2, 0.4), (1, 0.7)):  # the second time each is proved, and they go together
+        if asked is not None:
+            adapter.set_param(TYPE, asked)
+        adapter.set_param(MODE, mode)
+        adapter.set_param(MORPH, morph)
+        adapter.flush_ui()
+        assert adapter.ledger.errors == []
+        assert (desk.engine[TYPE], desk.engine[MODE], desk.engine[MORPH]) == pytest.approx((held if asked is None else asked, mode, morph))
+    assert desk.clicks and set(desk.clicks) == {"tab-filter-1"}
+
+
+COLOUR = 191
+
+
+def noise(values):
+    """The window shows the colour of the noise, a list, for one waveform."""
+    page = controls()
+    page["select-colour"] = {"param": COLOUR, "kind": "select", "values": ["White", "Pink", "Brown"], "shown": lambda engine: round(engine[OSC]) == 4}
+    adapter, desk = rig(page, values={COLOUR: 0.0, **values})
+    colours = {"testid": "select-colour", "kind": "select", "choices": {"0": "White", "1": "Pink", "2": "Brown"}, "with": "select-wave=Noise"}
+    adapter.fixture = {**FIXTURE, "ui_hidden_by_engine": {OSC: [{"engines": [], "hides": []}]}, "ui_window": {COLOUR: colours}}
+    return adapter, desk
+
+
+@pytest.mark.parametrize("first", ["the colour", "the waveform"])
+@pytest.mark.parametrize("held", [1.0, 7.0])
+def test_a_list_that_another_list_brings_comes_after_it_also_once_both_are_proved(held, first):
+    adapter, desk = noise({OSC: held})
+    for colour, wave in ((1, 4), (2, 4), (0, 1), (1, 4)):
+        both = [(COLOUR, colour), (OSC, wave)]
+        for number, value in both if first == "the colour" else both[::-1]:
+            adapter.set_param(number, value)
+        adapter.flush_ui()
+        assert adapter.ledger.errors == [] and (desk.engine[COLOUR], desk.engine[OSC]) == (colour, wave)
+
+
+@pytest.mark.parametrize("held, asked, last", [(1.0, None, ("select-wave", "Saw")), (4.0, 1, ("select-wave", "Saw")), (4.0, 7, ("select-engine", "Wavetable")),
+                                               (7.0, None, ("select-engine", "Wavetable"))])
+def test_what_one_waveform_shows_is_set_with_it_and_what_is_to_play_chosen_after_it(held, asked, last):
+    adapter, desk = noise({OSC: held, COLOUR: 2.0})
+    if asked is not None:
+        adapter.set_param(OSC, asked)
+    adapter.set_param(COLOUR, 0)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == []
+    assert desk.engine[COLOUR] == 0.0 and desk.engine[OSC] == (held if asked is None else asked) and chosen(desk)[-1] == last
 
 
 def test_what_no_engine_shows_is_still_an_error_and_the_engine_comes_back():
@@ -540,6 +704,25 @@ def test_a_move_in_a_take_goes_by_its_control_step_by_step():
     assert adapter.ledger.errors == [] and adapter.ledger.counts() == (1, 0) and raw_sets(desk) == []
 
 
+@pytest.mark.parametrize("through_the_window", [True, False])
+def test_two_values_in_a_row_are_two_to_the_engine_on_either_path(through_the_window, monkeypatch):
+    """A volume thrown up and back while a limiter is recorded: the window got both in one moment, and the limiter
+    was never down."""
+    adapter, desk = rig()
+    adapter.internal_mode = not through_the_window
+    record(adapter, 60.0, "run_1")
+    left = []
+    name = "_move" if through_the_window else "_direct"
+    go = getattr(adapter, name)
+    monkeypatch.setattr(adapter, name, lambda *args: (left.append(time.monotonic()), go(*args)))
+    began = time.monotonic()
+    adapter.set_param("filter_cutoff", 5000.0)
+    adapter.set_param("filter_cutoff", 440.0)
+    assert left[1] - left[0] >= transport.AFTER_A_VALUE_S
+    assert time.monotonic() - began < 10 * transport.AFTER_A_VALUE_S
+    assert [entry[3] for entry in desk.log if entry[1] == "set_param"] == [5000.0, 440.0]
+
+
 def test_a_move_in_a_take_by_a_wrong_control_fails_that_take():
     adapter, desk = rig(controls(knob_cutoff={"param": 99}))
     record(adapter, 60.0, "run_1")
@@ -549,6 +732,57 @@ def test_a_move_in_a_take_by_a_wrong_control_fails_that_take():
     assert "after the move" in error and desk.engine[CUTOFF] == 1000.0
     results = [{"name": "run_take", "objective_score": 10}]
     assert adapter.ledger.charge(results, {}, {"run_take": "run_1"}.get) == 1
+
+
+RIDE = [(0.4 + 0.025 * i, 200.0 + 100.0 * i) for i in range(41)]
+
+
+def test_a_ride_goes_by_its_control_in_one_message_with_the_notes():
+    adapter, desk = rig()
+    record(adapter, 60.0, "run_1")
+    late = adapter.ride("filter_cutoff", RIDE, [("on", 0.0, 100, [45])])
+    assert late == [pytest.approx(0.0, abs=1e-9)] * 41
+    ((testid, points, events),) = desk.rides
+    assert testid == "knob-cutoff" and points == [(pytest.approx(1000.0 * at), value) for at, value in RIDE]
+    assert events == [{"ms": 0.0, "on": True, "notes": [45], "val": 100}]
+    assert [entry for entry in desk.log if entry[1] == "set_param"] == [("ui", "set_param", CUTOFF, value) for _at, value in RIDE]
+    adapter.finish_ui()
+    assert adapter.ledger.errors == [] and adapter.ledger.counts() == (1, 0) and raw_sets(desk) == []
+
+
+def test_a_ride_says_how_late_each_value_went():
+    adapter, desk = rig()
+    desk.ride_late = {7: 31.0}
+    record(adapter, 60.0, "run_1")
+    late = adapter.ride("filter_cutoff", RIDE)
+    assert late[7] == pytest.approx(0.031) and max(late[:7] + late[8:]) < 1e-9
+
+
+def test_a_ride_by_a_wrong_control_fails_that_take():
+    adapter, desk = rig(controls(knob_cutoff={"param": 99}))
+    record(adapter, 60.0, "run_1")
+    adapter.ride("filter_cutoff", RIDE)
+    adapter.finish_ui()
+    assert adapter.ledger.errors and desk.engine[CUTOFF] == 1000.0
+    results = [{"name": "run_take", "objective_score": 10}]
+    assert adapter.ledger.charge(results, {}, {"run_take": "run_1"}.get) == 1
+
+
+def test_a_ride_of_a_control_that_is_gone_fails_that_take():
+    adapter, desk = rig(controls(knob_cutoff={"shown": lambda _engine: False}))
+    record(adapter, 60.0, "run_1")
+    assert adapter.ride("filter_cutoff", RIDE) == []
+    assert "rejected it" in adapter.ledger.errors[0]
+
+
+@pytest.mark.parametrize("why", ["no window", "no take"])
+def test_without_a_window_or_a_take_nothing_rides(why):
+    adapter, desk = rig()
+    if why == "no window":
+        adapter.internal_mode = True
+        record(adapter, 60.0, "run_1")
+    assert adapter.ride("filter_cutoff", RIDE, [("on", 0.0, 100, [45])]) is None
+    assert desk.rides == [] and [entry for entry in desk.log if entry[1] == "set_param"] == []
 
 
 def test_a_value_set_again_after_the_take_does_not_clear_the_take():
@@ -833,6 +1067,47 @@ WINDOW_KINDS = [("select_lfo_waveform", WAVE, 3), ("knob_lfo_rate", RATE, 5.0), 
                 ("btn_filter_power", POWER, 1.0), ("radio_sub_2", OCTAVE, 2)]
 
 
+KEYS = 218
+
+
+def key_frames_rig(monkeypatch, stands, less="btn-key-less"):
+    """The key frames of the wavetable: the buttons 3 and 4 bring a frame into use, the one beside them takes one away."""
+    monkeypatch.setitem(WINDOW, KEYS, {"testid": "btn-key-3", "kind": "choice", "choices": {"3": "btn-key-3", "4": "btn-key-4"},
+                                       **({"less": less} if less else {})})
+    page = {"btn-key-3": {"param": KEYS, "kind": "choice", "sets": 3.0, "adds": True},
+            "btn-key-4": {"param": KEYS, "kind": "choice", "sets": 4.0, "adds": True},
+            "btn-key-less": {"param": KEYS, "kind": "less"}}
+    desk = Desk(page, {KEYS: float(stands)})
+    adapter = TransportAdapter(desk.send, client=desk, fixture={"ui_window": WINDOW}, read_layer=desk.read, arrivals=desk,
+                               defaults=lambda: desk.defaults)
+    adapter._ui_layer = 0
+    return adapter, desk
+
+
+@pytest.mark.parametrize("stands", [1, 2, 3, 4])
+@pytest.mark.parametrize("value", [1, 2, 3, 4])
+def test_a_row_that_only_adds_goes_down_by_the_button_beside_it(monkeypatch, stands, value):
+    adapter, desk = key_frames_rig(monkeypatch, stands)
+    adapter.set_param(KEYS, value)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and desk.engine[KEYS] == value and raw_sets(desk) == []
+
+
+@pytest.mark.parametrize("value", [0, 1.5, 5])
+def test_a_row_that_only_adds_reaches_no_count_it_has_not(monkeypatch, value):
+    adapter, desk = key_frames_rig(monkeypatch, 2)
+    adapter.set_param(KEYS, value)
+    adapter.flush_ui()
+    assert desk.clicks == [] and "not to" in str(adapter.ledger.errors) + str(vars(adapter.ledger))
+
+
+def test_without_the_button_beside_it_the_row_does_not_reach_one(monkeypatch):
+    adapter, desk = key_frames_rig(monkeypatch, 2, less=None)
+    adapter.set_param(KEYS, 1)
+    adapter.flush_ui()
+    assert desk.clicks == [] and "not to 1" in str(adapter.ledger.errors) + str(vars(adapter.ledger))
+
+
 @pytest.mark.parametrize("testid, what, value", WINDOW_KINDS)
 def test_a_control_the_window_named_sets_its_parameter(testid, what, value):
     adapter, desk = window_rig()
@@ -947,6 +1222,20 @@ def test_what_a_control_moves_besides_is_right_only_where_it_says_so(told, monke
         assert any("by btn-filter-power" in error for error in adapter.ledger.errors)
 
 
+@pytest.mark.parametrize("told", [True, False])
+@pytest.mark.parametrize("testid, number, value", [("knob-lfo-rate", RATE, 5.0), ("btn-filter-power", POWER, 1.0)])
+def test_what_a_control_leads_stays_where_it_brings_it(testid, number, value, told, monkeypatch):
+    # The place between the scenes and the switch of the morph: what the scenes hold follows, and is not set back.
+    monkeypatch.setitem(WINDOW, number, {**WINDOW[number], **({"leads": [RATE2]} if told else {})})
+    adapter, desk = window_rig(**{testid.replace("-", "_"): {"brings": {RATE2: 9.0}}})
+    adapter.set_param(RATE2, 5.0)
+    adapter.flush_ui()
+    adapter.set_param(number, value)
+    adapter.flush_ui()
+    assert desk.engine[number] == value and desk.engine[RATE2] == 9.0 and raw_sets(desk) == []
+    assert [f"by {testid}" in error for error in adapter.ledger.errors] == ([] if told else [True])
+
+
 def test_a_third_is_found_in_a_row_written_with_six_digits(monkeypatch):
     monkeypatch.setitem(WINDOW, OCTAVE, {"testid": "radio-sub-0", "kind": "choice", "choices": {"0": "radio-sub-0", "0.333333": "radio-sub-1", "1": "radio-sub-2"}})
     adapter, desk = window_rig(radio_sub_1={"sets": 1 / 3})
@@ -1011,6 +1300,36 @@ def test_the_time_the_engine_stands_still_is_not_the_controls(arrives, monkeypat
         assert held[RESO] == 0.333 and len(reads) == 2
     else:  # and a control that never brings its value has its two seconds, not more; the long read counts as a slow one
         assert held[RESO] == 0.0 and 2.0 - 5 * transport.READ_AGAIN_S <= reads[-1] - reads[0] - 7.0 <= 2.0
+
+
+def test_what_follows_past_the_window_waits_until_the_engine_holds_the_value(monkeypatch):
+    adapter, _desk = rig()
+    monkeypatch.setattr(transport, "READ_BACK_S", 2.0)
+    answers = [{RESO: 0.0}, {RESO: 0.0}, {RESO: 0.251}]
+    asked = []
+
+    def read(layer):
+        asked.append(layer)
+        return answers[min(len(asked), len(answers)) - 1]
+
+    adapter._ask_layer = read
+    assert adapter.engine_holds(RESO, 0.25, near=0.01) and len(asked) == 3
+    asked.clear()
+    assert adapter.engine_holds(2 * transport.LAYER_STRIDE + RESO, 0.25, near=0.01) and set(asked) == {2}
+
+
+def test_a_value_that_never_comes_is_not_held(monkeypatch):
+    adapter, _desk = rig()
+    monkeypatch.setattr(transport, "READ_BACK_S", 0.05)
+    adapter._ask_layer = lambda layer: {RESO: 0.0}
+    assert not adapter.engine_holds(RESO, 0.25, near=0.01)
+
+
+def test_without_the_window_nothing_is_waited_for():
+    adapter, _desk = rig()
+    adapter.internal_mode = True
+    adapter._ask_layer = lambda layer: pytest.fail("the engine was asked")
+    assert adapter.engine_holds(RESO, 0.25, near=0.01)
 
 
 # ── what a wrong control could hide behind ───────────────────────────
@@ -1163,12 +1482,12 @@ def test_a_knob_of_layer_b_that_moves_layer_a_in_a_take_fails():
     assert "sub_level (34): moved from 0.0 to 0.9 by knob-reso" in error
 
 
-@pytest.mark.parametrize("beside", ["direct", "moves", "scene"])
+@pytest.mark.parametrize("beside", ["direct", "moves", "leads", "scene"])
 def test_what_is_set_beside_a_knob_in_a_take_for_a_reason_is_no_second_parameter(beside):
     adapter, desk = rig()
-    if beside == "moves":
+    if beside in ("moves", "leads"):
         moves_beside(desk, SUB)
-        adapter.fixture = {**FIXTURE, "ui_window": {RESO: {"testid": "knob-reso", "kind": "knob", "moves": [SUB]}}}
+        adapter.fixture = {**FIXTURE, "ui_window": {RESO: {"testid": "knob-reso", "kind": "knob", beside: [SUB]}}}
         adapter.fixture["ui_knobs"] = {CUTOFF: "knob-cutoff"}
     record(adapter, 60.0, "run_1")
     adapter.set_param(RESO, 0.5)

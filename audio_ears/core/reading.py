@@ -149,6 +149,12 @@ def judge(name: str, gate: str, readings: list[Reading | NotMeasured], *, health
     }
 
 
+def no_verdict(name: str, gate: str, why: str) -> dict:
+    """A test whose recording is missing or cannot answer its question: red, for nothing has been shown, and the run goes on."""
+    return {"name": name, "gate": gate, "objective_score": 0.0, "passed": False, "detail": f"NO VERDICT: {why}",
+            "where": "", "readings": [], "not_measured": [name], "health_issues": []}
+
+
 class NotApplicable(Exception):
     """Raised by a judgement that has no question to ask of this sound (the pitch of a drum), with the reason."""
 

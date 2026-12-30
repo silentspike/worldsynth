@@ -29,6 +29,7 @@ OUT = ROOT / "audio_ears" / "data" / "ui_controls.json"
 # Rows of tabs, each with the tabs that show the row: the LFO's two rows stand one in the other.
 VIEWS = ((r"tab-filter-\d", []), (r"tab-env-\w+", []), (r"tab-lfo-\w+", []), (r"radio-lfo-\d", ["tab-lfo-lfo"]),
          (r"btn-mseg-tab-\d", []),
+         (r"radio-eq-band-\d", []),
          (r"btn-header-(?:keys|seq|arp|chord|voice)", []), (r"btn-header-(?:osc|neural)-view", []))
 # What opens over the rest of the window and closes by the same button.
 DRAWERS = {f"btn-header-{name}" for name in ("a11y", "input", "macros", "morph", "params", "presets", "rand", "tuning")}
@@ -37,8 +38,8 @@ KINDS = ("value", "select", "toggle", "choice", "surface")
 
 
 def unsaid(control: dict, before: dict[int, float], after: dict[int, float]) -> list[int]:
-    """What moved in the engine with a control that names neither its parameter nor it among what it `moves`."""
-    named = {*control["params"], *control.get("moves", ())}
+    """What moved in the engine with a control that names neither its parameter nor it among what it `moves` or `leads`."""
+    named = {*control["params"], *control.get("moves", ()), *control.get("leads", ())}
     return sorted(number for number, value in after.items() if number not in named and value != before.get(number, value))
 
 
@@ -143,11 +144,14 @@ def table(controls: list[dict]) -> dict[str, dict]:
     held = engine_defaults()
     best: dict[int, tuple] = {}
     rows: dict[tuple, dict[float, str]] = {}
+    less = {}  # the button beside a row that takes one away
     for order, control in enumerate(controls):
         params = control["params"]
         if not params or params[0] >= 1000:
             continue
         single, kind = len(params) == 1, control["kind"]
+        if kind == "set" and single and control["sets"][0] == held.get(params[0], 0) - 1:
+            less[params[0]] = control["testid"]
         if kind == "choice" and single:
             rows.setdefault((params[0], *control["via"]), {})[float(control["sets"][0])] = control["testid"]
         for number in params:
@@ -180,6 +184,8 @@ def table(controls: list[dict]) -> dict[str, dict]:
             entry["with"] = control["via"][-1]
         if control.get("moves"):
             entry["moves"] = control["moves"]
+        if control.get("leads"):
+            entry["leads"] = control["leads"]
         if way == "select":
             choices: dict[str, str] = {}
             for option in control["options"]:
@@ -188,6 +194,8 @@ def table(controls: list[dict]) -> dict[str, dict]:
             entry["choices"] = choices
         elif way == "choice":
             entry["choices"] = {f"{value:g}": testid for value, testid in sorted(rows[(number, *control["via"])].items())}
+            if number in less:
+                entry["less"] = less[number]
         elif way == "toggle":
             entry |= {"on": control["sets"][0], "off": control["off"][0]}
         out[str(number)] = entry

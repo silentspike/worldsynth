@@ -2,6 +2,8 @@
 import json
 import time
 
+from audio_ears.core.fx_order import order_number, order_of
+
 
 class Ran:
     """The machine as it runs when nothing disturbs it; `spoils`: recording times (the how many-th) it did not run in;
@@ -21,6 +23,10 @@ class Ran:
         return self.at_fault
 
 
+TABS = ("tab-", "btn-wavetable-key-", "radio-eq-band-")  # what shows other controls in the place of those there
+CHIP_WIDTH, CHIP_STEP = 40.0, 50.0  # a chip of the order of the effects, and from one to the next
+
+
 class Desk:
     """`controls`: testid → {"param", "kind", and for a knob "min", "max", "step"}.
 
@@ -37,6 +43,8 @@ class Desk:
         self.drags: list[tuple] = []
         self.keys: list[tuple] = []
         self.batches: list[list[dict]] = []
+        self.rides: list[tuple] = []
+        self.ride_late: dict[int, float] = {}
         self.clicks: list[str] = []
         self.seen: list[dict] = []
         self.layer = 0
@@ -107,7 +115,7 @@ class Desk:
             self.layer = "abcd".index(testid[-1])
         if testid == "btn-header-init" and self.init_works:
             self.engine = dict(self.init_state)
-        if testid and testid.startswith("tab-"):
+        if testid and testid.startswith(TABS):
             self.tab = testid
         if testid in self.cells or testid == "btn-mod-delete":
             return self._matrix(testid)
@@ -118,13 +126,27 @@ class Desk:
             on, off = control.get("on", 1.0), control.get("off", 0.0)
             self._from_ui(control, off if self._holds(control) == on else on)
         elif control is not None and control["kind"] == "choice":
-            self._from_ui(control, control["sets"])
-        elif control is None and not testid.startswith(("radio-layer-", "btn-header-init", "tab-")):
+            # A row that only adds: a button of what is in use already sets nothing.
+            if not control.get("adds") or control["sets"] > self._holds(control):
+                self._from_ui(control, control["sets"])
+        elif control is not None and control["kind"] == "less":
+            if self._holds(control) > 1:
+                self._from_ui(control, self._holds(control) - 1)
+        elif control is None and not testid.startswith(("radio-layer-", "btn-header-init", *TABS)):
             raise RuntimeError("Element not found")
         return {"ok": True}
 
     def init(self) -> dict:
         return self.click(testid="btn-header-init")
+
+    def ride(self, testid, points, events=()) -> list[float]:
+        """As the page does it: the notes to the engine, then each value by the control. `ride_late`: value → ms."""
+        self.rides.append((testid, points, list(events)))
+        if self._in_page(testid) is None:
+            raise RuntimeError(f'Knob not found: "{testid}"')
+        for _ms, value in points:
+            self._apply({"action": "set_knob", "testid": testid, "value": value, "instant": True})
+        return [ms + self.ride_late.get(i, 0.0) for i, (ms, _value) in enumerate(points)]
 
     # ── the matrix, as ModMatrix.svelte does it ──
     def _slot(self, slot: int, values: tuple | None = None) -> tuple[float, float, float]:
@@ -159,6 +181,9 @@ class Desk:
                      and control.get("shown", lambda _engine: True)(self.read(self.layer))
                      and all(self.read(self.layer).get(number) == value for number, value in control.get("needs", {}).items())), None)
 
+    def _chip_left(self, control: dict) -> float:
+        return order_of(self._holds(control)).index(control["effect"]) * CHIP_STEP
+
     def _holds(self, control: dict) -> float:
         return self.read(self.layer).get(control["param"], 0.0)
 
@@ -174,7 +199,9 @@ class Desk:
                 states[testid] = None
                 continue
             held = self._holds(control)
-            if control["kind"] == "toggle":
+            if control["kind"] == "chip":
+                states[testid] = {"left": self._chip_left(control), "width": CHIP_WIDTH}
+            elif control["kind"] == "toggle":
                 states[testid] = {"on": held == control.get("on", 1.0)}
             elif control["kind"] == "choice":
                 states[testid] = {"on": held == control["sets"]}
@@ -225,7 +252,7 @@ class Desk:
         return True
 
     def key(self, key, *, testid=None) -> dict:
-        control = self.controls.get(testid)
+        control = self._in_page(testid)
         if control is None:
             raise RuntimeError(f'Control not found: "{testid}"')
         self.keys.append((testid, key))
@@ -233,18 +260,29 @@ class Desk:
             self._from_ui(control, control["home"])
         return {"ok": True}
 
-    def draw(self, points, *, testid=None) -> dict:
-        control = self.controls.get(testid)
+    def draw(self, points, *, testid=None, pixels=False) -> dict:
+        control = self._in_page(testid)
         if control is None:
             raise RuntimeError("Draw canvas not found")
         self.drags.append((testid, points))
-        if control["kind"] == "step":
-            self._from_ui(control, 1.0 - points[-1][1])
+        if control["kind"] == "chip":
+            order = order_of(self._holds(control))
+            x = self._chip_left(control) + points[-1][0] * CHIP_WIDTH
+            others = [kind for kind in order if kind != control["effect"]]
+            place = sum(1 for other in others if order.index(other) * CHIP_STEP + CHIP_WIDTH / 2 < x)
+            others.insert(place, control["effect"])
+            self._from_ui(control, float(order_number(others)))
+        elif control["kind"] == "step":
+            # Its last pixel is off; a partial that swings the other way round keeps its way (WavetableEditor.svelte).
+            size = 1.0 - points[-1][1]
+            size = 0.0 if size < 1.0 / control.get("height", 24.0) else size
+            self._from_ui(control, -size if size and self._holds(control) < 0.0 else size)
         else:
             # A pointer stands on whole pixels.
+            # It is drawn smaller here than when it was asked for its height: one chosen before shrinks meanwhile.
             height = control.get("height", 24.0)
-            pixels = round((points[-1][1] - points[0][1]) * height)
-            self._from_ui(control, self._holds(control) + pixels / control.get("drawn", control["unit"]))
+            travel = round((points[-1][1] - points[0][1]) * (1.0 if pixels else height / 1.2))
+            self._from_ui(control, self._holds(control) + travel / control.get("drawn", control["unit"]))
             control["height"] = 1.6 * control.get("at_rest", height)  # touched, it is drawn larger
         return {"ok": True}
 

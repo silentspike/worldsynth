@@ -5,6 +5,8 @@
 
   import { P } from '$lib/params/engine';
   import { DRAW_PARAMS, DRAW_SHAPES, drawStroke, drawTable, pointAt, setDrawTable } from '$lib/params/lfoDraw';
+  import { layerStore } from '$lib/stores/layer.svelte';
+  import { view } from '$lib/stores/view.svelte';
 
   let { onswitch, drawMode = false }: {
     onswitch?: () => void;
@@ -72,13 +74,18 @@
   /** What a new route starts with. */
   const NEW_ROUTE_AMOUNT = 0.5;
 
-  /** The slots the engine holds: a slot counts when it has an amount. */
+  /** Routes whose amount this hand took to 0. For the engine a slot without an amount is an empty one, so that
+   * such a route is still wanted is known here alone, until the matrix is made anew. */
+  const atZero = new Set<number>();
+
+  /** The slots the engine holds: a slot counts when it has an amount, or when the hand has just taken it to 0. */
   function slotsFromStore(): ModSlot[] {
     const found: ModSlot[] = [];
     for (let id = 0; id < MAX_SLOTS; id += 1) {
       const base = MOD_MATRIX_RAW_BASE + id * MOD_MATRIX_SLOT_STRIDE;
       const amount = paramStore.stored(base + 2, 0);
-      if (Math.abs(amount) <= 0.001) continue;
+      if (Math.abs(amount) > 0.001) atZero.delete(id);
+      else if (!atZero.has(id)) continue;
       const source = Math.max(0, Math.round(paramStore.stored(base, 0)));
       const destination = Math.max(0, Math.round(paramStore.stored(base + 1, 0)));
       if (source >= SOURCES.length || destination >= DESTINATIONS.length) continue;
@@ -88,16 +95,21 @@
   }
 
   let slots = $state<ModSlot[]>(slotsFromStore());
-  let editingSlot = $state<ModSlot | null>(null);
+  // The layer these routes belong to: each has its own, and App.svelte makes the matrix anew for another one.
+  const layer = layerStore.active;
+  // The route whose amount is open, by its layer and its slot. Without its route it closes, and a new route in that slot does
+  // not open it. While another layer is shown it waits for its own.
+  let editingSlot = $derived(view.route?.layer === layer ? (slots.find((slot) => slot.id === view.route?.slot) ?? null) : null);
+  $effect(() => {
+    if (view.route?.layer === layer && !editingSlot) view.route = null;
+  });
 
   // Follow the store: the LFO section and the engine change slots as well.
   $effect(() => {
     const next = slotsFromStore();
     untrack(() => {
       if (JSON.stringify(next) === JSON.stringify(slots)) return;
-      const editingId = editingSlot?.id;
       slots = next;
-      editingSlot = next.find((slot) => slot.id === editingId) ?? null;
     });
   });
   let dragSource = $state<string | null>(null);
@@ -125,9 +137,10 @@
   function removeSlot(source: string, destination: string): void {
     const slot = findSlot(source, destination);
     if (!slot) return;
+    atZero.delete(slot.id);
     slots = slots.filter((s) => s !== slot);
     clearSlotParam(slot);
-    if (editingSlot === slot) editingSlot = null;
+    if (view.route?.layer === layer && view.route.slot === slot.id) view.route = null;
   }
 
   /** The three parameters of a route (source, destination, amount): its slot's, or of the slot a new route would take. */
@@ -159,7 +172,7 @@
   function onCellClick(source: string, destination: string): void {
     const existing = findSlot(source, destination);
     if (existing) {
-      editingSlot = existing;
+      view.route = { layer, slot: existing.id };
     } else {
       addSlot(source, destination);
     }
@@ -211,7 +224,9 @@
   }
 
 
+  // On its way from one sign to the other an amount passes 0. The route and its slider went there, and the drag with them.
   function onAmountChange(slot: ModSlot, value: number): void {
+    if (Math.abs(value) <= 0.001) atZero.add(slot.id);
     slot.amount = value;
     slots = [...slots]; // trigger reactivity
     sendSlotParam(slot);
