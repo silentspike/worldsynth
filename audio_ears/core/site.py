@@ -69,6 +69,20 @@ def work_tmp() -> str | None:
 INSTANCE_NAME = re.compile(r"[A-Za-z0-9_-]{1,32}")
 
 
+def timing_not_decided(over_the_loop: bool) -> str:
+    """Why what the engine counts of late blocks and gaps does not pass or fail this run; "" where it does.
+
+    It does in every run over the UR22 loop, whatever the engine is called, and on the appliance, where one engine has the
+    machine to itself. An instance runs beside others and beside builds: that its recordings are local files
+    (`on_appliance`) says nothing of that.
+    """
+    if over_the_loop:
+        return ""
+    if name := os.environ.get("WORLDSYNTH_INSTANCE", "").strip():
+        return f"instance {name} runs beside others"
+    return "" if on_appliance() else "desktop"
+
+
 def ears_dir() -> str:
     """Where the engine measured puts its recordings: /srv/ears, or /srv/ears/NAME of its instance."""
     name = os.environ.get("WORLDSYNTH_INSTANCE", "").strip()

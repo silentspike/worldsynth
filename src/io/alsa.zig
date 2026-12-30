@@ -460,7 +460,8 @@ pub const AlsaClient = struct {
     /// I/O happens on the writer thread of `capture_writer`.
     pub var capture_writer: capture.CaptureWriter = .{};
 
-    /// Device xruns (the PCM ran empty and had to be recovered) since start.
+    /// Device xruns (the PCM ran empty and had to be recovered; under PipeWire
+    /// a gap of cycles without us, graph_cycles.zig) since start.
     /// These are audible gaps. They are not the same as `mon_xrun_count` in
     /// main.zig, which counts callbacks that exceeded their time budget.
     pub var device_xruns: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
