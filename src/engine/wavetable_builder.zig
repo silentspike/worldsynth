@@ -75,6 +75,18 @@ pub const Request = union(enum) {
             .genes => |*genes| std.meta.eql(genes.*, other.genes),
         };
     }
+
+    /// A number for what the table is built from, never 0. The audio thread
+    /// tells a finished table by it, where the request itself is the worker's.
+    fn key(self: *const Request) u64 {
+        var hash = std.hash.Wyhash.init(@intFromEnum(std.meta.activeTag(self.*)));
+        switch (self.*) {
+            // Key frames that are not in use make no other table.
+            .keys => |*keys| hash.update(std.mem.sliceAsBytes(keys.harmonics[0..keys.count])),
+            .genes => |*genes| hash.update(std.mem.asBytes(genes)),
+        }
+        return @max(1, hash.final());
+    }
 };
 
 /// Each key frame scaled so that its wave peaks at `peak` (a silent frame
@@ -111,9 +123,23 @@ pub const UserWavetable = struct {
     reading: std.atomic.Value(?*const wavetable.WavetableEngine) = std.atomic.Value(?*const wavetable.WavetableEngine).init(null),
     reading_before: std.atomic.Value(?*const wavetable.WavetableEngine) = std.atomic.Value(?*const wavetable.WavetableEngine).init(null),
     blocks: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// Written by the audio thread: the table it is about to read, from the
+    /// moment it finds it published until `reads` has said so (or null).
+    claimed: std.atomic.Value(?*const wavetable.WavetableEngine) = std.atomic.Value(?*const wavetable.WavetableEngine).init(null),
     /// What the audio thread last asked for; odd while it is being written.
     request: Request = .{ .keys = .{} },
     request_seq: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// Its key, for the audio thread alone (0: nothing asked for).
+    asked_key: u64 = 0,
+    /// The key of what the published table was built from; 0 while the next
+    /// one is built.
+    published_key: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    /// What the thread that loads a sound wants built before the audio
+    /// thread asks (`prepare`), as `request`; and the count of the last
+    /// one there is a table of.
+    early: Request = .{ .keys = .{} },
+    early_seq: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    early_done: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
 
     worker_thread: ?std.Thread = null,
     /// Set: the worker ends, out of its sleep too.
@@ -125,12 +151,14 @@ pub const UserWavetable = struct {
         _ = self.request_seq.fetchAdd(1, .acq_rel);
         self.request = .{ .keys = source.* };
         _ = self.request_seq.fetchAdd(1, .release);
+        self.asked_key = self.request.key();
     }
 
     /// As `ask`, for a table of a genome. Returns the count of the request.
     pub fn askGenes(self: *Self, genes: *const genome.Genes) u32 {
         _ = self.request_seq.fetchAdd(1, .acq_rel);
         self.request = .{ .genes = genes.* };
+        self.asked_key = self.request.key();
         return self.request_seq.fetchAdd(1, .release) +% 1;
     }
 
@@ -142,24 +170,93 @@ pub const UserWavetable = struct {
     pub fn reads(self: *Self, now: *const wavetable.WavetableEngine, before: ?*const wavetable.WavetableEngine) void {
         self.reading_before.store(before, .release);
         self.reading.store(now, .release);
+        // Last: a builder that finds no claim finds the two above.
+        self.claimed.store(null, .release);
         _ = self.blocks.fetchAdd(1, .monotonic);
     }
 
     /// The published table, if it answers the request of count `since` or a
     /// later one. The count is read first: the table published before it was
     /// stored is then at least as new.
-    pub fn publishedSince(self: *const Self, since: u32) ?*const wavetable.WavetableEngine {
+    pub fn publishedSince(self: *Self, since: u32) ?*const wavetable.WavetableEngine {
         const age: i32 = @bitCast(self.built_for.load(.acquire) -% since);
         if (age < 0) return null;
-        return self.published.load(.acquire);
+        return self.take();
+    }
+
+    /// The audio thread takes the published table (null: none yet); `reads`
+    /// follows in the same block. Between the two the table stands in
+    /// neither of the fields `reads` writes, and sounds loaded one after the
+    /// other would find it spare. So it is claimed first, and then looked at
+    /// again: if it is still the published one, a builder that has published
+    /// another since sees the claim.
+    pub fn take(self: *Self) ?*const wavetable.WavetableEngine {
+        var table = self.published.load(.acquire);
+        while (true) {
+            self.claimed.store(table, .seq_cst);
+            const still = self.published.load(.seq_cst);
+            if (still == table) return table;
+            // Another came in between: once for each build of some 45 ms.
+            table = still;
+        }
+    }
+
+    /// The audio thread: whether the published table is the one it asked for
+    /// last. It is at once where the thread that loaded the sound had it
+    /// built (`prepare`), also before the worker has seen the request.
+    pub fn answered(self: *const Self) bool {
+        return self.asked_key != 0 and self.published_key.load(.acquire) == self.asked_key;
+    }
+
+    /// The audio thread: its last request was answered, and another table
+    /// has been prepared since: for a sound that was changed at once, back
+    /// to what it had asked for. Or for a sound loaded just before it asked:
+    /// the builder came to both at once. While a table is built (0) nothing
+    /// is displaced yet.
+    fn displaced(self: *const Self) bool {
+        const stands = self.published_key.load(.acquire);
+        return self.asked_key != 0 and stands != 0 and stands != self.asked_key and
+            self.built_for.load(.acquire) == self.request_seq.load(.monotonic);
+    }
+
+    /// The audio thread, each block and while it waits: a request that was
+    /// displaced is made again as it stands. The parameters need not move
+    /// any more, so nothing else would.
+    pub fn keepAsking(self: *Self) void {
+        if (!self.displaced()) return;
+        _ = self.request_seq.fetchAdd(1, .acq_rel);
+        _ = self.request_seq.fetchAdd(1, .release);
+    }
+
+    /// Off the audio thread, on the one that loads a sound: have the table of
+    /// this request built, without waiting for the audio thread to ask. Then
+    /// `prepared` with the count this returns.
+    pub fn prepare(self: *Self, wanted: *const Request) u32 {
+        _ = self.early_seq.fetchAdd(1, .acq_rel);
+        self.early = wanted.*;
+        const count = self.early_seq.fetchAdd(1, .release) +% 1;
+        // Without a worker (it could not start, the tests) the table is built here.
+        if (self.worker_thread == null) self.serve_early();
+        return count;
+    }
+
+    /// Whether the table of this `prepare` is there.
+    pub fn prepared(self: *const Self, count: u32) bool {
+        return self.early_done.load(.acquire) == count;
     }
 
     /// What was asked for last, if it could be read whole.
     fn asked(self: *Self) ?struct { Request, u32 } {
-        const before = self.request_seq.load(.acquire);
+        return copy_whole(&self.request, &self.request_seq);
+    }
+
+    /// The request beside this count, if none is being written and nothing
+    /// was written while it was copied.
+    fn copy_whole(request: *const Request, seq: *std.atomic.Value(u32)) ?struct { Request, u32 } {
+        const before = seq.load(.acquire);
         if (before == 0 or before % 2 == 1) return null;
-        const copy = self.request;
-        if (!self.copied_whole(before)) return null;
+        const copy = request.*;
+        if (!unwritten(seq, before)) return null;
         return .{ copy, before };
     }
 
@@ -167,8 +264,12 @@ pub const UserWavetable = struct {
     /// that writes, with release: the copy before it cannot move past it, as
     /// it could past a plain acquire load, and a torn copy would pass for
     /// whole.
+    inline fn unwritten(seq: *std.atomic.Value(u32), before: u32) bool {
+        return seq.fetchAdd(0, .acq_rel) == before;
+    }
+
     inline fn copied_whole(self: *Self, before: u32) bool {
-        return self.request_seq.fetchAdd(0, .acq_rel) == before;
+        return unwritten(&self.request_seq, before);
     }
 
     /// Build a table if the key frames are not the ones the last was built
@@ -193,6 +294,7 @@ pub const UserWavetable = struct {
             self.tables[index] = table;
         }
         const table = self.tables[index].?;
+        self.published_key.store(0, .release);
         var keys: [KEYS]optimal_transport.Partials = undefined;
         for (0..source.count) |key| {
             var series = [_]f32{0.0} ** optimal_transport.HALF;
@@ -206,17 +308,36 @@ pub const UserWavetable = struct {
         self.latest = index;
         self.built_from = wanted.*;
         self.built = true;
-        self.published.store(table, .release);
+        // In one order with the claim of the audio thread (`take`).
+        self.published.store(table, .seq_cst);
+        self.published_key.store(wanted.key(), .release);
         return true;
     }
 
+    /// Have the table of this request published; false while the one that
+    /// would be written is still read, or there is no memory for it.
+    fn have(self: *Self, wanted: *const Request) bool {
+        if (self.built and wanted.equals(&self.built_from)) {
+            // Equal, but not always to the bit: -0 and 0.
+            self.published_key.store(wanted.key(), .release);
+            return true;
+        }
+        return self.spare_is_free() and self.build(wanted);
+    }
+
+    fn serve_early(self: *Self) void {
+        const request, const count = copy_whole(&self.early, &self.early_seq) orelse return;
+        if (count == self.early_done.load(.monotonic)) return;
+        if (self.have(&request)) self.early_done.store(count, .release);
+    }
+
     /// Whether the table that would be written next is free: the audio
-    /// thread neither reads it nor blends away from it. (It can only start
-    /// to read the table published last, which is the other one.) With no
-    /// audio thread running nothing reads either.
+    /// thread neither reads it nor blends away from it, nor has it claimed
+    /// it. (It can only claim the table published last, which is the other
+    /// one.) With no audio thread running nothing reads either.
     fn spare_is_free(self: *Self) bool {
         const spare: *const wavetable.WavetableEngine = self.tables[1 - self.latest] orelse return true;
-        if (self.reading.load(.acquire) != spare and self.reading_before.load(.acquire) != spare) return true;
+        if (self.claimed.load(.seq_cst) != spare and self.reading.load(.acquire) != spare and self.reading_before.load(.acquire) != spare) return true;
         const before = self.blocks.load(.acquire);
         // The worker's end is not waited out: then no table is built any more.
         if (self.worker_stop.timedWait(60 * std.time.ns_per_ms)) return false else |_| {}
@@ -237,6 +358,7 @@ pub const UserWavetable = struct {
             self.worker_thread = null;
         }
         self.published.store(null, .release);
+        self.published_key.store(0, .release);
         for (&self.tables) |*slot| {
             if (slot.*) |table| std.heap.page_allocator.destroy(table);
             slot.* = null;
@@ -247,12 +369,13 @@ pub const UserWavetable = struct {
     fn worker_loop(self: *Self) void {
         while (true) {
             if (self.worker_stop.timedWait(10 * std.time.ns_per_ms)) return else |_| {}
-            const request, const count = self.asked() orelse continue;
-            if (!self.built or !request.equals(&self.built_from)) {
-                if (!self.spare_is_free()) continue;
-                if (!self.build(&request)) continue;
+            // Each request once: one the sound has left since must not take
+            // the place of the table that was prepared for the next.
+            if (self.asked()) |work| {
+                const request, const count = work;
+                if (count != self.built_for.load(.monotonic) and self.have(&request)) self.built_for.store(count, .release);
             }
-            self.built_for.store(count, .release);
+            self.serve_early();
         }
     }
 };
@@ -394,6 +517,42 @@ test "user wavetable: the worker builds what the parameters say and stops when t
     const second = user.published.load(.acquire).?;
     try std.testing.expect(second != first);
     try std.testing.expectApproxEqAbs(@as(f64, 0.5), level_of_partial(second, 0.0, 1), 1e-3);
+}
+
+test "user wavetable: a table the audio thread has taken and not yet reported is left alone, whatever is loaded meanwhile" {
+    const user = try std.testing.allocator.create(UserWavetable);
+    defer std.testing.allocator.destroy(user);
+    user.* = .{};
+    defer user.stop_worker();
+    var source: Source = .{ .count = 1 };
+    source.harmonics[0][0] = 1.0;
+    try std.testing.expect(user.prepared(user.prepare(&.{ .keys = source })));
+    // The audio thread takes the first table and is held up before it says that it reads it.
+    const first = user.take().?;
+    source.harmonics[0][1] = 0.5;
+    try std.testing.expect(user.prepared(user.prepare(&.{ .keys = source })));
+    const second = user.published.load(.acquire).?;
+    try std.testing.expect(second != first);
+    // The next would go into the first: it is claimed, and blocks still come.
+    const Audio = struct {
+        fn run(u: *UserWavetable, stop: *std.atomic.Value(bool)) void {
+            while (!stop.load(.acquire)) : (std.Thread.sleep(std.time.ns_per_ms)) _ = u.blocks.fetchAdd(1, .monotonic);
+        }
+    };
+    var stop = std.atomic.Value(bool).init(false);
+    const audio = try std.Thread.spawn(.{}, Audio.run, .{ user, &stop });
+    source.harmonics[0][2] = 0.5;
+    const third = user.prepare(&.{ .keys = source });
+    try std.testing.expect(!user.prepared(third));
+    try std.testing.expectEqual(second, user.published.load(.acquire).?);
+    // It goes on: it reads the first for this block and the second in the next. Then the first is free.
+    user.reads(first, null);
+    user.reads(user.take().?, null);
+    user.serve_early();
+    stop.store(true, .release);
+    audio.join();
+    try std.testing.expect(user.prepared(third));
+    try std.testing.expectEqual(first, user.published.load(.acquire).?);
 }
 
 test "user wavetable: a request the audio thread is still writing is not taken, nor one written over while it was copied" {

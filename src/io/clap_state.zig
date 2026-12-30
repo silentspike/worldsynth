@@ -4,6 +4,7 @@ const clap_plugin = @import("clap_plugin.zig");
 const host_load = @import("host_load.zig");
 const param = @import("../engine/param.zig");
 const Engine = @import("../engine/engine.zig").Engine;
+const tables_ready = @import("../engine/tables_ready.zig");
 const flatbuf = @import("flatbuf.zig");
 const preset_migration = @import("../engine/preset_migration.zig");
 const preset_format = @import("../presets/format.zig");
@@ -602,6 +603,7 @@ fn state_load(plugin: *const clap_plugin.clap_plugin_t, stream: *const clap_istr
     if (!decode_state(states, scene_managers_of(synth), plugin_tail(synth), buffer[0..total])) return false;
     if (synth.engine) |engine| {
         for (states, engine.layer_states()) |from, to| to.replace_with(from);
+        _ = tables_ready.prepare(engine);
     }
     tell_host_values_changed(synth);
     host_load.project(synth);
@@ -678,6 +680,7 @@ pub fn load_into_plugin(synth: *clap_plugin.SynthPlugin, bytes: []const u8, bank
     } else if (!decode_state(states, managers, tail, bytes)) return false;
     if (synth.engine) |engine| {
         for (states, engine.layer_states()) |from, to| to.replace_with(from);
+        _ = tables_ready.prepare(engine);
     }
     return true;
 }

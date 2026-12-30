@@ -10,11 +10,13 @@ const sample_paths = @import("../engine/sample_paths.zig");
 const error_queue = @import("../platform/error_queue.zig");
 const microtuning = @import("../engine/microtuning.zig");
 const Engine = @import("../engine/engine.zig").Engine;
+const tables_ready = @import("../engine/tables_ready.zig");
 const clap_ports = @import("clap_ports.zig");
 const clap_params = @import("clap_params.zig");
 const clap_process = @import("clap_process.zig");
 const clap_state = @import("clap_state.zig");
 const clap_latency = @import("clap_latency.zig");
+const clap_render = @import("clap_render.zig");
 const clap_gui = @import("clap_gui.zig");
 const clap_presets = @import("clap_presets.zig");
 const window_io = @import("window_io.zig");
@@ -193,6 +195,8 @@ pub const SynthPlugin = struct {
     audio_errors: error_queue.ErrorQueue = .{},
     sample_rate: f64,
     is_processing: bool,
+    /// The host renders offline (clap_render.zig).
+    renders_offline: bool = false,
     /// What the host knows of each parameter, to report what changed beside
     /// it (#524). Begun anew with each activation.
     host_view: clap_params.HostView = .{},
@@ -262,6 +266,10 @@ fn plugin_activate(plugin: *const clap_plugin_t, sample_rate: f64, _: u32, _: u3
     engine.publish_each_block = false;
     engine.param_state = synth.param_state;
     engine.layer_params = synth.layer_params;
+    // The tables these values ask for, before the first block (an export
+    // runs faster than they are built).
+    _ = tables_ready.prepare(engine);
+    engine.offline.set(synth.renders_offline);
     // WP-193: Scene-Daten aus Backup restoren (ueberleben deactivate/activate).
     engine.scene_manager = synth.scene_manager_backup;
     engine.layer_scenes = synth.layer_scenes_backup;
@@ -349,6 +357,8 @@ fn plugin_get_extension(_: *const clap_plugin_t, id: [*:0]const u8) callconv(.c)
         return @ptrCast(&clap_state.ext_state);
     if (std.mem.eql(u8, id_span, std.mem.span(clap_latency.CLAP_EXT_LATENCY)))
         return @ptrCast(&clap_latency.ext_latency);
+    if (std.mem.eql(u8, id_span, std.mem.span(clap_render.CLAP_EXT_RENDER)))
+        return @ptrCast(&clap_render.ext_render);
     // The plugin's window (#524): the host shows the UI instead of its generic view.
     if (std.mem.eql(u8, id_span, std.mem.span(clap_gui.CLAP_EXT_GUI)))
         return @ptrCast(&clap_gui.ext_gui);
