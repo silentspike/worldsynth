@@ -166,6 +166,7 @@ pub const PluginWindow = struct {
         self.app.sample_rate = @intFromFloat(@max(0.0, synth.sample_rate));
         self.app.plugin = .{ .ctx = self, .midi = hookMidi, .gesture = hookGesture, .changed = hookChanged, .state_changed = hookStateChanged };
         self.app.host_load = &synth.host_load;
+        self.app.last_mix = &synth.last_mix;
         if (self.presets == null) self.presets = clap_presets.openLibrary(synth);
         self.app.presets = self.presets;
         // The load: the block's frames and the longest block, as the

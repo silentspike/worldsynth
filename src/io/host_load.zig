@@ -49,6 +49,7 @@ pub const Told = struct {
 /// no name here: the window shows that no preset is the one that sounds.
 pub fn project(synth: *clap_plugin.SynthPlugin) void {
     var buf: [ROOM]u8 = undefined;
+    synth.last_mix.forget();
     synth.host_load.put(WsApp.currentMessage("", .user, &.{}, &buf));
 }
 
@@ -56,6 +57,7 @@ pub fn project(synth: *clap_plugin.SynthPlugin) void {
 /// the window's browser calls it.
 pub fn preset(synth: *clap_plugin.SynthPlugin, bank: preset_library.Bank, name: []const u8, report: *const format.Report) void {
     var buf: [ROOM]u8 = undefined;
+    synth.last_mix.forget();
     synth.host_load.put(WsApp.currentMessage(name, bank, report, &buf));
     const log = hostLog(synth) orelse return;
     for (report.list()) |*issue| {
@@ -223,11 +225,14 @@ test "host load: a preset of the host's browser and a project reach the plugin's
     window.app.history.tick(std.math.maxInt(i64));
     try testing.expectEqual(@as(usize, 1), window.app.history.status().undo);
 
+    // An effect switched off in the window: gone with the sound it belonged to.
+    try testing.expect(synth.last_mix.note(@intFromEnum(param.ParamID.fx_reverb_mix), 0.35));
     // The project: its values, and that no preset is the one that sounds.
     const PROJECT = "{\"type\":\"preset_current\",\"name\":\"\",\"bank\":\"user\",\"issues\":0}";
     open.len = 0;
     try testing.expect(clap_state.ext_state.load(plugin, &.{ .ctx = null, .read = Host.read }));
     const then = try open.hears(PROJECT);
+    try testing.expectEqual(@as(u64, 0), synth.last_mix.held[0][0].load(.acquire));
     try testing.expect(std.mem.indexOf(u8, open.got[0..then], "2345.5") != null);
     try testing.expectEqual(@as(usize, 2), Host.rescans);
     // Put back into the project, the window's step would make a sound that

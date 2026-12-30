@@ -71,6 +71,31 @@ class EffectSwitches(unittest.TestCase):
                     self.switch(card)
             self.assertEqual(wanted, self.mixes())
 
+    def test_a_card_switched_off_comes_back_after_a_reload_and_from_another_window(self):
+        """The engine keeps what each effect stood at (last_mix.zig); the page alone forgot it with the reload."""
+        own = {(card, layer): own_mix(card, layer) for layer in LAYERS for card in MIX}
+        for (card, layer), value in own.items():
+            self.set_mix(card, layer, value)
+        self.assertEqual(own, self.mixes())
+        for layer in LAYERS:
+            self.show(layer)
+            for card in MIX:
+                self.switch(card)
+        self.assertEqual(dict.fromkeys(own, 0.0), self.mixes())
+        self.client.reload()
+        deadline = time.monotonic() + 15
+        while self.client.get_state().get("full_sync_epoch", 0) < 1 and time.monotonic() < deadline:
+            time.sleep(0.1)
+        # Another window has the reverb of A on meanwhile, and switches it off at a mix of its own.
+        for command, value in (("set_param", 0.77), ("last_mix", 0.77), ("set_param", 0.0)):
+            ws_send_text(self.sock, json.dumps({"cmd": command, "id": mix_id("reverb", "a"), "val": value}))
+        time.sleep(0.5)
+        for layer in LAYERS:
+            self.show(layer)
+            for card in MIX:
+                self.switch(card)
+        self.assertEqual({**own, ("reverb", "a"): 0.77}, self.mixes())
+
     def test_after_init_a_card_does_not_bring_back_the_last_sound(self):
         for card in MIX:
             self.set_mix(card, "a", own_mix(card, "a"))
