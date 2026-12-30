@@ -324,7 +324,6 @@ def _new_engine(adapter: TransportAdapter) -> str:
 def run_arp_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]:
     """Run the tests of the arpeggiator."""
     fixture = adapter.fixture
-    ws_send = adapter.ws_send
     _RECORDING_MAP.clear()
     _RECORDING_MAP.update(RECORDINGS)
     captures: dict[str, tuple] = {}
@@ -364,7 +363,8 @@ def run_arp_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]:
             adapter.note_on(note, 100)
             time.sleep(0.005)
         time.sleep(0.6)
-        path = record_raw(ws_send, RECORDINGS[name][0], spec.get("seconds", RECORD_S))
+        # The adapter's connection as it is now: the one before the restart led to the engine that was stopped.
+        path = record_raw(adapter.ws_send, RECORDINGS[name][0], spec.get("seconds", RECORD_S))
         for note in CHORD:
             adapter.note_off(note)
         time.sleep(0.4)

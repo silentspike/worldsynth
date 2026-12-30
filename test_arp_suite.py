@@ -162,14 +162,20 @@ class ArpSuiteJudgement(unittest.TestCase):
 
         class Adapter:
             fixture = {}
-            ws_send = None
+            ws_send = "the engine before"
 
             def __getattr__(self, name):
                 return lambda *args: did.append((name, *args))
 
-        def record(_send, name, seconds):
+        def record(send, name, seconds):
             did.append(("record", name, seconds))
+            did.append(("sent to", send))
             return name
+
+        def restart(adapter):
+            did.append(("restart",))
+            # The connection to the engine that was stopped is closed, this is the new one's.
+            adapter.ws_send = "the new engine"
 
         def load(path):
             signal = played(next(arp.TESTS[name] for name, files in arp.RECORDINGS.items() if path in files))
@@ -178,7 +184,7 @@ class ArpSuiteJudgement(unittest.TestCase):
         with mock.patch.object(arp, "record_raw", record), mock.patch.object(arp, "load_capture", load), \
              mock.patch.object(arp.time, "sleep"), mock.patch("builtins.print"), \
              mock.patch("audio_ears.suites.oscillators._why_no_engine_restart", lambda: refused), \
-             mock.patch("audio_ears.suites.oscillators._restart_remote_engine", lambda _adapter: did.append(("restart",))):
+             mock.patch("audio_ears.suites.oscillators._restart_remote_engine", restart):
             return arp.run_arp_suite(Adapter(), {}), did
 
     def test_the_first_notes_are_those_of_a_new_engine(self):
@@ -188,6 +194,11 @@ class ArpSuiteJudgement(unittest.TestCase):
         self.assertEqual(sorted(order[4:-1]), sorted(files[0] for name, files in arp.RECORDINGS.items() if name not in arp.FIRST))
         self.assertTrue(all(result["passed"] for result in results), results)
         self.assertEqual([r["name"] for r in results if "a new engine, before any reset" in r["detail"]], list(arp.FIRST))
+
+    def test_what_is_recorded_after_the_restart_is_the_new_engine(self):
+        for refused, engine in [(None, "the new engine"), ("not here", "the engine before")]:
+            _, did = self.run_suite(refused)
+            self.assertEqual({what[1] for what in did if what[0] == "sent to"}, {engine})
 
     def test_where_no_engine_is_started_again_the_result_says_so(self):
         results, did = self.run_suite("the engine of an instance is not restarted by the suite")
