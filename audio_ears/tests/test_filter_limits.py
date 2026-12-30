@@ -314,6 +314,7 @@ def test_another_noise_than_the_references_is_no_measurement(monkeypatch, other_
     """The fit of two noises is chance: one sound filter in three was over the limit at 500 Hz, and none said so."""
     r = judged(monkeypatch, "8-KeyTrack", keytracked(1.0, other_noise=other_noise))
     assert not r["passed"] and r["objective_score"] < 9 and "keytrack_worst_error_pct" not in r, r
+    assert r["objective_score"] == 0 and r["passed"] is False, r
     assert r["detail"].startswith("NOT MEASURED") and all(f"{midi} (coherence 0." in r["detail"] for midi in other_noise), r
 
 

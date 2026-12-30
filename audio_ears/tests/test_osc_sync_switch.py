@@ -46,14 +46,14 @@ def test_a_reset_that_folds_at_76_db_misses_the_nine_inside_the_engine_and_meets
 
 def test_the_sync_takes_stay_inside_what_the_controls_reach():
     takes = {name: spec for name, spec in RECORDINGS.items() if spec.group == "O10-HardSync"}
-    assert len(takes) == 8
+    assert len(takes) == 9
     for name, spec in takes.items():
         assert abs(spec.extra_setup["osc2_detune"]) <= 100.0, name      # param.zig: osc2_detune ±100 ct
         assert spec.extra_setup["osc2_octave"] in (-3, -2, -1, 0, 1, 2, 3), name
     assert RECORDINGS["osc_sync_off"].role == "baseline" and RECORDINGS["osc_sync_off"].extra_setup["osc2_sync"] == 0
     # All but the plain octave are no whole multiple of the master: only a sync that works makes them harmonic.
     odd = [n for n, spec in takes.items() if spec.extra_setup["osc2_detune"] != 0.0]
-    assert len(odd) == 7
+    assert len(odd) == 8
 
 
 # ── O23 ──

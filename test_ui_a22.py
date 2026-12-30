@@ -88,6 +88,39 @@ class A22(unittest.TestCase):
         finally:
             self.client.click(testid="btn-param-table-close")
 
+    def test_the_parameter_table_is_worked_by_keys_alone(self):
+        # Escape in an open field closed the whole table, Enter in it opened the field again.
+        def focused(key, testid):
+            return self.client.key(key, testid=testid).get("focused")
+
+        self.client.click(testid="btn-header-params")
+        time.sleep(0.4)
+        there = lambda: self.client.control_state(["panel-param-table", "input-param-value"])  # noqa: E731
+        try:
+            self.client.fill("input-param-table-search", "Cutoff")
+            time.sleep(0.3)
+            before = engine_param_values([CUTOFF])[CUTOFF]
+            self.assertEqual("grid-param-table", focused("ArrowDown", "input-param-table-search"))
+            self.client.key("ArrowRight", testid="grid-param-table")
+            self.assertEqual("input-param-value", focused("Enter", "grid-param-table"), "the field opened without the keyboard")
+            self.client.fill("input-param-value", "2500")
+            self.assertEqual("grid-param-table", focused("Escape", "input-param-value"))
+            now = there()
+            self.assertIsNotNone(now["panel-param-table"], "Escape in the field closed the table")
+            self.assertIsNone(now["input-param-value"])
+            self.assertEqual(before, engine_param_values([CUTOFF])[CUTOFF])
+            self.client.key("Enter", testid="grid-param-table")
+            self.client.fill("input-param-value", "2500")
+            self.assertEqual("grid-param-table", focused("Enter", "input-param-value"))
+            self.assertIsNone(there()["input-param-value"], "Enter opened the field again")
+            time.sleep(0.4)
+            self.assertAlmostEqual(2500.0, engine_param_values([CUTOFF])[CUTOFF], delta=0.5)
+            self.client.key("Escape", testid="grid-param-table")
+            self.assertIsNone(there()["panel-param-table"])
+        finally:
+            if there()["panel-param-table"] is not None:
+                self.client.click(testid="btn-param-table-close")
+
     def test_the_arpeggiator_says_the_notes_and_counts_the_engine_plays(self):
         self.client.click(testid="btn-header-arp")  # the arpeggiator in the bottom row
         time.sleep(0.4)
