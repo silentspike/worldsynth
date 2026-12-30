@@ -97,5 +97,5 @@ stack_full:
   # missing the sub of the same key an octave up plays its pitch, a sine at
   # 0.1 beside saws at 0.8: 12 to 13 dB less. Halfway between the two.
   weakest_note_db: ">= -6"
-  # The pack's own limit clip_peak_normal, 0.95 of full scale.
+  # The limit of every recording (tests_catalog.yaml, clip_peak_max), 0.95 of full scale.
   peak_dbfs: "<= -0.45"

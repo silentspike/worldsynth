@@ -74,6 +74,7 @@
    2 audio_ears/tests/test_param_numbers.py
    6 audio_ears/tests/test_partials.py
   10 audio_ears/tests/test_patch_engine.py
+  55 audio_ears/tests/test_patches_play_every_field.py
    2 audio_ears/tests/test_power_centroid.py
    4 audio_ears/tests/test_preflight_ur22.py
   68 audio_ears/tests/test_presets_suite.py
