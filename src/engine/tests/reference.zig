@@ -614,7 +614,11 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the SVF's damping, solved for the sample it works on, and for the
     // glides of cutoff, resonance and drive, which carry what a step loses to
     // rounding and end at their target.
-    0x774c3eebf9b0dae5,
+    // And for the level at which two sides go into the filters: the louder one
+    // as one side does (sides_gain.zig).
+    // And for a type or a place chosen while the filters are out of the signal:
+    // it does not fade.
+    0xe0f0e2d61df011d4,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at
@@ -631,7 +635,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // places of their own, not all at 0.
     // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
     // brings them beside oscillator 1, not at places of their own.
-    0xba1158202fc10ca5,
+    // And for the level at which two sides go into the filters: the louder one
+    // as one side does (sides_gain.zig).
+    0x331fc7eb3b54a363,
     // engines
     // Anew for the plucked string's burst, worked out eight samples at a time:
     // 112 dB under the one before it differs from it.
@@ -646,7 +652,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the grains: each voice and oscillator draws from a start of its own.
     // And for the wavetable on oscillator 1, which starts at its phase, not at 0,
     // and adds it up in 32 bits as on the other two.
-    0x11e8ce957d6048c7,
+    // And for the level at which two sides go into the filters: the louder one
+    // as one side does (sides_gain.zig).
+    0x10406ff27056050e,
     // modulation
     // Anew for the level of a filter's type, as the filters: the matrix and the
     // LFO move cutoff and resonance here.
@@ -654,7 +662,9 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // And for the wavetable on oscillator 1, as the engines.
     // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
     // brings them beside oscillator 1, not at places of their own.
-    0x9e845aa67e8319cb,
+    // And for the level at which two sides go into the filters: the louder one
+    // as one side does (sides_gain.zig).
+    0x068e225400ae7875,
     // arp and chords
     // Anew for a note that starts with the chord memory and the arpeggiator set
     // right before it.
@@ -678,13 +688,15 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // unison
     // Three oscillators of sixteen voices through the block, with a warp that comes and goes.
     // Anew for the phase mode FIX: oscillators 2 and 3 start on the shape oscillator 1 has.
-    0xfb8da4e698e2ee3a,
+    // And for the level at which two sides go into the filters: the louder one
+    // as one side does (sides_gain.zig).
+    0x28ca5a4083a08703,
 };
 
 fn voices_reference_hash(pool: usize) ?u64 {
     return switch (pool) {
-        128 => 0xbd3edd26f0faec5a,
-        512 => 0xc61f446ed06f5108,
+        128 => 0x175919aced82844e,
+        512 => 0x80b1340fe48fea81,
         else => null,
     };
 }
