@@ -1,5 +1,6 @@
 """The UR22 records every pass of a suite that is judged over it: a suite that ends the recorder and plays once more
 gets it back, and a take without a running recorder is no measurement, said at once."""
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,7 @@ from audio_ears.core.transport import calibrate_until_valid, run_until_valid
 from audio_ears.core.ui_ledger import UiLedger
 
 SR = capture.SAMPLE_RATE
+START = subprocess.Popen  # the real one: the bench puts its recorder there
 
 
 class Recorder:
@@ -92,6 +94,7 @@ def bench(tmp_path, monkeypatch):
     monkeypatch.setattr(capture, "WAV_DIR", wav)
     monkeypatch.setattr(capture, "_raw_mtime_for", lambda _name: None)
     monkeypatch.setattr(capture, "_UR22_PLACES", {})
+    monkeypatch.setattr(capture, "_UR22_TAKES", {})
     monkeypatch.setattr(capture, "_UR22_LOST", {})
     for name, value in (("_is_local", lambda: True), ("_new_session_folder", lambda label: str(tmp_path / "session")),
                         ("_kill_arecord", lambda **_: None), ("_wait_for_capture_file", lambda: not bench.fails),
@@ -165,6 +168,26 @@ def test_the_loop_is_held_against_the_take_it_heard(bench):
     n = min(len(engine), len(loop))
     left_over = loop[:n] - engine[:n] * np.dot(loop[:n], engine[:n]) / np.dot(engine[:n], engine[:n])
     assert np.sqrt(np.mean(left_over ** 2)) < 1e-3 * np.sqrt(np.mean(loop[:n] ** 2))
+
+
+def test_a_take_of_the_loops_own_goes_back_with_the_engines(bench, tmp_path, monkeypatch):
+    # As at 44.1 and 96 kHz, where the loop is recorded beside each take, not in one session.
+    monkeypatch.setattr(ur22, "UR22_TAKE_DIR", str(tmp_path / "session"))
+    monkeypatch.setattr(ur22.subprocess, "Popen", START)
+    held = {}
+    for start in ("5.000000", "9.000000"):
+        own = ur22.Ur22Take("a", 96000, bench.folder)  # what arecord leaves of it, and its end
+        for path, text in ((own.path, f"heard from {start}"), (own.log, "  rate         : 96000\n"), (own.start_stamp_path, start)):
+            Path(path).write_text(text)
+        bench.take("a")
+        own.__exit__(None, None, None)
+        number = capture.get_run_id("a")
+        held[number] = (bench.engine / f"{number}.raw").read_bytes(), f"heard from {start}", f"take,96000,{start}"
+    assert (bench.folder / "a.ur22take").read_text() == held["a-2"][1]
+    capture.set_run_id("a", "a-1")
+    engine, loop, place = held["a-1"]
+    assert (bench.folder / "a.f32raw").read_bytes() == engine
+    assert (bench.folder / "a.ur22take").read_text() == loop and (bench.folder / "a.ur22").read_text() == place
 
 
 def test_a_kept_take_that_is_gone_has_no_verdict_over_the_loop(bench, capsys):

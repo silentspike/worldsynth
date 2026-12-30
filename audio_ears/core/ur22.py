@@ -495,5 +495,6 @@ class Ur22Take:
                 f"UR22 take {self.name}: arecord ran at {rate} Hz, not {self.sample_rate} "
                 "(a stream on the same clock holds its rate)")
         (self.wav_dir / f"{self.name}.ur22").write_text(f"take,{rate},{start:.6f}")
+        capture.keep_ur22_take(self.name, f"take,{rate},{start:.6f}")
         self._run(f"rm -f {self.path} {self.log} {self.start_stamp_path}", timeout=5)
         return False

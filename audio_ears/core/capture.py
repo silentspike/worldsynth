@@ -290,8 +290,16 @@ def set_run_id(name: str, run_id: str) -> None:
     place = _UR22_PLACES.get(run_id)
     if place:
         (WAV_DIR / f"{name}.ur22").write_text(place)
-    elif place is not None:  # the loop missed it: the place that stands there is that of a later recording
+        if run_id in _UR22_TAKES:
+            (WAV_DIR / f"{name}.ur22take").write_bytes(_UR22_TAKES[run_id])
+    else:  # the loop missed it, or was not there: the place that stands there is that of a later recording
         (WAV_DIR / f"{name}.ur22").unlink(missing_ok=True)
+
+
+def keep_ur22_take(name: str, place: str) -> None:
+    """The loop's take of its own (ur22.Ur22Take) goes with the engine's recording made in it, for `set_run_id`."""
+    if run_id := get_run_id(name):
+        _UR22_PLACES[run_id], _UR22_TAKES[run_id] = place, (WAV_DIR / f"{name}.ur22take").read_bytes()
 
 
 def get_run_id(name: str) -> str:
@@ -385,6 +393,7 @@ ur22_take_active = False
 
 # Where in the session a recording lies, by its run id; "" for one the recorder missed.
 _UR22_PLACES: dict[str, str] = {}
+_UR22_TAKES: dict[str, bytes] = {}  # the same for a take of the loop's own: a few seconds at another rate
 _UR22_LOST: dict[str, str] = {}
 
 
