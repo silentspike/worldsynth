@@ -2261,7 +2261,7 @@ test "vocoder clear in the chain: another note after one let go comes in as if i
     defer alloc.destroy(fx);
     const values = vocoder_values(1.0, 1.0, 20.0);
     const PIECES = 6;
-    const Note = struct { hz: f64, cutoff: f64 = 0.0, attack: f64 = 0.001, unison: bool = false };
+    const Note = struct { hz: f64, cutoff: f64 = 0.0, attack: f64 = 0.001, unison: bool = false, late: f64 = 0.0 };
     const C1: Note = .{ .hz = 32.70 };
     const C2: Note = .{ .hz = 65.41 };
     const dark: Note = .{ .hz = 65.41, .cutoff = 250.0 };
@@ -2270,15 +2270,25 @@ test "vocoder clear in the chain: another note after one let go comes in as if i
     // Louder than itself a period ago for as long as it rises.
     const slow: Note = .{ .hz = 65.41, .cutoff = 250.0, .attack = 0.1 };
     const slower: Note = .{ .hz = 65.41, .cutoff = 250.0, .attack = 0.2 };
+    // Its rise is no new note by the level of one hop.
+    const slow_C4: Note = .{ .hz = 261.63, .cutoff = 250.0, .attack = 0.1 };
+    // Heard 8 ms after its key, as behind an effect that delays: what is new
+    // has taken the last one's period away before it is loud.
+    const late: Note = .{ .hz = 65.41, .cutoff = 250.0, .late = 0.008 };
     // Seven saws over 40 cents: bright, and without a period.
     const wide: Note = .{ .hz = 261.63, .unison = true };
     var failed: usize = 0;
     var cases: usize = 0;
     var rests: usize = 0;
     var worst = [3]f64{ 0.0, 0.0, 0.0 };
-    for ([_]f64{ 48000.0, 96000.0 }) |rate| for ([_][2]Note{ .{ C5, C2 }, .{ C2, C5 }, .{ C4, C1 }, .{ dark, C2 }, .{ C2, dark }, .{ C5, slow }, .{ C5, slower }, .{ wide, dark } }) |notes| for ([_]bool{ false, true }) |vowel| for ([_]f64{ 0.010, 0.050 }) |release| {
+    for ([_]f64{ 48000.0, 96000.0 }) |rate| for ([_][2]Note{ .{ C5, C2 }, .{ C2, C5 }, .{ C4, C1 }, .{ dark, C2 }, .{ C2, dark }, .{ C5, slow }, .{ C5, slower }, .{ wide, dark }, .{ C5, slow_C4 }, .{ wide, late } }) |notes| for ([_]bool{ false, true }) |vowel| for ([_]f64{ 0.010, 0.050 }) |release| {
+        // Not met yet: under a hiss the whitening waits for the last note to
+        // go, and a slow dark one stays short until 75 ms. How far off it was
+        // on main, against the first one there, is the most it may be.
+        const before: ?f64 = if (!vowel and release > 0.02 and notes[1].hz == C4.hz and notes[1].cutoff > 0.0) (if (rate < 50000.0) 41.8 else 19.4) else null;
         const off: usize = @intFromFloat(0.4 * rate);
         const again = off + @as(usize, @intFromFloat((release + 0.010) * rate));
+        const key = again - @as(usize, @intFromFloat(notes[1].late * rate));
         const piece: usize = @intFromFloat(0.025 * rate);
         // Held: from 0.2 s of it on.
         const later: usize = @intFromFloat(0.2 * rate);
@@ -2331,9 +2341,9 @@ test "vocoder clear in the chain: another note after one let go comes in as if i
                 // As the first one it needs no more before it than the voice.
                 if (k == 0 and b * BLOCK_SIZE + 4 * piece < again) continue;
                 fx.quiet_before = false;
-                fx.note_starts = b == again / BLOCK_SIZE;
-                fx.note_held = b * BLOCK_SIZE < off or b * BLOCK_SIZE > again;
-                fx.note_rises = b * BLOCK_SIZE >= again and b * BLOCK_SIZE < again + @as(usize, @intFromFloat(notes[1].attack * rate));
+                fx.note_starts = b == key / BLOCK_SIZE;
+                fx.note_held = b * BLOCK_SIZE < off or b * BLOCK_SIZE > key;
+                fx.note_rises = b >= key / BLOCK_SIZE and b * BLOCK_SIZE < again + @as(usize, @intFromFloat(notes[1].attack * rate));
                 _ = fx.run(&values, &io[0], &io[1], &m);
                 for (io[0], b * BLOCK_SIZE..) |v, n| {
                     if (n < again or n >= end) continue;
@@ -2356,18 +2366,17 @@ test "vocoder clear in the chain: another note after one let go comes in as if i
         const over = [2]f64{ 20.0 * std.math.log10(peak[0] / held_peak[0]), 20.0 * std.math.log10(peak[1] / held_peak[1]) };
         // What it is short of in its first 25 ms stays missing, as with the first.
         var bad = level[1][0] > @max(1.5, level[0][0] + 1.5) or over[1] > @max(1.5, over[0] + 1.5);
-        cases += 1;
-        worst[0] = @max(worst[0], level[1][0] - @max(0.0, level[0][0]));
-        worst[2] = @max(worst[2], over[1] - @max(0.0, over[0]));
+        var furthest: f64 = 0.0;
+        var resting: usize = 0;
         for (level[0][1..], level[1][1..]) |first, now| {
             // Right is what the first one does, or the held level, but not in
             // a note that still rises; and between two pulses of a C1 under a
             // hiss there is a rest in both.
             const silent = @max(now, first) < -20.0;
-            if (silent) rests += 1;
             const beside = if (silent) 0.0 else if (notes[1].attack > 0.01) @abs(now - first) else @min(@abs(now - first), @abs(now));
             bad = bad or beside > 1.5;
-            worst[1] = @max(worst[1], beside);
+            furthest = @max(furthest, beside);
+            if (silent) resting += 1;
         }
         const tell = struct {
             fn line(what: []const u8, pieces: [PIECES]f64, top: f64) void {
@@ -2376,6 +2385,17 @@ test "vocoder clear in the chain: another note after one let go comes in as if i
                 std.debug.print(" dB, peak {d:.1} dB over the held one\n", .{top});
             }
         }.line;
+        if (before) |most| {
+            const further = furthest > most;
+            std.debug.print("\n[another] {s}: {d:.0} kHz, C5 to a slow dark C4, hiss, release {d:.0} ms: {d:.1} dB off, to be within 1.5; before {d:.1}\n", .{ if (!bad) "MEETS THE CRITERION, take it off the list" else if (further) "FURTHER OFF THAN BEFORE" else "criterion not met yet", rate / 1000.0, release * 1000.0, furthest, most });
+            if (!bad or further) failed += 1;
+            continue;
+        }
+        cases += 1;
+        rests += resting;
+        worst[0] = @max(worst[0], level[1][0] - @max(0.0, level[0][0]));
+        worst[1] = @max(worst[1], furthest);
+        worst[2] = @max(worst[2], over[1] - @max(0.0, over[0]));
         if (bad) {
             std.debug.print("\n[another] {d:.0} kHz {d:.0} Hz{s} to {d:.0} Hz{s}, {s}, release {d:.0} ms: TOO FAR\n", .{ rate / 1000.0, notes[0].hz, if (notes[0].cutoff > 0.0) " dark" else "", notes[1].hz, if (notes[1].cutoff > 0.0) " dark" else "", if (vowel) "vowel" else "hiss", 1000.0 * release });
             tell("now", level[1], over[1]);
