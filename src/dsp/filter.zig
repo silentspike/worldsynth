@@ -68,14 +68,28 @@ pub fn voice_coeffs_for(g: f64, resonance: f32) SvfCoeffs {
     return c;
 }
 
-/// The coefficients of this sample: with `nl` the damping of the level the
-/// band-pass state has (ic1eq, `z1`), the solve redone; else as given.
-inline fn solved(c: SvfCoeffs, z1: f64) SvfCoeffs {
-    if (c.nl == 0.0) return c;
-    const k = c.k + c.nl * z1 * z1;
-    const a1 = 1.0 / (1.0 + c.g * (c.g + k));
-    const a2 = c.g * a1;
-    return .{ .a1 = a1, .a2 = a2, .a3 = c.g * a2, .k = k, .g = c.g, .nl = c.nl };
+/// The band-pass and the low-pass of one sample, and what the damping takes
+/// of the first: k·v1, with `nl` (k + nl·v1²)·v1.
+const Solution = struct { v1: f64, v2: f64, damped: f64 };
+
+/// The filter's two equations solved for this sample. With `nl` the damping
+/// hangs on the band-pass it is solved for: D·v1 + g·nl·v1³ = D·v, v the
+/// band-pass without it. One step of Newton's from v is within 0.01 cents
+/// and 0.2 % of the level of the solution where the filter sounds by itself
+/// (further off the louder it is driven: 3.3 % at v = 2, 7040 Hz and
+/// 44.1 kHz), and grows with v wherever it begins. Read from the state
+/// instead, the damping is half a sample late and turns the pitch by
+/// nl·A²/8·sin(w): a filter sounding by itself at 7040 Hz was 12 cents
+/// sharp at 44.1 kHz (docs/models/svf_pitch.py).
+inline fn solve(c: SvfCoeffs, v3: f64, z1: f64, z2: f64) Solution {
+    @setFloatMode(.optimized);
+    const v = c.a1 * z1 + c.a2 * v3;
+    if (c.nl == 0.0) return .{ .v1 = v, .v2 = z2 + c.a2 * z1 + c.a3 * v3, .damped = c.k * v };
+    const grown = c.nl * v * v;
+    const q = c.a2 * grown;
+    const part = 1.0 / (1.0 + 3.0 * q);
+    const v1 = v * (1.0 + 2.0 * q) * part;
+    return .{ .v1 = v1, .v2 = z2 + c.g * v1, .damped = c.k * v1 + grown * v * part };
 }
 
 /// Compute SVF coefficients from cutoff frequency, resonance, and sample rate.
@@ -117,16 +131,16 @@ pub fn coeffs_for(g: f64, resonance: f32) SvfCoeffs {
 /// Input/output are f32, internal state is f64 for numerical stability.
 pub inline fn process_sample(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs, mode: Mode) f32 {
     @setFloatMode(.optimized);
-    const coeffs = solved(given, z1.*);
     // Self-oscillation dither: f64 has no thermal noise, so at high resonance
     // the filter needs a tiny DC kick to start oscillating. 1e-18 is inaudible
     // but sufficient to break the numerical zero-state deadlock.
-    const dither: f64 = if (coeffs.k < 0.1) 1e-18 else 0.0;
+    const dither: f64 = if (given.k < 0.1) 1e-18 else 0.0;
     const v0: f64 = @as(f64, @floatCast(input)) + dither;
-    // The level at high resonance is held by the damping in `solved` (#529).
+    // The level at high resonance is held by the damping in `solve` (#529).
     const v3 = v0 - z2.*;
-    const v1 = coeffs.a1 * z1.* + coeffs.a2 * v3;
-    const v2 = z2.* + coeffs.a2 * z1.* + coeffs.a3 * v3;
+    const now = solve(given, v3, z1.*, z2.*);
+    const v1 = now.v1;
+    const v2 = now.v2;
 
     // State update: clean trapezoidal integration (no saturation on integrators)
     z1.* = 2.0 * v1 - z1.*;
@@ -134,12 +148,12 @@ pub inline fn process_sample(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs, m
 
     const raw_output: f64 = switch (mode) {
         .lp => v2,
-        .hp => v0 - coeffs.k * v1 - v2,
+        .hp => v0 - now.damped - v2,
         .bp => v1,
-        .notch => v0 - coeffs.k * v1,
-        .peak => 2.0 * v2 - v0 + coeffs.k * v1,
-        .shelf => v0 + coeffs.k * v1,
-        .allpass => v0 - 2.0 * coeffs.k * v1,
+        .notch => v0 - now.damped,
+        .peak => 2.0 * v2 - v0 + now.damped,
+        .shelf => v0 + now.damped,
+        .allpass => v0 - 2.0 * now.damped,
     };
 
     // Resonance bass compensation: high resonance steals energy from the fundamental,
@@ -159,11 +173,11 @@ pub inline fn process_sample(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs, m
 /// Zero CPU overhead beyond process_sample (just 2 extra multiplies for output blending).
 pub inline fn process_sample_morph(input: f32, z1: *f64, z2: *f64, given: SvfCoeffs, morph: f64) f32 {
     @setFloatMode(.optimized);
-    const coeffs = solved(given, z1.*);
     const v0: f64 = @floatCast(input);
     const v3 = v0 - z2.*;
-    const v1 = coeffs.a1 * z1.* + coeffs.a2 * v3;
-    const v2 = z2.* + coeffs.a2 * z1.* + coeffs.a3 * v3;
+    const now = solve(given, v3, z1.*, z2.*);
+    const v1 = now.v1;
+    const v2 = now.v2;
 
     z1.* = 2.0 * v1 - z1.*;
     z2.* = 2.0 * v2 - z2.*;
@@ -171,7 +185,7 @@ pub inline fn process_sample_morph(input: f32, z1: *f64, z2: *f64, given: SvfCoe
     // All three outputs available from same computation:
     const lp = v2;
     const bp = v1;
-    const hp = v0 - coeffs.k * v1 - v2;
+    const hp = v0 - now.damped - v2;
 
     // Equal-power crossfade: 0→LP, 0.5→BP, 1.0→HP
     // Uses cos/sin for constant-power blending (no loudness dips at transitions)
@@ -424,7 +438,7 @@ test "coeffs are valid for extreme parameters" {
 
 test "the SVF's loop is stable at every cutoff and rate, up to the resonance from which it sings by itself" {
     // The state's matrix of process_sample with the damping its resonance
-    // rests at (what `solved` adds at a level only damps more): its largest
+    // rests at (what `solve` adds at a level only damps more): its largest
     // eigenvalue is at most 1. The drive works in front of it and has no
     // part in the loop; a tanh with a gain inside had, and whistled.
     var largest: f64 = 0.0;
@@ -564,7 +578,7 @@ test "svf: at resonance 1 the voice filter oscillates by itself at its cutoff an
     // compensation, 1.3), and the level holds.
     try std.testing.expect(peak_10s > 0.4 and peak_10s < 1.0);
     try std.testing.expect(@abs(peak_10s - peak_5s) < 0.01 * peak_5s);
-    try std.testing.expect(@abs(cents) < 10.0);
+    try std.testing.expect(@abs(cents) < 3.0);
 }
 
 test "svf: at resonance 1 a loud saw does not drive the level up (#529)" {
