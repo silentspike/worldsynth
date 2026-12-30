@@ -375,9 +375,12 @@ patches:
       # the peaks in the loop. Low and resonant, without drive, it rings at
       # each step of the saw, the MS-20's nasal bass; the punch is the
       # filter's opening and a level that falls from the strike to its
-      # sustain.
+      # sustain, fast enough to be heard under the drive and the moving
+      # filter of extreme_mod: at 60 ms down to 0.3 its first 50 ms stood
+      # nearly at one level (crest 7.4 dB against 8), and neither the
+      # resonance nor the cutoff brought it to 8.
       filter_env: {amount: 3.0, attack: 0.001, decay: 0.08, sustain: 0.0, release: 0.1}
-      amp_env: {attack: 0.001, decay: 0.06, sustain: 0.3, release: 0.1}
+      amp_env: {attack: 0.001, decay: 0.04, sustain: 0.25, release: 0.1}
       filter:
         type: K35
         cutoff: 600
