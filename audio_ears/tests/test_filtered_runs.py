@@ -5,6 +5,7 @@ import pytest
 from audio_ears.core import capture
 from audio_ears.suites import filters_v2
 from audio_ears.suites.filter_limits import RANGE_TONE_HZ
+from audio_ears.suites.filter_quiet import TONE_HZ, is_rest
 from audio_ears.suites.test_registry import AGGREGATES, RECORDINGS
 
 SR = 48000
@@ -139,9 +140,12 @@ def test_the_range_beside_another_note_is_no_measurement(takes):
 
 
 def test_every_rule_asks_for_what_its_analysis_measured(takes, monkeypatch):
-    # The range is measured beside the note its test plays, and no other tone is taken for it.
+    # The range is measured beside the note its test plays, and no other tone is taken for it: the full one, the one at
+    # -60 dBFS, and none where the loop is at rest.
+    second = 2 * np.pi * np.arange(3 * SR) / SR
     for name in AGGREGATES["24-DynRange"].recordings:
-        write(takes, name, 0.2 * np.sin(2 * np.pi * RANGE_TONE_HZ * np.arange(3 * SR) / SR))
+        tone = 0.001 * np.sin(TONE_HZ * second) if name.startswith("dr_soft_") else 0.2 * np.sin(RANGE_TONE_HZ * second)
+        write(takes, name, np.zeros(3 * SR) if is_rest(name) else tone)
     asked, rule = {}, filters_v2.score_recording
 
     def score(name, metrics):
