@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ..core import take_events
 from ..core.capture import CAPTURE_READY_DEADLINE_S, get_run_id, record_and_load, SAMPLE_RATE, WAV_DIR
-from ..core.patch_engine import load_pack, apply_patch, apply_variant, hard_reset
+from ..core.patch_engine import SLIDE_S, load_pack, apply_patch, apply_variant, hard_reset, timed_notes
 from ..analyzers.objective import rms_db
 
 
@@ -42,12 +42,9 @@ def _play_midi_pattern(adapter, pattern: dict, record_name: str, warmup_ms: int 
 
     # Sort note events by time
     events = []
-    for n in notes:
-        start_beat = (n["bar"] - 1) * 4 + (n["beat"] - 1)
-        start_s = start_beat * BEAT_S
-        end_s = start_s + n["length_beats"] * BEAT_S
-        events.append(("on", start_s, n["note"], n.get("velocity", 100)))
-        events.append(("off", end_s, n["note"], 0))
+    for n in timed_notes(pattern, BEAT_S):
+        events.append(("on", n["start"], n["note"], n["velocity"]))
+        events.append(("off", n["off"], n["note"], 0))
     events.sort(key=lambda e: (e[1], 0 if e[0] == "off" else 1))
 
     warmup_s = warmup_ms / 1000.0
@@ -223,7 +220,9 @@ def _profile_match(patch: dict, midi_pattern: dict, left: np.ndarray, right: np.
     # fundamental).
     oscillators = patch.get("synth", {}).get("oscillators", [])
     shift = 12 * int(max(oscillators, key=lambda o: o.get("level", 0.0)).get("octave", 0)) if oscillators else 0
-    spans = [(start, end, note + shift) for start, end, note in note_spans(midi_pattern)]
+    # A note slid into is on its pitch when the slide is over.
+    spans = [(start + (SLIDE_S if n["slid"] else 0.0), end, note + shift)
+             for (start, end, note), n in zip(note_spans(midi_pattern), timed_notes(midi_pattern, BEAT_S))]
     # A profile against a model (tb303_acid): the values the TB-303 ladder
     # gives each note of this patch (data/tb303_reference.yaml, written by
     # core/tb303_model.py); none for changed filter settings, and then the
@@ -235,14 +234,9 @@ def _profile_match(patch: dict, midi_pattern: dict, left: np.ndarray, right: np.
 
 def note_spans(pattern: dict) -> list[tuple[float, float, int]]:
     """The pattern's notes as (start, end, note) in seconds from its first note, as _play_midi_pattern plays them."""
-    spans = []
-    for n in pattern.get("notes", []):
-        if "note" not in n:
-            continue
-        start = ((n["bar"] - 1) * 4 + (n["beat"] - 1)) * BEAT_S
-        spans.append((start, start + n["length_beats"] * BEAT_S, int(n["note"])))
-    first = min((s for s, _, _ in spans), default=0.0)
-    return [(s - first, e - first, k) for s, e, k in spans]
+    notes = timed_notes(pattern, BEAT_S)
+    first = min((n["start"] for n in notes), default=0.0)
+    return [(n["start"] - first, n["end"] - first, n["note"]) for n in notes]
 
 
 # The renders of the last run, each the recording of the result of its name (gate D, #538).

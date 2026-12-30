@@ -17,7 +17,11 @@ def load_pack(pack_path: str | Path | None = None) -> dict:
     if pack_path is None:
         pack_path = Path(__file__).parent.parent / "data" / "golden_patch_pack.yaml"
     with open(pack_path) as f:
-        return yaml.safe_load(f)
+        pack = yaml.safe_load(f)
+    unplayed = unplayed_fields(pack)
+    if unplayed:
+        raise ValueError(f"{pack_path}: nothing plays {', '.join(unplayed)}")
+    return pack
 
 
 def load_manifest(manifest_path: str | Path | None = None) -> dict:
@@ -71,10 +75,115 @@ def hard_reset(adapter: Any, manifest: dict | None = None) -> None:
     time.sleep(0.05)  # let params settle
 
 
+# Every field a patch and a note may have. One that is not here is an error
+# and not left out in silence: `voices` and `glide_to_next` stood in the pack
+# and nothing played them. A mono patch played its notes one over the other,
+# and the acid line had no slide.
+SYNTH_FIELDS = {
+    "voices": None,
+    "oscillators": {"id", "engine", "level", "detune", "octave", "unison"},
+    "sub": {"level", "shape", "octave"},
+    "noise": {"level"},
+    "amp_env": {"attack", "decay", "sustain", "release"},
+    "filter": {"type", "cutoff", "resonance", "drive", "morph"},
+    "filter_env": {"amount", "attack", "decay", "sustain", "release"},
+    "fx": {"chorus"},
+    "output": {"trim_db"},
+}
+UNISON_FIELDS = {"count", "detune", "spread", "blend"}
+CHORUS_FIELDS = {"mix", "rate", "depth"}
+NOTE_FIELDS = {"bar", "beat", "note", "velocity", "length_beats", "glide_to_next"}
+# What says something about a patch or a pattern and is not played.
+PATCH_FIELDS = {"id", "name", "category", "target_profile", "target_filters", "midi_pattern_id", "test_focus",
+                "warmup_ms", "synth", "assertions"}
+PATTERN_FIELDS = {"id", "bars", "notes"}
+PACK_FIELDS = {"version", "macros", "midi_patterns", "render_variants", "patches", "usage_order"}
+MACRO_FIELDS = {"id", "name", "description", "targets", "per_filter_targets"}
+VARIANT_FIELDS = {"id", "description", "macro_states"}
+
+
+def unplayed_fields(pack: dict) -> list[str]:
+    """The fields of the pack nobody here plays or reads, each with its place."""
+    found = []
+
+    def look(where: str, given: dict, known) -> None:
+        found.extend(f"{where}.{name}" for name in given if name not in known)
+
+    look("pack", pack, PACK_FIELDS)
+    macros = pack.get("macros", {})
+    for name, macro in macros.items():
+        look(f"macros.{name}", macro, MACRO_FIELDS)
+        per_filter = macro.get("per_filter_targets", {})
+        look(f"macros.{name}.per_filter_targets", per_filter, FILTER_TYPES)
+        for of, targets in [("targets", macro.get("targets", [])), *per_filter.items()]:
+            for i, target in enumerate(targets):
+                look(f"macros.{name}.{of}[{i}]", target, {"param_id", "amount", "value"})
+                # A target names its parameter and either adds an amount to it or sets a value.
+                if "param_id" not in target or ("amount" in target) == ("value" in target):
+                    found.append(f"macros.{name}.{of}[{i}] {target}")
+    for name, variant in pack.get("render_variants", {}).items():
+        look(f"render_variants.{name}", variant, VARIANT_FIELDS)
+        look(f"render_variants.{name}.macro_states", variant.get("macro_states", {}), macros)
+    for name, pattern in pack.get("midi_patterns", {}).items():
+        look(name, pattern, PATTERN_FIELDS)
+        for i, note in enumerate(pattern.get("notes", [])):
+            look(f"{name}.notes[{i}]", note, NOTE_FIELDS)
+    for patch in pack.get("patches", []):
+        look(patch["id"], patch, PATCH_FIELDS)
+        synth = patch.get("synth", {})
+        look(f"{patch['id']}.synth", synth, SYNTH_FIELDS)
+        for part, known in SYNTH_FIELDS.items():
+            if known is None or part not in synth:
+                continue
+            for one in synth[part] if part == "oscillators" else [synth[part]]:
+                look(f"{patch['id']}.synth.{part}", one, known)
+                look(f"{patch['id']}.synth.{part}.unison", one.get("unison") or {}, UNISON_FIELDS)
+                look(f"{patch['id']}.synth.{part}.chorus", one.get("chorus") or {}, CHORUS_FIELDS)
+        if synth.get("filter", {}).get("type", "SVF") not in FILTER_TYPES:
+            found.append(f"{patch['id']}.synth.filter.type {synth['filter']['type']}")
+    return found
+
+
+# The voice of a patch (param.zig): voice_mode 287 (0 poly, 1 mono, 2 legato),
+# glide_time 289, glide_legato 290, voice_limit 391.
+VOICE_MODE, GLIDE_TIME, GLIDE_LEGATO, VOICE_LIMIT = 287, 289, 290, 391
+LEGATO = 2
+# How long a slide takes: that of the step sequencer (seq_slide_time).
+SLIDE_S = 0.05
+# A note that slides is held this far into the next one: tied, not struck anew.
+SLIDE_TIE_S = 0.02
+
+
+def timed_notes(pattern: dict, beat_s: float) -> list[dict]:
+    """The pattern's notes in seconds, in their order: `start`, `end` (of its
+    own sound: a note that slides sounds until the next begins), `off` (when
+    its key comes up), `note`, `velocity`, and `slid`, whether the note before
+    slides into it."""
+    notes = sorted((n for n in pattern.get("notes", []) if "note" in n), key=lambda n: (n["bar"], n["beat"]))
+    out: list[dict] = []
+    for n in notes:
+        start = ((n["bar"] - 1) * 4 + (n["beat"] - 1)) * beat_s
+        end = start + n["length_beats"] * beat_s
+        out.append({"start": start, "end": end, "off": end, "note": int(n["note"]), "velocity": n.get("velocity", 100), "slid": False})
+    for n, here in zip(notes, out):
+        if not n.get("glide_to_next"):
+            continue
+        after = [x for x in out if x["start"] > here["start"]]
+        if not after:
+            raise ValueError(f"{pattern.get('id')}: note {here['note']} at {here['start']:g} s slides into nothing")
+        after[0]["slid"] = True
+        here["end"], here["off"] = after[0]["start"], after[0]["start"] + SLIDE_TIE_S
+    return out
+
+
 # param.zig: osc1_uni_count = 155, six parameters an oscillator; fx_chorus_mix = 68, rate, depth.
 UNISON_BASE, UNISON_STRIDE = 155, 6
 FX_CHORUS_MIX = 68
 FENV_AMOUNT = 273
+FILTER_TYPES = {
+    "SVF": 0, "Ladder": 1, "Comb": 2, "Formant": 3,
+    "Phaser": 4, "Diode": 5, "K35": 6, "SallenKey": 7,
+}
 
 
 def apply_patch(adapter: Any, patch: dict, fixture: dict | None = None) -> None:
@@ -86,12 +195,6 @@ def apply_patch(adapter: Any, patch: dict, fixture: dict | None = None) -> None:
         fixture: Fixture data for param mapping
     """
     synth = patch.get("synth", {})
-
-    # Filter type mapping
-    FILTER_TYPE_MAP = {
-        "SVF": 0, "Ladder": 1, "Comb": 2, "Formant": 3,
-        "Phaser": 4, "Diode": 5, "K35": 6, "SallenKey": 7,
-    }
 
     # Oscillators
     for osc in synth.get("oscillators", []):
@@ -140,14 +243,20 @@ def apply_patch(adapter: Any, patch: dict, fixture: dict | None = None) -> None:
             raise ValueError(f"{patch.get('id')}: oscillator 3 carries the noise and is taken")
         adapter.set_param(20, NOISE_WAVE)
         adapter.set_param(23, noise["level"])
-    # `voices` has no parameter in the engine (every voice of its pool
-    # plays): a patch drawn mono still plays its overlapping notes at once.
+
+    # One voice is a mono synth's: notes that are tied go on in it and slide,
+    # others are struck anew. More are as many notes as may sound at a time.
+    if synth.get("voices") == 1:
+        adapter.set_param(VOICE_MODE, LEGATO)
+        adapter.set_param(GLIDE_LEGATO, 1)
+        adapter.set_param(GLIDE_TIME, SLIDE_S)
+    elif "voices" in synth:
+        adapter.set_param(VOICE_LIMIT, synth["voices"])
 
     # Filter
     filt = synth.get("filter", {})
     if "type" in filt:
-        ftype = FILTER_TYPE_MAP.get(filt["type"], 0)
-        adapter.set_param(30, ftype)
+        adapter.set_param(30, FILTER_TYPES[filt["type"]])
     if "cutoff" in filt:
         adapter.set_param(31, filt["cutoff"])
     if "resonance" in filt:
@@ -225,18 +334,16 @@ def apply_variant(adapter: Any, variant: dict, pack: dict, patch: dict) -> None:
     for macro_name, intensity in macro_states.items():
         if intensity == 0:
             continue
-        macro = macros.get(macro_name, {})
+        macro = macros[macro_name]
         per_filter = macro.get("per_filter_targets", {})
         targets = per_filter[filter_type] if filter_type and filter_type in per_filter else macro.get("targets", [])
         for target in targets:
-            if not isinstance(target, dict) or target.get("param_id") is None:
-                continue
             param_id = target["param_id"]
             # A fixed setting the macro needs (a mode), not scaled by its intensity.
             if "value" in target:
                 fixed[param_id] = target["value"]
             else:
-                added[param_id] = added.get(param_id, 0.0) + intensity * target.get("amount", 1.0)
+                added[param_id] = added.get(param_id, 0.0) + intensity * target["amount"]
 
     for param_id, value in fixed.items():
         adapter.set_param(param_id, value)
@@ -251,208 +358,3 @@ def apply_variant(adapter: Any, variant: dict, pack: dict, patch: dict) -> None:
         adapter.set_param(param_id, amount if base is None else min(1.0, max(0.0, base + amount)))
 
     time.sleep(0.02)
-
-
-def play_midi_pattern(
-    adapter: Any,
-    pattern: dict,
-    bpm: float = 120.0,
-    warmup_ms: int = 200,
-) -> float:
-    """Play a MIDI pattern through the adapter.
-
-    Args:
-        adapter: TransportAdapter with note_on/note_off methods
-        pattern: MIDI pattern definition
-        bpm: Tempo in BPM
-        warmup_ms: Additional warmup before first note
-
-    Returns:
-        Total duration in seconds
-    """
-    beat_duration = 60.0 / bpm
-    notes = pattern.get("notes", [])
-    bars = pattern.get("bars", 4)
-
-    # Sort notes by time
-    timed_events = []
-    for note in notes:
-        bar = note.get("bar", 1) - 1  # 0-indexed
-        beat = note.get("beat", 1) - 1  # 0-indexed
-        start_time = (bar * 4 + beat) * beat_duration
-        length = note.get("length_beats", 1) * beat_duration
-        timed_events.append({
-            "type": "on",
-            "time": start_time,
-            "note": note.get("note", 60),
-            "velocity": note.get("velocity", 100),
-        })
-        timed_events.append({
-            "type": "off",
-            "time": start_time + length,
-            "note": note.get("note", 60),
-        })
-
-    timed_events.sort(key=lambda e: e["time"])
-
-    # Play with warmup
-    time.sleep(warmup_ms / 1000.0)
-
-    start = time.time()
-    for event in timed_events:
-        wait = event["time"] - (time.time() - start)
-        if wait > 0:
-            time.sleep(wait)
-        if event["type"] == "on":
-            adapter.note_on(event["note"], event["velocity"])
-        else:
-            adapter.note_off(event["note"])
-
-    # Wait for pattern to complete
-    total_duration = bars * 4 * beat_duration
-    remaining = total_duration - (time.time() - start)
-    if remaining > 0:
-        time.sleep(remaining)
-
-    return total_duration
-
-
-def get_analysis_window(patch: dict, total_duration: float, sr: int = 48000) -> tuple[int, int]:
-    """Get analysis window in samples from patch definition.
-
-    Args:
-        patch: Patch definition
-        total_duration: Total recording duration in seconds
-        sr: Sample rate
-
-    Returns:
-        (start_sample, end_sample)
-    """
-    start_ms = patch.get("analysis_window_start_ms", 300)
-    end_ms = patch.get("analysis_window_end_ms", -100)
-
-    start_sample = int(start_ms / 1000.0 * sr)
-
-    if end_ms < 0:
-        # Negative = from end
-        end_sample = int(total_duration * sr) + int(end_ms / 1000.0 * sr)
-    else:
-        end_sample = int(end_ms / 1000.0 * sr)
-
-    return max(0, start_sample), max(start_sample + sr, end_sample)
-
-
-def check_assertions(patch: dict, test_results: dict[str, dict]) -> list[dict]:
-    """Check patch assertions against test results.
-
-    Args:
-        patch: Patch definition with assertions.tests[] and assertions.expected{}
-        test_results: Dict of test_id → result dict
-
-    Returns:
-        List of assertion check results [{test_id, expected, actual, passed}]
-    """
-    assertions = patch.get("assertions", {})
-    expected_tests = assertions.get("tests", [])
-    expected_values = assertions.get("expected", {})
-
-    checks = []
-    for test_id in expected_tests:
-        result = test_results.get(test_id)
-        if result is None:
-            checks.append({"test_id": test_id, "expected": "PASS", "actual": "NOT_RUN", "passed": False})
-            continue
-
-        passed = result.get("passed", False)
-        score = result.get("objective_score", 0)
-        checks.append({
-            "test_id": test_id,
-            "expected": "PASS (>=9)",
-            "actual": f"{'PASS' if passed else 'FAIL'} ({score:.1f})",
-            "passed": passed and score >= 9,
-        })
-
-    # Check expected metric values
-    for metric, expected_val in expected_values.items():
-        actual_val = None
-        for r in test_results.values():
-            if metric in r:
-                actual_val = r[metric]
-                break
-        checks.append({
-            "test_id": f"metric:{metric}",
-            "expected": str(expected_val),
-            "actual": str(actual_val) if actual_val is not None else "N/A",
-            "passed": actual_val is not None,
-        })
-
-    return checks
-
-
-def render_all_patches(
-    adapter: Any,
-    record_fn,
-    pack: dict | None = None,
-    variants: list[str] | None = None,
-) -> list[dict]:
-    """Render all golden patches in all variants.
-
-    Args:
-        adapter: TransportAdapter
-        record_fn: callable(name, duration) → recording path
-        pack: Loaded pack (auto-loaded if None)
-        variants: ["dry", "slow_mod", "extreme_mod"] (default: all 3)
-
-    Returns:
-        List of render results [{patch_id, variant_id, recording_name, duration}]
-    """
-    if pack is None:
-        pack = load_pack()
-    manifest = load_manifest()
-
-    if variants is None:
-        variants = list(pack.get("render_variants", {}).keys())
-
-    patches = pack.get("patches", [])
-    if isinstance(patches, dict):
-        patches = list(patches.values())
-
-    renders = []
-    usage_order = pack.get("usage_order", [p.get("id", str(i)) for i, p in enumerate(patches)])
-
-    for patch_id in usage_order:
-        patch = next((p for p in patches if p.get("id") == patch_id), None)
-        if patch is None:
-            continue
-
-        midi_pattern_id = patch.get("midi_pattern_id")
-        pattern = pack.get("midi_patterns", {}).get(midi_pattern_id, {})
-        warmup_ms = patch.get("warmup_ms", 200)
-
-        for variant_id in variants:
-            variant = pack.get("render_variants", {}).get(variant_id, {})
-            rec_name = f"gp_{patch_id}__{variant_id}"
-
-            # Hard reset → apply patch → apply variant → play + record
-            hard_reset(adapter, manifest)
-            apply_patch(adapter, patch)
-            apply_variant(adapter, variant, pack, patch)
-            time.sleep(warmup_ms / 1000.0)
-
-            # Play MIDI pattern while recording
-            total_dur = play_midi_pattern(adapter, pattern, warmup_ms=0)
-            record_fn(rec_name, total_dur + 0.5)
-
-            # Silence between patches
-            adapter.silence()
-            time.sleep(0.2)
-
-            renders.append({
-                "patch_id": patch_id,
-                "variant_id": variant_id,
-                "recording_name": rec_name,
-                "duration": total_dur,
-            })
-            print(f"    {patch_id}/{variant_id}: {total_dur:.1f}s recorded")
-
-    return renders

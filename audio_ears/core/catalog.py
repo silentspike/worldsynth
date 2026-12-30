@@ -324,8 +324,6 @@ class PatchDefinition(BaseModel):
     midi_pattern_id: str
     test_focus: list[str]
     warmup_ms: int = 200
-    analysis_window_start_ms: int = 300
-    analysis_window_end_ms: int = -100
     synth: PatchSynth
     assertions: PatchAssertions | None = None
 
