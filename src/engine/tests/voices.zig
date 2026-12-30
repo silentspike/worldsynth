@@ -2243,6 +2243,34 @@ test "osc scopes #540: each scope shows its own oscillator, on the block path an
     }
 }
 
+test "osc scopes: three unisons that go through the block are drawn as the voice loop draws them, at rest and at High" {
+    for ([_]f64{ 0.0, 1.0 }) |tier| {
+        var views: [2][osc_scope_mod.OSC_COUNT][osc_scope_mod.POINTS]f32 = undefined;
+        for (&views, 0..) |*view, k| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            if (k == 1) eng.test_unison_way = .loop;
+            eng.param_state.set_param(.drift_amount, 0.0);
+            eng.param_state.set_param(.quality_tier, tier);
+            // Each of another wave, pitch and level: none is drawn for another.
+            for ([_]param.ParamID{ .osc1_engine, .osc2_engine, .osc3_engine }, [_]f64{ 1.0, 2.0, 3.0 }) |id, v| eng.param_state.set_param(id, v);
+            for ([_]param.ParamID{ .osc1_octave, .osc2_octave, .osc3_octave }, [_]f64{ 0.0, 1.0, -1.0 }) |id, v| eng.param_state.set_param(id, v);
+            for ([_]param.ParamID{ .osc1_level, .osc2_level, .osc3_level }, [_]f64{ 0.6, 0.3, 0.2 }) |id, v| eng.param_state.set_param(id, v);
+            for ([_]param.ParamID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count }, [_]f64{ 16.0, 5.0, 7.0 }) |id, v| eng.param_state.set_param(id, v);
+            eng.handle_midi_event(&[_]u8{ 0x90, 57, 100 });
+            view.* = scope_look(eng, 60);
+            try std.testing.expectEqual(k == 0, eng.test_unison_runs > 0);
+        }
+        for (&views[0], &views[1], 1..) |*block, *loop, o| {
+            var apart: f32 = 0.0;
+            for (block, loop) |a, b| apart = @max(apart, @abs(a - b));
+            std.debug.print("\n  scope of oscillator {d}, a unison, tier {d}: {e} from the loop's, peak {d:.3}\n", .{ o, tier, apart, scope_shape(loop).peak });
+            try std.testing.expect(scope_shape(loop).peak > 0.1);
+            try std.testing.expect(apart < 1e-3);
+        }
+    }
+}
+
 test "osc scopes #540: the note played last is the one shown" {
     const eng = try create_test_engine();
     defer destroy_test_engine(eng);
@@ -2659,7 +2687,52 @@ test "a note inside a block: the same take wherever in its block the note falls,
         }
         std.debug.print("\n  note at 37 against 91 in its block, {s}: peak {d:.3}, apart {e:.2} (first at {d}), in the second half {e:.2}", .{ v.name, peak, apart, first, late });
         try std.testing.expect(peak > 0.03);
+        // Where the blocks end changes nothing, with a unison either: its
+        // phases are whole numbers (dsp/turns.zig).
         try std.testing.expectEqual(@as(f32, 0.0), apart);
+    }
+}
+
+test "a note inside a block: a unison held for ten seconds is the same take wherever in its block the note falls" {
+    // Some 3450 blocks, which end elsewhere in the two takes: what a phase
+    // lost at each of them would add up.
+    const SAMPLES = 10 * 44_100;
+    const takes = [2][]f32{ try std.testing.allocator.alloc(f32, SAMPLES + BLOCK_SIZE), try std.testing.allocator.alloc(f32, SAMPLES + BLOCK_SIZE) };
+    defer for (takes) |take| std.testing.allocator.free(take);
+    for ([_]u8{ 24, 96 }) |key| {
+        for ([_]u32{ 37, 91 }, takes) |s, take| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            const ID = param.ParamID;
+            for ([_]ID{ .osc1_engine, .osc2_engine, .osc3_engine }) |id| eng.param_state.set_param(id, 1.0);
+            for ([_]ID{ .osc1_level, .osc2_level, .osc3_level }) |id| eng.param_state.set_param(id, 0.3);
+            for ([_]ID{ .osc1_uni_count, .osc2_uni_count, .osc3_uni_count }, [_]f64{ 16.0, 7.0, 2.0 }) |id, n| eng.param_state.set_param(id, n);
+            // Both keys at their level, not the high one behind the filter.
+            eng.param_state.set_param(.filter_bypass, 1.0);
+            eng.param_state.set_param(.env_sustain, 1.0);
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            run_blocks(eng, 40);
+            eng.process(l[0..s], r[0..s], s);
+            eng.handle_midi_event(&[_]u8{ 0x90, key, 100 });
+            const runs = eng.test_unison_runs;
+            var at: usize = BLOCK_SIZE - s;
+            eng.process(take[0..at], r[0..at], @intCast(at));
+            while (at < SAMPLES) : (at += BLOCK_SIZE) eng.process(take[at..][0..BLOCK_SIZE], &r, BLOCK_SIZE);
+            try std.testing.expect(eng.test_unison_runs - runs > SAMPLES / BLOCK_SIZE);
+        }
+        var peak: f32 = 0.0;
+        var early: f32 = 0.0;
+        var late: f32 = 0.0;
+        for (takes[0][0..SAMPLES], takes[1][0..SAMPLES], 0..) |a, b, i| {
+            peak = @max(peak, @abs(a));
+            const most = if (i < SAMPLES / 10) &early else &late;
+            most.* = @max(most.*, @abs(a - b));
+        }
+        std.debug.print("\n  ten seconds of key {d}: peak {d:.3}, apart {e} in the first, {e} after it\n", .{ key, peak, early, late });
+        try std.testing.expect(peak > 0.03);
+        try std.testing.expectEqual(@as(f32, 0.0), early);
+        try std.testing.expectEqual(@as(f32, 0.0), late);
     }
 }
 
