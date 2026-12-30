@@ -2,6 +2,7 @@ const std = @import("std");
 const jack_mod = @import("jack.zig");
 const rt = @import("rt.zig");
 const midi_timing = @import("midi_timing.zig");
+const midi_clock = @import("midi_clock.zig");
 const raw_midi_in = @import("raw_midi_in.zig");
 const rt_stats = @import("rt_stats.zig");
 const alsa_capture = @import("alsa_capture.zig");

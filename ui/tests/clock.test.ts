@@ -95,7 +95,7 @@ test('the tempo field shows the tempo in effect and whose it is, and its own aga
     return [/aria-valuenow="([^"]*)"/.exec(tag)![1], /aria-readonly="([^"]*)"/.exec(tag)![1], /class="tempo-label[^"]*">([^<]*)</.exec(html)![1]];
   };
   assert.deepEqual(await field(), ['140', 'false', 'BPM']);
-  meter(97.5, 3);
+  meter(97.5, 5); // a MIDI clock's, which leads as a host does
   assert.deepEqual(await field(), ['97.5', 'true', 'CLK']);
   meter(97.5, 1); // a host's
   assert.deepEqual(await field(), ['97.5', 'true', 'BPM']);
