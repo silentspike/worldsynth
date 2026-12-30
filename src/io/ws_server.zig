@@ -4338,6 +4338,29 @@ test "a metering frame ends with the views of the three oscillators, and is sile
     // What stood before the views is where it was (the recorders of B to D rest).
     const rest_bits: u32 = @bitCast(@as(f32, -1.0));
     try std.testing.expectEqual(rest_bits, std.mem.readInt(u32, frame[4156..4160], .little));
+
+    // The grains: none without an engine, then those of its picture, which
+    // stays until the next one is ready.
+    const at = WsApp.METERING_GRAINS_AT;
+    try std.testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, frame[at..][0..4], .little));
+    var picture = grain_scope_mod.GrainScope{};
+    const played = [_]grain_scope_mod.Grain{
+        .{ .position = 0.25, .octaves = -1.0, .pan = 0.5, .level = 0.75 },
+        .{ .position = 0.5, .octaves = 0.0, .pan = -1.0, .level = 1.0 },
+    };
+    @memcpy(picture.grains[0..played.len], &played);
+    picture.count = played.len;
+    picture.ready.store(true, .release);
+    app.grain_scope = &picture;
+    for (0..2) |_| {
+        _ = app.formatMeteringBinary(&frame);
+        try std.testing.expectEqual(@as(u32, played.len), std.mem.readInt(u32, frame[at..][0..4], .little));
+        try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&played), frame[at + 4 ..][0..@sizeOf(@TypeOf(played))]);
+    }
+    // The note is over: a picture without grains empties the frame.
+    picture.capture(null);
+    _ = app.formatMeteringBinary(&frame);
+    try std.testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, frame[at..][0..4], .little));
 }
 
 test "the meters of a metering frame show the level of the last interval per channel, not the mean since the start (#539 B2)" {

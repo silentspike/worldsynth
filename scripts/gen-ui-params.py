@@ -229,20 +229,26 @@ def registry_off(specs) -> list[str]:
     return found
 
 
-KNOB = re.compile(r"<Knob\b[^>]*?paramId=\{P\.([a-z0-9_]+)\}[^>]*?\bmin=\{(-?[0-9.]+)\}[^>]*?\bmax=\{(-?[0-9.]+)\}")
+CONTROL = re.compile(r"<(?:Knob|NumberField|Slider)\b(.*?)/>", re.S)
+OWN_PARAM = re.compile(r"\bparamId=\{P\.([a-z0-9_]+)(?:\s*\+[^}]*)?\}")
+OWN_BOUND = re.compile(r"\b(min|max)=\{(-?[0-9.]+)\}")
 
 
-def knobs_off(specs) -> list[str]:
+def controls_off(specs) -> list[str]:
     """A control with a range of its own that is not the engine's (#539 A20):
-    the LFO rate went to 20 Hz on its knob and to 20000 in the registry."""
+    the LFO rate went to 20 Hz on its knob and to 20000 in the registry. Knobs,
+    number fields and sliders, whole elements: some are written over lines. A
+    parameter that only the drawn control names is ui/tests/ranges.test.ts'."""
     found = []
     for path in sorted(UI_SRC.rglob("*.svelte")):
-        for number, line in enumerate(path.read_text().splitlines(), start=1):
-            for m in KNOB.finditer(line):
-                name, low, high = m.group(1), float(m.group(2)), float(m.group(3))
-                sp = specs.get(name)
-                if sp and (low, high) != (sp["min"], sp["max"]):
-                    found.append(f"{path.relative_to(ROOT)}:{number}: {name} {low:g}..{high:g}, the engine's {sp['min']:g}..{sp['max']:g}")
+        text = path.read_text()
+        for m in CONTROL.finditer(text):
+            param = OWN_PARAM.search(m.group(1))
+            sp = specs.get(param.group(1)) if param else None
+            for which, bound in OWN_BOUND.findall(m.group(1)) if sp else []:
+                if float(bound) != sp[which]:
+                    number = text.count("\n", 0, m.start()) + 1
+                    found.append(f"{path.relative_to(ROOT)}:{number}: {param.group(1)} {which} {float(bound):g}, the engine's {sp[which]:g}")
     return found
 
 
@@ -273,10 +279,10 @@ def main() -> int:
         print("The registry otherwise than the engine's spec:")
         print("\n".join("  " + line for line in off))
         status = 1
-    knobs = knobs_off(specs)
-    if knobs:
+    ranges = controls_off(specs)
+    if ranges:
         print("Controls with a range other than the engine's:")
-        print("\n".join("  " + line for line in knobs))
+        print("\n".join("  " + line for line in ranges))
         status = 1
     if status == 0:
         print(f"UI parameters: {len(names)} names and specs in step with param.zig, none addressed by a bare number, none shared given a layer, the registry and the controls' ranges the engine's")

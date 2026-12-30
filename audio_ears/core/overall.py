@@ -53,6 +53,9 @@ def overall_line(results: list[dict], decision: ReleaseDecision, ui_path: dict |
     parts.append(_part("UR22", loop))
     if ui_path is not None:
         parts.append(_part("UI", ui_path["judged"]) + (f", {len(ui_path['unmeasured'])} not measured" if ui_path["unmeasured"] else ""))
+    timing = decision.gates.get(GateID.B)
+    if timing is not None and timing.undecided and timing.summary:
+        parts.append(f"Gate B {timing.summary}")
     parts.append(f"{info} informational")
     if open_ones:
         more = f" and {len(open_ones) - 6} more" if len(open_ones) > 6 else ""
