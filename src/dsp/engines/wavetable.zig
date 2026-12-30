@@ -9,7 +9,7 @@ const builtin = @import("builtin");
 // Phase accumulator uses f64 for low-frequency precision.
 // No heap allocation — all tables preallocated.
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("../utilities/block.zig").SIZE;
 pub const MAX_FRAMES: u32 = 256;
 pub const FRAME_SIZE: usize = 2048;
 pub const FRAME_MASK: usize = FRAME_SIZE - 1;

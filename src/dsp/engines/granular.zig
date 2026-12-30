@@ -9,7 +9,7 @@ const fast_math = @import("../utilities/fast_math.zig");
 // time-stretching and pitch-shifting from a source buffer.
 // Source is a pointer (not embedded) — engine struct stays small.
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("../utilities/block.zig").SIZE;
 pub const MAX_GRAINS: u32 = 64;
 pub const SOURCE_SIZE: u32 = 262144; // ~6s @ 44.1kHz
 

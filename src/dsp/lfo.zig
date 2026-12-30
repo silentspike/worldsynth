@@ -8,7 +8,7 @@ const builtin = @import("builtin");
 // counterpart, steps and a drawn curve.
 // Phase accumulator uses f64 for sub-Hz precision. Zero heap allocation.
 
-pub const BLOCK_SIZE: u32 = 128;
+pub const BLOCK_SIZE: u32 = @import("utilities/block.zig").SIZE;
 
 pub const Waveform = enum(u3) {
     sine,

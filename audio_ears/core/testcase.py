@@ -19,7 +19,6 @@ class TestCase:
     analyzers_objective: list[str] = field(default_factory=list)    # ["pitch", "aliasing"]
     analyzers_perceptual: list[str] = field(default_factory=list)   # ["fatness", "harshness"]
     analyzers_musical: list[str] = field(default_factory=list)      # ["unison_behavior"]
-    thresholds_ref: str = ""                     # "lead_fat" → target_profiles.yaml
     duration_s: float = 2.0
     tags: list[str] = field(default_factory=list)
 

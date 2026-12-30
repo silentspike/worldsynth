@@ -14,7 +14,7 @@ const std = @import("std");
 // nothing but their own tests (the oscillators read the mip tables and the
 // warps take the edge path), and are gone (#530).
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("utilities/block.zig").SIZE;
 pub const MINBLEP_LENGTH: usize = 16;
 pub const MINBLEP_OVERSAMPLE: usize = 64;
 

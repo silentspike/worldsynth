@@ -185,12 +185,14 @@ pub fn build(b: *std.Build) void {
 
     // Fast DSP-only test module: NO system libs, NO libc, NO LLVM.
     // Uses self-hosted x86_64 backend → compiles in ~15s instead of ~4min.
-    // Usage: zig build test-dsp -- -Dtest-filter="LFO-A"
+    // Usage: zig build test-dsp -Dtest-filter="LFO-A"
     const test_dsp_mod = b.createModule(.{
         .root_source_file = b.path("src/test_dsp.zig"),
         .target = target,
         .optimize = optimize,
     });
+    // The DSP reads the product's options too (the voices of the pool).
+    test_dsp_mod.addOptions("build_options", options);
     const dsp_tests = b.addTest(.{
         .root_module = test_dsp_mod,
         .filters = if (test_filter) |f| &.{f} else &.{},

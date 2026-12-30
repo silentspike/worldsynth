@@ -21,6 +21,12 @@ reads its take from where it begins to sound, not from the planned place, says
 so (`Rig.record(…, from_onset=True)`), and the take may move that far as a whole
 (`moved_s`). Its notes then have to keep their distances to APART_S, a tenth of
 what is allowed otherwise.
+
+`stood` in the same file says where the output stood still while the take was
+recorded (src/io/capture_pace.zig): `count`, `total_ms`, `longest_ms`,
+`longest_frame`. Nothing is missing in the recording there, what sounds is
+whole; but all that follows lies earlier in it than a clock outside the engine
+says. It is named in the log of every take it happened in.
 """
 from __future__ import annotations
 
@@ -76,6 +82,17 @@ def began(folder: Path, name: str, first: Planned) -> str:
     came = [e["frame"] / float(events.get("sample_rate") or 48000) for e in events.get("events", [])
             if (e["kind"], int(e["note"])) == (first.kind, first.note)]
     return f"; its notes began {1000.0 * (min(came) - first.at_s):+.1f} ms from their plan, all together" if came else ""
+
+
+def stood_still(events: dict | None) -> str:
+    """Where the output stood still during a take, for the log; "" where it did not, or the engine does not say."""
+    stood = (events or {}).get("stood") or {}
+    if not stood.get("count"):
+        return ""
+    sr = float(events.get("sample_rate") or 48000)
+    times = "once" if stood["count"] == 1 else f"{stood['count']} times"
+    return (f"the output stood still {times}, {stood['total_ms']:.1f} ms in all, the longest {stood['longest_ms']:.1f} ms "
+            f"at {stood['longest_frame'] / sr:.2f} s: the sound is whole, a clock outside the engine runs ahead of it")
 
 
 def check_take(test: str, take: str, planned: list[Planned], events: dict | None,
