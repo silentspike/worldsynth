@@ -25,7 +25,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 
-from . import matrix
+from . import fx_order, matrix
 from .arrivals import COURSE_GAP_S, Arrivals, behind, caught_up
 from .capture import LoopLost, lost_to_the_loop
 from .machine import Machine
@@ -85,7 +85,7 @@ PASSES_THE_CONTROLS = {"ping", "metering", "sync_params", "ui_test", "engine_inf
 @dataclass
 class Control:
     """The control of the UI a value goes to."""
-    kind: str  # "select", "toggle", "choice" (a row of buttons, one for each value), "knob", "point", "step"
+    kind: str  # "select", "toggle", "choice" (a row of buttons, one for each value), "knob", "point", "step", "order"
     testid: str
     values: list = field(default_factory=list)  # select: the text of each value
     spec: dict = field(default_factory=dict)    # point, and what is in a panel: its entry in the fixture
@@ -118,9 +118,18 @@ TABS = ("tab-", "radio-", "btn-mseg-tab-", "btn-header-keys", "btn-header-seq", 
         "btn-header-osc-view", "btn-header-neural-view", "btn-wavetable-key-")
 
 
+def _beside(control: Control) -> tuple:
+    """What a control sets beside its own parameter as a player expects it to. What it `moves` comes back to what the
+    suite had set; what it `leads` stays where it brings it: the values of the scenes, by the place between them."""
+    return (*control.spec.get("moves", ()), *control.spec.get("leads", ()))
+
+
 def _choice(choices: dict, value: float) -> str | None:
     """What stands for this value in a row or a list: 1/3 is written as 0.333333 in the table."""
     return next((what for key, what in choices.items() if abs(float(key) - value) <= 1e-5), None)
+
+
+DRAGGED = ("point", "step", "order")
 
 
 class NotSet(Exception):
@@ -530,7 +539,7 @@ class TransportAdapter:
         self._by_view(layer, [want for want in wants if want.control.kind in ("toggle", "choice")])
         self._by_view(layer, brought)
         self._by_view(layer, [want for want in wants if want.control.kind == "knob"])
-        self._by_view(layer, [want for want in wants if want.control.kind in ("point", "step")])
+        self._by_view(layer, [want for want in wants if want.control.kind in DRAGGED])
 
     def _before_it_is_hidden(self, layer: int, wants: list[Want]) -> list[Want]:
         """What an engine leaves out of the window (the warps for Phase Distortion, the unison for noise), or a type of the
@@ -706,7 +715,7 @@ class TransportAdapter:
                     self.ledger.unproved(self.name_of(want.param_id), f"{want.control.testid} was moved while something sounded, and before "
                                          "the engine was read a command came that may set parameters itself", want.takes)
             return set()
-        mine = {self._own_id(want.param_id // LAYER_STRIDE, number) for want in movers for number in (want.number, *want.control.spec.get("moves", ()))}
+        mine = {self._own_id(want.param_id // LAYER_STRIDE, number) for want in movers for number in (want.number, *_beside(want.control))}
         strays = {param_id: value for param_id, value in self._read_layers({param_id // LAYER_STRIDE for param_id in self._stood}).items()
                   if param_id not in mine and param_id in self._stood and value != self._stood[param_id]}
         if not strays:
@@ -871,7 +880,7 @@ class TransportAdapter:
         after = self._operate(layer, shown, turned_back)
         mine = {want.number for want in wants}
         # What a control moves beside its own parameter as a player expects it to, it says itself.
-        mine |= {number for want, _goal, _near in shown for number in want.control.spec.get("moves", ())}
+        mine |= {number for want, _goal, _near in shown for number in _beside(want.control)}
         # Also what moved only on the way to the other value: a second parameter that is turned to the same value and
         # stood there already is back where it was.
         others = {number: value for held in (turned_back, after) for number, value in held.items() if number not in mine and value != before.get(number)}
@@ -916,7 +925,7 @@ class TransportAdapter:
             row = {command["testid"]: testid for testid, commands in told for command in commands}
             rejected |= {row.get(testid, testid): why for testid, why in self._batch(batch).items()}
         for want, value, _near in targets:
-            if want.control.kind in ("point", "step") and want.control.testid not in rejected:
+            if want.control.kind in DRAGGED and want.control.testid not in rejected:
                 try:
                     self._drag(want, value, before.get(want.number))
                 except NotSet as error:
@@ -1017,6 +1026,8 @@ class TransportAdapter:
         """A value the control can show that is clearly not the goal."""
         if want.control.kind == "toggle":
             return float(want.control.spec.get("off", 0.0) if TransportAdapter._is_on(want, goal) else want.control.spec.get("on", 1.0))
+        if want.control.kind == "order":
+            return float(int(goal) ^ 1)  # the last two exchanged
         choices = want.control.spec.get("choices")
         if choices:
             there = [float(value) for value in choices if abs(float(value) - goal) > near]
@@ -1093,6 +1104,9 @@ class TransportAdapter:
                 raise
             except Exception as error:  # the harness rejected it (not in the page)
                 raise NotSet(str(error)) from error
+            return
+        if want.control.kind == "order":
+            fx_order.work(self, want.control.spec["chips"], goal, UI_FOLLOWS_S)
             return
         if want.control.kind == "step":
             y = min(0.999, max(0.001, 1.0 - goal))
@@ -1192,7 +1206,7 @@ class TransportAdapter:
                 course.after.append((now, value))
         if known is None and not in_take:
             known = self._read_layer(layer).get(want.number)
-        if kind in ("point", "step"):
+        if kind in DRAGGED:
             try:
                 self._drag(want, value, known)
             except NotSet:
@@ -1260,7 +1274,7 @@ class TransportAdapter:
         entry = self.fixture.get("ui_window", {}).get(number)
         if control is not None and entry is not None and entry["testid"] == control.testid:
             control.via = control.via or tuple(entry.get("via", ()))
-            control.spec = {key: entry[key] for key in ("with", "moves") if key in entry} | control.spec
+            control.spec = {key: entry[key] for key in ("with", "moves", "leads") if key in entry} | control.spec
         return control
 
     def _named_control(self, number: int, value) -> Control | None:
@@ -1284,6 +1298,9 @@ class TransportAdapter:
                 # the curve is turned, and the point is tried in the quiet.
                 return Control("knob", field["testid"])
             return Control("point", point["testid"], spec=point)
+        order = self.fixture.get("ui_order", {}).get(number)
+        if order is not None and fx_order.is_order(float(value)):
+            return Control("order", order["testid"], spec=order)
         # Switches, and what is in a panel that has to be opened (core/panels.py).
         entry = self.fixture.get("ui_panel", {}).get(number)
         if entry is not None:
@@ -1350,6 +1367,8 @@ class TransportAdapter:
                     without = self.fixture.get("ui_without_control", {}).get(param_id % LAYER_STRIDE)
                     if entry is None and without is not None:
                         self.ledger.only_direct(self.name_of(param_id), without)
+                    elif param_id in self.fixture.get("ui_order", {}):
+                        self.ledger.only_direct(self.name_of(param_id), f"{value:g} is the number of no order: no hand can set it")
                     elif self._bar(param_id % LAYER_STRIDE) is not None:
                         self.ledger.only_direct(self.name_of(param_id), "below 0 the partial swings the other way round, "
                                                 "which comes from a wave that is drawn or dropped and not from its bar")

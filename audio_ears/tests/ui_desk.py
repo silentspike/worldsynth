@@ -2,6 +2,8 @@
 import json
 import time
 
+from audio_ears.core.fx_order import order_number, order_of
+
 
 class Ran:
     """The machine as it runs when nothing disturbs it; `spoils`: recording times (the how many-th) it did not run in;
@@ -22,6 +24,7 @@ class Ran:
 
 
 TABS = ("tab-", "btn-wavetable-key-", "radio-eq-band-")  # what shows other controls in the place of those there
+CHIP_WIDTH, CHIP_STEP = 40.0, 50.0  # a chip of the order of the effects, and from one to the next
 
 
 class Desk:
@@ -178,6 +181,9 @@ class Desk:
                      and control.get("shown", lambda _engine: True)(self.read(self.layer))
                      and all(self.read(self.layer).get(number) == value for number, value in control.get("needs", {}).items())), None)
 
+    def _chip_left(self, control: dict) -> float:
+        return order_of(self._holds(control)).index(control["effect"]) * CHIP_STEP
+
     def _holds(self, control: dict) -> float:
         return self.read(self.layer).get(control["param"], 0.0)
 
@@ -193,7 +199,9 @@ class Desk:
                 states[testid] = None
                 continue
             held = self._holds(control)
-            if control["kind"] == "toggle":
+            if control["kind"] == "chip":
+                states[testid] = {"left": self._chip_left(control), "width": CHIP_WIDTH}
+            elif control["kind"] == "toggle":
                 states[testid] = {"on": held == control.get("on", 1.0)}
             elif control["kind"] == "choice":
                 states[testid] = {"on": held == control["sets"]}
@@ -257,7 +265,14 @@ class Desk:
         if control is None:
             raise RuntimeError("Draw canvas not found")
         self.drags.append((testid, points))
-        if control["kind"] == "step":
+        if control["kind"] == "chip":
+            order = order_of(self._holds(control))
+            x = self._chip_left(control) + points[-1][0] * CHIP_WIDTH
+            others = [kind for kind in order if kind != control["effect"]]
+            place = sum(1 for other in others if order.index(other) * CHIP_STEP + CHIP_WIDTH / 2 < x)
+            others.insert(place, control["effect"])
+            self._from_ui(control, float(order_number(others)))
+        elif control["kind"] == "step":
             # Its last pixel is off; a partial that swings the other way round keeps its way (WavetableEditor.svelte).
             size = 1.0 - points[-1][1]
             size = 0.0 if size < 1.0 / control.get("height", 24.0) else size
