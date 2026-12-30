@@ -2427,6 +2427,46 @@ test "a voice with one side and one with two sound alike at full resonance and l
     try std.testing.expect(held);
 }
 
+test "a voice with two sides carried from the left to the right has no step under a ringing ladder" {
+    // What its louder side is divided by in front of the filters and
+    // multiplied with behind them moves with the place, turns round in the
+    // middle, and has to cancel at every sample: taken block by block, the
+    // sound would jump behind the filter, where nothing smooths it. A sine and
+    // what the ladder adds to it have next to nothing in their fourth
+    // difference; a step is all in it.
+    const BLOCKS = 200;
+    const rest = 20;
+    for ([_]bool{ false, true }) |to_and_fro| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const state = &eng.param_state;
+        for ([_]param.ParamID{ .osc1_engine, .osc1_level, .osc3_uni_count, .env_sustain, .drift_amount, .filter_cutoff, .filter_resonance, .osc1_pan }, [_]f64{ 0.0, 1.0, 2.0, 1.0, 0.0, 1500.0, 0.9, -1.0 }) |id, value| state.set_param(id, value);
+        state.set_param(.filter_type, @floatFromInt(@intFromEnum(voice.FilterAlgorithm.ladder)));
+        var out: [2][BLOCKS * BLOCK_SIZE]f32 = undefined;
+        for (0..60) |_| eng.process(out[0][0..BLOCK_SIZE], out[1][0..BLOCK_SIZE], BLOCK_SIZE);
+        eng.handle_midi_event(&[_]u8{ 0x90, 45, 100 });
+        for (0..100) |_| render_bus(eng, out[0][0..BLOCK_SIZE], out[1][0..BLOCK_SIZE]);
+        for (0..BLOCKS) |b| {
+            // Half a second across, or about the middle again and again.
+            const along = @as(f64, @floatFromInt(std.math.clamp(b, rest, BLOCKS - rest) - rest)) / (BLOCKS - 2 * rest);
+            state.set_param(.osc1_pan, if (to_and_fro) -@cos(std.math.tau * 4.0 * along) else 2.0 * along - 1.0);
+            render_bus(eng, out[0][b * BLOCK_SIZE ..][0..BLOCK_SIZE], out[1][b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+        }
+        for (&out, [_][]const u8{ "left", "right" }) |*side, name| {
+            var peak: f32 = 0.0;
+            var bend: f32 = 0.0;
+            for (side) |x| peak = @max(peak, @abs(x));
+            for (4..side.len) |i| bend = @max(bend, @abs(side[i] - 4.0 * side[i - 1] + 6.0 * side[i - 2] - 4.0 * side[i - 3] + side[i - 4]));
+            const db = 20.0 * @log10(bend / peak);
+            std.debug.print("\n  carried {s}, {s}: fourth difference {d:.1} dB, peak {d:.3}\n", .{ if (to_and_fro) "to and fro" else "across", name, db, peak });
+            // What is left is the place itself, a step a block in front of the
+            // filter, which smooths it. With the factors a step a block as
+            // well it was at -34 dB across and at -12 to and fro.
+            try std.testing.expect(peak > 0.05 and db < @as(f32, if (to_and_fro) -40.0 else -60.0));
+        }
+    }
+}
+
 test "filter: 64 voices through the ladder at full resonance stay at full scale, with the drive and without, as through the SVF" {
     // The ladder has no limiter of its own: a voice has room for what its
     // resonance makes, and the output stage holds the sum.
