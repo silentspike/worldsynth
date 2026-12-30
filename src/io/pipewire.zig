@@ -5,6 +5,7 @@ const build_options = @import("build_options");
 const alsa = if (build_options.enable_alsa) @import("alsa.zig") else struct {};
 const rt_stats = @import("rt_stats.zig");
 const audio_period = @import("audio_period.zig");
+const Cycles = @import("graph_cycles.zig").Cycles;
 
 // ── PipeWire Native Audio Client (WP-011) ───────────────────────────
 // Hand-written PipeWire C-Bindings fuer Audio-Output (Stereo).
@@ -170,6 +171,23 @@ pub const pw_buffer = extern struct {
     time: u64,
 };
 
+/// Where the graph stands (pw_stream_get_time_n, which may be asked by the
+/// audio thread). A server older than the last fields fills those it knows:
+/// it is told the size.
+pub const pw_time = extern struct {
+    now: i64 = 0,
+    /// Seconds a tick, as a fraction.
+    rate_num: u32 = 0,
+    rate_denom: u32 = 0,
+    ticks: u64 = 0,
+    delay: i64 = 0,
+    queued: u64 = 0,
+    buffered: u64 = 0,
+    queued_buffers: u32 = 0,
+    avail_buffers: u32 = 0,
+    size: u64 = 0,
+};
+
 pub const pw_stream_state = enum(i32) {
     ERROR = -1,
     UNCONNECTED = 0,
@@ -266,6 +284,7 @@ extern "pipewire-0.3" fn pw_stream_connect(
 extern "pipewire-0.3" fn pw_stream_disconnect(stream: *pw_stream) c_int;
 extern "pipewire-0.3" fn pw_stream_dequeue_buffer(stream: *pw_stream) ?*pw_buffer;
 extern "pipewire-0.3" fn pw_stream_queue_buffer(stream: *pw_stream, buffer: *pw_buffer) c_int;
+extern "pipewire-0.3" fn pw_stream_get_time_n(stream: *pw_stream, time: *pw_time, size: usize) c_int;
 extern "pipewire-0.3" fn pw_stream_get_node_id(stream: *pw_stream) u32;
 extern "pipewire-0.3" fn pw_stream_update_properties(stream: *pw_stream, dict: *const spa_dict) c_int;
 
@@ -391,6 +410,10 @@ pub const PipeWireClient = struct {
     /// Frames of the last call of the stream: the period the UI and the
     /// log show (they showed 256 whatever the graph ran at).
     period: audio_period.Period = .{ .frames = std.atomic.Value(u32).init(REQUESTED_QUANTUM) },
+    /// Whether the graph went on without a call (the audio thread's own), and
+    /// that the stream paused or began since the last one.
+    cycles: Cycles = .{},
+    interrupted: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     /// The quantum asked for while the stream runs, and the event that takes
     /// it to the loop's thread: a stream's properties are changed there only.
     asked_quantum: std.atomic.Value(u32) = std.atomic.Value(u32).init(REQUESTED_QUANTUM),
@@ -465,6 +488,7 @@ pub const PipeWireClient = struct {
             .sample_rate = rate,
             .stream_events = .{
                 .version = PW_VERSION_STREAM_EVENTS,
+                .state_changed = stateChanged,
                 .process = processCallback,
             },
             .format_pod = AudioFormatPod.build(rate),
@@ -568,6 +592,28 @@ pub const PipeWireClient = struct {
         _ = pw_main_loop_quit(self.main_loop);
     }
 
+    /// The loop's thread: the stream paused, began or was cut off.
+    fn stateChanged(userdata: ?*anyopaque, _: pw_stream_state, _: pw_stream_state, _: ?[*:0]const u8) callconv(.c) void {
+        const self: *PipeWireClient = @ptrCast(@alignCast(userdata orelse return));
+        self.interrupted.store(true, .release);
+    }
+
+    /// Cycles the graph went through without calling us are a gap in what is
+    /// heard: counted with the underruns of a device.
+    fn countMissed(self: *PipeWireClient, stream: *pw_stream, n_frames: u32) void {
+        if (self.interrupted.swap(false, .acquire)) self.cycles.forget();
+        var time = pw_time{};
+        if (pw_stream_get_time_n(stream, &time, @sizeOf(pw_time)) < 0) return self.cycles.forget();
+        const missed = self.cycles.missed(.{
+            .now_ns = time.now,
+            .ticks = time.ticks,
+            .ticks_rate = if (time.rate_num == 0) 0 else @as(f64, @floatFromInt(time.rate_denom)) / @as(f64, @floatFromInt(time.rate_num)),
+            .frames = n_frames,
+            .rate = self.sample_rate,
+        });
+        if (missed and build_options.enable_alsa) _ = alsa.AlsaClient.device_xruns.fetchAdd(1, .monotonic);
+    }
+
     /// PipeWire process callback — called from the RT audio thread.
     /// MUST NOT: malloc, free, lock mutex, print, syscall.
     /// F32P planar format: datas[0] = FL channel, datas[1] = FR channel.
@@ -616,6 +662,7 @@ pub const PipeWireClient = struct {
         }));
 
         self.period.called(n_frames, self.sample_rate);
+        self.countMissed(stream, n_frames);
         if (self.process_fn) |process| {
             process(out_fl, out_fr, n_frames);
         } else {
@@ -678,6 +725,16 @@ test "pw_buffer layout matches C ABI" {
     try std.testing.expectEqual(@as(usize, 16), @offsetOf(pw_buffer, "size"));
     try std.testing.expectEqual(@as(usize, 24), @offsetOf(pw_buffer, "requested"));
     try std.testing.expectEqual(@as(usize, 32), @offsetOf(pw_buffer, "time"));
+}
+
+test "pw_time layout matches C ABI" {
+    try std.testing.expectEqual(@as(usize, 64), @sizeOf(pw_time));
+    try std.testing.expectEqual(@as(usize, 0), @offsetOf(pw_time, "now"));
+    try std.testing.expectEqual(@as(usize, 8), @offsetOf(pw_time, "rate_num"));
+    try std.testing.expectEqual(@as(usize, 16), @offsetOf(pw_time, "ticks"));
+    try std.testing.expectEqual(@as(usize, 32), @offsetOf(pw_time, "queued"));
+    try std.testing.expectEqual(@as(usize, 48), @offsetOf(pw_time, "queued_buffers"));
+    try std.testing.expectEqual(@as(usize, 56), @offsetOf(pw_time, "size"));
 }
 
 test "spa_hook layout matches C ABI" {
