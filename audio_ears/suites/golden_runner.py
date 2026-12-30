@@ -181,13 +181,15 @@ def expected_of(model: str | None, patch: dict, variant: dict, note: int, sr: in
     """What a profile's `_model` gives for this patch, `note` the first it plays;
     None where it says nothing, and its rules are missing then, not met."""
     filt = patch.get("synth", {}).get("filter", {})
+    # Each is worked out for a filter that stands still at the patch's own
+    # values. The macros of a variant move it with an LFO and add drive and
+    # resonance: held against the patch's values, such a take misses them by
+    # what it is meant to do.
+    if any(variant.get("macro_states", {}).values()):
+        return None
     if model == "tb303":
         from ..core.tb303_model import reference_for
         return {"per_note_partials": reference_for(patch["id"], float(filt["cutoff"]), float(filt["resonance"]))}
-    # The two below are worked out for a filter that stands still and is not
-    # driven. The macros of a variant move it with an LFO and add drive.
-    if any(variant.get("macro_states", {}).values()):
-        return None
     if model == "vowel":
         from ..core.profiles import vowel_formants
         return dict(zip(("formant_1_hz", "formant_2_hz"), vowel_formants(float(filt["morph"]), float(filt["cutoff"]))))
@@ -196,6 +198,16 @@ def expected_of(model: str | None, patch: dict, variant: dict, note: int, sr: in
         h2, h3 = saw_through_svf(midi_hz(note), float(filt["cutoff"]), float(filt["resonance"]), sr)
         return {"harmonic_2_db_rel": h2, "harmonic_3_db_rel": h3}
     return None
+
+
+def profile_line(profile: dict) -> str:
+    """What the run says of a take's profile: a rule nothing was held against is named, not counted."""
+    missing = ", ".join(profile["missing"])
+    if profile["match_pct"] is None:
+        return f"not judged ({missing})"
+    judged = len(profile["met"]) + len(profile["failed"])
+    share = f"{profile['match_pct']} %" + (f" of the {judged} judged of {judged + len(profile['missing'])} rules" if missing else "")
+    return f"{share} (failed: {', '.join(profile['failed']) or 'none'}{f'; not judged: {missing}' if missing else ''})"
 
 
 def _profile_match(patch: dict, midi_pattern: dict, left: np.ndarray, right: np.ndarray, sr: int,
@@ -331,8 +343,7 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
                     "profile": profile,
                 })
                 if profile:
-                    print(f"    profile {patch.get('target_profile')}: {profile['match_pct']} % "
-                          f"(failed: {', '.join(profile['failed']) or 'none'})")
+                    print(f"    profile {patch.get('target_profile')}: {profile_line(profile)}")
 
             except Exception as e:
                 print(f"    ERROR: {e}")

@@ -65,15 +65,18 @@ vocal_vowel:
 
 chord_airy:
   _description: "Airy chord: its notes sound together, its highs are open, it begins softly and is not harsh"
-  # Four notes at one velocity through an open filter are equally loud. One
-  # that is missing leaves what its neighbours put there, over 20 dB less.
+  # The patch's saw and triangle begin with their fundamentals against each
+  # other (a saw here is 2p - 1) and part by 0.2 cent, the high notes sooner:
+  # worked out so, C3 lies 7 dB under E4. A note that is missing leaves what
+  # its neighbours put there, over 20 dB less.
   weakest_note_db: ">= -12"
-  # 8 to 16 kHz against the whole: -35 dB by the patch's saws and triangles
-  # behind a 12 dB low-pass at 6 kHz, -64 dB if that stood at 1 kHz.
+  # 8 to 16 kHz against the whole: -30 dB by the patch's saws and triangles
+  # behind a 12 dB low-pass at 6 kHz, -48 dB if that stood at 2 kHz.
   air_ratio_db: ">= -40"
   # Up in a straight line in 200 ms, the first 50 ms lie 17 dB under the top
   # and 12 under the held part (0.6); up in 10 ms they would lie 4 over it.
   attack_sustain_ratio: "<= -3"
+  # A weak rule, the pad's: worked out the patch lies at -12.5.
   harsh_ratio_db: "<= 0"
 
 saw_open_lowpass:
@@ -90,7 +93,9 @@ stack_full:
   _description: "Stress: sixteen held voices through an open low-pass, none of its three lowest missing, and nothing clips"
   # C2, E2 and G2: the other thirteen lie on harmonics of these, so their
   # level does not say whether they sound (core/profiles.py
-  # notes_of_their_own). Their velocities put them within 1 dB.
-  weakest_note_db: ">= -12"
+  # notes_of_their_own). Their velocities put them within 1 dB. Where one is
+  # missing the sub of the same key an octave up plays its pitch, a sine at
+  # 0.1 beside saws at 0.8: 12 to 13 dB less. Halfway between the two.
+  weakest_note_db: ">= -6"
   # The pack's own limit clip_peak_normal, 0.95 of full scale.
   peak_dbfs: "<= -0.45"

@@ -110,7 +110,7 @@ def test_a_saw_behind_the_open_filter_keeps_its_series_a_square_or_a_shut_filter
 
 def test_a_model_says_nothing_about_a_variant_that_moves_the_filter():
     pack = load_pack()
-    for patch, model in (("vocal_stab", "vowel"), ("topology_shootout", "saw_through_svf")):
+    for patch, model in (("vocal_stab", "vowel"), ("topology_shootout", "saw_through_svf"), ("diode_acid_lead", "tb303")):
         for name, variant in pack["render_variants"].items():
             got = golden_runner.expected_of(model, patch_named(patch), variant, 60, SR)
             assert (got is not None) == (name == "dry"), (patch, name)
@@ -118,6 +118,20 @@ def test_a_model_says_nothing_about_a_variant_that_moves_the_filter():
     m = {"fundamental_db_rel": 0.0, "harmonic_2_db_rel": -5.8, "harmonic_3_db_rel": -9.0}
     result = profiles.match_named("saw_open_lowpass", m, None)
     assert result["missing"] == ["harmonic_2_db_rel", "harmonic_3_db_rel"] and len(result["met"]) == 1
+    assert golden_runner.profile_line(result).startswith("100.0 % of the 1 judged of 3 rules (failed: none; not judged: harmonic_2_db_rel")
+
+
+def test_a_take_whose_only_rule_has_no_model_is_not_judged_and_said_to_be():
+    acid = patch_named("diode_acid_lead")
+    pattern = load_pack()["midi_patterns"][acid["midi_pattern_id"]]
+    x = saw(48, 4.0)
+    for name, variant in load_pack()["render_variants"].items():
+        result = golden_runner._profile_match(acid, pattern, x, x, SR, variant)
+        line = golden_runner.profile_line(result)
+        if name == "dry":
+            assert result["missing"] == [] and "%" in line
+        else:
+            assert result["match_pct"] is None and line == "not judged (per_note_partials)", name
 
 
 def chord_of(patch):
@@ -130,23 +144,46 @@ def test_only_the_notes_nothing_else_stands_in_for_are_asked():
     assert profiles.notes_of_their_own([n for _, _, n in chord_of("abuse_automation")]) == [36, 40, 43]
 
 
+def wave(kind, hz, seconds):
+    """The engine's waves from phase 0: a saw is 2p - 1, a triangle goes up first."""
+    t = np.arange(int(seconds * SR)) / SR
+    if kind == "sine":
+        return np.sin(2 * np.pi * hz * t)
+    if kind == "saw":
+        return sum(-2 / (np.pi * k) * np.sin(2 * np.pi * k * hz * t) for k in range(1, int(8000 / hz) + 1))
+    return sum(8 / np.pi ** 2 * (-1) ** (k // 2) / k ** 2 * np.sin(2 * np.pi * k * hz * t) for k in range(1, int(8000 / hz) + 1, 2))
+
+
 def test_each_note_of_its_own_is_missed_when_it_is_not_there():
-    for patch, level in (("sallenkey_airy_chord", 0.1), ("abuse_automation", 0.03)):
-        notes = [(0.0, 1.0, n) for _, _, n in chord_of(patch)]
-        chord = [n for _, _, n in notes]
-        full = sum(saw(n, 1.0, level) for n in chord)
-        assert profiles.profile_metrics(full, full, SR, notes=notes)["weakest_note_db"] >= -12.0
-        for gone in profiles.notes_of_their_own(chord):
-            gap = full - saw(gone, 1.0, level)
-            assert profiles.profile_metrics(gap, gap, SR, notes=notes)["weakest_note_db"] < -20.0, (patch, gone)
+    """By the profile's own limit, on the notes as the patch's oscillators give them."""
+    def airy(note):
+        hz, cent = profiles.midi_hz(note), 2 ** (1 / 1200)
+        return 0.6 * wave("saw", hz * cent ** 0.1, 8.0) + 0.4 * wave("triangle", hz * cent ** -0.1, 8.0)
+
+    def stacked(note):
+        return 0.8 * wave("saw", profiles.midi_hz(note), 1.0) + 0.1 * wave("sine", profiles.midi_hz(note) / 2, 1.0)
+
+    for patch, voice, seconds in (("sallenkey_airy_chord", airy, 8.0), ("abuse_automation", stacked, 1.0)):
+        rule = {"weakest_note_db": profiles.load_target_profiles()[patch_named(patch)["target_profile"]]["weakest_note_db"]}
+        notes = [(0.0, seconds, n) for _, _, n in chord_of(patch)]
+        # As hard as the pattern strikes each: where C2 is missing, the sub of a C3 at 100 is held against an E2 at 95.
+        struck = {n["note"]: n["velocity"] for n in load_pack()["midi_patterns"][patch_named(patch)["midi_pattern_id"]]["notes"]}
+        each = {n: 0.02 * struck[n] / 127 * voice(n) for _, _, n in notes}
+
+        def held_without(gone):
+            x = sum(v for n, v in each.items() if n != gone)
+            return profiles.match_profile(rule, profiles.profile_metrics(x, x, SR, notes=notes))
+        assert held_without(None)["match_pct"] == 100.0, (patch, held_without(None))
+        for gone in profiles.notes_of_their_own(list(each)):
+            assert held_without(gone)["match_pct"] == 0.0, (patch, gone, held_without(gone))
 
 
 def test_open_highs_are_told_from_a_closed_filter():
     notes = [(0.0, 1.0, n) for _, _, n in chord_of("sallenkey_airy_chord")]
     chord = sum(saw(n, 1.0, 0.1) for _, _, n in notes)
     air = {hz: profiles.profile_metrics(x, x, SR, notes=notes)["air_ratio_db"]
-           for hz in (6000.0, 1000.0) for x in [svf_low_pass(chord, hz, 0.1)]}
-    assert air[6000.0] >= -40.0 > air[1000.0], air
+           for hz in (6000.0, 2000.0) for x in [svf_low_pass(chord, hz, 0.15)]}
+    assert air[6000.0] >= -40.0 > air[2000.0], air
 
 
 def test_the_attack_of_the_two_envelopes_is_what_the_profiles_say():
