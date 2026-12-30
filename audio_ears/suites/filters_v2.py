@@ -18,6 +18,7 @@ from ..core.levels import at_voice_level
 from ..core.reading import TARGET
 from . import filter_limits
 from ..analyzers.objective import held_centroid, held_course, held_flatness
+from .filter_quiet import RESTS, is_rest, judge_dynamic_range, judge_noise_floor, louder_side
 from .analyzers import CutModAtomicAnalyzer, PerformanceAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
 from ..analyzers.objective.timing import SAME_NOISE, fit_svf_lowpass, same_noise, svf_lowpass_minus3db_hz
 
@@ -26,9 +27,8 @@ NO_TONE_DB = -80.0
 # Why 16 and 32 voices at once are not asked for a verdict on their copy.
 LOAD_REASON = ("a load test: whether 16 and 32 voices sound and hold; a dropout is counted inside the engine and read by gate B, "
                "and what it would leave on the copy is judged in the performance suite")
-# Why silence, jitter and range are judged on the engine's own signal alone.
-CONVERTER_REASON = ("the limit lies below the noise and the clock of an audio interface: on the copy the interface is measured, "
-                    "not the engine")
+# Why jitter is judged on the engine's own signal alone.
+CONVERTER_REASON = ("the limit lies below the clock of an audio interface: on the copy the interface is measured, not the engine")
 
 
 # ── Progress ──
@@ -40,7 +40,7 @@ _CAP_DURATIONS = {
     "4-ResoChar": 12, "5-BassComp": 12, "6-Drive": 7, "7-Morph": 10,
     "8-KeyTrack": 20, "13-VowelMorph": 16, "14-CombChar": 7, "16-Transient": 10,
     "17-Zipper": 8, "18-GainMatch": 16, "19-Stereo": 10, "20-CutMod": 4,
-    "22-NoiseFloor": 4, "24-DynRange": 4, "25-Aliasing": 7, "P1-Smoothness": 15,
+    "22-NoiseFloor": 55, "24-DynRange": 65, "25-Aliasing": 7, "P1-Smoothness": 15,
     "P2-BassRetain": 16, "P3-ResoBeauty": 12, "P4-ChordStab": 13, "P5-SweetSpot": 30,
     "P6-TopoMorph": 10, "P7-VoiceChar": 16, "P8-VocalQual": 16,
     "21-Performance": 25, "23-Jitter": 20,
@@ -115,6 +115,7 @@ def _stereo_metrics(left: np.ndarray, right: np.ndarray) -> dict[str, float]:
 
 def get_result_recording_map() -> dict[str, list[str]]:
     """Map scored tests to the recordings that represent them."""
+    from .test_registry import AGGREGATES
     sweet_spot = [
         f"ss_{fc}_{int(rv * 100)}_{int(dv * 100)}"
         for fc in [300, 800, 2000, 5000, 10000]
@@ -142,9 +143,9 @@ def get_result_recording_map() -> dict[str, list[str]]:
         "18-GainMatch": [f"gain_{name}" for name in ["SVF", "Ladder", "Diode", "K35", "SallenKey"]],
         "19-Stereo": [f"stereo_{name}" for name in ["SVF", "Ladder", "centre_SVF", "centre_Ladder"]],
         "20-CutMod": ["cutmod"],
-        "22-NoiseFloor": [f"nf_{name}" for name in ["SVF", "Ladder", "Diode", "K35"]],
+        "22-NoiseFloor": list(AGGREGATES["22-NoiseFloor"].recordings),
         "23-Jitter": [f"jitter_{name}" for name in ["SVF", "Ladder"]],
-        "24-DynRange": [f"dr_{name}" for name in ["SVF", "Ladder", "Diode", "K35"]],
+        "24-DynRange": list(AGGREGATES["24-DynRange"].recordings),
         "25-Aliasing": [f"alias_{name}" for name in ["SVF", "Ladder", "Diode", "K35"]],
         "P1-Smoothness": [f"sweep_{name}" for name in ["cutoff", "reso", "drive"]],
         "P2-BassRetain": ["bass_base", "bass_reso08", "bass_drive08", "bass_both", "bass_modulated"],
@@ -671,6 +672,9 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                 sp = RECORDINGS[rn]
                 _cap(rn)
                 setup(**sp.setup)
+                if is_rest(rn):
+                    rec(rn, note=sp.note, dur=sp.dur)
+                    continue
                 # The take begins with the voice sounding and goes on with
                 # its oscillator at nothing: the same voice, through the same
                 # filter, falls silent. A take of silence alone is what an
@@ -793,6 +797,15 @@ def _load_stereo(name: str) -> tuple[np.ndarray, np.ndarray, int] | None:
         return None
     left, right, sr = load_capture(_capture_path(name))
     return left, right, sr
+
+
+def _sides(name: str) -> tuple[tuple[np.ndarray, int], tuple[np.ndarray, int]]:
+    """The left and the right of a recording, each with its rate; twice the one there is where it has no two."""
+    both = _load_stereo(name)
+    if both is None:
+        return (_load(name),) * 2
+    left, right, sr = both
+    return (left, sr), (right, sr)
 
 
 def _each_channel(prefix: str, filters: list[str], measure) -> dict[str, dict]:
@@ -1155,7 +1168,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
     results = []
     sr = SAMPLE_RATE
 
-    from .test_registry import AGGREGATES as _AGG_ANA, RECORDINGS as _REC_ANA, expand_test_filter
+    from .test_registry import AGGREGATES as _AGG_ANA, RANGED, RECORDINGS as _REC_ANA, expand_test_filter
 
     # The recordings this run is asked about. The filter holds names of tests or of recordings: taken as it stood, a run
     # of `12-Stability` looked at no recording, and no fault in none of them was a 10.
@@ -1245,16 +1258,23 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         _plog(f"       → {result['name']}: {score}/10 {status}")
         return result
 
-    def _judged(test_id: str, found: dict[str, dict], metrics: dict) -> None:
+    def _judged(test_id: str, found: dict[str, dict], metrics: dict, loop: dict | None = None, **said) -> None:
         """A group whose measured values go against the catalog's limits.
 
-        On the UR22 copies the noise, the jitter and the range are those of
-        the interface: not measured there, judged on the engine's own signal.
+        Those are the engine's own signal's. A copy has the noise of the
+        interface in it: there `loop` says what stands over the loop at rest.
         """
+        if loop is not None:
+            ok = loop.get("excess_db", 1.0) <= 0.0
+            # Without a score attach_ur22_scores would put the likeness of the copies in its place, and
+            # that passes: what was not checked stands at 0 and says so in its detail.
+            score = 10 if ok else 0 if loop.get("not_checked") else 3
+            results.append(_simple_result({"name": test_id, "objective_score": score, "passed": ok, "gate": "quality",
+                                           "judged_over_the_loop": True, **loop}))
+            return
         score, ok = filter_limits.verdict(test_id, metrics)
-        results.append(_simple_result({"name": test_id, "objective_score": score, "passed": ok,
-                                       "gate": "quality", "not_over_the_loop": CONVERTER_REASON,
-                                       "detail": filter_limits.group_detail(found), **metrics}))
+        results.append(_simple_result({"name": test_id, "objective_score": score, "passed": ok, "gate": "quality",
+                                       "detail": filter_limits.group_detail(found), **said, **metrics}))
 
     def _envelope_peaks(x, sr, lo_hz=150.0, hi_hz=6000.0, prominence_db=3.0):
         """The maxima of the averaged spectrum (Welch) between lo_hz and hi_hz that
@@ -1327,9 +1347,9 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         # Stability tests at extreme settings: silence IS correct behavior
         # Determine from actual setup params, not string matching
         rec_setup = _ALL_RECS[rec_name].setup if rec_name in _ALL_RECS else {}
-        silence_expected = (group == "12-Stability"
-                            and rec_setup.get("cutoff", 9999) < 30
-                            and rec_setup.get("reso", 1.0) < 0.1)
+        # The loop at rest is recorded with no note, and the soft tone stands at -60 dBFS.
+        silence_expected = is_rest(rec_name) or rec_name.startswith("dr_soft_") or (
+            group == "12-Stability" and rec_setup.get("cutoff", 9999) < 30 and rec_setup.get("reso", 1.0) < 0.1)
         if has_nan or has_inf:
             health_ok, detail = False, "NaN/Inf"
         elif peak >= 0.99:
@@ -1337,7 +1357,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         elif rms_val < -60 and not silence_expected:
             health_ok, detail = False, f"SILENT rms={rms_val:.1f}dB"
         elif rms_val < -60 and silence_expected:
-            health_ok, detail = True, f"SILENT OK rms={rms_val:.1f}dB (silence expected at 20Hz/reso=0)"
+            health_ok, detail = True, f"SILENT OK rms={rms_val:.1f}dB (silence expected)"
         else:
             health_ok, detail = True, f"rms={rms_val:.1f}dB peak={peak:.3f}"
         _atomic_health[rec_name] = {"ok": health_ok, "detail": detail, "rms": rms_val, "peak": peak}
@@ -2115,20 +2135,37 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         results.append(_cap_score(r, ["cutmod"]))
 
     # ── Digital tests ──
-    # NoiseFloor: the worst filter decides.
+    # NoiseFloor: the worst filter decides. On the copies the loop at rest is
+    # the bound, recorded in the same run (filter_quiet.py).
+    on_the_loop = _UR22_SOURCE["calibration"] is not None
+
+    def _beside_the_rests(judge, prefix: str) -> dict:
+        """What `judge` says of the filters' takes, of each side against that side of the loop at rest."""
+        rests = [_sides(f"{prefix.split('_')[0]}_rest_{k + 1}") for k in range(RESTS)] if on_the_loop else None
+        takes = {name: _sides(prefix + name) for name in FILTER_NAMES}
+        judged = {side: judge({name: take[i] for name, take in takes.items()}, rests and [rest[i] for rest in rests])
+                  for i, side in enumerate(("left", "right"))}
+        for side, its in judged.items():
+            _plog(f"       {prefix}* {side}: {its['detail']}")
+            _plog(f"         {', '.join(f'{name} {max(level, -200.0):.2f}' for name, level in its.get('levels_dbfs_a', {}).items())}")
+        return louder_side(judged)
+
     if _need("22-NoiseFloor"):
         print("  [22] NoiseFloor...")
-        found = _each_channel("nf_", ["SVF", "Ladder", "Diode", "K35"], filter_limits.noise_floor)
+        found = _each_channel("nf_", FILTER_NAMES, filter_limits.noise_floor)
         _atomic_metrics.update(_by_recording("nf_", found, "silence_level_db"))
         metrics = {**filter_limits.worst(found, "silence_level_db", max), **filter_limits.worst(found, "sounding_level_db", min)}
-        _judged("22-NoiseFloor", found, metrics)
-    # DynRange: every filter that is recorded (Diode and K35 were, and never looked at)
+        _judged("22-NoiseFloor", found, metrics, _beside_the_rests(judge_noise_floor, "nf_") if on_the_loop else None)
+    # DynRange: beside a tone at full level, and beside one at -60 dBFS
     if _need("24-DynRange"):
         print("  [24] DynRange...")
-        found = _each_channel("dr_", ["SVF", "Ladder", "Diode", "K35"], filter_limits.dynamic_range)
+        found = _each_channel("dr_", RANGED, filter_limits.dynamic_range)
         _atomic_metrics.update(_by_recording("dr_", found, "noise_beside_tone_db"))
-        _judged("24-DynRange", found, {**filter_limits.worst(found, "noise_beside_tone_db", max),
-                                       **filter_limits.worst(found, "dynamic_range_db", min)})
+        soft = _beside_the_rests(judge_dynamic_range, "dr_soft_")
+        _judged("24-DynRange", {**found, "soft": soft},
+                {**filter_limits.worst(found, "noise_beside_tone_db", max), **filter_limits.worst(found, "dynamic_range_db", min),
+                 **({"beside_soft_tone_excess_db": soft["excess_db"]} if "excess_db" in soft else {})},
+                soft if on_the_loop else None)
     # Aliasing
     if _need("25-Aliasing"):
         print("  [25] Aliasing...")
@@ -2407,7 +2444,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         print("  [23] Jitter...")
         found = _each_channel("jitter_", ["SVF", "Ladder"], lambda sig, s: filter_limits.jitter(_steady(sig, s, 0.5), s))
         _atomic_metrics.update(_by_recording("jitter_", found, "jitter_us"))
-        _judged("23-Jitter", found, filter_limits.worst(found, "jitter_us", max))
+        _judged("23-Jitter", found, filter_limits.worst(found, "jitter_us", max), not_over_the_loop=CONVERTER_REASON)
 
     # ── P7-VoiceChar ── (Weltklasse: spectral richness + inter-voice differentiation)
     if _need("P7-VoiceChar"):
@@ -2531,7 +2568,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
                 continue
             test_id = r.get("name", "")
             # Material of a test has no score of its own (_material_only).
-            if test_id in ctx.test_defs and not r.get("material_of"):
+            if test_id in ctx.test_defs and not r.get("material_of") and not r.get("judged_over_the_loop"):
                 td = ctx.test_defs[test_id]
                 # Build metrics dict: copy ALL non-structural keys from result
                 metrics = {}
