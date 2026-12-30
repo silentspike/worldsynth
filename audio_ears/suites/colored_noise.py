@@ -93,7 +93,7 @@ def hold(rig: Rig, name: str, seconds: float, note: int = C4) -> None:
         rig.note_on(note, VELOCITY)
 
     try:
-        rig.record(name, LEAD_S + SETTLE_S + seconds + TAIL_S, during=strike)
+        rig.record(name, LEAD_S + SETTLE_S + seconds + TAIL_S, during=strike, from_onset=True)
     finally:
         rig.note_off(note)
     rig.settle(0.15)

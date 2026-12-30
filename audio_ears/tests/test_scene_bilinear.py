@@ -99,12 +99,16 @@ def test_the_sound_the_middle_is_held_against_comes_from_the_scenes():
 
 def test_the_parameters_are_asked_at_the_corners_too(monkeypatch):
     class Engine:
-        at = (0.0, 0.0)
+        """As through the window: a value waits until flush_ui sends it, and no note does so here."""
+        at = asked = (0.0, 0.0)
 
         def ws_send(self, text):
             said = scene_morph.json.loads(text)
-            x, y = self.at
-            self.at = (said["val"], y) if said["id"] == scene_morph.PARAM_MORPH_X else (x, said["val"])
+            x, y = self.asked
+            self.asked = (said["val"], y) if said["id"] == scene_morph.PARAM_MORPH_X else (x, said["val"])
+
+        def flush_ui(self):
+            self.at = self.asked
 
     def holds(corner_d):
         engine, scenes = Engine(), [*PATCHES[:3], corner_d]

@@ -296,6 +296,8 @@
         onclick={dropKey}
       >−</button>
     </div>
+    <!-- Above its bars, in the row that is there anyway: a row of its own took 16 px from them. -->
+    <span class="harm-label">HARMONICS</span>
   </div>
 
   <div class="wt-body">
@@ -325,7 +327,6 @@
     </div>
 
     <div class="harmonics-container">
-      <span class="harm-label">HARMONICS</span>
       <div
         class="harmonics-grid"
         role="group"
@@ -474,11 +475,12 @@
     width: 236px;
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
     flex-shrink: 0;
   }
 
   .harm-label {
+    width: 236px;
+    flex-shrink: 0;
     font-family: 'JetBrains Mono', monospace;
     font-size: 0.625rem;
     font-weight: 700;

@@ -12,6 +12,7 @@ const preset_format = @import("../presets/format.zig");
 const preset_library = @import("preset_library.zig");
 const midi_map_file = @import("midi_map_file.zig");
 const grain_scope_mod = @import("../engine/grain_scope.zig");
+const stereo_meter = @import("stereo_meter.zig");
 const input_pitch_mod = @import("../engine/input_pitch.zig");
 const ws_input_pitch = @import("ws_input_pitch.zig");
 const ws_clock = @import("ws_clock.zig");
@@ -868,8 +869,13 @@ pub const WsApp = struct {
     /// Where the grains of the grain cloud begin (#540): their count (u32),
     /// then MAX_GRAINS of position, octaves, pan, level (f32 each).
     pub const METERING_GRAINS_AT: usize = METERING_RUNTIME_AT + METERING_RUNTIME_WORDS * 4;
-    /// A metering frame in bytes (see formatMeteringBinary).
-    pub const METERING_FRAME_SIZE: usize = METERING_GRAINS_AT + 4 + grain_scope_mod.MAX_GRAINS * @sizeOf(grain_scope_mod.Grain);
+    /// Where the stereo image begins: the correlation of the channels
+    /// and the side against mid in dB (f32 each); NaN in silence
+    /// or an engine that does not measure it.
+    pub const METERING_STEREO_AT: usize = METERING_GRAINS_AT + 4 + grain_scope_mod.MAX_GRAINS * @sizeOf(grain_scope_mod.Grain);
+    /// A metering frame in bytes (see formatMeteringBinary). A field is only
+    /// ever added at the end: a reader takes the fields the length covers.
+    pub const METERING_FRAME_SIZE: usize = METERING_STEREO_AT + 2 * 4;
     /// Flags of a metering frame: the tempo is the host's (the tempo parameter does nothing).
     pub const METERING_TEMPO_FROM_HOST: u32 = 1;
 
@@ -2177,6 +2183,17 @@ pub const WsApp = struct {
         @memset(out[pos..][0..grain_bytes], 0);
         @memcpy(out[pos..][0 .. shown * @sizeOf(grain_scope_mod.Grain)], std.mem.sliceAsBytes(self.grains_shown[0..shown]));
         pos += grain_bytes;
+
+        // The stereo image of the last half second.
+        std.debug.assert(pos == METERING_STEREO_AT);
+        const stereo = [2]f32{
+            if (self.metering.stereo_correlation) |c| stereo_meter.unscaled(c.load(.acquire)) else std.math.nan(f32),
+            if (self.metering.stereo_width) |w| stereo_meter.unscaled(w.load(.acquire)) else std.math.nan(f32),
+        };
+        for (stereo) |value| {
+            std.mem.writeInt(u32, out[pos..][0..4], @bitCast(value), .little);
+            pos += 4;
+        }
 
         return pos;
     }
@@ -4173,7 +4190,7 @@ test "a metering frame ends with the views of the three oscillators, and is sile
     const POINTS = osc_scope_mod.POINTS;
     var frame: [WsApp.METERING_FRAME_SIZE]u8 = undefined;
     @memset(&frame, 0xAA);
-    try std.testing.expectEqual(@as(usize, 6756), app.formatMeteringBinary(&frame));
+    try std.testing.expectEqual(@as(usize, 6764), app.formatMeteringBinary(&frame));
     for (frame[WsApp.METERING_OSC_SCOPES_AT..WsApp.METERING_RUNTIME_AT]) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
 
     // A voice whose second oscillator plays a sine of 64 samples a period
@@ -4190,7 +4207,7 @@ test "a metering frame ends with the views of the three oscillators, and is sile
         scope.end_block();
     }
     app.set_osc_scope(&scope);
-    try std.testing.expectEqual(@as(usize, 6756), app.formatMeteringBinary(&frame));
+    try std.testing.expectEqual(@as(usize, 6764), app.formatMeteringBinary(&frame));
     var views: [osc_scope_mod.OSC_COUNT][POINTS]f32 = undefined;
     @memcpy(std.mem.sliceAsBytes(&views), frame[WsApp.METERING_OSC_SCOPES_AT..WsApp.METERING_RUNTIME_AT]);
     for (views[0], views[2]) |a, c| {
@@ -5182,6 +5199,51 @@ test "ws server: a program started while a server listens holds none of its stop
     for (named[0..pipes]) |name| try std.testing.expectEqual(@as(usize, 2), try ends(table, name));
     server.stop();
     for (named[0..pipes]) |name| try std.testing.expectEqual(@as(usize, 0), try ends(table, name));
+}
+
+test "a metering frame ends with the stereo image, NaN without a measurement" {
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(2667);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var frame: [WsApp.METERING_FRAME_SIZE]u8 = undefined;
+    const at = WsApp.METERING_STEREO_AT;
+
+    // A source without the stereo meter: both NaN.
+    var bare = WsApp.init(&state, &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    try std.testing.expectEqual(WsApp.METERING_FRAME_SIZE, bare.formatMeteringBinary(&frame));
+    try std.testing.expect(std.math.isNan(@as(f32, @bitCast(std.mem.readInt(u32, frame[at..][0..4], .little)))));
+    try std.testing.expect(std.math.isNan(@as(f32, @bitCast(std.mem.readInt(u32, frame[at + 4 ..][0..4], .little)))));
+
+    // Measured: the right channel half as loud as the left, and then silence.
+    var corr = std.atomic.Value(i32).init(0);
+    var width = std.atomic.Value(i32).init(0);
+    var source = atoms.source();
+    source.stereo_correlation = &corr;
+    source.stereo_width = &width;
+    var app = WsApp.init(&state, &learn, source, ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    var acc: stereo_meter.Accum = .{};
+    acc.add(0.5, 0.25);
+    acc.add(-0.5, -0.25);
+    var image: stereo_meter.Image = .{};
+    image.publish(acc, &corr, &width);
+    _ = app.formatMeteringBinary(&frame);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), @as(f32, @bitCast(std.mem.readInt(u32, frame[at..][0..4], .little))), 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, -9.5424), @as(f32, @bitCast(std.mem.readInt(u32, frame[at + 4 ..][0..4], .little))), 1e-3);
+    var quiet: stereo_meter.Accum = .{};
+    quiet.add(0.0, 0.0);
+    image.publish(quiet, &corr, &width);
+    _ = app.formatMeteringBinary(&frame);
+    try std.testing.expect(std.math.isNan(@as(f32, @bitCast(std.mem.readInt(u32, frame[at..][0..4], .little)))));
 }
 
 test "notes_plan stamps a take's notes ahead from one base; a plan with a bad event plays nothing" {

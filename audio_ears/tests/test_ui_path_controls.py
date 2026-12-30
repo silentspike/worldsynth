@@ -736,6 +736,57 @@ def test_a_move_in_a_take_by_a_wrong_control_fails_that_take():
     assert adapter.ledger.charge(results, {}, {"run_take": "run_1"}.get) == 1
 
 
+RIDE = [(0.4 + 0.025 * i, 200.0 + 100.0 * i) for i in range(41)]
+
+
+def test_a_ride_goes_by_its_control_in_one_message_with_the_notes():
+    adapter, desk = rig()
+    record(adapter, 60.0, "run_1")
+    late = adapter.ride("filter_cutoff", RIDE, [("on", 0.0, 100, [45])])
+    assert late == [pytest.approx(0.0, abs=1e-9)] * 41
+    ((testid, points, events),) = desk.rides
+    assert testid == "knob-cutoff" and points == [(pytest.approx(1000.0 * at), value) for at, value in RIDE]
+    assert events == [{"ms": 0.0, "on": True, "notes": [45], "val": 100}]
+    assert [entry for entry in desk.log if entry[1] == "set_param"] == [("ui", "set_param", CUTOFF, value) for _at, value in RIDE]
+    adapter.finish_ui()
+    assert adapter.ledger.errors == [] and adapter.ledger.counts() == (1, 0) and raw_sets(desk) == []
+
+
+def test_a_ride_says_how_late_each_value_went():
+    adapter, desk = rig()
+    desk.ride_late = {7: 31.0}
+    record(adapter, 60.0, "run_1")
+    late = adapter.ride("filter_cutoff", RIDE)
+    assert late[7] == pytest.approx(0.031) and max(late[:7] + late[8:]) < 1e-9
+
+
+def test_a_ride_by_a_wrong_control_fails_that_take():
+    adapter, desk = rig(controls(knob_cutoff={"param": 99}))
+    record(adapter, 60.0, "run_1")
+    adapter.ride("filter_cutoff", RIDE)
+    adapter.finish_ui()
+    assert adapter.ledger.errors and desk.engine[CUTOFF] == 1000.0
+    results = [{"name": "run_take", "objective_score": 10}]
+    assert adapter.ledger.charge(results, {}, {"run_take": "run_1"}.get) == 1
+
+
+def test_a_ride_of_a_control_that_is_gone_fails_that_take():
+    adapter, desk = rig(controls(knob_cutoff={"shown": lambda _engine: False}))
+    record(adapter, 60.0, "run_1")
+    assert adapter.ride("filter_cutoff", RIDE) == []
+    assert "rejected it" in adapter.ledger.errors[0]
+
+
+@pytest.mark.parametrize("why", ["no window", "no take"])
+def test_without_a_window_or_a_take_nothing_rides(why):
+    adapter, desk = rig()
+    if why == "no window":
+        adapter.internal_mode = True
+        record(adapter, 60.0, "run_1")
+    assert adapter.ride("filter_cutoff", RIDE, [("on", 0.0, 100, [45])]) is None
+    assert desk.rides == [] and [entry for entry in desk.log if entry[1] == "set_param"] == []
+
+
 def test_a_value_set_again_after_the_take_does_not_clear_the_take():
     adapter, _desk = rig(controls(knob_cutoff={"param": 99}))
     record(adapter, 60.0, "run_1")
@@ -1018,6 +1069,47 @@ WINDOW_KINDS = [("select_lfo_waveform", WAVE, 3), ("knob_lfo_rate", RATE, 5.0), 
                 ("btn_filter_power", POWER, 1.0), ("radio_sub_2", OCTAVE, 2)]
 
 
+KEYS = 218
+
+
+def key_frames_rig(monkeypatch, stands, less="btn-key-less"):
+    """The key frames of the wavetable: the buttons 3 and 4 bring a frame into use, the one beside them takes one away."""
+    monkeypatch.setitem(WINDOW, KEYS, {"testid": "btn-key-3", "kind": "choice", "choices": {"3": "btn-key-3", "4": "btn-key-4"},
+                                       **({"less": less} if less else {})})
+    page = {"btn-key-3": {"param": KEYS, "kind": "choice", "sets": 3.0, "adds": True},
+            "btn-key-4": {"param": KEYS, "kind": "choice", "sets": 4.0, "adds": True},
+            "btn-key-less": {"param": KEYS, "kind": "less"}}
+    desk = Desk(page, {KEYS: float(stands)})
+    adapter = TransportAdapter(desk.send, client=desk, fixture={"ui_window": WINDOW}, read_layer=desk.read, arrivals=desk,
+                               defaults=lambda: desk.defaults)
+    adapter._ui_layer = 0
+    return adapter, desk
+
+
+@pytest.mark.parametrize("stands", [1, 2, 3, 4])
+@pytest.mark.parametrize("value", [1, 2, 3, 4])
+def test_a_row_that_only_adds_goes_down_by_the_button_beside_it(monkeypatch, stands, value):
+    adapter, desk = key_frames_rig(monkeypatch, stands)
+    adapter.set_param(KEYS, value)
+    adapter.flush_ui()
+    assert adapter.ledger.errors == [] and desk.engine[KEYS] == value and raw_sets(desk) == []
+
+
+@pytest.mark.parametrize("value", [0, 1.5, 5])
+def test_a_row_that_only_adds_reaches_no_count_it_has_not(monkeypatch, value):
+    adapter, desk = key_frames_rig(monkeypatch, 2)
+    adapter.set_param(KEYS, value)
+    adapter.flush_ui()
+    assert desk.clicks == [] and "not to" in str(adapter.ledger.errors) + str(vars(adapter.ledger))
+
+
+def test_without_the_button_beside_it_the_row_does_not_reach_one(monkeypatch):
+    adapter, desk = key_frames_rig(monkeypatch, 2, less=None)
+    adapter.set_param(KEYS, 1)
+    adapter.flush_ui()
+    assert desk.clicks == [] and "not to 1" in str(adapter.ledger.errors) + str(vars(adapter.ledger))
+
+
 @pytest.mark.parametrize("testid, what, value", WINDOW_KINDS)
 def test_a_control_the_window_named_sets_its_parameter(testid, what, value):
     adapter, desk = window_rig()
@@ -1130,6 +1222,20 @@ def test_what_a_control_moves_besides_is_right_only_where_it_says_so(told, monke
         assert adapter.ledger.errors == [] and desk.engine[RATE] == 5.0 and raw_sets(desk) == []
     else:
         assert any("by btn-filter-power" in error for error in adapter.ledger.errors)
+
+
+@pytest.mark.parametrize("told", [True, False])
+@pytest.mark.parametrize("testid, number, value", [("knob-lfo-rate", RATE, 5.0), ("btn-filter-power", POWER, 1.0)])
+def test_what_a_control_leads_stays_where_it_brings_it(testid, number, value, told, monkeypatch):
+    # The place between the scenes and the switch of the morph: what the scenes hold follows, and is not set back.
+    monkeypatch.setitem(WINDOW, number, {**WINDOW[number], **({"leads": [RATE2]} if told else {})})
+    adapter, desk = window_rig(**{testid.replace("-", "_"): {"brings": {RATE2: 9.0}}})
+    adapter.set_param(RATE2, 5.0)
+    adapter.flush_ui()
+    adapter.set_param(number, value)
+    adapter.flush_ui()
+    assert desk.engine[number] == value and desk.engine[RATE2] == 9.0 and raw_sets(desk) == []
+    assert [f"by {testid}" in error for error in adapter.ledger.errors] == ([] if told else [True])
 
 
 def test_a_third_is_found_in_a_row_written_with_six_digits(monkeypatch):
@@ -1378,12 +1484,12 @@ def test_a_knob_of_layer_b_that_moves_layer_a_in_a_take_fails():
     assert "sub_level (34): moved from 0.0 to 0.9 by knob-reso" in error
 
 
-@pytest.mark.parametrize("beside", ["direct", "moves", "scene"])
+@pytest.mark.parametrize("beside", ["direct", "moves", "leads", "scene"])
 def test_what_is_set_beside_a_knob_in_a_take_for_a_reason_is_no_second_parameter(beside):
     adapter, desk = rig()
-    if beside == "moves":
+    if beside in ("moves", "leads"):
         moves_beside(desk, SUB)
-        adapter.fixture = {**FIXTURE, "ui_window": {RESO: {"testid": "knob-reso", "kind": "knob", "moves": [SUB]}}}
+        adapter.fixture = {**FIXTURE, "ui_window": {RESO: {"testid": "knob-reso", "kind": "knob", beside: [SUB]}}}
         adapter.fixture["ui_knobs"] = {CUTOFF: "knob-cutoff"}
     record(adapter, 60.0, "run_1")
     adapter.set_param(RESO, 0.5)

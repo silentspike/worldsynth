@@ -1431,6 +1431,35 @@ test "voices: a note struck and let go between two blocks sounds for a block's l
     }
 }
 
+test "voices: a choked key is let go: in a mono layer the key under it takes the voice back, and the pedal holds neither" {
+    const eng = try sine_test_engine(0);
+    defer destroy_test_engine(eng);
+    eng.param_state.set_param(.voice_mode, 1.0);
+    var out_l: [BLOCK_SIZE]f32 = undefined;
+    var out_r: [BLOCK_SIZE]f32 = undefined;
+    // With an id and a channel, and with neither.
+    for ([_][2]i32{ .{ 5, 0 }, .{ -1, -1 } }) |name| {
+        eng.process(&out_l, &out_r, BLOCK_SIZE);
+        eng.key_from_host(true, 60, 100, if (name[0] < 0) -1 else 4, @intCast(name[1]));
+        for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+        eng.key_from_host(true, 64, 100, name[0], @intCast(name[1]));
+        for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+        eng.choke_from_host(64, name[0], @intCast(name[1]));
+        for (0..8) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+        try std.testing.expectEqual(@as(u8, 0), eng.key_layers[64]);
+        try std.testing.expect(voice_of(eng, 64, 0) == null);
+        const back = voice_of(eng, 60, 0) orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(voice.EnvStage.sustain, eng.envelopes[back].stage);
+        // The pedal down: a choke ends the note all the same.
+        eng.handle_midi_event(&[_]u8{ 0xB0, 64, 127 });
+        eng.choke_from_host(60, -1, -1);
+        for (0..8) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+        try std.testing.expectEqual(@as(u32, 0), eng.voice_manager.active_count());
+        try std.testing.expectEqual(@as(u8, 0), eng.key_layers[60]);
+        eng.handle_midi_event(&[_]u8{ 0xB0, 64, 0 });
+    }
+}
+
 test "voices: a choke of the host ends the note it names, by key, by id, or both, and no other" {
     const eng = try sine_test_engine(0);
     defer destroy_test_engine(eng);

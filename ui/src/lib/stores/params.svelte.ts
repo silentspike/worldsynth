@@ -1,8 +1,9 @@
-import { bridge, type MeteringData, type RuntimeData } from '../bridge';
+import { bridge, type MeteringData, type RuntimeData, type StereoImage } from '../bridge';
 import { P, SHARED_PARAMS, LAYER_STRIDE } from '$lib/params/engine';
 import { layerStore, connectLayerSwitches } from './layer.svelte';
 import { toldChange } from './changes';
 import { forgetLastOn, historyLeft, reported } from './lastOn';
+import { sentTo, type Sent } from '$lib/utils/sent';
 
 const SHARED = new Set<number>(SHARED_PARAMS);
 
@@ -80,10 +81,15 @@ export const paramStore = {
     };
     soon(bump);
   },
+  /** What any control sent last for this parameter (utils/sent.ts); `exact`: the engine's number as it is. */
+  sent(id: number, exact = false): Sent {
+    return sentTo(exact ? id : inLayer(id));
+  },
   send(id: number, val: number): void {
     const number = inLayer(id);
     const before = values[number];
     values[number] = val;
+    sentTo(number).value = val;
     bridge.sendParam(number, val);
     historyLeft();
     toldChange(number, before, val);
@@ -96,6 +102,7 @@ export const paramStore = {
   sendExact(id: number, val: number): void {
     const before = values[id];
     values[id] = val;
+    sentTo(id).value = val;
     bridge.sendParam(id, val);
     historyLeft();
     toldChange(id, before, val);
@@ -159,6 +166,10 @@ export const meteringStore = {
   get fft() {
     return metering.fft;
   },
+  /** The notes that sound, a 128-bit mask (note n at bit n % 8 of byte n / 8). */
+  get activeNotes(): Uint8Array {
+    return metering.activeNotes;
+  },
   get waveform() {
     return metering.waveform;
   },
@@ -170,6 +181,10 @@ export const meteringStore = {
   /** What the audio callback measured (#540); undefined from an engine that does not send it. */
   get runtime(): RuntimeData | undefined {
     return metering.runtime;
+  },
+  /** The stereo image of the output; undefined from an engine that does not measure it. */
+  get stereo(): StereoImage | undefined {
+    return metering.stereo;
   },
   get oscWaves(): Float32Array[] | undefined {
     return metering.oscWaves;

@@ -278,12 +278,31 @@
     gap: 0.25rem;
     box-shadow: var(--panel-shadow);
     overflow: hidden;
+    container-type: inline-size;
   }
 
   .gc-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    white-space: nowrap;
+  }
+
+  /* Beside the scope and the FM matrix: two short lines, and the cloud keeps the rest. */
+  @container (max-width: 220px) {
+    .gc-header {
+      flex-wrap: wrap;
+      line-height: 1.2;
+    }
+
+    .gc-header .axes-note {
+      order: 1;
+      margin-left: 0;
+    }
+
+    .gc-header .fps-badge {
+      order: 2;
+    }
   }
 
   .section-title {
