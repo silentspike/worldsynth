@@ -106,6 +106,7 @@ T=zig-out/bin/worldsynth-presets
 $T check --factory presets/factory          # every parameter, meta, loudness, peaks, DC, silence
 $T check --factory --phrase full presets/factory   # eight keys at full velocity: the peak
 $T lint --factory presets/factory           # the file checks alone
+$T render PRESET --out take.wav --phrase roll   # one key struck eight times a second: does a strike cut the last one off?
 $T render PRESET --out take.wav             # 44.1 kHz, 32-bit float stereo, no sound card
 $T render PRESET --out take.wav --output-stage off --seed 3 --key 60 --tail 8
                                             # as the plugin plays by default, oscillators standing anywhere, from C4, 8 s after the last key

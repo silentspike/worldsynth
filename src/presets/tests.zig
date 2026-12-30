@@ -347,6 +347,36 @@ test "presets: without the output stage a take is what the plugin hands its host
     try testing.expect(peaks[1] > 1.0);
 }
 
+test "presets: in a roll one voice starts again from where it is, and every strike is heard" {
+    // A drum of one voice: a strike comes while the last one still sounds.
+    // Its envelope goes up from there, so no step in the wave is larger than
+    // the wave's own; a voice begun anew would drop to zero first.
+    const doc = try presetWith(&.{ .{ .osc1_engine, 0 }, .{ .voice_mode, 1 }, .{ .filter_cutoff, 20000 }, .{ .env_attack, 0.002 }, .{ .env_decay, 0.3 }, .{ .env_sustain, 0.0 }, .{ .env_release, 0.3 } });
+    defer doc.deinit();
+    const score = render.scoreOf(.roll);
+    try testing.expectEqual(@as(usize, 9), score.notes.len);
+    var take = try render.render(testing.allocator, doc, score);
+    defer take.deinit(testing.allocator);
+    const RATE: f64 = render.RATE;
+    var peak: f32 = 0.0;
+    var step: f32 = 0.0;
+    for (take.left[1..], take.left[0 .. take.left.len - 1]) |b, a| {
+        peak = @max(peak, @abs(b));
+        step = @max(step, @abs(b - a));
+    }
+    // C3 is a sine of 130.8 Hz: from one sample to the next 2 pi f / rate of its peak.
+    const own: f32 = @floatCast(2.0 * std.math.pi * 130.81 / RATE);
+    try testing.expect(step < 1.5 * own * peak);
+    for (score.notes) |n| {
+        const from: usize = @intFromFloat(n.on_s * RATE);
+        var before: f32 = 0.0;
+        var after: f32 = 0.0;
+        for (take.left[from - 350 .. from]) |x| before = @max(before, @abs(x));
+        for (take.left[from .. from + 700]) |x| after = @max(after, @abs(x));
+        try testing.expect(after > before and after > 0.8 * peak);
+    }
+}
+
 test "presets: a genetic preset plays its genome from the first block of the take" {
     // The take ran faster than time, and the engine's workers built the
     // tables beside it: its first notes played the table that stood before

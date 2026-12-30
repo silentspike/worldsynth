@@ -116,7 +116,7 @@ inline fn splat(value: f64) V2 {
     return @splat(value);
 }
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("../utilities/block.zig").SIZE;
 pub const NUM_BANDS: usize = 8;
 
 /// Where the bands are until they are moved (Hz), and the Q they have: the

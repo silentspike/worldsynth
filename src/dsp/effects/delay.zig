@@ -8,7 +8,7 @@ const builtin = @import("builtin");
 // and note division. Circular buffer with power-of-2 masking.
 // Zero heap allocation — delay line preallocated inline.
 
-pub const BLOCK_SIZE: u32 = 128;
+pub const BLOCK_SIZE: u32 = @import("../utilities/block.zig").SIZE;
 pub const MAX_DELAY: u32 = 262144; // ~5.9s @ 44.1kHz, must be power of 2
 const MASK: u32 = MAX_DELAY - 1;
 /// The pitch shifter's buffer and grain: PS_LEN samples, read between

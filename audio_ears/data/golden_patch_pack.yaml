@@ -8,29 +8,6 @@
 version: "1.0"
 
 # ---------------------------------------------------------------------------
-# Global Defaults
-# ---------------------------------------------------------------------------
-global_defaults:
-  sample_rate: 48000
-  oversampling: 1x
-  target_rms_dbfs: -12.0
-  smoothing_ms:
-    cutoff: 1.5
-    resonance: 3.0
-    drive: 5.0
-    morph: 12.0
-    formant_morph: 12.0
-    filter_type_switch: 20.0  # crossfade!
-    comb_feedback: 4.0
-    phaser_mix: 6.0
-  health_invariants:
-    clip_peak_normal: 0.95
-    clip_peak_extreme: 0.99
-    allow_nan: false
-    allow_inf: false
-    max_dropouts: 0
-
-# ---------------------------------------------------------------------------
 # Macros (3)
 # ---------------------------------------------------------------------------
 macros:
@@ -219,8 +196,6 @@ patches:
     midi_pattern_id: pad_sustained
     test_focus: [P1-Smoothness, 19-Stereo, 7-Morph]
     warmup_ms: 300
-    analysis_window_start_ms: 500
-    analysis_window_end_ms: -200
     synth:
       voices: 4
       oscillators:
@@ -255,8 +230,6 @@ patches:
     midi_pattern_id: bass_line
     test_focus: [5-BassComp, P3-ResoBeauty, 18-GainMatch]
     warmup_ms: 100
-    analysis_window_start_ms: 200
-    analysis_window_end_ms: -100
     synth:
       voices: 1
       # A massive bass (bass_massive): its fundamental the strongest partial,
@@ -298,8 +271,6 @@ patches:
     # falls among C3-C4's partials at 800 Hz.
     test_focus: [20-CutMod, 25-Aliasing]
     warmup_ms: 50
-    analysis_window_start_ms: 100
-    analysis_window_end_ms: -50
     synth:
       voices: 1
       oscillators:
@@ -326,8 +297,6 @@ patches:
     midi_pattern_id: pluck_pattern
     test_focus: [10-CombPitch, 12-Stability, 14-CombChar]
     warmup_ms: 50
-    analysis_window_start_ms: 100
-    analysis_window_end_ms: -50
     synth:
       voices: 4
       # The exciter goes into the comb at a level its drive leaves alone:
@@ -360,8 +329,6 @@ patches:
     midi_pattern_id: stab_pattern
     test_focus: [11-Formant, P8-VocalQual, 13-VowelMorph]
     warmup_ms: 50
-    analysis_window_start_ms: 100
-    analysis_window_end_ms: -50
     synth:
       voices: 1
       oscillators:
@@ -389,8 +356,6 @@ patches:
     midi_pattern_id: bass_line
     test_focus: [P7-VoiceChar, 1-Dispatch]
     warmup_ms: 100
-    analysis_window_start_ms: 200
-    analysis_window_end_ms: -100
     synth:
       voices: 1
       # A massive bass (bass_massive): its fundamental the strongest partial,
@@ -432,8 +397,6 @@ patches:
     midi_pattern_id: chord_spread
     test_focus: [P4-ChordStab, 16-Transient]
     warmup_ms: 200
-    analysis_window_start_ms: 300
-    analysis_window_end_ms: -100
     synth:
       voices: 4
       oscillators:
@@ -461,8 +424,6 @@ patches:
     midi_pattern_id: pad_sustained
     test_focus: [P1-Smoothness, 19-Stereo]
     warmup_ms: 500
-    analysis_window_start_ms: 700
-    analysis_window_end_ms: -200
     synth:
       voices: 4
       oscillators:
@@ -493,8 +454,6 @@ patches:
     midi_pattern_id: topology_single
     test_focus: [1-Dispatch, 18-GainMatch, P6-TopoMorph]
     warmup_ms: 200
-    analysis_window_start_ms: 300
-    analysis_window_end_ms: -100
     synth:
       voices: 1
       oscillators:
@@ -522,8 +481,6 @@ patches:
     midi_pattern_id: abuse_poly
     test_focus: [S1-HighVoice, S2-Automation, 21-Performance]
     warmup_ms: 200
-    analysis_window_start_ms: 300
-    analysis_window_end_ms: -100
     synth:
       voices: 16
       oscillators:

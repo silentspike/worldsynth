@@ -89,6 +89,7 @@ pub const dsp = struct {
         pub const dc_blocker = @import("dsp/utilities/dc_blocker.zig");
         pub const k_weighting = @import("dsp/utilities/k_weighting.zig");
         pub const glide = @import("dsp/utilities/glide.zig");
+        pub const block = @import("dsp/utilities/block.zig");
         pub const dc_block = @import("dsp/utilities/dc_block.zig");
         pub const halfband = @import("dsp/utilities/halfband.zig");
         pub const dispersion = @import("dsp/utilities/dispersion.zig");
@@ -132,6 +133,7 @@ pub const io = struct {
     pub const alsa_capture = @import("io/alsa_capture.zig");
     pub const rt_stats = @import("io/rt_stats.zig");
     pub const midi_timing = @import("io/midi_timing.zig");
+    pub const play_watch = @import("io/play_watch.zig");
     pub const rt = @import("io/rt.zig");
     pub const onnx_runtime = @import("io/onnx_runtime.zig");
     pub const cuda = @import("io/cuda.zig");
@@ -147,7 +149,6 @@ pub const io = struct {
     pub const spawn_clean = @import("io/spawn_clean.zig");
     pub const x11_embed = if (build_options.enable_webkit) @import("io/x11_embed.zig") else struct {};
     pub const midi = @import("io/midi.zig");
-    pub const ableton_link = @import("io/ableton_link.zig");
     pub const triple_buffer = @import("io/triple_buffer.zig");
     pub const ws_shapes = @import("io/ws_shapes.zig");
     pub const ctl_socket = @import("io/ctl_socket.zig");
@@ -264,6 +265,8 @@ const MON_RING_SIZE: u32 = 1 << MON_RING_BITS; // 65536 = 1.36s at 48kHz
 const MON_RING_MASK: u32 = MON_RING_SIZE - 1;
 var mon_ring_l: [MON_RING_SIZE]f32 = [_]f32{0.0} ** MON_RING_SIZE;
 var mon_ring_r: [MON_RING_SIZE]f32 = [_]f32{0.0} ** MON_RING_SIZE;
+/// Whether a voice played in the block a sample is from.
+var mon_ring_voices: [MON_RING_SIZE]bool = [_]bool{false} ** MON_RING_SIZE;
 var mon_ring_head = std.atomic.Value(u32).init(0); // write position (audio thread ONLY)
 
 // ── Atomics written by audio callback (minimal — 3 stores + timing) ──
@@ -509,6 +512,7 @@ fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
         for (0..n_frames) |i| {
             mon_ring_l[(w0 +% @as(u32, @intCast(i))) & MON_RING_MASK] = out_l[i];
             mon_ring_r[(w0 +% @as(u32, @intCast(i))) & MON_RING_MASK] = out_r[i];
+            mon_ring_voices[(w0 +% @as(u32, @intCast(i))) & MON_RING_MASK] = false;
         }
         mon_ring_head.store(w0 +% @as(u32, @intCast(n_frames)), .release);
         mon_n_frames.store(n_frames, .release);
@@ -522,7 +526,10 @@ fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
         var placed: [SOFT_MIDI_SIZE]io.midi_timing.Placed = undefined;
         const anchor = io.midi_timing.takeAnchor();
         const placed_count = io.midi_timing.collect(@TypeOf(soft_midi), &soft_midi, &held_midi, anchor, n_frames, eng.sample_rate, &placed);
-        if (comptime build_options.enable_alsa) io.alsa.AlsaClient.capture_writer.notesPlaced(placed[0..placed_count]);
+        if (comptime build_options.enable_alsa) {
+            io.alsa.AlsaClient.capture_writer.blockAt(anchor, eng.sample_rate);
+            io.alsa.AlsaClient.capture_writer.notesPlaced(placed[0..placed_count]);
+        }
         var had_note_on = false;
         for (placed[0..placed_count]) |m| {
             if (m.bytes[0] & 0xF0 == 0x90 and m.bytes[2] > 0) had_note_on = true;
@@ -548,21 +555,26 @@ fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
         io.midi_clock.receive();
 
         // 2. Process audio in chunks.
+        const voices_before = eng.voice_manager.active_count();
         var block = BlockRender{ .eng = eng, .out_l = out_l, .out_r = out_r };
         io.midi_timing.render(&block, placed[0..placed_count], n_frames, EngineModule.BLOCK_SIZE);
         _ = mon_cb_count.fetchAdd(1, .monotonic);
 
         // 3. Copy output to monitor ring buffer (~100ns for 256 samples)
         //    This is the ONLY output-touching code after process().
+        const voices_now = eng.voice_manager.active_count();
+        // A voice that ended in this block sounded in it.
+        const played = voices_before > 0 or voices_now > 0;
         const w = mon_ring_head.load(.monotonic);
         for (0..n_frames) |i| {
             mon_ring_l[(w +% @as(u32, @intCast(i))) & MON_RING_MASK] = out_l[i];
             mon_ring_r[(w +% @as(u32, @intCast(i))) & MON_RING_MASK] = out_r[i];
+            mon_ring_voices[(w +% @as(u32, @intCast(i))) & MON_RING_MASK] = played;
         }
         mon_ring_head.store(w +% @as(u32, @intCast(n_frames)), .release);
 
         // 4. Publish voice count + buffer size (2 atomic stores)
-        mon_voices.store(eng.voice_manager.active_count(), .release);
+        mon_voices.store(voices_now, .release);
         mon_n_frames.store(n_frames, .release);
 
         // 5. The callback's own time, start to here.
@@ -642,19 +654,12 @@ fn monitorThread(sample_rate_val: u32) void {
     // Cumulative counters (published to atomics for health report)
     var total_clips: u32 = 0;
     var total_dropouts: u32 = 0;
-    var total_silent_active: u32 = 0;
     var total_disc: u32 = 0;
-    var total_stutters: u32 = 0;
-    var max_stutter_len: u32 = 0;
     var true_peak: f32 = 0.0;
     var rms_sum: f64 = 0.0;
     var rms_count: u64 = 0;
     var dc_sum: f64 = 0.0;
-    var noise_floor_max: f32 = 0.0;
-
-    // Stutter detection: consecutive near-zero samples during active playback
-    var zero_run_len: u32 = 0;
-    const STUTTER_THRESH: u32 = 48; // >1ms at 48kHz = stutter
+    var watch = io.play_watch.PlayWatch.init(sample_rate_val);
 
     // ── Streaming WAV capture (--capture mode) ──
     var cap_file: ?std.fs.File = null;
@@ -700,8 +705,6 @@ fn monitorThread(sample_rate_val: u32) void {
         var interval_clips: u32 = 0;
         var interval_has_audio: bool = false;
         var interval_disc: u32 = 0;
-        var interval_stutters: u32 = 0;
-        var interval_silent_active: u32 = 0;
         var interval_samples: u32 = 0;
         var interval_sq_l: f64 = 0.0;
         var interval_sq_r: f64 = 0.0;
@@ -724,20 +727,9 @@ fn monitorThread(sample_rate_val: u32) void {
             if (al >= 1.0 or ar >= 1.0) interval_clips += 1;
 
             // Has audio (above noise threshold)
-            const sample_has_audio = (al > 0.00001 or ar > 0.00001);
-            if (sample_has_audio) {
-                // End of zero run — check if stutter
-                if (zero_run_len >= STUTTER_THRESH and voices > 0) {
-                    interval_stutters += 1;
-                    if (zero_run_len > max_stutter_len) max_stutter_len = zero_run_len;
-                }
-                zero_run_len = 0;
-                interval_has_audio = true;
-            } else {
-                zero_run_len += 1;
-                // Silent sample while voices active
-                if (voices > 0) interval_silent_active += 1;
-            }
+            if (al > 0.00001 or ar > 0.00001) interval_has_audio = true;
+            // Gaps in the sound, and sound without a voice.
+            watch.sample(sl, sr_s, mon_ring_voices[pos]);
 
             // Discontinuity (large jump between consecutive samples)
             if (@abs(sl - prev_sl) > 0.5) interval_disc += 1;
@@ -748,13 +740,6 @@ fn monitorThread(sample_rate_val: u32) void {
             interval_sq_l += @as(f64, sl) * @as(f64, sl);
             interval_sq_r += @as(f64, sr_s) * @as(f64, sr_s);
             dc_sum += @as(f64, sl) + @as(f64, sr_s);
-
-            // Noise floor: max |sample| when NO voices are active
-            // (should be exactly 0.0 — any non-zero value = noise)
-            if (voices == 0) {
-                if (al > noise_floor_max) noise_floor_max = al;
-                if (ar > noise_floor_max) noise_floor_max = ar;
-            }
 
             // Wave capture (in monitor thread — no RT impact)
             if (wave_cap_armed.load(.monotonic) and !wave_cap_done.load(.monotonic)) {
@@ -800,16 +785,15 @@ fn monitorThread(sample_rate_val: u32) void {
         // ── Update cumulative counters ──
         total_clips += interval_clips;
         total_disc += interval_disc;
-        total_stutters += interval_stutters;
-        total_silent_active += interval_silent_active;
         if (interval_peak_l > true_peak) true_peak = interval_peak_l;
         if (interval_peak_r > true_peak) true_peak = interval_peak_r;
 
         // Dropout detection (had audio → silence while voices active)
-        if (!interval_has_audio and voices > 0 and prev_had_audio) {
-            total_dropouts += 1;
+        // A look that found no new samples says nothing about them.
+        if (interval_samples > 0) {
+            if (!interval_has_audio and watch.inside and prev_had_audio) total_dropouts += 1;
+            prev_had_audio = interval_has_audio;
         }
-        prev_had_audio = interval_has_audio;
 
         // ── Publish to atomics (for health report + VU display) ──
         mon_peak_l.store(@intFromFloat(interval_peak_l * 10000.0), .release);
@@ -821,11 +805,11 @@ fn monitorThread(sample_rate_val: u32) void {
         mon_clip_count.store(total_clips, .release);
         image.publish(interval_image, &mon_stereo_corr, &mon_stereo_width);
         mon_dropout_count.store(total_dropouts, .release);
-        mon_silent_blocks.store(total_silent_active, .release);
+        mon_silent_blocks.store(watch.silent_samples, .release);
         mon_discontinuities.store(total_disc, .release);
-        mon_stutter_count.store(total_stutters, .release);
-        mon_stutter_max_samples.store(max_stutter_len, .release);
-        mon_noise_floor.store(@intFromFloat(noise_floor_max * 1000000.0), .release);
+        mon_stutter_count.store(watch.stutters, .release);
+        mon_stutter_max_samples.store(watch.longest, .release);
+        mon_noise_floor.store(@intFromFloat(watch.noise * 1000000.0), .release);
         if (rms_count > 0) {
             const rms_linear: f32 = @floatCast(@sqrt(rms_sum / @as(f64, @floatFromInt(rms_count))));
             mon_rms_val.store(@intFromFloat(rms_linear * 10000.0), .release);
@@ -890,7 +874,7 @@ fn monitorThread(sample_rate_val: u32) void {
         // Alert tags
         const clip_tag: []const u8 = if (total_clips > 0) " CLIP!" else "";
         const xrun_tag: []const u8 = if (xruns > 0) " XRUN!" else "";
-        const stut_tag: []const u8 = if (total_stutters > 0) " STUT!" else "";
+        const stut_tag: []const u8 = if (watch.stutters > 0) " STUT!" else "";
         const nf_tag: []const u8 = if (nf_val > 0.0001) " NOISE!" else "";
 
         std.debug.print("\r  VU L[{s}] {d:6.1}dB  R[{s}] {d:6.1}dB  v={d} buf={d}({d:.1}ms) proc={d}us max={d}us pk={d:.1}dB c={d} x={d} st={d} nf={d:.0}u d={d} ml={d}us{s}{s}{s}{s}      ", .{
@@ -900,7 +884,7 @@ fn monitorThread(sample_rate_val: u32) void {
             buf_lat_ms,     cb_us,
             cb_max_us,      true_pk_db,
             total_clips,    xruns,
-            total_stutters,
+            watch.stutters,
             nf_val * 1000000.0, // noise floor in micro-units
             total_dropouts,
             midi_lat_us,
@@ -1277,7 +1261,8 @@ fn testMidiThread() void {
     std.debug.print("  Dropouts (glitch)    : {d}{s}\n", .{ final_dropouts, if (final_dropouts > 0) @as([]const u8, " *** WARN ***") else @as([]const u8, " OK") });
     std.debug.print("  Stutters (>1ms gap)  : {d}{s}\n", .{ final_stutters, if (final_stutters > 0) @as([]const u8, " *** FAIL ***") else @as([]const u8, " OK") });
     if (final_stutter_max > 0) {
-        const stutter_ms: f32 = @as(f32, @floatFromInt(final_stutter_max)) / 48.0;
+        const rate: f32 = if (global_engine) |eng| eng.sample_rate else 48000.0;
+        const stutter_ms = @as(f32, @floatFromInt(final_stutter_max)) * 1000.0 / rate;
         std.debug.print("  Longest stutter      : {d} samples ({d:.1}ms)\n", .{ final_stutter_max, stutter_ms });
     }
     std.debug.print("  Silent+active samples: {d}{s}\n", .{ final_silent, if (final_silent > 0) @as([]const u8, " *** WARN ***") else @as([]const u8, " OK") });
@@ -2447,6 +2432,7 @@ test {
     _ = io.pipewire;
     _ = io.alsa;
     _ = io.rt;
+    _ = io.play_watch;
     _ = io.onnx_runtime;
     _ = io.cuda;
     _ = io.tensorrt;
@@ -2525,7 +2511,6 @@ test {
     _ = io.x11_embed;
     _ = io.midi;
     _ = io.midi_clock;
-    _ = io.ableton_link;
     _ = io.triple_buffer;
     _ = io.ws_shapes;
     _ = io.page_uri;

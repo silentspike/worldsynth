@@ -26,7 +26,7 @@
    8 audio_ears/tests/test_filters_ur22_same_analysis.py
    4 audio_ears/tests/test_fundamental_hz.py
    7 audio_ears/tests/test_fx_order_no_order.py
-   5 audio_ears/tests/test_gate_b_desktop.py
+  12 audio_ears/tests/test_gate_b_desktop.py
    4 audio_ears/tests/test_gate_d_paths.py
    3 audio_ears/tests/test_gate_e_regression.py
   15 audio_ears/tests/test_genome_model.py
@@ -74,6 +74,7 @@
    2 audio_ears/tests/test_param_numbers.py
    6 audio_ears/tests/test_partials.py
   10 audio_ears/tests/test_patch_engine.py
+  74 audio_ears/tests/test_patches_play_every_field.py
    2 audio_ears/tests/test_power_centroid.py
    4 audio_ears/tests/test_preflight_ur22.py
   68 audio_ears/tests/test_presets_suite.py
@@ -101,7 +102,7 @@
   10 audio_ears/tests/test_snapshots.py
    7 audio_ears/tests/test_suite_table.py
    6 audio_ears/tests/test_suites_on_appliance.py
-  40 audio_ears/tests/test_take_events.py
+  44 audio_ears/tests/test_take_events.py
   46 audio_ears/tests/test_takes_from_the_onset.py
   12 audio_ears/tests/test_takes_ready.py
    7 audio_ears/tests/test_target_profiles.py

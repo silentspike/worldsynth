@@ -3730,9 +3730,17 @@ const TestPair = struct {
 
     fn open() !TestPair {
         var fds: [2]i32 = undefined;
-        const rc = std.os.linux.socketpair(std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM, 0, &fds);
+        const rc = std.os.linux.socketpair(std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM | std.os.linux.SOCK.CLOEXEC, 0, &fds);
         if (std.os.linux.E.init(rc) != .SUCCESS) return error.SkipZigTest;
         return .{ .ours = fds[0], .peer = fds[1] };
+    }
+
+    /// The peer goes away for every holder of its socket. A test beside this
+    /// one starts a program: from its fork on it holds a copy, and closing
+    /// this one alone leaves the peer there.
+    fn leave(self: TestPair) void {
+        std.posix.shutdown(self.peer, .both) catch {};
+        std.posix.close(self.peer);
     }
 
     fn close(self: TestPair) void {
@@ -4234,6 +4242,29 @@ test "a metering frame ends with the views of the three oscillators, and is sile
     // What stood before the views is where it was (the recorders of B to D rest).
     const rest_bits: u32 = @bitCast(@as(f32, -1.0));
     try std.testing.expectEqual(rest_bits, std.mem.readInt(u32, frame[4156..4160], .little));
+
+    // The grains: none without an engine, then those of its picture, which
+    // stays until the next one is ready.
+    const at = WsApp.METERING_GRAINS_AT;
+    try std.testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, frame[at..][0..4], .little));
+    var picture = grain_scope_mod.GrainScope{};
+    const played = [_]grain_scope_mod.Grain{
+        .{ .position = 0.25, .octaves = -1.0, .pan = 0.5, .level = 0.75 },
+        .{ .position = 0.5, .octaves = 0.0, .pan = -1.0, .level = 1.0 },
+    };
+    @memcpy(picture.grains[0..played.len], &played);
+    picture.count = played.len;
+    picture.ready.store(true, .release);
+    app.grain_scope = &picture;
+    for (0..2) |_| {
+        _ = app.formatMeteringBinary(&frame);
+        try std.testing.expectEqual(@as(u32, played.len), std.mem.readInt(u32, frame[at..][0..4], .little));
+        try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&played), frame[at + 4 ..][0..@sizeOf(@TypeOf(played))]);
+    }
+    // The note is over: a picture without grains empties the frame.
+    picture.capture(null);
+    _ = app.formatMeteringBinary(&frame);
+    try std.testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, frame[at..][0..4], .little));
 }
 
 test "the meters of a metering frame show the level of the last interval per channel, not the mean since the start (#539 B2)" {
@@ -4897,7 +4928,7 @@ test "a client dropped for a send that failed leaves no gesture open in the hist
     _ = app.processCommandFrom(&conn, "{\"cmd\":\"undo_gesture\",\"val\":1}", &buf);
     _ = app.processCommandFrom(&conn, "{\"cmd\":\"set_param\",\"id\":31,\"val\":500}", &buf);
     // The window is gone: the next frame finds nobody and takes it off the list.
-    std.posix.close(pair.peer);
+    pair.leave();
     for (0..2) |_| WsApp.sendOrDrop(&app.client_count, &app.clients[0], .text, "x");
     try std.testing.expect(app.clients[0].conn == null);
     // Then the library's reader ends and says so.
