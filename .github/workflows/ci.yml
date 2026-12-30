@@ -274,6 +274,13 @@ jobs:
           cut -c1-160 genomes.txt
           [ "$rc" -eq 0 ]
 
+      # The DSP's tests without the engine and without a system library, for
+      # quick work on one module. Nothing else builds this step: it had stopped
+      # compiling, and nobody saw it.
+      - name: DSP tests alone
+        timeout-minutes: 15
+        run: zig build test-dsp -Doptimize=Debug -Dcpu=native --summary all
+
       # No way from the audio thread to a lock, a system call, a spin loop or
       # what is marked as off the audio thread. The program as well: the
       # callbacks JACK, PipeWire and ALSA call are in no test. Into a folder

@@ -148,7 +148,6 @@ pub const io = struct {
     pub const spawn_clean = @import("io/spawn_clean.zig");
     pub const x11_embed = if (build_options.enable_webkit) @import("io/x11_embed.zig") else struct {};
     pub const midi = @import("io/midi.zig");
-    pub const ableton_link = @import("io/ableton_link.zig");
     pub const triple_buffer = @import("io/triple_buffer.zig");
     pub const ws_shapes = @import("io/ws_shapes.zig");
     pub const ctl_socket = @import("io/ctl_socket.zig");
@@ -2508,7 +2507,6 @@ test {
     _ = io.x11_embed;
     _ = io.midi;
     _ = io.midi_clock;
-    _ = io.ableton_link;
     _ = io.triple_buffer;
     _ = io.ws_shapes;
     _ = io.page_uri;

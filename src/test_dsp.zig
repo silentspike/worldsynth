@@ -1,6 +1,6 @@
 // Test-only root file: imports ONLY DSP modules (no IO/audio/WebKit).
 // Compiles 10x faster because no system library linking needed.
-// Usage: zig build test-dsp -- -Dtest-filter="LFO-A"
+// Usage: zig build test-dsp -Dtest-filter="LFO-A"
 
 comptime {
     // DSP modules with tests
@@ -17,7 +17,6 @@ comptime {
     _ = @import("engine/param.zig");
     _ = @import("engine/param_smooth.zig");
     _ = @import("engine/tables.zig");
-    _ = @import("engine/engine.zig");
     _ = @import("dsp/quality.zig");
     _ = @import("dsp/utilities/oversampling.zig");
     _ = @import("dsp/utilities/fast_math.zig");
