@@ -204,6 +204,20 @@ def _engine_capture_f32(path: Path, name: str) -> np.ndarray:
     return samples
 
 
+def _fetch_take(name: str, run_id: str) -> Path:
+    """The engine's recording `run_id` as `{name}.raw`, and as the float32 file the suites load."""
+    local_path, local_raw_path = WAV_DIR / f"{name}.f32raw", WAV_DIR / f"{name}.raw"
+    # Never analyse a capture left over from an earlier run with this name.
+    local_path.unlink(missing_ok=True)
+    local_raw_path.unlink(missing_ok=True)
+    if _is_local_appliance():
+        shutil.copy2(str(Path(APPLIANCE_EARS_DIR) / f"{run_id}.raw"), str(local_raw_path))
+    else:
+        _copy_from_appliance(run_id, local_raw_path)
+    _engine_capture_f32(local_raw_path, name).tofile(str(local_path))
+    return local_path
+
+
 def record_raw(ws_send: WsSender, name: str, duration_s: float) -> Path:
     """Record audio via engine. Serialized — only one recording at a time.
 
@@ -254,18 +268,7 @@ def record_raw(ws_send: WsSender, name: str, duration_s: float) -> Path:
         meta_path = WAV_DIR / f"{name}.run_id"
         meta_path.write_text(run_id)
 
-        # Mirror appliance raw locally, then convert it into the float32 cache
-        # expected by the suite loaders.
-        local_path = WAV_DIR / f"{name}.f32raw"
-        local_raw_path = WAV_DIR / f"{name}.raw"
-        # Never analyse a capture left over from an earlier run with this name.
-        local_path.unlink(missing_ok=True)
-        local_raw_path.unlink(missing_ok=True)
-        if local_appliance:
-            shutil.copy2(str(Path(APPLIANCE_EARS_DIR) / f"{run_id}.raw"), str(local_raw_path))
-        else:
-            _copy_from_appliance(run_id, local_raw_path)
-        _engine_capture_f32(local_raw_path, name).tofile(str(local_path))
+        local_path = _fetch_take(name, run_id)
 
     # Log UR22 segment timestamps
     _log_ur22_segment(name, dur, started_at=record_started_at, settle_after_s=0.5)
@@ -278,11 +281,25 @@ def record_raw(ws_send: WsSender, name: str, duration_s: float) -> Path:
 def set_run_id(name: str, run_id: str) -> None:
     """A result kept from an earlier run of a suite goes by the recording it was measured on, and by its place in the loop."""
     (WAV_DIR / f"{name}.run_id").write_text(run_id)
+    try:  # the file under this name is that of the last run: the loop would be held against another take
+        _fetch_take(name, run_id)
+    except (CaptureError, OSError) as error:
+        (WAV_DIR / f"{name}.ur22").unlink(missing_ok=True)
+        print(f"    {name}: NOT MEASURED over the UR22: the recording {run_id} is not there any more ({error})", flush=True)
+        return
     place = _UR22_PLACES.get(run_id)
     if place:
         (WAV_DIR / f"{name}.ur22").write_text(place)
-    elif place is not None:  # the loop missed it: the place that stands there is that of a later recording
+        if run_id in _UR22_TAKES:
+            (WAV_DIR / f"{name}.ur22take").write_bytes(_UR22_TAKES[run_id])
+    else:  # the loop missed it, or was not there: the place that stands there is that of a later recording
         (WAV_DIR / f"{name}.ur22").unlink(missing_ok=True)
+
+
+def keep_ur22_take(name: str, place: str) -> None:
+    """The loop's take of its own (ur22.Ur22Take) goes with the engine's recording made in it, for `set_run_id`."""
+    if run_id := get_run_id(name):
+        _UR22_PLACES[run_id], _UR22_TAKES[run_id] = place, (WAV_DIR / f"{name}.ur22take").read_bytes()
 
 
 def get_run_id(name: str) -> str:
@@ -376,6 +393,7 @@ ur22_take_active = False
 
 # Where in the session a recording lies, by its run id; "" for one the recorder missed.
 _UR22_PLACES: dict[str, str] = {}
+_UR22_TAKES: dict[str, bytes] = {}  # the same for a take of the loop's own: a few seconds at another rate
 _UR22_LOST: dict[str, str] = {}
 
 
