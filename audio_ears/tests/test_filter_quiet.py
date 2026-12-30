@@ -2,7 +2,8 @@
 import numpy as np
 import pytest
 
-from audio_ears.suites.filter_quiet import TONE_HZ, judge_dynamic_range, judge_noise_floor
+from audio_ears.core.quiet import beside_tone_dbfs_a
+from audio_ears.suites.filter_quiet import RESTS, TONE_HZ, is_rest, judge_dynamic_range, judge_noise_floor
 from audio_ears.suites.test_registry import AGGREGATES, FILTER_NAMES, RECORDINGS
 
 SR = 48000
@@ -84,3 +85,23 @@ def test_every_filter_is_recorded_for_both():
         takes = AGGREGATES[group].recordings
         assert all(f"{prefix}_{name}" in takes for name in FILTER_NAMES)
         assert all(name in RECORDINGS for name in takes) and not AGGREGATES[group].informational
+
+
+@pytest.mark.parametrize("sr", [44100, 48000, 96000])
+def test_beside_a_tone_the_bound_is_one_db_over_the_rest_in_the_same_band(sr):
+    """The rest read over the whole band stood up to 0.3 dB higher, and so did the bound."""
+    t = np.arange(2 * sr) / sr
+    noise = [np.random.default_rng(k).standard_normal(len(t)) * 10.0 ** (-92.0 / 20.0) for k in range(RESTS)]
+    tone = 1e-3 * np.sin(2 * np.pi * TONE_HZ * t)
+    judged = judge_dynamic_range({"SVF": (tone + noise[0], sr)}, [(x, sr) for x in noise])
+    beside = [beside_tone_dbfs_a(x, sr, TONE_HZ)[1] for x in noise]
+    assert judged["levels_dbfs_a"]["SVF"] - judged["excess_db"] == pytest.approx(np.median(beside) + 1.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("group", ["22-NoiseFloor", "24-DynRange"])
+def test_the_loop_is_heard_at_rest_before_among_and_after_the_filters(group):
+    """All at the end they said nothing of a loop that drifts while the filters are recorded."""
+    takes = AGGREGATES[group].recordings
+    rests = [i for i, name in enumerate(takes) if is_rest(name)]
+    assert len(rests) == RESTS and rests[0] == 0 and rests[-1] == len(takes) - 1
+    assert max(np.diff(rests)) <= 4 and len(set(takes)) == len(takes)

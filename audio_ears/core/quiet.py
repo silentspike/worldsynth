@@ -1,7 +1,7 @@
 """How quiet a sound is: what is heard of it when nothing plays, and what stands beside a soft tone.
 
-Levels are A-weighted (IEC 61672) and against a sine at full scale, as
-AES17 gives them. The bound of -120 dBFS(A) is the threshold of hearing when
+Levels are A-weighted (IEC 61672), as the threshold of hearing is given, and
+against a sine at full scale. The bound of -120 dBFS(A) is the threshold of hearing when
 full scale is played at 120 dB SPL, louder than any monitoring.
 """
 from __future__ import annotations

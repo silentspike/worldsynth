@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from .filter_limits import CHORD_FILTER, CHORD_NOTES, CHORD_OPENING
-from .filter_quiet import RESTS, TONE_LEVEL, TONE_MIDI
+from .filter_quiet import RESTS, TONE_LEVEL, TONE_MIDI, among
 
 FILTER_NAMES = ['SVF', 'Ladder', 'Comb', 'Formant', 'Phaser', 'Diode', 'K35', 'SallenKey']
 
@@ -405,7 +405,7 @@ for k in range(RESTS):
     _reg(f"nf_rest_{k + 1}", "22-NoiseFloor", dict(osc=0, ftype=0, cutoff=1000, reso=0.0), note=[], dur=2.0,
          desc="Keine Note: der Ruhewert der Schleife, gegen den die UR22-Kopien stehen.",
          scoring="Die fünf Aufnahmen dürfen um höchstens 0,5 dB streuen.")
-_agg("22-NoiseFloor", "quality", [f"nf_{n}" for n in FILTER_NAMES] + [f"nf_rest_{k + 1}" for k in range(RESTS)],
+_agg("22-NoiseFloor", "quality", among([f"nf_{n}" for n in FILTER_NAMES], "nf"),
      desc="Rauschboden: Wie leise ist der Filter ohne Eingangssignal?",
      method="Note, dann Oszillator auf null. Der lauteste der acht Filter entscheidet: Engine unter -127 dBFS, UR22 höchstens "
             "1 dB über der ruhenden Schleife desselben Laufs.")
@@ -418,7 +418,7 @@ for fn in RANGED:
          dict(osc=0, ftype=ft, cutoff=5000, reso=0.0), note=69,
          desc=f"{fn} Dynamic Range: Sine@A4 bei Vollpegel durch {fn}. Misst nutzbaren Pegelbereich (Peak minus Noise Floor).",
          scoring="Rauschen neben dem Ton unter -127 dBFS und Abstand ueber 110 dB = 9, unter -137 und ueber 120 = 10.")
-# ... and beside one at -60 dBFS (AES17), through every filter
+# ... and beside one at -60 dBFS, through every filter
 for ft, fn in enumerate(FILTER_NAMES):
     _reg(f"dr_soft_{fn}", "24-DynRange",
          dict(osc=0, ftype=ft, cutoff=20000, reso=0.0), note=TONE_MIDI, dur=2.0,
@@ -428,11 +428,10 @@ for ft, fn in enumerate(FILTER_NAMES):
 for k in range(RESTS):
     _reg(f"dr_rest_{k + 1}", "24-DynRange", dict(osc=0, ftype=0, cutoff=20000, reso=0.0), note=[], dur=2.0,
          desc="Keine Note: der Ruhewert der Schleife.", scoring="Die fünf Aufnahmen dürfen um höchstens 0,5 dB streuen.")
-_agg("24-DynRange", "quality", [f"dr_{n}" for n in RANGED] + [f"dr_soft_{n}" for n in FILTER_NAMES]
-     + [f"dr_rest_{k + 1}" for k in range(RESTS)],
+_agg("24-DynRange", "quality", among([f"dr_{n}" for n in RANGED] + [f"dr_soft_{n}" for n in FILTER_NAMES], "dr"),
      desc="Dynamikumfang: Was steht neben einem Ton, bei vollem Pegel und bei -60 dBFS?",
-     method="Sinus bei Vollpegel: Rauschpegel daneben unter -127 dBFS, Abstand über 110 dB. Sinus bei -60 dBFS durch jeden Filter "
-            "(AES17): Engine unter -120 dBFS(A), UR22 höchstens 1 dB über der ruhenden Schleife desselben Laufs.")
+     method="Sinus bei Vollpegel: Rauschpegel daneben unter -127 dBFS, Abstand über 110 dB. Sinus bei -60 dBFS durch jeden Filter: "
+            "Engine unter -120 dBFS(A), UR22 höchstens 1 dB über der ruhenden Schleife desselben Laufs.")
 
 # ── 25-Aliasing (4 recordings — inkl. Diode/K35 die staerkere NL haben) ──
 for fn, ft in [("SVF",0),("Ladder",1),("Diode",5),("K35",6)]:

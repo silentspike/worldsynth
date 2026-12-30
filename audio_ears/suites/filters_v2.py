@@ -2143,8 +2143,12 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         """What `judge` says of the filters' takes, of each side against that side of the loop at rest."""
         rests = [_sides(f"{prefix.split('_')[0]}_rest_{k + 1}") for k in range(RESTS)] if on_the_loop else None
         takes = {name: _sides(prefix + name) for name in FILTER_NAMES}
-        return louder_side({side: judge({name: take[i] for name, take in takes.items()}, rests and [rest[i] for rest in rests])
-                            for i, side in enumerate(("left", "right"))})
+        judged = {side: judge({name: take[i] for name, take in takes.items()}, rests and [rest[i] for rest in rests])
+                  for i, side in enumerate(("left", "right"))}
+        for side, its in judged.items():
+            _plog(f"       {prefix}* {side}: {its['detail']}")
+            _plog(f"         {', '.join(f'{name} {max(level, -200.0):.2f}' for name, level in its.get('levels_dbfs_a', {}).items())}")
+        return louder_side(judged)
 
     if _need("22-NoiseFloor"):
         print("  [22] NoiseFloor...")

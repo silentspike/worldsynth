@@ -8,7 +8,7 @@ the loop's.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -19,7 +19,7 @@ Take = tuple[np.ndarray, int]
 
 TONE_MIDI = 83
 TONE_HZ = 987.77
-# AES17 takes the dynamic range beside a tone at -60 dBFS. The oscillator's
+# The range of a converter is read beside a tone at -60 dBFS. The oscillator's
 # level for it; a comb and a formant filter give the tone their own level.
 TONE_LEVEL = 0.0083
 TONE_BETWEEN_DBFS = (-72.0, -48.0)
@@ -35,18 +35,31 @@ def is_rest(name: str) -> bool:
     return "_rest_" in name
 
 
-def _bound(rests: Sequence[Take] | None) -> tuple[float | None, str]:
-    """The level that may be reached, and where it comes from; None where the loop at rest gives none."""
+def among(takes: Sequence[str], prefix: str) -> list[str]:
+    """The takes with the loop at rest before, among and after them: it is known to stand still for all of them."""
+    order: list[str] = []
+    for k in range(RESTS):
+        order.append(f"{prefix}_rest_{k + 1}")
+        order += takes[k * len(takes) // (RESTS - 1):(k + 1) * len(takes) // (RESTS - 1)]
+    return order
+
+
+def _bound(rests: Sequence[Take] | None, read: Callable[[np.ndarray, int], float]) -> tuple[float | None, str]:
+    """The level that may be reached, and where it comes from; None where the loop at rest gives none.
+
+    `read` is the measure of the takes: in another band the rest would stand higher or lower by itself."""
     if rests is None:
         return HEARD_DBFS_A, "the threshold of hearing"
-    levels = [level_dbfs_a(x, sr) for x, sr in rests]
+    levels = [read(x, sr) for x, sr in rests]
+    each = ", ".join(f"{v:.2f}" for v in levels) or "no recording"
     if len(levels) < RESTS or max(levels) - min(levels) > REST_SCATTER_DB:
-        return None, f"the loop at rest is not steady: {', '.join(f'{v:.1f}' for v in levels) or 'no recording'} dBFS(A)"
-    return float(np.median(levels)) + OVER_THE_LOOP_DB, f"the loop at rest {np.median(levels):.1f} dBFS(A) and 1 dB"
+        return None, f"the loop at rest is not steady: {each} dBFS(A)"
+    return float(np.median(levels)) + OVER_THE_LOOP_DB, f"1 dB over the middle of the loop at rest, {each}"
 
 
-def _verdict(levels: Mapping[str, float], faults: list[str], rests: Sequence[Take] | None, what: str) -> dict:
-    bound, source = _bound(rests)
+def _verdict(levels: Mapping[str, float], faults: list[str], rests: Sequence[Take] | None, what: str,
+             read: Callable[[np.ndarray, int], float] = level_dbfs_a) -> dict:
+    bound, source = _bound(rests, read)
     if faults or not levels:
         return {"detail": "; ".join(faults) or "no recording"}
     if bound is None:
@@ -54,7 +67,7 @@ def _verdict(levels: Mapping[str, float], faults: list[str], rests: Sequence[Tak
         return {"not_checked": source, "detail": f"NOT CHECKED: {source}"}
     name, worst = max(levels.items(), key=lambda item: item[1])
     return {"excess_db": worst - bound, "levels_dbfs_a": dict(levels),
-            "detail": f"{what} at most {max(worst, -200.0):.1f} dBFS(A) ({name}), may be {bound:.1f} ({source})"}
+            "detail": f"{what} at most {max(worst, -200.0):.2f} dBFS(A) ({name}), may be {bound:.2f} ({source})"}
 
 
 def louder_side(judged: Mapping[str, dict]) -> dict:
@@ -84,4 +97,4 @@ def judge_dynamic_range(tones: Mapping[str, Take], rests: Sequence[Take] | None 
         tone, beside[name] = beside_tone_dbfs_a(x, sr, TONE_HZ)
         if not TONE_BETWEEN_DBFS[0] <= tone <= TONE_BETWEEN_DBFS[1]:
             faults.append(f"{name}: the tone stands at {tone:.1f} dBFS instead of about -60")
-    return _verdict(beside, faults, rests, "beside a tone at -60 dBFS")
+    return _verdict(beside, faults, rests, "beside a tone at -60 dBFS", lambda x, sr: beside_tone_dbfs_a(x, sr, TONE_HZ)[1])
