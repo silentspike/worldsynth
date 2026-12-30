@@ -28,21 +28,34 @@ pub const Block = struct {
     /// Another file than in the block before: a note that still plays goes
     /// on in it from its start.
     changed: [OSCS]bool = .{ false, false, false },
+    /// The oscillators on the sample engine.
+    plays: [OSCS]bool,
+    /// Those that were not on it in the block before, or had no file: a note
+    /// that sounds plays the file from its start. Where its voice stood in a
+    /// file is from a note before, or nowhere (the voices of a new engine are
+    /// zero bytes, and that ran backwards out of the file: silence).
+    begins: [OSCS]bool = .{ false, false, false },
 
-    /// The audio thread, once a block: the file of each oscillator whose
-    /// engine is the sample engine, named as read until the next block
-    /// (handoff.zig); the others are left alone. A file that has come since
-    /// is taken where `silent` says that no voice is heard; until then the
-    /// one before plays on.
-    pub fn take(slots: *Slots, wanted: [OSCS]bool, silent: bool, snap: *const param.ParamSnapshot) Block {
-        var out: Block = .{ .samples = .{ null, null, null }, .settings = settings(snap) };
-        for (wanted, slots, &out.samples, &out.changed) |want, *h, *o, *changed| {
-            if (!want) continue;
+    /// The audio thread, once a block, over the block before: the file of
+    /// each oscillator whose engine is the sample engine, named as read
+    /// until the next block (handoff.zig); the others are left alone. A file
+    /// that has come since is taken where `silent` says that no voice is
+    /// heard; until then the one before plays on.
+    pub fn take(self: *Block, slots: *Slots, wanted: [OSCS]bool, silent: bool, snap: *const param.ParamSnapshot) void {
+        self.settings = settings(snap);
+        for (0..OSCS) |i| {
+            const played = self.plays[i];
+            self.begins[i] = false;
+            self.plays[i] = wanted[i];
+            self.samples[i] = null;
+            self.changed[i] = false;
+            if (!wanted[i]) continue;
+            const h = &slots[i];
             const before = h.held();
-            o.* = if (silent) h.take() else before;
-            changed.* = o.* != @as(?*const sampler_mod.Sample, before);
+            self.samples[i] = if (silent) h.take() else before;
+            self.changed[i] = self.samples[i] != @as(?*const sampler_mod.Sample, before);
+            self.begins[i] = !played or (before == null and self.changed[i]);
         }
-        return out;
     }
 };
 
@@ -93,7 +106,7 @@ pub fn render(
         if (is_sample[o]) {
             const play = &voices[o];
             if (block.samples[o]) |sample| {
-                if (note_started or (block.changed[o] and !play.done)) play.start(sample, block.settings[o]);
+                if (note_started or block.begins[o] or (block.changed[o] and !play.done)) play.start(sample, block.settings[o]);
                 const step = sampler_mod.step_for(sample, block.settings[o], incs[o], engine_rate);
                 sampler_mod.render(play, sample, block.settings[o], step, pitch, out[o][0..frames]);
             } else {
