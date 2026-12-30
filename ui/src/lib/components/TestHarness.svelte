@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { settle } from '$lib/utils/settle';
   import { onMount } from 'svelte';
   import { bridge, withEngineToken } from '$lib/bridge';
   import { paramStore, inLayer, meteringStore } from '$lib/stores/params.svelte';
@@ -1242,6 +1243,7 @@
 
   /** Full DOM capture using foreignObject + SVG + WebGL compositing. */
   async function captureWithForeignObject(target: HTMLElement, scale: number): Promise<string> {
+    settle(target);
     const rect = target.getBoundingClientRect();
     const w = Math.round(rect.width);
     const h = Math.round(rect.height);
