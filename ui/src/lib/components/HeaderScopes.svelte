@@ -98,6 +98,7 @@
   }
 
   let lastWaveformRef: Float32Array | null = null;
+  let lastOscWavesRef: Float32Array[] | undefined | null = null;
 
   $effect(() => {
     const oscCanvases = [osc1Canvas, osc2Canvas, osc3Canvas];
@@ -111,16 +112,20 @@
     function renderAll(): void {
       const waveform = meteringStore.waveform;
 
-      // Only when a frame has arrived, and each view only when it shows
-      // something else (in silence none does).
-      if (waveform !== lastWaveformRef) {
-        lastWaveformRef = waveform;
-        const oscWaves = meteringStore.oscWaves;
+      // Only when a picture has arrived, and each view only when it shows
+      // something else (in silence none does). The oscillators' comes in a
+      // message of its own.
+      const oscWaves = meteringStore.oscWaves;
+      if (oscWaves !== lastOscWavesRef) {
+        lastOscWavesRef = oscWaves;
         oscCanvases.forEach((canvas, osc) => {
           if (!drawnOsc[osc].changed(oscWaves?.[osc])) return;
           const ctx = canvas!.getContext('2d');
           if (ctx) renderOsc(ctx, oscWaves?.[osc]);
         });
+      }
+      if (waveform !== lastWaveformRef) {
+        lastWaveformRef = waveform;
         const ctxM = masterCanvas!.getContext('2d');
         const ctxS = specCanvas!.getContext('2d');
         if (ctxM && drawnMaster.changed(waveform)) renderMaster(ctxM, waveform);
