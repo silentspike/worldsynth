@@ -4,9 +4,10 @@
   import Knob from './Knob.svelte';
   import { paramStore } from '$lib/stores/params.svelte';
   import { follow } from '$lib/stores/follow.svelte';
-  import { LFO_STEP_RAW_BASE, MOD_MATRIX_RAW_BASE, MOD_MATRIX_SLOT_STRIDE } from '$lib/params/raw';
+  import { LFO_STEP_RAW_BASE } from '$lib/params/raw';
+  import { firstFreeSlot, slotParam, slotsOfRoute, toggleRoute } from '$lib/params/modRoute';
   import { DRAW_PARAMS, DRAW_SHAPES, drawStroke, drawTable, pointAt, setDrawTable } from '$lib/params/lfoDraw';
-  import { lfoWaveAt } from '$lib/params/lfoWave';
+  import { audioRate, lfoWaveAt } from '$lib/params/lfoWave';
   import { layerStore, LAYER_COUNT, LAYER_STRIDE } from '$lib/stores/layer.svelte';
 
   const LFO_WAVES = ['Sine', 'Triangle', 'Saw', 'Square', 'S&H', 'Random', 'Step', 'Draw'] as const;
@@ -55,25 +56,19 @@
 
   let { ondrawerchange, drawer = 'lfo', lfo = 0, onlfochange }: Props = $props();
 
-  // A destination is on when its slot of the modulation matrix has the LFO
-  // as source, this destination as target and an amount: read from the
-  // parameter store, so the dots show what the engine does.
-  // With no slot in use the engine sends the LFO to the cutoff by itself:
-  // the first dot shows that as a state of its own, until a route is written.
-  const MATRIX_SLOTS = 8;
-  let matrixEmpty = $derived(
-    Array.from({ length: MATRIX_SLOTS }, (_, slot) =>
-      Math.abs(paramStore.stored(MOD_MATRIX_RAW_BASE + slot * MOD_MATRIX_SLOT_STRIDE + 2, 0)) <= 0.001,
-    ).every(Boolean),
-  );
-  let destActive = $derived(DESTINATIONS.map((_, i) => {
-    const base = MOD_MATRIX_RAW_BASE + i * MOD_MATRIX_SLOT_STRIDE;
-    return Math.round(paramStore.stored(base, -1)) === 0
-      && Math.round(paramStore.stored(base + 1, -1)) === i
-      && Math.abs(paramStore.stored(base + 2, 0)) > 0.001;
-  }));
-  const destState = (i: number): 'on' | 'default' | 'off' =>
-    activeLfo !== 0 ? 'off' : destActive[i] ? 'on' : i === 0 && matrixEmpty ? 'default' : 'off';
+  // A destination is on when a slot of the modulation matrix, whichever it
+  // is, has the LFO as source, this destination as target and an amount: read
+  // from the parameter store, so the dots show what the engine does. A new
+  // sound begins with the route to the cutoff in the first slot. (Each dot
+  // had a slot of its own: a route made in the matrix was written over by it.)
+  const LFO_SOURCE = 0;
+  const matrixNow = (id: number, fallback: number): number => paramStore.stored(id, fallback);
+  let destActive = $derived(DESTINATIONS.map((_, i) => slotsOfRoute(matrixNow, MOD_MATRIX_SLOT_COUNT, LFO_SOURCE, i).length > 0));
+  // What a dot brings in: to the cutoff the amount a new sound begins with.
+  const DEST_AMOUNTS = [0.65, 1, 1, 1, 1];
+  /** What a click on each dot writes; nothing while the matrix is full. */
+  let destWrites = $derived(DESTINATIONS.map((_, i) => toggleRoute(matrixNow, MOD_MATRIX_SLOT_COUNT, LFO_SOURCE, i, DEST_AMOUNTS[i])));
+  const destOn = (i: number): boolean => activeLfo === 0 && destActive[i];
   // The steps and their count are the engine's, of the layer shown (#527):
   // read from the parameter store, so a layer, a preset or a scene shows
   // what the LFO runs through, and sent on every change. They were copied
@@ -116,21 +111,10 @@
   // 0, and its amount knob wrote slot 0 whatever was there).
   const CHAOS_SOURCE = 2;
   const CUTOFF_TARGET = 0;
-  function slotParam(slot: number, field: number): number {
-    return MOD_MATRIX_RAW_BASE + slot * MOD_MATRIX_SLOT_STRIDE + field;
-  }
-  let chaosSlot = $derived.by(() => {
-    for (let slot = 0; slot < MOD_MATRIX_SLOT_COUNT; slot++) {
-      if (Math.round(paramStore.get(slotParam(slot, 0))) === CHAOS_SOURCE
-        && Math.round(paramStore.get(slotParam(slot, 1))) === CUTOFF_TARGET
-        && Math.abs(paramStore.get(slotParam(slot, 2))) > 0.001) return slot;
-    }
-    return -1;
-  });
+  let chaosSlot = $derived(slotsOfRoute(matrixNow, MOD_MATRIX_SLOT_COUNT, CHAOS_SOURCE, CUTOFF_TARGET)[0] ?? -1);
   const CHAOS_ROUTE = [CHAOS_SOURCE, CUTOFF_TARGET, 2.0];
   /** The first slot of the matrix without an amount is free; -1 when none is. */
-  let freeSlot = $derived(
-    Array.from({ length: MOD_MATRIX_SLOT_COUNT }, (_, slot) => Math.abs(paramStore.stored(slotParam(slot, 2), 0))).findIndex((amount) => amount <= 0.001));
+  let freeSlot = $derived(firstFreeSlot(matrixNow, MOD_MATRIX_SLOT_COUNT));
   let freeSlotParams = $derived(freeSlot < 0 ? [] : [0, 1, 2].map((field) => slotParam(freeSlot, field)));
   function routeChaosToCutoff(): void {
     freeSlotParams.forEach((id, field) => paramStore.send(id, CHAOS_ROUTE[field]));
@@ -170,6 +154,8 @@
     fadeIn: number;
     phaseOffset: number;
     morph: number;
+    audio: boolean;
+    keytrack: number;
   }
 
   function defaultLfo(): LfoState {
@@ -184,6 +170,8 @@
       fadeIn: 0,
       phaseOffset: 0,
       morph: 0,
+      audio: false,
+      keytrack: 0,
     };
   }
 
@@ -203,6 +191,8 @@
       fadeIn: paramStore.storedIn(layer, P.lfo_fade_in, fallback.fadeIn),
       phaseOffset: paramStore.storedIn(layer, P.lfo_phase_offset, fallback.phaseOffset),
       morph: paramStore.storedIn(layer, P.lfo_morph, fallback.morph),
+      audio: int(P.lfo_audio) >= 1,
+      keytrack: paramStore.storedIn(layer, P.lfo_keytrack, fallback.keytrack),
     };
   }
 
@@ -223,6 +213,8 @@
       fadeIn: at(P.lfo2_fade_in, fallback.fadeIn),
       phaseOffset: at(P.lfo2_phase_offset, fallback.phaseOffset),
       morph: at(P.lfo2_morph, fallback.morph),
+      audio: int(P.lfo2_audio) >= 1,
+      keytrack: at(P.lfo2_keytrack, fallback.keytrack),
     };
   }
 
@@ -245,12 +237,14 @@
         sync: P.lfo_sync + layerOffset, ratio: P.lfo_ratio + layerOffset, retrigger: P.lfo_retrigger + layerOffset,
         fadeIn: P.lfo_fade_in + layerOffset, polarity: P.lfo_polarity + layerOffset,
         phaseOffset: P.lfo_phase_offset + layerOffset, morph: P.lfo_morph + layerOffset,
+        audio: P.lfo_audio + layerOffset, keytrack: P.lfo_keytrack + layerOffset,
       }
     : {
         waveform: P.lfo2_waveform, rate: P.lfo2_rate, depth: P.lfo2_depth,
         sync: P.lfo2_sync, ratio: P.lfo2_ratio, retrigger: P.lfo2_retrigger,
         fadeIn: P.lfo2_fade_in, polarity: P.lfo2_polarity,
         phaseOffset: P.lfo2_phase_offset, morph: P.lfo2_morph,
+        audio: P.lfo2_audio, keytrack: P.lfo2_keytrack,
       });
   const readLfoBus = () => (Math.round(paramStore.stored(P.lfo_bus, 0)) >= 1 ? 1 : 0);
   let lfoBus = $state(readLfoBus());
@@ -263,8 +257,18 @@
   let knobFadeIn = $state(0);
   let knobPhaseOffset = $state(0);
   let knobMorph = $state(0);
+  let knobKeytrack = $state(0);
   let sync = $derived(lfoStates[activeLfo].sync);
   let ratio = $derived(lfoStates[activeLfo].ratio);
+  // At audio rate the same knob runs from 2.5 Hz to 5 kHz (param.zig, AUDIO_RATE_FACTOR); a synced LFO keeps the beat.
+  let audio = $derived(lfoStates[activeLfo].audio);
+  let rateFormat = $derived(audio && !sync ? audioRate : undefined);
+  let rateHint = $derived(!sync && knobKeytrack > 0 ? 'This is the rate at C4: it follows the key played last.' : '');
+  let keytrackHint = $derived(sync
+    ? 'No effect while the LFO follows the beat (BPM).'
+    : 'How far the rate follows the key played last: 0 not at all, 1 an octave an octave, C4 the pivot. In a chord every note gets that rate.');
+  const AUDIO_HINT = 'Audio rate: the LFO runs 250 times as fast, 2.5 Hz to 5 kHz. Cutoff and pitch follow it at every sample; '
+    + 'every other target gets its average. The string, Granular and Spectral keep their pitch.';
   let retrigger = $derived(lfoStates[activeLfo].retrigger);
   let polarity = $derived(lfoStates[activeLfo].polarity);
 
@@ -311,6 +315,7 @@
       knobFadeIn = state.fadeIn;
       knobPhaseOffset = state.phaseOffset;
       knobMorph = state.morph;
+      knobKeytrack = state.keytrack;
     });
   });
 
@@ -320,8 +325,9 @@
     const fadeIn = knobFadeIn;
     const phaseOffset = knobPhaseOffset;
     const morph = knobMorph;
+    const keytrack = knobKeytrack;
     untrack(() => {
-      updateLfoState({ rate, depth, fadeIn, phaseOffset, morph });
+      updateLfoState({ rate, depth, fadeIn, phaseOffset, morph, keytrack });
     });
   });
 
@@ -360,6 +366,12 @@
     const newSync = !lfoStates[activeLfo].sync;
     updateLfoState({ sync: newSync });
     paramStore.send(ids.sync, newSync ? 1 : 0);
+  }
+
+  function toggleAudio(): void {
+    const on = !lfoStates[activeLfo].audio;
+    updateLfoState({ audio: on });
+    paramStore.send(ids.audio, on ? 1 : 0);
   }
 
   function setRatio(newRatio: string): void {
@@ -506,6 +518,19 @@
             {/each}
           </select>
         {/if}
+        <button
+          class="audio-toggle"
+          class:active={audio}
+          class:idle={sync}
+          aria-pressed={audio}
+          aria-label="LFO {activeLfo + 1} at audio rate"
+          title={sync
+            ? 'No effect while the LFO follows the beat (BPM). Set it to FREE first.'
+            : AUDIO_HINT}
+          data-testid="btn-lfo-audio"
+          data-param-id={ids.audio} data-value={1} data-off={0}
+          onclick={toggleAudio}
+        >AUDIO</button>
       </div>
 
       {#if activeDrawer === 'lfo'}
@@ -517,14 +542,20 @@
               <path d={wavePath} fill="none" stroke="var(--color-mod)" stroke-width="1.5" stroke-linecap="round" />
             </svg>
           </div>
-          <div class="knob-row">
+          <div class="knob-row six">
             <!-- Each LFO has its own two knobs: one knob for two parameters would show the value of the LFO left behind for a moment. -->
             {#if activeLfo === 1}
-              <Knob label="LFO 2 Rate" displayLabel="Rate" paramId={ids.rate} min={0.01} max={20} scale="log" bind:value={knobRate} unit="Hz" color="var(--color-mod)" defaultValue={1} />
+              <Knob label="LFO 2 Rate" displayLabel="Rate" paramId={ids.rate} min={0.01} max={20} scale="log" bind:value={knobRate} unit="Hz" format={rateFormat} hint={rateHint} color="var(--color-mod)" defaultValue={1} />
               <Knob label="LFO 2 Depth" displayLabel="Depth" paramId={ids.depth} min={0} max={1} bind:value={knobDepth} color="var(--color-mod)" defaultValue={0} />
+              <div class:idle={sync}>
+                <Knob label="LFO 2 Keytrack" displayLabel="Key" paramId={ids.keytrack} min={0} max={1} bind:value={knobKeytrack} hint={keytrackHint} color="var(--color-mod)" defaultValue={0} />
+              </div>
             {:else}
-              <Knob label="LFO Rate" displayLabel="Rate" paramId={ids.rate} min={0.01} max={20} scale="log" bind:value={knobRate} unit="Hz" color="var(--color-mod)" defaultValue={1} />
+              <Knob label="LFO Rate" displayLabel="Rate" paramId={ids.rate} min={0.01} max={20} scale="log" bind:value={knobRate} unit="Hz" format={rateFormat} hint={rateHint} color="var(--color-mod)" defaultValue={1} />
               <Knob label="LFO Depth" displayLabel="Depth" paramId={ids.depth} min={0} max={1} bind:value={knobDepth} color="var(--color-mod)" defaultValue={0} />
+              <div class:idle={sync}>
+                <Knob label="LFO Keytrack" displayLabel="Key" paramId={ids.keytrack} min={0} max={1} bind:value={knobKeytrack} hint={keytrackHint} color="var(--color-mod)" defaultValue={0} />
+              </div>
             {/if}
             <Knob label="LFO Fade In" displayLabel="Fade In" paramId={ids.fadeIn} min={0} max={5} bind:value={knobFadeIn} unit="s" color="var(--color-mod)" defaultValue={0} />
             <Knob label="LFO Phase" displayLabel="Phase" paramId={ids.phaseOffset} min={0} max={1} bind:value={knobPhaseOffset} color="var(--color-mod)" defaultValue={0} />
@@ -533,21 +564,13 @@
           <div class="lfo-bottom-row">
             <div class="dest-matrix" role="group" aria-label="LFO Destinations">
               {#each DESTINATIONS as dest, i}
-                <button class="dest-dot" class:active={destState(i) === 'on'} class:default={destState(i) === 'default'}
-                  aria-pressed={destState(i) === 'default' ? 'mixed' : destState(i) === 'on'}
-                  disabled={activeLfo !== 0}
-                  title={destState(i) === 'default'
-                    ? `LFO 1 to ${dest} by itself, as long as the matrix is empty. Click to write the route, and it stays beside others.`
-                    : activeLfo === 0 ? `LFO 1 to ${dest}` : 'These are the routes of LFO 1. LFO 2 is routed in the matrix (row LFO 2).'}
+                <button class="dest-dot" class:active={destOn(i)} aria-pressed={destOn(i)}
+                  disabled={activeLfo !== 0 || destWrites[i].length === 0}
+                  title={activeLfo !== 0 ? 'These are the routes of LFO 1. LFO 2 is routed in the matrix (row LFO 2).' : destWrites[i].length === 0 ? 'The matrix is full' : `LFO 1 to ${dest}`}
                   data-testid="btn-lfo-dest-{dest.toLowerCase()}"
-                  data-param-id="{slotParam(i, 0)} {slotParam(i, 1)} {slotParam(i, 2)}" data-value="0 {i} on" data-off="-1 {i} 0"
-                  onclick={() => {
-                    const base = MOD_MATRIX_RAW_BASE + i * MOD_MATRIX_SLOT_STRIDE;
-                    const on = !destActive[i];
-                    paramStore.send(base, on ? 0 : -1);
-                    paramStore.send(base + 1, i);
-                    paramStore.send(base + 2, on ? 1.0 : 0.0);
-                  }}>{dest}</button>
+                  data-param-id={destWrites[i].map(([id]) => id).join(' ') || undefined}
+                  data-value="{LFO_SOURCE} {i} on" data-off="-1 {i} 0"
+                  onclick={() => destWrites[i].forEach(([id, value]) => paramStore.send(id, value))}>{dest}</button>
               {/each}
             </div>
             <div class="lfo-bus" role="group" aria-label="LFO Bus">
@@ -802,7 +825,8 @@
     color: var(--text-primary);
   }
 
-  .sync-toggle {
+  .sync-toggle,
+  .audio-toggle {
     background: var(--bg-recessed);
     color: var(--text-secondary);
     border: 1px solid var(--border-subtle);
@@ -814,20 +838,31 @@
     letter-spacing: 0.08em;
     cursor: pointer;
     transition: all 0.15s ease;
+  }
+
+  .sync-toggle {
     margin-left: auto;
   }
 
-  .sync-toggle:hover {
+  /* Both can be set while the LFO follows the beat, and do nothing until it is free again. */
+  .idle {
+    opacity: 0.45;
+  }
+
+  .sync-toggle:hover,
+  .audio-toggle:hover {
     color: var(--text-primary);
     border-color: var(--border-glow);
   }
 
-  .sync-toggle:focus-visible {
+  .sync-toggle:focus-visible,
+  .audio-toggle:focus-visible {
     outline: 1px solid var(--color-mod);
     box-shadow: 0 0 8px color-mix(in srgb, var(--color-mod) 25%, transparent);
   }
 
-  .sync-toggle.active {
+  .sync-toggle.active,
+  .audio-toggle.active {
     background: color-mix(in srgb, var(--color-mod) 15%, var(--bg-recessed));
     color: var(--color-mod);
     border-color: color-mix(in srgb, var(--color-mod) 30%, transparent);
@@ -867,6 +902,14 @@
     justify-content: center;
     flex-shrink: 0;
     flex-wrap: wrap;
+  }
+
+  /* Six stand in one row: with the gaps between them the sixth went to a row of its own, and what is under it out of sight. */
+  .knob-row.six {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    justify-items: center;
+    gap: 0;
   }
 
   /* A button in a row of knobs keeps its own height (the chaos route was
@@ -952,12 +995,6 @@
     background: var(--color-mod);
     color: var(--bg-base);
     border-color: var(--color-mod);
-  }
-
-  /* On by itself, not by a route. */
-  .dest-dot.default {
-    color: var(--color-mod);
-    border: 1px dashed var(--color-mod);
   }
 
   .lfo-bus {

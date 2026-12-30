@@ -29,6 +29,7 @@
 //! engine (init); before that they read silence.
 
 const std = @import("std");
+const turns = @import("turns.zig");
 
 pub const Wave = enum(u2) { saw, square, triangle };
 const WAVES = 3;
@@ -108,6 +109,16 @@ pub inline fn level_of(inc: f32) usize {
     return @min(n, LEVELS - 1);
 }
 
+/// level_of in two steps, for many voices around one pitch: how far `inc`
+/// lies over the richest level, in levels, and the level a distance is in.
+pub inline fn levels_up(inc: f32) f32 {
+    return @as(f32, PER_OCTAVE) * @log2(@max(inc * @as(f32, @floatCast(1.0 / INC_RICHEST)), 1.0e-6));
+}
+
+pub inline fn level_at(up: f32) usize {
+    return @intFromFloat(std.math.clamp(@ceil(up), 0.0, @as(f32, LEVELS - 1)));
+}
+
 inline fn hermite(q: @Vector(4, f32), t: f32) f32 {
     // y1, its slope, y2, its slope; the slopes per sample of the table.
     const t2 = t * t;
@@ -124,6 +135,20 @@ pub inline fn read(wave: Wave, level: usize, phase: f32) f32 {
     const x = phase * lv.len_f;
     const i: u32 = @min(@as(u32, @intFromFloat(x)), lv.len - 1);
     const t = x - @as(f32, @floatFromInt(i));
+    const at = lv.offset + 2 * i;
+    const q: @Vector(4, f32) = storage[@intFromEnum(wave)][at..][0..4].*;
+    return hermite(q, t);
+}
+
+/// `read` at a place in f64. In f32 the place in a table of 8192 is a
+/// multiple of 2^-11 of a sample, which on the edge of a square of 1023
+/// harmonics is 2.5e-4 off its series. For one reader a part (the LFO), not
+/// for the voices.
+pub inline fn read_fine(wave: Wave, level: usize, phase: f64) f32 {
+    const lv = LEVEL_OF[level];
+    const x = phase * @as(f64, @floatFromInt(lv.len));
+    const i: u32 = @min(@as(u32, @intFromFloat(x)), lv.len - 1);
+    const t: f32 = @floatCast(x - @as(f64, @floatFromInt(i)));
     const at = lv.offset + 2 * i;
     const q: @Vector(4, f32) = storage[@intFromEnum(wave)][at..][0..4].*;
     return hermite(q, t);
@@ -211,6 +236,88 @@ pub inline fn read_v_lanes(comptime N: comptime_int, wave: Wave, levels: *const 
     const h11 = t3 - t2;
     return a + h01 * (@as(V, y2) - a) + h10 * @as(V, d1) + h11 * @as(V, d2);
 }
+
+/// One level of one wave, for a voice that reads many samples one after the
+/// other: what read_v looks up for every lane stands here once.
+pub const Run = struct {
+    table: [*]const f32,
+    len: f32,
+    last: f32,
+    /// Of a phase in turns (turns.zig): how far down the point is, and the
+    /// way from it to the next as a part of their distance.
+    down: u5,
+    way: f32,
+
+    pub fn of(wave: Wave, level: usize) Run {
+        const lv = LEVEL_OF[level];
+        const bits = @ctz(lv.len);
+        return .{
+            .table = storage[@intFromEnum(wave)][lv.offset..].ptr,
+            .len = lv.len_f,
+            .last = @floatFromInt(lv.len - 1),
+            .down = @intCast(32 - bits),
+            .way = lv.len_f / turns.TURN,
+        };
+    }
+
+    /// The wave at eight phases in turns. The point and the way to the next
+    /// are bits of the number: nothing is rounded but a way of more than 24.
+    pub inline fn turns8(self: Run, phase: @Vector(8, u32)) @Vector(8, f32) {
+        const V = @Vector(8, f32);
+        const below: @Vector(8, u32) = @splat((@as(u32, 1) << self.down) - 1);
+        // Below 2^31, as a table has at least two points: signed is the
+        // conversion there is an instruction for.
+        const rest: @Vector(8, i32) = @bitCast(phase & below);
+        const t = @as(V, @floatFromInt(rest)) * @as(V, @splat(self.way));
+        return self.curve(phase >> @as(@Vector(8, u5), @splat(self.down)), t);
+    }
+
+    /// The wave at eight phases in [0, 1): read's curve with its terms
+    /// gathered by powers, which takes fewer steps and rounds elsewhere.
+    /// Any other phase, one that is no number too, reads an end of the table:
+    /// bounded as a float, as there is no whole number of such a one.
+    pub inline fn read8(self: Run, phase: @Vector(8, f32)) @Vector(8, f32) {
+        const V = @Vector(8, f32);
+        const I = @Vector(8, i32);
+        const x = @min(@max(phase * @as(V, @splat(self.len)), @as(V, @splat(0.0))), @as(V, @splat(self.len)));
+        const i: I = @intFromFloat(@min(x, @as(V, @splat(self.last))));
+        const t = x - @as(V, @floatFromInt(i));
+        return self.curve(@bitCast(i), t);
+    }
+
+    /// At eight points of the table, `t` of the way to the next.
+    inline fn curve(self: Run, points: @Vector(8, u32), t: @Vector(8, f32)) @Vector(8, f32) {
+        const V = @Vector(8, f32);
+        const Q = @Vector(4, f32);
+        const at: [8]u32 = points;
+        var q: [8]Q = undefined;
+        inline for (0..8) |l| q[l] = self.table[2 * @as(usize, at[l]) ..][0..4].*;
+        // [y d y' d'] of lane l and of lane l + 4 side by side, then an
+        // ordinary 4 by 4 transpose in each half: nothing crosses the halves.
+        const pair = [8]i32{ 0, 1, 2, 3, ~@as(i32, 0), ~@as(i32, 1), ~@as(i32, 2), ~@as(i32, 3) };
+        const r0: V = @shuffle(f32, q[0], q[4], pair);
+        const r1: V = @shuffle(f32, q[1], q[5], pair);
+        const r2: V = @shuffle(f32, q[2], q[6], pair);
+        const r3: V = @shuffle(f32, q[3], q[7], pair);
+        const lo = [8]i32{ 0, ~@as(i32, 0), 1, ~@as(i32, 1), 4, ~@as(i32, 4), 5, ~@as(i32, 5) };
+        const hi = [8]i32{ 2, ~@as(i32, 2), 3, ~@as(i32, 3), 6, ~@as(i32, 6), 7, ~@as(i32, 7) };
+        const a: V = @shuffle(f32, r0, r1, lo); // y0 y1 d0 d1
+        const b: V = @shuffle(f32, r2, r3, lo); // y2 y3 d2 d3
+        const c: V = @shuffle(f32, r0, r1, hi); // y'0 y'1 d'0 d'1
+        const d: V = @shuffle(f32, r2, r3, hi);
+        const first = [8]i32{ 0, 1, ~@as(i32, 0), ~@as(i32, 1), 4, 5, ~@as(i32, 4), ~@as(i32, 5) };
+        const second = [8]i32{ 2, 3, ~@as(i32, 2), ~@as(i32, 3), 6, 7, ~@as(i32, 6), ~@as(i32, 7) };
+        const y1: V = @shuffle(f32, a, b, first);
+        const d1: V = @shuffle(f32, a, b, second);
+        const y2: V = @shuffle(f32, c, d, first);
+        const d2: V = @shuffle(f32, c, d, second);
+        // y1 + d1 t + c2 t² + c3 t³
+        const rise = y2 - y1;
+        const c3 = d1 + d2 - rise - rise;
+        const c2 = rise - d1 - c3;
+        return @mulAdd(V, @mulAdd(V, @mulAdd(V, c3, t, c2), t, d1), t, y1);
+    }
+};
 
 // ── Working the tables out ──────────────────────────────────────────────
 
@@ -344,6 +451,33 @@ fn reading(wave: Wave, line: usize, rate: f64, highest_hz: f64, re: []f64, im: [
         }
     }
     return .{ .other_db = 10.0 * @log10(other / strongest + 1e-30), .partial_db = partial_db, .top_hz = top_hz };
+}
+
+test "mip tables: the level in two steps is the level in one" {
+    var inc: f32 = 1.0e-5;
+    while (inc < 2.0) : (inc *= 1.003) try std.testing.expectEqual(level_of(inc), level_at(levels_up(inc)));
+    try std.testing.expectEqual(level_of(0.0), level_at(levels_up(0.0)));
+}
+
+test "mip tables: a run of one level gives what read gives, eight phases at a time" {
+    init();
+    var worst: f32 = 0.0;
+    for ([_]Wave{ .saw, .square, .triangle }) |wave| {
+        for (0..LEVELS) |level| {
+            const run = Run.of(wave, level);
+            for (0..500) |n| {
+                var phases: [8]f32 = undefined;
+                // All over the cycle, its two ends among them.
+                for (&phases, 0..) |*p, l| p.* = @as(f32, @floatFromInt((n * 8 + l) % 4000)) / 4000.0;
+                if (n == 0) phases[7] = std.math.nextAfter(f32, 1.0, 0.0);
+                const got: [8]f32 = run.read8(phases);
+                for (phases, got) |p, g| worst = @max(worst, @abs(g - read(wave, level, p)));
+            }
+        }
+    }
+    std.debug.print("\n  a run of one level against read: {e} apart at most\n", .{worst});
+    // Waves of 1.2 at most, a handful of roundings of 6e-8.
+    try std.testing.expect(worst < 1e-6);
 }
 
 test "mip tables: a saw, a square and a triangle over the keyboard at 44.1 and 48 kHz have every partial to 20 kHz, or 0.42 of the rate, within 0.05 dB of their series, and no other line 90 dB under the strongest (#530)" {

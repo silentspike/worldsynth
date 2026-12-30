@@ -28,7 +28,7 @@ SAW = 1
 # The step LFO of 5-StepLFO (#527): eight steps out of order, at least 0.1
 # apart, so that no smooth LFO can follow them; half a cycle a second, a
 # quarter of a second a step. The LFO moves the cutoff by 0.65 octaves
-# either way (engine.zig, the LFO without a slot of the matrix).
+# either way (param.zig, the route a sound begins with).
 STEP_LEVELS = (0.0, 1.0, 0.3, 0.7, 0.45, 0.85, 0.15, 0.6)
 STEP_RATE_HZ = 0.5
 STEP_RECORD_S = 5.5
@@ -664,7 +664,7 @@ def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict
     sp(fixture.get("env_sustain", 42), 1.0)
     sp(fixture.get("filter_cutoff", 31), 1000)
     sp(51, 6.0)  # lfo_rate, Hz
-    sp(52, 1.0)  # lfo_depth: with no slot in the matrix the LFO moves the cutoff
+    sp(52, 1.0)  # lfo_depth: a sound begins with a route from the LFO to the cutoff
     time.sleep(0.05)
     adapter.note_on(HELD_NOTE, 100)  # 1047 Hz: the cutoff swings across it
     time.sleep(0.5)
@@ -707,7 +707,7 @@ def run_lfo_env_suite(adapter: TransportAdapter, calibration: dict) -> list[dict
     for i, level in enumerate(STEP_LEVELS):
         sp(300 + i, level)
     sp(51, STEP_RATE_HZ)  # lfo_rate, Hz
-    sp(52, 1.0)  # lfo_depth: with no slot in the matrix the LFO moves the cutoff
+    sp(52, 1.0)  # lfo_depth: a sound begins with a route from the LFO to the cutoff
     adapter.flush_ui()
     time.sleep(0.05)
     adapter.note_on(STEP_NOTE, 100)

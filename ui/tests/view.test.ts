@@ -32,7 +32,7 @@ const READ = /^\$state(\.raw)?(<[^(]*>)?\((read\w+\(|slotsFromStore\(|paramStore
 /** A number the section's knobs show, followed from the store by an effect. */
 const FOLLOWED = new Set(['FilterSection.cutoff', 'FilterSection.resonance', 'EnvelopeSection.allEnvelopes', 'Arpeggiator.rate', 'Arpeggiator.swing',
   'Arpeggiator.ratchet', 'Arpeggiator.probability', 'Arpeggiator.gate', 'LfoSection.knobRate', 'LfoSection.knobDepth', 'LfoSection.knobFadeIn',
-  'LfoSection.knobPhaseOffset', 'LfoSection.knobMorph']);
+  'LfoSection.knobPhaseOffset', 'LfoSection.knobMorph', 'LfoSection.knobKeytrack']);
 
 export function ownState(source: string): { name: string; from: string }[] {
   return [...source.matchAll(/^\s*let (\w+)(?:: [^=\n]+)? = (\$state[^\n]*)/gm)].map((m) => ({ name: m[1], from: m[2] }));

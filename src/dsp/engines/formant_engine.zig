@@ -218,7 +218,7 @@ pub const FormantEngine = struct {
 
     /// Process a block of BLOCK_SIZE samples at the note's pitch.
     pub fn process_block(self: *Self, out_buf: *[BLOCK_SIZE]f32) void {
-        self.process(out_buf, null);
+        self.process(out_buf, null, null);
     }
 
     /// The next samples, at most BLOCK_SIZE: the exciter through the
@@ -226,7 +226,9 @@ pub const FormantEngine = struct {
     /// `out`) is what the note's pitch is multiplied by, sample by sample;
     /// null: it stands. As many samples as are asked for and no more: a
     /// block shorter than BLOCK_SIZE goes on where the last one ended.
-    pub fn process(self: *Self, out: []f32, pitch: ?[]const f32) void {
+    /// `slow` is `pitch` without what moves in it at audio rate: by the pitch
+    /// at the end of a block the loudness would jump about under such an LFO.
+    pub fn process(self: *Self, out: []f32, pitch: ?[]const f32, slow: ?[]const f32) void {
         if (out.len == 0) return;
         var exciter_buf: [BLOCK_SIZE]f32 = undefined;
         const exciter = exciter_buf[0..out.len];
@@ -241,7 +243,7 @@ pub const FormantEngine = struct {
         }
         for (exciter, out) |x, *y| y.* = self.formant.process_sample(x);
         // At the pitch that sounds, the bend and the glide in it.
-        self.take_level(out, self.phase_inc * self.sample_rate * (if (pitch) |ramp| ramp[out.len - 1] else 1.0));
+        self.take_level(out, self.phase_inc * self.sample_rate * (if (slow) |ramp| ramp[out.len - 1] else 1.0));
     }
 
     /// Reset all state (phase + filter).
@@ -681,7 +683,7 @@ test "formant engine: each vowel on each note at the loudness of the saw it filt
             while (at + BLOCK_SIZE <= total) : (at += BLOCK_SIZE) {
                 e.set_note(hz);
                 e.set_morph(pair[0], pair[1], 0.35);
-                e.process(out[at..][0..BLOCK_SIZE], if (bend != null) &ramp else null);
+                e.process(out[at..][0..BLOCK_SIZE], if (bend != null) &ramp else null, if (bend != null) &ramp else null);
                 oscillator.process_block(&phase, sounds / sr, .saw, saw[at..][0..BLOCK_SIZE]);
             }
             const diff = loud(&out, w) - loud(&saw, w);
@@ -714,7 +716,7 @@ test "formant engine: while its pitch goes, its level goes in a straight line fr
         oscillator.process_block_ramp_n(&bare.phase, bare.phase_inc, &ramp, .saw, &exciter);
         bare.formant.process_block(&exciter, &dry);
         var out: [BLOCK_SIZE]f32 = undefined;
-        e.process(&out, &ramp);
+        e.process(&out, &ramp, &ramp);
         for (out, dry, 0..) |y, x, i| {
             // Where the sound crosses zero there is no telling.
             if (@abs(x) < 0.01) {
@@ -751,7 +753,7 @@ test "formant engine: short blocks give what whole blocks give, sample for sampl
         var turn: usize = 0;
         while (at < total) : (turn += 1) {
             const n = @min(lengths[turn % lengths.len], total - at);
-            e.process(out[at..][0..n], null);
+            e.process(out[at..][0..n], null, null);
             at += n;
         }
     }
