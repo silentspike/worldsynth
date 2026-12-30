@@ -224,10 +224,15 @@ patches:
     synth:
       voices: 4
       oscillators:
-        - {id: 1, engine: 1, level: 0.7, detune: 0.15, octave: 0}  # saw
-        - {id: 2, engine: 1, level: 0.5, detune: -0.15, octave: 0}
+        # A lush pad is wide (target profile pad_lush, coherence <= 0.7): both
+        # saws as five unison voices spread across the stereo field, and a
+        # light chorus. It was two saws in the middle, left and right bit for
+        # bit the same.
+        - {id: 1, engine: 1, level: 0.7, detune: 0.15, octave: 0, unison: {count: 5, detune: 18, spread: 1.0, blend: 0.8}}  # saw
+        - {id: 2, engine: 1, level: 0.5, detune: -0.15, octave: 0, unison: {count: 5, detune: 12, spread: 1.0, blend: 0.8}}
       sub: {level: 0.0}
       noise: {level: 0.05}
+      fx: {chorus: {mix: 0.3, rate: 0.4, depth: 0.5}}
       amp_env: {attack: 0.4, decay: 0.8, sustain: 0.7, release: 0.6}
       filter:
         type: SVF
@@ -254,10 +259,19 @@ patches:
     analysis_window_end_ms: -100
     synth:
       voices: 1
+      # A massive bass (bass_massive): its fundamental the strongest partial,
+      # half its energy in the upper bass (150 to 800 Hz) and a punch. A saw
+      # an octave down on 33 Hz has 11 % there (-9.6 dB) and a saw on 65 Hz
+      # 19 %, with the resonance of a filter in the band at most 39 %: the
+      # patch plays in the key's octave, with a second saw two octaves up for
+      # the upper bass and a short opening of the filter for the punch; no
+      # sub, whose energy lies under the band.
       oscillators:
-        - {id: 1, engine: 1, level: 1.0, detune: 0, octave: -1}  # saw, octave down
-      sub: {level: 0.3}
+        - {id: 1, engine: 1, level: 1.0, detune: 0, octave: 0}  # saw
+        - {id: 2, engine: 1, level: 0.75, detune: 0, octave: 2}  # saw, the upper bass
+      sub: {level: 0.0}
       noise: {level: 0.0}
+      filter_env: {amount: 2.0, attack: 0.001, decay: 0.12, sustain: 0.0, release: 0.1}
       amp_env: {attack: 0.01, decay: 0.3, sustain: 0.8, release: 0.1}
       filter:
         type: Ladder
@@ -316,17 +330,23 @@ patches:
     analysis_window_end_ms: -50
     synth:
       voices: 4
+      # The exciter goes into the comb at a level its drive leaves alone:
+      # at 0.8 plus noise 0.3 the drive the pressure macro adds (+0.45)
+      # flattened the strike in the comb's loop (crest 9.20 in the first
+      # 50 ms with pressure alone, 8.82 in extreme_mod, against 10). The
+      # level comes back after the filter (trim), and the shorter decay
+      # makes the pluck a pluck (attack against sustain 7 -> 12 dB).
       oscillators:
-        - {id: 1, engine: 4, level: 0.8, detune: 0, octave: 0}  # noise exciter
+        - {id: 1, engine: 4, level: 0.3, detune: 0, octave: 0}  # noise exciter
       sub: {level: 0.0}
-      noise: {level: 0.3}
-      amp_env: {attack: 0.001, decay: 0.5, sustain: 0.0, release: 0.3}
+      noise: {level: 0.11}
+      amp_env: {attack: 0.001, decay: 0.3, sustain: 0.0, release: 0.2}
       filter:
         type: Comb
         cutoff: 440
         resonance: 0.75
         drive: 0.1
-      output: {trim_db: -4.0}
+      output: {trim_db: 1.9}
     assertions:
       tests: [10-CombPitch]
       expected:
@@ -372,16 +392,31 @@ patches:
     analysis_window_end_ms: -100
     synth:
       voices: 1
+      # A massive bass (bass_massive): its fundamental the strongest partial,
+      # half its energy in the upper bass (150 to 800 Hz) and a punch. A saw
+      # an octave down on 33 Hz has 11 % there (-9.6 dB) and a saw on 65 Hz
+      # 19 %, with the resonance of a filter in the band at most 39 %: the
+      # patch plays in the key's octave, with a second saw two octaves up for
+      # the upper bass and a short opening of the filter for the punch; no
+      # sub, whose energy lies under the band.
       oscillators:
-        - {id: 1, engine: 1, level: 1.0, detune: 0, octave: -1}
-      sub: {level: 0.2}
+        - {id: 1, engine: 1, level: 1.0, detune: 0, octave: 0}  # saw
+        - {id: 2, engine: 1, level: 0.75, detune: 0, octave: 2}  # saw, the upper bass
+      sub: {level: 0.0}
       noise: {level: 0.0}
-      amp_env: {attack: 0.01, decay: 0.3, sustain: 0.8, release: 0.1}
+      # The K35 is the MS-20's 12 dB low-pass: at 1500 Hz it let the saw
+      # through as it was (crest 4.9 dB against 8), and its drive clipped
+      # the peaks in the loop. Low and resonant, without drive, it rings at
+      # each step of the saw, the MS-20's nasal bass; the punch is the
+      # filter's opening and a level that falls from the strike to its
+      # sustain.
+      filter_env: {amount: 3.0, attack: 0.001, decay: 0.08, sustain: 0.0, release: 0.1}
+      amp_env: {attack: 0.001, decay: 0.06, sustain: 0.3, release: 0.1}
       filter:
         type: K35
-        cutoff: 1500
-        resonance: 0.7
-        drive: 0.3
+        cutoff: 600
+        resonance: 0.85
+        drive: 0.0
       output: {trim_db: -0.5}
     assertions:
       tests: [P7-VoiceChar]
@@ -429,10 +464,13 @@ patches:
     synth:
       voices: 4
       oscillators:
-        - {id: 1, engine: 1, level: 0.6, detune: 0.2, octave: 0}
-        - {id: 2, engine: 1, level: 0.4, detune: -0.2, octave: 1}
+        # Wide as a lush pad is (pad_lush): unison spread across the field
+        # and a light chorus under the phaser.
+        - {id: 1, engine: 1, level: 0.6, detune: 0.2, octave: 0, unison: {count: 5, detune: 15, spread: 1.0, blend: 0.8}}
+        - {id: 2, engine: 1, level: 0.4, detune: -0.2, octave: 1, unison: {count: 3, detune: 10, spread: 1.0, blend: 0.8}}
       sub: {level: 0.0}
       noise: {level: 0.03}
+      fx: {chorus: {mix: 0.25, rate: 0.3, depth: 0.4}}
       amp_env: {attack: 0.5, decay: 1.0, sustain: 0.8, release: 0.8}
       filter:
         type: Phaser

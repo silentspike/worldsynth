@@ -88,7 +88,7 @@ def test_the_values_are_there_before_the_clock_of_the_take_starts(monkeypatch):
 @pytest.mark.parametrize("what", ["a value the engine does not take", "a recording that failed", "nothing"])
 def test_a_take_that_went_wrong_is_no_baseline_and_not_the_one_before(what, monkeypatch, tmp_path):
     """Two runs had to agree, and the second one judged the file the first had left when its own recording failed."""
-    tone = 0.2 * np.sin(2 * np.pi * 220 * np.arange(48000) / 48000)
+    tone = 0.2 * np.sin(2 * np.pi * 220 * np.arange(2 * 48000) / 48000)
     np.column_stack([tone, tone]).astype(np.float32).tofile(tmp_path / "gp_probe_dry.f32raw")  # of the run before
     engine = Engine(never=[32] if what.startswith("a value") else [])
 
@@ -103,6 +103,8 @@ def test_a_take_that_went_wrong_is_no_baseline_and_not_the_one_before(what, monk
                            "apply_patch": lambda a, _p: a.set_param(32, 0.4), "apply_variant": lambda *_: None}.items():
         monkeypatch.setattr(golden_runner, name, stand_in)
     monkeypatch.setattr("audio_ears.core.capture.record_raw", record)
+    monkeypatch.setattr(golden_runner.take_events, "fetch", lambda *_: {
+        "sample_rate": 48000, "dropped": 0, "events": [{"kind": "note_on", "note": 60, "frame": 0}]})
     monkeypatch.setattr(baselines, "_engine", {"commit": "0123abc", "build": "ReleaseFast"})
     result, = golden_runner.run_golden_patches(adapter_of(engine), {})
     stored = list(tmp_path.rglob("gp_probe_dry.json"))
