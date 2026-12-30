@@ -26,6 +26,7 @@ const blep_mod = @import("../dsp/blep.zig");
 const filter = @import("../dsp/filter.zig");
 const ladder_mod = @import("../dsp/ladder.zig");
 const ladder_queue = @import("ladder_queue.zig");
+const sides_gain = @import("sides_gain.zig");
 const diode_mod = @import("../dsp/diode_filter.zig");
 const formant_mod = @import("../dsp/formant_filter.zig");
 const phaser_mod = @import("../dsp/phaser_filter.zig");
@@ -232,14 +233,6 @@ const MOD_SOURCE_MACRO_FIRST: usize = 6;
 /// number of voices sounding (11.5 dB with eight): a held note got quieter
 /// whenever another one was played.
 pub const VOICE_GAIN: f32 = 0.35355339; // 1 / (2 * sqrt(2))
-
-/// What the two sides of a voice go into its filters with, and out of them.
-/// The place of an oscillator is a gain in front of the filters where a voice
-/// has two sides and behind them where it has one, and in the middle that
-/// gain is the root of a half: a filter that saturates heard 3 dB less, and
-/// sounded cleaner, as soon as a unison or a second oscillator came in.
-const SIDES_IN: f32 = @sqrt(2.0);
-const SIDES_OUT: f32 = @sqrt(0.5);
 /// The master volume goes this far above unity (12 dB): the room a voice
 /// leaves can be taken back where the whole sound is known.
 pub const MASTER_VOLUME_MAX: f32 = 4.0;
@@ -1122,6 +1115,8 @@ const PartBlock = struct {
     sub_shape_val: u8,
     sub_octave_val: u8,
     multi_osc_headroom: f32,
+    /// How loud two sides go into the filters (sides_gain.zig).
+    sides: sides_gain.Block,
     /// Filter 2 and how it stands to filter 1 (filter_two.zig).
     two: filter_two.Block,
     /// Filter 2 sample by sample: smoothed coefficients and drive (#529).
@@ -1366,6 +1361,8 @@ pub const Part = struct {
     unison_stand: unison_run.Stand = .{},
     /// Samples until every warp path has faded out since a warp was last on.
     warp_ebb: usize = 0,
+    /// What two sides were divided by where the last block ended; 0: none yet.
+    sides_before: f32 = 0.0,
     /// The engines of the three oscillators as they are rendered, and where
     /// a change of them stands (see take_engines).
     engines_shown: ?[3]f32 = null,
@@ -2578,10 +2575,11 @@ pub const Engine = struct {
     /// second oscillator came in, or a unison. In the middle its place comes
     /// behind the filters, at the sides before them. So what the filters hold
     /// is taken to each side as the sound itself was: in the middle as it
-    /// is (SIDES_IN), and what lies in front of the mixer by the place alone.
-    noinline fn part_voice(self: *Engine, voice_idx: usize, cold: *voice.VoiceCold, si: usize, to_left: f32, to_right: f32, two: *const filter_two.Block, fading: bool) void {
-        const in_left = to_left * SIDES_IN;
-        const in_right = to_right * SIDES_IN;
+    /// is, over `into` (sides_gain.zig), and what lies in front of the mixer
+    /// by the place alone.
+    noinline fn part_voice(self: *Engine, voice_idx: usize, cold: *voice.VoiceCold, si: usize, to_left: f32, to_right: f32, into: f32, two: *const filter_two.Block, fading: bool) void {
+        const in_left = to_left / into;
+        const in_right = to_right / into;
         const l: f64 = in_left;
         const r: f64 = in_right;
         self.two_fades.part(voice_idx, two, .{ &cold.flt2_state[si], &cold.flt2_state_r[si] }, .{ in_left, in_right });
@@ -5298,6 +5296,7 @@ pub const Engine = struct {
         pb.sub_shape_val = sub_shape_val;
         pb.sub_octave_val = sub_octave_val;
         pb.multi_osc_headroom = multi_osc_headroom;
+        pb.sides.set(&part.sides_before, sides_gain.louder(.{ osc1_level, osc2_level, osc3_level, sub_level_val }, .{ osc1_pan_l, osc2_pan_l, osc3_pan_l }, .{ osc1_pan_r, osc2_pan_r, osc3_pan_r }), part.rest_snap_pending or !had_voice, frames);
         pb.two = two;
         pb.block_warp_slots = block_warp_slots;
         pb.any_warp = any_warp;
@@ -5515,7 +5514,7 @@ pub const Engine = struct {
         // Whether an ordinary voice of this block leaves its ladder to the
         // queue (ladder_queue.zig); what a voice has of its own is asked below.
         const ladders_wait = filt_algo == .ladder and filter_stage == .in and filt_fade_len == 0 and !two.runs() and
-            !pan_placed and !level_moves and !self.force_voice_ramps and
+            !pan_placed and !level_moves and !pb.sides.moves and !self.force_voice_ramps and
             drive_buf[0] <= FilterDrive.REST and drive_buf[frames - 1] <= FilterDrive.REST and
             !(builtin.is_test and self.test_ladders_alone);
         const ladders_moving: ?[*]const ladder_mod.LadderCoeffs = if (pb.filter_params_static) null else ladder_coeffs_buf;
@@ -5639,7 +5638,7 @@ pub const Engine = struct {
                 const use_per_osc_stereo = pb.use_per_osc_stereo or (width == .sides and !stereo_noise);
                 if (width != .sides and (use_per_osc_stereo or stereo_noise)) {
                     @branchHint(.unlikely);
-                    if (width == .middle) self.part_voice(voice_idx, cold, si, osc1_pan_l, osc1_pan_r, two, filt_fade_len > 0);
+                    if (width == .middle) self.part_voice(voice_idx, cold, si, osc1_pan_l, osc1_pan_r, pb.sides.from, two, filt_fade_len > 0);
                     self.voice_width[voice_idx] = .sides;
                 } else if (width == .new) self.voice_width[voice_idx] = .middle;
 
@@ -6947,16 +6946,22 @@ pub const Engine = struct {
                 if (record_dry) self.align_oscillators(voice_idx, frames, use_stereo_buf, os_run, cold.warp_slots[si][0], if (pb.warp_moving) &pb.warp_ramp else null, os_gain_l, os_gain_r, os_dc_guard);
 
                 // The mixer: more power than one oscillator at full level is held at that power.
-                // Two sides go into the filters as loud as one would.
+                // Two sides go into the filters as loud as one (sides_gain.zig).
                 const sides_filtered = use_stereo_buf and filter_stage != .out;
+                const mixed = if (sides_filtered and !pb.sides.moves) multi_osc_headroom / pb.sides.now else multi_osc_headroom;
                 if (sides_filtered or multi_osc_headroom < 0.9999) {
-                    const mixed = if (sides_filtered) multi_osc_headroom * SIDES_IN else multi_osc_headroom;
                     for (self.voice_buf[0..frames]) |*s| s.* *= mixed;
                     if (use_stereo_buf) {
                         for (self.voice_buf_r[0..frames]) |*s| s.* *= mixed;
                     }
                 }
-                const voice_gain: f32 = if (sides_filtered) VOICE_GAIN * SIDES_OUT else VOICE_GAIN;
+                if (sides_filtered and pb.sides.moves) {
+                    for (self.voice_buf[0..frames], self.voice_buf_r[0..frames], pb.sides.in[0..frames]) |*l, *r, gain| {
+                        l.* *= gain;
+                        r.* *= gain;
+                    }
+                }
+                const voice_gain: f32 = if (sides_filtered and !pb.sides.moves) VOICE_GAIN * pb.sides.now else VOICE_GAIN;
 
                 // Key tracking: adjust cutoff per-voice based on MIDI note
                 // Analog drift moves each voice's cutoff along the same walk
@@ -7168,6 +7173,13 @@ pub const Engine = struct {
                             self.filter_buf[i] = self.dry_buf[i] + mix * (self.filter_buf[i] - self.dry_buf[i]);
                             if (use_stereo_buf) self.filter_buf_r[i] = self.dry_buf_r[i] + mix * (self.filter_buf_r[i] - self.dry_buf_r[i]);
                         }
+                    }
+                }
+
+                if (sides_filtered and pb.sides.moves) {
+                    for (self.filter_buf[0..frames], self.filter_buf_r[0..frames], pb.sides.out[0..frames]) |*l, *r, gain| {
+                        l.* *= gain;
+                        r.* *= gain;
                     }
                 }
 
@@ -7993,6 +8005,7 @@ pub const Engine = struct {
         self.sustained = [_]bool{false} ** 128;
         for (&self.parts) |*part| {
             part.quiet_before = true;
+            part.sides_before = 0.0;
             part.arp.reset();
             part.chorus = chorus_mod.Chorus.init(.chorus);
             part.phaser = fx_phaser_mod.Phaser.init();
