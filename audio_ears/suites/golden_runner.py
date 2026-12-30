@@ -177,7 +177,41 @@ def render_print(mono: np.ndarray, sr: int, pattern: dict, events: dict | None) 
             "length_ms": filters.length_ms(take, sr), "notes": filters.note_prints(take, sr, pattern)}
 
 
-def _profile_match(patch: dict, midi_pattern: dict, left: np.ndarray, right: np.ndarray, sr: int) -> dict | None:
+def expected_of(model: str | None, patch: dict, variant: dict, note: int, sr: int) -> dict | None:
+    """What a profile's `_model` gives for this patch, `note` the first it plays;
+    None where it says nothing, and its rules are missing then, not met."""
+    filt = patch.get("synth", {}).get("filter", {})
+    # Each is worked out for a filter that stands still at the patch's own
+    # values. The macros of a variant move it with an LFO and add drive and
+    # resonance: held against the patch's values, such a take misses them by
+    # what it is meant to do.
+    if any(variant.get("macro_states", {}).values()):
+        return None
+    if model == "tb303":
+        from ..core.tb303_model import reference_for
+        return {"per_note_partials": reference_for(patch["id"], float(filt["cutoff"]), float(filt["resonance"]))}
+    if model == "vowel":
+        from ..core.profiles import vowel_formants
+        return dict(zip(("formant_1_hz", "formant_2_hz"), vowel_formants(float(filt["morph"]), float(filt["cutoff"]))))
+    if model == "saw_through_svf":
+        from ..core.profiles import midi_hz, saw_through_svf
+        h2, h3 = saw_through_svf(midi_hz(note), float(filt["cutoff"]), float(filt["resonance"]), sr)
+        return {"harmonic_2_db_rel": h2, "harmonic_3_db_rel": h3}
+    return None
+
+
+def profile_line(profile: dict) -> str:
+    """What the run says of a take's profile: a rule nothing was held against is named, not counted."""
+    missing = ", ".join(profile["missing"])
+    if profile["match_pct"] is None:
+        return f"not judged ({missing})"
+    judged = len(profile["met"]) + len(profile["failed"])
+    share = f"{profile['match_pct']} %" + (f" of the {judged} judged of {judged + len(profile['missing'])} rules" if missing else "")
+    return f"{share} (failed: {', '.join(profile['failed']) or 'none'}{f'; not judged: {missing}' if missing else ''})"
+
+
+def _profile_match(patch: dict, midi_pattern: dict, left: np.ndarray, right: np.ndarray, sr: int,
+                   variant: dict | None = None) -> dict | None:
     """The patch's target profile against its recording, measured note by
     note from the onset of the first; None for a patch without one (#535)."""
     from ..core.profiles import match_named, profile_metrics
@@ -194,12 +228,8 @@ def _profile_match(patch: dict, midi_pattern: dict, left: np.ndarray, right: np.
     # gives each note of this patch (data/tb303_reference.yaml, written by
     # core/tb303_model.py); none for changed filter settings, and then the
     # rule is missing, not met.
-    expected = None
     from ..core.fixtures import load_target_profiles
-    if load_target_profiles().get(name, {}).get("_model") == "tb303":
-        from ..core.tb303_model import reference_for
-        filt = patch.get("synth", {}).get("filter", {})
-        expected = {"per_note_partials": reference_for(patch["id"], float(filt["cutoff"]), float(filt["resonance"]))}
+    expected = expected_of(load_target_profiles().get(name, {}).get("_model"), patch, variant or {}, spans[0][2] if spans else 60, sr)
     return match_named(name, profile_metrics(left, right, sr, notes=spans), expected)
 
 
@@ -283,7 +313,7 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
                     fp = render_print(mono, sr, midi_pattern,
                                       take_events.fetch(get_run_id(render_name), WAV_DIR, render_name))
                     # The profile from the onset on: the attack is part of it (#513).
-                    profile = _profile_match(patch, midi_pattern, left, right, sr)
+                    profile = _profile_match(patch, midi_pattern, left, right, sr, variant)
                 else:
                     fp = {"rms": -200, "centroid": 0, "flatness": 1.0, "bandwidth": 0}
                     profile = None
@@ -313,8 +343,7 @@ def run_golden_patches(adapter, calibration: dict) -> list[dict]:
                     "profile": profile,
                 })
                 if profile:
-                    print(f"    profile {patch.get('target_profile')}: {profile['match_pct']} % "
-                          f"(failed: {', '.join(profile['failed']) or 'none'})")
+                    print(f"    profile {patch.get('target_profile')}: {profile_line(profile)}")
 
             except Exception as e:
                 print(f"    ERROR: {e}")
