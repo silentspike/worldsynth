@@ -1361,8 +1361,8 @@ pub const Part = struct {
     unison_stand: unison_run.Stand = .{},
     /// Samples until every warp path has faded out since a warp was last on.
     warp_ebb: usize = 0,
-    /// What two sides were divided by where the last block ended.
-    sides_stand: sides_gain.Stand = .{},
+    /// What two sides are divided by, on its way (sides_gain.zig).
+    sides_way: sides_gain.Way = .{},
     /// The engines of the three oscillators as they are rendered, and where
     /// a change of them stands (see take_engines).
     engines_shown: ?[3]f32 = null,
@@ -5301,7 +5301,7 @@ pub const Engine = struct {
         pb.sub_shape_val = sub_shape_val;
         pb.sub_octave_val = sub_octave_val;
         pb.multi_osc_headroom = multi_osc_headroom;
-        pb.sides.set(&part.sides_stand, sides_gain.louder(.{ osc1_level, osc2_level, osc3_level, sub_level_val }, .{ osc1_pan_l, osc2_pan_l, osc3_pan_l }, .{ osc1_pan_r, osc2_pan_r, osc3_pan_r }), part.rest_snap_pending or !had_voice, frames);
+        pb.sides.set(&part.sides_way, sides_gain.louder(.{ osc1_level, osc2_level, osc3_level, sub_level_val }, .{ osc1_pan_l, osc2_pan_l, osc3_pan_l }, .{ osc1_pan_r, osc2_pan_r, osc3_pan_r }), part.rest_snap_pending or !had_voice, frames);
         pb.two = two;
         pb.block_warp_slots = block_warp_slots;
         pb.any_warp = any_warp;
@@ -8010,7 +8010,7 @@ pub const Engine = struct {
         self.sustained = [_]bool{false} ** 128;
         for (&self.parts) |*part| {
             part.quiet_before = true;
-            part.sides_stand = .{};
+            part.sides_way = .{};
             part.arp.reset();
             part.chorus = chorus_mod.Chorus.init(.chorus);
             part.phaser = fx_phaser_mod.Phaser.init();

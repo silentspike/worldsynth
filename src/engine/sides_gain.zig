@@ -42,40 +42,75 @@ pub fn louder(levels: [4]f32, left: [3]f32, right: [3]f32) f32 {
     return @sqrt(0.5 + 0.5 * more);
 }
 
-/// Where the gain stood at the end of a block, and how steep it was there, a
-/// sample. Zeros: nothing has sounded yet.
-pub const Stand = struct { gain: f32 = 0.0, slope: f32 = 0.0 };
+/// The way the gain is on: BLOCK samples from one place to the next, on the
+/// cubic that begins as steep as the way before ended and ends as steep as it
+/// is on the whole. A filter answers late, so a corner in front of it and the
+/// same corner behind it do not cancel, and straight lines have one wherever
+/// two meet. Zeros: nothing has sounded yet.
+pub const Way = struct {
+    from: f32 = 0.0,
+    goal: f32 = 0.0,
+    /// How steep it begins, and any slope here: over BLOCK samples.
+    leaves: f32 = 0.0,
+    /// The samples it has gone.
+    at: u32 = 0,
+
+    fn gain(self: *const Way) f32 {
+        const t = self.along();
+        const arrives = self.goal - self.from;
+        return self.from + t * (self.leaves + t * ((2.0 * arrives - 2.0 * self.leaves) + t * (self.leaves - arrives)));
+    }
+
+    fn slope(self: *const Way) f32 {
+        const t = self.along();
+        const arrives = self.goal - self.from;
+        return self.leaves + t * ((4.0 * arrives - 4.0 * self.leaves) + t * 3.0 * (self.leaves - arrives));
+    }
+
+    /// From 0 to 1.
+    fn along(self: *const Way) f32 {
+        return @as(f32, @floatFromInt(self.at)) / BLOCK;
+    }
+
+    /// Another goal, from where it stands and as steep as it goes there.
+    fn turn(self: *Way, goal: f32) void {
+        const here = self.gain();
+        const steep = self.slope();
+        self.* = .{ .from = here, .goal = goal, .leaves = steep };
+    }
+};
 
 /// The gain over a block, for all voices of a layer.
 pub const Block = struct {
-    /// At the first sample and at the last.
+    /// Before the first sample, and where it goes.
     from: f32,
     now: f32,
     /// While it moves: into the filters, and out of them, at each sample.
+    /// Else it is `now` all the block.
     moves: bool,
     in: [BLOCK]f32,
     out: [BLOCK]f32,
 
-    /// From where the block before ended to `now`, or there at once where
-    /// nothing sounds. On a curve that goes on as steep as it came: a filter
-    /// answers late, so a corner in front of it and the same corner behind
-    /// it do not cancel, and straight lines have one at every block.
-    pub fn set(self: *Block, stand: *Stand, now: f32, at_once: bool, frames: usize) void {
-        if (at_once or stand.gain == 0.0) stand.* = .{ .gain = now };
-        const n: f32 = @floatFromInt(frames);
-        const from = stand.gain;
-        const leaves = stand.slope * n;
-        const arrives = now - from;
-        self.now = now;
-        self.from = from;
-        self.moves = from != now or stand.slope != 0.0;
-        stand.* = .{ .gain = now, .slope = arrives / n };
+    /// On its way to `goal`, or there at once where nothing sounds. The way
+    /// knows nothing of blocks: notes cut them, down to a single sample, and
+    /// a gain that followed them would be there in one, a step behind the
+    /// filter. It leaves its ends by 0.1 at most: it is never near zero.
+    pub fn set(self: *Block, way: *Way, goal: f32, at_once: bool, frames: usize) void {
+        if (at_once or way.goal == 0.0) way.* = .{ .from = goal, .goal = goal };
+        if (goal != way.goal) way.turn(goal);
+        self.from = way.gain();
+        self.now = goal;
+        self.moves = way.from != goal or way.leaves != 0.0;
         if (!self.moves) return;
-        // The cubic with these two ends and these two slopes.
-        for (self.in[0..frames], self.out[0..frames], 1..) |*in, *out, i| {
-            const t = @as(f32, @floatFromInt(i)) / n;
-            out.* = from + t * (leaves + t * ((2.0 * arrives - 2.0 * leaves) + t * (leaves - arrives)));
+        for (self.in[0..frames], self.out[0..frames]) |*in, *out| {
+            way.at += 1;
+            out.* = way.gain();
             in.* = 1.0 / out.*;
+            // There; and one more way on which the slope runs out.
+            if (way.at == BLOCK) {
+                const arrives = goal - way.from;
+                way.* = .{ .from = goal, .goal = goal, .leaves = arrives };
+            }
         }
     }
 };
@@ -114,27 +149,51 @@ test "sides gain: a place that crosses the middle turns it round without a corne
     }
 }
 
-test "sides gain: it moves without a step or a corner, and what goes in louder comes out softer by as much" {
-    var stand: Stand = .{};
-    var block: Block = undefined;
-    block.set(&stand, 0.8, false, BLOCK);
-    try std.testing.expect(!block.moves and block.from == 0.8);
-    var last: f32 = 0.8;
-    var slope: f32 = 0.0;
-    for ([_]f32{ 0.85, 1.0, 0.75, 0.75, 0.75 }, [_]usize{ 100, 128, 128, 64, 64 }, 0..) |now, frames, b| {
-        block.set(&stand, now, false, frames);
-        try std.testing.expectEqual(b < 4, block.moves);
-        if (!block.moves) continue;
-        for (block.in[0..frames], block.out[0..frames]) |in, out| {
-            try std.testing.expectApproxEqAbs(@as(f32, 1.0), in * out, 1e-6);
-            // A straight line turns by up to 0.0032 from sample to sample.
-            try std.testing.expect(@abs((out - last) - slope) < 2.0e-4);
-            slope = out - last;
-            last = out;
+test "sides gain: it moves without a step or a corner however the blocks are cut, and what goes in louder comes out softer by as much" {
+    const goals = [_]f32{ 0.85, 1.0, MIDDLE, MIDDLE, 1.0, 1.0, 0.75, 0.75, 0.75 };
+    var whole: [goals.len][BLOCK]f32 = undefined;
+    // Whole blocks, and what notes make of them.
+    for ([_][]const usize{ &.{128}, &.{ 1, 127 }, &.{ 1, 1, 8, 37, 81 } }, 0..) |cuts, k| {
+        var way: Way = .{};
+        var block: Block = undefined;
+        block.set(&way, 0.8, false, BLOCK);
+        try std.testing.expect(!block.moves and block.from == 0.8 and block.now == 0.8);
+        var last: f32 = 0.8;
+        var slope: f32 = 0.0;
+        for (goals, &whole) |goal, *shape| {
+            var done: usize = 0;
+            for (cuts) |frames| {
+                block.set(&way, goal, false, frames);
+                try std.testing.expectApproxEqAbs(last, block.from, 1e-6);
+                for (0..frames) |i| {
+                    const out = if (block.moves) block.out[i] else block.now;
+                    if (block.moves) try std.testing.expectApproxEqAbs(@as(f32, 1.0), block.in[i] * out, 1e-6);
+                    // A straight line turns by up to 0.0046 from sample to sample.
+                    try std.testing.expect(@abs((out - last) - slope) < 2.0e-4);
+                    slope = out - last;
+                    last = out;
+                    if (k == 0) shape[done] = out else try std.testing.expectEqual(shape[done], out);
+                    done += 1;
+                }
+            }
+            // One block for the way.
+            try std.testing.expectApproxEqAbs(goal, last, 1e-6);
         }
-        try std.testing.expectApproxEqAbs(now, last, 1e-6);
+        try std.testing.expect(!block.moves);
+        block.set(&way, 0.9, false, BLOCK);
+        block.set(&way, MIDDLE, true, BLOCK);
+        try std.testing.expect(!block.moves and block.from == MIDDLE and block.now == MIDDLE);
     }
-    block.set(&stand, 0.9, false, BLOCK);
-    block.set(&stand, MIDDLE, true, BLOCK);
-    try std.testing.expect(!block.moves and stand.gain == MIDDLE and stand.slope == 0.0);
+}
+
+test "sides gain: a goal that changes with every block, however short, never brings it near zero" {
+    var random = std.Random.DefaultPrng.init(3);
+    var way: Way = .{};
+    var block: Block = undefined;
+    block.set(&way, 1.0, false, BLOCK);
+    for (0..20_000) |_| {
+        const frames = 1 + random.random().uintLessThan(usize, if (random.random().boolean()) 8 else BLOCK);
+        block.set(&way, if (random.random().boolean()) 1.0 else MIDDLE, false, frames);
+        if (block.moves) for (block.out[0..frames]) |gain| try std.testing.expect(gain > MIDDLE - 0.1 and gain < 1.1);
+    }
 }

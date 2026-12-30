@@ -15,6 +15,7 @@ const param = @import("../param.zig");
 const engine_zig = @import("../engine.zig");
 const BLOCK_SIZE = engine_zig.BLOCK_SIZE;
 const Engine = engine_zig.Engine;
+const OutputBuses = engine_zig.OutputBuses;
 const FilterDrive = engine_zig.FilterDrive;
 const run_stepless_filter = engine_zig.run_stepless_filter;
 
@@ -2437,10 +2438,11 @@ test "a voice with two sides carried from the left to the right has no step unde
     // middle, and has to cancel at every sample: taken block by block, the
     // sound would jump behind the filter, where nothing smooths it. A sine and
     // what the ladder adds to it have next to nothing in their fourth
-    // difference; a step is all in it.
+    // difference; a step is all in it. In whole blocks, and in blocks that a
+    // note cuts behind their first sample: the way is as long.
     const BLOCKS = 200;
     const rest = 20;
-    for ([_]bool{ false, true }) |to_and_fro| {
+    for ([_]bool{ false, true, false, true }, [_]usize{ 0, 0, 1, 1 }) |to_and_fro, cut| {
         const eng = try create_test_engine();
         defer destroy_test_engine(eng);
         const state = &eng.param_state;
@@ -2454,7 +2456,13 @@ test "a voice with two sides carried from the left to the right has no step unde
             // Half a second across, or about the middle again and again.
             const along = @as(f64, @floatFromInt(std.math.clamp(b, rest, BLOCKS - rest) - rest)) / (BLOCKS - 2 * rest);
             state.set_param(.osc1_pan, if (to_and_fro) -@cos(std.math.tau * 4.0 * along) else 2.0 * along - 1.0);
-            render_bus(eng, out[0][b * BLOCK_SIZE ..][0..BLOCK_SIZE], out[1][b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+            var buses: OutputBuses = .{};
+            var at = b * BLOCK_SIZE;
+            for ([_]usize{ cut, BLOCK_SIZE - cut }) |frames| if (frames > 0) {
+                eng.process_multi(&buses, @intCast(frames));
+                for (&out, &buses.buses[0]) |*side, *bus| @memcpy(side[at..][0..frames], bus[0..frames]);
+                at += frames;
+            };
         }
         for (&out, [_][]const u8{ "left", "right" }) |*side, name| {
             var peak: f32 = 0.0;
@@ -2462,7 +2470,7 @@ test "a voice with two sides carried from the left to the right has no step unde
             for (side) |x| peak = @max(peak, @abs(x));
             for (4..side.len) |i| bend = @max(bend, @abs(side[i] - 4.0 * side[i - 1] + 6.0 * side[i - 2] - 4.0 * side[i - 3] + side[i - 4]));
             const db = 20.0 * @log10(bend / peak);
-            std.debug.print("\n  carried {s}, {s}: fourth difference {d:.1} dB, peak {d:.3}\n", .{ if (to_and_fro) "to and fro" else "across", name, db, peak });
+            std.debug.print("\n  carried {s}{s}, {s}: fourth difference {d:.1} dB, peak {d:.3}\n", .{ if (to_and_fro) "to and fro" else "across", if (cut > 0) ", cut" else "", name, db, peak });
             // What is left is the place itself, a step a block in front of the
             // filter, which smooths it: -90 dB across and -72 to and fro,
             // as without the factors. A step a block as well they were at
