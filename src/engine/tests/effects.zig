@@ -1945,6 +1945,7 @@ test "vocoder clear in the chain: a note let go and the next one are no louder t
         var peak: [2][3]f64 = @splat(@splat(0.0));
         var power: [2][2]f64 = @splat(.{ 1e9, 0.0 });
         var now: [2]f64 = @splat(0.0);
+        var finite = true;
         var b: usize = 0;
         while (b * BLOCK_SIZE < again + 2 * piece) : (b += 1) {
             var io: [2][BLOCK_SIZE]f32 = undefined;
@@ -1976,11 +1977,13 @@ test "vocoder clear in the chain: a note let go and the next one are no louder t
                 z.* = @floatCast(if (vowel) 0.178 * (2.0 * @mod(110.0 * t, 1.0) - 1.0) else hiss);
             }
             fx.quiet_before = false;
-            fx.note_starts = b == again / BLOCK_SIZE;
-            fx.note_held = b * BLOCK_SIZE < off or b * BLOCK_SIZE > again;
+            // One of the chord is held on: the other comes into a held note.
+            fx.note_starts = carrier != .chord and b == again / BLOCK_SIZE;
+            fx.note_held = carrier == .chord or b * BLOCK_SIZE < off or b * BLOCK_SIZE > again;
             _ = fx.run(&values, &io[0], &io[1], &m);
             for (io, &peak, &power, &now) |side, *top, *sum, *piece_sum| for (side, b * BLOCK_SIZE..) |v, n| {
                 const s = @as(f64, v) * v;
+                finite = finite and std.math.isFinite(v);
                 if (n >= settle and n < off) {
                     top[0] = @max(top[0], @abs(v));
                     piece_sum.* += s / @as(f64, @floatFromInt(piece));
@@ -2006,7 +2009,10 @@ test "vocoder clear in the chain: a note let go and the next one are no louder t
             if (click) cut = @max(cut, gap) else worst[0] = @max(worst[0], gap);
             worst[1] = @max(worst[1], next);
             worst[2] = @min(worst[2], held);
-            if (gap > gap_most or next > 1.5 or held < -1.5) {
+            // Silence is nowhere too loud, and nor is what is no number. A
+            // sine has little where the hiss is: -44 dBFS, as it is held.
+            const heard = finite and top[0] > 1e-3 and sum[0] > 1e-7;
+            if (!heard or gap > gap_most or next > 1.5 or held < -1.5) {
                 failed += 1;
                 std.debug.print("\n[let go] {d:.0} kHz {s}, {s}, release {d:.0} ms, place {d}, {s}: gap {d:.1} dB, next note {d:.1} dB over the held peak ({d:.1} dBFS), {d:.1} dB from 25 to 50 ms\n", .{ rate / 1000.0, @tagName(carrier), if (vowel) "vowel" else "hiss", 1000.0 * release, place, side, gap, next, 20.0 * std.math.log10(top[0]), held });
             }
@@ -2027,9 +2033,9 @@ test "benchmark: a held sound that beats, swings or gets a note more through Cle
 /// Every one of the sounds, or those that `picked` names.
 fn held_sounds_swing(all: bool) !void {
     // A new note was once told by its level, and two saws that beat were one
-    // every time: their level swung by 28 dB where it swings by 3. And a match
-    // worked out anew for every hop of a held note takes the beat for the
-    // voice. What the vocoder adds: the level of what comes out over the level
+    // every time: a dark minor third under a hiss swung by 28.6 dB where it
+    // swings by 6.5. And a match worked out anew for every hop of a held note
+    // takes the beat for the voice. What the vocoder adds: the level of what comes out over the level
     // of what goes in, every 25 ms, from the least of them to the most. It may
     // be what it was before either and 0.5 dB more, a change that is not
     // heard. What comes out alone says less: seven saws swing by 29 dB of
@@ -2143,7 +2149,6 @@ fn held_sounds_swing(all: bool) !void {
             }
             // Rest is no level.
             if (!(std.mem.min(f64, &pieces) > 1e-6 * @as(f64, @floatFromInt(piece)))) return std.math.inf(f64);
-            std.debug.print("\n[raw] {s}/{s}/{d}: {d:.2}\n", .{ held.name, if (case.dark) "dark" else "open", @as(u8, if (rate > 50000.0) 2 else 0) + @intFromBool(case.vowel), 10.0 * std.math.log10(std.mem.max(f64, &pieces) / std.mem.min(f64, &pieces)) });
             for (&pieces, alone) |*x, own| x.* /= own;
             return 10.0 * std.math.log10(std.mem.max(f64, &pieces) / std.mem.min(f64, &pieces));
         }
@@ -2187,7 +2192,8 @@ test "vocoder clear in the chain: a held sound that beats, bends or swings is ma
     // may keep it from that: not a chord, in which one hop is louder than the
     // ones before all the time, nor a tremolo, noise in the rhythm of a low
     // note, or a sine an octave over a saw that has nothing under 1.5 kHz,
-    // whose period is read as the sine's.
+    // whose period is read as the sine's. The keys tell of a new note, not the
+    // level: that they do is the engine's test.
     const alloc = std.testing.allocator;
     const fx = try alloc.create(fx_vocoder_mod.VocoderFx);
     defer alloc.destroy(fx);
@@ -2300,9 +2306,10 @@ test "vocoder clear in the chain: another note after one let go comes in as if i
     // Seven saws over 40 cents: bright, and without a period.
     const wide: Note = .{ .hz = 261.63, .unison = true };
     var failed: usize = 0;
-    var cases: usize = 0;
+    var sides: usize = 0;
     var rests: usize = 0;
     var worst = [3]f64{ 0.0, 0.0, 0.0 };
+    var short: f64 = 0.0;
     for ([_]f64{ 48000.0, 96000.0 }) |rate| for ([_][2]Note{ .{ C5, C2 }, .{ C2, C5 }, .{ C4, C1 }, .{ dark, C2 }, .{ C2, dark }, .{ C5, slow }, .{ C5, slower }, .{ wide, dark }, .{ C5, slow_C4 }, .{ wide, late } }) |notes| for ([_]bool{ false, true }) |vowel| for ([_]f64{ 0.010, 0.050 }) |release| {
         // Not met yet: under a hiss the whitening waits for the last note to
         // go, and a slow dark one stays short until 75 ms. How far off it was
@@ -2315,10 +2322,12 @@ test "vocoder clear in the chain: another note after one let go comes in as if i
         // Held: from 0.2 s of it on.
         const later: usize = @intFromFloat(0.2 * rate);
         const end = again + 2 * later;
-        var power: [2][PIECES]f64 = @splat(@splat(0.0));
-        var peak: [2]f64 = @splat(0.0);
-        var held: [2]f64 = @splat(0.0);
-        var held_peak: [2]f64 = @splat(0.0);
+        // Of each side, left and right.
+        var powers: [2][2][PIECES]f64 = @splat(@splat(@splat(0.0)));
+        var peaks: [2][2]f64 = @splat(@splat(0.0));
+        var helds: [2][2]f64 = @splat(@splat(0.0));
+        var held_peaks: [2][2]f64 = @splat(@splat(0.0));
+        var finite = true;
         // As the first one, and after the other.
         for (0..2) |k| {
             fx.* = .{};
@@ -2367,7 +2376,8 @@ test "vocoder clear in the chain: another note after one let go comes in as if i
                 fx.note_held = b * BLOCK_SIZE < off or b * BLOCK_SIZE > key;
                 fx.note_rises = b >= key / BLOCK_SIZE and b * BLOCK_SIZE < again + @as(usize, @intFromFloat(notes[1].attack * rate));
                 _ = fx.run(&values, &io[0], &io[1], &m);
-                for (io[0], b * BLOCK_SIZE..) |v, n| {
+                for (io, &powers, &peaks, &helds, &held_peaks) |out, *power, *peak, *held, *held_peak| for (out, b * BLOCK_SIZE..) |v, n| {
+                    finite = finite and std.math.isFinite(v);
                     if (n < again or n >= end) continue;
                     const at = n - again;
                     if (at < PIECES * piece) {
@@ -2378,54 +2388,72 @@ test "vocoder clear in the chain: another note after one let go comes in as if i
                         held[k] += @as(f64, v) * v / @as(f64, @floatFromInt(later));
                         held_peak[k] = @max(held_peak[k], @abs(v));
                     }
+                };
+            }
+        }
+        for (powers, peaks, helds, held_peaks, [_][]const u8{ "left", "right" }) |power, peak, held, held_peak, side| {
+            var level: [2][PIECES]f64 = undefined;
+            for (&level, power, held) |*l, p, h| for (l, p) |*x, q| {
+                x.* = 10.0 * std.math.log10((q + 1e-24) / (h + 1e-24));
+            };
+            const over = [2]f64{ 20.0 * std.math.log10(peak[0] / held_peak[0]), 20.0 * std.math.log10(peak[1] / held_peak[1]) };
+            // What the first one is short of in its first 25 ms stays missing in
+            // both. 20 dB under it has not sounded there yet itself.
+            const shy = if (level[0][0] > -20.0) @min(level[0][0], 0.0) - level[1][0] else 0.0;
+            // Silence is as the first one was, and what is no number too.
+            const heard = finite and @min(held[0], held[1]) > 1e-7;
+            const loud = level[1][0] > @max(1.5, level[0][0] + 1.5) or over[1] > @max(1.5, over[0] + 1.5);
+            var bad = !heard or loud or shy > 1.5;
+            var furthest: f64 = 0.0;
+            var resting: usize = 0;
+            for (level[0][1..], level[1][1..]) |first, now| {
+                // Right is what the first one does, or the held level, but not in
+                // a note that still rises; and between two pulses of a C1 under a
+                // hiss there is a rest in both.
+                const silent = @max(now, first) < -20.0;
+                const beside = if (silent) 0.0 else if (notes[1].attack > 0.01) @abs(now - first) else @min(@abs(now - first), @abs(now));
+                bad = bad or beside > 1.5;
+                furthest = @max(furthest, beside);
+                if (silent) resting += 1;
+            }
+            const tell = struct {
+                fn line(what: []const u8, pieces: [PIECES]f64, top: f64) void {
+                    std.debug.print("  {s}:", .{what});
+                    for (pieces) |v| std.debug.print(" {d:.1}", .{v});
+                    std.debug.print(" dB, peak {d:.1} dB over the held one\n", .{top});
                 }
+            }.line;
+            if (before) |most| {
+                const further = !heard or loud or furthest > most;
+                std.debug.print("\n[another] {s}: {d:.0} kHz, C5 to a slow dark C4, hiss, release {d:.0} ms, {s}: {d:.1} dB off, to be within 1.5; before {d:.1}\n", .{ if (!bad) "MEETS THE CRITERION, take it off the list" else if (further) "FURTHER OFF THAN BEFORE" else "criterion not met yet", rate / 1000.0, release * 1000.0, side, furthest, most });
+                if (!bad or further) failed += 1;
+                continue;
             }
-        }
-        var level: [2][PIECES]f64 = undefined;
-        for (&level, power, held) |*l, p, h| for (l, p) |*x, q| {
-            x.* = 10.0 * std.math.log10((q + 1e-24) / (h + 1e-24));
-        };
-        const over = [2]f64{ 20.0 * std.math.log10(peak[0] / held_peak[0]), 20.0 * std.math.log10(peak[1] / held_peak[1]) };
-        // What it is short of in its first 25 ms stays missing, as with the first.
-        var bad = level[1][0] > @max(1.5, level[0][0] + 1.5) or over[1] > @max(1.5, over[0] + 1.5);
-        var furthest: f64 = 0.0;
-        var resting: usize = 0;
-        for (level[0][1..], level[1][1..]) |first, now| {
-            // Right is what the first one does, or the held level, but not in
-            // a note that still rises; and between two pulses of a C1 under a
-            // hiss there is a rest in both.
-            const silent = @max(now, first) < -20.0;
-            const beside = if (silent) 0.0 else if (notes[1].attack > 0.01) @abs(now - first) else @min(@abs(now - first), @abs(now));
-            bad = bad or beside > 1.5;
-            furthest = @max(furthest, beside);
-            if (silent) resting += 1;
-        }
-        const tell = struct {
-            fn line(what: []const u8, pieces: [PIECES]f64, top: f64) void {
-                std.debug.print("  {s}:", .{what});
-                for (pieces) |v| std.debug.print(" {d:.1}", .{v});
-                std.debug.print(" dB, peak {d:.1} dB over the held one\n", .{top});
+            sides += 1;
+            // Nor this: a pulse 10 ms after the note is let through softer than
+            // the first note's. The criterion stays 1.5 dB; `lock` only keeps
+            // it from slipping further, half a dB from where it is, for what it
+            // was before lies on the other side: 54.5 and 33.5 dB over.
+            if (!vowel and rate < 50000.0 and notes[0].hz == C2.hz and notes[0].cutoff > 0.0 and notes[1].cutoff == 0.0) {
+                const lock: f64 = if (release < 0.02) 9.8 else 8.8;
+                const met = shy <= 1.5;
+                std.debug.print("\n[another] {s}: 48 kHz, a dark C2 to an open one, hiss, release {d:.0} ms, {s}: the first 25 ms {d:.1} dB under, to be within 1.5\n", .{ if (met) "MEETS THE CRITERION, take it off the list" else if (shy > lock) "SOFTER THAN BEFORE" else "criterion not met yet", release * 1000.0, side, shy });
+                if (met or shy > lock) failed += 1;
+                bad = !heard or loud or furthest > 1.5;
+            } else short = @max(short, shy);
+            rests += resting;
+            worst[0] = @max(worst[0], level[1][0] - @max(0.0, level[0][0]));
+            worst[1] = @max(worst[1], furthest);
+            worst[2] = @max(worst[2], over[1] - @max(0.0, over[0]));
+            if (bad) {
+                std.debug.print("\n[another] {d:.0} kHz {d:.0} Hz{s} to {d:.0} Hz{s}, {s}, release {d:.0} ms, {s}: TOO FAR\n", .{ rate / 1000.0, notes[0].hz, if (notes[0].cutoff > 0.0) " dark" else "", notes[1].hz, if (notes[1].cutoff > 0.0) " dark" else "", if (vowel) "vowel" else "hiss", 1000.0 * release, side });
+                tell("now", level[1], over[1]);
+                tell("the first one", level[0], over[0]);
+                failed += 1;
             }
-        }.line;
-        if (before) |most| {
-            const further = furthest > most;
-            std.debug.print("\n[another] {s}: {d:.0} kHz, C5 to a slow dark C4, hiss, release {d:.0} ms: {d:.1} dB off, to be within 1.5; before {d:.1}\n", .{ if (!bad) "MEETS THE CRITERION, take it off the list" else if (further) "FURTHER OFF THAN BEFORE" else "criterion not met yet", rate / 1000.0, release * 1000.0, furthest, most });
-            if (!bad or further) failed += 1;
-            continue;
-        }
-        cases += 1;
-        rests += resting;
-        worst[0] = @max(worst[0], level[1][0] - @max(0.0, level[0][0]));
-        worst[1] = @max(worst[1], furthest);
-        worst[2] = @max(worst[2], over[1] - @max(0.0, over[0]));
-        if (bad) {
-            std.debug.print("\n[another] {d:.0} kHz {d:.0} Hz{s} to {d:.0} Hz{s}, {s}, release {d:.0} ms: TOO FAR\n", .{ rate / 1000.0, notes[0].hz, if (notes[0].cutoff > 0.0) " dark" else "", notes[1].hz, if (notes[1].cutoff > 0.0) " dark" else "", if (vowel) "vowel" else "hiss", 1000.0 * release });
-            tell("now", level[1], over[1]);
-            tell("the first one", level[0], over[0]);
-            failed += 1;
         }
     };
-    std.debug.print("\n[another] {d} notes after another one: the first 25 ms at most {d:.2} dB over, the pieces after it at most {d:.2} dB off, the peak at most {d:.2} dB over; {d} of {d} pieces rest in both\n", .{ cases, worst[0], worst[1], worst[2], rests, cases * (PIECES - 1) });
+    std.debug.print("\n[another] {d} notes after another one: the first 25 ms at most {d:.2} dB over, the pieces after it at most {d:.2} dB off, the peak at most {d:.2} dB over; {d} of {d} pieces rest in both; the first 25 ms at most {d:.2} dB under\n", .{ sides / 2, worst[0], worst[1], worst[2], rests, sides * (PIECES - 1), short });
     try std.testing.expectEqual(@as(usize, 0), failed);
 }
 
@@ -3120,6 +3148,35 @@ test "vocoder in the chain: the engine tells a note after the others are let go 
             for (0..60) |_| eng.process(&l, &r, BLOCK_SIZE);
         }
     }
+}
+
+test "vocoder in the chain: a note that has died away under its key is not held, a soft one that stays is" {
+    // The sustain over -20 dB and under it, soft and hard keys: what counts is
+    // the envelope against its own peak.
+    const Case = struct { sustain: f64, held: bool };
+    for ([_]Case{ .{ .sustain = 0.0, .held = false }, .{ .sustain = 0.05, .held = false }, .{ .sustain = 0.2, .held = true } }) |case| for ([_]u8{ 10, 127 }) |velocity| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const voc = &eng.parts[0].vocoder;
+        eng.param_state.set_param(.fx_vocoder_mix, 1.0);
+        eng.param_state.set_param(.env_attack, 0.001);
+        eng.param_state.set_param(.env_decay, 0.1);
+        eng.param_state.set_param(.env_sustain, case.sustain);
+        var l: [BLOCK_SIZE]f32 = undefined;
+        var r: [BLOCK_SIZE]f32 = undefined;
+        eng.process(&l, &r, BLOCK_SIZE);
+        eng.handle_midi_event(&.{ 0x90, 45, velocity });
+        for (0..8) |_| eng.process(&l, &r, BLOCK_SIZE);
+        // 20 ms on it still rings, whatever it goes down to.
+        try std.testing.expect(voc.note_held);
+        for (0..120) |_| eng.process(&l, &r, BLOCK_SIZE);
+        try std.testing.expectEqual(case.held, voc.note_held);
+        // The next one, its key still down.
+        eng.handle_midi_event(&.{ 0x90, 57, 100 });
+        eng.process(&l, &r, BLOCK_SIZE);
+        try std.testing.expectEqual(case.held, voc.note_held);
+        try std.testing.expectEqual(!case.held, voc.note_starts);
+    };
 }
 
 test "vocoder in the chain: one broken sample in the modulator or the carrier is over a second later, in either kind (WP-451)" {

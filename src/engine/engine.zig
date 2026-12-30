@@ -5585,7 +5585,7 @@ pub const Engine = struct {
                     part.voice_starts = true;
                 } else if (hot.env_stage[si] != .choke) switch (env.stage) {
                     .attack => part.voice_rises = true,
-                    .decay, .sustain => part.voice_held = true,
+                    .decay, .sustain => part.voice_held = part.voice_held or env.value > fx_vocoder_mod.HELD_OVER,
                     else => {},
                 };
 
