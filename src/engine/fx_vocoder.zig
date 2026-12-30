@@ -45,6 +45,14 @@ pub const WARM_MIN_S: f32 = 0.025;
 /// time the knob says as it comes in: at 200 ms they would have needed
 /// 600 ms, and the new bank came in 5 dB low.
 const WARM_RESPONSE_MS: f32 = 10.0;
+/// A voice whose key is down is held for the vocoder while its envelope is over
+/// this share of its own peak (-20 dB; velocity and level come after it). A
+/// plucked note has died away long before its key comes up, and the next one,
+/// played into it, begins as after one let go. Of 108 pairs of notes 59 come in
+/// right that way where 25 dB are left of the last, and 67 where 35 are; taken
+/// for held 15 and 13. A soft sound that stays under it loses nothing: of 88
+/// that beat or swing none did so wider for it.
+pub const HELD_OVER: f32 = 0.1;
 pub const WARM_MAX_S: f32 = 0.15;
 
 pub const Kind = enum(u1) { classic, clear };
@@ -166,6 +174,12 @@ pub const VocoderFx = struct {
     /// layer's, set by the engine): then it is in the signal from the first
     /// sample on when its mix is turned up.
     quiet_before: bool = true,
+    /// The keys of the layer (set by the engine): a note starts with this
+    /// stretch while every other is let go; of those that started before one
+    /// is in its attack, one is held.
+    note_starts: bool = false,
+    note_rises: bool = false,
+    note_held: bool = true,
     /// The mix was turned up under a sound: both kinds started from rest, the
     /// dry sound stays until the one that plays has its level.
     waking: bool = false,
@@ -254,7 +268,10 @@ pub const VocoderFx = struct {
     fn run_source(self: *Self, src: Source, left: []f32, right: []f32, modulator: []const f32) void {
         switch (src) {
             .classic => self.classic.process(left, right, modulator),
-            .clear => self.clear.process(left, right, modulator),
+            .clear => {
+                self.clear.keys(self.note_starts, self.note_rises, self.note_held);
+                self.clear.process(left, right, modulator);
+            },
             .classic_old => self.classic_old.process(left, right, modulator),
         }
     }
