@@ -78,7 +78,7 @@ def tremble_ct(x: np.ndarray, sr: int, hz: float) -> float:
 def judge_pitch(takes: Mapping[str, Take]) -> dict:
     """`off_ct`: the window farthest from its cutoff, `tremble_ct`: the least steady tone, over every type and cutoff.
 
-    A type that is silent or missing gives neither.
+    A type that is silent, missing or cut short gives neither.
     """
     rows, faults = {}, []
     for name in SINGING:
@@ -91,9 +91,14 @@ def judge_pitch(takes: Mapping[str, Take]) -> dict:
             if quietest < SOUNDS_DBFS or not len(cents) or np.isnan(cents).any():
                 faults.append(f"{name} at {hz:g} Hz does not sound all along (a window at {quietest:.1f} dBFS)")
                 continue
+            tremble = tremble_ct(*takes[key], hz)
+            if not np.isfinite(tremble):
+                # max() over the recordings would lose it, and a cut one pass by its pitch alone.
+                faults.append(f"{name} at {hz:g} Hz: too short to judge ({len(takes[key][0]) / takes[key][1]:.2f} s)")
+                continue
             offset = float(np.mean(cents))
             rows[key] = {"offset_ct": offset, "sway_ct": float(np.abs(cents - offset).max()),
-                         "worst_ct": float(cents[np.argmax(np.abs(cents))]), "tremble_ct": tremble_ct(*takes[key], hz)}
+                         "worst_ct": float(cents[np.argmax(np.abs(cents))]), "tremble_ct": tremble}
     if faults:
         return {"detail": "; ".join(faults), "rows": rows}
     key, worst = max(rows.items(), key=lambda item: abs(item[1]["worst_ct"]))

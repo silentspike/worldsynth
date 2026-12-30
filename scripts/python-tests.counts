@@ -20,7 +20,7 @@
    7 audio_ears/tests/test_echoes.py
    4 audio_ears/tests/test_file_for_the_engine.py
   55 audio_ears/tests/test_filter_limits.py
-  39 audio_ears/tests/test_filter_pitch.py
+  41 audio_ears/tests/test_filter_pitch.py
   17 audio_ears/tests/test_filter_quiet.py
   46 audio_ears/tests/test_filter_sweeps.py
   46 audio_ears/tests/test_filtered_runs.py

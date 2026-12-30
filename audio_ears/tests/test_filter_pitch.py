@@ -66,6 +66,15 @@ def test_silence_and_a_take_that_is_too_short_have_no_pitch(take: np.ndarray) ->
     assert not in_tune(judge_pitch(takes(pitch_Ladder_1760=take)))
 
 
+@pytest.mark.parametrize("take", [tone(1760.0, sway=120.0, rate=300.0, seconds=0.5), tone(1760.0, seconds=0.5)], ids=["trembles", "steady"])
+def test_a_take_too_short_for_its_tremble_is_not_passed_by_its_pitch_alone(take: np.ndarray) -> None:
+    # Its windows are in tune; what trembles cannot be read, and a value that is no number was lost among the others.
+    found = judge_pitch(takes(pitch_Ladder_1760=take))
+    assert not in_tune(found) and "off_ct" not in found, found
+    assert "Ladder at 1760 Hz" in found["detail"] and "too short to judge" in found["detail"], found["detail"]
+    assert "off_ct" not in by_recording(found, judge_pitch(takes()))["pitch_Ladder_1760"]
+
+
 def test_a_filter_that_dies_away_is_not_in_tune() -> None:
     x = tone(440.0)
     x[int(0.6 * SR):] *= 1e-4
