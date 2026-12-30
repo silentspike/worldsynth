@@ -745,9 +745,11 @@ def main():
         if below:
             print(f"  {len(below)} tests said passed with less than the target and did not: {', '.join(below[:8])}")
         stress_results = [r for r in all_results if r.get("gate") == "rt_safety"]
-        from .core.capture import _is_local_appliance
+        from .core.site import timing_not_decided
+        not_decided = timing_not_decided(ur22_active)
         gate_b = evaluate_gate_b(
-            decides=_is_local_appliance(),
+            decides=not not_decided,
+            why_not=not_decided,
             xrun_count=xrun_count,
             stress_result={"passed": all(r["passed"] for r in stress_results),
                           "score": sum(r["objective_score"] for r in stress_results) / max(1, len(stress_results)),
