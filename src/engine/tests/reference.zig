@@ -577,7 +577,7 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // is heard of a change is the block in which the morph leaves its rest, the
     // first of the second round.
     // Switched at once the run gives the number it had, 0x62bf4d23ecb0643d.
-    0x62bf4d23ecb0643d,
+    0xf0c5a59c5e3d18a0,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at
