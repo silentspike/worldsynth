@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { settle } from '$lib/utils/settle';
+  import { atTheirEnd } from '$lib/utils/end-styles';
   import { onMount } from 'svelte';
   import { bridge, withEngineToken } from '$lib/bridge';
   import { paramStore, inLayer, meteringStore } from '$lib/stores/params.svelte';
@@ -1243,7 +1243,6 @@
 
   /** Full DOM capture using foreignObject + SVG + WebGL compositing. */
   async function captureWithForeignObject(target: HTMLElement, scale: number): Promise<string> {
-    settle(target);
     const rect = target.getBoundingClientRect();
     const w = Math.round(rect.width);
     const h = Math.round(rect.height);
@@ -1266,7 +1265,7 @@
 
     // B) Clone DOM and inline ALL computed styles
     const clone = target.cloneNode(true) as HTMLElement;
-    copyComputedStyles(target, clone);
+    atTheirEnd(document, () => copyComputedStyles(target, clone));
     // Replace canvases with dark placeholders in clone
     clone.querySelectorAll('canvas').forEach((c) => {
       const ph = document.createElement('div');
