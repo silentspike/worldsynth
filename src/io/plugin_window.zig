@@ -425,9 +425,10 @@ const STANDALONE_ONLY_FIELDS = [_][]const u8{
 };
 
 /// The fields `serve` sets, not `wire_engine`: this window's token, rate and
-/// presets, and the block's frames and times out of the plugin's own feed.
+/// presets, and the block's frames and times and the pictures between the
+/// metering frames out of the plugin's own feed.
 const SERVE_FIELDS = [_][]const u8{
-    "token", "sample_rate", "presets", "block_frames", "block_max_ns", "render_ns",
+    "token", "sample_rate", "presets", "block_frames", "block_max_ns", "render_ns", "live",
 };
 
 fn ignoreMidi(_: *const [3]u8) void {}
