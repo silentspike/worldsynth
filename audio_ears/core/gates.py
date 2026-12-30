@@ -170,7 +170,7 @@ def evaluate_gate_a(
 
 
 def evaluate_gate_b(xrun_count: int | None = None,
-                    stress_result: dict | None = None, decides: bool = True) -> GateResult:
+                    stress_result: dict | None = None, decides: bool = True, why_not: str = "desktop") -> GateResult:
     """Gate B: RT/System-Safety.
 
     `xrun_count` is the number of xruns the engine reported during the run.
@@ -200,16 +200,16 @@ def evaluate_gate_b(xrun_count: int | None = None,
             "detail": stress_result.get("detail", ""),
         })
     if not decides:
-        # A desktop instance: what it counted is reported, not judged. Timing
+        # A desktop instance (site.timing_not_decided): what it counted is reported, not judged. Timing
         # is the appliance's; on a desktop other builds run
         # beside the engine, and one overrun under such load set a release
         # NO-GO (golden, 2026-12-02, three builds beside it).
         for t in tests:
             t["informational"] = True
-            t["detail"] += " (not decided: desktop, timing is the appliance's)"
+            t["detail"] += f" (not decided: {why_not}, timing is the appliance's)"
         counted = "not measured" if xrun_count is None else f"{xrun_count} XRuns"
         return GateResult(gate=GateID.B, passed=False, tests=tests, undecided=True,
-                          summary=f"not decided (desktop): {counted}")
+                          summary=f"not decided ({why_not}): {counted}")
     all_pass = all(t["passed"] for t in tests)
     return GateResult(
         gate=GateID.B, passed=all_pass, tests=tests,
