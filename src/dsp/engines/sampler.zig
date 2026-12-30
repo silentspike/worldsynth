@@ -761,7 +761,8 @@ test "sampler: whatever loop is asked for from block to block, the sound goes on
             }
             for (out) |x| {
                 if (before) |b| worst = @max(worst, @abs(x - 2.0 * b[1] + b[0]));
-                before = .{ if (before) |b| b[1] else x, x };
+                const one_back = if (before) |b| b[1] else x;
+                before = .{ one_back, x };
             }
             try testing.expect(v.pos >= 0.0 and v.pos < 96_000.0);
         }
