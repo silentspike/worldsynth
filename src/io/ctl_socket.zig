@@ -62,6 +62,11 @@ pub const MeteringSource = struct {
     xrun_count: *std.atomic.Value(u32),
     true_peak: *std.atomic.Value(u32),
     clip_count: *std.atomic.Value(u32),
+    /// The stereo image of the last half second (stereo_meter.zig): the
+    /// channels' correlation and the side against mid in dB, * 10000;
+    /// stereo_meter.SILENT when there is none (silence).
+    stereo_correlation: ?*std.atomic.Value(i32) = null,
+    stereo_width: ?*std.atomic.Value(i32) = null,
 };
 
 // -- Request parsing ----------------------------------------------------------

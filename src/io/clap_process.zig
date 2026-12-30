@@ -208,8 +208,6 @@ pub fn plugin_process(plugin: *const clap_plugin.clap_plugin_t, process_ptr: *co
             if (hdr.space_id == CLAP_CORE_EVENT_SPACE_ID and hdr.type == CLAP_EVENT_PARAM_VALUE) {
                 const pv: *const clap_event_param_value_t = @ptrCast(@alignCast(hdr));
                 synth.host_view.host_set(pv.param_id, pv.value);
-                // ... and the window shows it (#442 AC-3).
-                synth.window_io.host_set(pv.param_id, pv.value);
             }
             synth.note_ends.take(hdr, process.out_events);
             handle_event(engine, hdr);
@@ -230,6 +228,8 @@ pub fn plugin_process(plugin: *const clap_plugin.clap_plugin_t, process_ptr: *co
     // What the host automated in this callback, for the UI and for the
     // host's own readback.
     engine.publish_params();
+    // ... and the window shows what the host set (#442 AC-3).
+    if (events) |e| synth.window_io.host_set_in(e);
     // What changed beside the host: to the host (#524), inside the gestures
     // of the window's controls (begin before the values, end after, AC-2).
     synth.window_io.push_gesture_begins(process.out_events);
@@ -1489,7 +1489,7 @@ test "a held key that a mono layer comes back to is not over for the host while 
     const synth = try create_test_synth();
     defer destroy_test_synth(synth);
     const engine = synth.engine.?;
-    engine.param_state.set_param(.env_release, 0.01);
+    engine.param_state.set_param(.env_release, 0.1);
     engine.param_state.set_param(.voice_mode, 1.0);
     var ends: Ends = .{};
     var ctx: ProcessTestCtx = .{};
@@ -1510,9 +1510,49 @@ test "a held key that a mono layer comes back to is not over for the host while 
     try std.testing.expectEqual(@as(i32, 2), ends.notes[0].note_id);
     try std.testing.expectEqual(@as(u32, 1), (try state_of(engine, 48)).voices);
     run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, low)});
-    for (0..40) |_| run_notes(synth, &ctx, &.{});
+    // Not before it has rung out.
+    var sounded: usize = 0;
+    while (sounded < 2000 and engine.voice_manager.active_count() > 0) : (sounded += 1) {
+        try std.testing.expectEqual(@as(usize, 1), ends.len);
+        run_notes(synth, &ctx, &.{});
+    }
+    try std.testing.expect(sounded > 10 and sounded < 2000);
     try std.testing.expectEqual(@as(usize, 2), ends.len);
     try std.testing.expectEqual(@as(i32, 1), ends.notes[1].note_id);
+}
+
+test "a key the arpeggiator holds is not over for the host between its steps, and is once it comes up" {
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    const engine = synth.engine.?;
+    engine.param_state.set_param(.env_release, 0.01);
+    engine.param_state.set_param(.arp_on, 1.0);
+    engine.param_state.set_param(.arp_gate, 0.2);
+    var ends: Ends = .{};
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    ctx.output_events = .{ .ctx = @ptrCast(&ends), .try_push = Ends.push };
+    for (0..3) |_| run_notes(synth, &ctx, &.{}); // the arpeggiator is on from here
+    const a = Address{ .key = 60, .channel = 4, .note_id = 7 };
+    run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_ON, a)});
+    // Two seconds, with steps and with nothing sounding between them.
+    var silent: usize = 0;
+    var starts: usize = 0;
+    var before: u32 = 0;
+    for (0..690) |_| {
+        run_notes(synth, &ctx, &.{});
+        const now = engine.voice_manager.active_count();
+        if (now == 0) silent += 1;
+        if (now > 0 and before == 0) starts += 1;
+        before = now;
+        try std.testing.expectEqual(@as(usize, 0), ends.len);
+    }
+    try std.testing.expect(silent > 50 and starts > 2);
+    run_notes(synth, &ctx, &.{host_note(0, CLAP_EVENT_NOTE_OFF, a)});
+    for (0..100) |_| run_notes(synth, &ctx, &.{});
+    try std.testing.expectEqual(@as(usize, 1), ends.len);
+    try std.testing.expectEqual(@as(i32, 7), ends.notes[0].note_id);
+    try std.testing.expectEqual(@as(i16, 4), ends.notes[0].channel);
 }
 
 test "a note the pedal holds is over for the host when the pedal is up and it has rung out, a choked one at once, with a name or none" {
@@ -1858,6 +1898,53 @@ fn activated_plugin() !*const clap_plugin.clap_plugin_t {
 fn end_plugin(plugin: *const clap_plugin.clap_plugin_t) void {
     plugin.deactivate.?(plugin);
     plugin.destroy.?(plugin);
+}
+
+/// One value of the host, whose list notes what the parameter held each
+/// time the plugin came for it.
+const WatchedValue = struct {
+    event: clap_event_param_value_t,
+    state: *param.ParamState,
+    held: [4]f64 = @splat(0.0),
+    times: usize = 0,
+
+    fn size(_: *const clap_input_events_t) callconv(.c) u32 {
+        return 1;
+    }
+
+    fn get(events: *const clap_input_events_t, _: u32) callconv(.c) ?*const clap_event_header_t {
+        const self: *WatchedValue = @ptrCast(@alignCast(events.ctx.?));
+        if (self.times < self.held.len) self.held[self.times] = self.state.latest_value(@intFromEnum(param.ParamID.filter_cutoff));
+        self.times += 1;
+        return &self.event.header;
+    }
+};
+
+test "a value the host set goes to the window only once the parameter holds it, in process and in flush" {
+    const plugin = try activated_plugin();
+    defer end_plugin(plugin);
+    const synth = clap_plugin.get_synth(plugin).?;
+    synth.window_io.open.store(true, .release);
+    defer synth.window_io.open.store(false, .release);
+    const flush = @import("clap_params.zig").ext_params.flush.?;
+    for ([_]f64{ 500.0, 900.0 }, [_]bool{ false, true }) |value, by_flush| {
+        var watched = WatchedValue{ .event = make_param_event(0, param.host_number_of(0, .filter_cutoff), value), .state = &synth.engine.?.param_state };
+        const list = clap_input_events_t{ .ctx = &watched, .size = WatchedValue.size, .get = WatchedValue.get };
+        var ctx = ProcessTestCtx{};
+        ctx.init(null);
+        if (by_flush) {
+            flush(plugin, @ptrCast(&list), @ptrCast(ctx.process.out_events.?));
+        } else {
+            ctx.process.in_events = &list;
+            _ = plugin.process.?(plugin, @ptrCast(&ctx.process));
+        }
+        // Read once for the engine, and once more for the window.
+        try std.testing.expectEqual(@as(usize, 2), watched.times);
+        try std.testing.expect(watched.held[0] != value);
+        try std.testing.expectEqual(value, watched.held[1]);
+        try std.testing.expectEqual(value, synth.window_io.host_values.take().?.value);
+        try std.testing.expect(synth.window_io.host_values.take() == null);
+    }
 }
 
 test "flush on the audio thread returns while the window's thread is in the middle of a write" {

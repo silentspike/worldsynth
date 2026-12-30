@@ -25,6 +25,9 @@ import { inputPitchStore } from './stores/input-pitch.svelte';
 import { clockStore } from './stores/clock.svelte';
 import { audioErrorStore } from './stores/audioErrors.svelte';
 import { modShapesStore } from './stores/mod-shapes.svelte';
+import { readMeteringFrame, type MeteringData } from './utils/metering-frame';
+
+export type { MeteringData, RuntimeData, StereoImage } from './utils/metering-frame';
 
 // ── Commands (UI → DSP) ────────────────────────────────────────────
 
@@ -49,45 +52,6 @@ export interface SceneCommand {
 }
 
 // ── Queries (DSP → UI) ─────────────────────────────────────────────
-
-export interface MeteringData {
-  level: [number, number];     // L/R RMS  (matches Zig level_l, level_r)
-  peak: [number, number];      // L/R Peak (matches Zig peak_l, peak_r)
-  fft: Float32Array;           // 512 bins (matches Zig fft_bins: [512]f32)
-  waveform: Float32Array;      // 512 samples (matches Zig waveform: [512]f32)
-  cpu: number;                 // 0.0–1.0 (matches Zig cpu_total: f32)
-  activeNotes: Uint8Array;     // 16 bytes = 128-bit bitmask of active MIDI notes
-  audioLatencyMs: number;      // Audio output latency (frames queued in the device / sample rate)
-  wsRttMs: number;             // WebSocket round-trip time (ping/pong)
-  recPhase: number;            // Where the mod recorder stands in its gesture (0 to 1), -1 while nothing plays
-  recPhases?: number[];        // The same for each layer, A first (WP-499)
-  tempo: number;               // The tempo in effect in the engine, beats a minute; 0 if the engine does not say
-  tempoFromHost: boolean;      // The tempo is the host's: the tempo parameter does nothing
-  oscWaves?: Float32Array[];   // Two periods of each oscillator of the note played last, 128 values each (#540); absent from an engine that does not send them
-  runtime?: RuntimeData;       // What the audio callback measured (#540); absent from an engine that does not send it
-  grains?: Float32Array;       // The grains of the newest note (#540): position, octaves, pan, level for each; absent from an engine that does not send them
-}
-
-/** What the engine's audio callback measured (metering frame from offset 5696, #540). */
-export interface RuntimeData {
-  blockFrames: number;   // frames of its last block
-  sampleRate: number;    // the engine's rate
-  blockNs: number;       // the last block's time
-  blockMaxNs: number;    // the longest block since the engine started
-  lateBlocks: number;    // blocks that took longer than they had
-  deviceXruns: number;   // underruns of the device
-  voices: number;        // voices playing
-}
-
-/** Where the views of the three oscillators begin in a metering frame (ws_server.zig METERING_OSC_SCOPES_AT). */
-const OSC_SCOPES_AT = 4160;
-/** The values of one view (osc_scope.zig POINTS). */
-const OSC_SCOPE_POINTS = 128;
-/** Where what the audio callback measured begins (ws_server.zig METERING_RUNTIME_AT), eight u32. */
-const RUNTIME_AT = OSC_SCOPES_AT + 3 * OSC_SCOPE_POINTS * 4;
-/** Where the grains begin (ws_server.zig METERING_GRAINS_AT): their count (u32), then four f32 each. */
-const GRAINS_AT = RUNTIME_AT + 8 * 4;
-const GRAIN_FLOATS = 4;
 
 // ── WebKit Window Extension ─────────────────────────────────────────
 
@@ -372,74 +336,10 @@ export class SynthBridge {
     };
 
     this.ws.onmessage = (ev) => {
-      // Binary frame: MeteringData struct (5696 bytes; a field is only ever added at the end)
-      // Layout: level_l(f32) level_r(f32) peak_l(f32) peak_r(f32) fft[512](f32) waveform[512](f32) cpu(f32) active_notes[16](u8) audio_period_us(u32) recorder_phase(f32) tempo(f32) flags(u32)
+      // Binary frame: what the engine measured (utils/metering-frame.ts)
       if (ev.data instanceof ArrayBuffer) {
-        const f = new Float32Array(ev.data);
-        if (f.length >= 1029) { // 4 header + 512 fft + 512 waveform + 1 cpu (+ bitmask + latency)
-          // Active notes bitmask starts at byte offset 4116 (after 1029 f32s)
-          const activeNotes = ev.data.byteLength >= 4132
-            ? new Uint8Array(ev.data, 4116, 16)
-            : new Uint8Array(16);
-          // Output latency in microseconds (u32 at offset 4132): the device queue, not one period
-          const audioLatencyMs = ev.data.byteLength >= 4136
-            ? new DataView(ev.data).getUint32(4132, true) / 1000
-            : 0;
-          const recPhase = ev.data.byteLength >= 4140
-            ? new DataView(ev.data).getFloat32(4136, true)
-            : -1;
-          const saysTempo = ev.data.byteLength >= 4148;
-          const tempo = saysTempo ? new DataView(ev.data).getFloat32(4140, true) : 0;
-          const tempoFromHost = saysTempo && (new DataView(ev.data).getUint32(4144, true) & 1) !== 0;
-          // Where the recorder of each layer stands (WP-499: B to D from offset 4148).
-          const recPhases = [recPhase];
-          for (let layer = 1; layer < 4; layer++) {
-            const at = 4148 + (layer - 1) * 4;
-            recPhases.push(ev.data.byteLength >= at + 4 ? new DataView(ev.data).getFloat32(at, true) : -1);
-          }
-          // What each oscillator plays (#540), from offset 4160.
-          let oscWaves: Float32Array[] | undefined;
-          if (ev.data.byteLength >= OSC_SCOPES_AT + 3 * OSC_SCOPE_POINTS * 4) {
-            const first = OSC_SCOPES_AT / 4;
-            oscWaves = [0, 1, 2].map((osc) => f.subarray(first + osc * OSC_SCOPE_POINTS, first + (osc + 1) * OSC_SCOPE_POINTS));
-          }
-          let runtime: RuntimeData | undefined;
-          if (ev.data.byteLength >= RUNTIME_AT + 7 * 4) {
-            const v = new DataView(ev.data, RUNTIME_AT);
-            runtime = {
-              blockFrames: v.getUint32(0, true),
-              sampleRate: v.getUint32(4, true),
-              blockNs: v.getUint32(8, true),
-              blockMaxNs: v.getUint32(12, true),
-              lateBlocks: v.getUint32(16, true),
-              deviceXruns: v.getUint32(20, true),
-              voices: v.getUint32(24, true),
-            };
-          }
-          let grains: Float32Array | undefined;
-          if (ev.data.byteLength >= GRAINS_AT + 4) {
-            const count = new DataView(ev.data).getUint32(GRAINS_AT, true);
-            const first = (GRAINS_AT + 4) / 4;
-            if (ev.data.byteLength >= (first + count * GRAIN_FLOATS) * 4) grains = f.subarray(first, first + count * GRAIN_FLOATS);
-          }
-          this.dispatchMetering({
-            level: [f[0], f[1]],
-            peak: [f[2], f[3]],
-            fft: f.subarray(4, 516),
-            waveform: f.subarray(516, 1028),
-            cpu: f[1028],
-            activeNotes,
-            audioLatencyMs,
-            wsRttMs: this._wsRttMs,
-            recPhase,
-            recPhases,
-            tempo,
-            tempoFromHost,
-            oscWaves,
-            runtime,
-            grains,
-          });
-        }
+        const frame = readMeteringFrame(ev.data);
+        if (frame) this.dispatchMetering({ ...frame, wsRttMs: this._wsRttMs });
         return;
       }
 

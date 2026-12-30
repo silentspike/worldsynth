@@ -389,7 +389,6 @@ fn params_flush(plugin: *const clap_plugin.clap_plugin_t, in_events_opaque: *con
             const pv: *const clap_process.clap_event_param_value_t = @ptrCast(@alignCast(hdr));
             const named = param.numbered(pv.param_id) orelse continue;
             synth.host_view.host_set(pv.param_id, pv.value);
-            synth.window_io.host_set(pv.param_id, pv.value);
             if (synth.engine) |engine| {
                 // Active: this is the audio thread (CLAP: flush runs there
                 // while the plugin is active). The audio thread's way, which
@@ -415,6 +414,7 @@ fn params_flush(plugin: *const clap_plugin.clap_plugin_t, in_events_opaque: *con
         _ = synth.host_view.report(PluginValues{ .synth = synth }, out_events);
     }
     synth.window_io.push_gesture_ends(out_events);
+    synth.window_io.host_set_in(in_events);
 }
 
 // ── Helpers ─────────────────────────────────────────────────────

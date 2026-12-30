@@ -31,6 +31,14 @@ pub fn midi_mpe(eng: *Engine, data: []const u8) bool {
         .bend => |b| eng.voice_mod.channel_bend(&eng.voice_pool, b.channel, b.semitones),
         .pressure => |p| eng.voice_mod.channel_pressure_of(&eng.voice_pool, p.channel, p.value),
         .slide => |sl| eng.voice_mod.channel_slide(&eng.voice_pool, sl.channel, sl.value),
+        .controllers_reset => |channels| {
+            for (0..16) |k| {
+                if (channels & @as(u16, 1) << @intCast(k) == 0) continue;
+                eng.voice_mod.channel_bend(&eng.voice_pool, @intCast(k), 0.0);
+                eng.voice_mod.channel_pressure_of(&eng.voice_pool, @intCast(k), 0.0);
+            }
+            return false; // and the wheels and the pedal
+        },
         .zones_changed => {
             // The specification: a new zone lets every note go, and
             // the members bend 48 semitones again.
@@ -43,6 +51,12 @@ pub fn midi_mpe(eng: *Engine, data: []const u8) bool {
     return true;
 }
 
+/// The slide of a member channel goes to its middle. Another channel's
+/// controller 74 is any knob: it is not turned, nor learned from.
+pub fn slide_rests(eng: *Engine, channel: u4) void {
+    _ = midi_mpe(eng, &.{ 0xB0 | @as(u8, channel), 74, 64 });
+}
+
 /// A note on an MPE member channel, or one with the low bits of its
 /// velocity (#541). Two channels may hold one key: the key stays held for
 /// the layers until the last of them lets go, each note ends by its id.
@@ -51,8 +65,13 @@ pub fn mpe_note(eng: *Engine, on: bool, channel: u4, key: u7, velocity: u7, fine
     defer eng.velocity_fine = -1.0;
     if (!member) return midi_key(eng, on, channel, key, velocity);
     const bit = @as(u16, 1) << channel;
-    // Struck while MPE was off (or never struck): an ordinary note-off.
-    if (!on and (eng.mpe_keys[key] | eng.mpe_sustained[key]) & bit == 0) return midi_key(eng, false, channel, key, 0);
+    if (!on and (eng.mpe_keys[key] | eng.mpe_sustained[key]) & bit == 0) {
+        // Let go already, by "all notes off" or a new zone: the key may be
+        // another keyboard's by now, and its note is not this channel's to end.
+        if (eng.mpe_keys[key] != 0 or eng.host_book.plain[key].channel != channel) return;
+        // Struck while MPE was off: an ordinary note-off.
+        return midi_key(eng, false, channel, key, 0);
+    }
     eng.pending_channel = channel;
     defer eng.pending_channel = voice_mod_mod.NO_CHANNEL;
     if (!on) return channel_off(eng, channel, key);

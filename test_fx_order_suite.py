@@ -22,6 +22,8 @@ SR = 48000
 N = int(F.RECORD_S * SR)
 T = np.arange(N) / SR
 F1, F2 = F.note_hz(F.FIRST_NOTE), F.note_hz(F.SECOND_NOTE)
+# What the engine tells of its order around the number that is none, when it refuses it.
+KEPT = (F.order_number(F.REVERB_FIRST), F.order_number(F.REVERB_FIRST))
 
 
 def two_notes(together: bool) -> np.ndarray:
@@ -68,27 +70,27 @@ class Notes(unittest.TestCase):
         result = F.judge_one("Dist-Reverb", two_notes(False), SR)
         self.assertLess(result["between_db"], -60.0)
         self.assertEqual(result["objective_score"], 10, result["detail"])
-        self.assertEqual(F.judge_one("No-Order", two_notes(False), SR)["objective_score"], 10)
 
     def test_a_distortion_that_has_both_makes_tones_between_them(self):
-        result = F.judge_one("Reverb-Dist", two_notes(True), SR)
-        self.assertGreater(result["between_db"], -35.0)
-        self.assertTrue(result["passed"], result["detail"])
+        for name in ("Reverb-Dist", "No-Order"):
+            result = F.judge_one(name, two_notes(True), SR)
+            self.assertGreater(result["between_db"], -35.0)
+            self.assertTrue(result["passed"], result["detail"])
 
     def test_each_order_fails_on_the_sound_of_the_other(self):
         self.assertFalse(F.judge_one("Dist-Reverb", two_notes(True), SR)["passed"])
-        self.assertFalse(F.judge_one("No-Order", two_notes(True), SR)["passed"])
+        self.assertFalse(F.judge_one("No-Order", two_notes(False), SR)["passed"])
         self.assertFalse(F.judge_one("Reverb-Dist", two_notes(False), SR)["passed"])
 
     def judged(self, front: bool, behind: bool) -> dict:
-        sounds = {"fxo_dist_reverb": two_notes(front), "fxo_reverb_dist": two_notes(behind), "fxo_no_order": two_notes(False),
+        sounds = {"fxo_dist_reverb": two_notes(front), "fxo_reverb_dist": two_notes(behind), "fxo_no_order": two_notes(behind),
                   F.REFERENCE: room_floor(-52.0)}
 
         def load(recording):
             sound = sounds.get(recording)
             return None if sound is None else (sound, sound, SR)
 
-        return {result["name"]: result for result in F.judge(load)}
+        return {result["name"]: result for result in F.judge(load, KEPT)}
 
     def test_the_two_orders_are_told_apart_by_how_far_apart_they_are(self):
         results = self.judged(front=False, behind=True)
@@ -99,15 +101,28 @@ class Notes(unittest.TestCase):
     def test_what_the_room_leaves_between_the_notes_is_not_held_against_the_distortion(self):
         # -52 dB lie between the notes with no distortion at all; in front of the room the distortion adds nothing.
         sounds = {"fxo_dist_reverb": room_floor(-52.0, distorted=True), "fxo_reverb_dist": two_notes(True),
-                  "fxo_no_order": room_floor(-52.0, distorted=True), F.REFERENCE: room_floor(-52.0)}
-        results = {r["name"]: r for r in F.judge(lambda name: None if name not in sounds else (sounds[name], sounds[name], SR))}
+                  "fxo_no_order": two_notes(True), F.REFERENCE: room_floor(-52.0)}
+        results = {r["name"]: r for r in F.judge(lambda name: None if name not in sounds else (sounds[name], sounds[name], SR), KEPT)}
         self.assertEqual(results["Dist-Reverb"]["objective_score"], 10, results["Dist-Reverb"]["detail"])
         self.assertLess(abs(results["Dist-Reverb"]["above_floor_db"]), 3.0)
-        self.assertEqual(results["No-Order"]["objective_score"], 10)
+        # The reverb in front is held against that order by one rule, asked for or kept: here they lie less than 20 dB apart.
+        for name in ("Reverb-Dist", "No-Order"):
+            self.assertLess(results[name]["apart_db"], F.ORDERS_APART_DB)
+            self.assertFalse(results[name]["passed"], results[name]["detail"])
         # 12 dB more than the room leaves: the distortion had both notes.
         sounds["fxo_dist_reverb"] = room_floor(-40.0, distorted=True)
-        results = {r["name"]: r for r in F.judge(lambda name: None if name not in sounds else (sounds[name], sounds[name], SR))}
+        results = {r["name"]: r for r in F.judge(lambda name: None if name not in sounds else (sounds[name], sounds[name], SR), KEPT)}
         self.assertFalse(results["Dist-Reverb"]["passed"], results["Dist-Reverb"]["detail"])
+
+    def test_without_the_notes_that_had_no_distortion_there_is_no_verdict_on_what_it_adds(self):
+        sounds = {"fxo_dist_reverb": two_notes(False), "fxo_reverb_dist": two_notes(True), "fxo_no_order": two_notes(True)}
+        results = {r["name"]: r for r in F.judge(lambda name: None if name not in sounds else (sounds[name], sounds[name], SR), KEPT)}
+        front = results["Dist-Reverb"]
+        self.assertEqual((front["objective_score"], front["passed"]), (0, False), front["detail"])
+        self.assertTrue(front["detail"].startswith(f"no verdict, no recording of: {F.REFERENCE}"), front["detail"])
+        # The other order is held against this one, which was recorded.
+        for name in ("Reverb-Dist", "No-Order"):
+            self.assertTrue(results[name]["passed"], results[name]["detail"])
 
     def test_an_engine_that_knows_one_order_only_fails(self):
         # The same sound whatever is asked for.

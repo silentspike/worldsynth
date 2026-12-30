@@ -13,7 +13,6 @@ Every check names the place in src/dsp/effects/delay.zig its value comes from.
 """
 from __future__ import annotations
 
-import time
 
 import numpy as np
 
@@ -38,7 +37,7 @@ CHARACTERS = {"clean": 0, "tape": 1, "bbd": 2, "lofi": 3}
 DIV_EIGHTH, DIV_DOTTED_EIGHTH = 3, 5
 
 BURST_AT_S = 0.4
-BURST_S = 0.03
+BURST_S = 0.05
 C4, C7 = 60, 96
 
 
@@ -63,9 +62,7 @@ def prepare(rig: Rig) -> None:
 
 def burst(rig: Rig, started: float, note: int = C4) -> None:
     rig.at(started, BURST_AT_S)
-    rig.note_on(note, 100)
-    time.sleep(BURST_S)
-    rig.note_off(note)
+    rig.press(note, 100, BURST_S)
 
 
 def settle_time(rig: Rig) -> None:
@@ -84,7 +81,7 @@ def play_time(rig: Rig) -> None:
     rig.set(TIME_L, 375.0)
     rig.set(TIME_R, 250.0)
     settle_time(rig)
-    rig.record("delay_time", 1.4, during=lambda started: burst(rig, started))
+    rig.record("delay_time", 1.4, during=lambda started: burst(rig, started), from_onset=True)
 
 
 def judge_time(takes: Takes) -> list[Reading]:
@@ -116,7 +113,7 @@ def play_feedback(rig: Rig) -> None:
         rig.settle(0.4)
         rig.set(FEEDBACK, fb)
         rig.settle(0.3)
-        rig.record(f"delay_fb_{int(fb * 100)}", 2.0, during=lambda started: burst(rig, started))
+        rig.record(f"delay_fb_{int(fb * 100)}", 2.0, during=lambda started: burst(rig, started), from_onset=True)
 
 
 def judge_feedback(takes: Takes) -> list[Reading]:
@@ -142,7 +139,7 @@ def play_sync(rig: Rig) -> None:
         rig.set(TEMPO, bpm)
         rig.set(NOTE_DIV, division)
         settle_time(rig)
-        rig.record(f"delay_sync_{name}", 1.4, during=lambda started: burst(rig, started))
+        rig.record(f"delay_sync_{name}", 1.4, during=lambda started: burst(rig, started), from_onset=True)
 
 
 def judge_sync(takes: Takes) -> list[Reading]:
@@ -173,7 +170,7 @@ def play_characters(rig: Rig) -> None:
         rig.settle(0.6)
         rig.set(FEEDBACK, CHARACTER_FEEDBACK)
         rig.settle(0.3)
-        rig.record(f"delay_char_{name}", 2.2, during=lambda started: burst(rig, started))
+        rig.record(f"delay_char_{name}", 2.2, during=lambda started: burst(rig, started), from_onset=True)
 
 
 def judge_characters(takes: Takes) -> list[Reading]:
@@ -203,7 +200,7 @@ def play_lowpass(rig: Rig) -> None:
     settle_time(rig)
     rig.set(FEEDBACK, LOOP_FEEDBACK)
     rig.settle(0.3)
-    rig.record("delay_lowpass", 2.0, during=lambda started: burst(rig, started, note=C7))
+    rig.record("delay_lowpass", 2.0, during=lambda started: burst(rig, started, note=C7), from_onset=True)
 
 
 def judge_lowpass(takes: Takes) -> list[Reading]:
@@ -228,7 +225,7 @@ def play_ping_pong(rig: Rig) -> None:
     settle_time(rig)
     rig.set(FEEDBACK, PING_FEEDBACK)
     rig.settle(0.3)
-    rig.record("delay_ping_pong", 1.6, during=lambda started: burst(rig, started))
+    rig.record("delay_ping_pong", 1.6, during=lambda started: burst(rig, started), from_onset=True)
 
 
 def judge_ping_pong(takes: Takes) -> list[Reading]:
@@ -277,7 +274,7 @@ def play_freeze(rig: Rig) -> None:
         rig.set(FREEZE, 1)
 
     try:
-        rig.record("delay_freeze", 9.5, during=freeze_after_burst)
+        rig.record("delay_freeze", 9.5, during=freeze_after_burst, from_onset=True)
     finally:
         rig.set(FREEZE, 0)
 
@@ -309,7 +306,7 @@ def play_diffusion(rig: Rig) -> None:
     rig.set(DIFFUSION, 1.0)
     rig.set(TIME_L, 200.0)
     settle_time(rig)
-    rig.record("delay_diffusion", 1.2, during=lambda started: burst(rig, started))
+    rig.record("delay_diffusion", 1.2, during=lambda started: burst(rig, started), from_onset=True)
 
 
 def judge_diffusion(takes: Takes) -> list[Reading]:

@@ -195,13 +195,14 @@ fn frameOf(seconds: f64) usize {
 
 /// The oscillators of every voice, their unison and sub put where `seed`
 /// says, as playing leaves them: what a random phase draws next and where a
-/// free-running one goes on. A new engine has them all at zero.
+/// free-running one goes on. A new engine has them in the same places every time.
 fn playedBefore(eng: *Engine, seed: u32) void {
     const vm = &eng.voice_manager;
     // Multiplied apart (Knuth's 2654435761), so that neighbouring seeds do
     // not draw neighbouring phases; the generator must not start at zero.
     vm.prng_state = (seed *% 2654435761) | 1;
     for (0..8) |_| _ = vm.random_phase();
+    vm.placed = .initFull();
     for (&vm.pool.hot, &vm.pool.cold) |*hot, *cold| {
         for (&hot.phase, &hot.osc2_phase, &hot.osc3_phase, &cold.sub_phase) |*a, *b, *c, *d| {
             for ([_]*f32{ a, b, c, d }) |p| p.* = @min(vm.random_phase(), 0.9999);
