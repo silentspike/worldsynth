@@ -42,6 +42,18 @@ const read = (bytes: number) => {
   return got;
 };
 
+test("the flags: whose the tempo is and whose the buffer, each by itself", () => {
+  for (const [flags, tempo, buffer] of [[0, false, false], [1, true, false], [2, false, true], [3, true, true]] as const) {
+    const data = frame(TODAY);
+    new DataView(data).setUint32(4144, flags, true);
+    const m = readMeteringFrame(data);
+    assert.deepEqual([m?.tempoFromHost, m?.bufferFromHost], [tempo, buffer], `flags ${flags}`);
+  }
+  // An older engine says neither.
+  const old = read(4136);
+  assert.deepEqual([old.tempoFromHost, old.bufferFromHost], [false, false]);
+});
+
 test("today's frame: every field from its place", () => {
   const m = read(TODAY);
   assert.deepEqual([...m.level, ...m.peak], [0.1, 0.2, 0.3, 0.4].map(Math.fround));

@@ -2,7 +2,7 @@
 //
 // Every knob, slider and number field reaches what the engine takes for its parameter, no more and no less. Read from the
 // drawn control, for most of them name their parameter by a calculation (`ids.rate`, `paramBase(i) + 1`): the LFO rate
-// went to 20 Hz on its knob and to 20000 beside it, and the times of the delay end at 2000 ms where the engine takes 2700.
+// went to 20 Hz on its knob and to 20000 beside it, and the times of the delay ended at 2000 ms where the engine takes 2700.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -49,11 +49,7 @@ const WITHOUT_SPEC: Record<string, [min: number, max: number, why: string]> = {
   'knob-chaos-amount': [0, 4, 'the amount of a route of the matrix, which takes -12 to 12; narrower than that so far'],
 };
 /** What is off and known: a control that is put right turns the test red until its entry is gone. */
-const OFF_SO_FAR: Record<string, string> = {
-  // Found by this test. A time beyond 2000 stands at the end of the knob; the knobs are put right with their test at the window.
-  'knob-delay-time-l': "fx_delay_time_l 1..2000, the engine's 1..2700",
-  'knob-delay-time-r': "fx_delay_time_r 1..2000, the engine's 1..2700",
-};
+const OFF_SO_FAR: Record<string, string> = {};
 
 let vite: ViteDevServer;
 let P: Record<string, number>;

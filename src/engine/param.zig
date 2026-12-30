@@ -1166,6 +1166,13 @@ pub const ParamSnapshot = struct {
 
 pub const SLOT_NONE: u8 = 3; // Sentinel: Reader liest gerade keinen Slot
 
+/// What the player sets for the instrument and not for a sound. A preset
+/// names them and INIT has a default for them, and neither changes them; the
+/// project of a host does. The output stage: every factory preset says off,
+/// so that looking through them took the limiter away without a word, and
+/// asked the host to start the plugin again for the new latency.
+pub const OF_THE_PLAYER = [_]ParamID{.output_stage};
+
 pub const ParamState = struct {
     snapshots: [3]ParamSnapshot,
     // Cache-line aligned: latest (writer stores) und reading (reader stores)
@@ -1235,6 +1242,17 @@ pub const ParamState = struct {
     /// Mutex-protected. Use from the UI or a command thread ONLY, never from
     /// the audio callback.
     pub fn reset_to_defaults(self: *ParamState) void {
+        self.reset_keeping(&.{});
+    }
+
+    /// The init patch, with what the player set for the instrument as it is
+    /// (`OF_THE_PLAYER`), in the same swap: the audio thread never sees it
+    /// at its default in between.
+    pub fn reset_sound(self: *ParamState) void {
+        self.reset_keeping(&OF_THE_PLAYER);
+    }
+
+    fn reset_keeping(self: *ParamState, kept: []const ParamID) void {
         self.mutex.lock();
         defer self.mutex.unlock();
 
@@ -1244,10 +1262,25 @@ pub const ParamState = struct {
 
         const version = self.snapshots[src].version + 1;
         self.snapshots[dst] = ParamSnapshot.init_defaults_of(self.layer);
+        for (kept) |id| self.snapshots[dst].values[@intFromEnum(id)] = self.snapshots[src].values[@intFromEnum(id)];
         self.snapshots[dst].version = version;
         self.mark_all_written(dst);
         for (0..PARAM_COUNT) |id| self.wrote(id);
         self.latest.store(dst, .seq_cst);
+    }
+
+    /// The values of `OF_THE_PLAYER`, for states nothing plays from: taken
+    /// before a preset is read into them, and put back with `set_players_own`.
+    pub fn players_own(self: *ParamState) [OF_THE_PLAYER.len]f64 {
+        var now: ParamSnapshot = undefined;
+        self.copy_latest(&now);
+        var own: [OF_THE_PLAYER.len]f64 = undefined;
+        for (OF_THE_PLAYER, &own) |id, *value| value.* = now.values[@intFromEnum(id)];
+        return own;
+    }
+
+    pub fn set_players_own(self: *ParamState, own: [OF_THE_PLAYER.len]f64) void {
+        self.set_param_batch(&OF_THE_PLAYER, &own);
     }
 
     /// Atomically write N parameters in ONE snapshot-swap. Mutex-protected.
@@ -1372,6 +1405,16 @@ pub const ParamState = struct {
     /// #537). Not for the audio thread. Copied as they are: `from` took each
     /// through `set_param`, which holds it within its range.
     pub fn replace_with(self: *ParamState, from: *ParamState) void {
+        self.replace_keeping(from, &.{});
+    }
+
+    /// The sound of `from`, with what the player set for the instrument as it
+    /// is here at that moment (`OF_THE_PLAYER`): for a preset.
+    pub fn replace_sound(self: *ParamState, from: *ParamState) void {
+        self.replace_keeping(from, &OF_THE_PLAYER);
+    }
+
+    fn replace_keeping(self: *ParamState, from: *ParamState, kept: []const ParamID) void {
         var taken: ParamSnapshot = undefined;
         from.copy_latest(&taken);
         self.mutex.lock();
@@ -1381,6 +1424,7 @@ pub const ParamState = struct {
         const dst = free_slot(src, rdr);
         const version = self.snapshots[src].version + 1;
         self.snapshots[dst] = taken;
+        for (kept) |id| self.snapshots[dst].values[@intFromEnum(id)] = self.snapshots[src].values[@intFromEnum(id)];
         self.snapshots[dst].version = version;
         self.mark_all_written(dst);
         for (0..PARAM_COUNT) |id| self.wrote(id);

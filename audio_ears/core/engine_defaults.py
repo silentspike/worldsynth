@@ -46,7 +46,7 @@ def raw_ranges() -> dict[str, tuple[int, int]]:
 @functools.cache
 def engine_ranges() -> dict[int, tuple[float, float]]:
     """What the engine takes of each parameter, by its number within a layer."""
-    names, _constants, _shared, specs = _generator().parse()
+    names, *_, specs = _generator().parse()
     return {number: (float(specs[name]["min"]), float(specs[name]["max"])) for name, number in names}
 
 
@@ -55,7 +55,7 @@ def engine_defaults() -> dict[int, float]:
     """Default of every parameter by its number, the layer included (layer * 1000 + number).
 
     What the layers share has no number in B to D (param.zig, SHARED_IDS)."""
-    names, constants, shared, specs = _generator().parse()
+    names, constants, shared, _of_the_player, specs = _generator().parse()
     number_of, constant = dict(names), dict(constants)
     layer_a = {number: float(specs[name]["default"]) for name, number in names}
     blocks = raw_ranges()

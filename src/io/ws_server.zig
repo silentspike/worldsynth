@@ -878,6 +878,8 @@ pub const WsApp = struct {
     pub const METERING_FRAME_SIZE: usize = METERING_STEREO_AT + 2 * 4;
     /// Flags of a metering frame: the tempo is the host's (the tempo parameter does nothing).
     pub const METERING_TEMPO_FROM_HOST: u32 = 1;
+    /// Another flag: nothing here sets the buffer size: it is the host's (period_control).
+    pub const METERING_BUFFER_FROM_HOST: u32 = 2;
 
     /// A write to a client that has stopped reading gives up after this time.
     pub const CLIENT_SEND_TIMEOUT_MS: u32 = 500;
@@ -1571,7 +1573,7 @@ pub const WsApp = struct {
         const system_reset = [3]u8{ 0xFF, 0, 0 };
         self.injectMidi(&system_reset);
         for (0..param_mod.LAYER_COUNT) |layer| {
-            if (self.stateOf(layer)) |state| state.reset_to_defaults();
+            if (self.stateOf(layer)) |state| state.reset_sound();
         }
         // A new sound: switched on again, the morph moves all of it.
         self.holdScenes();
@@ -2127,7 +2129,8 @@ pub const WsApp = struct {
         // which does nothing while a host gives the tempo.)
         const tempo_said: f32 = if (self.tempo_shown) |tempo| @bitCast(tempo.load(.acquire)) else 0.0;
         const tempo: f32 = @abs(tempo_said);
-        const flags: u32 = if (tempo_said < 0.0) METERING_TEMPO_FROM_HOST else 0;
+        const flags: u32 = (if (tempo_said < 0.0) METERING_TEMPO_FROM_HOST else 0) |
+            (if (self.period_control == null) METERING_BUFFER_FROM_HOST else 0);
         @memcpy(out[pos..][0..4], std.mem.asBytes(&tempo));
         pos += 4;
         @memcpy(out[pos..][0..4], std.mem.asBytes(&flags));
@@ -3173,7 +3176,15 @@ test "buffer size: a command goes to what plays and says what it answered; witho
             return std.mem.indexOf(u8, out[0..a.processCommand(command, out)], "\"ok\":true") != null;
         }
     }.ok;
-    // In a plugin the buffer is the host's.
+    // In a plugin the buffer is the host's, and every frame says so to the window.
+    const from_host = struct {
+        fn flag(a: *WsApp) bool {
+            var frame: [WsApp.METERING_FRAME_SIZE]u8 = undefined;
+            _ = a.formatMeteringBinary(&frame);
+            return std.mem.readInt(u32, frame[4144..][0..4], .little) & WsApp.METERING_BUFFER_FROM_HOST != 0;
+        }
+    }.flag;
+    try std.testing.expect(from_host(&app));
     try std.testing.expect(!said(&app, &buf, "{\"cmd\":\"set_buffer_size\",\"val\":256}"));
     try std.testing.expect(!said(&app, &buf, "{\"cmd\":\"set_buffer_periods\",\"val\":2}"));
     const Server = struct {
@@ -3190,6 +3201,7 @@ test "buffer size: a command goes to what plays and says what it answered; witho
     };
     var server = Server{};
     app.period_control = .{ .ctx = &server, .ask = Server.ask, .ask_periods = Server.ask_periods };
+    try std.testing.expect(!from_host(&app));
     try std.testing.expect(said(&app, &buf, "{\"cmd\":\"set_buffer_size\",\"val\":256}"));
     try std.testing.expectEqual(@as(u32, 256), server.frames);
     // No size of a buffer: none of them reaches it, and none takes the engine down.
@@ -3647,10 +3659,12 @@ test "set_param takes the number of a layer, reset puts every layer back, and th
     while (app.push_queue.pop()) |ev| event = ev;
     try std.testing.expectEqual(@as(u8, 2), event.?.scene_state.layer);
 
-    // Reset: every layer its defaults, B to D off.
+    // Reset: every layer its defaults, B to D off; what the player set for the instrument stays.
+    states[0].set_param(.output_stage, 1);
     len = app.processCommand("{\"cmd\":\"reset\"}", &buf);
     for (states, 0..) |*state, layer| {
-        const defaults = param_mod.ParamSnapshot.init_defaults_of(layer);
+        var defaults = param_mod.ParamSnapshot.init_defaults_of(layer);
+        if (layer == 0) defaults.values[@intFromEnum(ParamID.output_stage)] = 1;
         for (state_param_ids) |id| try std.testing.expectEqual(defaults.values[id], state.read_snapshot().values[id]);
     }
     try std.testing.expectEqual(@as(f64, 0.0), states[1].read_snapshot().values[@intFromEnum(ParamID.layer_on)]);
@@ -4471,6 +4485,8 @@ test "undo and redo through the commands: a value, a gesture of two values, an M
     len = app.processCommandFrom(&client_a, "{\"cmd\":\"preset_load\",\"id\":0}", &buf);
     try std.testing.expect(std.mem.indexOf(u8, buf[0..len], ok) != null);
     try std.testing.expectEqual(cutoff_default, states[0].read_snapshot().values[cutoff]);
+    // Switched on after INIT, past the history: undoing INIT does not switch it off again.
+    states[0].set_param(.output_stage, 1);
     var def: microtuning_mod.Definition = undefined;
     tuning.get(&def);
     try std.testing.expect(!def.active);
@@ -4480,6 +4496,7 @@ test "undo and redo through the commands: a value, a gesture of two values, an M
     // Undo INIT: the values, the shape and the tuning are back, in one step.
     len = app.processCommandFrom(&client_a, "{\"cmd\":\"undo\"}", &buf);
     try std.testing.expect(std.mem.indexOf(u8, buf[0..len], ok) != null);
+    try std.testing.expectEqual(@as(f64, 1), states[0].read_snapshot().values[@intFromEnum(ParamID.output_stage)]);
     try std.testing.expectEqual(@as(f64, 600.0), states[0].read_snapshot().values[cutoff]);
     try std.testing.expectEqual(@as(f64, 777.0), states[1].read_snapshot().values[cutoff]);
     try std.testing.expect(mseg_mod.Shape.eql(&shapes.get(1, 2).?, &set_shape));

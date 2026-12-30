@@ -22,6 +22,7 @@ export interface MeteringData {
   recPhases?: number[];        // The same for each layer, A first (WP-499)
   tempo: number;               // The tempo in effect in the engine, beats a minute; 0 if the engine does not say
   tempoFromHost: boolean;      // The tempo is the host's: the tempo parameter does nothing
+  bufferFromHost: boolean;     // The buffer size is the host's: the engine refuses another one
   oscWaves?: Float32Array[];   // Two periods of each oscillator of the note played last, 128 values each; absent from an engine that does not send them
   runtime?: RuntimeData;       // What the audio callback measured; absent from an engine that does not send it
   grains?: Float32Array;       // The grains of the newest note: position, octaves, pan, level for each; absent from an engine that does not send them
@@ -79,7 +80,9 @@ export function readMeteringFrame(data: ArrayBuffer): Omit<MeteringData, 'wsRttM
     : -1;
   const saysTempo = data.byteLength >= 4148;
   const tempo = saysTempo ? new DataView(data).getFloat32(4140, true) : 0;
-  const tempoFromHost = saysTempo && (new DataView(data).getUint32(4144, true) & 1) !== 0;
+  const flags = saysTempo ? new DataView(data).getUint32(4144, true) : 0;
+  const tempoFromHost = (flags & 1) !== 0;
+  const bufferFromHost = (flags & 2) !== 0;
   // Where the recorder of each layer stands (WP-499: B to D from offset 4148).
   const recPhases = [recPhase];
   for (let layer = 1; layer < 4; layer++) {
@@ -129,6 +132,7 @@ export function readMeteringFrame(data: ArrayBuffer): Omit<MeteringData, 'wsRttM
     recPhases,
     tempo,
     tempoFromHost,
+    bufferFromHost,
     oscWaves,
     runtime,
     grains,

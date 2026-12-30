@@ -122,8 +122,9 @@ $T measure take.wav                         # loudness and true peak of a WAV (B
 $T genome PRESET                            # a genetic preset's partials against its genome
 ```
 
-`--output-stage off` is the plugin's way: the stage is then the preset's own parameter `output_stage`, off unless the
-preset turns it on. Notes begin at the start of a block of 128 samples here; a plugin splits its block at the event. The
+`--output-stage off` is the plugin's way: the stage is off there unless the player switches it on (LIMITER). A preset names
+it as `output_stage`, but loading one and INIT leave it as the player set it; only the project of a host brings it back.
+Here, where nobody plays, the preset's own value counts. Notes begin at the start of a block of 128 samples here; a plugin splits its block at the event. The
 two are equal sample for sample when the host puts its notes on multiples of 128 and runs blocks of that length.
 
 The init presets and the gate:

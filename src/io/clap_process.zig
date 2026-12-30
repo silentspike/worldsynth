@@ -790,6 +790,67 @@ test "process: the host may let the plugin sleep at rest, not while a note sound
     try std.testing.expect(!slept);
 }
 
+test "the limiter the player switched on stays on through ten presets, INIT and a scene, and the host is not asked to start the plugin again" {
+    const preset_format = @import("../presets/format.zig");
+    const clap_state = @import("clap_state.zig");
+    const scenes = @import("../engine/scenes.zig");
+    const allocator = std.testing.allocator;
+    var restarts: u32 = 0;
+    var host = test_host;
+    host.host_data = @ptrCast(&restarts);
+    host.request_restart = struct {
+        fn restart(h: *const clap_plugin.clap_host_t) callconv(.c) void {
+            const count: *u32 = @ptrCast(@alignCast(h.host_data.?));
+            count.* += 1;
+        }
+    }.restart;
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    synth.host = &host;
+    const state = synth.engine.?.layer_state(0);
+    var ctx: ProcessTestCtx = .{};
+    ctx.init(null);
+    state.set_param(.output_stage, 1);
+    for (0..4) |_| _ = ctx.run(synth);
+    const late = synth.latency_samples;
+    try std.testing.expect(late >= @import("../dsp/effects/output_stage.zig").LATENCY);
+    const asked = restarts;
+
+    var snap: param.ParamSnapshot = undefined;
+    for (0..12) |step| {
+        if (step < 10) {
+            // As the factory presets are: each names the stage, and says off.
+            var layers: [param.LAYER_COUNT][param.PARAM_COUNT]f64 = undefined;
+            for (&layers, 0..) |*l, i| l.* = param.ParamSnapshot.init_defaults_of(i).values;
+            layers[0][@intFromEnum(param.ParamID.filter_cutoff)] = 500 + 100 * @as(f64, @floatFromInt(step));
+            var src = preset_format.Source{ .layers = undefined, .scenes = .{.{null} ** preset_format.SCENES} ** param.LAYER_COUNT, .tail = &.{}, .meta = .{ .name = "x" } };
+            for (&src.layers, &layers) |*to, *l| to.* = l;
+            const text = try preset_format.writeAlloc(allocator, &src);
+            defer allocator.free(text);
+            try std.testing.expect(std.mem.indexOf(u8, text, "\"output_stage\": 0") != null);
+            var report = preset_format.Report{};
+            try std.testing.expect(clap_state.load_into_plugin(synth, text, &.{}, &report));
+            state.copy_latest(&snap);
+            try std.testing.expectEqual(layers[0][@intFromEnum(param.ParamID.filter_cutoff)], snap.values[@intFromEnum(param.ParamID.filter_cutoff)]);
+        } else if (step == 10) {
+            for (synth.engine.?.layer_states()) |s| s.reset_sound();
+        } else {
+            // A scene saved while it was off does not hold it.
+            const manager = synth.engine.?.layer_scene_managers()[0];
+            state.set_param(.output_stage, 0);
+            manager.save_scene(1, state);
+            state.set_param(.output_stage, 1);
+            manager.recall_scene(1, state);
+        }
+        for (0..4) |_| _ = ctx.run(synth);
+        state.copy_latest(&snap);
+        try std.testing.expectEqual(@as(f64, 1), snap.values[@intFromEnum(param.ParamID.output_stage)]);
+        try std.testing.expectEqual(late, synth.latency_samples);
+        try std.testing.expectEqual(asked, restarts);
+    }
+    for (scenes.CONTINUOUS_IDS ++ scenes.DISCRETE_IDS ++ scenes.MORPH_CONTROL_IDS) |id| try std.testing.expect(id != .output_stage);
+}
+
 test "reset: nothing sounds and nothing rings on afterwards, where all sound off leaves the echo; the parameters stay (#537)" {
     var peaks: [2]f32 = undefined;
     for ([_]bool{ false, true }, 0..) |with_reset, which| {

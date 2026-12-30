@@ -334,7 +334,7 @@ worldsynth:
     148: "the engine does not read it"
     151: "the engine does not read it"
     209: "the window has no control for the grain source yet"
-    271: "the window has no control for the output stage yet"
+    271: "the standalone always has the output stage, its button is for a plugin's window"
     "464-661": "a recorded gesture: REC sets it from the moves of the XY pad"
 
   # Controls that end before the engine does, by parameter, and why. Any other

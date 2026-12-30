@@ -36,8 +36,8 @@
 
   const DELAY_KNOBS: FxParam[] = [
     { label: 'Delay Mix', displayLabel: 'Mix', paramId: P.fx_delay_mix, defaultValue: 0.25 },
-    { label: 'Delay Time L', displayLabel: 'Time L', paramId: P.fx_delay_time_l, min: 1, max: 2000, unit: 'ms', scale: 'log', defaultValue: 375 },
-    { label: 'Delay Time R', displayLabel: 'Time R', paramId: P.fx_delay_time_r, min: 1, max: 2000, unit: 'ms', scale: 'log', defaultValue: 375 },
+    { label: 'Delay Time L', displayLabel: 'Time L', paramId: P.fx_delay_time_l, min: 1, max: 2700, unit: 'ms', scale: 'log', defaultValue: 375 },
+    { label: 'Delay Time R', displayLabel: 'Time R', paramId: P.fx_delay_time_r, min: 1, max: 2700, unit: 'ms', scale: 'log', defaultValue: 375 },
     { label: 'Delay Fdbk', displayLabel: 'Fdbk', paramId: P.fx_delay_feedback, max: 0.95, defaultValue: 0.4 },
     { label: 'Delay LP', displayLabel: 'LP', paramId: P.fx_delay_filter_lp, min: 200, max: 20000, unit: 'Hz', scale: 'log', defaultValue: 12000 },
     { label: 'Delay HP', displayLabel: 'HP', paramId: P.fx_delay_filter_hp, min: 20, max: 5000, unit: 'Hz', scale: 'log', defaultValue: 20 },
@@ -285,7 +285,7 @@
     })
     .map((param) => {
       if (param.paramId === 66) {
-        return { ...param, max: delayResonator ? 50 : 2000 };
+        return delayResonator ? { ...param, max: 50 } : param;
       }
       return param;
     }));

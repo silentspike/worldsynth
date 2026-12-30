@@ -342,7 +342,7 @@ def main():
     in_size_fn, in_get_fn = InEvents._fields_[1][1](in_size), InEvents._fields_[2][1](in_get)
     in_events = InEvents(None, in_size_fn, in_get_fn)
     frames = 256
-    left, right = (C.c_float * frames)(), (C.c_float * frames)()
+    left, right = (C.c_float * 1024)(), (C.c_float * 1024)()
     chans = (C.POINTER(C.c_float) * 2)(C.cast(left, C.POINTER(C.c_float)), C.cast(right, C.POINTER(C.c_float)))
     audio = AudioBuffer(chans, None, 2, 0, 0)
     proc = Process(0, frames, None, None, C.pointer(audio), 0, 1, C.pointer(in_events), C.pointer(out))
@@ -351,7 +351,7 @@ def main():
     def audio_thread():
         while running[0]:
             plugin.contents.process(plugin, C.cast(C.pointer(proc), C.c_void_p))
-            proc.steady_time += frames
+            proc.steady_time += proc.frames_count
             time.sleep(0.005)
 
     t = threading.Thread(target=audio_thread, daemon=True)
@@ -467,6 +467,42 @@ def main():
         shown = until(lambda: abs((client.control_state(["knob-filter-cutoff"]).get("knob-filter-cutoff") or {}).get("value", 0) - 1234.5) < 1, 5)
         state = client.control_state(["knob-filter-cutoff"]).get("knob-filter-cutoff")
         check("a value the host sets shows at the window's knob (#442 AC-3)", bool(shown), f"{state}")
+        # The buffer is the host's: the row shows its size and takes no press.
+        row = {e["testid"]: e for e in client.controls() if (e["testid"] or "").startswith("btn-buffer-")}
+        on = [name for name, e in row.items() if e.get("pressed")]
+        check("the buffer row shows the host's block", on == [f"btn-buffer-{frames}"], f"{on} of {len(row)}")
+        check("and none of its buttons can be pressed", bool(row) and all(e["disabled"] for e in row.values()),
+              f"open: {[name for name, e in row.items() if not e['disabled']]}")
+        # A host plays any size: none of the buttons is 480, and the number beside them says it.
+        now = lambda: (client.control_state(["label-buffer-now"])["label-buffer-now"] or {}).get("text")
+        check("the size stands beside it", now() == f"{frames} smp", f"{now()}")
+        proc.frames_count = 480
+        check("and a size that is none of the buttons as well", bool(until(lambda: now() == "480 smp", 5)), f"{now()}")
+        proc.frames_count = frames
+        # The output stage is the player's choice here: off at first, the button switches it and the engine holds it.
+        from audio_ears.core.ws import engine_param_values, ws_connect, ws_send_text
+        for wanted in (1.0, 0.0):
+            client.click(testid="btn-output-limit")
+            time.sleep(0.5)
+            name = (client.control_state(["label-preset-current"])["label-preset-current"] or {}).get("text", "")
+            check("and the preset shown does not count as changed", bool(name) and "\u2022" not in name, name)
+            if wanted:  # INIT, as a preset that says off, leaves what the player switched on
+                engine = ws_connect()
+                ws_send_text(engine, '{"cmd":"set_param","id":31,"val":700}')
+                ws_send_text(engine, '{"cmd":"preset_load","id":0}')
+                time.sleep(0.5)
+                engine.close()
+                held = engine_param_values([31, 271])
+                check("INIT puts the cutoff back and leaves the limiter on", held.get(271) == 1.0 and held.get(31) != 700, f"{held}")
+            button = client.control_state(["btn-output-limit"])["btn-output-limit"] or {}
+            check(f"LIMITER switches the plugin's output stage {'on' if wanted else 'off'}",
+                  engine_param_values([271]).get(271) == wanted and button.get("on") == (wanted == 1.0), f"{button}")
+        client.screenshot("plugin-limit")
+        host_value[0] = (271, 1.0)
+        check("and follows the host's automation", bool(until(lambda: (client.control_state(["btn-output-limit"])["btn-output-limit"] or {}).get("on"), 5)))
+        # INIT took the cutoff the host had set: again, as the state saved below has to bring it back.
+        host_value[0] = (CUTOFF, 1234.5)
+        check("the host's cutoff is there again", bool(until(lambda: abs(engine_param_values([CUTOFF]).get(CUTOFF, 0) - 1234.5) < 1, 5)))
 
     # A preset of the host's browser: nothing of it comes through the window.
     preset_load = C.cast(plugin.contents.get_extension(plugin, b"clap.preset-load/2"), C.POINTER(PresetLoad)).contents
@@ -481,6 +517,7 @@ def main():
         check("the host loads a preset of its browser", preset_load.from_location(plugin, 0, str(file).encode(), None))
     if client:
         check("the window shows its value, its name and the mark", *preset_shown(client, 432.0, name, True))
+        check("and the limiter, which the host switched on, is on still", engine_param_values([271]).get(271) == 1.0, f"{engine_param_values([271])}")
         client.close()
     check("the host's log names the recording that is missing", [severity for severity, text in logged if recording in text] == [2], f"{logged}")
 

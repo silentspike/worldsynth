@@ -385,6 +385,7 @@ export class SynthBridge {
             recPhase: -1,
             tempo: 0,
             tempoFromHost: false,
+            bufferFromHost: false,
           });
         } else if (msg.type === 'mod_positions') {
           modShapesStore.receivePositions(msg);
