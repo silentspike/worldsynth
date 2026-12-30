@@ -61,6 +61,14 @@ fn all(bytes: []const u8, value: u8) bool {
     return std.mem.allEqual(u8, bytes, value);
 }
 
+/// A default as it stands in memory. Read as the constant it is, the compiler
+/// may take what is `undefined` in it for any value it likes, another one at
+/// every look: an optimized build took such fields for lost.
+fn in_memory(comptime T: type, default: *const anyopaque) *align(1) const T {
+    var at: *align(1) const T = @ptrCast(default);
+    return @as(*volatile *align(1) const T, &at).*;
+}
+
 /// `begins`: what the field begins at, null where only the fields of its own
 /// type say so.
 fn walk(comptime T: type, is: *align(1) T, begins: ?*align(1) const T, at: *const Step, lost: *Lost) void {
@@ -68,7 +76,8 @@ fn walk(comptime T: type, is: *align(1) T, begins: ?*align(1) const T, at: *cons
     if (@sizeOf(T) == 0) return;
     if (begins) |b| {
         const bytes = std.mem.asBytes(b);
-        // `undefined`: whoever makes the engine writes it, or nothing reads it.
+        // `undefined`: whoever makes the engine writes it, or nothing reads
+        // it. In memory it is 0xAA or, compiled by LLVM, zero.
         if (all(bytes, 0) or all(bytes, 0xAA)) return;
     } else if (comptime !says_defaults(T)) return;
     switch (@typeInfo(T)) {
@@ -77,7 +86,7 @@ fn walk(comptime T: type, is: *align(1) T, begins: ?*align(1) const T, at: *cons
                 const step = Step{ .up = at, .name = "." ++ f.name };
                 const from: ?*align(1) const f.type = if (begins) |b|
                     &@field(b, f.name)
-                else if (f.default_value_ptr) |d| @ptrCast(d) else null;
+                else if (f.default_value_ptr) |d| in_memory(f.type, d) else null;
                 walk(f.type, &@field(is, f.name), from, &step, lost);
             };
             return;
