@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { atTheirEnd } from '$lib/utils/end-styles';
   import { onMount } from 'svelte';
   import { bridge, withEngineToken } from '$lib/bridge';
   import { paramStore, inLayer, meteringStore } from '$lib/stores/params.svelte';
@@ -1264,7 +1265,7 @@
 
     // B) Clone DOM and inline ALL computed styles
     const clone = target.cloneNode(true) as HTMLElement;
-    copyComputedStyles(target, clone);
+    atTheirEnd(document, () => copyComputedStyles(target, clone));
     // Replace canvases with dark placeholders in clone
     clone.querySelectorAll('canvas').forEach((c) => {
       const ph = document.createElement('div');
