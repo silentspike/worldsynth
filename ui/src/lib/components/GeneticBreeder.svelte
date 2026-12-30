@@ -2,6 +2,7 @@
   import { paramStore } from '$lib/stores/params.svelte';
   import type { ParamMeta } from '$lib/params/registry';
   import { SOUND_PARAMS, byRatio, held, isChoice, position } from '$lib/params/vary';
+  import { view } from '$lib/stores/view.svelte';
 
   let { onswitch }: { onswitch?: () => void } = $props();
 
@@ -38,17 +39,15 @@
       id: i, selected: false, playing: false, params: {}
     }))
   );
-  let mode = $state<'quick' | 'deep'>('quick');
-  let mutationRate = $state(0.3);
   let generation = $state(0);
   let seeded = $state(false);
 
   function seedFromCurrent(): void {
-    const deep = mode === 'deep';
+    const deep = view.breedMode === 'deep';
     children = children.map((_, i) => {
       const params: Record<number, number> = {};
       for (const meta of GENES) {
-        params[meta.id] = mutate(meta, paramStore.stored(meta.id, meta.defaultValue), mutationRate, deep);
+        params[meta.id] = mutate(meta, paramStore.stored(meta.id, meta.defaultValue), view.mutation, deep);
       }
       return { id: i, selected: false, playing: false, params };
     });
@@ -59,7 +58,7 @@
   function breed(): void {
     const parents = children.filter(c => c.selected);
     if (parents.length < 1) return;
-    const deep = mode === 'deep';
+    const deep = view.breedMode === 'deep';
     generation++;
     children = children.map((_, i) => {
       const parentA = parents[Math.floor(Math.random() * parents.length)];
@@ -69,7 +68,7 @@
         // Each control from one parent or the other, then mutated.
         const from = Math.random() < 0.5 ? parentA : parentB;
         const inherited = from.params[meta.id] ?? paramStore.stored(meta.id, meta.defaultValue);
-        params[meta.id] = mutate(meta, inherited, mutationRate, deep);
+        params[meta.id] = mutate(meta, inherited, view.mutation, deep);
       }
       return { id: i, selected: false, playing: false, params };
     });
@@ -109,19 +108,19 @@
         class="mode-btn"
         data-testid="radio-breed-mode-quick"
         title="Quick: the continuous controls only"
-        class:active={mode === 'quick'}
+        class:active={view.breedMode === 'quick'}
         role="radio"
-        aria-checked={mode === 'quick'}
-        onclick={() => mode = 'quick'}
+        aria-checked={view.breedMode === 'quick'}
+        onclick={() => view.breedMode = 'quick'}
       >Q</button>
       <button
         class="mode-btn"
         data-testid="radio-breed-mode-deep"
         title="Deep: the choices too (waveforms, types, octaves), a step at a time"
-        class:active={mode === 'deep'}
+        class:active={view.breedMode === 'deep'}
         role="radio"
-        aria-checked={mode === 'deep'}
-        onclick={() => mode = 'deep'}
+        aria-checked={view.breedMode === 'deep'}
+        onclick={() => view.breedMode = 'deep'}
       >D</button>
     </div>
   </div>
@@ -172,10 +171,10 @@
         min="0"
         max="1"
         step="0.01"
-        bind:value={mutationRate}
+        bind:value={view.mutation}
         aria-label="Mutation rate"
         data-testid="input-breed-mutation"
-        title="Mutation {Math.round(mutationRate * 100)}%"
+        title="Mutation {Math.round(view.mutation * 100)}%"
       />
       <button
         class="breed-btn"

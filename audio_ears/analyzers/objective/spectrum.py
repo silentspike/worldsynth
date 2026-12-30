@@ -152,7 +152,7 @@ def partial_levels_db(signal: np.ndarray, sr: int, f0: float, count: int = 20) -
     return np.array(levels)
 
 
-def compare_partials(signal_a: np.ndarray, signal_b: np.ndarray, sr: int, f0: float, count: int = 20) -> dict:
+def compare_partials(signal_a: np.ndarray, signal_b: np.ndarray, sr: int, f0: float, count: int = 20, f0_b: float | None = None) -> dict:
     """How far two recordings of the same note differ in the levels of their partials.
 
     What a filter does to a tone is what it does to each partial. The two
@@ -167,9 +167,11 @@ def compare_partials(signal_a: np.ndarray, signal_b: np.ndarray, sr: int, f0: fl
     partials and the valleys between them, whatever the filter. It called
     a low-pass and a vowel filter "the same" (0.96) whose partials differ
     by 15 dB.
+
+    `f0_b`: the fundamental of the second recording where it is another one.
     """
     a = partial_levels_db(signal_a, sr, f0, count)
-    b = partial_levels_db(signal_b, sr, f0, count)
+    b = partial_levels_db(signal_b, sr, f0 if f0_b is None else f0_b, count)
     partials = min(len(a), len(b))
     if partials < 2:
         return {"difference_db": 0.0, "most_db": 0.0, "partials": partials, "different": False}
@@ -188,6 +190,45 @@ def measure_spectral_flatness(signal: np.ndarray, sr: int) -> float:
     import librosa
     flatness = librosa.feature.spectral_flatness(y=signal.astype(np.float32))[0]
     return float(np.mean(flatness))
+
+
+# A measure of a held sound reads only frames that lie whole in it. librosa fills up with zeros at both ends, and the edge
+# this makes in a tone is wide band; how wide hangs on where in its period the take was cut: the same triangle, cut up
+# to 161 samples later, had a flatness of 3e-6 to 8e-5.
+HELD_FRAME = 2048
+
+
+def _whole_frames(signal: np.ndarray) -> np.ndarray:
+    """Magnitudes of the Hann-windowed frames that lie whole in `signal`."""
+    import librosa
+    if len(signal) < HELD_FRAME:
+        raise ValueError(f"{len(signal)} samples are shorter than one frame of {HELD_FRAME}")
+    return np.abs(librosa.stft(np.asarray(signal, dtype=np.float32), n_fft=HELD_FRAME, hop_length=HELD_FRAME // 4, center=False))
+
+
+def held_flatness(signal: np.ndarray, floor_dbfs: float) -> float:
+    """Spectral flatness of a held sound (0: tonal, 1: noise) over white noise at `floor_dbfs`.
+
+    Between the partials of a clean tone there is nothing in the engine and the noise of the loop in its copy. A floor
+    over both keeps the measure to the sound."""
+    import librosa
+    floor = 10.0 ** (floor_dbfs / 10.0) * float(np.sum(librosa.filters.get_window("hann", HELD_FRAME) ** 2))
+    return float(np.mean(librosa.feature.spectral_flatness(S=_whole_frames(signal), amin=floor)[0]))
+
+
+def held_centroid(signal: np.ndarray, sr: int) -> float:
+    """Mean spectral centroid of a held sound, in Hz: what moves in it, and not where it was cut."""
+    import librosa
+    return float(np.mean(librosa.feature.spectral_centroid(S=_whole_frames(signal), sr=sr)[0]))
+
+
+def held_course(signal: np.ndarray, sr: int) -> dict:
+    """How a held sound lies and moves: its mean centroid, how far the centroid strays from it (as a share), its mean bandwidth."""
+    import librosa
+    frames = _whole_frames(signal)
+    centroid = librosa.feature.spectral_centroid(S=frames, sr=sr)
+    return {"centroid_hz": float(np.mean(centroid)), "centroid_cv": float(np.std(centroid) / max(1.0, np.mean(centroid))),
+            "bandwidth_hz": float(np.mean(librosa.feature.spectral_bandwidth(S=frames, sr=sr, centroid=centroid)))}
 
 
 def measure_spectral_centroid(signal: np.ndarray, sr: int) -> float:

@@ -1,7 +1,9 @@
-import { bridge, type MeteringData, type RuntimeData } from '../bridge';
+import { bridge, type MeteringData, type RuntimeData, type StereoImage } from '../bridge';
 import { P, SHARED_PARAMS, LAYER_STRIDE } from '$lib/params/engine';
 import { layerStore, connectLayerSwitches } from './layer.svelte';
 import { toldChange } from './changes';
+import { forgetLastOn, historyLeft, reported } from './lastOn';
+import { sentTo, type Sent } from '$lib/utils/sent';
 
 const SHARED = new Set<number>(SHARED_PARAMS);
 
@@ -58,6 +60,7 @@ export const paramStore = {
   },
   /** The whole parameter state of the engine (message `param_values` with `full`). */
   receiveFull(ids: ArrayLike<number>, vals: ArrayLike<number>): void {
+    forgetLastOn();
     for (let i = 0; i < ids.length; i++) {
       values[ids[i]] = vals[i];
     }
@@ -65,18 +68,30 @@ export const paramStore = {
     // are made anew once for all of them, not four times (#539).
     if (fullSyncPending) return;
     fullSyncPending = true;
+    const soon = (step: () => void) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(step) : setTimeout(step, 16));
     const bump = () => {
+      // A number that is being typed would go with its section. The values are
+      // in already; the sections wait until the field is closed.
+      if (typeof document !== 'undefined' && document.activeElement?.hasAttribute('data-typing')) {
+        soon(bump);
+        return;
+      }
       fullSyncPending = false;
       fullSyncEpoch += 1;
     };
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(bump);
-    else setTimeout(bump, 16);
+    soon(bump);
+  },
+  /** What any control sent last for this parameter (utils/sent.ts); `exact`: the engine's number as it is. */
+  sent(id: number, exact = false): Sent {
+    return sentTo(exact ? id : inLayer(id));
   },
   send(id: number, val: number): void {
     const number = inLayer(id);
     const before = values[number];
     values[number] = val;
+    sentTo(number).value = val;
     bridge.sendParam(number, val);
+    historyLeft();
     toldChange(number, before, val);
   },
   /** A control of parameter `id` (of the layer shown) taken or let go (#524). */
@@ -87,19 +102,23 @@ export const paramStore = {
   sendExact(id: number, val: number): void {
     const before = values[id];
     values[id] = val;
+    sentTo(id).value = val;
     bridge.sendParam(id, val);
+    historyLeft();
     toldChange(id, before, val);
   },
   /** WP-193: Engine → UI Readback. Setzt den lokalen Wert OHNE an die Engine
    *  zurückzuschicken (sonst Feedback-Loop). Svelte-Reactivity triggert
    *  automatisch weil `values` ein $state-Objekt ist. */
   receive(id: number, val: number): void {
+    reported(id, values[id], val);
     values[id] = val;
   },
   /** WP-193: Batch-Variante für param_values-Push vom Scene-Worker.
    *  ArrayLike erlaubt Array<number> UND TypedArray (Float64Array etc.). */
   receiveBatch(ids: ArrayLike<number>, vals: ArrayLike<number>): void {
     for (let i = 0; i < ids.length; i++) {
+      reported(ids[i], values[ids[i]], vals[i]);
       values[ids[i]] = vals[i];
     }
   },
@@ -147,6 +166,10 @@ export const meteringStore = {
   get fft() {
     return metering.fft;
   },
+  /** The notes that sound, a 128-bit mask (note n at bit n % 8 of byte n / 8). */
+  get activeNotes(): Uint8Array {
+    return metering.activeNotes;
+  },
   get waveform() {
     return metering.waveform;
   },
@@ -158,6 +181,10 @@ export const meteringStore = {
   /** What the audio callback measured (#540); undefined from an engine that does not send it. */
   get runtime(): RuntimeData | undefined {
     return metering.runtime;
+  },
+  /** The stereo image of the output; undefined from an engine that does not measure it. */
+  get stereo(): StereoImage | undefined {
+    return metering.stereo;
   },
   get oscWaves(): Float32Array[] | undefined {
     return metering.oscWaves;

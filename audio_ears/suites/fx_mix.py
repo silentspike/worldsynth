@@ -44,7 +44,7 @@ GUARD_HZ = 400.0
 # name, mix parameter, what else to set (parameter, value)
 EFFECTS = (
     ("Distortion", 72, ((71, 0.3),)),          # a moderate drive
-    ("Delay", 65, ((66, 90.0), (84, 110.0))),  # short, so that echoes fall into the recording
+    ("Delay", 65, ((85, 0.0), (66, 90.0), (84, 110.0))),  # two short times, so that echoes fall into the recording; linked, the right one is not heard
     ("Reverb", 61, ()),
 )
 

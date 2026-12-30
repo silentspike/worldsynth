@@ -1,6 +1,7 @@
 const std = @import("std");
 const voice = @import("../dsp/voice.zig");
 const mod_envelope = @import("../dsp/mod_envelope.zig");
+const env_key_follow = @import("env_key_follow.zig");
 const filter_track = @import("../dsp/filter_track.zig");
 const filter = @import("../dsp/filter.zig");
 const ladder = @import("../dsp/ladder.zig");
@@ -197,6 +198,8 @@ pub const Voice = struct {
     /// The key, in semitones.
     note: f32 = 60.0,
     random: f32 = 0.0,
+    /// What the decay and release of its envelopes are multiplied by, from its strike on (env_key_follow.zig).
+    env_factor: f32 = 1.0,
     /// The step of phase of the note (voice_manager), before what moves it.
     base_inc: f32 = 0.0,
     /// No block of its own ran since its note began or since its part had
@@ -272,6 +275,7 @@ pub const PartSetup = struct {
     fenv_velocity: f32 = 0.0,
     vel_curve: f32 = 0.0,
     vel_amp: f32 = 1.0,
+    env_key_follow: f32 = 0.0,
     /// The routes, and those taken away in this block on their way out.
     routes: [2 * param.MOD_MATRIX_SLOT_COUNT]Route = undefined,
     route_count: u8 = 0,
@@ -728,6 +732,7 @@ pub const VoiceMods = struct {
         ps.fenv_prev = fenv_amount;
         s.fenv_velocity = read(v, .fenv_velocity, 0.0, 1.0, 0.0);
         s.vel_curve = read(v, .vel_curve, -1.0, 1.0, 0.0);
+        s.env_key_follow = read(v, .env_key_follow, 0.0, 1.0, 0.0);
         s.vel_amp = read(v, .vel_amp, 0.0, 1.0, 1.0);
         s.glide_time = read(v, .glide_time, 0.0, 10.0, 0.0);
         s.glide_rate = v[@intFromEnum(P.glide_rate)] >= 0.5;
@@ -885,8 +890,9 @@ pub const VoiceMods = struct {
         st.velocity = velocity_curve(st.vel_raw, s.vel_curve);
         st.note = self.key_pitch(note);
         st.base_inc = base_inc;
-        st.fenv.start(s.fenv, self.sample_rate);
-        st.menv.start(s.menv, self.sample_rate);
+        st.env_factor = env_key_follow.factor(s.env_key_follow, note);
+        st.fenv.start(env_key_follow.params(s.fenv, st.env_factor), self.sample_rate);
+        st.menv.start(env_key_follow.params(s.menv, st.env_factor), self.sample_rate);
         st.fenv_frame = self.now;
         st.menv_frame = self.now;
         self.start_msegs(st, part, false);
@@ -968,9 +974,10 @@ pub const VoiceMods = struct {
 
     /// At the start of a voice's block: the move asked for, if any. The amp
     /// envelope (the engine's) starts again with the others; `amplitude` is
-    /// the voice's level, set to the new velocity's.
-    pub fn take_move(self: *VoiceMods, v: usize, part: usize, amp_env: *envelope.Envelope, amplitude: *f32) void {
-        const m = self.moves[v] orelse return;
+    /// the voice's level, set to the new velocity's. True: struck again on a
+    /// key with other times, the amp envelope needs its own anew (env_factor).
+    pub fn take_move(self: *VoiceMods, v: usize, part: usize, amp_env: *envelope.Envelope, amplitude: *f32) bool {
+        const m = self.moves[v] orelse return false;
         self.moves[v] = null;
         const s = &self.parts[part].setup;
         const st = &self.voices[v];
@@ -989,8 +996,16 @@ pub const VoiceMods = struct {
         } else {
             st.gliding = false;
         }
+        var other_times = false;
         if (m.retrigger) {
             self.catch_up(st);
+            const by = env_key_follow.factor(s.env_key_follow, m.note);
+            if (by != st.env_factor) {
+                other_times = true;
+                st.env_factor = by;
+                st.fenv.set_params(env_key_follow.params(s.fenv, by));
+                st.menv.set_params(env_key_follow.params(s.menv, by));
+            }
             st.fenv.retrigger();
             st.menv.retrigger();
             self.start_msegs(st, part, true);
@@ -1005,6 +1020,7 @@ pub const VoiceMods = struct {
             }
             amplitude.* = new_amp;
         }
+        return other_times;
     }
 
     fn current_amp_glide(self: *const VoiceMods, st: *const Voice) f32 {
@@ -1185,13 +1201,13 @@ pub const VoiceMods = struct {
         const fenv_on = s.fenv_from != 0.0 or s.fenv_to != 0.0;
         if (fenv_on) {
             if (st.fenv_frame < self.now) st.fenv.skip(@intCast(self.now - st.fenv_frame));
-            st.fenv.set_params(s.fenv);
+            st.fenv.set_params(env_key_follow.params(s.fenv, st.env_factor));
             st.fenv.render(self.fenv_buf[0..n]);
             st.fenv_frame = self.now + n;
         }
         if (s.uses_menv) {
             if (st.menv_frame < self.now) st.menv.skip(@intCast(self.now - st.menv_frame));
-            st.menv.set_params(s.menv);
+            st.menv.set_params(env_key_follow.params(s.menv, st.env_factor));
             st.menv.render(self.menv_buf[0..n]);
             st.menv_frame = self.now + n;
             st.last_menv = self.menv_buf[n - 1];

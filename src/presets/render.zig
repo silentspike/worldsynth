@@ -13,6 +13,7 @@ const param = @import("../engine/param.zig");
 const engine_zig = @import("../engine/engine.zig");
 const state_tail = @import("../engine/state_tail.zig");
 const format = @import("format.zig");
+const character_mod = @import("character.zig");
 const error_queue_mod = @import("../platform/error_queue.zig");
 const taxonomy = @import("taxonomy.zig");
 
@@ -178,6 +179,14 @@ pub const Take = struct {
         allocator.free(self.left);
         allocator.free(self.right);
     }
+
+    /// What the take sounds like. One with samples that were no number has
+    /// no character: the zeros in their place would be measured as a quiet
+    /// stretch of the sound.
+    pub fn character(self: *const Take, allocator: std.mem.Allocator) (character_mod.Error || error{NotANumber})!character_mod.Character {
+        if (self.sanitized > 0) return error.NotANumber;
+        return character_mod.measure(allocator, self.left, self.right, self.rate, self.release_frame);
+    }
 };
 
 fn frameOf(seconds: f64) usize {
@@ -186,13 +195,14 @@ fn frameOf(seconds: f64) usize {
 
 /// The oscillators of every voice, their unison and sub put where `seed`
 /// says, as playing leaves them: what a random phase draws next and where a
-/// free-running one goes on. A new engine has them all at zero.
+/// free-running one goes on. A new engine has them in the same places every time.
 fn playedBefore(eng: *Engine, seed: u32) void {
     const vm = &eng.voice_manager;
     // Multiplied apart (Knuth's 2654435761), so that neighbouring seeds do
     // not draw neighbouring phases; the generator must not start at zero.
     vm.prng_state = (seed *% 2654435761) | 1;
     for (0..8) |_| _ = vm.random_phase();
+    vm.placed = .initFull();
     for (&vm.pool.hot, &vm.pool.cold) |*hot, *cold| {
         for (&hot.phase, &hot.osc2_phase, &hot.osc3_phase, &cold.sub_phase) |*a, *b, *c, *d| {
             for ([_]*f32{ a, b, c, d }) |p| p.* = @min(vm.random_phase(), 0.9999);

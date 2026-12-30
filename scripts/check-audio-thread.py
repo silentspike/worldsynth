@@ -44,8 +44,10 @@ ENTRIES = [
     r"io\.jack\..*processCallback",
     r"io\.pipewire\..*processCallback",
     # The program's own, which JACK, PipeWire and ALSA call through pointers.
+    # A raw MIDI port's reader has a thread of its own and may wait:
+    # main.readerMidiCallback is none.
     r"main\.audioCallback",
-    r"main\.midiCallback",
+    r"main\.jackMidiCallback",
     r"main\.record_period",
 ]
 # Ways that are right, caller to callee, each with its reason.

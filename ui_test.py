@@ -395,8 +395,8 @@ class UITestClient:
 
     def init(self) -> dict:
         """Click INIT and wait until the window has taken the engine's whole state over. It builds its sections anew
-        then, with their first tabs open: on a machine that stood still that came after the answer to the click, and
-        shut the tab that was opened next. TimeoutError when it does not come; INIT may be clicked twice."""
+        then: on a machine that stood still that came after the answer to the click, and a control that was touched
+        next was replaced under the hand. The open tabs stay. TimeoutError when it does not come; INIT may be clicked twice."""
         before = self.get_state().get("full_sync_epoch", 0)
         answer = self.click(testid="btn-header-init", instant=True)
         last, deadline = before, time.monotonic() + TIMEOUT
@@ -426,14 +426,22 @@ class UITestClient:
         """Set a knob to a specific value by data-testid (preferred) or aria-label."""
         return self._send_and_wait("set_knob", label=label, value=value, testid=testid, instant=instant)
 
+    def ride(self, testid: str, points: list[tuple[float, float]], events: list[dict] = ()) -> list[float]:
+        """Lead a control through `points` of (ms, value) by the clock of the page, and play `events` (as in the engine's
+        notes_plan) from the same moment. Returns when each value went, in ms from then. Blocks until the last one
+        did; never sent twice, a take has one course."""
+        return self._send_and_wait("ride", testid=testid, points=[[round(ms, 3), value] for ms, value in points],
+                                   timeout=points[-1][0] / 1000.0 + TIMEOUT, **({"events": list(events)} if events else {}))["went"]
+
     def select(self, label: str | None = None, value: str = "", *, testid: str | None = None,
                instant: bool = False) -> dict:
         """Set a dropdown/select value by data-testid (preferred) or aria-label."""
         return self._send_and_wait("select", label=label, value=value, testid=testid, instant=instant)
 
-    def draw(self, points: list[list[float]], *, testid: str | None = None) -> dict:
-        """Draw on the LFO draw canvas. Points are [[x,y], ...] in 0-1 range."""
-        return self._send_and_wait("draw", points=points, testid=testid)
+    def draw(self, points: list[list[float]], *, testid: str | None = None, pixels: bool = False) -> dict:
+        """Draw on the LFO draw canvas, or drag what has the testid. Points are [[x,y], ...] in 0-1 range,
+        or with `pixels` pixels from its middle, which holds also while it is drawn larger or smaller."""
+        return self._send_and_wait("draw", points=points, testid=testid, **({"pixels": True} if pixels else {}))
 
     def key(self, key: str, *, testid: str | None = None, phase: str | None = None,
             modifiers: list[str] | None = None, instant: bool = False) -> dict:
@@ -501,8 +509,16 @@ class UITestClient:
         old_timeout = self._sock.gettimeout()
         self._sock.settimeout(15.0)
         try:
-            result = self._send_and_wait("get_layout", timeout=15.0)
-            return result.get("layout", {})
+            layout, sent = {}, 0
+            while True:
+                result = self._send_and_wait("get_layout", offset=sent, timeout=15.0)
+                page, count = result.get("layout", {}), result.get("count", 0)
+                if not page and sent < count:
+                    raise RuntimeError(f"the window gave {sent} of {count} entries of its layout")
+                layout.update(page)
+                sent += len(page)
+                if sent >= count:
+                    return layout
         finally:
             self._sock.settimeout(old_timeout)
 
@@ -512,7 +528,7 @@ class UITestClient:
         `valuetext`: what they say of it, 1/8T or 2x). Unknown ids map to
         None. Unlike get_layout this reaches every control, however deep. With
         `reach` also how far each goes and how finely: `min`, `max`, `step` (0:
-        no steps, None: the control does not say), its `height` in pixels and, for
+        no steps, None: the control does not say), its `height`, `left` and `width` in pixels and, for
         a point that is dragged, its `unit`: the pixels down for one unit of its value."""
         result = self._send_and_wait("control_state", testids=list(testids), valuetext=valuetext, reach=reach, timeout=10.0)
         return result.get("states", {})
