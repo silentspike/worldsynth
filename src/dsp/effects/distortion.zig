@@ -594,7 +594,7 @@ pub const Stage = struct {
     const Third = halfband.Halfband(halfband.THIRD);
     const Fourth = halfband.Halfband(halfband.FOURTH);
 
-    up_first: band_edge.BandEdge = .{},
+    up_first: band_edge.BandEdge(band_edge.DEEP) = .{},
     up_second: Second = .{},
     up_third: Third = .{},
     up_fourth: Fourth = .{},

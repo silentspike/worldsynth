@@ -1795,10 +1795,60 @@ test "output stage: a sound below its knee leaves as it is on the bus, one above
     try std.testing.expect(settled_peak <= output_stage_mod.LIMIT + 1.0e-3);
     try std.testing.expect(!loud.output_stage.resting);
 
-    // All notes off: the stage leaves the signal and the engine comes to rest.
+    // All notes off: the stage leaves the signal and the engine comes to
+    // rest, at the latest when the bias has fallen from 1 to the last place
+    // of 16 bits: ten and a half times its 200 ms, 2.1 s, and the notes'
+    // release before it.
     for ([_]u8{ 57, 69, 76, 81 }) |note| loud.handle_midi_event(&[_]u8{ 0x80, note, 0 });
-    for (0..600) |_| loud.process(&out_l, &out_r, BLOCK_SIZE);
+    for (0..1000) |_| loud.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expect(loud.output_stage.resting);
+}
+
+test "output stage in the engine: a chord through the resonant filters stays within full scale between the samples" {
+    // Key counts of a bass note, a chord and both hands with the pedal. A
+    // filter at full resonance puts one partial of each note far up.
+    const chords = [_][]const u8{ &.{36}, &.{ 36, 48, 55, 64 }, &.{ 36, 40, 43, 47, 50, 53, 57, 60, 64, 67, 71, 74, 77, 81, 84, 88 } };
+    const Kind = struct { name: []const u8, type: f64 };
+    var highest_db: f64 = -100.0;
+    for ([_]Kind{ .{ .name = "SVF", .type = 0.0 }, .{ .name = "ladder", .type = 1.0 }, .{ .name = "K35", .type = 6.0 }, .{ .name = "Sallen-Key", .type = 7.0 } }) |kind| {
+        for ([_]f64{ 0.0, 1.0 }) |resonance| {
+            for (chords) |chord| {
+                const eng = try fx_test_engine();
+                defer destroy_test_engine(eng);
+                eng.param_state.set_param(.osc1_engine, 1.0);
+                eng.param_state.set_param(.filter_bypass, 0.0);
+                eng.param_state.set_param(.filter_type, kind.type);
+                eng.param_state.set_param(.filter_resonance, resonance);
+                eng.param_state.set_param(.filter_cutoff, 2000.0);
+                for (chord) |note| eng.handle_midi_event(&[_]u8{ 0x90, note, 127 });
+                // The strike and what comes after it: a second and a half.
+                var out: [2][560 * BLOCK_SIZE]f32 = undefined;
+                var block: usize = 0;
+                while (block < 560) : (block += 1) eng.process(out[0][block * BLOCK_SIZE ..][0..BLOCK_SIZE], out[1][block * BLOCK_SIZE ..][0..BLOCK_SIZE], BLOCK_SIZE);
+                var peak: f64 = 0.0;
+                for (&out) |*channel| {
+                    // Only where the samples come within 3 dB of their highest, the most that
+                    // they can miss a crest by (a quarter of the rate): measuring the wave is slow.
+                    var top: f32 = 0.0;
+                    for (channel) |v| top = @max(top, @abs(v));
+                    var from: usize = 0;
+                    while (from + 256 <= channel.len) : (from += 192) {
+                        var here: f32 = 0.0;
+                        for (channel[from..][0..256]) |v| here = @max(here, @abs(v));
+                        if (here > 0.7 * top) peak = @max(peak, output_stage_mod.wave_peak(channel[from..][0..256]));
+                    }
+                }
+                const db = 20.0 * @log10(peak);
+                std.debug.print("  {s}, resonance {d}, {d} notes: the wave peaks at {d:.2} dBTP\n", .{ kind.name, resonance, chord.len, db });
+                // Both hands are over full scale on the bus: the stage is in.
+                if (chord.len == 16) try std.testing.expect(db > -1.0 and !eng.output_stage.resting);
+                // Nor does the hard bound behind the limiter have to help.
+                try std.testing.expectEqual(@as(u64, 0), eng.output_stage.clamped);
+                highest_db = @max(highest_db, db);
+            }
+        }
+    }
+    try std.testing.expect(highest_db <= 0.0);
 }
 
 test "plugin: the output stage is off unless switched on, and bounds the main bus when it is (#526)" {

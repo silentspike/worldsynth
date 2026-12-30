@@ -127,6 +127,27 @@ def test_the_partials_pass_the_stage_of_the_code(takes):
     assert _score("3-Harmonics", readings) >= 9.0, [r.text() for r in readings if r.score < 9.0]
 
 
+def _through_stage_of_before(amplitude, hz, seconds=TAKE_S):
+    """The stage with the mean over one step and one lift of 0.13367 behind the curve for all of it: the third
+    partial of a C8 0.08 to 0.11 dB over the curve's."""
+    tone = model.ideal_tone(amplitude * np.sinc(hz / 192000.0) ** 2, hz)
+    t = _t(seconds)
+    y = np.zeros(len(t))
+    for k, b in zip(tone["harmonics"], model.curve_partials(amplitude * np.sinc(hz / 192000.0) ** 2)[tone["harmonics"]]):
+        w = 2 * np.pi * k * hz / 192000.0
+        y += b * np.sinc(k * hz / 192000.0) * (1 + 2 * 0.13367 * (1 - np.cos(w))) * np.sin(k * 2 * np.pi * hz * t)
+    return y * min(1.0, model.LIMIT / np.abs(y).max())
+
+
+def test_the_partials_of_the_stage_of_before_are_not_the_curves(takes):
+    # The target had the same lift in it and gave this stage full marks.
+    _harmonic_takes(takes, _through_stage_of_before)
+    readings = suite.judge_harmonics(Takes(INTERNAL))
+    off = [r for r in readings if "THD" in r.text() and r.score < 10.0]
+    assert off and all("4186" in r.text() for r in off), [r.text() for r in readings]
+    assert min(r.score for r in off) < 9.0
+
+
 def test_the_partials_fail_a_hard_clipper_at_the_sample_rate(takes):
     # Its partials are not the curve's, and those above half the rate fold back.
     _harmonic_takes(takes, _hard_clip)
