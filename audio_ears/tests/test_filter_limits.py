@@ -78,39 +78,6 @@ def test_the_noise_floor_fails_on(monkeypatch, fault):
     assert not r["passed"] and r["objective_score"] < 9, r
 
 
-def wandering(deviation_hz, rate_hz=2.0, hz=1000.0):
-    t = np.arange(3 * SR) / SR
-    return np.sin(2 * np.pi * hz * t - deviation_hz / rate_hz * np.cos(2 * np.pi * rate_hz * t)) * db(-20)
-
-
-def test_a_steady_tone_has_no_jitter_wherever_its_period_ends(monkeypatch):
-    # An ideal tone read 2 to 14 us, by where the recording cut it off.
-    for hz in (1000.0, 997.3, 950.0):
-        r = judged(monkeypatch, "23-Jitter", {"jitter_SVF": wandering(0, hz=hz), "jitter_Ladder": wandering(0)})
-        assert r["passed"] and r["jitter_us"] < 0.2, r
-
-
-def test_the_jitter_is_the_deviation_that_was_put_in(monkeypatch):
-    r = judged(monkeypatch, "23-Jitter", {"jitter_SVF": wandering(2.0), "jitter_Ladder": wandering(0)})
-    assert r["jitter_us"] == pytest.approx(2.0 / 2 ** 0.5, rel=0.1) and r["objective_score"] == 9, r
-
-
-@pytest.mark.parametrize("take", [wandering(3.0), wandering(60.0, rate_hz=300.0), np.zeros(3 * SR), np.zeros(100), tone(1000, 0.3)],
-                         ids=["heard", "a fast tremble", "silent", "no recording", "too short"])
-def test_the_jitter_fails_on(monkeypatch, take):
-    r = judged(monkeypatch, "23-Jitter", {"jitter_SVF": wandering(0), "jitter_Ladder": take})
-    assert not r["passed"] and r["objective_score"] < 9, r
-
-
-def test_the_jitter_of_one_channel_is_not_halved_and_a_dead_one_shows(monkeypatch):
-    still, trembles = wandering(0), wandering(3.0)
-    both = judged(monkeypatch, "23-Jitter", {}, {"jitter_SVF": (still, still), "jitter_Ladder": (still, still)})
-    assert both["passed"] and both["objective_score"] == 10, both
-    for fault in ((still, trembles), (trembles, still), (still, np.zeros(3 * SR))):
-        r = judged(monkeypatch, "23-Jitter", {}, {"jitter_SVF": (still, still), "jitter_Ladder": fault})
-        assert not r["passed"] and r["objective_score"] < 9, r
-
-
 def test_a_clean_tone_has_the_range(monkeypatch):
     r = judged(monkeypatch, "24-DynRange", {n: tone(440, 1.5) for n in RANGES})
     assert r["passed"] and r["objective_score"] == 10, r
@@ -287,14 +254,14 @@ def test_a_filter_that_is_not_silent_decides_gate_c(monkeypatch):
     assert not gate.passed and "22-NoiseFloor" in gate.blocker
 
 
-def test_the_jitter_is_not_measured_on_the_loop(monkeypatch):
-    still = {f"jitter_{n}": tone(1000, 3.0) for n in ("SVF", "Ladder")}
-    good = judged(monkeypatch, "23-Jitter", still)
-    filters_v2._add_ur22_same_analysis([good], [], {}, {"23-Jitter"})
+def test_the_load_test_is_not_measured_on_the_loop(monkeypatch):
+    good = {"name": "21-Performance", "objective_score": 10, "score": 10, "passed": True, "gate": "quality",
+            "detail": "16 and 32 voices held", "not_over_the_loop": filters_v2.LOAD_REASON}
+    filters_v2._add_ur22_same_analysis([good], [], {}, {"21-Performance"})
     monkeypatch.setattr(path_scoring, "score_ur22_recording", lambda name, *a: {"name": name, "score": 10})
-    path_scoring.attach_ur22_scores([good], {"23-Jitter": list(still)}, {})
+    path_scoring.attach_ur22_scores([good], {"21-Performance": ["perf_16v", "perf_32v"]}, {})
     assert good["ur22_score"] is None and good["ur22_passed"] is None and good["passed"], good
-    assert good["ur22_detail"].startswith("NOT MEASURED") and "Jitter=" in good["ur22_detail"], good
+    assert good["ur22_detail"].startswith("NOT MEASURED") and "32 voices" in good["ur22_detail"], good
     loop = evaluate_gate_d({"ur22_noise_floor_db": -80.0}, [], [
         good, {"name": "2-Slope", "gate": "hard", "ur22_score": 10, "passed": True}])
     assert [t["judges"] for t in loop.tests if "judges" in t] == ["2-Slope"]

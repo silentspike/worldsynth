@@ -504,14 +504,6 @@ class NoiseFloorAtomicAnalyzer(_LimitAnalyzer):
         return noise_floor(signal, sr)
 
 
-class JitterAtomicAnalyzer(_LimitAnalyzer):
-    test_id = "23-Jitter"
-
-    def analyze(self, signal: np.ndarray, sr: int, **ctx) -> dict:
-        from .filter_limits import jitter
-        return jitter(_steady(signal, sr, skip_pct=0.5), sr)
-
-
 class DynRangeAtomicAnalyzer(_LimitAnalyzer):
     test_id = "24-DynRange"
 
@@ -724,7 +716,6 @@ ATOMIC_ANALYZERS = {
     "19-Stereo": StereoAtomicAnalyzer(),
     "20-CutMod": CutModAtomicAnalyzer(),
     "22-NoiseFloor": NoiseFloorAtomicAnalyzer(),
-    "23-Jitter": JitterAtomicAnalyzer(),
     "24-DynRange": DynRangeAtomicAnalyzer(),
     "25-Aliasing": AliasingAtomicAnalyzer(),
     "P1-Smoothness": SmoothnessAtomicAnalyzer(),

@@ -1,7 +1,7 @@
-"""What five tests of the filter suite measure, and whether the catalog's limits hold.
+"""What four tests of the filter suite measure, and whether the catalog's limits hold.
 
-19-Stereo, 22-NoiseFloor, 23-Jitter, 24-DynRange and P7-VoiceChar had limits
-that decided nothing: three were passed by a constant, one took "mono" for an
+19-Stereo, 22-NoiseFloor, 24-DynRange and P7-VoiceChar had limits
+that decided nothing: two were passed by a constant, one took "mono" for an
 answer, one had two of its limits overwritten. The numbers are in
 tests_catalog.yaml alone; what is measured here goes against them.
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..analyzers.objective import measure_dynamic_range, measure_jitter, rms_db
+from ..analyzers.objective import measure_dynamic_range, rms_db
 
 # Below this a recording that should hold a tone holds none (a voice is at -17 dBFS).
 NO_TONE_DB = -80.0
@@ -25,7 +25,6 @@ SOUNDING_S = 0.5
 SILENCE_S = 1.0
 # What is reported at most: beyond it is the number format of the recording.
 FLOOR_REPORTED_DB = -140.0
-JITTER_TONE_HZ = 1000.0
 # 24-DynRange plays note 69.
 RANGE_TONE_HZ = 440.0
 
@@ -34,7 +33,7 @@ RANGE_TONE_HZ = 440.0
 def _definitions() -> dict:
     from ..core.catalog import TestDefinition, _load_yaml
     catalog = _load_yaml(Path(__file__).parent.parent / "data" / "tests_catalog.yaml")
-    judged = {"19-Stereo", "22-NoiseFloor", "23-Jitter", "24-DynRange", "P7-VoiceChar"}
+    judged = {"19-Stereo", "22-NoiseFloor", "23-SelfPitch", "24-DynRange", "P7-VoiceChar"}
     return {t["id"]: TestDefinition.from_yaml(t) for t in catalog["tests"] if t["id"] in judged}
 
 
@@ -85,20 +84,6 @@ def dynamic_range(signal: np.ndarray, sr: int) -> dict:
     noise = max(found["noise_level_db"], FLOOR_REPORTED_DB)
     return {"noise_beside_tone_db": noise, "dynamic_range_db": found["peak_db"] - noise,
             "detail": f"noise={noise:.1f}dBFS DR={found['peak_db'] - noise:.1f}dB"}
-
-
-def jitter(steady: np.ndarray, sr: int) -> dict:
-    """The filter's own tone at 1 kHz: how far its period wanders."""
-    level = float(rms_db(steady)) if len(steady) > 100 else -200.0
-    if level < NO_TONE_DB:
-        # The filter is asked to oscillate by itself and does not: what the
-        # measure makes of silence is no jitter.
-        return {"no_tone": True, "detail": f"no tone to measure: the recording is at {level:.0f} dB (the filter did not oscillate)"}
-    found = measure_jitter(steady, sr, JITTER_TONE_HZ)
-    if "error" in found:
-        # It comes with a jitter of 0, the best there is.
-        return {"no_tone": True, "detail": f"not measured: {found['error']}"}
-    return {"jitter_us": found["jitter_us"], "detail": f"Jitter={found['jitter_us']:.2f}us"}
 
 
 def centre(left: np.ndarray, right: np.ndarray) -> dict:

@@ -17,18 +17,16 @@ from ..core.transport import TransportAdapter
 from ..core.levels import at_voice_level
 from ..core.reading import TARGET
 from . import filter_limits
+from .filter_pitch import by_recording as pitch_by_recording, judge_pitch, worse_side
+from .test_registry import AGGREGATES
 from ..analyzers.objective import held_centroid, held_course, held_flatness
 from .filter_quiet import RESTS, is_rest, judge_dynamic_range, judge_noise_floor, louder_side
 from .analyzers import CutModAtomicAnalyzer, PerformanceAtomicAnalyzer, SmoothnessAtomicAnalyzer, ZipperAtomicAnalyzer
 from ..analyzers.objective.timing import SAME_NOISE, fit_svf_lowpass, same_noise, svf_lowpass_minus3db_hz
 
-# Below this a recording that should hold a tone holds none (a voice is at -17 dBFS).
-NO_TONE_DB = -80.0
 # Why 16 and 32 voices at once are not asked for a verdict on their copy.
 LOAD_REASON = ("a load test: whether 16 and 32 voices sound and hold; a dropout is counted inside the engine and read by gate B, "
                "and what it would leave on the copy is judged in the performance suite")
-# Why jitter is judged on the engine's own signal alone.
-CONVERTER_REASON = ("the limit lies below the clock of an audio interface: on the copy the interface is measured, not the engine")
 
 
 # ── Progress ──
@@ -43,7 +41,7 @@ _CAP_DURATIONS = {
     "22-NoiseFloor": 55, "24-DynRange": 65, "25-Aliasing": 7, "P1-Smoothness": 15,
     "P2-BassRetain": 16, "P3-ResoBeauty": 12, "P4-ChordStab": 13, "P5-SweetSpot": 30,
     "P6-TopoMorph": 10, "P7-VoiceChar": 16, "P8-VocalQual": 16,
-    "21-Performance": 25, "23-Jitter": 20,
+    "21-Performance": 25, "23-SelfPitch": 50,
 }
 _progress_state = {"cap_idx": 0, "ana_idx": 0, "total": 0}
 
@@ -144,7 +142,7 @@ def get_result_recording_map() -> dict[str, list[str]]:
         "19-Stereo": [f"stereo_{name}" for name in ["SVF", "Ladder", "centre_SVF", "centre_Ladder"]],
         "20-CutMod": ["cutmod"],
         "22-NoiseFloor": list(AGGREGATES["22-NoiseFloor"].recordings),
-        "23-Jitter": [f"jitter_{name}" for name in ["SVF", "Ladder"]],
+        "23-SelfPitch": list(AGGREGATES["23-SelfPitch"].recordings),
         "24-DynRange": list(AGGREGATES["24-DynRange"].recordings),
         "25-Aliasing": [f"alias_{name}" for name in ["SVF", "Ladder", "Diode", "K35"]],
         "P1-Smoothness": [f"sweep_{name}" for name in ["cutoff", "reso", "drive"]],
@@ -690,22 +688,23 @@ def _capture_all(adapter: TransportAdapter, use_ui: bool = False, test_filter: s
                 time.sleep(0.2)
                 captures.append({"name": rn, "file_name": f"{name_prefix}{rn}", "sr": sr})
 
-        elif group == "23-Jitter":
+        elif group == "23-SelfPitch":
             for rn in group_recs:
                 sp = RECORDINGS[rn]
                 _cap(rn)
                 setup(**sp.setup)
-                if sp.extra_setup:
-                    for k, v in sp.extra_setup.items():
-                        adapter.set_param(k, v)
-                    time.sleep(0.1)
-                adapter.note_on(60, 127)
-                time.sleep(0.05)
-                adapter.note_off(60)
-                time.sleep(0.1)
-                adapter.note_on(60, 1)
+                adapter.set_param("osc_level", 1.0)
+                adapter.note_on(60, 100)
+                time.sleep(0.15)
+                adapter.set_param("osc_level", 0.0)
                 time.sleep(0.8)
-                rec(sp.name, dur=sp.dur)
+                # Not rec(): it strikes a key of its own, and that voice has
+                # nothing to set its filter off.
+                file_name = f"{name_prefix}{sp.name}"
+                record_and_load(adapter.ws_send, file_name, sp.dur)
+                adapter.note_off(60)
+                time.sleep(0.3)
+                captures.append({"name": sp.name, "file_name": file_name, "sr": sr})
 
         else:
             # ── Standard recordings ──
@@ -1102,12 +1101,12 @@ def score_recording(name: str, m: dict) -> int | str | None:
     if group == "20-CutMod":
         return GROUP
     # NoiseFloor
-    # NoiseFloor and Jitter: informational groups (tests_catalog.yaml,
-    # informational_tests); their takes are the group's material. They
-    # had a score of 8 each, the floors for "not measurable" too.
-    if group in ("22-NoiseFloor", "23-Jitter"):
-        if group == "23-Jitter" and m.get("no_tone"): return 3
+    # Their takes are the group's material.
+    if group == "22-NoiseFloor":
         return GROUP
+    # SelfPitch: each filter at each cutoff by the bounds of the test
+    if group == "23-SelfPitch":
+        return int(filter_limits.verdict(group, {key: m[key] for key in ("off_ct", "tremble_ct")})[0])
     # DynRange
     if group == "24-DynRange":
         return GROUP  # digital informational
@@ -1258,7 +1257,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
         _plog(f"       → {result['name']}: {score}/10 {status}")
         return result
 
-    def _judged(test_id: str, found: dict[str, dict], metrics: dict, loop: dict | None = None, **said) -> None:
+    def _judged(test_id: str, found: dict[str, dict], metrics: dict, loop: dict | None = None) -> None:
         """A group whose measured values go against the catalog's limits.
 
         Those are the engine's own signal's. A copy has the noise of the
@@ -1274,7 +1273,7 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
             return
         score, ok = filter_limits.verdict(test_id, metrics)
         results.append(_simple_result({"name": test_id, "objective_score": score, "passed": ok, "gate": "quality",
-                                       "detail": filter_limits.group_detail(found), **said, **metrics}))
+                                       "detail": filter_limits.group_detail(found), **metrics}))
 
     def _envelope_peaks(x, sr, lo_hz=150.0, hi_hz=6000.0, prominence_db=3.0):
         """The maxima of the averaged spectrum (Welch) between lo_hz and hi_hz that
@@ -2439,12 +2438,22 @@ def _analyze_all(captures: list[dict], calibration: dict, test_filter: set | Non
              "perf_zero_clicks": zero_clicks}
         results.append(_cap_score(r, ["perf_16v", "perf_32v", "perf_32v_auto"]))
 
-    # ── 23-Jitter ──
-    if _need("23-Jitter"):
-        print("  [23] Jitter...")
-        found = _each_channel("jitter_", ["SVF", "Ladder"], lambda sig, s: filter_limits.jitter(_steady(sig, s, 0.5), s))
-        _atomic_metrics.update(_by_recording("jitter_", found, "jitter_us"))
-        _judged("23-Jitter", found, filter_limits.worst(found, "jitter_us", max), not_over_the_loop=CONVERTER_REASON)
+    # ── 23-SelfPitch ──
+    if _need("23-SelfPitch"):
+        print("  [23] SelfPitch...")
+        both = {}
+        for n in _ALL_AGGS["23-SelfPitch"].recordings:
+            sig, s = _load(n)
+            both[n] = _load_stereo(n) or (sig, sig, s)
+        sides = [judge_pitch({n: (t[side], t[2]) for n, t in both.items()}) for side in (0, 1)]
+        judged = worse_side(*sides)
+        _atomic_metrics.update(pitch_by_recording(*sides))
+        for key, row in judged["rows"].items():
+            print(f"    {key}: off {row['offset_ct']:+.2f} ct, sway {row['sway_ct']:.2f} ct, tremble {row['tremble_ct']:.2f} ct")
+        score, ok = filter_limits.verdict("23-SelfPitch", judged)
+        print(f"    {judged['detail']} {'PASS' if ok else 'FAIL'}")
+        # A pitch goes over a loop as it is: the copies are judged by it too.
+        results.append(_simple_result({"name": "23-SelfPitch", "objective_score": score, "passed": ok, "gate": "quality", **judged}))
 
     # ── P7-VoiceChar ── (Weltklasse: spectral richness + inter-voice differentiation)
     if _need("P7-VoiceChar"):
