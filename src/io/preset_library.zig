@@ -296,11 +296,6 @@ const THIS_BUILD: []const u8 = if (std.mem.endsWith(u8, build_options.commit, "-
 else
     build_options.commit ++ (if (build_options.enable_neural) "+neural" else "");
 
-/// An older analysis did not know the width and the rate.
-fn isComplete(a: sound_meta.Analysis) bool {
-    return a.width != null and a.mod_rate_hz != null;
-}
-
 pub const PresetLibrary = struct {
     host: Host,
     dir_buf: [std.fs.max_path_bytes]u8 = undefined,
@@ -681,7 +676,7 @@ pub const PresetLibrary = struct {
         const old_text: ?[]const u8 = if (old_bytes) |b| (if (format.looksLikeJson(b)) b else null) else null;
         // One from before the width and the rate were measured is not whole,
         // and one beside a mark of silence is that of an earlier sound.
-        const same = if (old.silent_in.len > 0) null else if (sound_meta.unchanged(self.allocator, plain, old_text, old.analysis())) |c| (if (isComplete(c)) c else null) else null;
+        const same = if (old.silent_in.len > 0) null else if (sound_meta.unchanged(self.allocator, plain, old_text, old.analysis())) |c| (if (c.isComplete()) c else null) else null;
         const beside = same == null and self.measurer.start(self);
         const found: sound_meta.Decision = if (same) |c|
             .{ .character = c, .outcome = .kept }
@@ -796,7 +791,7 @@ pub const PresetLibrary = struct {
         defer meta.deinit();
         if (meta.meta.silent_in.len > 0) return sound_meta.measured(error.Silent, meta.meta.analysis());
         const character = meta.meta.analysis() orelse return null;
-        return if (isComplete(character)) .{ .character = character, .outcome = .measured } else null;
+        return if (character.isComplete()) .{ .character = character, .outcome = .measured } else null;
     }
 
     /// Measures the presets that have no character, beside everything else:
@@ -807,7 +802,7 @@ pub const PresetLibrary = struct {
     }
 
     /// A job for each preset of the user's folder that has no character,
-    /// or one from before the width and the rate were measured, or that was
+    /// or one from before all of it was measured, or that was
     /// silent in another build than this
     /// (older ones stay until they are upgraded). Without the library's
     /// lock: a file is replaced whole, and each job checks its own again.
@@ -835,7 +830,7 @@ pub const PresetLibrary = struct {
             const had = meta.meta.analysis();
             if (meta.meta.silent_in.len > 0) {
                 if (std.mem.eql(u8, meta.meta.silent_in, self.build)) continue;
-            } else if (had) |a| if (isComplete(a)) continue;
+            } else if (had) |a| if (a.isComplete()) continue;
             var job = preset_measure.Job.of(name, preset_measure.digestOf(bytes), had);
             job.in_file = had != null;
             try jobs.append(arena, job);
@@ -1219,6 +1214,9 @@ fn dupeMeta(a: std.mem.Allocator, m: format.Meta) !format.Meta {
         .character = m.character,
         .width = m.width,
         .mod_rate_hz = m.mod_rate_hz,
+        .centroid_hz = m.centroid_hz,
+        .flatness = m.flatness,
+        .rolloff_hz = m.rolloff_hz,
     };
 }
 
@@ -1233,6 +1231,7 @@ test {
     _ = @import("../presets/wav.zig");
     _ = @import("../presets/render.zig");
     _ = @import("../presets/character.zig");
+    _ = @import("../presets/index.zig");
     _ = @import("../presets/sound_meta.zig");
     _ = @import("../presets/sample_names.zig");
     _ = preset_measure;
@@ -1742,7 +1741,7 @@ fn HeldMeasure(comptime tag: []const u8) type {
             var report = format.Report{};
             const doc = format.parse(allocator, text, &report) catch return error.NotAPreset;
             defer doc.deinit();
-            return .{ .axes = .{ doc.layers[0].values[@intFromEnum(param.ParamID.filter_cutoff)] / 20000.0, 0.5, 0.5, 0.5, 0.5 }, .width = 0.25, .mod_rate_hz = 5 };
+            return .{ .axes = .{ doc.layers[0].values[@intFromEnum(param.ParamID.filter_cutoff)] / 20000.0, 0.5, 0.5, 0.5, 0.5 }, .width = 0.25, .mod_rate_hz = 5, .centroid_hz = 1000, .flatness = 0.5, .rolloff_hz = 4000 };
         }
 
         /// Until the measurement number `n` (from 1) has begun.
@@ -1853,7 +1852,7 @@ test "presets: a save does not wait for its measurement, and only the character 
     try testing.expectEqual(sound_meta.Outcome.measured, heard.last.?.outcome);
     const after = try tmp.dir.readFileAlloc(testing.allocator, "Warm.wsp", FILE_MAX);
     defer testing.allocator.free(after);
-    const line = ",\n    \"character\": {\"brightness\": 0.2500, \"warmth\": 0.5000, \"movement\": 0.5000, \"richness\": 0.5000, \"attack\": 0.5000, \"width\": 0.2500, \"mod_rate_hz\": 5.0000}";
+    const line = ",\n    \"character\": {\"brightness\": 0.2500, \"warmth\": 0.5000, \"movement\": 0.5000, \"richness\": 0.5000, \"attack\": 0.5000, \"width\": 0.2500, \"mod_rate_hz\": 5.0000, \"centroid_hz\": 1000.0, \"flatness\": 0.50000, \"rolloff_hz\": 4000.0}";
     const at = std.mem.indexOf(u8, after, line) orelse return error.TestUnexpectedResult;
     try testing.expectEqualStrings(saved[0..at], after[0..at]);
     try testing.expectEqualStrings(saved[at..], after[at + line.len ..]);
@@ -2086,10 +2085,10 @@ test "presets: the end gives up the measurements, and the next start makes up fo
     try testing.expectEqual(preset_measure.FolderResult{ .measured = 2, .failed = 0 }, heard.folder);
     try testing.expectEqual(@as(f64, 0.2), (try characterOfFile(tmp.dir, "Running.wsp")).?.axes[0]);
     try testing.expectEqual(@as(f64, 0.3), (try characterOfFile(tmp.dir, "Waiting.wsp")).?.axes[0]);
-    // One analysed before the width and the rate were measured gets them.
+    // One analysed before the numbers of its spectrum were kept gets them.
     const whole = try tmp.dir.readFileAlloc(testing.allocator, "Waiting.wsp", FILE_MAX);
     defer testing.allocator.free(whole);
-    const older = try std.mem.replaceOwned(u8, testing.allocator, whole, ", \"width\": 0.2500, \"mod_rate_hz\": 5.0000", "");
+    const older = try std.mem.replaceOwned(u8, testing.allocator, whole, ", \"centroid_hz\": 1000.0, \"flatness\": 0.50000, \"rolloff_hz\": 4000.0", "");
     defer testing.allocator.free(older);
     try testing.expect(older.len < whole.len);
     try tmp.dir.writeFile(.{ .sub_path = "Waiting.wsp", .data = older });
@@ -2305,7 +2304,7 @@ test "presets: measured first by another engine on the same folder, the windows 
     try held.waitEntered(1);
     const saved = try tmp.dir.readFileAlloc(testing.allocator, "Both.wsp", FILE_MAX);
     defer testing.allocator.free(saved);
-    const theirs = sound_meta.Analysis{ .axes = .{ 0.125, 0.25, 0.375, 0.5, 0.625 }, .width = 0.5, .mod_rate_hz = 2 };
+    const theirs = sound_meta.Analysis{ .axes = .{ 0.125, 0.25, 0.375, 0.5, 0.625 }, .width = 0.5, .mod_rate_hz = 2, .centroid_hz = 500, .flatness = 0.25, .rolloff_hz = 2000 };
     const measured = try format.withCharacter(testing.allocator, saved, theirs, "");
     defer testing.allocator.free(measured);
     try tmp.dir.writeFile(.{ .sub_path = "Both.wsp", .data = measured });

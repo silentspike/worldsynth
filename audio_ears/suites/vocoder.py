@@ -227,7 +227,7 @@ def prepare(rig: Rig) -> None:
 
 def take(rig: Rig, name: str, mod: np.ndarray, sr: int) -> None:
     feed(rig, modulator_file(f"{name}_mod", mod, sr))
-    rig.record(name, SECONDS, during=lambda started: (rig.note_on(NOTE, 110)))
+    rig.record(name, SECONDS, during=lambda started: (rig.note_on(NOTE, 110)), from_onset=False)
     rig.note_off(NOTE)
     feed(rig, None)
 
@@ -393,23 +393,25 @@ def play_onset(rig: Rig) -> None:
         feed(rig, modulator_file(f"voc_onset_{tag}_mod", noise_modulator(sr, ONSET_SECONDS + 2.0), sr))
 
         def during(started: float) -> None:
-            rig.at(started, ONSET_TIMES[0])
-            rig.note_on(ONSET_NOTE, 110)
-            rig.at(started, ONSET_TIMES[1])
-            rig.note_off(ONSET_NOTE)
-            rig.at(started, ONSET_TIMES[2])
-            rig.note_on(ONSET_NOTE, 110)
+            first, off, again = ONSET_TIMES
+            rig.at(started, first)
+            rig.play_keys([(0.0, ONSET_NOTE, 110), (off - first, ONSET_NOTE, None), (again - first, ONSET_NOTE, 110)])
 
-        rig.record(f"voc_onset_{tag}", ONSET_SECONDS, during=during)
+        rig.record(f"voc_onset_{tag}", ONSET_SECONDS, during=during, from_onset=True)
         rig.note_off(ONSET_NOTE)
         feed(rig, None)
     rig.set(OSC_WAVE, WAVE_NOISE)
     rig.set(AMP_RELEASE, 0.05)
 
 
+def first_onset(x: np.ndarray) -> int:
+    """Where the first note starts: the first sound of the take."""
+    return int(np.nonzero(np.abs(x) > 1e-3 * (float(np.max(np.abs(x))) + 1e-30))[0][0])
+
+
 def second_onset(x: np.ndarray, sr: int) -> int:
     """Where the second note starts: the first sound after the silence between the notes."""
-    quiet_from = int((ONSET_TIMES[1] + 0.1) * sr)
+    quiet_from = first_onset(x) + int((ONSET_TIMES[1] - ONSET_TIMES[0] + 0.1) * sr)
     peak = float(np.max(np.abs(x))) + 1e-30
     loud = np.nonzero(np.abs(x[quiet_from:]) > 1e-3 * peak)[0]
     if len(loud) == 0:
@@ -439,8 +441,7 @@ def judge_onset(takes: Takes) -> list[Reading]:
         # changed in silence (Clear), so it starts from rest, with nothing
         # held from a note before. No jump up, and from its second period
         # (the first holds the attack) to 150 ms no hole.
-        peak = float(np.max(np.abs(x))) + 1e-30
-        start0 = int(np.nonzero(np.abs(x) > 1e-3 * peak)[0][0])
+        start0 = first_onset(x)
         loud0 = max(rms(x[i:i + period]) for i in range(start0, start0 + int(0.05 * sr) - period + 1, period))
         hole0 = min(rms(x[i:i + period]) for i in range(start0 + period, start0 + int(0.15 * sr) - period + 1, period))
         readings.append(at_most(f"{tag}: the first note from rest, the loudest period of its first 50 ms against the steady level",
@@ -478,7 +479,7 @@ def play_switch(rig: Rig) -> None:
             rig.at(started, SWITCH_AT_S)
             rig.set(*second)
 
-        rig.record(name, SWITCH_SECONDS, during=during)
+        rig.record(name, SWITCH_SECONDS, during=during, from_onset=False)
         rig.note_off(NOTE)
         feed(rig, None)
     rig.set(VOC_MODE, CLASSIC)
@@ -647,7 +648,7 @@ def play_onoff(rig: Rig) -> None:
                         rig.at(started, at)
                         rig.set(VOC_MIX, mix)
 
-            rig.record(name, ONOFF_SECONDS, during=during)
+            rig.record(name, ONOFF_SECONDS, during=during, from_onset=False)
             rig.note_off(ONOFF_NOTE)
             feed(rig, None)
     rig.set(VOC_MODE, CLASSIC)

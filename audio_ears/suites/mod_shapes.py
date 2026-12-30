@@ -158,7 +158,7 @@ def hold(rig: Rig, name: str, seconds: float, held_s: float, note: int = A4) -> 
         rig.press(note, 100, held_s)
 
     try:
-        rig.record(name, seconds, during=strike)
+        rig.record(name, seconds, during=strike, from_onset=True)
     finally:
         rig.note_off(note)
     rig.settle(0.2)
