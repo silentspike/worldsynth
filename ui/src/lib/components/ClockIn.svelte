@@ -4,7 +4,8 @@
   // The MIDI clock that comes into the standalone: SYNC follows it (its
   // tempo and beat lead synced LFOs, delays, the arpeggiator and the mod
   // recorder), and the tempo measured from it is shown whether followed or
-  // not. In a plugin there is none: the host's transport leads.
+  // not. CLK OUT sends one at the tempo in effect. In a plugin there is
+  // neither: the host's transport leads.
 
   let s = $derived(clockStore.state);
   let heard = $derived(s.heard ? `${s.bpm.toFixed(1)} BPM, ${s.running ? 'started' : 'not started'}` : '');
@@ -15,6 +16,13 @@
         : 'SYNC on: a MIDI clock that comes in leads the tempo; none comes now. Click to switch off.'
       : `SYNC off: ${heard ? `a MIDI clock comes in (${heard}) and is` : 'a MIDI clock that comes in is'} not followed. Click to follow it.`)
     + (s.dropped > 0 ? ` ${s.dropped} of its messages came while no audio ran and were dropped; the position was taken up again.` : ''),
+  );
+  let outTitle = $derived(
+    !s.send
+      ? 'CLK OUT off. Click to send a MIDI clock (Start, then 24 ticks a beat) at the tempo in effect.'
+      : s.port
+        ? 'CLK OUT: a MIDI clock is sent at the tempo in effect. Click to end it with Stop.'
+        : 'CLK OUT on, but there is no MIDI output that could be opened. It is looked for every second and sent to as soon as it is there.',
   );
 </script>
 
@@ -29,11 +37,23 @@
       {title}
       onclick={() => clockStore.setFollow(!s.follow)}
     >
-      <span class="led" class:lit={s.leading} class:run={s.leading && s.running}></span>SYNC
+      <span class="led" class:lit={s.leading} class:waits={s.leading && !s.running}></span>SYNC
     </button>
     <span class="value" class:none={!s.heard} data-testid="clock-bpm" data-test-text {title}>{s.heard ? s.bpm.toFixed(1) : '---'}</span>
+    <button
+      class="clock-btn"
+      class:on={s.send}
+      class:fault={s.send && !s.port}
+      data-testid="btn-clock-out"
+      aria-pressed={s.send}
+      aria-label="Send MIDI clock"
+      title={outTitle}
+      onclick={() => clockStore.setSend(!s.send)}
+    >
+      <span class="led" class:lit={s.send && s.port}></span>CLK OUT
+    </button>
     {#if clockStore.refused}
-      <!-- Shown where it was asked for, until read or the next click on SYNC. -->
+      <!-- Shown where it was asked for, until read or the next click on SYNC or CLK OUT. -->
       <div role="alert">
         <button
           class="clock-error"
@@ -77,6 +97,13 @@
   .clock-btn.on {
     color: var(--color-master);
     border-color: color-mix(in srgb, var(--color-master) 50%, var(--border-subtle));
+  }
+
+  /* The engine opens the output a moment after the switch: a colour at once
+     blinked on every start. */
+  .clock-btn.fault {
+    color: var(--color-warning, #e0a040);
+    transition: color 0s 0.3s;
   }
 
   .clock-error {
@@ -129,13 +156,10 @@
     box-shadow: 0 0 5px var(--color-master);
   }
 
-  /* Started: the beat runs. */
-  .led.run {
-    animation: beat 0.5s ease-in-out infinite alternate;
-  }
-
-  @keyframes beat {
-    from { opacity: 1; }
-    to { opacity: 0.45; }
+  /* It leads and is not started: a ring. (Started it pulsed, always at the
+     same rate, and beside the tempo that read as a wrong beat.) */
+  .led.waits {
+    background: none;
+    box-shadow: inset 0 0 0 1.5px var(--color-master);
   }
 </style>

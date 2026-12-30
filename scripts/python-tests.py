@@ -63,6 +63,7 @@ BY_HAND = {
     "test_ui_knob_steps.py": "needs the running UI and the engine",
     "test_ui_keyboard_fields.py": "needs the running UI and the engine",
     "test_ui_randomizer.py": "needs the running UI and the engine",
+    "test_ui_clock.py": "needs the running UI and the standalone",
     "test_ui_osc_controls.py": "needs the running UI and the engine",
     "test_ui_fm.py": "needs the running UI and the engine",
     "test_ui_lfo.py": "needs the running UI and the engine",

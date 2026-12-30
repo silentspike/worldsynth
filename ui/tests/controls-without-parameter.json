@@ -7,6 +7,7 @@
   "btn-breed-to-mod": "view: opens or shows a part of the window",
   "btn-buffer-{}": "command: the block size of the audio device",
   "btn-chord-learn": "view: the next keys of the small keyboard make the chord",
+  "btn-clock-out": "command: whether the standalone sends a MIDI clock, kept by the program and not in a sound",
   "btn-clock-sync": "command: whether the standalone follows the MIDI clock that comes in, kept by the program and not in a sound",
   "btn-genome-frame-{}": "view: which key frame of the genome is drawn over the bars",
   "btn-genome-mutate": "genome: moves many genes of the layer at once, by chance",

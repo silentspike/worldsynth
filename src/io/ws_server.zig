@@ -760,7 +760,7 @@ pub const WsApp = struct {
         // The refusals name their command in `action`: the window tells them
         // by it, not by the words.
         const clock = self.clock orelse return writeErrorOf(buf, "clock_set", "no MIDI clock here: the host's transport leads");
-        const change = ws_clock.parse_set(data) orelse return writeErrorOf(buf, "clock_set", "clock_set takes follow and save, each true or false");
+        const change = ws_clock.parse_set(data) orelse return writeErrorOf(buf, "clock_set", "clock_set takes follow, send and save, each true or false");
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
         const kept = ws_clock.set(clock, change, ws_clock.default_path(&path_buf));
         const len = ws_clock.format_state(clock, midi_timing.nowNs(), buf);
@@ -3013,7 +3013,7 @@ fn writeErrorOf(buf: []u8, action: []const u8, msg: []const u8) usize {
 test "a refusal of clock_set names its command in 'action', whatever its words; JSON either way" {
     var buf: [256]u8 = undefined;
     const Reply = struct { ok: bool, action: []const u8, @"error": []const u8 };
-    for ([_][]const u8{ "clock_set takes follow and save, each true or false", "no MIDI clock here: the host's transport leads", "a \"quoted\" \\ word" }) |msg| {
+    for ([_][]const u8{ "clock_set takes follow, send and save, each true or false", "no MIDI clock here: the host's transport leads", "a \"quoted\" \\ word" }) |msg| {
         const len = writeErrorOf(&buf, "clock_set", msg);
         const parsed = try std.json.parseFromSlice(Reply, std.testing.allocator, buf[0..len], .{});
         defer parsed.deinit();

@@ -484,6 +484,9 @@ inline fn softClip(x: f32) f32 {
     return x * (27.0 + x2) / (27.0 + 9.0 * x2);
 }
 
+/// Sends the MIDI clock, from the server's start to the end of the process.
+var clock_sender: ?io.midi_clock.Sender = null;
+
 fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
     // The callback's own time: MIDI, capture, rendering and the
     // monitor's copy, as `mon_render_ns`. The load of the period is booked by
@@ -2266,14 +2269,17 @@ pub fn main() void {
         ws_app.block_max_ns = &mon_cb_max_ns;
         ws_app.grain_scope = &eng.grain_scope;
         ws_app.input_pitch = &eng.input_pitch;
-        ws_app.clock = .{};
+        // The MIDI clock's two switches as they were left, and the thread
+        // that sends one, at the engine's tempo, while its switch is on.
         {
-            // Whether a MIDI clock is followed, as it was left.
             var clock_path_buf: [std.fs.max_path_bytes]u8 = undefined;
-            if (io.ws_clock.default_path(&clock_path_buf)) |path| {
-                if (io.ws_clock.load(path)) |on| io.midi_clock.follow.store(on, .release);
-            }
+            if (io.ws_clock.default_path(&clock_path_buf)) |path| io.ws_clock.restore(.{}, path);
         }
+        if (comptime build_options.enable_alsa) {
+            clock_sender = .{ .port = io.alsa.clock_port, .tempo = &eng.tempo_shown };
+            clock_sender.?.start();
+        }
+        ws_app.clock = .{ .port_open = if (clock_sender) |*s| &s.port_open else null };
         ws_app.audio_in = &eng.audio_in;
         ws_app.binary_written = binaryWritten();
         ws_app.sample_loader = io.ws_samples.Loader.of(eng);
@@ -2405,6 +2411,9 @@ pub fn main() void {
         cs.stop();
         cs.deinit();
     }
+
+    // The clock that is sent ends with Stop; its thread reads the engine's tempo.
+    if (clock_sender) |*s| s.stop();
 
     // Cleanup: stop backend first, then release engine
     global_backend = null;
