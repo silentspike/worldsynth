@@ -26,7 +26,7 @@ const voice = @import("../dsp/voice.zig");
 const envelope = @import("../dsp/envelope.zig");
 const filter_track = @import("../dsp/filter_track.zig");
 
-pub const BLOCK: usize = 128;
+pub const BLOCK: usize = @import("../dsp/utilities/block.zig").SIZE;
 pub const CHAINS: usize = 4;
 
 /// A voice that waits for its ladder.

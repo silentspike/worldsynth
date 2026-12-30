@@ -7,7 +7,7 @@ const std = @import("std");
 // Reference: Huovilainen, "Non-Linear Digital Implementation of the
 // Moog Ladder Filter" (DAFX 2004)
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("utilities/block.zig").SIZE;
 
 pub const LadderCoeffs = struct {
     g: f64,

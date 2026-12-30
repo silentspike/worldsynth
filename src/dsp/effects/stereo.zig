@@ -5,7 +5,7 @@ const builtin = @import("builtin");
 // Mid/Side encoding/decoding for stereo width control. Width 0 = mono,
 // 1 = unity (passthrough), 2 = extra wide. Stateless, zero heap.
 
-pub const BLOCK_SIZE: u32 = 128;
+pub const BLOCK_SIZE: u32 = @import("../utilities/block.zig").SIZE;
 
 pub const StereoWidener = struct {
     const Self = @This();

@@ -81,7 +81,7 @@
 //! audio thread: it allocates (offline analysis).
 
 const std = @import("std");
-const check = @import("check.zig");
+const measuring = @import("../dsp/utilities/spectrum.zig");
 const taxonomy = @import("taxonomy.zig");
 const format = @import("format.zig");
 
@@ -304,7 +304,7 @@ const Spectrum = struct {
                 self.re[i] = channel[at + i] * hann(i);
                 self.im[i] = 0;
             }
-            check.fft(self.re, self.im);
+            measuring.transform(self.re, self.im);
             for (self.lo_bin..self.hi_bin) |b| self.power[b] += 0.5 * (self.re[b] * self.re[b] + self.im[b] * self.im[b]);
         }
         var sum: f64 = 0;
@@ -327,7 +327,7 @@ const Spectrum = struct {
             self.re[i] = left[at + i] * hann(i);
             self.im[i] = right[at + i] * hann(i);
         }
-        check.fft(self.re, self.im);
+        measuring.transform(self.re, self.im);
         const end = @min(self.hi_bin, @as(usize, @intFromFloat(LOW_HZ / self.bin_hz)) + 1);
         for (self.lo_bin..end) |b| {
             const m = FRAME - b;
@@ -392,7 +392,7 @@ pub fn fundamentalDb(allocator: std.mem.Allocator, left: []const f32, right: []c
             b.* = w * right[k * hop + i];
         }
         // Both channels in one transform: a bin and its mirror hold the power of both.
-        check.fft(re, im);
+        measuring.transform(re, im);
         f.* = .{ .low = 0, .all = 0 };
         for (from..LONG_FRAME / 2) |b| {
             const m = LONG_FRAME - b;

@@ -9,7 +9,7 @@ const builtin = @import("builtin");
 // Research: Dattorro 1997, Costello/Valhalla, Smith/Stanford.
 // Zero heap allocation — all buffers preallocated inline.
 
-pub const BLOCK_SIZE: u32 = 128;
+pub const BLOCK_SIZE: u32 = @import("../utilities/block.zig").SIZE;
 const N: u32 = 8;
 /// The darkest damping: the top of the band decays in 1/20 of the time of
 /// the lows.

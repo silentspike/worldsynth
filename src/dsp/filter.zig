@@ -8,7 +8,7 @@ const std = @import("std");
 // Reference: Cytomic Technical Paper, "Solving the continuous SVF
 // equations using trapezoidal integration and equivalent currents"
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("utilities/block.zig").SIZE;
 
 pub const Mode = enum { lp, hp, bp, notch, peak, shelf, allpass };
 

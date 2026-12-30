@@ -141,8 +141,7 @@ pub fn main() void {
     const n = test_fn_list.len;
 
     if (list_only) {
-        // One name per line on stdout: scripts/test-parallel.sh checks that
-        // every test belongs to a shard.
+        // One name per line on stdout: the CI counts them.
         var buf: [4096]u8 = undefined;
         // Streaming: a positional writer writes from offset 0 over what a
         // redirected file already holds.

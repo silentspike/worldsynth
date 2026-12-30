@@ -1,10 +1,10 @@
 const std = @import("std");
 
 // ── Spectrum ─────────────────────────────────────────────────────
-// Test helper only, not in the product: every user is a test.
-// A plain radix-2 FFT in double precision, for tests that have to say where
-// the energy of a signal lies (what a shaper folds back, what a limiter
-// adds). Not for the audio thread: it computes its sines as it goes.
+// The one FFT in double precision for what measures sound: the tests, the
+// benchmarks and the presets' checks (presets/check.zig, character.zig).
+// Not in the synth itself, and not for the audio thread: a plain radix-2 FFT
+// that computes its sines as it goes.
 
 /// The spectrum of `re` + i `im` in their place. The length is a power of
 /// two.

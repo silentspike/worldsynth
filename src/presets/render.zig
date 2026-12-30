@@ -53,6 +53,10 @@ pub const Phrase = enum {
     /// The loudest a player's two hands strike at once; the ears suite
     /// `presets` (4-FullChord) holds it below the true-peak bound.
     full,
+    /// One key struck nine times, eight a second, and let go in between: a
+    /// drum's roll. Where one voice plays it, each strike takes the place of
+    /// the one before while that still sounds.
+    roll,
 
     pub fn forCategory(category: []const u8) Phrase {
         const map = [_]struct { []const u8, Phrase }{
@@ -153,12 +157,23 @@ pub fn scoreOf(phrase: Phrase) Score {
             .{ .key = 60, .on_s = 0.1, .off_s = 2.6 }, .{ .key = 64, .on_s = 0.1, .off_s = 2.6 },
             .{ .key = 67, .on_s = 0.1, .off_s = 2.6 }, .{ .key = 72, .on_s = 0.1, .off_s = 2.6 },
         }, .length_s = 5.0, .velocity = 127 },
+        .roll => .{ .notes = &ROLL, .length_s = 3.0 },
         .long => .{ .notes = &.{
             .{ .key = 48, .on_s = 0.1, .off_s = 5.0 }, .{ .key = 55, .on_s = 0.1, .off_s = 5.0 },
             .{ .key = 60, .on_s = 0.1, .off_s = 5.0 }, .{ .key = 64, .on_s = 0.1, .off_s = 5.0 },
         }, .length_s = 9.0 },
     };
 }
+
+/// The strikes of `roll`.
+const ROLL: [9]Note = strikes: {
+    var notes: [9]Note = undefined;
+    for (&notes, 0..) |*n, i| {
+        const on = 0.1 + @as(f64, @floatFromInt(i)) / 8.0;
+        n.* = .{ .key = 48, .on_s = on, .off_s = on + 0.06 };
+    }
+    break :strikes notes;
+};
 
 pub const VELOCITY: u7 = 100;
 
