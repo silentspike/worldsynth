@@ -3185,6 +3185,15 @@ pub const Engine = struct {
         }
     }
 
+    /// A key let go whose note is to end now: the pedal does not hold it.
+    fn let_go_now(self: *Engine, key: u7, note_id: i32, channel: i16) void {
+        const pedal = self.sustain_down;
+        self.sustain_down = false;
+        defer self.sustain_down = pedal;
+        self.sustained[key] = false;
+        self.key_from_host(false, key, 0, note_id, channel);
+    }
+
     fn choke_key(self: *Engine, key: u7, note_id: i32, channel: i16) void {
         // The layers the key went through a chord memory or an arpeggiator in.
         var through: u8 = 0;
@@ -3192,13 +3201,12 @@ pub const Engine = struct {
             if (keys_go_through(part, key)) through |= @as(u8, 1) << @intCast(part.index);
         }
         if (through == 0) {
+            // No note-off follows a choke: the key is let go, in a mono layer
+            // too, where the key under it takes the voice back.
+            if ((note_id < 0 or self.key_note_id[key] == note_id) and self.key_on_channel(key, channel)) self.let_go_now(key, note_id, channel);
             // The voices of the key that carry the id (a voice of another
             // note of the key is not let go either).
             self.voice_manager.choke(key, note_id, channel);
-            if ((note_id < 0 or self.key_note_id[key] == note_id) and self.key_on_channel(key, channel)) {
-                self.key_note_id[key] = -1;
-                self.key_channel[key] = -1;
-            }
             return;
         }
         // An id that is not the one the key is held with names another note
@@ -3214,14 +3222,7 @@ pub const Engine = struct {
             chord_notes[p] = part.chord_started[key];
             chord_counts[p] = part.chord_started_count[key];
         }
-        // The pedal holds nothing that is to end now.
-        {
-            const pedal = self.sustain_down;
-            self.sustain_down = false;
-            defer self.sustain_down = pedal;
-            self.sustained[key] = false;
-            self.key_from_host(false, key, 0, note_id, channel);
-        }
+        self.let_go_now(key, note_id, channel);
         for (&self.parts, 0..) |*part, p| {
             const layer: u2 = @intCast(part.index);
             // A key that went straight to the voices in this layer: they end.
@@ -3848,10 +3849,11 @@ pub const Engine = struct {
         return @intFromFloat(@max(at, 1.0));
     }
 
-    /// The order of the effects the parameter names. A number that is no
-    /// order (not a number, below 0, above the last) is the order they had
-    /// while it was fixed; so is the 0 a preset or the state of a host holds
-    /// that was written before the order could be set.
+    /// The order of the effects the parameter names. `param.within_range`
+    /// refuses a number that is no order; one that got past it (or is not a
+    /// number) is the order the effects had while it was fixed. So is the 0
+    /// a preset or the state of a host holds that was written before the
+    /// order could be set.
     pub fn fx_order_asked(number: f64) [FX_COUNT]FxKind {
         if (!(number > -0.5 and number < @as(f64, FX_ORDERS) - 0.5)) return FX_ORDER_DEFAULT;
         return fx_order_of(@intFromFloat(@round(number)));

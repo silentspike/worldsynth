@@ -206,9 +206,9 @@ def _profile_match(patch: dict, midi_pattern: dict, left: np.ndarray, right: np.
     name = patch.get("target_profile")
     if not name:
         return None
-    # The note that sounds: the loudest oscillator's octave on the key (the
-    # basses play theirs an octave down, and the key's frequency was their
-    # second partial, 9 dB under the fundamental they have).
+    # The note that sounds: the loudest oscillator's octave on the key (of a
+    # bass an octave down the key's frequency is the second partial, not the
+    # fundamental).
     oscillators = patch.get("synth", {}).get("oscillators", [])
     shift = 12 * int(max(oscillators, key=lambda o: o.get("level", 0.0)).get("octave", 0)) if oscillators else 0
     spans = [(start, end, note + shift) for start, end, note in note_spans(midi_pattern)]
