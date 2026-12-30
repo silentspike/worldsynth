@@ -22,6 +22,8 @@
 
   // In a host the tempo is the host's: the field shows it and cannot set it.
   let fromHost = $derived(meteringStore.tempoFromHost);
+  // In the standalone a MIDI clock that comes in leads it the same way.
+  let fromClock = $derived(meteringStore.tempoFromClock);
   let value = $derived.by(() => {
     if (fromHost) return meteringStore.tempo;
     const stored = paramStore.stored(P.tempo, DEFAULT);
@@ -126,7 +128,9 @@
   aria-valuenow={value}
   aria-valuetext="{shown} beats a minute"
   aria-readonly={fromHost}
-  title={fromHost
+  title={fromClock
+    ? 'The tempo of the MIDI clock that comes in. SYNC off gives it back to this field.'
+    : fromHost
     ? 'The tempo of the host.'
     : 'Tempo. Drag up or down, turn the wheel or use the arrow keys (Shift: tenths); double-click to type.'}
   data-testid="field-tempo"
@@ -139,7 +143,7 @@
   onkeydown={onKeyDown}
   ondblclick={startTyping}
 >
-  <span class="tempo-label">BPM</span>
+  <span class="tempo-label">{fromClock ? 'CLK' : 'BPM'}</span>
   {#if editing}
     <input
       class="tempo-input"

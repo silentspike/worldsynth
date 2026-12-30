@@ -150,6 +150,7 @@ let metering = $state.raw<MeteringData>({
   recPhase: -1,
   tempo: 0,
   tempoFromHost: false,
+  tempoFromClock: false,
 });
 
 export const meteringStore = {
@@ -208,6 +209,9 @@ export const meteringStore = {
   /** The tempo is the host's: the tempo parameter does nothing. */
   get tempoFromHost(): boolean {
     return metering.tempoFromHost;
+  },
+  get tempoFromClock(): boolean {
+    return metering.tempoFromClock;
   },
   /** When the last metering frame arrived (performance.now()). */
   get arrivedAt() {

@@ -1,5 +1,5 @@
 //! MIDI clock, the receiving side: tempo and song position from a clock
-//! that comes in.
+//! that comes in, and the engine led by it.
 //!
 //! 24 ticks a quarter note (0xF8), Start (0xFA), Continue (0xFB), Stop
 //! (0xFC) and the Song Position Pointer (0xF2, sixteenths). The ticks of a
@@ -17,8 +17,13 @@
 //! Whoever receives a byte puts it with its time (CLOCK_MONOTONIC, the
 //! `midi_timing.nowNs` the standalone stamps notes with) into an `Inbox`, a
 //! queue without a lock; the audio thread alone takes them out and runs the
-//! loop (`receive`), so it never waits for another thread. The others read
+//! loop (`lead`), so it never waits for another thread. The others read
 //! what it shows (a sequence lock: a retry, never a wait for the writer).
+//!
+//! The first tick after Start (or Continue, or a song position) is the one
+//! Start names: until it comes the beat stands just before it, and it is
+//! never passed on an estimate. So the first step of an arpeggiator falls on
+//! the one, once, wherever between two ticks Start was sent.
 
 const std = @import("std");
 const RingBuffer = @import("../platform/ring_buffer.zig").RingBuffer;
@@ -58,6 +63,13 @@ pub const JUMP_SHARE: f64 = 0.06;
 /// The early test of a jump: the first of three growing errors beyond
 /// twice the jitter of a USB clock (a millisecond either way).
 pub const JUMP_ERROR_MIN_NS: f64 = 2.0e6;
+/// The same for a source whose jitter is known by now, where that is small:
+/// from this on, or from NOISE_FACTOR times its jitter. With the two
+/// milliseconds for every source the loop crept after a change of up to 8 %
+/// (120 to 130 bpm: 12 ms behind, 9 ms of them a beat later). A change below
+/// this is at most 0.73 ms behind (the loop's answer to a ramp: e^(-pi/4) /
+/// (2 pi BANDWIDTH) times the change of the period).
+const STEADY_ERROR_MIN_NS: f64 = 1.0e5;
 /// How much each of the three errors must outgrow the one before.
 const JUMP_GROWTH = [2]f64{ 1.6, 1.3 };
 /// The early test's first error beyond this many times the source's mean
@@ -86,6 +98,8 @@ pub const Snapshot = struct {
     /// Start, Continue or a song position came, and no tick since: the next
     /// is the one it names.
     waiting: bool = false,
+    /// Stop came last, no Start or Continue since.
+    stopped: bool = false,
     /// How many of those came, when the last did, and the number (`ticks`)
     /// of the first tick after it.
     moves: u32 = 0,
@@ -96,11 +110,34 @@ pub const Snapshot = struct {
         return 60e9 / (TICKS_PER_BEAT * self.period_ns);
     }
 
+    /// The beat at time `t_ns`, between ticks by the predicted period, and
+    /// on past a tick that is late, up to LOST_PERIODS ticks (beyond them
+    /// the clock is lost): the beat does not stand still for a late tick.
+    /// Before the last tick it runs back as far as the block that asks
+    /// reaches (1024 frames can hold two ticks at 120 bpm; held at one tick
+    /// back, the One came 1.5 ms early).
+    pub fn beat_at(self: *const Snapshot, t_ns: i64) f64 {
+        const since: f64 = @floatFromInt(t_ns - self.tick_ns);
+        // The loop predicts the ticks: between them, and past one that is
+        // late (a burst), the beat runs on at the period rather than wait.
+        const frac = @min(since / self.period_ns, LOST_PERIODS);
+        return (@as(f64, @floatFromInt(self.ticks)) + frac) / TICKS_PER_BEAT;
+    }
+
     /// Whether the clock still comes at `t_ns`: ticks at a tempo known.
     pub fn heard_at(self: *const Snapshot, t_ns: i64) bool {
         if (!self.locked) return false;
         const since: f64 = @floatFromInt(t_ns - self.tick_ns);
         return since <= LOST_PERIODS * self.period_ns;
+    }
+
+    /// Whether it leads at `t_ns`: it is heard, or it was started and the
+    /// tick that says more is still to come (the first; the second, which
+    /// gives the tempo).
+    pub fn alive_at(self: *const Snapshot, t_ns: i64) bool {
+        if (self.heard_at(t_ns)) return true;
+        if (!self.running or (self.locked and !self.waiting)) return false;
+        return t_ns - @max(self.tick_ns, self.moved_ns) <= UNSURE_NS;
     }
 
     /// Whether another source must leave it alone: it is heard, or anything
@@ -134,6 +171,8 @@ pub const Message = struct {
 /// Where a clock's song stands, from its messages alone.
 pub const Song = struct {
     running: bool = false,
+    /// Stop came last, no Start or Continue since.
+    stopped: bool = false,
     /// Start, Continue or a song position came, and no tick since.
     waiting: bool = false,
     /// The number of the last tick; after Start -1.
@@ -155,13 +194,18 @@ pub const Song = struct {
             0xF8 => self.advance(1),
             0xFA => {
                 self.running = true;
+                self.stopped = false;
                 self.move_to(0);
             },
             0xFB => {
                 self.running = true;
+                self.stopped = false;
                 self.move_to(self.ticks + 1);
             },
-            0xFC => self.running = false,
+            0xFC => {
+                self.running = false;
+                self.stopped = true;
+            },
             // Sixteenths, six ticks each: the position of the next tick.
             0xF2 => self.move_to(@as(i64, m.sixteenths) * 6),
             else => {},
@@ -351,9 +395,10 @@ pub const ClockIn = struct {
             self.drop_pending = 0;
         }
         const moves = self.song.moves;
+        const awaited = self.song.running and self.song.waiting;
         self.song.take(m);
         if (self.song.moves != moves) self.moved_ns = m.at_ns;
-        if (m.status == 0xF8) self.tick(m.at_ns) else self.publish();
+        if (m.status == 0xF8) self.tick(m.at_ns, awaited) else self.publish();
     }
 
     /// Another source leads from now on, its song where `song` says.
@@ -371,7 +416,9 @@ pub const ClockIn = struct {
         self.song.advance(n);
     }
 
-    fn tick(self: *ClockIn, at_ns: i64) void {
+    /// A tick came. `awaited`: the first after Start, Continue or a song
+    /// position, which gave it its number.
+    fn tick(self: *ClockIn, at_ns: i64, awaited: bool) void {
         self.count += 1;
         // Two ticks of one read carry one time, and two threads may stamp a
         // hair out of order: a late tick, whose time is that of the one
@@ -382,7 +429,31 @@ pub const ClockIn = struct {
         const interval: f64 = @floatFromInt(t_ns - self.raw_last);
         // The first tick, or one after a gap of many periods (the clock
         // stopped and came back): catch it from here, the tempo held stays.
-        if (self.seen == 0 or interval > LOST_PERIODS * self.period or (interval <= 0 and !together)) {
+        // The one awaited lies where Start puts it. Before it the clock may
+        // have stood (many tick only while their song runs): nothing was lost
+        // and the tempo is no other. Counted as lost, 50 ms between Stop and
+        // Start made the one the third tick; read as an error of the loop,
+        // it bent the tempo for a beat.
+        const off = @abs(@as(f64, @floatFromInt(t_ns)) - self.next_ns);
+        if (awaited and self.seen >= 2 and self.acq_n >= ACQUIRE_TICKS and interval > 0 and interval <= LOST_PERIODS * self.period and
+            off > @max(JUMP_ERROR_MIN_NS, NOISE_FACTOR * self.noise))
+        {
+            self.drop_pending = 0;
+            self.long_interval = 0;
+            self.off_count = 0;
+            self.errs_n = 0;
+            self.recent_n = 0;
+            self.remember(t_ns);
+            self.raw_last = t_ns;
+            self.last_ns = @floatFromInt(t_ns);
+            self.next_ns = self.last_ns + self.period;
+            self.publish();
+            return;
+        }
+        // With the tempo not known well yet, it is caught from here.
+        const stood = awaited and interval > 1.5 * self.period;
+        if (self.seen == 0 or stood or interval > LOST_PERIODS * self.period or (interval <= 0 and !together)) {
+            if (stood) self.drop_pending = 0;
             // The second interval in a row too long for the tempo held, and
             // as long as the one before: no pause but a clock that slow. (It
             // was taken for a first tick every time: under 30 bpm at first,
@@ -488,7 +559,7 @@ pub const ClockIn = struct {
         // A new tempo, told early: the prediction falls behind by more each
         // tick, the same way (3, 6, 9 ms at 120 to 140 bpm). Jitter does
         // not grow, and a burst comes late once and then catches up.
-        if (self.errs_n >= 3 and growing(self.errs, self.period, self.noise)) {
+        if (self.errs_n >= 3 and growing(self.errs, self.period, self.noise, self.noise_n >= ACQUIRE_TICKS)) {
             self.jumps +|= 1;
             self.acquire_from_recent(self.ticks_since_change());
             return;
@@ -548,8 +619,11 @@ pub const ClockIn = struct {
     /// 4 % of a period, for a fast clock, or NOISE_FACTOR times the
     /// source's mean jitter), each next one at least
     /// JUMP_GROWTH times the one before (a linear fall behind gives 2 and 1.5).
-    fn growing(e: [3]f64, period: f64, noise: f64) bool {
-        const floor = @max(@max(JUMP_ERROR_MIN_NS, 0.04 * period), NOISE_FACTOR * noise);
+    /// `known`: the jitter was learnt over a beat, and a steady source's
+    /// errors count from less (STEADY_ERROR_MIN_NS).
+    fn growing(e: [3]f64, period: f64, noise: f64, known: bool) bool {
+        const any = @max(@max(JUMP_ERROR_MIN_NS, 0.04 * period), NOISE_FACTOR * noise);
+        const floor = if (known) @min(any, @max(STEADY_ERROR_MIN_NS, NOISE_FACTOR * noise)) else any;
         if (@abs(e[0]) < floor) return false;
         if ((e[0] > 0) != (e[1] > 0) or (e[1] > 0) != (e[2] > 0)) return false;
         return @abs(e[1]) >= JUMP_GROWTH[0] * @abs(e[0]) and @abs(e[2]) >= JUMP_GROWTH[1] * @abs(e[1]);
@@ -658,7 +732,7 @@ pub const ClockIn = struct {
         self.shown_moves.store(self.song.moves, .monotonic);
         self.shown_moved_ns.store(self.moved_ns, .monotonic);
         self.shown_entry.store(self.song.entry, .monotonic);
-        self.shown_flags.store(@as(u8, @intFromBool(self.seen >= 2)) | @as(u8, @intFromBool(self.song.running)) << 1 | @as(u8, @intFromBool(self.song.waiting)) << 2, .monotonic);
+        self.shown_flags.store(@as(u8, @intFromBool(self.seen >= 2)) | @as(u8, @intFromBool(self.song.running)) << 1 | @as(u8, @intFromBool(self.song.waiting)) << 2 | @as(u8, @intFromBool(self.song.stopped)) << 3, .monotonic);
         self.seq.store(s +% 2, .release);
     }
 
@@ -672,6 +746,7 @@ pub const ClockIn = struct {
             .locked = self.seen >= 2,
             .running = self.song.running,
             .waiting = self.song.waiting,
+            .stopped = self.song.stopped,
             .moves = self.song.moves,
             .moved_ns = self.moved_ns,
             .entry = self.song.entry,
@@ -699,6 +774,7 @@ pub const ClockIn = struct {
                 .locked = flags & 1 != 0,
                 .running = flags & 2 != 0,
                 .waiting = flags & 4 != 0,
+                .stopped = flags & 8 != 0,
             };
             if (self.seq.load(.monotonic) == before) return copy;
         }
@@ -715,17 +791,23 @@ fn period_of(bpm: f64) f64 {
 }
 
 /// The clock that comes into the standalone (one a process; the audio
-/// thread runs it, `receive`).
+/// thread runs it, `lead`).
 pub var input: ClockIn = .{};
 /// What the MIDI device's thread (or JACK's callback) received, and what the
 /// WebSocket's clients sent.
 pub var device: Inbox = .{};
 pub var clients: Inbox = .{};
-var receiver: Receiver = .{};
+/// Whether a clock that comes in leads the standalone's tempo (the window's
+/// SYNC switch; on: a clock that is sent is followed).
+pub var follow: std.atomic.Value(bool) = std.atomic.Value(bool).init(true);
+/// Whether the last block followed it, for those who show it.
+pub var leading: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+/// What leads the standalone's engine (the audio thread's own).
+var leader: Follower = .{};
 
-/// The audio thread, each block of the standalone: what came since the last.
-pub fn receive() void {
-    receiver.receive();
+/// The audio thread, each block of the standalone (`Follower.lead`).
+pub fn lead(engine: anytype, anchor_ns: i64, frames: u32) void {
+    leader.lead(engine, anchor_ns, frames);
 }
 
 /// The audio thread's side of a clock that comes in: it takes the messages
@@ -758,6 +840,171 @@ pub const Receiver = struct {
                 self.clock.take(m);
             }
         }
+    }
+};
+
+/// How far before a tick that has not come a block that must not reach it ends.
+const JUST_BEFORE: f64 = 1e-6;
+/// How far after a tick a block that must not play it again begins: more
+/// than the arpeggiator and the sequencer take for on the grid (1e-6 of a
+/// step, the longest 4 beats).
+const JUST_AFTER: f64 = 1e-5;
+/// A clock this much (a share) outside the engine's tempi gives no position:
+/// the engine runs at its slowest or fastest, and a beat that ran at another
+/// tempo would be set anew again and again, steps left out or played twice.
+/// Within it the pull (MAX_PULL_BEATS) makes up for it, up to blocks of
+/// 1024 frames at 48 kHz and 300 bpm.
+const RANGE_MARGIN: f64 = 0.004;
+
+/// Below this the beat lead() gives is pulled to the clock's; beyond it (a
+/// new tempo, told a tick or two after it began) the song runs slower or
+/// faster until it is there.
+pub const RESYNC_BEATS: f64 = 0.5 / TICKS_PER_BEAT;
+/// Beyond this (ticks lost by the dozen) the beat is set anew.
+const CATCH_UP_BEATS: f64 = 0.25;
+/// The most the song hurries to catch up, as a share of the tempo.
+const MAX_RUN: f64 = 2.0;
+/// The most the beat is pulled towards the clock in one block. The engine
+/// takes a host's position that differs from its own count by more than
+/// ARP_JUMP_BEATS (1e-3 beat, engine.zig) as a relocation of the
+/// arpeggiator and sequencer: a clock's estimate that jitters by a
+/// millisecond from block to block would relocate them every block (steps
+/// played twice or left out). Pulled by at most this, the engine's count
+/// runs on with the tempo and is never relocated by jitter; 0.18 beat a
+/// second at 128 frames and 48 kHz.
+pub const MAX_PULL_BEATS: f64 = 5e-4;
+/// The share of the difference taken each block (about 60 ms at 2.7 ms blocks).
+const PULL: f64 = 0.05;
+
+/// What the engine is told of a block: the beat of its first sample, and the
+/// share of the tempo the song runs through it with (0 stands, 1 the tempo).
+pub const Place = struct { beat: f64, run: f64 = 1.0 };
+
+/// The place of a block whose first sample is at `target` on the clock, from
+/// `predicted`, where the engine's own count stands (the last block's beat
+/// moved on). `step`: the beats the tempo takes it on.
+///
+/// Where the two are far apart the beat does not jump: set back it would play
+/// a step again, set on it would leave one out, and either cuts the note that
+/// sounds. The song stands, or runs up to twice as fast, until they meet.
+pub fn steer(predicted: f64, target: f64, step: f64) Place {
+    const err = target - predicted;
+    if (@abs(err) > CATCH_UP_BEATS) return .{ .beat = target };
+    if (@abs(err) > RESYNC_BEATS) return .{ .beat = predicted, .run = std.math.clamp(1.0 + err / step, 0.0, MAX_RUN) };
+    return .{ .beat = predicted + std.math.clamp(err * PULL, -MAX_PULL_BEATS, MAX_PULL_BEATS) };
+}
+
+/// Gives the engine tempo and beat of the clock the receiver reads.
+pub const Follower = struct {
+    receiver: Receiver = .{},
+    follow: *const std.atomic.Value(bool) = &follow,
+    shown: *std.atomic.Value(bool) = &leading,
+    /// Whether the last block followed it.
+    was_leading: bool = false,
+    /// The beat for the next block by the engine's tempo, and whether there
+    /// is one (see `steer`); the beat given last.
+    next_beat: f64 = 0,
+    have_beat: bool = false,
+    given_beat: f64 = 0,
+    /// The last Start (Continue, song position) it knows of, and whether the
+    /// first tick after that has yet to be played.
+    known_moves: ?u32 = null,
+    entering: bool = false,
+    /// What the engine was told last: the clock that led it was stopped.
+    stopped: bool = false,
+
+    /// Each block: the clock's tempo and beat for `engine` (anything with
+    /// `set_host_tempo` and `set_host_position`, as the plugin feeds them
+    /// from its host, `set_host_run` and `set_host_stopped`), while a clock
+    /// comes and `follow` is on; the engine's own tempo again once it stops
+    /// coming. `anchor_ns` ends the period the block stands for.
+    pub fn lead(self: *Follower, engine: anytype, anchor_ns: i64, frames: u32) void {
+        self.receiver.receive();
+        const rate: f64 = @max(@as(f64, @floatCast(engine.sample_rate)), 1.0);
+        const span_ns: i64 = @intFromFloat(@as(f64, @floatFromInt(frames)) * 1e9 / rate);
+        const start_ns = anchor_ns - span_ns;
+        const clock = self.receiver.clock.now();
+        if (!self.follow.load(.monotonic) or !clock.alive_at(start_ns)) {
+            self.have_beat = false;
+            self.known_moves = null;
+            // A clock that sends Stop and then no more ticks is gone, but
+            // its Stop holds: nothing starts by itself because of it.
+            const stopped = self.follow.load(.monotonic) and clock.stopped and (self.was_leading or self.stopped);
+            if (stopped != self.stopped) {
+                engine.set_host_stopped(stopped);
+                self.stopped = stopped;
+            }
+            if (self.was_leading) {
+                engine.set_host_tempo(0.0);
+                engine.set_host_position(null);
+                self.was_leading = false;
+                self.shown.store(false, .monotonic);
+            }
+            return;
+        }
+        const bpm = clock.bpm();
+        engine.set_host_tempo(bpm);
+        const in_range = bpm >= ENGINE_MIN_BPM * (1.0 - RANGE_MARGIN) and bpm <= ENGINE_MAX_BPM * (1.0 + RANGE_MARGIN);
+        if (clock.running and in_range) {
+            // The engine's tempo is the clock's, clamped as set_host_tempo clamps it.
+            const tempo = std.math.clamp(bpm, ENGINE_MIN_BPM, ENGINE_MAX_BPM);
+            const step = @as(f64, @floatFromInt(frames)) * tempo / (60.0 * rate);
+            const at = self.place(clock, start_ns, step);
+            self.given_beat = at.beat;
+            engine.set_host_position(at.beat);
+            engine.set_host_run(at.run);
+            self.next_beat = at.beat + step * at.run;
+            self.have_beat = true;
+        } else {
+            engine.set_host_position(null);
+            self.have_beat = false;
+        }
+        self.was_leading = true;
+        self.shown.store(true, .monotonic);
+    }
+
+    /// Where a block that begins at `start_ns` stands, and how fast the song
+    /// runs through it, where the tempo alone would take it `step` beats on.
+    fn place(self: *Follower, clock: Snapshot, start_ns: i64, step: f64) Place {
+        if (clock.moves != self.known_moves) {
+            // Start, Continue, a song position: the one place the beat may jump.
+            self.known_moves = clock.moves;
+            self.entering = true;
+            self.have_beat = false;
+        }
+        const on_clock = clock.beat_at(start_ns);
+        const next_tick = @as(f64, @floatFromInt(clock.ticks + 1)) / TICKS_PER_BEAT;
+        // After the tick before the one awaited: that one was played, or is none of the song's.
+        const after_last = next_tick - 1.0 / TICKS_PER_BEAT + JUST_AFTER;
+        if (clock.waiting) {
+            // It stands a block before the tick awaited, so that the block
+            // the tick falls in plays it at the clock's time for it.
+            const stand = @max(after_last, next_tick - step - JUST_BEFORE);
+            const beat = std.math.clamp(if (self.have_beat) self.next_beat else on_clock, after_last, stand);
+            return .{ .beat = beat, .run = std.math.clamp((stand - beat) / step, 0.0, 1.0) };
+        }
+        if (self.entering) {
+            // It came: the block plays it, at the clock's time for it, or at
+            // its own start when that has passed.
+            self.entering = false;
+            const first = @as(f64, @floatFromInt(clock.entry)) / TICKS_PER_BEAT;
+            // Or long ago: the clock is taken up while its song runs.
+            if (on_clock - first > step + 1.0 / TICKS_PER_BEAT) return .{ .beat = on_clock };
+            const from = @max(@min(on_clock, first), first - 1.0 / TICKS_PER_BEAT + JUST_AFTER, if (self.have_beat) self.given_beat else -std.math.inf(f64));
+            // A block longer than a tick begins later in the song than the
+            // clock has it: slower, it still plays the tick at its time.
+            return .{ .beat = from, .run = if (on_clock < from and from < first) (first - from) / (first - on_clock) else 1.0 };
+        }
+        if (!self.have_beat) return .{ .beat = @min(on_clock, next_tick) };
+        // One tick came, its tempo is the next one's to say: on at the tempo
+        // held, and it waits just before the next.
+        if (!clock.locked) return up_to(self.next_beat, next_tick, step);
+        return steer(self.next_beat, on_clock, step);
+    }
+
+    /// On from `beat` at the tempo, but not as far as `tick`.
+    fn up_to(beat: f64, tick: f64, step: f64) Place {
+        return .{ .beat = beat, .run = std.math.clamp((tick - JUST_BEFORE - beat) / step, 0.0, 1.0) };
     }
 };
 
@@ -799,6 +1046,72 @@ test "midi clock: the knee of two tempi in the window is the tick they meet at" 
             c.remember(tt);
         }
         try testing.expectEqual(after, c.ticks_since_change());
+    }
+}
+
+test "midi clock: a tick 15 ms late does not stop the beat: it runs on between the ticks and stays within a tenth of a tick of the clock's" {
+    var c = ClockIn{};
+    _ = c.feed(0xFA, 0);
+    const period = period_of(120.0);
+    const due = send_ticks(&c, 0, 120.0, 48, 0, 8);
+    // From half a tick before the next tick is due until it comes, 15 ms
+    // (0.72 of a tick) late. Held at the next tick (the old reading), the
+    // beat would stand still from `due` on and fall 0.72 tick behind.
+    const from = due - @as(i64, @intFromFloat(period / 2.0));
+    const r0 = c.read().?.beat_at(from);
+    const beat_per_ns = 1.0 / (24.0 * period);
+    var last = r0;
+    var worst: f64 = 0;
+    var at = from + 1_000_000;
+    while (at <= due + 15_000_000) : (at += 1_000_000) {
+        const beat = c.read().?.beat_at(at);
+        try testing.expect(beat > last);
+        last = beat;
+        worst = @max(worst, @abs(beat - (r0 + @as(f64, @floatFromInt(at - from)) * beat_per_ns)));
+    }
+    try testing.expect(worst < 0.1 / 24.0);
+    // The late tick comes, then the clock on time: the beat stays with it.
+    _ = c.feed(0xF8, due + 15_000_000);
+    _ = send_ticks(&c, due + @as(i64, @intFromFloat(period)), 120.0, 4, 0, 9);
+    const check = due + @as(i64, @intFromFloat(4.5 * period));
+    const want = r0 + @as(f64, @floatFromInt(check - from)) * beat_per_ns;
+    try testing.expectApproxEqAbs(want, c.read().?.beat_at(check), 0.1 / 24.0);
+}
+
+test "midi clock: a lost tick: the beat runs on within a 24th of a beat while it is missing, and is the clock's again from the next tick that comes" {
+    for ([_]i64{ 0, 1_000_000 }) |jitter| {
+        var c = ClockIn{};
+        _ = c.feed(0xFA, 0);
+        const period = period_of(120.0);
+        var rng = std.Random.DefaultPrng.init(21);
+        // Tick i is due at i periods; tick 60 never comes.
+        var i: usize = 0;
+        while (i < 90) : (i += 1) {
+            if (i == 60) continue;
+            const j: i64 = if (jitter > 0) rng.random().intRangeAtMost(i64, -jitter, jitter) else 0;
+            const at = @as(i64, @intFromFloat(period * @as(f64, @floatFromInt(i)))) + j;
+            // While tick 60 is missing (from when it was due until 61
+            // comes): the beat read every ms against the clock's.
+            if (i == 61) {
+                var t: i64 = @intFromFloat(period * 60.0);
+                while (t < at) : (t += 1_000_000) {
+                    const truth = @as(f64, @floatFromInt(t)) / (24.0 * period);
+                    try testing.expect(@abs(c.read().?.beat_at(t) - truth) <= 1.0 / 24.0);
+                }
+            }
+            _ = c.feed(0xF8, at);
+            if (i == 61) {
+                // From the next tick that comes: the clock's position.
+                const t = at + @as(i64, @intFromFloat(period / 2.0));
+                const truth = @as(f64, @floatFromInt(t)) / (24.0 * period);
+                try testing.expectApproxEqAbs(truth, c.read().?.beat_at(t), 0.1 / 24.0);
+            }
+        }
+        // Ticks 1 to 89 (the first is the start's), the lost one counted.
+        try testing.expectEqual(@as(i64, 89), c.read().?.ticks);
+        try testing.expectEqual(@as(u32, 1), c.lost);
+        try testing.expectEqual(@as(u32, 0), c.jumps);
+        try testing.expectApproxEqAbs(@as(f64, 120.0), c.read().?.bpm(), 0.1);
     }
 }
 
@@ -1019,17 +1332,21 @@ test "midi clock: a message goes through an inbox whole while the audio thread r
 }
 
 /// A receiver with a clock and inboxes of its own.
-const TestRig = struct {
+pub const TestRig = struct {
     clock: ClockIn = .{},
     device: Inbox = .{},
     clients: Inbox = .{},
     receiver: Receiver = .{},
+    follow: std.atomic.Value(bool) = std.atomic.Value(bool).init(true),
+    shown: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    follower: Follower = .{},
 
     /// Where it stands from now on (it points into itself).
-    fn setup(self: *TestRig) void {
+    pub fn setup(self: *TestRig) void {
         self.receiver.clock = &self.clock;
         self.receiver.device = &self.device;
         self.receiver.clients = &self.clients;
+        self.follower = .{ .receiver = self.receiver, .follow = &self.follow, .shown = &self.shown };
     }
 };
 
@@ -1117,5 +1434,443 @@ test "midi clock: an inbox nobody empties never holds its writer up: what does n
         try testing.expectEqual(truth.ticks, s.ticks);
         try testing.expectApproxEqAbs(@as(f64, 120.0), s.bpm(), 0.01);
         try testing.expectEqual(offered - 511, rig.device.dropped.load(.monotonic));
+    }
+}
+
+test "midi clock: a clock that comes leads the engine's tempo and beat, and lets go when it stops" {
+    var rig = TestRig{};
+    rig.setup();
+    var eng = Told{ .bpm = -1 };
+    _ = rig.clock.feed(0xFA, 0);
+    const t = send_ticks(&rig.clock, 0, 125.0, 48, 0, 5);
+    // A block of 128 (2.667 ms) that begins half a tick after the last tick.
+    const last = rig.clock.read().?;
+    const anchor = last.tick_ns + @as(i64, @intFromFloat(last.period_ns * 0.5)) + 2_666_667;
+    rig.follower.lead(&eng, anchor, 128);
+    try testing.expectApproxEqAbs(@as(f64, 125.0), eng.bpm, 0.01);
+    // 47 ticks played, the block starts half a tick after the last.
+    try testing.expectApproxEqAbs((47.0 + 0.5) / 24.0, eng.beat.?, 1e-3);
+    // Stopped: the tempo still, no position.
+    _ = rig.clock.feed(0xFC, t);
+    rig.follower.lead(&eng, anchor, 128);
+    try testing.expect(eng.beat == null and eng.bpm > 0);
+    try testing.expect(!eng.stopped);
+    // Gone for a second: the engine's own tempo again, and the Stop holds.
+    rig.follower.lead(&eng, anchor + std.time.ns_per_s, 128);
+    try testing.expectEqual(@as(f64, 0.0), eng.bpm);
+    try testing.expect(eng.stopped);
+    // Off: never led.
+    rig.follow.store(false, .monotonic);
+    eng.bpm = -1;
+    _ = send_ticks(&rig.clock, t, 125.0, 4, 0, 6);
+    rig.follower.lead(&eng, t + 4 * 20_000_000, 128);
+    try testing.expectEqual(@as(f64, -1), eng.bpm);
+    try testing.expect(!eng.stopped);
+}
+
+test "midi clock: lead's beat runs on with the tempo; jitter pulls it by less than a relocation, a new tempo is met without a jump" {
+    // 150 bpm, 128 frames at 48 kHz: 0.00667 beat a block.
+    const step = 128.0 * 150.0 / (60.0 * 48000.0);
+    var beat: f64 = 10.0;
+    var prng = std.Random.DefaultPrng.init(7);
+    const r = prng.random();
+    var worst: f64 = 0.0;
+    for (0..2000) |i| {
+        const predicted = beat + step;
+        // The clock's estimate of the true beat, a millisecond of jitter (0.0025 beat).
+        const truth = 10.0 + @as(f64, @floatFromInt(i + 1)) * step;
+        const target = truth + (r.float(f64) - 0.5) * 0.005;
+        const at = steer(predicted, target, step);
+        try testing.expectEqual(@as(f64, 1.0), at.run);
+        beat = at.beat;
+        worst = @max(worst, @abs(beat - predicted));
+        try testing.expect(@abs(beat - truth) < 0.004);
+    }
+    // engine.zig ARP_JUMP_BEATS is 1e-3: no block's correction reaches it.
+    try testing.expect(worst <= MAX_PULL_BEATS);
+    try testing.expect(MAX_PULL_BEATS < 1e-3);
+    // A tick ahead or behind: no jump, the song stands or hurries until they meet.
+    for ([_]f64{ -1.0, 1.0 }) |side| {
+        const truth = beat + side / 24.0;
+        var at = Place{ .beat = beat };
+        var k: f64 = 0;
+        while (k < 20) : (k += 1) {
+            const went = at.beat + step * at.run;
+            at = steer(went, truth + k * step, step);
+            try testing.expect(@abs(at.beat - went) <= MAX_PULL_BEATS);
+            try testing.expect(at.run >= 0.0 and at.run <= MAX_RUN);
+        }
+        try testing.expectApproxEqAbs(truth + (k - 1.0) * step, at.beat, RESYNC_BEATS);
+    }
+    // Dozens of ticks off: set where the clock says.
+    try testing.expectEqual(@as(f64, -1.0 / 24.0), steer(beat + step, -1.0 / 24.0, step).beat);
+}
+
+test "midi clock: ticks that come late in bursts (up to 12 ms) leave the tempo and the beat steady" {
+    // 150 bpm: a tick every 16.7 ms. Each arrives up to 12 ms late, never
+    // before the one before it (a thread that was busy passes several at
+    // once). The beat read must stay within half a tick (8.3 ms) of the
+    // clock's, or lead() sets it anew and the arpeggiator relocates; a steady lateness of the mean delay is the
+    // path's latency, as with any MIDI.
+    var c = ClockIn{};
+    _ = c.feed(0xFA, 0);
+    var rng = std.Random.DefaultPrng.init(11);
+    const period = period_of(150.0);
+    var arrived: i64 = 0;
+    var worst_bpm: f64 = 0;
+    var worst_ms: f64 = 0;
+    for (0..24 * 16) |i| {
+        const ideal: i64 = 1_000_000 + @as(i64, @intFromFloat(period * @as(f64, @floatFromInt(i))));
+        arrived = @max(arrived, ideal + rng.random().intRangeAtMost(i64, 0, 12_000_000));
+        _ = c.feed(0xF8, arrived);
+        if (i < 48) continue; // two beats to catch it
+        const snap = c.read().?;
+        worst_bpm = @max(worst_bpm, @abs(snap.bpm() - 150.0));
+        // Half a period after the true tick: the clock's beat there.
+        const at = ideal + @as(i64, @intFromFloat(period / 2.0));
+        const truth = (@as(f64, @floatFromInt(i)) + 0.5) / TICKS_PER_BEAT;
+        if (at >= arrived) worst_ms = @max(worst_ms, @abs(snap.beat_at(at) - truth) * 60_000.0 / 150.0);
+    }
+    try testing.expect(worst_bpm < 1.0);
+    try testing.expect(worst_ms < 8.0);
+    // No tempo change told: the bursts are jitter, not a new tempo; and
+    // no late tick taken for a lost one.
+    try testing.expectEqual(@as(u32, 0), c.jumps);
+    try testing.expectEqual(@as(u32, 0), c.lost);
+}
+
+const Told = struct {
+    sample_rate: f32 = 48000.0,
+    bpm: f64 = 0,
+    beat: ?f64 = null,
+    run: f64 = 1.0,
+    stopped: bool = false,
+    fn set_host_run(self: *@This(), share: f64) void {
+        self.run = share;
+    }
+    fn set_host_stopped(self: *@This(), stopped: bool) void {
+        self.stopped = stopped;
+    }
+    fn set_host_tempo(self: *@This(), bpm: f64) void {
+        self.bpm = bpm;
+    }
+    fn set_host_position(self: *@This(), beat: ?f64) void {
+        self.beat = beat;
+        self.run = 1.0;
+    }
+};
+
+test "midi clock: from Start to the first tick the beat stands before the one and never goes back, wherever Start falls, also where the clock begins with it" {
+    const period = period_of(120.0);
+    for ([_]u32{ 128, 1024 }) |frames| for ([_]f64{ 0.02, 0.5, 0.9, 0.98 }) |share| for ([_]bool{ true, false }) |ran_before| {
+        var rig = TestRig{};
+        rig.setup();
+        var eng = Told{};
+        const block: f64 = @as(f64, @floatFromInt(frames)) * 1e9 / 48000.0;
+        const t0: f64 = 1e9;
+        const zero = t0 + 48.0 * period;
+        const start = zero - period + share * period;
+        var tick: usize = if (ran_before) 0 else 48;
+        var started = false;
+        var last: f64 = -1.0;
+        var b: usize = 0;
+        while (b * frames < 96000) : (b += 1) {
+            const from = t0 + @as(f64, @floatFromInt(b)) * block;
+            const to = from + block;
+            while (true) {
+                const at = t0 + @as(f64, @floatFromInt(tick)) * period;
+                if (!started and start <= @min(to, at)) {
+                    rig.device.offer(0xFA, @intFromFloat(start));
+                    started = true;
+                } else if (at <= to) {
+                    rig.device.offer(0xF8, @intFromFloat(at));
+                    tick += 1;
+                } else break;
+            }
+            rig.follower.lead(&eng, @intFromFloat(to), frames);
+            const beat = eng.beat orelse {
+                try testing.expect(!started);
+                continue;
+            };
+            const span = 2.0 * block / 1e9; // beats of a block at 120 bpm
+            const truth = (from - zero) / (24.0 * period);
+            try testing.expect(beat >= last);
+            last = beat;
+            // The block that plays the one is the block it falls in.
+            // (A block may end on it to the rounding; times are whole
+            // nanoseconds, 2e-9 beats each.)
+            if (to <= zero) try testing.expect(beat + span * eng.run <= 1e-8);
+            // It plays the one at its time (a block longer than a tick begins
+            // after the tick before it, and runs slower).
+            if (from < zero and to > zero) try testing.expectApproxEqAbs(truth, beat / eng.run, 1e-6);
+            if (from > zero) try testing.expectApproxEqAbs(truth, beat, 1e-3);
+        }
+        try testing.expect(last > 1.0);
+    };
+}
+
+test "midi clock: Continue just after a tick: the block it comes in begins after the tick that was played, and does not reach the next" {
+    const period = period_of(120.0);
+    for ([_]u32{ 128, 1024 }) |frames| for ([_]f64{ 0.05e6, 0.5e6, 2e6, 12e6 }) |after| for (0..9) |lag| {
+        const block = @as(f64, @floatFromInt(frames)) * 1e9 / 48000.0;
+        var rig = TestRig{};
+        rig.setup();
+        var eng = Told{};
+        // Stopped after tick 24, a beat; the ticks run on through the pause.
+        rig.device.offer(0xFA, 999_000_000);
+        for (0..25) |k| rig.device.offer(0xF8, @intFromFloat(1e9 + @as(f64, @floatFromInt(k)) * period));
+        rig.device.offer(0xFC, @intFromFloat(1e9 + 24.5 * period));
+        for (25..40) |k| rig.device.offer(0xF8, @intFromFloat(1e9 + @as(f64, @floatFromInt(k)) * period));
+        const again = 1e9 + 39.0 * period + after;
+        // The block before it, and the one Continue comes in, `lag` tenths of a block before its end.
+        const to = again + block * @as(f64, @floatFromInt(lag)) / 10.0;
+        rig.follower.lead(&eng, @intFromFloat(to - block), frames);
+        try testing.expect(eng.beat == null);
+        rig.device.offer(0xFB, @intFromFloat(again));
+        rig.follower.lead(&eng, @intFromFloat(to), frames);
+        errdefer std.debug.print("\n  {d} frames, Continue {d} ns after a tick, {d}/10 of a block before its end: beat {?d:.6}, run {d:.3}\n", .{ frames, after, lag, eng.beat, eng.run });
+        try testing.expect(eng.beat.? > 1.0 + 4e-6); // what the arpeggiator takes for on the grid
+        try testing.expect(eng.beat.? + 2.0 * block / 1e9 * eng.run < 25.0 / 24.0);
+    };
+}
+
+test "midi clock: a clock that ticks only while its song runs, stopped and started again: the first tick is the one it names, however short the pause" {
+    for ([_]f64{ 60.0, 120.0, 174.0 }) |bpm| for ([_]f64{ 0.1, 0.35, 0.42, 0.48, 0.55, 0.6, 1.0, 1.4, 2.0, 2.5, 3.0, 3.4, 20.0 }) |pause| for ([_]u8{ 0xFA, 0xFB }) |how| {
+        const period = period_of(bpm);
+        // A pause that moves the ticks by less than JUMP_ERROR_MIN_NS cannot be
+        // told from jitter, and the loop takes it up: a step E of the phase
+        // bends its period by at most 2 pi BANDWIDTH e^(-pi/4) E, 0.029 E (in
+        // steps of a tick 0.030 E). 0.41 % at 174 bpm. Any other leaves the
+        // tempo as it was.
+        const moved = @abs(pause - 0.5) * period; // the tick comes at 29.5 + pause, tick 30 was due
+        const bend = if (moved <= JUMP_ERROR_MIN_NS) 0.030 * moved / period else 0.0;
+        var c = ClockIn{};
+        _ = c.feed(0xFA, 999_000_000);
+        for (0..30) |k| _ = c.feed(0xF8, @intFromFloat(1e9 + @as(f64, @floatFromInt(k)) * period));
+        const stop = 1e9 + 29.4 * period;
+        _ = c.feed(0xFC, @intFromFloat(stop));
+        _ = c.feed(how, @intFromFloat(stop + pause * period));
+        const first: i64 = if (how == 0xFA) 0 else 30;
+        errdefer std.debug.print("\n  {d} bpm, {d:.2} periods stopped, {X}: at tick {d}, {d:.2} bpm\n", .{ bpm, pause, how, c.song.ticks, c.now().bpm() });
+        for (0..30) |k| {
+            _ = c.feed(0xF8, @intFromFloat(stop + (pause + 0.1 + @as(f64, @floatFromInt(k))) * period));
+            try testing.expectEqual(first + @as(i64, @intCast(k)), c.song.ticks);
+            // The tempo was known and is the same.
+            try testing.expectApproxEqRel(bpm, c.now().bpm(), bend + 1e-5);
+        }
+        try testing.expectEqual(@as(u32, 0), c.lost);
+    };
+}
+
+test "midi clock: a new tempo without jitter, small or large: known at the third tick, and the song within a block of the clock a beat later" {
+    for ([_][2]f64{ .{ 120.0, 121.0 }, .{ 120.0, 124.0 }, .{ 120.0, 130.0 }, .{ 120.0, 113.0 }, .{ 120.0, 180.0 }, .{ 174.0, 184.0 }, .{ 60.0, 62.0 }, .{ 180.0, 90.0 } }) |bpm| for ([_]u32{ 64, 128, 1024 }) |frames| {
+        const before = period_of(bpm[0]);
+        const after = period_of(bpm[1]);
+        const block = @as(f64, @floatFromInt(frames)) * 1e9 / 48000.0;
+        const change = 1e9 + 96.0 * before;
+        var rig = TestRig{};
+        rig.setup();
+        var eng = Told{};
+        rig.device.offer(0xFA, 999_000_000);
+        var tick: usize = 0;
+        var worst: f64 = 0.0;
+        var to: f64 = 1e9;
+        while (to < change + 60.0 * after) : (to += block) {
+            while (true) : (tick += 1) {
+                const k: f64 = @floatFromInt(tick);
+                const at = if (tick <= 96) 1e9 + k * before else change + (k - 96.0) * after;
+                if (at > to) break;
+                rig.device.offer(0xF8, @intFromFloat(at));
+            }
+            rig.follower.lead(&eng, @intFromFloat(to), frames);
+            errdefer std.debug.print("\n  {d} to {d} bpm, {d} frames, tick {d}: {d:.3} bpm\n", .{ bpm[0], bpm[1], frames, tick, eng.bpm });
+            // Halved it looks like a lost tick first, and is told a tick later.
+            if (tick > 96 + 5) try testing.expectApproxEqRel(bpm[1], eng.bpm, 1e-4);
+            const from = to - block;
+            if (from < change + 30.0 * after) continue;
+            const truth = 4.0 + (from - change) / (24.0 * after);
+            worst = @max(worst, @abs(eng.beat.? - truth) * 24.0 * after);
+        }
+        errdefer std.debug.print("\n  {d} to {d} bpm, {d} frames: {d:.3} ms off a beat later\n", .{ bpm[0], bpm[1], frames, worst / 1e6 });
+        try testing.expect(worst <= block);
+    };
+}
+
+test "midi clock: what is followed and not caught: a small new tempo under jitter, and a tempo that glides, with the song a few ms behind" {
+    // What a loop of the second order lags by, omega = 2 pi BANDWIDTH a tick:
+    // after a step D of the period at most 0.456 D / omega ticks' worth, and
+    // behind a period that changes by a each tick a / omega squared (a where
+    // the glide begins, the steepest). On top the jitter, and a block: the
+    // song is set once in each.
+    const omega = 2.0 * std.math.pi * BANDWIDTH;
+    const step = period_of(120.0) - period_of(124.0);
+    const steepest = period_of(120.0) * (20.0 / 192.0) / 120.0;
+    const Case = struct { name: []const u8, to: f64, glide: usize, jitter: f64, lag: f64, most: f64 };
+    var over = false;
+    for ([_]Case{
+        .{ .name = "120 to 124 bpm at once, 0.3 ms of jitter", .to = 124.0, .glide = 0, .jitter = 0.3e6, .lag = 0.456 * step / omega, .most = 7e6 },
+        .{ .name = "120 to 140 bpm within eight beats", .to = 140.0, .glide = 192, .jitter = 0.0, .lag = steepest / (omega * omega), .most = 6e6 },
+    }) |case| for ([_]u32{ 128, 64, 16 }) |frames| {
+        var worst: f64 = 0.0;
+        var least: f64 = std.math.inf(f64);
+        for (0..8) |seed| {
+            // Where the ticks belong; they come up to `jitter` beside it.
+            var due: [480]f64 = undefined;
+            var t: f64 = 1e9;
+            for (&due, 0..) |*d, k| {
+                d.* = t;
+                const on: f64 = if (k < 96) 0.0 else if (case.glide == 0) 1.0 else @min(1.0, @as(f64, @floatFromInt(k - 96)) / @as(f64, @floatFromInt(case.glide)));
+                t += period_of(120.0 + (case.to - 120.0) * on);
+            }
+            var prng = std.Random.DefaultPrng.init(seed);
+            var rig = TestRig{};
+            rig.setup();
+            var eng = Told{};
+            rig.device.offer(0xFA, 999_000_000);
+            const block = @as(f64, @floatFromInt(frames)) * 1e9 / 48000.0;
+            var tick: usize = 0;
+            var here: f64 = 0.0;
+            var at = due[0];
+            var now: usize = 0; // the tick the song is at
+            var to: f64 = 1e9;
+            while (to < due[460]) : (to += block) {
+                while (tick < due.len and at <= to) {
+                    rig.device.offer(0xF8, @intFromFloat(at));
+                    tick += 1;
+                    if (tick < due.len) at = due[tick] + (prng.random().float(f64) * 2.0 - 1.0) * case.jitter;
+                }
+                rig.follower.lead(&eng, @intFromFloat(to), frames);
+                const from = to - block;
+                while (due[now + 1] <= from) now += 1;
+                if (now < 96) continue;
+                const period = due[now + 1] - due[now];
+                const truth = (@as(f64, @floatFromInt(now)) + (from - due[now]) / period) / 24.0;
+                here = @max(here, @abs(eng.beat.? - truth) * 24.0 * period);
+            }
+            worst = @max(worst, here);
+            least = @min(least, here);
+            try testing.expectApproxEqRel(case.to, eng.bpm, 0.005);
+        }
+        std.debug.print("\n  {s}, blocks of {d}: at most {d:.2} ms beside the clock ({d:.2} in the best of eight runs)\n", .{ case.name, frames, worst / 1e6, least / 1e6 });
+        if (worst > @min(case.most, case.lag + case.jitter + @as(f64, @floatFromInt(frames)) * 1e9 / 48000.0)) over = true;
+    };
+    try testing.expect(!over);
+}
+
+test "midi clock: how long the song takes to catch up: to half a tick in the time of the way itself, to a block within half a beat; from a quarter of a beat on it is set at once" {
+    for ([_]f64{ 20.0, 60.0, 120.0, 174.0, 300.0 }) |bpm| for ([_]f64{ 32.0, 128.0, 1024.0 }) |frames| for ([_]f64{ 0.021, 1.0 / 24.0, 0.125, 0.2499 }) |off| for ([_]f64{ -1.0, 1.0 }) |side| {
+        const step = frames * bpm / (60.0 * 48000.0);
+        var err = side * off; // what is left of the way, the clock moving on
+        var near: ?f64 = null;
+        var blocks: f64 = 0;
+        while (@abs(err) > step) : (blocks += 1) {
+            if (near == null and @abs(err) <= RESYNC_BEATS) near = blocks;
+            const at = steer(0.0, err, step);
+            try testing.expect(at.run >= 0.0 and at.run <= MAX_RUN and @abs(at.beat) <= MAX_PULL_BEATS);
+            err += step - (at.beat + step * at.run);
+            errdefer std.debug.print("\n  {d} bpm, {d} frames, {d:.4} beats off: {d:.5} left after {d} blocks\n", .{ bpm, frames, side * off, err, blocks + 1 });
+            try testing.expect((blocks + 1) * step <= 0.5 + step);
+        }
+        // Standing or at twice the tempo, the way goes by at the tempo.
+        if (near) |n| try testing.expect(n <= @ceil(off / step));
+    };
+    for ([_]f64{ -0.26, 0.26, -8.0, 8.0 }) |off| {
+        const at = steer(10.0, 10.0 + off, 0.005);
+        try testing.expectEqual(10.0 + off, at.beat);
+        try testing.expectEqual(@as(f64, 1.0), at.run);
+    }
+}
+
+test "midi clock: Continue and a song position are no way to catch up: the tick after them is played at its time, at the place they name" {
+    const period = period_of(120.0);
+    const Where = enum { on, position, start };
+    for ([_]u32{ 64, 128, 1024 }) |frames| for ([_]Where{ .on, .position, .start }) |where| for ([_]f64{ 0.1, 0.5, 0.9 }) |share| {
+        const block = @as(f64, @floatFromInt(frames)) * 1e9 / 48000.0;
+        var rig = TestRig{};
+        rig.setup();
+        var eng = Told{};
+        rig.device.offer(0xFA, 999_000_000);
+        // The song stops after tick 47; the clock ticks on.
+        const stop = 1e9 + 47.5 * period;
+        const again = 1e9 + (60.0 + share) * period;
+        const first = 1e9 + 61.0 * period;
+        const place: f64 = switch (where) {
+            .on => 2.0,
+            .position => 64.0,
+            .start => 0.0,
+        };
+        var tick: usize = 0;
+        var stopped = false;
+        var went = false;
+        var played = false;
+        var to: f64 = 1e9;
+        while (to < first + 24.0 * period) : (to += block) {
+            while (true) {
+                const at = 1e9 + @as(f64, @floatFromInt(tick)) * period;
+                if (!stopped and stop <= @min(at, to)) {
+                    rig.device.offer(0xFC, @intFromFloat(stop));
+                    stopped = true;
+                } else if (!went and again <= @min(at, to)) {
+                    // 64 beats are 256 sixteenths: two sevens of bits.
+                    if (where == .position) for ([_]u8{ 0xF2, 0, 2 }) |byte| rig.device.offer(byte, @intFromFloat(again));
+                    rig.device.offer(if (where == .start) 0xFA else 0xFB, @intFromFloat(again));
+                    went = true;
+                } else if (at <= to) {
+                    rig.device.offer(0xF8, @intFromFloat(at));
+                    tick += 1;
+                } else break;
+            }
+            rig.follower.lead(&eng, @intFromFloat(to), frames);
+            if (!went) continue;
+            const from = to - block;
+            const beat = eng.beat.? - place;
+            const truth = (from - first) / (24.0 * period);
+            errdefer std.debug.print("\n  {s}, {d} frames, {d:.1} of a tick after one: {d:.6} where the clock has {d:.6}, run {d:.3}\n", .{ @tagName(where), frames, share, beat, truth, eng.run });
+            if (from < first and to > first) {
+                try testing.expectApproxEqAbs(truth, beat / eng.run, 1e-6);
+                played = true;
+            }
+            // The block after it already stands where the clock does.
+            if (from > first) try testing.expectApproxEqAbs(truth, beat, 1e-3);
+        }
+        try testing.expect(played);
+    };
+}
+
+test "midi clock: blocks that grow while the first tick is waited for do not play the one before it" {
+    const period = period_of(120.0);
+    var rig = TestRig{};
+    rig.setup();
+    var eng = Told{};
+    const zero = 1e9 + 48.0 * period;
+    for (0..48) |k| rig.device.offer(0xF8, @intFromFloat(1e9 + @as(f64, @floatFromInt(k)) * period));
+    rig.device.offer(0xFA, @intFromFloat(zero - 0.9 * period));
+    // The tick of the one is late: small blocks run up to it, then larger ones.
+    var at = zero - 0.9 * period;
+    for ([_]u32{ 64, 128, 256, 512, 1024 }) |frames| for (0..if (frames == 64) @as(usize, 16) else 2) |_| {
+        const block = @as(f64, @floatFromInt(frames)) * 1e9 / 48000.0;
+        at += block;
+        rig.follower.lead(&eng, @intFromFloat(at), frames);
+        const beat = eng.beat orelse return error.TestUnexpectedResult;
+        try testing.expect(beat + 2.0 * block / 1e9 * eng.run < 0.0);
+    };
+    // It comes: the block it falls in begins at the one or before it, and reaches it.
+    rig.device.offer(0xF8, @intFromFloat(at + 1e6));
+    at += 128.0 * 1e9 / 48000.0;
+    rig.follower.lead(&eng, @intFromFloat(at), 128);
+    const beat = eng.beat orelse return error.TestUnexpectedResult;
+    try testing.expect(beat <= 0.0 and beat + 2.0 * 128.0 / 48000.0 >= 0.0);
+}
+
+test "midi clock: above 300 and below 20 bpm the engine gets its own limit and no position; within them both" {
+    for ([_]struct { bpm: f64, position: bool }{ .{ .bpm = 320.0, .position = false }, .{ .bpm = 300.0, .position = true }, .{ .bpm = 20.0, .position = true }, .{ .bpm = 15.0, .position = false } }) |case| {
+        var rig = TestRig{};
+        rig.setup();
+        var eng = Told{};
+        _ = rig.clock.feed(0xFA, 0);
+        const t = send_ticks(&rig.clock, 0, case.bpm, 48, 0, 8);
+        rig.follower.lead(&eng, t, 128);
+        try testing.expectApproxEqAbs(case.bpm, eng.bpm, 0.01);
+        try testing.expectEqual(case.position, eng.beat != null);
     }
 }

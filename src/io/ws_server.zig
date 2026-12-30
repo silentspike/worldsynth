@@ -319,6 +319,7 @@ pub const COMMAND_EFFECTS = [_]struct { name: []const u8, effect: Effect }{
     .{ .name = "audio_in_state", .effect = .none },
     .{ .name = "tuning_get", .effect = .none },
     .{ .name = "clock_get", .effect = .none },
+    .{ .name = "clock_set", .effect = .none },
     .{ .name = "undo_get", .effect = .none },
     // The test harness.
     .{ .name = "ui_test", .effect = .none },
@@ -754,6 +755,21 @@ pub const WsApp = struct {
         return out.reply_len;
     }
 
+    /// `clock_set`: the state it made, which every client is told of.
+    fn set_clock(self: *WsApp, data: []const u8, buf: []u8) usize {
+        // The refusals name their command in `action`: the window tells them
+        // by it, not by the words.
+        const clock = self.clock orelse return writeErrorOf(buf, "clock_set", "no MIDI clock here: the host's transport leads");
+        const change = ws_clock.parse_set(data) orelse return writeErrorOf(buf, "clock_set", "clock_set takes follow and save, each true or false");
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const kept = ws_clock.set(clock, change, ws_clock.default_path(&path_buf));
+        const len = ws_clock.format_state(clock, midi_timing.nowNs(), buf);
+        if (len > 0) self.broadcastTextToAll(buf[0..len]);
+        // It applies; whoever asked is told that the next start will not know it.
+        if (!kept) return writeErrorOf(buf, "clock_set", "set for this run, but not saved: the settings file could not be written");
+        return len;
+    }
+
     /// The tuning as it stands, to client `to` (to all when there is none).
     fn sendTuningTo(self: *WsApp, to: ?*const anyopaque) void {
         const store = self.tuning orelse return;
@@ -878,6 +894,8 @@ pub const WsApp = struct {
     pub const METERING_FRAME_SIZE: usize = METERING_STEREO_AT + 2 * 4;
     /// Flags of a metering frame: the tempo is the host's (the tempo parameter does nothing).
     pub const METERING_TEMPO_FROM_HOST: u32 = 1;
+    /// ... and it is a MIDI clock's that comes into the standalone.
+    pub const METERING_TEMPO_FROM_CLOCK: u32 = 4;
 
     /// A write to a client that has stopped reading gives up after this time.
     pub const CLIENT_SEND_TIMEOUT_MS: u32 = 500;
@@ -1270,6 +1288,8 @@ pub const WsApp = struct {
             return self.handleTuning(data, buf);
         } else if (std.mem.eql(u8, cmd.cmd, "clock_get")) {
             return ws_clock.format_state(self.clock, midi_timing.nowNs(), buf);
+        } else if (std.mem.eql(u8, cmd.cmd, "clock_set")) {
+            return self.set_clock(data, buf);
         } else if (std.mem.eql(u8, cmd.cmd, "tuning_get")) {
             self.sendTuningTo(from);
             return 0;
@@ -2127,7 +2147,8 @@ pub const WsApp = struct {
         // which does nothing while a host gives the tempo.)
         const tempo_said: f32 = if (self.tempo_shown) |tempo| @bitCast(tempo.load(.acquire)) else 0.0;
         const tempo: f32 = @abs(tempo_said);
-        const flags: u32 = if (tempo_said < 0.0) METERING_TEMPO_FROM_HOST else 0;
+        const from_clock = tempo_said < 0.0 and if (self.clock) |clock| clock.leading.load(.monotonic) else false;
+        const flags: u32 = (if (tempo_said < 0.0) METERING_TEMPO_FROM_HOST else 0) | (if (from_clock) METERING_TEMPO_FROM_CLOCK else 0);
         @memcpy(out[pos..][0..4], std.mem.asBytes(&tempo));
         pos += 4;
         @memcpy(out[pos..][0..4], std.mem.asBytes(&flags));
@@ -2981,6 +3002,50 @@ test "audio in state: the name of the file the vocoders hear, null without one, 
     try std.testing.expect(shown.format(&buf).len > 0);
     shown.note(null);
     try std.testing.expectEqualStrings("{\"type\":\"audio_in_state\",\"file\":null}", shown.format(&buf));
+}
+
+/// An error that says which command it answers: `{"ok":false,"action":…,"error":…}`.
+fn writeErrorOf(buf: []u8, action: []const u8, msg: []const u8) usize {
+    const result = std.fmt.bufPrint(buf, "{{\"ok\":false,\"action\":\"{s}\",\"error\":{f}}}", .{ action, std.json.fmt(msg, .{}) }) catch return 0;
+    return result.len;
+}
+
+test "a refusal of clock_set names its command in 'action', whatever its words; JSON either way" {
+    var buf: [256]u8 = undefined;
+    const Reply = struct { ok: bool, action: []const u8, @"error": []const u8 };
+    for ([_][]const u8{ "clock_set takes follow and save, each true or false", "no MIDI clock here: the host's transport leads", "a \"quoted\" \\ word" }) |msg| {
+        const len = writeErrorOf(&buf, "clock_set", msg);
+        const parsed = try std.json.parseFromSlice(Reply, std.testing.allocator, buf[0..len], .{});
+        defer parsed.deinit();
+        try std.testing.expect(!parsed.value.ok);
+        try std.testing.expectEqualStrings("clock_set", parsed.value.action);
+        try std.testing.expectEqualStrings(msg, parsed.value.@"error");
+    }
+}
+
+test "clock_set where no MIDI clock runs (a plugin) is refused through the dispatcher with 'action' clock_set, which the window shows" {
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(0);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    var buf: [RESP_BUF_SIZE]u8 = undefined;
+    const len = app.processCommand("{\"cmd\":\"clock_set\",\"follow\":true}", &buf);
+    const Reply = struct { ok: bool, action: []const u8, @"error": []const u8 };
+    const parsed = try std.json.parseFromSlice(Reply, std.testing.allocator, buf[0..len], .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expect(!parsed.value.ok);
+    try std.testing.expectEqualStrings("clock_set", parsed.value.action);
+    try std.testing.expect(parsed.value.@"error".len > 0);
 }
 
 fn writeOk(buf: []u8, action: []const u8) usize {

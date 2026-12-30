@@ -385,6 +385,7 @@ export class SynthBridge {
             recPhase: -1,
             tempo: 0,
             tempoFromHost: false,
+            tempoFromClock: false,
           });
         } else if (msg.type === 'mod_positions') {
           modShapesStore.receivePositions(msg);
@@ -396,6 +397,8 @@ export class SynthBridge {
           inputPitchStore.receive(msg);
         } else if (msg.type === 'clock_state') {
           clockStore.receive(msg);
+        } else if (msg.ok === false && msg.action === 'clock_set' && typeof msg.error === 'string') {
+          clockStore.receiveError(msg.error);
         } else if (msg.type === 'audio_error') {
           audioErrorStore.receive(msg);
         } else if (msg.type === 'midi_map') {

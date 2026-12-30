@@ -222,3 +222,49 @@ test "msegs: a free MSEG held to the song's position over ten seconds steps no m
     // A step of 1 through a 0.2 s smoothing: at most 1 - e^(-128/8820) a sample, 128 a block.
     try std.testing.expect(worst < 0.02);
 }
+
+test "msegs: a free MSEG with random points on a clock that jitters keeps what it drew: no jumps within a segment" {
+    const eng = try mseg_engine(0.4);
+    defer destroy_test_engine(eng);
+    var s = mseg.Shape{};
+    s.count = 3;
+    s.points[0] = .{ .x = 0.0, .y = 0.5, .jitter = 0.5 };
+    s.points[1] = .{ .x = 0.5, .y = 0.5, .jitter = 0.5 };
+    s.points[2] = .{ .x = 1.0, .y = 0.5, .jitter = 0.5 };
+    _ = eng.set_mod_shape(0, 0, s);
+    set(eng, .mseg1_trigger, 2.0);
+    set(eng, .mseg1_sync, 1.0);
+    set(eng, .mseg1_beats, 8.0);
+    route(eng, 0, SRC_MSEG1, TGT_CUTOFF, 0.01);
+    eng.set_host_tempo(120.0);
+    var buf: [BLOCK_SIZE]f32 = undefined;
+    blocks(eng, &buf);
+    note(eng, 69, 127);
+    const per_block: f64 = @as(f64, BLOCK_SIZE) * 2.0 / 44100.0;
+    var rng = std.Random.DefaultPrng.init(3);
+    const length = mseg.BEATS[8];
+    var last: ?f32 = null;
+    var inner: usize = 0;
+    var worst: f32 = 0.0;
+    for (0..2000) |k| {
+        const beat = 1.0 + per_block * @as(f64, @floatFromInt(k));
+        // Half a millisecond either way, as a clock over a cable.
+        eng.set_host_position(beat + (rng.random().float(f64) - 0.5) * 0.002);
+        blocks(eng, &buf);
+        const now = (&eng.voice_mod.parts[0]).glast[0];
+        // Well inside a segment a block moves it little: two ends at most 1 apart.
+        const at = @mod(beat / length, 0.5);
+        if (at > 0.03 and at < 0.47) {
+            if (last) |l| {
+                worst = @max(worst, @abs(now - l));
+                inner += 1;
+            }
+            last = now;
+        } else last = null;
+    }
+    eng.set_host_position(null);
+    try std.testing.expect(inner > 500);
+    const per = (per_block + 0.002) / (0.5 * length);
+    errdefer std.debug.print("\n  a block moved it by {d:.4}, its segment allows {d:.4}\n", .{ worst, per });
+    try std.testing.expect(worst <= per + 1e-3);
+}

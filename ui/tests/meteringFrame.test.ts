@@ -42,6 +42,15 @@ const read = (bytes: number) => {
   return got;
 };
 
+test('whose the tempo is: the host\'s, a MIDI clock\'s, or the engine\'s own', () => {
+  for (const [flags, host, clock] of [[0, false, false], [1, true, false], [2, false, false], [4, false, true]] as const) {
+    const data = frame(TODAY);
+    new DataView(data).setUint32(4144, flags, true);
+    const m = readMeteringFrame(data);
+    assert.deepEqual([m?.tempoFromHost, m?.tempoFromClock], [host, clock], `flags ${flags}`);
+  }
+});
+
 test("today's frame: every field from its place", () => {
   const m = read(TODAY);
   assert.deepEqual([...m.level, ...m.peak], [0.1, 0.2, 0.3, 0.4].map(Math.fround));
