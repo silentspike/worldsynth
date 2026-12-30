@@ -333,24 +333,425 @@ def linear_copy(engine: np.ndarray, ur22: np.ndarray, sr: int) -> tuple[float, f
     return similarity, float(np.max(np.abs(response_db - level)))
 
 
-def sounding_part(signal: np.ndarray, sr: int, frame_s: float = 0.010, below_db: float = -40.0) -> np.ndarray:
-    """The recording without its rests: the frames of 10 ms within 40 dB of the loudest frame.
+# The path from the engine to its copy, as a filter: this many samples before and after the sample itself. The converters
+# ring for about 40, their high pass turns the lowest octaves over a few milliseconds.
+UR22_PATH_REACH = 256
+# With fewer samples than this the 513 unknowns of the path begin to take a click in as a part of it.
+UR22_CLICK_MIN_SAMPLES = 10000
+# As much is added to the power of the engine's recording before the filter is solved for: a pure tone leaves the filter
+# open everywhere but at its own frequency. 90 dB under the sound: at 70 dB the beginnings and ends of short notes, whose
+# energy beside the tone is as little as that, were left over as clicks (6 in twelve notes).
+UR22_PATH_LOADING = 1e-9
+# The high pass of the interface is not one capacitor of exactly 12.3 Hz. What it does otherwise goes on for longer than
+# the filter reaches: cut off there, the end of a loud note left a step 256 samples before and after it (3 "clicks" at
+# -63 dBFS in a take of nine notes). So the lows of the engine's recording are unknowns of their own, below these corners.
+UR22_LOWS_HZ = (30.0, 12.3, 3.0)
+# What is left at a place that fits as well as the best one: up to 3 dB more.
+UR22_FITS = 2.0
+# So many places on either side of it, half a reach apart, are asked whether a click is there as well, and how much of its
+# height has to be.
+UR22_NEIGHBOURS = 4
+UR22_STAYS = 0.5
+# A click of this height (dBFS) has to be one that would be counted, or the copy was not looked at for clicks: what the
+# loop left is too loud then. In three of 880 takes it was, and ten of -50 dBFS put into them were found 0, 0
+# and 1 time. In all the others one counts from -51 dBFS on, in half of them from -63.
+UR22_CLICK_DB = -50.0
+# Such a copy is looked at a second time, with what was too loud taken out as well. In two of the three it was the
+# harmonics the interface itself makes of a tone at full scale (-76 dB, the third), in one what it does with a filter
+# that whistles at 20 kHz, where its own response rings on for longer than the +-5 ms of the first look.
+UR22_LONG_REACH = 2048
+UR22_HARMONICS = (2, 3, 4, 5)
+# The interface's own high pass, first order: 12.3 Hz by the phase between 25 and 100 Hz in twelve recordings of nine
+# suites. It rings on for more than 600 samples, longer than the filter below reaches.
+UR22_HIGH_PASS_HZ = 12.3
 
-    A sound without rests comes back as it is.
+
+# How long the two ends are that are laid over the copy, and how far their place is looked for.
+UR22_END_S = 0.25
+UR22_JUMP_REACH = 4096
+
+
+def _through_the_high_pass(engine: np.ndarray, sr: int) -> np.ndarray:
+    from scipy.signal import butter, sosfilt
+    return sosfilt(butter(1, UR22_HIGH_PASS_HZ, "highpass", fs=sr, output="sos"), np.asarray(engine, dtype=np.float64))
+
+
+def _products_with_itself(e: np.ndarray, first: int, last: int, reach: int) -> np.ndarray:
+    """The recording times itself, moved by -reach to reach samples each, summed over the samples first to last.
+
+    The first row, and each further one from the one before: a sample enters
+    and one leaves. Only samples that are there: over the cut ends as well
+    (the quick way, by the autocorrelation) what is missing weighs more than
+    a click of the engine, and 6 % of such a click was left over.
     """
+    taps = 2 * reach + 1
+    own = np.empty((taps, taps))
+    newest = e[first + reach: last + reach]
+    own[0] = [np.dot(newest, e[first + reach - j: last + reach - j]) for j in range(taps)]
+    own[:, 0] = own[0]
+    enters, leaves = e[first - reach: first + reach][::-1], e[last - reach: last + reach][::-1]
+    for i in range(1, taps):
+        own[i, 1:] = own[i - 1, :-1] + e[first + reach - i] * enters - e[last + reach - i] * leaves
+    own[np.diag_indices(taps)] += UR22_PATH_LOADING * own[0, 0]
+    return own
+
+
+def _products_with_the_copy(e: np.ndarray, u: np.ndarray, first: int, last: int, reach: int) -> np.ndarray:
+    part = u[first:last]
+    return np.array([np.dot(part, e[first + reach - i: last + reach - i]) for i in range(2 * reach + 1)])
+
+
+def moved_against(engine: np.ndarray, copy: np.ndarray, sr: int, reach: int = UR22_PATH_REACH) -> int:
+    """How much later the copy has to be cut, in samples, so that the least is left of it without the engine's recording.
+
+    A steady note looks the same one period on: the place found by its content
+    was off by whole periods, which changes nothing in the note and which left
+    everything that changes in it (-67 dB at each step of a wavetable, -96 dB
+    between them). Asked every `reach` / 2 samples, the filter covers what lies
+    between. One move for the whole recording: a click, a step or a lost block
+    stays what it is, wherever the two are laid.
+
+    All moves are compared over the middle, which each of them leaves in both
+    recordings. A chord that stands still there fits as well 4096 samples on,
+    and only its beginning, 70 ms of notes that give way, tells the places
+    apart (13 "clicks"). So of those that fit there the nearest is taken that
+    fits the whole recording as well, or else the one that fits it best.
+    """
+    from scipy.linalg import cho_factor, cho_solve
+    from scipy.signal import correlate
+
+    n = min(len(engine), len(copy))
+    e, u = np.asarray(engine[:n], dtype=np.float64), np.asarray(copy[:n], dtype=np.float64)
+    step = reach // 2
+    far = min(UR22_JUMP_REACH, n // 8) // step * step
+    if far < step or not np.any(e):
+        return 0
+    x = _through_the_high_pass(e, sr)
+    first, last = far + 2 * reach, n - far - 2 * reach
+    known = cho_factor(_products_with_itself(x, first, last, reach))
+    # The products with the copy at every move by one correlation, the sums over x from first to last; those the filter
+    # needs run from first + d to last + d (d from reach to -reach). What enters and leaves at both ends is put right.
+    every = correlate(u[first - far - reach: last + far + reach], x[first:last], mode="valid", method="fft")
+    d = reach - np.arange(2 * reach + 1)[:, None]
+    near = np.arange(-reach, reach)
+    moves = np.where((near < 0) & (near >= d), 1.0, 0.0) - np.where((near >= 0) & (near < d), 1.0, 0.0)
+    at_first, at_last = moves * x[first + near], -moves * x[last + near]
+
+    def left(moved: int) -> float:
+        lag = moved - d
+        with_copy = every[(lag + far + reach)[:, 0]] + np.sum(at_first * u[first + near + lag] + at_last * u[last + near + lag], axis=1)
+        return float(np.sum(u[first + moved: last + moved] ** 2) - np.dot(cho_solve(known, with_copy), with_copy))
+
+    in_the_middle = {moved: left(moved) / (last - first) for moved in sorted(range(-far, far + 1, step), key=abs)}
+    fits = UR22_FITS * min(in_the_middle.values())
+    whole = {}
+    for moved in (moved for moved, power in in_the_middle.items() if power <= fits):
+        rest = what_the_loop_adds(*_moved_by(e, u, moved), sr)[reach:-reach]
+        whole[moved] = float(np.mean(rest ** 2))
+        if whole[moved] <= fits:
+            return moved
+    return min(whole, key=whole.get)
+
+
+def _moved_by(engine: np.ndarray, copy: np.ndarray, moved: int) -> tuple[np.ndarray, np.ndarray]:
+    n = engine.shape[-1]
+    return (engine[..., : n - moved], copy[..., moved:]) if moved >= 0 else (engine[..., -moved:], copy[..., : n + moved])
+
+
+def laid_over(engine: np.ndarray, copy: np.ndarray, sr: int) -> tuple[np.ndarray, np.ndarray]:
+    """Both recordings, one side or left and right, cut so that they lie over each other: see `moved_against`."""
+    n = min(np.shape(engine)[-1], np.shape(copy)[-1])
+    e, u = np.asarray(engine, dtype=np.float64)[..., :n], np.asarray(copy, dtype=np.float64)[..., :n]
+    louder = int(np.argmax(np.sum(np.atleast_2d(e) ** 2, axis=1)))  # not the mean: a wide sound can cancel itself there
+    return _moved_by(e, u, moved_against(np.atleast_2d(e)[louder], np.atleast_2d(u)[louder], sr))
+
+
+def _low(signal: np.ndarray, hz: float, sr: int) -> np.ndarray:
+    from scipy.signal import lfilter
+
+    keeps = np.exp(-2.0 * np.pi * hz / sr)
+    return lfilter([1.0 - keeps], [1.0, -keeps], signal)
+
+
+def what_the_loop_adds(engine: np.ndarray, copy: np.ndarray, sr: int, reach: int = UR22_PATH_REACH) -> np.ndarray:
+    """The copy without the engine's recording: the noise of the loop, and whatever else came in on the way.
+
+    The path is fitted as one linear filter to the whole recording (least
+    squares), so a click does not become a part of it: the filter is the same
+    at every sample. Both have to lie over each other to `reach` samples, see
+    `laid_over`. The high pass of the interface is put on the engine's
+    recording first: fitted without it, the end of a loud note left a step of
+    the lows that was taken for a click. Without a sound of the engine the
+    copy comes back as it is.
+
+    The first and the last `reach` samples of what comes back say nothing.
+    """
+    from scipy.linalg import solve
+    from scipy.signal import fftconvolve
+
+    n = min(len(engine), len(copy))
+    u = np.asarray(copy[:n], dtype=np.float64)
+    if n <= 6 * reach or not np.any(engine[:n]):
+        return u
+    e = _through_the_high_pass(engine[:n], sr)
+    # The interface was in the middle of the sound when the recording began, our high pass starts from nothing: what it
+    # would still have held dies away, and is one unknown more. Left out, it bent the whole filter.
+    held = np.exp(-2.0 * np.pi * UR22_HIGH_PASS_HZ / sr * np.arange(n))
+    more = np.stack([held, *(_low(e, hz, sr) for hz in UR22_LOWS_HZ)])
+    first, last, taps = reach, n - reach, 2 * reach + 1
+    count = taps + len(more)
+    own, with_copy = np.empty((count, count)), np.empty(count)
+    own[:taps, :taps] = _products_with_itself(e, first, last, reach)
+    own[taps:, :taps] = [_products_with_the_copy(e, one, first, last, reach) for one in more]
+    own[:taps, taps:] = own[taps:, :taps].T
+    own[taps:, taps:] = more[:, first:last] @ more[:, first:last].T
+    with_copy[:taps] = _products_with_the_copy(e, u, first, last, reach)
+    with_copy[taps:] = more[:, first:last] @ u[first:last]
+    own[np.diag_indices(count)] *= 1.0 + 1e-12  # the lows are nearly a sum of each other
+    size = np.sqrt(np.diag(own))  # both kinds of unknowns brought to one measure
+    found = solve(own / np.outer(size, size), with_copy / size, assume_a="sym") / size
+    return u - fftconvolve(e, found[:taps])[reach: reach + n] - found[taps:] @ more
+
+
+def _without_harmonics(left: np.ndarray, copy: np.ndarray, taps: int = 8) -> np.ndarray:
+    """What is left of the copy, without the harmonics the interface makes of what it plays.
+
+    The powers of the copy as the path was fitted to it (the copy less what is
+    left), made at four times the rate so that nothing folds back, each with a
+    short filter fitted to the whole recording: a click has no part in it.
+    """
+    from scipy.linalg import cho_factor, cho_solve
+    from scipy.signal import resample_poly
+
+    played = resample_poly(copy - left, 4, 1)
+    made = []
+    for power in UR22_HARMONICS:
+        one = resample_poly(played ** power, 1, 4)[:len(left)]
+        size = float(np.sqrt(np.mean(one ** 2)))
+        if size > 0.0:
+            one = np.pad(one / size, taps)
+            made += [one[taps + lag: taps + lag + len(left)] for lag in range(-taps, taps + 1)]
+    if not made:
+        return left
+    made = np.stack(made)
+    own = made @ made.T
+    own[np.diag_indices(len(made))] += 1e-9 * len(left)
+    return left - cho_solve(cho_factor(own), made @ left) @ made
+
+
+def clicks_of_the_loop(engine: np.ndarray, copy: np.ndarray, sr: int) -> int:
+    """How many clicks came in on the way: looked for in what is left of the copy without the engine's recording.
+
+    One side, or left and right one above the other.
+
+    The detector used to run on both recordings, and the numbers were
+    subtracted. It takes the steep edges of a wave for clicks, by the
+    hundred, and how many depends on the median of the whole recording: a
+    copy that held its engine to -64 dB had "69 clicks more" (586 against
+    518), and one sample 40 dB under full scale put into it changed
+    neither number. In the difference no edge is left.
+
+    Left and right each by itself, and the larger number counts. In their
+    mean a click on one side was half as high, and one that is upside down on
+    the other side was gone: 0 of 30 at -60 dBFS, 30 of 30 on the side. The
+    two sides of the interface are 0.2 dB apart as well, and of a wide sound
+    that much of the mean was left over (-46 dB under a detuned saw).
+
+    Without the search for the beginnings of notes: it measures against the
+    loudest place of what it is given. In a recording that is a note, in what
+    is left it is noise, and every noise has a loudest place: 6 "clicks" at
+    -95 dBFS, and 20 where 12 had been put in.
+
+    Where the engine sounds, as before: against the noise of a rest what the
+    converters add to a loud note would be a click. Without the first and the
+    last 256 samples: what the engine played before and after the recording
+    is not known, and rings into them.
+    """
+    return max(clicks_by_side(engine, copy, sr))
+
+
+def clicks_by_side(engine: np.ndarray, copy: np.ndarray, sr: int) -> list[int]:
+    """`clicks_of_the_loop` for each side of the copy."""
+    return look_for_clicks_of_the_loop(engine, copy, sr)[0]
+
+
+def look_for_clicks_of_the_loop(engine: np.ndarray, copy: np.ndarray, sr: int) -> tuple[list[int], float]:
+    """`clicks_of_the_loop` for each side of the copy, and from which height (dBFS) on one would be counted on both.
+
+    The height is that of the first part of `detect_clicks`: 50 times the
+    median step of what is left, on the side with more of it.
+
+    What came in on the way lies at its sample of the copy, as high as it is,
+    wherever the two are laid over each other. What the filter could not take
+    along does not: in 3 of 880 takes something was counted at the place that
+    was taken (once 45 times, with the main tap of the path at the edge of the
+    filter, once at the first sample looked at). At the places beside, no more
+    than 11 % of its height was left, and 95 % or more of clicks put in. So of
+    what is found, half has to be there at every place beside it that fits as
+    well and looks at that sample, and at one of them at least. Where none
+    beside fits there is nobody to ask, and what is found counts.
+
+    Where a click of UR22_CLICK_DB would not be counted, a second look goes
+    further: a filter of UR22_LONG_REACH, and without the harmonics the
+    interface makes. The first look stays what it is for all the others, and
+    ten times as fast. It counts from half the height of such a click on
+    (UR22_STAYS): a filter this long is known only where the sound has
+    something, and where a tone changes for 2 ms (the output stage of the
+    engine comes in or goes out) it left steps of -62 dBFS that were no click.
+    """
+    engine, copy = (np.atleast_2d(np.asarray(both, dtype=np.float64)) for both in (engine, copy))
+    n = min(engine.shape[-1], copy.shape[-1])
+    engine, copy = engine[:, :n], copy[:, :n]
+    place = moved_against(*(both[int(np.argmax(np.sum(engine ** 2, axis=1)))] for both in (engine, copy)), sr)
+    if n - abs(place) < UR22_CLICK_MIN_SAMPLES:
+        raise ValueError(f"the {n - abs(place)} samples laid over each other are too few to look for clicks in: the path would be fitted to them")
+    first = _looked_at(engine, copy, place, sr, UR22_PATH_REACH)
+    if first[1] <= UR22_CLICK_DB or n - abs(place) < 8 * UR22_LONG_REACH:
+        return first
+    return min(first, _looked_at(engine, copy, place, sr, UR22_LONG_REACH), key=lambda look: look[1])
+
+
+def _looked_at(engine: np.ndarray, copy: np.ndarray, place: int, sr: int, reach: int) -> tuple[list[int], float]:
+    """`look_for_clicks_of_the_loop` with the two laid over each other at `place`, by a filter of `reach`."""
+    n = engine.shape[-1]
+    inside = slice(max(0, place) + reach, n + min(0, place) - reach)
+    louder = int(np.argmax(np.sum(copy ** 2, axis=1)))  # not the mean: a sound against itself has no rests there
+    sounding = sounding_frames(copy[louder][inside], sr)
+    # The rests are cut out before the detector: which sample of the copy each of those is that it gets.
+    of_the_copy = only_sounding(np.arange(inside.start, inside.stop), sounding, sr)
+    counts, seen_from = [], -300.0
+    for sent, came in zip(engine, copy):
+        left = _left_of_the_copy(sent, came, place, sr, reach)
+        looked_at = only_sounding(left[inside], sounding, sr)
+        seen_from = max(seen_from, 20.0 * float(np.log10(50.0 * np.median(np.abs(np.diff(looked_at))) + 1e-15)))
+        found = detect_clicks(looked_at, sr, notes=False)
+        clicks = [int(of_the_copy[click["sample"]]) for click in found.get("clicks", [])]
+        # More than the detector lists cannot be asked for one by one.
+        whole = len(clicks) == found.get("click_count", 0)
+        if reach > UR22_PATH_REACH:
+            least = UR22_STAYS * 10.0 ** (UR22_CLICK_DB / 20.0)
+            seen_from = max(seen_from, 20.0 * float(np.log10(least)))
+            clicks = [at for at in clicks if np.nanmax(np.abs(np.diff(left[_around(at, sr)]))) >= least]
+        counts.append(len(_there_beside_as_well(clicks, left, sent, came, place, sr, reach)) if whole else int(found["click_count"]))
+    return counts, seen_from
+
+
+def _left_of_the_copy(sent: np.ndarray, came: np.ndarray, moved: int, sr: int, reach: int = UR22_PATH_REACH) -> np.ndarray:
+    """What the loop adds, sample for sample of the copy, laid over the engine's recording like this. NaN where it says nothing."""
+    left = np.full(len(came), np.nan)
+    over, under = _moved_by(sent, came, moved)
+    rest = what_the_loop_adds(over, under, sr, reach)[reach:-reach]
+    if reach > UR22_PATH_REACH:
+        rest = _without_harmonics(rest, np.asarray(under, dtype=np.float64)[reach: reach + len(rest)])
+    start = max(0, moved) + reach
+    left[start: start + len(rest)] = rest
+    return left
+
+
+def _around(at: int, sr: int) -> slice:
+    """Where a click is that the detector names at `at`: it tells of the first of what lies within 5 ms."""
+    return slice(max(0, at - 4), at + int(0.005 * sr) + 4)
+
+
+def _there_beside_as_well(clicks: list[int], left: np.ndarray, sent: np.ndarray, came: np.ndarray, place: int, sr: int, reach: int = UR22_PATH_REACH) -> list[int]:
+    """Those of `clicks` that are there at the places beside `place` as well: see `look_for_clicks_of_the_loop`."""
+    asked, sure = False, set()
+    for beside in (place + sign * i * UR22_PATH_REACH // 2 for i in range(1, UR22_NEIGHBOURS + 1) for sign in (-1, 1)):
+        if not clicks:
+            break
+        if abs(beside) > len(came) // 8:
+            continue
+        there = _left_of_the_copy(sent, came, beside, sr, reach)
+        if np.nanmean(there ** 2) > UR22_FITS * np.nanmean(left ** 2):
+            continue
+        asked = True
+        stays = []
+        for at in clicks:
+            around = _around(at, sr)
+            here, other = np.abs(np.diff(left[around])), np.abs(np.diff(there[around]))
+            both = ~np.isnan(here) & ~np.isnan(other)
+            if not np.any(both):
+                stays.append(at)
+            elif np.max(other[both]) >= UR22_STAYS * np.max(here[both]):
+                stays.append(at)
+                sure.add(at)
+        clicks = stays
+    return [at for at in clicks if at in sure or not asked]
+
+
+def _place_in_the_copy(piece: np.ndarray, copy: np.ndarray, at: int, reach: int = UR22_JUMP_REACH) -> tuple[int, float, bool]:
+    """How many samples from `at` the piece lies in the copy, how alike they are there (1: the same but for the level),
+    and whether it fits there only."""
+    lo, hi = max(0, at - reach), min(len(copy), at + len(piece) + reach)
+    around = np.asarray(copy[lo:hi], dtype=np.float64)
+    if len(around) < len(piece):
+        return 0, 0.0, False
+    size = 1 << int(np.ceil(np.log2(len(around) + len(piece))))
+    dots = np.fft.irfft(np.fft.rfft(around, size) * np.conj(np.fft.rfft(piece, size)), size)[: len(around) - len(piece) + 1]
+    power = np.concatenate([[0.0], np.cumsum(around ** 2)])
+    # Silence is like nothing: what the rounding of the sums leaves there would be a peak.
+    heard = np.maximum(power[len(piece):] - power[: -len(piece)], 1e-9 * power[-1] + 1e-30)
+    alike = dots / np.sqrt(heard * max(float(np.sum(piece ** 2)), 1e-30))
+    # A wave that repeats fits at every turn of it, and which turn fits best by a hair is chance (its length is no whole
+    # number of samples): of the peaks about as good as the best, the one nearest to `at`.
+    padded = np.concatenate([[-np.inf], alike, [-np.inf]])
+    peak = (alike >= padded[:-2]) & (alike >= padded[2:])
+    good = np.flatnonzero(peak & (alike >= float(alike.max()) - 0.05))
+    place = int(good[np.argmin(np.abs(good + lo - at))])
+    return place + lo - at, float(alike[place]), len(good) == 1
+
+
+def samples_lost_between(engine: np.ndarray, copy: np.ndarray, sr: int) -> tuple[int, bool]:
+    """By how much the end of the copy lies elsewhere than its beginning, against the engine's recording, and whether
+    that number is sure: a wave that repeats fits at every turn of it, and 128 samples lost of one with a period of 218
+    look like 90 too many.
+
+    A block that one of the two lost (a dropout) moves everything after it.
+    Neither correlation nor the residual says so: both only say that the copy
+    is not the engine's. 0 if both ends lie alike, or if one of them is not
+    in the copy at all: then it is another sound.
+    """
+    n = min(len(engine), len(copy))
+    length = int(UR22_END_S * sr)
+    e = np.asarray(engine[:n], dtype=np.float64)
+    keep = sounding_frames(e, sr)
+    frame = max(1, int(SOUNDING_FRAME_S * sr))
+    first, last = (0, n) if keep is None else (int(np.flatnonzero(keep)[0]) * frame, (int(np.flatnonzero(keep)[-1]) + 1) * frame)
+    # Room to look for them to both sides.
+    first, last = max(first, UR22_JUMP_REACH), min(last, n - UR22_JUMP_REACH)
+    if last - first < 3 * length:
+        return 0, True
+    places = [_place_in_the_copy(e[at: at + length], copy[:n], at) for at in (first, last - length)]
+    if min(alike for _, alike, _ in places) < UR22_MIN_CORR:
+        return 0, True
+    moved = places[1][0] - places[0][0]
+    return moved if abs(moved) > 2 else 0, places[0][2] and places[1][2]
+
+
+SOUNDING_FRAME_S = 0.010
+
+
+def sounding_frames(signal: np.ndarray, sr: int, below_db: float = -40.0) -> np.ndarray | None:
+    """Which frames of 10 ms are within 40 dB of the loudest one; None for a sound without rests."""
     signal = np.asarray(signal)
-    frame = max(1, int(frame_s * sr))
+    frame = max(1, int(SOUNDING_FRAME_S * sr))
     count = len(signal) // frame
     if count < 2:
-        return signal
+        return None
     levels = np.sqrt(np.mean(signal[: count * frame].reshape(count, frame).astype(np.float64) ** 2, axis=1))
     top = float(levels.max())
     if top <= 0.0:
-        return signal
+        return None
     keep = levels >= top * 10.0 ** (below_db / 20.0)
-    if keep.all():
+    return None if keep.all() else keep
+
+
+def only_sounding(signal: np.ndarray, keep: np.ndarray | None, sr: int) -> np.ndarray:
+    """The frames of `sounding_frames`, one after the other; without rests the signal as it is."""
+    if keep is None:
         return signal
-    return signal[: count * frame].reshape(count, frame)[keep].reshape(-1)
+    frame = max(1, int(SOUNDING_FRAME_S * sr))
+    return signal[: len(keep) * frame].reshape(len(keep), frame)[keep].reshape(-1)
 
 
 def dropouts_the_loopback_adds(engine: np.ndarray, ur22: np.ndarray, sr: int, loop_offset_db: float = 0.0) -> int:
@@ -529,6 +930,13 @@ def score_ur22_recording(name: str, calibration: dict, sr: int = SAMPLE_RATE) ->
         if stream_lost_ms >= UR22_STREAM_LOSS_MS else ""
     )
 
+    different = channel_faults(residuals, calibration)
+    if mismatch or different:
+        moved, sure = samples_lost_between(engine_signal, ur22_steady, sr)
+        if moved:
+            by = f"goes on {abs(moved)} samples {'late' if moved > 0 else 'early'}" if sure else "lies elsewhere against the engine's"
+            rig_fault = f" — a dropout: from somewhere on the copy {by}{rig_fault}"
+
     # Health check on UR22 signal (clipping, dropout, NaN)
     health = audio_health_check(ur22_steady, sr, f"UR22:{name}")
     health_issues = health.get("issues", [])
@@ -540,18 +948,16 @@ def score_ur22_recording(name: str, calibration: dict, sr: int = SAMPLE_RATE) ->
         sound = health.get("finite", {}).get("is_finite", True) and not health.get("clipping", {}).get("clipped", False)
         health = {**health, "healthy": bool(sound), "issues": health_issues}
 
-    # Click detection on UR22
-    # Only clicks the loopback adds count: a signal with steep edges has the
-    # same "clicks" in the engine capture (393 in a hard-sync test that
-    # matched its capture with a correlation of 0.999).
-    # Both are judged where they sound. The detector measures a step against
-    # the median of the whole recording: with rests in it that median is zero
-    # in the engine capture (the layer is skipped) and the noise floor in the
-    # loopback, where every note then counted as clicks (220 more for an
-    # arpeggio with a short gate that matched its capture to 1.000).
-    clicks = detect_clicks(sounding_part(ur22_steady, sr), sr)
-    engine_clicks = detect_clicks(sounding_part(engine_signal, sr), sr).get("click_count", 0)
-    ur22_clicks = max(0, clicks.get("click_count", 0) - engine_clicks)
+    # Only clicks the loopback adds count: what the engine plays is taken out first.
+    sent_sides = _steady_sides_from_capture(name, sr)
+    came_sides = [side[skip:] if skip < len(side) else side for side in (left, right)]
+    try:
+        by_side, seen_from = look_for_clicks_of_the_loop(np.stack(sent_sides), np.stack(came_sides), sr)
+        ur22_clicks = max(by_side)
+        not_looked = "" if seen_from <= UR22_CLICK_DB else (
+            f"clicks not checkable: what the loop left is so loud that one counts from {seen_from:.1f} dBFS on, and {UR22_CLICK_DB:.0f} is asked for")
+    except ValueError as short:
+        ur22_clicks, seen_from, not_looked = 0, None, str(short)
 
     # Scoring: start at 10, deduct for issues
     score = 10.0
@@ -578,20 +984,24 @@ def score_ur22_recording(name: str, calibration: dict, sr: int = SAMPLE_RATE) ->
     elif mismatch:
         score = min(score, 5.0)
         issues.append(f"does not match the engine capture (corr {alignment.corr:.2f}){rig_fault}")
-    elif channel_faults(residuals, calibration):
+    elif different:
         score = min(score, 5.0)
-        issues.append(f"not the engine capture: {', '.join(channel_faults(residuals, calibration))}{rig_fault}")
+        issues.append(f"not the engine capture: {', '.join(different)}{rig_fault}")
 
     if not health["healthy"] and not engine_silent:
         score = min(score, 3.0)
         issues.extend(health_issues)
 
+    if not_looked:  # not looked at is not good
+        score = min(score, 5.0)
+        issues.append(not_looked)
     if ur22_clicks > 20:
         score = min(score, 5.0)
-        issues.append(f"{ur22_clicks} clicks more than the engine capture")
-    elif ur22_clicks > 5:
+        issues.append(f"{ur22_clicks} clicks the engine did not make")
+    elif ur22_clicks:
+        # No limit above 0: what is counted is no edge of the sound any more, but came in on the way.
         score = min(score, 7.0)
-        issues.append(f"{ur22_clicks} clicks more than the engine capture")
+        issues.append(f"{ur22_clicks} click{'s' if ur22_clicks > 1 else ''} the engine did not make")
 
     detail = f"{name}: {ur22_rms:.1f}dB"
     if issues:
@@ -616,6 +1026,7 @@ def score_ur22_recording(name: str, calibration: dict, sr: int = SAMPLE_RATE) ->
         "align_clock": alignment.clock if alignment else None,
         "ur22_stream_lost_ms": float(stream_lost_ms),
         "ur22_clicks": ur22_clicks,
+        "click_seen_from_db": None if seen_from is None else round(seen_from, 1),
         "ur22_peak": health.get("clipping", {}).get("peak", 0),
         "ur22_healthy": health["healthy"],
         "score": score,
@@ -668,7 +1079,7 @@ def attach_ur22_scores(
         # only the score, and no threshold could be set from data (#538, A9).
         result["ur22_recordings"] = [
             {key: entry.get(key) for key in ("name", "align_corr", "linear_copy", "response_spread_db",
-                                             "level_diff_db", "level_diff_channel", "engine_rms", "score",
+                                             "level_diff_db", "level_diff_channel", "engine_rms", "score", "ur22_clicks", "click_seen_from_db",
                                              "channel_residual_db", "channel_polarity", "channel_ur22_level_db")}
             for entry in scored
         ]
