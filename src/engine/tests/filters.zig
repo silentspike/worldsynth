@@ -742,6 +742,10 @@ test "filter 2: switched on, off, to another type or place under a held chord, i
         // Both driven: the clipper in front of filter 2, and the blocker of
         // the offset behind them.
         .{ .name = "two oscillators, both filters driven", .oscillators = 2, .drive = 0.5 },
+        // Out of a bypass the place before it faded out, though it had not
+        // been heard, and into one the next faded in: 50 dB under the sound
+        // on the right, from a split nobody had asked to hear.
+        .{ .name = "two oscillators, both filters driven harder", .oscillators = 2, .drive = 0.75 },
         // Faster than the 8 ms of a fade: what comes during one waits for its
         // end. A bypass called back on its way turned round there: 0.0045,
         // where the places held have 0.0001.
