@@ -10,7 +10,8 @@ from audio_ears.core import capture
 from audio_ears.core import path_scoring
 from audio_ears.core.gates import evaluate_gate_c, evaluate_gate_d
 from audio_ears.suites import filter_limits, filters_v2
-from audio_ears.suites.test_registry import RECORDINGS
+from audio_ears.suites.filter_quiet import TONE_HZ
+from audio_ears.suites.test_registry import FILTER_NAMES, RECORDINGS
 from audio_ears.tests.test_cutoff_accuracy import _svf_lowpass
 
 SR = 48000
@@ -42,7 +43,7 @@ def saw(hz, seconds, peak_db=-12.0):
 
 def judged(monkeypatch, test_id, takes, stereo=None):
     """The suite's result for one test, from the takes given."""
-    silence = np.zeros(100, np.float32)
+    silence, takes = np.zeros(100, np.float32), {**SOFT, **takes}
     monkeypatch.setattr(filters_v2, "_load", lambda name: (np.asarray(takes.get(name, silence), np.float32), SR))
     monkeypatch.setattr(filters_v2, "_load_stereo", lambda name: (
         (*(np.asarray(c, np.float32) for c in stereo[name]), SR) if stereo and name in stereo else None))
@@ -57,7 +58,8 @@ def note_then(rest):
     return np.concatenate([tone(262, 1.0), np.zeros(SR), rest])
 
 
-FLOORS = [f"nf_{n}" for n in ("SVF", "Ladder", "Diode", "K35")]
+FLOORS = [f"nf_{n}" for n in FILTER_NAMES]
+SOFT = {f"dr_soft_{n}": np.sin(2 * np.pi * TONE_HZ * np.arange(2 * SR) / SR) * db(-60.0) for n in FILTER_NAMES}
 RANGES = [f"dr_{n}" for n in ("SVF", "Ladder", "Diode", "K35")]
 
 
@@ -149,6 +151,16 @@ def test_the_range_fails_on(monkeypatch, take):
     takes["dr_Diode"] = take
     r = judged(monkeypatch, "24-DynRange", takes)
     assert not r["passed"] and r["objective_score"] < 9, r
+
+
+@pytest.mark.parametrize("fault", [lambda soft: np.round(soft * 32768.0) / 32768.0, lambda soft: soft + noise(2.0, -110), np.zeros_like,
+                                   lambda soft: 100.0 * soft], ids=["rounded to 16 bits", "noise beside it", "missing", "not soft"])
+def test_the_range_beside_a_soft_tone_fails_on(monkeypatch, fault):
+    takes = {n: tone(440, 1.5) for n in RANGES}
+    r = judged(monkeypatch, "24-DynRange", takes)
+    assert r["passed"] and r["beside_soft_tone_excess_db"] < 0, r
+    r = judged(monkeypatch, "24-DynRange", {**takes, "dr_soft_Phaser": fault(SOFT["dr_soft_Phaser"])})
+    assert not r["passed"] and r["objective_score"] < 9 and r["noise_beside_tone_db"] < -127, r
 
 
 @pytest.mark.parametrize("fault, level", [(noise(3.0, -100), -100), (behind_a_lowpass(noise(3.0, -100)), -106.7),
@@ -269,21 +281,65 @@ def test_a_chord_whose_filters_stand_still_fails_however_its_notes_beat(monkeypa
         assert one["voice_opening_off_db"] > 4 and one["chord_notes_missing"] == 0 and not one["passed"], (stuck, one)
 
 
-def test_the_three_decide_gate_c_and_are_not_measured_on_the_loop(monkeypatch):
+def test_a_filter_that_is_not_silent_decides_gate_c(monkeypatch):
     r = judged(monkeypatch, "22-NoiseFloor", {n: np.zeros(3 * SR) for n in FLOORS})
     gate = evaluate_gate_c([r])
     assert not gate.passed and "22-NoiseFloor" in gate.blocker
-    # A copy with the noise of the interface, then the comparison of the copies.
-    good = judged(monkeypatch, "22-NoiseFloor", {n: note_then(np.zeros(SR)) for n in FLOORS})
-    monkeypatch.setattr(filters_v2, "_load", lambda name: (note_then(noise(1.0, -80)).astype(np.float32), SR))
-    filters_v2._add_ur22_same_analysis([good], [], {}, {"22-NoiseFloor"})
+
+
+def test_the_jitter_is_not_measured_on_the_loop(monkeypatch):
+    still = {f"jitter_{n}": tone(1000, 3.0) for n in ("SVF", "Ladder")}
+    good = judged(monkeypatch, "23-Jitter", still)
+    filters_v2._add_ur22_same_analysis([good], [], {}, {"23-Jitter"})
     monkeypatch.setattr(path_scoring, "score_ur22_recording", lambda name, *a: {"name": name, "score": 10})
-    path_scoring.attach_ur22_scores([good], {"22-NoiseFloor": FLOORS}, {})
+    path_scoring.attach_ur22_scores([good], {"23-Jitter": list(still)}, {})
     assert good["ur22_score"] is None and good["ur22_passed"] is None and good["passed"], good
-    assert good["ur22_detail"].startswith("NOT MEASURED") and "-80" in good["ur22_detail"], good
+    assert good["ur22_detail"].startswith("NOT MEASURED") and "Jitter=" in good["ur22_detail"], good
     loop = evaluate_gate_d({"ur22_noise_floor_db": -80.0}, [], [
         good, {"name": "2-Slope", "gate": "hard", "ur22_score": 10, "passed": True}])
     assert [t["judges"] for t in loop.tests if "judges" in t] == ["2-Slope"]
+
+
+def over_the_loop(monkeypatch, test_id, of_the_filter=None, unsteady=None):
+    """The test's result with the copies of a loop that rests at -93 dBFS: `of_the_filter` stands in the left of the
+    comb's copy as well, and the rest `unsteady` is 1 dB louder than the others."""
+    takes = {**{n: note_then(np.zeros(SR)) for n in FLOORS}, **{n: tone(440, 3.0) for n in RANGES}, **SOFT}
+    good = judged(monkeypatch, test_id, takes)
+    assert good["passed"], good
+
+    def copy(name):
+        sent = np.asarray(takes.get(name, np.zeros(2 * SR)))
+        sides = [sent + noise(len(sent) / SR, -93.0 + (name == unsteady)) for _ in range(2)]
+        if of_the_filter is not None and name in ("nf_Comb", "dr_soft_Comb"):
+            sides[0] = sides[0] + noise(len(sent) / SR, of_the_filter)
+        return (*(side.astype(np.float32) for side in sides), SR)
+
+    monkeypatch.setattr(filters_v2, "_load_stereo", copy)
+    filters_v2._add_ur22_same_analysis([good], [], {"not": "None"}, {test_id})
+    # The likeness of the copies has no say in it.
+    monkeypatch.setattr(path_scoring, "score_ur22_recording", lambda name, *a: {"name": name, "score": 10})
+    path_scoring.attach_ur22_scores([good], {test_id: list(takes)}, {})
+    gate = evaluate_gate_d({"ur22_noise_floor_db": -80.0}, [], [good])
+    assert [t["judges"] for t in gate.tests if "judges" in t] == [test_id]
+    return good, gate
+
+
+@pytest.mark.parametrize("test_id", ["22-NoiseFloor", "24-DynRange"])
+def test_over_the_loop_a_filter_is_held_against_the_loop_at_rest(monkeypatch, test_id):
+    r, gate = over_the_loop(monkeypatch, test_id)
+    assert r["ur22_score"] == 10 and r["ur22_passed"] and "loop at rest" in r["ur22_detail"], r
+    # Its own noise 7 dB under the loop's is 0.8 dB more, 5 dB under it 1.2 dB: in one channel, which half of the mean has.
+    r, _ = over_the_loop(monkeypatch, test_id, of_the_filter=-100.0)
+    assert r["ur22_score"] == 10 and r["ur22_passed"], r
+    r, gate = over_the_loop(monkeypatch, test_id, of_the_filter=-98.0)
+    assert r["ur22_score"] == 3 and not r["ur22_passed"] and "left: " in r["ur22_detail"] and "Comb" in r["ur22_detail"], r
+    assert not gate.passed
+
+
+@pytest.mark.parametrize("test_id, rest", [("22-NoiseFloor", "nf_rest_3"), ("24-DynRange", "dr_rest_3")])
+def test_a_loop_that_does_not_stand_still_gives_no_verdict_and_no_pass(monkeypatch, test_id, rest):
+    r, gate = over_the_loop(monkeypatch, test_id, unsteady=rest)
+    assert r["ur22_score"] == 0 and not r["ur22_passed"] and "NOT CHECKED" in r["ur22_detail"] and not gate.passed, r
 
 
 def keytracked(tracking, seed=0, other_noise=()):

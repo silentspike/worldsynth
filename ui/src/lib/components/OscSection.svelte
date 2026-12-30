@@ -358,6 +358,7 @@
               title={smpMissing(i) ? `The engine cannot read ${smpEnginePath(i)}: this oscillator is silent. The sound keeps the path; put the file back or load another` : undefined}
               data-testid="label-osc-{i + 1}-sample"
               data-test-text
+              data-test-title
             >
               {#if sampleFilesStore.error(layerStore.active, i)}
                 {sampleFilesStore.error(layerStore.active, i)}
