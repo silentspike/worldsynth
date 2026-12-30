@@ -572,7 +572,12 @@ const REFERENCE_HASHES = [REFERENCE_RUNS.len]u64{
     // they fade without a step or a corner.
     // And for the phase mode FIX: oscillators 2 and 3 start where their pitch
     // brings them beside oscillator 1, not at places of their own.
-    0x62bf4d23ecb0643d,
+    // And for the SVF's mode, which fades. The run changes it every round, but
+    // with the morph up from the second one on, which has the say over it: what
+    // is heard of a change is the block in which the morph leaves its rest, the
+    // first of the second round.
+    // Switched at once the run gives the number it had, 0x62bf4d23ecb0643d.
+    0xf0c5a59c5e3d18a0,
     // oscillators
     // Anew: in five of the twelve sounds of the run oscillator 2 plays a
     // unison of three or oscillator 3 one of five. Their voices stand at

@@ -657,18 +657,24 @@ test "filter: a change of type fades, the switch stands out no more than the typ
     // for its own: S3-FilterSwitch heard 30 clicks in 40 switches, the
     // loudest 3 dB under the signal. The type that was now runs on in a copy
     // of its state, the new one starts at rest, and the two are crossfaded
-    // over FILTER_FADE_S.
+    // over FILTER_FADE_S, three blocks. Set to another type within them, the
+    // filter goes to the end of that fade first: turned to the next one at
+    // once, the sound that had not faded out yet broke off.
     var held_worst: f32 = 0.0;
     var buf: [BLOCK_SIZE * 64]f32 = undefined;
     for (0..8) |kind| {
         try render_filter_switches(4, @floatFromInt(kind), &buf);
         held_worst = @max(held_worst, largest_fourth_difference(&buf));
     }
-    try render_filter_switches(4, null, &buf);
-    const switched_worst = largest_fourth_difference(&buf);
-    std.debug.print("\n[#539] fourth difference: switching every 4 blocks {d:.5}, the types held {d:.5}", .{ switched_worst, held_worst });
     try std.testing.expect(held_worst > 0.0);
-    try std.testing.expect(switched_worst <= 1.5 * held_worst);
+    var loudest: f32 = 0.0;
+    for ([_]usize{ 4, 2, 1 }) |every| {
+        try render_filter_switches(every, null, &buf);
+        const switched = largest_fourth_difference(&buf);
+        loudest = @max(loudest, switched);
+        std.debug.print("\n  fourth difference: switching every {d} blocks {d:.6}, the types held {d:.6}\n", .{ every, switched, held_worst });
+    }
+    try std.testing.expect(loudest <= 1.5 * held_worst);
 }
 
 /// The sound of render_arrangements.
@@ -1024,6 +1030,121 @@ test "filter: a voice that comes to a fade on its way hears nothing of an older 
         clean = clean and worst == 0.0;
     }
     try std.testing.expect(clean);
+}
+
+/// The sine chord of `render_filter_switches` through the SVF, its mode changed
+/// every `every` blocks so that each of the 42 ordered pairs comes once (or
+/// held at `held`), with the morph at `morph`.
+fn render_mode_changes(every: usize, held: ?u32, morph: f64, out: []f32) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const ps = &eng.param_state;
+    ps.set_param(.osc1_engine, 0.0);
+    ps.set_param(.filter_type, 0.0);
+    ps.set_param(.filter_cutoff, 1500.0);
+    ps.set_param(.filter_resonance, 0.4);
+    ps.set_param(.filter_morph, morph);
+    ps.set_param(.filter_sub_mode, @floatFromInt(held orelse 0));
+    for ([_]u8{ 48, 55, 60, 64, 67 }) |n| eng.handle_midi_event(&[_]u8{ 0x90, n, 90 });
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    for (0..40) |_| eng.process(&l, &r, BLOCK_SIZE);
+    var mode: usize = 0;
+    var step: usize = 1;
+    for (0..out.len / BLOCK_SIZE) |block| {
+        if (held == null and block % every == 0 and block > 0) {
+            // Round by steps of 1 to 6: from every mode to every other.
+            mode = (mode + step) % 7;
+            if ((block / every) % 7 == 0) step += 1;
+            ps.set_param(.filter_sub_mode, @floatFromInt(mode));
+        }
+        eng.process(&l, &r, BLOCK_SIZE);
+        @memcpy(out[block * BLOCK_SIZE ..][0..BLOCK_SIZE], &l);
+    }
+}
+
+test "filter: the SVF from any mode to any other leaves no burst above 6 kHz under a held chord" {
+    // Changed at the edge of a block, 41 of the 42 were heard, the loudest
+    // 13.6 dB under the signal.
+    const under_db = 80.0;
+    const every: usize = 17;
+    const alloc = std.testing.allocator;
+    const buf = try alloc.alloc(f32, BLOCK_SIZE * every * 43);
+    defer alloc.free(buf);
+    var at: [64]usize = undefined;
+    var under: [64]f64 = undefined;
+    // With the morph in its first hundredth too, where mode and morph are mixed.
+    for ([_]f64{ 0.0, 0.004 }) |morph| {
+        for (0..7) |mode| {
+            try render_mode_changes(every, @intCast(mode), morph, buf);
+            try std.testing.expectEqual(@as(usize, 0), try hf_bursts_of(buf, 44100.0, under_db, &at, &under));
+        }
+        try render_mode_changes(every, null, morph, buf);
+        const count = try hf_bursts_of(buf, 44100.0, under_db, &at, &under);
+        var loudest: f64 = 200.0;
+        for (under[0..@min(count, under.len)]) |db| loudest = @min(loudest, db);
+        std.debug.print("\n  morph {d}: {d} bursts in 42 changes of the mode, the loudest {d:.1} dB under the signal\n", .{ morph, count, loudest });
+        try std.testing.expectEqual(@as(usize, 0), count);
+    }
+}
+
+/// A held chord whose SVF goes from `from` to `to` at block 0, into `out`; a
+/// block later, in the midst of the fade, one more note begins if `second`.
+fn render_note_in_a_mode_change(from: u32, to: u32, second: bool, out: []f32) !void {
+    const eng = try create_test_engine();
+    defer destroy_test_engine(eng);
+    const ps = &eng.param_state;
+    ps.set_param(.osc1_engine, 0.0);
+    ps.set_param(.filter_type, 0.0);
+    ps.set_param(.filter_cutoff, 1500.0);
+    ps.set_param(.filter_resonance, 0.4);
+    ps.set_param(.filter_sub_mode, @floatFromInt(from));
+    for ([_]u8{ 48, 55, 60 }) |n| eng.handle_midi_event(&[_]u8{ 0x90, n, 60 });
+    var l: [BLOCK_SIZE * 40]f32 = undefined;
+    var r: [BLOCK_SIZE * 40]f32 = undefined;
+    render_bus(eng, &l, &r);
+    ps.set_param(.filter_sub_mode, @floatFromInt(to));
+    render_bus(eng, out[0..BLOCK_SIZE], r[0..BLOCK_SIZE]);
+    if (second) eng.handle_midi_event(&[_]u8{ 0x90, 72, 60 });
+    render_bus(eng, out[BLOCK_SIZE..], r[0 .. out.len - BLOCK_SIZE]);
+}
+
+test "filter: a note that begins while the mode of the SVF fades goes into the new mode as one held in it does" {
+    // The note alone is what it adds to the chord. With the fade behind it and
+    // its filter settled it is the note that began in the new mode, and on the
+    // way it is no rougher than in the rougher of the two modes.
+    const blocks = 32;
+    const n = BLOCK_SIZE * blocks;
+    const Take = struct {
+        fn note(from: u32, to: u32, out: *[n]f32) !void {
+            var chord: [n]f32 = undefined;
+            try render_note_in_a_mode_change(from, to, true, out);
+            try render_note_in_a_mode_change(from, to, false, &chord);
+            for (out, chord) |*x, c| x.* -= c;
+        }
+    };
+    var faded: [n]f32 = undefined;
+    var old: [n]f32 = undefined;
+    var new: [n]f32 = undefined;
+    var worst_after: f64 = 0.0;
+    var worst_rough: f64 = 0.0;
+    for (0..7) |from| {
+        const to: u32 = @intCast((from + 1) % 7);
+        try Take.note(@intCast(from), to, &faded);
+        try Take.note(@intCast(from), @intCast(from), &old);
+        try Take.note(to, to, &new);
+        var off: f64 = 0.0;
+        for (faded[n / 2 ..], new[n / 2 ..]) |a, b| off = @max(off, @abs(a - b));
+        var peak: f64 = 0.0;
+        for (new[n / 2 ..]) |x| peak = @max(peak, @abs(x));
+        try std.testing.expect(peak > 1e-3);
+        worst_after = @max(worst_after, off / peak);
+        const held = @max(largest_fourth_difference(&old), largest_fourth_difference(&new));
+        worst_rough = @max(worst_rough, largest_fourth_difference(&faded) / held);
+    }
+    std.debug.print("\n  a note in the fade of the mode: {d:.6} of its peak beside the new mode after it, {d:.3} times as rough as the modes held\n", .{ worst_after, worst_rough });
+    try std.testing.expect(worst_after < 1e-3);
+    try std.testing.expect(worst_rough < 1.5);
 }
 
 test "param change affects filter" {
