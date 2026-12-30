@@ -1,7 +1,7 @@
 """WP-193 Scene Morph Suite — Audio Ears 2-layer (real logic).
 
 Tests the 4-corner bilinear morph system:
-  SCN1-MorphClickFree      No steps during a 2s morph_x sweep (Engine + UR22)
+  SCN1-MorphClickFree      No steps during a 2s morph_x sweep, on either side
   SCN2-BilinearSpectrum    Each corner sounds with the pitch and the warp of its scene, the
                            middle (0.8,0.75) at their weighted mean
   SCN3-DiscreteHysteresis  Engine dominance switches at x≥0.55 after 50 ms dwell,
@@ -13,7 +13,7 @@ WorldSynth Engine dependencies:
   * scene_state + param_values push events (Task 9)
 
 Transport: TransportAdapter (audio_ears/core/transport.py), ws_send uses raw WS.
-Capture: record_raw/load_capture (engine), load_ur22_segment (UR22 loopback).
+Capture: record_raw/load_capture (engine), load_ur22_segment (UR22 loopback, score_ur22_semantic).
 Scoring: binary (SCN1/SCN3) + graded deviation (SCN2). No fake scores.
 """
 from __future__ import annotations
@@ -209,15 +209,49 @@ class _Sweeper(threading.Thread):
 # SCN1 — MorphClickFree
 # ═══════════════════════════════════════════════════════════════
 
+def _read_between(signal: np.ndarray, places: int = 4) -> list[np.ndarray]:
+    """The recording as if sampled a quarter, a half and three quarters of a sample later, and as it is.
+
+    The converters' band limit rounds a jump, and where its corner falls between two samples
+    their bend is a third smaller: of 60 jumps of a hundredth 3 passed. Read at four places none did.
+    """
+    spectrum = np.fft.rfft(signal)
+    wide = np.zeros(places * len(signal) // 2 + 1, dtype=complex)
+    wide[:len(spectrum)] = spectrum
+    dense = np.fft.irfft(wide, places * len(signal)) * places
+    return [dense[k::places] for k in range(places)]
+
+
+def swept_on_each_side(left: np.ndarray, right: np.ndarray, sr: int, copy: bool = False) -> dict:
+    """No step of a sweep in the sound, on either side; the lower score of the two counts.
+
+    The mean of the sides has half of a step that only one of them makes. A side without
+    the sound, or one whose level the sweep did not move, is 0: nothing was heard of it.
+    `copy`: the recording came through converters (_read_between).
+    """
+    found = {}
+    for side, signal in (("left", left), ("right", right)):
+        bend = max(swept_without_step(read, sr, beside_s=0.05)["worst"] for read in (_read_between(signal) if copy else [signal]))
+        swing_db = level_swing_db(signal, sr)
+        heard = swing_db >= 1.0 and rms_db(signal) > -60.0
+        found[side] = {"bend": bend, "swing_db": swing_db, "rms_db": rms_db(signal), "score": step_score(bend) if heard else 0}
+    return {
+        "objective_score": float(min(side["score"] for side in found.values())),
+        "sides": found,
+        "detail": ", ".join(f"{name} bends {side['bend']:.2f} times the steady sound, level moves {side['swing_db']:.1f} dB"
+                            for name, side in found.items()),
+    }
+
+
 def _test_scn1_morph_click_free(
-    adapter: TransportAdapter, cal=None, ur22=None, name_prefix: str = "scn1"
+    adapter: TransportAdapter, cal=None, name_prefix: str = "scn1"
 ) -> dict:
     """Sweep morph_x 0→1 across 4 continuous-parameter corners under a held sine: no step of it is in the sound.
 
     The detector this used looks for a jump of 50 times the usual one, in a
     sine about its whole height. How sharply the wave bends against its own
-    shows a jump of a hundredth (swept_without_step). Judged on the engine's
-    recording and, where there is one, on the UR22's; the lower score counts.
+    shows a jump of a hundredth (swept_without_step). Judged on each side of
+    the engine's recording here, of the UR22's in score_ur22_semantic.
     """
     _clean_setup(adapter)
     # 4 corners differ in osc1_level + osc1_detune (both continuous in whitelist).
@@ -250,41 +284,15 @@ def _test_scn1_morph_click_free(
     adapter.note_off(72)
     toggle_enable(adapter.ws_send, False)
 
-    # Analyze engine capture — load_capture returns (left, right, sr)
-    engine_left, engine_right, sr = load_capture(engine_path)
-    engine_mono = (engine_left + engine_right) * 0.5
-    engine_rms = rms_db(engine_mono)
-
-    def judged(mono) -> tuple[float, float, int]:
-        """(sharpest bend, how far the level went, score)"""
-        worst, swing_db = swept_without_step(mono, sr, beside_s=0.05)["worst"], level_swing_db(mono, sr)
-        return worst, swing_db, step_score(worst) if swing_db >= 1.0 and rms_db(mono) > -60.0 else 0
-
-    engine_bend, engine_swing_db, score = judged(engine_mono)
-
-    # UR22 loopback (3-path pflicht per memory feedback_immer_3_pfade)
-    ur22_bend: float | None = None
-    ur22_rms: float | None = None
-    if ur22 is not None:
-        seg = load_ur22_segment(rec_name, sr)
-        if seg is not None:
-            ur22_sig, _, _ = seg
-            ur22_mono = ur22_sig[:, 0] if ur22_sig.ndim > 1 else ur22_sig
-            ur22_rms = rms_db(ur22_mono)
-            if ur22_rms > -60.0:
-                ur22_bend, _, ur22_score = judged(ur22_mono)
-                score = min(score, ur22_score)
+    judged = swept_on_each_side(*load_capture(engine_path))
 
     return {
         "name": "SCN1-MorphClickFree",
-        "objective_score": float(score),
-        "passed": score >= TARGET,
+        "objective_score": judged["objective_score"],
+        "passed": judged["objective_score"] >= TARGET,
+        "detail": judged["detail"],
         "details": {
-            "engine_rms_db": engine_rms,
-            "engine_bend": engine_bend,
-            "engine_swing_db": engine_swing_db,
-            "ur22_rms_db": ur22_rms,
-            "ur22_bend": ur22_bend,
+            "sides": judged["sides"],
             "sweep_samples": len(sweeper.samples),
             "capture": str(engine_path),
         },
@@ -376,7 +384,7 @@ def scenes_heard(
 
 
 def _test_scn2_bilinear_spectrum(
-    adapter: TransportAdapter, cal=None, ur22=None, name_prefix: str = "scn2"
+    adapter: TransportAdapter, cal=None, name_prefix: str = "scn2"
 ) -> dict:
     """4 distinct-timbre corners, record each pure corner + a middle beside the center.
 
@@ -566,7 +574,7 @@ def square_not_sine(signal: np.ndarray, sr: int, hz: float, frame_s: float = 0.0
 
 
 def _test_scn3_discrete_hysteresis(
-    adapter: TransportAdapter, cal=None, ur22=None, name_prefix: str = "scn3"
+    adapter: TransportAdapter, cal=None, name_prefix: str = "scn3"
 ) -> dict:
     """4 corners with different osc1_engine. Sweep morph_x 0→1 along y=0.
 
@@ -672,15 +680,6 @@ def _test_scn3_discrete_hysteresis(
     passed = bool(sweep_ok and chatter_ok)
     score = 10.0 if passed else (5.0 if sweep_ok or chatter_ok else 0.0)
 
-    # UR22 presence check only — binary signal confirmation (per memory feedback_ur22_pflicht)
-    ur22_seen = False
-    if ur22 is not None:
-        seg = load_ur22_segment(sweep_name, sr)
-        if seg is not None:
-            ur22_sig, _, _ = seg
-            ur22_mono = ur22_sig[:, 0] if ur22_sig.ndim > 1 else ur22_sig
-            ur22_seen = rms_db(ur22_mono) > -60.0
-
     return {
         "name": "SCN3-DiscreteHysteresis",
         "objective_score": score,
@@ -692,7 +691,6 @@ def _test_scn3_discrete_hysteresis(
             "sweep_ok": sweep_ok,
             "chatter_jumps": chatter_jumps,
             "chatter_ok": chatter_ok,
-            "ur22_signal_seen": ur22_seen,
         },
     }
 
@@ -702,13 +700,13 @@ def _test_scn3_discrete_hysteresis(
 # ═══════════════════════════════════════════════════════════════
 
 def run_scene_morph_suite(
-    adapter: TransportAdapter, cal=None, ur22=None, **kwargs
+    adapter: TransportAdapter, cal=None, **kwargs
 ) -> dict:
     """Run SCN1 + SCN2 + SCN3 sequentially. Returns an aggregate dict."""
     tests: dict[str, dict] = {}
-    tests["SCN1-MorphClickFree"] = _test_scn1_morph_click_free(adapter, cal, ur22)
-    tests["SCN2-BilinearSpectrum"] = _test_scn2_bilinear_spectrum(adapter, cal, ur22)
-    tests["SCN3-DiscreteHysteresis"] = _test_scn3_discrete_hysteresis(adapter, cal, ur22)
+    tests["SCN1-MorphClickFree"] = _test_scn1_morph_click_free(adapter, cal)
+    tests["SCN2-BilinearSpectrum"] = _test_scn2_bilinear_spectrum(adapter, cal)
+    tests["SCN3-DiscreteHysteresis"] = _test_scn3_discrete_hysteresis(adapter, cal)
 
     scores = [t["objective_score"] for t in tests.values()]
     return {
@@ -721,7 +719,7 @@ def run_scene_morph_suite(
 
 
 def run_single_scene_test(
-    name: str, adapter: TransportAdapter, cal=None, ur22=None
+    name: str, adapter: TransportAdapter, cal=None
 ) -> dict:
     """Dispatch a single SCN* test. Returns {name, objective_score, passed, details}.
 
@@ -729,12 +727,26 @@ def run_single_scene_test(
     `python3 -m audio_ears_appliance --test SCN1-MorphClickFree` works.
     """
     if name == "SCN1-MorphClickFree":
-        return _test_scn1_morph_click_free(adapter, cal, ur22)
+        return _test_scn1_morph_click_free(adapter, cal)
     if name == "SCN2-BilinearSpectrum":
-        return _test_scn2_bilinear_spectrum(adapter, cal, ur22)
+        return _test_scn2_bilinear_spectrum(adapter, cal)
     if name == "SCN3-DiscreteHysteresis":
-        return _test_scn3_discrete_hysteresis(adapter, cal, ur22)
+        return _test_scn3_discrete_hysteresis(adapter, cal)
     raise KeyError(f"Unknown scene morph test: {name!r}")
+
+
+def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
+    """SCN1 on the UR22 copy of its sweep, each side by the rule of the capture. The comparison of the
+    copy with the capture (`ur22_verify_score`) stands where it is the lower one."""
+    for result in results:
+        if result.get("name") != "SCN1-MorphClickFree":
+            continue
+        loaded = load_ur22_segment("scn1_click_sweep", calibration=calibration)
+        judged = swept_on_each_side(*loaded, copy=True) if loaded else {"objective_score": 0.0, "detail": "no loopback recording of scn1_click_sweep"}
+        verify = result.get("ur22_verify_score")
+        result["ur22_score"] = judged["objective_score"] if verify is None else min(judged["objective_score"], float(verify))
+        result["ur22_detail"] = judged["detail"] + ("" if verify is None else f" | capture match {float(verify):.1f}")
+        result["ur22_semantic"] = True
 
 
 def get_result_recording_map() -> dict[str, list[str]]:

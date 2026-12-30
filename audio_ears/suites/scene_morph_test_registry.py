@@ -24,12 +24,12 @@ CAPTURE_REGISTRY: dict[str, SceneMorphTestSpec] = {
             "4 scenes with other values of osc1_level and detune. Morph on, "
             "note C5, sweep morph_x 0→1 over 2 s. How sharply the sine bends "
             "against its own bend shows a step of a hundredth of the level, "
-            "in the engine's recording and in the UR22's where there is one."
+            "on each side, in the engine's recording and in the UR22's."
         ),
         scoring=(
             "By the sharpest bend (step_score), the lower score of the two "
-            "recordings; 9 passes. 0 where the level moves by less than 1 dB "
-            "(the morph never ran) or nothing sounds."
+            "sides; 9 passes. 0 where the level of a side moves by less than "
+            "1 dB (the morph never ran) or nothing sounds on it."
         ),
     ),
     "SCN2-BilinearSpectrum": SceneMorphTestSpec(
