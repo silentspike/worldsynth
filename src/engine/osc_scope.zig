@@ -747,7 +747,14 @@ test "osc scope: a reader beside a writer that never waits sees whole views of o
     var last: f32 = 0.0;
     var out: [OSC_COUNT][POINTS]f32 = undefined;
     const began = try std.time.Instant.now();
-    while ((try std.time.Instant.now()).since(began) < 300 * std.time.ns_per_ms) {
+    // Where both share a core with other work, a look gets a view only every
+    // few milliseconds: until enough are looked at, and not for a fixed time.
+    while (true) {
+        const ns = (try std.time.Instant.now()).since(began);
+        if (ns > 30 * std.time.ns_per_s or (ns > 300 * std.time.ns_per_ms and seen > 100)) {
+            std.debug.print("\n[osc scope] {d} different views looked at in {d} ms\n", .{ seen, ns / std.time.ns_per_ms });
+            break;
+        }
         scope.views(&out);
         if (out[0][0] != last) seen += 1;
         last = out[0][0];
