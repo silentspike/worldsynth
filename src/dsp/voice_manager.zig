@@ -21,8 +21,9 @@ pub const VOICE_RESERVE: u32 = 4;
 /// tells a new note in a voice by its age.
 pub const NO_NOTE_AGE: u32 = std.math.maxInt(u32);
 
-/// The id of a note on an MPE member channel: below -1, so that nothing
-/// takes it for a host's (CLAP's are 0 and up, -1 is none). A key can sound
+/// The id of a note on an MPE member channel, or of a host's note on its
+/// channel: below -1, so that nothing takes it for the id a host gives
+/// (CLAP's are 0 and up, -1 is none). A key can sound
 /// on two channels at once (two fingers on one pitch); the id tells them apart.
 pub fn mpe_note_id(channel: u4, key: u7) i32 {
     return -2 - (@as(i32, channel) * 128 + @as(i32, key));
@@ -302,6 +303,7 @@ pub const VoiceManager = struct {
         self.pool.cold[c].note[s] = note;
         self.pool.cold[c].velocity[s] = velocity;
         self.pool.cold[c].note_id[s] = note_id;
+        self.pool.cold[c].host_id[s] = @max(note_id, -1);
         self.pool.cold[c].host_channel[s] = -1;
         self.pool.cold[c].layer[s] = layer;
         // steal_oldest returns max age → first-allocated must have highest age
@@ -399,6 +401,8 @@ pub const VoiceManager = struct {
         self.pool.cold[c].note[s] = note;
         self.pool.cold[c].velocity[s] = velocity;
         self.pool.cold[c].note_id[s] = note_id;
+        self.pool.cold[c].host_id[s] = @max(note_id, -1);
+        self.pool.cold[c].host_channel[s] = -1;
         self.pool.hot[c].phase_inc[s] = self.freq_of(note) / self.sample_rate;
         if (self.pool.hot[c].env_stage[s] == .release) self.pool.hot[c].env_stage[s] = .attack;
     }

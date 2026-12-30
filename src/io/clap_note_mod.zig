@@ -50,7 +50,7 @@ pub fn find_voice_by_note(pool: *const voice.VoicePool, note_id: i32, key: i16) 
     if (note_id >= 0) {
         for (&pool.hot, &pool.cold, 0..) |*hot_chunk, *cold_chunk, ci| {
             for (0..voice.CHUNK_SIZE) |si| {
-                if (hot_chunk.active[si] and cold_chunk.note_id[si] == note_id) {
+                if (hot_chunk.active[si] and cold_chunk.host_id[si] == note_id) {
                     return @intCast(ci * voice.CHUNK_SIZE + si);
                 }
             }
@@ -82,7 +82,7 @@ pub fn find_voice_by_note(pool: *const voice.VoicePool, note_id: i32, key: i16) 
 fn names_voice(pool: *const voice.VoicePool, c: usize, s: usize, event: *const clap_event_note_expression_t) bool {
     if (!pool.hot[c].active[s] or event.key > 127) return false;
     const cold = &pool.cold[c];
-    if (event.note_id >= 0 and cold.note_id[s] != event.note_id) return false;
+    if (event.note_id >= 0 and cold.host_id[s] != event.note_id) return false;
     const key: ?u7 = if (event.key < 0) null else @intCast(event.key);
     return cold.is_named(s, key, event.note_id, event.channel);
 }
@@ -126,7 +126,7 @@ fn activate_voice(pool: *voice.VoicePool, idx: u7, note: u8, note_id: i32) void 
     const loc = voice.VoicePool.voice_loc(idx);
     pool.hot[loc.chunk].active[loc.slot] = true;
     pool.cold[loc.chunk].note[loc.slot] = note;
-    pool.cold[loc.chunk].note_id[loc.slot] = note_id;
+    pool.cold[loc.chunk].host_id[loc.slot] = note_id;
     pool.cold[loc.chunk].host_channel[loc.slot] = 0;
 }
 

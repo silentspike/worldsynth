@@ -2,13 +2,16 @@ const std = @import("std");
 const clap_process = @import("clap_process.zig");
 const voice = @import("../dsp/voice.zig");
 const engine_mod = @import("../engine/engine.zig");
+const host_keys = @import("../engine/host_keys.zig");
 
 // ── The end of a host's note (CLAP NOTE_END) ────────────────────────
 // A note lives on after its note-off, in its release. A host that
 // modulates each note by itself keeps a voice of its own for it, and can
 // let go of that voice only when the plugin says the note is over. This
-// keeps the host's notes by their address and says so, once for each,
-// when its key is up and the last voice that plays it is silent.
+// keeps the host's notes by their address and says so, once for each, when
+// the last voice that plays it is silent and the note cannot sound again by
+// itself: a held key whose voice was taken is over in a poly layer, and not
+// in a mono one, which comes back to it.
 //
 // The notes of a chord and of the arpeggiator have no address of their own:
 // the note of the key that started them ends when that key comes up.
@@ -31,11 +34,10 @@ pub const NoteEnds = struct {
     /// The host took no more events: it has to be called again.
     waiting: bool = false,
 
-    /// Each note here has a key that is down or a voice that sounds; a key
-    /// more may come down for each in one callback.
-    /// The list is cleared at the end of a callback: of more notes than this in
-    /// one callback, the rest are not reported.
-    const CAPACITY = 2 * 128 + voice.MAX_VOICES;
+    /// Between two callbacks each note here has a voice that sounds or a key
+    /// down on its channel. (It was a key for each note, whatever its
+    /// channel: the notes past 768 were never over for the host.)
+    pub const CAPACITY = 128 * host_keys.CHANNELS + voice.MAX_VOICES;
     const NONE: u16 = std.math.maxInt(u16);
 
     /// Where a note is in the list.
@@ -53,13 +55,20 @@ pub const NoteEnds = struct {
     }
 
     /// An event of the host, before the engine takes it.
-    pub fn take(self: *NoteEnds, hdr: *const clap_process.clap_event_header_t) void {
+    pub fn take(self: *NoteEnds, hdr: *const clap_process.clap_event_header_t, out: ?*const clap_process.clap_output_events_t) void {
         if (hdr.space_id != clap_process.CLAP_CORE_EVENT_SPACE_ID or hdr.type != clap_process.CLAP_EVENT_NOTE_ON) return;
         const event: *const clap_process.clap_event_note_t = @ptrCast(@alignCast(hdr));
         if (event.key < 0 or event.key > 127) return;
         const note = Note{ .key = @intCast(event.key), .channel = event.channel, .note_id = event.note_id };
         // A host without ids strikes the same address again: one note to it.
-        if (self.count == CAPACITY or self.place(note) != null) return;
+        if (self.place(note) != null) return;
+        if (self.count == CAPACITY) {
+            // Only within one callback that strikes notes by the thousand:
+            // over at once for the host, which would keep its voice for ever
+            // otherwise. At sample 0, before whatever else goes out.
+            if (out) |events| _ = push(events, note, 0);
+            return;
+        }
         self.add(note);
     }
 
@@ -81,7 +90,7 @@ pub const NoteEnds = struct {
         for (&engine.voice_pool.hot, &engine.voice_pool.cold) |*hot, *cold| {
             for (0..voice.CHUNK_SIZE) |s| {
                 if (!hot.active[s]) continue;
-                const named = Note{ .key = cold.note[s], .channel = cold.host_channel[s], .note_id = cold.note_id[s] };
+                const named = Note{ .key = cold.note[s], .channel = cold.host_channel[s], .note_id = cold.host_id[s] };
                 if (self.place(named)) |i| sounding.set(i);
             }
         }
@@ -92,8 +101,9 @@ pub const NoteEnds = struct {
         self.first = .{NONE} ** 128;
         for (0..count) |i| {
             const note = self.notes[i];
-            const held = engine.key_layers[note.key] != 0 and engine.key_note_id[note.key] == note.note_id and engine.key_channel[note.key] == note.channel;
-            if (!held and !sounding.isSet(i)) {
+            const returns = host_keys.may_return(engine, @intCast(note.key)) and
+                host_keys.holds(engine, @intCast(note.key), .{ .id = note.note_id, .channel = note.channel });
+            if (!returns and !sounding.isSet(i)) {
                 if (push(events, note, frames -| 1)) continue;
                 self.waiting = true;
             }

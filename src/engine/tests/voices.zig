@@ -1437,14 +1437,14 @@ test "voices: a choked key is let go: in a mono layer the key under it takes the
     eng.param_state.set_param(.voice_mode, 1.0);
     var out_l: [BLOCK_SIZE]f32 = undefined;
     var out_r: [BLOCK_SIZE]f32 = undefined;
-    // With an id and a channel, and with neither.
-    for ([_][2]i32{ .{ 5, 0 }, .{ -1, -1 } }) |name| {
+    // Named by its key with an id and a channel, with neither, and by its id.
+    for ([_][2]i32{ .{ 5, 0 }, .{ -1, -1 }, .{ 5, 0 } }, [_]bool{ true, true, false }) |name, by_key| {
         eng.process(&out_l, &out_r, BLOCK_SIZE);
         eng.key_from_host(true, 60, 100, if (name[0] < 0) -1 else 4, @intCast(name[1]));
         for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
         eng.key_from_host(true, 64, 100, name[0], @intCast(name[1]));
         for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
-        eng.choke_from_host(64, name[0], @intCast(name[1]));
+        eng.choke_from_host(if (by_key) 64 else null, name[0], @intCast(name[1]));
         for (0..8) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
         try std.testing.expectEqual(@as(u8, 0), eng.key_layers[64]);
         try std.testing.expect(voice_of(eng, 64, 0) == null);
@@ -1487,9 +1487,8 @@ test "voices: a choke of the host ends the note it names, by key, by id, or both
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 0), eng.voice_manager.active_count());
 
-    // With the chord memory a key is its chord, and the voices of the chord
-    // carry no id: the id of the key ends all of them, and the chord memory
-    // asks for none of them any more.
+    // With the chord memory a key is its chord: the id of the key ends all
+    // the voices of it, and the chord memory asks for none of them any more.
     eng.param_state.set_param(.chord_on, 1.0);
     eng.param_state.set_param(.chord_interval_1, 4.0);
     eng.param_state.set_param(.chord_interval_2, 7.0);
@@ -1525,9 +1524,18 @@ test "voices: a choke of the host ends the note it names, by key, by id, or both
     // (a host may send it after the note-on of the next note of that key).
     eng.key_from_host(false, 48, 0, 77, 0);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
-    try std.testing.expectEqual(@as(i32, 11), eng.key_note_id[48]);
+    try std.testing.expectEqual(@as(i32, 11), eng.host_book.ids[48][0]);
     try std.testing.expectEqual(voice.EnvStage.sustain, eng.envelopes[shared].stage);
+    // The same by the id alone, and of the key that struck the shared note.
+    eng.key_from_host(true, 55, 100, 13, 0);
+    for (0..10) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+    try std.testing.expectEqual(@as(u32, 5), eng.voice_manager.active_count());
     eng.choke_from_host(null, 11, -1);
+    for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
+    try std.testing.expectEqual(@as(u32, 3), eng.voice_manager.active_count());
+    try std.testing.expectEqual(shared, voice_of(eng, 55, 0) orelse return error.TestUnexpectedResult);
+    try std.testing.expectEqual(voice.EnvStage.sustain, eng.envelopes[shared].stage);
+    eng.choke_from_host(null, 13, -1);
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 0), eng.voice_manager.active_count());
 
@@ -1539,11 +1547,11 @@ test "voices: a choke of the host ends the note it names, by key, by id, or both
     for (0..4) |_| eng.process(&out_l, &out_r, BLOCK_SIZE);
     try std.testing.expectEqual(@as(u32, 0), eng.voice_manager.active_count());
     try std.testing.expectEqual(cc_before, eng.voice_manager.last_cc_seq.load(.acquire));
-    for (eng.key_note_id) |id| try std.testing.expectEqual(@as(i32, -1), id);
+    for (eng.host_book.ids) |ids| for (ids) |id| try std.testing.expectEqual(@as(i32, -1), id);
     // "All notes off" by MIDI forgets the ids as well.
     eng.key_from_host(true, 50, 100, 9, 0);
     eng.handle_midi_event(&[_]u8{ 0xB0, 123, 0 });
-    try std.testing.expectEqual(@as(i32, -1), eng.key_note_id[50]);
+    try std.testing.expectEqual(@as(i32, -1), eng.host_book.ids[50][0]);
 }
 
 test "voices: when the pool is nearly full the oldest note fades out and makes room" {
