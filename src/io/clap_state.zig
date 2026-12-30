@@ -365,7 +365,12 @@ fn read_whole_state(state: *param.ParamState, bytes: []const u8, known: ?*const 
         const id = std.mem.readInt(u16, entry[0..2], .little);
         if (id < param.PARAM_COUNT) held[id] = true;
         const written: f64 = @bitCast(std.mem.readInt(u64, entry[2..10], .little));
-        if (id >= param.PARAM_COUNT or !std.math.isFinite(written)) continue;
+        if (id >= param.PARAM_COUNT) continue;
+        if (!std.math.isFinite(written)) {
+            // As in a preset: the default amount belongs to the default route.
+            if (param.is_route_amount(id)) value_of[id] = 0.0;
+            continue;
+        }
         const value = param.within_range(id, written) orelse continue;
         value_of[id] = value;
         named[id] = true;
@@ -1377,9 +1382,9 @@ test "a state from before the whole state loads as it did, and one from a build 
         engine.param_state.set_param(.fx_delay_mix, 0.9);
         engine.param_state.set_param(.osc1_engine, 6.0);
         engine.param_state.set_param(.layer_output, 3.0);
-        var bytes: [8 + 6 * whole_entry_size]u8 = undefined;
+        var bytes: [8 + 7 * whole_entry_size]u8 = undefined;
         @memcpy(bytes[0..4], &whole_magic);
-        std.mem.writeInt(u32, bytes[4..8], 6, .little);
+        std.mem.writeInt(u32, bytes[4..8], 7, .little);
         const entries = [_]struct { id: u16, value: f64 }{
             .{ .id = @intFromEnum(param.ParamID.fx_reverb_mix), .value = 0.62 },
             .{ .id = 5000, .value = 1.0 },
@@ -1387,6 +1392,7 @@ test "a state from before the whole state loads as it did, and one from a build 
             .{ .id = @intFromEnum(param.ParamID.osc1_engine), .value = 42.0 },
             .{ .id = @intFromEnum(param.ParamID.layer_output), .value = 99.0 },
             .{ .id = @intFromEnum(param.ParamID.osc1_uni_count), .value = 99.0 },
+            .{ .id = param.MOD_MATRIX_BASE + 2, .value = std.math.nan(f64) },
         };
         for (entries, 0..) |entry, i| {
             std.mem.writeInt(u16, bytes[8 + i * whole_entry_size ..][0..2], entry.id, .little);
@@ -1402,6 +1408,8 @@ test "a state from before the whole state loads as it did, and one from a build 
         try std.testing.expectEqual(defaults.values[@intFromEnum(param.ParamID.osc1_engine)], snap.values[@intFromEnum(param.ParamID.osc1_engine)]);
         try std.testing.expectEqual(@as(f64, 0.0), snap.values[@intFromEnum(param.ParamID.layer_output)]);
         try std.testing.expectEqual(@as(f64, 16.0), snap.values[@intFromEnum(param.ParamID.osc1_uni_count)]);
+        // A route without a number for its amount moves nothing.
+        try std.testing.expectEqual(@as(f64, 0.0), snap.values[param.MOD_MATRIX_BASE + 2]);
         // Cut short, it is not read at all.
         try std.testing.expect(!read_whole_state(&engine.param_state, bytes[0 .. bytes.len - 1], null));
     }
@@ -1966,6 +1974,31 @@ test "a state from before the formant filter's vowel moved to the morph keeps it
         }
     }
     std.debug.print("\n", .{});
+}
+
+test "a route taken out of the matrix is out in a state of the host, on layer A and on the ones that save only what is not their default" {
+    const amount = param.MOD_MATRIX_BASE + 2;
+    const synth = try create_test_synth();
+    defer destroy_test_synth(synth);
+    const engine = synth.engine.?;
+    // Every layer begins with it: the first LFO to the cutoff. Out on A and C.
+    for ([_]usize{ 0, 2 }) |layer| {
+        try std.testing.expect(engine.layer_state(layer).read_snapshot().values[amount] != 0.0);
+        engine.layer_state(layer).set_param(@enumFromInt(amount), 0.0);
+    }
+    var out_ctx = MockOutputStream{};
+    const ostream = clap_ostream_t{ .ctx = @ptrCast(&out_ctx), .write = MockOutputStream.write_fn };
+    try std.testing.expect(state_save(&synth.plugin, &ostream));
+
+    const other = try create_test_synth();
+    defer destroy_test_synth(other);
+    var in_ctx = MockInputStream{ .data = out_ctx.buffer[0..out_ctx.pos] };
+    const istream = clap_istream_t{ .ctx = @ptrCast(&in_ctx), .read = MockInputStream.read_fn };
+    try std.testing.expect(state_load(&other.plugin, &istream));
+    for (0..param.LAYER_COUNT) |layer| {
+        const want: f64 = if (layer == 0 or layer == 2) 0.0 else param.ParamSnapshot.init_defaults().values[amount];
+        try std.testing.expectEqual(want, other.engine.?.layer_state(layer).read_snapshot().values[amount]);
+    }
 }
 
 test "a state from before the physical string's pluck color loads it at 0, the white burst it played; one of now keeps its color (WP-530)" {

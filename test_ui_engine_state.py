@@ -42,6 +42,7 @@ CASES = [
     ("LFO sync", [(53, 1)], "btn-lfo-sync", {"on": True}),
     ("LFO destination cutoff off", [(220, -1), (222, 0.0)], "btn-lfo-dest-cut", {"on": False}),
     ("LFO destination pitch on", [(226, 0), (227, 2), (228, 1.0)], "btn-lfo-dest-pit", {"on": True}),
+    ("LFO destination resonance on, its route in the sixth slot", [(235, 0), (236, 1), (237, 0.5)], "btn-lfo-dest-res", {"on": True}),
     ("LFO ratio", [(54, 2)], "select-lfo-ratio", {"index": 2}),
     ("LFO bus", [(122, 1)], "select-lfo-bus", {"index": 1}),  # lfo_bus; 130 is the second LFO's waveform
     ("matrix cell LFO 1 to pitch", [], "cell-mod-lfo-1-pitch", {"on": True}),

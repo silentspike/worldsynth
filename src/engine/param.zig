@@ -1058,6 +1058,12 @@ pub fn number_of(layer: usize, id: ParamID) u32 {
 pub const MOD_MATRIX_BASE: usize = 220;
 pub const MOD_MATRIX_SLOT_STRIDE: usize = 3;
 pub const MOD_MATRIX_SLOT_COUNT: usize = 8;
+
+/// Whether a number is the amount of a route of the modulation matrix.
+pub fn is_route_amount(id: usize) bool {
+    return id >= MOD_MATRIX_BASE and id < MOD_MATRIX_BASE + MOD_MATRIX_SLOT_COUNT * MOD_MATRIX_SLOT_STRIDE and
+        (id - MOD_MATRIX_BASE) % MOD_MATRIX_SLOT_STRIDE == 2;
+}
 pub const LFO_STEP_BASE: usize = 300;
 pub const LFO_DRAW_BASE: usize = 400;
 pub const LFO_STEP_COUNT: usize = 16;
@@ -1146,6 +1152,10 @@ pub const ParamSnapshot = struct {
         inline for (@typeInfo(ParamID).@"enum".fields) |field| {
             snap.values[field.value] = spec(@enumFromInt(field.value)).default;
         }
+        // The first route: the first LFO (source 0) to the cutoff (target 0),
+        // 0.65 octaves either way. It is heard once the LFO has a depth, and
+        // it stands in the matrix as any other.
+        snap.values[MOD_MATRIX_BASE + 2] = 0.65;
         // The user wavetable: key 0 a sine, key 1 a saw of eight harmonics.
         snap.values[WT_USER_BASE] = 1.0;
         for (0..8) |n| snap.values[WT_USER_BASE + WT_USER_HARMONICS + n] = 1.0 / @as(f64, @floatFromInt(n + 1));

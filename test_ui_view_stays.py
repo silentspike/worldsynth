@@ -100,8 +100,8 @@ class ViewStays(unittest.TestCase):
     def test_the_route_of_the_matrix(self):
         """Each layer has its own routes: A's waits while B is shown. Closed with the route that INIT takes away, and not opened by the next in its slot."""
         self.init()
-        for _ in range(2):  # makes the route, then opens it
-            self.client.click(testid="cell-mod-lfo-1-cutoff")
+        for _ in range(2):  # makes the route, then opens it; not one a new sound has, INIT would put it back
+            self.client.click(testid="cell-mod-lfo-1-pitch")
             time.sleep(0.3)
         amount = lambda: self.client.control_state(["input-mod-amount"])["input-mod-amount"]
         self.assertIsNotNone(amount(), "a click on the route opens its amount")

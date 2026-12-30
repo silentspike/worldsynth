@@ -1063,6 +1063,94 @@ test "LFO random: a rate beyond its range plays as the end of the range, soundin
     }
 }
 
+test "matrix: the amount of the one route goes through zero and nothing else begins to move" {
+    // With no slot above 0.001 the engine took the first LFO to the cutoff
+    // by itself, 0.65 octaves either way. A route from that LFO to the pitch
+    // whose amount was turned through zero moved the cutoff just there, and
+    // one to the cutoff itself jumped to 0.65. The sound with the amount at
+    // zero is the sound without the LFO.
+    const blocks = 64;
+    var still: [blocks * BLOCK_SIZE]f32 = undefined;
+    var pitch_at_zero: [blocks * BLOCK_SIZE]f32 = undefined;
+    var cutoff_at_zero: [blocks * BLOCK_SIZE]f32 = undefined;
+    var as_begun: [blocks * BLOCK_SIZE]f32 = undefined;
+    for ([_]*[blocks * BLOCK_SIZE]f32{ &still, &pitch_at_zero, &cutoff_at_zero, &as_begun }, [_]f64{ 0.0, 1.0, 1.0, 1.0 }, [_]?f64{ 2.0, 2.0, 0.0, null }) |out, depth, target| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        const ps = &eng.param_state;
+        ps.set_param(.osc1_engine, 1.0); // saw
+        ps.set_param(.filter_cutoff, 1000.0);
+        ps.set_param(.lfo_rate, 8.0);
+        ps.set_param(.lfo_depth, depth);
+        if (target) |to| {
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE), 0.0);
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 1), to); // pitch or cutoff
+            ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), 0.0);
+        }
+        eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
+        var right: [BLOCK_SIZE]f32 = undefined;
+        for (0..blocks) |b| eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &right, BLOCK_SIZE);
+    }
+    var peak: f32 = 0.0;
+    var moved: [3]f32 = .{ 0.0, 0.0, 0.0 };
+    for (still, pitch_at_zero, cutoff_at_zero, as_begun) |x, pitch, cutoff, begun| {
+        peak = @max(peak, @abs(x));
+        for (&moved, [_]f32{ pitch, cutoff, begun }) |*most, y| most.* = @max(most.*, @abs(y - x));
+    }
+    std.debug.print("\nroute at zero: the sound moves by {d:.6} (pitch) and {d:.6} (cutoff) of a peak of {d:.3}; as the sound begins, with its route, by {d:.6}\n", .{ moved[0], moved[1], peak, moved[2] });
+    try std.testing.expect(peak > 0.01);
+    try std.testing.expectEqual(@as(f32, 0.0), moved[0]);
+    try std.testing.expectEqual(@as(f32, 0.0), moved[1]);
+    // The depth of the LFO moves the cutoff of a sound that has not been touched.
+    try std.testing.expect(moved[2] > 0.01 * peak);
+}
+
+test "matrix: a sound as it begins goes 0.65 octaves either way with the first LFO, and stands still without its route" {
+    // As far as it went while the engine took the LFO there by itself. A
+    // square LFO of 1 Hz stands at either end long enough to be read: as
+    // loud there as the same saw under a cutoff that is set to that place.
+    const seen = struct {
+        /// The level between 0.25 and 0.45 s and between 0.75 and 0.95 s.
+        fn levels(cutoff: f64, depth: f64, route: bool) ![2]f64 {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            const ps = &eng.param_state;
+            ps.set_param(.osc1_engine, 1.0); // saw
+            ps.set_param(.filter_cutoff, cutoff);
+            ps.set_param(.lfo_waveform, 2.0); // square
+            ps.set_param(.lfo_rate, 1.0);
+            ps.set_param(.lfo_depth, depth);
+            if (!route) ps.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), 0.0);
+            // The partials of this note stand around the cutoff: its level tells where the cutoff is.
+            eng.handle_midi_event(&[_]u8{ 0x90, 84, 100 });
+            var left: [BLOCK_SIZE]f32 = undefined;
+            var right: [BLOCK_SIZE]f32 = undefined;
+            var power: [2]f64 = .{ 0.0, 0.0 };
+            var count: [2]f64 = .{ 0.0, 0.0 };
+            for (0..330) |b| {
+                eng.process(&left, &right, BLOCK_SIZE);
+                const at = @as(f64, @floatFromInt(b * BLOCK_SIZE)) / 44100.0;
+                const half: usize = if (at < 0.5) 0 else 1;
+                const within = at - 0.5 * @as(f64, @floatFromInt(half));
+                if (within < 0.25 or within > 0.45) continue;
+                for (left) |x| power[half] += @as(f64, x) * x;
+                count[half] += BLOCK_SIZE;
+            }
+            return .{ 10.0 * @log10(power[0] / count[0]), 10.0 * @log10(power[1] / count[1]) };
+        }
+    }.levels;
+    const moved = try seen(1000.0, 1.0, true);
+    const up = try seen(1000.0 * @exp2(0.65), 0.0, true);
+    const down = try seen(1000.0 * @exp2(-0.65), 0.0, true);
+    const taken_out = try seen(1000.0, 1.0, false);
+    const still = try seen(1000.0, 0.0, true);
+    std.debug.print("\ninit under its LFO: {d:.3} and {d:.3} dB; cutoff set 0.65 octaves up {d:.3}, down {d:.3}; without its route {d:.3} and {d:.3}, at rest {d:.3} and {d:.3}\n", .{ moved[0], moved[1], up[0], down[1], taken_out[0], taken_out[1], still[0], still[1] });
+    try std.testing.expect(up[0] - down[1] > 1.0);
+    try std.testing.expectApproxEqAbs(up[0], moved[0], 0.05);
+    try std.testing.expectApproxEqAbs(down[1], moved[1], 0.05);
+    try std.testing.expectEqual(still, taken_out);
+}
+
 /// The largest second difference of a recording: of a steady sine its size times the square of its angle a sample, of a step the step itself.
 fn sharpest_kink(samples: []const f32) f64 {
     var largest: f64 = 0.0;

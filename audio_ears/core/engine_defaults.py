@@ -62,7 +62,9 @@ def engine_defaults() -> dict[int, float]:
     for first, count in blocks.values():
         for number in range(first, first + count):
             layer_a.setdefault(number, 0.0)
-    # The user's wavetable (ParamSnapshot.init_defaults): key 0 a sine, key 1 a saw of eight harmonics.
+    # What a sound begins with beside its named parameters (ParamSnapshot.init_defaults). The first route: LFO 1 to the cutoff.
+    layer_a[constant["MOD_MATRIX_BASE"] + 2] = 0.65
+    # The user's wavetable: key 0 a sine, key 1 a saw of eight harmonics.
     user = constant["WT_USER_BASE"]
     layer_a[user] = 1.0
     for n in range(8):

@@ -1789,12 +1789,11 @@ test "ladder: the voices' ladders run four at a time are bit for bit the voices 
     }
 }
 
-test "filter: the LFO without a slot in the matrix moves the cutoff of a filter, but not the formants' place (WP-513)" {
-    // A state from before the formant filter's cutoff did something, with the
-    // LFO's depth up and no slot (or one onto the cutoff, whose amount the
-    // migration sets to 0), is to stand still as it did.
+test "filter: the LFO moves the cutoff of any filter by the route a sound begins with, and none without it" {
+    // The formants' place is the cutoff of their filter. With the route
+    // taken out (its amount at 0) an LFO with a depth moves nothing.
     const render = struct {
-        fn run(filter_type: f64, depth: f64, out: *[48 * BLOCK_SIZE]f32) !void {
+        fn run(filter_type: f64, depth: f64, route: bool, out: *[48 * BLOCK_SIZE]f32) !void {
             const eng = try create_test_engine();
             defer destroy_test_engine(eng);
             eng.param_state.set_param(.osc1_engine, 1.0); // saw
@@ -1802,25 +1801,26 @@ test "filter: the LFO without a slot in the matrix moves the cutoff of a filter,
             eng.param_state.set_param(.filter_cutoff, 1000.0);
             eng.param_state.set_param(.lfo_rate, 8.0);
             eng.param_state.set_param(.lfo_depth, depth);
+            if (!route) eng.param_state.set_param(@enumFromInt(param.MOD_MATRIX_BASE + 2), 0.0);
             eng.handle_midi_event(&[_]u8{ 0x90, 48, 100 });
             var right: [BLOCK_SIZE]f32 = undefined;
             for (0..48) |b| eng.process(out[b * BLOCK_SIZE ..][0..BLOCK_SIZE], &right, BLOCK_SIZE);
         }
     }.run;
-    for ([_]f64{ 0.0, 3.0 }) |filter_type| {
+    for ([_]f64{ 0.0, 3.0, 0.0, 3.0 }, [_]bool{ true, true, false, false }) |filter_type, route| {
         var still: [48 * BLOCK_SIZE]f32 = undefined;
         var moved: [48 * BLOCK_SIZE]f32 = undefined;
-        try render(filter_type, 0.0, &still);
-        try render(filter_type, 1.0, &moved);
+        try render(filter_type, 0.0, route, &still);
+        try render(filter_type, 1.0, route, &moved);
         var diff: f32 = 0.0;
         var peak: [2]f32 = .{ 0.0, 0.0 };
         for (still, moved) |x, y| {
             diff = @max(diff, @abs(x - y));
             peak = .{ @max(peak[0], @abs(x)), @max(peak[1], @abs(y)) };
         }
-        std.debug.print("\n[WP-513] filter type {d}: the LFO without a slot changes the sound by {d:.6} (peaks {d:.3}, {d:.3})\n", .{ filter_type, diff, peak[0], peak[1] });
+        std.debug.print("\n[WP-513] filter type {d}, route {}: the LFO changes the sound by {d:.6} (peaks {d:.3}, {d:.3})\n", .{ filter_type, route, diff, peak[0], peak[1] });
         try std.testing.expect(peak[0] > 0.01 and peak[1] > 0.01);
-        if (filter_type == 3.0) try std.testing.expectEqual(@as(f32, 0.0), diff) else try std.testing.expect(diff > 0.01 * peak[0]);
+        if (route) try std.testing.expect(diff > 0.01 * peak[0]) else try std.testing.expectEqual(@as(f32, 0.0), diff);
     }
 }
 
