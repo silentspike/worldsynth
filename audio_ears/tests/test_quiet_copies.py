@@ -30,6 +30,9 @@ OWN["osc_wt_morph_fast"] = test_osc_wavetable_takes.course
 OWN["osc_chord_legato"] = lambda _: test_osc_expression.legato()
 
 CALIBRATION = {"ur22_level_offset": 0.0, "ur22_noise_floor_db": -90.0}
+# The noise every loop has (-100 dBFS). In a copy without any, the least that is left of a sound stands over nothing, and
+# is counted as a click.
+NOISE = 1e-5
 
 
 def _over_the_loop(monkeypatch, name, gain_db):
@@ -46,6 +49,7 @@ def _over_the_loop(monkeypatch, name, gain_db):
         if n not in takes:
             return None
         back = takes[n] * np.float32(10.0 ** (gain_db / 20.0))
+        back = back + np.float32(NOISE) * np.random.default_rng(1).standard_normal(len(back)).astype(np.float32)
         return back, back, rate
 
     monkeypatch.setattr(oscillators, "_load", lambda n: (takes.get(n, np.zeros(0, np.float32)), rate))

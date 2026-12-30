@@ -5,6 +5,7 @@ import pytest
 from audio_ears.core import capture
 from audio_ears.suites import filters_v2
 from audio_ears.suites.filter_limits import RANGE_TONE_HZ
+from audio_ears.suites.filter_quiet import RESTS, TONE_HZ, is_rest
 from audio_ears.suites.test_registry import AGGREGATES, RECORDINGS
 
 SR = 48000
@@ -54,14 +55,37 @@ def test_one_recording_with_nan_is_red_however_it_is_asked_for(takes, test_filte
 def test_a_missing_recording_is_no_verdict_and_red(takes, test_filter):
     (takes / f"{STABILITY[3]}.f32raw").unlink()
     r = stability(test_filter)
-    assert r["objective_score"] < 9 and r["passed"] is False and f"no verdict, no recording of: {STABILITY[3]}" in r["detail"], r
+    assert (r["objective_score"], r["passed"]) == (0, False) and f"no verdict, no recording of: {STABILITY[3]}" in r["detail"], r
 
 
 def test_no_recording_at_all_is_no_verdict_and_red(takes):
     for name in STABILITY:
         (takes / f"{name}.f32raw").unlink()
     r = stability({"12-Stability"})
-    assert r["objective_score"] < 9 and r["passed"] is False and "no verdict" in r["detail"], r
+    assert (r["objective_score"], r["passed"]) == (0, False) and "no verdict" in r["detail"], r
+
+
+def routed(takes):
+    """The three routings of a low pass and a high pass, as they should sound."""
+    t = np.arange(3 * SR) / SR
+    low, mid, high = (0.1 * np.sin(2 * np.pi * hz * t) for hz in (100, 1000, 8000))
+    write(takes, "dual_serial", mid + 0.01 * (low + high))
+    write(takes, "dual_parallel", low + mid + high)
+    np.column_stack([low + mid, mid + high]).astype(np.float32).tofile(takes / "dual_split.f32raw")
+
+
+@pytest.mark.parametrize("gone", [(), ("dual_parallel",), ("dual_split",), ("dual_parallel", "dual_split")], ids=["none", "parallel", "split", "both"])
+@pytest.mark.parametrize("test_filter", [{"15-DualRouting"}, None])
+def test_the_chain_alone_is_no_verdict_on_the_other_routings(takes, test_filter, gone):
+    routed(takes)
+    for name in gone:
+        (takes / f"{name}.f32raw").unlink()
+    r = next(r for r in filters_v2._analyze_all([], {}, test_filter=test_filter) if r["name"] == "15-DualRouting")
+    if gone:
+        assert (r["objective_score"], r["passed"]) == (0, False), r["detail"]
+        assert f"no verdict, no recording of: {', '.join(gone)};" in r["detail"], r["detail"]
+    else:
+        assert (r["objective_score"], r["passed"]) == (10, True), r["detail"]
 
 
 def test_one_recording_asked_for_is_judged_alone(takes):
@@ -116,9 +140,12 @@ def test_the_range_beside_another_note_is_no_measurement(takes):
 
 
 def test_every_rule_asks_for_what_its_analysis_measured(takes, monkeypatch):
-    # The range is measured beside the note its test plays, and no other tone is taken for it.
+    # The range is measured beside the note its test plays, and no other tone is taken for it: the full one, the one at
+    # -60 dBFS, and none where the loop is at rest.
+    second = 2 * np.pi * np.arange(3 * SR) / SR
     for name in AGGREGATES["24-DynRange"].recordings:
-        write(takes, name, 0.2 * np.sin(2 * np.pi * RANGE_TONE_HZ * np.arange(3 * SR) / SR))
+        tone = 0.001 * np.sin(TONE_HZ * second) if name.startswith("dr_soft_") else 0.2 * np.sin(RANGE_TONE_HZ * second)
+        write(takes, name, np.zeros(3 * SR) if is_rest(name) else tone)
     asked, rule = {}, filters_v2.score_recording
 
     def score(name, metrics):
@@ -130,8 +157,12 @@ def test_every_rule_asks_for_what_its_analysis_measured(takes, monkeypatch):
     assert not [r["name"] for r in results if "NO VERDICT" in r["detail"]]
     # And every test gives the catalog what its conditions read: without it they are not met, whatever was measured.
     assert not {r["name"]: r["missing_metrics"] for r in results if r.get("missing_metrics")}
-    # One recording has no measure of its own: the spectrum of the voices is judged as the test.
-    assert set(RECORDINGS) - set(asked) == {"voices"}
+    # These have no measure of their own: the spectrum of the voices is judged as the test, and the takes of the loop at rest
+    # and of the tones at -60 dBFS are read together by theirs. None of them is given a grade.
+    together = {"voices", *(name for name in RECORDINGS if is_rest(name) or name.startswith("dr_soft_"))}
+    assert len(together) == 1 + 2 * RESTS + 8 and set(RECORDINGS) - set(asked) == together
+    alone = {r["name"]: r for r in results if r["name"] in together}
+    assert set(alone) == together and not [name for name, r in alone.items() if r.get("objective_score") is not None]
     scored = [name for name, given in asked.items() if isinstance(given, int)]
     assert len({RECORDINGS[name].group for name in scored}) >= 20, scored
     for name in scored:

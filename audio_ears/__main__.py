@@ -770,9 +770,11 @@ def main():
         # read its own only.
         ur22_checked = collect_ur22_signal_results(modified_after=suite_capture_started_at)
         from audio_ears.core import ur22_align, ur22_session
-        from audio_ears.core.ur22 import UR22_LOCAL_SESSION as _session_copy
-        _session_clock = ur22_align.read_session_clock(_session_copy, cal.get("sample_rate", 48000))
-        if _session_clock is not None:
+        from audio_ears.core.ur22 import session_copies
+        for _session_copy in session_copies():
+            _session_clock = ur22_align.read_session_clock(_session_copy, cal.get("sample_rate", 48000))
+            if _session_clock is None:
+                continue
             _events = _session_clock.loss_events()
             _seconds = _session_clock.times[-1] - _session_clock.times[0]
             _ppm = _session_clock.rate_offset_ppm()
@@ -895,7 +897,7 @@ def main():
         verdict = decision.verdict
         print(f"  RELEASE: {verdict}")
         # Timing unchecked is not a failure of what was judged: the run ends 0.
-        outcome_code = 0 if verdict in ("GO", "TIMING UNCHECKED") else 1
+        outcome_code = {"GO": 0, "TIMING UNCHECKED": 0, "INCOMPLETE": NOT_MEASURED}.get(verdict, 1)
         if run_problems:
             # Not a result: what was measured is not known (#547).
             print(f"  RUN ERROR: {len(run_problems)} problem(s) with what was measured, see above")

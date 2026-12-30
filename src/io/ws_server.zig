@@ -12,6 +12,7 @@ const preset_format = @import("../presets/format.zig");
 const preset_library = @import("preset_library.zig");
 const midi_map_file = @import("midi_map_file.zig");
 const grain_scope_mod = @import("../engine/grain_scope.zig");
+const stereo_meter = @import("stereo_meter.zig");
 const input_pitch_mod = @import("../engine/input_pitch.zig");
 const ws_input_pitch = @import("ws_input_pitch.zig");
 const ws_clock = @import("ws_clock.zig");
@@ -89,8 +90,19 @@ pub const ParamEchoes = struct {
     mutex: std.Thread.Mutex = .{},
     changed: [param_mod.LAYER_COUNT][param_mod.PARAM_WORDS]u64 = [_][param_mod.PARAM_WORDS]u64{[_]u64{0} ** param_mod.PARAM_WORDS} ** param_mod.LAYER_COUNT,
     value: [param_mod.LAYER_COUNT][param_mod.PARAM_COUNT]f64 = undefined,
-    from: [param_mod.LAYER_COUNT][param_mod.PARAM_COUNT]?*const anyopaque = undefined,
+    from: [param_mod.LAYER_COUNT][param_mod.PARAM_COUNT]?*const anyopaque = [_][param_mod.PARAM_COUNT]?*const anyopaque{[_]?*const anyopaque{null} ** param_mod.PARAM_COUNT} ** param_mod.LAYER_COUNT,
+    /// The calls of `take` so far, and the one each value was noted before.
+    period: u32 = CROSSING_PERIODS + 1,
+    noted: [param_mod.LAYER_COUNT][param_mod.PARAM_COUNT]u32 = [_][param_mod.PARAM_COUNT]u32{[_]u32{0} ** param_mod.PARAM_COUNT} ** param_mod.LAYER_COUNT,
+    /// Set by a client while another value for it may still have been on its
+    /// way there (another client's, or one no client set: a scene, an undo, a
+    /// MIDI controller): that one arrives after its own and stays in its window.
+    /// Said once more, to it too, as soon as the parameter stands still for a
+    /// period (at once, it would meet a hand that is still turning it).
+    crossed: [param_mod.LAYER_COUNT][param_mod.PARAM_WORDS]u64 = [_][param_mod.PARAM_WORDS]u64{[_]u64{0} ** param_mod.PARAM_WORDS} ** param_mod.LAYER_COUNT,
 
+    /// How long a value may be on its way to a window: a second of periods.
+    pub const CROSSING_PERIODS: u32 = 1000 / METERING_INTERVAL_MS;
     /// At most this many values a period; the rest go with the next.
     pub const MAX_TAKEN: usize = 256;
 
@@ -106,9 +118,37 @@ pub const ParamEchoes = struct {
         if (layer >= param_mod.LAYER_COUNT or id >= param_mod.PARAM_COUNT) return;
         self.mutex.lock();
         defer self.mutex.unlock();
-        self.changed[layer][id / 64] |= @as(u64, 1) << @intCast(id % 64);
+        self.put(layer, id, value, from);
+    }
+
+    /// `note`, under the lock.
+    fn put(self: *ParamEchoes, layer: usize, id: usize, value: f64, from: ?*const anyopaque) void {
+        const bit = @as(u64, 1) << @intCast(id % 64);
+        const others = self.from[layer][id] != from;
+        if (from != null and others and self.period -% self.noted[layer][id] <= CROSSING_PERIODS) self.crossed[layer][id / 64] |= bit;
+        self.changed[layer][id / 64] |= bit;
         self.value[layer][id] = value;
         self.from[layer][id] = from;
+        self.noted[layer][id] = self.period;
+    }
+
+    /// `from` has just set parameter `id` of `layer` in `state` to `value`.
+    /// Commands come on several threads, and another may have set it since:
+    /// the clients are told what it holds now, not what this one set, and
+    /// `from` is told too. Whoever sets last notes after that, so the last
+    /// word the clients get is the value that stays. Null: no client set it.
+    pub fn note_set(self: *ParamEchoes, state: *ParamState, layer: usize, id: usize, value: f64, from: ?*const anyopaque) void {
+        if (layer >= param_mod.LAYER_COUNT or id >= param_mod.PARAM_COUNT) return;
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        const holds = state.latest_value(id);
+        self.put(layer, id, holds, if (holds == value) from else null);
+    }
+
+    /// What parameter `id` of `layer` in `state` holds now, as a value no
+    /// client set: to every client.
+    pub fn note_held(self: *ParamEchoes, state: *ParamState, layer: usize, id: usize) void {
+        self.note_set(state, layer, id, 0.0, null);
     }
 
     /// What was set since the last call (the last value and sender of each).
@@ -116,8 +156,15 @@ pub const ParamEchoes = struct {
         out.count = 0;
         self.mutex.lock();
         defer self.mutex.unlock();
-        for (&self.changed, 0..) |*words, layer| {
-            for (words, 0..) |*word, w| {
+        for (&self.changed, &self.crossed, 0..) |*words, *crossings, layer| {
+            for (words, crossings, 0..) |*word, *crossed, w| {
+                // Those that stood still since the last call, as values no client set.
+                var still = crossed.* & ~word.*;
+                crossed.* &= word.*;
+                while (still != 0) : (still &= still - 1) {
+                    const id = w * 64 + @ctz(still);
+                    self.put(layer, id, self.value[layer][id], null);
+                }
                 while (word.* != 0 and out.count < MAX_TAKEN) {
                     const id = w * 64 + @ctz(word.*);
                     word.* &= word.* - 1;
@@ -128,6 +175,7 @@ pub const ParamEchoes = struct {
                 }
             }
         }
+        self.period +%= 1;
     }
 
     /// The `param_values` for `client`: what others set. 0 when that is nothing.
@@ -632,7 +680,7 @@ pub const WsApp = struct {
         const state = self.stateOf(layer) orelse return;
         state.set_param(@enumFromInt(id), value);
         if (morphs) |its| if (self.scenesOf(layer)) |sm| sm.put_back(@enumFromInt(id), value, its);
-        self.echoes.note(layer, id, value, null);
+        self.echoes.note_held(state, layer, id);
     }
 
     fn undoSetObject(ctx: *anyopaque, kind: undo_mod.ObjectKind, layer: u8, idx: u8, bytes: []const u8) void {
@@ -784,6 +832,12 @@ pub const WsApp = struct {
         return states[layer];
     }
 
+    /// What parameter `id` of `layer` holds now, to every client (as a value
+    /// no client set).
+    pub fn tellHeld(self: *WsApp, layer: usize, id: usize) void {
+        if (self.stateOf(layer)) |state| self.echoes.note_held(state, layer, id);
+    }
+
     /// WP-193: Nach WsApp-Init + Engine-Init den Scene-Manager-Pointer setzen.
     /// Muss VOR dem ersten Scene-Command gesetzt sein.
     pub fn set_scene_manager(self: *WsApp, sm: *scenes_mod.SceneManager) void {
@@ -815,8 +869,13 @@ pub const WsApp = struct {
     /// Where the grains of the grain cloud begin (#540): their count (u32),
     /// then MAX_GRAINS of position, octaves, pan, level (f32 each).
     pub const METERING_GRAINS_AT: usize = METERING_RUNTIME_AT + METERING_RUNTIME_WORDS * 4;
-    /// A metering frame in bytes (see formatMeteringBinary).
-    pub const METERING_FRAME_SIZE: usize = METERING_GRAINS_AT + 4 + grain_scope_mod.MAX_GRAINS * @sizeOf(grain_scope_mod.Grain);
+    /// Where the stereo image begins: the correlation of the channels
+    /// and the side against mid in dB (f32 each); NaN in silence
+    /// or an engine that does not measure it.
+    pub const METERING_STEREO_AT: usize = METERING_GRAINS_AT + 4 + grain_scope_mod.MAX_GRAINS * @sizeOf(grain_scope_mod.Grain);
+    /// A metering frame in bytes (see formatMeteringBinary). A field is only
+    /// ever added at the end: a reader takes the fields the length covers.
+    pub const METERING_FRAME_SIZE: usize = METERING_STEREO_AT + 2 * 4;
     /// Flags of a metering frame: the tempo is the host's (the tempo parameter does nothing).
     pub const METERING_TEMPO_FROM_HOST: u32 = 1;
 
@@ -1275,13 +1334,8 @@ pub const WsApp = struct {
     /// The parameters a scene holds, and the morph position, as they stand
     /// now in `state`, to every client (as values no client set).
     fn echoSceneValues(self: *WsApp, layer: usize, state: *ParamState) void {
-        var copy: param_mod.ParamSnapshot = undefined;
-        state.copy_latest(&copy);
         const scene_ids = scenes_mod.CONTINUOUS_IDS ++ scenes_mod.DISCRETE_IDS ++ [_]param_mod.ParamID{ .scene_morph_x, .scene_morph_y };
-        inline for (scene_ids) |id| {
-            const number = @intFromEnum(id);
-            self.echoes.note(layer, number, copy.values[number], null);
-        }
+        inline for (scene_ids) |id| self.echoes.note_held(state, layer, @intFromEnum(id));
     }
 
     /// Pusht ein scene_state-Event in die Queue. Wird bei save/recall
@@ -1341,7 +1395,7 @@ pub const WsApp = struct {
             state.set_param(id, val);
             break :taken .{ was, its };
         };
-        self.echoes.note(layer, number, val, if (val == asked) from else null);
+        self.echoes.note_set(state, layer, number, val, if (val == asked) from else null);
         self.history.param(from, @intCast(layer), number, before, val, morphs, nowMs());
         return writeOk(buf, "param_set");
     }
@@ -2130,6 +2184,17 @@ pub const WsApp = struct {
         @memcpy(out[pos..][0 .. shown * @sizeOf(grain_scope_mod.Grain)], std.mem.sliceAsBytes(self.grains_shown[0..shown]));
         pos += grain_bytes;
 
+        // The stereo image of the last half second.
+        std.debug.assert(pos == METERING_STEREO_AT);
+        const stereo = [2]f32{
+            if (self.metering.stereo_correlation) |c| stereo_meter.unscaled(c.load(.acquire)) else std.math.nan(f32),
+            if (self.metering.stereo_width) |w| stereo_meter.unscaled(w.load(.acquire)) else std.math.nan(f32),
+        };
+        for (stereo) |value| {
+            std.mem.writeInt(u32, out[pos..][0..4], @bitCast(value), .little);
+            pos += 4;
+        }
+
         return pos;
     }
 
@@ -2696,8 +2761,6 @@ fn drainMidiMap(app: *WsApp) void {
         app.midi_map_sent_seq = seq;
         app.midi_learning_sent = learning;
     }
-    var snap: param_mod.ParamSnapshot = undefined;
-    var snap_layer: ?usize = null;
     for (map, 0..) |entry, cc| {
         const count = app.midi_learn.applied[cc].load(.acquire);
         if (count != app.midi_applied_seen[cc]) {
@@ -2710,14 +2773,8 @@ fn drainMidiMap(app: *WsApp) void {
         app.midi_echo_left[cc] -= 1;
         const mapping = entry orelse continue;
         const named = param_mod.numbered(mapping.param_id) orelse continue;
-        const layer: usize = named.layer;
-        if (snap_layer != layer) {
-            const state = app.stateOf(layer) orelse continue;
-            state.copy_latest(&snap);
-            snap_layer = layer;
-        }
-        const id = @intFromEnum(named.id);
-        app.echoes.note(layer, id, snap.values[id], null);
+        const state = app.stateOf(named.layer) orelse continue;
+        app.echoes.note_held(state, named.layer, @intFromEnum(named.id));
     }
 }
 
@@ -3991,6 +4048,90 @@ test "a client that stopped reading leaves the list and keeps its descriptor" {
     try std.testing.expectEqual(@as(usize, 0), try std.posix.read(pair.ours, &own));
 }
 
+test "ws server: two clients that set one parameter at a time are both told the value that stays" {
+    const cutoff = @intFromEnum(param_mod.ParamID.filter_cutoff);
+    const state = try std.testing.allocator.create(ParamState);
+    defer std.testing.allocator.destroy(state);
+    state.* = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var echoes = ParamEchoes{};
+    var taken: ParamEchoes.Taken = .{};
+    var buf: [512]u8 = undefined;
+    var ids = [2]u8{ 0, 1 }; // two places, for two clients
+    const clients = [2]*const u8{ &ids[0], &ids[1] };
+
+    // The order that went wrong: a sets, b sets and notes, then a notes.
+    state.set_param(.filter_cutoff, 500.0);
+    state.set_param(.filter_cutoff, 900.0);
+    echoes.note_set(state, 0, cutoff, 900.0, clients[1]);
+    echoes.note_set(state, 0, cutoff, 500.0, clients[0]);
+    echoes.take(&taken);
+    try std.testing.expectEqual(@as(usize, 1), taken.count);
+    try std.testing.expectEqual(@as(f64, 900.0), taken.value[0]);
+    for (clients) |client| try std.testing.expect(ParamEchoes.format_for(&taken, client, &buf) > 0);
+
+    // The same on two threads: what each client knows at the end, its own
+    // last value or what it was told after it, is what the parameter holds.
+    const Client = struct {
+        fn run(app: *ParamEchoes, s: *ParamState, me: *const u8, value: f64, start: *std.Thread.ResetEvent) void {
+            start.wait();
+            s.set_param(.filter_cutoff, value);
+            app.note_set(s, 0, @intFromEnum(param_mod.ParamID.filter_cutoff), value, me);
+        }
+    };
+    for (0..300) |round| {
+        const first = 100.0 + @as(f64, @floatFromInt(round));
+        const values = [2]f64{ first, first + 5000.0 };
+        var start: std.Thread.ResetEvent = .{};
+        var threads: [2]std.Thread = undefined;
+        threads[0] = try std.Thread.spawn(.{}, Client.run, .{ &echoes, state, clients[0], values[0], &start });
+        threads[1] = try std.Thread.spawn(.{}, Client.run, .{ &echoes, state, clients[1], values[1], &start });
+        start.set();
+        for (threads) |t| t.join();
+        echoes.take(&taken);
+        const holds = state.latest_value(cutoff);
+        try std.testing.expectEqual(@as(usize, 1), taken.count);
+        try std.testing.expectEqual(holds, taken.value[0]);
+        for (clients, values) |client, value| {
+            if (taken.from[0] == @as(?*const anyopaque, client)) try std.testing.expectEqual(holds, value);
+        }
+    }
+}
+
+test "ws server: a client that sets a parameter while another's value is on its way to it is told the one that stays" {
+    const cutoff = @intFromEnum(param_mod.ParamID.filter_cutoff);
+    var echoes = ParamEchoes{};
+    var taken: ParamEchoes.Taken = .{};
+    var buf: [512]u8 = undefined;
+    var ids = [2]u8{ 0, 1 };
+    const a: *const u8 = &ids[0];
+    const b: *const u8 = &ids[1];
+    // A's value has left for B. B sets its own, and then A's arrives there.
+    echoes.note(0, cutoff, 500.0, a);
+    echoes.take(&taken);
+    try std.testing.expect(ParamEchoes.format_for(&taken, b, &buf) > 0);
+    for ([_]f64{ 800.0, 900.0 }) |value| {
+        // Not while it turns the control: its own value would come back late.
+        echoes.note(0, cutoff, value, b);
+        echoes.take(&taken);
+        try std.testing.expectEqual(@as(usize, 0), ParamEchoes.format_for(&taken, b, &buf));
+    }
+    // At rest for a period, and once.
+    echoes.take(&taken);
+    try std.testing.expectEqual(@as(usize, 1), taken.count);
+    try std.testing.expectEqual(@as(f64, 900.0), taken.value[0]);
+    try std.testing.expect(ParamEchoes.format_for(&taken, b, &buf) > 0);
+    echoes.take(&taken);
+    try std.testing.expectEqual(@as(usize, 0), taken.count);
+    // What was on its way has long arrived: nothing to say to the one that sets.
+    for (0..ParamEchoes.CROSSING_PERIODS) |_| echoes.take(&taken);
+    echoes.note(0, cutoff, 700.0, b);
+    for (0..2) |_| {
+        echoes.take(&taken);
+        try std.testing.expectEqual(@as(usize, 0), ParamEchoes.format_for(&taken, b, &buf));
+    }
+}
+
 test "what one client sets reaches the others, not itself, once a period with the last value (#537)" {
     var echoes: ParamEchoes = .{};
     var a: u8 = 0;
@@ -4049,7 +4190,7 @@ test "a metering frame ends with the views of the three oscillators, and is sile
     const POINTS = osc_scope_mod.POINTS;
     var frame: [WsApp.METERING_FRAME_SIZE]u8 = undefined;
     @memset(&frame, 0xAA);
-    try std.testing.expectEqual(@as(usize, 6756), app.formatMeteringBinary(&frame));
+    try std.testing.expectEqual(@as(usize, 6764), app.formatMeteringBinary(&frame));
     for (frame[WsApp.METERING_OSC_SCOPES_AT..WsApp.METERING_RUNTIME_AT]) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
 
     // A voice whose second oscillator plays a sine of 64 samples a period
@@ -4066,7 +4207,7 @@ test "a metering frame ends with the views of the three oscillators, and is sile
         scope.end_block();
     }
     app.set_osc_scope(&scope);
-    try std.testing.expectEqual(@as(usize, 6756), app.formatMeteringBinary(&frame));
+    try std.testing.expectEqual(@as(usize, 6764), app.formatMeteringBinary(&frame));
     var views: [osc_scope_mod.OSC_COUNT][POINTS]f32 = undefined;
     @memcpy(std.mem.sliceAsBytes(&views), frame[WsApp.METERING_OSC_SCOPES_AT..WsApp.METERING_RUNTIME_AT]);
     for (views[0], views[2]) |a, c| {
@@ -5058,6 +5199,51 @@ test "ws server: a program started while a server listens holds none of its stop
     for (named[0..pipes]) |name| try std.testing.expectEqual(@as(usize, 2), try ends(table, name));
     server.stop();
     for (named[0..pipes]) |name| try std.testing.expectEqual(@as(usize, 0), try ends(table, name));
+}
+
+test "a metering frame ends with the stereo image, NaN without a measurement" {
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(2667);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var frame: [WsApp.METERING_FRAME_SIZE]u8 = undefined;
+    const at = WsApp.METERING_STEREO_AT;
+
+    // A source without the stereo meter: both NaN.
+    var bare = WsApp.init(&state, &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    try std.testing.expectEqual(WsApp.METERING_FRAME_SIZE, bare.formatMeteringBinary(&frame));
+    try std.testing.expect(std.math.isNan(@as(f32, @bitCast(std.mem.readInt(u32, frame[at..][0..4], .little)))));
+    try std.testing.expect(std.math.isNan(@as(f32, @bitCast(std.mem.readInt(u32, frame[at + 4 ..][0..4], .little)))));
+
+    // Measured: the right channel half as loud as the left, and then silence.
+    var corr = std.atomic.Value(i32).init(0);
+    var width = std.atomic.Value(i32).init(0);
+    var source = atoms.source();
+    source.stereo_correlation = &corr;
+    source.stereo_width = &width;
+    var app = WsApp.init(&state, &learn, source, ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    var acc: stereo_meter.Accum = .{};
+    acc.add(0.5, 0.25);
+    acc.add(-0.5, -0.25);
+    var image: stereo_meter.Image = .{};
+    image.publish(acc, &corr, &width);
+    _ = app.formatMeteringBinary(&frame);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), @as(f32, @bitCast(std.mem.readInt(u32, frame[at..][0..4], .little))), 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, -9.5424), @as(f32, @bitCast(std.mem.readInt(u32, frame[at + 4 ..][0..4], .little))), 1e-3);
+    var quiet: stereo_meter.Accum = .{};
+    quiet.add(0.0, 0.0);
+    image.publish(quiet, &corr, &width);
+    _ = app.formatMeteringBinary(&frame);
+    try std.testing.expect(std.math.isNan(@as(f32, @bitCast(std.mem.readInt(u32, frame[at..][0..4], .little)))));
 }
 
 test "notes_plan stamps a take's notes ahead from one base; a plan with a bad event plays nothing" {

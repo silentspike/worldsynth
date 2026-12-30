@@ -18,8 +18,9 @@ Notes that go out in one message (notes_plan) lie as they were planned against
 each other, but all of them begin as late as the message was on its way: through
 the window 23 to 57 ms, as long as its page is not standing still. A check that
 reads its take from where it begins to sound, not from the planned place, says
-how far the take may move as a whole (`moved_s`). Its notes then have to keep
-their distances to APART_S, a tenth of what is allowed otherwise.
+so (`Rig.record(…, from_onset=True)`), and the take may move that far as a whole
+(`moved_s`). Its notes then have to keep their distances to APART_S, a tenth of
+what is allowed otherwise.
 """
 from __future__ import annotations
 

@@ -62,12 +62,16 @@ pub fn slide_rests(eng: *Engine, channel: u4) void {
 pub fn mpe_note(eng: *Engine, on: bool, channel: u4, key: u7, velocity: u7, fine: f32, member: bool) void {
     eng.velocity_fine = fine;
     defer eng.velocity_fine = -1.0;
+    const bit = @as(u16, 1) << channel;
+    const of_mpe = (eng.mpe_keys[key] | eng.mpe_sustained[key]) & bit != 0;
+    // Let go already, by "all notes off" or a new zone: the key may be
+    // another keyboard's by now, and its note is not this channel's to end.
+    if (member and !on and !of_mpe and eng.key_channel[key] != channel) return;
     eng.midi_holds(on, key, channel);
     eng.pending_host_channel = if (on) channel else -1;
     defer eng.pending_host_channel = -1;
     if (!member) return eng.key_event(on, key, velocity, -1);
     const id = vm.mpe_note_id(channel, key);
-    const bit = @as(u16, 1) << channel;
     eng.pending_channel = channel;
     defer eng.pending_channel = voice_mod_mod.NO_CHANNEL;
     if (on) {
@@ -75,8 +79,8 @@ pub fn mpe_note(eng: *Engine, on: bool, channel: u4, key: u7, velocity: u7, fine
         eng.mpe_keys[key] |= bit;
         return eng.key_event(true, key, velocity, id);
     }
-    // Struck while MPE was off (or never struck): an ordinary note-off.
-    if (eng.mpe_keys[key] & bit == 0 and eng.mpe_sustained[key] & bit == 0) {
+    // Struck while MPE was off: an ordinary note-off.
+    if (!of_mpe) {
         eng.pending_channel = voice_mod_mod.NO_CHANNEL;
         return eng.key_event(false, key, 0, -1);
     }

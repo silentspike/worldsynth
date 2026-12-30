@@ -204,13 +204,13 @@ worldsynth:
       values: ["SVF", "Ladder", "Comb", "Formant", "Phaser", "Diode", "K35", "SallenKey"]
     10:
       testid: "select-osc-1-engine"
-      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
+      values: ["Subtractive", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
     15:
       testid: "select-osc-2-engine"
-      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
+      values: ["Subtractive", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
     20:
       testid: "select-osc-3-engine"
-      values: ["Subtraktiv", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
+      values: ["Subtractive", "", "", "", "", "", "FM", "Wavetable", "Granular", "Spectral", "Physical", "Phase Distortion", "Formant", "Sample", "Neural (not connected)", "Genetic"]
     195:
       testid: "select-quality-tier"
       values: ["Eco", "High", "Ultra"]
@@ -300,6 +300,10 @@ worldsynth:
     with: "select-osc-1-engine=Wavetable"
     moves: [218]
 
+  # The order of the effects: a chip for each, by the engine's number of the effect (engine.FxKind), dragged to its place.
+  ui_order:
+    264: {testid: "strip-fx-order", chips: ["chip-fx-order-vocoder", "chip-fx-order-distortion", "chip-fx-order-formant", "chip-fx-order-phaser", "chip-fx-order-chorus", "chip-fx-order-delay", "chip-fx-order-reverb", "chip-fx-order-stereo"]}
+
   # What an oscillator's engine leaves out of the window because it does not use it (OscSection.svelte, takesWarps and
   # takesUnison), by the engine's parameter: the engines (4 is the noise of the subtractive one), and the parameters: the
   # warps, the unison, the cross modulation. The engine keeps their values, so a player sets them first. The type of
@@ -329,7 +333,6 @@ worldsynth:
     125: "the length of a recorded gesture: REC sets it from what was played"
     148: "the engine does not read it"
     151: "the engine does not read it"
-    152: "the window has no control for the drift yet"
     209: "the window has no control for the grain source yet"
     271: "the window has no control for the output stage yet"
     "464-661": "a recorded gesture: REC sets it from the moves of the XY pad"

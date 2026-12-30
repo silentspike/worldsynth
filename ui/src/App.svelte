@@ -27,6 +27,7 @@
   import QualityGovernor from '$lib/components/QualityGovernor.svelte';
   import VoiceFreeze from '$lib/components/VoiceFreeze.svelte';
   import CpuMonitor from '$lib/components/CpuMonitor.svelte';
+  import StereoMeter from '$lib/components/StereoMeter.svelte';
   import HeaderScopes from '$lib/components/HeaderScopes.svelte';
   import BufferSelector from '$lib/components/BufferSelector.svelte';
   import LatencyMonitor from '$lib/components/LatencyMonitor.svelte';
@@ -488,7 +489,8 @@
             }} />
           {/key}
         </div>
-        <div class="panel-right panel-right-col" class:wave-drawn={hasWavetable && !hasFm}>
+        <div class="panel-right panel-right-col" class:wave-drawn={hasWavetable && !hasFm} class:wave-and-fm={hasWavetable && hasFm && !showNeural}
+          style:--cards={2 + Number(hasGenetic) + Number(hasGranular)}>
           {#if showNeural}
             <NeuralNavigator />
           {:else}
@@ -565,8 +567,9 @@
             <CpuMonitor />
           </div>
           <Spectrum />
-          <div class="buffer-strip">
+          <div class="buffer-strip" data-testid="strip-buffer">
             <BufferSelector />
+            <StereoMeter />
           </div>
         </div>
       </div>
@@ -955,9 +958,33 @@
   }
 
   /* So are the bars of the wavetable: at half the column they were 12 px
-     high, twelve steps for a hand. Beside the FM matrix there is no room. */
+     high, twelve steps for a hand. */
   .wave-drawn > :global(.wt-editor) {
     flex: 2.4;
+  }
+
+  /* With the FM matrix there as well, the four of them would share 168 px of
+     height, and the bars had none. The matrix is drawn five times as wide as
+     high and left half of its width empty: it stands beside the scope, and
+     the bars get the room under both. */
+  .wave-and-fm {
+    display: grid;
+    grid-template-columns: 1fr 2.2fr;
+    grid-auto-columns: 2fr;
+    grid-template-rows: minmax(0, 68fr) minmax(0, 98fr);
+    grid-auto-flow: column;
+  }
+
+  .wave-and-fm > :global(*) {
+    grid-row: 1;
+    min-width: 0;
+  }
+
+  .wave-and-fm > :global(.wt-editor) {
+    grid-row: 2;
+    grid-column: 1 / span var(--cards);
+    padding: 4px;
+    gap: 2px;
   }
 
   .monitor-strip {
@@ -972,9 +999,23 @@
     border-radius: var(--panel-radius);
   }
 
+  /* One panel around the buffer sizes and the stereo image, which has no room beside the CPU load. */
   .buffer-strip {
     flex: 0 0 auto !important;
     height: auto !important;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 2px 8px;
+    background: var(--bg-panel);
+    border: var(--panel-border);
+    border-radius: var(--panel-radius);
+  }
+
+  .buffer-strip > :global(.buffer-selector) {
+    padding: 0;
+    background: none;
+    border: none;
   }
 
   /* ── View Toggle (OSC/NEURAL in header) ── */

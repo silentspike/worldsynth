@@ -36,7 +36,7 @@ def below_target(summary: dict, target: float = TARGET) -> list[dict]:
             rows.append({"suite": suite, "name": full.get("name"), "worst": None, "path": None, "scores": {},
                          "detail": "", "informational": True, "missing_metrics": [], "not_run": full["not_run"]})
             continue
-        if full.get("not_checked"):
+        if full.get("not_checked") and full.get("ui_passed") is not False:
             # Recorded and compared with nothing: below no target, and no pass either.
             rows.append({"suite": suite, "name": full.get("name"), "worst": None, "path": None, "scores": {},
                          "detail": "", "informational": False, "missing_metrics": [], "not_checked": full["not_checked"]})

@@ -20,12 +20,14 @@ import itertools
 import json
 import math
 import os
+import subprocess
 import threading
 import time
 from dataclasses import dataclass, field, replace
 
-from . import matrix
+from . import fx_order, matrix
 from .arrivals import COURSE_GAP_S, Arrivals, behind, caught_up
+from .capture import LoopLost, lost_to_the_loop
 from .machine import Machine
 from .overall import NOT_MEASURED
 from .ui_ledger import UiLedger
@@ -83,7 +85,7 @@ PASSES_THE_CONTROLS = {"ping", "metering", "sync_params", "ui_test", "engine_inf
 @dataclass
 class Control:
     """The control of the UI a value goes to."""
-    kind: str  # "select", "toggle", "choice" (a row of buttons, one for each value), "knob", "point", "step"
+    kind: str  # "select", "toggle", "choice" (a row of buttons, one for each value), "knob", "point", "step", "order"
     testid: str
     values: list = field(default_factory=list)  # select: the text of each value
     spec: dict = field(default_factory=dict)    # point, and what is in a panel: its entry in the fixture
@@ -116,9 +118,18 @@ TABS = ("tab-", "radio-", "btn-mseg-tab-", "btn-header-keys", "btn-header-seq", 
         "btn-header-osc-view", "btn-header-neural-view", "btn-wavetable-key-")
 
 
+def _beside(control: Control) -> tuple:
+    """What a control sets beside its own parameter as a player expects it to. What it `moves` comes back to what the
+    suite had set; what it `leads` stays where it brings it: the values of the scenes, by the place between them."""
+    return (*control.spec.get("moves", ()), *control.spec.get("leads", ()))
+
+
 def _choice(choices: dict, value: float) -> str | None:
     """What stands for this value in a row or a list: 1/3 is written as 0.333333 in the table."""
     return next((what for key, what in choices.items() if abs(float(key) - value) <= 1e-5), None)
+
+
+DRAGGED = ("point", "step", "order")
 
 
 class NotSet(Exception):
@@ -463,10 +474,11 @@ class TransportAdapter:
             self.flush_ui()
 
     def spoilt(self) -> dict[str, str]:
-        """The recordings through the window since the last call that are no measurement, and why: this machine did
-        not run, or the window, here or on another machine, stood still or was behind on a course."""
+        """The recordings since the last call that are no measurement, and why: through the window, that this machine
+        did not run, or the window, here or on another machine, stood still or was behind on a course; and on any
+        path, that the UR22 recorder had stopped."""
         watched, self._watched = self._watched, []
-        why = self.ledger.take_invalid()
+        why = {**lost_to_the_loop(), **self.ledger.take_invalid()}
         if not watched:
             return why
         since = time.time() - time.monotonic()
@@ -527,7 +539,7 @@ class TransportAdapter:
         self._by_view(layer, [want for want in wants if want.control.kind in ("toggle", "choice")])
         self._by_view(layer, brought)
         self._by_view(layer, [want for want in wants if want.control.kind == "knob"])
-        self._by_view(layer, [want for want in wants if want.control.kind in ("point", "step")])
+        self._by_view(layer, [want for want in wants if want.control.kind in DRAGGED])
 
     def _before_it_is_hidden(self, layer: int, wants: list[Want]) -> list[Want]:
         """What an engine leaves out of the window (the warps for Phase Distortion, the unison for noise), or a type of the
@@ -703,7 +715,7 @@ class TransportAdapter:
                     self.ledger.unproved(self.name_of(want.param_id), f"{want.control.testid} was moved while something sounded, and before "
                                          "the engine was read a command came that may set parameters itself", want.takes)
             return set()
-        mine = {self._own_id(want.param_id // LAYER_STRIDE, number) for want in movers for number in (want.number, *want.control.spec.get("moves", ()))}
+        mine = {self._own_id(want.param_id // LAYER_STRIDE, number) for want in movers for number in (want.number, *_beside(want.control))}
         strays = {param_id: value for param_id, value in self._read_layers({param_id // LAYER_STRIDE for param_id in self._stood}).items()
                   if param_id not in mine and param_id in self._stood and value != self._stood[param_id]}
         if not strays:
@@ -868,7 +880,7 @@ class TransportAdapter:
         after = self._operate(layer, shown, turned_back)
         mine = {want.number for want in wants}
         # What a control moves beside its own parameter as a player expects it to, it says itself.
-        mine |= {number for want, _goal, _near in shown for number in want.control.spec.get("moves", ())}
+        mine |= {number for want, _goal, _near in shown for number in _beside(want.control)}
         # Also what moved only on the way to the other value: a second parameter that is turned to the same value and
         # stood there already is back where it was.
         others = {number: value for held in (turned_back, after) for number, value in held.items() if number not in mine and value != before.get(number)}
@@ -906,15 +918,14 @@ class TransportAdapter:
     def _operate(self, layer: int, targets: list[tuple[Want, float, float]], before: dict) -> dict:
         """Bring the controls to these values and read the engine until it holds them. Enters what it does not."""
         rejected = self._ui_follows(targets, before)
-        batch = [command | {"instant": True} for want, value, _near in targets
-                 if want.control.testid not in rejected and (command := self._command(want, value)) is not None]
+        told = [(want.control.testid, self._commands(want, value, before.get(want.number))) for want, value, _near in targets]
+        batch = [command | {"instant": True} for testid, commands in told if testid not in rejected for command in commands]
         if batch:
             # A button of a row is clicked under its own name, the row stands for the parameter.
-            row = {command["testid"]: want.control.testid for want, value, _near in targets
-                   if (command := self._command(want, value)) is not None}
+            row = {command["testid"]: testid for testid, commands in told for command in commands}
             rejected |= {row.get(testid, testid): why for testid, why in self._batch(batch).items()}
         for want, value, _near in targets:
-            if want.control.kind in ("point", "step") and want.control.testid not in rejected:
+            if want.control.kind in DRAGGED and want.control.testid not in rejected:
                 try:
                     self._drag(want, value, before.get(want.number))
                 except NotSet as error:
@@ -1015,6 +1026,8 @@ class TransportAdapter:
         """A value the control can show that is clearly not the goal."""
         if want.control.kind == "toggle":
             return float(want.control.spec.get("off", 0.0) if TransportAdapter._is_on(want, goal) else want.control.spec.get("on", 1.0))
+        if want.control.kind == "order":
+            return float(int(goal) ^ 1)  # the last two exchanged
         choices = want.control.spec.get("choices")
         if choices:
             there = [float(value) for value in choices if abs(float(value) - goal) > near]
@@ -1038,6 +1051,22 @@ class TransportAdapter:
         # A knob of two or three stops has no room for that. Its end further off is another stop, and that is enough.
         end = high if high - goal >= goal - low else low
         return end if step > 0.0 and abs(end - goal) > near else None
+
+    @staticmethod
+    def _commands(want: Want, value: float, stands: float | None) -> list[dict]:
+        """What the window is told to bring this control to `value`, from where it stands."""
+        control = want.control
+        less = control.spec.get("less")
+        if control.kind == "choice" and less is not None and stands is not None:
+            # A row that only adds (the key frames of the wavetable): beside it a button takes one away. A count that no
+            # button of the row brings is reached from the next one up.
+            commands = []
+            if value > stands:
+                stands = min(count for count in map(float, control.spec["choices"]) if count >= value)
+                commands.append({"action": "click", "testid": _choice(control.spec["choices"], stands)})
+            return commands + [{"action": "click", "testid": less}] * round(stands - value)
+        command = TransportAdapter._command(want, value)
+        return [] if command is None else [command]
 
     @staticmethod
     def _command(want: Want, value: float) -> dict | None:
@@ -1076,6 +1105,9 @@ class TransportAdapter:
             except Exception as error:  # the harness rejected it (not in the page)
                 raise NotSet(str(error)) from error
             return
+        if want.control.kind == "order":
+            fx_order.work(self, want.control.spec["chips"], goal, UI_FOLLOWS_S)
+            return
         if want.control.kind == "step":
             y = min(0.999, max(0.001, 1.0 - goal))
             points, pixels = [[0.5, y], [0.5, y]], False
@@ -1100,14 +1132,9 @@ class TransportAdapter:
         except Exception as error:  # the harness rejected it (not in the page)
             raise NotSet(str(error)) from error
 
-    def _move(self, want: Want) -> None:
-        """Set a value by its control while something sounds: without the way of the cursor, which takes half a
-        second, and without turning the control away first. In a recording nothing is waited for either, a move in
-        40 steps has 50 ms for each; under a held note the engine has the value when this returns. `flush_ui`
-        compares and proves the control when it is quiet."""
-        value, kind = float(want.value), want.control.kind
-        layer = want.param_id // LAYER_STRIDE
-        in_take = self._in_take()
+    def _take_up(self, want: Want) -> tuple[float | None, Course | None]:
+        """Show the control of `want` and note that it is moved: what it holds, and in a recording its course there."""
+        layer, in_take = want.param_id // LAYER_STRIDE, self._in_take()
         if layer != (self._ui_layer or 0):
             if in_take:
                 fire_and_forget(self.client, "click", testid=f"radio-layer-{'abcd'[layer]}", instant=True)
@@ -1125,6 +1152,52 @@ class TransportAdapter:
         self._movers[want.param_id] = want
         known = self._values.get(want.param_id)
         current = self._courses.setdefault((self._take_id or "", want.param_id), Course(known)) if in_take else None
+        return known, current
+
+    def ride(self, name_or_id, points: list[tuple[float, float]], groups=()) -> list[float] | None:
+        """In a take, a control led through `points` of (seconds from now, value) by the clock of the page, and the notes
+        of `groups` (as play_plan takes them) from the same moment. Returns how late each value went, in seconds.
+        None, and nothing is sent, where there is no window or the control is no knob: then it is led from here."""
+        param_id = self._number_of(name_or_id)
+        number = param_id % LAYER_STRIDE
+        with self._lock:
+            control = self._control_of(number, points[0][1]) if self._ui_active() and self._in_take() and number not in matrix.NUMBERS else None
+            if control is None or control.kind != "knob":
+                return None
+            earlier = self._wants.pop(param_id, None)
+            self._past_the_window.discard(param_id)
+            want = Want(param_id, number, points[-1][1], control, moved=True,
+                        takes=tuple(dict.fromkeys([*(earlier.takes if earlier else ()), self._take_id])))
+            _known, course = self._take_up(want)
+            self._wants[param_id] = want
+            events, asked = self._planned(groups), time.monotonic()
+            try:
+                went = self.client.ride(control.testid, [(1000.0 * at, value) for at, value in points], events)
+            except TimeoutError:
+                raise
+            except Exception as error:  # the harness rejected it
+                self._failed(want, f"rejected it: {error}")
+                return []
+            # From when it was asked for: the page began by as much later as the message was on its way, and what came of
+            # a value must not lie before it.
+            sent = [(asked + ms / 1000.0, float(value)) for ms, (_at, value) in zip(went, points)]
+            course.sent.extend(sent)
+            for (_take, other), earlier_course in self._courses.items():
+                if other == param_id and earlier_course is not course:
+                    earlier_course.after.extend(sent)
+            self._values[param_id] = float(points[-1][1])
+            behind_s = time.time() - time.monotonic()
+            self._event_log.extend((behind_s + at, "set_param", param_id, value) for at, value in sent)
+            return [ms / 1000.0 - at for ms, (at, _value) in zip(went, points)]
+
+    def _move(self, want: Want) -> None:
+        """Set a value by its control while something sounds: without the way of the cursor, which takes half a
+        second, and without turning the control away first. In a recording nothing is waited for either, a move in
+        40 steps has 50 ms for each; under a held note the engine has the value when this returns. `flush_ui`
+        compares and proves the control when it is quiet."""
+        value, kind = float(want.value), want.control.kind
+        layer, in_take = want.param_id // LAYER_STRIDE, self._in_take()
+        known, current = self._take_up(want)
         now = time.monotonic()
         if current is not None:
             current.sent.append((now, value))
@@ -1133,7 +1206,7 @@ class TransportAdapter:
                 course.after.append((now, value))
         if known is None and not in_take:
             known = self._read_layer(layer).get(want.number)
-        if kind in ("point", "step"):
+        if kind in DRAGGED:
             try:
                 self._drag(want, value, known)
             except NotSet:
@@ -1141,11 +1214,12 @@ class TransportAdapter:
         elif kind == "toggle" and known is not None and self._is_on(want, known) == self._is_on(want, value):
             pass  # a click would turn it over
         else:
-            command = {**self._command(want, value), "instant": True}
+            commands = [{**command, "instant": True} for command in self._commands(want, value, known)]
             if in_take:
-                fire_and_forget(self.client, command.pop("action"), **command)
-            else:
-                self._batch([command])
+                for command in commands:
+                    fire_and_forget(self.client, command.pop("action"), **command)
+            elif commands:
+                self._batch(commands)
         want.moved = True
         self._values[want.param_id] = value
         if not in_take:
@@ -1200,7 +1274,7 @@ class TransportAdapter:
         entry = self.fixture.get("ui_window", {}).get(number)
         if control is not None and entry is not None and entry["testid"] == control.testid:
             control.via = control.via or tuple(entry.get("via", ()))
-            control.spec = {key: entry[key] for key in ("with", "moves") if key in entry} | control.spec
+            control.spec = {key: entry[key] for key in ("with", "moves", "leads") if key in entry} | control.spec
         return control
 
     def _named_control(self, number: int, value) -> Control | None:
@@ -1224,6 +1298,9 @@ class TransportAdapter:
                 # the curve is turned, and the point is tried in the quiet.
                 return Control("knob", field["testid"])
             return Control("point", point["testid"], spec=point)
+        order = self.fixture.get("ui_order", {}).get(number)
+        if order is not None and fx_order.is_order(float(value)):
+            return Control("order", order["testid"], spec=order)
         # Switches, and what is in a panel that has to be opened (core/panels.py).
         entry = self.fixture.get("ui_panel", {}).get(number)
         if entry is not None:
@@ -1239,6 +1316,8 @@ class TransportAdapter:
         testid = entry["testid"]
         if entry["kind"] == "choice":
             testid = _choice(entry["choices"], float(value))
+            if testid is None and "less" in entry and value == round(value) and 1 <= value < min(map(float, entry["choices"])):
+                testid = entry["testid"]  # by the button beside the row
             if testid is None:
                 return None
         return Control(entry["kind"], testid, spec=entry, via=tuple(entry.get("via", ())))
@@ -1288,6 +1367,8 @@ class TransportAdapter:
                     without = self.fixture.get("ui_without_control", {}).get(param_id % LAYER_STRIDE)
                     if entry is None and without is not None:
                         self.ledger.only_direct(self.name_of(param_id), without)
+                    elif param_id in self.fixture.get("ui_order", {}):
+                        self.ledger.only_direct(self.name_of(param_id), f"{value:g} is the number of no order: no hand can set it")
                     elif self._bar(param_id % LAYER_STRIDE) is not None:
                         self.ledger.only_direct(self.name_of(param_id), "below 0 the partial swings the other way round, "
                                                 "which comes from a wave that is drawn or dropped and not from its bar")
@@ -1433,18 +1514,22 @@ class TransportAdapter:
         first landed in a block of its own each take. Through the UI its
         harness hands the plan to the engine (once, not as well raw)."""
         self.flush_ui()
-        events = [{"ms": round(t_s * 1000.0, 3), "on": kind == "on", "notes": [int(n) for n in notes], "val": velocity}
-                  for kind, t_s, velocity, notes in groups]
-        # Its notes sound from now to the last event: a control moved meanwhile is heard.
-        self._plan_until = time.monotonic() + max((t_s for _kind, t_s, *_ in groups), default=0.0)
+        events = self._planned(groups)
         if self.client and not self.internal_mode:
             fire_and_forget(self.client, "notes_plan", events=events)
         else:
             self.ws_send(json.dumps({"cmd": "notes_plan", "events": events}))
+        return True
+
+    def _planned(self, groups) -> list[dict]:
+        """The notes of a plan as the engine takes them, noted as played from now on."""
+        # They sound from now to the last event: a control moved meanwhile is heard.
+        self._plan_until = time.monotonic() + max((t_s for _kind, t_s, *_ in groups), default=0.0)
         for kind, t_s, velocity, notes in groups:
             for note in notes:
                 self._event_log.append((time.time() + t_s, f"plan_{kind}", int(note), velocity))
-        return True
+        return [{"ms": round(t_s * 1000.0, 3), "on": kind == "on", "notes": [int(n) for n in notes], "val": velocity}
+                for kind, t_s, velocity, notes in groups]
 
     def fx_bypass(self) -> None:
         """Bypass all FX (from fixture config)."""
@@ -1537,12 +1622,14 @@ PASS_SCORE = 9.0
 
 
 def is_red(result) -> bool:
-    """Whether a test failed, on any path. The suites that score a path themselves give a score and no verdict."""
+    """Whether a test failed, on any path. The suites that score a path themselves give a score and no verdict.
+    Not checked inside is no fail there; the pass through the UI is read all the same."""
     if not isinstance(result, dict) or result.get("informational"):
         return False
+    inside = () if result.get("not_checked") else (("passed", "objective_score"),)
     return any(not result[verdict] if result.get(verdict) is not None
                else result.get(score) is not None and float(result[score]) < PASS_SCORE
-               for verdict, score in (("passed", "objective_score"), ("ui_passed", "ui_score")))
+               for verdict, score in (*inside, ("ui_passed", "ui_score")))
 
 
 def _by_name(results) -> dict:
@@ -1566,6 +1653,17 @@ def _with_tests(results, tests: dict):
     return list(tests.values())
 
 
+def _record_the_loop(adapter) -> None:
+    """The UR22 recorder runs before a pass begins. Where it cannot be started again nothing that follows is judged
+    over the loop: the process ends as not measured, at once."""
+    from .ur22 import ur22_capture_resume
+    try:
+        ur22_capture_resume(direct=not getattr(adapter, "window_only", False))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+        print(f"NOT MEASURED: {error}", flush=True)
+        raise SystemExit(NOT_MEASURED) from error
+
+
 def calibrate_until_valid(adapter: TransportAdapter, calibrate) -> dict:
     """`calibrate()`, and again while a recording of it is no measurement. The suites are judged against it: what
     spoils it is no concern of theirs, and none of them makes it good by running again. When it never was good the
@@ -1573,6 +1671,7 @@ def calibrate_until_valid(adapter: TransportAdapter, calibrate) -> dict:
     the calibration it finds."""
     from .capture import WAV_DIR
     for again in range(REPEATS + 1):
+        _record_the_loop(adapter)
         calibration = calibrate()
         adapter.finish_ui()
         spoilt = adapter.spoilt()
@@ -1591,10 +1690,10 @@ def calibrate_until_valid(adapter: TransportAdapter, calibrate) -> dict:
 def run_until_valid(adapter: TransportAdapter, run, takes=None):
     """`run()` a suite, and again while a recording in it is no measurement.
 
-    That is one during which the machine did not run (core/machine.py), or the window did not: up to REPEATS times
-    more. A test keeps its result from the first run in which all its recordings were good, so a long suite gets
-    through on a machine that is disturbed now and then; but one that fails on good recordings of a later run has failed. What is spoilt each time is entered as not measured:
-    neither passed nor failed. A window that is slow of itself would pass for a disturbed one here: every time it was
+    That is one during which the machine did not run (core/machine.py), or the window did not, or one the UR22 recorder
+    missed: up to REPEATS times more. A test keeps its result from the first run in which all its recordings were good,
+    so a long suite gets through on a machine that is disturbed now and then; but one that fails on good recordings of a
+    later run has failed. What is spoilt each time is entered as not measured: neither passed nor failed. A window that is slow of itself would pass for a disturbed one here: every time it was
     late is in the closing lines, and is judged by the stalls of its machine (scripts/ui-lateness.py).
 
     `takes`: () -> (test -> its recordings, recording -> the id of its last take, to set that id); without it the run
@@ -1605,6 +1704,7 @@ def run_until_valid(adapter: TransportAdapter, run, takes=None):
     last: dict = {}  # every test of any run -> its last result
     why: dict = {}  # test -> what spoilt it last
     for again in range(REPEATS + 1):
+        _record_the_loop(adapter)
         results = run()
         adapter.finish_ui()
         spoilt = adapter.spoilt()
@@ -1616,6 +1716,8 @@ def run_until_valid(adapter: TransportAdapter, run, takes=None):
         for test, result in tests.items():
             mine = set(used[test].values())
             spoils = [take for take in spoilt if take in mine] or ([] if mine and is_red(result) else list(stray))
+            if is_red(result) and all(isinstance(spoilt[take], LoopLost) for take in spoils):
+                spoils = []  # what the engine wrote was good, and failed
             if test in good and (spoils or is_red(good[test][0]) or not is_red(result)):
                 continue
             if spoils:
