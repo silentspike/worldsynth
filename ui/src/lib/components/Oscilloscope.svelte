@@ -395,7 +395,7 @@
     function renderLoop(): void {
       const waveform = meteringStore.waveform;
 
-      // Drawn when a frame has arrived (20 a second), not at every display
+      // Drawn when a picture has arrived (60 a second), not at every display
       // refresh: two of three pictures were the one before (#539 B2).
       // And only when it shows something else: in silence each frame is
       // the same flat line.

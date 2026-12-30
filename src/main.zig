@@ -141,6 +141,7 @@ pub const io = struct {
     pub const osc = @import("io/osc.zig");
     pub const midi_learn = @import("io/midi_learn.zig");
     pub const meter_feed = @import("io/meter_feed.zig");
+    pub const live_picture = @import("io/live_picture.zig");
     pub const stereo_meter = @import("io/stereo_meter.zig");
     pub const window_io = @import("io/window_io.zig");
     pub const plugin_window = @import("io/plugin_window.zig");
@@ -2220,6 +2221,7 @@ pub fn main() void {
         ws_app.token = if (engine_ws_token) |*t| t else null;
         ws_app.allowed_origins = ws_allow_origins[0..ws_allow_origin_count];
         ws_app.sample_rate = sample_rate;
+        ws_app.live = io.live_picture.LivePicture.init(io.live_picture.Ring.of(&mon_ring_l, &mon_ring_r, &mon_ring_head), sample_rate);
         ws_app.audio_period_frames = &audio_period_frames_val;
         ws_app.period_control = backend.period_control();
     }
@@ -2517,6 +2519,7 @@ test {
     _ = io.osc;
     _ = io.midi_learn;
     _ = io.meter_feed;
+    _ = io.live_picture;
     _ = io.stereo_meter;
     _ = io.window_io;
     _ = io.plugin_window;

@@ -20,6 +20,7 @@ const osc_scope_mod = @import("../engine/osc_scope.zig");
 const midi_learn_mod = @import("midi_learn.zig");
 const ws_shapes = @import("ws_shapes.zig");
 const midi_timing = @import("midi_timing.zig");
+const live_picture = @import("live_picture.zig");
 const mod_shapes_mod = @import("../engine/mod_shapes.zig");
 const seq_patterns_mod = @import("../engine/seq_patterns.zig");
 const ctl_socket = @import("ctl_socket.zig");
@@ -302,6 +303,7 @@ pub const COMMAND_EFFECTS = [_]struct { name: []const u8, effect: Effect }{
     .{ .name = "set_buffer_size", .effect = .none },
     .{ .name = "set_buffer_periods", .effect = .none },
     .{ .name = "set_metering", .effect = .none },
+    .{ .name = "live_pictures", .effect = .none },
     .{ .name = "rt_stats_reset", .effect = .none },
     // Questions.
     .{ .name = "ping", .effect = .none },
@@ -436,6 +438,9 @@ pub const WsApp = struct {
     fft_buf: *const [512]f32,
     metering_seq: *std.atomic.Value(u64),
     active_notes: *const [16]u8,
+    /// The pictures between two metering frames, for the windows that ask
+    /// (metering thread's). Null: none (tests, nothing to read them from).
+    live: ?live_picture.LivePicture = null,
 
     // MIDI CC forwarding (written by audio thread via voice_manager atomics)
     last_cc_num: *std.atomic.Value(u8),
@@ -507,6 +512,8 @@ pub const WsApp = struct {
         /// after that; its number may belong to the next client by then, and a frame, or the shutdown of one that
         /// takes no data, went to that one. This number is the list's until the client has left it.
         fd: std.posix.fd_t = NO_FD,
+        /// It asked for the pictures between the metering frames.
+        live: bool = false,
 
         const NO_FD: std.posix.fd_t = -1;
         const ON_LINUX = @import("builtin").os.tag == .linux;
@@ -889,6 +896,10 @@ pub const WsApp = struct {
     /// thread, and with it the relay of test commands.
     pub const METERING_BACKLOG_LIMIT: usize = 4 * METERING_FRAME_SIZE;
 
+    /// The same for the pictures between the frames: with two unread it is
+    /// behind, and the next it gets is the newest.
+    pub const LIVE_BACKLOG_LIMIT: usize = 2 * live_picture.SIZE;
+
     /// Bytes the kernel still holds for this client, null if unknown.
     fn unsentBytes(fd: std.posix.fd_t) ?usize {
         if (@import("builtin").os.tag != .linux) return null;
@@ -1194,6 +1205,10 @@ pub const WsApp = struct {
             const enabled = if (cmd.val) |v| v > 0.5 else true;
             self.metering_enabled.store(enabled, .release);
             return writeOk(buf, if (enabled) "metering_on" else "metering_off");
+        } else if (std.mem.eql(u8, cmd.cmd, "live_pictures")) {
+            // A window that shows its scopes asks for sixty pictures a second (live_picture.zig).
+            self.askLive(from, (cmd.val orelse 1) > 0.5);
+            return writeOk(buf, "live_pictures");
         } else if (std.mem.eql(u8, cmd.cmd, "state")) {
             // The files of the sample engines go with the full state (#530).
             self.sendSampleState(from);
@@ -2220,20 +2235,67 @@ pub const WsApp = struct {
         var bin_buf: [METERING_FRAME_SIZE]u8 = undefined;
         const bin_len = self.formatMeteringBinary(&bin_buf);
         if (bin_len == 0) return;
+        // A window that gets the pictures in between gets the frame with the
+        // picture of now: the frame's own was drawn up to 50 ms ago, and the
+        // scopes would step back in time with each of them.
+        var live_buf: [METERING_FRAME_SIZE]u8 = undefined;
+        const with_picture = self.wantsLive();
+        if (with_picture) {
+            const picture = &self.live.?;
+            _ = picture.draw();
+            @memcpy(live_buf[0..live_picture.SIZE], &picture.shown);
+            @memcpy(live_buf[live_picture.SIZE..], bin_buf[live_picture.SIZE..]);
+        }
 
         self.mutex.lock();
         defer self.mutex.unlock();
         for (&self.clients) |*slot| {
-            if (slot.conn) |conn| {
-                // Skip the frame for a client that is behind instead of queueing it.
-                if (!conn.isClosed()) {
-                    if (unsentBytes(slot.fd)) |queued| {
-                        if (queued > METERING_BACKLOG_LIMIT) continue;
-                    }
-                }
-                sendOrDrop(&self.client_count, slot, .binary, bin_buf[0..bin_len]);
-            }
+            const frame = if (with_picture and slot.live) &live_buf else &bin_buf;
+            sendSnapshot(&self.client_count, slot, METERING_BACKLOG_LIMIT, frame[0..bin_len]);
         }
+    }
+
+    /// The picture between two metering frames, to the windows that asked
+    /// for them; none while it shows what the last one did (silence).
+    pub fn broadcastLive(self: *WsApp) void {
+        if (!self.metering_enabled.load(.acquire) or !self.wantsLive()) return;
+        const picture = &self.live.?;
+        if (!picture.draw()) return;
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        for (&self.clients) |*slot| {
+            if (slot.live) sendSnapshot(&self.client_count, slot, LIVE_BACKLOG_LIMIT, &picture.shown);
+        }
+    }
+
+    /// One of a stream of snapshots: a client with more than `limit` bytes
+    /// unread is behind and gets a later one instead of a queue. The mutex is held.
+    fn sendSnapshot(client_count: *std.atomic.Value(u32), slot: *ClientSlot, limit: usize, data: []const u8) void {
+        const conn = slot.conn orelse return;
+        if (!conn.isClosed()) {
+            if (unsentBytes(slot.fd)) |queued| if (queued > limit) return;
+        }
+        sendOrDrop(client_count, slot, .binary, data);
+    }
+
+    /// Client `from` wants the pictures between the metering frames, or no longer.
+    fn askLive(self: *WsApp, from: ?*const anyopaque, on: bool) void {
+        const who = from orelse return;
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        for (&self.clients) |*slot| {
+            const conn = slot.conn orelse continue;
+            if (@as(*const anyopaque, conn) == who) slot.live = on;
+        }
+    }
+
+    /// Whether there are pictures to draw and a window that asked for them.
+    fn wantsLive(self: *WsApp) bool {
+        if (self.live == null) return false;
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        for (&self.clients) |*slot| if (slot.conn != null and slot.live) return true;
+        return false;
     }
 
     /// Check for new CC events and broadcast as JSON text to all clients.
@@ -2670,10 +2732,153 @@ test "audio errors: what the audio thread pushed reaches a client once, and is o
     try std.testing.expectEqualStrings(wanted, got[0..try std.posix.read(pair.peer, &got)]);
 }
 
+/// The sizes of the binary frames `data` holds, as the server writes them (no mask, a 16-bit length).
+fn binarySizes(data: []const u8, sizes: []usize) []usize {
+    var at: usize = 0;
+    var n: usize = 0;
+    while (at + 4 <= data.len and n < sizes.len) : (n += 1) {
+        std.debug.assert(data[at] == 0x82 and data[at + 1] == 126);
+        sizes[n] = std.mem.readInt(u16, data[at + 2 ..][0..2], .big);
+        at += 4 + sizes[n];
+    }
+    return sizes[0..n];
+}
+
+test "a window that asks gets a picture between the metering frames, any other client only the frames" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var feed = @import("meter_feed.zig").MeterFeed{};
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(2667);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, feed.source(), ignore_midi, &feed.waveform, &feed.fft, &feed.seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    defer app.history.deinit();
+    app.live = live_picture.LivePicture.init(live_picture.Ring.of(&feed.ring_l, &feed.ring_r, &feed.head), 48000);
+    const window = try TestPair.open();
+    defer window.close();
+    const script = try TestPair.open();
+    defer script.close();
+    var window_conn = testConn(window.ours);
+    var script_conn = testConn(script.ours);
+    for ([_]*WsApp.Conn{ &window_conn, &script_conn }) |conn| {
+        try std.testing.expect(app.addClient(conn));
+        app.clientAnswered(conn);
+    }
+    const FRAME = WsApp.METERING_FRAME_SIZE;
+    const PICTURE = live_picture.SIZE;
+    var block = [_]f32{0.25} ** 800;
+    var got: [8 * (FRAME + 4)]u8 = undefined;
+    var sizes: [8]usize = undefined;
+
+    // Nobody asked: no picture is drawn.
+    feed.push(&block, &block, 0, 1);
+    app.broadcastLive();
+    app.broadcastMetering();
+    try std.testing.expectEqualSlices(usize, &.{FRAME}, binarySizes(came(window.peer, &got), &sizes));
+    try std.testing.expectEqualSlices(usize, &.{FRAME}, binarySizes(came(script.peer, &got), &sizes));
+
+    var answer: [RESP_BUF_SIZE]u8 = undefined;
+    _ = app.processCommandFrom(&window_conn, "{\"cmd\":\"live_pictures\",\"val\":1}", &answer);
+    for ([_]f32{ 0.5, 0.75 }) |level| {
+        @memset(&block, level);
+        feed.push(&block, &block, 0, 1);
+        app.broadcastLive();
+        const data = came(window.peer, &got);
+        try std.testing.expectEqualSlices(usize, &.{PICTURE}, binarySizes(data, &sizes));
+        try std.testing.expectEqual(level, std.mem.bytesToValue(f32, data[4 + PICTURE - 4 ..][0..4]));
+    }
+    // The frame after it: the window's holds the picture of now, the script's what the meters published.
+    @memset(&block, 0.9);
+    feed.push(&block, &block, 0, 1);
+    app.broadcastMetering();
+    var data = came(window.peer, &got);
+    try std.testing.expectEqualSlices(usize, &.{FRAME}, binarySizes(data, &sizes));
+    try std.testing.expectEqual(@as(f32, 0.9), std.mem.bytesToValue(f32, data[4 + PICTURE - 4 ..][0..4]));
+    data = came(script.peer, &got);
+    try std.testing.expectEqualSlices(usize, &.{FRAME}, binarySizes(data, &sizes));
+    try std.testing.expectEqual(@as(f32, 0.0), std.mem.bytesToValue(f32, data[4 + PICTURE - 4 ..][0..4]));
+
+    // Nothing new to show: nothing between the frames.
+    app.broadcastLive();
+    try std.testing.expectEqual(@as(usize, 0), came(window.peer, &got).len);
+
+    // A window that does not read: what waits for it stays bounded, and what it gets next is of now.
+    for (0..200) |i| {
+        @memset(&block, @as(f32, @floatFromInt(i)) / 200.0);
+        feed.push(&block, &block, 0, 1);
+        app.broadcastLive();
+    }
+    try std.testing.expect(binarySizes(came(window.peer, &got), &sizes).len <= 3);
+    @memset(&block, 0.125);
+    feed.push(&block, &block, 0, 1);
+    app.broadcastLive();
+    data = came(window.peer, &got);
+    try std.testing.expectEqual(@as(f32, 0.125), std.mem.bytesToValue(f32, data[4 + PICTURE - 4 ..][0..4]));
+
+    // No longer.
+    _ = app.processCommandFrom(&window_conn, "{\"cmd\":\"live_pictures\",\"val\":0}", &answer);
+    @memset(&block, 0.3);
+    feed.push(&block, &block, 0, 1);
+    app.broadcastLive();
+    try std.testing.expectEqual(@as(usize, 0), came(window.peer, &got).len);
+}
+
+test "a metering period lasts 50 ms with and without the pictures in it" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var feed = @import("meter_feed.zig").MeterFeed{};
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(2667);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, feed.source(), ignore_midi, &feed.waveform, &feed.fft, &feed.seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    defer app.history.deinit();
+    app.live = live_picture.LivePicture.init(live_picture.Ring.of(&feed.ring_l, &feed.ring_r, &feed.head), 48000);
+    const pair = try TestPair.open();
+    defer pair.close();
+    var conn = testConn(pair.ours);
+    try std.testing.expect(app.addClient(&conn));
+    app.clientAnswered(&conn);
+    var stop: std.Thread.ResetEvent = .{};
+    for ([_]bool{ false, true }) |live| {
+        app.askLive(&conn, live);
+        const began = midi_timing.nowNs();
+        var pace = live_picture.Pace{ .due_ns = began };
+        for (0..4) |_| try std.testing.expect(!waitPeriod(&app, &stop, &pace));
+        // Never early; how late depends on the machine, and the next period is still due at its time.
+        try std.testing.expect(midi_timing.nowNs() - began >= 4 * 50 * std.time.ns_per_ms - 1000);
+        try std.testing.expect(pace.due_ns - began >= 4 * 50 * std.time.ns_per_ms - 1000);
+    }
+    stop.set();
+    var pace = live_picture.Pace{ .due_ns = midi_timing.nowNs() };
+    try std.testing.expect(waitPeriod(&app, &stop, &pace));
+}
+
+/// One metering period, with the pictures in between for the windows that
+/// asked. What is counted in periods below keeps its 50 ms. True: stop.
+fn waitPeriod(app: *WsApp, stop: *std.Thread.ResetEvent, pace: *live_picture.Pace) bool {
+    const pictures: u32 = if (app.wantsLive()) live_picture.PER_FRAME else 1;
+    const interval: i64 = @intCast(METERING_INTERVAL_MS * std.time.ns_per_ms / pictures);
+    for (1..pictures + 1) |nth| {
+        if (stop.timedWait(pace.next(midi_timing.nowNs(), interval))) return true else |_| {}
+        if (nth < pictures) app.broadcastLive();
+    }
+    return false;
+}
+
 fn meteringLoop(app: *WsApp, stop: *std.Thread.ResetEvent) void {
     log.info("metering broadcast thread started ({}ms interval)", .{METERING_INTERVAL_MS});
-    while (true) {
-        if (stop.timedWait(METERING_INTERVAL_MS * std.time.ns_per_ms)) break else |_| {}
+    var pace = live_picture.Pace{ .due_ns = midi_timing.nowNs() };
+    while (!waitPeriod(app, stop, &pace)) {
         app.broadcastMetering();
         app.broadcastCc();
         drainAudioErrors(app);
