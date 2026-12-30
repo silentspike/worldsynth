@@ -168,7 +168,7 @@
     let rafId: number;
     let frameCount = 0;
     let lastFpsTime = performance.now();
-    // Drawn when a frame with grains has arrived (20 a second), and once
+    // Drawn when a picture of the grains has arrived (60 a second while they move), and once
     // more when they are gone: not at every display refresh (#539 B2).
     let lastGrains: Float32Array | undefined | null = null;
 

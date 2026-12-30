@@ -14,6 +14,15 @@
 // touch the ring at the same time, and without a reader (a plugin in a
 // host, a measurement) nothing is written at all.
 //
+// Four periods of a low note take longer than a picture of a window that
+// shows sixty a second. While one does (`live`), the voice shown is written
+// block after block, and the reader works from the running ring: `claimed`
+// says before a block how far it will write, `head` after it how far it has.
+// A view whose samples were claimed again while it was made is thrown away,
+// and the last one stays. Nobody waits for the other.
+// (A view begins at a rise through zero, so a note under 60 Hz has a new one
+// each period and not more.)
+//
 // Writing every block cost one voice 3.3 % of its time, and 16 synced
 // voices 5 %: the stores through the engine in the voice loop, and a ring
 // of 96 KB whose lines had to be fetched again for every block.
@@ -23,6 +32,7 @@
 // values. The same place of the wave every time: the picture stands still.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 /// The oscillators of a voice.
 pub const OSC_COUNT: usize = 3;
@@ -83,8 +93,14 @@ pub const OscScope = struct {
     /// The reader asks for a capture; the audio thread clears it when the
     /// capture has what the views need.
     want: std.atomic.Value(bool) = std.atomic.Value(bool).init(true),
+    /// The reader makes its views from the running ring (`set_live`).
+    live: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// How far the block being written reaches; `head` between two blocks.
+    claimed: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
 
     // The reader's.
+    /// Tests: what the audio thread does while a view is between its first two looks at the ring.
+    test_between: if (builtin.is_test) ?*const fn (*OscScope) void else void = if (builtin.is_test) null else {},
     /// The views of the last finished capture.
     shown: [OSC_COUNT][POINTS]f32 = [_][POINTS]f32{[_]f32{0.0} ** POINTS} ** OSC_COUNT,
 
@@ -122,10 +138,12 @@ pub const OscScope = struct {
         }
         self.written = 0;
         const was = self.capturing;
-        self.capturing = self.want.load(.acquire);
+        self.capturing = self.want.load(.acquire) or self.live.load(.acquire);
         if (!self.capturing) return false;
         self.block_at = self.head.load(.monotonic);
         self.block_len = @intCast(@min(frames, RING));
+        // An exchange, not a store: the samples must not be written before it.
+        _ = self.claimed.swap(self.block_at +% self.block_len, .acq_rel);
         // A new capture: nothing written before it is shown in it.
         if (!was) self.own_from_here();
         return true;
@@ -202,11 +220,57 @@ pub const OscScope = struct {
     pub fn views(self: *OscScope, out: *[OSC_COUNT][POINTS]f32) void {
         if (self.resting.load(.acquire)) {
             for (&self.shown) |*v| @memset(v, 0.0);
+        } else if (self.live.load(.monotonic)) {
+            for (&self.shown, 0..) |*v, osc| self.live_view(osc, v);
         } else if (!self.want.load(.acquire)) {
             for (&self.shown, 0..) |*v, osc| self.view(osc, v);
             self.want.store(true, .release);
         }
         out.* = self.shown;
+    }
+
+    /// The one reader: whether it shows the views as fast as they change.
+    pub fn set_live(self: *OscScope, on: bool) void {
+        if (self.live.load(.monotonic) != on) self.live.store(on, .release);
+    }
+
+    /// Where a view lies in the running ring.
+    const Place = struct { from: u32, valid_from: u32, reach: Reach };
+
+    /// The view of oscillator `osc` from the running ring into `out`. It
+    /// stays as it is while the note has not played long enough for a view
+    /// of its own, and when the audio thread overtook this one.
+    fn live_view(self: *OscScope, osc: usize, out: *[POINTS]f32) void {
+        const claimed = self.claimed.load(.acquire);
+        // Where the note begins before where the ring ends: were it read after
+        // it, a note begun between the two would lie behind the end.
+        const valid_from = self.valid_from[osc].load(.acquire);
+        if (builtin.is_test) if (self.test_between) |do| do(self);
+        const head = self.head.load(.acquire);
+        const period: f32 = @bitCast(self.period_bits[osc].load(.acquire));
+        if (head == valid_from) {
+            // Nothing of it before the block's end: the oscillator is silent, or a block of a new note is on its way.
+            if (claimed == head and self.claimed_now() == head) @memset(out, 0.0);
+            return;
+        }
+        const reach = reach_of(period);
+        if (head -% valid_from < reach.total) return;
+        const place = Place{ .from = head -% reach.total, .valid_from = valid_from, .reach = reach };
+        var made: [POINTS]f32 = undefined;
+        self.draw(osc, place.from, reach, &made);
+        if (self.holds(osc, place)) out.* = made;
+    }
+
+    /// After a view was made at `place`: none of its samples was written
+    /// over meanwhile, and they are all of the note it was begun with.
+    fn holds(self: *OscScope, osc: usize, place: Place) bool {
+        return self.claimed_now() -% place.from <= RING and self.valid_from[osc].load(.acquire) == place.valid_from;
+    }
+
+    /// `claimed`, read after everything read before it (an exchange that
+    /// changes nothing: a load alone may be done earlier).
+    fn claimed_now(self: *OscScope) u32 {
+        return self.claimed.fetchOr(0, .acq_rel);
     }
 
     /// The view of oscillator `osc` in the finished capture: PERIODS_SHOWN
@@ -220,8 +284,12 @@ pub const OscScope = struct {
         const own = head -% self.valid_from[osc].load(.acquire);
         const reach = reach_of(period);
         if (own < reach.total) return @memset(out, 0.0);
+        self.draw(osc, head -% reach.total, reach, out);
+    }
+
+    /// The view that lies in the ring from `from` on.
+    fn draw(self: *const OscScope, osc: usize, from: u32, reach: Reach, out: *[POINTS]f32) void {
         const ring = &self.ring[osc];
-        const from = head -% reach.total;
         if (reach.search_n == 0) return resample(ring, from, 0.0, reach.span, out);
 
         var lowest_at: u32 = 0;
@@ -493,4 +561,176 @@ test "osc scope #540: an oscillator without a period shows its last samples, onc
     // 512 samples from 513 before the end of 640, four to a value.
     try testing.expectEqual(@as(f32, 127.0), out[0][0]);
     try testing.expectEqual(@as(f32, 635.0), out[0][POINTS - 1]);
+}
+
+test "osc scope: shown live, sixty looks a second are sixty pictures from 60 Hz on, and one for every period below" {
+    // A view begins where the wave rises through zero, once a period. A
+    // capture of its own for each showed 68 Hz no more than 17 times a second.
+    const LOOKS = 60;
+    const BLOCKS = 6; // of 128 at 48 kHz: 16 ms
+    for ([_]f32{ 100.0, 700.0, 1170.0 }) |period| {
+        var scope = OscScope{};
+        var n: u32 = 0;
+        scope.set_live(true);
+        play(&scope, 100, .{ period, 0.0, 0.0 }, &n, 40, 128);
+        var out: [OSC_COUNT][POINTS]f32 = undefined;
+        scope.views(&out);
+        var last = out[0];
+        var different: usize = 0;
+        for (0..LOOKS) |k| {
+            // The sound changes all the time: another level in each look.
+            const level = 1.0 - @as(f32, @floatFromInt(k)) * 0.01;
+            for (0..BLOCKS) |_| {
+                try testing.expect(scope.begin_block(128));
+                scope.follow(100);
+                scope.set_pitch(0, 1.0 / period);
+                var block: [128]f32 = undefined;
+                for (&block, 0..) |*b, i| b.* = level * @sin(2.0 * std.math.pi * @as(f32, @floatFromInt(n + @as(u32, @intCast(i)))) / period);
+                scope.put_block(0, &block);
+                scope.end_block();
+                n += 128;
+            }
+            scope.views(&out);
+            if (!std.mem.eql(f32, &last, &out[0])) different += 1;
+            last = out[0];
+            for (out[2]) |v| try testing.expectEqual(@as(f32, 0.0), v);
+        }
+        const periods = @as(f32, LOOKS * BLOCKS * 128) / period;
+        try testing.expect(different >= @min(LOOKS, @as(usize, @intFromFloat(periods)) - 1));
+    }
+}
+
+test "osc scope: a view the audio thread overtook is thrown away, and the last one stays" {
+    var scope = OscScope{};
+    var n: u32 = 0;
+    scope.set_live(true);
+    play(&scope, 100, .{ 100.0, 0.0, 0.0 }, &n, 80, 128);
+    var out: [OSC_COUNT][POINTS]f32 = undefined;
+    scope.views(&out);
+    const head = scope.head.load(.acquire);
+    const reach = reach_of(100.0);
+    const place = OscScope.Place{ .from = head -% reach.total, .valid_from = scope.valid_from[0].load(.acquire), .reach = reach };
+    try testing.expect(scope.holds(0, place));
+    // As long as the block being written ends a ring behind its first sample, it is whole; one block more, and it is not.
+    const room = (RING - reach.total) / 128;
+    play(&scope, 100, .{ 100.0, 0.0, 0.0 }, &n, room, 128);
+    try testing.expect(scope.holds(0, place));
+    // Claimed, and not a sample of it written yet.
+    try testing.expect(scope.begin_block(128));
+    try testing.expect(!scope.holds(0, place));
+    scope.end_block();
+    // A view that needs more than the ring keeps free beside a block: the block on its way makes it wait for the next look.
+    var low = OscScope{};
+    n = 0;
+    low.set_live(true);
+    play(&low, 100, .{ 2040.0, 0.0, 0.0 }, &n, 100, 128);
+    low.views(&out);
+    const whole = out[0];
+    try testing.expect(low.begin_block(128));
+    low.follow(100);
+    low.views(&out);
+    try testing.expectEqualSlices(f32, &whole, &out[0]);
+}
+
+test "osc scope: a note that begins while a view looks for its place does not get into it" {
+    var scope = OscScope{};
+    var n: u32 = 0;
+    scope.set_live(true);
+    play(&scope, 500, .{ 100.0, 0.0, 0.0 }, &n, 80, 128);
+    var out: [OSC_COUNT][POINTS]f32 = undefined;
+    scope.views(&out);
+    const before = out[0];
+    scope.test_between = &struct {
+        // A block of the note shown, and one of a newer note.
+        fn blocks(s: *OscScope) void {
+            for ([_]u32{ 500, 300 }) |age| {
+                if (!s.begin_block(128)) return;
+                s.follow(age);
+                s.set_pitch(0, if (age == 500) 1.0 / 100.0 else 1.0 / 50.0);
+                s.put_block(0, &([_]f32{0.5} ** 128));
+                s.end_block();
+            }
+        }
+    }.blocks;
+    scope.views(&out);
+    try testing.expectEqualSlices(f32, &before, &out[0]);
+}
+
+test "osc scope: a new note keeps the picture until it has one of its own, silence ends it" {
+    var scope = OscScope{};
+    var n: u32 = 0;
+    scope.set_live(true);
+    play(&scope, 500, .{ 100.0, 100.0, 0.0 }, &n, 20, 128);
+    var out: [OSC_COUNT][POINTS]f32 = undefined;
+    scope.views(&out);
+    const before = out;
+    // The newer note's first block is on its way, then written; its view takes four.
+    try testing.expect(scope.begin_block(128));
+    scope.follow(300);
+    scope.views(&out);
+    try testing.expectEqualSlices(f32, &before[0], &out[0]);
+    scope.set_pitch(0, 1.0 / 100.0);
+    scope.put_block(0, &([_]f32{0.5} ** 128));
+    scope.end_block();
+    scope.views(&out);
+    try testing.expectEqualSlices(f32, &before[0], &out[0]);
+    // Its second oscillator does not play: silence at once.
+    for (out[1]) |v| try testing.expectEqual(@as(f32, 0.0), v);
+    play(&scope, 300, .{ 50.0, 0.0, 0.0 }, &n, 8, 128);
+    scope.views(&out);
+    try testing.expect(!std.mem.eql(f32, &before[0], &out[0]));
+    // At rest: silence. And without a window a capture is written and no more.
+    scope.rest();
+    scope.views(&out);
+    for (out[0]) |v| try testing.expectEqual(@as(f32, 0.0), v);
+    scope.set_live(false);
+    play(&scope, 300, .{ 50.0, 0.0, 0.0 }, &n, 20, 128);
+    const head = scope.head.load(.acquire);
+    play(&scope, 300, .{ 50.0, 0.0, 0.0 }, &n, 20, 128);
+    try testing.expectEqual(head, scope.head.load(.acquire));
+}
+
+test "osc scope: a reader beside a writer that never waits sees whole views of one note only" {
+    // One note after another, forty blocks each. The odd ones play a ramp up
+    // from their first sample on, the even ones a ramp down: samples of two
+    // times or of two notes in one view would be no even steps.
+    const Writer = struct {
+        fn run(scope: *OscScope, stop: *std.atomic.Value(bool)) void {
+            var n: u32 = 0;
+            while (!stop.load(.acquire)) : (n +%= 1) {
+                const note = n / 40;
+                if (scope.begin_block(128)) {
+                    scope.follow(note);
+                    scope.set_pitch(0, 1.0 / 500.0);
+                    const sign: f32 = if (note & 1 == 1) 1.0 else -1.0;
+                    var block: [128]f32 = undefined;
+                    for (&block, 0..) |*b, i| b.* = sign * @as(f32, @floatFromInt(1 + n % 40 * 128 + @as(u32, @intCast(i))));
+                    scope.put_block(0, &block);
+                }
+                scope.end_block();
+            }
+        }
+    };
+    const scope = try testing.allocator.create(OscScope);
+    defer testing.allocator.destroy(scope);
+    scope.* = OscScope{};
+    scope.set_live(true);
+    var stop = std.atomic.Value(bool).init(false);
+    const writer = try std.Thread.spawn(.{}, Writer.run, .{ scope, &stop });
+    defer writer.join();
+    defer stop.store(true, .release);
+    var seen: usize = 0;
+    var last: f32 = 0.0;
+    var out: [OSC_COUNT][POINTS]f32 = undefined;
+    const began = try std.time.Instant.now();
+    while ((try std.time.Instant.now()).since(began) < 300 * std.time.ns_per_ms) {
+        scope.views(&out);
+        if (out[0][0] != last) seen += 1;
+        last = out[0][0];
+        const step = std.math.sign(last) * 1000.0 / @as(f32, POINTS);
+        for (out[0][1..], out[0][0 .. POINTS - 1]) |b, a| {
+            try testing.expectApproxEqAbs(step, b - a, 0.01);
+        }
+    }
+    try testing.expect(seen > 100);
 }

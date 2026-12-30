@@ -441,6 +441,8 @@ pub const WsApp = struct {
     /// The pictures between two metering frames, for the windows that ask
     /// (metering thread's). Null: none (tests, nothing to read them from).
     live: ?live_picture.LivePicture = null,
+    /// The small scopes as the windows that ask saw them last (metering thread's).
+    small_scopes: [SMALL_SCOPES_SIZE]u8 = [_]u8{0} ** SMALL_SCOPES_SIZE,
 
     // MIDI CC forwarding (written by audio thread via voice_manager atomics)
     last_cc_num: *std.atomic.Value(u8),
@@ -899,6 +901,13 @@ pub const WsApp = struct {
     /// The same for the pictures between the frames: with two unread it is
     /// behind, and the next it gets is the newest.
     pub const LIVE_BACKLOG_LIMIT: usize = 2 * live_picture.SIZE;
+
+    /// What the small scopes show, between two frames: the views of the
+    /// three oscillators, the count of the grains (u32) and MAX_GRAINS of
+    /// them, as they stand in a frame. Shorter than live_picture.SIZE, and
+    /// so than any metering frame.
+    pub const SMALL_SCOPES_SIZE: usize = osc_scope_mod.OSC_COUNT * osc_scope_mod.POINTS * 4 + 4 + GRAIN_BYTES;
+    const GRAIN_BYTES: usize = grain_scope_mod.MAX_GRAINS * @sizeOf(grain_scope_mod.Grain);
 
     /// Bytes the kernel still holds for this client, null if unknown.
     fn unsentBytes(fd: std.posix.fd_t) ?usize {
@@ -2157,10 +2166,7 @@ pub const WsApp = struct {
 
         // What each oscillator plays (#540); silence without an engine.
         std.debug.assert(pos == METERING_OSC_SCOPES_AT);
-        var views = [_][osc_scope_mod.POINTS]f32{[_]f32{0.0} ** osc_scope_mod.POINTS} ** osc_scope_mod.OSC_COUNT;
-        if (self.osc_scope) |scope| scope.views(&views);
-        @memcpy(out[pos..][0 .. osc_scope_mod.OSC_COUNT * osc_scope_mod.POINTS * 4], std.mem.sliceAsBytes(&views));
-        pos += osc_scope_mod.OSC_COUNT * osc_scope_mod.POINTS * 4;
+        pos += self.writeOscViews(out[pos..]);
 
         // What the audio callback measured (#540): frames of its last block,
         // the rate, the last block's time and the longest since the start
@@ -2188,16 +2194,7 @@ pub const WsApp = struct {
         // The grains of the newest note (#540): the last picture until the
         // next is ready; none without a scope.
         std.debug.assert(pos == METERING_GRAINS_AT);
-        if (self.grain_scope) |scope| {
-            if (scope.take(&self.grains_shown)) |n| self.grains_shown_count = n;
-        } else self.grains_shown_count = 0;
-        const shown = self.grains_shown_count;
-        std.mem.writeInt(u32, out[pos..][0..4], shown, .little);
-        pos += 4;
-        const grain_bytes = grain_scope_mod.MAX_GRAINS * @sizeOf(grain_scope_mod.Grain);
-        @memset(out[pos..][0..grain_bytes], 0);
-        @memcpy(out[pos..][0 .. shown * @sizeOf(grain_scope_mod.Grain)], std.mem.sliceAsBytes(self.grains_shown[0..shown]));
-        pos += grain_bytes;
+        pos += self.writeGrains(out[pos..]);
 
         // The stereo image of the last half second.
         std.debug.assert(pos == METERING_STEREO_AT);
@@ -2260,12 +2257,43 @@ pub const WsApp = struct {
     pub fn broadcastLive(self: *WsApp) void {
         if (!self.metering_enabled.load(.acquire) or !self.wantsLive()) return;
         const picture = &self.live.?;
-        if (!picture.draw()) return;
+        if (picture.draw()) self.sendLive(&picture.shown);
+        var small: [SMALL_SCOPES_SIZE]u8 = undefined;
+        const views = self.writeOscViews(&small);
+        std.debug.assert(views + self.writeGrains(small[views..]) == small.len);
+        if (std.mem.eql(u8, &small, &self.small_scopes)) return;
+        self.small_scopes = small;
+        self.sendLive(&small);
+    }
+
+    fn sendLive(self: *WsApp, data: []const u8) void {
         self.mutex.lock();
         defer self.mutex.unlock();
         for (&self.clients) |*slot| {
-            if (slot.live) sendSnapshot(&self.client_count, slot, LIVE_BACKLOG_LIMIT, &picture.shown);
+            if (slot.live) sendSnapshot(&self.client_count, slot, LIVE_BACKLOG_LIMIT, data);
         }
+    }
+
+    /// What each oscillator plays (#540); silence without an engine. The bytes written.
+    fn writeOscViews(self: *WsApp, out: []u8) usize {
+        var views = [_][osc_scope_mod.POINTS]f32{[_]f32{0.0} ** osc_scope_mod.POINTS} ** osc_scope_mod.OSC_COUNT;
+        if (self.osc_scope) |scope| scope.views(&views);
+        const bytes = std.mem.sliceAsBytes(&views);
+        @memcpy(out[0..bytes.len], bytes);
+        return bytes.len;
+    }
+
+    /// The grains of the newest note: the last picture until the next is
+    /// ready; none without a scope. The bytes written.
+    fn writeGrains(self: *WsApp, out: []u8) usize {
+        if (self.grain_scope) |scope| {
+            if (scope.take(&self.grains_shown)) |n| self.grains_shown_count = n;
+        } else self.grains_shown_count = 0;
+        const shown = self.grains_shown_count;
+        std.mem.writeInt(u32, out[0..4], shown, .little);
+        @memset(out[4..][0..GRAIN_BYTES], 0);
+        @memcpy(out[4..][0 .. shown * @sizeOf(grain_scope_mod.Grain)], std.mem.sliceAsBytes(self.grains_shown[0..shown]));
+        return 4 + GRAIN_BYTES;
     }
 
     /// One of a stream of snapshots: a client with more than `limit` bytes
@@ -2828,6 +2856,83 @@ test "a window that asks gets a picture between the metering frames, any other c
     try std.testing.expectEqual(@as(usize, 0), came(window.peer, &got).len);
 }
 
+test "the small scopes go out between the frames while a window asks, and the engine writes nothing for them otherwise" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var feed = @import("meter_feed.zig").MeterFeed{};
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(2667);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, feed.source(), ignore_midi, &feed.waveform, &feed.fft, &feed.seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    defer app.history.deinit();
+    app.live = live_picture.LivePicture.init(live_picture.Ring.of(&feed.ring_l, &feed.ring_r, &feed.head), 48000);
+    var scope = osc_scope_mod.OscScope{};
+    app.set_osc_scope(&scope);
+    var grains = grain_scope_mod.GrainScope{};
+    app.grain_scope = &grains;
+    const pair = try TestPair.open();
+    defer pair.close();
+    var conn = testConn(pair.ours);
+    try std.testing.expect(app.addClient(&conn));
+    app.clientAnswered(&conn);
+    app.askLive(&conn, true);
+    var stop: std.Thread.ResetEvent = .{};
+    var pace = live_picture.Pace{ .due_ns = midi_timing.nowNs() };
+    // The audio thread's side: a note of 100 samples a period, and one grain.
+    const Note = struct {
+        fn play(s: *osc_scope_mod.OscScope, g: *grain_scope_mod.GrainScope, level: f32) void {
+            for (0..8) |_| {
+                if (s.begin_block(128)) {
+                    s.follow(100);
+                    s.set_pitch(0, 0.01);
+                    var block: [128]f32 = undefined;
+                    for (&block, 0..) |*b, i| b.* = level * @sin(0.02 * std.math.pi * @as(f32, @floatFromInt(s.block_at +% @as(u32, @intCast(i)))));
+                    s.put_block(0, &block);
+                }
+                s.end_block();
+            }
+            if (!g.wanted()) return;
+            g.capture(null);
+            g.count = 1;
+            g.grains[0] = .{ .position = level, .octaves = 0.0, .pan = 0.0, .level = 1.0 };
+        }
+    };
+    var got: [16 * (WsApp.METERING_FRAME_SIZE + 4)]u8 = undefined;
+    var sizes: [16]usize = undefined;
+    // A period with nothing new sends nothing; it turns the running views on.
+    try std.testing.expect(!waitPeriod(&app, &stop, &pace));
+    _ = came(pair.peer, &got);
+    for ([_]f32{ 0.5, 0.75 }) |level| {
+        Note.play(&scope, &grains, level);
+        app.broadcastLive();
+        const data = came(pair.peer, &got);
+        try std.testing.expectEqualSlices(usize, &.{WsApp.SMALL_SCOPES_SIZE}, binarySizes(data, &sizes));
+        var values: [WsApp.SMALL_SCOPES_SIZE / 4]f32 = undefined;
+        @memcpy(std.mem.sliceAsBytes(&values), data[4..][0..WsApp.SMALL_SCOPES_SIZE]);
+        var peak: f32 = 0.0;
+        for (values[0..osc_scope_mod.POINTS]) |v| peak = @max(peak, @abs(v));
+        try std.testing.expectApproxEqAbs(level, peak, 0.01);
+        try std.testing.expectEqual(@as(u32, 1), @as(u32, @bitCast(values[osc_scope_mod.OSC_COUNT * osc_scope_mod.POINTS])));
+        try std.testing.expectEqual(level, values[osc_scope_mod.OSC_COUNT * osc_scope_mod.POINTS + 1]);
+    }
+    // The same sound shows the same picture: nothing goes out.
+    app.broadcastLive();
+    try std.testing.expectEqual(@as(usize, 0), came(pair.peer, &got).len);
+
+    // The window goes: the capture that runs ends, and no block is written after it.
+    app.removeClient(&conn);
+    try std.testing.expect(!waitPeriod(&app, &stop, &pace));
+    Note.play(&scope, &grains, 0.5);
+    const head = scope.head.load(.acquire);
+    Note.play(&scope, &grains, 0.5);
+    try std.testing.expectEqual(head, scope.head.load(.acquire));
+}
+
 test "a metering period lasts 50 ms with and without the pictures in it" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
@@ -2866,7 +2971,10 @@ test "a metering period lasts 50 ms with and without the pictures in it" {
 /// One metering period, with the pictures in between for the windows that
 /// asked. What is counted in periods below keeps its 50 ms. True: stop.
 fn waitPeriod(app: *WsApp, stop: *std.Thread.ResetEvent, pace: *live_picture.Pace) bool {
-    const pictures: u32 = if (app.wantsLive()) live_picture.PER_FRAME else 1;
+    const live = app.wantsLive();
+    // The oscillators' views too (osc_scope.zig): from the running ring while a window asks, and not a sample written for them otherwise.
+    if (app.osc_scope) |scope| scope.set_live(live);
+    const pictures: u32 = if (live) live_picture.PER_FRAME else 1;
     const interval: i64 = @intCast(METERING_INTERVAL_MS * std.time.ns_per_ms / pictures);
     for (1..pictures + 1) |nth| {
         if (stop.timedWait(pace.next(midi_timing.nowNs(), interval))) return true else |_| {}

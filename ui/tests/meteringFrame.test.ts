@@ -1,7 +1,7 @@
 // The reader of the engine's metering frame, with the frames of older and newer engines: node --test ui/tests/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LIVE_PICTURE_BYTES, readLivePicture, readMeteringFrame } from '../src/lib/utils/metering-frame.ts';
+import { LIVE_PICTURE_BYTES, SMALL_SCOPES_BYTES, readLivePicture, readMeteringFrame, readSmallScopes } from '../src/lib/utils/metering-frame.ts';
 
 /** The lengths the engine's frame has had, each with the fields before it (ws_server.zig METERING_*_AT). */
 const CPU_ONLY = 4116;
@@ -99,4 +99,20 @@ test('the picture between two frames: levels, spectrum and waveform from the pla
   // Neither is taken for the other, whatever the engine's age.
   assert.equal(readMeteringFrame(frame(LIVE_PICTURE_BYTES)), null);
   for (const bytes of [CPU_ONLY, WITH_LATENCY, WITH_GRAINS, TODAY, TODAY + 64]) assert.equal(readLivePicture(frame(bytes)), null);
+});
+
+test('the small scopes between two frames: the oscillators and the grains, as a frame holds them', () => {
+  assert.equal(SMALL_SCOPES_BYTES, 1536 + 4 + 64 * 16);
+  const whole = frame(TODAY);
+  const small = new Uint8Array(SMALL_SCOPES_BYTES);
+  small.set(new Uint8Array(whole, 4160, 1536), 0);
+  small.set(new Uint8Array(whole, 5728, 4 + 64 * 16), 1536);
+  const { oscWaves, grains } = read(TODAY);
+  const shown = readSmallScopes(small.buffer)!;
+  assert.deepEqual(shown.oscWaves!.map((w) => [...w]), oscWaves!.map((w) => [...w]));
+  assert.deepEqual([...shown.grains!], [...grains!]);
+  // Not taken for a picture or a frame, nor the other way round.
+  assert.equal(readMeteringFrame(small.buffer), null);
+  assert.equal(readLivePicture(small.buffer), null);
+  for (const bytes of [LIVE_PICTURE_BYTES, CPU_ONLY, TODAY]) assert.equal(readSmallScopes(frame(bytes)), null);
 });

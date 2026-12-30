@@ -1,5 +1,5 @@
 import { bridge, type MeteringData, type RuntimeData, type StereoImage } from '../bridge';
-import type { LivePicture } from '../utils/metering-frame';
+import type { LivePicture, SmallScopes } from '../utils/metering-frame';
 import { P, SHARED_PARAMS, LAYER_STRIDE } from '$lib/params/engine';
 import { layerStore, connectLayerSwitches } from './layer.svelte';
 import { toldChange } from './changes';
@@ -161,6 +161,8 @@ let picture = $state.raw<LivePicture>({
   fft: new Float32Array(512),
   waveform: new Float32Array(512),
 });
+/** The small scopes: a message of their own, so that a reader of one kind does not run for the other. */
+let smallScopes = $state.raw<SmallScopes>({});
 
 export const meteringStore = {
   /** The sample rate the engine runs at (Hz). */
@@ -183,10 +185,9 @@ export const meteringStore = {
   get waveform() {
     return picture.waveform;
   },
-  /** Two periods of each oscillator of the note played last (#540); undefined from an engine that does not send them. */
   /** The grains of the newest note: position, octaves, pan, level each (#540); undefined from an engine that does not send them. */
   get grains(): Float32Array | undefined {
-    return metering.grains;
+    return smallScopes.grains;
   },
   /** What the audio callback measured (#540); undefined from an engine that does not send it. */
   get runtime(): RuntimeData | undefined {
@@ -196,8 +197,9 @@ export const meteringStore = {
   get stereo(): StereoImage | undefined {
     return metering.stereo;
   },
+  /** Two periods of each oscillator of the note played last; undefined from an engine that does not send them. */
   get oscWaves(): Float32Array[] | undefined {
-    return metering.oscWaves;
+    return smallScopes.oscWaves;
   },
   get cpu() {
     return metering.cpu;
@@ -232,8 +234,10 @@ export const meteringStore = {
 bridge.onMeteringData((data: MeteringData) => {
   metering = data;
   picture = data;
+  smallScopes = data;
   meteringAt = performance.now();
 });
 bridge.onLivePicture((shown) => {
-  picture = shown;
+  if ('fft' in shown) picture = shown;
+  else smallScopes = shown;
 });

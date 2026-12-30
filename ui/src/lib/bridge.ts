@@ -25,7 +25,7 @@ import { inputPitchStore } from './stores/input-pitch.svelte';
 import { clockStore } from './stores/clock.svelte';
 import { audioErrorStore } from './stores/audioErrors.svelte';
 import { modShapesStore } from './stores/mod-shapes.svelte';
-import { readLivePicture, readMeteringFrame, type LivePicture, type MeteringData } from './utils/metering-frame';
+import { readLivePicture, readMeteringFrame, readSmallScopes, type LivePicture, type MeteringData, type SmallScopes } from './utils/metering-frame';
 
 export type { MeteringData, RuntimeData, StereoImage } from './utils/metering-frame';
 
@@ -100,7 +100,7 @@ export function withEngineToken(wsUrl: string, pageSearch: string, devToken?: st
 
 export class SynthBridge {
   private listeners: Array<(data: MeteringData) => void> = [];
-  private pictureListener: ((picture: LivePicture) => void) | null = null;
+  private pictureListener: ((picture: LivePicture | SmallScopes) => void) | null = null;
   private ws: WebSocket | null = null;
   private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private wsPingTimer: ReturnType<typeof setInterval> | null = null;
@@ -257,8 +257,8 @@ export class SynthBridge {
     };
   }
 
-  /** The scopes' picture between two metering frames: levels, spectrum and waveform, sixty a second with the frames'. */
-  onLivePicture(callback: (picture: LivePicture) => void): void {
+  /** What the scopes draw between two metering frames, sixty times a second with the frames': levels, spectrum and waveform, and in a message of their own the oscillators and the grains. */
+  onLivePicture(callback: (picture: LivePicture | SmallScopes) => void): void {
     this.pictureListener = callback;
   }
 
@@ -352,7 +352,7 @@ export class SynthBridge {
     this.ws.onmessage = (ev) => {
       // Binary frame: what the engine measured (utils/metering-frame.ts)
       if (ev.data instanceof ArrayBuffer) {
-        const picture = readLivePicture(ev.data);
+        const picture = readLivePicture(ev.data) ?? readSmallScopes(ev.data);
         if (picture) {
           this.pictureListener?.(picture);
           return;
