@@ -22,6 +22,9 @@
 // and the last one stays. Nobody waits for the other.
 // (A view begins at a rise through zero, so a note under 60 Hz has a new one
 // each period and not more.)
+// Blocks do not come evenly: between two looks there may be less than a
+// period of new sound, and the view would be the one before. So the reader
+// stays a little behind the newest sample (LAG) and has the next period then.
 //
 // Writing every block cost one voice 3.3 % of its time, and 16 synced
 // voices 5 %: the stores through the engine in the voice loop, and a ring
@@ -46,6 +49,11 @@ pub const POINTS: usize = 128;
 pub const PERIODS_SHOWN: f32 = 2.0;
 /// The samples a view shows of an oscillator without a period (noise).
 pub const SPAN_WITHOUT_PERIOD: f32 = 512.0;
+/// How far a live view lies behind the newest sample at most: 21 ms at 48 kHz,
+/// a little more than from one look to the next.
+const LAG: u32 = 1024;
+/// What the ring keeps free of a view for the blocks written while it is made.
+const LAG_SPARE: u32 = 1024;
 /// The age of no note: any note is newer (the voice manager's ages fall).
 pub const NO_TAP: u32 = std.math.maxInt(u32);
 /// All three oscillators written.
@@ -101,6 +109,8 @@ pub const OscScope = struct {
     // The reader's.
     /// Tests: what the audio thread does while a view is between its first two looks at the ring.
     test_between: if (builtin.is_test) ?*const fn (*OscScope) void else void = if (builtin.is_test) null else {},
+    /// Where in the ring the last live view of each oscillator was looked for.
+    shown_from: [OSC_COUNT]u32 = [_]u32{0} ** OSC_COUNT,
     /// The views of the last finished capture.
     shown: [OSC_COUNT][POINTS]f32 = [_][POINTS]f32{[_]f32{0.0} ** POINTS} ** OSC_COUNT,
 
@@ -258,10 +268,24 @@ pub const OscScope = struct {
         if (valid_from -% head <= RING) return;
         const reach = reach_of(period);
         if (head -% valid_from < reach.total) return;
-        const place = Place{ .from = head -% reach.total, .valid_from = valid_from, .reach = reach };
+        const newest = head -% reach.total;
+        const place = Place{ .from = newest -% self.lag_of(osc, newest, valid_from, reach), .valid_from = valid_from, .reach = reach };
         var made: [POINTS]f32 = undefined;
         self.draw(osc, place.from, reach, &made);
-        if (self.holds(osc, place)) out.* = made;
+        if (!self.holds(osc, place)) return;
+        out.* = made;
+        self.shown_from[osc] = place.from;
+    }
+
+    /// How far before `newest`, the last place a view fits, the next one is
+    /// looked for: LAG, or as much less as it takes to be a period on from the
+    /// last. Never before the note, nor where the next blocks go.
+    fn lag_of(self: *const OscScope, osc: usize, newest: u32, valid_from: u32, reach: Reach) u32 {
+        const most = @min(LAG, newest -% valid_from, (RING - LAG_SPARE) -| reach.total);
+        const period = if (reach.search_n > 0) reach.search_n else @as(u32, @intFromFloat(SPAN_WITHOUT_PERIOD)) / 4;
+        // Negative where a deeper pitch has moved `newest` back.
+        const since: i32 = @bitCast(newest -% self.shown_from[osc]);
+        return @min(most, @as(u32, @intCast(@max(since, 0))) -| period);
     }
 
     /// After a view was made at `place`: none of its samples was written
@@ -600,6 +624,75 @@ test "osc scope: shown live, sixty looks a second are sixty pictures from 60 Hz 
         }
         const periods = @as(f32, LOOKS * BLOCKS * 128) / period;
         try testing.expect(different >= @min(LOOKS, @as(usize, @intFromFloat(periods)) - 1));
+    }
+}
+
+test "osc scope: a look with less than a period of new sound shows the next period, and no view lies more than LAG behind" {
+    // A ramp has another value in each sample: what a view shows says where it lies.
+    const Ramp = struct {
+        n: u32 = 0,
+        fn blocks(self: *@This(), scope: *OscScope, period: f32, count: usize) !void {
+            for (0..count) |_| {
+                try testing.expect(scope.begin_block(128));
+                scope.follow(100);
+                scope.set_pitch(0, if (period > 0.0) 1.0 / period else 0.0);
+                var block: [128]f32 = undefined;
+                for (&block, 0..) |*b, i| b.* = @floatFromInt(self.n + @as(u32, @intCast(i)));
+                scope.put_block(0, &block);
+                scope.end_block();
+                self.n += 128;
+            }
+        }
+    };
+    // 82, 160 and 262 Hz at 48 kHz, and noise. The blocks before each look, six on average, as they came on a real machine.
+    for ([_]f32{ 582.5, 300.0, 183.5, 0.0 }) |period| {
+        var scope = OscScope{};
+        scope.set_live(true);
+        var ramp = Ramp{};
+        try ramp.blocks(&scope, period, 60);
+        var out: [OSC_COUNT][POINTS]f32 = undefined;
+        scope.views(&out);
+        const total: f32 = @floatFromInt(reach_of(period).total);
+        for (0..5) |_| {
+            for ([_]usize{ 6, 6, 1, 6, 11, 6, 2, 9, 7, 4, 6, 8, 0, 12, 6 }) |count| {
+                const last = out[0][0];
+                try ramp.blocks(&scope, period, count);
+                scope.views(&out);
+                try testing.expect(out[0][0] > last);
+                try testing.expect(@as(f32, @floatFromInt(ramp.n)) - out[0][0] <= total + @as(f32, LAG));
+            }
+        }
+        // No sound comes any more: the view goes on to the end of it and stays there.
+        for (0..20) |_| scope.views(&out);
+        try testing.expectEqual(@as(f32, @floatFromInt(ramp.n)) - total, out[0][0]);
+    }
+}
+
+test "osc scope: a lag reaches neither into the note before nor into the blocks being written" {
+    // The newer note has just enough for a view, and a little more each time.
+    var scope = OscScope{};
+    var n: u32 = 0;
+    scope.set_live(true);
+    play(&scope, 500, .{ 100.0, 0.0, 0.0 }, &n, 80, 128);
+    var out: [OSC_COUNT][POINTS]f32 = undefined;
+    scope.views(&out);
+    for (0..12) |k| {
+        try testing.expect(scope.begin_block(128));
+        scope.follow(300);
+        scope.set_pitch(0, 1.0 / 100.0);
+        scope.put_block(0, &([_]f32{0.5} ** 128));
+        scope.end_block();
+        scope.views(&out);
+        // 401 samples: the fourth block. All of it is the newer note's.
+        if (k >= 3) for (out[0]) |v| try testing.expectEqual(@as(f32, 0.5), v);
+    }
+    // Long periods leave less room in the ring, and the longest none.
+    for ([_]f32{ 100.0, 1500.0, 1700.0, 1791.0, 2040.0 }) |period| {
+        const reach = reach_of(period);
+        scope.shown_from[0] = 0;
+        const lag = scope.lag_of(0, 100_000, 0, reach);
+        try testing.expect(lag <= LAG and (lag == 0 or reach.total + lag <= RING - LAG_SPARE));
+        try testing.expectEqual(period <= 1500.0, lag == LAG);
     }
 }
 
