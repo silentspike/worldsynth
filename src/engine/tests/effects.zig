@@ -2017,6 +2017,15 @@ test "vocoder clear in the chain: a note let go and the next one are no louder t
 }
 
 test "vocoder clear in the chain: a held sound that beats, swings or gets a note more swings no more than it did" {
+    try held_sounds_swing(false);
+}
+
+test "benchmark: a held sound that beats, swings or gets a note more through Clear, all 88 of them" {
+    try held_sounds_swing(true);
+}
+
+/// Every one of the sounds, or those that `picked` names.
+fn held_sounds_swing(all: bool) !void {
     // A new note was once told by its level, and two saws that beat were one
     // every time: their level swung by 28 dB where it swings by 3. And a match
     // worked out anew for every hop of a held note takes the beat for the
@@ -2042,19 +2051,23 @@ test "vocoder clear in the chain: a held sound that beats, swings or gets a note
         /// 400 Hz, and at 12 kHz.
         dark: [4]f64,
         open: [4]f64,
+        /// Those of the eight the test plays, 0 to 3 dark and 4 to 7 open:
+        /// all take a minute and a half. Where notes told by the level, a match
+        /// for every hop, or 1 dB of pumping along with the carrier show most.
+        picked: []const u8,
     };
     const sounds = [_]Held{
-        .{ .name = "two saws, 5 Hz apart", .hz = &.{ 130.81, 135.81 }, .dark = .{ 7.5, 4.5, 5.5, 4.0 }, .open = .{ 5.0, 5.4, 4.7, 4.6 } },
-        .{ .name = "two saws, 15 Hz apart", .hz = &.{ 130.81, 145.81 }, .dark = .{ 9.5, 6.0, 8.7, 4.6 }, .open = .{ 8.9, 5.3, 7.8, 4.4 } },
-        .{ .name = "two saws, 31 Hz apart", .hz = &.{ 130.81, 161.81 }, .dark = .{ 3.3, 3.8, 3.8, 2.6 }, .open = .{ 4.6, 4.2, 3.7, 3.2 } },
-        .{ .name = "a minor third", .hz = &.{ 130.81, 155.56 }, .dark = .{ 4.6, 5.3, 6.5, 4.2 }, .open = .{ 5.7, 5.6, 5.8, 4.0 } },
-        .{ .name = "a semitone higher up", .hz = &.{ 523.25, 554.37 }, .dark = .{ 3.1, 3.7, 3.4, 3.6 }, .open = .{ 2.7, 2.6, 2.8, 3.2 } },
-        .{ .name = "seven saws over 40 cents", .hz = &.{ 129.31, 129.81, 130.31, 130.81, 131.32, 131.82, 132.33 }, .dark = .{ 13.6, 4.7, 15.1, 4.7 }, .open = .{ 9.8, 15.1, 6.0, 14.5 } },
-        .{ .name = "a tremolo", .hz = &.{130.81}, .tremolo = 5.0, .dark = .{ 3.2, 4.2, 2.7, 1.9 }, .open = .{ 3.7, 4.5, 3.3, 3.0 } },
-        .{ .name = "a filter that swings", .hz = &.{130.81}, .sweep = true, .dark = .{ 12.8, 5.0, 10.3, 2.9 }, .open = .{ 6.2, 5.2, 7.9, 4.1 } },
-        .{ .name = "a chord", .hz = &.{ 130.81, 164.81, 196.0 }, .dark = .{ 4.7, 4.3, 5.0, 3.5 }, .open = .{ 3.2, 5.6, 3.6, 4.4 } },
-        .{ .name = "a third note into two held", .hz = &.{ 130.81, 164.81, 196.0 }, .joined = true, .dark = .{ 4.8, 4.3, 4.7, 3.5 }, .open = .{ 3.3, 5.6, 3.5, 4.3 } },
-        .{ .name = "a fifth up, without a new attack", .hz = &.{130.81}, .legato = true, .dark = .{ 3.0, 4.4, 2.5, 2.1 }, .open = .{ 2.5, 4.8, 2.2, 2.2 } },
+        .{ .name = "two saws, 5 Hz apart", .hz = &.{ 130.81, 135.81 }, .dark = .{ 7.5, 4.5, 5.5, 4.0 }, .open = .{ 5.0, 5.4, 4.7, 4.6 }, .picked = &.{ 1, 3, 4 } },
+        .{ .name = "two saws, 15 Hz apart", .hz = &.{ 130.81, 145.81 }, .dark = .{ 9.5, 6.0, 8.7, 4.6 }, .open = .{ 8.9, 5.3, 7.8, 4.4 }, .picked = &.{ 0, 3, 5 } },
+        .{ .name = "two saws, 31 Hz apart", .hz = &.{ 130.81, 161.81 }, .dark = .{ 3.3, 3.8, 3.8, 2.6 }, .open = .{ 4.6, 4.2, 3.7, 3.2 }, .picked = &.{ 3, 6 } },
+        .{ .name = "a minor third", .hz = &.{ 130.81, 155.56 }, .dark = .{ 4.6, 5.3, 6.5, 4.2 }, .open = .{ 5.7, 5.6, 5.8, 4.0 }, .picked = &.{ 2, 3, 4 } },
+        .{ .name = "a semitone higher up", .hz = &.{ 523.25, 554.37 }, .dark = .{ 3.1, 3.7, 3.4, 3.6 }, .open = .{ 2.7, 2.6, 2.8, 3.2 }, .picked = &.{ 2, 5, 7 } },
+        .{ .name = "seven saws over 40 cents", .hz = &.{ 129.31, 129.81, 130.31, 130.81, 131.32, 131.82, 132.33 }, .dark = .{ 13.6, 4.7, 15.1, 4.7 }, .open = .{ 9.8, 15.1, 6.0, 14.5 }, .picked = &.{ 1, 3, 4 } },
+        .{ .name = "a tremolo", .hz = &.{130.81}, .tremolo = 5.0, .dark = .{ 3.2, 4.2, 2.7, 1.9 }, .open = .{ 3.7, 4.5, 3.3, 3.0 }, .picked = &.{ 1, 6 } },
+        .{ .name = "a filter that swings", .hz = &.{130.81}, .sweep = true, .dark = .{ 12.8, 5.0, 10.3, 2.9 }, .open = .{ 6.2, 5.2, 7.9, 4.1 }, .picked = &.{ 0, 2, 3 } },
+        .{ .name = "a chord", .hz = &.{ 130.81, 164.81, 196.0 }, .dark = .{ 4.7, 4.3, 5.0, 3.5 }, .open = .{ 3.2, 5.6, 3.6, 4.4 }, .picked = &.{ 2, 7 } },
+        .{ .name = "a third note into two held", .hz = &.{ 130.81, 164.81, 196.0 }, .joined = true, .dark = .{ 4.8, 4.3, 4.7, 3.5 }, .open = .{ 3.3, 5.6, 3.5, 4.3 }, .picked = &.{ 0, 7 } },
+        .{ .name = "a fifth up, without a new attack", .hz = &.{130.81}, .legato = true, .dark = .{ 3.0, 4.4, 2.5, 2.1 }, .open = .{ 2.5, 4.8, 2.2, 2.2 }, .picked = &.{ 2, 4 } },
     };
     const Case = struct {
         held: *const Held,
@@ -2135,25 +2148,34 @@ test "vocoder clear in the chain: a held sound that beats, swings or gets a note
             return 10.0 * std.math.log10(std.mem.max(f64, &pieces) / std.mem.min(f64, &pieces));
         }
     };
-    var cases: [sounds.len * 8]Case = undefined;
-    for (&cases, 0..) |*case, i| case.* = .{ .held = &sounds[i / 8], .rate = if (i & 2 == 0) 48000.0 else 96000.0, .vowel = i & 1 != 0, .dark = i & 4 == 0 };
+    var room: [sounds.len * 8]Case = undefined;
+    var many: usize = 0;
+    for (0..room.len) |i| {
+        const held = &sounds[i / 8];
+        if (!all and std.mem.indexOfScalar(u8, held.picked, @intCast(i % 8)) == null) continue;
+        room[many] = .{ .held = held, .rate = if (i & 2 == 0) 48000.0 else 96000.0, .vowel = i & 1 != 0, .dark = i & 4 == 0 };
+        many += 1;
+    }
+    const cases = room[0..many];
     // Eight at a time: each is a second and a half of sound.
     var wider: usize = 0;
     var most: f64 = -std.math.inf(f64);
     var next: usize = 0;
     while (next < cases.len) : (next += 8) {
         var threads: [8]?std.Thread = @splat(null);
-        for (cases[next..][0..8], &threads) |*case, *thread| thread.* = std.Thread.spawn(.{}, Case.run, .{case}) catch blk: {
+        const now = cases[next..@min(next + 8, cases.len)];
+        for (now, threads[0..now.len]) |*case, *thread| thread.* = std.Thread.spawn(.{}, Case.run, .{case}) catch blk: {
             case.run();
             break :blk null;
         };
         for (threads) |thread| if (thread) |t| t.join();
-        for (cases[next..][0..8], next..) |case, i| {
-            const before = (if (case.dark) case.held.dark else case.held.open)[i & 3];
+        for (now) |case| {
+            const at = @as(usize, if (case.rate > 50000.0) 2 else 0) + @intFromBool(case.vowel);
+            const before = (if (case.dark) case.held.dark else case.held.open)[at];
             most = @max(most, case.swing - before);
             const wide = case.failed or !(case.swing <= before + 0.5);
             if (wide) wider += 1;
-            std.debug.print("\n[held] {s}/{s}/{d}: {d:.2} dB, before {d:.1}{s}\n", .{ case.held.name, if (case.dark) "dark" else "open", i & 3, case.swing, before, if (wide) ", wider" else "" });
+            std.debug.print("\n[held] {s}/{s}/{d}: {d:.2} dB, before {d:.1}{s}\n", .{ case.held.name, if (case.dark) "dark" else "open", at, case.swing, before, if (wide) ", wider" else "" });
         }
     }
     std.debug.print("\n[held] {d} of {d} held sounds swing wider than before, the worst by {d:.2} dB\n", .{ wider, cases.len, most });
