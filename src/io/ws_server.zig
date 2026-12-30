@@ -12,6 +12,7 @@ const preset_format = @import("../presets/format.zig");
 const preset_library = @import("preset_library.zig");
 const midi_map_file = @import("midi_map_file.zig");
 const grain_scope_mod = @import("../engine/grain_scope.zig");
+const last_mix_mod = @import("last_mix.zig");
 const stereo_meter = @import("stereo_meter.zig");
 const input_pitch_mod = @import("../engine/input_pitch.zig");
 const ws_input_pitch = @import("ws_input_pitch.zig");
@@ -320,6 +321,8 @@ pub const COMMAND_EFFECTS = [_]struct { name: []const u8, effect: Effect }{
     .{ .name = "tuning_get", .effect = .none },
     .{ .name = "clock_get", .effect = .none },
     .{ .name = "undo_get", .effect = .none },
+    // Beside the sound: what ON of an effect brings back.
+    .{ .name = "last_mix", .effect = .none },
     // The test harness.
     .{ .name = "ui_test", .effect = .none },
     .{ .name = "ui_test_result", .effect = .none },
@@ -496,6 +499,11 @@ pub const WsApp = struct {
     /// where the host's transport is the clock.
     clock: ?ws_clock.Source = null,
     clock_pusher: ws_clock.Pusher = .{},
+    /// What each effect stood at when it was switched off. The plugin keeps
+    /// its own (its window's server comes and goes); null: the one here.
+    last_mix: ?*last_mix_mod.LastMix = null,
+    last_mix_here: last_mix_mod.LastMix = .{},
+    last_mix_pusher: last_mix_mod.Pusher = .{},
 
     const Conn = ws.server.Conn;
 
@@ -717,9 +725,18 @@ pub const WsApp = struct {
         }
     }
 
+    /// What ON of each effect brings back.
+    fn lastMix(self: *WsApp) *last_mix_mod.LastMix {
+        return self.last_mix orelse &self.last_mix_here;
+    }
+
     fn handleUndo(self: *WsApp, undo: bool, buf: []u8) usize {
         const did = if (undo) self.history.undo(self.undoTarget()) else self.history.redo(self.undoTarget());
         if (!did) return writeError(buf, if (undo) "undo: nothing to undo" else "redo: nothing to redo");
+        // Over INIT, a preset, a scene or a tuning, as the windows have it (lastOn.ts historyStep).
+        // What was undone is what comes next the other way.
+        const status = self.history.status();
+        if (if (undo) status.next_redo else status.next_undo) |step| if (step.kind != .edit) self.lastMix().forget();
         return writeOk(buf, if (undo) "undo" else "redo");
     }
 
@@ -1280,6 +1297,10 @@ pub const WsApp = struct {
             // changes in between is one step of the history (#535).
             self.history.gesture(from, (cmd.val orelse 0.0) >= 0.5, nowMs());
             return writeOk(buf, "undo_gesture");
+        } else if (std.mem.eql(u8, cmd.cmd, "last_mix")) {
+            const number = cmd.id orelse return writeError(buf, "last_mix requires 'id' (the mix of an effect)");
+            if (!self.lastMix().note(number, cmd.val orelse 0.0)) return writeError(buf, "last_mix: 'id' is no effect's mix, or 'val' is none it is on at");
+            return writeOk(buf, "last_mix");
         } else if (std.mem.eql(u8, cmd.cmd, "undo_get")) {
             self.sendUndoStateTo(from);
             return 0;
@@ -1596,6 +1617,7 @@ pub const WsApp = struct {
         // chose one played the last one's file.
         if (self.sample_loader) |l| for (0..sample_paths_mod.LAYERS) |layer| for (0..sample_paths_mod.OSCS) |osc| l.restore(l.ctx, layer, osc, "");
         if (self.host_load) |told| told.keep("");
+        self.lastMix().forget();
         self.broadcastParamValues();
         return writeOk(buf, ack);
     }
@@ -1612,6 +1634,7 @@ pub const WsApp = struct {
                 if (before) |b| std.heap.page_allocator.destroy(b);
                 return writeError(buf, presetError(err));
             };
+            self.lastMix().forget();
             // Loading a preset is one step of the history (#535).
             if (before) |b| self.recordWhole(.preset, name, b);
             // The chance of the notes from its start (#513): the same preset
@@ -1833,9 +1856,11 @@ pub const WsApp = struct {
                 if (@as(*const anyopaque, conn) == client) sendOrDrop(&self.client_count, slot, .text, json_buf[0..len]);
             }
         }
+        self.lastMix().tell_again();
     }
 
     fn broadcastParamValues(self: *WsApp) void {
+        defer self.lastMix().tell_again();
         var json_buf: [FULL_STATE_ROOM]u8 = undefined;
         for (0..param_mod.LAYER_COUNT) |layer| {
             const state = self.stateOf(layer) orelse continue;
@@ -2698,6 +2723,7 @@ fn meteringLoop(app: *WsApp, stop: *std.Thread.ResetEvent) void {
         if (app.input_pitch) |ip| app.input_pitch_pusher.tick(ip, app, WsApp.broadcastTextToAll);
         // The MIDI clock: one came or went, started or stopped, its tempo.
         if (app.clock) |clock| app.clock_pusher.tick(clock, midi_timing.nowNs(), app, WsApp.broadcastTextToAll);
+        app.last_mix_pusher.tick(app.lastMix(), app, WsApp.broadcastTextToAll);
         // The history: idle steps close, and what it holds when that changed (#535).
         app.history.tick(nowMs());
         const undo_version = app.history.version.load(.acquire);
@@ -3748,6 +3774,90 @@ fn came(peer: std.posix.fd_t, into: []u8) []const u8 {
         n += rc;
     }
     return into[0..n];
+}
+
+test "an effect switched off in one window comes back with its mix from one that connects later, until another sound is loaded" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var state: ParamState = .{ .snapshots = undefined, .latest = undefined, .reading = undefined, .mutex = .{} };
+    state.init();
+    var learn = midi_learn_mod.MidiLearn{};
+    var atoms = ctl_socket.makeDummyMetering();
+    var wave = [_]f32{0.0} ** 512;
+    var fft = [_]f32{0.0} ** 512;
+    var seq = std.atomic.Value(u64).init(0);
+    var notes = [_]u8{0} ** 16;
+    var period = std.atomic.Value(u32).init(2667);
+    var cc_num = std.atomic.Value(u8).init(0);
+    var cc_val = std.atomic.Value(u8).init(0);
+    var cc_channel = std.atomic.Value(u8).init(0);
+    var cc_seq = std.atomic.Value(u32).init(0);
+    var app = WsApp.init(&state, &learn, atoms.source(), ignore_midi, &wave, &fft, &seq, &notes, &period, &cc_num, &cc_val, &cc_channel, &cc_seq);
+    app.history = undo_mod.History.init(allocator);
+    defer app.history.deinit();
+    const got = try allocator.alloc(u8, 1 << 18);
+    defer allocator.free(got);
+    const reply = try allocator.alloc(u8, RESP_BUF_SIZE);
+    defer allocator.free(reply);
+
+    const first = try TestPair.open();
+    defer first.close();
+    var first_conn = testConn(first.ours);
+    try std.testing.expect(app.addClient(&first_conn));
+    app.clientAnswered(&first_conn);
+    // The reverb at 0.35 is switched off by its card: what it stood at, then 0.
+    for ([_][]const u8{ "{\"cmd\":\"set_param\",\"id\":61,\"val\":0.35}", "{\"cmd\":\"last_mix\",\"id\":61,\"val\":0.35}", "{\"cmd\":\"set_param\",\"id\":61,\"val\":0}" }) |cmd| {
+        const len = app.processCommandFrom(&first_conn, cmd, reply);
+        try std.testing.expect(std.mem.indexOf(u8, reply[0..len], "\"ok\":true") != null);
+    }
+    const known = "{\"type\":\"last_mix\",\"ids\":[61],\"values\":[0.35]}";
+    const none = "{\"type\":\"last_mix\",\"ids\":[],\"values\":[]}";
+    _ = came(first.peer, got);
+    app.last_mix_pusher.tick(app.lastMix(), &app, WsApp.broadcastTextToAll);
+    try std.testing.expect(std.mem.indexOf(u8, came(first.peer, got), known) != null);
+
+    // Another window, or this one loaded anew: after the whole state, which makes it forget, the list comes once more.
+    const second = try TestPair.open();
+    defer second.close();
+    var second_conn = testConn(second.ours);
+    try std.testing.expect(app.addClient(&second_conn));
+    app.clientAnswered(&second_conn);
+    _ = app.processCommandFrom(&second_conn, "{\"cmd\":\"sync_params\"}", reply);
+    const told = came(second.peer, got);
+    try std.testing.expect(std.mem.indexOf(u8, told, "\"full\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, told, "last_mix") == null);
+    app.last_mix_pusher.tick(app.lastMix(), &app, WsApp.broadcastTextToAll);
+    try std.testing.expect(std.mem.indexOf(u8, came(second.peer, got), known) != null);
+    // Told once, and not again while nothing changes.
+    app.last_mix_pusher.tick(app.lastMix(), &app, WsApp.broadcastTextToAll);
+    try std.testing.expect(std.mem.indexOf(u8, came(second.peer, got), "last_mix") == null);
+
+    // Undo of a value keeps it, also while its step is still open; INIT and undo over it do not.
+    const ok = struct {
+        fn run(a: *WsApp, conn: *WsApp.Conn, cmd: []const u8, answer: []u8) !void {
+            const len = a.processCommandFrom(conn, cmd, answer);
+            if (std.mem.indexOf(u8, answer[0..len], "\"ok\":true") == null) return error.Refused;
+        }
+    }.run;
+    app.history.tick(nowMs() + 10 * undo_mod.IDLE_MS);
+    try ok(&app, &second_conn, "{\"cmd\":\"set_param\",\"id\":31,\"val\":500}", reply);
+    try ok(&app, &second_conn, "{\"cmd\":\"undo\"}", reply);
+    try std.testing.expectEqualStrings(known, app.lastMix().format(got));
+    try ok(&app, &second_conn, "{\"cmd\":\"set_param\",\"id\":31,\"val\":500}", reply);
+    try ok(&app, &second_conn, "{\"cmd\":\"reset\"}", reply);
+    try std.testing.expectEqualStrings(none, app.lastMix().format(got));
+    try ok(&app, &second_conn, "{\"cmd\":\"last_mix\",\"id\":61,\"val\":0.5}", reply);
+    try ok(&app, &second_conn, "{\"cmd\":\"undo\"}", reply); // back over INIT
+    try std.testing.expectEqualStrings(none, app.lastMix().format(got));
+    try ok(&app, &second_conn, "{\"cmd\":\"last_mix\",\"id\":61,\"val\":0.5}", reply);
+    try ok(&app, &second_conn, "{\"cmd\":\"redo\"}", reply);
+    try std.testing.expectEqualStrings(none, app.lastMix().format(got));
+    _ = came(first.peer, got);
+    app.last_mix_pusher.tick(app.lastMix(), &app, WsApp.broadcastTextToAll);
+    try std.testing.expect(std.mem.indexOf(u8, came(first.peer, got), none) != null);
+    // What is no effect's mix is said so.
+    const len = app.processCommandFrom(&first_conn, "{\"cmd\":\"last_mix\",\"id\":31,\"val\":0.5}", reply);
+    try std.testing.expect(std.mem.indexOf(u8, reply[0..len], "last_mix: 'id' is no effect's mix") != null);
 }
 
 test "a window that connects while a file plays is told its name, and every window when it changes" {

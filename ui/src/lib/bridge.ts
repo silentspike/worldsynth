@@ -19,6 +19,7 @@ import { presetStore } from './stores/presets.svelte';
 import { tuningStore } from './stores/tuning.svelte';
 import { sampleFilesStore } from './stores/sample-files.svelte';
 import { undoStore } from './stores/undo.svelte';
+import { receiveLastOn } from './stores/lastOn';
 import { vocoderInputStore } from './stores/vocoder-input.svelte';
 import { midiMappingStore } from './stores/midi-mapping.svelte';
 import { inputPitchStore } from './stores/input-pitch.svelte';
@@ -410,6 +411,8 @@ export class SynthBridge {
           presetStore.receiveMeasured(msg);
         } else if (msg.type === 'preset_current') {
           presetStore.receiveCurrent(msg);
+        } else if (msg.type === 'last_mix') {
+          if (Array.isArray(msg.ids) && Array.isArray(msg.values)) receiveLastOn(msg.ids, msg.values);
         } else if (msg.type === 'undo_state') {
           undoStore.receive(msg);
         } else if (msg.type === 'tuning_state') {

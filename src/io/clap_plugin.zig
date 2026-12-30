@@ -205,6 +205,8 @@ pub const SynthPlugin = struct {
     window_io: window_io.WindowIo = .{},
     /// What the host loaded past the window, for the window to hear of.
     host_load: @import("host_load.zig").Told = .{},
+    /// What its effects stood at when they were switched off, while its window comes and goes.
+    last_mix: @import("last_mix.zig").LastMix = .{},
     /// The host's params extension, for request_flush (#524 AC-3).
     host_params: ?*const plugin_window.clap_host_params_t = null,
     /// The host's state extension, for mark_dirty (#535).

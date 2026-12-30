@@ -22,6 +22,9 @@ let FxTab: any;
 let paramStore: any;
 let layerStore: any;
 let undoStore: any;
+/** The page's connection, and what went over it while it was open. */
+let engine: any;
+let sent: any[] = [];
 let fx: any;
 let P: Record<string, number>;
 let render: (component: any) => { body: string };
@@ -31,13 +34,19 @@ before(async () => {
   // message handler, and a socket that never opens (a real one would be
   // tried again for ever, and the test would not end).
   (globalThis as any).WebSocket = class extends EventTarget {
-    send() {}
+    static OPEN = 1;
+    readyState = 0;
+    constructor() {
+      super();
+      engine = this;
+    }
+    send(text: string) { sent.push(JSON.parse(text)); }
     close() {}
   };
-  const sent = { postMessage: () => {} };
+  const quiet = { postMessage: () => {} };
   (globalThis as any).window = Object.assign(new EventTarget(), {
-    location: { search: '' },
-    webkit: { messageHandlers: { synth: sent, sceneCommand: sent } },
+    location: { search: '?ws=ws://127.0.0.1:1/' },
+    webkit: { messageHandlers: { synth: quiet, sceneCommand: quiet } },
   });
   vite = await createServer({
     root: UI,
@@ -158,6 +167,65 @@ test('the mix of another sound is not brought back', () => {
     fx.switchEffect(type);
     assert.equal(at(type), fx.FX_MIX_DEFAULT[type], type);
   }
+});
+
+/** Runs `step` with the connection open; what the page sent. */
+function connected(step: () => void): any[] {
+  sent = [];
+  engine.readyState = 1;
+  step();
+  engine.readyState = 0;
+  return sent;
+}
+const says = (message: object): void => engine.onmessage({ data: JSON.stringify(message) });
+
+test('the engine names the mixes the cards switch', () => {
+  const source = readFileSync(path.resolve(UI, '../src/io/last_mix.zig'), 'utf8');
+  const named = [.../const MIXES = [^{]*\{([^}]*)\}/.exec(source)![1].matchAll(/\.(\w+)/g)].map((m) => P[m[1]]);
+  assert.deepEqual(named.toSorted(), effects().map((type) => mixOf(type)).toSorted());
+});
+
+test('the engine is told what an effect stood at before it goes off', () => {
+  wholeState(0);
+  layerStore.select(2);
+  paramStore.send(mixOf('Delay'), 0.4);
+  const told = connected(() => fx.switchEffect('Delay'));
+  layerStore.select(0);
+  assert.deepEqual(told, [{ cmd: 'last_mix', id: mixOf('Delay', 2), val: 0.4 }, { cmd: 'set_param', id: mixOf('Delay', 2), val: 0 }]);
+  // By a step of the history too, and a value that is no effect's mix is not told.
+  const level = P.osc1_level;
+  const stepped = connected(() => {
+    paramStore.send(mixOf('Reverb'), 0.7);
+    paramStore.send(level, 0.7);
+    undoStore.receive({ undo: 5, redo: 5, next_undo: { kind: 'edit' }, next_redo: null });
+    undoStore.undo();
+    paramStore.receive(level, 0);
+    paramStore.receive(mixOf('Reverb'), 0);
+  });
+  assert.deepEqual(stepped.filter((m) => m.cmd === 'last_mix'), [{ cmd: 'last_mix', id: mixOf('Reverb'), val: 0.7 }]);
+});
+
+test('an effect comes back with its mix after a reload, a new connection and from another window', () => {
+  const value = (type: string): number => (type === 'Stereo' ? -0.45 : 0.45);
+  const ids = effects().map((type) => mixOf(type));
+  // A page that knows nothing: the whole state comes, then what the engine kept.
+  wholeState(0);
+  says({ type: 'last_mix', ids, values: effects().map(value) });
+  for (const type of effects()) {
+    fx.switchEffect(type);
+    assert.equal(at(type), value(type), type);
+  }
+  // Another window switches off: its mix, then the value; the one known here is older.
+  says({ type: 'last_mix', ids: [mixOf('Chorus')], values: [0.8] });
+  paramStore.receive(mixOf('Chorus'), 0);
+  fx.switchEffect('Chorus');
+  assert.equal(at('Chorus'), 0.8);
+  // Another sound: the engine knows nothing, and neither does the page.
+  // The list alone says so, with no whole state beside it.
+  says({ type: 'last_mix', ids: [], values: [] });
+  paramStore.receive(mixOf('Chorus'), 0);
+  fx.switchEffect('Chorus');
+  assert.equal(at('Chorus'), fx.FX_MIX_DEFAULT.Chorus);
 });
 
 test('undo and redo take the mix along', () => {

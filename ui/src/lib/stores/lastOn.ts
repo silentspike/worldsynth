@@ -2,14 +2,30 @@
 // effect is off while its mix is zero, and its switch has to bring back the
 // mix it had. Each layer has effects of its own, so each has its own value.
 //
-// A module without imports: the parameter store, the undo store and the
-// effect cards all use it.
+// The engine keeps it for all windows (last_mix.zig): what goes off here is
+// told to it, and what it knows comes back after every whole state, so ON
+// brings the mix back after a reload and in another window too.
+//
+// A module without imports: the parameter store, the undo store, the bridge
+// and the effect cards all use it.
 
 /** Closer to zero than this an effect is off. */
 export const ON_ABOVE = 0.001;
 
 const last = new Map<number, number>();
 let stepping = false;
+let tell: (id: number, value: number) => void = () => {};
+
+/** `listener` hears of every value that is kept here because it went to zero in this window. */
+export function onSwitchedOff(listener: (id: number, value: number) => void): void {
+  tell = listener;
+}
+
+/** All the engine knows (its message `last_mix`): what it does not name is not known. */
+export function receiveLastOn(ids: ArrayLike<number>, values: ArrayLike<number>): void {
+  last.clear();
+  for (let i = 0; i < ids.length; i++) last.set(ids[i], values[i]);
+}
 
 export const isOn = (value: number): boolean => Math.abs(value) > ON_ABOVE;
 
@@ -19,6 +35,7 @@ export const lastOn = (id: number): number | undefined => last.get(id);
 /** `id` goes to zero by its switch. */
 export function switchedOff(id: number, value: number): void {
   last.set(id, value);
+  tell(id, value);
 }
 
 /** Another sound is loaded: what its effects stood at is not known. */
@@ -44,5 +61,5 @@ export function historyLeft(): void {
 
 /** The engine reports `after` for `id`. */
 export function reported(id: number, before: number | undefined, after: number): void {
-  if (stepping && before !== undefined && isOn(before) && !isOn(after)) last.set(id, before);
+  if (stepping && before !== undefined && isOn(before) && !isOn(after)) switchedOff(id, before);
 }
