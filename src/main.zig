@@ -526,7 +526,10 @@ fn audioCallback(out_l: [*]f32, out_r: [*]f32, n_frames: u32) void {
         var placed: [SOFT_MIDI_SIZE]io.midi_timing.Placed = undefined;
         const anchor = io.midi_timing.takeAnchor();
         const placed_count = io.midi_timing.collect(@TypeOf(soft_midi), &soft_midi, &held_midi, anchor, n_frames, eng.sample_rate, &placed);
-        if (comptime build_options.enable_alsa) io.alsa.AlsaClient.capture_writer.notesPlaced(placed[0..placed_count]);
+        if (comptime build_options.enable_alsa) {
+            io.alsa.AlsaClient.capture_writer.blockAt(anchor, eng.sample_rate);
+            io.alsa.AlsaClient.capture_writer.notesPlaced(placed[0..placed_count]);
+        }
         var had_note_on = false;
         for (placed[0..placed_count]) |m| {
             if (m.bytes[0] & 0xF0 == 0x90 and m.bytes[2] > 0) had_note_on = true;
