@@ -59,6 +59,38 @@ const MAX_GRAINS = 64;
 /** Where the stereo image begins (ws_server.zig METERING_STEREO_AT): correlation and width in dB, f32 each, NaN when silent. */
 const STEREO_AT = GRAINS_AT + 4 + MAX_GRAINS * GRAIN_FLOATS * 4;
 
+/** What the scopes draw: the part of a metering frame that also comes between two of them. */
+export type LivePicture = Pick<MeteringData, 'level' | 'peak' | 'fft' | 'waveform'>;
+/** The bytes of a picture between two frames: levels, peaks, spectrum and waveform (live_picture.zig SIZE). */
+export const LIVE_PICTURE_BYTES = (4 + 512 + 512) * 4;
+
+function pictureOf(f: Float32Array): LivePicture {
+  return { level: [f[0], f[1]], peak: [f[2], f[3]], fft: f.subarray(4, 516), waveform: f.subarray(516, 1028) };
+}
+
+/** The picture between two metering frames, or null when `data` is none. */
+export function readLivePicture(data: ArrayBuffer): LivePicture | null {
+  return data.byteLength === LIVE_PICTURE_BYTES ? pictureOf(new Float32Array(data)) : null;
+}
+
+/** What the small scopes show: the three oscillators and the grains, in a frame and between two of them. */
+export type SmallScopes = Pick<MeteringData, 'oscWaves' | 'grains'>;
+/** The bytes of the small scopes between two frames (ws_server.zig SMALL_SCOPES_SIZE): as from OSC_SCOPES_AT, then as from GRAINS_AT. */
+export const SMALL_SCOPES_BYTES = 3 * OSC_SCOPE_POINTS * 4 + 4 + MAX_GRAINS * GRAIN_FLOATS * 4;
+
+function oscWavesOf(f: Float32Array, first: number): Float32Array[] {
+  return [0, 1, 2].map((osc) => f.subarray(first + osc * OSC_SCOPE_POINTS, first + (osc + 1) * OSC_SCOPE_POINTS));
+}
+
+/** The small scopes between two metering frames, or null when `data` is none. */
+export function readSmallScopes(data: ArrayBuffer): SmallScopes | null {
+  if (data.byteLength !== SMALL_SCOPES_BYTES) return null;
+  const f = new Float32Array(data);
+  const countAt = 3 * OSC_SCOPE_POINTS;
+  const count = Math.min(new DataView(data).getUint32(countAt * 4, true), MAX_GRAINS);
+  return { oscWaves: oscWavesOf(f, 0), grains: f.subarray(countAt + 1, countAt + 1 + count * GRAIN_FLOATS) };
+}
+
 /** Levels, peaks, spectrum, waveform and the CPU load: less is no metering frame. */
 export const METERING_MIN_BYTES = 1029 * 4;
 
@@ -89,8 +121,7 @@ export function readMeteringFrame(data: ArrayBuffer): Omit<MeteringData, 'wsRttM
   // What each oscillator plays, from offset 4160.
   let oscWaves: Float32Array[] | undefined;
   if (data.byteLength >= OSC_SCOPES_AT + 3 * OSC_SCOPE_POINTS * 4) {
-    const first = OSC_SCOPES_AT / 4;
-    oscWaves = [0, 1, 2].map((osc) => f.subarray(first + osc * OSC_SCOPE_POINTS, first + (osc + 1) * OSC_SCOPE_POINTS));
+    oscWaves = oscWavesOf(f, OSC_SCOPES_AT / 4);
   }
   let runtime: RuntimeData | undefined;
   if (data.byteLength >= RUNTIME_AT + 7 * 4) {
@@ -118,10 +149,7 @@ export function readMeteringFrame(data: ArrayBuffer): Omit<MeteringData, 'wsRttM
     stereo = { correlation: finite(v.getFloat32(0, true)), widthDb: finite(v.getFloat32(4, true)) };
   }
   return {
-    level: [f[0], f[1]],
-    peak: [f[2], f[3]],
-    fft: f.subarray(4, 516),
-    waveform: f.subarray(516, 1028),
+    ...pictureOf(f),
     cpu: f[1028],
     activeNotes,
     audioLatencyMs,

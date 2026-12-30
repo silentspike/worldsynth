@@ -1,4 +1,5 @@
 import { bridge, type MeteringData, type RuntimeData, type StereoImage } from '../bridge';
+import type { LivePicture, SmallScopes } from '../utils/metering-frame';
 import { P, SHARED_PARAMS, LAYER_STRIDE } from '$lib/params/engine';
 import { layerStore, connectLayerSwitches } from './layer.svelte';
 import { toldChange } from './changes';
@@ -152,31 +153,41 @@ let metering = $state.raw<MeteringData>({
   tempoFromHost: false,
 });
 
+// What the scopes draw, apart from the rest: it comes sixty times a second, a
+// frame twenty times, and a reader of the CPU figure need not run for it.
+let picture = $state.raw<LivePicture>({
+  level: [0, 0],
+  peak: [0, 0],
+  fft: new Float32Array(512),
+  waveform: new Float32Array(512),
+});
+/** The small scopes: a message of their own, so that a reader of one kind does not run for the other. */
+let smallScopes = $state.raw<SmallScopes>({});
+
 export const meteringStore = {
   /** The sample rate the engine runs at (Hz). */
   get sampleRate() {
     return engineSampleRate;
   },
   get level() {
-    return metering.level;
+    return picture.level;
   },
   get peak() {
-    return metering.peak;
+    return picture.peak;
   },
   get fft() {
-    return metering.fft;
+    return picture.fft;
   },
   /** The notes that sound, a 128-bit mask (note n at bit n % 8 of byte n / 8). */
   get activeNotes(): Uint8Array {
     return metering.activeNotes;
   },
   get waveform() {
-    return metering.waveform;
+    return picture.waveform;
   },
-  /** Two periods of each oscillator of the note played last (#540); undefined from an engine that does not send them. */
   /** The grains of the newest note: position, octaves, pan, level each (#540); undefined from an engine that does not send them. */
   get grains(): Float32Array | undefined {
-    return metering.grains;
+    return smallScopes.grains;
   },
   /** What the audio callback measured (#540); undefined from an engine that does not send it. */
   get runtime(): RuntimeData | undefined {
@@ -186,8 +197,9 @@ export const meteringStore = {
   get stereo(): StereoImage | undefined {
     return metering.stereo;
   },
+  /** Two periods of each oscillator of the note played last; undefined from an engine that does not send them. */
   get oscWaves(): Float32Array[] | undefined {
-    return metering.oscWaves;
+    return smallScopes.oscWaves;
   },
   get cpu() {
     return metering.cpu;
@@ -221,5 +233,11 @@ export const meteringStore = {
 // Bridge → Store: Metering-Daten empfangen
 bridge.onMeteringData((data: MeteringData) => {
   metering = data;
+  picture = data;
+  smallScopes = data;
   meteringAt = performance.now();
+});
+bridge.onLivePicture((shown) => {
+  if ('fft' in shown) picture = shown;
+  else smallScopes = shown;
 });

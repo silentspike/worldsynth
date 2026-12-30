@@ -25,7 +25,7 @@ import { inputPitchStore } from './stores/input-pitch.svelte';
 import { clockStore } from './stores/clock.svelte';
 import { audioErrorStore } from './stores/audioErrors.svelte';
 import { modShapesStore } from './stores/mod-shapes.svelte';
-import { readMeteringFrame, type MeteringData } from './utils/metering-frame';
+import { readLivePicture, readMeteringFrame, readSmallScopes, type LivePicture, type MeteringData, type SmallScopes } from './utils/metering-frame';
 
 export type { MeteringData, RuntimeData, StereoImage } from './utils/metering-frame';
 
@@ -100,6 +100,7 @@ export function withEngineToken(wsUrl: string, pageSearch: string, devToken?: st
 
 export class SynthBridge {
   private listeners: Array<(data: MeteringData) => void> = [];
+  private pictureListener: ((picture: LivePicture | SmallScopes) => void) | null = null;
   private ws: WebSocket | null = null;
   private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private wsPingTimer: ReturnType<typeof setInterval> | null = null;
@@ -256,6 +257,16 @@ export class SynthBridge {
     };
   }
 
+  /** What the scopes draw between two metering frames, sixty times a second with the frames': levels, spectrum and waveform, and in a message of their own the oscillators and the grains. */
+  onLivePicture(callback: (picture: LivePicture | SmallScopes) => void): void {
+    this.pictureListener = callback;
+  }
+
+  /** Asks for the pictures between the frames while the page is seen: a hidden one draws none. */
+  private readonly askForPictures = (): void => {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ cmd: 'live_pictures', val: document.hidden ? 0 : 1 }));
+  };
+
   // Called from Zig via WebKitGTK UserMessage callback
   _receiveMetering(data: MeteringData): void {
     this.dispatchMetering(data);
@@ -331,6 +342,9 @@ export class SynthBridge {
       modShapesStore.requestAll();
       // And whether a MIDI clock comes in: sent only when that changes.
       this.ws?.send(JSON.stringify({ cmd: 'clock_get' }));
+      // And for sixty pictures a second for the scopes (live_picture.zig).
+      this.askForPictures();
+      document.addEventListener('visibilitychange', this.askForPictures); // the same one: there once, however often it connects
       // Start ping/pong RTT measurement every 2 seconds
       this.wsPingTimer = setInterval(() => this.sendPing(), 2000);
     };
@@ -338,6 +352,11 @@ export class SynthBridge {
     this.ws.onmessage = (ev) => {
       // Binary frame: what the engine measured (utils/metering-frame.ts)
       if (ev.data instanceof ArrayBuffer) {
+        const picture = readLivePicture(ev.data) ?? readSmallScopes(ev.data);
+        if (picture) {
+          this.pictureListener?.(picture);
+          return;
+        }
         const frame = readMeteringFrame(ev.data);
         if (frame) this.dispatchMetering({ ...frame, wsRttMs: this._wsRttMs });
         return;

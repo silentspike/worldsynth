@@ -38,7 +38,7 @@
     aria-valuenow={corr ?? 0}
   >
     <div class="st-centre"></div>
-    <div class="st-fill" style:left="{left}%" style:width="{span}%" style:background={color}></div>
+    <div class="st-fill" style:transform="translateX({left}%) scaleX({span / 100})" style:background={color}></div>
   </div>
   <span class="st-value" data-testid="label-stereo-correlation" data-test-text>{text}</span>
   <span class="st-width" data-testid="label-stereo-width" data-test-text>W {widthText}</span>
@@ -100,9 +100,9 @@
 
   .st-fill {
     position: absolute;
-    top: 0;
-    bottom: 0;
-    transition: left 0.15s ease, width 0.15s ease, background 0.3s ease;
+    inset: 0;
+    transform-origin: left;
+    transition: transform 0.15s ease, background 0.3s ease;
   }
 
   .st-width {

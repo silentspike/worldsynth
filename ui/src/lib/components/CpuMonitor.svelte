@@ -38,7 +38,7 @@
   >
     <div
       class="cpu-fill"
-      style:width="{cpuPercent}%"
+      style:transform="translateX({Math.min(cpuPercent, 100) - 100}%)"
       style:background={barColor}
     ></div>
   </div>
@@ -87,7 +87,8 @@
   .cpu-fill {
     height: 100%;
     border-radius: 1px;
-    transition: width 0.15s ease, background 0.3s ease;
+    /* Moved, not widened: a new width twenty times a second was a new layout for every picture. */
+    transition: transform 0.15s ease, background 0.3s ease;
   }
 
   .cpu-value {
