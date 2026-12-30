@@ -45,7 +45,7 @@ def suites(tmp_path, monkeypatch):
     level.spoil = lambda x: x
 
     def sound():
-        return level.spoil(_tone(4.0, level.value))
+        return level.spoil(_tone(6.0, level.value))
     for module in (capture, filters):
         monkeypatch.setattr(module, "load_capture", lambda path: (sound(), sound(), SR))
     monkeypatch.setattr(regression, "record_and_load", lambda send, name, dur: (sound(), SR))
