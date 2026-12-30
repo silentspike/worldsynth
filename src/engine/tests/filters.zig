@@ -2460,9 +2460,11 @@ test "a voice with two sides carried from the left to the right has no step unde
             const db = 20.0 * @log10(bend / peak);
             std.debug.print("\n  carried {s}, {s}: fourth difference {d:.1} dB, peak {d:.3}\n", .{ if (to_and_fro) "to and fro" else "across", name, db, peak });
             // What is left is the place itself, a step a block in front of the
-            // filter, which smooths it. With the factors a step a block as
-            // well it was at -34 dB across and at -12 to and fro.
-            try std.testing.expect(peak > 0.05 and db < @as(f32, if (to_and_fro) -40.0 else -60.0));
+            // filter, which smooths it: -90 dB across and -72 to and fro,
+            // as without the factors. A step a block as well they were at
+            // -34 and -12, on straight lines and with a corner in the middle
+            // at -73 and -52.
+            try std.testing.expect(peak > 0.05 and db < @as(f32, if (to_and_fro) -65.0 else -80.0));
         }
     }
 }

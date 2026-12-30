@@ -13,6 +13,8 @@ const std = @import("std");
 const BLOCK: usize = 128;
 /// The gain of either side in the middle.
 pub const MIDDLE: f32 = @sqrt(0.5);
+/// A place a third of the way to a side has as much more power there.
+const ROUNDED: f32 = 0.5;
 
 /// The gain the places give the louder side of a voice, all its oscillators
 /// together by their power: from a half of the power (MIDDLE) up to all of it.
@@ -29,8 +31,20 @@ pub fn louder(levels: [4]f32, left: [3]f32, right: [3]f32) f32 {
         sides[1] += power * r * r;
     }
     if (all < 1.0e-12) return MIDDLE;
-    return std.math.clamp(@sqrt(@max(sides[0], sides[1]) / all), MIDDLE, 1.0);
+    // How much more of the power one side has. Where the other becomes the
+    // louder this has a corner, and a filter is late with what it is given:
+    // under a place that swings about the middle the corner was heard behind
+    // it. So it is rounded there, exact in the middle and from ROUNDED on,
+    // and at most 0.3 dB under the louder side between.
+    const apart = @min(1.0, @abs(sides[0] - sides[1]) / all);
+    const u = apart / ROUNDED;
+    const more = if (u < 1.0) apart * u * (2.0 - u) else apart;
+    return @sqrt(0.5 + 0.5 * more);
 }
+
+/// Where the gain stood at the end of a block, and how steep it was there, a
+/// sample. Zeros: nothing has sounded yet.
+pub const Stand = struct { gain: f32 = 0.0, slope: f32 = 0.0 };
 
 /// The gain over a block, for all voices of a layer.
 pub const Block = struct {
@@ -42,17 +56,25 @@ pub const Block = struct {
     in: [BLOCK]f32,
     out: [BLOCK]f32,
 
-    /// On a straight line from where the block before ended, `before` (0:
-    /// nothing has sounded), or at once where nothing sounds.
-    pub fn set(self: *Block, before: *f32, now: f32, at_once: bool, frames: usize) void {
+    /// From where the block before ended to `now`, or there at once where
+    /// nothing sounds. On a curve that goes on as steep as it came: a filter
+    /// answers late, so a corner in front of it and the same corner behind
+    /// it do not cancel, and straight lines have one at every block.
+    pub fn set(self: *Block, stand: *Stand, now: f32, at_once: bool, frames: usize) void {
+        if (at_once or stand.gain == 0.0) stand.* = .{ .gain = now };
+        const n: f32 = @floatFromInt(frames);
+        const from = stand.gain;
+        const leaves = stand.slope * n;
+        const arrives = now - from;
         self.now = now;
-        self.from = if (at_once or before.* == 0.0) now else before.*;
-        before.* = now;
-        self.moves = self.from != now;
+        self.from = from;
+        self.moves = from != now or stand.slope != 0.0;
+        stand.* = .{ .gain = now, .slope = arrives / n };
         if (!self.moves) return;
-        const step = (now - self.from) / @as(f32, @floatFromInt(frames));
+        // The cubic with these two ends and these two slopes.
         for (self.in[0..frames], self.out[0..frames], 1..) |*in, *out, i| {
-            out.* = self.from + step * @as(f32, @floatFromInt(i));
+            const t = @as(f32, @floatFromInt(i)) / n;
+            out.* = from + t * (leaves + t * ((2.0 * arrives - 2.0 * leaves) + t * (leaves - arrives)));
             in.* = 1.0 / out.*;
         }
     }
@@ -70,25 +92,49 @@ test "sides gain: the louder side, by the power of the oscillators at their plac
     // Two, one on each side: half of the power on either.
     try std.testing.expectApproxEqAbs(MIDDLE, louder(.{ 1.0, 1.0, 0.0, 0.0 }, .{ 1.0, 0.0, 0.0 }, .{ 0.0, 1.0, 0.0 }), 1e-6);
     // The sub stays in the middle beside an oscillator on a side.
-    try std.testing.expectApproxEqAbs(@sqrt(@as(f32, 0.75)), louder(.{ 1.0, 0.0, 0.0, 1.0 }, .{ 1.0, 0.0, 0.0 }, .{ 0.0, 0.0, 0.0 }), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, @sqrt(0.75)), louder(.{ 1.0, 0.0, 0.0, 1.0 }, .{ 1.0, 0.0, 0.0 }, .{ 0.0, 0.0, 0.0 }), 1e-6);
     // Nothing sounds, or it is no number: the middle.
     try std.testing.expectEqual(MIDDLE, louder(.{ 0.0, std.math.nan(f32), 0.0, 0.0 }, middle, middle));
 }
 
-test "sides gain: it moves in a line, and what goes in louder comes out softer by as much" {
-    var before: f32 = 0.0;
-    var block: Block = undefined;
-    block.set(&before, 0.8, false, BLOCK);
-    try std.testing.expect(!block.moves and block.from == 0.8);
-    block.set(&before, 1.0, false, 100);
-    try std.testing.expect(block.moves);
-    var last: f32 = 0.8;
-    for (block.in[0..100], block.out[0..100]) |in, out| {
-        try std.testing.expectApproxEqAbs(@as(f32, 1.0), in * out, 1e-6);
-        try std.testing.expectApproxEqAbs(@as(f32, 0.002), out - last, 1e-6);
-        last = out;
+test "sides gain: a place that crosses the middle turns it round without a corner, and it stays by the louder side" {
+    var last: f32 = 1.0;
+    var slope: f32 = 0.0;
+    for (0..1001) |i| {
+        const theta = @as(f32, @floatFromInt(i)) / 1000.0 * (std.math.pi / 2.0);
+        const l = @cos(theta);
+        const r = @sin(theta);
+        const now = louder(.{ 1.0, 0.0, 0.0, 0.0 }, .{ l, 0.0, 0.0 }, .{ r, 0.0, 0.0 });
+        try std.testing.expect(now <= @max(l, r) + 1e-6 and 20.0 * @log10(@max(l, r) / now) < 0.33);
+        // The louder side itself turns from one slope to the other, 0.0022
+        // a step, in one step.
+        if (i > 1) try std.testing.expect(@abs((now - last) - slope) < 1.0e-4);
+        slope = now - last;
+        last = now;
     }
-    try std.testing.expectApproxEqAbs(@as(f32, 1.0), last, 1e-6);
-    block.set(&before, MIDDLE, true, BLOCK);
-    try std.testing.expect(!block.moves and before == MIDDLE);
+}
+
+test "sides gain: it moves without a step or a corner, and what goes in louder comes out softer by as much" {
+    var stand: Stand = .{};
+    var block: Block = undefined;
+    block.set(&stand, 0.8, false, BLOCK);
+    try std.testing.expect(!block.moves and block.from == 0.8);
+    var last: f32 = 0.8;
+    var slope: f32 = 0.0;
+    for ([_]f32{ 0.85, 1.0, 0.75, 0.75, 0.75 }, [_]usize{ 100, 128, 128, 64, 64 }, 0..) |now, frames, b| {
+        block.set(&stand, now, false, frames);
+        try std.testing.expectEqual(b < 4, block.moves);
+        if (!block.moves) continue;
+        for (block.in[0..frames], block.out[0..frames]) |in, out| {
+            try std.testing.expectApproxEqAbs(@as(f32, 1.0), in * out, 1e-6);
+            // A straight line turns by up to 0.0032 from sample to sample.
+            try std.testing.expect(@abs((out - last) - slope) < 2.0e-4);
+            slope = out - last;
+            last = out;
+        }
+        try std.testing.expectApproxEqAbs(now, last, 1e-6);
+    }
+    block.set(&stand, 0.9, false, BLOCK);
+    block.set(&stand, MIDDLE, true, BLOCK);
+    try std.testing.expect(!block.moves and stand.gain == MIDDLE and stand.slope == 0.0);
 }
