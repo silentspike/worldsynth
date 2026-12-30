@@ -1129,93 +1129,32 @@ pub const ClearVocoder = struct {
         self.sib_release = 1.0 - @exp(-block_s / 0.015);
         self.agc_follow = 1.0 - @exp(-block_s / 0.030);
         self.configure(.{});
+        self.onset = self.no_onset();
     }
 
-    /// Back to rest: the histories, the coefficients and the lattices empty,
-    /// the window and the rates as they are.
+    /// What `reset` leaves as it is: what `init_in` worked out for the rate,
+    /// the settings, and what is written before it is read.
+    const KEPT = [_][]const u8{
+        "rate",        "lambda",     "lambda_s", "frame", "window",    "window_power", "pre_c", "settings",       "work",
+        "scratch",     "pitch_b",    "pitch_a",  "disp",  "disp_taps", "held_state",   "sigma", "sigma_unvoiced", "sib_attack",
+        "sib_release", "agc_follow",
+    };
+
+    fn kept(comptime name: []const u8) bool {
+        @setEvalBranchQuota(20_000);
+        for (KEPT) |k| if (std.mem.eql(u8, k, name)) return true;
+        return false;
+    }
+
+    /// Back to rest, as `init_in` left it: every field but those. One by one,
+    /// the rest of the last note was left out, and the next one waited for it.
     pub fn reset(self: *Self) void {
-        @memset(&self.mod_hist, 0.0);
-        @memset(&self.car_hist, 0.0);
-        self.raw_hist = [_][FRAME_MAX]f32{.{0.0} ** FRAME_MAX} ** 2;
-        @memset(&self.pitch_hist, 0.0);
-        @memset(&self.car_pitch_hist, 0.0);
-        self.ring_left = 0;
-        self.early = false;
-        self.steady_level = 0.0;
-        self.heard = 0;
-        self.car_pitch_lp = .{ .{ 0.0, 0.0 }, .{ 0.0, 0.0 } };
-        self.car_period = 0.0;
-        self.note_period = 0.0;
-        self.strike_over = std.math.inf(f64);
-        self.rise_over = std.math.inf(f64);
-        self.rise_hops = 0;
-        self.last_period = 0.0;
-        self.span_whole = false;
-        self.hist_at = 0;
-        self.mod_pre = 0.0;
-        self.car_pre = 0.0;
-        self.pitch_lp = .{ .{ 0.0, 0.0 }, .{ 0.0, 0.0 } };
-        self.pitch_at = 0;
-        self.pitch_phase = 0;
-        self.blocks = 0;
-        self.noise_seed = NOISE_START;
-        self.sigma = self.sigma_unvoiced;
-        self.km_from = .{0.0} ** ORDER;
-        self.km_to = .{0.0} ** ORDER;
-        self.gm_from = 0.0;
-        self.gm_to = 0.0;
-        self.kc_from = .{0.0} ** CAR_ORDER;
-        self.kc_to = .{0.0} ** CAR_ORDER;
-        self.fir_state = [_][CAR_ORDER]f32{.{0.0} ** CAR_ORDER} ** 2;
+        inline for (@typeInfo(Self).@"struct".fields) |field| {
+            if (comptime !kept(field.name)) @field(self, field.name) = comptime field.defaultValue().?;
+        }
         for (&self.disp) |*line| line.reset();
-        self.iir_state = [_][ORDER]f32{.{0.0} ** ORDER} ** 2;
-        self.res_hist = [_][FRAME_MAX]f32{.{0.0} ** FRAME_MAX} ** 2;
-        self.norm_from = .{ 0.0, 0.0 };
-        self.mod_ring = .{0.0} ** (FRAME_MAX / BLOCK);
-        self.exc_ring = .{0.0} ** (FRAME_MAX / BLOCK);
-        self.out_ring = .{0.0} ** (FRAME_MAX / BLOCK);
-        self.voice_ring = .{0.0} ** (FRAME_MAX / BLOCK);
-        self.voice_level = 0.0;
-        self.agc = 1.0;
-        self.agc_from = 1.0;
-        self.model = 0.0;
-        self.held_model = 0.0;
-        self.offs = @splat(0.0);
-        self.stood_off = 0.0;
-        self.moving = 0.0;
-        self.moving_left = 0;
-        self.held_on = false;
-        self.held_age = 0;
-        self.model_from = 1.0;
-        self.trim = 1.0;
-        self.car_level_from = 0.0;
-        self.car_level_to = 0.0;
-        self.car_ring = .{0.0} ** (FRAME_MAX / BLOCK);
-        self.norm_to = .{ 0.0, 0.0 };
-        self.gain_from = .{ 0.0, 0.0 };
-        self.gain_to = .{ 0.0, 0.0 };
-        self.gain_hold = .{ 0.0, 0.0 };
-        self.bare_gain = @splat(1.0 / MOD_REF);
-        self.no_tone();
-        self.car_peak = 0.0;
-        self.sounding_hops = 0;
-        self.agc_settled = false;
-        self.whitened_hops = 0;
-        self.hop_settled = false;
-        self.valid_hops = 0;
-        self.silent_hops = 0;
-        self.sib_to = 0.0;
-        self.hop_pos = 0;
-        self.acc_mod = 0.0;
-        self.acc_car = 0.0;
-        self.acc_res = .{ 0.0, 0.0 };
-        self.acc_out = 0.0;
+        self.sigma = self.sigma_unvoiced;
         self.onset = self.no_onset();
-        self.end_handover();
-        self.acc_exc = 0.0;
-        self.sib_on = false;
-        self.sib_level = 0.0;
-        self.sib_from = 0.0;
     }
 
     pub fn configure(self: *Self, settings: Settings) void {
@@ -3665,6 +3604,69 @@ fn dearest_hop_of_an_onset(rate: f32, struck: bool) !void {
         if (median >= threshold) over += 1;
     }
     try std.testing.expectEqual(@as(usize, 0), over);
+}
+
+test "vocoder clear: after a reset it is what it was at its start, field by field, and the next note is the same one bit for bit" {
+    // Put back one by one, what was left of the last note stayed (`rest_power`):
+    // the first note after a reset waited up to two frames for it.
+    @setEvalBranchQuota(20_000);
+    const alloc = std.testing.allocator;
+    const used = try alloc.create(ClearVocoder);
+    defer alloc.destroy(used);
+    const fresh = try alloc.create(ClearVocoder);
+    defer alloc.destroy(fresh);
+    const Play = struct {
+        /// Saws under noise: one held from hop 0 to `off`, let go within 50 ms,
+        /// and one struck at hop `again`.
+        fn hop(v: *ClearVocoder, b: usize, off: usize, again: usize, out: *[2][BLOCK]f32) void {
+            var m: [BLOCK]f32 = undefined;
+            for (&out[0], &out[1], &m, b * BLOCK..) |*l, *r, *z, n| {
+                const t = @as(f32, @floatFromInt(n)) / v.rate;
+                const gone = @as(f32, @floatFromInt(n -| off * BLOCK)) / v.rate;
+                var x = @exp(-100.0 * gone) * (2.0 * @mod(261.63 * t, 1.0) - 1.0);
+                if (b >= again) x += 2.0 * @mod(65.41 * t, 1.0) - 1.0;
+                l.* = 0.3 * x;
+                r.* = 0.2 * x;
+                z.* = 0.2 * (2.0 * @mod(@sin(@as(f32, @floatFromInt(n % 9973)) * 12.9898) * 437.585, 1.0) - 1.0);
+            }
+            v.keys(b == 0 or b == again, false, (b > 0 and b < off) or b > again);
+            v.process(&out[0], &out[1], &m);
+        }
+    };
+    for ([_]f32{ 44100.0, 48000.0, 96000.0 }) |rate| {
+        const taps = try dispersion.for_rate(rate);
+        fresh.init_in(rate, taps);
+        // Left in the middle of a held note, of a release, and of a note
+        // struck in one, whose last one is still in its frame.
+        const second: usize = @intFromFloat(rate / BLOCK);
+        const off = second / 4;
+        const again = off + second / 25;
+        for ([_]usize{ off - 1, off + second / 50, again + 2, again + second / 50, again + second / 10 }) |until| {
+            used.init_in(rate, taps);
+            var out: [2][BLOCK]f32 = undefined;
+            for (0..until) |b| Play.hop(used, b, off, again, &out);
+            if (until == again + 2) try std.testing.expect(used.rest_power > 0.0);
+            used.reset();
+            inline for (@typeInfo(ClearVocoder).@"struct".fields) |field| {
+                // Written before they are read, and `window` past the frame.
+                const free = comptime for ([_][]const u8{ "work", "scratch", "held_state", "window" }) |name| {
+                    if (std.mem.eql(u8, name, field.name)) break true;
+                } else false;
+                if (!free and !std.meta.eql(@field(used, field.name), @field(fresh, field.name))) {
+                    std.debug.print("\n[reset] {d:.0} Hz, after {d} hops: {s} is not what it was\n", .{ rate, until, field.name });
+                    return error.TestUnexpectedResult;
+                }
+            }
+        }
+        // And what they play then.
+        for (0..second / 2) |b| {
+            var x: [2][BLOCK]f32 = undefined;
+            var y: [2][BLOCK]f32 = undefined;
+            Play.hop(used, b, off, again, &x);
+            Play.hop(fresh, b, off, again, &y);
+            try std.testing.expectEqualSlices(u32, @as(*const [2 * BLOCK]u32, @ptrCast(&y)), @as(*const [2 * BLOCK]u32, @ptrCast(&x)));
+        }
+    }
 }
 
 test "vocoder clear: the warped autocorrelation as a wavefront gives the numbers of the lag-by-lag passes, bit for bit" {
