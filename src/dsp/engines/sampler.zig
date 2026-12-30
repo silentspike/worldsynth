@@ -27,6 +27,10 @@
 //!   crossfade blends the end of the loop with what comes before its start
 //!   (or the start with what comes after its end, when there is nothing
 //!   before), with gains that sum to one.
+//! - A loop turned under a note is taken over where nothing is heard of it:
+//!   outside the crossfade of the loop so far and the one to come. A note
+//!   that stands behind the new end goes back by whole loops, faded over
+//!   JUMP samples; back and forth it turns round where it is.
 //!
 //! Nothing here allocates on the audio thread. A `Sample` is built off it.
 
@@ -273,9 +277,16 @@ pub const Voice = struct {
     done: bool = true,
     /// Has come round its loop at least once.
     looped: bool = false,
+    /// The loop it is in: the controls' own once it can take them over (`turn_to`).
+    round: Round = .{},
+    /// Samples it still fades out from the place it was called back from,
+    /// that place, and whether it is read backwards there.
+    leaving: u16 = 0,
+    left_back: bool = false,
+    left: f64 = 0.0,
 
     pub fn start(self: *Voice, sample: ?*const Sample, settings: Settings) void {
-        self.* = .{ .done = sample == null };
+        self.* = .{ .done = sample == null, .round = .of(settings) };
         if (sample) |s| self.pos = settings.start * @as(f64, @floatFromInt(s.frames));
     }
 };
@@ -293,6 +304,21 @@ pub const Settings = struct {
     xfade: f64 = 0.0,
 };
 
+/// The controls that make the loop.
+pub const Round = struct {
+    loop: Loop = .off,
+    start: f64 = 0.0,
+    end: f64 = 0.0,
+    xfade: f64 = 0.0,
+
+    fn of(settings: Settings) Round {
+        return .{ .loop = settings.loop, .start = settings.loop_start, .end = settings.loop_end, .xfade = settings.xfade };
+    }
+};
+
+/// The samples a note is faded over when its loop's end is moved to before it.
+const JUMP: u16 = 512;
+
 /// The loop in samples of the file, made safe: at least MIN_LOOP long,
 /// inside the file, the crossfade no longer than there is room for.
 const Places = struct {
@@ -303,21 +329,28 @@ const Places = struct {
     /// The fade blends with what lies before the loop's start (else after
     /// its end).
     fade_before: bool,
+
+    /// Whether a note at `p` is in the crossfade, where two places are heard.
+    inline fn mixes(self: *const Places, round: Round, looped: bool, p: f64) bool {
+        if (round.loop != .forward or self.fade <= 0.0) return false;
+        if (self.fade_before) return p >= self.end - self.fade and p < self.end;
+        return looped and p >= self.start and p < self.start + self.fade;
+    }
 };
 
 const MIN_LOOP: f64 = 16.0;
 
-fn places_of(sample: *const Sample, settings: Settings) Places {
+fn places_of(sample: *const Sample, round: Round) Places {
     const frames: f64 = @floatFromInt(sample.frames);
-    var a = std.math.clamp(settings.loop_start, 0.0, 1.0) * frames;
-    var b = std.math.clamp(settings.loop_end, 0.0, 1.0) * frames;
+    var a = std.math.clamp(round.start, 0.0, 1.0) * frames;
+    var b = std.math.clamp(round.end, 0.0, 1.0) * frames;
     if (b < a) std.mem.swap(f64, &a, &b);
     if (b - a < MIN_LOOP) {
         b = @min(frames, a + MIN_LOOP);
         a = @max(0.0, b - MIN_LOOP);
     }
     const length = b - a;
-    const wanted = std.math.clamp(settings.xfade, 0.0, 0.5) * length;
+    const wanted = std.math.clamp(round.xfade, 0.0, 0.5) * length;
     const before = @min(wanted, a);
     const after = @min(wanted, frames - b);
     return .{
@@ -327,6 +360,34 @@ fn places_of(sample: *const Sample, settings: Settings) Places {
         .fade = @max(before, after),
         .fade_before = before >= after,
     };
+}
+
+/// The voice takes over the loop the controls ask for, if that makes no step
+/// where it stands; whether it did. `came_round`: it has come to the end of
+/// its loop with this sample and is not kept waiting any longer. A loop of a
+/// few samples may be met in its crossfade every time, and one within the
+/// crossfade of the next would never leave it.
+fn turn_to(voice: *Voice, places: *Places, sample: *const Sample, wanted: Round, step: f64, came_round: bool) bool {
+    if (voice.leaving > 0) return false;
+    const p = voice.pos;
+    if (!came_round and places.mixes(voice.round, voice.looped, p)) return false;
+    const next = places_of(sample, wanted);
+    // The end of what is heard of the loop as it is in the file.
+    const plain_end = if (next.fade_before) next.end - next.fade else next.end;
+    if (wanted.loop == .forward and p >= plain_end) {
+        if (p < next.end and !came_round) return false;
+        // Back by whole loops: at least `fade` before the loop's start, inside the file.
+        voice.pos = p - next.length * @max(1.0, @ceil((p - plain_end + 1e-9) / next.length));
+        voice.left = p;
+        voice.leaving = JUMP;
+        // The file may end before the fade does: then back from here.
+        voice.left_back = !voice.forward or p + step * @as(f64, JUMP) >= @as(f64, @floatFromInt(sample.frames));
+    }
+    if (wanted.loop != .pingpong) voice.forward = true;
+    voice.looped = false;
+    voice.round = wanted;
+    places.* = next;
+    return true;
 }
 
 /// The rising half of a crossfade at `g` (0 to 1): sin², so the two halves
@@ -375,55 +436,64 @@ pub fn render(voice: *Voice, sample: *const Sample, settings: Settings, step: f6
         most = step * @as(f64, top);
     }
     const how = reading_for(sample, most);
-    const places = places_of(sample, settings);
+    const wanted = Round.of(settings);
+    var waits = !std.meta.eql(voice.round, wanted);
+    var places = places_of(sample, voice.round);
     const frames: f64 = @floatFromInt(sample.frames);
     for (out, 0..) |*o, i| {
         if (voice.done) {
             o.* = 0.0;
             continue;
         }
+        if (waits and turn_to(voice, &places, sample, wanted, most, false)) waits = false;
         const p = voice.pos;
         var y = sample.read(how.level, how.kernel, p * how.scale);
-        if (settings.loop == .forward and places.fade > 0.0) {
-            if (places.fade_before) {
-                const from = places.end - places.fade;
-                if (p >= from and p < places.end) {
-                    const g: f32 = @floatCast((p - from) / places.fade);
-                    const other = sample.read(how.level, how.kernel, (p - places.length) * how.scale);
-                    const in_gain = fade_in(g);
-                    y = y * (1.0 - in_gain) + other * in_gain;
-                }
-            } else if (voice.looped and p >= places.start and p < places.start + places.fade) {
-                const g: f32 = @floatCast((p - places.start) / places.fade);
-                const other = sample.read(how.level, how.kernel, (p + places.length) * how.scale);
-                const in_gain = fade_in(g);
-                y = y * in_gain + other * (1.0 - in_gain);
-            }
+        if (places.mixes(voice.round, voice.looped, p)) {
+            // The place a loop further back, or on, and how much of it.
+            const other = sample.read(how.level, how.kernel, (if (places.fade_before) p - places.length else p + places.length) * how.scale);
+            const in_gain = fade_in(@floatCast((p - if (places.fade_before) places.end - places.fade else places.start) / places.fade));
+            y = if (places.fade_before) y * (1.0 - in_gain) + other * in_gain else y * in_gain + other * (1.0 - in_gain);
+        }
+        const d = if (pitch) |pr| step * @as(f64, pr[i]) else step;
+        if (voice.leaving > 0) {
+            const old = sample.read(how.level, how.kernel, voice.left * how.scale);
+            const gain = fade_in(@as(f32, @floatFromInt(voice.leaving)) / @as(f32, JUMP));
+            y = y * (1.0 - gain) + old * gain;
+            voice.left = if (voice.left_back) voice.left - d else voice.left + d;
+            voice.leaving -= 1;
         }
         o.* = y;
-        const d = if (pitch) |pr| step * @as(f64, pr[i]) else step;
         var next = if (voice.forward) p + d else p - d;
-        switch (settings.loop) {
+        var came_round = false;
+        switch (voice.round.loop) {
             .off => if (next >= frames) {
                 voice.done = true;
             },
             .forward => if (p < places.end and next >= places.end) {
-                next -= places.length * @ceil((next - places.end + 1e-12) / places.length);
-                voice.looped = true;
+                came_round = waits and voice.leaving == 0;
+                // A crossfade that comes after the jump begins with what lies
+                // behind the end: a voice that turns to another loop here
+                // does so from there.
+                if (!came_round or places.fade_before or next >= frames) {
+                    next -= places.length * @ceil((next - places.end + 1e-12) / places.length);
+                    voice.looped = true;
+                }
             },
             .pingpong => {
-                if (voice.forward and p < places.end and next >= places.end) {
-                    next = 2.0 * places.end - next;
+                came_round = waits and voice.leaving == 0 and if (voice.forward) next >= places.end else next < places.start;
+                // Behind an end that was moved it turns where it stands.
+                if (voice.forward and next >= places.end) {
+                    next = if (p < places.end) @max(places.start, 2.0 * places.end - next) else p - d;
                     voice.forward = false;
                 } else if (!voice.forward and next < places.start) {
-                    next = 2.0 * places.start - next;
+                    next = if (p >= places.start) @min(places.end, 2.0 * places.start - next) else p + d;
                     voice.forward = true;
                 }
-                next = std.math.clamp(next, places.start, places.end);
             },
         }
-        if (settings.loop != .off and next >= frames) voice.done = true;
+        if (voice.round.loop != .off and next >= frames) voice.done = true;
         voice.pos = next;
+        if (came_round and turn_to(voice, &places, sample, wanted, most, true)) waits = false;
     }
 }
 
@@ -566,6 +636,141 @@ test "sampler: once to the end and then silence, a loop forward and back and for
         try testing.expect(v.pos >= 1000.0 and v.pos <= 3000.0 or v.pos < 1000.0 and !turned);
     }
     try testing.expect(turned);
+}
+
+test "sampler: back and forth plays what lies before the loop first" {
+    const a = testing.allocator;
+    const file = try sine_file(a, 4000, 0.01);
+    defer a.free(file);
+    const s = try Sample.build(a, file, 48_000);
+    defer Sample.destroy(a, s);
+    const set = Settings{ .loop = .pingpong, .loop_start = 0.25, .loop_end = 0.75 };
+    var v = Voice{};
+    v.start(s, set);
+    var out: [900]f32 = undefined;
+    render(&v, s, set, 1.0, null, &out);
+    std.debug.print("\n  after 900 samples at {d:.1} of the file, the loop begins at 1000\n", .{v.pos});
+    try testing.expectApproxEqAbs(@as(f64, 900.0), v.pos, 1e-6);
+}
+
+test "sampler: another kind of loop chosen while the note runs backwards goes on inside the file" {
+    const a = testing.allocator;
+    const file = try sine_file(a, 4000, 0.01);
+    defer a.free(file);
+    const s = try Sample.build(a, file, 48_000);
+    defer Sample.destroy(a, s);
+    var set = Settings{ .loop = .pingpong, .loop_start = 0.25, .loop_end = 0.75 };
+    var out: [128]f32 = undefined;
+    for ([_]Loop{ .off, .forward }) |then| {
+        var v = Voice{};
+        set.loop = .pingpong;
+        v.start(s, set);
+        while (v.forward) render(&v, s, set, 1.0, null, &out);
+        set.loop = then;
+        for (0..100) |_| {
+            render(&v, s, set, 1.0, null, &out);
+            if (v.done) break;
+            if (v.pos < 0.0) break;
+        }
+        std.debug.print("\n  back and forth, then {s}: at {d:.1} of the file, over: {}\n", .{ @tagName(then), v.pos, v.done });
+        try testing.expect(v.pos >= 0.0);
+        try testing.expectEqual(then == .off, v.done);
+    }
+}
+
+test "sampler: a loop's end moved to before the note calls it back into the loop" {
+    // It ran on to the end of the file and was silent from there.
+    const a = testing.allocator;
+    const file = try sine_file(a, 40_000, 0.01);
+    defer a.free(file);
+    const s = try Sample.build(a, file, 48_000);
+    defer Sample.destroy(a, s);
+    var out: [128]f32 = undefined;
+    for ([_]Loop{ .forward, .pingpong }) |loop| {
+        var set = Settings{ .loop = loop, .loop_start = 0.25, .loop_end = 0.75 };
+        var v = Voice{};
+        v.start(s, set);
+        while (v.pos < 25_000.0) render(&v, s, set, 1.0, null, &out);
+        set.loop_end = 0.5;
+        for (0..400) |_| render(&v, s, set, 1.0, null, &out);
+        std.debug.print("\n  {s}: at {d:.0} of the file, the loop from 10000 to 20000, over: {}\n", .{ @tagName(loop), v.pos, v.done });
+        try testing.expect(!v.done and v.pos >= 10_000.0 and v.pos <= 20_000.0);
+    }
+}
+
+test "sampler: a loop that lies within the crossfade of the one asked for does not keep the note" {
+    const a = testing.allocator;
+    const file = try sine_file(a, 40_000, 0.01);
+    defer a.free(file);
+    const s = try Sample.build(a, file, 48_000);
+    defer Sample.destroy(a, s);
+    var out: [128]f32 = undefined;
+    for ([_]Loop{ .forward, .pingpong }) |loop| {
+        const small = Settings{ .loop = loop, .loop_start = 0.3875, .loop_end = 0.4125 };
+        const wanted = Settings{ .loop = .forward, .loop_start = 0.25, .loop_end = 0.5, .xfade = 0.5 };
+        var v = Voice{};
+        v.start(s, small);
+        while (v.pos < 15_600.0) render(&v, s, small, 1.0, null, &out);
+        var blocks: usize = 0;
+        while (blocks < 1000 and !std.meta.eql(v.round, Round.of(wanted))) : (blocks += 1) render(&v, s, wanted, 1.0, null, &out);
+        std.debug.print("\n  {s}: the loop asked for after {d} blocks\n", .{ @tagName(loop), blocks });
+        try testing.expect(blocks < 20);
+    }
+}
+
+test "sampler: whatever loop is asked for from block to block, the sound goes on without a step and stays in the file" {
+    // One period in 48000 samples: turning round in it, crossfading and
+    // going back all bend it by less than 1/1000 of its peak from sample to
+    // sample; a mix or a place taken over at once steps out of that.
+    const a = testing.allocator;
+    const file = try sine_file(a, 96_000, 1.0 / 48_000.0);
+    defer a.free(file);
+    const s = try Sample.build(a, file, 48_000);
+    defer Sample.destroy(a, s);
+    var prng = std.Random.DefaultPrng.init(0x679);
+    const random = prng.random();
+    var out: [128]f32 = undefined;
+    for ([_]f64{ 0.5, 1.0, 2.7 }) |step| {
+        var v = Voice{};
+        var set = Settings{ .loop = .forward, .loop_start = 0.2, .loop_end = 0.6, .xfade = 0.3 };
+        v.start(s, set);
+        var before: ?[2]f32 = null;
+        var worst: f32 = 0.0;
+        var turned: usize = 0;
+        var last = set;
+        var waited: usize = 0;
+        var longest: usize = 0;
+        for (0..60_000) |_| {
+            if (random.uintLessThan(u8, 40) == 0) {
+                last = set;
+                // Room for a crossfade on either side; to the end of the file only now and then.
+                set.loop_start = 0.1 + 0.6 * random.float(f64);
+                set.loop_end = @min(0.9, set.loop_start + 0.1 + 0.5 * random.float(f64));
+                set.xfade = 0.1 + 0.4 * random.float(f64);
+                set.loop = if (random.uintLessThan(u8, 20) == 0) .off else if (random.boolean()) .forward else .pingpong;
+                turned += 1;
+            } else if (random.uintLessThan(u8, 80) == 0) set = last; // and back again, whatever has come of it
+            render(&v, s, set, step, null, &out);
+            waited = if (std.meta.eql(v.round, Round.of(set))) 0 else waited + 1;
+            longest = @max(longest, waited);
+            // Past the end of the file: the next note.
+            if (v.done) {
+                v.start(s, set);
+                before = null;
+                continue;
+            }
+            for (out) |x| {
+                if (before) |b| worst = @max(worst, @abs(x - 2.0 * b[1] + b[0]));
+                const one_back = if (before) |b| b[1] else x;
+                before = .{ one_back, x };
+            }
+            try testing.expect(v.pos >= 0.0 and v.pos < 96_000.0);
+        }
+        std.debug.print("\n  step {d:.1}: {d} loops asked for, the sharpest bend {d:.6} of the peak, the longest wait {d} blocks\n", .{ step, turned, worst, longest });
+        try testing.expect(worst < 1e-3);
+        // No longer than the file lasts.
+        try testing.expect(@as(f64, @floatFromInt(longest * out.len)) * step < 96_000.0);
+    }
 }
 
 test "sampler: a loop over a whole number of periods with a crossfade runs on without a jump" {

@@ -5156,7 +5156,7 @@ pub const Engine = struct {
         pb.osc1_is_spectral = osc1_is_spectral;
         pb.osc1_is_physical = osc1_is_physical;
         pb.osc1_is_sample = osc1_is_sample;
-        pb.samples = sample_slots.Block.take(&part.samples, .{ osc1_is_sample, osc2_is_sample, osc3_is_sample }, part.voices_out, snap);
+        pb.samples.take(&part.samples, .{ osc1_is_sample, osc2_is_sample, osc3_is_sample }, part.voices_out, snap);
         pb.osc1_is_pd = osc1_is_pd;
         pb.osc1_is_formant_engine = osc1_is_formant_engine;
         pb.osc1_is_neural = osc1_is_neural;
@@ -8308,6 +8308,8 @@ comptime {
         _ = @import("tests/voices.zig");
         _ = @import("tests/note_start.zig");
         _ = @import("tests/reset.zig");
+        _ = @import("tests/zero_defaults.zig");
+        _ = @import("tests/sample_loop.zig");
         _ = @import("tests/tuning.zig");
         _ = @import("tests/input_pitch.zig");
         _ = @import("tests/every_param.zig");

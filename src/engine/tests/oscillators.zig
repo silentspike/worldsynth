@@ -3039,7 +3039,7 @@ test "engines on their defaults stand at the loudness of the saw, within 1 dB (#
 
 /// A mono 32-bit float WAV of `samples` at `rate`, written into `dir` as
 /// `name`; its absolute path (owned by the caller).
-fn write_float_wav(dir: std.fs.Dir, name: []const u8, samples: []const f32, rate: u32) ![]u8 {
+pub fn write_float_wav(dir: std.fs.Dir, name: []const u8, samples: []const f32, rate: u32) ![]u8 {
     const a = std.testing.allocator;
     const data_len: u32 = @intCast(samples.len * 4);
     var bytes = try a.alloc(u8, 44 + data_len);
@@ -3436,6 +3436,65 @@ test "sample engine: another file under a held note comes without a click" {
     const goes_on = Heard.take(eng, &out_l, &out_r, 0.0, 40);
     std.debug.print("after a shorter file: peak {d:.4}\n", .{goes_on.peak});
     try std.testing.expect(goes_on.peak > 0.5 * alone.peak);
+}
+
+test "sample engine: chosen, or given a file, under a held note it plays the file from its start, whatever the voice played before" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Two seconds, played once: long after the last look nothing of it is over.
+    const wave = try a.alloc(f32, 96_000);
+    defer a.free(wave);
+    for (wave, 0..) |*v, i| v.* = @floatCast(0.5 * @sin(2.0 * std.math.pi * 261.6 * @as(f64, @floatFromInt(i)) / 48_000.0));
+    const long = try write_float_wav(tmp.dir, "long.wav", wave, 48_000);
+    defer a.free(long);
+    const SAW = 1.0;
+    const SAMPLE: f64 = @floatFromInt(param.OSC_ENGINE_SAMPLE);
+    var l: [BLOCK_SIZE]f32 = undefined;
+    var r: [BLOCK_SIZE]f32 = undefined;
+    const Before = enum { nothing, file_held_by_the_layer, half_the_file, all_of_the_file, the_engine_without_a_file };
+    var pos: [5]f64 = undefined;
+    var silent: usize = 0;
+    for (std.enums.values(Before), &pos) |before, *p| {
+        const eng = try create_test_engine();
+        defer destroy_test_engine(eng);
+        eng.param_state.set_param(.filter_bypass, 1.0);
+        eng.param_state.set_param(.env_sustain, 1.0);
+        eng.param_state.set_param(.env_release, 0.001);
+        eng.param_state.set_param(.osc1_smp_start, 0.25);
+        const no_file = before == .the_engine_without_a_file;
+        if (!no_file) _ = try eng.set_sample_file(0, 0, long);
+        if (before != .nothing and !no_file) {
+            // A key on the sample engine, let go: 0.4 s of the file, or all of it.
+            eng.param_state.set_param(.osc1_engine, SAMPLE);
+            eng.handle_midi_event(&[_]u8{ 0x90, 60, 100 });
+            for (0..@as(usize, if (before == .all_of_the_file) 700 else 140)) |_| eng.process(&l, &r, BLOCK_SIZE);
+            // The next key gets a voice that never played a file, or this one again.
+            if (before != .file_held_by_the_layer) eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+            for (0..40) |_| eng.process(&l, &r, BLOCK_SIZE);
+        }
+        eng.param_state.set_param(.osc1_engine, if (no_file) SAMPLE else SAW);
+        for (0..20) |_| eng.process(&l, &r, BLOCK_SIZE);
+        eng.handle_midi_event(&[_]u8{ 0x90, 72, 100 });
+        for (0..20) |_| eng.process(&l, &r, BLOCK_SIZE);
+        if (before == .file_held_by_the_layer) eng.handle_midi_event(&[_]u8{ 0x80, 60, 0 });
+        for (0..40) |_| eng.process(&l, &r, BLOCK_SIZE);
+        if (no_file) _ = try eng.set_sample_file(0, 0, long) else eng.param_state.set_param(.osc1_engine, SAMPLE);
+        for (0..60) |_| eng.process(&l, &r, BLOCK_SIZE);
+        const v = for (0..voice.MAX_VOICES) |i| {
+            if (eng.voice_pool.hot[i / voice.CHUNK_SIZE].active[i % voice.CHUNK_SIZE] and eng.voice_pool.cold[i / voice.CHUNK_SIZE].note[i % voice.CHUNK_SIZE] == 72) break i;
+        } else return error.NoVoice;
+        p.* = eng.sample_voices[v][0].pos;
+        const level = test_support.rms_of(&l);
+        std.debug.print("  {s}: voice {d} stands at sample {d:.0} of the file, level {d:.4}\n", .{ @tagName(before), v, p.*, level });
+        silent += @intFromBool(level < 0.02);
+    }
+    // Alike in all five: every one is on its way through the file.
+    try std.testing.expectEqual(@as(usize, 0), silent);
+    for (pos) |p| {
+        try std.testing.expect(p > 24_000.0 and p < 48_000.0);
+        try std.testing.expectEqual(pos[0], p);
+    }
 }
 
 /// The level of `out` in windows of `w` samples.
