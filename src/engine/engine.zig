@@ -8309,6 +8309,7 @@ comptime {
         _ = @import("tests/note_start.zig");
         _ = @import("tests/reset.zig");
         _ = @import("tests/zero_defaults.zig");
+        _ = @import("tests/sample_loop.zig");
         _ = @import("tests/tuning.zig");
         _ = @import("tests/input_pitch.zig");
         _ = @import("tests/every_param.zig");
