@@ -14,6 +14,7 @@ from audio_ears.core.ws import engine_param_values, start_drain, ws_connect, ws_
 from ui_test import UITestClient
 
 ENGINE, WAVETABLE = 10, 7
+ENGINE_2, FM = 15, 6
 FIRST, OF_A_KEY = 700, 32
 
 
@@ -66,6 +67,24 @@ class WavetableBars(unittest.TestCase):
                     after = self.partials(key)
                     self.assertAlmostEqual(after[n], 0.6, delta=1.5 / self.height(n))
                     self.assertEqual(after[:n] + after[n + 1:], before[:n] + before[n + 1:])
+
+    def test_beside_the_fm_matrix_the_bars_are_for_a_hand_as_well(self):
+        # Oscillator 2 plays FM: its matrix stands in the same column, and the bars had no height left there.
+        ws_send_text(self.ws, json.dumps({"cmd": "set_param", "id": ENGINE_2, "val": FM}))
+        time.sleep(0.8)
+        matrix = self.client.control_state(["canvas-fm-matrix"], reach=True)["canvas-fm-matrix"]["height"]
+        print(f"  beside the FM matrix ({matrix:.0f} px high) a bar has {self.height(4):.0f} px")
+        self.assertGreater(matrix, 50.0)  # the room of the bars is not the matrix's
+        self.press(4, 0.6)
+        time.sleep(0.3)
+        self.assertAlmostEqual(self.partials()[4], 0.6, delta=1.5 / self.height(4))
+        # A pointer reaches all nine points of the matrix: the lowest was cut off with the card, and the words stand
+        # over the drawing now.
+        for one in "abc":
+            for other in "abc":
+                with self.subTest(route=one + other):
+                    point = f"handle-fm-{one}-{other}"
+                    self.assertEqual(self.client.drag("note-fm-carrier", point)["under"], point)
 
     def test_the_bar_stands_where_the_pointer_is(self):
         height = self.height(4)
