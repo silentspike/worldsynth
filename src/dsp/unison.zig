@@ -207,13 +207,6 @@ pub inline fn wrap_phase(x: f64) f32 {
     return if (w >= 1.0 or !(w >= 0.0)) 0.0 else w;
 }
 
-/// Combine unison detune with drift pitch offset.
-/// drift_pitch_cents: from drift.zig get_offsets().pitch_offset (in cents)
-/// Returns: total detune in semitones.
-pub inline fn apply_drift(v: UnisonVoice, drift_pitch_cents: f32) f32 {
-    return v.detune_offset + drift_pitch_cents / 100.0;
-}
-
 // ── Private Helpers ──────────────────────────────────────────────────
 
 /// Compute signed position for voice i in N voices.
@@ -552,13 +545,6 @@ test "15: table spread linear distribution" {
     try std.testing.expectApproxEqAbs(@as(f32, 1.0 / 3.0), cfg.get_voice(1).table_offset, 1e-4);
     try std.testing.expectApproxEqAbs(@as(f32, 2.0 / 3.0), cfg.get_voice(2).table_offset, 1e-4);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), cfg.get_voice(3).table_offset, 1e-4);
-}
-
-test "16: apply_drift combines detune and drift" {
-    const v = UnisonVoice{ .detune_offset = 0.5, .pan = 0.0, .phase_offset = 0.0, .gain = 1.0, .table_offset = 0.0 };
-    // drift = 25 cents = 0.25 semitones
-    const result = apply_drift(v, 25.0);
-    try std.testing.expectApproxEqAbs(@as(f32, 0.75), result, 1e-6);
 }
 
 test "17: max 16 voices no out-of-bounds" {
