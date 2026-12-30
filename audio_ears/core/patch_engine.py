@@ -77,7 +77,7 @@ def hard_reset(adapter: Any, manifest: dict | None = None) -> None:
 
 # Every field a patch and a note may have. One that is not here is an error
 # and not left out in silence: `voices` and `glide_to_next` stood in the pack
-# and nothing played them, a stack asked for four voices sounded with sixteen,
+# and nothing played them. A mono patch played its notes one over the other,
 # and the acid line had no slide.
 SYNTH_FIELDS = {
     "voices": None,
@@ -98,6 +98,8 @@ PATCH_FIELDS = {"id", "name", "category", "target_profile", "target_filters", "m
                 "warmup_ms", "synth", "assertions"}
 PATTERN_FIELDS = {"id", "bars", "notes"}
 PACK_FIELDS = {"version", "macros", "midi_patterns", "render_variants", "patches", "usage_order"}
+MACRO_FIELDS = {"id", "name", "description", "targets", "per_filter_targets"}
+VARIANT_FIELDS = {"id", "description", "macro_states"}
 
 
 def unplayed_fields(pack: dict) -> list[str]:
@@ -108,6 +110,20 @@ def unplayed_fields(pack: dict) -> list[str]:
         found.extend(f"{where}.{name}" for name in given if name not in known)
 
     look("pack", pack, PACK_FIELDS)
+    macros = pack.get("macros", {})
+    for name, macro in macros.items():
+        look(f"macros.{name}", macro, MACRO_FIELDS)
+        per_filter = macro.get("per_filter_targets", {})
+        look(f"macros.{name}.per_filter_targets", per_filter, FILTER_TYPES)
+        for of, targets in [("targets", macro.get("targets", [])), *per_filter.items()]:
+            for i, target in enumerate(targets):
+                look(f"macros.{name}.{of}[{i}]", target, {"param_id", "amount", "value"})
+                # A target names its parameter and either adds an amount to it or sets a value.
+                if "param_id" not in target or ("amount" in target) == ("value" in target):
+                    found.append(f"macros.{name}.{of}[{i}] {target}")
+    for name, variant in pack.get("render_variants", {}).items():
+        look(f"render_variants.{name}", variant, VARIANT_FIELDS)
+        look(f"render_variants.{name}.macro_states", variant.get("macro_states", {}), macros)
     for name, pattern in pack.get("midi_patterns", {}).items():
         look(name, pattern, PATTERN_FIELDS)
         for i, note in enumerate(pattern.get("notes", [])):
@@ -318,18 +334,16 @@ def apply_variant(adapter: Any, variant: dict, pack: dict, patch: dict) -> None:
     for macro_name, intensity in macro_states.items():
         if intensity == 0:
             continue
-        macro = macros.get(macro_name, {})
+        macro = macros[macro_name]
         per_filter = macro.get("per_filter_targets", {})
         targets = per_filter[filter_type] if filter_type and filter_type in per_filter else macro.get("targets", [])
         for target in targets:
-            if not isinstance(target, dict) or target.get("param_id") is None:
-                continue
             param_id = target["param_id"]
             # A fixed setting the macro needs (a mode), not scaled by its intensity.
             if "value" in target:
                 fixed[param_id] = target["value"]
             else:
-                added[param_id] = added.get(param_id, 0.0) + intensity * target.get("amount", 1.0)
+                added[param_id] = added.get(param_id, 0.0) + intensity * target["amount"]
 
     for param_id, value in fixed.items():
         adapter.set_param(param_id, value)

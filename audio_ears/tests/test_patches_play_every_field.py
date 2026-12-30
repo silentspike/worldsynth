@@ -2,6 +2,8 @@
 the engine is sent. `voices` and `glide_to_next` stood in the pack for months
 and nothing sent them."""
 import copy
+import re
+from pathlib import Path
 
 import pytest
 import yaml
@@ -12,6 +14,33 @@ from audio_ears.suites import golden_runner
 
 PACK = load_pack()
 VARIANTS = list(PACK["render_variants"])
+
+# The parameter each field of a patch is, by its name in the engine. `osc#` is
+# the oscillator's own number.
+IS = {
+    ("oscillators", "engine"): "osc#_engine", ("oscillators", "level"): "osc#_level",
+    ("oscillators", "detune"): "osc#_detune", ("oscillators", "octave"): "osc#_octave",
+    ("unison", "count"): "osc#_uni_count", ("unison", "detune"): "osc#_uni_detune",
+    ("unison", "spread"): "osc#_uni_spread", ("unison", "blend"): "osc#_uni_blend",
+    ("sub", "level"): "sub_level", ("sub", "shape"): "sub_shape", ("sub", "octave"): "sub_octave",
+    ("noise", "level"): "osc3_level",
+    ("filter", "type"): "filter_type", ("filter", "cutoff"): "filter_cutoff", ("filter", "resonance"): "filter_resonance",
+    ("filter", "drive"): "filter_drive", ("filter", "morph"): "filter_morph",
+    **{("amp_env", f): f"env_{f}" for f in ("attack", "decay", "sustain", "release")},
+    **{("filter_env", f): f"fenv_{f}" for f in ("amount", "attack", "decay", "sustain", "release")},
+    **{("chorus", f): f"fx_chorus_{f}" for f in ("mix", "rate", "depth")},
+    ("output", "trim_db"): "master_volume",
+}
+
+
+def engine_numbers():
+    """The parameters of the engine by name, from its own list."""
+    text = (Path(__file__).resolve().parents[2] / "src/engine/param.zig").read_text()
+    body = text[text.index("pub const ParamID = enum"):]
+    return {name: int(number) for name, number in re.findall(r"^    (\w+) = (\d+),", body[:body.index("\n};")], re.M)}
+
+
+NUMBERS = engine_numbers()
 
 
 class Sent:
@@ -73,6 +102,28 @@ def test_every_field_of_a_patch_reaches_the_engine(patch, variant):
     assert silent == []
 
 
+@pytest.mark.parametrize("patch", PACK["patches"], ids=lambda p: p["id"])
+def test_every_field_of_a_patch_is_the_parameter_of_its_name(patch):
+    """That something changes does not say it is the right thing: attack and decay could be swapped."""
+    before = dict(sent(patch, "dry"))
+    for path, _ in leaves(patch["synth"]):
+        part, field = [p for p in ("synth", *path) if not isinstance(p, int)][-2:]
+        if field in ("id", "voices"):  # which oscillator; several parameters (the test of one voice)
+            continue
+        number = patch["synth"]["oscillators"][path[1]]["id"] if path[0] == "oscillators" else ""
+        want = {IS[part, field].replace("#", str(number))}
+        if part == "noise" and not patch["synth"]["noise"]["level"]:
+            want.add("osc3_engine")  # it comes on
+        after = dict(sent({**patch, "synth": with_other(patch["synth"], path)}, "dry"))
+        changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
+        assert changed == {NUMBERS[name] for name in want}, path
+
+
+def test_the_voice_parameters_are_the_ones_of_their_names():
+    assert (patch_engine.VOICE_MODE, patch_engine.GLIDE_TIME, patch_engine.GLIDE_LEGATO, patch_engine.VOICE_LIMIT) == tuple(
+        NUMBERS[name] for name in ("voice_mode", "glide_time", "glide_legato", "voice_limit"))
+
+
 @pytest.mark.parametrize("name", list(PACK["midi_patterns"]))
 def test_every_field_of_a_note_is_played(name):
     pattern = PACK["midi_patterns"][name]
@@ -96,18 +147,28 @@ def test_every_field_of_a_note_is_played(name):
     ("patches", 0, "synth", "oscillators", 0, "unison", "phase"), ("patches", 0, "synth", "fx", "reverb"),
     ("patches", 0, "synth", "fx", "chorus", "voices"), ("midi_patterns", "bass_line", "swing"),
     ("midi_patterns", "bass_line", "notes", 0, "accent"), ("patches", 0, "synth", "sub", "drive"),
+    ("macros", "motion", "curve"), ("macros", "character", "per_filter_targets", "Moog"),
+    ("macros", "motion", "targets", 0, "scale"), ("render_variants", "slow_mod", "tempo"),
+    ("render_variants", "slow_mod", "macro_states", "motoin"),
 ], ids=lambda w: str(w[-1]))
 def test_a_field_nothing_plays_is_an_error_and_named(where, tmp_path):
     pack = copy.deepcopy(PACK)
     at = pack
     for step in where[:-1]:
         at = at[step]
-    at[where[-1]] = 1
+    at[where[-1]] = [] if where[-1] == "Moog" else 1
     assert [f.rsplit(".", 1)[-1] for f in unplayed_fields(pack)] == [where[-1]]
     path = tmp_path / "pack.yaml"
     path.write_text(yaml.safe_dump(pack))
     with pytest.raises(ValueError, match=where[-1]):
         load_pack(path)
+
+
+@pytest.mark.parametrize("target", [{"amount": 1.0}, {"param_id": 33}, {"param_id": 33, "amount": 1.0, "value": 1}], ids=str)
+def test_a_macro_target_that_says_too_little_or_too_much_is_an_error(target):
+    pack = copy.deepcopy(PACK)
+    pack["macros"]["motion"]["targets"][0] = target
+    assert unplayed_fields(pack) == [f"macros.motion.targets[0] {target}"]
 
 
 def test_a_filter_the_engine_does_not_have_is_an_error_and_not_the_first_one():
