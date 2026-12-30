@@ -232,6 +232,14 @@ const MOD_SOURCE_MACRO_FIRST: usize = 6;
 /// number of voices sounding (11.5 dB with eight): a held note got quieter
 /// whenever another one was played.
 pub const VOICE_GAIN: f32 = 0.35355339; // 1 / (2 * sqrt(2))
+
+/// What the two sides of a voice go into its filters with, and out of them.
+/// The place of an oscillator is a gain in front of the filters where a voice
+/// has two sides and behind them where it has one, and in the middle that
+/// gain is the root of a half: a filter that saturates heard 3 dB less, and
+/// sounded cleaner, as soon as a unison or a second oscillator came in.
+const SIDES_IN: f32 = @sqrt(2.0);
+const SIDES_OUT: f32 = @sqrt(0.5);
 /// The master volume goes this far above unity (12 dB): the room a voice
 /// leaves can be taken back where the whole sound is known.
 pub const MASTER_VOLUME_MAX: f32 = 4.0;
@@ -2569,12 +2577,14 @@ pub const Engine = struct {
     /// A voice that sounded in the middle has two sides from here on: a
     /// second oscillator came in, or a unison. In the middle its place comes
     /// behind the filters, at the sides before them. So what the filters hold
-    /// is taken to each side as the sound itself was. (The left went on with
-    /// what it held, 3 dB too much, and the right from nothing: a click.)
+    /// is taken to each side as the sound itself was: in the middle as it
+    /// is (SIDES_IN), and what lies in front of the mixer by the place alone.
     noinline fn part_voice(self: *Engine, voice_idx: usize, cold: *voice.VoiceCold, si: usize, to_left: f32, to_right: f32, two: *const filter_two.Block, fading: bool) void {
-        const l: f64 = to_left;
-        const r: f64 = to_right;
-        self.two_fades.part(voice_idx, two, .{ &cold.flt2_state[si], &cold.flt2_state_r[si] }, .{ to_left, to_right });
+        const in_left = to_left * SIDES_IN;
+        const in_right = to_right * SIDES_IN;
+        const l: f64 = in_left;
+        const r: f64 = in_right;
+        self.two_fades.part(voice_idx, two, .{ &cold.flt2_state[si], &cold.flt2_state_r[si] }, .{ in_left, in_right });
         for (&cold.flt_state[si], &cold.flt_state_r[si]) |*a, *b| {
             b.* = a.* * r;
             a.* *= l;
@@ -2597,8 +2607,8 @@ pub const Engine = struct {
             al.gain_l *= to_left;
         }
         const gear_used = self.gear_fresh[voice_idx];
-        if (gear_used & Gear.comb != 0) self.comb_pool[voice_idx].part(&self.comb_pool_r[voice_idx], to_left, to_right);
-        if (gear_used & Gear.formant_filter != 0) self.formant_pool[voice_idx].part(&self.formant_pool_r[voice_idx], to_left, to_right);
+        if (gear_used & Gear.comb != 0) self.comb_pool[voice_idx].part(&self.comb_pool_r[voice_idx], in_left, in_right);
+        if (gear_used & Gear.formant_filter != 0) self.formant_pool[voice_idx].part(&self.formant_pool_r[voice_idx], in_left, in_right);
     }
 
     noinline fn build_gear(self: *Engine, voice_idx: usize, bit: u16) void {
@@ -5092,7 +5102,7 @@ pub const Engine = struct {
                 // Below 1e-6 a slot does nothing. On the way to 0 the glide
                 // reached its end only where the numbers do, 1.8 s later, and
                 // as long the voices were worked out sample by sample.
-                if (smoother.target <= 1e-6 and smoother.current <= 1e-6) smoother.current = smoother.target;
+                if (smoother.target <= 1e-6 and smoother.current <= 1e-6) smoother.land();
                 if (!smoother.is_settled()) warp_moving = true;
             }
         }
@@ -6937,12 +6947,16 @@ pub const Engine = struct {
                 if (record_dry) self.align_oscillators(voice_idx, frames, use_stereo_buf, os_run, cold.warp_slots[si][0], if (pb.warp_moving) &pb.warp_ramp else null, os_gain_l, os_gain_r, os_dc_guard);
 
                 // The mixer: more power than one oscillator at full level is held at that power.
-                if (multi_osc_headroom < 0.9999) {
-                    for (self.voice_buf[0..frames]) |*s| s.* *= multi_osc_headroom;
+                // Two sides go into the filters as loud as one would.
+                const sides_filtered = use_stereo_buf and filter_stage != .out;
+                if (sides_filtered or multi_osc_headroom < 0.9999) {
+                    const mixed = if (sides_filtered) multi_osc_headroom * SIDES_IN else multi_osc_headroom;
+                    for (self.voice_buf[0..frames]) |*s| s.* *= mixed;
                     if (use_stereo_buf) {
-                        for (self.voice_buf_r[0..frames]) |*s| s.* *= multi_osc_headroom;
+                        for (self.voice_buf_r[0..frames]) |*s| s.* *= mixed;
                     }
                 }
+                const voice_gain: f32 = if (sides_filtered) VOICE_GAIN * SIDES_OUT else VOICE_GAIN;
 
                 // Key tracking: adjust cutoff per-voice based on MIDI note
                 // Analog drift moves each voice's cutoff along the same walk
@@ -6977,7 +6991,7 @@ pub const Engine = struct {
                     // Read where the voice loop reads it, at both ends of the
                     // block: on a line between them while a value moves.
                     w.filter_gain = filter_track.GainLine.over(.ladder, .{ std.math.clamp(cutoff_buf[0] * keytrack_ratio, 20.0, 20000.0), voice_cutoff }, .{ reso_buf[0], voice_reso });
-                    w.amp = hot.amplitude[si] * VOICE_GAIN;
+                    w.amp = hot.amplitude[si] * voice_gain;
                     w.level = level_mod;
                     const place = oscillators_place(.{ osc1_level, osc2_level, osc3_level }, .{ osc1_pan_l, osc2_pan_l, osc3_pan_l }, .{ osc1_pan_r, osc2_pan_r, osc3_pan_r });
                     w.pan_l = place[0];
@@ -7192,7 +7206,7 @@ pub const Engine = struct {
 
                 // Envelope × velocity × the level of a voice → mix into the stereo bus.
                 // The matrix's level and place of the voice go sample by sample.
-                const amp = hot.amplitude[si] * VOICE_GAIN;
+                const amp = hot.amplitude[si] * voice_gain;
                 // Nearly every voice of nearly every block: the matrix moves
                 // neither its level nor its place, and it is not fading. Then
                 // its level and its place are the same for the whole block,

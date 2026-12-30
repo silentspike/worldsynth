@@ -2368,6 +2368,61 @@ test "a voice that gets two sides while it sounds goes on as it was, through eve
     try std.testing.expect(held);
 }
 
+test "a voice with one side and one with two sound alike at full resonance and level, through every filter, standing and swept" {
+    // The two ways a voice goes through its filter are written apart, and a
+    // change to one of them alone is seen only here: where a filter sounds by
+    // itself, and loud, so that what holds its level counts. In the test above
+    // it is quiet, and every filter straight. A unison of oscillator 3 at no
+    // level gives the voice its second side; both sides are the one. The place
+    // of an oscillator is a gain in front of the filter with two sides and
+    // behind it with one, and the filter hears the same all the same.
+    const Case = struct { type: voice.FilterAlgorithm, mode: filter.Mode = .lp };
+    const cases = [_]Case{
+        .{ .type = .svf },                   .{ .type = .svf, .mode = .hp },
+        .{ .type = .svf, .mode = .bp },      .{ .type = .svf, .mode = .notch },
+        .{ .type = .svf, .mode = .peak },    .{ .type = .svf, .mode = .shelf },
+        .{ .type = .svf, .mode = .allpass }, .{ .type = .ladder },
+        .{ .type = .comb },                  .{ .type = .formant },
+        .{ .type = .phaser },                .{ .type = .diode },
+        .{ .type = .k35 },                   .{ .type = .sallen_key },
+    };
+    const BLOCKS = 60;
+    var held = true;
+    for (cases) |case| for ([_]bool{ false, true }) |sweep| {
+        var out: [2][2][BLOCKS * BLOCK_SIZE]f32 = undefined;
+        for (&out, [_]f64{ 1.0, 2.0 }) |*o, count| {
+            const eng = try create_test_engine();
+            defer destroy_test_engine(eng);
+            const state = &eng.param_state;
+            for ([_]param.ParamID{ .osc1_engine, .osc1_level, .env_sustain, .drift_amount, .filter_cutoff, .filter_resonance }, [_]f64{ 1.0, 1.0, 1.0, 0.0, 700.0, 1.0 }) |id, value| state.set_param(id, value);
+            state.set_param(.filter_type, @floatFromInt(@intFromEnum(case.type)));
+            state.set_param(.filter_sub_mode, @floatFromInt(@intFromEnum(case.mode)));
+            state.set_param(.osc3_uni_count, count);
+            var l: [BLOCK_SIZE]f32 = undefined;
+            var r: [BLOCK_SIZE]f32 = undefined;
+            for (0..60) |_| eng.process(&l, &r, BLOCK_SIZE);
+            eng.handle_midi_event(&[_]u8{ 0x90, 45, 100 });
+            for (0..BLOCKS) |b| {
+                if (sweep) state.set_param(.filter_cutoff, 300.0 + 60.0 * @as(f64, @floatFromInt(b)));
+                render_bus(eng, o[0][b * BLOCK_SIZE ..][0..BLOCK_SIZE], o[1][b * BLOCK_SIZE ..][0..BLOCK_SIZE]);
+            }
+        }
+        const level = rms_of(&out[0][0]);
+        var most: f64 = 0.0;
+        for (out[0], out[1]) |one, two| for (one, two) |x, y| {
+            most = @max(most, @abs(@as(f64, x) - y));
+        };
+        const apart = 20.0 * @log10(@max(most, 1.0e-12) / level);
+        // The same steps, but the gain of the place is taken in single
+        // precision in front of the filter or behind it, and a filter that
+        // sounds by itself carries that rounding on: what is left of it.
+        const fine = level > 0.001 and apart < -100.0;
+        std.debug.print("\n  one side and two, {s} {s}{s}: {d:.1} dB apart, level {d:.4}{s}\n", .{ @tagName(case.type), if (case.type == .svf) @tagName(case.mode) else "", if (sweep) ", swept" else "", apart, level, if (fine) "" else " <-- apart" });
+        held = held and fine;
+    };
+    try std.testing.expect(held);
+}
+
 test "filter: 64 voices through the ladder at full resonance stay at full scale, with the drive and without, as through the SVF" {
     // The ladder has no limiter of its own: a voice has room for what its
     // resonance makes, and the output stage holds the sum.
