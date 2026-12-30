@@ -304,12 +304,14 @@ patches:
       # flattened the strike in the comb's loop (crest 9.20 in the first
       # 50 ms with pressure alone, 8.82 in extreme_mod, against 10). The
       # level comes back after the filter (trim), and the shorter decay
-      # makes the pluck a pluck (attack against sustain 7 -> 12 dB).
+      # makes the pluck a pluck (attack against sustain 7 -> 19 dB). At
+      # 0.3 s it was 12, and the crest of extreme_mod stood at its limit,
+      # 10.15 dB: a filter driven a little harder brought it under it.
       oscillators:
         - {id: 1, engine: 4, level: 0.3, detune: 0, octave: 0}  # noise exciter
       sub: {level: 0.0}
       noise: {level: 0.11}
-      amp_env: {attack: 0.001, decay: 0.3, sustain: 0.0, release: 0.2}
+      amp_env: {attack: 0.001, decay: 0.2, sustain: 0.0, release: 0.2}
       filter:
         type: Comb
         cutoff: 440
