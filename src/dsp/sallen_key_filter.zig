@@ -17,7 +17,7 @@ const filter = @import("filter.zig");
 // sine: it fell again from x = 1.6 on (folding the wave, adding overtones
 // and aliasing) and jumped from 1.87 to 1 at |x| = 4.
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("utilities/block.zig").SIZE;
 
 pub const SallenKeyMode = enum(u2) { lp, hp, bp };
 

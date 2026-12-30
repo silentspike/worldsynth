@@ -30,7 +30,7 @@ const dispersion = @import("../utilities/dispersion.zig");
 
 pub const ORDER: usize = 20;
 pub const CAR_ORDER: usize = 12;
-pub const BLOCK: usize = 128;
+pub const BLOCK: usize = @import("../utilities/block.zig").SIZE;
 pub const FRAME_MAX: usize = 4096;
 const DEC: usize = 8;
 const PITCH_MAX: usize = FRAME_MAX / DEC;

@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const oscillator = @import("../../dsp/oscillator.zig");
+const spectrum = @import("../../dsp/utilities/spectrum.zig");
 
 const BLOCK = oscillator.BLOCK_SIZE;
 const N = 8192;
@@ -17,9 +18,9 @@ fn largest_stranger_db(signal: *const [N]f32, fund: usize, odd_only: bool) f64 {
     var im = [_]f64{0.0} ** N;
     for (signal, 0..) |x, i| {
         const window = 0.5 * (1.0 - @cos(2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / N));
-        re[@bitReverse(@as(u13, @intCast(i)))] = @as(f64, x) * window;
+        re[i] = @as(f64, x) * window;
     }
-    fft(&re, &im);
+    spectrum.transform(&re, &im);
     const tone = re[fund] * re[fund] + im[fund] * im[fund];
     var worst: f64 = 0.0;
     for (2..N / 2) |k| {
@@ -30,29 +31,6 @@ fn largest_stranger_db(signal: *const [N]f32, fund: usize, odd_only: bool) f64 {
         worst = @max(worst, re[k] * re[k] + im[k] * im[k]);
     }
     return 10.0 * @log10(worst / tone + 1e-30);
-}
-
-/// In place, the input in bit-reversed order.
-fn fft(re: *[N]f64, im: *[N]f64) void {
-    var size: usize = 2;
-    while (size <= N) : (size *= 2) {
-        const half = size / 2;
-        for (0..half) |j| {
-            const angle = -2.0 * std.math.pi * @as(f64, @floatFromInt(j)) / @as(f64, @floatFromInt(size));
-            const c = @cos(angle);
-            const s = @sin(angle);
-            var a = j;
-            while (a < N) : (a += size) {
-                const b = a + half;
-                const tr = c * re[b] - s * im[b];
-                const ti = c * im[b] + s * re[b];
-                re[b] = re[a] - tr;
-                im[b] = im[a] - ti;
-                re[a] += tr;
-                im[a] += ti;
-            }
-        }
-    }
 }
 
 const Pitch = struct { bin: usize, bend: f32, name: []const u8 };

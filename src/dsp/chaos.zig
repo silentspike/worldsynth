@@ -5,7 +5,7 @@ const builtin = @import("builtin");
 // Audio-rate chaos oscillators: Lorenz, Roessler, Henon, Random Walk.
 // Deterministic, non-periodic signals in [-1, 1]. Zero heap allocation.
 
-pub const BLOCK_SIZE: u32 = 128;
+pub const BLOCK_SIZE: u32 = @import("utilities/block.zig").SIZE;
 
 pub const ChaosType = enum(u2) {
     lorenz,

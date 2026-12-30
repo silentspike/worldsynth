@@ -22,7 +22,7 @@ const handoff = @import("handoff.zig");
 /// Where clips live: any thread may load one, and the engine frees them.
 const clip_allocator = std.heap.page_allocator;
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("../dsp/utilities/block.zig").SIZE;
 
 /// +120 dBFS: no signal, a fault of who sends it. The vocoders square and
 /// sum what they hear and keep the sums; its square over a thousand samples

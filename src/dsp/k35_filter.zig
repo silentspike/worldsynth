@@ -18,7 +18,7 @@ const filter = @import("filter.zig");
 // State: 3 f64 (the two low-passes, the high-pass) in flt_state[0..3].
 // f64 integrators, f32 signal I/O. No heap allocation.
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("utilities/block.zig").SIZE;
 
 /// K at resonance 0 and 1: the filter sings from K = 2, resonance 0.952 on,
 /// as the ladder and the diode ring from 0.95 (#529).

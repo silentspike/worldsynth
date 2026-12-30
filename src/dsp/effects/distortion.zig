@@ -15,7 +15,7 @@ const builtin = @import("builtin");
 // the sample rate, with every control gliding.
 // All shapers bounded to [-1, 1] for safety.
 
-pub const BLOCK_SIZE: u32 = 128;
+pub const BLOCK_SIZE: u32 = @import("../utilities/block.zig").SIZE;
 
 pub const DistortionMode = enum(u4) {
     tube = 0, // Asymmetric tube saturation (warm, even+odd harmonics)

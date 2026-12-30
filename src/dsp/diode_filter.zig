@@ -36,7 +36,7 @@ const ladder = @import("ladder.zig");
 // of them in (1/6, 1], so it is stable at every setting.
 // Model and proofs: tests below and docs/models/diode_ladder.py.
 
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("utilities/block.zig").SIZE;
 
 /// Where the loop starts to ring: |G| = 1/17 at the phase of -180 degrees.
 pub const K_OSC: f64 = 17.0;

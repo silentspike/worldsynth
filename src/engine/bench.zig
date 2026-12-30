@@ -47,7 +47,7 @@ const enforce = builtin.mode == .ReleaseFast or builtin.mode == .ReleaseSmall;
 const RUNS: usize = if (enforce) 5 else 3;
 const WARMUP: usize = if (enforce) 1_000 else 200;
 const ITERS: usize = if (enforce) 10_000 else 2_000;
-const BLOCK: usize = 128;
+const BLOCK: usize = @import("../dsp/utilities/block.zig").SIZE;
 
 // Extra scaling for particularly expensive benchmark tests in Debug mode.
 // ReleaseFast/ReleaseSmall keep full depth and threshold enforcement.

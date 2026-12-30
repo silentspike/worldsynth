@@ -7,7 +7,7 @@ const builtin = @import("builtin");
 
 pub const FFT_SIZE: usize = 2048;
 pub const HALF_SIZE: usize = FFT_SIZE / 2;
-pub const BLOCK_SIZE: usize = 128;
+pub const BLOCK_SIZE: usize = @import("../utilities/block.zig").SIZE;
 pub const DEFAULT_SAMPLE_RATE: f32 = 44_100.0;
 
 const FFT_1024: usize = 1024;
