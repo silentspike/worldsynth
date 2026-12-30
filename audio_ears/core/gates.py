@@ -44,8 +44,9 @@ class GateResult:
     summary: str = ""
     blocker: str = ""  # non-empty = why this gate blocks release
     # Measured but not judged here: timing is judged on the appliance alone,
-    # a desktop's load is not its own. Such a gate blocks nothing and lets
-    # nothing through: the verdict is TIMING UNCHECKED, not GO.
+    # a desktop's load is not its own. Or not checked: there is no baseline
+    # to compare with. Such a gate blocks nothing and lets nothing through:
+    # the verdict is TIMING UNCHECKED or INCOMPLETE, not GO.
     undecided: bool = False
 
     @property
@@ -77,11 +78,13 @@ class ReleaseDecision:
 
     @property
     def verdict(self) -> str:
-        """GO; NO-GO when a gate fails or a path blocks; TIMING UNCHECKED when
-        everything judged passes and a timing gate was only measured (desktop)."""
+        """GO; NO-GO when a gate fails or a path blocks. When everything judged passes: INCOMPLETE with a test that
+        was not checked, TIMING UNCHECKED when a timing gate was only measured (desktop)."""
         decided = [g for g in self.gates.values() if not g.undecided]
         if self.path_blockers or not all(g.passed for g in decided):
             return "NO-GO"
+        if any(g.undecided and g.gate != GateID.B for g in self.gates.values()):
+            return "INCOMPLETE"
         if any(g.undecided for g in self.gates.values()):
             return "TIMING UNCHECKED"
         return "GO"
@@ -311,7 +314,9 @@ def evaluate_gate_d(
         return GateResult(gate=GateID.D, passed=True, tests=tests,
                           summary="not measured (--path internal)", blocker="")
 
-    decisive_tests = [t for t in (test_results or []) if not t.get("informational")]
+    # What was not checked has no copy to judge; gate E stays open over it.
+    decisive_tests = [t for t in (test_results or []) if not t.get("informational")
+                      and not (t.get("not_checked") and t.get("ur22_score") is None and t.get("ur22_verify_score") is None)]
     analog_tests = [t for t in decisive_tests if not why_not_over_the_loop(t)]
     excused = [{
         "name": f"D-NotOverTheLoop-{t.get('name')}", "suite": t.get("suite"), "objective_score": 0, "passed": True,
@@ -500,20 +505,20 @@ def evaluate_gate_e(premium_results: list[dict]) -> GateResult:
     # passed with 8 was let through here, while the copy of this gate that
     # runs on the appliance has always asked for 9.
     min_score = 9
-    below_min = [t for t in premium_results
-                 if t.get("objective_score", 0) < min_score]
-    all_pass = len(below_min) == 0 and len(premium_results) > 0
     # What had no baseline to be compared with is not below anything: it
-    # holds the gate all the same, under its own name.
-    unchecked = [t["name"] for t in below_min if t.get("not_checked")]
-    low = [t["name"] for t in below_min if not t.get("not_checked")]
+    # holds the gate all the same, under its own name. So does one that was
+    # compared inside, with a score, and through the window with nothing.
+    unchecked = [t["name"] for t in premium_results if t.get("not_checked")]
+    low = [t["name"] for t in premium_results
+           if t.get("objective_score", 0) < min_score and not t.get("not_checked")]
+    all_pass = not low and not unchecked and len(premium_results) > 0
     blockers = ([f"Premium below minimum: {', '.join(low)}"] if low or not unchecked else []) + (
         [f"not checked: {', '.join(unchecked)}"] if unchecked else [])
     compared = len(premium_results) - len(unchecked)
 
     return GateResult(
-        gate=GateID.E, passed=all_pass, tests=premium_results,
-        summary=f"{sum(1 for t in premium_results if t.get('passed'))}/{compared} premium tests"
+        gate=GateID.E, passed=all_pass, undecided=bool(unchecked and not low), tests=premium_results,
+        summary=f"{sum(1 for t in premium_results if t.get('passed') and not t.get('not_checked'))}/{compared} premium tests"
                 + (f", {len(unchecked)} not checked" if unchecked else ""),
         blocker="" if all_pass else "; ".join(blockers),
     )

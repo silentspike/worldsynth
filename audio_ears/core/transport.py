@@ -1603,12 +1603,14 @@ PASS_SCORE = 9.0
 
 
 def is_red(result) -> bool:
-    """Whether a test failed, on any path. The suites that score a path themselves give a score and no verdict."""
+    """Whether a test failed, on any path. The suites that score a path themselves give a score and no verdict.
+    Not checked inside is no fail there; the pass through the UI is read all the same."""
     if not isinstance(result, dict) or result.get("informational"):
         return False
+    inside = () if result.get("not_checked") else (("passed", "objective_score"),)
     return any(not result[verdict] if result.get(verdict) is not None
                else result.get(score) is not None and float(result[score]) < PASS_SCORE
-               for verdict, score in (("passed", "objective_score"), ("ui_passed", "ui_score")))
+               for verdict, score in (*inside, ("ui_passed", "ui_score")))
 
 
 def _by_name(results) -> dict:
