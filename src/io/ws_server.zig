@@ -2274,7 +2274,7 @@ pub const WsApp = struct {
         }
     }
 
-    /// What each oscillator plays (#540); silence without an engine. The bytes written.
+    /// What each oscillator plays; silence without an engine. The bytes written.
     fn writeOscViews(self: *WsApp, out: []u8) usize {
         var views = [_][osc_scope_mod.POINTS]f32{[_]f32{0.0} ** osc_scope_mod.POINTS} ** osc_scope_mod.OSC_COUNT;
         if (self.osc_scope) |scope| scope.views(&views);
