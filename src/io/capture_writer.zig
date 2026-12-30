@@ -8,9 +8,22 @@
 //! Now the audio thread only copies samples into a preallocated ring. A writer
 //! thread creates the file, drains the ring, stamps the file with the time of
 //! the last captured sample and creates the `.ready` marker.
+//!
+//! Beside the recording lies `{run_id}.events.json`: every note-on and
+//! note-off that took effect in it, each at its frame counted from the first
+//! one recorded. A test that plays notes into a recording asks there whether
+//! they came where it meant them. The file is whole before `.ready` is
+//! there, and a recording that lost a note event is a failed one. Notes that
+//! a panic ends (CC 120, 123) have no note-off there: none was sent. The
+//! notes are those that came in: what the arpeggiator and the step sequencer
+//! play from them begins in the engine and is not in the file.
 
 const std = @import("std");
+const midi_timing = @import("midi_timing.zig");
 const rt = @import("rt.zig");
+
+/// A note as it took effect in a recording.
+const NoteEvent = struct { frame: u32, channel: u8, note: u8, velocity: u8, on: bool };
 
 pub const CaptureWriter = struct {
     /// Ring size in frames. Covers 2.7 s at 48 kHz (1.3 s at 96 kHz) of a
@@ -24,10 +37,14 @@ pub const CaptureWriter = struct {
     const PATH_MAX: usize = 192;
     /// Frames converted per write call.
     const CHUNK_FRAMES: usize = 4096;
+    /// Note events one capture holds. One more makes it a failed one.
+    pub const MAX_EVENTS: usize = 16384;
 
     pub const State = enum(u32) {
         /// Nothing to do; `request()` is allowed.
         idle,
+        /// A request has the place and writes down what it asks for.
+        claimed,
         /// Requested; the audio thread starts with its next period.
         armed,
         /// The audio thread is pushing frames.
@@ -54,6 +71,20 @@ pub const CaptureWriter = struct {
     end_realtime_ns: std.atomic.Value(i64) = std.atomic.Value(i64).init(0),
     /// Outcome of the most recent capture.
     last_result: std.atomic.Value(u32) = std.atomic.Value(u32).init(@intFromEnum(Result.none)),
+
+    /// The note events of the running capture: written by the audio thread
+    /// while it records, read by the writer thread once it is `finishing`.
+    events: [MAX_EVENTS]NoteEvent = undefined,
+    event_count: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// Note events that found no room.
+    dropped_events: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// The rate the capture is made at, for the reader of the events.
+    capture_rate: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// The audio thread's own: whether `startBlock` is called at all (without
+    /// it a capture begins with the next push, as it did), and whether the
+    /// block being rendered is the first one of a capture.
+    marks_blocks: bool = false,
+    first_block: bool = false,
 
     path_buf: [PATH_MAX]u8 = undefined,
     path_len: usize = 0,
@@ -93,21 +124,53 @@ pub const CaptureWriter = struct {
         return @enumFromInt(self.last_result.load(.acquire));
     }
 
-    /// Request a capture of `duration_ms` into `path` (control thread).
-    /// Returns false while another capture is running, if the writer thread
-    /// is not running or if the arguments are unusable.
+    /// Request a capture of `duration_ms` into `path` (any thread but the
+    /// audio thread; of two at once one gets it). Returns false while another
+    /// capture is running, if the writer thread is not running or if the
+    /// arguments are unusable.
     pub fn request(self: *CaptureWriter, path: []const u8, duration_ms: u32) bool {
         if (!self.running.load(.acquire)) return false;
         if (duration_ms == 0 or path.len == 0 or path.len > PATH_MAX) return false;
-        if (self.currentState() != .idle) return false;
+        if (self.state.cmpxchgStrong(@intFromEnum(State.idle), @intFromEnum(State.claimed), .acquire, .monotonic) != null) return false;
         @memcpy(self.path_buf[0..path.len], path);
         self.path_len = path.len;
         self.dropped_frames.store(0, .release);
         self.total_frames.store(0, .release);
+        self.event_count.store(0, .release);
+        self.dropped_events.store(0, .release);
         self.requested_ms.store(duration_ms, .release);
         self.state.store(@intFromEnum(State.armed), .release);
         self.wakeWriter();
         return true;
+    }
+
+    /// The audio thread begins to render a block. A capture requested before
+    /// now starts with it; one requested while it renders starts with the next,
+    /// so that the notes of the first block are known.
+    pub fn startBlock(self: *CaptureWriter) void {
+        self.marks_blocks = true;
+        self.first_block = self.currentState() == .armed;
+    }
+
+    /// The messages of the block `startBlock` began, each at its sample (audio
+    /// thread): its note-ons and note-offs are noted while a capture records.
+    pub fn notesPlaced(self: *CaptureWriter, placed: []const midi_timing.Placed) void {
+        if (placed.len == 0) return;
+        if (!self.first_block and self.currentState() != .recording) return;
+        // Counted in recorded frames: the block begins where the last push ended.
+        const from: u32 = if (self.first_block) 0 else self.total_frames.load(.monotonic) - self.remaining;
+        for (placed) |m| {
+            const kind = m.bytes[0] & 0xF0;
+            if (kind != 0x90 and kind != 0x80) continue;
+            const n = self.event_count.load(.monotonic);
+            if (n == MAX_EVENTS) {
+                _ = self.dropped_events.fetchAdd(1, .monotonic);
+                continue;
+            }
+            const events: []NoteEvent = &self.events;
+            events[n] = .{ .frame = from + m.at, .channel = m.bytes[0] & 0x0F, .note = m.bytes[1], .velocity = m.bytes[2], .on = kind == 0x90 and m.bytes[2] != 0 };
+            self.event_count.store(n + 1, .release);
+        }
     }
 
     /// Hand one period to the capture (audio thread). Never blocks: no
@@ -115,8 +178,11 @@ pub const CaptureWriter = struct {
     pub fn push(self: *CaptureWriter, left: []const f32, right: []const f32, sample_rate: u32) void {
         var state = self.state.load(.acquire);
         if (state == @intFromEnum(State.armed)) {
+            if (self.marks_blocks and !self.first_block) return;
             const frames = framesFor(self.requested_ms.load(.acquire), sample_rate);
             if (frames == 0) return;
+            self.first_block = false;
+            self.capture_rate.store(sample_rate, .release);
             self.remaining = frames;
             self.total_frames.store(frames, .release);
             state = @intFromEnum(State.recording);
@@ -153,7 +219,8 @@ pub const CaptureWriter = struct {
     fn writerThreadFn(self: *CaptureWriter) void {
         while (self.running.load(.acquire)) {
             const seen = self.wake.load(.acquire);
-            if (self.currentState() == .idle) {
+            const state = self.currentState();
+            if (state == .idle or state == .claimed) {
                 std.Thread.Futex.timedWait(&self.wake, seen, IDLE_WAIT_NS) catch {};
                 continue;
             }
@@ -222,7 +289,12 @@ pub const CaptureWriter = struct {
 
         const total = self.total_frames.load(.acquire);
         const dropped = self.dropped_frames.load(.acquire);
-        const complete = !aborted and !write_failed and dropped == 0 and written == total;
+        const lost_events = self.dropped_events.load(.acquire);
+        const events_written = !aborted and (self.writeEvents(path, total) catch |err| blk: {
+            std.debug.print("capture: no note events for {s}: {s}\n", .{ path, @errorName(err) });
+            break :blk false;
+        });
+        const complete = !aborted and !write_failed and dropped == 0 and written == total and lost_events == 0 and events_written;
 
         if (file) |f| {
             if (!aborted) {
@@ -244,8 +316,8 @@ pub const CaptureWriter = struct {
             createMarker(path, ".ready");
         } else {
             std.debug.print(
-                "capture: INCOMPLETE → {s} (frames {d}/{d}, dropped {d}, write error {}, aborted {})\n",
-                .{ path, written, total, dropped, write_failed, aborted },
+                "capture: INCOMPLETE → {s} (frames {d}/{d}, dropped {d}, note events lost {d}, write error {}, aborted {})\n",
+                .{ path, written, total, dropped, lost_events, write_failed or !events_written, aborted },
             );
             createMarker(path, ".failed");
         }
@@ -255,6 +327,29 @@ pub const CaptureWriter = struct {
         // its own when the state is no longer `recording`.
         self.state.store(@intFromEnum(State.idle), .release);
         if (aborted) self.read_pos.store(self.write_pos.load(.acquire), .release);
+    }
+
+    /// `<path without .raw>.events.json`, read by audio_ears/core/take_events.py.
+    /// True when it is there and whole, or when no run id asks for one.
+    fn writeEvents(self: *CaptureWriter, path: []const u8, total: u32) !bool {
+        if (!std.mem.endsWith(u8, path, ".raw")) return true;
+        var name: [PATH_MAX + 16]u8 = undefined;
+        const f = try createOwn(try std.fmt.bufPrint(&name, "{s}.events.json", .{path[0 .. path.len - 4]}));
+        defer f.close();
+        var buf: [4096]u8 = undefined;
+        var out = f.writerStreaming(&buf);
+        const w = &out.interface;
+        try w.print("{{\"sample_rate\":{d},\"dropped\":{d},\"events\":[", .{ self.capture_rate.load(.acquire), self.dropped_events.load(.acquire) });
+        const events: []const NoteEvent = &self.events;
+        var comma: []const u8 = "";
+        for (events[0..self.event_count.load(.acquire)]) |e| {
+            if (e.frame >= total) continue; // behind the last frame recorded
+            try w.print("{s}{{\"kind\":\"{s}\",\"channel\":{d},\"note\":{d},\"velocity\":{d},\"frame\":{d}}}", .{ comma, if (e.on) "note_on" else "note_off", e.channel, e.note, e.velocity, e.frame });
+            comma = ",";
+        }
+        try w.writeAll("]}\n");
+        try w.flush();
+        return true;
     }
 
     /// Create `<path without .raw><suffix>` as an empty file.
@@ -408,6 +503,66 @@ test "capture writer: a second request is refused until the first capture is wri
     try testing.expectEqual(CaptureWriter.Result.complete, writer.lastResult());
 }
 
+/// Until `value` is `wanted`: the threads meet within a microsecond where each
+/// has a core, and where they share one the other gets it.
+fn awaitValue(value: *const std.atomic.Value(u32), wanted: u32) void {
+    var turns: u32 = 0;
+    while (value.load(.acquire) != wanted) : (turns +%= 1) {
+        if (turns < 1000) std.atomic.spinLoopHint() else std.Thread.yield() catch {};
+    }
+}
+
+/// One of two that ask at the same moment, round after round.
+const Asker = struct {
+    writer: *CaptureWriter,
+    path: []const u8,
+    /// Counts up to begin a round; `done` counts those that have asked in it.
+    round: *std.atomic.Value(u32),
+    done: *std.atomic.Value(u32),
+    got: bool = false,
+
+    fn run(self: *Asker, rounds: u32) void {
+        for (1..rounds + 1) |n| {
+            awaitValue(self.round, @intCast(n));
+            self.got = self.writer.request(self.path, 100);
+            _ = self.done.fetchAdd(1, .release);
+        }
+    }
+};
+
+test "capture writer: of two requests at once one is taken, with its own path" {
+    const ROUNDS = 20_000;
+    const writer = try testing.allocator.create(CaptureWriter);
+    defer testing.allocator.destroy(writer);
+    writer.* = .{};
+    // No writer thread: each round is ended here.
+    writer.running.store(true, .release);
+    var round = std.atomic.Value(u32).init(0);
+    var done = std.atomic.Value(u32).init(0);
+    var askers = [2]Asker{
+        .{ .writer = writer, .path = "/a/" ++ "a" ** 150, .round = &round, .done = &done },
+        .{ .writer = writer, .path = "/b/" ++ "b" ** 90, .round = &round, .done = &done },
+    };
+    var threads: [2]std.Thread = undefined;
+    for (&threads, &askers) |*thread, *asker| thread.* = try std.Thread.spawn(.{}, Asker.run, .{ asker, ROUNDS });
+
+    var both: u32 = 0;
+    var none: u32 = 0;
+    var mixed: u32 = 0;
+    for (1..ROUNDS + 1) |n| {
+        done.store(0, .release);
+        round.store(@intCast(n), .release);
+        awaitValue(&done, 2);
+        if (askers[0].got and askers[1].got) both += 1;
+        if (!askers[0].got and !askers[1].got) none += 1;
+        const taken = askers[if (askers[0].got) 0 else 1].path;
+        if (!std.mem.eql(u8, taken, writer.path_buf[0..writer.path_len])) mixed += 1;
+        writer.state.store(@intFromEnum(CaptureWriter.State.idle), .release);
+    }
+    for (threads) |thread| thread.join();
+    try testing.expectEqual([3]u32{ 0, 0, 0 }, [3]u32{ both, none, mixed });
+}
+
 test "capture writer: the tests' wait calls a writer that never ends hung" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -510,4 +665,138 @@ test "capture writer: a link where the recording goes is not followed, what it p
     defer testing.allocator.free(data);
     try testing.expectEqualStrings("untouched", data);
     try testing.expectError(error.FileNotFound, tmp.dir.access("run_l.ready", .{}));
+}
+
+// ── The notes of a recording ─────────────────────────────────
+
+/// A block of 128 as the audio callback renders it, with a key struck at each sample of `struck`.
+fn renderBlock(writer: *CaptureWriter, struck: []const u32) void {
+    writer.startBlock();
+    var placed: [8]midi_timing.Placed = undefined;
+    for (struck, placed[0..struck.len], 0..) |at, *m, i| m.* = .{ .bytes = .{ 0x90, @intCast(60 + i), 100 }, .at = at };
+    writer.notesPlaced(placed[0..struck.len]);
+    const silence = [_]f32{0.0} ** 128;
+    writer.push(&silence, &silence, 48_000);
+}
+
+const Notes = struct {
+    sample_rate: u32,
+    dropped: u32,
+    events: []const struct { kind: []const u8, channel: u8, note: u8, velocity: u8, frame: u32 },
+};
+
+fn notesOf(tmp: *std.testing.TmpDir, name: []const u8) !std.json.Parsed(Notes) {
+    const text = try tmp.dir.readFileAlloc(testing.allocator, name, 1 << 21);
+    defer testing.allocator.free(text);
+    return std.json.parseFromSlice(Notes, testing.allocator, text, .{ .allocate = .alloc_always });
+}
+
+test "capture notes: each lies at its frame in the recording, from the first block to the last frame and no further" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try tmpCapturePath(&tmp, &path_buf, "run_n.raw");
+    const writer = try testing.allocator.create(CaptureWriter);
+    defer testing.allocator.destroy(writer);
+    writer.* = .{};
+    try writer.start();
+    defer writer.stop();
+
+    renderBlock(writer, &.{5}); // before the request: not in the recording
+    try testing.expect(writer.request(path, 10)); // 480 frames: three blocks and 96 frames
+    renderBlock(writer, &.{ 7, 100 });
+    renderBlock(writer, &.{});
+    writer.startBlock();
+    writer.notesPlaced(&.{ .{ .bytes = .{ 0x90, 60, 0 }, .at = 3 }, .{ .bytes = .{ 0xB0, 1, 64 }, .at = 4 }, .{ .bytes = .{ 0x81, 61, 30 }, .at = 10 } });
+    writer.push(&([_]f32{0.0} ** 128), &([_]f32{0.0} ** 128), 48_000);
+    renderBlock(writer, &.{ 95, 96 }); // the last frame recorded, and the first that is not
+    renderBlock(writer, &.{0});
+    try waitForIdle(writer);
+    try testing.expectEqual(CaptureWriter.Result.complete, writer.lastResult());
+    try tmp.dir.access("run_n.ready", .{});
+
+    const notes = try notesOf(&tmp, "run_n.events.json");
+    defer notes.deinit();
+    try testing.expectEqual(@as(u32, 48_000), notes.value.sample_rate);
+    const frames = [_]u32{ 7, 100, 256 + 3, 256 + 10, 384 + 95 };
+    const kinds = [_][]const u8{ "note_on", "note_on", "note_off", "note_off", "note_on" }; // a strike at velocity 0 lets go
+    try testing.expectEqual(frames.len, notes.value.events.len);
+    for (notes.value.events, frames, kinds) |e, frame, kind| {
+        try testing.expectEqual(frame, e.frame);
+        try testing.expectEqualStrings(kind, e.kind);
+        try testing.expectEqual(@as(u8, if (frame == 256 + 10) 1 else 0), e.channel); // the one sent on the second channel
+    }
+}
+
+test "capture notes: a recording asked for while a block renders starts with the next one" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try tmpCapturePath(&tmp, &path_buf, "run_m.raw");
+    const writer = try testing.allocator.create(CaptureWriter);
+    defer testing.allocator.destroy(writer);
+    writer.* = .{};
+    try writer.start();
+    defer writer.stop();
+
+    const half = [_]f32{0.5} ** 128;
+    writer.startBlock();
+    writer.notesPlaced(&.{.{ .bytes = .{ 0x90, 72, 100 }, .at = 0 }});
+    try testing.expect(writer.request(path, 8)); // 384 frames
+    writer.push(&half, &half, 48_000);
+    for (0..3) |k| renderBlock(writer, if (k == 0) &.{9} else &.{});
+    try waitForIdle(writer);
+
+    const data = try tmp.dir.readFileAlloc(testing.allocator, "run_m.raw", 1 << 16);
+    defer testing.allocator.free(data);
+    try testing.expectEqual(@as(usize, 384 * 8), data.len);
+    try testing.expect(std.mem.allEqual(u8, data, 0)); // nothing of the block that was under way
+    const notes = try notesOf(&tmp, "run_m.events.json");
+    defer notes.deinit();
+    try testing.expectEqual(@as(usize, 1), notes.value.events.len);
+    try testing.expectEqual(@as(u32, 9), notes.value.events[0].frame);
+}
+
+test "capture notes: one more than there is room for makes the recording a failed one" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const writer = try testing.allocator.create(CaptureWriter);
+    defer testing.allocator.destroy(writer);
+    writer.* = .{};
+    try writer.start();
+    defer writer.stop();
+    for ([_]usize{ 0, 1 }, [_][]const u8{ "run_full.raw", "run_over.raw" }) |more, name| {
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        try testing.expect(writer.request(try tmpCapturePath(&tmp, &path_buf, name), 8));
+        writer.startBlock();
+        for (0..CaptureWriter.MAX_EVENTS + more) |_| writer.notesPlaced(&.{.{ .bytes = .{ 0x90, 60, 100 }, .at = 0 }});
+        writer.push(&([_]f32{0.0} ** 128), &([_]f32{0.0} ** 128), 48_000);
+        for (0..2) |_| renderBlock(writer, &.{});
+        try waitForIdle(writer);
+        try testing.expectEqual(if (more == 0) CaptureWriter.Result.complete else .incomplete, writer.lastResult());
+    }
+    try tmp.dir.access("run_full.ready", .{});
+    try tmp.dir.access("run_over.failed", .{});
+    try testing.expectError(error.FileNotFound, tmp.dir.access("run_over.ready", .{}));
+    const notes = try notesOf(&tmp, "run_over.events.json");
+    defer notes.deinit();
+    try testing.expectEqual(@as(u32, 1), notes.value.dropped);
+}
+
+test "capture notes: a recording whose notes cannot be written is a failed one" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try tmpCapturePath(&tmp, &path_buf, "run_d.raw");
+    try tmp.dir.makeDir("run_d.events.json"); // no file can be there
+    const writer = try testing.allocator.create(CaptureWriter);
+    defer testing.allocator.destroy(writer);
+    writer.* = .{};
+    try writer.start();
+    defer writer.stop();
+    try testing.expect(writer.request(path, 8));
+    for (0..3) |_| renderBlock(writer, &.{});
+    try waitForIdle(writer);
+    try testing.expectEqual(CaptureWriter.Result.incomplete, writer.lastResult());
+    try testing.expectError(error.FileNotFound, tmp.dir.access("run_d.ready", .{}));
 }

@@ -55,6 +55,23 @@ def test_what_is_wrong_in_one_file_is_red(tmp_path, jobs, text, count, reason):
     assert any(reason in line for line in re.findall(r"^  ERROR: .*", said, re.M)), said
 
 
+@pytest.mark.parametrize("jobs", [1, 3])
+def test_a_file_in_a_folder_finds_the_packages_of_the_root(tmp_path, jobs):
+    (tmp_path / "audio_ears" / "tests").mkdir(parents=True)
+    files = {"audio_ears/__init__.py": "", "audio_ears/sound.py": "HZ = 440\n",
+             "audio_ears/tests/test_a.py": "from audio_ears.sound import HZ\n\n\ndef test_one():\n    assert HZ == 440\n"}
+    code, said = run(tmp_path, jobs, files, {"audio_ears/tests/test_a.py": 1})
+    assert code == 0, said
+
+
+def test_what_a_file_leaves_behind_does_not_reach_the_next(tmp_path):
+    # Three files for two processes: one of them gets a second file, and each of the three looks for what another left.
+    text = "import math\n\n\ndef test_one():\n    assert not hasattr(math, 'left')\n    math.left = True\n"
+    names = ["test_a.py", "test_b.py", "test_c.py"]
+    code, said = run(tmp_path, 2, dict.fromkeys(names, text), dict.fromkeys(names, 1))
+    assert code == 0, said
+
+
 def test_the_failure_itself_is_shown(tmp_path):
     _, said = run(tmp_path, 2, {"test_a.py": "def test_one():\n    assert 1 == 2, 'the reason'\n"}, {"test_a.py": 1})
     assert "the reason" in said

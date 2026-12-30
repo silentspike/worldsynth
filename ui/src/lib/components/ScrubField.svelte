@@ -1,8 +1,11 @@
 <script lang="ts">
-  // A value that is not a parameter of the engine (a point of an MSEG, a
-  // step of the sequencer): dragged up and down, the wheel, the arrow keys
+  // A value that has no knob: a point of an MSEG, a step of the sequencer, a
+  // parameter that needs a number (the place between the scenes): dragged up and down, the wheel, the arrow keys
   // (Shift finer), Home for its default, or typed after a double click.
   // NumberField is the same for a whole-number parameter.
+  import { pulled, takesBack, type Press } from '$lib/utils/pull';
+  import { toSend, type Sent } from '$lib/utils/sent';
+  import { paramStore } from '$lib/stores/params.svelte';
 
   interface Props {
     value: number;
@@ -22,6 +25,8 @@
     /** The engine parameter it sets, where it is one (an MSEG point is none); `exact`: the number as it is, not the shown layer's. */
     paramId?: number;
     exact?: boolean;
+    /** What the engine sets by this value (the scenes, by the place between them). */
+    leads?: readonly number[];
     disabled?: boolean;
     /** Dragged and stepped on a logarithmic scale (a time from 1 ms to 60 s); min above 0. */
     log?: boolean;
@@ -49,16 +54,19 @@
     oncommit,
     paramId,
     exact = false,
+    leads,
   }: Props = $props();
 
   /** A drag over this many pixels goes through the whole range. */
   const RANGE_PX = 160;
 
+  const own: Sent = {}; // of a value that is no parameter
+  const sent = (): Sent => (paramId === undefined ? own : paramStore.sent(paramId, exact));
   let el: HTMLDivElement | undefined = $state();
   let editing = $state(false);
   let typed = $state('');
   let touched = false; // whether anything was typed: a field left as it opened sets nothing
-  let drag: { y: number; value: number } | null = null;
+  let drag: (Press & { value: number; held: number }) | null = null; // held: as it was given, with every digit
 
   // The scale a drag and a step move on: the value, or its logarithm.
   const toScale = (v: number) => (log ? Math.log(Math.max(v, min)) : v);
@@ -74,7 +82,7 @@
   function set(next: number): boolean {
     if (disabled || !Number.isFinite(next)) return false;
     const v = held(next);
-    if (v !== value) onchange(v);
+    if (toSend(sent(), v, value)) onchange(v);
     return true;
   }
 
@@ -95,7 +103,7 @@
 
   function onPointerDown(e: PointerEvent): void {
     if (e.button !== 0 || editing || disabled) return;
-    drag = { y: e.clientY, value: toScale(value) };
+    drag = { y: e.clientY, pulling: false, value: toScale(value), held: value };
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     } catch {
@@ -105,15 +113,20 @@
   }
 
   function onPointerMove(e: PointerEvent): void {
-    if (!drag) return;
-    const fine = e.shiftKey ? 0.1 : 1;
-    set(fromScale(drag.value + ((drag.y - e.clientY) / RANGE_PX) * span() * fine));
+    if (!drag || disabled) return;
+    const up = pulled(drag, e.clientY);
+    if (up === null) return;
+    const next = fromScale(drag.value + (up / RANGE_PX) * span() * (e.shiftKey ? 0.1 : 1));
+    if (held(next) !== held(drag.held)) {
+      drag.set = true;
+      set(next);
+    } else if (takesBack(drag) && toSend(sent(), drag.held, value)) onchange(drag.held); // back on its step: the value it had
   }
 
   function onPointerUp(): void {
-    if (!drag) return;
+    const pulling = drag?.pulling;
     drag = null;
-    oncommit?.();
+    if (pulling) oncommit?.(); // a click changed nothing
   }
 
   function onWheel(e: WheelEvent): void {
@@ -157,7 +170,7 @@
   }
 
   function startEdit(): void {
-    if (disabled) return;
+    if (disabled || editing) return; // a double-click in the open field marks its number
     typed = format(value);
     touched = false;
     editing = true;
@@ -213,7 +226,7 @@
   aria-disabled={disabled}
   title={title || label}
   data-testid={testid}
-  data-param-id={paramId} data-param-exact={exact ? '' : undefined}
+  data-param-id={paramId} data-param-exact={exact ? '' : undefined} data-leads={leads?.join(' ')}
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
   onpointerup={onPointerUp}
@@ -227,6 +240,7 @@
     <input
       class="typed"
       data-testid="{testid}-typed"
+      data-typing
       aria-label="{label} (typed)"
       bind:value={typed}
       oninput={() => (touched = true)}

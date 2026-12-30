@@ -64,7 +64,7 @@ case "${1:-}" in
       --exclude=/quality_results/wav/ --exclude=/quality_results/archive/ --exclude='/quality_results/*.html' \
       "${HERE}/" "${HOST}:${ROOT}/synth/"
     # The table of the parameters: what the engine has to hold after INIT is read from it (audio_ears/core/engine_defaults.py).
-    (cd "${HERE}" && rsync -aR src/engine/param.zig "${HOST}:${ROOT}/synth/")
+    (cd "${HERE}" && rsync -aR src/engine/param.zig ui/src/lib/audio/wav.ts "${HOST}:${ROOT}/synth/")
     ssh -o BatchMode=yes "${HOST}" "rsync -a --delete --exclude=/wav/ ${ROOT}/synth/quality_results/ ${ROOT}/quality_results.pristine/"
 
     # The suites reach the appliance through ssh in many places. On the
@@ -130,10 +130,10 @@ for entry in "$@"; do
     fi
   fi
   t=$(date +%s)
-  # The summary of this suite is written by this run or not at all: the one
-  # checked in (the oscillators' was of April) was copied out as the result
-  # of a run that had broken off (audit 2026-11-25, H2).
-  rm -f "quality_results/${s}_summary.json"
+  # The summary and the report of this suite are written by this run or not at
+  # all: the one checked in (the oscillators' was of April) was copied out as
+  # the result of a run that had broken off (audit 2026-11-25, H2).
+  rm -f "quality_results/${s}_summary.json" "quality_results/${s}_report.html"
   if [ "$MODE" = ui ]; then
     # Through the UI a suite records every test on all three paths and sets
     # the UI's controls for each: the filters took more than the 50 minutes
@@ -145,6 +145,8 @@ for entry in "$@"; do
   fi
   rc=$?
   cp "quality_results/${s}_summary.json" "$OUT/$tag-$MODE.json" 2>/dev/null || echo "$tag: no summary written (rc=$rc)" >> "$OUT/chain.log"
+  # The report with each test on its paths, before the next line takes it away.
+  cp "quality_results/${s}_report.html" "$OUT/$tag-$MODE.html" 2>/dev/null || echo "$tag: no report written (rc=$rc)" >> "$OUT/chain.log"
   # Every suite starts from the committed results (on the laptop: git checkout -- quality_results).
   rsync -a --delete --exclude=/wav/ "$ROOT/quality_results.pristine/" quality_results/
   echo "$tag rc=$rc $(( $(date +%s) - t )) s | $(grep -a 'OVERALL' "$OUT/$tag-$MODE.log" | tail -1 | cut -c1-240) | $(grep -a 'Gate D' "$OUT/$tag-$MODE.log" | tail -1 | cut -c1-70) | $(grep -a 'UR22 stream' "$OUT/$tag-$MODE.log" | tail -1 | cut -c1-110)" >> "$OUT/chain.log"

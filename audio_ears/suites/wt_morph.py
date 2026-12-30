@@ -22,17 +22,33 @@ The transport is computed here a second time, independently of the engine
 (src/engine/optimal_transport.zig): the power of the partials is moved along
 log k by the monotone coupling, shared between the two partials it lies
 between, at a level that goes in a straight line.
+
+Where a place begins in a recording the engine says: after each move of the
+frame position the suite ends a key that never sounded, and the engine writes
+the frame of that end beside the recording (core/take_events.py). Another such
+mark goes before each move: the place before it lasts until there. By the clock
+of the suite the places lay up to 0.3 s late on a computer that was too busy to
+play in time, and a sound without fault was held against its neighbour's model.
+The next move comes PLACE_S after the engine held the place, not by the clock:
+through the window that took 52 ms at 33 of 37 moves and 144 ms at one, and with
+the moves 400 ms apart hardly a place lasted as long as its window (2026-12-25).
 """
+import json
 import threading
 import time
 
 import numpy as np
 
+from ..core import capture, take_events
 from ..core.capture import record_raw, load_capture
 from ..core.transport import TransportAdapter
 from ..core.reading import TARGET
 
 _RECORDING_MAP: dict[str, list[str]] = {}
+# Where the places of each recording begin, in seconds (`places_of`).
+_STARTS: dict[str, list[float]] = {}
+# The recordings whose places are not known, and why: no measurement, and not passed.
+_UNKNOWN: dict[str, str] = {}
 
 WAVETABLE = 7
 NOTE = 45  # 110 Hz
@@ -40,6 +56,8 @@ PARAM_FRAME, PARAM_WAY = 173, 215
 PLACES = 16  # 0, 1/15 .. 1: the key frames are places 0, 5, 10, 15, the rest lie between frames of the table
 KEY_PLACES = (0, 5, 10, 15)
 LEAD_S, PLACE_S = 0.4, 0.4
+# The longest a control may take until the engine holds a place. Slower is no measurement: the window stood still.
+ARRIVES_S = 0.2
 WINDOW = (0.20, 0.35)  # of each place, after the control has arrived
 PARTIALS = 30  # compared with the model
 TABLE_PARTIALS = 1023
@@ -112,8 +130,13 @@ def travel(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
 
 def model(way: str, place: int) -> np.ndarray:
     """Sizes of the partials at a place of the table."""
+    return model_at(way, place / (PLACES - 1))
+
+
+def model_at(way: str, share: float) -> np.ndarray:
+    """Sizes of the partials at a position from 0 to 1."""
     keys = key_frames()
-    position = 3.0 * place / (PLACES - 1)
+    position = 3.0 * share
     span = min(int(position), 2)
     t = position - span
     if t <= 0.0:
@@ -136,10 +159,54 @@ def partials_at(signal: np.ndarray, sr: int, start_s: float, end_s: float, hz: f
     return sizes
 
 
-def measure(signal: np.ndarray, sr: int, hz: float) -> np.ndarray:
+def planned(places: int) -> list[float]:
+    """Where the places begin when each control arrives at once."""
+    return [LEAD_S + place * PLACE_S for place in range(places)]
+
+
+def recorded_s(places: int) -> float:
+    """How long a recording runs: each place, and the longest wait for each."""
+    return LEAD_S + places * (PLACE_S + ARRIVES_S) + 0.2
+
+
+def places_of(recording: str, events: dict | None, places: int, seconds: float, clock: list[float] | None = None) -> list[float]:
+    """Where the places begin in the recording: the frame at which the engine ended key `place`.
+    A place lasts until the end of key `places` + the next one, sent before the control moves on: through the
+    window the mark of a place comes after the engine was asked, by then the next move may be nearer than 400 ms.
+    By the `clock` of the suite for a take that is no recording of the engine's (take_events.fetch gives None).
+    A place without its marks, one whose control took longer than ARRIVES_S, or one too short for its window
+    before the next move is no measurement (TakeTimingError)."""
+    if events is None:
+        print(f"    {recording}: places by the clock of the suite (no recording of the engine's)")
+        return clock if clock is not None else planned(places)
+    if events.get("dropped"):
+        raise take_events.TakeTimingError(f"{recording}: the engine dropped {events['dropped']} note event(s)")
+    sr = float(events["sample_rate"])
+    ended = {}
+    for event in events["events"]:
+        if event["kind"] == "note_off":
+            ended.setdefault(int(event["note"]), event["frame"] / sr)
+    missing = [place for place in range(places) if place not in ended or places + place not in ended]
+    if missing:
+        raise take_events.TakeTimingError(f"{recording}: the recording does not hold the marks of places {missing}")
+    starts = [ended[place] for place in range(places)]
+    arrived = [ended[place] - ended[places + place] for place in range(places)]
+    lasts = [end - start for start, end in zip(starts, [*(ended[places + place] for place in range(1, places)), seconds])]
+    print(f"    {recording}: ms until the engine held each place: {' '.join(f'{1000 * s:.0f}' for s in arrived)}")
+    print(f"    {recording}: ms each place lasted from there:     {' '.join(f'{1000 * s:.0f}' for s in lasts)}", flush=True)
+    for place in range(places):
+        if arrived[place] > ARRIVES_S:
+            raise take_events.TakeTimingError(f"{recording}: the engine held place {place} only after {1000 * arrived[place]:.0f} ms, "
+                                              f"{1000 * ARRIVES_S:.0f} ms are allowed")
+        if lasts[place] < WINDOW[1]:
+            raise take_events.TakeTimingError(f"{recording}: place {place} lasts {1000 * lasts[place]:.0f} ms, "
+                                              f"its window ends after {1000 * WINDOW[1]:.0f} ms")
+    return starts
+
+
+def measure(signal: np.ndarray, sr: int, hz: float, starts: list[float]) -> np.ndarray:
     """Partials at every place: rows are places, columns partials 0 .. PARTIALS."""
-    return np.array([partials_at(signal, sr, LEAD_S + place * PLACE_S + WINDOW[0], LEAD_S + place * PLACE_S + WINDOW[1], hz, PARTIALS)
-                     for place in range(PLACES)])
+    return np.array([partials_at(signal, sr, start + WINDOW[0], start + WINDOW[1], hz, PARTIALS) for start in starts])
 
 
 def line_between_keys(levels: np.ndarray) -> np.ndarray:
@@ -160,8 +227,8 @@ def spectrum_score(off: float) -> int:
     return 10 if off <= 0.03 else 9 if off <= 0.05 else 8 if off <= 0.08 else 5 if off <= 0.2 else 0
 
 
-def judge_way(way: str, signal: np.ndarray, sr: int, hz: float) -> list[dict]:
-    measured = measure(signal, sr, hz)
+def judge_way(way: str, signal: np.ndarray, sr: int, hz: float, starts: list[float] | None = None) -> list[dict]:
+    measured = measure(signal, sr, hz, starts or planned(PLACES))
     levels = np.sqrt(np.sum(measured ** 2, axis=1))
     title = "Fade" if way == "fade" else "Travel"
     if levels.min() <= 1e-6:
@@ -211,10 +278,9 @@ def user_model(place: int) -> np.ndarray:
     return np.abs(a) if t <= 0.0 else np.abs(b) if t >= 1.0 else travel(a, b, t)
 
 
-def judge_user(signal: np.ndarray, sr: int, hz: float) -> dict:
+def judge_user(signal: np.ndarray, sr: int, hz: float, starts: list[float] | None = None) -> dict:
     result = {"name": "User-Travel", "gate": "quality"}
-    measured = np.array([partials_at(signal, sr, LEAD_S + place * PLACE_S + WINDOW[0], LEAD_S + place * PLACE_S + WINDOW[1], hz, PARTIALS)
-                         for place in range(USER_PLACES)])
+    measured = measure(signal, sr, hz, starts or planned(USER_PLACES))
     levels = np.sqrt(np.sum(measured ** 2, axis=1))
     if levels.min() <= 1e-6:
         return {**result, "objective_score": 0, "passed": False, "detail": "no sound at one of the places"}
@@ -244,19 +310,23 @@ def judge(load) -> list[dict]:
     results = []
     for way, recording in RECORDINGS.items():
         loaded = load(recording)
-        if loaded is None:
+        if loaded is None or recording in _UNKNOWN:
             title = "Fade" if way == "fade" else "Travel"
-            results += [{"name": f"{title}-{part}", "gate": "quality", "objective_score": 0, "passed": False, "detail": "no recording"}
+            results += [{"name": f"{title}-{part}", "gate": "quality", "objective_score": 0, "passed": False,
+                         "detail": _UNKNOWN.get(recording, "no recording")}
                         for part in ("Level", "Spectrum")]
             continue
         left, right, sr = loaded
-        results += judge_way(way, 0.5 * (np.asarray(left, dtype=np.float64) + np.asarray(right, dtype=np.float64)), sr, note_hz(NOTE))
+        results += judge_way(way, 0.5 * (np.asarray(left, dtype=np.float64) + np.asarray(right, dtype=np.float64)), sr, note_hz(NOTE),
+                             _STARTS.get(recording))
     loaded = load(USER_RECORDING)
-    if loaded is None:
-        results.append({"name": "User-Travel", "gate": "quality", "objective_score": 0, "passed": False, "detail": "no recording"})
+    if loaded is None or USER_RECORDING in _UNKNOWN:
+        results.append({"name": "User-Travel", "gate": "quality", "objective_score": 0, "passed": False,
+                        "detail": _UNKNOWN.get(USER_RECORDING, "no recording")})
     else:
         left, right, sr = loaded
-        results.append(judge_user(0.5 * (np.asarray(left, dtype=np.float64) + np.asarray(right, dtype=np.float64)), sr, note_hz(NOTE)))
+        results.append(judge_user(0.5 * (np.asarray(left, dtype=np.float64) + np.asarray(right, dtype=np.float64)), sr, note_hz(NOTE),
+                                  _STARTS.get(USER_RECORDING)))
     return results
 
 
@@ -281,11 +351,48 @@ def score_ur22_semantic(results: list[dict], calibration: dict) -> None:
         result["ur22_semantic"] = True
 
 
+def record_places(adapter: TransportAdapter, recording: str, places: int) -> tuple:
+    """One held note, the frame position through `places` places, each marked by the ends of two keys that never sound:
+    `places` + its number before the control moves there, its number once the engine holds the value. The control
+    moves on PLACE_S after that."""
+    adapter.note_on(NOTE, 100)
+    time.sleep(0.3)
+    box: dict = {}
+    seconds = recorded_s(places)
+    recorder = threading.Thread(target=lambda: box.update(path=record_raw(adapter.ws_send, recording, seconds)))
+    started = time.time()
+    recorder.start()
+    moves_at = started + LEAD_S
+    clock = []
+    for place in range(places):
+        time.sleep(max(0.0, moves_at - time.time()))
+        adapter.ws_send(json.dumps({"cmd": "note_off", "id": places + place}))
+        adapter.set_param(PARAM_FRAME, place / (places - 1))
+        # A mark of the measurement, nothing a player does: past the window also on its path, so not
+        # before the engine holds what the control sent. Without that there is no mark.
+        if adapter.engine_holds(PARAM_FRAME, place / (places - 1), near=0.5 / (places - 1)):
+            adapter.ws_send(json.dumps({"cmd": "note_off", "id": place}))
+        clock.append(time.time() - started)
+        moves_at = time.time() + PLACE_S
+    recorder.join()
+    adapter.note_off(NOTE)
+    time.sleep(0.3)
+    left, right, sr = load_capture(box["path"])
+    events = take_events.fetch(capture.get_run_id(recording), capture.WAV_DIR, recording)
+    try:
+        _STARTS[recording] = places_of(recording, events, places, len(left) / sr, clock)
+    except take_events.TakeTimingError as error:
+        _UNKNOWN[recording] = f"NOT MEASURED: {error}"
+        print(f"    {_UNKNOWN[recording]}", flush=True)
+    return left, right, sr
+
+
 def run_wt_morph_suite(adapter: TransportAdapter, calibration: dict) -> list[dict]:
     """Run the tests of the two ways through the factory wavetable."""
     fixture = adapter.fixture
-    ws_send = adapter.ws_send
     _RECORDING_MAP.clear()
+    _STARTS.clear()
+    _UNKNOWN.clear()
     _RECORDING_MAP.update({"Fade-Level": [RECORDINGS["fade"]], "Fade-Spectrum": [RECORDINGS["fade"]],
                            "Travel-Level": [RECORDINGS["travel"]], "Travel-Spectrum": [RECORDINGS["travel"]],
                            "User-Travel": [USER_RECORDING]})
@@ -307,19 +414,7 @@ def run_wt_morph_suite(adapter: TransportAdapter, calibration: dict) -> list[dic
         sp(PARAM_WAY, 1.0 if way == "travel" else 0.0)
         sp(PARAM_FRAME, 0.0)
         time.sleep(0.1)
-        adapter.note_on(NOTE, 100)
-        time.sleep(0.3)
-        box: dict = {}
-        recorder = threading.Thread(target=lambda: box.update(path=record_raw(ws_send, recording, LEAD_S + PLACES * PLACE_S + 0.2)))
-        started = time.time()
-        recorder.start()
-        for place in range(PLACES):
-            time.sleep(max(0.0, started + LEAD_S + place * PLACE_S - time.time()))
-            sp(PARAM_FRAME, place / (PLACES - 1))
-        recorder.join()
-        adapter.note_off(NOTE)
-        time.sleep(0.3)
-        captures[recording] = load_capture(box["path"])
+        captures[recording] = record_places(adapter, recording, PLACES)
 
     # The user's own key frames: the first partial alone, the fourth alone.
     print(f"\n  [3/3] user: two key frames set by their parameters, the frame position through {USER_PLACES} places...")
@@ -333,19 +428,7 @@ def run_wt_morph_suite(adapter: TransportAdapter, calibration: dict) -> list[dic
     sp(PARAM_WAY, 1.0)
     sp(PARAM_FRAME, 0.0)
     time.sleep(0.5)  # the table is built off the audio thread
-    adapter.note_on(NOTE, 100)
-    time.sleep(0.3)
-    box = {}
-    recorder = threading.Thread(target=lambda: box.update(path=record_raw(ws_send, USER_RECORDING, LEAD_S + USER_PLACES * PLACE_S + 0.2)))
-    started = time.time()
-    recorder.start()
-    for place in range(USER_PLACES):
-        time.sleep(max(0.0, started + LEAD_S + place * PLACE_S - time.time()))
-        sp(PARAM_FRAME, place / (USER_PLACES - 1))
-    recorder.join()
-    adapter.note_off(NOTE)
-    time.sleep(0.3)
-    captures[USER_RECORDING] = load_capture(box["path"])
+    captures[USER_RECORDING] = record_places(adapter, USER_RECORDING, USER_PLACES)
     # Back to what a new engine holds: the factory table, a sine and a saw of eight partials as the user's.
     sp(PARAM_TABLE, 0.0)
     for key in range(2):

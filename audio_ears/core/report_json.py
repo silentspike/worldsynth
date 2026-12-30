@@ -96,7 +96,7 @@ def save_json_report(
     }
     if decision is not None:
         summary["release_allowed"] = decision.release_allowed
-        summary["verdict"] = decision.verdict  # GO, NO-GO or TIMING UNCHECKED (desktop)
+        summary["verdict"] = decision.verdict  # GO, NO-GO, INCOMPLETE (a test not checked) or TIMING UNCHECKED (desktop)
         summary["blockers"] = decision.blockers
         summary["gates"] = {
             gate_id.value: {

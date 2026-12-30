@@ -1,5 +1,7 @@
 <script lang="ts">
   import { paramStore } from '$lib/stores/params.svelte';
+  import { pulled, takesBack, type Press } from '$lib/utils/pull';
+  import { toSend } from '$lib/utils/sent';
 
   // A whole number of a parameter, set by dragging, the wheel, the arrow
   // keys or typing (the way the tempo field works). The number belongs to
@@ -45,7 +47,8 @@
   let el: HTMLDivElement | undefined = $state();
   let editing = $state(false);
   let typed = $state('');
-  let drag: { y: number; value: number } | null = null;
+  let touched = false; // whether anything was typed: a field left as it opened sets nothing
+  let drag: (Press & { value: number; held: number }) | null = null; // held: as the engine has it, with every digit
 
   let value = $derived.by(() => {
     const stored = paramStore.stored(paramId, initial);
@@ -57,7 +60,7 @@
     if (!Number.isFinite(next)) return false;
     const held = Math.min(max, Math.max(min, Math.round(next)));
     // A drag reports every move of the mouse: only a new value is sent.
-    if (held !== paramStore.stored(paramId, initial)) paramStore.send(paramId, held);
+    if (toSend(paramStore.sent(paramId), held, paramStore.stored(paramId, initial))) paramStore.send(paramId, held);
     return true;
   }
 
@@ -76,7 +79,7 @@
 
   function onPointerDown(e: PointerEvent): void {
     if (e.button !== 0 || editing) return;
-    drag = { y: e.clientY, value };
+    drag = { y: e.clientY, pulling: false, value, held: paramStore.stored(paramId, initial) };
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     } catch {
@@ -86,7 +89,13 @@
 
   function onPointerMove(e: PointerEvent): void {
     if (!drag) return;
-    set(drag.value + Math.round((drag.y - e.clientY) / DRAG_PX));
+    const up = pulled(drag, e.clientY);
+    if (up === null) return;
+    const steps = Math.round(up / DRAG_PX);
+    if (steps !== 0) {
+      drag.set = true;
+      set(drag.value + steps);
+    } else if (takesBack(drag) && toSend(paramStore.sent(paramId), drag.held, paramStore.stored(paramId, initial))) paramStore.send(paramId, drag.held);
   }
 
   function onPointerUp(): void {
@@ -117,14 +126,16 @@
   }
 
   function startTyping(): void {
+    if (editing) return; // a double-click in the open field marks its number
     typed = shown;
+    touched = false;
     editing = true;
   }
 
   function endTyping(keep: boolean): void {
     if (!editing) return;
     editing = false;
-    if (keep) set(parse(typed.trim()));
+    if (keep && touched) set(parse(typed.trim()));
   }
 
   function focusInput(node: HTMLInputElement): void {
@@ -164,6 +175,7 @@
       type="text"
       aria-label="{label}, typed"
       bind:value={typed}
+      oninput={() => (touched = true)}
       use:focusInput
       onblur={() => endTyping(true)}
       onkeydown={(e) => {

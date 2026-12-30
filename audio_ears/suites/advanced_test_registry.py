@@ -153,7 +153,14 @@ def expand_test_filter(test_filter: set[str] | None) -> set[str]:
         return set(RECORDINGS.keys())
 
     from .test_names import recordings_of
-    return recordings_of("advanced_engines", test_filter)
+    found = recordings_of("advanced_engines", test_filter)
+    # What a take is compared with is recorded with it: without it the take is not measured.
+    return found | {other for name in found if (other := reference_of(name)) is not None}
+
+
+def reference_of(name: str) -> str | None:
+    """The recording this one is compared with."""
+    return (RECORDINGS[name].analysis or {}).get("reference")
 
 
 def get_result_recording_map() -> dict[str, list[str]]:
